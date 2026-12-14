@@ -81,6 +81,12 @@ CREATE INDEX IF NOT EXISTS ix_procedure_stats_totals_time ON collect.procedure_s
     /// would fail the statement, which is 292,000 years of elapsed time in one collection. Run it on the COPY's own transaction, after
     /// the COPY and before the commit.
     ///
+    /// <para><b>Only a changed row is written.</b> The filter sits in the SELECT that feeds the INSERT (a <c>WHERE</c> on <c>DO UPDATE</c>
+    /// still locks and WAL-logs the row it skips): a database whose stored row already holds the recomputed measures, compared exactly with
+    /// <c>IS NOT DISTINCT FROM</c> on every column (all integers, so no rounding), is not written. A re-attempted batch therefore writes nothing and a
+    /// late batch writes only the databases it changed. <see cref="GapFillSql"/> carries the same filter. The conflict arm stays for a concurrent
+    /// writer. The statement's row count is the rows written, not the databases computed.</para>
+    ///
     /// <para><b>Limited to the batch's databases (review of #5706).</b> <c>$3</c> is the <c>text[]</c> of the non-NULL database names the
     /// batch wrote and <c>$4</c> says whether the batch wrote a NULL database; a NULL <c>$3</c> reads the whole collection. On Azure SQL
     /// Database the collector writes one batch per database at one <c>collection_time</c>, and a read-back of the whole collection in
@@ -89,21 +95,46 @@ CREATE INDEX IF NOT EXISTS ix_procedure_stats_totals_time ON collect.procedure_s
     /// through <c>$4</c>, as <c>= ANY</c> never matches a NULL.</para>
     /// </summary>
     public const string UpsertSql = """
+WITH agg AS
+(
+    SELECT
+        server_id,
+        collection_time,
+        database_name,
+        SUM(delta_elapsed_time)::bigint AS total_elapsed_time,
+        SUM(delta_execution_count)::bigint AS total_execution_count,
+        COUNT(*) AS row_count,
+        MAX(sample_interval_seconds) AS max_sample_interval_seconds
+    FROM collect.procedure_stats
+    WHERE server_id = $1::integer
+    AND   collection_time = $2::timestamp
+    AND   ($3::text[] IS NULL OR database_name = ANY($3::text[]) OR ($4::boolean AND database_name IS NULL))
+    GROUP BY server_id, collection_time, database_name
+)
 INSERT INTO collect.procedure_stats_totals AS t
     (server_id, collection_time, database_name, total_elapsed_time, total_execution_count, row_count, max_sample_interval_seconds)
 SELECT
-    server_id,
-    collection_time,
-    database_name,
-    SUM(delta_elapsed_time)::bigint,
-    SUM(delta_execution_count)::bigint,
-    COUNT(*),
-    MAX(sample_interval_seconds)
-FROM collect.procedure_stats
-WHERE server_id = $1::integer
-AND   collection_time = $2::timestamp
-AND   ($3::text[] IS NULL OR database_name = ANY($3::text[]) OR ($4::boolean AND database_name IS NULL))
-GROUP BY server_id, collection_time, database_name
+    a.server_id,
+    a.collection_time,
+    a.database_name,
+    a.total_elapsed_time,
+    a.total_execution_count,
+    a.row_count,
+    a.max_sample_interval_seconds
+FROM agg AS a
+WHERE NOT EXISTS
+      (
+          SELECT 1
+          FROM collect.procedure_stats_totals AS s
+          WHERE s.server_id = a.server_id
+          AND   s.collection_time = a.collection_time
+          AND   s.database_name IS NOT DISTINCT FROM a.database_name
+          AND   s.total_elapsed_time IS NOT DISTINCT FROM a.total_elapsed_time
+          AND   s.total_execution_count IS NOT DISTINCT FROM a.total_execution_count
+          AND   s.row_count = a.row_count
+          AND   s.max_sample_interval_seconds IS NOT DISTINCT FROM a.max_sample_interval_seconds
+          OFFSET 0
+      )
 ON CONFLICT (server_id, collection_time, database_name) DO UPDATE SET
     total_elapsed_time = EXCLUDED.total_elapsed_time,
     total_execution_count = EXCLUDED.total_execution_count,
@@ -157,21 +188,46 @@ FROM
     /// it is idempotent and exact.
     /// </summary>
     public const string GapFillSql = """
+WITH agg AS
+(
+    SELECT
+        s.server_id,
+        s.collection_time,
+        s.database_name,
+        SUM(s.delta_elapsed_time)::bigint AS total_elapsed_time,
+        SUM(s.delta_execution_count)::bigint AS total_execution_count,
+        COUNT(*) AS row_count,
+        MAX(s.sample_interval_seconds) AS max_sample_interval_seconds
+    FROM collect.procedure_stats AS s
+    WHERE s.server_id = $1::integer
+    AND   s.collection_time < $2::timestamp
+    AND   s.collection_time > $3::timestamp
+    GROUP BY s.server_id, s.collection_time, s.database_name
+)
 INSERT INTO collect.procedure_stats_totals AS t
     (server_id, collection_time, database_name, total_elapsed_time, total_execution_count, row_count, max_sample_interval_seconds)
 SELECT
-    s.server_id,
-    s.collection_time,
-    s.database_name,
-    SUM(s.delta_elapsed_time)::bigint,
-    SUM(s.delta_execution_count)::bigint,
-    COUNT(*),
-    MAX(s.sample_interval_seconds)
-FROM collect.procedure_stats AS s
-WHERE s.server_id = $1::integer
-AND   s.collection_time < $2::timestamp
-AND   s.collection_time > $3::timestamp
-GROUP BY s.server_id, s.collection_time, s.database_name
+    a.server_id,
+    a.collection_time,
+    a.database_name,
+    a.total_elapsed_time,
+    a.total_execution_count,
+    a.row_count,
+    a.max_sample_interval_seconds
+FROM agg AS a
+WHERE NOT EXISTS
+      (
+          SELECT 1
+          FROM collect.procedure_stats_totals AS x
+          WHERE x.server_id = a.server_id
+          AND   x.collection_time = a.collection_time
+          AND   x.database_name IS NOT DISTINCT FROM a.database_name
+          AND   x.total_elapsed_time IS NOT DISTINCT FROM a.total_elapsed_time
+          AND   x.total_execution_count IS NOT DISTINCT FROM a.total_execution_count
+          AND   x.row_count = a.row_count
+          AND   x.max_sample_interval_seconds IS NOT DISTINCT FROM a.max_sample_interval_seconds
+          OFFSET 0
+      )
 ON CONFLICT (server_id, collection_time, database_name) DO UPDATE SET
     total_elapsed_time = EXCLUDED.total_elapsed_time,
     total_execution_count = EXCLUDED.total_execution_count,

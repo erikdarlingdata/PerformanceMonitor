@@ -310,7 +310,7 @@ public sealed class TestMapProducerGuardTests : IDisposable
         Write("tracked.txt", string.Join("\n", new[]
         {
             "Darling/Darling.Tests/RunHeadTests.cs", "Darling/Darling.Tests/WholeTests.cs",
-            "Darling/Darling.Tests/SharedBaselineCacheLiveTests.cs", "Darling/Darling.Tests/PgTargetWaitTests.cs",
+            "Darling/Darling.Tests/PgTargetTempTests.cs", "Darling/Darling.Tests/PgTargetWaitTests.cs",
             "Darling/PerformanceMonitor.Darling.Service/Svc.cs", "Darling/PerformanceMonitor.Darling.Storage/Store.cs",
         }));
         Write("Darling/Darling.Tests/RunHeadTests.cs", """
@@ -329,8 +329,8 @@ public sealed class TestMapProducerGuardTests : IDisposable
                 }
             }
             """);
-        Write("Darling/Darling.Tests/SharedBaselineCacheLiveTests.cs", """
-            public sealed class SharedBaselineCacheLiveTests
+        Write("Darling/Darling.Tests/PgTargetTempTests.cs", """
+            public sealed class PgTargetTempTests
             {
                 public void Reads() { var s = ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "Svc.cs"); }
             }
@@ -344,7 +344,7 @@ public sealed class TestMapProducerGuardTests : IDisposable
         Write("shards/a/shard-darling-0.json", ShardJson("darling", 0,
             ("Ns.RunHeadTests", Array.Empty<string>(), 0.1, 1, 0),
             ("Ns.WholeTests", Array.Empty<string>(), 0.1, 1, 0),
-            ("Ns.SharedBaselineCacheLiveTests", Array.Empty<string>(), 0.1, 1, 0),
+            ("Ns.PgTargetTempTests", Array.Empty<string>(), 0.1, 1, 0),
             ("Ns.PgTargetWaitTests", Array.Empty<string>(), 0.1, 1, 0)));
         Write("shards/b/shard-lite-0.json", ShardJson("lite", 0, ("Ns.BetaTests", Array.Empty<string>(), 0.1, 1, 0)));
         Write("Lite.Tests/BetaTests.cs", "public sealed class BetaTests { public void Runs() { } }\n");
@@ -366,7 +366,7 @@ public sealed class TestMapProducerGuardTests : IDisposable
 
             // A class the replay of the failure corpus showed missing failures keeps the wide pattern (KEEP_DARLING_TREE),
             // or every product project (KEEP_DARLING_PRODUCT); both still carry the file it names.
-            var kept = Of("SharedBaselineCacheLiveTests");
+            var kept = Of("PgTargetTempTests");
             Assert.Contains("Darling/**", kept);
             Assert.Contains("Darling/PerformanceMonitor.Darling.Service/Svc.cs", kept);
             var product = Of("PgTargetWaitTests");

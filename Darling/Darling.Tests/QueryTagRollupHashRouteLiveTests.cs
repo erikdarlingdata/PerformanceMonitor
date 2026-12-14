@@ -59,12 +59,13 @@ public sealed class QueryTagRollupHashRouteLiveTests
     }
 
     /// <summary>
-    /// The shared seed anchored at <see cref="LiveClock.AnchoredEnd"/> (#5608), measures added, tags mapped, hours built, and a table-floor row
-    /// 72 hours back per server (a plain store's gate wants the table's own floor a purge margin below the window).
+    /// The shared seed anchored at <see cref="LiveClock.AnchoredEndNotAfterNow"/> (#5608), measures added, tags mapped, hours built, and a table-floor row
+    /// 72 hours back per server (a plain store's gate wants the table's own floor a purge margin below the window). The anchor is behind the real
+    /// clock as well as the test clock: the store marks a late write by its own clock, and the tool refuses an <c>as_of</c> after the real clock.
     /// </summary>
     private static async Task<Arranged> ArrangeAsync(CancellationToken ct, bool collectionTimeOrder = false, Func<DateTime, string>? preBuildSql = null, bool tailOfNewestTwoHours = false)
     {
-        var (scratch, connection, source, hourNow) = await ComposeStampLiveSupport.ArrangeAsync(ct, build: false, at: LiveClock.AnchoredEnd());
+        var (scratch, connection, source, hourNow) = await ComposeStampLiveSupport.ArrangeAsync(ct, build: false, at: LiveClock.AnchoredEndNotAfterNow());
         await ExecAsync(connection, @"
 UPDATE collect.query_store_interval_wide
 SET avg_logical_io_reads = CASE WHEN query_id % 4 = 0 THEN NULL ELSE ((query_id * 7 + plan_id) % 1000) + 1 END,
@@ -669,7 +670,7 @@ WHERE server_id = 2 AND query_id IN (1, 2) AND collection_time >= TIMESTAMP '{At
     /// The plan of the routed statement, found by what its nodes do: the table arm reaches <c>query_store_hash_hourly</c> only through an
     /// index scan on <c>(hour, server_id)</c>, never a sequential scan of the table. Sequential scans are turned off for the read (the seed
     /// is a few thousand rows, where any plan scans), so the plan shows the paths the statement allows. The seed and the read end at
-    /// <see cref="LiveClock.AnchoredEnd"/>. The wide arm's plan is not asserted: on a small seed the planner's choice between the
+    /// <see cref="LiveClock.AnchoredEndNotAfterNow"/>. The wide arm's plan is not asserted: on a small seed the planner's choice between the
     /// <c>(server_id, first_execution_time)</c> index and the <c>collection_time</c> index varies from run to run (PR notes).
     /// </summary>
     [Fact]
@@ -1081,9 +1082,11 @@ VALUES (TIMESTAMP '{at}', 1, 'dbX', 99, 99, 'Regular', TIMESTAMP '{at}', TIMESTA
             await MakeBacklogAsync(a, stuck, ct);
             var windowStart = a.HourNow.AddHours(-168).AddMinutes(17);
             var starts = Servers.ToDictionary(s => s, _ => windowStart);
+            /* Each role has a password, so the connect works on a store that authenticates by password as well as under trust (#11165). */
+            const string RolePassword = "hash-route-live-pw";
             foreach (var role in roles)
             {
-                await ExecAsync(a.Connection, $"CREATE ROLE {role} LOGIN", ct);
+                await ExecAsync(a.Connection, $"CREATE ROLE {role} LOGIN PASSWORD '{RolePassword}'", ct);
                 await ExecAsync(a.Connection, $"GRANT USAGE ON SCHEMA collect TO {role}", ct);
                 await ExecAsync(a.Connection, $"GRANT SELECT ON ALL TABLES IN SCHEMA collect TO {role}", ct);
             }
@@ -1091,7 +1094,7 @@ VALUES (TIMESTAMP '{at}', 1, 'dbX', 99, 99, 'Regular', TIMESTAMP '{at}', TIMESTA
             (writer, open) = await OpenWriterAsync(a, trackActivities: true, ct);
             foreach (var role in roles)
             {
-                var builder = new NpgsqlConnectionStringBuilder(a.Scratch.ConnectionString) { Username = role, Password = null, Pooling = false };
+                var builder = new NpgsqlConnectionStringBuilder(a.Scratch.ConnectionString) { Username = role, Password = RolePassword, Pooling = false };
                 await using var reader = new NpgsqlConnection(builder.ConnectionString);
                 await reader.OpenAsync(ct);
 

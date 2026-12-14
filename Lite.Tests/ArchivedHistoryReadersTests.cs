@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Threading.Tasks;
 using DuckDB.NET.Data;
+using PerformanceMonitor.Collectors;
 using PerformanceMonitorLite.Analysis;
 using PerformanceMonitorLite.Database;
 using PerformanceMonitorLite.Services;
@@ -184,5 +185,27 @@ public sealed class ArchivedHistoryReadersTests : IDisposable
         Assert.True(runs.ServerHasAnyLogRow);
         Assert.DoesNotContain("database_states", runs.LoggedCollectors);
         Assert.False(runs.NeverRan("database_states"));
+    }
+
+    /// <summary>
+    /// #10366: the cycle that dropped the tempdb auto-grows is a <c>collection_log</c> row, and the 512 MB reset moves every
+    /// such row to Parquet. The count must still read it, as the trace rows beside it do through their archive view. A read of
+    /// the hot table alone answers 0 here.
+    /// </summary>
+    [Fact]
+    public async Task TempDbAutoGrowsDropped_ReadsTheArchivedCycleNotes()
+    {
+        var now = DateTime.UtcNow;
+        var note = CollectorMeasurementNote.Render(new[]
+        {
+            new CollectorMeasurement(DefaultTraceEventsCollector.SubSecondTempDbAutoGrowsDroppedMeasurement, 10),
+        });
+        var dataService = await WriteThenResetAsync("collection_log", _ => ExecAsync(
+            "INSERT INTO collection_log (log_id, server_id, server_name, collector_name, collection_time, status, error_message) VALUES "
+            + $"(1, {ServerId}, 'ARCHIVED-HISTORY', '{DefaultTraceEventsCollector.Instance.Name}', TIMESTAMP '{now.AddHours(-1):yyyy-MM-dd HH:mm:ss}', 'SUCCESS', '{note}')"));
+
+        var dropped = await dataService.GetTempDbAutoGrowsDroppedAsync(ServerId, hoursBack: 4);
+
+        Assert.Equal(10, dropped);
     }
 }

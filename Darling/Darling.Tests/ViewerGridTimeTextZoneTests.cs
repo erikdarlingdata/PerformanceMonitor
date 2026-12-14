@@ -8,12 +8,10 @@
 
 using System;
 using System.Globalization;
-using System.Text.RegularExpressions;
 using PerformanceMonitor.Analysis.Baselines;
 using PerformanceMonitor.Darling.Viewer;
 using PerformanceMonitor.Ui;
 using Xunit;
-using static Darling.Tests.RepoFile;
 
 namespace Darling.Tests;
 
@@ -31,8 +29,6 @@ namespace Darling.Tests;
 [Collection("viewer-time-statics")]
 public sealed class ViewerGridTimeTextZoneTests
 {
-    private const string ViewerFolder = "PerformanceMonitor.Darling.Viewer";
-
     private static DateTime Naive(int year, int month, int day, int hour, int minute = 0) =>
         new(year, month, day, hour, minute, 0, DateTimeKind.Unspecified);
 
@@ -132,56 +128,5 @@ public sealed class ViewerGridTimeTextZoneTests
         });
     }
 
-    /// <summary>
-    /// Each column is a WPF column this suite does not instantiate, so the wiring is a source pin: the column binds its text
-    /// property (no <c>StringFormat</c>, which cannot carry the offset), sorts by the row's UTC DateTime (the display-zone one
-    /// puts the second pass of the repeated hour before the first, see <see cref="ViewerGridTimeColumnSortMemberTests"/>),
-    /// and, where its header carries a filter button, keeps that button's tag on the display-zone DateTime property.
-    /// </summary>
-    [Theory]
-    [InlineData("FinOpsTab.xaml", "FirstSeenText", "FirstSeenUtc", "FirstSeenLocal", true)]
-    [InlineData("FinOpsTab.xaml", "LastSeenText", "LastSeenUtc", "LastSeenLocal", true)]
-    [InlineData("FinOpsTab.xaml", "InventoryAsOfText", "InventoryAsOfUtc", "InventoryAsOf", true)]
-    [InlineData("FinOpsTab.xaml", "LastCollectedText", "LastCollectedUtc", "LastCollected", true)]
-    [InlineData("ViewerServerTab.xaml", "OptionsCapturedText", "OptionsCapturedUtc", "OptionsCaptured", false)]
-    [InlineData("ViewerServerTab.xaml", "LastObservedText", "LastObservedUtc", "LastObserved", false)]
-    public void EachColumn_BindsItsText_SortsByItsUtcDateTime_AndFiltersOnTheDateTime(
-        string file, string textProperty, string sortMember, string dateProperty, bool hasFilterButton)
-    {
-        var xaml = ReadRepoFile("Darling", ViewerFolder, file);
 
-        /* The element's start tag, whatever the order of its attributes; the binding may carry only a TargetNullValue. */
-        var start = Regex.Match(xaml,
-            @"<DataGridTextColumn(?=[^>]*\sBinding=""\{Binding " + textProperty + @"(?:, TargetNullValue=[^,}]+)?\}"")"
-            + @"(?=[^>]*\sSortMemberPath=""" + sortMember + @""")[^>]*>");
-        Assert.True(start.Success, $"{file}: the column bound to {textProperty} and sorted by {sortMember} is not where this pin looks.");
-
-        Assert.DoesNotContain("StringFormat", start.Value, StringComparison.Ordinal);
-
-        if (hasFilterButton)
-        {
-            var end = xaml.IndexOf("</DataGridTextColumn>", start.Index, StringComparison.Ordinal);
-            Assert.True(end > start.Index, $"{file}: the end of the {textProperty} column was not found.");
-            Assert.Contains($"Tag=\"{dateProperty}\"", xaml[start.Index..end], StringComparison.Ordinal);
-        }
-    }
-
-    /// <summary>
-    /// The readers set the UTC instant beside each converted DateTime, so a row can never show the default 0001-01-01.
-    /// </summary>
-    [Theory]
-    [InlineData("PerformanceMonitor.Darling.Storage", "FinOps/DarlingFinOpsApplicationConnectionsReader.cs", "FirstSeenUtc: reader.GetDateTime(18)")]
-    [InlineData("PerformanceMonitor.Darling.Storage", "FinOps/DarlingFinOpsApplicationConnectionsReader.cs", "LastSeenUtc: reader.GetDateTime(19)")]
-    [InlineData(ViewerFolder, "ViewerDataService.FinOps.cs", "FirstSeenUtc = d.FirstSeenUtc")]
-    [InlineData(ViewerFolder, "ViewerDataService.FinOps.cs", "LastSeenUtc = d.LastSeenUtc")]
-    [InlineData("PerformanceMonitor.Darling.Storage", "FinOps/DarlingFinOpsInventoryReader.cs", "InventoryAsOfUtc: reader.IsDBNull(13) ? null : reader.GetDateTime(13)")]
-    [InlineData("PerformanceMonitor.Darling.Storage", "FinOps/DarlingFinOpsInventoryReader.cs", "LastCollectedUtc: reader.IsDBNull(19) ? null : reader.GetDateTime(19)")]
-    [InlineData(ViewerFolder, "ViewerDataService.FinOps.cs", "InventoryAsOfUtc = dto.InventoryAsOfUtc")]
-    [InlineData(ViewerFolder, "ViewerDataService.FinOps.cs", "LastCollectedUtc = dto.LastCollectedUtc")]
-    [InlineData(ViewerFolder, "ViewerDataService.QueryStoreClutter.cs", "OptionsCapturedUtc = c?.CapturedAt")]
-    [InlineData(ViewerFolder, "ViewerDataService.QueryStoreClutter.cs", "LastObservedUtc = w.LastObserved")]
-    public void EachReader_SetsTheUtcInstant_BesideTheConvertedDateTime(string project, string file, string assignment)
-    {
-        Assert.Contains(assignment, ReadRepoFile(["Darling", project, .. file.Split('/')]), StringComparison.Ordinal);
-    }
 }

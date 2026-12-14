@@ -41,7 +41,6 @@ public sealed class SystemTrayService : IDisposable
     private readonly Action _restoreWindow;
     private readonly Func<bool> _minimizeToTrayEnabled;
     private bool _disposed;
-    private TextBlock? _tooltipText;
 
     /// <param name="mainWindow">The window whose minimize is intercepted and hidden to the tray.</param>
     /// <param name="restoreWindow">
@@ -57,6 +56,9 @@ public sealed class SystemTrayService : IDisposable
         _minimizeToTrayEnabled = minimizeToTrayEnabled ?? throw new ArgumentNullException(nameof(minimizeToTrayEnabled));
         ThemeManager.ThemeChanged += OnThemeChanged;
     }
+
+    /// <summary>The tray icon this service built, for tests that read what the shell is given. Null before <see cref="Initialize"/>.</summary>
+    internal TaskbarIcon? TrayIcon => _trayIcon;
 
     /// <summary>
     /// Initializes the system tray icon with its context menu. Safe to call again: it disposes the old icon and
@@ -92,7 +94,7 @@ public sealed class SystemTrayService : IDisposable
     }
 
     /// <summary>
-    /// Styles the tray icon's tooltip and context menu for the current theme, on the icon that already exists. A theme
+    /// Gives the tray icon its tip and builds its context menu for the current theme, on the icon that already exists. A theme
     /// change runs this in place of rebuilding the icon: disposing the icon leaves a toast on screen open, with its close
     /// timer stopped and no icon that can close it, and the next toast opens over it (#8475). The toast itself follows the
     /// theme through <see cref="WindowlessThemeFollower"/>.
@@ -104,34 +106,13 @@ public sealed class SystemTrayService : IDisposable
             return;
         }
 
-        bool hasLightBackground = ThemeManager.HasLightBackground;
-
-        /* Custom tooltip styled to match current theme.
-           Note: Hardcodet TrayToolTip can rarely trigger a race condition in Popup.CreateWindow
-           that throws "The root Visual of a VisualTarget cannot have a parent." (issue #422).
-           App.xaml.cs's IsTrayToolTipCrash suppresses it: e.Handled on the Dispatcher path (keeps the
-           app alive) + log-only on the AppDomain path -- matching Lite's proven handling of #422. */
-        _tooltipText = new TextBlock
-        {
-            Text = TooltipText,
-            Foreground = new SolidColorBrush(hasLightBackground
-                ? (Color)ColorConverter.ConvertFromString("#1A1D23")
-                : (Color)ColorConverter.ConvertFromString("#E4E6EB")),
-            FontSize = 12
-        };
-        _trayIcon.TrayToolTip = new Border
-        {
-            Background = new SolidColorBrush(hasLightBackground
-                ? (Color)ColorConverter.ConvertFromString("#FFFFFF")
-                : (Color)ColorConverter.ConvertFromString("#22252b")),
-            BorderBrush = new SolidColorBrush(hasLightBackground
-                ? (Color)ColorConverter.ConvertFromString("#DEE2E6")
-                : (Color)ColorConverter.ConvertFromString("#33363e")),
-            BorderThickness = new Thickness(1),
-            Padding = new Thickness(10, 8, 10, 8),
-            CornerRadius = new CornerRadius(4),
-            Child = _tooltipText
-        };
+        /* #9992: the icon's tip is the standard one the shell draws, and ToolTipText is all of it. The tray library registers
+           the icon as NOTIFYICON_VERSION_4, where the shell hides the standard tip unless NIF_SHOWTIP rides on every
+           Shell_NotifyIcon call, and the library sends that flag only while TrayToolTip is null. With the tip hidden,
+           Windows 11 leaves the icon's notification-area button without a name for a screen reader to announce or UI
+           Automation to find it by. With the flag on, a styled TrayToolTip popup would open beside the shell's own tip.
+           So the icon has no TrayToolTip. */
+        _trayIcon.ToolTipText = TooltipText;
 
         /* Build context menu — Show Window / Exit. The viewer has no in-process collection to pause. */
         var contextMenu = new ContextMenu();

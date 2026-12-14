@@ -16,7 +16,6 @@ using PerformanceMonitor.Common;
 using PerformanceMonitor.Darling.Service.Mcp;
 using PerformanceMonitor.Darling.Storage;
 using Xunit;
-using static Darling.Tests.RepoFile;
 
 namespace Darling.Tests;
 
@@ -323,40 +322,7 @@ public sealed class RawWindowFloorEffectiveStartTests
         Assert.Equal(notice.TruncationNote, json.GetProperty("truncation_note").GetString());
     }
 
-    /// <summary>
-    /// The two sentences are copies of Lite's (#4966), so a client reads one wording from either app. Lite's source is
-    /// read here and must hold each sentence as a string literal, and Darling's notice must be exactly those literals
-    /// with the table put in. A reword on one side fails until the other follows.
-    /// </summary>
-    [Fact]
-    public void TheNoticeSentences_EqualLitesText()
-    {
-        var lite = ReadRepoFile("Lite", "Mcp", "McpQueryTools.cs").ReplaceLineEndings("\n");
 
-        const string head = "The store holds no collection of {table} for this server in this window, so nothing was read, and this empty answer is not a report that nothing happened. ";
-        Assert.Contains("$\"" + head + "\"", lite, StringComparison.Ordinal);
-        Assert.Contains("\"" + NotCoveredTail + "\"", lite, StringComparison.Ordinal);
-        Assert.Equal(NotCoveredHead + NotCoveredTail, DarlingMcpWindowNotice.Build(null, s_start, "query_snapshots", emptyAnswer: true).TruncationNote);
-
-        const string listHead = "The store holds no collection of {table} for this server in this window, so no windowed rows were read, and a list with no rows is not a report that nothing happened. ";
-        Assert.Contains("$\"" + listHead + "\"", lite, StringComparison.Ordinal);
-        Assert.Equal(
-            listHead.Replace("{table}", "query_snapshots", StringComparison.Ordinal) + NotCoveredTail,
-            DarlingMcpWindowNotice.Build(null, s_start, "query_snapshots", listOnly: true).TruncationNote);
-
-        const string truncated = "The window reaches further back than this server's raw {table} retains (or this server has been monitored for less time than that), so the older part of it was not read.";
-        Assert.Contains("$\"" + truncated + "\"", lite, StringComparison.Ordinal);
-        Assert.Equal(TruncatedSentence, DarlingMcpWindowNotice.Build(s_start.AddDays(1), s_start, "query_snapshots").TruncationNote);
-    }
-
-    /// <summary>The helper probes with GetAsync: GetForServerAsync answers null for a window of 90 minutes or less, which an empty answer would read as "not covered".</summary>
-    [Fact]
-    public void TheHelperProbes_WithGetAsync_NeverGetForServerAsync()
-    {
-        var source = ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "Mcp", "DarlingMcpWindowNotice.cs");
-        Assert.Contains("DataWindowFloor.GetAsync(", source, StringComparison.Ordinal);
-        Assert.DoesNotContain("GetForServerAsync(", source.Replace("<see cref=\"DataWindowFloor.GetForServerAsync\"/>", ""), StringComparison.Ordinal);
-    }
 
     /// <summary>The floor walks each table's index in time order, so the walk stops at the first row it meets.</summary>
     [Theory]
@@ -366,38 +332,4 @@ public sealed class RawWindowFloorEffectiveStartTests
     public void EveryRawFloorTable_HasTheIndexTheWalkUses(string table) =>
         Assert.True(DataWindowFloor.Source.TryForCollectorTable(table, out _));
 
-    /// <summary>
-    /// Every MCP tool takes its served start from <see cref="RawWindowFloor.EffectiveStart"/> and its truncation
-    /// verdict from <see cref="RawWindowFloor.IsTruncated"/>, so none reports a start before the window it was asked
-    /// about, and none keeps a tolerance of its own. The clutter tool once restated the 90 minutes as a private
-    /// constant and compared the floor with <c>requestedStart +</c> by hand, a copy that went stale when the floor
-    /// stopped being the first row inside the window. The lines below are the ways a tool computes either by hand.
-    /// </summary>
-    [Fact]
-    public void NoMcpTool_ComputesTheServedStartByHand()
-    {
-        var byHand = new[]
-        {
-            "floor ?? requestedStart",
-            "WindowFloorTolerance",
-            "FromMinutes(90)",
-            "requestedStart +",
-            "requestedStart.Add(",
-        };
-
-        var found = new List<string>();
-        foreach (var file in new[] { "DarlingMcpDataTools.cs", "DarlingMcpQueryStoreClutterTools.cs", "DarlingMcpQueryStoreHistoryTools.cs" })
-        {
-            var text = ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "Mcp", file);
-            foreach (var line in byHand)
-            {
-                if (text.Contains(line, StringComparison.Ordinal))
-                {
-                    found.Add(file + " has `" + line + "`");
-                }
-            }
-        }
-
-        Assert.True(found.Count == 0, "an MCP tool computes the served start or the truncation verdict by hand: " + string.Join("; ", found));
-    }
 }

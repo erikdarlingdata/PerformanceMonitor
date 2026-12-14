@@ -9,6 +9,7 @@
 using System;
 using System.IO;
 using System.Linq;
+using System.Threading;
 using System.Threading.Tasks;
 using DuckDB.NET.Data;
 using PerformanceMonitorLite.Database;
@@ -55,6 +56,40 @@ public class DataImportService
     public static bool ValidateSourceFolder(string folderPath)
     {
         return File.Exists(Path.Combine(folderPath, "monitor.duckdb"));
+    }
+
+    /// <summary>
+    /// What a flush reads from <paramref name="table"/> of the old store (#9241). A store at schema 85 or later keeps the query
+    /// text of a diverted table once in a text table and leaves the row's own text NULL, so the flush reads the <c>vh_</c> view,
+    /// which resolves the text and leaves the digest columns out: the Parquet file then has the text on every row and the shape
+    /// of a file written before the change. A store older than that has no view and no digest column, and is read as the table.
+    /// A store that has its digest column but no view (a view build that failed and is retried at the next start) is read as the
+    /// table without the digest column, which is every row's inline text and nothing the file must not carry.
+    /// </summary>
+    internal static string SelectForFlush(DuckDBConnection connection, string table)
+    {
+        var digests = LiteTextDimensions.For(table).Select(d => d.DigestColumn).Distinct().ToList();
+        if (digests.Count == 0)
+        {
+            return $"SELECT * FROM {table}";
+        }
+
+        using var probe = connection.CreateCommand();
+        probe.CommandText = $@"
+SELECT
+    (SELECT count(*) FROM information_schema.tables WHERE table_schema = 'main' AND table_type = 'VIEW' AND table_name = '{LiteTextDimensions.ViewName(table)}'),
+    (SELECT count(*) FROM information_schema.columns WHERE table_schema = 'main' AND table_name = '{table}' AND column_name IN ({string.Join(", ", digests.Select(c => $"'{c}'"))}))";
+        using var reader = probe.ExecuteReader();
+        reader.Read();
+        var hasView = Convert.ToInt64(reader.GetValue(0)) > 0;
+        var digestColumns = Convert.ToInt64(reader.GetValue(1));
+
+        if (hasView)
+        {
+            return $"SELECT * FROM {LiteTextDimensions.ViewName(table)}";
+        }
+
+        return digestColumns == 0 ? $"SELECT * FROM {table}" : $"SELECT * EXCLUDE ({string.Join(", ", digests)}) FROM {table}";
     }
 
     /// <summary>
@@ -121,7 +156,7 @@ public class DataImportService
                        in a Windows path — so escape it for the SQL literal the way every sibling COPY does
                        (ArchiveService, ParquetCompaction), instead of interpolating it raw. */
                     using var exportCmd = connection.CreateCommand();
-                    exportCmd.CommandText = $"COPY (SELECT * FROM {table}) TO '{DuckDbInitializer.EscapeSqlPath(parquetPath)}' ({ParquetCompaction.ArchiveCopyOptions})";
+                    exportCmd.CommandText = $"COPY ({SelectForFlush(connection, table)}) TO '{DuckDbInitializer.EscapeSqlPath(parquetPath)}' ({ParquetCompaction.ArchiveCopyOptions})";
                     exportCmd.ExecuteNonQuery();
 
                     tablesFlushed++;
@@ -253,6 +288,21 @@ public class DataImportService
 
             /* Step 3: Refresh archive views */
             await RefreshViewsAsync();
+
+            /* Step 4 (#9994): derived newest-row files for the imported query_store_stats files. Best effort: a source
+               without its file is read whole, so a failure here costs the compare read time and nothing else. */
+            try
+            {
+                var derived = await QueryStoreDerivedFiles.ReconcileAsync(_currentArchivePath, logger: null, CancellationToken.None);
+                if (derived.Built > 0 || derived.Swept > 0 || derived.Failed > 0)
+                {
+                    AppLogger.Info("DataImport", $"Query Store derived files: built {derived.Built}, removed {derived.Swept}, failed {derived.Failed}");
+                }
+            }
+            catch (Exception ex)
+            {
+                AppLogger.Warn("DataImport", $"Query Store derived files could not be built after the import: {ex.Message}");
+            }
 
             if (failure != DataImportOpenFailure.None)
             {

@@ -236,6 +236,9 @@ function definitionToModel(def, name, description, enabled) {
     expired: false,
     metric: { ...descToComposedPanel(metricJson), shape: "scalar", groupBy: [], hours: null },
     windowHours: typeof metricJson.hours === "number" ? metricJson.hours : DEFAULT_WINDOW_HOURS,
+    /* #10165: the editor has no control for metric.labelBy, so a rule that carries one keeps it through an edit (see modelToDefinition). */
+    labelBy: typeof metricJson.labelBy === "string" ? metricJson.labelBy : "",
+    labelByMeasure: metricJson.measure || "",
     op: normalizeOp(pred.op),
     warn: pred.warnThreshold != null ? String(pred.warnThreshold) : "",
     critical: pred.criticalThreshold != null ? String(pred.criticalThreshold) : "",
@@ -258,6 +261,11 @@ function definitionToModel(def, name, description, enabled) {
 function modelToDefinition(model) {
   const metric = metricSpecFromDesc(composedPanelToDesc(model.metric));
   metric.hours = model.windowHours;
+  /* #10165: kept only while it still means something. A different measure may lack the dimension and an aggregate other than max or
+     min refuses it, and this editor offers no way to clear it, so a change of either drops it. */
+  if (model.labelBy && metric.measure === model.labelByMeasure && (metric.aggregate === "max" || metric.aggregate === "min")) {
+    metric.labelBy = model.labelBy;
+  }
 
   let predicate;
   if (isRangeOp(model.op)) {

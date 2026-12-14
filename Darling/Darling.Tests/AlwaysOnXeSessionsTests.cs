@@ -43,7 +43,6 @@ public sealed class AlwaysOnXeSessionsTests : IAsyncDisposable
     [Theory]
     [InlineData(AlwaysOnXeSessionKind.Deadlock)]
     [InlineData(AlwaysOnXeSessionKind.BlockedProcess)]
-    [InlineData(AlwaysOnXeSessionKind.Attention)]
     public void TheSharedSessionStartsWithTheDatabase_AndThisInstallsOwnFallbackSessionDoesNot(AlwaysOnXeSessionKind kind)
     {
         var shared = AlwaysOnXeSessions.BuildAzureCreateSql(kind, AlwaysOnXeSessions.SharedNameFor(kind));
@@ -525,7 +524,7 @@ public sealed class AlwaysOnXeSessionsTests : IAsyncDisposable
 
     /* ── #5640 review round 1: H2 (a denied create is PERMISSIONS), L4 (definition probe), L5 (collector gate), L6 (Azure retry) ── */
 
-    private static bool IsAttentionStatement(string s) => s.Contains(AlwaysOnXeSessions.AttentionXeSessionName, StringComparison.Ordinal);
+    private static bool IsAttentionStatement(string s) => s.Contains(Own(AlwaysOnXeSessionKind.Attention), StringComparison.Ordinal);
 
     [Fact]
     public async Task H2_ACreateDeniedInEveryDatabase_LeavesAPermissionFault_ThatTheWorkerKeepsForTheRun()
@@ -661,6 +660,159 @@ public sealed class AlwaysOnXeSessionsTests : IAsyncDisposable
         await DarlingWorker.EnsureAlwaysOnXeSessionsAsync(rig.State, rig.Runner, DateTime.UtcNow.AddHours(2), NullLogger.Instance, CancellationToken.None);
         Assert.Null(DarlingWorker.CaptureEnsureFaultFor("deadlocks", rig.State));
         Assert.Null(DarlingWorker.CaptureEnsureFaultFor("blocked_process_report", rig.State));
+    }
+
+    /* ── #11242: a database the ensure could not OPEN says nothing about its sessions ── */
+
+    private static readonly Exception FirewallRefusal = LongQueryTraceReadOnlyIntentTests.SqlExceptionFactory.Create(
+        40615, 20, "Cannot open the server requested by the login. Client with this IP address is not allowed to access the server.");
+
+    [Fact]
+    public async Task Azure_EveryDatabaseRefusingTheOpen_RecordsNoFault_AndAsksAgainInFiveMinutes_NotTheHour()
+    {
+        var rig = BuildRig();
+        rig.Runner.XeEnsureOverrideForTests = null;
+        rig.Runner.AlwaysOnXeDatabaseForTests = (_, _, _) => throw FirewallRefusal;
+        var now = DateTime.UtcNow;
+
+        await DarlingWorker.EnsureAlwaysOnXeSessionsAsync(rig.State, rig.Runner, now, NullLogger.Instance, CancellationToken.None);
+
+        Assert.Null(DarlingWorker.CaptureEnsureFaultFor("deadlocks", rig.State));
+        Assert.Null(DarlingWorker.CaptureEnsureFaultFor("blocked_process_report", rig.State));
+        Assert.True(rig.State.CaptureEnsure.IsTransientFor("deadlocks"));
+        Assert.True(rig.State.CaptureEnsure.IsTransientFor("blocked_process_report"));
+        Assert.True(rig.State.CaptureEnsure.IsTransientFor("attention"));
+        Assert.False(AlwaysOnXeSessions.EnsureIsDue(rig.State.XeSessionsEnsuredAtUtc, now.AddMinutes(4)));
+        Assert.True(AlwaysOnXeSessions.EnsureIsDue(rig.State.XeSessionsEnsuredAtUtc, now.Add(DarlingXeSessions.TransientRetryInterval)));
+    }
+
+    /* #11261: a login with no user in the database fails the open the same way for as long as the service runs. Error 4060 is also what
+       a failover or a serverless resume raises, so the count of failures in a row tells the two apart and the error number does not. */
+    private static readonly Exception LoginHasNoUser = LongQueryTraceReadOnlyIntentTests.SqlExceptionFactory.Create(
+        4060, 11, "Cannot open database requested by the login. The login failed.");
+
+    [Fact]
+    public async Task Azure_ADatabaseThatNeverOpens_IsTransientTwice_ThenRecordsTheFault_AndReturnsToTheHourlyEnsure_AndASuccessfulOpenResetsTheCount()
+    {
+        var rig = BuildRig();
+        rig.Runner.XeEnsureOverrideForTests = null;
+        var reachable = rig.Runner.AlwaysOnXeDatabaseForTests!;
+        rig.Runner.AlwaysOnXeDatabaseForTests = (_, _, _) => throw LoginHasNoUser;
+        var t0 = DateTime.UtcNow;
+
+        /* Failures 1 and 2: transient, no fault, asked again in five minutes. */
+        for (var failure = 1; failure < DarlingXeSessions.MaxTransientOpenFailures; failure++)
+        {
+            var at = t0.AddMinutes(5 * (failure - 1));
+            await DarlingWorker.EnsureAlwaysOnXeSessionsAsync(rig.State, rig.Runner, at, NullLogger.Instance, CancellationToken.None);
+
+            Assert.Null(DarlingWorker.CaptureEnsureFaultFor("deadlocks", rig.State));
+            Assert.Null(DarlingWorker.CaptureEnsureFaultFor("blocked_process_report", rig.State));
+            Assert.True(rig.State.CaptureEnsure.IsTransientFor("deadlocks"));
+            Assert.True(rig.State.CaptureEnsure.IsTransientFor("attention"));
+            Assert.False(AlwaysOnXeSessions.EnsureIsDue(rig.State.XeSessionsEnsuredAtUtc, at.AddMinutes(4)));
+            Assert.True(AlwaysOnXeSessions.EnsureIsDue(rig.State.XeSessionsEnsuredAtUtc, at.Add(DarlingXeSessions.TransientRetryInterval)));
+        }
+
+        /* Failure 3: the fault is recorded, the outcome is not transient, and the next ensure is due in an hour. */
+        var third = t0.AddMinutes(10);
+        await DarlingWorker.EnsureAlwaysOnXeSessionsAsync(rig.State, rig.Runner, third, NullLogger.Instance, CancellationToken.None);
+
+        var fault = DarlingWorker.CaptureEnsureFaultFor("deadlocks", rig.State);
+        Assert.NotNull(fault);
+        Assert.False(fault!.IsPermission);
+        Assert.Contains("Cannot open database", fault.Message, StringComparison.Ordinal);
+        Assert.NotNull(DarlingWorker.CaptureEnsureFaultFor("blocked_process_report", rig.State));
+        Assert.False(rig.State.CaptureEnsure.TransientFailure);
+        Assert.False(AlwaysOnXeSessions.EnsureIsDue(rig.State.XeSessionsEnsuredAtUtc, third.Add(DarlingXeSessions.TransientRetryInterval)));
+        Assert.False(AlwaysOnXeSessions.EnsureIsDue(rig.State.XeSessionsEnsuredAtUtc, third.AddMinutes(59)));
+        Assert.True(AlwaysOnXeSessions.EnsureIsDue(rig.State.XeSessionsEnsuredAtUtc, third.AddMinutes(60)));
+
+        /* A successful open clears the fault and the count: the next two failures are transient again, and the third records. */
+        rig.Runner.AlwaysOnXeDatabaseForTests = reachable;
+        var healed = third.AddMinutes(60);
+        await DarlingWorker.EnsureAlwaysOnXeSessionsAsync(rig.State, rig.Runner, healed, NullLogger.Instance, CancellationToken.None);
+        Assert.Null(DarlingWorker.CaptureEnsureFaultFor("deadlocks", rig.State));
+
+        rig.Runner.AlwaysOnXeDatabaseForTests = (_, _, _) => throw LoginHasNoUser;
+        for (var failure = 1; failure <= DarlingXeSessions.MaxTransientOpenFailures; failure++)
+        {
+            await DarlingWorker.EnsureAlwaysOnXeSessionsAsync(
+                rig.State, rig.Runner, healed.AddHours(1).AddMinutes(5 * failure), NullLogger.Instance, CancellationToken.None);
+
+            var recorded = failure == DarlingXeSessions.MaxTransientOpenFailures;
+            Assert.Equal(recorded, DarlingWorker.CaptureEnsureFaultFor("deadlocks", rig.State) is not null);
+            Assert.Equal(!recorded, rig.State.CaptureEnsure.IsTransientFor("deadlocks"));
+        }
+    }
+
+    [Fact]
+    public async Task Azure_AnOpenRefusal_KeepsTheFaultAnEarlierEnsureFound_AndAnOpenThatWorksAgainReplacesIt()
+    {
+        var rig = BuildRig();
+        rig.Runner.XeEnsureOverrideForTests = null;
+        rig.Alpha.CreateFailure = new InvalidOperationException("The create was refused.");
+        rig.Beta.CreateFailure = rig.Alpha.CreateFailure;
+        var now = DateTime.UtcNow;
+        await DarlingWorker.EnsureAlwaysOnXeSessionsAsync(rig.State, rig.Runner, now, NullLogger.Instance, CancellationToken.None);
+        Assert.NotNull(DarlingWorker.CaptureEnsureFaultFor("deadlocks", rig.State));
+
+        var reachable = rig.Runner.AlwaysOnXeDatabaseForTests!;
+        rig.Runner.AlwaysOnXeDatabaseForTests = (_, _, _) => throw FirewallRefusal;
+        await DarlingWorker.EnsureAlwaysOnXeSessionsAsync(rig.State, rig.Runner, now.AddHours(2), NullLogger.Instance, CancellationToken.None);
+        Assert.Contains("The create was refused.", DarlingWorker.CaptureEnsureFaultFor("deadlocks", rig.State)!.Message, StringComparison.Ordinal);
+
+        rig.Runner.AlwaysOnXeDatabaseForTests = reachable;
+        rig.Alpha.CreateFailure = null;
+        rig.Beta.CreateFailure = null;
+        await DarlingWorker.EnsureAlwaysOnXeSessionsAsync(rig.State, rig.Runner, now.AddHours(2).AddMinutes(5), NullLogger.Instance, CancellationToken.None);
+        Assert.Null(DarlingWorker.CaptureEnsureFaultFor("deadlocks", rig.State));
+        Assert.False(rig.State.CaptureEnsure.IsTransientFor("deadlocks"));
+    }
+
+    [Fact]
+    public async Task Azure_ACreateRefusedAfterTheOpen_StillRecordsSessionMissing_AndIsNotTransient()
+    {
+        var rig = BuildRig();
+        rig.Runner.XeEnsureOverrideForTests = null;
+        rig.Alpha.CreateFailure = new InvalidOperationException("The create was refused.");
+        rig.Beta.CreateFailure = rig.Alpha.CreateFailure;
+        var now = DateTime.UtcNow;
+
+        await DarlingWorker.EnsureAlwaysOnXeSessionsAsync(rig.State, rig.Runner, now, NullLogger.Instance, CancellationToken.None);
+
+        var deadlock = DarlingWorker.CaptureEnsureFaultFor("deadlocks", rig.State);
+        Assert.NotNull(deadlock);
+        Assert.False(deadlock!.IsPermission);
+        Assert.NotNull(DarlingWorker.CaptureEnsureFaultFor("blocked_process_report", rig.State));
+        Assert.False(rig.State.CaptureEnsure.IsTransientFor("deadlocks"));
+        Assert.True(AlwaysOnXeSessions.EnsureIsDue(rig.State.XeSessionsEnsuredAtUtc, now.AddMinutes(60)));
+        Assert.False(AlwaysOnXeSessions.EnsureIsDue(rig.State.XeSessionsEnsuredAtUtc, now.AddMinutes(59)));
+    }
+
+    [Fact]
+    public async Task Azure_OneDatabaseRefusingTheOpen_LeavesTheReachedDatabasesResultsStanding()
+    {
+        var rig = BuildRig();
+        rig.Runner.XeEnsureOverrideForTests = null;
+        rig.Runner.AzureDatabaseListOverrideForTests = (_, _) => Task.FromResult(new List<string> { "master", "alpha", "beta", "gamma" });
+        rig.Runner.AlwaysOnXeDatabaseForTests = (_, database, _) =>
+            string.Equals(database, "gamma", StringComparison.OrdinalIgnoreCase)
+                ? throw FirewallRefusal
+                : Task.FromResult<IAlwaysOnXeDatabase>(string.Equals(database, "alpha", StringComparison.OrdinalIgnoreCase) ? rig.Alpha : rig.Beta);
+        rig.Beta.CreateFailure = new InvalidOperationException("The create was refused.");
+        var outcome = new DarlingXeSessions.CaptureEnsureOutcome();
+
+        await DarlingXeSessions.EnsureAllAsync(rig.Runtime, rig.Runner, NullLogger.Instance, CancellationToken.None, outcome: outcome);
+
+        /* alpha was ensured, beta's refusal is a partial note on the reached databases, and the unreached gamma is in neither. */
+        Assert.True(rig.Alpha.Started[AlwaysOnXeSessions.SharedNameFor(AlwaysOnXeSessionKind.Deadlock)]);
+        Assert.NotNull(outcome.DeadlockPartialNote);
+        Assert.Contains("beta", outcome.DeadlockPartialNote, StringComparison.Ordinal);
+        Assert.DoesNotContain("gamma", outcome.DeadlockPartialNote, StringComparison.Ordinal);
+        Assert.Null(outcome.Deadlock);
+        Assert.True(outcome.DeadlockTransient);
+        Assert.True(outcome.BlockedProcessTransient);
     }
 
     [Fact]
@@ -844,7 +996,7 @@ public sealed class AlwaysOnXeSessionsTests : IAsyncDisposable
         Assert.DoesNotContain("sqlserver.sql_text", creates[1], StringComparison.Ordinal);
         Assert.Contains("sqlserver.client_hostname", creates[1], StringComparison.Ordinal);
         Assert.Contains(logger.Lines, l => l.Contains("without statement text", StringComparison.Ordinal));
-        Assert.True(rig.Alpha.Started[AlwaysOnXeSessions.SharedNameFor(AlwaysOnXeSessionKind.Attention)]);
+        Assert.True(rig.Alpha.Started[Own(AlwaysOnXeSessionKind.Attention)]);
     }
 
     /// <summary>
@@ -916,13 +1068,75 @@ public sealed class AlwaysOnXeSessionsTests : IAsyncDisposable
         Assert.Contains(") = 5", sql, StringComparison.Ordinal);
         Assert.Contains("ELSE 2", sql, StringComparison.Ordinal);
         Assert.Equal(2, AlwaysOnXeSessions.AttentionDefinitionMismatch);
-        Assert.Equal("DROP EVENT SESSION [PerformanceMonitor_Attention] ON SERVER;", AlwaysOnXeSessions.BuildAttentionServerDropSql());
+        Assert.Equal("DROP EVENT SESSION [PerformanceMonitor_Darling_0a1b2c3d_Attention] ON SERVER;", AlwaysOnXeSessions.BuildAttentionServerDropSql("PerformanceMonitor_Darling_0a1b2c3d_Attention"));
 
         /* Azure: the database-scoped catalog, sql_text allowed and not required, so a session created without it still matches. */
         var azure = AlwaysOnXeSessions.BuildAzureCatalogProbeSql(AlwaysOnXeSessionKind.Attention, "PerformanceMonitorDarling");
         Assert.Contains("sys.database_event_session_actions", azure, StringComparison.Ordinal);
         Assert.Contains(") = 4", azure, StringComparison.Ordinal);
         Assert.Contains("ELSE 1", azure, StringComparison.Ordinal);
+    }
+
+    /* #9675: another entry on the instance is still creating the session, so the first (dirty) probe reads its half-written definition as
+       another one. The ensure acts on the committed re-read, and the drop that would remove the other entry's session never runs. */
+    [Fact]
+    public async Task AMismatchTheFirstProbeReads_IsReadAgainCommitted_AndTheSecondAnswerIsTheOneActedOn()
+    {
+        var mismatch = (object)AlwaysOnXeSessions.AttentionDefinitionMismatch;
+        var reads = 0;
+
+        var settled = await AlwaysOnXeSessions.ConfirmAttentionMismatchAsync(
+            mismatch, _ => { reads++; return Task.FromResult<object?>(0); }, TimeSpan.Zero, CancellationToken.None);
+
+        Assert.Equal(0, settled);
+        Assert.Equal(1, reads);
+        Assert.Equal(DarlingXeSessions.ServerSessionState.Stopped, DarlingXeSessions.ServerSessionStateOf(settled));
+    }
+
+    [Fact]
+    public async Task AMismatchThatTheSecondReadStillShows_StaysAMismatch()
+    {
+        var settled = await AlwaysOnXeSessions.ConfirmAttentionMismatchAsync(
+            AlwaysOnXeSessions.AttentionDefinitionMismatch, _ => Task.FromResult<object?>(AlwaysOnXeSessions.AttentionDefinitionMismatch), TimeSpan.Zero, CancellationToken.None);
+
+        Assert.Equal(AlwaysOnXeSessions.AttentionDefinitionMismatch, settled);
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData(0)]
+    [InlineData(1)]
+    public async Task AnAnswerThatIsNotAMismatch_IsNotReadAgain(object? answer)
+    {
+        var reads = 0;
+
+        var settled = await AlwaysOnXeSessions.ConfirmAttentionMismatchAsync(
+            answer, _ => { reads++; return Task.FromResult<object?>(null); }, TimeSpan.Zero, CancellationToken.None);
+
+        Assert.Equal(answer, settled);
+        Assert.Equal(0, reads);
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData(1)]
+    public async Task ADropAnotherEntryGotToFirst_IsNotAFailure_WhenTheSessionIsGoneOrNowMatches(object? after)
+    {
+        var failure = LongQueryTraceReadOnlyIntentTests.SqlExceptionFactory.Create(15151, 16, "Cannot drop the event session because it does not exist.");
+
+        await AlwaysOnXeSessions.DropAttentionMismatchAsync(
+            _ => throw failure, _ => Task.FromResult<object?>(after), CancellationToken.None);
+    }
+
+    [Fact]
+    public async Task ADropThatFailsWhileTheSessionIsStillAnotherDefinition_Throws()
+    {
+        var failure = LongQueryTraceReadOnlyIntentTests.SqlExceptionFactory.Create(25641, 16, "The drop was refused.");
+
+        var thrown = await Assert.ThrowsAsync<Microsoft.Data.SqlClient.SqlException>(() => AlwaysOnXeSessions.DropAttentionMismatchAsync(
+            _ => throw failure, _ => Task.FromResult<object?>(AlwaysOnXeSessions.AttentionDefinitionMismatch), CancellationToken.None));
+
+        Assert.Same(failure, thrown);
     }
 
     /* #8146: the limit the host asks for reaches the create the ensure sends, for both ring-buffer captures. */
@@ -1019,6 +1233,159 @@ public sealed class AlwaysOnXeSessionsTests : IAsyncDisposable
 
         var create = Assert.Single(database.Statements, s => s.Contains("CREATE EVENT SESSION", StringComparison.Ordinal));
         Assert.DoesNotContain("max_events_limit", create, StringComparison.Ordinal);
+    }
+
+    /* #9507: an install already on its own client-timeout session before the upgrade has a session without the completed events.
+       The own name is the install's to drop, so it is dropped and created again with the current definition. */
+    [Fact]
+    public async Task AnOwnAttentionSessionWithAnOlderDefinition_IsDroppedAndCreatedAgain()
+    {
+        var kind = AlwaysOnXeSessionKind.Attention;
+        var shared = AlwaysOnXeSessions.SharedNameFor(kind);
+        var database = new ScriptedDatabase();
+        database.Started[shared] = true;
+        database.WrongEvent.Add(shared);
+        database.Started[Own(kind)] = true;
+        database.WrongEvent.Add(Own(kind));
+
+        var result = await AlwaysOnXeAzureEnsure.RunAsync(database, kind, Own(kind), AlwaysOnXeChoice.Own, CancellationToken.None);
+
+        Assert.Equal(AlwaysOnXeChoice.Own, result.Choice);
+        Assert.Equal(AlwaysOnXeChange.Created, result.Change);
+        Assert.True(database.Sent("DROP EVENT SESSION", Own(kind)));
+        Assert.Equal(1, database.Created(Own(kind)));
+        Assert.False(database.Sent("DROP EVENT SESSION", shared));
+    }
+
+    /* #9507: an own session with the current definition is only started when it is stopped, never dropped. */
+    [Fact]
+    public async Task AnOwnAttentionSessionWithTheCurrentDefinition_IsOnlyStarted()
+    {
+        var kind = AlwaysOnXeSessionKind.Attention;
+        var shared = AlwaysOnXeSessions.SharedNameFor(kind);
+        var database = new ScriptedDatabase();
+        database.Started[shared] = true;
+        database.WrongEvent.Add(shared);
+        database.Started[Own(kind)] = false;
+
+        var result = await AlwaysOnXeAzureEnsure.RunAsync(database, kind, Own(kind), AlwaysOnXeChoice.Own, CancellationToken.None);
+
+        Assert.Equal(AlwaysOnXeChange.Started, result.Change);
+        Assert.True(database.Sent("ALTER EVENT SESSION", Own(kind)));
+        Assert.False(database.Sent("DROP EVENT SESSION", Own(kind)));
+        Assert.Equal(0, database.Created(Own(kind)));
+    }
+
+    /* #9895: a client-timeout ensure creates and reads only this install's own session. A shared session another install reads, even
+       one with an older definition, is never dropped, started or created over: the install makes its own beside it. */
+    [Fact]
+    public async Task AnAttentionEnsure_LeavesTheSharedSessionAlone_AndCreatesItsOwn()
+    {
+        var kind = AlwaysOnXeSessionKind.Attention;
+        var shared = AlwaysOnXeSessions.SharedNameFor(kind);
+        var database = new ScriptedDatabase();
+        database.Started[shared] = true;
+        database.WrongEvent.Add(shared);
+
+        var result = await AlwaysOnXeAzureEnsure.RunAsync(database, kind, Own(kind), AlwaysOnXeChoice.Shared, CancellationToken.None);
+
+        Assert.Equal(AlwaysOnXeChoice.Own, result.Choice);
+        Assert.Equal(AlwaysOnXeChange.Created, result.Change);
+        Assert.Equal(1, database.Created(Own(kind)));
+        Assert.DoesNotContain(database.Statements, statement => statement.Contains("[" + shared + "]", StringComparison.Ordinal));
+        Assert.Equal(0, database.Created(shared));
+    }
+
+    /* #9895: the replace-on-mismatch applies to this install's own session only, once per ensure pass that reads it. */
+    [Fact]
+    public async Task AnAttentionEnsure_ReplacesOnlyItsOwnSessionWithAnOlderDefinition()
+    {
+        var kind = AlwaysOnXeSessionKind.Attention;
+        var shared = AlwaysOnXeSessions.SharedNameFor(kind);
+        var database = new ScriptedDatabase();
+        database.Started[shared] = true;
+        database.Started[Own(kind)] = true;
+        database.WrongEvent.Add(shared);
+        database.WrongEvent.Add(Own(kind));
+
+        var result = await AlwaysOnXeAzureEnsure.RunAsync(database, kind, Own(kind), AlwaysOnXeChoice.Own, CancellationToken.None);
+
+        Assert.Equal(AlwaysOnXeChoice.Own, result.Choice);
+        Assert.Equal(1, database.Statements.Count(s => s.StartsWith("DROP EVENT SESSION [" + Own(kind) + "]", StringComparison.Ordinal)));
+        Assert.Equal(1, database.Created(Own(kind)));
+        Assert.DoesNotContain(database.Statements, statement => statement.Contains("[" + shared + "]", StringComparison.Ordinal));
+    }
+
+    /* #9895: an install with no id has no session of its own to make, and the shared one is another install's, so the ensure throws
+       and sends nothing. */
+    [Fact]
+    public async Task AnAttentionEnsure_WithNoOwnName_ThrowsAndTouchesNothing()
+    {
+        var database = new ScriptedDatabase();
+        database.Started[AlwaysOnXeSessions.SharedNameFor(AlwaysOnXeSessionKind.Attention)] = true;
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() => AlwaysOnXeAzureEnsure.RunAsync(
+            database, AlwaysOnXeSessionKind.Attention, null, AlwaysOnXeChoice.Shared, CancellationToken.None));
+
+        Assert.Empty(database.Statements);
+    }
+
+    /* #9895: the read of a client-timeout session names this install's own session whatever the choice map holds, and refuses to
+       fall back to the shared name. */
+    [Fact]
+    public void AnAttentionRead_NamesTheOwnSession_NeverTheSharedOne()
+    {
+        var kind = AlwaysOnXeSessionKind.Attention;
+        var choices = new AlwaysOnXeChoices();
+
+        Assert.Equal(Own(kind), choices.NameFor("server", "db", kind, Own(kind)));
+        choices.Set("server", "db", kind, AlwaysOnXeChoice.Shared);
+        Assert.Equal(Own(kind), choices.NameFor("server", "db", kind, Own(kind)));
+        Assert.Throws<InvalidOperationException>(() => choices.NameFor("server", "db", kind, null));
+        Assert.Throws<InvalidOperationException>(() => AlwaysOnXeSessions.ReadNameFor(kind, null));
+        Assert.Throws<ArgumentException>(() => AlwaysOnXeSessions.ReadNameFor(kind, AlwaysOnXeSessions.SharedNameFor(kind)));
+        Assert.Equal(AlwaysOnXeSessions.SharedNameFor(AlwaysOnXeSessionKind.Deadlock), AlwaysOnXeSessions.ReadNameFor(AlwaysOnXeSessionKind.Deadlock, null));
+    }
+
+    /* #9895: the server-scoped create, start and drop builders take this install's own name and refuse the shared one, so no host
+       can send a statement that alters the session an older install reads. Two installs get two names. */
+    [Fact]
+    public void TheServerAttentionBuilders_TakeAnOwnNameOnly_AndTwoInstallsGetTwoNames()
+    {
+        var kind = AlwaysOnXeSessionKind.Attention;
+        var first = AlwaysOnXeSessions.OwnNameFor(LongQueryCompletionsCollector.DarlingProduct, "0a1b2c3d", kind);
+        var second = AlwaysOnXeSessions.OwnNameFor(LongQueryCompletionsCollector.DarlingProduct, "4e5f6a7b", kind);
+        var lite = AlwaysOnXeSessions.OwnNameFor(LongQueryCompletionsCollector.LiteProduct, "0a1b2c3d", kind);
+
+        Assert.NotEqual(first, second);
+        Assert.NotEqual(first, lite);
+        Assert.Equal(first, AlwaysOnXeSessions.OwnNameFor(LongQueryCompletionsCollector.DarlingProduct, "0a1b2c3d", kind));
+        Assert.NotEqual(AlwaysOnXeSessions.SharedNameFor(kind), first);
+        Assert.Equal("DROP EVENT SESSION [" + first + "] ON SERVER;", AlwaysOnXeSessions.BuildAttentionServerDropSql(first));
+        Assert.Contains("[" + first + "]", AlwaysOnXeSessions.BuildAttentionServerCreateSql(first), StringComparison.Ordinal);
+        Assert.DoesNotContain(AlwaysOnXeSessions.SharedNameFor(kind) + "]", AlwaysOnXeSessions.BuildAttentionServerCreateSql(first), StringComparison.Ordinal);
+
+        var shared = AlwaysOnXeSessions.SharedNameFor(kind);
+        Assert.Throws<ArgumentException>(() => AlwaysOnXeSessions.BuildAttentionServerCreateSql(shared));
+        Assert.Throws<ArgumentException>(() => AlwaysOnXeSessions.BuildAttentionServerStartSql(shared));
+        Assert.Throws<ArgumentException>(() => AlwaysOnXeSessions.BuildAttentionServerDropSql(shared));
+        Assert.Throws<ArgumentException>(() => AlwaysOnXeSessions.BuildAzureCreateSql(kind, shared));
+    }
+
+    /* #9507: a shared deadlock session in an older state is still left alone. */
+    [Fact]
+    public async Task ASharedDeadlockSessionWithAnOlderDefinition_IsStillLeftAlone()
+    {
+        var kind = AlwaysOnXeSessionKind.Deadlock;
+        var shared = AlwaysOnXeSessions.SharedNameFor(kind);
+        var database = new ScriptedDatabase();
+        database.Started[shared] = true;
+        database.WrongEvent.Add(shared);
+
+        var result = await AlwaysOnXeAzureEnsure.RunAsync(database, kind, Own(kind), AlwaysOnXeChoice.Shared, CancellationToken.None);
+
+        Assert.Equal(AlwaysOnXeChoice.Own, result.Choice);
+        Assert.False(database.Sent("DROP EVENT SESSION", shared));
     }
 
     /* #8528: an ensure that found the sessions stopped and started them leaves that on the loop state, and the Capture Down

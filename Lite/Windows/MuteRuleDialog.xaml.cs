@@ -7,10 +7,12 @@
  */
 
 using System;
+using System.Linq;
 using System.Windows;
 using System.Windows.Controls;
 using PerformanceMonitor.Notifications;
 using PerformanceMonitorLite.Models;
+using PerformanceMonitorLite.Services;
 
 namespace PerformanceMonitorLite.Windows;
 
@@ -68,11 +70,45 @@ public partial class MuteRuleDialog : Window
     /// </summary>
     private void AppendCensusMetrics()
     {
+        SortMetricItems();
         foreach (var metric in MuteRuleMetricList.For(new[] { AlertFamily.Performance, AlertFamily.AgentJobs }, sqlServerOnly: true))
         {
             if (IndexOfMetric(metric) < 0)
-                MetricCombo.Items.Add(new ComboBoxItem { Content = metric });
+                InsertMetricSorted(new ComboBoxItem { Content = metric });
         }
+    }
+
+    /// <summary>
+    /// #10326: the Metric list reads alphabetically after "(any)", so a name is found by scanning instead of by its place in the
+    /// markup. Inserts <paramref name="item"/> before the first entry (after index 0) that sorts after it, ignoring case, and
+    /// returns where it landed.
+    /// </summary>
+    private int InsertMetricSorted(ComboBoxItem item)
+    {
+        var name = item.Content?.ToString() ?? "";
+        var at = MetricCombo.Items.Count;
+        for (int i = 1; i < MetricCombo.Items.Count; i++)
+        {
+            var other = (MetricCombo.Items[i] as ComboBoxItem)?.Content?.ToString() ?? "";
+            if (StringComparer.OrdinalIgnoreCase.Compare(other, name) > 0)
+            {
+                at = i;
+                break;
+            }
+        }
+
+        MetricCombo.Items.Insert(at, item);
+        return at;
+    }
+
+    /// <summary>#10326: puts the entries the markup lists in order, leaving "(any)" first.</summary>
+    private void SortMetricItems()
+    {
+        var listed = MetricCombo.Items.Cast<ComboBoxItem>().Skip(1).ToList();
+        for (int i = MetricCombo.Items.Count - 1; i >= 1; i--)
+            MetricCombo.Items.RemoveAt(i);
+        foreach (var item in listed)
+            InsertMetricSorted(item);
     }
 
     private int IndexOfMetric(string metricName)
@@ -153,7 +189,7 @@ public partial class MuteRuleDialog : Window
     {
         var index = IndexOfMetric(metricName);
         if (index < 0)
-            index = MetricCombo.Items.Add(new ComboBoxItem { Content = metricName });
+            index = InsertMetricSorted(new ComboBoxItem { Content = metricName }); /* #10326: at its sorted place */
         MetricCombo.SelectedIndex = index;
     }
 
@@ -204,16 +240,11 @@ public partial class MuteRuleDialog : Window
 
         var metric = (MetricCombo.SelectedItem as ComboBoxItem)?.Content?.ToString();
 
-        /* #1839's "Blocking Wait Time" carries the same blocked-process context as "Blocking Detected",
-           so it offers the same database/query-text pattern fields. */
-        /* Database State carries the database whose state changed, so a rule from it is scoped to that database. */
-        bool showDatabase = metric is null or "(any)" or "Blocking Detected" or "Blocking Wait Time" or "Deadlocks Detected" or "Long-Running Query" or "Database State" or AlertFamily.ClientTimeoutsMetric;
-        bool showWaitType = metric is null or "(any)" or "Poison Wait" or "Long-Running Query";
-        bool showQueryText = metric is null or "(any)" or "Blocking Detected" or "Blocking Wait Time" or "Long-Running Query";
-        bool showJobName = metric is null or "(any)" or "Long-Running Job" or "Failed Agent Job";
-        /* #5640: Client Timeouts offers Database AND Client Application, the two dimensions its alert carries, so the
-           same "Mute this alert" click makes the same rule here, in the viewer and on the web page. */
-        bool showClientApp = metric is null or "(any)" or AlertFamily.ClientTimeoutsMetric;
+        bool showDatabase = MuteRulePatternFields.AllowsDatabase(metric);
+        bool showWaitType = MuteRulePatternFields.AllowsWaitType(metric);
+        bool showQueryText = MuteRulePatternFields.AllowsQueryText(metric);
+        bool showJobName = MuteRulePatternFields.AllowsJobName(metric);
+        bool showClientApp = MuteRulePatternFields.AllowsClientApp(metric);
 
         DatabaseLabel.Visibility = DatabasePatternBox.Visibility = showDatabase ? Visibility.Visible : Visibility.Collapsed;
         WaitTypeLabel.Visibility = WaitTypePatternBox.Visibility = showWaitType ? Visibility.Visible : Visibility.Collapsed;

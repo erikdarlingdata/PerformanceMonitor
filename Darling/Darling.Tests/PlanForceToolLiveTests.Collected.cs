@@ -32,15 +32,15 @@ public sealed partial class PlanForceToolLiveTests
     /// <c>query_hash</c> as the server holds it when the row is for the test's own SQL Server database (a placeholder for a database that exists only in the store).
     /// <paramref name="queryHash"/> overrides it, for a row collected from a query that is no longer the one behind the ids.
     /// </summary>
-    private static async Task SeedCollectedPlanAsync(Ctx c, string database, long queryId, long planId, string? queryHash = null)
+    private static async Task SeedCollectedPlanAsync(Ctx c, string database, long queryId, long planId, string? queryHash = null, string? queryPlanHash = null)
     {
         if (queryHash is null && !c.StoreOnly && string.Equals(database, c.Sql.Database, StringComparison.Ordinal))
             queryHash = await c.Sql.QueryHashAsync(queryId, c.Ct);
         await using var insert = new NpgsqlCommand(@"
 INSERT INTO collect.query_store_stats (collection_id, collection_time, server_id, server_name, database_name, query_id, plan_id,
     execution_type_desc, first_execution_time, module_name, query_hash, execution_count, avg_duration_us, avg_cpu_time_us,
-    max_duration_us, max_cpu_time_us, replica_role, runtime_stats_interval_id, interval_start_time_utc)
-VALUES ($1, $2, 7, 'srv-7', $3, $4, $5, 'Regular', $2, 'mod', COALESCE($6, md5($3 || $4::text || $5::text)), 10, 500, 300, 900, 700, 'PRIMARY', 1, $2)", c.Connection) { CommandTimeout = 60 };
+    max_duration_us, max_cpu_time_us, replica_role, runtime_stats_interval_id, interval_start_time_utc, query_plan_hash)
+VALUES ($1, $2, 7, 'srv-7', $3, $4, $5, 'Regular', $2, 'mod', COALESCE($6, md5($3 || $4::text || $5::text)), 10, 500, 300, 900, 700, 'PRIMARY', 1, $2, $7)", c.Connection) { CommandTimeout = 60 };
         var now = DateTime.SpecifyKind(DateTime.UtcNow, DateTimeKind.Unspecified);
         insert.Parameters.Add(new NpgsqlParameter<long> { TypedValue = now.Ticks, NpgsqlDbType = NpgsqlDbType.Bigint });
         insert.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = now, NpgsqlDbType = NpgsqlDbType.Timestamp });
@@ -48,12 +48,13 @@ VALUES ($1, $2, 7, 'srv-7', $3, $4, $5, 'Regular', $2, 'mod', COALESCE($6, md5($
         insert.Parameters.Add(new NpgsqlParameter<long> { TypedValue = queryId, NpgsqlDbType = NpgsqlDbType.Bigint });
         insert.Parameters.Add(new NpgsqlParameter<long> { TypedValue = planId, NpgsqlDbType = NpgsqlDbType.Bigint });
         insert.Parameters.Add(new NpgsqlParameter<string?> { TypedValue = queryHash, NpgsqlDbType = NpgsqlDbType.Text });
+        insert.Parameters.Add(new NpgsqlParameter<string?> { TypedValue = queryPlanHash, NpgsqlDbType = NpgsqlDbType.Text });
         await insert.ExecuteNonQueryAsync(c.Ct);
     }
 
     /// <summary>The tool called with the ids as given and <paramref name="database"/> (the test database's name by default), with nothing seeded on the caller's behalf.</summary>
-    private static Task<string> CallForceAsync(Ctx c, bool force, long queryId, long planId, bool dryRun, string? database = null) =>
-        DarlingMcpPlanForceTools.RunAsync(c.Source, c.Source, c.Log, force, "srv-7", database ?? c.Sql.Database, queryId, planId, c.Arg, dryRun, c.Ct);
+    private static Task<string> CallForceAsync(Ctx c, bool force, long queryId, long planId, bool dryRun, string? database = null, string? expectedPlanHash = null) =>
+        DarlingMcpPlanForceTools.RunAsync(c.Source, c.Source, c.Log, force, "srv-7", database ?? c.Sql.Database, queryId, planId, c.Arg, dryRun, c.Ct, expectedPlanHash: expectedPlanHash);
 
     private static Task<string?> RefusedRowsAsync(Ctx c, string reason) =>
         PgScalarAsync(c.Connection, $"SELECT count(*) FROM config.investigation_journal WHERE event = 'refused' AND reason = '{reason}'", c.Ct);

@@ -31,6 +31,7 @@ namespace Darling.Tests;
 /// <c>PerformanceMonitor_Deadlock</c> session a live install collects from). <c>DARLING_TEST_SQL_READONLY=1</c> skips the
 /// whole class: the deadlock test creates objects, and a server that holds real monitoring data must not get them.</para>
 /// </summary>
+[Trait("LiveSql", "leg")]
 public sealed class RingBufferAmpersandLiveSqlTests
 {
     private static string? ConnectionString(string applicationName, string database = "master")

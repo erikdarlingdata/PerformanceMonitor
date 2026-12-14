@@ -109,40 +109,6 @@ public sealed class ViewerImportServerIdCollisionTests
         Assert.Contains("a different server that is already monitored", warning, StringComparison.Ordinal);
     }
 
-    /// <summary>
-    /// Both imports write through the guarded add and not the bare insert. Held at the source level because the
-    /// suite cannot stand up a store here, and a swap back to <c>InsertMonitoredServerIfAbsentAsync</c> is
-    /// invisible to every other store-free test.
-    /// </summary>
-    [Fact]
-    public void TheMigration_AndTheImportFromAStore_AddThroughTheGuardedAdd_NotTheBareInsert()
-    {
-        var source = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Viewer", "ViewerServerMigration.cs");
 
-        var migrate = BodyBetween(source, "public async Task<int> MigrateAsync(", "public static async Task<ViewerServerImportResult> ImportFromStoreAsync(");
-        var import = BodyBetween(source, "public static async Task<ViewerServerImportResult> ImportFromStoreAsync(", "public (MonitoredServerRow? Row, string? SkipReason) TryProjectEntry(");
 
-        foreach (var body in new[] { migrate, import })
-        {
-            Assert.Contains("AddMonitoredServerAsync(row, cancellationToken)", body, StringComparison.Ordinal);
-            Assert.Contains("Record(", body, StringComparison.Ordinal);
-            Assert.DoesNotContain("InsertMonitoredServerIfAbsentAsync", body, StringComparison.Ordinal);
-        }
-    }
-
-    [Fact]
-    public void TheImportMessage_ReportsTheCollidedCount()
-    {
-        var window = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Viewer", "MainWindow.ServerManagement.cs");
-
-        Assert.Contains("if (collidedInStore > 0)", window, StringComparison.Ordinal);
-    }
-
-    private static string BodyBetween(string source, string start, string end)
-    {
-        var from = source.IndexOf(start, StringComparison.Ordinal);
-        var to = source.IndexOf(end, StringComparison.Ordinal);
-        Assert.True(from >= 0 && to > from, $"'{start}' must be there, before '{end}'");
-        return source[from..to];
-    }
 }

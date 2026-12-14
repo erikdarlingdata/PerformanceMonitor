@@ -287,6 +287,93 @@ public static class DarlingFileSecurity
     public static void HardenDirectory(string path, bool allowInteractiveTraverse) =>
         new DirectoryInfo(path).SetAccessControl(HardenedDirectorySecurity(allowInteractiveTraverse));
 
+    /// <summary>
+    /// <see cref="HardenDirectory"/> that reads the folder's ACL first (Access section only) and writes only when it is not
+    /// already the hardened one (#11674). A write to a folder pushes its inheritable rules to every file and folder below
+    /// it, which costs as long as the tree is big on every call, so an ACL that is already right is left alone. Equal means
+    /// the DACL is protected and its ACEs, as a multiset of their binary forms, are the hardened ACEs and nothing else: an
+    /// inherited ACE, an extra one, a missing one, a duplicate, a deny, a conditional (callback) or object ACE, a NULL DACL
+    /// and an empty one are all different. A read or compare that fails is different: the write happens as
+    /// <see cref="HardenDirectory"/> does it, so a failed read never skips it.
+    /// A file or folder below whose own ACL changed while this folder's stayed hardened is not re-pushed by a call that
+    /// does not write; the per-file checks on the store's own files do not depend on this call.
+    /// </summary>
+    /// <returns>Whether the ACL was written.</returns>
+    public static bool HardenDirectoryIfDifferent(string path, bool allowInteractiveTraverse) =>
+        HardenDirectoryIfDifferent(path, allowInteractiveTraverse, ReadDirectoryDescriptor);
+
+    /// <summary><see cref="HardenDirectoryIfDifferent(string, bool)"/> with the descriptor's bytes read by
+    /// <paramref name="readDescriptor"/>, so a test can make the read fail or hand back any descriptor, a callback ACE
+    /// included.</summary>
+    internal static bool HardenDirectoryIfDifferent(string path, bool allowInteractiveTraverse, Func<string, byte[]> readDescriptor)
+    {
+        var wanted = HardenedDirectorySecurity(allowInteractiveTraverse);
+        if (IsAlreadyHardened(() => readDescriptor(path), wanted))
+        {
+            return false;
+        }
+
+        new DirectoryInfo(path).SetAccessControl(wanted);
+        return true;
+    }
+
+    /// <summary>The DACL bytes of the folder at <paramref name="path"/>. The folder is opened by name for
+    /// <c>ReadControl</c>, following a link the way the by-name write does, and the descriptor is read from that handle with
+    /// <c>GetSecurityInfo</c>. A <see cref="DirectorySecurity"/> from <c>GetAccessControl</c> is not used: it builds a
+    /// <c>CommonSecurityDescriptor</c> from the bytes, and that round trip can drop or rewrite an ACE the compare has to
+    /// see.</summary>
+    internal static byte[] ReadDirectoryDescriptor(string path)
+    {
+        using var handle = OpenForSecurity(path, followLink: true, access: ReadControl | FileReadAttributes);
+        return ReadDirectoryDescriptor(handle);
+    }
+
+    /// <summary>True only when the descriptor <paramref name="readDescriptor"/> returns holds the DACL
+    /// <paramref name="wanted"/> holds. A read or compare that throws is not equal.</summary>
+    private static bool IsAlreadyHardened(Func<byte[]> readDescriptor, DirectorySecurity wanted)
+    {
+        try
+        {
+            var current = DaclShape(readDescriptor());
+            var hardened = DaclShape(wanted.GetSecurityDescriptorBinaryForm());
+            return current is { } have && hardened is { } want
+                && have.Protected == want.Protected
+                && have.Aces.SequenceEqual(want.Aces);
+        }
+        catch (Exception)
+        {
+            return false;
+        }
+    }
+
+    /// <summary>Whether a descriptor's DACL is protected from inheritance, and every ACE in it as the hex of its binary form
+    /// (type, flags, mask and SID, or the whole of a callback, object or custom ACE) in ordinal order. Null for a NULL
+    /// DACL. A <c>RawAcl</c> keeps each ACE as stored.</summary>
+    private static (bool Protected, List<string> Aces)? DaclShape(byte[] descriptor)
+    {
+        var raw = new RawSecurityDescriptor(descriptor, 0);
+        if (raw.DiscretionaryAcl is not { } dacl)
+        {
+            return null;
+        }
+
+        var aces = new List<string>(dacl.Count);
+        foreach (GenericAce ace in dacl)
+        {
+            var binary = new byte[ace.BinaryLength];
+            ace.GetBinaryForm(binary, 0);
+            aces.Add(Convert.ToHexString(binary));
+        }
+
+        aces.Sort(StringComparer.Ordinal);
+        return ((raw.ControlFlags & ControlFlags.DiscretionaryAclProtected) != 0, aces);
+    }
+
+    /// <summary>Creates the directory at <paramref name="path"/> with the <see cref="HardenDirectory"/> ACL already on it, so
+    /// there is no moment it is readable by anyone else (#9644). Fails when the directory exists.</summary>
+    internal static void CreateHardenedDirectory(string path) =>
+        new DirectoryInfo(path).Create(HardenedDirectorySecurity(allowInteractiveTraverse: false));
+
     /// <summary>The one ACL <see cref="HardenDirectory"/> and <see cref="HardenWithoutFollowingLinks"/> apply to a
     /// directory.</summary>
     private static DirectorySecurity HardenedDirectorySecurity(bool allowInteractiveTraverse)
@@ -337,6 +424,24 @@ public static class DarlingFileSecurity
         ApplyWithoutFollowingLinks(
             path, anchorDirectory,
             () => isDirectory ? HardenedDirectorySecurity(allowInteractive) : HardenedFileSecurity(allowInteractive));
+
+    /// <summary>
+    /// <see cref="HardenWithoutFollowingLinks"/> for a directory that reads the folder's ACL first and writes it only when it
+    /// is not already the hardened one (#11674), the compare of <see cref="HardenDirectoryIfDifferent(string, bool)"/>. The
+    /// ACL is read through the handle the write goes through (<c>GetSecurityInfo</c>), after the link checks, so the read
+    /// never re-opens the path by name and keeps the no-follow property. A read that fails is a difference.
+    /// </summary>
+    /// <param name="wrote">Whether the ACL was written; false when it already matched or when the call refused.</param>
+    /// <returns>Null once the ACL is right; otherwise why it was not applied, and nothing was changed.</returns>
+    public static string? HardenDirectoryWithoutFollowingLinksIfDifferent(
+        string path, bool allowInteractive, string anchorDirectory, out bool wrote)
+    {
+        var outcome = new System.Runtime.CompilerServices.StrongBox<bool>(false);
+        var refusal = ApplyWithoutFollowingLinks(
+            path, anchorDirectory, () => HardenedDirectorySecurity(allowInteractive), wroteOutcome: outcome);
+        wrote = outcome.Value;
+        return refusal;
+    }
 
     /// <summary>
     /// The TLS key-file ACL (<see cref="HardenedKeyFileSecurity"/>) applied the way
@@ -493,7 +598,8 @@ public static class DarlingFileSecurity
     }
 
     private static string? ApplyWithoutFollowingLinks(
-        string path, string anchorDirectory, Func<NativeObjectSecurity> buildSecurity, KeyFileKind? keyKind = null, Action<string>? whilePinned = null)
+        string path, string anchorDirectory, Func<NativeObjectSecurity> buildSecurity, KeyFileKind? keyKind = null, Action<string>? whilePinned = null,
+        System.Runtime.CompilerServices.StrongBox<bool>? wroteOutcome = null)
     {
         var anchor = Path.TrimEndingDirectorySeparator(Path.GetFullPath(anchorDirectory));
         var full = Path.TrimEndingDirectorySeparator(Path.GetFullPath(path));
@@ -513,13 +619,68 @@ public static class DarlingFileSecurity
             }
 
             whilePinned?.Invoke(PinnedFolders);
-            return ApplyToOpenedFile(full, anchor, buildSecurity, keyKind, whilePinned);
+            return ApplyToOpenedFile(full, anchor, buildSecurity, keyKind, whilePinned, wroteOutcome);
         }
         finally
         {
             foreach (var held in pinned)
             {
                 held.Dispose();
+            }
+        }
+    }
+
+    /// <summary>The folders <see cref="PinFolders"/> holds open. Dispose it when the work inside them is done.</summary>
+    internal sealed class FolderChainPin : IDisposable
+    {
+        private readonly List<Microsoft.Win32.SafeHandles.SafeFileHandle> _held;
+
+        internal FolderChainPin(List<Microsoft.Win32.SafeHandles.SafeFileHandle> held) => _held = held;
+
+        public void Dispose()
+        {
+            foreach (var handle in _held)
+            {
+                handle.Dispose();
+            }
+
+            _held.Clear();
+        }
+    }
+
+    /// <summary>
+    /// Holds every folder from the volume root down to <paramref name="folder"/> open (<see cref="PinFolderChain"/>) for as long as
+    /// the returned pin lives, so a caller that checks the folder and then writes into it by path (#9644) works on the folder it
+    /// checked: none of them can be renamed, deleted or turned into a link in between. Windows only. When one of them is a junction
+    /// or symbolic link, <paramref name="refusal"/> says which, and the result is null with nothing held.
+    /// </summary>
+    internal static FolderChainPin? PinFolders(string folder, out string? refusal)
+    {
+        var held = new List<Microsoft.Win32.SafeHandles.SafeFileHandle>();
+        try
+        {
+            refusal = PinFolderChain(Path.TrimEndingDirectorySeparator(Path.GetFullPath(folder)), held);
+            if (refusal is null)
+            {
+                var pin = new FolderChainPin(held);
+                held = [];
+                return pin;
+            }
+
+            return null;
+        }
+        catch (System.ComponentModel.Win32Exception ex)
+        {
+            /* #9644: a folder in the chain that cannot be opened (an access control entry that denies this account, a device path) comes
+               back as a refusal that names that folder and the system's own words, not as an exception the caller has no case for. */
+            refusal = ex.Message;
+            return null;
+        }
+        finally
+        {
+            foreach (var handle in held)
+            {
+                handle.Dispose();
             }
         }
     }
@@ -566,7 +727,8 @@ public static class DarlingFileSecurity
     }
 
     private static string? ApplyToOpenedFile(
-        string full, string anchor, Func<NativeObjectSecurity> buildSecurity, KeyFileKind? keyKind, Action<string>? whilePinned)
+        string full, string anchor, Func<NativeObjectSecurity> buildSecurity, KeyFileKind? keyKind, Action<string>? whilePinned,
+        System.Runtime.CompilerServices.StrongBox<bool>? wroteOutcome = null)
     {
         string anchorFinal;
         using (var anchorHandle = OpenForSecurity(anchor, followLink: true, access: FileReadAttributes))
@@ -628,6 +790,19 @@ public static class DarlingFileSecurity
 
         whilePinned?.Invoke(PinnedKey);
         var security = buildSecurity();
+        if (wroteOutcome is not null)
+        {
+            /* Compare first (#11674): the ACL is read through the handle that was just checked, never by name. A folder
+               that already holds the hardened ACL is not written; a read that fails is a difference. */
+            if (security is DirectorySecurity wanted && IsAlreadyHardened(() => ReadDirectoryDescriptor(handle), wanted))
+            {
+                wroteOutcome.Value = false;
+                return null;
+            }
+
+            wroteOutcome.Value = true;
+        }
+
         var descriptor = new RawSecurityDescriptor(security.GetSecurityDescriptorBinaryForm(), 0);
         var dacl = new byte[descriptor.DiscretionaryAcl!.BinaryLength];
         descriptor.DiscretionaryAcl.GetBinaryForm(dacl, 0);
@@ -990,6 +1165,25 @@ public static class DarlingFileSecurity
         }
     }
 
+    /// <summary>
+    /// The accounts beyond SYSTEM, Administrators and the service account that hold ANY Allow entry on the directory
+    /// <paramref name="directory"/>, whatever the right (read and list included), as one line, or null when there are none
+    /// (#9644). The folder check for a folder whose contents only the service may see. An entry that only children inherit is
+    /// counted, because the files made inside would carry it. The owner is not judged here (<see cref="IsTrustedOwner"/> is).
+    /// A DACL that cannot be read is reported, not passed.
+    /// </summary>
+    internal static string? DirectoryAccessBeyondTrusted(string directory)
+    {
+        try
+        {
+            return AccessBeyondTrusted(new DirectoryInfo(directory).GetAccessControl());
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException or PlatformNotSupportedException)
+        {
+            return $"its permissions could not be read ({ex.Message})";
+        }
+    }
+
     /// <summary><see cref="WriteAccessBeyondTrusted(string)"/> over a security descriptor already in hand.</summary>
     internal static string? WriteAccessBeyondTrusted(DirectorySecurity security) =>
         AccessBeyondTrusted(security, DirectoryChangeRights, includeOwner: true);
@@ -1099,6 +1293,33 @@ public static class DarlingFileSecurity
     }
 
     private const uint OwnerSecurityInformation = 0x00000001;
+
+    /// <summary>The security descriptor bytes of the object behind <paramref name="handle"/> (<c>GetSecurityInfo</c>, DACL
+    /// only), as the system stores them, read through the handle and never by name (#11674). The handle needs
+    /// <c>ReadControl</c>.</summary>
+    private static byte[] ReadDirectoryDescriptor(Microsoft.Win32.SafeHandles.SafeFileHandle handle)
+    {
+        var result = GetSecurityInfo(handle, FileObject, DaclSecurityInformation, out _, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, out var descriptor);
+        if (result != 0)
+        {
+            throw new System.ComponentModel.Win32Exception((int)result);
+        }
+
+        try
+        {
+            var length = (int)GetSecurityDescriptorLength(descriptor);
+            var binary = new byte[length];
+            System.Runtime.InteropServices.Marshal.Copy(descriptor, binary, 0, length);
+            return binary;
+        }
+        finally
+        {
+            LocalFree(descriptor);
+        }
+    }
+
+    [System.Runtime.InteropServices.DllImport("advapi32.dll")]
+    private static extern uint GetSecurityDescriptorLength(IntPtr securityDescriptor);
 
     [System.Runtime.InteropServices.DllImport("advapi32.dll", SetLastError = true)]
     private static extern uint GetSecurityInfo(

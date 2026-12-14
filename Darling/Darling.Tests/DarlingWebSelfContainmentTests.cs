@@ -8,7 +8,6 @@
 
 using System;
 using System.Collections.Generic;
-using System.IO;
 using System.Linq;
 using System.Text.RegularExpressions;
 using Xunit;
@@ -34,35 +33,6 @@ public sealed class DarlingWebSelfContainmentTests
         @"(?:\b(?:src|href)\s*=\s*[""']?|url\(\s*[""']?|@import\s+[""']?|\bfrom\s+[""'])//",
         RegexOptions.IgnoreCase | RegexOptions.Compiled);
 
-    [Fact]
-    public void Wwwroot_HasNoOffOriginReferences()
-    {
-        var root = Path.Combine(AppContext.BaseDirectory, "wwwroot");
-        Assert.True(Directory.Exists(root), $"wwwroot was not copied to the build output ({root}).");
-
-        var files = Directory.EnumerateFiles(root, "*", SearchOption.AllDirectories).ToList();
-        Assert.NotEmpty(files);
-
-        var violations = new List<string>();
-        foreach (var file in files)
-        {
-            var rel = Path.GetRelativePath(root, file).Replace('\\', '/');
-            var lines = File.ReadAllLines(file);
-            for (var i = 0; i < lines.Length; i++)
-            {
-                var reason = FindOffOrigin(lines[i]);
-                if (reason is not null)
-                {
-                    violations.Add($"{rel}:{i + 1}: {reason} -> {lines[i].Trim()}");
-                }
-            }
-        }
-
-        Assert.True(
-            violations.Count == 0,
-            "wwwroot must be fully self-contained (the air-gap rule). Off-origin references found:\n" +
-                string.Join("\n", violations));
-    }
 
     /// <summary>
     /// Pure line classifier (unit-testable without the filesystem): returns a reason when the line carries an

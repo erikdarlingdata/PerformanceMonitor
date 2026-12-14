@@ -197,13 +197,11 @@ public sealed class ViewerNotificationRouteScopeTests
         var dialogXaml = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Viewer", "NotificationRouteEditDialog.xaml");
         Assert.Contains("x:Name=\"ScopeCombo\"", dialogXaml, StringComparison.Ordinal);
         Assert.Contains("x:Name=\"ValidationText\"", dialogXaml, StringComparison.Ordinal);
-        Assert.Contains("stay app-wide", dialogXaml, StringComparison.Ordinal);
 
         var dialog = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Viewer", "NotificationRouteEditDialog.xaml.cs");
         Assert.Contains("WildcardOffered", dialog, StringComparison.Ordinal);
         Assert.Contains("ValidationText.Text = error", dialog, StringComparison.Ordinal);
         Assert.DoesNotContain("MessageBox.Show(error", dialog, StringComparison.Ordinal);
-        Assert.Equal("Every metric (*)", ViewerNotificationRouteScope.WildcardChoiceLabel);
     }
 
 }

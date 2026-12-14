@@ -24,10 +24,13 @@ public sealed class PerfmonStatsCollectorDefinitionTests
     [Fact]
     public void DefaultCounterList_IsTheCuratedParityContract()
     {
-        Assert.Equal(61, PerfmonStatsCollector.DefaultCounters.Count);
+        Assert.Equal(63, PerfmonStatsCollector.DefaultCounters.Count);
         Assert.Contains("Batch Requests/sec", PerfmonStatsCollector.DefaultCounters);
         Assert.Contains("Number of Deadlocks/sec", PerfmonStatsCollector.DefaultCounters);
         Assert.Contains("Wait for the worker", PerfmonStatsCollector.DefaultCounters);
+        /* #10354: per-database (+ _Total) SQLServer:Databases log fill and autogrowth visibility. */
+        Assert.Contains("Percent Log Used", PerfmonStatsCollector.DefaultCounters);
+        Assert.Contains("Log Growths", PerfmonStatsCollector.DefaultCounters);
 
         /* #991: the two SQLServer:Database Replica counters that carry the PRIMARY side of AG commit
            latency. Their ratio (delay per mirrored transaction) is the number sync-commit conversations
@@ -127,6 +130,33 @@ public sealed class PerfmonStatsCollectorDefinitionTests
         Assert.Equal(new object?[] { "SQLServer:Memory Manager", "Total Server Memory (KB)", "", 8_388_608L, null, null, gaugeType }, writer.Values);
         Assert.Empty(deltas.Calls);
         Assert.True(PerfmonStatsCollector.IsGauge(gaugeType));
+    }
+
+    /// <summary>
+    /// #10354: <c>Percent Log Used</c> and <c>Log Growths</c> on <c>SQLServer:Databases</c> both report
+    /// <c>cntr_type = 65792</c> (<c>PERF_COUNTER_LARGE_RAWCOUNT</c>), so both obey the gauge rule: raw
+    /// <c>cntr_value</c> written as read, NULL delta, NULL interval, and the delta calculator is never called.
+    /// </summary>
+    [Theory]
+    [InlineData("Percent Log Used", "UserDb", 61L)]
+    [InlineData("Percent Log Used", "_Total", 42L)]
+    [InlineData("Log Growths", "UserDb", 7L)]
+    [InlineData("Log Growths", "_Total", 19L)]
+    public async Task WritePayload_UserDbLogCounters_AreWrittenAsGaugesWithoutDelta(string counterName, string instanceName, long cntrValue)
+    {
+        const int perfCounterLargeRawCount = 65792;
+        var deltas = new RecordingCollectorDeltaCalculator { ReportedInterval = 60 };
+        var context = CollectorTestContext.Make(deltas);
+        using var reader = new FakeCollectorDataReader(
+            new object[] { "SQLServer:Databases", counterName, instanceName, cntrValue, perfCounterLargeRawCount });
+
+        var rows = await PerfmonStatsCollector.Instance.ReadAsync(reader, context, CancellationToken.None);
+        var writer = new RecordingCollectorRowWriter();
+        PerfmonStatsCollector.Instance.WritePayload(Assert.Single(rows), writer, context);
+
+        Assert.Equal(new object?[] { "SQLServer:Databases", counterName, instanceName, cntrValue, null, null, perfCounterLargeRawCount }, writer.Values);
+        Assert.Empty(deltas.Calls);
+        Assert.True(PerfmonStatsCollector.IsGauge(perfCounterLargeRawCount));
     }
 
     /// <summary>The average/fraction/base family (<c>PERF_AVERAGE_BULK</c> here — the wait-statistics counters'

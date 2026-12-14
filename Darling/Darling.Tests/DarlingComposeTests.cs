@@ -484,13 +484,40 @@ public sealed class DarlingComposeTests
        is nothing to rank. */
     [InlineData("{\"source\":\"wait_stats\",\"measure\":\"wait_time_ms\",\"aggregate\":\"sum\",\"timeBucket\":\"minute\",\"topN\":5,\"viz\":\"line\"}", "add 'groupBy'")]
     /* like on a non-likeable dimension (query_hash). */
-    [InlineData("{\"source\":\"query_stats\",\"measure\":\"query_worker_us\",\"aggregate\":\"sum\",\"viz\":\"table\",\"filters\":[{\"dimension\":\"query_hash\",\"op\":\"like\",\"value\":\"x\"}]}", "not allowed on dimension")]
+    [InlineData("{\"source\":\"query_stats\",\"measure\":\"query_worker_us\",\"aggregate\":\"sum\",\"viz\":\"table\",\"filters\":[{\"dimension\":\"query_hash\",\"op\":\"like\",\"value\":\"x\"}]}", "op 'like' is not allowed on dimension")]
+    /* #10165: not_like is gated the same way, and the refusal names it. */
+    [InlineData("{\"source\":\"query_stats\",\"measure\":\"query_worker_us\",\"aggregate\":\"sum\",\"viz\":\"table\",\"filters\":[{\"dimension\":\"query_hash\",\"op\":\"not_like\",\"value\":\"x\"}]}", "op 'not_like' is not allowed on dimension")]
     /* a dimension the measure does not allow. */
     [InlineData("{\"source\":\"wait_stats\",\"measure\":\"wait_time_ms\",\"aggregate\":\"sum\",\"viz\":\"table\",\"groupBy\":[\"database_name\"]}", "not allowed for measure")]
     public void TryParsePanel_RejectsOffCatalog_NamingTheReason(string json, string expectedFragment)
     {
         var reason = RejectReason(json);
         Assert.Contains(expectedFragment, reason, StringComparison.OrdinalIgnoreCase);
+    }
+
+    /* #10165: PostgreSQL reads a trailing single backslash as a LIKE escape with nothing to escape and fails the run, so a
+       pattern that ends in one is refused when the definition is parsed. Two backslashes are a literal backslash and pass. */
+    [Theory]
+    [InlineData("like", "abc\\\\")]
+    [InlineData("not_like", "abc\\\\")]
+    [InlineData("like", "abc\\\\\\\\\\\\")]
+    public void TryParsePanel_RefusesALikePatternEndingInASingleBackslash(string op, string jsonEscapedPattern)
+    {
+        /* The InlineData string is JSON text: "abc\\" decodes to abc then ONE backslash, "abc\\\\\\" to three. */
+        var json = "{\"source\":\"wait_stats\",\"measure\":\"wait_time_ms\",\"aggregate\":\"sum\",\"viz\":\"table\",\"filters\":[{\"dimension\":\"wait_type\",\"op\":\"" + op + "\",\"value\":\"" + jsonEscapedPattern + "\"}]}";
+        var reason = RejectReason(json);
+        Assert.Contains("backslash", reason, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Theory]
+    [InlineData("like", "abc\\\\\\\\")]
+    [InlineData("not_like", "abc\\\\\\\\")]
+    [InlineData("not_like", "abc%")]
+    public void TryParsePanel_AcceptsALikePatternWithPairedOrNoTrailingBackslash(string op, string jsonEscapedPattern)
+    {
+        var json = "{\"source\":\"wait_stats\",\"measure\":\"wait_time_ms\",\"aggregate\":\"sum\",\"viz\":\"table\",\"filters\":[{\"dimension\":\"wait_type\",\"op\":\"" + op + "\",\"value\":\"" + jsonEscapedPattern + "\"}]}";
+        var plan = ValidPlan(json);
+        Assert.Single(plan.Filters);
     }
 
     [Fact]
@@ -841,6 +868,7 @@ public sealed class DarlingComposeTests
     [Theory]
     [InlineData("neq", @"f\.wait_type <> ALL\(\$\d+\)")]
     [InlineData("like", @"\(f\.wait_type LIKE (\$\d+) OR f\.wait_type LIKE \1 \|\| ' '\)")]
+    [InlineData("not_like", @"NOT \(f\.wait_type LIKE (\$\d+) OR f\.wait_type LIKE \1 \|\| ' '\)")]
     [InlineData("gt", @"\(f\.wait_type > (\$\d+) AND f\.wait_type <> \1 \|\| ' '\)")]
     [InlineData("gte", @"f\.wait_type >= \$\d+")]
     [InlineData("lt", @"f\.wait_type < \$\d+")]
@@ -3512,13 +3540,22 @@ public sealed class DarlingComposeTests
         return compiled!;
     }
 
-    private static string EdgeFrom(string suffix) =>
+    private static string EdgeFrom(string suffix)
+    {
+        /* #9960: the raw arms cast each SUM measure to numeric, the type the rollup's sum already has. */
+        var raw = suffix == "sum"
+            ? "CAST(delta_worker_time AS numeric) AS delta_worker_time, CAST(delta_elapsed_time AS numeric) AS delta_elapsed_time, CAST(delta_execution_count AS numeric) AS delta_execution_count"
+            : "delta_worker_time, delta_elapsed_time, delta_execution_count";
+        return EdgeFromWithRawMeasures(suffix, raw);
+    }
+
+    private static string EdgeFromWithRawMeasures(string suffix, string raw) =>
         "(SELECT mid.server_id, mid.server_name, mid.database_name, mid.query_hash, mid.sql_handle, mid.bucket AS collection_time, "
         + $"mid.worker_time_{suffix} AS delta_worker_time, mid.elapsed_time_{suffix} AS delta_elapsed_time, mid.execution_count_{suffix} AS delta_execution_count, "
         + "1 AS sample_interval_seconds FROM collect.query_stats_interval_hourly AS mid WHERE mid.bucket >= $3 AND mid.bucket < $4 "
-        + "UNION ALL SELECT server_id, server_name, database_name, query_hash, sql_handle, collection_time, delta_worker_time, delta_elapsed_time, delta_execution_count, sample_interval_seconds "
+        + $"UNION ALL SELECT server_id, server_name, database_name, query_hash, sql_handle, collection_time, {raw}, sample_interval_seconds "
         + "FROM collect.query_stats WHERE collection_time >= $3 AND collection_time < $4 AND sample_interval_seconds = 0 "
-        + "UNION ALL SELECT server_id, server_name, database_name, query_hash, sql_handle, collection_time, delta_worker_time, delta_elapsed_time, delta_execution_count, sample_interval_seconds "
+        + $"UNION ALL SELECT server_id, server_name, database_name, query_hash, sql_handle, collection_time, {raw}, sample_interval_seconds "
         + "FROM collect.query_stats WHERE collection_time >= $1 AND collection_time <= $2 AND (collection_time < $3 OR collection_time >= $4))";
 
     [Fact]
@@ -3528,11 +3565,15 @@ public sealed class DarlingComposeTests
         var compiled = CompileEdge(plan, EdgeContext(plan, withVerdict: true));
 
         Assert.Equal(ComposeRawModuleCteOracleLiveTests.OldModuleCte
-            + "SELECT f.database_name AS database_name, COALESCE(m.object_name, '(ad hoc)') AS object_name, (CAST(SUM(f.delta_worker_time) FILTER (WHERE f.sample_interval_seconds IS DISTINCT FROM 0) AS double precision)) * 1.0 / 1000.0 AS value\n"
-            + "FROM " + EdgeFrom("sum") + " AS f\n"
+            + "SELECT f.database_name AS database_name, COALESCE(m.object_name, '(ad hoc)') AS object_name, (CAST(SUM(f.p0) AS double precision)) * 1.0 / 1000.0 AS value\n"
+            + "FROM (\n"
+            + "    SELECT f.server_name, CASE WHEN (f.server_name, f.sql_handle) IN (SELECT mk.server_name, mk.sql_handle FROM m AS mk) THEN f.sql_handle END AS sql_handle, f.database_name, SUM(f.delta_worker_time) FILTER (WHERE f.sample_interval_seconds IS DISTINCT FROM 0) AS p0\n"
+            + "    FROM " + EdgeFrom("sum") + " AS f\n"
+            + "    WHERE f.collection_time >= $1\n"
+            + "      AND f.collection_time <= $2\n"
+            + "    GROUP BY f.server_name, CASE WHEN (f.server_name, f.sql_handle) IN (SELECT mk.server_name, mk.sql_handle FROM m AS mk) THEN f.sql_handle END, f.database_name\n"
+            + ") AS f\n"
             + "LEFT JOIN m ON m.sql_handle = f.sql_handle AND m.server_name = f.server_name\n"
-            + "WHERE f.collection_time >= $1\n"
-            + "  AND f.collection_time <= $2\n"
             + "GROUP BY f.database_name, COALESCE(m.object_name, '(ad hoc)')\n"
             + "ORDER BY value DESC NULLS LAST, database_name, object_name\n"
             + "LIMIT $5", compiled.Sql);
@@ -3558,7 +3599,8 @@ public sealed class DarlingComposeTests
         + "        LIMIT 1\n"
         + "    ) AS last_ps\n"
         + "    CROSS JOIN LATERAL (\n"
-        + "        SELECT ps.server_name, ps.sql_handle, ps.object_name, ps.schema_name, ps.database_name, ps.collection_time\n"
+        + "        SELECT DISTINCT ON (ps.server_name, ps.sql_handle)\n"
+        + "               ps.server_name, ps.sql_handle, ps.object_name, ps.schema_name, ps.database_name, ps.collection_time\n"
         + "        FROM collect.procedure_stats AS ps\n"
         + "        WHERE ps.server_id = srv.server_id\n"
         + $"          AND ps.collection_time >= LEAST(last_ps.collection_time, {floor})\n"
@@ -3566,6 +3608,7 @@ public sealed class DarlingComposeTests
         + "          AND ps.collection_time <= $2\n"
         + "          AND ps.sql_handle IS NOT NULL\n"
         + "          AND ps.sql_handle <> ''\n"
+        + "        ORDER BY ps.server_name, ps.sql_handle, ps.collection_time DESC\n"
         + "        OFFSET 0\n"
         + "    ) AS rows_ps\n"
         + (scopeParam is null ? string.Empty : $"    WHERE srv.server_id = ANY(ARRAY(SELECT reg.server_id FROM collect.servers AS reg WHERE reg.server_name = ANY({scopeParam})))\n")
@@ -3576,7 +3619,7 @@ public sealed class DarlingComposeTests
         + "    UNION ALL\n"
         + "    SELECT mm.server_name, mm.sql_handle, mm.object_name, mm.schema_name, mm.database_name\n"
         + "    FROM collect.module_map AS mm\n"
-        + "    WHERE mm.last_seen >= $1\n"
+        + "    WHERE mm.last_seen >= $1 - " + DarlingModuleMap.LastSeenWidthSql + "\n"
         + (scopeParam is null ? string.Empty : $"      AND mm.server_name = ANY({scopeParam})\n")
         + "      AND NOT EXISTS (SELECT 1 FROM m_last AS r WHERE r.server_name = mm.server_name AND r.sql_handle = mm.sql_handle)\n"
         + ")\n";
@@ -3588,11 +3631,15 @@ public sealed class DarlingComposeTests
         var compiled = CompileEdge(plan, EdgeContext(plan, withVerdict: true, moduleMapThrough: EdgeNow.AddMinutes(-30)));
 
         Assert.Equal(ModuleCte("$5")
-            + "SELECT f.database_name AS database_name, COALESCE(m.object_name, '(ad hoc)') AS object_name, (CAST(SUM(f.delta_worker_time) FILTER (WHERE f.sample_interval_seconds IS DISTINCT FROM 0) AS double precision)) * 1.0 / 1000.0 AS value\n"
-            + "FROM " + EdgeFrom("sum") + " AS f\n"
+            + "SELECT f.database_name AS database_name, COALESCE(m.object_name, '(ad hoc)') AS object_name, (CAST(SUM(f.p0) AS double precision)) * 1.0 / 1000.0 AS value\n"
+            + "FROM (\n"
+            + "    SELECT f.server_name, CASE WHEN (f.server_name, f.sql_handle) IN (SELECT mk.server_name, mk.sql_handle FROM m AS mk) THEN f.sql_handle END AS sql_handle, f.database_name, SUM(f.delta_worker_time) FILTER (WHERE f.sample_interval_seconds IS DISTINCT FROM 0) AS p0\n"
+            + "    FROM " + EdgeFrom("sum") + " AS f\n"
+            + "    WHERE f.collection_time >= $1\n"
+            + "      AND f.collection_time <= $2\n"
+            + "    GROUP BY f.server_name, CASE WHEN (f.server_name, f.sql_handle) IN (SELECT mk.server_name, mk.sql_handle FROM m AS mk) THEN f.sql_handle END, f.database_name\n"
+            + ") AS f\n"
             + "LEFT JOIN m ON m.sql_handle = f.sql_handle AND m.server_name = f.server_name\n"
-            + "WHERE f.collection_time >= $1\n"
-            + "  AND f.collection_time <= $2\n"
             + "GROUP BY f.database_name, COALESCE(m.object_name, '(ad hoc)')\n"
             + "ORDER BY value DESC NULLS LAST, database_name, object_name\n"
             + "LIMIT $6", compiled.Sql);
@@ -4429,6 +4476,62 @@ VALUES (1, $1, $2, $3, 'ComposeDb', '0xHASHP', '0xH1', 100, 1),
             Assert.Equal(200.0, ValueOf(byStatement, "0xHASHA"), 3);
             Assert.Equal(300.0, ValueOf(byStatement, "0xHASHB"), 3);
             Assert.Equal(3, byStatement.Count);
+
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(cs!, bodySucceeded, async (cleanup, cleanupCt) =>
+                await DeleteAsync(cleanup, cleanupCt));
+        }
+    }
+
+    /// <summary>#10165: <c>not_like</c> keeps the rows <c>like</c> drops and drops the rows <c>like</c> keeps,
+    /// run for real. The NULL-database row is in neither answer: <c>NULL LIKE x</c> and <c>NULL NOT LIKE x</c>
+    /// are both NULL, the same way <c>neq</c>'s <c>&lt;&gt; ALL</c> drops it.</summary>
+    [Fact]
+    public async Task NotLikeFilter_KeepsTheRowsLikeDrops_AndDropsTheNullRow()
+    {
+        var cs = ConnectionString;
+        Assert.SkipWhen(string.IsNullOrEmpty(cs), "Set DARLING_TEST_PG to a Postgres connection string to run the live not_like test.");
+
+        var ct = TestContext.Current.CancellationToken;
+        using var connection = new NpgsqlConnection(cs);
+        await connection.OpenAsync(ct);
+        await PgMigrations.MigrateAsync(connection, ct);
+        await DeleteAsync(connection, ct);
+        await DarlingMcpTestData.RegisterServerAsync(connection, ServerId, ServerName, ct);
+
+        var end = new DateTime(DateTime.UtcNow.Ticks / TimeSpan.TicksPerSecond * TimeSpan.TicksPerSecond, DateTimeKind.Utc);
+        var collectionTime = end.AddHours(-1);
+
+        var bodySucceeded = false;
+        try
+        {
+            await using (var insertQueries = new NpgsqlCommand(@"
+INSERT INTO collect.query_stats
+    (collection_id, collection_time, server_id, server_name, database_name, query_hash, sql_handle, delta_worker_time, delta_execution_count)
+VALUES (1, $1, $2, $3, 'KeepDb', '0xKEEP', '0xH1', 100, 1),
+       (1, $1, $2, $3, 'SkipDb_one', '0xSKIP1', '0xH2', 200, 1),
+       (1, $1, $2, $3, 'SkipDb_two', '0xSKIP2', '0xH3', 300, 1),
+       (1, $1, $2, $3, NULL, '0xNULLDB', '0xH4', 400, 1)", connection))
+            {
+                insertQueries.Parameters.AddWithValue(DateTime.SpecifyKind(collectionTime, DateTimeKind.Unspecified));
+                insertQueries.Parameters.AddWithValue(ServerId);
+                insertQueries.Parameters.AddWithValue(ServerName);
+                await insertQueries.ExecuteNonQueryAsync(ct);
+            }
+
+            static string Panel(string op) =>
+                "{\"source\":\"query_stats\",\"measure\":\"query_worker_us\",\"aggregate\":\"sum\",\"unit\":\"us\",\"topN\":10,\"groupBy\":[\"query_hash\"],\"viz\":\"table\"," +
+                "\"filters\":[{\"dimension\":\"database_name\",\"op\":\"" + op + "\",\"value\":\"SkipDb%\"}]}";
+
+            var like = await RunGroupedAsync(connection, end, Panel("like"), "query_hash", ct);
+            Assert.Equal(new[] { "0xSKIP1", "0xSKIP2" }, like.Keys.OrderBy(k => k, StringComparer.Ordinal).ToArray());
+
+            var notLike = await RunGroupedAsync(connection, end, Panel("not_like"), "query_hash", ct);
+            Assert.Equal(new[] { "0xKEEP" }, notLike.Keys.ToArray());
+            Assert.Equal(100.0, ValueOf(notLike, "0xKEEP"), 3);
 
             bodySucceeded = true;
         }

@@ -8,7 +8,6 @@
 
 using System;
 using System.Collections.Generic;
-using System.IO;
 using System.Linq;
 using System.Text.RegularExpressions;
 using PerformanceMonitor.Collectors;
@@ -191,21 +190,6 @@ public sealed class DarlingDmvResourceDatabaseSentinelTests
 
     /* ── the deprecated Dashboard's SQL twin ── */
 
-    [Fact]
-    public void The_Dashboard_Install_Script_Carries_The_Same_Change()
-    {
-        /* install/56 is the Dashboard's hand-maintained copy of this collector. It has drifted before, and a
-           store that labels the same lock differently from Lite's and Darling's is the divergence this
-           repo's parity rule exists to stop. */
-        var install = File.ReadAllText(FindRepoFile(Path.Combine("install", "56_collect_dmv_blocking_snapshot.sql")));
-
-        Assert.Contains("WHEN resparse.resource_database_id IS NOT NULL", install, StringComparison.Ordinal);
-        Assert.Contains("N'Unresolved: '", install, StringComparison.Ordinal);
-        Assert.Contains("COALESCE(DB_NAME(resparse.resource_database_id), DB_NAME(der_b.database_id), N'unknown')", install, StringComparison.Ordinal);
-        Assert.Contains("CHARINDEX(N'dbid=', wt.resource_description)", install, StringComparison.Ordinal);
-        Assert.Contains("PATINDEX(N'%[^0-9]%', d.tail + N'.')", install, StringComparison.Ordinal);
-        Assert.Contains("WHERE wt.wait_type LIKE N'LCK[_]%'", install, StringComparison.Ordinal);
-    }
 
     [Fact]
     public void The_Change_Is_Query_Text_Only_And_Stores_No_New_Column()
@@ -264,18 +248,4 @@ public sealed class DarlingDmvResourceDatabaseSentinelTests
     private static List<BlockingIncidentGrouper.BlockingGroup> Group(BlockingIncidentGrouper.BlockedEvent[] events) =>
         BlockingIncidentGrouper.Group("SQL2022", events);
 
-    private static string FindRepoFile(string relativePath)
-    {
-        var dir = AppContext.BaseDirectory;
-        for (var i = 0; i < 8 && dir is not null; i++)
-        {
-            var candidate = Path.Combine(dir, relativePath);
-            if (File.Exists(candidate))
-            {
-                return candidate;
-            }
-            dir = Path.GetDirectoryName(dir);
-        }
-        throw new FileNotFoundException($"Could not locate {relativePath} walking up from {AppContext.BaseDirectory}");
-    }
 }

@@ -7,6 +7,7 @@
  */
 
 using System;
+using System.Globalization;
 using System.Threading;
 using System.Windows;
 using System.Windows.Media;
@@ -26,17 +27,33 @@ public sealed class TimeRangePickerControlTests
     private static TimeRangePicker Build()
         => new() { ZoneProvider = () => NewYork, NowProvider = () => Now };
 
+    /// <summary>Runs <paramref name="body"/> on the STA thread with <paramref name="culture"/> as its culture, and puts the thread's own culture back after.</summary>
+    private static void RunIn(string culture, Action body) => StaTestThread.Run(() =>
+    {
+        var thread = Thread.CurrentThread;
+        var held = thread.CurrentCulture;
+        thread.CurrentCulture = CultureInfo.GetCultureInfo(culture);
+        try
+        {
+            body();
+        }
+        finally
+        {
+            thread.CurrentCulture = held;
+        }
+    });
+
     [Fact]
     public void Constructs_WithTheShortPresetsAndTheCalendarPeriods()
     {
-        StaTestThread.Run(() =>
+        RunIn("en-GB", () =>
         {
             var picker = Build();
             Assert.Equal(9, picker.RollingPanel.Children.Count);
             Assert.Equal(8, picker.PeriodPanel.Children.Count);
             Assert.Equal("4h", picker.Value.Id);
             Assert.Equal("Past 4 hours", picker.ButtonText.Text);
-            Assert.Equal("Oct 8, 3:01 am - Oct 8, 7:01 am (UTC-04:00)", picker.ResolvedText.Text);
+            Assert.Equal("08/10 03:01 - 08/10 07:01 (UTC-04:00)", picker.ResolvedText.Text);
             Assert.False(picker.IsPopupOpen);
         });
     }
@@ -44,7 +61,7 @@ public sealed class TimeRangePickerControlTests
     [Fact]
     public void Value_RendersWithoutRaisingTheEvent_AndSelectRaisesIt()
     {
-        StaTestThread.Run(() =>
+        RunIn("en-GB", () =>
         {
             var picker = Build();
             var raised = 0;
@@ -54,7 +71,7 @@ public sealed class TimeRangePickerControlTests
             picker.Value = TimeRangeSpec.ForPeriod(CalendarPeriod.WeekToDate);
             Assert.Equal(0, raised);
             Assert.Equal("Week to Date", picker.ButtonText.Text);
-            Assert.Equal("Oct 5, 12:00 am - Oct 8, 7:01 am (UTC-04:00)", picker.ResolvedText.Text);
+            Assert.Equal("05/10 00:00 - 08/10 07:01 (UTC-04:00)", picker.ResolvedText.Text);
 
             Assert.True(picker.Select(TimeRangePresets.Find("1w")!));
             Assert.Equal(1, raised);
@@ -88,7 +105,7 @@ public sealed class TimeRangePickerControlTests
     [Fact]
     public void Resolve_FollowsTheZoneProvider()
     {
-        StaTestThread.Run(() =>
+        RunIn("en-GB", () =>
         {
             var picker = Build();
             picker.Value = TimeRangeSpec.ForPeriod(CalendarPeriod.Yesterday);
@@ -97,14 +114,14 @@ public sealed class TimeRangePickerControlTests
             picker.Refresh();
             var utc = picker.Resolve()!;
             Assert.NotEqual(eastern.StartUtc, utc.StartUtc);
-            Assert.Equal("Oct 7, 12:00 am - Oct 8, 12:00 am (UTC+00:00)", picker.ResolvedText.Text);
+            Assert.Equal("07/10 00:00 - 08/10 00:00 (UTC+00:00)", picker.ResolvedText.Text);
         });
     }
 
     [Fact]
     public void Notes_ShowTheDataStartAndTheCollectorInterval()
     {
-        StaTestThread.Run(() =>
+        RunIn("en-GB", () =>
         {
             var picker = Build();
             picker.Value = TimeRangePresets.Find("1w")!;
@@ -112,7 +129,7 @@ public sealed class TimeRangePickerControlTests
 
             picker.DataStartUtc = new DateTime(2026, 10, 3, 18, 0, 0);
             Assert.Equal(Visibility.Visible, picker.NoteText.Visibility);
-            Assert.Equal("Data starts Oct 3, 2:00 pm", picker.NoteText.Text);
+            Assert.Equal("Data starts 03/10 14:00", picker.NoteText.Text);
 
             picker.Value = TimeRangePresets.Find("5m")!;
             picker.DataStartUtc = null;
@@ -141,12 +158,12 @@ public sealed class TimeRangePickerControlTests
     [Fact]
     public void TypingARange_PreviewsItBeforeApply_AndAnErrorDisablesApply()
     {
-        StaTestThread.Run(() =>
+        RunIn("en-GB", () =>
         {
             var picker = Build();
             picker.InputBox.Text = "last month";
             Assert.True(picker.ApplyButton.IsEnabled);
-            Assert.Equal("30d  Sep 1, 12:00 am - Oct 1, 12:00 am (UTC-04:00)", picker.EchoText.Text);
+            Assert.Equal("30d  01/09 00:00 - 01/10 00:00 (UTC-04:00)", picker.EchoText.Text);
 
             picker.InputBox.Text = "3m";
             Assert.False(picker.ApplyButton.IsEnabled);
@@ -155,9 +172,36 @@ public sealed class TimeRangePickerControlTests
     }
 
     [Fact]
+    public void ShownTimes_FollowTheMachineCulture_InEveryPlaceThePickerWritesThem()
+    {
+        /* #10559: a German machine reads day first on the 24-hour clock: the range beside the button, its tooltip, the
+           "since" button, the data start note and the typed preview. */
+        RunIn("de-DE", () =>
+        {
+            var picker = Build();
+            picker.Value = TimeRangeSpec.ForPeriod(CalendarPeriod.WeekToDate);
+            Assert.Equal("05.10 00:00 - 08.10 07:01 (UTC-04:00)", picker.ResolvedText.Text);
+            Assert.Equal("3d  05.10 00:00 - 08.10 07:01 (UTC-04:00)", (string)picker.PickerButton.ToolTip);
+
+            Assert.True(picker.Select(TimeRangeSpec.SinceInstant(new DateTime(2026, 10, 1, 16, 30, 0))));
+            Assert.Equal("Since 01.10 12:30", picker.ButtonText.Text);
+
+            picker.Value = TimeRangePresets.Find("1w")!;
+            picker.DataStartUtc = new DateTime(2026, 10, 3, 18, 0, 0);
+            Assert.Equal("Data starts 03.10 14:00", picker.NoteText.Text);
+
+            picker.DataStartUtc = null;
+            picker.InputBox.Text = "last month";
+            Assert.Equal("30d  01.09 00:00 - 01.10 00:00 (UTC-04:00)", picker.EchoText.Text);
+        });
+    }
+
+    [Fact]
     public void OpeningThePopup_ThemesTheCalendarFromTheHostBrushes_AndAPickedRangeFillsTheTextBox()
     {
-        StaTestThread.Run(() =>
+        /* On a German machine too: the text box is read back by the parser, so a picked day keeps the parser's English month
+           form while the preview below it follows the machine's culture (#10559). */
+        RunIn("de-DE", () =>
         {
             var dark = new SolidColorBrush(Color.FromRgb(0x11, 0x12, 0x17));
             var light = new SolidColorBrush(Color.FromRgb(0xE4, 0xE6, 0xEB));
@@ -180,6 +224,7 @@ public sealed class TimeRangePickerControlTests
                 picker.PickCalendar.SelectedDates.AddRange(new DateTime(2026, 10, 1), new DateTime(2026, 10, 3));
                 Assert.Equal("Oct 1 - Oct 3", picker.InputBox.Text);
                 Assert.True(picker.ApplyButton.IsEnabled);
+                Assert.Equal("3d  01.10 00:00 - 04.10 00:00 (UTC-04:00)", picker.EchoText.Text);
 
                 TimeRangeChangedEventArgs? picked = null;
                 picker.RangeChanged += (_, e) => picked = e;

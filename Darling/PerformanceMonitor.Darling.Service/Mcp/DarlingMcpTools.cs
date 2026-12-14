@@ -50,7 +50,25 @@ public sealed class DarlingMcpTools
         "Filter to one source category from the engine's full registry; an unrecognized value is refused with the accepted list. "
         + "Omit for all. pg_ sources apply only to a PostgreSQL target.";
 
-    [McpServerTool(Name = "analyze_server"), Description("Inference engine: scores wait, blocking, memory and config facts into evidence-scored findings; confidence is evidence, not probability or diagnosis. Needs 24h+ history, else insufficient_data. Window ends at as_of (default now), length hours_back; anomaly baseline: rolling 30-day hour-of-day x day-of-week buckets. unavailable: window unobserved (dead collector), no verdict either way. empty: window observed, nothing fired (a true all-clear). Unanchored runs persist findings to the store; as_of runs are exploratory, not saved. remediation_command is advisory, never auto-executed. <<GUIDE>> Runs the diagnostic inference engine against a server's collected data. Scores wait stats, blocking, memory, config, and other facts, then traverses a relationship graph to build evidence-backed stories about what's wrong and why. Anomaly detection compares the analysis window against 30-day time-bucketed baselines (hour-of-day x day-of-week) to identify deviations that are unusual for this specific time slot, not just unusual overall. Returns structured findings with severity scores, evidence chains, baseline context for anomalies, and recommended next tools to call. Each finding's confidence is an EVIDENCE score, not a probability: 0.20 for the fired symptom alone, plus up to 0.48 for the share of the root fact's amplifier checks (its expected companions) that matched and up to 0.32 for the depth of the evidence chain, so a lone uncorroborated symptom reads 0.20 and a fully corroborated deep chain approaches 1.0; confidence_basis says in words what each value rests on. Rank by severity for impact and by confidence for how much of the engine's own corroboration showed up; do not multiply them. A remediable finding also carries remediation_command: the full copy-paste T-SQL remediation (identical to the viewer card), including a two-sided risk-disclosure comment header on destructive changes; it is advisory only and never executed. A force-plan remediation_command follows the store's forcing and automatic-plan-correction state read at the moment of the call: a target that state blocks is absent from it as a statement and is named in comment lines with its blockers (a NOT ELIGIBLE line), a target the read found no row for keeps its statement under a NOT CHECKED comment line saying its state is unknown and to check before forcing, and when the whole read failed the command opens with one NOT CHECKED line and keeps every statement; parameter_sensitivity_cofired and secondary_replica_evidence alone keep the statement under their caution. A force-plan remediation additionally carries structured_remediation: the same decision as machine-readable fields, eligible, named blockers (parameter_sensitivity_cofired, secondary_replica_evidence, and from the store's forcing and automatic-plan-correction state read at the moment of the call: apc_owns_it, already_forced, forcing_failed_on_this_plan, apc_withdrew_it, apc_resolved_differently, each with blocker_evidence quoting the values and snapshot time), the raw forcing_state, apc_mode/guidance when FORCE_LAST_GOOD_PLAN is on for the database (the engine is doing this; intervene only if it reverts or expires, and once it has reverted or expired the guidance says the engine has backed out and a manual force is yours to decide), a state_note whenever that state could not be read (eligible is then the finding-only verdict, not a clearance), evidence numbers, and split force_sql/unforce_sql/verify_sql artifacts, so agents consume the verdict as data instead of parsing comment prose. Set as_of to analyze a PAST window instead of the present: hours_back stays the window's LENGTH, and the anomaly baseline moves with it, so the findings are the ones that window deserves rather than today's findings over older rows. An anchored run is EXPLORATORY: its findings are deliberately NOT written to the store, because a finding row is stamped with the time the analysis RAN and would then be read as this server's current state by get_analysis_findings and by the viewer. The result says so in persisted / persistence_note, and when the response budget cuts an anchored reply the findings left off are not in the store either: truncation_note then names hours_back, not get_analysis_findings. When one or more fact families could not be read this pass (a timed-out, cancelled or failed collector read), the payload carries collection_caveats (families_failed, families_total, entries[{family, read, outcome, message}]) and the status prose says so; the field is absent on a clean pass, and an empty result over unread families is not an all-clear. The empty envelope also states fact_count (facts the scorer saw) and facts_scored (those graded above zero), so scored-but-nothing-fired is told apart from no-fact-emitted. A finding whose root fact ranked several objects (the autovacuum-disabled and vacuum-backlog cards, the bloat and growth trends, the spilled-queries and parameter-sensitivity cards) carries root_fact.ranked: the top objects the card's prose names, worst first, as [{object_name, database_name, value, figures}] with each family's own figures under its own metadata names - so an agent reads which tables instead of parsing them out of the advice sentence. The field is ABSENT unless two or more objects ride (a card about one object already says so in object_name), and it is capped at three because a card is a summary - Darling's get_pg_autovacuum_health and get_pg_table_bloat are the full lists. A finding read back from the store (get_analysis_findings) does not carry it: the rank is a projection of the pass that scored the fact, and the names that persist are the ones the advice text states. SIZE: the reply fits the shared 32 KB response budget. When every finding does not fit, the most severe stay (the findings are severity-first), truncated is true, findings_returned says how many of finding_count ride, and truncation_note points at get_analysis_findings (limit) for the rest; finding_count always counts every finding, and an unanchored run persisted them all before the cut.")]
+    /// <summary>
+    /// #10446: work a test runs on the call's own async flow between the tool's entry work (server resolution and window
+    /// check) and the pass, standing in for a slow store route. Null outside a test, and an <see cref="AsyncLocal{T}"/> so
+    /// one test's step never reaches another test's call.
+    /// </summary>
+    internal static readonly AsyncLocal<Func<Task>?> BeforeThePassForTests = new();
+
+    /// <summary>
+    /// #10446: findings a test hands the reply in place of the pass's own, so the work the reply does after the pass (the
+    /// force-plan state read, its pass-end token and the left-out sentence) runs end to end without seeding a whole regression
+    /// through the engine. Null outside a test, and an <see cref="AsyncLocal{T}"/> like <see cref="BeforeThePassForTests"/>.
+    /// </summary>
+    internal static readonly AsyncLocal<Func<Task<List<AnalysisFinding>>>?> FindingsForTests = new();
+
+    /// <summary>#11246: an analyze_server call over this long logs its phase split. The same two seconds Lite's slow read line uses.</summary>
+    private static readonly TimeSpan SlowCallThreshold = TimeSpan.FromSeconds(2);
+
+    [DarlingToolAccess(ToolAccess.Read)]
+    [McpServerTool(Name = "analyze_server"),Description("Inference engine: scores wait, blocking, memory and config facts into evidence-scored findings; confidence is evidence, not probability or diagnosis. Needs 24h+ history, else insufficient_data. Window ends at as_of (default now), length hours_back; anomaly baseline: rolling 30-day hour-of-day x day-of-week buckets. unavailable: window unobserved (dead collector), no verdict either way. empty: window observed, nothing fired (a true all-clear). Unanchored runs persist findings to the store; as_of runs are exploratory, not saved. remediation_command is advisory, never auto-executed. <<GUIDE>> Runs the diagnostic inference engine against a server's collected data. Scores wait stats, blocking, memory, config, and other facts, then traverses a relationship graph to build evidence-backed stories about what's wrong and why. Anomaly detection compares the analysis window against 30-day time-bucketed baselines (hour-of-day x day-of-week) to identify deviations that are unusual for this specific time slot, not just unusual overall. Returns structured findings with severity scores, evidence chains, baseline context for anomalies, and recommended next tools to call. Each finding's confidence is an EVIDENCE score, not a probability: 0.20 for the fired symptom alone, plus up to 0.48 for the share of the root fact's amplifier checks (its expected companions) that matched and up to 0.32 for the depth of the evidence chain, so a lone uncorroborated symptom reads 0.20 and a fully corroborated deep chain approaches 1.0; confidence_basis says in words what each value rests on. Rank by severity for impact and by confidence for how much of the engine's own corroboration showed up; do not multiply them. A remediable finding also carries remediation_command: the full copy-paste T-SQL remediation (identical to the viewer card), including a two-sided risk-disclosure comment header on destructive changes; it is advisory only and never executed. A force-plan remediation_command follows the store's forcing and automatic-plan-correction state read at the moment of the call: a target that state blocks is absent from it as a statement and is named in comment lines with its blockers (a NOT ELIGIBLE line), a target the read found no row for keeps its statement under a NOT CHECKED comment line saying its state is unknown and to check before forcing, and when the whole read failed the command opens with one NOT CHECKED line and keeps every statement; parameter_sensitivity_cofired and secondary_replica_evidence alone keep the statement under their caution. A force-plan remediation additionally carries structured_remediation: the same decision as machine-readable fields, eligible, named blockers (parameter_sensitivity_cofired, secondary_replica_evidence, and from the store's forcing and automatic-plan-correction state read at the moment of the call: apc_owns_it, already_forced, forcing_failed_on_this_plan, apc_withdrew_it, apc_resolved_differently, each with blocker_evidence quoting the values and snapshot time), the raw forcing_state, apc_mode/guidance when FORCE_LAST_GOOD_PLAN is on for the database (the engine is doing this; intervene only if it reverts or expires, and once it has reverted or expired the guidance says the engine has backed out and a manual force is yours to decide), a state_note whenever that state could not be read (eligible is then the finding-only verdict, not a clearance), evidence numbers, and split force_sql/unforce_sql/verify_sql artifacts, so agents consume the verdict as data instead of parsing comment prose. Set as_of to analyze a PAST window instead of the present: hours_back stays the window's LENGTH, and the anomaly baseline moves with it, so the findings are the ones that window deserves rather than today's findings over older rows. An anchored run is EXPLORATORY: its findings are deliberately NOT written to the store, because a finding row is stamped with the time the analysis RAN and would then be read as this server's current state by get_analysis_findings and by the viewer. The result says so in persisted / persistence_note, and when the response budget cuts an anchored reply the findings left off are not in the store either: truncation_note then names hours_back, not get_analysis_findings. When one or more fact families could not be read this pass (a timed-out, cancelled or failed collector read), the payload carries collection_caveats (families_failed, families_total, entries[{family, read, outcome, message}]) and the status prose says so; the field is absent on a clean pass, and an empty result over unread families is not an all-clear. The empty envelope also states fact_count (facts the scorer saw) and facts_scored (those graded above zero), so scored-but-nothing-fired is told apart from no-fact-emitted. When an on-demand pass runs out of its time before a read it cannot answer without, the status is timed_out: nothing is wrong with collection (unavailable is the word for an unobserved window), the reply names the read that ended the pass and carries no finding, and calling again may answer. A finding whose root fact ranked several objects (the autovacuum-disabled and vacuum-backlog cards, the bloat and growth trends, the spilled-queries and parameter-sensitivity cards) carries root_fact.ranked: the top objects the card's prose names, worst first, as [{object_name, database_name, value, figures}] with each family's own figures under its own metadata names - so an agent reads which tables instead of parsing them out of the advice sentence. The field is ABSENT unless two or more objects ride (a card about one object already says so in object_name), and it is capped at three because a card is a summary - Darling's get_pg_autovacuum_health and get_pg_table_bloat are the full lists. A finding read back from the store (get_analysis_findings) does not carry it: the rank is a projection of the pass that scored the fact, and the names that persist are the ones the advice text states. SIZE: the reply fits the shared 32 KB response budget. When every finding does not fit, the most severe stay (the findings are severity-first), truncated is true, findings_returned says how many of finding_count ride, and truncation_note points at get_analysis_findings (limit) for the rest; finding_count always counts every finding, and an unanchored run persisted them all before the cut. Accepts task mode (MCP Tasks): a client that sends the Tasks extension gets a task handle at once and reads this same result with tasks/get, or stops the work with tasks/cancel. Any other client gets the result in the call.")]
     public static async Task<string> AnalyzeServer(
         DarlingAnalysisService analysisService,
         NpgsqlDataSource postgres,
@@ -61,8 +79,15 @@ public sealed class DarlingMcpTools
            get_sweep_reports's (#3473 review) because every Darling.Tests call site passes args positionally
            through as_of. Threaded into the force-plan state read so its failure logs instead of only riding
            along, unlabelled, in a payload note (#4316). */
-        ILogger? logger = null)
+        ILogger? logger = null,
+        /* #9563: the task's token. tasks/cancel and a stopping host cancel it, and the pass stops. Last, so the positional call sites are unchanged. */
+        CancellationToken cancellationToken = default)
     {
+        /* #10446: the pass's stage instants count from here, the tool's entry, so the server resolution and the store route
+           ahead of the pass, and the force-plan state read, the ranking and the response fit after it, come out of the same
+           time as the stages. */
+        var passClock = AnalysisPassClock.Start();
+
         var (resolved, error) = await DarlingServerResolver.ResolveOrErrorAsync(postgres, server_name);
         if (error != null) return error;
 
@@ -75,10 +100,22 @@ public sealed class DarlingMcpTools
            must still persist. AnalysisContext.AsOfUtc means "anchored", not "the window ends somewhere". */
         var anchor = string.IsNullOrWhiteSpace(as_of) ? (DateTime?)null : windowEnd;
 
+        var callStarted = System.Diagnostics.Stopwatch.GetTimestamp();
+        /* #11246: this call's own splits. The service is shared, so a split kept on it would show whichever pass ended last. They are
+           made here so the finally below logs the slow call on every way out: findings, empty, insufficient data, an error. */
+        var pass = new AnalysisPhaseSplit();
+        var tail = new AnalysisPhaseSplit();
         try
         {
+            if (BeforeThePassForTests.Value is { } beforeThePass)
+                await beforeThePass();
+
             var findings = await analysisService.AnalyzeAsync(
-                resolved.ServerId, resolved.ServerName, hours_back, asOfUtc: anchor);
+                resolved.ServerId, resolved.ServerName, hours_back, cancellationToken: cancellationToken, asOfUtc: anchor, passClock: passClock, phases: pass);
+            /* #11246: the tail is timed from the pass's return, so the pass is counted once, in the pass's own phases. */
+            tail.Restart();
+            if (FindingsForTests.Value is { } findingsForTest)
+                findings = await findingsForTest();
 
             if (analysisService.InsufficientDataMessage != null)
             {
@@ -99,9 +136,62 @@ public sealed class DarlingMcpTools
                an anchored run returns a complete, correct set of findings that simply does not exist in
                analysis_findings, and an agent that assumed otherwise would tell someone to "check the
                persisted findings" for a run that never wrote any. */
+            /* #9879: a current pass that left anything out for time (a family, an anomaly detector, a compare, a finding's
+               drill-down or a read no stage owns) stored no findings either, so the stored latest batch is still the last
+               whole pass. The reply says so in persisted and persistence_note, and once more after the sentences that name
+               what was left out. */
+            var leftOutForTime = analysisService.LastPassLeftOutForTime;
+            if (leftOutForTime)
+            {
+                /* #9879: this is the one place a reply says a pass left something out for time (a family, a detector, a compare, a
+                   drill-down, a read no stage owns, or no answer at all). The call ends under the slow-read threshold by design, so the
+                   scope is marked and the record keeps it, with its statements. analyze_server has no web read
+                   (DarlingWebEndpoints.ExcludedToolNames), so this is the one reply path. */
+                ReadScope.NoteLeftOutForTime();
+            }
+
+            var storedFindings = anchor is null && !leftOutForTime;
             var persistenceNote = anchor is null
-                ? null
+                ? leftOutForTime ? StageTimeBudget.NotStored : null
                 : "as_of was supplied, so this analysis ran over a PAST window and is exploratory: the findings below are complete but were NOT written to the store. A finding row carries the time the analysis RAN, and the reads that consume those rows (get_analysis_findings, the viewer's Recommendations tab) treat the newest analysis_time as this server's CURRENT state, so persisting a backdated run would make last week's findings today's headline and would inflate the occurrence stats of any live incident sharing a story path. Re-run without as_of to analyze and persist the present.";
+
+            /* #9879: a family the pass's time budget stopped is not a failed read, so it is said beside the collection
+               caveat and listed in families_left_out, never counted in collection_caveats. The collector runs every family on
+               every on-demand pass, an unobserved window included, so the unavailable reply below names a cut family too.
+               Null and absent when every read finished, so such a reply keeps its bytes. */
+            var familiesLeftOut = analysisService.LastFamiliesLeftOutForTime;
+            var familyBudget = analysisService.LastFamilyBudget;
+            var readTimeline = analysisService.LastReadTimeline; /* #11356 */
+
+            /* #9879: the same for an anomaly detector or a finding's drill-down the pass's time budget stopped. A detector
+               left out is a missing finding and is said like a family. A drill-down left out leaves its finding in the
+               answer without its detail, and a configuration change's compare left out leaves the CONFIG_CHANGED finding
+               with the change and no verdict. A read no stage owns that the pass's last instant stopped is named in
+               reads_left_out. Each list is its own field after families_left_out, absent when empty. */
+            var stageCuts = analysisService.LastStageCuts;
+            var timeBudgetCaveat = CollectionCaveats.Compose(
+                CollectionCaveats.Compose(FamilyTimeBudget.Describe(familiesLeftOut, familyBudget), StageTimeBudget.Describe(stageCuts)),
+                leftOutForTime ? StageTimeBudget.NotStored : null);
+
+            if (stageCuts.EndedWithoutAnAnswer)
+            {
+                /* #9879: the pass could not finish a read it cannot answer without (its opening reads, or the mute rules)
+                   by its last instant, so it returned no finding. That is neither an all-clear nor an unobserved window, so
+                   the status is timed_out (the word the store reads use for a read their deadline stopped), not unavailable,
+                   which sends a caller to collection health: the reply says which read ended it and carries no other claim. */
+                var noAnswer = new
+                {
+                    analysis_time = analysisService.LastAnalysisTime?.ToString("o"),
+                    persisted = storedFindings,
+                    persistence_note = persistenceNote,
+                    secondary_replica_note = secondaryReplicaNote
+                };
+                return McpHelpers.Status(
+                    "timed_out",
+                    timeBudgetCaveat + (secondaryReplicaNote is null ? string.Empty : " " + secondaryReplicaNote),
+                    StageTimeBudget.Attach(
+                        FamilyTimeBudget.Attach(noAnswer, familiesLeftOut, familyBudget, McpHelpers.JsonOptions, readTimeline), stageCuts, McpHelpers.JsonOptions));
+            }
 
             if (analysisService.WindowEmptyMessage != null)
             {
@@ -118,19 +208,20 @@ public sealed class DarlingMcpTools
                    too — a dead window AND a family that could not be read are two different holes. Clean
                    pass: same message, same object, same bytes. */
                 var unobservedCollection = new CollectionCaveatState(analysisService.LastCollectionFailures, analysisService.LastCollectionFamilyCount);
-                var unobservedCaveat = unobservedCollection.Describe();
+                var unobservedCaveat = CollectionCaveats.Compose(unobservedCollection.Describe(), timeBudgetCaveat);
                 return McpHelpers.Status(
                     "unavailable",
                     analysisService.WindowEmptyMessage +
-                    " Check get_collection_health to see when each collector last succeeded." +
+                    /* #8910: a window retention removed has nothing for collection health to say. */
+                    WindowEmptyText.HealthPointer(analysisService.WindowEmptyRemovedByRetention) +
                     (unobservedCaveat is null ? string.Empty : $" COLLECTION CAVEAT: {unobservedCaveat}"),
-                    unobservedCollection.Attach(new
+                    StageTimeBudget.Attach(FamilyTimeBudget.Attach(unobservedCollection.Attach(new
                     {
                         analysis_time = analysisService.LastAnalysisTime?.ToString("o"),
-                        persisted = anchor is null,
+                        persisted = storedFindings,
                         persistence_note = persistenceNote,
                         secondary_replica_note = secondaryReplicaNote
-                    }, McpHelpers.JsonOptions));
+                    }, McpHelpers.JsonOptions), familiesLeftOut, familyBudget, McpHelpers.JsonOptions, readTimeline), stageCuts, McpHelpers.JsonOptions));
             }
 
             /* #3538 A2: how much of the window the collector actually observed. Every rate in this pass
@@ -148,8 +239,15 @@ public sealed class DarlingMcpTools
                is serialized exactly as before, so a clean pass's bytes are unchanged. When a family failed,
                the sentence joins the caveat and the structured block is appended to the payload, because
                "no finding from the write family" and "the write family was not read" must not look alike. */
-            var collection = new CollectionCaveatState(analysisService.LastCollectionFailures, analysisService.LastCollectionFamilyCount);
-            var collectionCaveat = collection.Describe();
+            var collection = new CollectionCaveatState(analysisService.LastCollectionFailures, analysisService.LastCollectionFamilyCount)
+            {
+                RawClips = analysisService.LastRawDataClips
+            };
+            /* #11406: the raw query and procedure tables keep fewer days than the wait series the coverage above reads. A family whose rows start
+               after the window does is named with the hours it covers, beside the coverage text, in the caveat and in raw_data_coverage (added by collection.Attach). */
+            var rawClips = analysisService.LastRawDataClips;
+            var rawCaveat = RawDataClips.Describe(rawClips);
+            var collectionCaveat = CollectionCaveats.Compose(CollectionCaveats.Compose(collection.Describe(), rawCaveat), timeBudgetCaveat);
 
             if (findings.Count == 0)
             {
@@ -168,21 +266,21 @@ public sealed class DarlingMcpTools
                    over families that were never read is not an all-clear. */
                 var allClear = coverageCaveat is null
                     ? "No significant findings. All metrics are within normal ranges."
-                    : $"No significant findings in the {coverage!.Fraction:P0} of this window the collector observed: a PARTIAL reading, not a full all-clear. {coverage.Describe()}. The unobserved stretch could have held anything, and nothing here speaks for it; check get_collection_health for why collection stopped.";
+                    : $"No significant findings in the {PercentText.Of(coverage!.Fraction)} of this window the collector observed: a PARTIAL reading, not a full all-clear. {coverage.Describe()}. The unobserved stretch could have held anything, and nothing here speaks for it; check get_collection_health for why collection stopped.";
                 return McpHelpers.Status(
                     "empty",
                     (collectionCaveat is null ? allClear : $"{allClear} COLLECTION CAVEAT: {collectionCaveat}")
                         + (secondaryReplicaNote is null ? string.Empty : " " + secondaryReplicaNote),
-                    collection.Attach(new
+                    StageTimeBudget.Attach(FamilyTimeBudget.Attach(collection.Attach(new
                     {
                         analysis_time = analysisService.LastAnalysisTime?.ToString("o"),
-                        persisted = anchor is null,
+                        persisted = storedFindings,
                         persistence_note = persistenceNote,
                         secondary_replica_note = secondaryReplicaNote,
                         coverage = coverage?.ToPayload(),
                         fact_count = analysisService.LastFactCount,
                         facts_scored = analysisService.LastFactsScored
-                    }, McpHelpers.JsonOptions));
+                    }, McpHelpers.JsonOptions), familiesLeftOut, familyBudget, McpHelpers.JsonOptions, readTimeline), stageCuts, McpHelpers.JsonOptions));
             }
 
             // Correlate-and-focus slice 1 (review §1d): each finding's "what else fired this window".
@@ -195,8 +293,27 @@ public sealed class DarlingMcpTools
                verification in minutes, and the verdict has to describe the plan as it is when the reader
                acts. A failed read does not fail the tool: the reason lands on every target's state_note
                and eligible is then explicitly the finding-only verdict. */
-            var (forcePlanStates, forcePlanStateNote) =
-                await DarlingForcePlanTargetStateReader.TryReadAsync(postgres, resolved.ServerId, findings, McpCommandDeadlines.ReadSeconds, logger: logger);
+            /* #10446: the read runs after the drill-downs, so it ends at the pass's last instant like the reads no stage owns.
+               One it ends leaves each target's state_note saying the state was not read, and the reply names the read in
+               reads_left_out. The findings are whole, so the pass's stored-or-not answer above is unchanged. */
+            /* #9563: the source is linked to the tool's token, so a tasks/cancel that lands here stops the read as well as the
+               instant. The reader reports either end as a read left out for time, so a cancel from the caller is rethrown
+               below and leaves the tool (the catch filter lets it out) rather than becoming a partial answer. */
+            using var passEnd = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            passClock.Arm(passEnd, analysisService.OnDemandPassEndBudget);
+            var (forcePlanStates, forcePlanStateNote, forcePlanStateLeftOut) =
+                await DarlingForcePlanTargetStateReader.TryReadByAsync(postgres, resolved.ServerId, findings, McpCommandDeadlines.ReadSeconds, passEnd.Token, logger: logger);
+            tail.Mark("remediation state read");
+            cancellationToken.ThrowIfCancellationRequested();
+            if (forcePlanStateLeftOut)
+            {
+                stageCuts = stageCuts with { Reads = [.. stageCuts.Reads, StageTimeBudget.ForcePlanState] };
+                timeBudgetCaveat = CollectionCaveats.Compose(
+                    CollectionCaveats.Compose(FamilyTimeBudget.Describe(familiesLeftOut, familyBudget), StageTimeBudget.Describe(stageCuts)),
+                    leftOutForTime ? StageTimeBudget.NotStored : null);
+                collectionCaveat = CollectionCaveats.Compose(CollectionCaveats.Compose(collection.Describe(), rawCaveat), timeBudgetCaveat);
+                ReadScope.NoteLeftOutForTime();
+            }
 
             /* #3691: collection.Attach returns this very object on a clean pass — same object, same
                serializer call, same bytes — and a JsonObject with collection_caveats appended last otherwise. */
@@ -296,17 +413,17 @@ public sealed class DarlingMcpTools
                order. A finding that does not fit the room left is trimmed to it and flagged (left out and listed only when even
                the trimmed form does not fit), and the smaller findings behind it are still tried. truncated / findings_returned / findings_left_out /
                truncation_note say what was left off and where it is read. finding_count still counts every finding, and an
-               unanchored run persisted them all before this cut. */
-            return AnalysisFindingsBudget.Pack(findingNodes, findingLabels, packed => JsonSerializer.Serialize(packed.Annotate(JsonSerializer.SerializeToNode(collection.Attach(new
+               unanchored run that left nothing out for time persisted them all before this cut. */
+            var reply = AnalysisFindingsBudget.Pack(findingNodes, findingLabels, packed => JsonSerializer.Serialize(packed.Annotate(JsonSerializer.SerializeToNode(StageTimeBudget.Attach(FamilyTimeBudget.Attach(collection.Attach(new
             {
                 server = resolved.DisplayName,
                 status = "findings",
                 finding_count = findings.Count,
                 findings_returned = packed.KeptCount,
                 truncated = packed.LeftOut.Count > 0 || packed.TrimmedCount > 0,
-                truncation_note = AnalysisFindingsBudget.TruncationNote(findings.Count, packed, persisted: anchor is null),
+                truncation_note = AnalysisFindingsBudget.TruncationNote(findings.Count, packed, persisted: storedFindings, leftOutForTime: anchor is null && leftOutForTime),
                 analysis_time = analysisService.LastAnalysisTime?.ToString("o"),
-                persisted = anchor is null,
+                persisted = storedFindings,
                 /* Null on the ordinary unanchored run — nothing needs saying when the answer is the
                    one every caller already assumed. */
                 persistence_note = persistenceNote,
@@ -321,15 +438,30 @@ public sealed class DarlingMcpTools
                     end = findings[0].TimeRangeEnd?.ToString("o")
                 },
                 findings = packed.FindingsArray()
-            }, McpHelpers.JsonOptions), McpHelpers.JsonOptions)!.AsObject()), McpHelpers.JsonOptions)).Json;
+            }, McpHelpers.JsonOptions), familiesLeftOut, familyBudget, McpHelpers.JsonOptions, readTimeline), stageCuts, McpHelpers.JsonOptions), McpHelpers.JsonOptions)!.AsObject()), McpHelpers.JsonOptions)).Json;
+            tail.Mark("response build");
+            return reply;
         }
-        catch (Exception ex)
+        catch (Exception ex) when (!(ex is OperationCanceledException && cancellationToken.IsCancellationRequested))
         {
+            /* #9563: a cancelled token is not a failure to report. It leaves the tool, so a cancelled task ends cancelled, not completed with an error. */
             return McpHelpers.FormatError("analyze_server", ex);
+        }
+        finally
+        {
+            /* #11246: the phase split of a slow call, the way Lite logs it, on every way out. The detector runs beside the family reads on
+               an on-demand pass, so the fact pass phase holds its time too. */
+            var callTime = System.Diagnostics.Stopwatch.GetElapsedTime(callStarted);
+            if (callTime > SlowCallThreshold)
+            {
+                logger?.LogInformation("{Line}", AnalysisPhaseSplit.DescribeCall(
+                    $"analyze_server for {resolved.ServerName} (server {resolved.ServerId})", callTime, pass, tail));
+            }
         }
     }
 
-    [McpServerTool(Name = "get_analysis_facts"), Description("Raw scored facts from the inference engine's pipeline, WITHOUT graph traversal: facts, not findings. Includes ANOMALY_* facts with gate metadata even when they fired but stayed under the finding floor, so a fact here did not necessarily produce a finding. baseline_confidence (a fact's baseline trustworthiness) differs from a finding's confidence in analyze_server. collection_caveats is absent on a clean read; when present, the families it names were NOT read, so their absence is not evidence they were quiet. ranked is absent unless 2+ objects ride. <<GUIDE>> Exposes the raw scored facts from the inference engine's collect+score pipeline WITHOUT graph traversal. Shows every observation the engine sees: wait stats as fraction-of-period, blocking rates, config settings, memory stats, plus base severity, final severity after amplifiers, and which amplifiers matched. The anomaly detector runs on this read too, so the ANOMALY_* facts the full pass would score are here with the gate metadata the pass scored them on (deviation_sigma against fire_threshold, baseline_samples, baseline_tier, baseline_low_quality), including the ones that fired but stayed under the finding floor; the cost is the detector's baseline reads on top of the collector's. For ANOMALY_* facts the metadata carries baseline_confidence: the baseline's own trustworthiness (tier x sample density), which the scorer multiplies into that fact's severity; it is a different quantity from a finding's confidence in analyze_server. Use this to understand exactly what the engine is working with, or to investigate facts that didn't reach the severity threshold for findings. When one or more fact families could not be read (a timed-out, cancelled or failed collector read), the payload carries collection_caveats (families_failed, families_total, entries[{family, read, outcome, message}]) and the caveat says so; the field is absent on a clean read, and a fact set missing those families is not evidence that they were quiet. A fact whose read ranked several objects carries ranked: the objects it ranks, worst first, as [{object_name, database_name, value, figures}] with the family's own un-prefixed metadata names as the figure keys, entry [0] being the fact's own subject (same object_name, and the same value except on QUERY_SPILLS, where it is that query's own spilled pages and the fact value is the window total). Absent unless two or more objects ride, and capped at three - the per-object lists are the get_pg_* reads. The PLAN_REGRESSION fact leaves out a regression whose statement is OPTION (RECOMPILE), whose newer plan returns 10x the rows per call with the cost gone per row, or whose two plans were compiled for different parameter values over unchanged statistics, and counts them in cross_input_excluded_count. Its worst_input_basis says how the worst kept offender's two plans were compared: 1 both plans were compiled for the same parameter values, 2 the compiled values differ and the statistics were updated between the compiles (a possible statistics-update flip), 0 not checked (a plan or the statement text was missing or withheld). source accepts: anomaly, bad_actor, blocking, config, coverage, cpu, database_config, disk, io, jobs, memory, pg_bloat, pg_blocking, pg_buffer, pg_config, pg_cpu, pg_database, pg_growth, pg_io, pg_kernel, pg_memory, pg_plans, pg_posture, pg_queries, pg_replication, pg_sessions, pg_temp, pg_vacuum, pg_waits, pg_write, queries, sessions, tempdb, waits; omit it for all. total_facts counts every scored fact before the source and min_severity filters; shown counts the facts that passed them; filters echoes the two values applied. QUERY_SPILLS and PARAMETER_SENSITIVITY facts also carry object_name even for one query: the worst query as database/query_hash, or database/query_hash/query_plan_hash.")]
+    [DarlingToolAccess(ToolAccess.Read)]
+    [McpServerTool(Name = "get_analysis_facts"), Description("Raw scored facts from the inference engine's pipeline, WITHOUT graph traversal: facts, not findings. Includes ANOMALY_* facts with gate metadata even when they fired but stayed under the finding floor, so a fact here did not necessarily produce a finding. baseline_confidence (a fact's baseline trustworthiness) differs from a finding's confidence in analyze_server. collection_caveats is absent on a clean read; when present, the families it names were NOT read, so their absence is not evidence they were quiet. ranked is absent unless 2+ objects ride. <<GUIDE>> Exposes the raw scored facts from the inference engine's collect+score pipeline WITHOUT graph traversal. Shows every observation the engine sees: wait stats as fraction-of-period, blocking rates, config settings, memory stats, plus base severity, final severity after amplifiers, and which amplifiers matched. The anomaly detector runs on this read too, so the ANOMALY_* facts the full pass would score are here with the gate metadata the pass scored them on (deviation_sigma against fire_threshold, baseline_samples, baseline_tier, baseline_low_quality), including the ones that fired but stayed under the finding floor; the cost is the detector's baseline reads on top of the collector's. For ANOMALY_* facts the metadata carries baseline_confidence: the baseline's own trustworthiness (tier x sample density), which the scorer multiplies into that fact's severity; it is a different quantity from a finding's confidence in analyze_server. Use this to understand exactly what the engine is working with, or to investigate facts that didn't reach the severity threshold for findings. When one or more fact families could not be read (a timed-out, cancelled or failed collector read), the payload carries collection_caveats (families_failed, families_total, entries[{family, read, outcome, message}]) and the caveat says so; the field is absent on a clean read, and a fact set missing those families is not evidence that they were quiet. The family reads and the anomaly detectors run under the time budgets analyze_server gives them, counted from the start of the call. A family or a detector that has not finished by then is left out and is not a failed read: families_left_out ([{family, reason, budget_seconds, read_it_with}]) or detectors_left_out ([{detector, reason, budget_seconds, read_it_with}]) names it with reason time_budget, the caveat says so, and a fact set missing it is not evidence that it was quiet. Both fields are absent when every read finished. A fact whose read ranked several objects carries ranked: the objects it ranks, worst first, as [{object_name, database_name, value, figures}] with the family's own un-prefixed metadata names as the figure keys, entry [0] being the fact's own subject (same object_name, and the same value except on QUERY_SPILLS, where it is that query's own spilled pages and the fact value is the window total). Absent unless two or more objects ride, and capped at three - the per-object lists are the get_pg_* reads. The PLAN_REGRESSION fact leaves out a regression whose statement is OPTION (RECOMPILE), whose newer plan returns 10x the rows per call with the cost gone per row, or whose two plans were compiled for different parameter values over unchanged statistics, and counts them in cross_input_excluded_count. Its worst_input_basis says how the worst kept offender's two plans were compared: 1 both plans were compiled for the same parameter values, 2 the compiled values differ and the statistics were updated between the compiles (a possible statistics-update flip), 0 not checked (a plan or the statement text was missing or withheld). source accepts: anomaly, bad_actor, blocking, config, coverage, cpu, database_config, disk, io, jobs, memory, pg_bloat, pg_blocking, pg_buffer, pg_config, pg_cpu, pg_database, pg_growth, pg_io, pg_kernel, pg_memory, pg_plans, pg_posture, pg_queries, pg_replication, pg_sessions, pg_temp, pg_vacuum, pg_waits, pg_write, queries, sessions, tempdb, waits; omit it for all. total_facts counts every scored fact the read collected before the source and min_severity filters (with source set, the read collects only the fact families that source and its scoring need, so the count covers those); shown counts the facts that passed them; filters echoes the two values applied. QUERY_SPILLS and PARAMETER_SENSITIVITY facts also carry object_name even for one query: the worst query as database/query_hash, or database/query_hash/query_plan_hash.")]
     public static async Task<string> GetAnalysisFacts(
         DarlingAnalysisService analysisService,
         NpgsqlDataSource postgres,
@@ -357,8 +489,45 @@ public sealed class DarlingMcpTools
 
         try
         {
+            /* #7010: the window-floor notice, over the engine's coverage table (the data the analysis reads), never the oldest stored fact: a quiet pass stores
+               nothing, so a facts floor would call a quiet week truncated. Both unavailable answers carry it under hints. */
+            var noticeStart = windowEnd.AddHours(-hours_back);
+            async Task<McpWindowNotice> NoticeAsync(bool emptyAnswer, RetentionBoundary? retentionRemoved = null)
+            {
+                /* #7194: the table is the engine's own (pg_database_stats on a PostgreSQL target), the one the analysis pass reads. */
+                var coverageTable = await DarlingEngineCapability.AnalysisCoverageTableAsync(postgres, resolved.ServerId, cancellationToken);
+                return await DarlingMcpWindowNotice.ReadAsync(
+                    () => DarlingMcpWindowNotice.Probe(postgres, coverageTable, resolved.ServerName, noticeStart, windowEnd, cancellationToken),
+                    noticeStart, windowEnd, coverageTable, emptyAnswer: emptyAnswer, cancellationToken: cancellationToken, retentionRemoved: retentionRemoved);
+            }
+
+            /* #8910: a window that ends before the oldest row the store keeps was removed by retention, and an unavailable answer for it
+               must not blame collection. Read only for the two unavailable answers below; null when the window sits inside the span. */
+            async Task<RetentionBoundary?> RetentionRemovedAsync()
+            {
+                var coverageTable = await DarlingEngineCapability.AnalysisCoverageTableAsync(postgres, resolved.ServerId, cancellationToken);
+                var boundary = await analysisService.ReadRetentionBoundaryAsync(coverageTable, resolved.ServerId, cancellationToken);
+                return boundary is not null && boundary.RemovedWindow(windowEnd) ? boundary : null;
+            }
+
+            /* #9218: a replay whose whole window ends before the oldest row the store keeps was removed by retention, and no fact
+               statement can find anything in it (the coverage table the facts are windowed on starts there). Say so from the one MIN
+               and read no fact. A window that straddles the oldest row reads the facts as before. */
+            if (anchor is not null && await RetentionRemovedAsync() is { } removedBeforeRead)
+            {
+                return McpHelpers.Status(
+                    "unavailable",
+                    WindowEmptyText.RemovedFactsMessage(resolved.DisplayName, removedBeforeRead),
+                    DarlingMcpWindowNotice.AttachToHints(
+                        new CollectionCaveatState([], 0).Attach(new { secondary_replica_note = (string?)null, coverage = (object?)null }, McpHelpers.JsonOptions),
+                        await NoticeAsync(emptyAnswer: true, removedBeforeRead)));
+            }
+
+            /* #8570: with a source, the read collects only the families that source and its scoring need, and each fact of
+               that source is the one the whole read scores. */
             var (facts, coverage, collection) = await analysisService.CollectAndScoreFactsAsync(
-                resolved.ServerId, resolved.ServerName, hours_back, asOfUtc: anchor, cancellationToken: cancellationToken);
+                resolved.ServerId, resolved.ServerName, hours_back, asOfUtc: anchor,
+                sources: source is null ? null : new HashSet<string>([source], StringComparer.OrdinalIgnoreCase), cancellationToken: cancellationToken);
 
             /* #5558: databases left to the primary because this node holds only a secondary copy of them in an
                availability group, as of the window end; the facts below were trimmed of them. Built from the set the
@@ -367,35 +536,37 @@ public sealed class DarlingMcpTools
             var secondaryReplicaNote = AgReplicaScope.SkippedNote(collection.SecondaryReplicaDatabases);
 
             /* #3691: null on a clean read, and then every envelope below is byte-for-byte what it was; when
-               a family failed, the sentence is appended to the message and collection_caveats to the payload. */
-            var collectionCaveat = collection.Describe();
-
-            /* #7010: the window-floor notice, over the engine's coverage table (the data the analysis reads), never the oldest stored fact: a quiet pass stores
-               nothing, so a facts floor would call a quiet week truncated. Both unavailable answers carry it under hints. */
-            var noticeStart = windowEnd.AddHours(-hours_back);
-            async Task<McpWindowNotice> NoticeAsync(bool emptyAnswer)
+               a family failed, the sentence is appended to the message and collection_caveats to the payload.
+               #10096: a family or an anomaly detector the read's time budget stopped is not a failed read, so it is said
+               beside the collection caveat in the words analyze_server uses and listed in families_left_out or
+               detectors_left_out, never counted in collection_caveats. Both are absent when every read finished. */
+            var collectionCaveat = collection.DescribeWithTimeBudget();
+            if (collection.LeftOutForTime)
             {
-                /* #7194: the table is the engine's own (pg_database_stats on a PostgreSQL target), the one the analysis pass reads. */
-                var coverageTable = await DarlingEngineCapability.AnalysisCoverageTableAsync(postgres, resolved.ServerId, cancellationToken);
-                return await DarlingMcpWindowNotice.ReadAsync(
-                    () => DarlingMcpWindowNotice.Probe(postgres, coverageTable, resolved.ServerName, noticeStart, windowEnd, cancellationToken),
-                    noticeStart, windowEnd, coverageTable, emptyAnswer: emptyAnswer, cancellationToken: cancellationToken);
+                /* The call ends under the slow-read threshold by design, so the scope is marked and the record keeps it
+                   with its statements. The web read of this tool runs this same method, so this is the one reply path. */
+                ReadScope.NoteLeftOutForTime();
             }
 
-            if (facts.Count == 0)
+            /* #8570: a read narrowed to a source that finds none of it over an observed window answers with no facts shown, as
+               the whole read answers when the server has other facts. */
+            if (facts.Count == 0 && !(collection.SourcesNarrowed && coverage is { IsObserved: true }))
             {
                 /* No scored facts means the underlying collectors produced nothing for the window —
                    not retrievable now rather than an all-clear (mirrors get_perfmon_trend's empty case).
                    #3691: a pass in which every family FAILED lands here too, and used to be told apart from
                    "no data" only by the service log; the caveat now says which families were not read. */
-                const string noFacts = "No facts collected. The collector may not have run yet, or no data exists in the requested time range.";
+                var removedWindow = await RetentionRemovedAsync();
+                var noFacts = removedWindow is null
+                    ? "No facts collected. The collector may not have run yet, or no data exists in the requested time range."
+                    : $"No facts were collected in the requested window. {removedWindow.Describe()} This is NOT an all-clear.";
                 var noFactsMessage = secondaryReplicaNote is null ? noFacts : $"{noFacts} {secondaryReplicaNote}";
                 return McpHelpers.Status(
                     "unavailable",
                     collectionCaveat is null ? noFactsMessage : $"{noFactsMessage} COLLECTION CAVEAT: {collectionCaveat}",
                     DarlingMcpWindowNotice.AttachToHints(
-                        collection.Attach(new { secondary_replica_note = secondaryReplicaNote, coverage = coverage?.ToPayload() }, McpHelpers.JsonOptions),
-                        await NoticeAsync(emptyAnswer: true)));
+                        collection.AttachTimeBudget(collection.Attach(new { secondary_replica_note = secondaryReplicaNote, coverage = coverage?.ToPayload() }, McpHelpers.JsonOptions), McpHelpers.JsonOptions),
+                        await NoticeAsync(emptyAnswer: true, removedWindow)));
             }
 
             if (coverage is null || !coverage.IsObserved)
@@ -406,15 +577,18 @@ public sealed class DarlingMcpTools
                    "wait stats as fraction-of-period, blocking rates"; none of those can be shown, so
                    this is the unavailable envelope, with the count of what COULD be read so a caller
                    after configuration alone knows audit_config still has it. */
+                var removedWindow = await RetentionRemovedAsync();
                 return McpHelpers.Status(
                     "unavailable",
-                    $"The collector observed none of the requested window for {resolved.DisplayName}, so no windowed fact (wait fractions, blocking or deadlock rates) exists to show. " +
-                    $"{CountText.Plural(facts.Count, "point-in-time fact")} (configuration and current state) could still be read; audit_config reports those. " +
-                    "Check get_collection_health to see when each collector last succeeded." +
+                    (removedWindow is null
+                        ? $"The collector observed none of the requested window for {resolved.DisplayName}, so no windowed fact (wait fractions, blocking or deadlock rates) exists to show. "
+                        : $"{removedWindow.Describe()} The requested window for {resolved.DisplayName} is gone from the store, so no windowed fact (wait fractions, blocking or deadlock rates) exists to show. ") +
+                    $"{CountText.Plural(facts.Count, "point-in-time fact")} (configuration and current state) could still be read; audit_config reports those." +
+                    WindowEmptyText.HealthPointer(removedWindow is not null) +
                     (collectionCaveat is null ? string.Empty : $" COLLECTION CAVEAT: {collectionCaveat}"),
                     DarlingMcpWindowNotice.AttachToHints(
-                        collection.Attach(new { secondary_replica_note = secondaryReplicaNote, coverage = coverage?.ToPayload() }, McpHelpers.JsonOptions),
-                        await NoticeAsync(emptyAnswer: true)));
+                        collection.AttachTimeBudget(collection.Attach(new { secondary_replica_note = secondaryReplicaNote, coverage = coverage?.ToPayload() }, McpHelpers.JsonOptions), McpHelpers.JsonOptions),
+                        await NoticeAsync(emptyAnswer: true, removedWindow)));
             }
 
             var filtered = facts.AsEnumerable();
@@ -462,7 +636,7 @@ public sealed class DarlingMcpTools
 
             var dataNotice = await NoticeAsync(emptyAnswer: false);
             /* #8572: the ranked objects carry stored doubles; the reply is rounded as a whole. */
-            return DarlingMcpWindowNotice.Attach(McpHelpers.RoundFloatNoise(JsonSerializer.Serialize(collection.Attach(new
+            var factsReply = DarlingMcpWindowNotice.Attach(McpHelpers.RoundFloatNoise(JsonSerializer.Serialize(collection.AttachTimeBudget(collection.Attach(new
             {
                 server = resolved.DisplayName,
                 total_facts = facts.Count,
@@ -480,7 +654,16 @@ public sealed class DarlingMcpTools
                     collectionCaveat),
                 coverage = coverage.ToPayload(),
                 facts = result
-            }, McpHelpers.JsonOptions), McpHelpers.JsonOptions)), dataNotice);
+            }, McpHelpers.JsonOptions), McpHelpers.JsonOptions), McpHelpers.JsonOptions)), dataNotice);
+
+            /* #9195: Lite's twin answered 33.1 to 33.5 KB at its default window with no key saying the answer was over the response budget
+               (#9140). The cut comes after the window notice so the notice's keys count against the budget. The facts are worst first, so the
+               cut drops the mildest, and budget_truncated and budget_note say so. total_facts, shown and coverage count what was scored, not
+               what fit. */
+            return McpResponseBudget.CapArrayInReply(
+                factsReply, "facts", "highest severity first", "facts",
+                _ => "Narrow the read with source or min_severity, or use a shorter hours_back, to see the rest. total_facts and shown count every fact that was scored.",
+                "budget_truncated", "budget_note");
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
@@ -488,7 +671,8 @@ public sealed class DarlingMcpTools
         }
     }
 
-    [McpServerTool(Name = "compare_analysis"), Description("Compares two windows: comparison (hours_back long, ends at as_of/now) vs an earlier baseline, baseline_hours_back back (>= 2 x hours_back, else refused). Verdicts band worse/better/stable: sigma where a per-server baseline exists, else ladder position; band_source/band_rules say which. Grouped by cause; BAD_ACTOR_<hash> is plan_cache_churn, never new/resolved. N=1 vs N=1: never proves causation. unavailable = BOTH windows had zero facts. coverage_caveat flags a partly-collected side. Unobserved side: comparable=false, rows not_compared. For 30-day baselines use analyze_server. <<GUIDE>> Compares two time periods by running the inference engine's fact collection and scoring on each, then showing what changed. Use this to compare peak vs off-peak, yesterday vs today, or the windows around a change. Returns facts from both periods side-by-side, each banded worse / better / stable by how far the VALUE moved on the server's own scale, not by the severity formula's slope: a key with a stored per-server baseline (SQL Server: CPU %, read latency, connections; PostgreSQL: transactions/sec, session count, deadlocks/hour, CPU as % of capacity, read latency, replay lag bytes, WAL bytes/sec) is banded in that baseline's robust sigma for the comparison hour (delta_sigma, band_source \"baseline\"); every other key changes status only when the value moved at least a quarter of the larger side AND registers at least a quarter of the way up its own severity ladder (band_source \"absolute\"); the rules are stated in band_rules. Rows are grouped into physical-cause families (one I/O stall is one family row, not four worse keys), and BAD_ACTOR_<hash> appearances are reported as plan_cache_churn rather than as new or resolved issues. What \"worse\" does NOT mean: this is one window against one window, same-hour-yesterday at N=1 vs N=1 cannot show that a change CAUSED anything (DB time on an unchanged server routinely varies severalfold day to day), and a partly collected side flags every verdict with coverage_caveat. A side the collector never observed (coverage unobserved: true) is not compared at all: the reply has comparable false and a caveat that names the window, every row keeps its values with status not_compared, summary and families count worse, better, new_issues and resolved_issues as 0 and add not_compared, and plan_cache_churn is empty. Point-in-time facts such as a setting's current value stay visible and are still true. Note: for routine anomaly detection, use analyze_server instead, it automatically compares against 30-day time-bucketed baselines (hour-of-day x day-of-week). This tool is for explicit window-to-window comparisons. baseline_hours_back also fixes the baseline period's length: it is always the same duration as the comparison period.")]
+    [DarlingToolAccess(ToolAccess.Read)]
+    [McpServerTool(Name = "compare_analysis"), Description("Compares two windows: comparison (hours_back long, ends at as_of/now) vs an earlier baseline, baseline_hours_back back (>= 2 x hours_back, else refused). Verdicts band worse/better/stable: sigma where a per-server baseline exists, else ladder position; band_source/band_rules say which. Grouped by cause; BAD_ACTOR_<hash> is plan_cache_churn, never new/resolved. N=1 vs N=1: never proves causation. unavailable = BOTH windows had zero facts. coverage_caveat flags a partly-collected side. Unobserved side: comparable=false, rows not_compared. For 30-day baselines use analyze_server. <<GUIDE>> Compares two time periods by running the inference engine's fact collection and scoring on each, then showing what changed. Use this to compare peak vs off-peak, yesterday vs today, or the windows around a change. Returns facts from both periods side-by-side, each banded worse / better / stable by how far the VALUE moved on the server's own scale, not by the severity formula's slope: a key with a stored per-server baseline (SQL Server: CPU %, read latency, connections; PostgreSQL: transactions/sec, session count, deadlocks/hour, CPU as % of capacity, read latency, replay lag bytes, WAL bytes/sec) is banded in that baseline's robust sigma for the comparison hour (delta_sigma, band_source \"baseline\"); every other key changes status only when the value moved at least a quarter of the larger side AND registers at least a quarter of the way up its own severity ladder (band_source \"absolute\"); the rules are stated in band_rules. Rows are grouped into physical-cause families (one I/O stall is one family row, not four worse keys), stable families whose every key has severity 0 in every window it appears in (a key absent from one window counts as 0) are folded into one stable_negligible entry (count is families, plus the key names and a note with both counts) while summary.families_stable still counts them, facts leaves out the keys of the stable_negligible entry, facts_total counts the rows listed and facts_folded the fact rows left to that entry (a family can hold several), and when the answer is cut to fit the left-off note counts the rows it left off by graded severity (above 0 and at 0), and BAD_ACTOR_<hash> appearances are reported as plan_cache_churn rather than as new or resolved issues. What \"worse\" does NOT mean: this is one window against one window, same-hour-yesterday at N=1 vs N=1 cannot show that a change CAUSED anything (DB time on an unchanged server routinely varies severalfold day to day), and a partly collected side flags every verdict with coverage_caveat. A side the collector never observed (coverage unobserved: true) is not compared at all: the reply has comparable false and a caveat that names the window, every row keeps its values with status not_compared, summary and families count worse, better, new_issues and resolved_issues as 0 and add not_compared, and plan_cache_churn is empty. Point-in-time facts such as a setting's current value stay visible and are still true. Both windows read their fact families under the one time budget analyze_server gives its family reads, counted from the start of the call. A family that either window had not finished reading by then is taken out of both windows, so none of its facts is compared and none counts as new, worse, better or resolved: families_left_out ([{family, reason, budget_seconds, read_it_with}]) names it with reason time_budget and the caveat says which window left it out. The field is absent when every read finished. Note: for routine anomaly detection, use analyze_server instead, it automatically compares against 30-day time-bucketed baselines (hour-of-day x day-of-week). This tool is for explicit window-to-window comparisons. baseline_hours_back also fixes the baseline period's length: it is always the same duration as the comparison period. Accepts task mode (MCP Tasks): a client that sends the Tasks extension gets a task handle at once and reads this same result with tasks/get, or stops the work with tasks/cancel. Any other client gets the result in the call.")]
     public static async Task<string> CompareAnalysis(
         DarlingAnalysisService analysisService,
         NpgsqlDataSource postgres,
@@ -518,11 +702,23 @@ public sealed class DarlingMcpTools
             var baselineEnd = windowEnd.AddHours(-baselineHoursBack + hours_back);
             var baselineStart = windowEnd.AddHours(-baselineHoursBack);
 
-            var (baselineFacts, comparisonFacts, baselineCoverage, comparisonCoverage, dispersion, baselineSecondaries, comparisonSecondaries) = await analysisService.ComparePeriodsAsync(
+            var (baselineFacts, comparisonFacts, baselineCoverage, comparisonCoverage, dispersion, baselineSecondaries, comparisonSecondaries, familyCuts) = await analysisService.ComparePeriodsOnDemandAsync(
                 resolved.ServerId, resolved.ServerName,
                 baselineStart, baselineEnd,
                 comparisonStart, comparisonEnd,
                 cancellationToken);
+
+            /* #10096: both windows read their families under the on-demand time budget. A family either window left out
+               is in neither fact set below, so it is never a new, worse, better or resolved row. The caveat names it in
+               the words analyze_server uses and says which window left it out, and families_left_out lists it. Null and
+               absent when every read finished, so such a reply keeps its bytes. */
+            var timeBudgetCaveat = FamilyTimeBudget.DescribeComparison(familyCuts);
+            if (familyCuts.Any || familyCuts.BaselinesLeftOut.Count > 0)
+            {
+                /* The call ends under the slow-read threshold by design, so the scope is marked and the record keeps it
+                   with its statements. The web read of this tool runs this same method, so this is the one reply path. */
+                ReadScope.NoteLeftOutForTime();
+            }
 
             /* #5558: per window, because each window uses the role at its own end and the two can straddle a
                failover. Built from the sets the windows' contexts filtered with (returned beside the coverages), not
@@ -574,8 +770,9 @@ public sealed class DarlingMcpTools
                 */
                 return McpHelpers.Status(
                     "unavailable",
-                    $"No analysis facts were collected for {resolved.DisplayName} in EITHER window, so there is nothing to compare: this is NOT a report that nothing changed. Fact collection needs collected data in the window it scores; check that collection covered both periods (get_collection_log) before drawing any conclusion from this comparison.",
-                    new
+                    $"No analysis facts were collected for {resolved.DisplayName} in EITHER window, so there is nothing to compare: this is NOT a report that nothing changed. Fact collection needs collected data in the window it scores; check that collection covered both periods (get_collection_log) before drawing any conclusion from this comparison."
+                        + (timeBudgetCaveat is null ? string.Empty : " " + timeBudgetCaveat),
+                    FamilyTimeBudget.Attach(new
                     {
                         server = resolved.DisplayName,
                         baseline_start = baselineStart.ToString("o"),
@@ -589,7 +786,7 @@ public sealed class DarlingMcpTools
                         comparison_coverage = comparisonCoverage?.ToPayload(),
                         baseline_secondary_replica_note = baselineSecondaryNote,
                         comparison_secondary_replica_note = comparisonSecondaryNote
-                    });
+                    }, familyCuts.Families, familyCuts.Budget, McpHelpers.JsonOptions));
             }
 
             /*
@@ -637,15 +834,20 @@ public sealed class DarlingMcpTools
             if (coverageCaveats.Count > partlyCollectedFromHere)
                 coverageCaveats.Add("A side that was not fully observed cannot be read as the whole period: a wait that is absent because the collector was down is not a wait that resolved. Confirm coverage (get_collection_log, get_collection_health) before reading worse/better/new_issues/resolved_issues as change.");
 
-            var caveat = emptyCaveat is null && coverageCaveats.Count == 0
+            var caveat = emptyCaveat is null && coverageCaveats.Count == 0 && timeBudgetCaveat is null
                 ? null
-                : string.Join(" ", new[] { emptyCaveat }.Concat(coverageCaveats).Where(s => s is not null));
+                : string.Join(" ", new[] { emptyCaveat }.Concat(coverageCaveats).Append(timeBudgetCaveat).Where(s => s is not null));
 
             /* #6180: the fact rows are the bulk of this answer (about 650 bytes each, 48-57 KB measured), so they are cut to the
                shared response target. Rows are already worse first, then better, then stable, so what is left off the end is
                the stable tail; summary and families above still count every fact. */
-            var factRows = comparison.Rows.Select(r => r.ToPayload()).ToList();
-            return McpResponseBudget.FitPrefix(factRows.Count, factCount => JsonSerializer.Serialize(new
+            /* #11475: the page leaves out the keys of the folded stable_negligible entry and ranks the stable rows by graded severity first, so a cut keeps the rows
+               that carry a severity. summary and families still count every row; facts_folded says how many rows the page left to the folded entry. */
+            var factRows = comparison.FactPageRows.Select(r => r.ToPayload()).ToList();
+            string? CutNote(int factCount) => factCount < factRows.Count
+                ? $"{factRows.Count - factCount} of {factRows.Count} fact rows were left off the end ({comparison.FactPageLeftOffNote(factCount)}) to keep this answer within about 32 KB. summary and families above still count every fact. For the rest, compare a shorter hours_back, or read one window's facts with get_analysis_facts (source / min_severity filters)."
+                : null;
+            return McpResponseBudget.FitPrefix(factRows.Count, factCount => JsonSerializer.Serialize(FamilyTimeBudget.Attach(new
             {
                 server = resolved.DisplayName,
                 /* Null when both windows produced facts at full coverage — the ordinary case, where
@@ -656,7 +858,8 @@ public sealed class DarlingMcpTools
                 /* #3538 A3: what a verdict can and cannot carry, stated on every payload because the tool's
                    description is not in front of the reader when the numbers are. */
                 reading = "Each row is banded by how far its VALUE moved on this server's own scale (band_source says which rule; band_rules states them), not by the severity formula's slope. One window against one window cannot show that a change caused anything: a same-hour-yesterday comparison at N=1 vs N=1 is a difference, not an experiment. Count families, not rows, to count causes.",
-                band_rules = ComparisonBanding.BandRulesPayload,
+                /* #10454: a baseline read the call's budget stopped is named here, and its keys are banded absolute. */
+                band_rules = ComparisonBanding.BandRulesPayloadFor(familyCuts.BaselinesLeftOut, familyCuts.Budget, McpHelpers.JsonOptions),
                 baseline = new
                 {
                     start = baselineStart.ToString("o"),
@@ -674,16 +877,18 @@ public sealed class DarlingMcpTools
                     secondary_replica_note = comparisonSecondaryNote
                 },
                 summary = comparison.SummaryPayload(),
-                families = comparison.Families.Select(f => f.ToPayload()).ToList(),
+                families = comparison.FamiliesPayload(), /* #11221: stable families with severity 0 in every window they appear in are one stable_negligible entry */
                 plan_cache_churn = comparison.Churn.ToPayload(),
                 truncated = factCount < factRows.Count,
                 facts_returned = factCount,
                 facts_total = factRows.Count,
-                size_note = factCount < factRows.Count
-                    ? $"{factRows.Count - factCount} of {factRows.Count} fact rows were left off the end ({comparison.LeftOffNote}) to keep this answer within about 32 KB. summary and families above still count every fact. For the rest, compare a shorter hours_back, or read one window's facts with get_analysis_facts (source / min_severity filters)."
-                    : null,
+                facts_folded = comparison.FoldedFactRows,
+                size_note = CutNote(factCount),
+                /* #9195: the budget keys every other read carries (#9140), the same sentence as size_note, which stays for readers of the older key. */
+                budget_truncated = factCount < factRows.Count,
+                budget_note = CutNote(factCount),
                 facts = factRows.Take(factCount)
-            }, McpHelpers.JsonOptions)).Json;
+            }, familyCuts.Families, familyCuts.Budget, McpHelpers.JsonOptions), McpHelpers.JsonOptions)).Json;
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
@@ -691,6 +896,7 @@ public sealed class DarlingMcpTools
         }
     }
 
+    [DarlingToolAccess(ToolAccess.Read)]
     [McpServerTool(Name = "audit_config"), Description("Evaluates SQL Server configuration settings against best practices and the server's resources (memory, cores per socket, database footprint). Checks CTFP, MAXDOP, max server memory, and max worker threads. Returns current values, recommended values, and reasoning. Edition is reported for context; NO check branches on it (MAXDOP is topology-based, the others are resource-based). Darling also audits PostgreSQL targets. <<GUIDE>> Evaluates SQL Server configuration settings against best practices and the server's resources (memory, cores per socket, database footprint). Checks CTFP, MAXDOP, max server memory, and max worker threads. Returns specific recommendations with current values, recommended values, and reasoning. The payload reports the server's edition for context; NO check branches on it (MAXDOP is topology-based, the others are resource-based). For a PostgreSQL target it projects the analysis pass's CONFIG_PG_* setting facts into the same recommendations shape (setting, current_value with unit, status, recommendation; no suggested_value - the recommendation sentence carries the evidence), reports engine in place of edition, and renders checkpoint_timeout / max_wal_size / shared_buffers as not_applicable on Aurora, where the engine manages checkpointing and sizes shared_buffers from the instance's capacity. A row with status ok only states the setting and its value, and advice appears on the rows that fired plus the context settings (checkpoint_timeout, wal_compression, work_mem). get_analysis_facts has each setting's full investigation; get_pg_server_config has the raw snapshot.")]
     public static async Task<string> AuditConfig(
         DarlingAnalysisService analysisService,
@@ -812,12 +1018,12 @@ public sealed class DarlingMcpTools
 
                 if (pgRecommendations.Count == 0)
                 {
-                    return JsonSerializer.Serialize(new
-                    {
-                        server = resolved.DisplayName,
-                        status = "no_config_data",
-                        message = "No PostgreSQL configuration facts this pass. The pg_server_config collector may not have run yet; get_collection_health says whether it is running and get_pg_server_config shows the raw snapshot if one exists."
-                    }, McpHelpers.JsonOptions);
+                    /* #10204: the word here was no_config_data, outside the status vocabulary. A named skip on the pg_server_config collector's
+                       newest run is the answer, else unavailable: no facts this pass is not an all-clear. No engine question comes first, because
+                       pg_server_config runs on every PostgreSQL engine. */
+                    return await DarlingRuntimePrecondition.StatusOrUnavailableAsync(postgres, resolved.ServerId, resolved.DisplayName, "pg_server_config",
+                        "No PostgreSQL configuration facts this pass. The pg_server_config collector may not have run yet; get_collection_health says whether it is running and get_pg_server_config shows the raw snapshot if one exists.",
+                        cancellationToken);
                 }
 
                 /* The host's physical memory, when a PG_HOST_MEMORY-family fact is in hand — Aurora reports it
@@ -975,12 +1181,11 @@ public sealed class DarlingMcpTools
                 /* Same engine question get_server_config asks on its miss: an engine that never collects
                    server_config (Azure SQL Database) gets the permanent-gap answer, not "may not have run yet". */
                 return await DarlingEngineCapability.NotCollectedStatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "server_config", cancellationToken)
-                    ?? JsonSerializer.Serialize(new
-                    {
-                        server = resolved.DisplayName,
-                        status = "no_config_data",
-                        message = "No configuration data found. The config collector may not have run yet."
-                    }, McpHelpers.JsonOptions);
+                    /* #10204: the collector's newest run recorded a named skip: that is the answer, as get_server_config gives it. The word the
+                       rest of the answer carried, no_config_data, was outside the status vocabulary. A store with no config rows is not an
+                       all-clear, so it is unavailable, as it is in get_server_config. Lite's twin. */
+                    ?? await DarlingRuntimePrecondition.StatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "server_config", cancellationToken)
+                    ?? McpHelpers.Status("unavailable", "No configuration data found. The config collector may not have run yet.");
             }
 
             return JsonSerializer.Serialize(new
@@ -1145,7 +1350,7 @@ public sealed class DarlingMcpTools
     /// #4198: this tool's bytes are spread across MANY findings rather than one wide field — a busy
     /// production store's default call (24h, no prior limit) measured 66,838 bytes, over the shared 32 KB
     /// <see cref="McpResponseBudget.DefaultBytes"/>. Two cuts, both opt-outable: the group PAGE defaults to
-    /// <see cref="DefaultFindingLimit"/> chains (<c>limit</c> raises it; <c>findings_truncated</c> flags
+    /// 18 chains (the <c>limit</c> default, <c>limit</c> raises it; <c>findings_truncated</c> flags
     /// more in the window), and two fields every finding repeats — confidence_basis (a near-fixed
     /// methodology sentence, see <c>StoryConfidence.DescribeBasis</c>) and advice (headline/investigation/
     /// remediation prose) — preview to <see cref="FindingTextPreviewLength"/> characters (<c>full_text</c>
@@ -1153,11 +1358,9 @@ public sealed class DarlingMcpTools
     /// destructive change's two-sided risk disclosure cut in half is worse than not shown, and measured
     /// small next to the other two, so the limit and those two previews carry this tool's cut instead.
     /// </summary>
-    private const int DefaultFindingLimit = 18;
-
-    /// <summary>See <see cref="DefaultFindingLimit"/>.</summary>
     private const int FindingTextPreviewLength = 160;
 
+    [DarlingToolAccess(ToolAccess.Read)]
     [McpServerTool(Name = "get_analysis_findings"), Description("Persisted findings from PAST analysis runs, not a new analysis: deduplicated to the LATEST occurrence per chain plus occurrence stats (occurrences, first_seen, last_seen, peak_severity). empty: no findings in the window, a true zero; run analyze_server for new ones. truncated (see truncation_note) flags a read cap, so occurrence stats may under-report. confidence_basis flags rows persisted before this scoring existed as path-shape, not corroboration. remediation_command/structured_remediation are advisory, never executed. Recurrence fields are LABELS at unchanged severity. <<GUIDE>> Gets persisted findings from previous analysis runs without running a new analysis, deduplicated to one entry per diagnostic chain (story_path_hash + incident_id) - the engine re-persists the same stories every cycle, so each entry is the chain's LATEST occurrence plus occurrence stats (occurrences, first_seen, last_seen, peak_severity) spanning the window. Use this to review historical findings or check if anything has changed since the last analysis. Each finding's confidence is an EVIDENCE score (see analyze_server): 0.20 for the fired symptom alone, plus corroboration from matched amplifier checks and chain depth. Rows persisted before this definition carried a PATH-LENGTH statistic under the same name, with a lone symptom at 1.0: confidence_basis labels those rows path-shape and they must not be read as corroborated. A remediable finding carries remediation_command: the full copy-paste T-SQL remediation (identical to the viewer card), rendered from the finding's persisted action and including a two-sided risk-disclosure comment header on destructive changes; it is advisory only and never executed. A force-plan remediation_command follows the store's forcing and automatic-plan-correction state read at the moment of the call: a target that state blocks is absent from it as a statement and is named in comment lines with its blockers (a NOT ELIGIBLE line), a target the read found no row for keeps its statement under a NOT CHECKED comment line saying its state is unknown and to check before forcing, and when the whole read failed the command opens with one NOT CHECKED line and keeps every statement; parameter_sensitivity_cofired and secondary_replica_evidence alone keep the statement under their caution. A force-plan remediation additionally carries structured_remediation: the same decision as machine-readable fields, eligible, named blockers (parameter_sensitivity_cofired, secondary_replica_evidence, and from the store's forcing and automatic-plan-correction state read at the moment of the call: apc_owns_it, already_forced, forcing_failed_on_this_plan, apc_withdrew_it, apc_resolved_differently, each with blocker_evidence quoting the values and snapshot time), the raw forcing_state, apc_mode/guidance when FORCE_LAST_GOOD_PLAN is on for the database (the engine is doing this; intervene only if it reverts or expires, and once it has reverted or expired the guidance says the engine has backed out and a manual force is yours to decide), a state_note whenever that state could not be read (eligible is then the finding-only verdict, not a clearance), evidence numbers, and split force_sql/unforce_sql/verify_sql artifacts, so agents consume the verdict as data instead of parsing comment prose. Set include_drilldown to also return each chain's persisted evidence rows (the specific plans/queries behind the finding, capped at write time with an explicit _truncation_note; null on findings persisted before the column existed). limit pages the returned chains (default 18, still-firing first then by severity); findings_truncated (see findings_truncated_note) flags when the window held more chains than were returned: raise limit or narrow hours_back rather than assume nothing else fired. confidence_basis and advice's investigation/remediation preview to 160 characters by default (confidence_basis_truncated/advice_truncated flag it); full_text returns both untruncated for every returned finding. remediation_command is never previewed, at any setting. Three recurrence fields ride on every entry, read off the representative's frozen advice where the analysis pass wrote them: recurring_at_this_hour is true when the chain fired in the same hour×weekday slot on the server's clock for three or more consecutive weeks counting the latest, recurrence_weeks is that count (null when not labelled), and maintenance_window_moved is true when a long-running Agent job the chain is tied to ran in a different slot last week than this. These are LABELS at unchanged severity (a weekly problem is still a problem), and the advice text carries the sentence that states the slot. include_drilldown's drill_down rows are things like the parameter-sensitive plans or top spill queries behind the finding; they default off because they can be bulky and the summary usually suffices. SIZE: a force-plan finding's structured_remediation alone runs about 15 KB and drill_down about 3 KB per chain, so a 6-hour read at the default limit can pass 75 KB and be cut by the client. Start with limit 5, then raise it.")]
     public static async Task<string> GetAnalysisFindings(
         DarlingAnalysisService analysisService,
@@ -1219,7 +1422,7 @@ public sealed class DarlingMcpTools
             var coverageTable = await DarlingEngineCapability.AnalysisCoverageTableAsync(postgres, resolved.ServerId, cancellationToken);
             var notice = await DarlingMcpWindowNotice.ReadAsync(
                 () => DarlingMcpWindowNotice.Probe(postgres, coverageTable, resolved.ServerName, noticeStart, windowEnd, cancellationToken),
-                noticeStart, windowEnd, coverageTable, emptyAnswer: findings.Count == 0, cancellationToken: cancellationToken);
+                noticeStart, windowEnd, coverageTable, emptyAnswer: findings.Count == 0, logger: logger, cancellationToken: cancellationToken);
 
             if (findings.Count == 0)
             {
@@ -1403,6 +1606,7 @@ public sealed class DarlingMcpTools
         }
     }
 
+    [DarlingToolAccess(ToolAccess.Write)]
     [McpServerTool(Name = "mute_analysis_finding"), Description("Write: stores a per-pattern, not per-occurrence, mute row in the monitoring store for story_path_hash, scoped to server_name (all servers when omitted), so it is skipped in later analysis runs. registered: a NEW row was stored this call. already_muted: the scope already held the hash; nothing was written. matched_now: retained findings in scope carrying the hash now. status: muted (registered, matched_now at least 1), muted_unmatched (registered, matched_now 0; maybe a mistyped hash), already_muted (nothing changed), error (the write failed; nothing is muted). <<GUIDE>> previous is null for a new mute, and undo is the unmute_analysis_finding call for the same scope (None needed when the mute was already there). Mutes a finding pattern so it won't appear in future analysis runs. Use the story_path_hash from analyze_server or get_analysis_findings output. Muting is per-pattern, not per-occurrence: the same diagnostic chain won't be reported again until unmuted. The response reports what the write DID: registered says whether a NEW mute row was stored by this call, already_muted says the registry already held this hash in this scope (per server, or across all servers when server_name is omitted) so nothing was written, and matched_now is how many stored findings in the mute's scope carry that hash at this moment. status is \"muted\" when the mute is newly registered AND matched_now is at least 1; \"muted_unmatched\" when it is newly registered but matched_now is 0: the pattern is not in the retained findings, which is what a mistyped hash looks like (the mute is kept, because the registry is by pattern and the pattern may return after retention purged its history, but check the hash against analyze_server output before relying on it); \"already_muted\" when the same scope already muted this hash (the mute is in force, this call changed nothing, and a different reason is not recorded); \"error\" when the row could not be written (nothing is muted). server_name resolves the way the read tools and remove_server resolve it: an exact match on the server or display name, else a partial one. A name that matches more than one server answers \"ambiguous\" with the candidates, and one that matches none answers \"not_found\"; either way nothing is muted, and a successful call echoes the resolved server name. story_path is the diagnostic chain the registry row names, resolved from the retained findings that carry the hash; it is null when none does, and the row then holds the hash as a placeholder.")]
     public static async Task<string> MuteAnalysisFinding(
         DarlingAnalysisService analysisService,
@@ -1511,6 +1715,7 @@ public sealed class DarlingMcpTools
         }
     }
 
+    [DarlingToolAccess(ToolAccess.Write)]
     [McpServerTool(Name = "unmute_analysis_finding"), Description("Write: removes the mute that mute_analysis_finding registered for story_path_hash, in the scope of server_name (all servers when omitted), so the pattern appears in later analysis runs again. status: unmuted (removed is at least 1), not_muted (that scope held no mute; nothing changed), error (the delete failed; the mute may still be in force). <<GUIDE>> Undoes a mute. Served only when the operator sets mcp.allowWrites or the token is a named operator, with mute_analysis_finding. A mute registered for all servers is not removed by naming one server, and a per-server mute is not removed by omitting server_name: pass the same server_name (or none) the mute used. removed is the number of registry rows deleted; previous lists them (mute_id, story_path, reason, muted_utc), and undo is the mute_analysis_finding call that puts the mute back (the new row gets a new mute_id and date). Findings the pattern would have produced while it was muted were never stored, so nothing comes back until the next analysis pass finds the pattern again. server_name resolves the way mute_analysis_finding resolves it: exact, else partial, a name matching several servers answers \"ambiguous\" with the candidates and one matching none answers \"not_found\"; either way nothing changes. An error status can be partial: removed counts the rows that were deleted before the failure, and the rest of the mute is still in force.")]
     public static async Task<string> UnmuteAnalysisFinding(
         DarlingAnalysisService analysisService,
@@ -1867,6 +2072,12 @@ internal static class ToolRecommendations
             new("get_tempdb_trend", "Track TempDB usage over time"),
             new("get_top_queries_by_cpu", "Find queries that may be spilling to TempDB")
         ],
+        ["TEMPDB_LOG_USAGE"] =
+        [
+            new("get_tempdb_trend", "Track TempDB log usage and log reuse wait over time"),
+            new("get_active_queries", "Find active sessions holding open TempDB transactions"),
+            new("get_database_sizes", "Check TempDB log file size and growth settings")
+        ],
         ["MEMORY_GRANT_PENDING"] =
         [
             new("get_memory_grants", "Check active/pending memory grants"),
@@ -1915,6 +2126,11 @@ internal static class ToolRecommendations
         [
             new("audit_config", "Check server-level configuration"),
             new("get_blocking", "Check if RCSI-off databases have blocking")
+        ],
+        ["TEMPDB_FILE_SETUP"] =
+        [
+            new("get_database_sizes", "See tempdb's files with their sizes and growth settings"),
+            new("get_wait_stats", "Check for PAGELATCH waits on tempdb allocation pages")
         ],
         ["FILE_AUTOGROWTH_PERCENT"] =
         [
@@ -2050,14 +2266,14 @@ internal static class ToolRecommendations
         ],
         ["PAGELATCH_EX"] =
         [
-            new("get_waiting_tasks", "See the page and object the latch waits sit on"),
+            new("get_active_queries", "See the page and the indexes the latch waits sit on", new() { ["wait_type"] = "PAGELATCH_EX" }),
             new("get_wait_trend", "Track the PAGELATCH_EX wait over time", new() { ["wait_type"] = "PAGELATCH_EX" }),
             new("get_top_queries_by_cpu", "Find the queries hammering the hot page")
         ],
         ["PAGELATCH_UP"] =
         [
             new("get_tempdb_trend", "Check tempdb allocation pressure behind the UP-mode waits"),
-            new("get_waiting_tasks", "See the allocation page the waits sit on"),
+            new("get_active_queries", "See the allocation page the waits sit on", new() { ["wait_type"] = "PAGELATCH_UP" }),
             new("get_wait_trend", "Track the PAGELATCH_UP wait over time", new() { ["wait_type"] = "PAGELATCH_UP" })
         ],
         ["MISSING_INDEX"] =

@@ -281,6 +281,89 @@ public sealed class ChangeWatchDetectionLiveTests
         });
     }
 
+    internal static Task SeedStateAsync(NpgsqlConnection c, DateTime at, string database, string state, string snapshotIsolation, CancellationToken ct) =>
+        SeedAsync(c, "database_config", new Dictionary<string, object>
+        {
+            ["server_id"] = ServerId, ["server_name"] = ServerName, ["capture_time"] = Naive(at), ["database_name"] = database,
+            ["state_desc"] = state, ["compatibility_level"] = 150, ["recovery_model"] = "FULL", ["snapshot_isolation_state"] = snapshotIsolation,
+        }, ct);
+
+    /// <summary>
+    /// #9270: a capture taken while a database restores shows engine defaults (snapshot isolation OFF). It is never a side of a comparison, so
+    /// ONLINE (ON), RESTORING (OFF), ONLINE (ON) opens nothing: whether the mark falls before the restoring capture or after it.
+    /// </summary>
+    [Fact]
+    public async Task DatabaseConfig_ARestoringCaptureBetweenTwoSettledOnes_OpensNoChange()
+    {
+        await RunAsync(true, async (h, ct) =>
+        {
+            var online = h.Now.AddMinutes(-60);
+            var restoring = h.Now.AddMinutes(-40);
+            var settled = h.Now.AddMinutes(-20);
+            await SeedStateAsync(h.Connection, online, "Sales", "ONLINE", "ON", ct);
+            await SeedStateAsync(h.Connection, restoring, "Sales", "RESTORING", "OFF", ct);
+            await SeedStateAsync(h.Connection, settled, "Sales", "ONLINE", "ON", ct);
+
+            Assert.Empty(await h.NewPass().ReadChangesAsync(ServerId, online.AddMinutes(5), h.Now, ct));
+            Assert.Empty(await h.NewPass().ReadChangesAsync(ServerId, restoring.AddMinutes(5), h.Now, ct));
+        });
+    }
+
+    /// <summary>
+    /// #9270: the settled capture after a restoring one is compared with the newest settled capture before it, so a setting changed between
+    /// the two still shows: ONLINE (OFF), RESTORING, ONLINE (ON) opens the snapshot isolation change and nothing for the state, whether the
+    /// mark falls before the restoring capture or after it.
+    /// </summary>
+    [Fact]
+    public async Task DatabaseConfig_ARealChangeAcrossARestoringCapture_IsStillReported_AgainstTheLastSettledCapture()
+    {
+        await RunAsync(true, async (h, ct) =>
+        {
+            var online = h.Now.AddMinutes(-60);
+            var restoring = h.Now.AddMinutes(-40);
+            var settled = h.Now.AddMinutes(-20);
+            await SeedStateAsync(h.Connection, online, "Sales", "ONLINE", "OFF", ct);
+            await SeedStateAsync(h.Connection, restoring, "Sales", "RESTORING", "OFF", ct);
+            await SeedStateAsync(h.Connection, settled, "Sales", "ONLINE", "ON", ct);
+            var expected = new[] { "database_config:Sales:snapshot_isolation_state:" + Stamp(settled) };
+
+            Assert.Equal(expected, Keys(await h.NewPass().ReadChangesAsync(ServerId, online.AddMinutes(5), h.Now, ct)));
+            Assert.Equal(expected, Keys(await h.NewPass().ReadChangesAsync(ServerId, restoring.AddMinutes(5), h.Now, ct)));
+        });
+    }
+
+    /// <summary>
+    /// #9270: a database that stays in a transitional state for the stuck time still shows. ONLINE, then RECOVERY_PENDING from 90 minutes
+    /// ago, still RECOVERY_PENDING 40 minutes ago (50 minutes into the run): the row opens once, at the capture that made the run stuck,
+    /// for a mark that falls inside the run, and a mark after that capture finds nothing. When a settled capture ends the run, the row from
+    /// RECOVERY_PENDING back to ONLINE opens at that capture.
+    /// </summary>
+    [Fact]
+    public async Task DatabaseConfig_AStuckTransitionalRun_OpensTheStateChangeOnce_AndTheRecoveryWhenItEnds()
+    {
+        await RunAsync(true, async (h, ct) =>
+        {
+            var online = h.Now.AddMinutes(-120);
+            var first = h.Now.AddMinutes(-90);
+            var stuck = h.Now.AddMinutes(-40);
+            var back = h.Now.AddMinutes(-10);
+            await SeedStateAsync(h.Connection, online, "Sales", "ONLINE", "ON", ct);
+            await SeedStateAsync(h.Connection, first, "Sales", "RECOVERY_PENDING", "OFF", ct);
+            await SeedStateAsync(h.Connection, stuck, "Sales", "RECOVERY_PENDING", "OFF", ct);
+
+            var opened = await h.NewPass().ReadChangesAsync(ServerId, first.AddMinutes(5), h.Now, ct);
+            Assert.Equal(new[] { "database_config:Sales:state_desc:" + Stamp(stuck) }, Keys(opened));
+            Assert.Empty(await h.NewPass().ReadChangesAsync(ServerId, stuck, h.Now, ct));
+
+            await SeedStateAsync(h.Connection, back, "Sales", "ONLINE", "ON", ct);
+
+            Assert.Equal(new[] { "database_config:Sales:state_desc:" + Stamp(back) }, Keys(await h.NewPass().ReadChangesAsync(ServerId, stuck, h.Now, ct)));
+            Assert.Equal(
+                new[] { "database_config:Sales:state_desc:" + Stamp(back), "database_config:Sales:state_desc:" + Stamp(stuck) }.OrderBy(k => k, StringComparer.Ordinal),
+                Keys(await h.NewPass().ReadChangesAsync(ServerId, first.AddMinutes(5), h.Now, ct)));
+        });
+    }
+
     internal static string Stamp(DateTime time) => time.ToString("yyyyMMddTHHmmssfff", System.Globalization.CultureInfo.InvariantCulture);
 
     [Fact]
@@ -488,8 +571,9 @@ public sealed class ChangeWatchDetectionLiveTests
         await RunAsync(true, async (h, ct) =>
         {
             var change = h.Now.AddMinutes(-90);
-            await SeedQueryStoreAsync(h.Connection, change.AddMinutes(-60), "Sales", 42, 5, 1_000, ct);   /* the hour before: 30 executions at 1 ms */
-            await SeedQueryStoreAsync(h.Connection, change, "Sales", 42, 5, 4_000, ct);                   /* the watch window: 30 executions at 4 ms */
+            /* #10246: 5,000 executions an interval, so the 3 ms rise adds 90 seconds in the watch window, over the 60-second floor. */
+            await SeedQueryStoreAsync(h.Connection, change.AddMinutes(-60), "Sales", 42, 5_000, 1_000, ct);   /* the hour before: 30,000 executions at 1 ms */
+            await SeedQueryStoreAsync(h.Connection, change, "Sales", 42, 5_000, 4_000, ct);                   /* the watch window: 30,000 executions at 4 ms */
             await h.Store.RecordChangesAsync(ServerId, ServerName,
                 new[] { new ChangeWatchChange("plan_force:action:1", "plan_force", change, "plan 7 of query 42 in Sales: force by the plan-force ledger", "Sales", 42) }, ct);
 
@@ -570,8 +654,9 @@ public sealed class ChangeWatchDetectionLiveTests
             var before = change.AddMinutes(-65);        /* ends 5 minutes before the change: the clean baseline, 1 ms */
             var straddling = change.AddMinutes(-5);     /* starts before the change, ends 55 minutes into the watch: 9 ms */
             var after = change.AddMinutes(55);          /* starts inside the watch: 9 ms */
-            await SeedQueryStoreIntervalsAsync(h.Connection, new[] { before }, 60, "Sales", 42, 30, 1_000, ct);
-            await SeedQueryStoreIntervalsAsync(h.Connection, new[] { straddling, after }, 60, "Sales", 42, 30, 9_000, ct);
+            /* #10246: 30,000 executions an interval, so the 8 ms rise adds 240 seconds after the change, over the 60-second floor. */
+            await SeedQueryStoreIntervalsAsync(h.Connection, new[] { before }, 60, "Sales", 42, 30_000, 1_000, ct);
+            await SeedQueryStoreIntervalsAsync(h.Connection, new[] { straddling, after }, 60, "Sales", 42, 30_000, 9_000, ct);
             await h.Store.RecordChangesAsync(ServerId, ServerName, new[] { PlanForce(change) }, ct);
 
             await h.NewPass().EvaluateDueAsync(ct);

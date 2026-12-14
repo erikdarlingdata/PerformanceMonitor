@@ -301,6 +301,7 @@ public static class FactAdvice
             "PARAMETER_SENSITIVITY" => ComposeParameterSensitivity(factsByKey),
             "PLAN_REGRESSION" => ComposePlanRegression(factsByKey),
             "TEMPDB_USAGE" => ComposeTempdbUsage(factsByKey),
+            "TEMPDB_LOG_USAGE" => ComposeTempdbLogUsage(factsByKey),
             "MEMORY_PRESSURE_EVENTS" => ComposeMemoryPressureEvents(factsByKey),
             // I/O latency + general lock contention.
             "IO_READ_LATENCY_MS" => ComposeIoLatency(factsByKey, "IO_READ_LATENCY_MS"),
@@ -310,6 +311,7 @@ public static class FactAdvice
             "DB_CONFIG" => ComposeDbConfig(factsByKey),
             "QUERY_STORE_ERROR" => ComposeQueryStoreError(factsByKey),
             "FILE_AUTOGROWTH_PERCENT" => ComposeFileAutogrowth(factsByKey),
+            "TEMPDB_FILE_SETUP" => ComposeTempdbFileSetup(factsByKey),
             "MISSING_INDEX" => ComposeMissingIndex(factsByKey),
             "PLAN_WARNING" => ComposePlanWarning(factsByKey),
             "RUNNING_JOBS" => ComposeRunningJobs(factsByKey),
@@ -993,7 +995,12 @@ public static class FactAdvice
         var youngAfterClause = $"the after half covers {afterCovers}, under the {ConfigChangeAttribution.MinComparableAfterHours:0.#} h the compare needs before a missing metric means anything";
 
         string verdict;
-        if (unavailable)
+        if (fact.Metadata.GetValueOrDefault(ConfigChangeAttribution.MetaCompareLeftOutForTime) > 0)
+        {
+            /* #9879: a compare the pass's time budget stopped is not a failed read, and the next call may stop it again. */
+            verdict = $"The before/after compare was left out of this answer for time: an on-demand analysis gives it a stated time and it had not finished, so this card records the change and nothing about its effect. Read the verdict with {StageTimeBudget.CompareReadItWith}.";
+        }
+        else if (unavailable)
         {
             verdict = "The before/after compare could not run this pass (the store read failed on both sides), so this card records the change and nothing about its effect; the next pass retries while the change stays inside the window.";
         }
@@ -1240,19 +1247,6 @@ public static class FactAdvice
             sb.Append($" of {total.Value:N0} MB physical RAM");
         sb.Append('.');
         return sb.ToString();
-    }
-
-    /// <summary>
-    /// Returns the static block for <paramref name="key"/> with the current max-server-memory sentence
-    /// appended to its remediation. Falls back to the static block when the cap was not collected.
-    /// </summary>
-    private static AdviceBlock ComposeWithMaxMemorySuffix(string key, IReadOnlyDictionary<string, Fact> facts)
-    {
-        var fallback = _byKey[key];
-        var sentence = MaxMemorySentence(facts);
-        return sentence.Length == 0
-            ? fallback
-            : fallback with { Remediation = fallback.Remediation + " " + sentence };
     }
 
     /// <summary>
@@ -2165,6 +2159,44 @@ public static class FactAdvice
     }
 
     /// <summary>
+    /// #10352: TEMPDB_LOG_USAGE composed: states peak log usage percent, used/total MB, and whether a
+    /// transaction holder was captured. Falls back to the static block when metadata is absent.
+    /// </summary>
+    private static AdviceBlock ComposeTempdbLogUsage(IReadOnlyDictionary<string, Fact> facts)
+    {
+        var fallback = _byKey["TEMPDB_LOG_USAGE"];
+        var peakPct = FactMeta(facts, "TEMPDB_LOG_USAGE", "max_log_used_percent");
+        if (peakPct is null)
+            return fallback;
+
+        var usedMb = FactMeta(facts, "TEMPDB_LOG_USAGE", "max_log_used_mb");
+        var totalMb = FactMeta(facts, "TEMPDB_LOG_USAGE", "max_log_total_mb");
+        var holderSamples = FactMeta(facts, "TEMPDB_LOG_USAGE", "holder_samples") ?? 0;
+        var knownHeldSamples = FactMeta(facts, "TEMPDB_LOG_USAGE", "known_held_samples");
+
+        var sizeClause = usedMb is > 0 && totalMb is > 0
+            ? $" ({usedMb.Value:N0} MB of {totalMb.Value:N0} MB)"
+            : string.Empty;
+        var holderClause = holderSamples > 0
+            ? $" An active tempdb log holder was captured in {(int)holderSamples} sample{((int)holderSamples == 1 ? "" : "s")}."
+            : string.Empty;
+
+        string investigationLead;
+        if (knownHeldSamples is 0 && holderSamples <= 0)
+            investigationLead = $"TempDB log reached {peakPct.Value:N1}% used{sizeClause} with no log_reuse_wait_desc recorded.";
+        else if (knownHeldSamples is 0)
+            investigationLead = $"TempDB log usage peaked at {peakPct.Value:N1}%{sizeClause} while an open tempdb transaction was captured.{holderClause}";
+        else
+            investigationLead = $"TempDB log usage peaked at {peakPct.Value:N1}%{sizeClause} while log reuse was held up or an open tempdb transaction was captured.{holderClause}";
+
+        return fallback with
+        {
+            Headline = $"TempDB transaction log reached {peakPct.Value:N1}% used{sizeClause}",
+            Investigation = $"{investigationLead} {fallback.Investigation}"
+        };
+    }
+
+    /// <summary>
     /// TEMPDB_USAGE composed: states peak reserved MB and PERMUTES on the dominant consumer — version
     /// store (long transactions), internal objects (spills), or user objects (#temp) — since each has
     /// a different fix. Falls back to the static block when the metadata is absent.
@@ -2721,6 +2753,85 @@ public static class FactAdvice
             Headline = $"{Plural(files.Value, "file")} grow by percentage, not fixed size: autogrowth stalls worsen as they grow",
             Investigation = inv.ToString(),
             Remediation = rem
+        };
+    }
+
+    /// <summary>
+    /// #8883: TEMPDB_FILE_SETUP composed. The fact's value is the number of failed checks and its metadata names each one with
+    /// its numbers (TempDbFileSetup.BuildFact), so the advice gives one fix line per failed check, with those numbers.
+    /// </summary>
+    private static AdviceBlock ComposeTempdbFileSetup(IReadOnlyDictionary<string, Fact> facts)
+    {
+        const string Key = "TEMPDB_FILE_SETUP";
+        var fallback = _byKey[Key];
+        if (!facts.TryGetValue(Key, out var fact))
+            return fallback;
+
+        bool Failed(string check) => fact.Metadata.TryGetValue(check, out var v) && v > 0;
+        double Meta(string name) => fact.Metadata.TryGetValue(name, out var v) ? v : 0;
+
+        var found = new List<string>();
+        var fixes = new List<string>();
+
+        if (Failed("check_data_file_count"))
+        {
+            var dataFiles = Meta("data_file_count");
+            var schedulers = Meta("scheduler_count");
+            var target = Meta("recommended_data_file_count");
+            found.Add($"{Plural(dataFiles, "data file")} for {Plural(schedulers, "scheduler")}");
+            fixes.Add($"tempdb has {Plural(dataFiles, "data file")} and the server has {Plural(schedulers, "scheduler")}. Add data files up to {target:N0}, all the same size and growth.");
+        }
+
+        if (Failed("check_data_file_sizes"))
+        {
+            var largest = Meta("data_file_largest_mb");
+            var smallest = Meta("data_file_smallest_mb");
+            found.Add($"data files from {smallest:N0} MB to {largest:N0} MB");
+            fixes.Add($"The tempdb data files are not the same size: the largest is {largest:N0} MB and the smallest is {smallest:N0} MB. Resize them all to the same size, so SQL Server spreads writes across them evenly.");
+        }
+
+        if (Failed("check_data_file_growth"))
+        {
+            var kinds = Meta("data_file_growth_setting_count");
+            found.Add($"{kinds:N0} different growth settings on the data files");
+            fixes.Add($"The tempdb data files use {kinds:N0} different growth settings. Give them all the same fixed growth step, so they grow together and stay the same size.");
+        }
+
+        if (Failed("check_percent_growth"))
+        {
+            var percent = Meta("percent_growth_file_count");
+            found.Add($"{Plural(percent, "file")} on percent growth");
+            fixes.Add(Math.Abs(percent - 1) < 0.5
+                ? "1 tempdb file grows by a percentage. Switch it to a fixed size growth step, so every growth is the same bounded size."
+                : $"{percent:N0} tempdb files grow by a percentage. Switch each to a fixed size growth step, so every growth is the same bounded size.");
+        }
+
+        if (Failed("check_autogrow_all_files"))
+        {
+            var off = Meta("autogrow_all_files_off_count");
+            found.Add("AUTOGROW_ALL_FILES off");
+            fixes.Add($"AUTOGROW_ALL_FILES is off on {Plural(off, "tempdb data file")}. Turn it on for the tempdb data filegroup, so one growth grows every data file and they stay the same size.");
+        }
+
+        if (Failed("check_log_file_count"))
+        {
+            var logs = Meta("log_file_count");
+            found.Add($"{logs:N0} log files");
+            fixes.Add($"tempdb has {logs:N0} log files. SQL Server writes the log one file at a time, so extra log files add no speed. Keep one.");
+        }
+
+        if (fixes.Count == 0)
+            return fallback;
+
+        return fallback with
+        {
+            Headline = $"tempdb file setup fails {Plural(fixes.Count, "check")}: {string.Join(", ", found)}",
+            Investigation =
+                "tempdb's data files share the allocation work for temporary objects. When there are too few of them, or they differ in size or growth, " +
+                "one file takes most of the writes and sessions queue on its allocation pages (PAGELATCH waits on tempdb). " +
+                "This server fails " + Plural(fixes.Count, "tempdb file setup check") + ": " + string.Join("; ", found) + ". " +
+                "The drill-down lists every tempdb file with its size and growth.",
+            Remediation = string.Join(" ", fixes)
         };
     }
 
@@ -3544,6 +3655,14 @@ public static class FactAdvice
             Remediation:
                 "Match the fix to the driver. Spill-driven: update statistics on the offending tables (the cardinality estimate fed the too-small grant), add the missing index the plan analysis surfaces, or use `OPTION (MIN_GRANT_PERCENT = X)` as a per-query stopgap. User-object-driven: look at the worst-offender procedures and ask whether every `#temp` is needed; chains of `SELECT INTO #x FROM #y` are often a single CTE in disguise. Version-store growth: this reports a window that has passed, so the version-holding transaction is long gone, the durable fix is the code path that holds a transaction open across the version-store read (no transaction over 5 minutes is normal for OLTP); shorten it or commit sooner. Tempdb: one data file per core up to 8, sized identically, with autogrowth left ON at an equal fixed-MB increment, pre-size the files so growth is rare rather than disabling it (a hard stop on growth turns a busy window into query failures).");
 
+        t["TEMPDB_LOG_USAGE"] = new AdviceBlock(
+            Headline:
+                "TempDB transaction log usage is high while log reuse is held up or an open tempdb transaction was captured",
+            Investigation:
+                "The attached tempdb breakdown shows peak log usage, log reuse wait, truncation holdup reason, and any captured transaction holder. A full tempdb log stops every session writing to tempdb (error 9002). Check active queries and open transactions that create or modify large `#temp` tables, table variables, or worktables without committing.",
+            Remediation:
+                "Find and shorten the transaction holding the tempdb log open: break large temp-table DML batches into smaller committed chunks, avoid leaving explicit transactions open around `#temp` table operations, and ensure the tempdb log file is pre-sized with a reasonable fixed-MB autogrowth increment and headroom on its volume.");
+
         // ─────────────────────────────────────────────────────────────────
         // Query-level
         // ─────────────────────────────────────────────────────────────────
@@ -3619,6 +3738,14 @@ public static class FactAdvice
                 "The offending files are attached (database, logical name, type, size, configured percent). Percentage growth on a large file means an ever-larger single allocation: 10% of a 200 GB file is a 20 GB extend, and every transaction that triggers it waits for the whole allocation. Log growths are always zeroed, so a large percentage log growth stalls every writer until it finishes.",
             Remediation:
                 "Switch the flagged files to a fixed-MB autogrowth so each growth is bounded and predictable: 1024 MB for data files, 64 MB for log files. A ready-to-run ALTER statement per file is attached that applies exactly that. This is a metadata-only change and is safe to run online.");
+
+        t["TEMPDB_FILE_SETUP"] = new AdviceBlock(
+            Headline:
+                "tempdb's file setup can cause allocation contention or uneven file use",
+            Investigation:
+                "The tempdb files are attached with their size and growth. tempdb's data files share the allocation work for temporary objects, so the best setup is data files up to the lesser of 8 and the schedulers, all the same size and growth, growing together, on fixed size growth steps, with a single log file.",
+            Remediation:
+                "Add or resize the data files so they match, switch percent growth to a fixed step, turn on AUTOGROW_ALL_FILES for the data filegroup, and keep one log file.");
 
         // ─────────────────────────────────────────────────────────────────
         // Server config (WS3) — one advisory per per-setting CONFIG_* root key

@@ -29,15 +29,46 @@ public sealed class McpProseSurvivesStatementFilterTests
 {
     /// <summary>Every served tool's guide tail, discovered from the served list and not a hand-kept roster, comes
     /// back from the judge as the same text. A tail that comes back as the marker names the tool, so the wording
-    /// can be fixed where it is written.</summary>
+    /// can be fixed where it is written. #10806, #10822: this runs the shared <see cref="StatementFilterProseJudge"/>,
+    /// built from the production pattern with a 30 second timeout, and not <see cref="SensitiveStatements.Text"/>.
+    /// The production judge gives up at 250 ms and fails closed, so a busy CI runner turned a slow but clean tail
+    /// into a withheld one. The question here is whether the pattern names the wording, not how fast a loaded
+    /// machine judges it, the same approach #6200 took. A tail is withheld when the judge returns anything but Clean
+    /// for it or its HTML-decoded form, and the message names the verdict. A verdict that is still TimedOut at 30
+    /// seconds counts as withheld, because a judgement that slow is a real defect.</summary>
     [Fact]
     public void EveryServedGuideTail_ComesBackReadableFromTheStatementFilter()
     {
         var withheld = McpToolsListBudgetTests.Measure().Tools
-            .Where(t => t.Tail is not null && !ReferenceEquals(SensitiveStatements.Text(t.Tail), t.Tail))
-            .Select(t => t.Name)
+            .Where(t => t.Tail is not null)
+            .Select(t => (t.Name, Verdict: StatementFilterProseJudge.Verdict(t.Tail!)))
+            .Where(t => t.Verdict != SensitiveStatements.Verdict.Clean)
+            .Select(t => t.Name + " (" + t.Verdict + ")")
             .ToList();
         Assert.True(withheld.Count == 0, "guide tail(s) the statement filter withholds: " + string.Join(", ", withheld));
+    }
+
+    /// <summary>#10822: the shared test judge is a copy of the production check with a longer timeout, and a copy can
+    /// drift into passing everything. A credential statement the production check withholds, from its own tests, is
+    /// still named by the test judge.</summary>
+    [Fact]
+    public void TheProseJudge_StillNamesACredentialStatement()
+    {
+        const string flagged = "CREATE LOGIN [a] WITH PASSWORD = 'p'";
+        Assert.Equal(SensitiveStatements.PlaceholderText, SensitiveStatements.Text(flagged));
+        Assert.Equal(SensitiveStatements.Verdict.Named, StatementFilterProseJudge.Verdict(flagged));
+    }
+
+    /// <summary>#10822: <c>Text</c> judges the HTML-decoded form of a value that holds an ampersand too, and so must
+    /// the test judge. The statement here has an entity for the space inside CREATE LOGIN (the production check's own case), so the text as written is
+    /// clean and only the decoded form is named. A test judge that skipped the decode would pass it.</summary>
+    [Fact]
+    public void TheProseJudge_StillNamesACredentialStatementWrittenWithEntities()
+    {
+        const string flagged = "CREATE&#32;LOGIN [a] FROM WINDOWS";
+        Assert.True(StatementScrubHeldJudge.Judge.Value(flagged) == SensitiveStatements.Verdict.Clean, "raw " + StatementScrubHeldJudge.Judge.Value(flagged));
+        Assert.Equal(SensitiveStatements.PlaceholderText, SensitiveStatements.Text(flagged));
+        Assert.Equal(SensitiveStatements.Verdict.Named, StatementFilterProseJudge.Verdict(flagged));
     }
 
     /// <summary>The evict_cached_plan guide through the real path: the get_tool_guide answer, wrapped as the tool

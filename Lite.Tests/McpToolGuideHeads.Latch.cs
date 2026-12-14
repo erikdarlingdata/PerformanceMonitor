@@ -71,9 +71,17 @@ public sealed class McpToolGuideHeadsLatchTests
         Assert.Contains("null, never 0, so a restart cannot read as a quiet latch; interval_seconds is also null, with the deltas standing, on a row collected before the interval was stored.", tail, StringComparison.Ordinal);
     }
 
+    /// <summary>#10489: the latch-class sentences both SKUs' tails carry word for word. Darling's
+    /// <c>McpToolGuideHeadsLatchTests</c> holds the same text.</summary>
+    internal const string LatchClassMeanings =
+        "ACCESS_METHODS_DATASET_PARENT synchronizes child dataset access to the parent dataset during parallel operations, " +
+        "and FGCB_ADD_REMOVE synchronizes filegroup add, drop, grow and shrink file operations. " +
+        "Every page latch reports under the one BUFFER class, where contention can mean hot pages or slow I/O.";
+
     /// <summary>The latch classes keep Microsoft's meaning (sys.dm_os_latch_stats): ACCESS_METHODS_DATASET_PARENT
-    /// synchronizes parallel operations, and every page latch reports under BUFFER. The old reading of them as
-    /// allocation contention "(often TempDB)" must not come back, in the head or the tail.</summary>
+    /// synchronizes parallel operations, FGCB_ADD_REMOVE covers file add, drop, grow and shrink, and every page
+    /// latch reports under BUFFER. The old reading of them as allocation contention "(often TempDB)" must not come
+    /// back, in the head or the tail.</summary>
     [Fact]
     public void LatchClasses_KeepMicrosoftsMeaning_NotATempDbReading()
     {
@@ -81,6 +89,6 @@ public sealed class McpToolGuideHeadsLatchTests
         var whole = served.Served + " " + served.Tail;
         Assert.DoesNotContain("TempDB allocation contention", whole, StringComparison.Ordinal);
         Assert.DoesNotContain("(often TempDB)", whole, StringComparison.Ordinal);
-        Assert.Contains("ACCESS_METHODS_DATASET_PARENT synchronizes child dataset access to the parent dataset during parallel operations, and every page latch reports under the one BUFFER class", served.Tail!, StringComparison.Ordinal);
+        Assert.Contains(LatchClassMeanings, served.Tail!, StringComparison.Ordinal);
     }
 }

@@ -153,21 +153,4 @@ public class Viewer4577Tests
                 MetricFormatter.FormatDuration(ms, Invariant),
                 MetricFormatter.FormatDuration((double)ms, Invariant));
     }
-
-    /// <summary>Same walk-up idiom as <c>ViewerButtonAccessKeyTests.RepoRoot</c>.</summary>
-    private static string RepoRoot()
-    {
-        var directory = new DirectoryInfo(AppContext.BaseDirectory);
-        for (var i = 0; i < 10 && directory is not null; i++)
-        {
-            if (File.Exists(Path.Combine(directory.FullName, "PerformanceMonitor.sln")))
-                return directory.FullName;
-
-            directory = directory.Parent;
-        }
-
-        throw new DirectoryNotFoundException(
-            "Could not locate the repository root (walked up from the test binary looking for "
-          + "PerformanceMonitor.sln). This test scans the source tree, so it cannot run without it.");
-    }
 }

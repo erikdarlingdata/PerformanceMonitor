@@ -26,6 +26,8 @@ on a workflow or script that reads a version from any path but `Directory.Build.
 
 Verify no other files contain hardcoded version strings that need updating.
 
+Right after the release is tagged (step 11), open a PR to `dev` that bumps `<Version>` to the next minor. Nightlies then sort above the release just shipped, and `MigrationUpgradeLadderLiveTests.TheMostRecentRelease_HasALadderFixture` checks for that release's fixture instead of the one before it.
+
 ### 2. CHANGELOG
 
 Ensure `CHANGELOG.md` has an entry for the new version with:
@@ -54,17 +56,23 @@ python3 tools/changelog/changelog_archive.py roundtrip # byte identity against t
 
 Pre-3.0 versions are deliberately **not** archived: those entries carry no prose to move, and an empty file beside them would be one more thing to maintain that says nothing.
 
-### 2b. README Sync
+### 2b. Docs sync
 
-Cross-reference `README.md` against the changelog and ensure all user-facing changes are reflected:
-- **Lite collector table**: New collectors added, count updated
-- **Lite/Darling tab lists**: New tabs listed
-- **Edition comparison table**: Collector counts, feature rows updated
-- **Managed platform support table**: New platform behaviors documented
-- **Permissions section**: Updated if new grants are needed
-- **Deprecation callout**: still accurate about what ships and what doesn't
+`README.md` is an index of the pages in `docs/`, so it holds none of the tables below. Cross-reference the changelog against the page that holds each item, and make sure every user-facing change of the release is reflected there:
+- **Lite collectors**: the "Lite Collectors" table in `docs/lite-guide.md`. New collectors added, count updated.
+- **Tabs**: `docs/tabs.md`. New tabs and columns listed.
+- **Edition comparison**: `docs/editions.md`. Collector counts and feature rows updated.
+- **Managed platform behavior**: `docs/platform-notes.md`. New platform behaviors documented.
+- **Permissions and grants**: `docs/permissions.md`. Updated if new grants are needed.
+- **MCP tools**: `docs/mcp-server.md`. The tool list and every tool count match the code.
+- **A new docs page**: a row in the "Documentation" table in `README.md` and a link in `docs/README.md`.
+- **Deprecation callout**: still accurate about what ships and what doesn't, in `README.md` ("Editions") and `docs/editions.md`.
 
-Do NOT add internal/implementation changes — only user-facing features and behavior.
+Do NOT add internal/implementation changes, only user-facing features and behavior.
+
+### 2c. Refresh the code map
+
+Run `python tools/codemap/codemap.py` and commit `docs/codemap.json`, `docs/CODEMAP.md` and `docs/codemap.html` if they changed. The script fails when `tools/codemap/areas.json` lists a file or folder that no longer exists. Fix that list, then run it again.
 
 ### 3. Upgrade Scripts — Schema Change Audit (conditional)
 
@@ -105,7 +113,7 @@ Spin up temporary instances with the Azure CLI (`az`) and AWS CLI (`aws`):
    - `database_size_stats` / size collectors cover ALL databases, not just master (the #1631 fallback class)
    - server row shows engine edition 5, and no collector that does not apply to Azure SQL DB errors. The SQL Agent collectors (`running_jobs`, `job_history`, `agent_status`) are marked not applicable when the server is added (`add_servers` answers "Agent surface: not applicable") and never run, so they leave no `collection_log` row and no health entry. That is the expected result, not a gap (verified v3.10.0)
    - `collection_log` clean for the cloud server across the cycles
-   - the always-on XE sessions exist in the Azure database: `PerformanceMonitor_Deadlock`, `PerformanceMonitor_BlockedProcess` and `PerformanceMonitor_Attention` (the client-timeout session, #5640; `SELECT name FROM sys.database_event_sessions`), or this install's own `PerformanceMonitor_Darling_<id>_...` / `PerformanceMonitor_Lite_<id>_...` fallback of the same capture. `PerformanceMonitor_Attention` has two actions that no Azure run has proved: `sqlserver.client_hostname` and `sqlserver.sql_text`. If the create is rejected with error 25744 (`The action ... is not available for Azure SQL Database`), put the named action on the closed list, as #3753 did for the long-query trace, in `AlwaysOnXeSessions.AttentionAzureRejectedActions` (a one-line edit: the Azure DDL is generated from it), and re-run
+   - the always-on XE sessions exist in the Azure database: `PerformanceMonitor_Deadlock` and `PerformanceMonitor_BlockedProcess` (`SELECT name FROM sys.database_event_sessions`), or this install's own `PerformanceMonitor_Darling_<id>_...` / `PerformanceMonitor_Lite_<id>_...` fallback of the same capture. The client-timeout session (#5640, per install since #9895) is always this install's own, `PerformanceMonitor_Darling_<id>_Attention` or `PerformanceMonitor_Lite_<id>_Attention`, and the shared `PerformanceMonitor_Attention` of older builds is never made. The client-timeout session has two actions that no Azure run has proved: `sqlserver.client_hostname` and `sqlserver.sql_text`. If the create is rejected with error 25744 (`The action ... is not available for Azure SQL Database`), put the named action on the closed list, as #3753 did for the long-query trace, in `AlwaysOnXeSessions.AttentionAzureRejectedActions` (a one-line edit: the Azure DDL is generated from it), and re-run
    - the serverless DB's 60-minute auto-pause (`--auto-pause-delay` is in minutes) + resume (error 40613 transients) does not wedge collection — rows resume after the pause without a service restart
 4. Firewall churn: DELETE the allow rule, wait 3–5 minutes, re-add it. Collection must resume on its own without restarting the service. (CAVEAT, verified v3.2.0: a bare rule-deletion often does NOT sever an actively-collecting client — connection pooling keeps the open connection alive and Azure gates only NEW connections — so treat a no-outage result as inconclusive rather than a pass; the recovery logic's authoritative validation is the unit suites.) To force a real outage (verified v3.10.0): open admin sessions in each user database BEFORE deleting the rule, in case the machine you test from shares the Darling host's egress IP. Delete the rule, wait 6 minutes for it to take effect, then KILL Darling's sessions (`program_name` = `PerformanceMonitorDarling`) from those sessions. KILL is denied in master even for the server admin, so collectors pooled on master keep running. Collectors that open new connections then hit 40615: the `collection_log` message must name the firewall, and those collectors must store rows again after the rule is re-added, with the service's `started_at` unchanged.
 5. Clean up: `az group delete --name rg-release-test --yes --no-wait`
@@ -170,13 +178,13 @@ Run the Windows items on a disposable machine or VM, and point them at a throwaw
 
 #### (a) The Windows upgrade-shape CI job
 
-The workflow is `.github/workflows/darling-upgrade-shapes.yml`. It runs 14 legs: seven on `windows-2022` and seven on `windows-2025`. Each leg installs a real released build with that build's own scripts, then runs this commit's install or upgrade script over it. The legs cover four shapes:
+The workflow is `.github/workflows/darling-upgrade-shapes.yml`. It runs 17 legs: seven on `windows-2022` and ten on `windows-2025`. Each leg installs a real released build with that build's own scripts, then runs this commit's install or upgrade script over it. The legs cover four shapes:
 - U1: an install on the default virtual account.
 - U2: an install whose service logon was changed to a non-default local account.
 - U3: an install whose service was deleted.
 - U4: a pre-3.9 folder directly under `C:\` that must still refuse and print the move steps.
 
-The workflow runs on pull requests that touch `Darling/tools/*.ps1`, as the `Darling upgrade shapes` job in the nightly, and by manual dispatch. The release commit often carries no such check, so look for the run at its sha. In the release commit's checks or the nightly, confirm all 14 legs ran at that sha and are green, by name. A skipped leg is not a pass. If there is no run at that sha, start one with `gh workflow run darling-upgrade-shapes.yml --ref <release branch>` and wait for it.
+The workflow runs on pull requests that touch `Darling/tools/*.ps1`, as the `Darling upgrade shapes` job in the nightly, and by manual dispatch. The release commit often carries no such check, so look for the run at its sha. In the release commit's checks or the nightly, confirm all 17 legs ran at that sha and are green, by name. A skipped leg is not a pass. If there is no run at that sha, start one with `gh workflow run darling-upgrade-shapes.yml --ref <release branch>` and wait for it.
 
 Also read the two pins at the top of the workflow, `DARLING_CURRENT_RELEASE` and `DARLING_OLD_RELEASE`. The first must name the last shipped release, and the second a release from before 3.9 that is still downloadable. Record the run URL. If any leg is red or skipped, stop. A red leg blocks the release, and re-running it until it passes is not a fix.
 
@@ -185,15 +193,17 @@ Also read the two pins at the top of the workflow, `DARLING_CURRENT_RELEASE` and
 Do the whole procedure twice: once from the last release, and once from the oldest release still supported.
 
 - **Which release is the oldest supported:** the oldest `Darling/Darling.Tests/Fixtures/migration-ladder-v<version>.sql` in the tree. `MigrationUpgradeLadderLiveTests` climbs the current ladder over every fixture in that folder. Its `TheMostRecentRelease_HasALadderFixture` check keeps the newest shipped release in the set. So the oldest fixture is the oldest store the tests vouch for. Read the folder at release time, and do not copy a version number into this file. Deleting a fixture drops that release from support, so make it a deliberate decision and not a tidy-up.
-- **Set up the old install:** download that release's Darling zip and extract it to `C:\Program Files\PerformanceMonitorDarling`. Write a `darling.json` that points at one throwaway test instance. Install it the way that release documented: its `install-darling.ps1`, or the manual steps in the README's "Upgrading from a build that predates the script" section when that release has no script. Let it collect for at least two cycles. Before upgrading, record `MAX(version)` from `darling_schema_version` and the account the service runs as. Also record the row counts of two or three `collect.*` tables.
+- **Set up the old install:** download that release's Darling zip and extract it to the folder that release documented. Early releases (3.3.0 among them) used `C:\PerformanceMonitorDarling`: under `C:\Program Files\` their managed PostgreSQL bootstrap fails with "Access to the path ... pg-runtime is denied". Early releases are also framework-dependent, so install the .NET 10 runtime first on a machine that has none. From an install under `C:\`, `upgrade-darling.ps1` refuses the in-place upgrade and prints the steps that move the install. Follow them, then run the upgrade. Write a `darling.json` that points at one throwaway test instance. Install it the way that release documented: its `install-darling.ps1`, or the manual steps in the README's "Upgrading from a build that predates the script" section when that release has no script. Let it collect for at least two cycles. Before upgrading, record `MAX(version)` from `darling_schema_version` and the account the service runs as. Also record the row counts of two or three `collect.*` tables.
 - **Upgrade:** extract the new release zip to a staging folder under `C:\Program Files\` that only administrators can write to. From an elevated PowerShell, run that copy's `upgrade-darling.ps1 -Source <staging folder>`. On one of the two runs, point `-Source` at the downloaded zip with `-Sha256` from the release page, so the hash path runs too. When the old release predates the script, the new zip's script still runs over it, because it finds the install through the registered service. If the README still tells those users to take the manual procedure, walk that once as well. Record which path worked.
 - **Pass, at the script:** it exits 0 without a refusal. It prints that the SHA256 was verified (zip run), that `darling.json` is byte-identical, that the install manifest was written, and "Service is Running".
-- **Pass, 10 to 15 minutes later:** work the five checks the script prints against the store.
-  1. `MAX(version)` equals the new build's top rung.
-  2. `collect.collection_log` has rows for every configured server in the last 15 minutes.
-  3. The collector count is in the mid-30s, not single digits.
-  4. Every non-SUCCESS row since the restart gets read. YIELDED is the lock-timeout guard working. Anything else is a finding.
-  5. One table the release added or changed shows new rows.
+- **Pass, 10 to 15 minutes later:** after "Service is Running." the script prints four steps, and the tester does them. The Viewer shows every monitored server Online. The collector cards show Failing 0. The service log has a "Postgres store ready (schema v<N>" line from this start. Once the checks pass, run the script again with `-MarkVerified`, which marks the newest upgrade run verified in the install's `upgrade-run.json` and does no upgrade. Run it after the five store checks below pass as well.
+
+  The script does not print the five store checks. They are this checklist's own. Run each from psql on the managed store, where the tables are in the `collect` schema, so qualify every name.
+  1. `MAX(version)` equals the new build's top rung: `SELECT MAX(version) FROM collect.darling_schema_version;`
+  2. `collect.collection_log` has rows for every configured server in the last 15 minutes: `SELECT server_name, COUNT(*) FROM collect.collection_log WHERE collection_time >= now() AT TIME ZONE 'UTC' - interval '15 minutes' GROUP BY server_name;`
+  3. The collector count is about 50 (47 to 52 on 3.13.0), not single digits: `SELECT COUNT(DISTINCT collector_name) FROM collect.collection_log WHERE collection_time >= now() AT TIME ZONE 'UTC' - interval '15 minutes';`
+  4. Every non-SUCCESS row since the restart gets read: `SELECT collector_name, status, COUNT(*) FROM collect.collection_log WHERE status <> 'SUCCESS' AND collection_time >= <the restart time, in UTC> GROUP BY collector_name, status;`. YIELDED (the lock-timeout guard) and ANALYZED (the `analysis_pass` row, which is on every fresh and upgraded store) are expected. Any other status is a finding.
+  5. One table the release added or changed shows new rows: `SELECT COUNT(*) FROM collect.<table> WHERE collection_time >= now() AT TIME ZONE 'UTC' - interval '15 minutes';`. Pick a table or column that one of the release's own migration rungs adds, and one that collects on the test target, so an empty result means a failure and not a collector the target cannot run.
 
   The row counts you recorded before the upgrade must still be there, and the service account must be unchanged. A service that is Running but not collecting is a fail.
 - **What the tests already cover:** the `*RungTests` classes in `Darling/Darling.Tests` pin each migration rung's SQL and probes on every build, with no database. `MigrationUpgradeLadderLiveTests` replays the current ladder over each released store on a scratch PostgreSQL, in the `Darling PostgreSQL tests` job. `DarlingStoreUpgradeTests` and `DarlingStoreUpgradeRevertTests` cover the bundled runtime swap and the in-place PostgreSQL upgrade. They use the old and new runtimes that `Darling/tools/new-upgraded-store-fixture.ps1` builds, and the nightly sets that up.
@@ -204,22 +214,22 @@ Do the whole procedure twice: once from the last release, and once from the olde
 
 Use a machine with no prior install and no `C:\ProgramData\PerformanceMonitorDarling` folder. Extract the release zip to `C:\Program Files\PerformanceMonitorDarling` and copy `darling.sample.json` to `darling.json`. Point it at the test instance, and run `install-darling.ps1` from an elevated PowerShell.
 
-Pass means three things. The pre-flight `--test-connection` shows PASS for each server. The service is created on its virtual account and reaches Running. The same five store checks hold after 10 to 15 minutes.
+Pass means three things. The pre-flight `--test-connection` shows PASS for each server. The service is created on its virtual account and reaches Running. The same five store checks from (b) hold after 10 to 15 minutes. The install script does not print them, so run them from psql as (b) describes.
 
-Then run `uninstall-darling.ps1`, with `-PurgeData` on a machine you will reuse, and confirm the service is gone. Record the pre-flight lines and the five check results.
+Then run `uninstall-darling.ps1`, with `-PurgeData` on a machine you will reuse (it asks for a typed DELETE, so a run that cannot answer the prompt passes `-PurgeData -ConfirmPurge`), and confirm the service is gone. Record the pre-flight lines and the five check results.
 
 #### (d) The Linux tarball and the container image
 
 The release also attaches `PerformanceMonitorDarling-linux-x64-<version>.tar.gz`, `PerformanceMonitorDarling-compose-<version>.tar.gz` and `SHA256SUMS-linux.txt` (#6123). The `darling-linux` job in `build.yml` builds them. The tarball is a framework-dependent publish of the service, tarred with no wrapper folder. The compose archive is the `Darling/compose/` folder from git in one wrapper folder, with the `darling` image line changed from `:latest` to `:<version>`. The `darling-linux-publish` job uploads them and pushes `ghcr.io/erikdarlingdata/performancemonitor-darling`, tagged with the version and `latest`. It starts only after the Windows `build` job has passed, signature checks included (#5804), so the Linux assets reach the release some minutes after the Windows ones; a release whose Windows build failed has no Linux assets and no new image. The tarball waits as a workflow artifact for seven days, so a "Re-run failed jobs" within a week publishes it; after that use "Re-run all jobs".
 
-Linux has no install script, no upgrade script and no systemd unit file in the tarball. The supported shapes are in the README's "Run on Linux" section. One is the compose stack, from the compose archive. The other is the tarball extracted to `/opt/darling` under a unit written from the README's example, with your own PostgreSQL. 
+The tarball has `darling.service`, `install-darling.sh`, `upgrade-darling.sh` and `darling.linux.sample.json` in its root (#9688). The supported shapes are in the README's "Run on Linux" section. One is the compose stack, from the compose archive. The other is the tarball installed by `install-darling.sh` under the tarball's unit, with your own PostgreSQL. 
 
-There is no scripted Linux upgrade path. An upgrade is the same manual steps as a fresh install, over an existing store. So the release must check this by hand:
+The scripted Linux upgrade is `upgrade-darling.sh`. The release must check this by hand:
 
 - **Artifacts:** the tarball, the compose archive and `SHA256SUMS-linux.txt` are on the release, both checksums match, and the versioned and `latest` image tags exist.
 - **Fresh install, compose:** download `PerformanceMonitorDarling-compose-<version>.tar.gz` from the release, extract it, and bring the stack up from the folder it makes, on a fresh volume. Its compose file already names this release's own image tag (`:<version>`), so no edit is needed. Check that the `darling` service's `image:` line ends in `:<version>`, not `:latest`. Pass: `docker compose ps` shows the darling container healthy (not `unhealthy`). The log shows the config load and `Postgres store ready`. `collection_log` fills, as in the Windows checks.
-- **Fresh install, systemd:** extract the tarball to `/opt/darling` and install `libgssapi-krb5-2`. Write the unit from the README. Point `DARLING_CONFIG` at a config for a throwaway PostgreSQL 15+ with TimescaleDB, and start it. Pass: the unit is active and the same store checks hold.
-- **Upgrade:** repeat each shape over a store the previous release created. For compose, keep the volume and recreate the container from this release's compose archive and image. For systemd, stop the unit, move `/opt/darling` aside, extract the new tarball, keep the config, and start the unit. Pass: the service starts, the store migrates to the new top rung, and collection continues with the earlier rows still present.
+- **Fresh install, systemd:** install `libgssapi-krb5-2`, extract the tarball to a staging folder and run its `install-darling.sh`. Fill `/etc/darling/darling.json` and its secret files for a throwaway PostgreSQL 16+ with TimescaleDB, and run the script again. Pass: the script exits `0`, the unit is active and the same store checks hold.
+- **Upgrade:** repeat each shape over a store the previous release created. For compose, keep the volume and recreate the container from this release's compose archive and image. For systemd, extract the new tarball to a staging folder and run its `upgrade-darling.sh`. It exits `0`, and `/opt/darling.previous` holds the old build. Pass: the service starts, the store migrates to the new top rung, and collection continues with the earlier rows still present.
 - **Oldest supported:** apply the same fixture rule as (b). If that release did not ship a Linux tarball, say so in the record and use the oldest release that did.
 - **Record:** the same fields as (b), plus the image digest or tarball checksum you tested.
 
@@ -229,6 +239,7 @@ Put the outcome of (a) to (d) in the release's test record. An unchecked box blo
 
 Before cutting the release, verify the nightly build has been clean:
 - Check that the most recent nightly build completed successfully (GitHub Actions) — verify the gated legs BY NAME (`build`, `Darling PostgreSQL tests`); a green wrapper exit code is not evidence, and the nightly publishes assets even when the test leg fails
+- The nightly's two Linux legs, `Darling suite on Linux (shard 0 to 3)` and `Darling under systemd (linux-x64 tarball)` (`darling-linux-tests.yml`, #9686), are report-only and never turn the nightly red, so open both BY NAME and read a red one as a finding before the cut
 - Confirm no community bug reports against the nightly in the last 24-48 hours
 - If any issues were reported and fixed, wait for a new clean nightly before proceeding
 

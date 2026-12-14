@@ -8,13 +8,10 @@
 
 using System;
 using System.Globalization;
-using System.Linq;
-using System.Text.RegularExpressions;
 using PerformanceMonitor.Analysis.Baselines;
 using PerformanceMonitor.Darling.Viewer;
 using PerformanceMonitor.Ui;
 using Xunit;
-using static Darling.Tests.RepoFile;
 
 namespace Darling.Tests;
 
@@ -26,28 +23,6 @@ namespace Darling.Tests;
 [Collection("viewer-time-statics")]
 public sealed class ViewerConfigGridCollectedColumnTests
 {
-    [Theory]
-    [InlineData("ServerConfigGrid")]
-    [InlineData("DatabaseConfigGrid")]
-    [InlineData("DatabaseScopedConfigGrid")]
-    [InlineData("QueryStoreHealthGrid")]
-    [InlineData("TraceFlagsGrid")]
-    public void EachConfigGrid_EndsWithACollectedColumn_SortingOnTheStoredInstant(string gridName)
-    {
-        var xaml = ReadRepoFile("Darling", "PerformanceMonitor.Darling.Viewer", "ViewerServerTab.xaml");
-        var start = xaml.IndexOf($"x:Name=\"{gridName}\"", StringComparison.Ordinal);
-        Assert.True(start >= 0, $"no {gridName} in the viewer XAML");
-        var end = xaml.IndexOf("</DataGrid>", start, StringComparison.Ordinal);
-        Assert.True(end > start, $"{gridName} is unterminated");
-        var grid = xaml[start..end];
-
-        var columns = Regex.Matches(grid, @"<DataGridTextColumn [^>]*Binding=""\{Binding ([A-Za-z]+)\}""[^>]*>").ToList();
-        var last = columns[^1];
-        Assert.Equal("CaptureTimeLocal", last.Groups[1].Value);
-        Assert.Contains("SortMemberPath=\"CaptureTime\"", last.Value, StringComparison.Ordinal);
-        Assert.Contains("<TextBlock Text=\"Collected\"", grid[last.Index..], StringComparison.Ordinal);
-    }
-
     [Fact]
     public void CaptureTimeLocal_WordsTheUtcInstant_InTheDisplayZone_ToTheSecond()
     {

@@ -351,6 +351,8 @@ public partial class WebhookAlertService
                 context, detailText, decision.DeliverableDedupKeys, budget.Roster);
             var renderContext = render.Context;
             var prose = render.Prose;
+            /* #10433: the headline a card that held incidents back reads over the sessions it kept, on all four channels. */
+            var deliveredCurrentValue = render.CurrentValue ?? currentValue;
 
             /* #3355: the firing's instant, read ONCE for the whole fan-out and threaded to every builder,
                for the reason triageUrl below and the render above give — four channels describing the same
@@ -401,13 +403,13 @@ public partial class WebhookAlertService
             if (route.Teams.Destination is { } teamsUrl)
             {
                 attempted = true;
-                teamsSend = TrySendTeamsAlertAsync(delivery, teamsUrl, metricName, serverName, currentValue, thresholdValue, renderContext, triageUrl, prose, nowUtc, displayName, postSpacing: spacing, cancellationToken: cancellationToken);
+                teamsSend = TrySendTeamsAlertAsync(delivery, teamsUrl, metricName, serverName, deliveredCurrentValue, thresholdValue, renderContext, triageUrl, prose, nowUtc, displayName, postSpacing: spacing, cancellationToken: cancellationToken);
             }
 
             if (route.Slack.Destination is { } slackUrl)
             {
                 attempted = true;
-                slackSend = TrySendSlackAlertAsync(delivery, slackUrl, metricName, serverName, currentValue, thresholdValue, renderContext, triageUrl, prose, nowUtc, displayName, postSpacing: spacing, cancellationToken: cancellationToken);
+                slackSend = TrySendSlackAlertAsync(delivery, slackUrl, metricName, serverName, deliveredCurrentValue, thresholdValue, renderContext, triageUrl, prose, nowUtc, displayName, postSpacing: spacing, cancellationToken: cancellationToken);
             }
 
             if (route.Generic.Destination is { } genericUrl)
@@ -420,7 +422,7 @@ public partial class WebhookAlertService
                    this value. The deliverer records the same value, so a resolution closes the key the receiver opened even
                    when the filter dropped the alert's first incident (the key anchors on the first incident it keeps). */
                 genericDedupKey = DeriveGenericDedupKey(serverId, serverName, metricName, renderContext);
-                genericSend = TrySendGenericAlertAsync(delivery, genericUrl, metricName, serverName, currentValue, thresholdValue, serverId, renderContext, triageUrl, prose, nowUtc, investigationJson, GenericSigningFor(delivery, route.Generic.RouteId, genericUrl), dedupKeyOverride: genericDedupKey, cancellationToken: cancellationToken, postSpacing: spacing);
+                genericSend = TrySendGenericAlertAsync(delivery, genericUrl, metricName, serverName, deliveredCurrentValue, thresholdValue, serverId, renderContext, triageUrl, prose, nowUtc, investigationJson, GenericSigningFor(delivery, route.Generic.RouteId, genericUrl), dedupKeyOverride: genericDedupKey, cancellationToken: cancellationToken, postSpacing: spacing);
             }
 
             if (route.PagerDuty.Destination is { } pagerDutyKey)
@@ -431,7 +433,7 @@ public partial class WebhookAlertService
                    value. The deliverer records it, so the resolve closes the incident this trigger opened even when the
                    filter dropped the alert's first incident. */
                 pagerDutyDedupKey = DerivePagerDutyDedupKey(serverId, metricName, renderContext, autoResolveFlag);
-                pagerDutySend = TrySendPagerDutyAlertAsync(delivery, autoResolveFlag, pagerDutyKey, metricName, serverName, currentValue, thresholdValue, serverId, renderContext, triageUrl, prose, nowUtc, displayName, dedupKeyOverride: pagerDutyDedupKey, cancellationToken: cancellationToken, postSpacing: spacing);
+                pagerDutySend = TrySendPagerDutyAlertAsync(delivery, autoResolveFlag, pagerDutyKey, metricName, serverName, deliveredCurrentValue, thresholdValue, serverId, renderContext, triageUrl, prose, nowUtc, displayName, dedupKeyOverride: pagerDutyDedupKey, cancellationToken: cancellationToken, postSpacing: spacing);
             }
 
             var sends = new List<Task>(4);
@@ -549,38 +551,51 @@ public partial class WebhookAlertService
     /// <summary>
     /// Sends a test notification to Microsoft Teams. Returns null on success, error message on failure.
     /// </summary>
-    public static async Task<string?> SendTestTeamsAsync(string webhookUrl, string? proxyAddress, AlertBranding branding)
+    public static async Task<string?> SendTestTeamsAsync(string webhookUrl, string? proxyAddress, AlertBranding branding) =>
+        (await SendTestTeamsDetailedAsync(webhookUrl, proxyAddress, branding, includeBody: true)).Error;
+
+    /// <summary>
+    /// The Teams test send with its result (#9636): the status and exception type as well as the text. The Viewer's Test button
+    /// takes the text of this, and the service's <c>send_test_notification</c> takes the whole result, without the endpoint's body.
+    /// </summary>
+    public static async Task<TestSendResult> SendTestTeamsDetailedAsync(
+        string webhookUrl, string? proxyAddress, AlertBranding branding, bool includeBody, CancellationToken cancellationToken = default)
     {
         try
         {
             if (string.IsNullOrWhiteSpace(webhookUrl))
-                return "Teams webhook URL is not configured.";
+                return TestSendResult.Refused("Teams webhook URL is not configured.", notConfigured: true);
 
             var payload = BuildTeamsPayload("Test Notification", "", "Webhook configuration verified", "", branding, isTest: true);
-            return await PostWebhookAsync(webhookUrl, payload, proxyAddress, bodyInResult: true);
+            return await PostTestAsync(webhookUrl, payload, proxyAddress, headers: null, signing: null, includeBody, cancellationToken);
         }
-        catch (Exception ex)
+        catch (Exception ex) when (!(ex is OperationCanceledException && cancellationToken.IsCancellationRequested))
         {
-            return ex.Message;
+            return new TestSendResult(false, null, ex.Message, ex.GetType().Name);
         }
     }
 
     /// <summary>
     /// Sends a test notification to Slack. Returns null on success, error message on failure.
     /// </summary>
-    public static async Task<string?> SendTestSlackAsync(string webhookUrl, string? proxyAddress, AlertBranding branding)
+    public static async Task<string?> SendTestSlackAsync(string webhookUrl, string? proxyAddress, AlertBranding branding) =>
+        (await SendTestSlackDetailedAsync(webhookUrl, proxyAddress, branding, includeBody: true)).Error;
+
+    /// <summary>The Slack test send with its result (#9636), as <see cref="SendTestTeamsDetailedAsync"/> is for Teams.</summary>
+    public static async Task<TestSendResult> SendTestSlackDetailedAsync(
+        string webhookUrl, string? proxyAddress, AlertBranding branding, bool includeBody, CancellationToken cancellationToken = default)
     {
         try
         {
             if (string.IsNullOrWhiteSpace(webhookUrl))
-                return "Slack webhook URL is not configured.";
+                return TestSendResult.Refused("Slack webhook URL is not configured.", notConfigured: true);
 
             var payload = BuildSlackPayload("Test Notification", "", "Webhook configuration verified", "", branding, isTest: true);
-            return await PostWebhookAsync(webhookUrl, payload, proxyAddress, bodyInResult: true);
+            return await PostTestAsync(webhookUrl, payload, proxyAddress, headers: null, signing: null, includeBody, cancellationToken);
         }
-        catch (Exception ex)
+        catch (Exception ex) when (!(ex is OperationCanceledException && cancellationToken.IsCancellationRequested))
         {
-            return ex.Message;
+            return new TestSendResult(false, null, ex.Message, ex.GetType().Name);
         }
     }
 
@@ -595,15 +610,27 @@ public partial class WebhookAlertService
         string? bodyTemplate,
         string? proxyAddress,
         AlertBranding branding,
-        WebhookSigningKeys? signing = null)
+        WebhookSigningKeys? signing = null) =>
+        (await SendTestGenericDetailedAsync(webhookUrl, headersJson, bodyTemplate, proxyAddress, branding, signing, includeBody: true)).Error;
+
+    /// <summary>The generic webhook test send with its result (#9636), as <see cref="SendTestTeamsDetailedAsync"/> is for Teams.</summary>
+    public static async Task<TestSendResult> SendTestGenericDetailedAsync(
+        string webhookUrl,
+        string? headersJson,
+        string? bodyTemplate,
+        string? proxyAddress,
+        AlertBranding branding,
+        WebhookSigningKeys? signing,
+        bool includeBody,
+        CancellationToken cancellationToken = default)
     {
         try
         {
             if (string.IsNullOrWhiteSpace(webhookUrl))
-                return "Webhook URL is not configured.";
+                return TestSendResult.Refused("Webhook URL is not configured.", notConfigured: true);
 
             if (!TryParseHeaders(headersJson, out var headers, out var headerError))
-                return headerError;
+                return TestSendResult.Refused(headerError);
 
             /* Same stand-in context as Save-time validation, for the same reason: the Test button must
                exercise the raw tokens with quote-bearing structure or a mis-quoted one test-sends clean. */
@@ -612,22 +639,22 @@ public partial class WebhookAlertService
                 isTest: true, bodyTemplate: bodyTemplate, context: ValidationStandInContext());
 
             if (!IsWellFormedJson(payload, out var bodyError))
-                return bodyError;
+                return TestSendResult.Refused(bodyError);
 
-            /* #6012: the sender signs its own test when it holds a key (Lite, which is the sender); Darling's Viewer passes none and
-               sends the test unsigned, as before. */
+            /* #6012: the sender signs its own test when it holds a key (Lite, and the Darling service, which is the sender). The
+               Darling Viewer passes none and sends the test unsigned, as before. */
+            WebhookSendSigning? signed = null;
             if (signing is { HasKey: true })
             {
                 var sendUtc = DateTime.UtcNow;
-                var signed = new WebhookSendSigning(signing.LiveKeys(sendUtc), WebhookSigning.NewMessageId(), WebhookSigning.UnixSeconds(sendUtc));
-                return await PostWebhookAsync(webhookUrl, payload, proxyAddress, headers, WebhookPostTimeout, signed, CancellationToken.None, bodyInResult: true);
+                signed = new WebhookSendSigning(signing.LiveKeys(sendUtc), WebhookSigning.NewMessageId(), WebhookSigning.UnixSeconds(sendUtc));
             }
 
-            return await PostWebhookAsync(webhookUrl, payload, proxyAddress, headers, bodyInResult: true);
+            return await PostTestAsync(webhookUrl, payload, proxyAddress, headers, signed, includeBody, cancellationToken);
         }
-        catch (Exception ex)
+        catch (Exception ex) when (!(ex is OperationCanceledException && cancellationToken.IsCancellationRequested))
         {
-            return ex.Message;
+            return new TestSendResult(false, null, ex.Message, ex.GetType().Name);
         }
     }
 

@@ -235,7 +235,7 @@ public sealed class ChangeWatchHintLiveTests
                 ["query_id"] = queryId, ["plan_id"] = 1L, ["runtime_stats_interval_id"] = id++,
                 ["first_execution_time"] = Naive(start), ["execution_type_desc"] = "Regular", ["replica_role"] = "PRIMARY",
                 ["interval_start_time_utc"] = Naive(start), ["interval_end_time_utc"] = Naive(start.AddMinutes(60)),
-                ["execution_count"] = 30L, ["avg_duration_us"] = (double)avgUs,
+                ["execution_count"] = 30_000L, ["avg_duration_us"] = (double)avgUs,   /* #10246: 8 ms added on 30,000 executions is 240 seconds, over the 60-second floor */
             }, ct);
         }
     }

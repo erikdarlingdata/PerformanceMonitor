@@ -1006,8 +1006,48 @@ internal sealed class DarlingStoreUpgrade
     /// </summary>
     internal static long MeasureDirectoryBytes(string directory, DateTime? deadline, out bool complete)
     {
+        var measurement = MeasureWalk(directory, deadline, diagnose: false);
+        complete = measurement.Complete;
+        return measurement.Bytes;
+    }
+
+    /// <summary>
+    /// What a size walk established: the bytes it added up, whether it reached the end, and, when an error
+    /// ended it, which error and where. A walk that stopped on the deadline has <see cref="Complete"/> false
+    /// and no error, so a report can tell "at least this much" (the budget) from "could not be read" (an
+    /// error), which an operator cannot size a cleanup against (#11675).
+    /// </summary>
+    /// <param name="Bytes">What was added up before the walk ended. A floor unless <paramref name="Complete"/>.</param>
+    /// <param name="Complete">True when the walk reached the end of the directory.</param>
+    /// <param name="ErrorType">The exception type name that ended the walk, or null when none did.</param>
+    /// <param name="ErrorDirectory">The directory being enumerated when the error stopped the walk, or null when it is not known.</param>
+    internal sealed record DirectoryMeasurement(long Bytes, bool Complete, string? ErrorType, string? ErrorDirectory)
+    {
+        /// <summary>True when an error, not the deadline, ended the walk.</summary>
+        internal bool EndedOnError => ErrorType is not null;
+    }
+
+    /// <summary>
+    /// <see cref="MeasureDirectoryBytes(string, DateTime?, out bool)"/> that also says why an incomplete walk
+    /// stopped. On an error it walks the tree a second time, top level first, to find the directory the
+    /// error belongs to; the byte total and <see cref="DirectoryMeasurement.Complete"/> are the ones the
+    /// first walk produced. That second walk shares <paramref name="deadline"/> with the first, so a caller's
+    /// budget bounds the whole call: once the deadline has passed the probe stops and names no directory,
+    /// and the error reads as "under" the measured directory (#11679).
+    /// </summary>
+    internal static DirectoryMeasurement MeasureDirectory(string directory, DateTime? deadline)
+        => MeasureWalk(directory, deadline, diagnose: true);
+
+    /// <summary>The most directories the error-location probe opens before it gives up and names none. The probe
+    /// also gives up at the walk's deadline (#11679).</summary>
+    private const int MaxProbedDirectories = 10_000;
+
+    private static DirectoryMeasurement MeasureWalk(string directory, DateTime? deadline, bool diagnose)
+    {
         long total = 0;
-        complete = true;
+        var complete = true;
+        string? errorType = null;
+        string? errorDirectory = null;
         var checkedFiles = 0;
         try
         {
@@ -1038,9 +1078,100 @@ internal sealed class DarlingStoreUpgrade
                magnitude can still use the total; the upgrade's headroom check must not, because a floor
                that passes its slack is how a copy fills the disk. */
             complete = false;
+            errorType = ex.GetType().Name;
+            errorDirectory = diagnose ? FindUnreadableDirectory(directory, deadline) : null;
         }
 
-        return total;
+        return new DirectoryMeasurement(total, complete, errorType, errorDirectory);
+    }
+
+    /// <summary>
+    /// The first directory under <paramref name="root"/> (itself included) that cannot be enumerated, found
+    /// breadth first, or null when none is found within <see cref="MaxProbedDirectories"/> or before
+    /// <paramref name="deadline"/> passes. The probe shares the walk's budget (#11679): the deadline is read
+    /// once before each directory it opens, so a caller's budget holds for the error walk and the probe
+    /// together. A null deadline never stops it. A directory that is a reparse point is opened but not
+    /// descended into, so a junction loop cannot hold the probe.
+    /// </summary>
+    private static string? FindUnreadableDirectory(string root, DateTime? deadline)
+    {
+        var pending = new Queue<(string Path, bool Descend)>();
+        pending.Enqueue((root, true));
+        var opened = 0;
+
+        while (pending.Count > 0 && opened++ < MaxProbedDirectories)
+        {
+            if (deadline is not null && DateTime.UtcNow > deadline.Value)
+            {
+                return null;
+            }
+
+            var (current, descend) = pending.Dequeue();
+            try
+            {
+                var info = new DirectoryInfo(current);
+                if (!descend)
+                {
+                    _ = info.EnumerateFileSystemInfos().FirstOrDefault();
+                    continue;
+                }
+
+                foreach (var sub in info.EnumerateDirectories())
+                {
+                    pending.Enqueue((sub.FullName, (sub.Attributes & FileAttributes.ReparsePoint) == 0));
+                }
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                return current;
+            }
+        }
+
+        return null;
+    }
+
+    /// <summary>
+    /// The sentence fragment naming an error-ended walk, such as <c>UnauthorizedAccessException at C:\x</c>.
+    /// When the probe did not find the directory the error belongs to, the walk's own root stands in with
+    /// "under", which is true of any directory below it.
+    /// </summary>
+    internal static string DescribeWalkError(DirectoryMeasurement measurement, string measuredDirectory)
+        => measurement.ErrorDirectory is { } place
+            ? $"{measurement.ErrorType} at {place}"
+            : $"{measurement.ErrorType} under {measuredDirectory}";
+
+    /// <summary>
+    /// The phrase that follows "holding" in a summary line over several measured directories: the total as a
+    /// measurement only when every walk finished, "at least" when the budget cut one short, and, when an
+    /// error ended any walk, a statement that the size of that many could not be read, naming the first
+    /// error type and directory. A total that counted nothing because every walk failed is "an unknown
+    /// amount", never "at least 0". One helper builds the phrase for the install-directory report and the
+    /// store-copy report, so the two summary lines cannot drift (#11679).
+    /// </summary>
+    internal static string DescribeTotalSize(IEnumerable<(string Path, DirectoryMeasurement Walk)> measurements)
+    {
+        long total = 0;
+        var allMeasured = true;
+        var unreadable = 0;
+        string? firstError = null;
+        foreach (var (path, walk) in measurements)
+        {
+            total += walk.Bytes;
+            allMeasured &= walk.Complete;
+            if (walk.EndedOnError)
+            {
+                unreadable++;
+                firstError ??= DescribeWalkError(walk, path);
+            }
+        }
+
+        if (unreadable == 0)
+        {
+            return (allMeasured ? string.Empty : "at least ") + FormatBytes(total);
+        }
+
+        var size = total == 0 ? "an unknown amount" : "at least " + FormatBytes(total);
+        return $"{size} (counting only what could be read: the size of {unreadable} of them could not be read, {firstError})";
     }
 
     /* ============================ runtime advance (called from EnsureRuntimeAsync) ============================ */
@@ -2214,7 +2345,7 @@ internal sealed class DarlingStoreUpgrade
             SearchPath = null,
         }.ConnectionString;
 
-        var sourceBuilder = new NpgsqlDataSourceBuilder(
+        var sourceBuilder = PostgresTlsChainPolicy.CreateDataSourceBuilder(
             DarlingStoreConnection.PinSessionTimeZoneUtc(
                 DarlingStoreConnection.WithApplicationName(connectionString, DarlingManagedPostgres.UpgradeApplicationName)));
         sourceBuilder.ConfigureTypeLoading(typeLoading => typeLoading.EnableTypeLoading(false));
@@ -2279,7 +2410,7 @@ internal sealed class DarlingStoreUpgrade
         => WithTransportRetryAsync(
             async () =>
             {
-                var connection = new NpgsqlConnection(DarlingStoreConnection.PinSessionTimeZoneUtc(connectionString));
+                var connection = PostgresTlsChainPolicy.CreateConnection(DarlingStoreConnection.PinSessionTimeZoneUtc(connectionString));
                 try
                 {
                     await connection.OpenAsync(cancellationToken);
@@ -3290,7 +3421,7 @@ internal sealed class DarlingStoreUpgrade
                with a wrong one. */
             var deadline = DateTime.UtcNow + s_sizeProbeBudget;
 
-            var found = new List<(string Path, long Bytes, bool Measured, bool Ours)>();
+            var found = new List<(string Path, DirectoryMeasurement Walk, bool Ours)>();
             foreach (var candidate in Directory.GetDirectories(parent))
             {
                 if (string.Equals(candidate, liveDataDirectory, StringComparison.OrdinalIgnoreCase)
@@ -3301,8 +3432,7 @@ internal sealed class DarlingStoreUpgrade
                 }
 
                 var ours = Path.GetFileName(candidate).StartsWith(upgradePrefix, StringComparison.OrdinalIgnoreCase);
-                var bytes = MeasureDirectoryBytes(candidate, deadline, out var measured);
-                found.Add((candidate, bytes, measured, ours));
+                found.Add((candidate, MeasureDirectory(candidate, deadline), ours));
             }
 
             if (found.Count == 0)
@@ -3310,23 +3440,30 @@ internal sealed class DarlingStoreUpgrade
                 return;
             }
 
-            long total = 0;
-            var allMeasured = true;
-            foreach (var (_, bytes, measured, _) in found)
-            {
-                total += bytes;
-                allMeasured &= measured;
-            }
+            /* A walk an error ended has no size to state, and its bytes are only what was readable before it
+               stopped. The total says so rather than presenting that floor as the size (#11675). */
+            var sizeText = DescribeTotalSize(found.Select(static item => (item.Path, item.Walk)));
 
-            found.Sort(static (left, right) => right.Bytes.CompareTo(left.Bytes));
+            found.Sort(static (left, right) => right.Walk.Bytes.CompareTo(left.Walk.Bytes));
 
             _logger.LogWarning(
-                "{Count} store data director(ies) beside {Live} are not part of the running store, and are holding {Approximately}{Size}. NONE of them is deleted automatically. Remove the ones you no longer need: a major store upgrade in copy mode needs roughly twice the data directory in free space.",
-                found.Count, liveDataDirectory, allMeasured ? string.Empty : "at least ", FormatBytes(total));
+                "{Count} store data director(ies) beside {Live} are not part of the running store, and are holding {Size}. NONE of them is deleted automatically. Remove the ones you no longer need: a major store upgrade in copy mode needs roughly twice the data directory in free space.",
+                found.Count, liveDataDirectory, sizeText);
 
-            foreach (var (path, bytes, measured, ours) in found)
+            foreach (var (path, walk, ours) in found)
             {
-                if (!measured)
+                var bytes = walk.Bytes;
+                if (walk.EndedOnError)
+                {
+                    /* An error ended the walk, which the budget did not, so saying the probe ran out of time
+                       would send an operator after the wrong cause. */
+                    _logger.LogWarning(
+                        "Store data directory not part of the running store: {Path} (its size could not be read: {Error}; {Size} was counted before the walk stopped).",
+                        path, DescribeWalkError(walk, path), FormatBytes(bytes));
+                    continue;
+                }
+
+                if (!walk.Complete)
                 {
                     /* Say what was actually established. A size probe that ran out of budget knows a lower
                        bound and nothing more, and rounding that up to a stated total is how a diagnostic
@@ -5185,7 +5322,7 @@ internal sealed class DarlingStoreUpgrade
     internal static async Task<ClusterIdentity> ReadClusterIdentityAsync(string ownerConnectionString, CancellationToken cancellationToken)
     {
         var builder = new NpgsqlConnectionStringBuilder(ownerConnectionString) { Database = "postgres", Pooling = false };
-        await using var connection = new NpgsqlConnection(DarlingStoreConnection.PinSessionTimeZoneUtc(builder.ConnectionString));
+        await using var connection = PostgresTlsChainPolicy.CreateConnection(DarlingStoreConnection.PinSessionTimeZoneUtc(builder.ConnectionString));
         await connection.OpenAsync(cancellationToken);
 
         await using var command = new NpgsqlCommand(
@@ -5240,7 +5377,7 @@ internal sealed class DarlingStoreUpgrade
         var databases = new List<string>();
 
         var listBuilder = new NpgsqlConnectionStringBuilder(ownerConnection) { Database = "postgres", Pooling = false };
-        await using (var connection = new NpgsqlConnection(DarlingStoreConnection.PinSessionTimeZoneUtc(listBuilder.ConnectionString)))
+        await using (var connection = PostgresTlsChainPolicy.CreateConnection(DarlingStoreConnection.PinSessionTimeZoneUtc(listBuilder.ConnectionString)))
         {
             await connection.OpenAsync(cancellationToken);
             await using var command = new NpgsqlCommand(
@@ -5436,7 +5573,7 @@ internal sealed class DarlingStoreUpgrade
         try
         {
             var builder = new NpgsqlConnectionStringBuilder(ownerConnectionString) { Pooling = false };
-            await using var connection = new NpgsqlConnection(DarlingStoreConnection.PinSessionTimeZoneUtc(builder.ConnectionString));
+            await using var connection = PostgresTlsChainPolicy.CreateConnection(DarlingStoreConnection.PinSessionTimeZoneUtc(builder.ConnectionString));
             await connection.OpenAsync(cancellationToken);
 
             await using (var version = new NpgsqlCommand("SHOW server_version_num", connection) { CommandTimeout = ServiceCommandDeadlines.BootstrapSeconds })

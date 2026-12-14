@@ -101,6 +101,9 @@
             </StackPanel>
             <TextBlock x:Name="DismissWaitIndicator" Text="Waiting for the local database..." Margin="10,0,0,0"
                        VerticalAlignment="Center" Foreground="{DynamicResource WarningTextBrush}" Visibility="Collapsed"/>
+            <!-- #10088: a failed load, dismiss or mute save says so here. A load failure stays until the next good load, a dismiss or mute failure until the next good dismiss or mute save. -->
+            <TextBlock x:Name="ActionFailureMessage" Text="" Margin="12,0,0,0" VerticalAlignment="Center"
+                       Foreground="{DynamicResource WarningTextBrush}" FontWeight="SemiBold" Visibility="Collapsed"/>
             <TextBlock x:Name="AlertCountIndicator" Text="" Margin="12,0,0,0" VerticalAlignment="Center"
                        Style="{DynamicResource PanelSubtitleText}"/>
             <TextBlock x:Name="LastRefreshedIndicator" Text="" Margin="12,0,0,0" VerticalAlignment="Center"
@@ -121,6 +124,7 @@
                       SelectionMode="Extended"
                       SelectionChanged="AlertsDataGrid_SelectionChanged"
                       MouseDoubleClick="AlertsDataGrid_MouseDoubleClick"
+                      PreviewKeyDown="AlertsDataGrid_PreviewKeyDown"
                       RowStyle="{StaticResource AlertRowStyle}">
                 <DataGrid.Columns>
                     <DataGridTextColumn Binding="{Binding TimeLocal}" Width="150" SortMemberPath="AlertTime">
@@ -145,6 +149,15 @@
                             <StackPanel Orientation="Horizontal">
                                 <Button Style="{DynamicResource ColumnFilterButtonStyle}" Tag="MetricName" Click="FilterButton_Click" Margin="0,0,4,0"/>
                                 <TextBlock Text="Alert Type" FontWeight="Bold" VerticalAlignment="Center"/>
+                            </StackPanel>
+                        </DataGridTextColumn.Header>
+                    </DataGridTextColumn>
+                    <!-- #10092: the severity in words, so the row tint is not the only thing that says it. Sorts and filters like its neighbours. -->
+                    <DataGridTextColumn Binding="{Binding SeverityDisplay}" Width="Auto" MinWidth="110">
+                        <DataGridTextColumn.Header>
+                            <StackPanel Orientation="Horizontal">
+                                <Button Style="{DynamicResource ColumnFilterButtonStyle}" Tag="SeverityDisplay" Click="FilterButton_Click" Margin="0,0,4,0"/>
+                                <TextBlock Text="Severity" FontWeight="Bold" VerticalAlignment="Center"/>
                             </StackPanel>
                         </DataGridTextColumn.Header>
                     </DataGridTextColumn>

@@ -24,6 +24,8 @@ public enum CollectorColumnType
     Double,
     Decimal,
     Boolean,
+    /// <summary>A uuid (#10163: the Availability Group database identity). Darling stores <c>uuid</c>, DuckDB <c>UUID</c>.</summary>
+    Guid,
 }
 
 /// <summary>

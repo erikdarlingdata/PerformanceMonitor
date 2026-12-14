@@ -12,11 +12,18 @@ using System.Threading.Tasks;
 using Npgsql;
 using PerformanceMonitor.Analysis;
 using PerformanceMonitor.Collectors;
+using PerformanceMonitor.Darling.Storage;
 
 namespace PerformanceMonitor.Darling.Analysis;
 
 public sealed partial class PgTargetFactCollector
 {
+    /// <summary>
+    /// The name a reply gives this family when the on-demand time budget leaves it out (#9966): <c>io</c>, the label
+    /// its collection failures carry.
+    /// </summary>
+    internal static readonly string IoFamily = FamilyOfThisFile();
+
     /// <summary>
     /// The data-file I/O counters of <c>pg_io_stats</c> (<c>pg_stat_io</c>, PG 16+, one-minute cadence) differenced
     /// over the window, per identity, then summed: reads and their time, writes and their time. <c>$1</c>
@@ -168,7 +175,7 @@ FROM sampled";
 
         try
         {
-            await using var connection = await _postgres.OpenConnectionAsync(context.CancellationToken);
+            await using var connection = await _postgres.OpenConnectionAsync(StoreSessionNames.AnalysisFacts, context.CancellationToken);
 
             using var cmd = new NpgsqlCommand(PgTargetIoLatencySql, connection) { CommandTimeout = FactCommandTimeoutSeconds };
             cmd.Parameters.AddWithValue(context.ServerId);

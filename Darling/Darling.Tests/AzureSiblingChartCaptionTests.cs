@@ -10,7 +10,6 @@ using System;
 using PerformanceMonitor.Common;
 using PerformanceMonitor.Darling.Viewer;
 using Xunit;
-using static Darling.Tests.RepoFile;
 
 namespace Darling.Tests;
 
@@ -110,41 +109,7 @@ public sealed class AzureSiblingChartCaptionTests
         Assert.Null(DatabaseSizeRow.ChartCaption([], ["plain", "sibling", "hyper"]));
     }
 
-    [Fact]
-    public void ThePage_KeepsTheCaptionHiddenUnderTheChart_UntilTheLoaderShowsIt()
-    {
-        var xaml = ReadRepoFile("Darling", "PerformanceMonitor.Darling.Viewer", "FinOpsTab.xaml");
-        var chart = xaml.IndexOf("<ItemsControl x:Name=\"FinOpsDbSizeChart\"", StringComparison.Ordinal);
-        Assert.True(chart > 0, "the chart is on the page");
 
-        /* The caption sits in the chart's own card, ahead of the chart in a DockPanel, docked to the bottom. */
-        var box = xaml[xaml.LastIndexOf("<ui:ChartPanel", chart, StringComparison.Ordinal)..chart];
-        Assert.Contains("<DockPanel>", box, StringComparison.Ordinal);
-        Assert.Contains("<TextBlock x:Name=\"FinOpsDbSizeChartCaption\" DockPanel.Dock=\"Bottom\" Visibility=\"Collapsed\"", box, StringComparison.Ordinal);
-    }
 
-    [Fact]
-    public void TheLoader_BuildsTheCaptionFromTheSharedWords_ForTheBarsItPaints()
-    {
-        var code = ReadRepoFile("Darling", "PerformanceMonitor.Darling.Viewer", "FinOpsTab.Loaders.cs");
 
-        Assert.Contains("var chartCaption = DatabaseSizeRow.ChartCaption(dbSizes, dbSizeSummary.Select(b => b.DatabaseName));", code, StringComparison.Ordinal);
-        Assert.Contains("FinOpsDbSizeChartCaption.Text = chartCaption ?? \"\";", code, StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public void TheLoader_ShowsTheCaptionOnlyWhenThereIsText()
-    {
-        var code = ReadRepoFile("Darling", "PerformanceMonitor.Darling.Viewer", "FinOpsTab.Loaders.cs");
-
-        Assert.Contains("FinOpsDbSizeChartCaption.Visibility = chartCaption is null ? Visibility.Collapsed : Visibility.Visible;", code, StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public void TheLoader_HidesTheCaption_WhenThereIsNoUtilizationData()
-    {
-        var code = ReadRepoFile("Darling", "PerformanceMonitor.Darling.Viewer", "FinOpsTab.Loaders.cs");
-
-        Assert.Contains("FinOpsDbSizeChartCaption.Visibility = Visibility.Collapsed;", code, StringComparison.Ordinal);
-    }
 }

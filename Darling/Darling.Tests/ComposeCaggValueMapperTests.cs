@@ -25,17 +25,6 @@ public sealed class ComposeCaggValueMapperTests
     private static ComposeMeasure Measure(string key) =>
         MeasureCatalog.Measures.First(m => string.Equals(m.Key, key, StringComparison.Ordinal));
 
-    private static PanelPlan Plan(string measureKey, ComposeAggregate aggregate = ComposeAggregate.Sum) =>
-        new()
-        {
-            Measure = Measure(measureKey),
-            Aggregate = aggregate,
-            Unit = "ms",
-            Filters = Array.Empty<ComposeFilter>(),
-            GroupBy = Array.Empty<ComposeDimension>(),
-            Viz = "line",
-        };
-
     /* ---------------- CanRemap gate ---------------- */
 
     [Theory]

@@ -38,14 +38,10 @@ public sealed class QueryStoreDatabaseWatermarkWiringPinTests
         var armStart = src.IndexOf("var azureReadFloor =", StringComparison.Ordinal);
         Assert.True(armStart > 0, "the Azure arm's read floor is missing");
 
-        /* The old shape: invalidate the key, then read the store, on every pass. */
-        Assert.DoesNotContain("per-database cache; the invalidate is only defensive", src);
-
         var resolve = src.IndexOf("ResolveQueryStoreDatabaseWatermarkAsync(", armStart, StringComparison.Ordinal);
         var plainRead = src.IndexOf("GetLastCollectedTimeForDatabaseAsync(", armStart, StringComparison.Ordinal);
         Assert.True(resolve > armStart && plainRead > resolve,
             "the Azure arm must resolve query_store's watermark through the cache, keeping the plain read only for the collectors with no read floor");
-        Assert.Contains("azureReadFloor is DateTime azureCacheFloor", src);
 
         var fetch = src.IndexOf("dbConnection, pgConnection, server, databaseName, definition.Name", armStart, StringComparison.Ordinal);
         var stage = src.IndexOf("stagedDatabaseWatermark = StageQueryStoreDatabaseWatermark(batch, databaseName", armStart, StringComparison.Ordinal);

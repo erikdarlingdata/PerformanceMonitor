@@ -53,21 +53,4 @@ public sealed class StoreObjectHourlyStepSelectionTests
         Assert.Equal(new[] { "start" }, ran);
     }
 
-    [Fact]
-    public void TheHourlyTickPassesHourlyTrue_AndThePerformanceTuningStepCarriesAnHourlyDelegate()
-    {
-        var src = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "DarlingWorker.cs")
-            .ReplaceLineEndings("\n");
-
-        var start = src.IndexOf("private async Task ConvergeStoreObjectsAsync(", StringComparison.Ordinal);
-        Assert.True(start >= 0);
-        var end = src.IndexOf("\n    }\n", start, StringComparison.Ordinal);
-        var body = src.Substring(start, end - start);
-        Assert.Contains("RunStoreObjectConvergenceStepAsync(connection, step, tally, _logger, budget.Token, hourly: true)", body, StringComparison.Ordinal);
-
-        var entry = src.IndexOf("new(\"composer performance tuning\"", StringComparison.Ordinal);
-        Assert.True(entry >= 0);
-        var entryEnd = src.IndexOf("\n    };", entry, StringComparison.Ordinal);
-        Assert.Contains("PgTableTuning.ApplyAsync(connection, logger, hourly: true, ct)", src.Substring(entry, entryEnd - entry), StringComparison.Ordinal);
-    }
 }

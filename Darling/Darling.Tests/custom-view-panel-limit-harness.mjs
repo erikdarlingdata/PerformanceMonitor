@@ -171,7 +171,7 @@ async function open(def, opts) {
 }
 const out = {};
 
-/* Seven panels: two reads start, and each next read starts only when an earlier one ends. */
+/* Seven panels: three reads start, and each next read starts only when an earlier one ends. */
 {
   const main = await open(dashboard(SOURCES.map((s) => panel(s))));
   const started = [sourcesOf(calls)];
@@ -190,19 +190,20 @@ const out = {};
   out.sevenErrorsAtEnd = stripsOf(main).filter((s) => /\berror\b/.test(s.cls)).length;
 }
 
-/* A 429 then a 200: the panel shows the waiting-to-retry strip, then draws. It sends two reads, and keeps its slot while it waits. */
+/* A 429 then a 200: the panel shows the waiting-to-retry strip, then draws. It sends one read more, and keeps its slot while it waits. */
 {
-  const main = await open(dashboard([panel("s1"), panel("s2"), panel("s3")]));
+  const main = await open(dashboard([panel("s1"), panel("s2"), panel("s3"), panel("s4")]));
   answer(calls[0], 429);
   await flush();
   out.busyOnceStrips = stripsOf(main).map((s) => s.text);
   out.busyOnceCallsWhileWaiting = sourcesOf(calls);
   out.busyOnceRetryDelaysMs = await releaseBusyRetry();
   out.busyOnceCallsAfterWait = sourcesOf(calls);
-  answer(calls[2], 200);
+  answer(calls[3], 200);
   answer(calls[1], 200);
   await flush();
-  answer(calls[3], 200);
+  answer(calls[2], 200);
+  answer(calls[4], 200);
   await flush();
   out.busyOnceCallsAtEnd = sourcesOf(calls);
   out.busyOnceLoadingAtEnd = loadingCount(main);
@@ -231,9 +232,9 @@ const out = {};
   out.retryButtonsAtEnd = retryButtons(main).length;
 }
 
-/* A server error shows Retry too, and a Retry while two other reads hold both slots waits for one of them to end. */
+/* A server error shows Retry too, and a Retry while three other reads hold all the slots waits for one of them to end. */
 {
-  const main = await open(dashboard([panel("s1"), panel("s2"), panel("s3")]));
+  const main = await open(dashboard([panel("s1"), panel("s2"), panel("s3"), panel("s4")]));
   answer(calls[0], 500);
   await flush();
   out.serverErrorRetryButtons = retryButtons(main).length;
@@ -297,6 +298,7 @@ const out = {};
     { ...panel("s1"), type: "panel" },
     { ...panel("s2"), type: "panel" },
     { ...panel("s3"), type: "panel" },
+    { ...panel("s4"), type: "panel" },
   ];
   const main = await open(notebook(cells));
   out.noSlotStarted = sourcesOf(calls);
@@ -310,17 +312,18 @@ const out = {};
 
 /* A read panel answered 429 then 200: the busy strip, then its data, and the panel holds its slot while it waits. */
 {
-  const main = await open(dashboard([rpanel("r1"), rpanel("r2"), rpanel("r3")]));
+  const main = await open(dashboard([rpanel("r1"), rpanel("r2"), rpanel("r3"), rpanel("r4")]));
   answer(calls[0], 429);
   await flush();
   out.readBusyOnceStrips = stripsOf(main).map((s) => s.text);
   out.readBusyOnceCallsWhileWaiting = sourcesOf(calls);
   out.readBusyOnceRetryDelaysMs = await releaseBusyRetry();
   out.readBusyOnceCallsAfterWait = sourcesOf(calls);
-  answer(calls[2], 200);
+  answer(calls[3], 200);
   answer(calls[1], 200);
   await flush();
-  answer(calls[3], 200);
+  answer(calls[2], 200);
+  answer(calls[4], 200);
   await flush();
   out.readBusyOnceCallsAtEnd = sourcesOf(calls);
   out.readBusyOnceLoadingAtEnd = loadingCount(main);

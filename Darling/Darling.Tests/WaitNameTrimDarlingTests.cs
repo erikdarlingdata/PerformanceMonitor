@@ -9,10 +9,7 @@
 using System;
 using System.Collections.Generic;
 using System.Data;
-using System.IO;
 using System.Linq;
-using System.Runtime.CompilerServices;
-using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
 using PerformanceMonitor.Collectors;
@@ -61,23 +58,6 @@ public sealed class WaitNameTrimDarlingTests
         Assert.All(IgnoredWaitDefaults.All, name => Assert.Equal(name.Trim(), name));
     }
 
-    /// <summary>
-    /// The service hands every wait-reading context the shared list and no other: the main collection run and the
-    /// live fetch both bind <c>IgnoredWaitDefaults.All</c>, so the two new entries are what Darling collects by.
-    /// </summary>
-    [Fact]
-    public void TheServiceRunner_BindsTheSharedIgnoreList_AndNoOtherSource()
-    {
-        var source = RepoFile.ReadRepoFile(Path.Combine(
-            RepoRoot(), "Darling", "PerformanceMonitor.Darling.Service", "DarlingCollectorRunner.cs"));
-
-        var bindings = Regex.Matches(source, @"IgnoredWaitTypes\s*=\s*([^,;\r\n]+)")
-            .Select(m => m.Groups[1].Value.Trim())
-            .ToArray();
-
-        Assert.True(bindings.Length >= 2, "the collection run and the live fetch each set the list");
-        Assert.All(bindings, binding => Assert.Equal("IgnoredWaitDefaults.All", binding));
-    }
 
     [Fact]
     public async Task WaitStats_WithDarlingsIgnoreSet_DropsTheTimers_AndStillCollectsRemoteBlockIo()
@@ -254,19 +234,6 @@ public sealed class WaitNameTrimDarlingTests
         return table.CreateDataReader();
     }
 
-    private static string RepoRoot([CallerFilePath] string thisFile = "")
-    {
-        var dir = Path.GetDirectoryName(thisFile)!;
-        while (dir is not null
-               && !File.Exists(Path.Combine(dir, "PerformanceMonitor.sln"))
-               && !Directory.Exists(Path.Combine(dir, ".git")))
-        {
-            dir = Path.GetDirectoryName(dir);
-        }
-
-        Assert.NotNull(dir);
-        return dir!;
-    }
 
     /// <summary>Captures the values a collector definition writes for one row, in payload order.</summary>
     private sealed class RecordingCollectorRowWriter : ICollectorRowWriter

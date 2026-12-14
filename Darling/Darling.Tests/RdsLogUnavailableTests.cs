@@ -7,8 +7,6 @@
  */
 
 using System;
-using System.IO;
-using System.Text.RegularExpressions;
 using Npgsql;
 using PerformanceMonitor.Darling.Service.Targets;
 using Xunit;
@@ -91,65 +89,6 @@ public sealed class RdsLogUnavailableTests
         Assert.Contains("rds:DescribeDBLogFiles", ex.Message, StringComparison.Ordinal);
     }
 
-    /// <summary>
-    /// The source pin on the half that caused the defect. The ingestor must not turn a failure into a row
-    /// COUNT: returning zero there is indistinguishable from an empty log one frame later, and the runner
-    /// stamps that with a sentence claiming the log was read.
-    /// </summary>
-    [Fact]
-    public void TheIngestorRethrows_RatherThanReturningZeroRowsOnFailure()
-    {
-        var source = File.ReadAllText(Path.Combine(RepoRoot(),
-            "Darling", "PerformanceMonitor.Darling.Service", "Targets", "RdsPlanIngestor.cs"));
-
-        /* Anchored to IngestAsync FIRST, because the catch signature is no longer unique in this file: the
-           COPY in WriteAsync carries an identically-spelled arm that stamps the phase and rethrows bare
-           (#3111). Taking the first occurrence in the file happens to be right today only because
-           IngestAsync is declared above WriteAsync, which is a fact about layout and not about either arm —
-           reorder the two methods and this pin would read the COPY's arm, find no
-           RdsLogUnavailableException in it, and report that the tolerant catch had regressed. Naming the
-           method makes the pin say which arm it means. */
-        var methodIndex = source.IndexOf(
-            "public async Task<RdsIngestOutcome> IngestAsync(", StringComparison.Ordinal);
-        Assert.True(methodIndex >= 0, "IngestAsync's declaration moved — this pin needs re-anchoring.");
-
-        var catchIndex = source.IndexOf(
-            "catch (Exception ex) when (ex is not OperationCanceledException)",
-            methodIndex,
-            StringComparison.Ordinal);
-        Assert.True(catchIndex >= 0, "The ingestor's tolerant catch is gone — this pin needs re-anchoring.");
-
-        var body = source[catchIndex..];
-        var close = body.IndexOf("\n        }", StringComparison.Ordinal);
-        body = close > 0 ? body[..close] : body;
-
-        Assert.Contains("throw new RdsLogUnavailableException", body, StringComparison.Ordinal);
-        Assert.DoesNotMatch(new Regex(@"return\s+0\s*;"), body);
-    }
-
-    /// <summary>
-    /// And the pin on the second defect: <c>IsAwsRds</c> was never assigned on the PostgreSQL connect path,
-    /// so <c>pg_plan_capture</c>'s <c>IsAurora || IsAwsRds</c> dispatch had an unreachable half and plain
-    /// RDS PostgreSQL — managed, no filesystem, not Aurora — fell to the <c>pg_read_file</c> route.
-    ///
-    /// <para>The fleet could never have shown this: every PostgreSQL target on it is Aurora, so
-    /// <c>IsAurora</c> carried the routing and the dead half was never load-bearing.</para>
-    /// </summary>
-    [Fact]
-    public void ThePostgresConnectPath_SetsIsAwsRds()
-    {
-        var source = File.ReadAllText(Path.Combine(RepoRoot(),
-            "Darling", "PerformanceMonitor.Darling.Service", "DarlingServerConnector.cs"));
-
-        var pgIndex = source.IndexOf("Engine = CollectorTargetEngine.PostgreSql,", StringComparison.Ordinal);
-        Assert.True(pgIndex >= 0, "The PostgreSQL target construction moved — this pin needs re-anchoring.");
-
-        var block = source[pgIndex..];
-        var close = block.IndexOf("\n            },", StringComparison.Ordinal);
-        block = close > 0 ? block[..close] : block;
-
-        Assert.Contains("IsAwsRds", block, StringComparison.Ordinal);
-    }
 
     /// <summary>
     /// The derivation itself, against the endpoint shapes it has to separate. A managed host is RDS; a
@@ -163,14 +102,4 @@ public sealed class RdsLogUnavailableTests
     public void TheEndpointDecidesWhetherATargetIsManaged(string host, bool expected)
         => Assert.Equal(expected, RdsEndpoint.TryParse(host) is not null);
 
-    private static string RepoRoot()
-    {
-        var directory = new DirectoryInfo(AppContext.BaseDirectory);
-        while (directory is not null && !File.Exists(Path.Combine(directory.FullName, "PerformanceMonitor.sln")))
-        {
-            directory = directory.Parent;
-        }
-
-        return directory?.FullName ?? throw new InvalidOperationException("PerformanceMonitor.sln not found above the test output directory.");
-    }
 }

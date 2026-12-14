@@ -205,7 +205,7 @@ public sealed class QueryStoreBackgroundIndexesTests
        chunk it builds. The Query Store backfill writes backdated rows into older chunks as well as the newest, under
        the collector's 10 s COPY deadline, so no chunk is safe to lock and no background index targets that table. */
     [Fact]
-    public void TheBackgroundIndexes_AreTheBrinThenTheWideBtreeThenTheLatestBtreeThenTheQueryBtreesWideThenLatest_ThenTheStatementTextBtree_AndNoneTargetsTheRawHypertable()
+    public void TheBackgroundIndexes_AreTheBrinThenTheWideBtreeThenTheLatestBtreeThenTheNonRegularAndNullStartBtreesThenTheQueryBtreesWideThenLatest_ThenTheStatementTextBtree_ThenTheGridDailyRankingBtree_AndNoneTargetsTheRawHypertable()
     {
         Assert.Equal(
             new[]
@@ -214,9 +214,12 @@ public sealed class QueryStoreBackgroundIndexesTests
                 QueryStoreBackgroundIndexes.WideServerFirstExecIndexName,
                 QueryStoreBackgroundIndexes.LatestServerFirstExecIndexName,
                 QueryStoreBackgroundIndexes.WideNonRegularFirstExecIndexName,
+                QueryStoreBackgroundIndexes.WideNullStartFirstExecIndexName,
                 QueryStoreBackgroundIndexes.WideDatabaseQueryFirstExecIndexName,
                 QueryStoreBackgroundIndexes.LatestDatabaseQueryFirstExecIndexName,
                 QueryStoreBackgroundIndexes.StatementTextServerLastSeenIndexName,
+                QueryStoreBackgroundIndexes.GridDailyRankingIndexName,
+                QueryStoreBackgroundIndexes.HostHourlyUniqueIndexName,
             },
             QueryStoreBackgroundIndexes.All.Select(spec => spec.IndexName).ToArray());
 
@@ -240,7 +243,8 @@ public sealed class QueryStoreBackgroundIndexesTests
             Assert.StartsWith("collect.", spec.TableName, StringComparison.Ordinal);
 
             /* Only the plain form exists: a hypertable takes no per-chunk build, it is skipped. */
-            Assert.Contains("CREATE INDEX CONCURRENTLY IF NOT EXISTS", spec.PlainCreateSql);
+            /* #11356: the swap spec builds the wide copy of a unique index. */
+            Assert.Matches("CREATE (UNIQUE )?INDEX CONCURRENTLY IF NOT EXISTS", spec.PlainCreateSql);
             Assert.DoesNotContain("transaction_per_chunk", spec.PlainCreateSql, StringComparison.Ordinal);
             Assert.Contains("DROP INDEX CONCURRENTLY IF EXISTS", spec.PlainDropSql);
         }

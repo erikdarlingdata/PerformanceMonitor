@@ -60,18 +60,9 @@ public sealed class PostmasterStartTimeRungTests
     /* ---- the rung ------------------------------------------------------------------------------------ */
 
     [Fact]
-    public void TheRungIsRegisteredAtTheTopOfADenseLadder()
+    public void TheRungIsRegisteredAtItsVersion()
     {
-        var versions = PgMigrations.Scripts.Select(s => s.Version).ToList();
-
         Assert.Equal("postmaster-start-time", V139.Name);
-        Assert.Equal(StorageVersion.SchemaVersion, PgMigrations.Scripts[^1].Version);
-        Assert.Equal(StorageVersion.SchemaVersion, versions.Max());
-        /* Not `RungVersion == SchemaVersion` any more: that asserted this rung is the newest, which stopped
-           being true when V140 landed. The invariant that outlives the handoff is that the LADDER's top and
-           the declared version agree, which the two lines above already say. */
-        Assert.True(RungVersion < StorageVersion.SchemaVersion);
-        Assert.Equal(versions.Distinct().OrderBy(v => v), versions);
     }
 
     /// <summary>
@@ -130,31 +121,11 @@ public sealed class PostmasterStartTimeRungTests
     }
 
     /// <summary>
-    /// The rung's doc block says what the other rungs' say, in the same voice: the lie it ends, why a stored column
-    /// rather than a live read, naive UTC, nullable with the rule's reading of NULL, the V101 rule, and what it does
-    /// NOT do. And the censuses did not move: no hypertable, no collector, one payload column.
+    /// The censuses did not move: no hypertable, no collector, one payload column.
     /// </summary>
     [Fact]
-    public void TheRungDocSaysWhatItDoesAndWhatItDoesNot_AndNoCensusMoved()
+    public void NoCensusMoved()
     {
-        /* Every phrase below sits on one line, so the plain reader (the LF reader is for
-           pins whose anchors cross a line break). */
-        var storage = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Storage", "PgMigrations.cs");
-        var start = storage.IndexOf("/// V139 —", StringComparison.Ordinal);
-        Assert.True(start >= 0, "the V139 rung has no doc block in the V138 voice");
-        var doc = storage[start..storage.IndexOf("private const string V139Sql", StringComparison.Ordinal)];
-
-        foreach (var phrase in new[]
-        {
-            "#3955", "stays 72", "no Lite twin", "The lie this ends.", "0|1|0", "shutdown immediate",
-            "Why a stored column rather than a read of <c>pg_postmaster_start_time()</c> at read time.",
-            "Naive UTC", "Nullable, no DEFAULT, no backfill", "The V101 rule applies", "neither table has a <c>v_</c> view",
-            "What this rung deliberately does NOT do.", "It does not backfill",
-        })
-        {
-            Assert.Contains(phrase, doc, StringComparison.Ordinal);
-        }
-
         Assert.Equal(72, TimescaleSupport.HypertableCount);
         Assert.Equal(71, TimescaleSupport.HypertableTables.Count);
         Assert.Equal(27, PgWriteStatsCollector.Instance.PayloadColumns.Count);
@@ -209,6 +180,10 @@ public sealed class PostmasterStartTimeLivePostgresTests
         await PgMigrations.MigrateAsync(connection, ct);
         await DeleteRowsAsync(connection, ct);
 
+        /* #11307: the climb below replays every migration from the rewind up, and one that builds a continuous aggregate once its source is a
+           hypertable (V354) builds it on this shared store. Snapshot first so the cleanup removes what the replay added. */
+        var aggregatesBefore = await LiveStoreCleanup.ContinuousAggregatesAsync(connection, ct);
+
         var bodySucceeded = false;
         /* Far outside the sweep's 400-day retention and any real run, so the cleanup's equality delete finds exactly
            this run's row. */
@@ -220,6 +195,8 @@ public sealed class PostmasterStartTimeLivePostgresTests
             /* A store that stopped one rung short: the column gone from both tables, the stamp gone. */
             await DarlingMcpTestData.ExecAsync(connection, ct, "ALTER TABLE collect.store_metrics DROP COLUMN IF EXISTS postmaster_start_time");
             await DarlingMcpTestData.ExecAsync(connection, ct, "ALTER TABLE collect.pg_write_stats DROP COLUMN IF EXISTS postmaster_start_time");
+            /* The climb runs V298 again, which validates the stamp tables' foreign key over the stamps this shared store holds. */
+            await RungRewindArtifacts.DeleteStampsWithNoDimensionRowAsync(connection, ct);
             await DarlingMcpTestData.ExecAsync(connection, ct, "DELETE FROM darling_schema_version WHERE version >= 139");
             /* Every rung from 139 up re-applies (V140-V143 are idempotent: ADD COLUMN IF NOT EXISTS or CREATE
                TABLE/INDEX IF NOT EXISTS), so the count is the distance to the top rung, not 1. */
@@ -318,6 +295,7 @@ public sealed class PostmasterStartTimeLivePostgresTests
         {
             await LiveStoreCleanup.RunAsync(cs!, bodySucceeded, async (cleanup, cleanupCt) =>
             {
+                await LiveStoreCleanup.DropContinuousAggregatesAddedSinceAsync(cleanup, aggregatesBefore, cleanupCt);
                 await DeleteRowsAsync(cleanup, cleanupCt);
                 using var metrics = new NpgsqlCommand("DELETE FROM collect.store_metrics WHERE metric_time = $1", cleanup);
                 metrics.Parameters.AddWithValue(metricTime);

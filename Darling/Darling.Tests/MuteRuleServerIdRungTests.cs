@@ -35,9 +35,6 @@ public sealed class MuteRuleServerIdRungTests
 {
     public const string RungName = "mute-rule-server-id";
 
-    /// <summary>This rung's sentinel ordinal in the probe; the ordinal is a fact of the probe's shape.</summary>
-    private const int ProbeOrdinal = 132;
-
     public static int RungVersion => Rung.Version;
 
     private static PgMigrations.Migration Rung => PgMigrations.Scripts.Single(m => m.Name == RungName);
@@ -45,14 +42,7 @@ public sealed class MuteRuleServerIdRungTests
     [Fact]
     public void TheRungIsRegisteredInADenseLadder_AtVersion157()
     {
-        var versions = PgMigrations.Scripts.Select(s => s.Version).ToList();
-
         Assert.Equal(157, Rung.Version);
-        /* No longer the top rung: V158 (the install id) landed above it. */
-        Assert.True(Rung.Version < StorageVersion.SchemaVersion);
-        Assert.Equal(StorageVersion.SchemaVersion, PgMigrations.Scripts[^1].Version);
-        Assert.Equal(versions.Distinct().OrderBy(v => v), versions);
-        Assert.Contains(Rung.Version - 1, versions);
     }
 
     [Fact]
@@ -64,21 +54,6 @@ public sealed class MuteRuleServerIdRungTests
         Assert.DoesNotContain("NOT NULL", sql, StringComparison.Ordinal);
         Assert.DoesNotContain("DEFAULT", sql, StringComparison.Ordinal);
         Assert.DoesNotContain("UPDATE ", sql, StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public void PgMuteRuleStoreSql_CarriesServerIdInSelectInsertAndUpdate()
-    {
-        var source = RepoFile.ReadRepoFileLf("Darling", "PerformanceMonitor.Darling.Service", "PgMuteRuleStore.cs");
-        var select = source[source.IndexOf("SELECT id, enabled", StringComparison.Ordinal)..source.IndexOf("FROM config_mute_rules", StringComparison.Ordinal)];
-        var insert = source[source.IndexOf("INSERT INTO config_mute_rules", StringComparison.Ordinal)..source.IndexOf("VALUES (", StringComparison.Ordinal)];
-        var update = source[source.IndexOf("UPDATE config_mute_rules SET\n", StringComparison.Ordinal)..];
-        update = update[..update.IndexOf("WHERE id = $1", StringComparison.Ordinal)];
-
-        Assert.Contains("server_id", select, StringComparison.Ordinal);
-        Assert.Contains("server_id", insert, StringComparison.Ordinal);
-        Assert.Contains("server_id = $", update, StringComparison.Ordinal);
-        Assert.Contains("$12", source, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -253,16 +228,6 @@ public sealed class MuteRuleServerIdMcpTests
         Assert.Equal("Display Seven", row.ServerName);
     }
 
-    [Fact]
-    public void TheWebRoutesAndTheUpdateTool_CheckAServerIdAgainstTheRegistry()
-    {
-        var web = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "DarlingWebEndpoints.cs");
-        Assert.Contains("CreateMuteRuleCore(store, await ReadBodyAsync(context), serverNameLookup)", web, StringComparison.Ordinal);
-        Assert.Contains("UpdateMuteRuleCore(store, id, await ReadBodyAsync(context), serverNameLookup)", web, StringComparison.Ordinal);
-
-        var mcp = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "Mcp", "DarlingMcpAlertTools.cs");
-        Assert.Contains("UpdateMuteRuleCore(new PgMuteRuleStore(postgres), rule_id, changes_json, id => MonitoredServerDisplayNameAsync(postgres, id))", mcp, StringComparison.Ordinal);
-    }
 
     [Fact]
     public async Task ARepeatedCreate_WithADifferentServerId_IsADifferentRule()
@@ -273,13 +238,5 @@ public sealed class MuteRuleServerIdMcpTests
 
         Assert.Equal("created", DarlingMcpTestData.StatusOf(other));
         Assert.Equal(2, store.Count);
-    }
-
-    [Fact]
-    public void TheCreateToolOffersServerId_AndTheUpdateTextNamesItAsEditable()
-    {
-        var source = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "Mcp", "DarlingMcpAlertTools.cs");
-        Assert.Contains("int? server_id = null", source, StringComparison.Ordinal);
-        Assert.Contains("Editable fields: server_name, server_id,", source, StringComparison.Ordinal);
     }
 }

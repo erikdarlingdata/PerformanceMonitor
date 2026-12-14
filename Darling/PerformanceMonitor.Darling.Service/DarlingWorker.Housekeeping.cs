@@ -54,23 +54,7 @@ public sealed partial class DarlingWorker
     {
         var (storeSizeBytes, storeSizeEstimated) = await ReadStoreSizeBytesAsync(cancellationToken);
 
-        long? freeBytes = null;
-        long? totalBytes = null;
-        if (config.Postgres.Managed && OperatingSystem.IsWindows())
-        {
-            try
-            {
-                var dataDirectory = DarlingManagedPostgres.ResolveDataDirectory(config.Postgres);
-                (freeBytes, totalBytes) = ReadStoreVolumeSpace(dataDirectory);
-            }
-            catch (Exception ex) when (ex is not OperationCanceledException)
-            {
-                /* Best-effort: an unreadable drive just means no disk signal this tick. */
-                /* NOT counted by #3013's swallowed-read counter: a local filesystem read, not a store read. #3013's
-                   mechanism is store latency crossing the alert pass's deadline, which has no bearing on a volume read. */
-                _logger.LogDebug("Store disk-pressure check: could not read the store volume free space: {Message}", ex.Message);
-            }
-        }
+        var (freeBytes, totalBytes) = TryReadStoreVolumeSpace(config);
 
         /* EvaluateDiskPressureAsync (not ApplyDiskPressureAsync) so a throwing seam — e.g. a mute rule's
            Matches() in the pre-deliver mute check — is isolated inside the evaluator, exactly like the
@@ -78,6 +62,31 @@ public sealed partial class DarlingWorker
            un-isolated throw here would stop collection for the whole fleet. */
         await _selfAlerts!.EvaluateDiskPressureAsync(freeBytes, totalBytes, storeSizeBytes, cancellationToken, storeSizeEstimated);
     }
+
+    /// <summary>The store volume's free and total bytes, or null for both when the service cannot see them (a remote store, or an unreadable
+    /// drive). Best-effort: an unreadable drive just means no disk signal this tick.</summary>
+    private (long? FreeBytes, long? TotalBytes) TryReadStoreVolumeSpace(DarlingConfig config)
+    {
+        if (config.Postgres.Managed && OperatingSystem.IsWindows())
+        {
+            try
+            {
+                var dataDirectory = DarlingManagedPostgres.ResolveDataDirectory(config.Postgres);
+                var (free, total) = ReadStoreVolumeSpace(dataDirectory);
+                return (free, total);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                /* NOT counted by #3013's swallowed-read counter: a local filesystem read, not a store read. #3013's
+                   mechanism is store latency crossing the alert pass's deadline, which has no bearing on a volume read. */
+                _logger.LogDebug("Store volume check: could not read the store volume free space: {Message}", ex.Message);
+            }
+        }
+
+        return (null, null);
+    }
+
+    private long? TryReadStoreFreeBytes(DarlingConfig config) => TryReadStoreVolumeSpace(config).FreeBytes;
 
     /// <summary>
     /// The free and total bytes of the volume that holds the store's data directory, for the disk-pressure
@@ -135,7 +144,7 @@ public sealed partial class DarlingWorker
         var readClock = Stopwatch.StartNew();
         try
         {
-            await using var connection = await _postgres!.OpenConnectionAsync(cancellationToken);
+            await using var connection = await _postgres!.OpenConnectionAsync(StoreSessionNames.StoreSettings, cancellationToken);
             readClock.Restart();
             var stored = await DarlingStoreHostProfile.ReadStoredManagedConfVerdictsAsync(connection, cancellationToken);
             return stored
@@ -274,7 +283,7 @@ public sealed partial class DarlingWorker
     {
         try
         {
-            await using var connection = await _postgres!.OpenConnectionAsync(cancellationToken);
+            await using var connection = await _postgres!.OpenConnectionAsync(StoreSessionNames.StoreSize, cancellationToken);
             using var command = new NpgsqlCommand(StoreSelfMetrics.LatestStoreSizeWithTimeSql, connection) { CommandTimeout = ServiceCommandDeadlines.SerialLoopSeconds };
             await using var reader = await command.ExecuteReaderAsync(cancellationToken);
             if (!await reader.ReadAsync(cancellationToken) || reader.IsDBNull(0))
@@ -330,10 +339,16 @@ public sealed partial class DarlingWorker
     /// </summary>
     private async Task EvaluateCompressionJobHealthAsync(CancellationToken cancellationToken)
     {
+        /* #9411: the step's row, written once after the try so a shutdown (which records nothing) and the awaits inside the pass stay as they were. */
+        var stepStarted = DateTime.UtcNow;
+        var stepClock = Stopwatch.StartNew();
+        var stepRan = false;
+        string? stepFailure = null;
+
         var readClock = Stopwatch.StartNew();
         try
         {
-            await using var connection = await _postgres!.OpenConnectionAsync(cancellationToken);
+            await using var connection = await _postgres!.OpenConnectionAsync(StoreSessionNames.CompressionHealth, cancellationToken);
             readClock.Restart();
 
             /* #1778: report what compression is DOING before deciding whether anything is stuck. The field
@@ -486,6 +501,7 @@ public sealed partial class DarlingWorker
                this tick's raw rows are the exact ones EvaluateRetentionHoldsAsync and the cadence merge just
                judged. */
             await _selfAlerts!.EvaluateRawPurgeOverHorizonAsync(rawPurgeOverHorizon, cancellationToken);
+            stepRan = true;
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
@@ -493,6 +509,7 @@ public sealed partial class DarlingWorker
         }
         catch (Exception ex)
         {
+            stepFailure = ex.Message;
             /* WHAT THIS SITE'S ELAPSED CAN AND CANNOT CLAIM, stated because the shared finding sentence
                frames every entry against the alert pass's own command deadline and this one does not fit
                that frame.
@@ -512,6 +529,12 @@ public sealed partial class DarlingWorker
             _logger.LogError(ex, "Compression-job health check failed after {ElapsedMs} ms: {Message}", readClock.ElapsedMilliseconds, ex.Message);
             _readFailures.RecordReadFailure(
                 null, "store background-job health reads (compression, job cadence, retention holds)", readClock.ElapsedMilliseconds);
+        }
+
+        if (stepRan || stepFailure is not null)
+        {
+            await PassSteps.RecordAsync(
+                StorePassSteps.StoreMaintenancePass, "compression_job_health", stepStarted, stepClock.Elapsed, default, stepFailure);
         }
     }
 
@@ -586,7 +609,7 @@ public sealed partial class DarlingWorker
 
         try
         {
-            await using var connection = await _postgres!.OpenConnectionAsync(budget.Token);
+            await using var connection = await _postgres!.OpenConnectionAsync(StoreSessionNames.TimescaleReprobe, budget.Token);
             var available = await TimescaleSupport.TryEnableAsync(connection, null, budget.Token);
             if (!available)
             {
@@ -683,6 +706,61 @@ public sealed partial class DarlingWorker
     }
 
     /// <summary>
+    /// #10609: a retention pass step's budget, capped so the pass keeps its tail reserve (the coverage sweep, the raw purge trigger and
+    /// the epoch relaunch): the smaller of the step's own budget and what the pass has left after the reserve. Zero or less means the
+    /// step has no time this pass and is skipped. A capped value under <paramref name="minimumBudget"/> also returns
+    /// <see cref="TimeSpan.Zero"/>, so a step is never started on a budget too small to do anything. No I/O.
+    /// </summary>
+    internal static TimeSpan CapRetentionStepBudget(TimeSpan stepBudget, TimeSpan passBudget, TimeSpan elapsed, TimeSpan tailReserve, TimeSpan minimumBudget)
+    {
+        var remaining = passBudget - elapsed - tailReserve;
+        var capped = remaining < stepBudget ? remaining : stepBudget;
+        return capped < minimumBudget ? TimeSpan.Zero : capped;
+    }
+
+    /// <summary>
+    /// The retention re-evaluation pass's refill of the rollups the ensure sweep rebuilt WITH NO DATA (#10320,
+    /// <see cref="TimescaleSupport.RefillRebuiltRollupsAsync"/>). Its own child budget (<paramref name="stepBudget"/>, which the caller caps at
+    /// <c>s_rebuiltRollupRefillBudget</c> and at what the pass has left after the tail reserve, #10609) linked to
+    /// the pass's token and a slice cap, the seam repair's shape: a budget cut leaves the markers and the floor inside refreshed
+    /// ground, and the next pass resumes from the measured floor. Failure-isolated: only the pass's own budget or shutdown passes
+    /// through, so the coverage sweep and the purge trigger after it still run.
+    /// </summary>
+    private async Task RefillRebuiltRollupsWithinBudgetAsync(NpgsqlConnection connection, TimeSpan stepBudget, CancellationToken passToken, CancellationToken stoppingToken)
+    {
+        using var refillBudget = CancellationTokenSource.CreateLinkedTokenSource(passToken);
+        refillBudget.CancelAfter(stepBudget);
+        try
+        {
+            var refill = await TimescaleSupport.RefillRebuiltRollupsAsync(
+                connection, _logger, TimescaleSupport.RebuiltRollupRefillSlicesPerPass,
+                token => DarlingCliCommands.ResolveStoreFreeSpaceAsync(connection, null, token),
+                /* #10609: the width rule and the 55P03 wait judge a cut against the refill's full budget, not the capped one. A cut the tail
+                   cap caused then counts as "reached with seconds left" (RebuiltRollupRefill's contract), exactly as when the pass's own
+                   budget cut the refill, instead of halving the width or writing the once-a-day no-progress WARNING that blames the rollup. */
+                s_rebuiltRollupRefillBudget, refillBudget.Token, _rebuiltRollupRefillWarnings, dataSource: _postgres);
+            if (refill.SlicesRun > 0 || refill.Failures > 0 || refill.MarkersLeft > 0)
+            {
+                _logger.LogInformation(
+                    "Retention re-evaluation: rebuilt rollup refill ran {Slices} slice(s), finished {Completed} rollup(s), left {Left} for a later pass, {Failures} isolated failure(s).",
+                    refill.SlicesRun, refill.Completed, refill.MarkersLeft, refill.Failures);
+            }
+        }
+        catch (OperationCanceledException) when (refillBudget.IsCancellationRequested && !passToken.IsCancellationRequested && !stoppingToken.IsCancellationRequested)
+        {
+            _logger.LogInformation(
+                "Retention re-evaluation: rebuilt rollup refill paused at the {BudgetSeconds}-second budget; resumes next pass from the measured floor.",
+                (long)stepBudget.TotalSeconds);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            _logger.LogWarning(
+                "Retention re-evaluation: the rebuilt rollup refill could not run this pass; a later pass retries it: {Message}",
+                ex.Message);
+        }
+    }
+
+    /// <summary>
     /// The #3812 hourly retention re-evaluation (fleet-level, Timescale-only, on the compression tick): run
     /// <see cref="TimescaleSupport.EnsureRetentionPoliciesAsync(NpgsqlConnection, ILogger, TimescaleSupport.RetentionSweepPass, CancellationToken)"/>
     /// as the <see cref="TimescaleSupport.RetentionSweepPass.Periodic"/> pass on a connection from the worker's
@@ -718,13 +796,48 @@ public sealed partial class DarlingWorker
     /// </summary>
     private async Task ReevaluateRetentionPoliciesAsync(CancellationToken cancellationToken)
     {
+        /* #10112: the hourly relation-size measurement waits while this pass runs. */
+        using var maintenanceBusy = StoreMaintenanceBusy.Enter();
         var passClock = Stopwatch.StartNew();
         using var budget = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         budget.CancelAfter(s_retentionReevaluationBudget);
 
+        /* #9411: the step's row, written once after the try so a shutdown (which records nothing) and the awaits inside the pass stay as they were. */
+        var stepStarted = DateTime.UtcNow;
+        var stepRan = false;
+        string? stepFailure = null;
+
         try
         {
-            await using var connection = await _postgres!.OpenConnectionAsync(budget.Token);
+            await using var connection = await _postgres!.OpenConnectionAsync(StoreSessionNames.RetentionReevaluate, budget.Token);
+
+            /* #10227: a store whose corrected Query Store hourly reaches the hourly tier's horizon freezes the legacy hourly on
+               this pass rather than at its next start. First, so the seam repair, the coverage sweep and the purge trigger below
+               already see the legacy hourly as frozen. The call handles its own failures and leaves a store it cannot measure as
+               it is: it detaches nothing and attaches nothing. The corrected daily copy runs first: the freeze attaches only once the
+               copy's marker says the corrected daily reaches as far back as the legacy daily, and the copy heals any copied day the
+               corrected daily has lost on every pass. */
+            /* #10227: the copy's batches run on their own child budget, as the seam repair below does: the smaller of
+               QueryStoreDailyCopyBudget and what the pass has left after the reserve (the copy's own finish budget, the seam repair's
+               budget and a minute for the coverage sweep and the purge trigger). At the defaults that is 1.5 minutes (the 5-minute pass
+               budget less the 3.5-minute reserve, less what the pass has spent before the copy), under QueryStoreDailyCopyBudget. It
+               starts no new batch once its batch cap has gone, and when that budget runs out the batch under way rolls back, the pass
+               counts as a failed copy pass and the step returns. The work after the batches (the
+               ANALYZE of the copied chunks, the heal stamp and the pass record) runs on a budget of its own, QueryStoreDailyCopyFinishBudget:
+               when it runs out the chunks not analyzed yet stay pending in the copy's marker for a later pass and the step returns. Either
+               way the steps after it still run this pass. Once that finish budget is spent, up to three writes (the marker, the heal
+               stamp and the pass record) still run on a 10 s timeout each. Those up to 30 s come out of the seam repair's and the
+               refill's budgets below, which are capped against the pass clock and the tail reserve (#10609), not out of the reserve
+               itself. */
+            await TimescaleSupport.RunQueryStoreDailyCopyInPassAsync(
+                connection, _logger, DateTime.UtcNow, s_retentionReevaluationBudget - passClock.Elapsed,
+                RetentionCopyReserve, budget.Token);
+
+            /* #10429: the copy's refusal on a 53400 closed this connection, and every step below failed with "Connection is not open". */
+            await ReopenPassConnectionAsync(connection, "the Query Store corrected daily copy", _logger, budget.Token);
+
+            await TimescaleSupport.FreezeLegacyQueryStoreHourlyAsync(connection, _logger, DateTime.UtcNow, budget.Token);
+            await ReopenPassConnectionAsync(connection, "the legacy Query Store hourly freeze", _logger, budget.Token);
 
             /* #4300: the seam-only repair runs BEFORE the coverage sweep below, on the SAME connection, so a
                seam it closes this tick is already gone by the time EnsureRetentionPoliciesAsync re-judges
@@ -739,22 +852,29 @@ public sealed partial class DarlingWorker
                Skipped entirely while _materializationHoleRepairRunning is true: the start-path (or a stale-
                epoch relaunch) full walk covers every seam this seam-only pass would, and running both at once
                would refresh the same aggregate on two connections at the same time for no gain. */
+            /* #10609: capped at what the pass has left after the tail reserve, so the seam repair cannot take the time the coverage sweep and
+               the purge trigger keep. A step with nothing left is skipped, and the next pass resumes it. */
+            var seamStepBudget = CapRetentionStep(s_seamRepairBudget, passClock.Elapsed);
             if (_materializationHoleRepairRunning)
             {
                 _logger.LogDebug("Retention re-evaluation: skipping the seam-only repair this pass — a full materialization-hole repair is already running in this process and covers the same seam.");
             }
+            else if (seamStepBudget <= TimeSpan.Zero)
+            {
+                _logger.LogInformation("Retention re-evaluation: skipped the seam repair this pass to keep the reserve for the policy sweep and the raw purge; the next pass resumes it.");
+            }
             else
             {
-                /* #4300: the seam repair's own child budget (s_seamRepairBudget), linked to the pass's budget
-                   rather than sharing it unbounded — a seam wide enough to spend the whole pass budget would
+                /* #4300: the seam repair's own child budget (s_seamRepairBudget, capped by #10609 at what the pass
+                   has left after the tail reserve), linked to the pass's budget rather than sharing it unbounded — a seam wide enough to spend the whole pass budget would
                    otherwise starve the coverage sweep, the purge trigger and the epoch relaunch below for that
                    hour, on every hour the seam stays open on a slow store. */
                 using var seamBudget = CancellationTokenSource.CreateLinkedTokenSource(budget.Token);
-                seamBudget.CancelAfter(s_seamRepairBudget);
+                seamBudget.CancelAfter(seamStepBudget);
 
                 try
                 {
-                    var seamSummary = await TimescaleSupport.RepairMaterializationSeamsAsync(connection, _logger, DateTime.UtcNow, seamBudget.Token);
+                    var seamSummary = await TimescaleSupport.RepairMaterializationSeamsAsync(connection, _logger, DateTime.UtcNow, seamBudget.Token, _postgres);
                     if (seamSummary.BucketsRepaired > 0 || seamSummary.BucketsDeferred > 0 || seamSummary.Failures > 0 || seamSummary.DailyBucketsChained > 0)
                     {
                         _logger.LogInformation(
@@ -782,10 +902,20 @@ public sealed partial class DarlingWorker
                        cut it off mid-statement) must not stop the coverage sweep, the purge trigger or the
                        epoch relaunch below, the exact isolation this whole catch exists to preserve. An
                        unreadable count logs as "unknown" rather than ending the pass here. */
+                    /* #10609: the capped seam repair ends at the pass budget less the tail reserve less the cleanup allowance (#10635), so this
+                       re-read fits in the allowance and the tail keeps its reserve. Its own short budget, linked to the pass token, bounds it: a cut by that budget logs "unknown" like a failed
+                       read, while the pass's own cancel and shutdown still pass through. Without it the pass token could fire in the re-read,
+                       escape the filter below and skip the coverage sweep and the purge. */
                     string hoursDeferred;
+                    using var reread = CancellationTokenSource.CreateLinkedTokenSource(budget.Token);
+                    reread.CancelAfter(s_seamRereadBudget);
                     try
                     {
-                        hoursDeferred = (await TimescaleSupport.CountOpenSeamHoursAsync(connection, DateTime.UtcNow, budget.Token)).ToString(System.Globalization.CultureInfo.InvariantCulture);
+                        hoursDeferred = (await TimescaleSupport.CountOpenSeamHoursAsync(connection, DateTime.UtcNow, reread.Token)).ToString(System.Globalization.CultureInfo.InvariantCulture);
+                    }
+                    catch (OperationCanceledException) when (reread.IsCancellationRequested && !budget.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
+                    {
+                        hoursDeferred = "unknown";
                     }
                     catch (Exception ex) when (ex is not OperationCanceledException)
                     {
@@ -793,8 +923,8 @@ public sealed partial class DarlingWorker
                     }
 
                     _logger.LogWarning(
-                        "Retention re-evaluation: seam repair paused at the {BudgetMinutes}-minute budget; resumes next hour; {HoursDeferred} hour(s) still deferred.",
-                        (long)s_seamRepairBudget.TotalMinutes, hoursDeferred);
+                        "Retention re-evaluation: seam repair paused at the {BudgetSeconds}-second budget; resumes next hour; {HoursDeferred} hour(s) still deferred.",
+                        (long)seamStepBudget.TotalSeconds, hoursDeferred);
                 }
                 catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
                 {
@@ -808,9 +938,35 @@ public sealed partial class DarlingWorker
                 }
             }
 
+            await ReopenPassConnectionAsync(connection, "the seam repair", _logger, budget.Token);
+
+            /* #10320: a rollup the ensure sweep rebuilt WITH NO DATA while raw held rows is refilled from its source here, before the
+               coverage sweep, so a rollup that reaches raw again this pass lets the gate release in the same tick. Skipped while a
+               full materialization-hole repair runs in this process, as the seam repair is: both would refresh the same aggregate on
+               two connections and only wait on each other (55P03). */
+            if (_materializationHoleRepairRunning)
+            {
+                _logger.LogDebug("Retention re-evaluation: skipping the rebuilt rollup refill this pass, a full materialization-hole repair is already running in this process.");
+            }
+            else
+            {
+                /* #10609: capped the same way as the seam repair, so the refill cannot take the tail reserve either. */
+                var refillStepBudget = CapRetentionStep(s_rebuiltRollupRefillBudget, passClock.Elapsed);
+                if (refillStepBudget <= TimeSpan.Zero)
+                {
+                    _logger.LogInformation("Retention re-evaluation: skipped the rebuilt rollup refill this pass to keep the reserve for the policy sweep and the raw purge; the next pass resumes it.");
+                }
+                else
+                {
+                    await RefillRebuiltRollupsWithinBudgetAsync(connection, refillStepBudget, budget.Token, cancellationToken);
+                    await ReopenPassConnectionAsync(connection, "the rebuilt rollup refill", _logger, budget.Token);
+                }
+            }
+
             await TimescaleSupport.EnsureRetentionPoliciesAsync(
                 connection, _logger, TimescaleSupport.RetentionSweepPass.Periodic,
-                otherRepairRunning: () => _materializationHoleRepairRunning, budget.Token);
+                otherRepairRunning: () => _materializationHoleRepairRunning, budget.Token, dataSource: _postgres);
+            await ReopenPassConnectionAsync(connection, "the retention policy sweep", _logger, budget.Token);
 
             /* #4299: the service's own raw-purge trigger — ONLY reached from this Periodic pass, never
                from the start path. TriggerRawPurgeAsync re-reads the sweep's own verdict (config->>'darling_armed',
@@ -818,6 +974,7 @@ public sealed partial class DarlingWorker
                future caller of EnsureRetentionPoliciesAsync cannot accidentally skip the trigger by forgetting
                to wire a return value through. */
             await TriggerRawPurgeAsync(connection, budget.Token);
+            await ReopenPassConnectionAsync(connection, "the raw purge trigger", _logger, budget.Token);
 
             /* #4299/#4391: the relaunch — when the epoch does not match the CURRENT postmaster start on
                ANY raw job and no repair this process launched is still running, start a new one. Checked
@@ -864,6 +1021,8 @@ public sealed partial class DarlingWorker
                     _periodicHoleRepair = RunMaterializationHoleRepairAsync(_postgres, cancellationToken);
                 }
             }
+
+            stepRan = true;
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
@@ -871,15 +1030,68 @@ public sealed partial class DarlingWorker
         }
         catch (OperationCanceledException) when (budget.IsCancellationRequested)
         {
+            stepFailure = "cut short by its time budget";
             _logger.LogWarning(
                 "Retention re-evaluation exceeded its {BudgetSeconds}s budget after {ElapsedMs} ms and was cut short - the policies it had not reached keep the state they were in and are re-judged next hour (and at the next start). A store that cannot answer twenty catalog reads and twenty chunk-pruned min() probes inside that budget is the finding here, not the retention.",
                 (long)s_retentionReevaluationBudget.TotalSeconds, passClock.ElapsedMilliseconds);
         }
         catch (Exception ex)
         {
+            stepFailure = ex.Message;
             _logger.LogWarning(
                 "Retention re-evaluation could not run after {ElapsedMs} ms - every held policy stays held until the next hour retries (or the next start): {Message}",
                 passClock.ElapsedMilliseconds, ex.Message);
+        }
+
+        if (stepRan || stepFailure is not null)
+        {
+            await PassSteps.RecordAsync(
+                StorePassSteps.StoreMaintenancePass, "retention_reevaluation", stepStarted, passClock.Elapsed, default, stepFailure);
+        }
+    }
+
+    /// <summary>
+    /// #10429: after a step of <see cref="ReevaluateRetentionPoliciesAsync"/>, a connection that is no longer Open is reopened
+    /// through <see cref="TimescaleSupport.ReopenBrokenConnectionAsync"/>, as the convergence pass does after each of its steps (#5444).
+    /// Npgsql closes a connection on an ERROR in SQLSTATE class 53, 58 or XX (the corrected daily copy's 53400 is one), and the
+    /// pass's steps share one connection, so without this a step that broke it failed every step after it with "Connection is not
+    /// open" and the pass reported only the last of those. A connection that is still Open is left alone, a failed reopen is logged
+    /// and never thrown (the next step's own catch decides what that costs, and the next check tries again), and cancellation
+    /// propagates.
+    ///
+    /// <para>#10645: the reopen has its own bound, <paramref name="reopenTimeout"/> (<see cref="s_retentionReopenTimeout"/> unless a
+    /// test passes a shorter one), linked to the pass token. A reopen that reaches it is the same outcome as one that fails: logged,
+    /// not thrown, the connection left closed, and the next step's own catch and the next check decide what that costs. Only the pass's
+    /// own cancel and shutdown still propagate. The token ends the waits Npgsql lets a token end (the pool slot and the TCP connect).
+    /// Once connected, a server that never answers the handshake ends at the connection string's own Timeout (Npgsql's default is
+    /// 15 s, set nowhere in this product), as the cut statement's cancel drain does (see <see cref="RetentionCleanupAllowance"/>).</para>
+    /// </summary>
+    internal static async Task ReopenPassConnectionAsync(
+        NpgsqlConnection connection, string step, ILogger logger, CancellationToken cancellationToken, TimeSpan? reopenTimeout = null)
+    {
+        if (connection.State == System.Data.ConnectionState.Open)
+        {
+            return;
+        }
+
+        var bound = reopenTimeout ?? s_retentionReopenTimeout;
+        using var reopenBudget = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        reopenBudget.CancelAfter(bound);
+        try
+        {
+            if (await TimescaleSupport.ReopenBrokenConnectionAsync(
+                    connection, logger, reopenBudget.Token,
+                    "Retention re-evaluation: the store connection is closed and could not be reopened, so the steps after it fail; the next step tries the reopen again (#10429): {Message}"))
+            {
+                logger.LogWarning(
+                    "Retention re-evaluation: {Step} left the store connection closed; it was reopened so the steps after it still run (#10429).", step);
+            }
+        }
+        catch (OperationCanceledException) when (reopenBudget.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
+        {
+            logger.LogWarning(
+                "Retention re-evaluation: the store connection that {Step} left closed was not reopened within {BoundSeconds:0.#} s, so the steps after it fail; the next step tries the reopen again (#10645).",
+                step, bound.TotalSeconds);
         }
     }
 
@@ -999,6 +1211,14 @@ AND   j.hypertable_name = '{relation}'", connection))
 
                 var holeFree = true;
                 var successorUnresolved = false;
+
+                /* #10227: a store at the legacy Query Store hourly's freeze point does not scan it. It takes no bucket after
+                   the freeze, so every hour since would read as a hole and hold the raw table for good. The coverage measure
+                   above dropped it at the same read. */
+                var legacyQueryStoreFrozen = string.Equals(relation, "query_store_stats", StringComparison.Ordinal)
+                    && TimescaleSupport.HoleGateSkipsLegacyQueryStoreHourly(
+                        await TimescaleSupport.ReadLegacyQueryStoreHourlyFreezeAsync(connection, measuredAt, cancellationToken));
+
                 foreach (var target in TimescaleSupport.MaterializationHoleTargets)
                 {
                     if (!string.Equals(target.Source, relation, StringComparison.Ordinal))
@@ -1006,8 +1226,13 @@ AND   j.hypertable_name = '{relation}'", connection))
                         continue;
                     }
 
-                    /* #5329: the io hourlies never hold the raw purge (the #1661 rule), the same as the coverage
-                       verdict above, which leaves them out of RawTierCoverage. See RawPurgeUngatedRollups. */
+                    if (legacyQueryStoreFrozen && TimescaleSupport.IsLegacyQueryStoreHourly(target.View))
+                    {
+                        continue;
+                    }
+
+                    /* A rollup on RawPurgeUngatedRollups (none today) never holds the raw purge. Every other
+                       rollup that reads this raw relation, the io hourlies included, is scanned for a hole. */
                     if (!TimescaleSupport.HoldsRawPurge(target.View))
                     {
                         continue;
@@ -1156,23 +1381,26 @@ AND   j.hypertable_name = '{relation}'", connection))
     private async Task ConvergeStoreObjectsAsync(CancellationToken cancellationToken, bool timescaleAvailable = true)
     {
         var passClock = Stopwatch.StartNew();
+        var convergenceStarted = DateTime.UtcNow;
         var tally = new StoreObjectConvergenceTally();
         using var budget = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         budget.CancelAfter(s_storeObjectConvergenceBudget);
 
         try
         {
-            await using var connection = await _postgres!.OpenConnectionAsync(budget.Token);
-            foreach (var step in s_storeObjectConvergence)
-            {
-                /* #3913: the ONE filter the hourly pass has. On a store without TimescaleDB, a step that needs
-                   it is skipped rather than run to fail; every other step runs, as it does at start. */
-                if (!timescaleAvailable && NeedsTimescale(step.Stage))
-                {
-                    continue;
-                }
+            /* #9858: the first pass after a start leaves out the steps this start's own pass already ran, so one start runs each
+               step once. Taken here, so only that first pass skips and every later pass runs the whole list. */
+            var ranAtStartup = Interlocked.Exchange(ref _convergedAtStartup, null);
+            var selected = SelectHourlyConvergenceSteps(s_storeObjectConvergence, timescaleAvailable, ranAtStartup, out var skippedAsRanAtStartup);
+            ConvergenceSelectionObserverForTests?.Invoke(selected.Select(step => step.Name).ToList());
 
-                await RunStoreObjectConvergenceStepAsync(connection, step, tally, _logger, budget.Token, hourly: true);
+            if (selected.Count > 0)
+            {
+                await using var connection = await _postgres!.OpenConnectionAsync(StoreSessionNames.StoreConverge, budget.Token);
+                foreach (var step in selected)
+                {
+                    await RunStoreObjectConvergenceStepAsync(connection, step, tally, _logger, budget.Token, hourly: true);
+                }
             }
 
             /* #5574: the perfmon_stats chunk re-group, AFTER the whole list because the "compression policies" step is what
@@ -1182,13 +1410,38 @@ AND   j.hypertable_name = '{relation}'", connection))
                nothing here (no database work, and nothing when a run is already going); a converged store's run is two
                catalog reads and it ends. Hourly pass only: the start path does not call it, so a restart is not held; the
                first hourly pass, about 30 s after a start (its stamp seeds at MinValue, #3812/#3817), starts it, and
-               every hourly pass after. TimescaleDB-gated like the steps that need it. */
+               every hourly pass after. TimescaleDB-gated like the steps that need it. The same loop then recompresses the aggregate
+               chunks compressed before their compression-order change (#10007). */
             if (timescaleAvailable)
             {
                 StartPerfmonRegroupDrain(cancellationToken);
             }
 
-            LogStoreObjectConvergence(tally, passClock.ElapsedMilliseconds, startup: false);
+            /* #10442: the procedure plan locator's catch-up again, when this process's run was cut by its budget or failed, or a locator write
+               was lost since it ran, and none is in flight, so a first full walk longer than one budget finishes an hour at a time and a lost
+               write heals within the hour. Every store shape; this pass only launches the tracked run and never waits on it. */
+            TryRelaunchProcedurePlanLocatorCatchUp(cancellationToken);
+
+            if (selected.Count > 0)
+            {
+                LogStoreObjectConvergence(tally, passClock.ElapsedMilliseconds, startup: false);
+            }
+            else
+            {
+                /* The line stays at Information (#3817): it is the proof the hourly path is wired on this store, in the log window an
+                   operator reads after a restart. Every step this pass left out already ran in the start's own pass, so it says it ran none and
+                   why (#9858). A step with an hourly delegate of its own never lands here, so the shipped list always runs at least
+                   one step and this line is the guard for a list that has none. */
+                _logger.LogInformation(
+                    "Store object convergence: 0 steps, {Skipped} already ran in this start's own pass (#9858), {DurationMs} ms",
+                    skippedAsRanAtStartup, passClock.ElapsedMilliseconds);
+            }
+
+            await PassSteps.RecordAsync(
+                StorePassSteps.StoreMaintenancePass, "store_object_convergence", convergenceStarted, passClock.Elapsed,
+                new StorePassSteps.StepCounts(
+                    Built: tally.Steps, Failed: tally.Failed.Count,
+                    Detail: tally.Changed.Count == 0 ? "nothing changed" : "changed: " + string.Join(", ", tally.Changed)));
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
@@ -1196,17 +1449,27 @@ AND   j.hypertable_name = '{relation}'", connection))
         }
         catch (OperationCanceledException) when (budget.IsCancellationRequested)
         {
+            await PassSteps.RecordAsync(
+                StorePassSteps.StoreMaintenancePass, "store_object_convergence", convergenceStarted, passClock.Elapsed,
+                new StorePassSteps.StepCounts(Built: tally.Steps, Failed: tally.Failed.Count), "cut short by its time budget");
             _logger.LogWarning(
                 "Store object convergence exceeded its {BudgetSeconds}s budget after {ElapsedMs} ms and was cut short — {Steps} step(s) ran, {Changed} changed, and the steps it had not reached are exactly as they were and are retried next hour (and at the next start). Every step is idempotent, so the next pass resumes at the one this pass was inside rather than redoing the ones behind it. A CONVERGED store answers this pass in well under a second; a store that spends five minutes in it is either building something real for the first time — a first hypertable conversion or a first aggregate on an adopted store — or is too slow to answer its own catalog, and which one it is shows in the per-object lines above.",
                 (long)s_storeObjectConvergenceBudget.TotalSeconds, passClock.ElapsedMilliseconds, tally.Steps, tally.Changed.Count);
         }
         catch (Exception ex)
         {
+            await PassSteps.RecordAsync(
+                StorePassSteps.StoreMaintenancePass, "store_object_convergence", convergenceStarted, passClock.Elapsed,
+                new StorePassSteps.StepCounts(Built: tally.Steps, Failed: tally.Failed.Count), ex.Message);
             _logger.LogWarning(
                 "Store object convergence could not run after {ElapsedMs} ms — every store object stays exactly as it is (a missing rollup family stays missing, a missing baseline relation keeps returning nothing) until the next hour retries or the service restarts: {Message}",
                 passClock.ElapsedMilliseconds, ex.Message);
         }
     }
+
+    /// <summary>The config the last fleet pass ran with (#11404), which the re-group drain reads the store volume's free space through
+    /// (<see cref="TryReadStoreFreeBytes"/>). Null before the first pass, which the drain reads as free space that is not known yet.</summary>
+    private volatile DarlingConfig? _storeVolumeConfig;
 
     /// <summary>The perfmon_stats chunk re-group loop (#5574); null until the first hourly pass on a store with TimescaleDB.</summary>
     private PerfmonRegroupDrain? _perfmonRegroupDrain;
@@ -1214,7 +1477,9 @@ AND   j.hypertable_name = '{relation}'", connection))
     /// <summary>Starts the re-group loop unless one is running. Never throws and does no database work on this thread.</summary>
     private void StartPerfmonRegroupDrain(CancellationToken stoppingToken)
     {
-        _perfmonRegroupDrain ??= new PerfmonRegroupDrain(token => _postgres!.OpenConnectionAsync(token), _logger);
+        _perfmonRegroupDrain ??= new PerfmonRegroupDrain(
+            token => _postgres!.OpenConnectionAsync(StoreSessionNames.PerfmonRegroup, token), _logger,
+            () => _storeVolumeConfig is { } config ? StoreFreeSpace.FromBytes(TryReadStoreFreeBytes(config)) : StoreFreeSpace.NotYetKnown);
         _perfmonRegroupDrain.StartIfIdle(stoppingToken);
     }
 
@@ -1299,6 +1564,7 @@ AND   j.hypertable_name = '{relation}'", connection))
             var ensure = hourly && step.HourlyEnsureAsync is not null ? step.HourlyEnsureAsync : step.EnsureAsync;
             var count = await ensure(connection, logger, cancellationToken);
             tally.Steps++;
+            tally.Completed.Add(step.Name);
             if (step.Signal == StoreObjectChangeSignal.Delta && count > 0)
             {
                 tally.Changed.Add($"{step.Name} {count.ToString(CultureInfo.InvariantCulture)}");
@@ -1361,8 +1627,8 @@ AND   j.hypertable_name = '{relation}'", connection))
 
     /// <summary>
     /// The #4823 once-a-minute checkpointer sample: one read of the store's cumulative checkpoint sync time, handed to
-    /// <see cref="CheckpointSyncSampler"/>, which differences consecutive reads to find the longest single sync in the
-    /// hour. Awaited on the main loop, so the whole sample - connection wait included - runs under one short budget. A
+    /// <see cref="CheckpointSyncSampler"/>, which differences consecutive reads to find each sync in the hour, the
+    /// minute it finished in and the longest of them (#9549). Awaited on the main loop, so the whole sample - connection wait included - runs under one short budget. A
     /// failure (a store that is down, a permission the bring-your-own store lacks, the budget expiring) is a Debug line
     /// and a skipped minute: the sampler keeps its previous baseline, and the next successful read differences against
     /// it, which can only lengthen the difference it reports. Never throws except for the service stopping.
@@ -1374,7 +1640,7 @@ AND   j.hypertable_name = '{relation}'", connection))
 
         try
         {
-            await using var connection = await _postgres!.OpenConnectionAsync(budget.Token);
+            await using var connection = await _postgres!.OpenConnectionAsync(StoreSessionNames.CheckpointSample, budget.Token);
             var syncMs = await StoreSelfMetrics.ReadCheckpointerSyncTimeMsAsync(connection, budget.Token);
             if (syncMs is long sampled)
             {
@@ -1389,12 +1655,156 @@ AND   j.hypertable_name = '{relation}'", connection))
     }
 
     /// <summary>
+    /// The #9437 once-a-minute store connection sample, on the checkpointer sample's minute: the store's client backends by role,
+    /// application, state and wait type, and the slots left against <c>max_connections</c>
+    /// (<see cref="StoreConnectionSamples.CaptureAsync"/>). Awaited on the main loop under its own short budget. A failure (a store that is
+    /// down, a role that cannot read <c>pg_stat_activity</c>, the budget expiring) is a Debug line and a skipped minute. Never throws except
+    /// for the service stopping.
+    ///
+    /// <para>The host load is the managed store's available memory (<see cref="ReadStoreHostLoad"/>) and nothing else. A bring-your-own or
+    /// compose store runs on a host the service does not describe, so it passes null, and CPU percent and disk queue are not read for any store.
+    /// The columns left empty stay NULL and the read says so.</para>
+    /// </summary>
+    private async Task SampleStoreConnectionsAsync(bool managedStore, CancellationToken cancellationToken)
+    {
+        using var budget = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        budget.CancelAfter(s_checkpointSyncSampleBudget);
+
+        try
+        {
+            await using var connection = await _postgres!.OpenConnectionAsync(budget.Token);
+            await StoreConnectionSamples.CaptureAsync(connection, DateTime.UtcNow, ReadStoreHostLoad(managedStore), budget.Token);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException
+            || (budget.IsCancellationRequested && !cancellationToken.IsCancellationRequested))
+        {
+            _logger.LogDebug(ex, "store connection sample failed and was skipped");
+        }
+    }
+
+    /// <summary>
+    /// The #9427 once-a-minute capture of the store's settings: compared with the last capture, each change is a row (old and new value, source, reload
+    /// time), and the first capture on a store writes only the baseline. Awaited on the main loop, so it runs under one short budget. A failure (a store
+    /// that is down, a store below the rung, the budget expiring) is a Debug line and a skipped minute, since the next capture compares against the same
+    /// state. A capture with changes logs only how many settings changed, never a name or a value, since a setting can hold a
+    /// credential. Never throws except for the service stopping.
+    /// </summary>
+    private async Task CaptureStoreSettingChangesAsync(CancellationToken cancellationToken)
+    {
+        using var budget = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        budget.CancelAfter(s_storeSettingCaptureBudget);
+
+        try
+        {
+            await using var connection = await _postgres!.OpenConnectionAsync(budget.Token);
+            var capture = await StoreSettingChanges.CaptureAsync(connection, budget.Token);
+            if (capture.IsBaseline)
+            {
+                _logger.LogInformation("Store settings baseline captured: {Settings} settings. Changes from here on are recorded.", capture.Stored);
+            }
+            else if (capture.Changes > 0)
+            {
+                _logger.LogInformation("Store settings changed: {Changes} setting(s) recorded. get_store_setting_changes lists them.", capture.Changes);
+            }
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException
+            || (budget.IsCancellationRequested && !cancellationToken.IsCancellationRequested))
+        {
+            _logger.LogDebug(ex, "store setting capture failed and was skipped");
+        }
+    }
+
+    /// <summary>
+    /// What the store's host offers the connection sample (#9437). A managed store runs on the service's own Windows machine, which is the
+    /// machine <see cref="DarlingStoreHostProfile"/> describes, so the memory it can still hand out (the <c>GlobalMemoryStatusEx</c> read the
+    /// profile already makes for total memory) is that host's. Any other store is on a host the service does not describe, and a failed read
+    /// gives nothing: both are null, never a made-up figure. CPU percent and disk queue are left null because the service has no reader for them.
+    /// </summary>
+    internal static StoreHostLoad? ReadStoreHostLoad(bool managedStore)
+    {
+        if (!managedStore || !OperatingSystem.IsWindows())
+        {
+            return null;
+        }
+
+        return DarlingManagedPostgres.TryReadWindowsMemoryStatus(out _, out var available, out _, out _)
+            ? new StoreHostLoad(null, available, null)
+            : null;
+    }
+
+    /// <summary>
+    /// The #9439 once-a-minute read of the store's client sessions into <see cref="StoreLockWaits.Shared"/>, so the hourly store
+    /// log sweep can name the roles and applications of a lock wait's blocker even when the blocker ended long before the sweep.
+    /// Its own budget and its own connection, a separate step from the checkpoint sample above. A failed read keeps the old map
+    /// and logs one warning when it starts failing (a Debug line while it goes on), and the next minute tries again. Never throws
+    /// except for the service stopping.
+    /// </summary>
+    private async Task RefreshStoreSessionMapAsync(CancellationToken cancellationToken)
+    {
+        using var budget = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        budget.CancelAfter(TimeSpan.FromSeconds(StoreLockWaits.PidMapRefreshTimeoutSeconds));
+
+        try
+        {
+            await using var connection = await _postgres!.OpenConnectionAsync(budget.Token);
+            await StoreLockWaits.Shared.RefreshAsync(connection, budget.Token);
+            _storeSessionMapFailing = false;
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException
+            || (budget.IsCancellationRequested && !cancellationToken.IsCancellationRequested))
+        {
+            if (!_storeSessionMapFailing)
+            {
+                _storeSessionMapFailing = true;
+                _logger.LogWarning(
+                    "The store session map could not be refreshed, so lock waits keep the last map and may show unresolved roles until it can: {Message}",
+                    ex.Message);
+            }
+            else
+            {
+                _logger.LogDebug(ex, "store session map refresh failed and was skipped");
+            }
+        }
+    }
+
+    /// <summary>
+    /// The sentence the store-log capture's warning gives as the cause (#9333). A 58P01 (UndefinedFile) means the log
+    /// folder is not there, which is a store that keeps no log files, not a missing privilege: the compose store ran
+    /// without logging_collector and named the privilege anyway. A 42501 (InsufficientPrivilege) keeps the privilege
+    /// text, except the one PostgreSQL raises for a relative log_directory that leads out of the data directory: no grant
+    /// short of pg_read_server_files reads there, and an absolute log_directory needs none. Any other fault keeps the
+    /// privilege text too, as it always did.
+    /// </summary>
+    /// <summary>The words PostgreSQL's file read refuses a relative path outside the data directory with (genfile.c), for a role
+    /// without pg_read_server_files.</summary>
+    internal const string RelativePathOutsideDataDirectoryRefusal = "path must be in or below the data directory";
+
+    internal static string StoreLogCaptureFailureCause(Exception ex)
+    {
+        if (ex is PostgresException { SqlState: PostgresErrorCodes.UndefinedFile })
+        {
+            return "The store keeps no log files to read (logging_collector is off or the log folder is missing)";
+        }
+
+        if (ex is PostgresException { SqlState: PostgresErrorCodes.InsufficientPrivilege } refused
+            && refused.MessageText.Contains(RelativePathOutsideDataDirectoryRefusal, StringComparison.Ordinal))
+        {
+            return "The store's log_directory is a relative path that leads out of the data directory, which PostgreSQL "
+                + "reads only for a role that holds pg_read_server_files; set log_directory to an absolute path instead";
+        }
+
+        return "Reading the store's own log needs pg_monitor and EXECUTE on pg_read_binary_file; "
+            + "a bring-your-own store may not grant them";
+    }
+
+    /// <summary>
     /// The read-latency flush, with its own catch so a failed flush costs only this window's histogram rows (#4442 scope 2).
     /// Shared by the hourly tick and the stop-time flush (#7153). A cancellation the caller's budget caused is not a flush
-    /// failure and passes through.
+    /// failure and passes through. The stop-time flush passes <paramref name="stopNotice"/> (#9794): a store going down with the
+    /// service gets the unwritten samples added to it instead of the Warning.
     /// </summary>
     private static async Task FlushReadLatencyAsync(
-        ReadLatencyAccumulator readLatency, NpgsqlConnection connection, ILogger logger, CancellationToken budget)
+        ReadLatencyAccumulator readLatency, NpgsqlConnection connection, ILogger logger, CancellationToken budget, StoreStopNotice? stopNotice = null)
     {
         try
         {
@@ -1402,6 +1812,12 @@ AND   j.hypertable_name = '{relation}'", connection))
         }
         catch (Exception ex) when (ex is not OperationCanceledException || !budget.IsCancellationRequested)
         {
+            if (stopNotice is not null && StoreStopNotice.IsStoreUnavailable(ex))
+            {
+                stopNotice.NotWritten(ReadLatencySamplesNotWritten);
+                return;
+            }
+
             logger.LogWarning("Read-latency flush failed; this hour's histogram rows are dropped: {Message}", ex.Message);
         }
     }
@@ -1410,6 +1826,10 @@ AND   j.hypertable_name = '{relation}'", connection))
        loop reaches this the sweeps (up to s_shutdownDrainBudget) and the other drains have already run, so this stays small:
        it opens one connection and writes a handful of rows, and a store that cannot answer in this long is not going to. */
     internal static readonly TimeSpan ShutdownSampleFlushBudget = TimeSpan.FromSeconds(5);
+
+    /* #9794: what the stop's one line calls each accumulator's samples when the store went down before taking them. */
+    private const string CollectorCostSamplesNotWritten = "the collector-cost samples since the last hourly flush";
+    private const string ReadLatencySamplesNotWritten = "the read-latency samples since the last hourly flush";
 
     /// <summary>
     /// #7153: flushes the collector-cost and read-latency samples recorded since the last hourly tick, once, at stop, on a new
@@ -1421,20 +1841,28 @@ AND   j.hypertable_name = '{relation}'", connection))
     /// on its own source.
     /// A second flush inside an hour adds rows rather than replacing them: every flush stamps its own microsecond metric_time, so
     /// the stop flush and the next hourly flush are separate rows in both tables, and the readers sum them.
+    /// <para>#9794: with <paramref name="stopNotice"/>, a store that is going down with the service
+    /// (<see cref="StoreStopNotice.IsStoreUnavailable"/>) is not a failure of this flush. The samples it did not take are added to
+    /// the notice, which the worker reports as one Information line for the whole stop, and no Warning is logged for them. The
+    /// flush is tried once. Any other failure, and a budget that ran out, logs its Warning as above.</para>
     /// </summary>
     internal static async Task FlushSamplesOnStopAsync(
         NpgsqlDataSource postgres, CollectorCostAccumulator collectorCost, ReadLatencyAccumulator readLatency,
-        TimeSpan budgetLimit, ILogger logger)
+        TimeSpan budgetLimit, ILogger logger, StoreStopNotice? stopNotice = null)
     {
         if (!collectorCost.HasSamples && !readLatency.HasSamples)
         {
             return;
         }
 
+        /* False until the collector-cost flush has run: a failure before that left both accumulators unwritten. */
+        var collectorCostTried = false;
+        var hadCollectorCost = collectorCost.HasSamples;
+        var hadReadLatency = readLatency.HasSamples;
         using var budget = new CancellationTokenSource(budgetLimit);
         try
         {
-            await using var connection = await postgres.OpenConnectionAsync(budget.Token);
+            await using var connection = await postgres.OpenConnectionAsync(StoreSessionNames.SampleFlush, budget.Token);
 
             try
             {
@@ -1442,20 +1870,44 @@ AND   j.hypertable_name = '{relation}'", connection))
             }
             catch (Exception ex) when (ex is not OperationCanceledException || !budget.IsCancellationRequested)
             {
-                logger.LogWarning("Collector-cost flush at stop failed; the samples since the last hourly flush are dropped: {Message}", ex.Message);
+                if (stopNotice is not null && StoreStopNotice.IsStoreUnavailable(ex))
+                {
+                    stopNotice.NotWritten(CollectorCostSamplesNotWritten);
+                }
+                else
+                {
+                    logger.LogWarning("Collector-cost flush at stop failed; the samples since the last hourly flush are dropped: {Message}", ex.Message);
+                }
             }
 
+            collectorCostTried = true;
             if (connection.State != ConnectionState.Open)
             {
                 await connection.CloseAsync();
                 await connection.OpenAsync(budget.Token);
+
+                /* #11529: the reopen starts from the pool's name, so the session is named again. */
+                await StoreSessionNames.NameAsync(connection, StoreSessionNames.SampleFlush, budget.Token);
             }
 
-            await FlushReadLatencyAsync(readLatency, connection, logger, budget.Token);
+            await FlushReadLatencyAsync(readLatency, connection, logger, budget.Token, stopNotice);
         }
         catch (Exception ex)
         {
-            if (budget.IsCancellationRequested)
+            if (!budget.IsCancellationRequested && stopNotice is not null && StoreStopNotice.IsStoreUnavailable(ex))
+            {
+                /* The connection could not be opened (or opened again after the collector-cost flush lost it), so whatever had not been tried stays unwritten. */
+                if (!collectorCostTried && hadCollectorCost)
+                {
+                    stopNotice.NotWritten(CollectorCostSamplesNotWritten);
+                }
+
+                if (hadReadLatency)
+                {
+                    stopNotice.NotWritten(ReadLatencySamplesNotWritten);
+                }
+            }
+            else if (budget.IsCancellationRequested)
             {
                 logger.LogWarning(
                     "Flushing the collector-cost and read-latency samples at stop did not finish within {Seconds:N0}s, so the samples since the last hourly flush are dropped: {Message}",
@@ -1502,7 +1954,7 @@ AND   j.hypertable_name = '{relation}'", connection))
 
         try
         {
-            await using var connection = await _postgres!.OpenConnectionAsync(budget.Token);
+            await using var connection = await _postgres!.OpenConnectionAsync(StoreSessionNames.StoreMetrics, budget.Token);
 
             /* #3923: its OWN narrow catch, ahead of the store-log capture below and on the same reasoning
                that catch already carries - a PostgresException the store permanently rejects here (catalog
@@ -1516,8 +1968,12 @@ AND   j.hypertable_name = '{relation}'", connection))
                usable, which is what the two passes after it need. */
             try
             {
-                await StoreSelfMetrics.SweepAsync(connection, _timescaleAvailable, DateTime.UtcNow, _logger,
-                    checkpointLongestSync?.SyncMs, checkpointLongestSync?.SampledUtc, budget.Token);
+                await PassSteps.StepAsync(StorePassSteps.StoreSelfMetricsPass, "store_metrics_sweep", async () =>
+                {
+                    var rows = await StoreSelfMetrics.SweepAsync(connection, _timescaleAvailable, DateTime.UtcNow, _logger,
+                        checkpointLongestSync?.SyncMs, checkpointLongestSync?.SampledUtc, budget.Token);
+                    return new StorePassSteps.StepCounts(Built: rows);
+                });
             }
             catch (PostgresException ex) when (!PgBaselineProvider.IsCommandTimeout(ex)
                                                && connection.State == ConnectionState.Open)
@@ -1528,6 +1984,23 @@ AND   j.hypertable_name = '{relation}'", connection))
                     ex.SqlState, ex.Message);
             }
 
+            /* #9415: the service start history's retention, on the same hourly tick. Its own catch: a failed purge costs the passes below nothing. */
+            try
+            {
+                if (_postgres is { } startHistorySource)
+                {
+                    await ServiceStartHistory.PurgeAsync(startHistorySource, DateTime.UtcNow, budget.Token);
+                }
+            }
+            catch (PostgresException ex) when (ex.SqlState == PostgresErrorCodes.UndefinedTable)
+            {
+                /* A store below V307 has no start history to purge. */
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                _logger.LogDebug(ex, "The service start history retention could not run this hour");
+            }
+
             /* #3021: the store reading its OWN server log, on the same hourly tick and the same connection.
                It rides this cadence rather than carrying its own for two reasons. The log grows slowly (a
                production day is ~1,400 entries worth classifying), so an hourly bucket is the finest grain
@@ -1536,9 +2009,13 @@ AND   j.hypertable_name = '{relation}'", connection))
                how they get read side by side.
 
                ITS OWN catch, unlike the two passes either side of it, and that asymmetry is the point. This
-               is the only pass here whose PRIVILEGE is not guaranteed: reading the log needs
-               pg_read_server_files plus an explicit GRANT on pg_read_binary_file, which the managed store's
-               bootstrap superuser has and a bring-your-own store's owner may not have given. Sharing the
+               is the only pass here whose PRIVILEGE is not guaranteed: reading the log needs pg_monitor
+               (pg_ls_logdir and the log_directory setting) plus an explicit GRANT on pg_read_binary_file,
+               which the managed store's bootstrap superuser has and a bring-your-own store's owner may not
+               have given. pg_read_server_files is not needed: PostgreSQL lets a role with EXECUTE read any
+               file under the data directory or under an absolute log_directory. The one place it refuses is a
+               relative log_directory that leads out of the data directory, and the cause says to make it
+               absolute. Sharing the
                outer catch would let that one permanent condition cost the collector-cost flush below it
                every hour forever - a new failure in a pass that was working. Warning rather than Error for
                the same reason: on a store that cannot grant it this repeats hourly and would otherwise
@@ -1547,26 +2024,35 @@ AND   j.hypertable_name = '{relation}'", connection))
                not_collected and names the privilege. */
             try
             {
-                await StoreLogSweep.SweepAsync(connection, DateTime.UtcNow, _logger, budget.Token);
+                await PassSteps.StepAsync(StorePassSteps.StoreSelfMetricsPass, "store_log_capture", async () =>
+                {
+                    var captures = await StoreLogSweep.SweepAsync(connection, DateTime.UtcNow, _logger, budget.Token);
+                    return new StorePassSteps.StepCounts(Built: captures.Count);
+                });
+                _storeLogCaptureNotice.Succeeded();
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {
-                var unavailable = ex is PostgresException
-                {
-                    SqlState: PostgresErrorCodes.UndefinedFile or PostgresErrorCodes.InsufficientPrivilege,
-                };
-                if (unavailable && _storeLogCaptureUnavailableWarned)
+                if (!_storeLogCaptureNotice.ShouldWarn(ex))
                 {
                     _logger.LogDebug("Store log capture is still unavailable: {Message}", ex.Message);
+                }
+                else if (StoreLogCaptureNotice.IsStoreSideCause(ex))
+                {
+                    _logger.LogWarning(
+                        "Store log capture failed, so this hour's store-log census is missing (get_store_log "
+                        + "reports the capture gap). {Cause}: {Message}. Capture needs logging_collector on, a "
+                        + "log_directory that is absolute or inside the data directory, and a store login that holds "
+                        + "pg_monitor and EXECUTE on pg_read_binary_file(text, bigint, bigint). "
+                        + "This is said once per service start: the same cause repeats at Debug until it changes.",
+                        StoreLogCaptureFailureCause(ex), ex.Message);
                 }
                 else
                 {
                     _logger.LogWarning(
                         "Store log capture failed, so this hour's store-log census is missing (get_store_log "
-                        + "reports the capture gap). Reading the store's own log needs pg_read_server_files and "
-                        + "EXECUTE on pg_read_binary_file; a bring-your-own store may not grant them: {Message}",
-                        ex.Message);
-                    _storeLogCaptureUnavailableWarned |= unavailable;
+                        + "reports the capture gap). {Cause}: {Message}",
+                        StoreLogCaptureFailureCause(ex), ex.Message);
                 }
             }
 
@@ -1585,6 +2071,7 @@ AND   j.hypertable_name = '{relation}'", connection))
                 /* A Broken connection must be closed before it can open again; closing a Closed one is a no-op. */
                 await connection.CloseAsync();
                 await connection.OpenAsync(budget.Token);
+                await StoreSessionNames.NameAsync(connection, StoreSessionNames.StoreMetrics, budget.Token);
             }
 
             /* #3915, #3944: rows stored before this build kept their entries whole (an ERROR's STATEMENT line with
@@ -1633,6 +2120,7 @@ AND   j.hypertable_name = '{relation}'", connection))
                 {
                     await connection.CloseAsync();
                     await connection.OpenAsync(budget.Token);
+                    await StoreSessionNames.NameAsync(connection, StoreSessionNames.StoreMetrics, budget.Token);
                 }
 
                 /* #4012's review, finding 1: no key is no reason to skip the pass. The key file can be unusable for
@@ -1643,7 +2131,7 @@ AND   j.hypertable_name = '{relation}'", connection))
                 remaskBudget.CancelAfter(PgDeadlockRemask.SliceBudget);
                 try
                 {
-                    await PgDeadlockRemask.RunAsync(connection, _pgDeadlockRemask, _pgDeadlockRemaskKey, _logger, remaskBudget.Token);
+                    await PgDeadlockRemask.RunAsync(connection, _pgDeadlockRemask, _pgDeadlockRemaskKey, _logger, remaskBudget.Token, StoreSessionNames.StoreMetrics);
                 }
                 catch (Exception ex) when (ex is not OperationCanceledException
                     || (remaskBudget.IsCancellationRequested && !budget.IsCancellationRequested))
@@ -1663,13 +2151,14 @@ AND   j.hypertable_name = '{relation}'", connection))
                 {
                     await connection.CloseAsync();
                     await connection.OpenAsync(budget.Token);
+                    await StoreSessionNames.NameAsync(connection, StoreSessionNames.StoreMetrics, budget.Token);
                 }
 
                 using var repairBudget = CancellationTokenSource.CreateLinkedTokenSource(budget.Token);
                 repairBudget.CancelAfter(PgDeadlockRemask.SliceBudget);
                 try
                 {
-                    await PgDeadlockRemask.RunRepairAsync(connection, _pgDeadlockRemask, _logger, repairBudget.Token);
+                    await PgDeadlockRemask.RunRepairAsync(connection, _pgDeadlockRemask, _logger, repairBudget.Token, StoreSessionNames.StoreMetrics);
                 }
                 catch (Exception ex) when (ex is not OperationCanceledException
                     || (repairBudget.IsCancellationRequested && !budget.IsCancellationRequested))
@@ -1689,6 +2178,7 @@ AND   j.hypertable_name = '{relation}'", connection))
             {
                 await connection.CloseAsync();
                 await connection.OpenAsync(budget.Token);
+                await StoreSessionNames.NameAsync(connection, StoreSessionNames.StoreMetrics, budget.Token);
             }
 
             /* Its own slice of the budget, like the re-mask above: seven commands at 60 s each could otherwise use the
@@ -1698,7 +2188,11 @@ AND   j.hypertable_name = '{relation}'", connection))
             historyBudget.CancelAfter(StoreStatementHistory.SliceBudget);
             try
             {
-                await StoreStatementHistory.SnapshotAsync(connection, DateTime.UtcNow, _logger, historyBudget.Token);
+                await PassSteps.StepAsync(StorePassSteps.StoreSelfMetricsPass, "store_statement_history", async () =>
+                {
+                    var snapshot = await StoreStatementHistory.SnapshotAsync(connection, DateTime.UtcNow, _logger, historyBudget.Token);
+                    return new StorePassSteps.StepCounts(Built: snapshot.StatementsKept, Detail: snapshot.Outcome);
+                });
                 _storeStatementHistoryWarned = false;
             }
             catch (Exception ex) when (ex is not OperationCanceledException
@@ -1723,11 +2217,16 @@ AND   j.hypertable_name = '{relation}'", connection))
             {
                 await connection.CloseAsync();
                 await connection.OpenAsync(budget.Token);
+                await StoreSessionNames.NameAsync(connection, StoreSessionNames.StoreMetrics, budget.Token);
             }
 
             /* #2674: reuse the same hourly connection and budget — one aggregate row per (server, collector)
                for the window, plus the accumulator's own bounded retention DELETE. */
-            await _collectorCost.FlushAsync(connection, DateTime.UtcNow, _logger, budget.Token);
+            await PassSteps.StepAsync(StorePassSteps.StoreSelfMetricsPass, "collector_cost_flush", async () =>
+            {
+                await _collectorCost.FlushAsync(connection, DateTime.UtcNow, _logger, budget.Token);
+                return default(StorePassSteps.StepCounts);
+            });
 
             /* #4442 scope 2: the read-latency flush runs on the SAME tick, isolated from collector_cost's own
                failure — a bad read-latency flush must not cost the collector_cost series its hourly row, and
@@ -1750,6 +2249,7 @@ AND   j.hypertable_name = '{relation}'", connection))
                 {
                     await connection.CloseAsync();
                     await connection.OpenAsync(budget.Token);
+                    await StoreSessionNames.NameAsync(connection, StoreSessionNames.StoreMetrics, budget.Token);
                 }
             }
 
@@ -1763,13 +2263,18 @@ AND   j.hypertable_name = '{relation}'", connection))
             {
                 await connection.CloseAsync();
                 await connection.OpenAsync(budget.Token);
+                await StoreSessionNames.NameAsync(connection, StoreSessionNames.StoreMetrics, budget.Token);
             }
 
             using var hourlyBudget = CancellationTokenSource.CreateLinkedTokenSource(budget.Token);
             hourlyBudget.CancelAfter(CollectionLogHourly.PassSliceBudget);
             try
             {
-                await CollectionLogHourly.RollUpAsync(connection, DateTime.UtcNow, _logger, hourlyBudget.Token);
+                await PassSteps.StepAsync(StorePassSteps.StoreSelfMetricsPass, "collection_log_hourly", async () =>
+                {
+                    var rolled = await CollectionLogHourly.RollUpAsync(connection, DateTime.UtcNow, _logger, hourlyBudget.Token);
+                    return CollectionLogHourlyStepCounts(rolled);
+                });
             }
             catch (Exception ex) when (ex is not OperationCanceledException
                 || (hourlyBudget.IsCancellationRequested && !budget.IsCancellationRequested))
@@ -1779,6 +2284,18 @@ AND   j.hypertable_name = '{relation}'", connection))
                     (ex as PostgresException)?.SqlState ?? "n/a", ex.Message);
             }
 
+            /* #11247: the per-day counts the Daily Summary reads, after the hourly rollup they sum. Their own step in their own slice of
+               the budget: the first pass after the upgrade reads the raw log for every day older than the hourly table, and a slice that
+               runs out there must not fail the hourly step above, whose counts are already recorded. */
+            if (connection.State != ConnectionState.Open)
+            {
+                await connection.CloseAsync();
+                await connection.OpenAsync(budget.Token);
+                await StoreSessionNames.NameAsync(connection, StoreSessionNames.StoreMetrics, budget.Token);
+            }
+
+            await RunCollectionLogDailyStepAsync(PassSteps, connection, CollectionLogDaily.PassSliceBudget, DateTime.UtcNow, _logger, budget.Token);
+
             /* #8549: the hourly summary of job_history's categories the Job History Category list reads. After the collection log's pass and in
                its own slice, for the same reason: its first passes after the upgrade backfill a few days of history each, and a slow one must not
                cancel the flushes above. A failed or canceled pass rolls its transaction back, so the coverage row never names rows the table
@@ -1787,13 +2304,18 @@ AND   j.hypertable_name = '{relation}'", connection))
             {
                 await connection.CloseAsync();
                 await connection.OpenAsync(budget.Token);
+                await StoreSessionNames.NameAsync(connection, StoreSessionNames.StoreMetrics, budget.Token);
             }
 
             using var categoryBudget = CancellationTokenSource.CreateLinkedTokenSource(budget.Token);
             categoryBudget.CancelAfter(JobHistoryCategoryHourly.PassSliceBudget);
             try
             {
-                await JobHistoryCategoryHourly.RollUpAsync(connection, DateTime.UtcNow, _logger, categoryBudget.Token);
+                await PassSteps.StepAsync(StorePassSteps.StoreSelfMetricsPass, "job_history_category_hourly", async () =>
+                {
+                    var rows = await JobHistoryCategoryHourly.RollUpAsync(connection, DateTime.UtcNow, _logger, categoryBudget.Token);
+                    return new StorePassSteps.StepCounts(Built: rows);
+                });
             }
             catch (Exception ex) when (ex is not OperationCanceledException
                 || (categoryBudget.IsCancellationRequested && !budget.IsCancellationRequested))
@@ -1828,6 +2350,35 @@ AND   j.hypertable_name = '{relation}'", connection))
             {
                 _logger.LogError(ex, "Store self-metrics sweep failed: {Message}", ex.Message);
             }
+        }
+    }
+
+    /// <summary>
+    /// #11247: the <c>collection_log_daily</c> step of <see cref="SweepStoreSelfMetricsAsync"/>, in its own slice (<paramref name="slice"/>) of the sweep
+    /// budget (<paramref name="budgetToken"/>) so the hourly step before it never sees its failure. Each missing day is its own statement on an autocommit
+    /// connection, so a slice that runs out keeps the days stored before it and the next pass stores the days it lacks. A slice that runs out or a store
+    /// error is logged and the sweep goes on; the sweep's own budget running out, or the service stopping, is not swallowed. The step's row counts the rows
+    /// stored (<c>Built</c>) and the rows trimmed (<c>Removed</c>).
+    /// </summary>
+    internal static async Task RunCollectionLogDailyStepAsync(
+        StorePassSteps.Recorder passSteps, NpgsqlConnection connection, TimeSpan slice, DateTime nowUtc, ILogger logger, CancellationToken budgetToken)
+    {
+        using var dailyBudget = CancellationTokenSource.CreateLinkedTokenSource(budgetToken);
+        dailyBudget.CancelAfter(slice);
+        try
+        {
+            await passSteps.StepAsync(StorePassSteps.StoreSelfMetricsPass, "collection_log_daily", async () =>
+            {
+                var rolled = await CollectionLogDaily.RollUpAsync(connection, nowUtc, logger, dailyBudget.Token);
+                return new StorePassSteps.StepCounts(Built: rolled.RowsStored, Removed: rolled.RowsTrimmed);
+            });
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException
+            || (dailyBudget.IsCancellationRequested && !budgetToken.IsCancellationRequested))
+        {
+            logger.LogWarning(
+                "Collection log daily rollup failed (SqlState {SqlState}); the next pass stores the days it lacks: {Message}",
+                (ex as PostgresException)?.SqlState ?? "n/a", ex.Message);
         }
     }
 }

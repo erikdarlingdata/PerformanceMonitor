@@ -118,12 +118,12 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8)",
         AssertPage(cut, "deadlocks", returnedKey: "deadlocks_returned", returned: 2, truncated: true);
         Assert.Equal("deadlock_time_desc", cut.GetProperty("order").GetString());
         /* Newest-first: the page is the two newest, so its oldest stamp is 10 minutes back, not 20. */
-        Assert.Equal(Stamp(now.AddMinutes(-10)) + "Z", cut.GetProperty("oldest_returned_deadlock_time").GetString());
-        Assert.Equal(Stamp(now) + "Z", cut.GetProperty("newest_returned_deadlock_time").GetString());
+        Assert.Equal(Stamp(now.AddMinutes(-10)), cut.GetProperty("oldest_returned_deadlock_time").GetString());
+        Assert.Equal(Stamp(now), cut.GetProperty("newest_returned_deadlock_time").GetString());
 
         var whole = Parse(await McpBlockingTools.GetDeadlocks(_dataService, _serverManager, ServerName, 24, 3));
         AssertPage(whole, "deadlocks", "deadlocks_returned", returned: 3, truncated: false);
-        Assert.Equal(Stamp(now.AddMinutes(-20)) + "Z", whole.GetProperty("oldest_returned_deadlock_time").GetString());
+        Assert.Equal(Stamp(now.AddMinutes(-20)), whole.GetProperty("oldest_returned_deadlock_time").GetString());
     }
 
     /// <summary>
@@ -217,8 +217,8 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8)",
         var cut = Parse(await McpBlockingTools.GetBlockedProcessReports(_dataService, _serverManager, ServerName, 24, 3));
         AssertPage(cut, "reports", "reports_returned", returned: 3, truncated: true);
         Assert.Equal("event_time_desc", cut.GetProperty("order").GetString());
-        Assert.Equal(Stamp(now.AddMinutes(-20)) + "Z", cut.GetProperty("oldest_returned_event_time").GetString());
-        Assert.Equal(Stamp(now) + "Z", cut.GetProperty("newest_returned_event_time").GetString());
+        Assert.Equal(Stamp(now.AddMinutes(-20)), cut.GetProperty("oldest_returned_event_time").GetString());
+        Assert.Equal(Stamp(now), cut.GetProperty("newest_returned_event_time").GetString());
 
         var whole = Parse(await McpBlockingTools.GetBlockedProcessReports(_dataService, _serverManager, ServerName, 24, 4));
         AssertPage(whole, "reports", "reports_returned", returned: 4, truncated: false);
@@ -290,7 +290,7 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8)",
     /// production store. Plants 30 reports with both text fields near 700-870 characters (a realistic
     /// blocked/blocking statement width, every other field populated) and asserts the default call
     /// previews them under <see cref="McpResponseBudget.DefaultBytes"/>, and that <c>full_text: true</c>
-    /// opts back into the whole text.
+    /// opts back into the whole text on a page held to the same budget, whole reports only.
     /// </summary>
     [Fact]
     public async Task GetBlockedProcessReports_Default_StaysUnderResponseBudget_WithThirtyWideReports()
@@ -340,11 +340,20 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $
         Assert.True(defaultBytes < McpResponseBudget.DefaultBytes,
             $"get_blocked_process_reports's default call is {defaultBytes:N0} bytes over 30 planted ~700-870-char reports, at or over the {McpResponseBudget.DefaultBytes:N0}-byte budget.");
 
+        /* full_text gives each report its whole text, and the page is then held to the response budget: whole
+           reports only, newest first, with the cut named. */
         var fullJson = await McpBlockingTools.GetBlockedProcessReports(_dataService, _serverManager, ServerName, 24, 30, full_text: true);
         var fullRoot = Parse(fullJson);
-        AssertPage(fullRoot, "reports", "reports_returned", returned: 30, truncated: false);
         var fullReports = fullRoot.GetProperty("reports").EnumerateArray().ToList();
-        for (var i = 0; i < 30; i++)
+        Assert.InRange(fullReports.Count, 1, 29);
+        AssertPage(fullRoot, "reports", "reports_returned", returned: fullReports.Count, truncated: true);
+        Assert.True(fullRoot.GetProperty("budget_truncated").GetBoolean());
+        Assert.Contains($"only {fullReports.Count} fit the {McpResponseBudget.DefaultBytes:N0}-byte response budget",
+            fullRoot.GetProperty("budget_note").GetString(), StringComparison.Ordinal);
+        var fullBytes = System.Text.Encoding.UTF8.GetByteCount(fullJson);
+        Assert.True(fullBytes <= McpResponseBudget.DefaultBytes,
+            $"get_blocked_process_reports's full_text page is {fullBytes:N0} bytes, over the {McpResponseBudget.DefaultBytes:N0}-byte budget.");
+        for (var i = 0; i < fullReports.Count; i++)
         {
             Assert.False(fullReports[i].GetProperty("blocked_sql_text_truncated").GetBoolean());
             Assert.False(fullReports[i].GetProperty("blocking_sql_text_truncated").GetBoolean());
@@ -399,8 +408,8 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $
         Assert.Equal(0, lifted.GetProperty("dismissed_excluded_count").GetInt64());
         Assert.Equal(2, lifted.GetProperty("alerts").EnumerateArray().Count(a => a.GetProperty("dismissed").GetBoolean()));
         /* The lifted page reaches the dismissed rows, which are the OLDEST two; the default page cannot. */
-        Assert.Equal(Stamp(now.AddMinutes(-20)) + "Z", lifted.GetProperty("oldest_returned_alert_time").GetString());
-        Assert.Equal(Stamp(now.AddMinutes(-10)) + "Z", whole.GetProperty("oldest_returned_alert_time").GetString());
+        Assert.Equal(Stamp(now.AddMinutes(-20)), lifted.GetProperty("oldest_returned_alert_time").GetString());
+        Assert.Equal(Stamp(now.AddMinutes(-10)), whole.GetProperty("oldest_returned_alert_time").GetString());
     }
 
     /// <summary>
@@ -428,6 +437,8 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $
         var quiet = Parse(await McpAlertTools.GetAlertHistory(_dataService, 24, 50));
         Assert.Equal("empty", quiet.GetProperty("status").GetString());
         Assert.DoesNotContain("dismissed", quiet.GetProperty("message").GetString()!, StringComparison.Ordinal);
+        /* #11215: the quiet answer carries the count too, as 0, at the path the dismissed answer and a non-empty page use. */
+        Assert.Equal(0L, quiet.GetProperty("hints").GetProperty("dismissed_excluded_count").GetInt64());
     }
 
     /// <summary>#6703: one dismissed alert reads "1 dismissed alert was excluded", not "1 dismissed alert(s) were".</summary>
@@ -474,7 +485,7 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $
                 "newest_sample",
             },
             alert.EnumerateObject().Select(p => p.Name).ToArray());
-        Assert.Equal(Stamp(now), alert.GetProperty("alert_time").GetString());
+        Assert.Equal(McpHelpers.FormatUtcInstant(now), alert.GetProperty("alert_time").GetString());
     }
 
     /// <summary>
@@ -498,8 +509,8 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $
         Assert.Equal(5000.0, top.GetProperty("completions")[0].GetProperty("duration_ms").GetDouble());
         /* Under a duration RANKING the two stamps bound the slowest run, not the reach — both are the
            80-minute-old row, and the description says that is what they mean here. */
-        Assert.Equal(Stamp(now.AddMinutes(-80)) + "Z", top.GetProperty("oldest_returned_event_time").GetString());
-        Assert.Equal(Stamp(now.AddMinutes(-80)) + "Z", top.GetProperty("newest_returned_event_time").GetString());
+        Assert.Equal(Stamp(now.AddMinutes(-80)), top.GetProperty("oldest_returned_event_time").GetString());
+        Assert.Equal(Stamp(now.AddMinutes(-80)), top.GetProperty("newest_returned_event_time").GetString());
 
         var whole = Parse(await McpLongQueryTools.GetLongQueryCompletions(_dataService, _serverManager, ServerName, 24, 5));
         AssertPage(whole, "completions", "completions_returned", returned: 5, truncated: false);
@@ -538,11 +549,11 @@ VALUES ($1, $2, $3, $4, $5, 'attention', 'Db', '0', NULL)",
         AssertPage(cut, "recommendations", "recommendations_returned", returned: 2, truncated: true);
         Assert.Equal("collection_time_desc", cut.GetProperty("order").GetString());
         /* #4966: where the page's rows stop describes the window, so it prints as UTC with the Z: the same instant as before. */
-        Assert.Equal(Stamp(now.AddMinutes(-5)) + "Z", cut.GetProperty("oldest_returned_collection_time").GetString());
+        Assert.Equal(Stamp(now.AddMinutes(-5)), cut.GetProperty("oldest_returned_collection_time").GetString());
 
         var whole = Parse(await McpPlanCorrectionTools.GetPlanCorrections(_dataService, _serverManager, ServerName, 24, 3));
         AssertPage(whole, "recommendations", "recommendations_returned", returned: 3, truncated: false);
-        Assert.Equal(Stamp(now.AddMinutes(-10)) + "Z", whole.GetProperty("oldest_returned_collection_time").GetString());
+        Assert.Equal(Stamp(now.AddMinutes(-10)), whole.GetProperty("oldest_returned_collection_time").GetString());
     }
 
     [Fact]
@@ -557,7 +568,7 @@ VALUES ($1, $2, $3, $4, $5, 'attention', 'Db', '0', NULL)",
         Assert.Equal(1, cut.GetProperty("hours_back").GetInt32());
         Assert.Equal("collection_time_desc", cut.GetProperty("order").GetString());
         /* #4966: where the page's rows stop describes the window, so it prints as UTC with the Z: the same instant as before. */
-        Assert.Equal(Stamp(now.AddMinutes(-3)) + "Z", cut.GetProperty("oldest_returned_collection_time").GetString());
+        Assert.Equal(Stamp(now.AddMinutes(-3)), cut.GetProperty("oldest_returned_collection_time").GetString());
 
         var whole = Parse(await McpWaitTools.GetWaitingTasks(_dataService, _serverManager, ServerName, 1, 3));
         AssertPage(whole, "tasks", "tasks_returned", returned: 3, truncated: false);
@@ -791,7 +802,7 @@ VALUES ($1, $2, $3, $4, $5, 'attention', 'Db', '0', NULL)",
         Assert.Equal(6, all.GetProperty("snapshots_returned").GetInt32());
         Assert.False(all.GetProperty("truncated").GetBoolean());
         Assert.Equal("collection_time_desc", all.GetProperty("order").GetString());
-        Assert.Equal(Stamp(t) + "Z", all.GetProperty("newest_returned_collection_time").GetString());
+        Assert.Equal(Stamp(t), all.GetProperty("newest_returned_collection_time").GetString());
 
         var head = Row(rows, 60);
         Assert.True(head.GetProperty("is_head_blocker").GetBoolean());
@@ -1301,8 +1312,9 @@ VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$
     private static JsonElement Parse(string json) => JsonDocument.Parse(json).RootElement.Clone();
 
     /// <summary>What a seeded UTC instant looks like on the payload: the store holds a naive timestamp, and the
-    /// tools emit it with <c>ToString("o")</c> on a <c>Kind = Unspecified</c> value, so no <c>Z</c>.</summary>
-    private static string Stamp(DateTime utc) => DateTime.SpecifyKind(utc, DateTimeKind.Unspecified).ToString("o");
+    /// tools emit it with <c>ToString("o")</c> on a <c>Kind = Unspecified</c> value through <c>McpHelpers.FormatUtcInstant</c> (#11216), so it ends in <c>Z</c>.
+    /// The truncation reach fields (<c>oldest_returned_*</c>, <c>newest_returned_*</c>) have always ended in Z too.</summary>
+    private static string Stamp(DateTime utc) => DateTime.SpecifyKind(utc, DateTimeKind.Utc).ToString("o");
 
     /// <summary>Now, truncated to the second. DuckDB's TIMESTAMP is microsecond-precision and a .NET tick is
     /// 100 ns, so an untruncated anchor round-trips with its last digit gone and every stamp equality below

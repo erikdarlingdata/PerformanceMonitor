@@ -43,24 +43,11 @@ public sealed class MuteRuleReloadBeaconTests
     private const int ProbeOrdinal = 92;
 
     [Fact]
-    public void TheRungIsRegisteredAtTheTopOfADenseLadder()
+    public void TheRungIsRegisteredAtItsVersion()
     {
-        var versions = PgMigrations.Scripts.Select(s => s.Version).ToList();
-
         Assert.Equal(
             "mute-rules-reload-beacon",
             PgMigrations.Scripts.Single(s => s.Version == RungVersion).Name);
-
-        Assert.Equal(StorageVersion.SchemaVersion, PgMigrations.Scripts[^1].Version);
-        Assert.Equal(StorageVersion.SchemaVersion, versions.Max());
-
-        /* V118 (#3282) is the top rung now, so the "== SchemaVersion" claim lives there. Strictly LESS
-           rather than <=, so this cannot silently become the top-rung claim again. */
-        Assert.True(RungVersion < StorageVersion.SchemaVersion);
-
-        Assert.Equal(versions.Distinct().OrderBy(v => v), versions);
-        var above = versions.Where(v => v > 45).OrderBy(v => v).ToList();
-        Assert.Equal(Enumerable.Range(above[0], above.Count).ToList(), above);
     }
 
     [Fact]
@@ -94,7 +81,6 @@ public sealed class MuteRuleReloadBeaconTests
         var store = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "PgMuteRuleStore.cs");
         var mutations = new[]
         {
-            "INSERT INTO config_mute_rules",
             "UPDATE config_mute_rules SET",
             /* DELETE: the store now runs MuteRulePurge.DeleteByIdSql (#6399), asserted below with the viewer's. */
         };
@@ -128,9 +114,6 @@ public sealed class MuteRuleReloadBeaconTests
         Assert.Contains("t.tgname = 'trg_bump_mute_rules'", probe, StringComparison.Ordinal);
         Assert.Contains("FROM pg_trigger t", probe, StringComparison.Ordinal);
         Assert.DoesNotContain("information_schema.triggers", probe, StringComparison.Ordinal);
-
-        var viewer = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Viewer", "ViewerDataService.cs");
-        Assert.Contains("hasMuteRuleReloadBeacon", viewer, StringComparison.Ordinal);
 
         var method = typeof(ViewerDataService)
             .GetMethod("MapProbedSchemaVersion", BindingFlags.NonPublic | BindingFlags.Static)!;

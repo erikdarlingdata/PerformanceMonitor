@@ -68,7 +68,8 @@ public static class AzureSweepScope
     public static List<string> WithoutMaster(List<string> databases) =>
         databases.Exists(IsMaster) ? databases.FindAll(database => !IsMaster(database)) : databases;
 
-    private static bool IsMaster(string database) =>
+    /// <summary>True for the Azure SQL Database <c>master</c> (any case).</summary>
+    public static bool IsMaster(string database) =>
         string.Equals(database, "master", StringComparison.OrdinalIgnoreCase);
 
     /// <summary>

@@ -7,6 +7,8 @@
  */
 
 using System;
+using System.Collections.Generic;
+using System.Linq;
 using System.Text.RegularExpressions;
 using System.Threading;
 
@@ -62,7 +64,7 @@ public static class PgSettingRedactor
     /// differently. The one-time scrub (#4348) records the version it ran under, so a later rules change can
     /// tell which stored rows were scrubbed under an older, narrower rule set.
     /// </summary>
-    public const int RulesVersion = 3;
+    public const int RulesVersion = 4;
 
     private const string Mask = "********";
 
@@ -197,6 +199,34 @@ public static class PgSettingRedactor
         "pwd",
     };
 
+    /// <summary>Markers that mask an extension-scoped setting's value in full only as a WHOLE token of its name, where a
+    /// token is a run of letters and digits between separators (<c>app.jwt</c>, <c>vault.oauth_client</c>). A substring
+    /// test would mask harmless names: <c>auth</c> is inside <c>authentication_timeout</c> and <c>private</c> inside
+    /// <c>private_network</c>-style names. <c>key</c> and the others in <see cref="WholeValueNameMarkers"/> keep their
+    /// substring test (rules version 4 added these).</summary>
+    private static readonly string[] WholeValueNameTokenList =
+    {
+        "auth",
+        "authorization",
+        "bearer",
+        "cookie",
+        "jwt",
+        "oauth",
+        "pem",
+        "private",
+        "hmac",
+        "dsn",
+    };
+
+    private static readonly HashSet<string> WholeValueNameTokens =
+        new(WholeValueNameTokenList, StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>Every word <see cref="IsWholeValueMasked"/> looks for in a dotted setting name: the substring markers
+    /// plus the whole-token markers. The stored-row scrub's coarse name filter (<c>PgSettingScrub.CandidateNameTerms</c>)
+    /// is built from THIS list, not from a copy, so a marker added here is selected there (#3684). A substring
+    /// match is a superset of a whole-token match, which is what a coarse prefilter wants: the redactor decides.</summary>
+    internal static IEnumerable<string> NameMarkerWords => WholeValueNameMarkers.Concat(WholeValueNameTokenList);
+
     /// <summary>A libpq <c>password</c>/<c>sslpassword</c> keyword inside a conninfo-shaped value. The keyword
     /// must sit at the start of the string or after whitespace, exactly like every other libpq keyword=value
     /// pair, so THIS regex does not fire on an unrelated keyword such as <c>passfile</c> — but
@@ -228,14 +258,16 @@ public static class PgSettingRedactor
 
     /// <summary>A credential-bearing HTTP header written into a command (<c>curl -H "Authorization: Bearer ..."</c>,
     /// <c>Authorization: Basic ...</c>, <c>X-Api-Key: ...</c>, <c>Cookie: ...</c>). The name is any header name
-    /// that ends in Authorization, Token, Key, Secret, Auth or Cookie (<c>Proxy-Authorization</c>,
+    /// that ends in Authorization, Token, Key, Secret, Auth, Cookie, Password, Passwd, Passphrase, Pwd or Credential
+    /// (the last five make a JSON or YAML key such as <c>{"password": "x"}</c> or <c>password: x</c> a header-shaped
+    /// secret too, rules version 4; <c>Proxy-Authorization</c>,
     /// <c>X-Auth-Token</c>, <c>X-Vault-Token</c>, <c>Private-Token</c>, <c>X-Goog-Api-Key</c>, <c>apikey</c>,
     /// <c>Set-Cookie</c>), at the start of the text, after whitespace, a quote, or one of <c>{ , ; (</c>. Everything
     /// after the colon is masked, to the closing quote or the end of the line, whatever scheme follows; only a
     /// leading <c>Bearer</c>, <c>Basic</c>, <c>Token</c>, <c>Negotiate</c> or <c>NTLM</c> word is kept, so the scheme
     /// stays readable. A <c>Digest</c> value holds quotes of its own, so it is masked to the end of the line.</summary>
     private static readonly TimeBoundPattern HeaderSecret = new(
-        @"(?<=^|[\s""'{,;(])(?<hdr>[\w-]*(?:Authorization|Token|Key|Secret|Auth|Cookie))(?<nq>[""']?)[ \t]*:[ \t]*(?<q>[""']?)(?:(?<scheme>(?:Bearer|Basic|Token|Negotiate|NTLM)[ \t]+)(?<val>[^""'\r\n]+)|(?<scheme>Digest[ \t]+)(?<val>[^\r\n]+)|(?<val>[^""'\r\n]+))",
+        @"(?<=^|[\s""'{,;(])(?<hdr>[\w-]*(?:Authorization|Token|Key|Secret|Auth|Cookie|Password|Passwd|Passphrase|Pwd|Credential))(?<nq>[""']?)[ \t]*:[ \t]*(?<q>[""']?)(?:(?<scheme>(?:Bearer|Basic|Token|Negotiate|NTLM)[ \t]+)(?<val>[^""'\r\n]+)|(?<scheme>Digest[ \t]+)(?<val>[^\r\n]+)|(?<val>[^""'\r\n]+))",
         RegexOptions.IgnoreCase | RegexOptions.Compiled | RegexOptions.CultureInvariant);
 
     /// <summary>A <c>Cookie</c> or <c>Set-Cookie</c> header whose value is not opened by a quote of its own, and so
@@ -396,6 +428,14 @@ public static class PgSettingRedactor
         "pwd",
     };
 
+    /// <summary>The name part <see cref="AssignmentSecretName"/> uses, for a query key that had to be percent-decoded
+    /// first: <c>sslpass%77ord</c> is <c>sslpassword</c>, which the exact markers above do not equal, and the
+    /// assignment rules never see an encoded key because <c>%</c> is not in their name class.</summary>
+    private static readonly Regex DecodedQueryKeySecretName = new(
+        @"PASS|SECRET|TOKEN|BEARER|CREDENTIAL|PWD|(?<![A-Za-z0-9])KEY(?![A-Za-z0-9])",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant,
+        MatchTimeout);
+
     /// <summary>Set once, before any real <see cref="Redact"/> call can return (#4348): the static
     /// constructor below warms every <see cref="Compiled"/> pattern's first-use JIT cost before it counts
     /// against anyone's <see cref="MatchTimeout"/>. Exposed only so a test can pin that warmup ran ahead of
@@ -474,7 +514,8 @@ public static class PgSettingRedactor
             }
         }
 
-        return false;
+        // Only an encoded key needs the broader name test: a plain one is the assignment rules' own.
+        return rawKey.Contains('%') && DecodedQueryKeySecretName.IsMatch(decoded);
     }
 
     /// <summary>
@@ -612,6 +653,8 @@ public static class PgSettingRedactor
         "rds.accepted_password_auth_method",
         "rds.restrict_password_commands",
         "passwordcheck.min_password_length",
+        // The contrib module's delay in milliseconds after a failed authentication: its extension name is the token "auth".
+        "auth_delay.milliseconds",
     };
 
     private static bool IsWholeValueMasked(string? name)
@@ -649,6 +692,33 @@ public static class PgSettingRedactor
             if (name.Contains(marker, StringComparison.OrdinalIgnoreCase))
             {
                 return true;
+            }
+        }
+
+        return NameHasMarkerToken(name);
+    }
+
+    private static bool NameHasMarkerToken(string name)
+    {
+        var start = -1;
+        for (var i = 0; i <= name.Length; i++)
+        {
+            var inToken = i < name.Length && char.IsAsciiLetterOrDigit(name[i]);
+            if (inToken)
+            {
+                if (start < 0)
+                {
+                    start = i;
+                }
+            }
+            else if (start >= 0)
+            {
+                if (WholeValueNameTokens.Contains(name.Substring(start, i - start)))
+                {
+                    return true;
+                }
+
+                start = -1;
             }
         }
 

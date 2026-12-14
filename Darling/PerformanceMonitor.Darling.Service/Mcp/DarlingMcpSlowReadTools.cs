@@ -39,6 +39,7 @@ public sealed class DarlingMcpSlowReadTools
 
     private static readonly string[] s_surfaces = { "web", "compose", "mcp" };
 
+    [DarlingToolAccess(ToolAccess.Read)]
     [McpServerTool(Name = "get_slow_reads"), Description(
         "Gets the monitoring tool's OWN slow or failed reads: each with the arguments it was asked with, the source "
         + "that answered, and its slowest statements. Not a monitored SQL Server or PostgreSQL target. Newest first. "
@@ -47,17 +48,20 @@ public sealed class DarlingMcpSlowReadTools
         + "<<GUIDE>> "
         + "Gets the reads the monitoring tool itself answered slowly or badly. The service records one row per read on any "
         + "surface (web dashboard, composed panel, MCP tool) when the read took 5 seconds or more, or ended in a timeout, "
-        + "error or limit. A cancelled read or a fallback is recorded only when it was also slow; their counts live in "
+        + "error or limit, and an analyze_server pass that left a family or stage out for time, however short (its source_reason is time_budget). A cancelled read or a fallback is recorded only when it was also slow; their counts live in "
         + "get_read_latency. A read refused busy, a wait for a slot and a read answered from the read cache are never recorded "
         + "here, however long the caller waited; get_read_latency counts them. Each row carries surface, route, outcome, total_ms, the server it named (server_name, null for "
         + "a store-wide read), the arguments (short scalars only: numbers, booleans and strings of 128 characters or fewer; "
         + "any longer string or JSON-bearing string is shown as [omitted], and a key naming a secret is [redacted] at any "
-        + "depth; the server replaced by its id, 4,096 bytes at most), window_start and window_end (the window the read ran with, its default included), the source that answered (raw, interval_table, hourly_edges) with its reason "
+        + "depth; the server replaced by its id, 4,096 bytes at most), window_start and window_end (the window the read ran with, its default included), the source that answered (raw, interval_table, hourly_edges, hourly_summary) with its reason "
         + "where the read noted one, error_class (a type name or SQLSTATE, never message text), and statements: the "
         + "slowest 5 by ms, with statements_omitted saying how many more were left out; full_detail=true returns all stored "
         + "statements in the order they ran. A read keeps its 50 SLOWEST statements by ms, not its first 50, so a gap in the "
-        + "ordinals is where faster statements were left out; statement_count is every statement the read ran and "
-        + "statements_truncated says more ran than are stored. A statement's ms runs until "
+        + "ordinals is where faster statements were left out; statement_count is every statement the read ran, and a physical connection open is not a statement, so it is not in the count "
+        + "or in the stored statements; connection_opens is how many physical connection opens the read waited on and connection_open_ms is their total time in "
+        + "milliseconds, both null on rows stored before they existed and on a read that did not capture statements; "
+        + "statements_truncated says more ran than are stored. A statement's start_ms is when it started, as an offset in milliseconds from the start of the read "
+        + "(null on rows stored before it was recorded), so a slow statement can be placed against the read's own stages. A statement's ms runs until "
         + "its reader CLOSES, so it includes row streaming and the caller's time between rows, not only server time; a "
         + "statement's rows stays null (the driver reports no returned-row count). The read's own rows is recorded only by "
         + "reads that count them, as get_query_store_top does, and is null otherwise. in_flight is how many other reads were "
@@ -67,7 +71,9 @@ public sealed class DarlingMcpSlowReadTools
         + "refused busy is never offered here); both are null on older rows. caller is who made the read: an MCP "
         + "client's own name and version (ua: and its User-Agent product token when it sent none, unknown when neither), or web: "
         + "and 12 hex characters of a hash of the web session key under a salt that lives only in the service's memory, so it holds "
-        + "no personal data and cannot be turned back into the key; null on rows stored before this column existed. A statement label is the product's own SQL "
+        + "no personal data and cannot be turned back into the key; null on rows stored before this column existed. reply_bytes is the size in bytes of the reply the caller "
+        + "received: an MCP read's text and a web read's answer text, counted as UTF-8 once the read finished, not measured by serializing again. It is null on rows stored "
+        + "before this column existed, on a composed-panel read, and on a web read the service answered with its fixed failure body or wrapped in an error object. A statement label is the product's own SQL "
         + "text with a short hash; parameter values are never stored. summary counts reads per (surface, route, outcome) "
         + "over the window and the filters, so it covers more than the page. reads is newest first, then newest id; the "
         + "page is capped at limit rows or the ~32 KB response budget, whichever cuts first, and truncated says either "
@@ -123,7 +129,7 @@ public sealed class DarlingMcpSlowReadTools
                     "empty",
                     $"No slow read recorded {McpHelpers.InTheLast(CountText.Plural(hours, "hour"))}" +
                     (serverId is null && string.IsNullOrWhiteSpace(surface) && string.IsNullOrWhiteSpace(route) ? "" : " for that filter") +
-                    ". The service records a read that took 5 seconds or more, or ended in a timeout, error or limit; " +
+                    ". The service records a read that took 5 seconds or more, or ended in a timeout, error or limit, or an analyze_server pass that left something out for time; " +
                     "a fresh store, or a quiet window, has none.");
             }
 
@@ -144,6 +150,8 @@ public sealed class DarlingMcpSlowReadTools
                 Ordinal: s["ordinal"]?.GetValue<int>() ?? 0,
                 Label: s["label"]?.GetValue<string>() ?? string.Empty,
                 Ms: Math.Round(s["ms"]?.GetValue<double>() ?? 0, 1, MidpointRounding.AwayFromZero),
+                /* #10446: null on a row stored before the offset was recorded. */
+                StartMs: s["start_ms"]?.GetValue<double?>(),
                 Rows: s["rows"]?.GetValue<long?>()))
             .ToList();
 
@@ -151,7 +159,7 @@ public sealed class DarlingMcpSlowReadTools
             ? parsed.OrderBy(s => s.Ordinal).ToList()
             : parsed.OrderByDescending(s => s.Ms).ThenBy(s => s.Ordinal).Take(DefaultStatements).ToList();
 
-        return (chosen.Select(s => (object)new { ordinal = s.Ordinal, label = s.Label, ms = s.Ms, rows = s.Rows }).ToList(),
+        return (chosen.Select(s => (object)new { ordinal = s.Ordinal, label = s.Label, ms = s.Ms, start_ms = s.StartMs, rows = s.Rows }).ToList(),
             parsed.Count - chosen.Count);
     }
 
@@ -199,7 +207,10 @@ public sealed class DarlingMcpSlowReadTools
             in_flight = r.InFlight,
             wait_ms = r.WaitMs,
             caller = r.Caller,
+            reply_bytes = r.ReplyBytes,
             statement_count = r.StatementCount,
+            connection_opens = r.ConnectionOpens,
+            connection_open_ms = r.ConnectionOpenMs,
             statements_truncated = r.StatementsTruncated,
             statements_omitted = omitted,
             statement_summary = StatementSummary(r.Statements),

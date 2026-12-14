@@ -32,11 +32,7 @@ public static class SchedulerMonitorParser
 {
     public const string EventType = "scheduler_monitor_system_health_ring_buffer_recorded";
 
-    private static readonly XmlReaderSettings ReaderSettings = new()
-    {
-        CheckCharacters = false,
-        DtdProcessing = DtdProcessing.Prohibit,
-    };
+    private static readonly XmlReaderSettings ReaderSettings = SystemHealthXml.CreateReaderSettings();
 
     /// <summary>Parses the event XML. Returns null for null/blank or unparseable XML (never throws).</summary>
     public static SchedulerMonitorCpuRecord? Parse(string? eventXml)

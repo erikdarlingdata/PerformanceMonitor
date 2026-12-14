@@ -135,6 +135,7 @@ internal static class WebReadReach
 
         /* Lists, rankings and unbucketed series. */
         ["get_top_queries_by_cpu"] = List("query_stats"),
+        ["find_hotspots"] = List("tempdb_stats"),
         ["get_cpu_by_database"] = List("query_stats"),
         ["get_query_pileups"] = List("query_snapshots"),
         ["get_top_procedures_by_cpu"] = List("procedure_stats"),
@@ -226,7 +227,13 @@ internal static class WebReadReach
         ["get_fleet_overview"] = List(null),
         ["get_sweep_reports"] = List(null),
         ["get_store_log"] = List(null),
+        ["get_store_job_runs"] = List(null),
+        ["get_store_checkpoints"] = List(null),
+        ["get_store_pass_steps"] = List(null),
+        ["get_store_lock_waits"] = List(null),
+        ["get_store_connections"] = List(null),
         ["get_store_query_history"] = List(null),
+        ["get_store_metrics"] = List(null),
         ["get_slow_reads"] = List(null),
         ["get_read_latency"] = List(null),
         ["get_finops"] = List(null),

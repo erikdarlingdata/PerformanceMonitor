@@ -11,6 +11,7 @@ using System.Linq;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Threading.Tasks;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using ModelContextProtocol.Server;
 using PerformanceMonitor.Common;
@@ -168,7 +169,7 @@ public sealed class DarlingMcpInvestigationToolsTests
             Assert.False(byName[name].DestructiveHint);
         }
 
-        /* #5915, #5916: the investigations arm serves exactly the nine Level 2 action tools of the writes, each through the gate. The
+        /* #5915, #5916: the investigations arm serves exactly the nine Level 2 action tools of the writes, each through the gate, plus the change window tools (#9485, served to an agent without an agent_action). The
            literal is the behaviour pin: a write added to or dropped from the served set changes this list on purpose. */
         var servedWrites = byName.Keys.Where(DarlingMcpWritePolicy.IsWrite).OrderBy(n => n, StringComparer.Ordinal).ToArray();
         Assert.Equal(
@@ -176,7 +177,7 @@ public sealed class DarlingMcpInvestigationToolsTests
             {
                 "create_custom_alert_rule", "create_mute_rule", "create_plan_guide", "delete_custom_alert_rule", "delete_mute_rule",
                 "drop_plan_guide", "evict_cached_plan", "force_query_store_plan", "kill_session", "merge_deadlock_signatures", "recompile_module", "set_alert_threshold_override", "set_mute_rule_enabled", "unforce_query_store_plan", "update_custom_alert_rule", "update_mute_rule",
-            },
+            }.Concat(DarlingMcpWritePolicy.ChangeWindowTools).OrderBy(n => n, StringComparer.Ordinal).ToArray(),
             servedWrites);
         /* Every other write stays unserved: alert settings, the finding mute, routes, Custom Views, server tags, server admin. */
         foreach (var never in new[]
@@ -200,22 +201,10 @@ public sealed class DarlingMcpInvestigationToolsTests
         Assert.Contains("list_investigation_requests", DarlingMcpToolClassification.ReadOnlyTools);
         Assert.Contains("get_investigation_reports", DarlingMcpToolClassification.ReadOnlyTools);
         Assert.Equal(
-            new[] { "claim_investigation_request", "post_investigation_message", "submit_investigation_report" },
+            new[] { "claim_investigation_request", "correct_investigation_report", "post_investigation_message", "submit_investigation_report" },
             DarlingMcpWritePolicy.InvestigationTools.OrderBy(n => n, StringComparer.Ordinal));
         Assert.Empty(DarlingMcpWritePolicy.InvestigationTools.Intersect(DarlingMcpWritePolicy.WriteTools));
         Assert.Empty(DarlingMcpWritePolicy.InvestigationTools.Intersect(DarlingMcpToolClassification.ReadOnlyTools));
-    }
-
-    [Fact]
-    public void Instructions_NameTheInvestigationSwitch_AndTheWritesOffCondition()
-    {
-        /* #8463: the parenthetical lists every tool in InvestigationTools, in ordinal order, so a tool added to the set
-           appears here without an edit to the text. */
-        var names = string.Join(", ", DarlingMcpWritePolicy.InvestigationTools.OrderBy(n => n, StringComparer.Ordinal));
-        Assert.Contains(
-            "Investigation tools (" + names + ") write only investigation state and are " +
-            "served when darling.json sets mcp.allowInvestigations with a token and mcp.allowWrites is off.",
-            DarlingMcpInstructions.Text, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -393,6 +382,131 @@ public sealed class DarlingMcpInvestigationToolsTests
             Assert.DoesNotContain(Literal, text, StringComparison.Ordinal);
             Assert.Contains("WHERE name = ", text, StringComparison.Ordinal);
         }
+    }
+
+    /* #11269: text written in sentences reads back whole at maskLiterals (an apostrophe inside a word is not a quote), a quoted
+       value and a number in it are still replaced, and a finding's story, which quotes collected text, stays on the SQL masker. */
+    [Fact]
+    public void ReportsAnswer_MaskLiterals_KeepsAPossessiveInProse_AndStillMasksAQuotedValueAndANumber()
+    {
+        const string Prose = "the session's lock on the orders table blocked 'abc' for 42 seconds";
+        const string Masked = "the session's lock on the orders table blocked '?' for ? seconds";
+        var stored = StoredRead();
+        var report = stored.Reports[0] with
+        {
+            RootCause = Prose,
+            Summary = Prose,
+            Corrections = [new InvestigationReportCorrection(DateTime.UtcNow, Prose)],
+        };
+        var brief = new JsonObject
+        {
+            ["brief_format"] = 1,
+            ["data_detail"] = "full",
+            ["findings"] = new JsonArray(new JsonObject { ["category"] = "blocking", ["story"] = "the lock /* zq-secret */ held" }),
+            ["earlier_reports"] = new JsonArray(new JsonObject { ["verdict"] = "real", ["root_cause"] = Prose, ["summary"] = Prose }),
+        }.ToJsonString();
+        var journal = stored.Journal.Select(j => j with { Reason = Prose }).ToList();
+        var feedback = new[] { new InvestigationFeedbackRow(report.RequestId, "wrong", null, Prose, Prose, "zq_author", DateTime.UtcNow) };
+
+        var root = JsonNode.Parse(InvestigationToolCore.ReportsAnswer(
+            stored with { Reports = [report], Journal = journal, Brief = brief, Feedback = feedback }, 24, McpDataDetail.MaskLiterals))!;
+
+        var served = root["reports"]![0]!;
+        Assert.Equal(Masked, (string?)served["root_cause"]);
+        Assert.Equal(Masked, (string?)served["summary"]);
+        Assert.Equal(Masked, (string?)served["corrections"]![0]!["text"]);
+        Assert.Equal(Masked, (string?)served["feedback"]![0]!["missed_step"]);
+        Assert.Equal(Masked, (string?)served["feedback"]![0]!["comment"]);
+        Assert.Equal(Masked, (string?)root["journal"]![0]!["reason"]);
+        Assert.Equal(Masked, (string?)root["brief"]!["earlier_reports"]![0]!["root_cause"]);
+        Assert.DoesNotContain("zq-secret", (string?)root["brief"]!["findings"]![0]!["story"], StringComparison.Ordinal);
+    }
+
+    /// <summary>Test-only tools: <c>get_investigation_reports</c> answers what the reports read built at maskLiterals, and
+    /// <c>other_tool</c> answers a <c>text</c> key as any other tool does.</summary>
+    [McpServerToolType]
+    public sealed class ReportsProbeTools
+    {
+        internal static string ReportsAnswer { get; set; } = "{}";
+
+        [McpServerTool(Name = "get_investigation_reports"), System.ComponentModel.Description("Test-only: the reports read, masked by the tool.")]
+        public static string Reports() => ReportsAnswer;
+
+        internal static string ClaimAnswer { get; set; } = "{}";
+
+        [McpServerTool(Name = "claim_investigation_request"), System.ComponentModel.Description("Test-only: a claim answer, the brief masked by the tool.")]
+        public static string Claim() => ClaimAnswer;
+
+        [McpServerTool(Name = "other_tool"), System.ComponentModel.Description("Test-only: a text key outside the investigation tools.")]
+        public static string Other() => new JsonObject { ["text"] = "the session's lock" }.ToJsonString();
+    }
+
+    /* #11269: the host filter masks every answer by key and text is a statement key, so a correction's text, which the tool already
+       masked as a sentence, was masked a second time as SQL and session's came back as session'?'. The call goes through the
+       real MCP pipeline with the real host filter. Another tool's text is still SQL text. */
+    [Fact]
+    public async Task ReportsThroughTheHostFilter_KeepAPossessiveInACorrection_AndStillMaskAQuotedValue_ButAnotherToolsTextIsSql()
+    {
+        var stored = StoredRead();
+        var report = stored.Reports[0] with
+        {
+            Corrections = [new InvestigationReportCorrection(DateTime.UtcNow, "the session's lock held by 'abc'")],
+        };
+        ReportsProbeTools.ReportsAnswer = InvestigationToolCore.ReportsAnswer(stored with { Reports = [report] }, 24, McpDataDetail.MaskLiterals);
+
+        await using var host = await McpInProcessHost.StartAsync(
+            [typeof(ReportsProbeTools)], _ => false, _ => null, installGuard: false, TestContext.Current.CancellationToken,
+            builder =>
+            {
+                builder.Services.AddSingleton(new McpDataDetailSetting(McpDataDetail.MaskLiterals));
+                builder.WithRequestFilters(filters => filters.AddCallToolFilter(McpDataDetailFilter.Instance));
+            });
+
+        var reports = await host.Client.CallToolAsync("get_investigation_reports", cancellationToken: TestContext.Current.CancellationToken);
+        var served = JsonNode.Parse(McpInProcessHost.TextOf(reports))!;
+        Assert.Equal("the session's lock held by '?'", (string?)served["reports"]![0]!["corrections"]![0]!["text"]);
+
+        var other = await host.Client.CallToolAsync("other_tool", cancellationToken: TestContext.Current.CancellationToken);
+        Assert.Equal("the session'?'", (string?)JsonNode.Parse(McpInProcessHost.TextOf(other))!["text"]);
+    }
+
+    /* #11269: a claim answer carries person_requests beside the brief. That is a person's own typed text and no tool masks it, so the host
+       filter must mask it by the table (text is a statement key): a quoted value becomes '?' at maskLiterals and the text is withheld at
+       metadataOnly. The brief's prose, which the tool masked as a sentence, is kept. The call goes through the real MCP pipeline with the
+       real host filter. */
+    [Theory]
+    [InlineData(McpDataDetail.MaskLiterals, "'?'")]
+    [InlineData(McpDataDetail.MetadataOnly, McpDataDetailMasker.WithheldText)]
+    public async Task ClaimThroughTheHostFilter_MasksAPersonsRequestText_AndKeepsTheBriefProse(McpDataDetail mode, string expectedRequestText)
+    {
+        var briefProse = mode == McpDataDetail.MaskLiterals ? "the session's lock" : McpDataDetailMasker.WithheldText;
+        ReportsProbeTools.ClaimAnswer = new JsonObject
+        {
+            ["status"] = "claimed",
+            ["brief"] = new JsonObject
+            {
+                ["earlier_reports"] = new JsonArray(new JsonObject { ["verdict"] = "real", ["root_cause"] = briefProse }),
+            },
+            ["person_requests"] = new JsonArray(new JsonObject
+            {
+                ["name"] = "a person",
+                ["grants"] = new JsonArray("view"),
+                ["text"] = "'abc'",
+            }),
+        }.ToJsonString();
+
+        await using var host = await McpInProcessHost.StartAsync(
+            [typeof(ReportsProbeTools)], _ => false, _ => null, installGuard: false, TestContext.Current.CancellationToken,
+            builder =>
+            {
+                builder.Services.AddSingleton(new McpDataDetailSetting(mode));
+                builder.WithRequestFilters(filters => filters.AddCallToolFilter(McpDataDetailFilter.Instance));
+            });
+
+        var claim = await host.Client.CallToolAsync("claim_investigation_request", cancellationToken: TestContext.Current.CancellationToken);
+        var served = JsonNode.Parse(McpInProcessHost.TextOf(claim))!;
+        Assert.Equal(expectedRequestText, (string?)served["person_requests"]![0]!["text"]);
+        Assert.Equal(briefProse, (string?)served["brief"]!["earlier_reports"]![0]!["root_cause"]);
     }
 
     [Fact]

@@ -55,7 +55,7 @@ VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$
     private static async Task DeleteRowsAsync(NpgsqlConnection connection, CancellationToken ct)
     {
         using var cleanup = new NpgsqlCommand(
-            $"DELETE FROM collect.query_snapshots WHERE server_id = {ServerId}; DELETE FROM collect.servers WHERE server_id = {ServerId};", connection);
+            $"DELETE FROM collect.query_snapshots WHERE server_id = {ServerId}; DELETE FROM collect.collection_log WHERE server_id = {ServerId}; DELETE FROM collect.servers WHERE server_id = {ServerId};", connection);
         await cleanup.ExecuteNonQueryAsync(ct);
     }
 
@@ -200,6 +200,11 @@ VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$
             Assert.Contains(LeftOut, Message(snapshots), StringComparison.Ordinal);
             var one = await DarlingMcpSessionTools.GetActiveQueries(postgres, ServerName, 24, database_name: "NoSuchDb", collection_time: at.ToString("o"), cancellationToken: ct);
             Assert.Contains(LeftOut, Message(one), StringComparison.Ordinal);
+            /* #10250: an empty waits answer means the collector ran, so the store holds one logged run of it (a store with no run answers unavailable). */
+            await DarlingMcpTestData.ExecAsync(connection, ct,
+                @"INSERT INTO collection_log (log_id, server_id, server_name, collector_name, collection_time, duration_ms, status, rows_collected)
+VALUES ($1,$2,$3,'waiting_tasks',$4,12,'SUCCESS',0)",
+                CollectionIdGenerator.Next(), ServerId, ServerName, DarlingMcpTestData.Naive(at));
             var waits = await DarlingMcpSessionTools.GetWaitingTasks(postgres, ServerName, 24, database_name: "NoSuchDb", cancellationToken: ct);
             Assert.Contains(LeftOut, Message(waits), StringComparison.Ordinal);
 

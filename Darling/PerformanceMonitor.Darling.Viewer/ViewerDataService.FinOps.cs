@@ -874,7 +874,9 @@ public sealed class HighImpactQueryRow
     public decimal TotalDurationMs { get; set; }
     public long TotalReads { get; set; }
     public long TotalWrites { get; set; }
-    public decimal PeakMemoryMb { get; set; }
+
+    /// <summary>Null when no stored row carries the grant (#10095): the cell is blank, not 0.</summary>
+    public decimal? PeakMemoryMb { get; set; }
     public decimal CpuShare { get; set; }
     public decimal DurationShare { get; set; }
     public decimal ReadsShare { get; set; }

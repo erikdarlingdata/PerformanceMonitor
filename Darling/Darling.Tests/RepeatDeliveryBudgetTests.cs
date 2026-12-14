@@ -463,6 +463,59 @@ public sealed class RepeatDeliveryBudgetTests
     }
 
     /// <summary>
+    /// #10161: an AG Replica Disconnected send delivered more than two windows ago belongs to an earlier outage.
+    /// Read back from the alert log with no lower bound it made the key a repeat for ever, so a new outage that
+    /// landed inside another server's carrier window was folded, and the fold expired unnamed because an edge
+    /// alert has no next carrier. The new outage has to be a first notice and has to post.
+    /// </summary>
+    [Fact]
+    public async Task AMetricLevelSend_FromAnEarlierEpisode_DoesNotMakeANewOutageARepeat()
+    {
+        const string ag = "AG Replica Disconnected";
+        var budget = new RepeatDeliveryBudget();
+        var earlier = DateTime.UtcNow - TimeSpan.FromHours(21);
+        var recent = DateTime.UtcNow - TimeSpan.FromMinutes(25);
+        var cooldown = new IncidentCooldown("", (serverId, _, _) =>
+            Task.FromResult<DateTime?>(serverId == "other" ? recent : earlier));
+
+        /* Another server's REPEAT carrier for the same metric (its last send is 25 minutes old) went out
+           inside the window, so it holds the carrier slot a first notice does not take. */
+        var other = await cooldown.EvaluateAsync("other", ag, null, Window);
+        budget.Commit(budget.Evaluate(ag, "SRV-OTHER", other, Window, true));
+
+        var decision = await cooldown.EvaluateAsync("primary", ag, null, Window);
+        var verdict = budget.Evaluate(ag, "SRV-PRIMARY", decision, Window, true);
+
+        Assert.True(decision.AnyFirstNotice);
+        Assert.True(verdict.ShouldSend);
+        Assert.Equal(0, verdict.RosterEntryCount);
+    }
+
+    /// <summary>
+    /// #10161: the other half. A send inside two windows is still the same episode's, so a restart (a fresh
+    /// cooldown seeded from the log) must not re-announce it, and the repeat still folds into a carrier that
+    /// went out inside the window.
+    /// </summary>
+    [Fact]
+    public async Task AMetricLevelSend_InsideTheHorizon_StillSeedsARepeat_AcrossARestart()
+    {
+        const string ag = "AG Replica Disconnected";
+        var budget = new RepeatDeliveryBudget();
+        var recent = DateTime.UtcNow - TimeSpan.FromMinutes(25);
+        Func<IncidentCooldown> restart = () =>
+            new IncidentCooldown("", (_, _, _) => Task.FromResult<DateTime?>(recent));
+
+        var other = await restart().EvaluateAsync("other", ag, null, Window);
+        budget.Commit(budget.Evaluate(ag, "SRV-OTHER", other, Window, true));
+
+        var decision = await restart().EvaluateAsync("primary", ag, null, Window);
+
+        Assert.False(decision.AnyFirstNotice);
+        Assert.True(decision.ShouldSend);
+        Assert.False(budget.Evaluate(ag, "SRV-PRIMARY", decision, Window, true).ShouldSend);
+    }
+
+    /// <summary>
     /// Entries quiet for longer than two windows expire, so a metric that stops firing does not carry a
     /// roster of things that ended hours ago. Two windows rather than one for the reason
     /// <c>IncidentCooldown.Evict</c> gives: past one the fingerprint is already re-fire-eligible and re-folds

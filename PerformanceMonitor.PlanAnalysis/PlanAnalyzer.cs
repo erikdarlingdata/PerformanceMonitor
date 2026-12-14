@@ -233,14 +233,16 @@ public static partial class PlanAnalyzer
     /// because without time nothing shows the lookup dominating. An estimated plan has neither, so the
     /// operator's share of the plan's estimated cost grades it with the viewer's own expensive-operator bar
     /// (<see cref="PlanNode.IsExpensive"/>, 25 percent): Warning at or past it, Info below, never Critical,
-    /// because cost is an estimate rather than a measurement. Returns the sentence that states the figure the
+    /// because cost is an estimate rather than a measurement. A lookup whose subtree cost was capped at the
+    /// statement cost (<see cref="PlanNode.CostCapped"/>) has no known share, but its real cost is larger than
+    /// the statement's, so it is Warning too. Returns the sentence that states the figure the
     /// grade rests on, or null for an estimated plan, whose cost percentage is already shown on the operator.
     /// A severity override from the analyzer config is applied afterwards, as for every rule.
     /// </summary>
     internal static (PlanWarningSeverity Severity, string? CostLine) GradeKeyLookup(PlanNode node, PlanStatement stmt)
     {
         if (!node.HasActualStats)
-            return (node.IsExpensive ? PlanWarningSeverity.Warning : PlanWarningSeverity.Info, null);
+            return (node.CostCapped || node.IsExpensive ? PlanWarningSeverity.Warning : PlanWarningSeverity.Info, null);
 
         var stmtMs = stmt.QueryTimeStats?.ElapsedTimeMs ?? 0;
         if (stmtMs > 0)
@@ -1127,7 +1129,7 @@ public static partial class PlanAnalyzer
         // Check RID Lookup first — it's more specific (PhysicalOp) and also has Lookup=true
         if (!cfg.IsRuleDisabled(10) && node.PhysicalOp.StartsWith("RID Lookup", StringComparison.OrdinalIgnoreCase))
         {
-            var message = "RID Lookup: this table is a heap (no clustered index). SQL Server found rows via a nonclustered index but had to follow row identifiers back to unordered heap pages. Heap lookups are more expensive than key lookups because pages are not sorted and may have forwarding pointers. Add a clustered index to the table.";
+            var message = "This table is a heap (no clustered index). SQL Server found rows via a nonclustered index but had to follow row identifiers back to unordered heap pages. Heap lookups are more expensive than key lookups because pages are not sorted and may have forwarding pointers. Add a clustered index to the table.";
             if (!string.IsNullOrEmpty(node.Predicate))
                 message += $" Predicate: {Truncate(node.Predicate, 200)}";
 
@@ -1141,7 +1143,7 @@ public static partial class PlanAnalyzer
         }
         else if (!cfg.IsRuleDisabled(10) && node.Lookup)
         {
-            var lookupMsg = "Key Lookup: SQL Server found rows via a nonclustered index but had to go back to the clustered index for additional columns.";
+            var lookupMsg = "SQL Server found rows via a nonclustered index but had to go back to the clustered index for additional columns.";
 
             // Show what columns the lookup is fetching
             if (!string.IsNullOrEmpty(node.OutputColumns))
@@ -1311,7 +1313,8 @@ public static partial class PlanAnalyzer
             }
             else
             {
-                isSignificant = (!node.HasTableCardinality || node.TableCardinality >= ScanRuleMinRows) && node.CostPercent >= 20;
+                isSignificant = (!node.HasTableCardinality || node.TableCardinality >= ScanRuleMinRows)
+                    && (node.CostCapped || node.CostPercent >= 20);
             }
 
             if (isSignificant)
@@ -1553,8 +1556,8 @@ public static partial class PlanAnalyzer
                 RuleNumber = 17,
                 WarningType = "Many-to-Many Merge Join",
                 Message = node.HasActualStats
-                    ? $"Many-to-many Merge Join: SQL Server created a worktable in TempDB ({CountText.Plural(node.ActualLogicalReads, "logical read")}) because both sides have duplicate values in the join columns."
-                    : "Many-to-many Merge Join: SQL Server will create a worktable in TempDB because both sides have duplicate values in the join columns.",
+                    ? $"SQL Server created a worktable in TempDB ({CountText.Plural(node.ActualLogicalReads, "logical read")}) because both sides have duplicate values in the join columns."
+                    : "SQL Server will create a worktable in TempDB because both sides have duplicate values in the join columns.",
                 Severity = PlanWarningSeverity.Warning
             });
         }
@@ -1576,7 +1579,7 @@ public static partial class PlanAnalyzer
             {
                 RuleNumber = 23,
                 WarningType = "Table-Valued Function",
-                Message = $"Table-valued function: {funcName}. Multi-statement TVFs have no statistics: SQL Server guesses 1 row (before SQL Server 2014) or 100 rows (SQL Server 2014 and later) regardless of actual size, unless interleaved execution (SQL Server 2017 and later) runs the function first and uses its real row count. Rewrite as an inline table-valued function if possible, or dump the function results into a #temp table and join to that instead.",
+                Message = $"{funcName}. Multi-statement TVFs have no statistics: SQL Server guesses 1 row (before SQL Server 2014) or 100 rows (SQL Server 2014 and later) regardless of actual size, unless interleaved execution (SQL Server 2017 and later) runs the function first and uses its real row count. Rewrite as an inline table-valued function if possible, or dump the function results into a #temp table and join to that instead.",
                 Severity = PlanWarningSeverity.Warning
             });
         }
@@ -1728,6 +1731,8 @@ public static partial class PlanAnalyzer
             }
         }
 
+        Rule41_NestedLoopsInnerExecutions(node, cfg);
+
         // #4534: an operator warning's origin is the operator it is hanging off, so it is stamped
         // here rather than at each of the many sites above that add one. A rule you have to
         // remember at every construction site eventually gets forgotten, and the UI would quietly
@@ -1740,6 +1745,77 @@ public static partial class PlanAnalyzer
                 warning.OriginNodeIds.Add(node.NodeId);
         }
     }
+
+    // Rule 41 (rule 40 is the skipped-checks note): the inner input of a Nested Loops runs once per
+    // outer row, so its estimated executions should be about the outer input's EstimateRows times
+    // the join's own executions. The join's executions, not the outer input's: a Constant Scan or
+    // Compute Scalar under a repeated loop carries 0 rebinds, so its own count is 1 while the join
+    // runs many times. A ratio well away from 1 means the optimizer costed the inner side for a
+    // different number of rows than the outer side hands it. Same predicate as the claude-plugins
+    // sqlserver-query-plans nested_loops_inner_checks and PerformanceStudio's rule 40. An Adaptive
+    // Join has another PhysicalOp and is not checked. Constant Scan and Merge Interval are skipped
+    // on either side: a Constant Scan is a list of values, and a Merge Interval's EstimateRows is not
+    // the row count that drives the seek beneath it, which gave ratios in the millions. Estimates
+    // only, so it fires on estimated and actual plans alike. Info, and no benefit figure: nothing
+    // here measures a cost.
+    private const double Rule41MinRatio = 0.67;
+    private const double Rule41MaxRatio = 1.5;
+    private const string Rule41Explanation = "A ratio far from 1 means the optimizer costed the inner side for a different number of executions than the outer side feeds it.";
+
+    /// <summary>The <see cref="PlanWarning.WarningType"/> of the Nested Loops inner executions check (rule 41).</summary>
+    public const string NestedLoopsInnerExecutionsWarningType = "Nested Loops Inner Executions";
+
+    private static void Rule41_NestedLoopsInnerExecutions(PlanNode node, AnalyzerConfig cfg)
+    {
+        if (cfg.IsRuleDisabled(41) || node.PhysicalOp != "Nested Loops" || node.Children.Count < 2)
+            return;
+
+        var outer = node.Children[0];
+        var inner = node.Children[1];
+        if (IsRule41SkippedOperator(outer) || IsRule41SkippedOperator(inner))
+            return;
+
+        var joinExecutions = RowEstimateHelper.GetEstimatedExecutions(node);
+        var expectedInnerExecutions = outer.EstimateRows * joinExecutions;
+        if (expectedInnerExecutions < 1)
+            return;
+
+        var innerExecutions = RowEstimateHelper.GetEstimatedExecutions(inner);
+        var ratio = innerExecutions / expectedInnerExecutions;
+        if (ratio >= Rule41MinRatio && ratio <= Rule41MaxRatio)
+            return;
+
+        var culture = CultureInfo.InvariantCulture;
+        var innerText = MetricFormatter.FormatEstimatedExecutions(innerExecutions, culture);
+        var joinText = MetricFormatter.FormatEstimatedExecutions(joinExecutions, culture);
+        node.Warnings.Add(new PlanWarning
+        {
+            RuleNumber = 41,
+            WarningType = NestedLoopsInnerExecutionsWarningType,
+            Message = string.Create(culture,
+                $"Inner node {inner.NodeId} ({inner.PhysicalOp}) is estimated at {innerText} {ExecutionsWord(innerText)}, but outer node {outer.NodeId} ({outer.PhysicalOp}) is estimated to hand it {MetricFormatter.FormatEstimatedRows(expectedInnerExecutions, culture)} rows ({MetricFormatter.FormatEstimatedRows(outer.EstimateRows, culture)} rows × {joinText} join {ExecutionsWord(joinText)}): ratio {FormatRule41Ratio(ratio, culture)}. ")
+                + Rule41Explanation,
+            Severity = PlanWarningSeverity.Info
+        });
+    }
+
+    // "1 executions" reads wrong: the singular goes with a count that prints as "1".
+    private static string ExecutionsWord(string formattedCount) =>
+        formattedCount == "1" ? "execution" : "executions";
+
+    // N2 turns a ratio of 0.001 into "0.00", which reads as zero. Below 0.01 print two
+    // significant digits instead, so 0.001 reads "0.001" and 0.00012 reads "0.00012".
+    private static string FormatRule41Ratio(double ratio, CultureInfo culture)
+    {
+        if (ratio <= 0 || ratio >= 0.01)
+            return ratio.ToString("N2", culture);
+
+        var decimals = Math.Min(15, (int)Math.Ceiling(-Math.Log10(ratio)) + 1);
+        return ratio.ToString("0." + new string('#', decimals), culture);
+    }
+
+    private static bool IsRule41SkippedOperator(PlanNode node) =>
+        node.PhysicalOp is "Constant Scan" or "Merge Interval";
 
     /// <summary>
     /// True for parallelism exchange operators (Gather/Distribute/Repartition Streams), whose
@@ -2235,9 +2311,13 @@ public static partial class PlanAnalyzer
 
     /// <summary>
     /// Per-thread self-time calculation for parallel row mode operators.
-    /// For each worker thread: self = parent[t] - sum(effective children[t]),
-    /// less the slowest producer thread below any exchange among the children,
-    /// which comes off every thread alike (#7979).
+    /// For each worker thread: self = parent[t] - sum(effective children[t]).
+    /// An exchange child comes off by its own consumer-side elapsed on the same
+    /// thread, because its counters carry the parent's thread numbers and already
+    /// include the wait on the branch below (#11605). A parent with a spill
+    /// warning is the exception: its tempdb time lands in the exchange's own
+    /// elapsed, so the slowest producer thread below the exchange comes off every
+    /// thread alike instead (#7979).
     /// Returns max across worker threads. Thread 0 (the coordinator) is excluded
     /// from the parent side by WorkThreads, and the child side looks through
     /// batch subtrees and pass-throughs the same way the serial path does.
@@ -2253,13 +2333,14 @@ public static partial class PlanAnalyzer
         // time that comes off every thread alike (the slowest producer below an exchange)
         var childSumByThread = new Dictionary<int, long>();
         var everyThreadMs = 0L;
+        var spilled = HasOwnSpill(node);
         foreach (var child in node.Children)
         {
             // An exchange's own children run on the other side of it, on other threads
             if (node.PhysicalOp == "Parallelism")
                 everyThreadMs += SlowestThreadElapsedMs(child);
             else
-                AddEffectiveChildElapsedByThread(child, childSumByThread, ref everyThreadMs);
+                AddEffectiveChildElapsedByThread(child, childSumByThread, ref everyThreadMs, spilled);
         }
 
         // Self-time per thread = parent - children, take max across worker threads
@@ -2275,15 +2356,30 @@ public static partial class PlanAnalyzer
     }
 
     /// <summary>
+    /// True when the operator itself reports a spill to tempdb: a Sort, Hash or
+    /// standalone spill-to-tempdb warning, an exchange spill, or the SpillOccurred
+    /// flag. Decides whether an exchange child's own elapsed can be subtracted
+    /// (#11605).
+    /// </summary>
+    private static bool HasOwnSpill(PlanNode node)
+    {
+        return node.SpillOccurredDetail
+            || node.Warnings.Any(w => w.SpillDetails != null
+                || w.WarningType is "Spill to TempDb" or "Spill Occurred");
+    }
+
+    /// <summary>
     /// The longest any one worker thread spent in a subtree that runs on the
     /// producer side of an exchange, by the same look-through rules as
-    /// <see cref="AddEffectiveChildElapsedByThread"/>.
+    /// <see cref="AddEffectiveChildElapsedByThread"/>. Anything below that
+    /// exchange still takes the slowest-thread rule, so it is reached as a
+    /// spilling parent would reach it.
     /// </summary>
     private static long SlowestThreadElapsedMs(PlanNode node)
     {
         var byThread = new Dictionary<int, long>();
         var everyThreadMs = 0L;
-        AddEffectiveChildElapsedByThread(node, byThread, ref everyThreadMs);
+        AddEffectiveChildElapsedByThread(node, byThread, ref everyThreadMs, parentSpilled: true);
         return (byThread.Count > 0 ? byThread.Values.Max() : 0) + everyThreadMs;
     }
 
@@ -2332,11 +2428,20 @@ public static partial class PlanAnalyzer
     /// </summary>
     private static void AddEffectiveChildCpuByThread(PlanNode child, Dictionary<int, long> acc)
     {
-        // Exchange operators have unreliable times — look through to their child
-        if (child.PhysicalOp == "Parallelism" && child.Children.Count > 0)
+        // An exchange's own per-thread CPU is its consumer side, under the parent's
+        // thread numbers, and a row-mode parent's counter includes it. The branch
+        // below runs on other workers whose threads are numbered from 1 again, so
+        // pairing it by number took another thread's CPU off the parent and left the
+        // exchange's own on it (#11605). CPU never accumulates while a thread waits,
+        // so a spilling parent needs no exception. An exchange with no per-thread
+        // counters subtracts nothing.
+        if (child.PhysicalOp == "Parallelism")
         {
-            var dominant = child.Children.OrderByDescending(c => c.ActualCPUMs).First();
-            AddEffectiveChildCpuByThread(dominant, acc);
+            foreach (var ts in WorkThreads(child))
+            {
+                acc.TryGetValue(ts.ThreadId, out var existing);
+                acc[ts.ThreadId] = existing + ts.ActualCPUMs;
+            }
             return;
         }
 
@@ -2416,30 +2521,49 @@ public static partial class PlanAnalyzer
     /// Together these can crown a row-mode operator above a batch subtree as
     /// the hottest operator in its plan, with the subtree's time double-counted.
     ///
-    /// An exchange child adds to <paramref name="everyThreadMs"/> instead of
-    /// <paramref name="acc"/>: what is below it ran on other threads (#7979).
+    /// An exchange child is subtracted by its own per-thread elapsed on the same
+    /// thread (#11605). When the parent spilled
+    /// (<paramref name="parentSpilled"/>) it adds to <paramref name="everyThreadMs"/>
+    /// instead: what is below it ran on other threads (#7979).
     /// </summary>
-    private static void AddEffectiveChildElapsedByThread(PlanNode child, Dictionary<int, long> acc, ref long everyThreadMs)
+    private static void AddEffectiveChildElapsedByThread(PlanNode child, Dictionary<int, long> acc, ref long everyThreadMs, bool parentSpilled)
     {
         // An exchange moves rows between threads, so thread t above it is not doing
-        // thread t's work below it. Pairing them by number gave a Sort over a branch
-        // that ran on one producer thread the whole branch's time on every other
-        // thread (#7979). Every consumer thread waits on all the producers, and none
-        // finishes before the slowest does, so the slowest producer thread comes off
-        // every thread above: the per-thread form of the serial path's max child.
-        // The exchange's own time is not used. It soaks up time a spilling parent
-        // spends (sql.kiwi/2021/03), and subtracting it would hand that time to the
-        // exchange instead of the parent.
-        if (child.PhysicalOp == "Parallelism" && child.Children.Count > 0)
+        // thread t's work below it, and pairing them by number gave a Sort over a
+        // branch that ran on one producer thread the whole branch's time on every
+        // other thread (#7979). The exchange's own counters are its consumer side
+        // under the parent's thread numbers and already include the wait on the
+        // branch below, so they come off the same thread and nothing below does
+        // (#11605). An exchange with no per-thread counters subtracts nothing.
+        // A spilling parent keeps the older rule: its tempdb time soaks into the
+        // exchange's own elapsed (sql.kiwi/2021/03), and subtracting that would
+        // hand the spill to the exchange. Every consumer thread waits on all the
+        // producers and none finishes before the slowest does, so the slowest
+        // producer thread comes off every thread above: the per-thread form of the
+        // serial path's max child.
+        if (child.PhysicalOp == "Parallelism")
         {
-            everyThreadMs += child.Children.Max(SlowestThreadElapsedMs);
-            return;
+            if (parentSpilled && child.Children.Count > 0)
+            {
+                everyThreadMs += child.Children.Max(SlowestThreadElapsedMs);
+                return;
+            }
+
+            if (!parentSpilled)
+            {
+                foreach (var ts in WorkThreads(child))
+                {
+                    acc.TryGetValue(ts.ThreadId, out var existing);
+                    acc[ts.ThreadId] = existing + ts.ActualElapsedMs;
+                }
+                return;
+            }
         }
 
         var mode = child.ActualExecutionMode ?? child.ExecutionMode;
         if (mode == "Batch" && child.HasActualStats)
         {
-            AddBatchSubtreeElapsedByThread(child, acc, ref everyThreadMs);
+            AddBatchSubtreeElapsedByThread(child, acc, ref everyThreadMs, parentSpilled);
             return;
         }
 
@@ -2456,14 +2580,14 @@ public static partial class PlanAnalyzer
         // No runtime stats (e.g. a Compute Scalar pass-through): look through
         // to the descendants that have them.
         foreach (var grandchild in child.Children)
-            AddEffectiveChildElapsedByThread(grandchild, acc, ref everyThreadMs);
+            AddEffectiveChildElapsedByThread(grandchild, acc, ref everyThreadMs, parentSpilled);
     }
 
     /// <summary>
     /// Per-thread sum across a contiguous batch-mode zone, stopping at exchanges.
     /// Batch operators pipeline, so their times add rather than nest.
     /// </summary>
-    private static void AddBatchSubtreeElapsedByThread(PlanNode node, Dictionary<int, long> acc, ref long everyThreadMs)
+    private static void AddBatchSubtreeElapsedByThread(PlanNode node, Dictionary<int, long> acc, ref long everyThreadMs, bool parentSpilled)
     {
         foreach (var ts in WorkThreads(node))
         {
@@ -2477,9 +2601,9 @@ public static partial class PlanAnalyzer
 
             var childMode = child.ActualExecutionMode ?? child.ExecutionMode;
             if (childMode == "Batch" && child.HasActualStats)
-                AddBatchSubtreeElapsedByThread(child, acc, ref everyThreadMs);
+                AddBatchSubtreeElapsedByThread(child, acc, ref everyThreadMs, parentSpilled);
             else
-                AddEffectiveChildElapsedByThread(child, acc, ref everyThreadMs);
+                AddEffectiveChildElapsedByThread(child, acc, ref everyThreadMs, parentSpilled);
         }
     }
 
@@ -2932,7 +3056,9 @@ public static partial class PlanAnalyzer
         if (stmt.StatementSubTreeCost > 0 && node.EstimatedTotalSubtreeCost > 0)
         {
             costPct = node.EstimatedTotalSubtreeCost / stmt.StatementSubTreeCost * 100;
-            if (costPct >= 50)
+            if (node.CostCapped)
+                parts.Add("This scan's subtree cost is capped at the statement cost, so its real share of the plan is unknown and larger.");
+            else if (costPct >= 50)
                 parts.Add(string.Create(CultureInfo.InvariantCulture, $"This scan is {costPct:N0}% of the plan cost."));
         }
 

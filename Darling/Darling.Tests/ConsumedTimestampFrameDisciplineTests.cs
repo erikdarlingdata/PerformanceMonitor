@@ -7,6 +7,7 @@
  */
 
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
@@ -127,7 +128,15 @@ public sealed class ConsumedTimestampFrameDisciplineTests
         ("sys.dm_db_index_usage_stats",
             ["last_user_seek", "last_user_scan", "last_user_lookup", "last_user_update"],
             ClockFrame.ServerLocal, "a DMV shipped verbatim"),
+        ("dbo.ExecutionLog3", ["TimeStart", "TimeEnd"], ClockFrame.ServerLocal,
+            "the report server writes its execution log in the report server's local clock, shipped verbatim; #1119"),
         ("sys.dm_os_sys_info", ["sqlserver_start_time"], ClockFrame.ServerLocal, "a DMV shipped verbatim"),
+        ("sys.dm_resource_governor_workload_groups", ["statistics_start_time"], ClockFrame.ServerLocal,
+            "a DMV shipped verbatim (#10539, resource_governor_stats)"),
+        ("sys.dm_resource_governor_resource_pools", ["statistics_start_time"], ClockFrame.ServerLocal,
+            "a DMV shipped verbatim (#10539, resource_governor_stats.pool_statistics_start_time)"),
+        ("sys.objects", ["create_date", "modify_date"], ClockFrame.ServerLocal,
+            "a catalog view shipped verbatim: sys.objects stamps the server's local clock (#8784, object_inventory)"),
         ("sys.dm_exec_query_stats", ["creation_time", "last_execution_time"], ClockFrame.ServerLocal,
             "QueryStatsCollector states it outright: \"creation_time is in the monitored server's local time "
             + "while collection times are UTC\"; #2991/#2992"),
@@ -206,6 +215,9 @@ public sealed class ConsumedTimestampFrameDisciplineTests
         ("database_protection", "create_date", ClockFrame.Utc,
             "PerformanceMonitor.Collectors/DatabaseProtectionCollector.cs", "@offset_minutes",
             "msdb and sys.databases stamp the server's local clock; the collector's SQL adds the offset in force (DATEDIFF of GETDATE and GETUTCDATE) before storing, and Azure SQL Database already reports UTC; #6873"),
+        ("database_protection", "errorlog_checkdb_time", ClockFrame.Utc,
+            "PerformanceMonitor.Collectors/DatabaseProtectionCollector.cs", "line_time_utc",
+            "produced in C# (not in the collector's main SQL) from the supplemental query's line_time_utc, which adds @offset_minutes to the error log's local LogDate before the row is built; #8865"),
         ("database_protection", "last_good_checkdb_time", ClockFrame.Utc,
             "PerformanceMonitor.Collectors/DatabaseProtectionCollector.cs", "@offset_minutes",
             "msdb and sys.databases stamp the server's local clock; the collector's SQL adds the offset in force (DATEDIFF of GETDATE and GETUTCDATE) before storing, and Azure SQL Database already reports UTC; #6873"),
@@ -219,6 +231,9 @@ public sealed class ConsumedTimestampFrameDisciplineTests
             "PerformanceMonitor.Collectors/DmvBlockingSnapshotCollector.cs", "context.CollectionTime",
             "stamped by the host from the collection cycle's own clock, which is naive UTC — so on a "
             + "DMV-fallback row this UTC column sits beside two server-local *_last_tran_started ones"),
+        ("tempdb_stats", "holder_begin_time", ClockFrame.Utc,
+            "PerformanceMonitor.Collectors/TempDbStatsCollector.cs", "DATEDIFF(SECOND, GETDATE(), GETUTCDATE())",
+            "sys.dm_tran_database_transactions stamps the server's local clock; the collector's SQL moves it to UTC with the offset in force before storing, so the store holds one clock; #8881"),
         ("query_store_stats", "first_execution_time", ClockFrame.Utc,
             "PerformanceMonitor.Collectors/QueryStoreCollector.cs", ").UtcDateTime",
             "Query Store returns datetimeoffset; the reader normalises through DateTimeOffset.UtcDateTime "
@@ -474,7 +489,7 @@ public sealed class ConsumedTimestampFrameDisciplineTests
     /// yields no marker at all or yields two that disagree. Null is an UNKNOWN and never a UTC.</summary>
     private static ClockFrame? ClassifyFromTsql(string collector, string column)
     {
-        var sql = WithoutComments(File.ReadAllText(CollectorSourcePath(collector)));
+        var sql = StrippedSourceText(CollectorSourcePath(collector));
         var aliases = AliasMap(sql);
         var frames = new HashSet<ClockFrame>();
 
@@ -488,7 +503,16 @@ public sealed class ConsumedTimestampFrameDisciplineTests
 
     /// <summary>The whole SqlServer arm's frame register: the T-SQL verdict where there is one, the declared
     /// evidence where there is not.</summary>
-    private static Dictionary<(string Table, string Column), ClockFrame> FrameRegister()
+    private static Dictionary<(string Table, string Column), ClockFrame> FrameRegister() => s_frameRegister.Value;
+
+    /* #10700: the register, the by-column index, the ambiguous names and the renamed projections are pure
+       functions of source files that do not change during a run. They were recomputed per call, and
+       ResolveTables calls three of them per emission site per field, so each rebuild re-read and
+       re-stripped every collector file. They are built once per process and only read afterwards. */
+    private static readonly Lazy<Dictionary<(string Table, string Column), ClockFrame>> s_frameRegister =
+        new(BuildFrameRegister);
+
+    private static Dictionary<(string Table, string Column), ClockFrame> BuildFrameRegister()
     {
         var register = new Dictionary<(string, string), ClockFrame>();
 
@@ -554,14 +578,18 @@ public sealed class ConsumedTimestampFrameDisciplineTests
             var path = RepoPath(evidenceFile);
 
             Assert.True(File.Exists(path), $"{table}.{column}: {evidenceFile} is gone — update this deliberately");
-            Assert.Contains(evidence, File.ReadAllText(path), StringComparison.Ordinal);
+            Assert.Contains(evidence, SourceText(path), StringComparison.Ordinal);
             Assert.False(string.IsNullOrWhiteSpace(why), $"{table}.{column}: a declaration with no reasoning");
         }
     }
 
     /* ═══════════════════════ 3. whether a NAME may stand in for its column ═══════════════════════ */
 
-    private static HashSet<string> FrameAmbiguousNames()
+    private static HashSet<string> FrameAmbiguousNames() => s_frameAmbiguousNames.Value;
+
+    private static readonly Lazy<HashSet<string>> s_frameAmbiguousNames = new(BuildFrameAmbiguousNames);
+
+    private static HashSet<string> BuildFrameAmbiguousNames()
     {
         var byName = new Dictionary<string, HashSet<ClockFrame>>(StringComparer.Ordinal);
 
@@ -578,7 +606,11 @@ public sealed class ConsumedTimestampFrameDisciplineTests
         return byName.Where(kv => kv.Value.Count > 1).Select(kv => kv.Key).ToHashSet(StringComparer.Ordinal);
     }
 
-    private static Dictionary<string, HashSet<string>> TablesByColumn()
+    private static Dictionary<string, HashSet<string>> TablesByColumn() => s_tablesByColumn.Value;
+
+    private static readonly Lazy<Dictionary<string, HashSet<string>>> s_tablesByColumn = new(BuildTablesByColumn);
+
+    private static Dictionary<string, HashSet<string>> BuildTablesByColumn()
     {
         var byName = new Dictionary<string, HashSet<string>>(StringComparer.Ordinal);
 
@@ -600,22 +632,59 @@ public sealed class ConsumedTimestampFrameDisciplineTests
     /// <summary>A payload field stamped by <c>ToString("o")</c>. On a <c>DateTimeKind.Unspecified</c> value
     /// that renders NO offset suffix, so a server-local and a naive-UTC field serialise identically and the
     /// payload carries no in-band signal a caller could key on. Lite's blocking and version store tools stamp
-    /// through a file-local <c>UtcOrNull(r.X)</c> (#4793), whose body holds the <c>ToString("o")</c>, so a call
+    /// through a file-local <c>UtcOrNull(r.X)</c> (#4793), whose body holds the stamp (<c>McpHelpers.FormatUtcInstant</c> since #11469), so a call
     /// to it counts as the stamp too.</summary>
     private static Regex McpPayloadEmission(string field) =>
-        new(@"(?<![\w.])" + Regex.Escape(field) + @"\s*=[^;,\r\n]*?(?:ToString\(""o""\)|\bUtcOrNull\()");
+        s_mcpPayloadEmissions.GetOrAdd(field, static f =>
+            new(@"(?<![\w.])" + Regex.Escape(f) + @"\s*=[^;,\r\n]*?(?:ToString\(""o""\)|\bUtcOrNull\()"));
+
+    private static readonly ConcurrentDictionary<string, Regex> s_mcpPayloadEmissions = new(StringComparer.Ordinal);
 
     /// <summary>A renderer call on a column's property, taken off the enclosing row OR off a receiver:
     /// three real sites pass the property off a lambda parameter (<c>ForDisplay(d.SampleTime)</c>), and a
     /// receiver-less pattern cannot see them at all — found-and-declined beats invisible.</summary>
     private static Regex RenderCall(string renderer, string column) =>
-        new(@"\b" + Regex.Escape(renderer) + @"\s*\(\s*(?:[A-Za-z_]\w*\.)?" + Regex.Escape(Pascal(column)) + @"\b");
+        s_renderCalls.GetOrAdd((renderer, column), static key =>
+            new(@"\b" + Regex.Escape(key.Renderer) + @"\s*\(\s*(?:[A-Za-z_]\w*\.)?" + Regex.Escape(Pascal(key.Column)) + @"\b"));
 
-    /// <summary>A SQL projection alias. No trailing comma required: an alias that is the LAST column before
-    /// <c>FROM</c> carries a frame exactly like any other, and requiring the comma would drop it from a
-    /// census that calls itself closed.</summary>
-    private static readonly Regex ProjectionAlias =
-        new(@"([^\r\n]*?)\s+AS\s+([a-z][a-z0-9_]*)(?![\w])", RegexOptions.IgnoreCase);
+    private static readonly ConcurrentDictionary<(string Renderer, string Column), Regex> s_renderCalls = new();
+
+    /// <summary>The <c>AS alias</c> tail of a SQL projection alias. No trailing comma required: an alias that is
+    /// the LAST column before <c>FROM</c> carries a frame exactly like any other, and requiring the comma would
+    /// drop it from a census that calls itself closed.</summary>
+    private static readonly Regex ProjectionAliasTail =
+        new(@"\s+AS\s+([a-z][a-z0-9_]*)(?![\w])", RegexOptions.IgnoreCase);
+
+    /// <summary>
+    /// The projection aliases in <paramref name="text"/>, as (text before the AS on its line, alias) pairs. They
+    /// are what the retired pattern <c>([^\r\n]*?)\s+AS\s+([a-z][a-z0-9_]*)(?![\w])</c> matched, found without
+    /// its quadratic cost (#10700). That pattern's lazy head scans to the
+    /// end of the line from every start position that fails, which over the one-line MCP tool descriptions took
+    /// about 40 s of this class's 166 s. A match is the first <c>\s+AS\s+alias</c> at or after the previous
+    /// match's end, and its head begins at that match's line start or the previous match's end, whichever is
+    /// later, because the head cannot cross a line break. The leftmost such tail is the leftmost match.
+    /// </summary>
+    private static IEnumerable<(string Head, string Alias)> ProjectionAliasesOf(string text)
+    {
+        var position = 0;
+
+        while (position < text.Length)
+        {
+            var tail = ProjectionAliasTail.Match(text, position);
+
+            if (!tail.Success)
+            {
+                yield break;
+            }
+
+            var lineStart = tail.Index == 0 ? 0 : text.LastIndexOfAny(['\r', '\n'], tail.Index - 1) + 1;
+            var headStart = Math.Max(position, lineStart);
+
+            yield return (text[headStart..tail.Index], tail.Groups[1].Value);
+
+            position = tail.Index + tail.Length;
+        }
+    }
 
     /// <summary>The two WPF renderers that ADD the collected offset — i.e. that take naive UTC — and the
     /// one that renders raw, i.e. that takes the server's own clock. <c>FormatServerTime</c> is Lite's
@@ -771,22 +840,18 @@ public sealed class ConsumedTimestampFrameDisciplineTests
             "last_user_access", "index_object_stats", 1,
             "get_index_usage, and the only offending payload with NO UTC field beside it, so nothing in the "
             + "object contradicted the wrong reading; de-skewed at the read by #3206"),
-        (SiteLabel.DeSkewedAtRead, "Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpPvsTools.cs",
-            "aborted_version_cleaner_start_time", "pvs_stats", 1, "get_pvs_stats; as_of in the same object is UTC; de-skewed at the read by #3206"),
-        (SiteLabel.DeSkewedAtRead, "Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpPvsTools.cs",
-            "aborted_version_cleaner_end_time", "pvs_stats", 1, "get_pvs_stats; de-skewed at the read by #3206"),
-        (SiteLabel.DeSkewedAtRead, "Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpPvsTools.cs",
-            "offrow_version_cleaner_start_time", "pvs_stats", 1,
-            "get_pvs_stats; the tool's own description says a start without an end means mid-run, so the "
-            + "phantom staleness lands on the question it exists to answer; de-skewed at the read by #3206"),
-        (SiteLabel.DeSkewedAtRead, "Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpPvsTools.cs",
-            "offrow_version_cleaner_end_time", "pvs_stats", 1, "get_pvs_stats; de-skewed at the read by #3206"),
+        /* #11469: Darling's get_pvs_stats cleaner times print through McpHelpers.FormatUtcInstant off the *Utc
+           properties the reader already converted, so no ToString("o") emission is left here to inventory. Lite's
+           four stay below: they still reach the payload through UtcOrNull. */
         (SiteLabel.DeSkewedAtRead, "Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpDataTools.cs",
-            "creation_time", "query_stats", 1,
-            "get_top_queries_by_cpu detail=full; converted per row through the server's clock at the read (DarlingDataReader.ReadTopQueryDetail)"),
-        (SiteLabel.DeSkewedAtRead, "Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpDataTools.cs",
-            "cached_time", "procedure_stats", 1,
-            "get_top_procedures_by_cpu detail=full; converted per row through the server's clock at the read (DarlingDataReader.ReadTopProcedureDetail)"),
+            "sqlserver_start_time", "index_object_stats+server_properties", 1,
+            "get_server_properties (#11197); converted through the snapshot's own zone, else offset, in ServerPropertiesPayload, and null when the row has neither"),
+        (SiteLabel.DeSkewedAtRead, "Lite/Mcp/McpServerInfoTools.cs",
+            "sqlserver_start_time", "index_object_stats+server_properties", 1,
+            "Lite get_server_properties (#11197); converted through the snapshot's own zone, else offset, in ServerPropertiesPayload, and null when the row has neither"),
+        (SiteLabel.DeSkewedAtRead, "Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpSessionTools.cs",
+            "tran_start_time", "query_snapshots", 1,
+            "get_active_queries (#10350); converted per row through the server's clock at the read (DarlingSessionReader)"),
         (SiteLabel.DeSkewedAtRead, "Lite/Mcp/McpBlockingTools.cs",
             "blocked_last_tran_started", "blocked_process_reports+dmv_blocking_snapshots", 1, "Lite get_blocking; de-skewed at the read by #3206"),
         (SiteLabel.DeSkewedAtRead, "Lite/Mcp/McpBlockingTools.cs",
@@ -820,6 +885,8 @@ public sealed class ConsumedTimestampFrameDisciplineTests
             "Lite get_pvs_stats; de-skewed at the read by #3206"),
         (SiteLabel.DeSkewedAtRead, "Lite/Mcp/McpPvsTools.cs", "offrow_version_cleaner_end_time", "pvs_stats", 1,
             "Lite get_pvs_stats; de-skewed at the read by #3206"),
+        (SiteLabel.DeSkewedAtRead, "Lite/Mcp/McpSessionTools.cs", "tran_start_time", "query_snapshots", 1,
+            "Lite get_active_queries (#10350); de-skewed at the read through the server's clock"),
 
         /* ── MCP payloads that are CORRECT because the read converts first (#3202, #1262) ── */
         (SiteLabel.DeSkewedAtRead, "Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpDefaultTraceTools.cs",
@@ -937,7 +1004,15 @@ public sealed class ConsumedTimestampFrameDisciplineTests
     private static string Join(IEnumerable<string> tables) =>
         string.Join("+", tables.OrderBy(t => t, StringComparer.Ordinal));
 
-    private static HashSet<string> ReadableRelations(string path, string text)
+    private static HashSet<string> ReadableRelations(string path, string text) =>
+        s_readableRelations.GetOrAdd(path, _ => BuildReadableRelations(path, text));
+
+    /* #10700: a file's readable relations are asked for once per emission site. The text is the file's own, so
+       the answer is the same every time. */
+    private static readonly ConcurrentDictionary<string, HashSet<string>> s_readableRelations =
+        new(StringComparer.Ordinal);
+
+    private static HashSet<string> BuildReadableRelations(string path, string text)
     {
         var relations = SqlRelation.Matches(text).Select(m => m.Groups[1].Value).ToHashSet(StringComparer.Ordinal);
         relations.UnionWith(s_storedEventCopiesReads.Value
@@ -953,7 +1028,7 @@ public sealed class ConsumedTimestampFrameDisciplineTests
 
             if (File.Exists(sibling))
             {
-                relations.UnionWith(SqlRelation.Matches(File.ReadAllText(sibling)).Select(m => m.Groups[1].Value));
+                relations.UnionWith(SqlRelation.Matches(SourceText(sibling)).Select(m => m.Groups[1].Value));
             }
         }
 
@@ -988,7 +1063,7 @@ public sealed class ConsumedTimestampFrameDisciplineTests
        at cb208f6a4: 130 MCP source files across both SKUs, 131 ToString("o") sites over 27 files in
        Darling's Mcp/ alone, and 459 production .cs files across the Darling viewer and Lite. */
     private const int MinimumMcpFiles = 100;
-    private const int MinimumMcpEmissionSites = 110;
+    private const int MinimumMcpEmissionSites = 80; /* #11469: reads that print a UTC instant moved to McpHelpers.FormatUtcInstant, so fewer ToString("o") sites remain (96 after that move). */
     private const int MinimumRenderFiles = 380;
 
     /* The render sites the scan JUDGES - resolved to one frame and compared against their renderer.
@@ -1050,7 +1125,7 @@ public sealed class ConsumedTimestampFrameDisciplineTests
 
         foreach (var path in files.Where(p => Relative(p).StartsWith("Darling/", StringComparison.Ordinal)))
         {
-            var count = Regex.Matches(File.ReadAllText(path), @"ToString\(""o""\)").Count;
+            var count = Regex.Matches(SourceText(path), @"ToString\(""o""\)").Count;
             emissions += count;
 
             if (count > 0)
@@ -1061,7 +1136,7 @@ public sealed class ConsumedTimestampFrameDisciplineTests
 
         Assert.True(files.Length >= MinimumMcpFiles, $"only {files.Length} MCP files scanned — check the globs");
         Assert.True(emissions >= MinimumMcpEmissionSites, $"only {emissions} ToString(\"o\") sites in Darling's Mcp/");
-        Assert.True(darlingEmissionFiles.Count >= 25, $"only {darlingEmissionFiles.Count} Darling Mcp/ files emit one");
+        Assert.True(darlingEmissionFiles.Count >= 20, $"only {darlingEmissionFiles.Count} Darling Mcp/ files emit one");
 
         var register = FrameRegister();
         var found = new Dictionary<(string File, string Column, string Tables), int>();
@@ -1070,7 +1145,7 @@ public sealed class ConsumedTimestampFrameDisciplineTests
 
         foreach (var path in files)
         {
-            var text = File.ReadAllText(path);
+            var text = SourceText(path);
 
             foreach (var (field, aliasTable) in fields)
             {
@@ -1132,7 +1207,6 @@ public sealed class ConsumedTimestampFrameDisciplineTests
     /// </summary>
     private static readonly (string File, string Column, int Sites)[] DeclinedAmbiguousMcpSites =
     [
-        ("Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpDataTools.cs", "last_execution_time", 3),
         ("Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpPgCpuUtilizationTools.cs", "sample_time", 1),
         ("Lite/Mcp/McpBlockingTools.cs", "event_time", 2),
         ("Lite/Mcp/McpDefaultTraceTools.cs", "event_time", 1),
@@ -1163,17 +1237,29 @@ public sealed class ConsumedTimestampFrameDisciplineTests
     /// inherits the frame, and the payload field is the ALIAS, so a scan keyed on column names alone cannot
     /// see it.
     /// </summary>
-    private static IReadOnlyList<(string Alias, string Table)> RenamedServerLocalProjections()
+    private static IReadOnlyList<(string Alias, string Table)> RenamedServerLocalProjections() =>
+        s_renamedServerLocalProjections.Value;
+
+    private static readonly Lazy<IReadOnlyList<(string Alias, string Table)>> s_renamedServerLocalProjections =
+        new(BuildRenamedServerLocalProjections);
+
+    private static IReadOnlyList<(string Alias, string Table)> BuildRenamedServerLocalProjections()
     {
         var register = FrameRegister();
         var byColumn = TablesByColumn();
         var found = new Dictionary<string, string>(StringComparer.Ordinal);
 
+        /* One pattern per column name, built once: Regex's static cache holds 15 entries, and this loop
+           asks for every column name on every projection (#10700). */
+        var columnNames = byColumn.Keys.ToDictionary(
+            c => c,
+            c => new Regex(@"(?<![\w.])" + Regex.Escape(c) + @"(?![\w])"),
+            StringComparer.Ordinal);
+
         foreach (var path in McpSourceFiles())
         {
-            foreach (var projection in ProjectionAlias.Matches(File.ReadAllText(path)).Cast<Match>())
+            foreach (var (head, alias) in ProjectionAliasesOf(SourceText(path)))
             {
-                var alias = projection.Groups[2].Value;
 
                 if (byColumn.ContainsKey(alias))
                 {
@@ -1181,7 +1267,7 @@ public sealed class ConsumedTimestampFrameDisciplineTests
                 }
 
                 var sourced = byColumn.Keys
-                    .Where(c => Regex.IsMatch(projection.Groups[1].Value, @"(?<![\w.])" + Regex.Escape(c) + @"(?![\w])"))
+                    .Where(c => columnNames[c].IsMatch(head))
                     .ToArray();
 
                 if (sourced.Length == 0
@@ -1217,16 +1303,19 @@ public sealed class ConsumedTimestampFrameDisciplineTests
 
         var spanning = new List<string>();
 
+        var spanningPatterns = fields.ToDictionary(
+            field => field,
+            field => new Regex(@"(?<![\w.])" + Regex.Escape(field)
+                + @"\s*=\s*[^;,\r\n]*\r?\n[^;]{0,240}?ToString\(""o""\)"),
+            StringComparer.Ordinal);
+
         foreach (var path in McpSourceFiles())
         {
-            var text = File.ReadAllText(path);
+            var text = SourceText(path);
 
             foreach (var field in fields)
             {
-                var pattern = @"(?<![\w.])" + Regex.Escape(field)
-                    + @"\s*=\s*[^;,\r\n]*\r?\n[^;]{0,240}?ToString\(""o""\)";
-
-                foreach (var site in Regex.Matches(text, pattern).Cast<Match>())
+                foreach (var site in spanningPatterns[field].Matches(text).Cast<Match>())
                 {
                     spanning.Add($"{Relative(path)}|{field}|{text[..site.Index].Count(c => c == '\n') + 1}");
                 }
@@ -1264,7 +1353,7 @@ public sealed class ConsumedTimestampFrameDisciplineTests
 
         foreach (var path in files)
         {
-            var text = File.ReadAllText(path);
+            var text = SourceText(path);
 
             foreach (var column in register.Keys.Select(k => k.Column).Distinct(StringComparer.Ordinal))
             {
@@ -1367,7 +1456,7 @@ public sealed class ConsumedTimestampFrameDisciplineTests
                otherwise be derived as a wrapper and fail set equality against the real ones. Same
                inversion CollectorTimestampFrameTests.QueryTextOf makes, and it also stops a renderer
                named only in a comment inside a body from deciding which renderer that body reaches. */
-            var text = WithoutComments(File.ReadAllText(path));
+            var text = StrippedSourceText(path);
 
             foreach (var signature in WrapperSignature.Matches(text).Cast<Match>())
             {
@@ -1475,7 +1564,7 @@ public sealed class ConsumedTimestampFrameDisciplineTests
 
         foreach (var path in files)
         {
-            foreach (var site in call.Matches(WithoutComments(File.ReadAllText(path))).Cast<Match>())
+            foreach (var site in call.Matches(StrippedSourceText(path)).Cast<Match>())
             {
                 total++;
                 Bump(applied, site.Groups[1].Value);
@@ -1571,7 +1660,7 @@ public sealed class ConsumedTimestampFrameDisciplineTests
         foreach (var (file, method, renderer) in RenderWrappers)
         {
             var expects = Renderers.Single(r => string.Equals(r.Renderer, renderer, StringComparison.Ordinal)).Expects;
-            var text = File.ReadAllText(RepoPath(file));
+            var text = SourceText(RepoPath(file));
 
             foreach (var column in byColumn.Keys)
             {
@@ -1600,7 +1689,7 @@ public sealed class ConsumedTimestampFrameDisciplineTests
 
         foreach (var path in RenderSourceFiles())
         {
-            var text = File.ReadAllText(path);
+            var text = SourceText(path);
 
             foreach (var method in names)
             {
@@ -1672,18 +1761,8 @@ public sealed class ConsumedTimestampFrameDisciplineTests
                 "clock.ToUtc(reader.GetDateTime(4))"),
             ("last_user_access", "Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingObjectStatsReader.cs",
                 "DarlingServerClockReader.ToUtc(clock, reader, 12),"),
-            ("aborted_version_cleaner_start_time", "Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingPvsReader.cs",
-                "DarlingServerClockReader.ToUtc(clock, reader, 8),"),
-            ("aborted_version_cleaner_end_time", "Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingPvsReader.cs",
-                "DarlingServerClockReader.ToUtc(clock, reader, 9),"),
-            ("offrow_version_cleaner_start_time", "Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingPvsReader.cs",
-                "DarlingServerClockReader.ToUtc(clock, reader, 10),"),
-            ("offrow_version_cleaner_end_time", "Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingPvsReader.cs",
-                "DarlingServerClockReader.ToUtc(clock, reader, 11),"),
-            ("creation_time", "Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingDataReader.cs",
-                "DateTime? Time(int i) => DarlingServerClockReader.ToUtc(clock, reader, first + i);"),
-            ("cached_time", "Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingDataReader.cs",
-                "DateTime? Time(int i) => DarlingServerClockReader.ToUtc(clock, reader, first + i);"),
+            ("tran_start_time", "Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingSessionReader.cs",
+                "TranStartTimeUtc = DarlingServerClockReader.ToUtc(clock, reader, 34),"),
             ("blocking_login_time", "Lite/Mcp/McpBlockingTools.cs",
                 "UtcOrNull(r.BlockingLoginTime)"),
             ("blocking_last_request_end_time", "Lite/Mcp/McpBlockingTools.cs",
@@ -1712,6 +1791,12 @@ public sealed class ConsumedTimestampFrameDisciplineTests
                 "UtcOrNull(r.OffrowCleanerStartTime)"),
             ("offrow_version_cleaner_end_time", "Lite/Mcp/McpPvsTools.cs",
                 "UtcOrNull(r.OffrowCleanerEndTime)"),
+            ("tran_start_time", "Lite/Mcp/McpSessionTools.cs",
+                "UtcOrNull(r.TranStartTime)"),
+            ("sqlserver_start_time", "Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpDataTools.cs",
+                "ServerClock.Resolve(row.TimeZoneId, row.UtcOffsetMinutes).ToUtc(started)"),
+            ("sqlserver_start_time", "Lite/Mcp/McpServerInfoTools.cs",
+                "ServerClock.Resolve(row.TimeZoneId, row.UtcOffsetMinutes).ToUtc(started)"),
         };
 
         Assert.Equal(
@@ -1722,32 +1807,41 @@ public sealed class ConsumedTimestampFrameDisciplineTests
            and DarlingMcpDataTools.cs reads several tables, so the census declines that emission (see
            DeclinedAmbiguousMcpSites) and its conversion is pinned here instead: both timestamps come out of one reader
            that converts through the server's clock, and both are written with the "o" format. */
-        var topQueriesReader = File.ReadAllText(RepoPath("Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingDataReader.cs"));
+        var topQueriesReader = SourceText(RepoPath("Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingDataReader.cs"));
         Assert.Contains("Time(0), Time(1),", topQueriesReader, StringComparison.Ordinal);
-        Assert.Contains("last_execution_time = d.LastExecutionTime?.ToString(\"o\")",
-            File.ReadAllText(RepoPath("Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpDataTools.cs")), StringComparison.Ordinal);
+        Assert.Contains("last_execution_time = McpHelpers.FormatUtcInstant(d.LastExecutionTime)",
+            SourceText(RepoPath("Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpDataTools.cs")), StringComparison.Ordinal);
 
         /* get_top_procedures_by_cpu detail=full emits last_execution_time beside cached_time, declined for the same reason
            and pinned the same way: one reader converts both through the server's clock. */
-        var topProceduresReader = File.ReadAllText(RepoPath("Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingDataReader.cs"));
+        var topProceduresReader = SourceText(RepoPath("Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingDataReader.cs"));
         Assert.Contains("ReadTopProcedureDetail(reader, 17, clock)", topProceduresReader, StringComparison.Ordinal);
-        Assert.Contains("last_execution_time = d.LastExecutionTime?.ToString(\"o\")",
-            File.ReadAllText(RepoPath("Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpDataTools.cs")), StringComparison.Ordinal);
+        Assert.Contains("last_execution_time = McpHelpers.FormatUtcInstant(d.LastExecutionTime)",
+            SourceText(RepoPath("Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpDataTools.cs")), StringComparison.Ordinal);
+
+        /* #11469: Darling's four get_pvs_stats cleaner times left the emission inventory when they moved to
+           McpHelpers.FormatUtcInstant, but the reader still converts each through the server's clock, so that
+           conversion is held here instead of in the counted rows. */
+        var pvsReader = SourceText(RepoPath("Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingPvsReader.cs"));
+        foreach (var index in new[] { 8, 9, 10, 11 })
+        {
+            Assert.Contains($"DarlingServerClockReader.ToUtc(clock, reader, {index}),", pvsReader, StringComparison.Ordinal);
+        }
 
         foreach (var (column, readerFile, conversion) in evidence)
         {
             Assert.Contains(column, Inventory.Where(i => i.Label == SiteLabel.DeSkewedAtRead).Select(i => i.Column));
-            Assert.Contains(conversion, File.ReadAllText(RepoPath(readerFile)), StringComparison.Ordinal);
+            Assert.Contains(conversion, SourceText(RepoPath(readerFile)), StringComparison.Ordinal);
         }
 
         /* The Lite blocking and version store tools reach the conversion through a local function, so the
            call site alone (UtcOrNull(r.X)) proves nothing: the function itself must convert with the
            server's clock (#4793). */
-        foreach (var liteFile in new[] { "Lite/Mcp/McpBlockingTools.cs", "Lite/Mcp/McpPvsTools.cs" })
+        foreach (var liteFile in new[] { "Lite/Mcp/McpBlockingTools.cs", "Lite/Mcp/McpPvsTools.cs", "Lite/Mcp/McpSessionTools.cs" })
         {
             Assert.Contains(
-                "UtcOrNull(DateTime? serverLocal) => serverLocal is { } stamp ? serverClock.ToUtc(stamp).ToString(\"o\") : null",
-                File.ReadAllText(RepoPath(liteFile)),
+                "UtcOrNull(DateTime? serverLocal) => serverLocal is { } stamp ? McpHelpers.FormatUtcInstant(serverClock.ToUtc(stamp)) : null",
+                SourceText(RepoPath(liteFile)),
                 StringComparison.Ordinal);
         }
     }
@@ -1862,13 +1956,13 @@ public sealed class ConsumedTimestampFrameDisciplineTests
         Assert.Matches(RenderCall("FormatForDisplay", "sample_time"), "ViewerTimeHelper.FormatForDisplay(d.SampleTime, \"s\")");
         Assert.DoesNotMatch(RenderCall("ForDisplay", "sample_time"), "ViewerTimeHelper.FormatForDisplay(d.SampleTime, \"s\")");
 
-        /* ProjectionAlias takes an alias that is the LAST column before FROM, with no comma after it. */
+        /* ProjectionAliasesOf takes an alias that is the LAST column before FROM, with no comma after it (#10734). */
         Assert.Equal(
             "last_user_access",
-            ProjectionAlias.Match("    GREATEST(last_user_seek, last_user_scan) AS last_user_access\r\nFROM x").Groups[2].Value);
+            Assert.Single(ProjectionAliasesOf("    GREATEST(last_user_seek, last_user_scan) AS last_user_access\r\nFROM x")).Alias);
         Assert.Equal(
             "last_user_access",
-            ProjectionAlias.Match("    GREATEST(last_user_seek, last_user_scan) AS last_user_access,").Groups[2].Value);
+            Assert.Single(ProjectionAliasesOf("    GREATEST(last_user_seek, last_user_scan) AS last_user_access,")).Alias);
 
         /* WrapperSignature: the three real declaration shapes in the tree, and the shapes that are not
            one-hop formatters. Bounded on BOTH the return type and the parameter, because widening it
@@ -1973,6 +2067,18 @@ public sealed class ConsumedTimestampFrameDisciplineTests
     /// <summary>Comment spans out, string literals kept — the SQL under test IS a verbatim literal, and
     /// this codebase's collectors carry their clock reasoning in comments that name the very functions
     /// matched here. Same inversion <c>CollectorTimestampFrameTests.QueryTextOf</c> makes.</summary>
+    private static string StrippedSourceText(string path) =>
+        s_strippedSourceText.GetOrAdd(path, static p => WithoutComments(SourceText(p)));
+
+    private static readonly ConcurrentDictionary<string, string> s_strippedSourceText = new(StringComparer.Ordinal);
+
+    /// <summary>A source file's text, read once per process (#10700): the same files are scanned by many of
+    /// this class's tests and by the per-site helpers.</summary>
+    private static string SourceText(string path) =>
+        s_sourceText.GetOrAdd(path, static p => File.ReadAllText(p));
+
+    private static readonly ConcurrentDictionary<string, string> s_sourceText = new(StringComparer.Ordinal);
+
     private static string WithoutComments(string text)
     {
         var withoutBlocks = Regex.Replace(text, @"/\*.*?\*/", " ", RegexOptions.Singleline);

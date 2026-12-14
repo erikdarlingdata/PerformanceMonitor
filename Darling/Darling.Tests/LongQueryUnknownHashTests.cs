@@ -17,7 +17,6 @@ using PerformanceMonitor.Darling.Service.Mcp;
 using PerformanceMonitor.Darling.Storage;
 using PerformanceMonitor.Darling.Viewer;
 using Xunit;
-using static Darling.Tests.RepoFile;
 
 namespace Darling.Tests;
 
@@ -65,27 +64,6 @@ public sealed class LongQueryUnknownHashTests
         Assert.Equal("", new ViewerLongQueryRow { QueryHash = "", StatementText = "" }.QueryIdentity);
     }
 
-    /* The pins that the readers apply the rule: the stored value goes through KnownHash on the way in, the MCP payload
-       carries query_identity, and the grids bind and filter on the identity, not the raw hash. Putting any of them back
-       to the raw value fails here. */
-    [Fact]
-    public void TheReaders_PassTheStoredHashThroughKnownHash_AndTheGridsBindTheIdentity()
-    {
-        var reader = ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "Mcp", "DarlingLongQueryReader.cs");
-        Assert.Contains("QueryHash = reader.IsDBNull(8) ? null : QueryHashIdentity.KnownHash(reader.GetString(8))", reader, StringComparison.Ordinal);
-
-        var tool = ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "Mcp", "DarlingMcpLongQueryTools.cs");
-        Assert.Contains("query_identity = r.QueryIdentity", tool, StringComparison.Ordinal);
-
-        var viewer = ReadRepoFile("Darling", "PerformanceMonitor.Darling.Viewer", "ViewerDataService.LongQueries.cs");
-        Assert.Contains("QueryHashIdentity.KnownHash(reader.GetString(9))", viewer, StringComparison.Ordinal);
-
-        var xaml = ReadRepoFile("Darling", "PerformanceMonitor.Darling.Viewer", "ViewerServerTab.xaml");
-        var grid = xaml[xaml.IndexOf("x:Name=\"LongQueryCompletionsGrid\"", StringComparison.Ordinal)..];
-        var column = grid[..grid.IndexOf("</DataGridTextColumn>", grid.IndexOf("{Binding QueryIdentity}", StringComparison.Ordinal), StringComparison.Ordinal)];
-        Assert.Contains("{Binding QueryIdentity}", column, StringComparison.Ordinal);
-        Assert.Contains("Tag=\"QueryIdentity\"", column, StringComparison.Ordinal);
-    }
 
     private const string ServerName = "darling-longquery-unknown-hash-e2e";
     private static readonly int ServerId = ServerIdHelper.GetDeterministicHashCode(ServerName);

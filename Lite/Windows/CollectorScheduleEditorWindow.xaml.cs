@@ -22,7 +22,6 @@ public partial class CollectorScheduleEditorWindow : Window
     private readonly ScheduleManager _scheduleManager;
     private readonly ServerManager _serverManager;
     private readonly string? _serverId;
-    private readonly string? _serverDisplayName;
     private List<CollectorSchedule> _editingSchedules = new();
     private bool _suppressPresetChange;
     private bool _isEditingDefault;
@@ -45,7 +44,6 @@ public partial class CollectorScheduleEditorWindow : Window
         _scheduleManager = scheduleManager;
         _serverManager = serverManager;
         _serverId = serverId;
-        _serverDisplayName = serverDisplayName;
         _isEditingDefault = false;
 
         Title = $"Collector Schedules - {serverDisplayName}";
@@ -55,6 +53,7 @@ public partial class CollectorScheduleEditorWindow : Window
         SetupCopyFromServerCombo();
         LoadServerSchedule();
         SetDeltaBoundHint();
+        SetLookBackHint();
     }
 
     /// <summary>
@@ -81,6 +80,7 @@ public partial class CollectorScheduleEditorWindow : Window
         ScheduleGrid.ItemsSource = _editingSchedules;
         DetectActivePreset();
         SetDeltaBoundHint();
+        SetLookBackHint();
         SetRunAtHint();
         RefreshNextRunText();
     }
@@ -176,8 +176,11 @@ public partial class CollectorScheduleEditorWindow : Window
         string presetName = selected.Content?.ToString() ?? "";
         if (presetName == "Custom") return;
 
+        var message = presetName == ScheduleManager.PresetOff
+            ? "Apply the \"Off\" preset?\n\nThis turns off every collector in this scope. Frequencies, run times and retention are kept, and a named preset then turns the collectors that are on by default back on."
+            : $"Apply the \"{presetName}\" preset?\n\nThis will change all collector frequencies. Retention settings are not affected. Enabled/disabled state is not affected either, unless every collector is off, and then this turns the collectors that are on by default back on.";
         var result = MessageBox.Show(
-            $"Apply the \"{presetName}\" preset?\n\nThis will change all collector frequencies. Enabled/disabled state and retention settings are not affected.",
+            message,
             "Apply Collection Preset",
             MessageBoxButton.YesNo,
             MessageBoxImage.Question);
@@ -286,7 +289,7 @@ public partial class CollectorScheduleEditorWindow : Window
     // ──────────────────────────────────────────────────────────────────
 
     /// <summary>Refuses a schedule the pipeline can't honor before it is saved (mirrors the Darling
-    /// viewer's editor): negative frequency, retention under a day, or a delta-family cadence past the
+    /// viewer's editor): negative frequency, a Look back under a day, or a delta-family cadence past the
     /// gap-policy cap (#3532) — the message names the policy so the refusal isn't mysterious.</summary>
     private bool ValidateSchedule(out string error)
     {
@@ -298,9 +301,9 @@ public partial class CollectorScheduleEditorWindow : Window
                 return false;
             }
 
-            if (item.RetentionDays < 1)
+            if (ScheduleManager.LookBackError(item.Name, item.RetentionDays) is string lookBackError)
             {
-                error = $"'{item.Name}': retention (days) must be at least 1.";
+                error = lookBackError;
                 return false;
             }
 
@@ -354,6 +357,22 @@ public partial class CollectorScheduleEditorWindow : Window
             $"Delta collectors ({string.Join(", ", deltaNames)}) accept at most {CollectorDeltaCalculator.MaxDeltaFrequencyMinutes} minutes: " +
             $"they store the change in cumulative counters between runs, and past the {CollectorDeltaCalculator.DefaultMaxGapSeconds / 60}-minute " +
             "delta gap policy every reading would be discarded as stale and recorded as zero.";
+    }
+
+    /// <summary>
+    /// #11043: the Look back column was labelled Retention and read as a delete age, but Lite never deletes rows by it.
+    /// Hot rows move to the archive after <see cref="ArchiveService.HotDataDays"/> days and an archive file is deleted at
+    /// <see cref="RetentionService.ArchiveRetentionMonths"/> months, whatever the column says. The value is read by the Query
+    /// Store backfill horizon (<c>RemoteCollectorService.BackfillHorizonFor</c>) and by nothing else: the baselines read the
+    /// hot rows and the archive files over their whole window whatever the column says. Built from the constants so the text
+    /// cannot drift from what the services do.
+    /// </summary>
+    private void SetLookBackHint()
+    {
+        LookBackHintText.Text =
+            "Look back (days) deletes nothing. The query_store collector reads it as how far back its Query Store backfill goes. " +
+            $"Lite keeps rows for {ArchiveService.HotDataDays} days, then moves them to archive files, " +
+            $"and deletes an archive file after about {RetentionService.ArchiveRetentionMonths} months, whatever this column says.";
     }
 
     private static List<CollectorSchedule> CloneScheduleList(IReadOnlyList<CollectorSchedule> source)

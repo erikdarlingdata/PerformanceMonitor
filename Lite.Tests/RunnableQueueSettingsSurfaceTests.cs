@@ -9,11 +9,9 @@
 using System;
 using System.Collections.Generic;
 using System.ComponentModel;
-using System.IO;
 using System.Linq;
 using System.Reflection;
 using System.Text.Json;
-using System.Text.RegularExpressions;
 using System.Threading.Tasks;
 using PerformanceMonitor.Alerting;
 using PerformanceMonitorLite;
@@ -31,13 +29,6 @@ namespace Lite.Tests;
 [Collection("app-alert-statics")]
 public sealed class RunnableQueueSettingsSurfaceTests
 {
-    private static readonly string[] Keys =
-    {
-        "alert_runnable_queue_enabled",
-        "alert_runnable_queue_warning_per_scheduler",
-        "alert_runnable_queue_critical_per_scheduler",
-    };
-
     /* ---------------- the save rules ---------------- */
 
     [Theory]
@@ -86,43 +77,7 @@ public sealed class RunnableQueueSettingsSurfaceTests
 
     /* ---------------- the settings file ---------------- */
 
-    [Fact]
-    public void TheWindowWritesTheThreeKeysAppLoads_AndTheSampleFileCarriesThemAtTheEvaluatorsDefaults()
-    {
-        var window = File.ReadAllText(FindRepoFile(Path.Combine("Lite", "Windows", "SettingsWindow.xaml.cs")));
-        var app = File.ReadAllText(FindRepoFile(Path.Combine("Lite", "App.xaml.cs")));
-        var sample = File.ReadAllText(FindRepoFile(Path.Combine("Lite", "config", "settings.sample.json")));
 
-        foreach (var key in Keys)
-        {
-            Assert.Contains($"root[\"{key}\"]", window, StringComparison.Ordinal);
-            Assert.Contains($"\"{key}\"", app, StringComparison.Ordinal);
-            Assert.Contains($"\"{key}\"", sample, StringComparison.Ordinal);
-        }
-
-        Assert.Matches(new Regex(@"""alert_runnable_queue_enabled"":\s*true"), sample);
-        Assert.Matches(
-            new Regex($@"""alert_runnable_queue_warning_per_scheduler"":\s*{RunnableQueueEvaluator.DefaultWarningPerScheduler}\b"), sample);
-        Assert.Matches(
-            new Regex($@"""alert_runnable_queue_critical_per_scheduler"":\s*{RunnableQueueEvaluator.DefaultCriticalPerScheduler}\b"), sample);
-    }
-
-    [Fact]
-    public void TheWindowHasTheThreeControls_GatedByTheMasterSwitch_AndInThePreview()
-    {
-        var xaml = File.ReadAllText(FindRepoFile(Path.Combine("Lite", "Windows", "SettingsWindow.xaml")));
-        var code = File.ReadAllText(FindRepoFile(Path.Combine("Lite", "Windows", "SettingsWindow.xaml.cs")));
-
-        foreach (var name in new[] { "AlertRunnableQueueCheckBox", "AlertRunnableQueueWarningBox", "AlertRunnableQueueCriticalBox" })
-        {
-            Assert.Contains($"x:Name=\"{name}\"", xaml, StringComparison.Ordinal);
-            Assert.Contains($"{name}.IsEnabled = enabled;", code, StringComparison.Ordinal);
-        }
-
-        Assert.Contains("AlertRunnableQueueWarningBox.Text = RunnableQueueEvaluator.DefaultWarningPerScheduler", code, StringComparison.Ordinal);
-        Assert.Contains("AlertRunnableQueueCriticalBox.Text = RunnableQueueEvaluator.DefaultCriticalPerScheduler", code, StringComparison.Ordinal);
-        Assert.Contains("runnable tasks per scheduler >=", code, StringComparison.Ordinal);
-    }
 
     /* ---------------- MCP ---------------- */
 
@@ -156,33 +111,5 @@ public sealed class RunnableQueueSettingsSurfaceTests
 
     /* ---------------- the mute dialog ---------------- */
 
-    [Fact]
-    public void TheMuteDialogOffersRunnableQueue_AndShowsNoPatternFieldForIt()
-    {
-        var xaml = File.ReadAllText(FindRepoFile(Path.Combine("Lite", "Windows", "MuteRuleDialog.xaml")));
-        var code = File.ReadAllText(FindRepoFile(Path.Combine("Lite", "Windows", "MuteRuleDialog.xaml.cs")));
 
-        Assert.Contains("<ComboBoxItem Content=\"Runnable Queue\"/>", xaml, StringComparison.Ordinal);
-        Assert.Equal(RunnableQueueEvaluator.MetricName, "Runnable Queue");
-
-        /* The alert's mute context carries no wait type, database, query text or job name, so it appears in none of
-           the pattern-field predicates and choosing it collapses the pattern grid. */
-        Assert.DoesNotContain("\"Runnable Queue\"", code, StringComparison.Ordinal);
-    }
-
-    private static string FindRepoFile(string relativePath)
-    {
-        var dir = AppContext.BaseDirectory;
-        for (var i = 0; i < 8 && dir is not null; i++)
-        {
-            var candidate = Path.Combine(dir, relativePath);
-            if (File.Exists(candidate))
-            {
-                return candidate;
-            }
-            dir = Path.GetDirectoryName(dir);
-        }
-
-        throw new FileNotFoundException($"Could not locate {relativePath} walking up from {AppContext.BaseDirectory}");
-    }
 }

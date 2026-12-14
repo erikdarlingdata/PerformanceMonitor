@@ -44,4 +44,10 @@ public interface ICollectorRowWriter
     /// <param name="content">The payload text, or null when the row carries none.</param>
     /// <param name="knownDigest">The digest the store already holds for this content, or null.</param>
     ICollectorRowWriter PayloadOrDigest(string? content, string? knownDigest) => Value(content);
+
+    /// <summary>
+    /// Writes a uuid payload column (#10163). The two hosts override it (Darling's binary COPY and Lite's appender write a native uuid).
+    /// The default writes the text form, so a recording writer in a test sees the value without each one gaining a method.
+    /// </summary>
+    ICollectorRowWriter Value(Guid? value) => value is null ? NullValue() : Value(value.Value.ToString());
 }

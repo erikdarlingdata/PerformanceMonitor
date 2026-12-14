@@ -101,6 +101,9 @@ public partial class App : Application
             ThemeManager.Apply("Dark");
         }
 
+        /* #10487: the themed keyboard focus cue becomes every control's default focus visual, as in Lite (#8222). */
+        KeyboardFocusCue.Install(Current);
+
         ThemeManager.WatchOverridesFile();
 
         /* #1050 (companion to the ported tray's WindowResumeGuard): WPF's GPU render thread can zombie its
@@ -129,6 +132,18 @@ public partial class App : Application
 
         if (!_instanceCoordinator.TryBecomeOwner())
         {
+            /* #9197: the mutex could not be created or opened and no other instance is running. Not a hand-off to a
+               running viewer: log the reason, show it in one dialog and exit non-zero, where a quiet exit 0 would look
+               like a start that worked and then closed. */
+            if (_instanceCoordinator.FailureReason is { } startFailure)
+            {
+                ViewerLogger.Error("SingleInstance", $"Start failed: {startFailure}");
+                ViewerLogger.Flush();
+                MessageBoxHandoffPrompts.ShowStartFailed("Performance Monitor Darling", startFailure);
+                Shutdown(1);
+                return;
+            }
+
             Shutdown();
             return;
         }
@@ -194,8 +209,8 @@ public partial class App : Application
            visual tooltip can throw "root Visual of a VisualTarget cannot have a parent" in
            Popup.CreateWindow, and it is harmless (the tooltip just does not show that one time). Setting
            e.Handled here on the Dispatcher path is what actually keeps the viewer alive. Ported from
-           Lite's App.xaml.cs (562269f6 / 50257182) to restore Lite<->Darling parity -- the shared
-           SystemTrayService custom TrayToolTip is the common crash source. */
+           Lite's App.xaml.cs (562269f6 / 50257182) to restore Lite<->Darling parity. SystemTrayService sets no
+           TrayToolTip (#9992), so the guard stays as a net for any other popup the tray library shows. */
         if (IsTrayToolTipCrash(e.Exception))
         {
             ViewerLogger.Warn("Dispatcher", "Suppressed Hardcodet TrayToolTip crash (issue #422)");

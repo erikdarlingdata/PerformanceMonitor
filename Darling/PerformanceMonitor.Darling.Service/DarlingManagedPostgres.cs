@@ -25,6 +25,7 @@ using System.Threading.Tasks;
 using Microsoft.Extensions.Logging;
 using Npgsql;
 using PerformanceMonitor.Darling.Storage;
+using WindowsVacuumTick = PerformanceMonitor.Common.WindowsVacuumTick;
 
 namespace PerformanceMonitor.Darling.Service;
 
@@ -155,7 +156,7 @@ public sealed class DarlingManagedPostgres
     /// in the store's own <c>pg_stat_activity</c> — all four surfaces open store connections independently,
     /// and only the role name told them apart before this.
     /// </summary>
-    public const string ServiceApplicationName = "PerformanceMonitorDarling-Service";
+    public const string ServiceApplicationName = PerformanceMonitor.Darling.Storage.StoreSessionNames.ServicePrefix;
 
     /// <summary>The CLI verbs' store connections (#4479) — <c>darling.exe --add-server</c> and friends,
     /// each a one-shot process distinct from the running service.</summary>
@@ -559,11 +560,11 @@ public sealed class DarlingManagedPostgres
     /// <para><b>The checkpoint interval ships separately, in v16.</b> A longer <c>checkpoint_timeout</c> would
     /// cut WAL further by re-imaging each hot page less often — #4246 found roughly two-thirds of one
     /// 5-minute cycle's images repeated the previous cycle's — but it risks the store's own checkpointer
-    /// self-alert: <see cref="DarlingSelfAlertEvaluator.CheckpointSyncBarMs"/> (#4037) fires when a
-    /// checkpoint's sync phase averages more than 10 seconds, a bar that exists because sync phases of 14.0s
-    /// and 25.2s killed reads on a production store. #3892 found that a longer interval puts more files into
-    /// each checkpoint, which makes each sync phase longer, so a 15-minute interval risks trading WAL volume
-    /// for killed reads and for alerts firing on a healthy store. One production store measured the interval
+    /// self-alert: <see cref="DarlingSelfAlertEvaluator.CheckpointSyncBarMs"/> (#4037) is the 10-second read
+    /// deadline a sync is set against, a line that exists because sync phases of 14.0s and 25.2s killed reads
+    /// on a production store, and the alert fires when a read or a write suffers inside a sync (#9549). #3892
+    /// found that a longer interval puts more files into each checkpoint, which makes each sync phase longer,
+    /// so a 15-minute interval risks trading WAL volume for killed reads. One production store measured the interval
     /// first, through <c>ALTER SYSTEM</c> and a reload rather than this block; it now ships as
     /// <see cref="ConfMarkerV16"/>, its own marker, gated on that measurement staying under the sync bar.</para>
     ///
@@ -595,9 +596,10 @@ public sealed class DarlingManagedPostgres
     ///
     /// <para><b>The risk this carries.</b> A longer interval puts more dirty pages, and so more files, into
     /// each checkpoint's sync phase, which is what makes the phase take longer.
-    /// <see cref="DarlingSelfAlertEvaluator.CheckpointSyncBarMs"/> (#4037) fires when a checkpoint's sync
-    /// phase averages more than 10 seconds — the bar #3892 traced to sync phases of 14.0s and 25.2s that
-    /// killed reads on a production store. This block ships only because the trial's measurement stayed
+    /// <see cref="DarlingSelfAlertEvaluator.CheckpointSyncBarMs"/> (#4037) is the 10-second read deadline a
+    /// sync is set against — the line #3892 traced to sync phases of 14.0s and 25.2s that killed reads on a
+    /// production store; the self-alert fires when a read or a write suffers inside a sync (#9549), not on the
+    /// length alone. This block ships only because the trial's measurement stayed
     /// under that bar; a store that regresses past it needs a shorter interval, not a self-alert override.</para>
     ///
     /// <para><b>Does not touch <c>max_wal_size</c>.</b> <see cref="ConfMarkerV12"/> (#3802) already bounds it
@@ -799,6 +801,9 @@ public sealed class DarlingManagedPostgres
     /// round again, so the sweep runs once per instance or a retried start would count as two of the starts a
     /// rollback copy is kept for.</summary>
     private bool _retainedSweepDone;
+
+    /// <summary>Whether the last <see cref="TryHardenDirectory"/> wrote the folder's ACL (true) or found it already hardened.</summary>
+    private bool _storeFolderLockWrote;
 
     /// <summary>The bundled runtime's identity, read once the runtime is settled and used by the post-start
     /// verification and the same-major TimescaleDB update.</summary>
@@ -2684,6 +2689,72 @@ public sealed class DarlingManagedPostgres
         return builder.ToString();
     }
 
+    /* ===================== lock-wait logging (#9267) ===================== */
+
+    /// <summary>PostgreSQL's setting for logging a session that waits on a lock longer than <c>deadlock_timeout</c>.</summary>
+    internal const string LogLockWaitsSetting = "log_lock_waits";
+
+    /// <summary>The value <see cref="BuildLogLockWaitsConfAppend"/> writes: <c>on</c>.</summary>
+    internal const string LogLockWaitsValue = "on";
+
+    /// <summary>
+    /// The lock-wait logging block (#9267): <c>log_lock_waits = on</c> only. Rendered into <c>darling-managed.conf</c> by
+    /// <see cref="ManagedConfFile.RenderBody"/> and not appended to <c>postgresql.conf</c> as a numbered legacy block: it has no
+    /// marker, like the planner page cost and telemetry lines, and it reaches an existing store the same way
+    /// (<see cref="ManagedConfFile.ManagedOnlyKeys"/>), with the same guard for an operator's own line above the include
+    /// (<see cref="ManagedConfFile.FindOperatorLinesAboveInclude"/>).
+    ///
+    /// <para><b>Why.</b> PostgreSQL's default is off. When a store write runs for seconds there is no way to tell from the log
+    /// whether it waited on a lock or on I/O. With the setting on, a session that waits on a lock longer than
+    /// <c>deadlock_timeout</c> (1 s by default) logs one line when the wait ends, and a wait that ends in a deadlock check logs
+    /// one while it waits. The cost is those lines, written only for a wait over the timeout.</para>
+    ///
+    /// <para><b>Context and precedence.</b> The setting is <c>superuser</c>-context, so a reload applies it. A value set with
+    /// <c>ALTER SYSTEM</c> lives in <c>postgresql.auto.conf</c>, which is read after this file and wins. Nothing here reads or
+    /// writes that file.</para>
+    /// </summary>
+    public static string BuildLogLockWaitsConfAppend()
+    {
+        var builder = new StringBuilder();
+        builder.Append('\n');
+        builder.Append(LogLockWaitsSetting).Append(" = ").Append(LogLockWaitsValue).Append('\n');
+        return builder.ToString();
+    }
+
+    /* ===================== autovacuum throttle on Windows (#11520) ===================== */
+
+    /// <summary>
+    /// The autovacuum throttle block (#11520): <see cref="WindowsVacuumTick.CostDelaySetting"/> and
+    /// <see cref="WindowsVacuumTick.CostLimitSetting"/>, written only for a store that runs on Windows
+    /// (<see cref="ManagedConfFile.RenderInputs.IsWindowsHost"/>). Rendered into <c>darling-managed.conf</c> by
+    /// <see cref="ManagedConfFile.RenderBody"/> and not appended to <c>postgresql.conf</c> as a numbered legacy block: it has no marker,
+    /// like the lock-wait logging line, and it reaches an existing store the same way (<see cref="ManagedConfFile.ManagedOnlyKeys"/>),
+    /// with the same guard for an operator's own line above the include (<see cref="ManagedConfFile.FindOperatorLinesAboveInclude"/>).
+    ///
+    /// <para><b>Why.</b> PostgreSQL sleeps a vacuum cost delay on a timer that wakes at the Windows tick, so a delay below one tick
+    /// sleeps about one tick. Measured on PostgreSQL 18.7 on Windows Server 2025, a 2 ms delay slept 15.1 ms per sleep, and a vacuum
+    /// that took 7.2 s unthrottled took 404 s at the default 2 ms per 200 cost units. A delay of 20 ms with a limit of 2000 is the same
+    /// nominal 100,000 cost units a second, the rate a Linux store already gets. A 20 ms delay slept 27.9 ms on the same kind of server,
+    /// so the pair runs at about three quarters of nominal, about five times the real rate of the default. The values are
+    /// <see cref="WindowsVacuumTick.CostDelayValue"/> and <see cref="WindowsVacuumTick.CostLimitValue"/>, and
+    /// <see cref="WindowsVacuumTick.CostLimitValue"/> says why the limit is not raised to make up the rest. The cost is the autovacuum
+    /// I/O of a worker that is no longer slept away: in the lab a vacuum beside a read load took 45.3 s at the pair against 140.8 s at
+    /// the default, so it did the same I/O about three times as fast while it ran.</para>
+    ///
+    /// <para><b>Context and precedence.</b> Both settings are <c>sighup</c>-context, so a reload applies them. A value set with
+    /// <c>ALTER SYSTEM</c> lives in <c>postgresql.auto.conf</c>, which is read after this file and wins. Nothing here reads or writes
+    /// that file. The maintenance <c>VACUUM</c> sessions of <c>TimescaleSupport</c> copy autovacuum's delay and limit, so they follow
+    /// these values.</para>
+    /// </summary>
+    public static string BuildWindowsVacuumTickConfAppend()
+    {
+        var builder = new StringBuilder();
+        builder.Append('\n');
+        builder.Append(WindowsVacuumTick.CostDelaySetting).Append(" = ").Append(WindowsVacuumTick.CostDelayValue).Append('\n');
+        builder.Append(WindowsVacuumTick.CostLimitSetting).Append(" = ").Append(WindowsVacuumTick.CostLimitValue).Append('\n');
+        return builder.ToString();
+    }
+
     /* ===================== TimescaleDB telemetry (#7446) ===================== */
 
     /// <summary>TimescaleDB's usage-report setting. <c>basic</c> (the extension's default) sends a report to
@@ -2725,7 +2796,7 @@ public sealed class DarlingManagedPostgres
     {
         try
         {
-            await using var connection = new NpgsqlConnection(DarlingStoreConnection.PinSessionTimeZoneUtc(connectionString));
+            await using var connection = PostgresTlsChainPolicy.CreateConnection(DarlingStoreConnection.PinSessionTimeZoneUtc(connectionString));
             await connection.OpenAsync(cancellationToken);
             await using var before = new NpgsqlCommand("SELECT pg_catalog.pg_conf_load_time()", connection)
             {
@@ -2786,7 +2857,7 @@ FROM (
     {
         try
         {
-            await using var connection = new NpgsqlConnection(DarlingStoreConnection.PinSessionTimeZoneUtc(connectionString));
+            await using var connection = PostgresTlsChainPolicy.CreateConnection(DarlingStoreConnection.PinSessionTimeZoneUtc(connectionString));
             await connection.OpenAsync(cancellationToken);
 
             await using (var probe = new NpgsqlCommand("SELECT EXISTS (SELECT 1 FROM pg_extension WHERE extname = 'timescaledb')", connection)
@@ -3308,14 +3379,18 @@ FROM (
     [SupportedOSPlatform("windows")]
     public async Task<string> EnsureRunningAsync(CancellationToken cancellationToken)
     {
+        var stepStart = System.Diagnostics.Stopwatch.GetTimestamp();
         var binDirectory = await EnsureRuntimeAsync(cancellationToken);
+        var runtimeCheckMs = ElapsedMs(ref stepStart);
 
         /* Create the directory that holds the data dir + the DPAPI credential files, then LOCK it
            down (V8 hardening): strip the inherited world-readable ACLs %ProgramData% would otherwise
            give it, leaving SYSTEM + Administrators + the service account, plus operator-group traverse so
            the operator's Viewer can reach the admin/viewer credential files beside the data directory.
-           Re-applied every start (self-healing, like the conf append) so an existing loose install is
-           tightened too. Done BEFORE initdb so the data-dir subtree inherits the locked-down ACL. */
+           Checked every start (self-healing, like the conf append) so an existing loose install is
+           tightened too: the folder's ACL is read first and written, with the push to every file below it, only
+           when it differs from the hardened one (#11674). Done BEFORE initdb so the data-dir subtree inherits the
+           locked-down ACL. */
         var storeLink = ParentOf(_dataDirectory);
         Directory.CreateDirectory(storeLink);
 
@@ -3337,27 +3412,40 @@ FROM (
            folder's ACL and writes entries that every file and folder below it inherits, and on a drive root that is
            every file and folder on the drive. */
         var viaLink = !string.Equals(storeFolder, storeLink, StringComparison.Ordinal);
+        _storeFolderLockWrote = false;
+        stepStart = System.Diagnostics.Stopwatch.GetTimestamp();
         var storeFolderLocked = LockStoreFolder(storeFolder, viaLink, _dataDirectory, _logger, TryHardenDirectory);
+        var storeLockMs = ElapsedMs(ref stepStart);
+        var storeLockOutcome = !storeFolderLocked ? StoreLockNotLocked : _storeFolderLockWrote ? StoreLockWritten : StoreLockAlreadyHardened;
 
         /* The data directory, pg.log, server.key and the log folder are the names the service writes into and opens
            again on every start: refuse ones another user made first, before initdb or the server touches them. */
+        stepStart = System.Diagnostics.Stopwatch.GetTimestamp();
         RefuseUntrustedStoreContents(storeLink);
+        var contentsCheckMs = ElapsedMs(ref stepStart);
 
         /* Age out any pre-upgrade rollback copy BEFORE this start's own upgrade can create a new one.
            Running it afterwards would bump the brand-new copy's counter on the very start that produced
            it, costing it one of the two starts it is supposed to survive. Once per instance, for the same
            reason: a re-entry after a retryable failure is the same start, not another one. */
+        long retainedSweepMs = 0;
         if (!_retainedSweepDone)
         {
+            stepStart = System.Diagnostics.Stopwatch.GetTimestamp();
             _storeUpgrade.SweepRetainedDataDirectories(_dataDirectory);
             _retainedSweepDone = true;
+            retainedSweepMs = ElapsedMs(ref stepStart);
         }
 
         /* The install directory's own housekeeping report, beside the store's. Deliberately adjacent: the
            two answer the same operator question about two different parents, and a field instance proved
            that reporting only the data directory's siblings leaves directories under the install directory
            completely unmentioned. Never throws, never deletes. */
+        stepStart = System.Diagnostics.Stopwatch.GetTimestamp();
         DarlingInstallDirectoryReport.Report(AppContext.BaseDirectory, _logger);
+        var installReportMs = ElapsedMs(ref stepStart);
+
+        LogStartSteps(_logger, runtimeCheckMs, storeLockMs, storeLockOutcome, contentsCheckMs, retainedSweepMs, installReportMs);
 
         /* Declared before the upgrade branch (#4280 round-2 part 2, item 2), not called eagerly: cert
            generation only needs to run once BuildServerRuntimeOptions or the auto.conf carry trial actually
@@ -3674,7 +3762,7 @@ FROM (
     {
         Func<CancellationToken, Task<IReadOnlyList<FileSettingRow>>> snapshot = async ct =>
         {
-            await using var connection = new NpgsqlConnection(
+            await using var connection = PostgresTlsChainPolicy.CreateConnection(
                 DarlingStoreConnection.PinSessionTimeZoneUtc(MigrationSnapshotConnectionString(connectionString)));
             await connection.OpenAsync(ct);
             await using var command = new NpgsqlCommand(ManagedConfFileSettings.SnapshotSql, connection)
@@ -4725,7 +4813,8 @@ FROM (
             diskAuthoritative,
             _config.Port,
             effectivePreload,
-            OperatorPinned: operatorPinned);
+            OperatorPinned: operatorPinned,
+            IsWindowsHost: OperatingSystem.IsWindows());
     }
 
     /// <summary>
@@ -5084,6 +5173,13 @@ FROM (
     /// logger; <paramref name="win32Error"/> is <see cref="Marshal.GetLastWin32Error"/> on a clean false.
     /// </summary>
     internal static bool TryReadWindowsPhysicalMemoryBytes(out long totalPhysicalMemoryBytes, out int win32Error, out Exception? thrown)
+        => TryReadWindowsMemoryStatus(out totalPhysicalMemoryBytes, out _, out win32Error, out thrown);
+
+    /// <summary>
+    /// The same <c>GlobalMemoryStatusEx</c> read with the memory the machine can still hand out (<c>ullAvailPhys</c>) beside the total (#9437): the
+    /// struct already holds it, so the store connection sample's available-memory figure is no second call or P/Invoke.
+    /// </summary>
+    internal static bool TryReadWindowsMemoryStatus(out long totalPhysicalMemoryBytes, out long availablePhysicalMemoryBytes, out int win32Error, out Exception? thrown)
     {
         try
         {
@@ -5091,6 +5187,7 @@ FROM (
             if (GlobalMemoryStatusEx(status) && status.ullTotalPhys > 0)
             {
                 totalPhysicalMemoryBytes = (long)status.ullTotalPhys;
+                availablePhysicalMemoryBytes = (long)status.ullAvailPhys;
                 win32Error = 0;
                 thrown = null;
                 return true;
@@ -5102,12 +5199,14 @@ FROM (
         {
             thrown = ex;
             totalPhysicalMemoryBytes = 0;
+            availablePhysicalMemoryBytes = 0;
             win32Error = 0;
             return false;
         }
 
         thrown = null;
         totalPhysicalMemoryBytes = 0;
+        availablePhysicalMemoryBytes = 0;
         return false;
     }
 
@@ -5598,7 +5697,7 @@ FROM (
         var builder = new NpgsqlConnectionStringBuilder(connectionString) { Database = "postgres" };
         for (var attempt = 1; ; attempt++)
         {
-            var connection = new NpgsqlConnection(DarlingStoreConnection.PinSessionTimeZoneUtc(builder.ConnectionString));
+            var connection = PostgresTlsChainPolicy.CreateConnection(DarlingStoreConnection.PinSessionTimeZoneUtc(builder.ConnectionString));
             try
             {
                 await connection.OpenAsync(cancellationToken);
@@ -5721,18 +5820,19 @@ FROM (
         {
             if (viaLink)
             {
-                /* The real folder a store-folder link points to: opened without following a further link, and kept open
-                   while its ACL is written. */
-                if (DarlingFileSecurity.HardenWithoutFollowingLinks(
-                        path, isDirectory: true, allowInteractive: true, Path.GetDirectoryName(path)!) is { } why)
+                /* The real folder a store-folder link points to: opened without following a further link, its ACL read
+                   through that handle and written, while the handle is still open, only when it differs (#11674). */
+                if (DarlingFileSecurity.HardenDirectoryWithoutFollowingLinksIfDifferent(
+                        path, allowInteractive: true, Path.GetDirectoryName(path)!, out var wroteThroughLink) is { } why)
                 {
                     throw new InvalidOperationException(why);
                 }
 
+                _storeFolderLockWrote = wroteThroughLink;
                 return true;
             }
 
-            DarlingFileSecurity.HardenDirectory(path, allowInteractiveTraverse: true);
+            _storeFolderLockWrote = DarlingFileSecurity.HardenDirectoryIfDifferent(path, allowInteractiveTraverse: true);
             return true;
         }
         catch (Exception ex)
@@ -6005,10 +6105,23 @@ FROM (
                $"{newLine}icacls \"{folder}\\*\" /reset /T /C /L";
     }
 
+    /// <summary>The settings files in the data directory the managed server reads at start: <c>postgresql.conf</c>, the
+    /// <c>postgresql.auto.conf</c> read after it, <c>pg_hba.conf</c>, <c>pg_ident.conf</c> and the one file the service's
+    /// own <c>include</c> line names (<see cref="ManagedConfFile.FileName"/>).</summary>
+    private static readonly string[] StoreConfFileNames =
+    [
+        "postgresql.conf",
+        "postgresql.auto.conf",
+        "pg_hba.conf",
+        "pg_ident.conf",
+        ManagedConfFile.FileName,
+    ];
+
     /// <summary>
     /// Why the managed store must not be initialized or started under <paramref name="storeFolder"/>, or null when it
     /// may. Judges what the service writes into the store folder and opens again on every start: the data directory,
-    /// <c>pg.log</c>, <c>server.key</c>, <c>server.crt</c> and the service log folder. Each one that exists must not be
+    /// its settings files (<see cref="StoreConfFileNames"/>), <c>pg.log</c>, <c>server.key</c>, <c>server.crt</c> and the
+    /// service log folder. Each one that exists must not be
     /// a junction or link and must be owned by SYSTEM, Administrators, TrustedInstaller, the service account or this
     /// service's own account (<c>NT SERVICE\&lt;service name&gt;</c>, which still owns the files after the Log On account
     /// was changed); the data directory's own entries (<c>postgresql.conf</c>, <c>postgresql.auto.conf</c>,
@@ -6048,6 +6161,20 @@ FROM (
             (Path.Combine(storeFolder, ServerKeyFileName), false),
             (Path.Combine(storeFolder, ServerCertFileName), false),
         };
+
+        /* The settings files the server reads at start are judged like the items above: exposure, then the same tighten.
+           The folder-level lock does not push its ACL to the files below on a start that finds it already hardened, so a
+           conf file that carries stale inherited access (a restored or moved-in data directory) is repaired here. A file
+           that is missing is no problem (a new store before initdb). A link among them is the operator's own relocation,
+           judged by its owner in the listing below and never followed. */
+        foreach (var name in StoreConfFileNames)
+        {
+            var confPath = Path.Combine(dataDirectory, name);
+            if (!IsLink(confPath))
+            {
+                items.Add((confPath, false));
+            }
+        }
 
         /* The service log folder is judged where it sits in the store folder, which is where the default layout puts it. */
         var logFolderFull = Path.TrimEndingDirectorySeparator(Path.GetFullPath(logFolder));
@@ -6289,6 +6416,33 @@ FROM (
         $"{Path.Join(storeFolder, "Darling")} (the data directory becomes " +
         $"{Path.Join(storeFolder, "Darling", Path.GetFileName(Path.TrimEndingDirectorySeparator(dataDirectory)))}), " +
         "set postgres.dataDirectory in darling.json to the moved data directory, and start the service again.";
+
+    /// <summary>The store folder lock's outcome in the start-steps line when it wrote the folder's ACL.</summary>
+    internal const string StoreLockWritten = "written";
+
+    /// <summary>The store folder lock's outcome in the start-steps line when the folder's ACL was already the hardened one.</summary>
+    internal const string StoreLockAlreadyHardened = "already hardened";
+
+    /// <summary>The store folder lock's outcome in the start-steps line when the folder was not locked (a drive root, or a lock that failed).</summary>
+    internal const string StoreLockNotLocked = "not locked";
+
+    private static long ElapsedMs(ref long stepStart)
+    {
+        var now = System.Diagnostics.Stopwatch.GetTimestamp();
+        var elapsed = (long)System.Diagnostics.Stopwatch.GetElapsedTime(stepStart, now).TotalMilliseconds;
+        stepStart = now;
+        return elapsed;
+    }
+
+    /// <summary>The one Information line the start logs after the install directory report and before the store starts: each
+    /// step's time in ms, and whether the store folder lock wrote its ACL (#11674).</summary>
+    internal static void LogStartSteps(
+        ILogger logger, long runtimeCheckMs, long storeFolderLockMs, string storeFolderLockOutcome, long storeContentsCheckMs,
+        long retainedCopySweepMs, long installDirectoryReportMs) =>
+        logger.LogInformation(
+            "Start steps before the store starts (ms): runtime check {RuntimeCheckMs}, store folder lock {StoreFolderLockMs} ({StoreFolderLockOutcome}), " +
+            "store contents check {StoreContentsCheckMs}, retained-copy sweep {RetainedCopySweepMs}, install directory report {InstallDirectoryReportMs}.",
+            runtimeCheckMs, storeFolderLockMs, storeFolderLockOutcome, storeContentsCheckMs, retainedCopySweepMs, installDirectoryReportMs);
 
     /// <summary>
     /// Locks the store folder, except a drive root (#7363). The lock protects the folder's ACL, drops what it inherited and
@@ -6951,7 +7105,7 @@ FROM (
                 IReadOnlyList<string>? extras;
                 try
                 {
-                    await using var connection = new NpgsqlConnection(DarlingStoreConnection.WithApplicationName(
+                    await using var connection = PostgresTlsChainPolicy.CreateConnection(DarlingStoreConnection.WithApplicationName(
                         DarlingStoreConnection.PinSessionTimeZoneUtc(ownerConnectionString), ServiceApplicationName));
                     await connection.OpenAsync(cancellationToken);
                     extras = await DarlingManagedRoles.ReadAlertSourceGroupExtrasAsync(connection, cancellationToken);
@@ -7087,7 +7241,7 @@ FROM (
         var exposed = plan.Mode == NetworkMode.Exposed;
         try
         {
-            await using var connection = new NpgsqlConnection(DarlingStoreConnection.PinSessionTimeZoneUtc(ownerConnectionString));
+            await using var connection = PostgresTlsChainPolicy.CreateConnection(DarlingStoreConnection.PinSessionTimeZoneUtc(ownerConnectionString));
             await connection.OpenAsync(cancellationToken);
 
             await using (var errors = new NpgsqlCommand(
@@ -7198,7 +7352,7 @@ FROM (
     {
         try
         {
-            await using var connection = new NpgsqlConnection(DarlingStoreConnection.PinSessionTimeZoneUtc(ownerConnectionString));
+            await using var connection = PostgresTlsChainPolicy.CreateConnection(DarlingStoreConnection.PinSessionTimeZoneUtc(ownerConnectionString));
             await connection.OpenAsync(cancellationToken);
             await using var command = new NpgsqlCommand("SHOW listen_addresses", connection) { CommandTimeout = ServiceCommandDeadlines.BootstrapSeconds };
             var liveListen = await command.ExecuteScalarAsync(cancellationToken) as string ?? string.Empty;
@@ -7467,14 +7621,8 @@ FROM (
         }
         catch (OperationCanceledException)
         {
-            try
-            {
-                process.Kill(entireProcessTree: true);
-            }
-            catch (InvalidOperationException)
-            {
-                /* Exited between the timeout and the kill. */
-            }
+            /* The status text keeps its "timed out:" shape, so a tree kill that fell short is not added to it. */
+            _ = KillTreeAfterWait(process, killTree: null);
 
             cancellationToken.ThrowIfCancellationRequested();
             string soFar;
@@ -7527,6 +7675,10 @@ FROM (
     /// instant or slow: the wait on a child that has already exited does not look at its token, so the check
     /// is made here first. A stop, put-back or other cleanup that runs while a cancellation unwinds therefore
     /// passes <c>CancellationToken.None</c> or a fresh timeout token, never its method's own.</para>
+    ///
+    /// <para>After a cancelled or timed-out wait the child's tree is killed through <see cref="KillTreeAfterWait"/>,
+    /// so a kill that cannot end every process never replaces the cancellation or the timeout (#10880).
+    /// <paramref name="killTree"/> stands in for that kill in tests and is null everywhere else.</para>
     /// </summary>
     internal static async Task<(int ExitCode, string Output)> RunToolAsync(
         string exePath,
@@ -7534,7 +7686,8 @@ FROM (
         TimeSpan timeout,
         CancellationToken cancellationToken,
         IReadOnlyDictionary<string, string>? environment = null,
-        string? workingDirectory = null)
+        string? workingDirectory = null,
+        Action<Process>? killTree = null)
     {
         /* WaitForExitAsync does not check its token for a child that has already exited, so a cancellation
            that came before this call is checked here, before anything starts. A cancelled caller now fails
@@ -7595,21 +7748,14 @@ FROM (
         }
         catch (OperationCanceledException)
         {
-            try
-            {
-                process.Kill(entireProcessTree: true);
-            }
-            catch (InvalidOperationException)
-            {
-                /* Exited between the timeout and the kill. */
-            }
+            var killFellShort = KillTreeAfterWait(process, killTree);
 
             cancellationToken.ThrowIfCancellationRequested();
 
             string capturedSoFar;
             lock (outputLock) { capturedSoFar = output.ToString().Trim(); }
             throw new TimeoutException(
-                $"{Path.GetFileName(exePath)} {arguments} did not finish within {timeout.TotalSeconds:0}s. Output so far:\n{capturedSoFar}");
+                $"{Path.GetFileName(exePath)} {arguments} did not finish within {timeout.TotalSeconds:0}s.{KillFellShortNote(killFellShort)} Output so far:\n{capturedSoFar}");
         }
 
         lock (outputLock)
@@ -7638,6 +7784,9 @@ FROM (
     ///
     /// <para>The same early check as <see cref="RunToolAsync"/>: a token that is already cancelled when the
     /// call is made throws before the process starts.</para>
+    ///
+    /// <para>The same tree kill after a cancelled or timed-out wait, through <see cref="KillTreeAfterWait"/>, and the
+    /// same <paramref name="killTree"/> stand-in for tests.</para>
     /// </summary>
     internal static async Task<int> RunDetachingToolAsync(
         string exePath,
@@ -7645,7 +7794,8 @@ FROM (
         TimeSpan timeout,
         CancellationToken cancellationToken,
         IReadOnlyDictionary<string, string>? environment = null,
-        string? workingDirectory = null)
+        string? workingDirectory = null,
+        Action<Process>? killTree = null)
     {
         /* WaitForExitAsync does not check its token for a child that has already exited, so a cancellation
            that came before this call is checked here, before anything starts. A cancelled caller now fails
@@ -7686,20 +7836,76 @@ FROM (
         {
             /* A start stuck past pg_ctl's own -w -t budget is a real failure; the tree kill
                reaps the half-started postmaster while it is still pg_ctl's child. */
-            try
-            {
-                process.Kill(entireProcessTree: true);
-            }
-            catch (InvalidOperationException)
-            {
-                /* Exited between the timeout and the kill. */
-            }
+            var killFellShort = KillTreeAfterWait(process, killTree);
 
             cancellationToken.ThrowIfCancellationRequested();
             throw new TimeoutException(
-                $"{Path.GetFileName(exePath)} {arguments} did not finish within {timeout.TotalSeconds:0}s.");
+                $"{Path.GetFileName(exePath)} {arguments} did not finish within {timeout.TotalSeconds:0}s.{KillFellShortNote(killFellShort)}");
         }
 
         return process.ExitCode;
     }
+
+    /// <summary>
+    /// Ends a runner's child and every process it started, once the wait on the child was cancelled or timed out.
+    /// <see cref="Process.Kill(bool)"/> throws <see cref="AggregateException"/> when it cannot end every process in
+    /// the tree, <see cref="System.ComponentModel.Win32Exception"/> when the child could not be ended or is ending,
+    /// <see cref="NotSupportedException"/> for a process it cannot end from here, and
+    /// <see cref="InvalidOperationException"/> when the child has exited or the process tree could not be listed.
+    /// None of them may take the place of the cancellation or the <see cref="TimeoutException"/> the runner throws
+    /// next (#10880), so all are caught here. The reason a tree kill fell short is returned for the timeout's
+    /// message, and null when the kill went through or the child has exited. <paramref name="killTree"/> stands in
+    /// for the tree kill in tests, so a runner can be driven through a kill that falls short; null is the real tree kill.
+    /// </summary>
+    private static string? KillTreeAfterWait(Process process, Action<Process>? killTree)
+    {
+        try
+        {
+            if (killTree is null)
+            {
+                process.Kill(entireProcessTree: true);
+            }
+            else
+            {
+                killTree(process);
+            }
+
+            return null;
+        }
+        catch (InvalidOperationException ex)
+        {
+            /* Also thrown when listing the tree failed before any kill, so only a child that has exited
+               leaves nothing to report. */
+            return ChildHasExited(process) ? null : ex.Message;
+        }
+        catch (AggregateException ex)
+        {
+            /* The inner exceptions say why a process in the tree outlived the kill. .NET puts their messages in
+               the aggregate's own, so the first is added only when it is missing there. */
+            var inner = ex.InnerExceptions.Count > 0 ? ex.InnerExceptions[0].Message : null;
+            return inner is null || ex.Message.Contains(inner, StringComparison.Ordinal)
+                ? ex.Message
+                : $"{ex.Message} {inner}";
+        }
+        catch (Exception ex) when (ex is System.ComponentModel.Win32Exception or NotSupportedException)
+        {
+            return ex.Message;
+        }
+    }
+
+    private static bool ChildHasExited(Process process)
+    {
+        try
+        {
+            return process.HasExited;
+        }
+        catch (Exception ex) when (ex is InvalidOperationException or System.ComponentModel.Win32Exception or NotSupportedException)
+        {
+            /* Its state cannot be read, so it is not known to have exited. */
+            return false;
+        }
+    }
+
+    private static string KillFellShortNote(string? killFellShort)
+        => killFellShort is null ? "" : $" Ending its process tree fell short: {killFellShort}";
 }

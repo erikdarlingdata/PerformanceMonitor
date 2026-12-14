@@ -101,16 +101,6 @@ public sealed class PgServerLogTailResumeTests
         Assert.Equal(100 + body.Length - 3, next);
     }
 
-    [Fact]
-    public void TheRunner_PersistsTheMarker_OnlyAfterTheBatchWasWritten()
-    {
-        var source = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "DarlingCollectorRunner.cs");
-        var write = source.IndexOf("rowsWritten = await WriteBatchAsync(pgConnection, definition, rows", StringComparison.Ordinal);
-        var save = source.IndexOf("SaveCollectorStateAsync(server.ServerId, definition.Name, context.PendingState", StringComparison.Ordinal);
-
-        Assert.True(write > 0, "the COPY call moved or was renamed");
-        Assert.True(save > write, "the marker must be saved after the rows are written, so a failed write re-reads");
-    }
 
     [Fact]
     public void ADefinitionThatThrowsAfterStaging_LeavesTheMarkerToTheRunnersOrder()

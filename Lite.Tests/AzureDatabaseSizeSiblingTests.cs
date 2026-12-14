@@ -106,21 +106,21 @@ public class AzureDatabaseSizeSiblingTests
             {
                 "master", 1, 1, "ROWS", "data_0", "data_0.mdf", 4.00m, 2.63m,
                 16.00m, 2097152m, "FULL", 160, "ONLINE", DBNull.Value, DBNull.Value, DBNull.Value,
-                0, DBNull.Value, DBNull.Value,
+                0, DBNull.Value, DBNull.Value, DBNull.Value,
             },
             new object[]
             {
                 "testdb1", DBNull.Value, DBNull.Value, "ROWS", "(whole database)", DBNull.Value,
                 10240.00m, 119.00m, DBNull.Value, DBNull.Value, DBNull.Value, DBNull.Value,
                 "ONLINE", DBNull.Value, DBNull.Value, DBNull.Value, DBNull.Value, DBNull.Value,
-                DBNull.Value,
+                DBNull.Value, DBNull.Value,
             },
             new object[]
             {
                 "testdb2", DBNull.Value, DBNull.Value, "ROWS", "(whole database)", DBNull.Value,
                 23.00m, DBNull.Value, DBNull.Value, DBNull.Value, DBNull.Value, DBNull.Value,
                 "ONLINE", DBNull.Value, DBNull.Value, DBNull.Value, DBNull.Value, DBNull.Value,
-                DBNull.Value,
+                DBNull.Value, DBNull.Value,
             });
 
         var rows = await DatabaseSizeStatsCollector.Instance.ReadAsync(
@@ -166,14 +166,14 @@ public class AzureDatabaseSizeSiblingTests
                 "testdb1", DBNull.Value, DBNull.Value, "ROWS", "(whole database)", DBNull.Value,
                 10240.00m, 119.00m, DBNull.Value, DBNull.Value, DBNull.Value, DBNull.Value,
                 "ONLINE", DBNull.Value, DBNull.Value, DBNull.Value, DBNull.Value, DBNull.Value,
-                DBNull.Value,
+                DBNull.Value, DBNull.Value,
             },
             new object[]
             {
                 "testdb2", DBNull.Value, DBNull.Value, "ROWS", "(whole database)", DBNull.Value,
                 23.00m, DBNull.Value, DBNull.Value, DBNull.Value, DBNull.Value, DBNull.Value,
                 "ONLINE", DBNull.Value, DBNull.Value, DBNull.Value, DBNull.Value, DBNull.Value,
-                DBNull.Value,
+                DBNull.Value, DBNull.Value,
             });
 
         var deltas = new RecordingCollectorDeltaCalculator();
@@ -201,11 +201,16 @@ public class AzureDatabaseSizeSiblingTests
     }
 
     /// <summary>
-    /// The final projection must still match <c>PayloadColumns</c> exactly — the collector writes by
-    /// position, and a table variable makes it easy to reorder one and not the other.
+    /// The final projection must still lead with <c>PayloadColumns</c> exactly. The collector writes by
+    /// position, and a table variable makes it easy to reorder one and not the other. #10597 appends two
+    /// columns after the payload columns, <c>service_objective</c> and <c>max_size_bytes</c>. They are not
+    /// payload columns on purpose: <c>PayloadColumns</c> is shared with Lite's DuckDB schema and positional
+    /// appender, <c>WritePayload</c> leaves them out, the reader takes them by ordinals 20 and 21 only when
+    /// <c>FieldCount</c> allows, and Darling stamps them onto the stored rows after its COPY. #10935 appends
+    /// <c>database_guid</c> after them the same way, read by ordinal 22.
     /// </summary>
     [Fact]
-    public void TheFinalProjectionMatchesThePayloadColumnsInOrder()
+    public void TheFinalProjectionLeadsWithThePayloadColumnsInOrder()
     {
         var final = AzureSql[AzureSql.LastIndexOf("FROM @database_sizes", StringComparison.Ordinal)..];
         var select = AzureSql[..AzureSql.LastIndexOf("FROM @database_sizes", StringComparison.Ordinal)];
@@ -214,7 +219,11 @@ public class AzureDatabaseSizeSiblingTests
         var projected = Regex.Matches(select, @"ds\.(\w+)").Select(m => m.Groups[1].Value).ToArray();
         var declared = DatabaseSizeStatsCollector.Instance.PayloadColumns.Select(c => c.Name).ToArray();
 
-        Assert.Equal(declared, projected);
+        string[] trailing = ["service_objective", "max_size_bytes", "database_guid"];
+
+        Assert.Equal(declared, projected.Take(declared.Length).ToArray());
+        Assert.Equal(trailing, projected.Skip(declared.Length).ToArray());
+        Assert.DoesNotContain(declared, name => trailing.Contains(name));
         Assert.NotEmpty(final);
     }
 }

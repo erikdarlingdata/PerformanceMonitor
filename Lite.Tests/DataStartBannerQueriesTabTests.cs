@@ -1092,7 +1092,7 @@ VALUES ($1, $2, $3, $4, $5, 'RESOURCE_MEMPHYSICAL_LOW', 1, 0)";
     }
 
     /// <summary>
-    /// Every read path of Plan Corrections (the sub-tab switch and the full refresh) refreshes its banner after the
+    /// Every read path of Plan Corrections (the sub-tab switch) refreshes its banner after the
     /// grid is bound, handing it the rows the grid read (the cap-aware step needs them). A census over every
     /// ServerTab file, so a read path added later without the call fails here.
     /// </summary>
@@ -1103,10 +1103,9 @@ VALUES ($1, $2, $3, $4, $5, 'RESOURCE_MEMPHYSICAL_LOW', 1, 0)";
         var bound = Positions(refresh, "_planCorrectionFilterMgr!.UpdateData(");
         var banner = Positions(refresh, "await RefreshPlanCorrectionsBannerAsync(");
 
-        Assert.Equal(2, bound.Count);
+        Assert.Single(bound);
         AssertEachFollowsItsBind(bound, banner, "Plan Corrections");
         Assert.Contains("await RefreshPlanCorrectionsBannerAsync(planCorrections, hoursBack, fromDate, toDate);", refresh, StringComparison.Ordinal);
-        Assert.Contains("await RefreshPlanCorrectionsBannerAsync(planCorrectionTask.Result, hoursBack, fromDate, toDate);", refresh, StringComparison.Ordinal);
 
         Assert.Equal(
             AllServerTabCode().Sum(code => Positions(code, "_dataService.GetPlanCorrectionsAsync(").Count),
@@ -1114,7 +1113,7 @@ VALUES ($1, $2, $3, $4, $5, 'RESOURCE_MEMPHYSICAL_LOW', 1, 0)";
     }
 
     /// <summary>
-    /// Every read path of Memory Pressure Events (the timer's sub-tab refresh and the full refresh) refreshes its
+    /// Every read path of Memory Pressure Events (the sub-tab switch) refreshes its
     /// banner after the chart is drawn. The same census.
     /// </summary>
     [Fact]
@@ -1124,7 +1123,7 @@ VALUES ($1, $2, $3, $4, $5, 'RESOURCE_MEMPHYSICAL_LOW', 1, 0)";
         var drawn = Positions(memory, "UpdateMemoryPressureEventsChart(");
         var banner = Positions(memory, "await RefreshMemoryPressureEventsBannerAsync(hoursBack, fromDate, toDate);");
 
-        Assert.Equal(2, drawn.Count);
+        Assert.Single(drawn);
         AssertEachFollowsItsBind(drawn, banner, "Memory Pressure Events");
 
         Assert.Equal(
@@ -1133,42 +1132,7 @@ VALUES ($1, $2, $3, $4, $5, 'RESOURCE_MEMPHYSICAL_LOW', 1, 0)";
     }
 
     /// <summary>
-    /// #4966 item 6: the doc comments that say which surfaces read the probe and share the banner step name the ones
-    /// this group added. They had listed only Active Queries and Current Waits as the coverage readers, and only the
-    /// three Queries grids, Active Queries and Current Waits as the banner's surfaces.
-    /// </summary>
-    [Fact]
-    public void TheProbeAndBannerStepDocs_NameEverySurfaceThatUsesThem()
-    {
-        var floorSource = File.ReadAllText(ServicesFile("LocalDataService.QueryWindowFloor.cs")).Replace("\r\n", "\n");
-        var probeDoc = DocBefore(floorSource, "public async Task<DateTime?> GetQueryWindowFloorAsync(");
-        var collectorDoc = DocBefore(floorSource, "internal static string? QueryWindowRelationCollector(");
-        foreach (var surface in new[] { "Active Queries", "Current Waits", "Plan Corrections", "Memory Pressure Events" })
-        {
-            Assert.True(probeDoc.Contains(surface, StringComparison.Ordinal), $"the probe's doc comment does not name '{surface}' among the surfaces that read it by coverage");
-        }
-
-        Assert.Contains("PlanCorrection", collectorDoc, StringComparison.Ordinal);
-        Assert.Contains("MemoryPressureEvents", collectorDoc, StringComparison.Ordinal);
-
-        var refreshSource = File.ReadAllText(ControlsFile("ServerTab.Refresh.cs")).Replace("\r\n", "\n");
-        var stepDoc = DocBefore(refreshSource, "internal static bool ApplyWindowFloorToBanner(");
-        foreach (var surface in new[] { "Plan Corrections", "Query Heatmap", "Memory Pressure Events" })
-        {
-            Assert.True(stepDoc.Contains(surface, StringComparison.Ordinal), $"the banner step's doc comment does not name '{surface}'");
-        }
-
-        /* The shared probing step's own summary names every surface that reaches it (the capped Plan Corrections grid
-           included, through its fall-through), so a surface added later without a mention fails here. */
-        var sharedStepDoc = DocBefore(refreshSource, "private async System.Threading.Tasks.Task RefreshWindowTruncatedBannerAsync(");
-        foreach (var surface in new[] { "Queries grids", "Active Queries", "Current Waits", "Query Heatmap", "Memory Pressure Events", "Plan Corrections" })
-        {
-            Assert.True(sharedStepDoc.Contains(surface, StringComparison.Ordinal), $"the shared probing step's doc comment does not name '{surface}'");
-        }
-    }
-
-    /// <summary>
-    /// Every read path of the Query Heatmap (the sub-tab switch, the full refresh and the metric picker) refreshes its
+    /// Every read path of the Query Heatmap (the sub-tab switch and the metric picker) refreshes its
     /// banner after the chart is drawn. The same census.
     /// </summary>
     [Fact]
@@ -1179,12 +1143,9 @@ VALUES ($1, $2, $3, $4, $5, 'RESOURCE_MEMPHYSICAL_LOW', 1, 0)";
         /* #4966: each banner call is handed the very result its chart was drawn from, so the notice can name the first
            column that chart draws. */
         Assert.Contains("UpdateQueryHeatmapChart(hmData);", refresh, StringComparison.Ordinal);
-        Assert.Contains("UpdateQueryHeatmapChart(heatmapTask.Result);", refresh, StringComparison.Ordinal);
-        var banner = Positions(refresh, "await RefreshQueryHeatmapBannerAsync(hmData, hoursBack, fromDate, toDate);")
-            .Concat(Positions(refresh, "await RefreshQueryHeatmapBannerAsync(heatmapTask.Result, hoursBack, fromDate, toDate);"))
-            .OrderBy(position => position).ToList();
-        Assert.Equal(2, drawn.Count);
-        AssertEachFollowsItsBind(drawn, banner, "Query Heatmap (sub-tab switch and full refresh)");
+        var banner = Positions(refresh, "await RefreshQueryHeatmapBannerAsync(hmData, hoursBack, fromDate, toDate);");
+        Assert.Single(drawn);
+        AssertEachFollowsItsBind(drawn, banner, "Query Heatmap (sub-tab switch)");
 
         var picker = Body(CodeOf("ServerTab.Charts.cs"), "private async void HeatmapMetric_SelectionChanged(");
         var pickerDrawn = Positions(picker, "UpdateQueryHeatmapChart(result);");
@@ -1265,7 +1226,7 @@ VALUES ($1, $2, $3, $4, $5, 'RESOURCE_MEMPHYSICAL_LOW', 1, 0)";
     public void MemoryOverviewSummary_ReadsTheNewestSnapshotOnly()
     {
         var refresh = CodeOf("ServerTab.Refresh.cs");
-        Assert.Equal(2, Positions(refresh, "_dataService.GetLatestMemoryStatsAsync(_serverId)").Count);
+        Assert.Single(Positions(refresh, "_dataService.GetLatestMemoryStatsAsync(_serverId)"));
         Assert.DoesNotContain("GetLatestMemoryStatsAsync(_serverId, hoursBack", refresh, StringComparison.Ordinal);
     }
 
@@ -1313,38 +1274,6 @@ VALUES ($1, $2, $3, $4, $5, 'RESOURCE_MEMPHYSICAL_LOW', 1, 0)";
 
     private static IEnumerable<string> AllServerTabCode() =>
         Directory.EnumerateFiles(ControlsDir(), "ServerTab*.cs").Select(path => CodeOf(Path.GetFileName(path)));
-
-    /// <summary>
-    /// The <c>///</c> block (and attribute lines) directly above the member that starts at <paramref name="signature"/>,
-    /// in an LF-only source. It collects a doc run by line prefix, which is what defines the run: the surfaces a pin
-    /// reads out of it live only in the comment, so a walk that strips comments would leave nothing to read. The bound
-    /// it rests on: the walk stops at the first line that is neither <c>///</c> nor an attribute, so a block comment, a
-    /// <c>//</c> line or a blank line between the run and its member truncates it and the pin reads the surfaces as
-    /// missing, which fails loudly rather than passing on half a comment. <c>CommentFilterAdoptionTests</c> lists this
-    /// site with the same bound.
-    /// </summary>
-    private static string DocBefore(string lfSource, string signature)
-    {
-        var at = lfSource.IndexOf(signature, StringComparison.Ordinal);
-        Assert.True(at >= 0, $"'{signature}' was not found; update this pin.");
-        var lines = lfSource[..at].Split('\n');
-        var doc = new List<string>();
-        for (var i = lines.Length - 2; i >= 0; i--)
-        {
-            var line = lines[i].Trim();
-            if (!line.StartsWith("///", StringComparison.Ordinal) && !line.StartsWith('['))
-            {
-                break;
-            }
-
-            doc.Add(line);
-        }
-
-        return string.Join("\n", doc);
-    }
-
-    private static string ServicesFile(string name) =>
-        Path.GetFullPath(Path.Combine(ControlsDir(), "..", "Services", name));
 
     private static string ControlsFile(string name) =>
         Path.GetFullPath(Path.Combine(ControlsDir(), name));

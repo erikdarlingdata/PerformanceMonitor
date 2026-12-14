@@ -24,7 +24,7 @@ public sealed class HourlyRollupExportResult
 /// Exports one hourly-rollup optional table: the window's single raw read is appended into an in-memory DuckDB table
 /// named <c>raw</c> (the same appender loop <see cref="OptionalTableExporter"/> uses), then <see
 /// cref="RollupSql.Build"/> turns that into <c>rolled</c>, which is written out as exactly ONE Parquet part named
-/// after the spec's <c>Name</c> (e.g. <c>pg_statement_stats_hourly</c>), ordered by <c>server_name, hour</c>. No raw
+/// after the spec's <c>Name</c> (e.g. <c>pg_statement_stats_hourly</c>), ordered by <c>server_name, hour</c> and then every other column. No raw
 /// part is ever written for an Hourly-grain table.
 /// </summary>
 public static class HourlyRollupExporter
@@ -46,6 +46,8 @@ public static class HourlyRollupExporter
     /// <paramref name="outDir"/>/<paramref name="store"/>/<paramref name="spec"/>.Name/. Rows before
     /// <paramref name="fromUtc"/> are bridge samples for the counters (see <see cref="CounterBridgeLookback"/>): they
     /// are read and appended, but only the counters' `_delta_hour_bridged` sees them.
+    /// <paramref name="tempDirectory"/> is where the working database and its spill folder live (default: the system temp
+    /// folder). A test passes its own empty folder so it sees only its own export's files (#10175).
     /// </summary>
     public static async Task<HourlyRollupExportResult> ExportAsync(
         RollupSpec spec,
@@ -54,7 +56,8 @@ public static class HourlyRollupExporter
         DateTime fromUtc,
         DateTime toUtc,
         Func<CancellationToken, Task<DbDataReader>> readerFactory,
-        CancellationToken ct)
+        CancellationToken ct,
+        string? tempDirectory = null)
     {
         var storeStopwatch = System.Diagnostics.Stopwatch.StartNew();
         await using var reader = await readerFactory(ct).ConfigureAwait(false);
@@ -80,11 +83,12 @@ public static class HourlyRollupExporter
                 $"'{spec.Name}' is missing key/rule column(s) required by its rollup spec: {string.Join(", ", missing)}.");
         }
 
-        var spillRoot = Path.Combine(Path.GetTempPath(), $"darling-export-hourly-{Guid.NewGuid():N}");
-        Directory.CreateDirectory(spillRoot);
+        // On disk, not :memory:. The raw rows of a large hour (pg_statement_stats) took 345 MB of memory per million rows held in
+        // memory, against about 16 MB in a database file, and DuckDB pages a file-backed table out under the memory limit.
+        var tempDbPath = Path.Combine(tempDirectory ?? Path.GetTempPath(), $"darling-export-hourly-{Guid.NewGuid():N}.duckdb");
         try
         {
-            using var connection = DuckDbSession.OpenInMemory(spillRoot);
+            using var connection = DuckDbSession.Open(tempDbPath);
             var columnDefs = string.Join(", ", columns.Select(c => $"{QuoteIdentifier(c.Name)} {c.DuckDbType}"));
             Execute(connection, $"CREATE TABLE raw ({columnDefs})");
 
@@ -111,6 +115,8 @@ public static class HourlyRollupExporter
                 var writeStopwatch = System.Diagnostics.Stopwatch.StartNew();
                 var rollupSql = RollupSql.Build(spec, DateTime.SpecifyKind(fromUtc, DateTimeKind.Unspecified));
                 Execute(connection, $"CREATE TABLE rolled AS {rollupSql}");
+                // The raw rows are not read again; free them before the sort and the COPY below.
+                Execute(connection, "DROP TABLE raw");
                 // RollupSql emits source_store as a NULL placeholder; the store this export ran for fills it in.
                 Execute(connection, $"UPDATE rolled SET source_store = '{store.Replace("'", "''")}'");
 
@@ -119,7 +125,7 @@ public static class HourlyRollupExporter
                 Directory.CreateDirectory(Path.GetDirectoryName(absolutePath)!);
 
                 Execute(connection,
-                    $"COPY (SELECT * FROM rolled ORDER BY server_name, hour) TO '{absolutePath.Replace("'", "''")}' ({PartParquetOptions})");
+                    $"COPY (SELECT * FROM rolled ORDER BY {TotalOrder.ForTable(connection, "rolled", "server_name", "hour")}) TO '{absolutePath.Replace("'", "''")}' ({PartParquetOptions})");
 
                 var rolledRowCount = Convert.ToInt64(
                     ExecuteScalar(connection, "SELECT count(*) FROM rolled"), System.Globalization.CultureInfo.InvariantCulture);
@@ -140,19 +146,7 @@ public static class HourlyRollupExporter
         }
         finally
         {
-            try
-            {
-                if (Directory.Exists(spillRoot))
-                {
-                    Directory.Delete(spillRoot, recursive: true);
-                }
-            }
-            catch (IOException)
-            {
-            }
-            catch (UnauthorizedAccessException)
-            {
-            }
+            DuckDbSession.DeleteTempDatabase(tempDbPath);
         }
     }
 

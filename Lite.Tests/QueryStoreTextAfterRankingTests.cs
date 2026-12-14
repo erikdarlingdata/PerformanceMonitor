@@ -180,8 +180,6 @@ WHERE {presence}";
         return rows;
     }
 
-    private static string Snake(string pascal) => Regex.Replace(pascal, "(?<=[a-z0-9])(?=[A-Z])", "_").ToLowerInvariant();
-
     /// <summary>One value in a form both sides can be compared in: NULL and the model's 0 / "" default are the same.</summary>
     private static string Normalize(object? value) => value switch
     {
@@ -344,9 +342,29 @@ WHERE {presence}";
     }
 
     /// <summary>
+    /// The regressions fallback reads its window one UTC day at a time, and the days leave no gap between them: a row
+    /// collected exactly on a UTC midnight inside the window is found.
+    /// </summary>
+    [Fact]
+    public async Task WindowTextFallback_FindsARowCollectedOnAUtcMidnightInsideTheWindow()
+    {
+        var duckDb = await BuildStoreAsync(textRepeat: 3);
+        using (var readLock = duckDb.AcquireReadLock())
+        using (var connection = duckDb.CreateConnection())
+        {
+            await connection.OpenAsync();
+            await InsertExtraAsync(connection, 9141, 914, "h914", 9141, _anchor.Date.AddDays(-1), "midnight 914");
+        }
+
+        using var read = await new LocalDataService(duckDb).OpenConnectionAsync();
+        Assert.Equal("midnight 914", await LocalDataService.ReadQueryStoreWindowTextAsync(read, ServerId, "db_odd", 914, _anchor.AddDays(-3), _anchor));
+    }
+
+    /// <summary>
     /// The regressions fallback (a key whose latest kept row has no text) walks the window one UTC day at a time, newest
-    /// first, and stops at the first day with a text, instead of one MAX over every file of the window. Both window ends
-    /// are inclusive, including a row collected exactly at either.
+    /// first, and stops at the first day with a text, instead of one MAX over every file of the window. The window is
+    /// open at its start and closed at its end: a row collected exactly on the start belongs to the window before, and a
+    /// row collected exactly on the end is read.
     /// </summary>
     [Fact]
     public async Task WindowTextFallback_WalksTheWindowNewestUtcDayFirst()
@@ -367,7 +385,8 @@ WHERE {presence}";
         using var read = await new LocalDataService(duckDb).OpenConnectionAsync();
         var from = _anchor.AddDays(-3);
         Assert.Equal("aaa newer", await LocalDataService.ReadQueryStoreWindowTextAsync(read, ServerId, "db_odd", 910, from, _anchor));
-        Assert.Equal("edge start 911", await LocalDataService.ReadQueryStoreWindowTextAsync(read, ServerId, "db_odd", 911, from, _anchor));
+        Assert.Null(await LocalDataService.ReadQueryStoreWindowTextAsync(read, ServerId, "db_odd", 911, from, _anchor));
+        Assert.Equal("edge start 911", await LocalDataService.ReadQueryStoreWindowTextAsync(read, ServerId, "db_odd", 911, from.AddDays(-1), from));
         Assert.Equal("edge end 912", await LocalDataService.ReadQueryStoreWindowTextAsync(read, ServerId, "db_odd", 912, from, _anchor));
         Assert.Null(await LocalDataService.ReadQueryStoreWindowTextAsync(read, ServerId, "db_odd", 910, from.AddDays(2), _anchor.AddDays(-1)));
         Assert.Null(await LocalDataService.ReadQueryStoreWindowTextAsync(read, ServerId, "db_odd", 913, from, _anchor));
@@ -382,6 +401,39 @@ INSERT INTO query_store_stats ({Columns})
 VALUES ({collectionId}, TIMESTAMP '{t}', {ServerId}, 'srv', 'db_odd', {queryId}, {queryId}, 'Regular',
         TIMESTAMP '{first}', TIMESTAMP '{t}', NULL, {(text is null ? "NULL" : "'" + text + "'")}, '{hash}', 10, 500, 1000, 5, 0, 0, 'p{queryId}',
         FALSE, 0, {interval}, NULL)");
+    }
+
+    /// <summary>
+    /// #11493: statements tied on the execution count at the comparison's cut of 100 keep one order on every read. 120 statements
+    /// with the same count (10) sit in the current window, so the cut falls inside the tie: the ones it keeps are the first by hash, and a
+    /// second read keeps the same ones.
+    /// </summary>
+    [Fact]
+    public async Task Comparison_KeepsTheSameTiedStatementsAtTheCut_EveryRead()
+    {
+        var duckDb = await BuildStoreAsync(textRepeat: 3);
+        using (var readLock = duckDb.AcquireReadLock())
+        using (var connection = duckDb.CreateConnection())
+        {
+            await connection.OpenAsync();
+            for (var i = 0; i < 120; i++)
+            {
+                await InsertExtraAsync(connection, 20000 + i, 2000 + i, "tie" + i.ToString("D3", CultureInfo.InvariantCulture), 20000 + i, _anchor.AddHours(-1), "tied " + i);
+            }
+        }
+
+        var (cs, ce, bs, be) = (_anchor.AddHours(-24), _anchor, _anchor.AddHours(-48), _anchor.AddHours(-24));
+        var first = await new LocalDataService(duckDb).GetQueryStoreComparisonAsync(ServerId, cs, ce, bs, be);
+        var second = await new LocalDataService(duckDb).GetQueryStoreComparisonAsync(ServerId, cs, ce, bs, be);
+
+        List<string> Kept(IEnumerable<PerformanceMonitor.Ui.QueryStatsComparisonItem> rows) =>
+            [.. rows.Where(r => r.QueryHash.StartsWith("tie", StringComparison.Ordinal)).Select(r => r.QueryHash).OrderBy(h => h, StringComparer.Ordinal)];
+
+        var keptFirst = Kept(first);
+        Assert.InRange(keptFirst.Count, 1, 119);
+        /* The cut keeps a prefix of the tie in hash order, and the same one on the second read. */
+        Assert.Equal(Enumerable.Range(0, keptFirst.Count).Select(i => "tie" + i.ToString("D3", CultureInfo.InvariantCulture)), keptFirst);
+        Assert.Equal(keptFirst, Kept(second));
     }
 
     [Fact]
@@ -520,9 +572,9 @@ VALUES ({collectionId}, TIMESTAMP '{t}', {ServerId}, 'srv', 'db_odd', {queryId},
             /* The bound must be on the scan itself (a Filters line of the parquet scan), not only in a later FILTER. */
             Assert.Matches(@"(?s)(READ_PARQUET|PARQUET_SCAN|TABLE_SCAN).*Filters:.*collection_time", text);
             /* Both bounds must be literal comparisons on the column, which is what DuckDB turns into a row-group skip: a bound
-               wrapped in a function (epoch_ms(collection_time) >= ...) still prints under Filters: but skips nothing. */
+               wrapped in a function (epoch_ms(collection_time) > ...) still prints under Filters: but skips nothing. */
             var bare = Regex.Replace(text, @"[\s│┌┐└┘├┤┬┴┼─╭╮╰╯]+", "");
-            Assert.Contains("collection_time>=", bare, StringComparison.Ordinal);
+            Assert.Contains("collection_time>", bare, StringComparison.Ordinal);
             Assert.Contains("collection_time<=", bare, StringComparison.Ordinal);
         }
     }

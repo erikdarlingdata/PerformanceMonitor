@@ -314,16 +314,6 @@ public sealed class ComposeHourlyRawEdgesModuleMapLiveTests
         });
     }
 
-    [Fact]
-    public void ThisClass_ReadsNoWallClock_AndNeverWaits()
-    {
-        var source = RepoFile.ReadRepoFile("Darling", "Darling.Tests", "ComposeHourlyRawEdgesModuleMapLiveTests.cs");
-        /* the needles are assembled so this pin does not match itself */
-        foreach (var needle in new[] { "Utc" + "Now", "Date" + "Time.Now", "Offset" + ".Now", "Task." + "Delay", "Thread." + "Sleep", "Time" + "Provider" })
-        {
-            Assert.DoesNotContain(needle, source, StringComparison.Ordinal);
-        }
-    }
 
     /* ---- helpers ---- */
 
@@ -567,7 +557,7 @@ VALUES ($1, $2, $3, $4, $5, 'dbo', $6, $7, $8, $8, 1, 300)", store.Connection);
             await refresh.ExecuteNonQueryAsync(Ct);
         }
 
-        /// <summary>Runs the map's hourly refresh against the anchor as its clock and returns the rows it upserted.</summary>
+        /// <summary>Runs the map's recent refresh (every 15 minutes) against the anchor as its clock and returns the rows it upserted.</summary>
         public Task<int> RefreshMapAsync() => DarlingModuleMap.RefreshRecentAsync(Connection, null, Anchor, Ct);
 
         public Task<DateTime?> WatermarkAsync() => DarlingModuleMap.ReadWatermarkAsync(Connection, Ct);

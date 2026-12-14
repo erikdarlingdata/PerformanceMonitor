@@ -21,23 +21,37 @@ namespace Lite.Tests;
 /// changed files" are kept. .github/ci-history/failures.jsonl holds every run in a month that failed a real test,
 /// with its changed files and failing classes. A change to the rules is safe only while each of those failing
 /// classes would still have been selected for its run's changed files (a class that is gone from the tree is
-/// exempt); the script's <c>--replay</c> checks exactly that and exits non-zero on a miss. This class runs it on
-/// every pull request, in the Guard stage, so a cut that stops selecting a class that has failed before is red
-/// before the shards start.</para>
+/// exempt); the script's <c>--replay</c> checks exactly that and exits non-zero on a miss. A cut that stops selecting a class that has failed
+/// before is red before the shards start.</para>
 ///
 /// <para>The few rows the rules miss for a reason that is not a selection gap are listed with the reason in
 /// .github/ci-history/replay-accepted.txt; a miss that is not listed there fails this test.</para>
+///
+/// <para><b>Runs when an input changes (#11437).</b> The class is not in the Guard stage. Its inputs are the selection script and the
+/// files the script reads, so a pull request runs it only when one of them changes, through the test map's text patterns (the
+/// paths named in this comment count, as the map's rules say): .github/scripts/ci-select.py, .github/workflows/build.yml,
+/// .github/darling-paths-filter.yml, .github/lite-paths-filter.yml, .github/darling-tree-paths-filter.yml,
+/// .github/ci-history/failures.jsonl, .github/ci-history/replay-accepted.txt. A project file is a build input, which runs
+/// every class. A product file cannot change its result. The nightly run runs it whatever changed.</para>
 /// </summary>
-[Trait("Stage", "Guard")]
 public sealed class CiSelectReplayGuardTests
 {
     private static string Script() => Path.Combine(ParitySource.RepoRoot(), ".github", "scripts", "ci-select.py");
 
+    /// <summary>The longest one run of the script may take. Each run reads every test source in both suites, so its time is the
+    /// disk's: 7 to 10 s on a local disk, and 29 to 41 s from a network share in a virtual machine (#9789, measured on an otherwise
+    /// idle machine). Under a profiler there, 53 percent of a run is the character walk over the sources and 18 percent is file-status
+    /// calls on the share. Four minutes is about six times the slowest run measured, so a machine running several suites at once still
+    /// finishes, and a script that hangs still fails.</summary>
+    private static readonly TimeSpan s_runLimit = TimeSpan.FromMinutes(4);
+
     private static (int ExitCode, string Output) RunScript(params string[] args)
     {
+        // The script finds the repository from its own path and reads nothing relative to the working folder, so it starts in the
+        // temp folder: a working folder on a network share is one a child process can refuse (#9789).
         var psi = new ProcessStartInfo("python")
         {
-            WorkingDirectory = ParitySource.RepoRoot(),
+            WorkingDirectory = Path.GetTempPath(),
             RedirectStandardOutput = true,
             RedirectStandardError = true,
             UseShellExecute = false,
@@ -52,7 +66,7 @@ public sealed class CiSelectReplayGuardTests
         using var p = Process.Start(psi) ?? throw new InvalidOperationException("python did not start");
         var stdout = p.StandardOutput.ReadToEndAsync();
         var stderr = p.StandardError.ReadToEndAsync();
-        Assert.True(p.WaitForExit(120_000), "ci-select.py did not finish in two minutes");
+        Assert.True(p.WaitForExit((int)s_runLimit.TotalMilliseconds), $"ci-select.py did not finish in {s_runLimit.TotalMinutes} minutes");
         return (p.ExitCode, stdout.Result + stderr.Result);
     }
 

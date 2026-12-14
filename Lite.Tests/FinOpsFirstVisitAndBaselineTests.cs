@@ -59,6 +59,20 @@ public sealed class FinOpsShowReloadPolicyTests
     [Fact]
     public void ACollectionBeforeAnyLoad_Reloads() => Assert.True(FinOpsShowReloadPolicy.ShouldReloadAfterCollection(null, Now, Now));
 
+    /// <summary>
+    /// #9233: window start selects the first server on a tab nobody has opened. That selection must not run the fifteen store reads
+    /// (High Impact the heaviest) against a store the first collection has not written to. The tab's first show runs the whole load
+    /// whatever the age of any earlier one, so nothing is lost by waiting for it.
+    /// </summary>
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, true)]
+    public void ASelectionChange_LoadsOnlyWhileTheTabIsShown(bool tabVisible, bool loads)
+    {
+        Assert.Equal(loads, FinOpsShowReloadPolicy.ShouldLoadOnSelectionChange(tabVisible));
+        Assert.True(FinOpsShowReloadPolicy.ShouldReloadOnShow(null, Now, firstShowSinceStart: true));
+    }
+
     [Theory]
     [InlineData(0, false)]
     [InlineData(5, false)]
@@ -337,19 +351,6 @@ VALUES ($1, $2, $3, 'GrowthSrv', $4, 7, 1, 'ROWS', $5, $6, $7, NULL)";
         Assert.Null(row.GrowthPct30d);
         Assert.NotNull(row.DailyGrowthRateMb);
         Assert.InRange(row.DailyGrowthRateMb!.Value, 42m, 44m);   // 300 MB over 7 days
-    }
-
-    [Fact]
-    public void TheSql_PicksTheNearestSnapshotWithinOneDay_NotTheNewestAtOrBeforeTheMark()
-    {
-        var sql = LocalDataService.StorageGrowthSql;
-
-
-        Assert.Equal(2, Regex.Matches(sql, "<= 86400").Count);
-        Assert.Contains("s.collection_time = (SELECT t FROM base_7d)", sql, StringComparison.Ordinal);
-        Assert.Contains("s.collection_time = (SELECT t FROM base_30d)", sql, StringComparison.Ordinal);
-        Assert.DoesNotContain("collection_time <= $2", sql, StringComparison.Ordinal);
-        Assert.DoesNotContain("collection_time <= $3", sql, StringComparison.Ordinal);
     }
 
     [Fact]

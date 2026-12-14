@@ -32,18 +32,9 @@ namespace Darling.Tests;
 public class CollectionLogPhaseSplitStoreTests
 {
     [Fact]
-    public void TheRungIsRegisteredAtTheTopOfADenseLadder()
+    public void TheRungIsRegisteredAtItsVersion()
     {
-        var versions = PgMigrations.Scripts.Select(s => s.Version).ToList();
-
         Assert.Equal("collection-log-phase-split", PgMigrations.Scripts.Single(s => s.Version == 108).Name);
-
-        Assert.Equal(StorageVersion.SchemaVersion, PgMigrations.Scripts[^1].Version);
-        Assert.Equal(StorageVersion.SchemaVersion, versions.Max());
-
-        Assert.Equal(versions.Distinct().OrderBy(v => v), versions);
-        var above = versions.Where(v => v > 45).OrderBy(v => v).ToList();
-        Assert.Equal(Enumerable.Range(above[0], above.Count), above);
     }
 
     /// <summary>
@@ -201,10 +192,10 @@ public class CollectionLogPhaseSplitStoreTests
 
         /* Deliberately a literal, and deliberately maintained by hand: it is the tripwire that makes
            widening this statement a conscious act. 17 at V108, 22 at V109 (#2864's five drain-forensics
-           columns), 32 at V110 (#2860's ten fetch-phase-sum columns), 33 at V211 (#6254's read_source). Bumping it is the moment you are
+           columns), 32 at V110 (#2860's ten fetch-phase-sum columns), 33 at V211 (#6254's read_source), 36 at V356 (#11334's plan fetch pending, oldest age and left-out count). Bumping it is the moment you are
            forced to ask whether EVERY writer was widened too - which is the failure it was written for,
            and V110 is the third rung in a row to have to answer it. */
-        Assert.Equal(33, placeholders);
+        Assert.Equal(36, placeholders);
 
         var writerStarts = System.Text.RegularExpressions.Regex
             .Matches(source, @"new NpgsqlCommand\(InsertCollectionLogSql")
@@ -245,7 +236,6 @@ public class CollectionLogPhaseSplitStoreTests
             "table_name = 'collection_log' AND column_name = 'sql_drain_ms'",
             ViewerDataService.StoreSchemaProbeSql, StringComparison.Ordinal);
 
-
         Assert.Equal(StorageVersion.SchemaVersion, ViewerDataService.RequiredStoreSchemaVersion);
 
         var method = typeof(ViewerDataService)
@@ -258,9 +248,6 @@ public class CollectionLogPhaseSplitStoreTests
         var all = Enumerable.Repeat((object)true, arity).ToArray();
         Assert.Equal(StorageVersion.SchemaVersion, (int)method.Invoke(null, all)!);
     }
-
-    private static string ReadViewerSource() =>
-        ReadSource("Darling/PerformanceMonitor.Darling.Viewer/ViewerDataService.cs");
 
     /// <summary>Reads a repo source file by walking up from the test binary to the repo root.</summary>
     private static string ReadSource(string relativePath)

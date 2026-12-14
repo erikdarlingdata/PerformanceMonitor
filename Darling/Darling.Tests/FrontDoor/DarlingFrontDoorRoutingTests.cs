@@ -251,6 +251,7 @@ public sealed class DarlingFrontDoorRoutingTests
     [InlineData("query_id", "7")]
     [InlineData("route_ids", "[1,2]")]
     [InlineData("server_ids", "[1,2]")]
+    [InlineData("projection_id", "7")]
     public async Task AReadThatCarriesAStoreLocalId_NeedsAStore(string argument, string json)
     {
         var directory = new FakeFrontDoorDirectory("use1", "use2");

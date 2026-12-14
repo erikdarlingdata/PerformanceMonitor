@@ -26,6 +26,7 @@ public sealed class McpMemoryTools
             if (stats == null)
             {
                 return await McpEngineCapability.NotCollectedStatusAsync(dataService, resolved.ServerId, resolved.DisplayName, "memory_stats", awsRdsKind: AwsRdsKind.None)
+                    ?? await McpRuntimePrecondition.StatusAsync(dataService, resolved.ServerId, resolved.DisplayName, "memory_stats")
                     ?? McpHelpers.Status("unavailable", "No memory stats available.");
             }
 
@@ -63,7 +64,7 @@ public sealed class McpMemoryTools
         {
             server = serverName,
             /* #3541 A10: the one stamp every latest-snapshot read publishes, under the one name. */
-            captured_at = stats.CollectionTime.ToString("o"),
+            captured_at = McpHelpers.FormatUtcInstant(stats.CollectionTime),
             total_physical_memory_mb = stats.TotalPhysicalMemoryMb,
             available_physical_memory_mb = stats.AvailablePhysicalMemoryMb,
             memory_utilization_pct = Math.Round(stats.MemoryUtilizationPercent, 1),
@@ -84,7 +85,7 @@ public sealed class McpMemoryTools
         return ServerHardwareScope.WithMemoryNote(scoped).ToJsonString(McpHelpers.JsonOptions);
     }
 
-    [McpServerTool(Name = "get_memory_trend"), Description("Gets memory usage over time in time buckets: total server, target, buffer pool and plan cache memory, with granted memory from the memory-grant series joined per bucket. total_granted_mb is null where that series has no snapshot (granted_note says why); use get_memory_grants for grant detail." + McpHelpers.UtcStampsDescription + BaselineDiscontinuities.DescriptionSentence)]
+    [McpServerTool(Name = "get_memory_trend"), Description("Gets memory usage over time in time buckets: total server, target, buffer pool and plan cache memory, with granted memory from the memory-grant series joined per bucket. total_granted_mb is null where that series has no snapshot (granted_note says why); use get_memory_grants for grant detail. A reply over the 32,768-byte response budget keeps the newest whole points: budget_truncated is true with a budget_note saying how many of how many points fit and the time of the first point returned (set as_of to that time to read the points before it, narrow hours_back, or pass a wider bucket_minutes when the note offers one)." + McpHelpers.UtcStampsDescription + BaselineDiscontinuities.DescriptionSentence)]
     public static async Task<string> GetMemoryTrend(
         LocalDataService dataService,
         ServerManager serverManager,
@@ -124,6 +125,13 @@ public sealed class McpMemoryTools
                     return gated;
                 }
 
+                /* #10212: the collector's newest run recorded a named precondition: say what to fix, before any window notice or empty message. */
+                var precondition = await McpRuntimePrecondition.StatusAsync(dataService, resolved.ServerId, resolved.DisplayName, "memory_stats");
+                if (precondition != null)
+                {
+                    return precondition;
+                }
+
                 return await McpQueryTools.WithEmptyWindowNoticeAsync(await dataService.HasAnyMemoryStatAsync(resolved.ServerId)
                     ? McpHelpers.Status(
                         "empty",
@@ -144,10 +152,19 @@ public sealed class McpMemoryTools
                both SKUs — see BaselineDiscontinuities; Darling's DarlingMcpTrendTools carries the same block. */
             var discontinuities = await dataService.GetBaselineDiscontinuitiesAsync(resolved.ServerId, hours_back, asOfUtc: windowEnd);
 
-            return await McpQueryTools.WithDataWindowNoticeAsync(TrendPayloads.MemoryTrend(
+            var trendReply = await McpQueryTools.WithDataWindowNoticeAsync(TrendPayloads.MemoryTrend(
                 resolved.DisplayName, hours_back, points, grants, bucketMinutes, bucket_minutes is not null,
                 budget.AutoPoints, BaselineDiscontinuities.ToPayload(discontinuities)),
                 dataService, QueryWindowRelation.MemoryStats, resolved.ServerId, windowEnd.AddHours(-hours_back), windowEnd, "memory_stats");
+
+            /* #11243: a week of memory points ran past the 32,768-byte response budget with no word of it. The newest whole points that fit are
+               kept and the reply says so (budget_truncated, budget_note with how many of how many fit, the first point returned, the bucket
+               width that fits the window and the as_of that reads the points before it), as get_query_trend does. The bucket is not widened here:
+               the note offers a wider bucket_minutes and the caller passes it. Darling's twin. */
+            return McpResponseBudget.CapArrayInReply(
+                trendReply, "trend", "newest points kept, oldest first", "points",
+                kept => TrendBuckets.BudgetCutRemedy(hours_back, kept, 1, points[points.Count - kept].BucketStart),
+                "budget_truncated", "budget_note", McpResponseBudget.DefaultBytes, keepNewest: true);
         }
         catch (Exception ex)
         {
@@ -179,6 +196,7 @@ public sealed class McpMemoryTools
                     twin.
                 */
                 return await McpEngineCapability.NotCollectedStatusAsync(dataService, resolved.ServerId, resolved.DisplayName, "memory_clerks", awsRdsKind: AwsRdsKind.None)
+                    ?? await McpRuntimePrecondition.StatusAsync(dataService, resolved.ServerId, resolved.DisplayName, "memory_clerks")
                     ?? McpHelpers.Status(
                         "unavailable",
                         $"No memory-clerk snapshot is available for {resolved.DisplayName}. This read returns the LATEST snapshot rather than a window, so an empty result is never a quiet period: a live SQL Server always has memory clerks. It means nothing the memory_clerks collector stored is still retained, either because it has not run for this server or because its rows have aged out. Check get_collection_health and get_collection_log for the memory_clerks collector.");
@@ -193,7 +211,7 @@ public sealed class McpMemoryTools
             {
                 server = resolved.DisplayName,
                 /* Every row shares this stamp by construction (the read is every clerk at MAX(collection_time)). */
-                captured_at = rows[0].CollectionTime.ToString("o"),
+                captured_at = McpHelpers.FormatUtcInstant(rows[0].CollectionTime),
                 clerks = result
             }, McpHelpers.JsonOptions);
         }
@@ -203,7 +221,7 @@ public sealed class McpMemoryTools
         }
     }
 
-    [McpServerTool(Name = "get_memory_pressure_events"), Description("Gets memory pressure events (memory_notification: RESOURCE_MEMPHYSICAL_LOW/_HIGH, RESOURCE_MEMVIRTUAL_LOW, RESOURCE_MEM_STEADY) from RING_BUFFER_RESOURCE_MONITOR, over a sample_time window ending at as_of (default 24h), oldest first. Newest 200 (limit); summary counts the window; read truncated. memory_indicators_process/_system: 0-1 normal, 2 medium (Resource Monitor trims caches, cuts grants), 3+ severe (aggressive eviction); process is this instance, system is the whole box. Empty: none in the window. not_collected: Azure SQL DB (no ring buffer) or a non-SQL Server target.\n<<GUIDE>> Gets memory pressure notifications from the RING_BUFFER_RESOURCE_MONITOR ring buffer (same source as sp_pressuredetector). Returns RESOURCE_MEMPHYSICAL_LOW, RESOURCE_MEMVIRTUAL_LOW, RESOURCE_MEMPHYSICAL_HIGH, and RESOURCE_MEM_STEADY notifications with indicator values.\n\nIndicator scale (applies to both memory_indicators_process and memory_indicators_system):\n  0-1 = normal, no pressure\n  2   = medium pressure (SQL Server's Resource Monitor starts trimming caches and reducing grants)\n  3+  = severe pressure (aggressive buffer pool / plan cache eviction)\n\nmemory_indicators_process = SQL Server process itself is under memory pressure (workload-induced).\nmemory_indicators_system  = Windows is signaling low memory system-wide (could be other tenants on the box).\n\nNot available on Azure SQL DB (ring buffer not exposed). Process pressure: check get_memory_grants and get_memory_clerks. System pressure with process normal: check get_server_properties (likely another process on the box, not SQL Server)." + McpHelpers.UtcStampsDescription)]
+    [McpServerTool(Name = "get_memory_pressure_events"), Description("Gets memory pressure events (memory_notification: RESOURCE_MEMPHYSICAL_LOW/_HIGH, RESOURCE_MEMVIRTUAL_LOW, RESOURCE_MEM_STEADY) from RING_BUFFER_RESOURCE_MONITOR, over a sample_time window ending at as_of (default 24h), oldest first. Newest 200 (limit); summary counts the window; read truncated. memory_indicators_process/_system: 0-1 normal, 2 medium (Resource Monitor trims caches, cuts grants), 3+ severe (aggressive eviction); process is this instance, system is the whole box. Empty: none in the window. not_collected: Azure SQL DB (no ring buffer) or a non-SQL Server target.\n<<GUIDE>> A reply past the 32 KB budget drops the oldest events and says so (budget_truncated, budget_note). Gets memory pressure notifications from the RING_BUFFER_RESOURCE_MONITOR ring buffer (same source as sp_pressuredetector). Returns RESOURCE_MEMPHYSICAL_LOW, RESOURCE_MEMVIRTUAL_LOW, RESOURCE_MEMPHYSICAL_HIGH, and RESOURCE_MEM_STEADY notifications with indicator values.\n\nIndicator scale (applies to both memory_indicators_process and memory_indicators_system):\n  0-1 = normal, no pressure\n  2   = medium pressure (SQL Server's Resource Monitor starts trimming caches and reducing grants)\n  3+  = severe pressure (aggressive buffer pool / plan cache eviction)\n\nmemory_indicators_process = SQL Server process itself is under memory pressure (workload-induced).\nmemory_indicators_system  = Windows is signaling low memory system-wide (could be other tenants on the box).\n\nNot available on Azure SQL DB (ring buffer not exposed). Process pressure: check get_memory_grants and get_memory_clerks. System pressure with process normal: check get_server_properties (likely another process on the box, not SQL Server)." + McpHelpers.UtcStampsDescription)]
     public static async Task<string> GetMemoryPressureEvents(
         LocalDataService dataService,
         ServerManager serverManager,
@@ -230,6 +248,7 @@ public sealed class McpMemoryTools
             if (rows.Count == 0)
             {
                 return await McpEngineCapability.NotCollectedStatusAsync(dataService, resolved.ServerId, resolved.DisplayName, "memory_pressure_events", awsRdsKind: AwsRdsKind.None)
+                    ?? await McpRuntimePrecondition.StatusAsync(dataService, resolved.ServerId, resolved.DisplayName, "memory_pressure_events")
                     ?? await McpQueryTools.OfflineInsteadOfEmptyAsync(dataService, resolved.ServerId, windowEnd, McpHelpers.Status("empty", "No memory pressure events found in the requested time range.",
                         (await McpQueryTools.WindowNoticeAsync(
                             () => dataService.GetQueryWindowFloorAsync(QueryWindowRelation.MemoryPressureEvents, resolved.ServerId, windowEnd.AddHours(-hours_back), windowEnd),
@@ -245,7 +264,10 @@ public sealed class McpMemoryTools
                 () => dataService.GetQueryWindowFloorAsync(QueryWindowRelation.MemoryPressureEvents, resolved.ServerId, requestedStart, windowEnd),
                 requestedStart, windowEnd, "memory_pressure_events");
 
-            return JsonSerializer.Serialize(new
+            string? rowCapNote = page.Truncated
+                ? $"Showing the newest {page.ShownEvents} of {page.TotalEvents} events in the window (limit {limit}); the older {Math.Max(0, page.TotalEvents - page.ShownEvents)} are left out. Raise limit (max {McpHelpers.MaxTop}) or narrow the window with hours_back and as_of to see them. summary counts the whole window."
+                : null;
+            var reply = JsonSerializer.Serialize(new
             {
                 server = resolved.DisplayName,
                 hours_back,
@@ -257,13 +279,14 @@ public sealed class McpMemoryTools
                    page's count; total_events is the window's. */
                 limit,
                 truncated = page.Truncated,
-                events_returned = rows.Count,
+                events_returned = page.ShownEvents,
+                /* #9337: the page's raw rows. events_returned counts events (a notification and one second), the unit total_events uses, so
+                   it never exceeds total_events; several rows can share an event. */
+                rows_returned = rows.Count,
                 order = "oldest_first",
                 oldest_returned_at = McpHelpers.FormatEffectiveStart(rows[0].SampleTime),
                 newest_returned_at = McpHelpers.FormatEffectiveStart(rows[^1].SampleTime),
-                limit_note = page.Truncated
-                    ? $"Showing the newest {rows.Count} of {page.TotalEvents} events in the window (limit {limit}); the older {page.TotalEvents - rows.Count} are left out. Raise limit (max {McpHelpers.MaxTop}) or narrow the window with hours_back and as_of to see them. summary counts the whole window."
-                    : null,
+                limit_note = rowCapNote,
                 summary = new
                 {
                     total_events = page.TotalEvents,
@@ -284,6 +307,28 @@ public sealed class McpMemoryTools
                     memory_node_id = r.MemoryNodeId
                 })
             }, McpHelpers.JsonOptions);
+
+            /* #11243: the page above is capped by rows (limit), not by bytes, so the default 200 rows of a busy week still ran past the
+               32,768-byte response budget with no word of it. The newest events that fit are kept, whole events only, still oldest first
+               (the page is the newest limit rows, so it is the oldest that go). budget_truncated and budget_note say so beside the
+               limit_note, which keeps describing the row cap until the budget cut the page, then names the events kept and drops "Raise limit". The counts that describe the array are rewritten for the rows kept.
+               Darling's twin does the same. */
+            return McpResponseBudget.CapArrayInReply(
+                reply, "events", "newest events kept, oldest first", "events",
+                kept => McpEventListBudget.CutRemedy(kept, "oldest", rows[rows.Count - kept].SampleTime),
+                "budget_truncated", "budget_note", McpResponseBudget.DefaultBytes,
+                onKept: (payload, kept) =>
+                {
+                    var keptRows = rows.Skip(rows.Count - kept).ToList();
+                    var shownEvents = LocalDataService.CountMemoryPressureEvents(keptRows);
+                    payload["events_returned"] = shownEvents;
+                    /* The row cap's "Raise limit" sentence is wrong once the budget cut the page: a larger limit cannot return more. Every measured size
+                       sets the note, so the uncut size gets the row cap's own back. */
+                    payload["limit_note"] = page.Truncated && kept < rows.Count ? McpEventListBudget.BudgetCutLimitNote(shownEvents, page.TotalEvents) : rowCapNote;
+                    payload["rows_returned"] = kept;
+                    payload["oldest_returned_at"] = McpHelpers.FormatEffectiveStart(keptRows[0].SampleTime);
+                },
+                keepNewest: true);
         }
         catch (Exception ex)
         {
@@ -314,6 +359,7 @@ public sealed class McpMemoryTools
                 /* #7005: the window notice, so an empty answer says whether the store holds the window. */
                 return await McpQueryTools.WithEmptyWindowNoticeAsync(
                     await McpEngineCapability.NotCollectedStatusAsync(dataService, resolved.ServerId, resolved.DisplayName, "memory_grant_stats", awsRdsKind: AwsRdsKind.None)
+                    ?? await McpRuntimePrecondition.StatusAsync(dataService, resolved.ServerId, resolved.DisplayName, "memory_grant_stats")
                     ?? McpHelpers.Status("unavailable", "No memory grant data available."),
                     dataService, QueryWindowRelation.MemoryGrantStats, resolved.ServerId, windowEnd.AddHours(-hours_back), windowEnd, "memory_grant_stats");
             }
@@ -324,7 +370,7 @@ public sealed class McpMemoryTools
 
             var result = rows.Select(r => new
             {
-                collection_time = r.CollectionTime.ToString("o"),
+                collection_time = McpHelpers.FormatUtcInstant(r.CollectionTime),
                 resource_semaphore_id = r.ResourceSemaphoreId,
                 pool_id = r.PoolId,
                 target_memory_mb = Math.Round(r.TargetMemoryMb, 2),
@@ -356,9 +402,9 @@ public sealed class McpMemoryTools
             {
                 server = resolved.DisplayName,
                 hours_back,
-                window_start = windowEnd.AddHours(-hours_back).ToString("o"),
-                window_end = windowEnd.ToString("o"),
-                captured_at = rows[0].CollectionTime.ToString("o"),
+                window_start = McpHelpers.FormatUtcInstant(windowEnd.AddHours(-hours_back)),
+                window_end = McpHelpers.FormatUtcInstant(windowEnd),
+                captured_at = McpHelpers.FormatUtcInstant(rows[0].CollectionTime),
                 age_seconds = McpLatestSnapshotStamp.AgeSeconds(rows[0].CollectionTime, windowEnd),
                 grants = result,
                 window = window.Select(WindowShape),
@@ -397,6 +443,7 @@ public sealed class McpMemoryTools
                 /* #7005: the window notice, so an empty answer says whether the store holds the window. */
                 return await McpQueryTools.WithEmptyWindowNoticeAsync(
                     await McpEngineCapability.NotCollectedStatusAsync(dataService, resolved.ServerId, resolved.DisplayName, "memory_grant_stats", awsRdsKind: AwsRdsKind.None)
+                    ?? await McpRuntimePrecondition.StatusAsync(dataService, resolved.ServerId, resolved.DisplayName, "memory_grant_stats")
                     ?? McpHelpers.Status("unavailable", "No memory grant data available."),
                     dataService, QueryWindowRelation.MemoryGrantStats, resolved.ServerId, windowEnd.AddHours(-hours_back), windowEnd, "memory_grant_stats");
             }
@@ -408,7 +455,7 @@ public sealed class McpMemoryTools
 
             var result = latest.Select(r => new
             {
-                collection_time = r.CollectionTime.ToString("o"),
+                collection_time = McpHelpers.FormatUtcInstant(r.CollectionTime),
                 pool_id = r.PoolId,
                 available_memory_mb = Math.Round(r.AvailableMemoryMb, 2),
                 granted_memory_mb = Math.Round(r.GrantedMemoryMb, 2),
@@ -423,9 +470,9 @@ public sealed class McpMemoryTools
             {
                 server = resolved.DisplayName,
                 hours_back,
-                window_start = windowEnd.AddHours(-hours_back).ToString("o"),
-                window_end = windowEnd.ToString("o"),
-                captured_at = latestTime.ToString("o"),
+                window_start = McpHelpers.FormatUtcInstant(windowEnd.AddHours(-hours_back)),
+                window_end = McpHelpers.FormatUtcInstant(windowEnd),
+                captured_at = McpHelpers.FormatUtcInstant(latestTime),
                 age_seconds = McpLatestSnapshotStamp.AgeSeconds(latestTime, windowEnd),
                 grants = result,
                 window = window.Select(WindowShape),
@@ -456,12 +503,12 @@ public sealed class McpMemoryTools
         resource_semaphore_id = w.ResourceSemaphoreId,
         pool_id = w.PoolId,
         snapshots_in_window = w.SnapshotsInWindow,
-        first_snapshot_at = w.FirstSnapshotAt.ToString("o"),
-        last_snapshot_at = w.LastSnapshotAt.ToString("o"),
+        first_snapshot_at = McpHelpers.FormatUtcInstant(w.FirstSnapshotAt),
+        last_snapshot_at = McpHelpers.FormatUtcInstant(w.LastSnapshotAt),
         peak_waiter_count = w.PeakWaiterCount,
-        peak_waiters_at = w.PeakWaiterCount > 0 ? w.PeakWaitersAt.ToString("o") : null,
+        peak_waiters_at = w.PeakWaiterCount > 0 ? McpHelpers.FormatUtcInstant(w.PeakWaitersAt) : null,
         peak_granted_memory_mb = Math.Round(w.PeakGrantedMemoryMb, 2),
-        peak_granted_at = w.PeakGrantedMemoryMb > 0 ? w.PeakGrantedAt.ToString("o") : null,
+        peak_granted_at = w.PeakGrantedMemoryMb > 0 ? McpHelpers.FormatUtcInstant(w.PeakGrantedAt) : null,
         min_available_memory_mb = Math.Round(w.MinAvailableMemoryMb, 2),
         timeout_errors_in_window = w.TimeoutErrorsInWindow,
         forced_grants_in_window = w.ForcedGrantsInWindow

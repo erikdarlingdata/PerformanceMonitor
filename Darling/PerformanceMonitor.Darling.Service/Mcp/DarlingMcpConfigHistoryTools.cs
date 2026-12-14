@@ -35,8 +35,10 @@ namespace PerformanceMonitor.Darling.Service.Mcp;
 ///
 /// <para>
 /// Each change tool's Description states the two honest caveats plainly (they are NOT silently dropped):
-/// (1) config is captured ON CONNECT only, so change granularity equals the connect/restart cadence and a
-/// stable deployment may show no changes until the next connect; (2) the tools emit only the values Darling
+/// (1) server configuration (<c>server_config</c>) is checked on its collector schedule, hourly by default or at a set run time,
+/// so a change shows at the next run that sees it, while database configuration and trace flags are captured ON CONNECT, so
+/// their change granularity equals the connect/restart cadence and a stable deployment may show no changes until the next
+/// connect; (2) the tools emit only the values Darling
 /// collects — the Dashboard's <c>requires_restart</c> / <c>description</c> / <c>setting_type</c> /
 /// generated <c>change_description</c> enrichment is not collected here and is omitted.
 /// </para>
@@ -44,7 +46,8 @@ namespace PerformanceMonitor.Darling.Service.Mcp;
 [McpServerToolType]
 public sealed class DarlingMcpConfigHistoryTools
 {
-    [McpServerTool(Name = "get_server_config_changes"), Description("Gets server configuration change history by diffing sp_configure (sys.configurations) snapshots. Shows which settings changed and their old vs new configured/in-use values. NOTE: this edition captures config on server connect (not on a fixed schedule), so changes are detected between connect snapshots and need at least two; requires_restart and the setting description are not collected and are omitted.")]
+    [DarlingToolAccess(ToolAccess.Read)]
+    [McpServerTool(Name = "get_server_config_changes"), Description("Gets server configuration change history by diffing sp_configure (sys.configurations) snapshots. Shows which settings changed and their old vs new configured/in-use values. NOTE: the configuration is checked hourly by default, and a check stores a capture when a setting changed or the newest capture is a day old. A daily or slower schedule (a run time, a frequency of a day or more, or on-load only) stores every successful run. Either way a change shows at the next run that sees it and needs at least two captures. requires_restart and the setting description are not collected and are omitted.")]
     public static async Task<string> GetServerConfigChanges(
         NpgsqlDataSource postgres,
         [Description("Server name or display name.")] string? server_name = null,
@@ -67,25 +70,38 @@ public sealed class DarlingMcpConfigHistoryTools
             /* Unanchored, the tool still reads the full history and only lower-bounds — see UpperEdge, which
                keeps DateTime.MaxValue as the (no-op) upper edge so the shared both-edges diff reproduces the
                prior behaviour exactly. An as_of anchor is what closes the upper edge. */
-            var changes = ConfigChangeDiff.DiffServerConfigChanges(snapshots, windowStart, UpperEdge(as_of, windowEndNaive));
+            /* #11030: the hourly checks that stored nothing saw the old value still in place, so previous_capture_time is the newest of them
+               before the change, the same start the analysis finding and the change watch use. */
+            var noChangeRuns = await DarlingCollectorRunFactsReader.ReadEmptyServerConfigRunsAsync(postgres, resolved.ServerId, windowStart, windowEndNaive, cancellationToken);
+            var changes = ConfigChangeDiff.DiffServerConfigChanges(snapshots, noChangeRuns, windowStart, UpperEdge(as_of, windowEndNaive));
             if (changes.Count == 0)
             {
                 /* Decide not_collected first: it carries no notice, so probing before it would throw the probe away. */
-                var notCollected = await DarlingEngineCapability.NotCollectedStatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "server_config", cancellationToken);
+                var notCollected = await DarlingEngineCapability.NotCollectedStatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "server_config", cancellationToken)
+                    /* #10250: the collector's newest run recorded a named skip: that is the answer. Lite's twin. */
+                    ?? await DarlingRuntimePrecondition.StatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "server_config", cancellationToken);
                 if (notCollected is not null)
                 {
                     return notCollected;
                 }
 
                 var emptyNotice = await ReadNoticeAsync(postgres, "server_config", resolved.ServerName, windowStart, windowEndNaive, emptyAnswer: true, logger, cancellationToken);
+                var captures = DistinctCaptures(snapshots.Select(s => s.CaptureTime), UpperEdge(as_of, windowEndNaive));
                 /* #7167: an offline server's empty window answers unavailable, as the get_pg_* reads do. */
-                return await DarlingServerOfflineNote.EmptyAsync(postgres, resolved.ServerId, resolved.DisplayName, windowEnd, NoChanges(resolved.DisplayName, hours_back, DistinctCaptures(snapshots.Select(s => s.CaptureTime)), emptyNotice), cancellationToken, windowStart);
+                /* #10250: a collector with no run ever logged looked at nothing, so the empty answer is unavailable (an offline server keeps its offline
+                   answer). Lite's twin. */
+                var answer = await DarlingRuntimePrecondition.NeverRanAsync(postgres, resolved.ServerId, resolved.DisplayName, "server_config",
+                    await DarlingServerOfflineNote.EmptyAsync(postgres, resolved.ServerId, resolved.DisplayName, windowEnd, NoChanges(resolved.DisplayName, hours_back, captures, emptyNotice, serverConfig: true), cancellationToken, windowStart), cancellationToken);
+                /* #11044: with no capture stored, runs that all timed out or failed read nothing from the server, so that is unavailable too. */
+                return captures == 0
+                    ? await DarlingRuntimePrecondition.NoRunSucceededAsync(postgres, resolved.ServerId, resolved.DisplayName, "server_config", answer, cancellationToken)
+                    : answer;
             }
 
             var notice = await ReadNoticeAsync(postgres, "server_config", resolved.ServerName, windowStart, windowEndNaive, emptyAnswer: false, logger, cancellationToken);
             var result = changes.Select(c => new
             {
-                change_time = c.ChangeTime.ToString("o"),
+                change_time = McpHelpers.FormatUtcInstant(c.ChangeTime),
                 configuration_name = c.ConfigurationName,
                 old_value_configured = c.OldValueConfigured,
                 new_value_configured = c.NewValueConfigured,
@@ -94,7 +110,7 @@ public sealed class DarlingMcpConfigHistoryTools
                 is_dynamic = c.IsDynamic,
                 is_advanced = c.IsAdvanced,
                 /* #7662: change_time is the first capture that held the new value; the change happened after this one. */
-                previous_capture_time = c.PreviousCaptureTime?.ToString("o")
+                previous_capture_time = McpHelpers.FormatUtcInstant(c.PreviousCaptureTime)
             });
 
             var json = JsonSerializer.Serialize(new
@@ -118,6 +134,7 @@ public sealed class DarlingMcpConfigHistoryTools
         }
     }
 
+    [DarlingToolAccess(ToolAccess.Read)]
     [McpServerTool(Name = "get_database_config_changes"), Description("Gets database configuration change history by diffing sys.databases snapshots. Shows which database settings changed (recovery model, RCSI, compatibility level, etc.) with old and new values; setting_name is the underlying column name. log_reuse_wait_desc is the engine's live reason the log cannot truncate, not a setting, so its flips are listed apart in status_changes and never in changes. NOTE: this edition captures config on server connect (not on a fixed schedule), so changes are detected between connect snapshots and need at least two; the setting category/description narrative is not collected and is omitted.")]
     public static Task<string> GetDatabaseConfigChanges(
         NpgsqlDataSource postgres,
@@ -172,7 +189,9 @@ public sealed class DarlingMcpConfigHistoryTools
             {
                 /* Decide not_collected first: it carries no notice, so probing before it would throw the probe away. */
                 var notCollected = McpHelpers.WithDatabase(
-                    await DarlingEngineCapability.NotCollectedStatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "database_config", cancellationToken),
+                    await DarlingEngineCapability.NotCollectedStatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "database_config", cancellationToken)
+                    /* #10204: the collector's newest run recorded a named skip: that is the answer. Lite's twin. */
+                    ?? await DarlingRuntimePrecondition.StatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "database_config", cancellationToken),
                     databases.Describe());
                 if (notCollected is not null)
                 {
@@ -180,20 +199,23 @@ public sealed class DarlingMcpConfigHistoryTools
                 }
 
                 var emptyNotice = await ReadNoticeAsync(postgres, "database_config", resolved.ServerName, windowStart, windowEndNaive, emptyAnswer: true, logger, cancellationToken);
-                return await DarlingServerOfflineNote.EmptyAsync(postgres, resolved.ServerId, resolved.DisplayName, windowEnd, McpHelpers.WithDatabase(
-                    NoChanges(resolved.DisplayName, hours_back, DistinctCaptures(snapshots.Select(s => s.CaptureTime)), emptyNotice, DatabaseScopeText(databases)),
-                    databases.Describe())!, cancellationToken, windowStart);
+                /* #10250: a collector with no run ever logged looked at nothing, so the empty answer is unavailable (an offline server keeps its offline
+                   answer). Lite's twin. */
+                return await DarlingRuntimePrecondition.NeverRanAsync(postgres, resolved.ServerId, resolved.DisplayName, "database_config",
+                    await DarlingServerOfflineNote.EmptyAsync(postgres, resolved.ServerId, resolved.DisplayName, windowEnd, McpHelpers.WithDatabase(
+                    NoChanges(resolved.DisplayName, hours_back, DistinctCaptures(snapshots.Select(s => s.CaptureTime), UpperEdge(as_of, windowEndNaive)), emptyNotice, DatabaseScopeText(databases)),
+                    databases.Describe())!, cancellationToken, windowStart), cancellationToken);
             }
 
             var notice = await ReadNoticeAsync(postgres, "database_config", resolved.ServerName, windowStart, windowEndNaive, emptyAnswer: false, logger, cancellationToken);
             var result = changes.Select(c => new
             {
-                change_time = c.ChangeTime.ToString("o"),
+                change_time = McpHelpers.FormatUtcInstant(c.ChangeTime),
                 database_name = c.DatabaseName,
                 setting_name = c.SettingName,
                 old_value = c.OldValue,
                 new_value = c.NewValue,
-                previous_capture_time = c.PreviousCaptureTime?.ToString("o")
+                previous_capture_time = McpHelpers.FormatUtcInstant(c.PreviousCaptureTime)
             });
 
             var json = JsonSerializer.Serialize(new
@@ -210,12 +232,12 @@ public sealed class DarlingMcpConfigHistoryTools
                 status_change_count = statusChanges.Count,
                 status_changes = statusChanges.Select(c => new
                 {
-                    change_time = c.ChangeTime.ToString("o"),
+                    change_time = McpHelpers.FormatUtcInstant(c.ChangeTime),
                     database_name = c.DatabaseName,
                     setting_name = c.SettingName,
                     old_value = c.OldValue,
                     new_value = c.NewValue,
-                    previous_capture_time = c.PreviousCaptureTime?.ToString("o")
+                    previous_capture_time = McpHelpers.FormatUtcInstant(c.PreviousCaptureTime)
                 })
             }, McpHelpers.JsonOptions);
 
@@ -228,6 +250,7 @@ public sealed class DarlingMcpConfigHistoryTools
         }
     }
 
+    [DarlingToolAccess(ToolAccess.Read)]
     [McpServerTool(Name = "get_trace_flag_changes"), Description("Gets trace flag change history by diffing DBCC TRACESTATUS snapshots. Shows which trace flags were enabled or disabled (change_type), with scope (global/session) and the change time. NOTE: this edition captures config on server connect (not on a fixed schedule), so changes are detected between connect snapshots and need at least two.")]
     public static async Task<string> GetTraceFlagChanges(
         NpgsqlDataSource postgres,
@@ -254,7 +277,9 @@ public sealed class DarlingMcpConfigHistoryTools
             if (changes.Count == 0)
             {
                 /* Decide not_collected first: it carries no notice, so probing before it would throw the probe away. */
-                var notCollected = await DarlingEngineCapability.NotCollectedStatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "trace_flags", cancellationToken);
+                var notCollected = await DarlingEngineCapability.NotCollectedStatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "trace_flags", cancellationToken)
+                    /* #10250: the collector's newest run recorded a named skip: that is the answer. Lite's twin. */
+                    ?? await DarlingRuntimePrecondition.StatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "trace_flags", cancellationToken);
                 if (notCollected is not null)
                 {
                     return notCollected;
@@ -264,13 +289,18 @@ public sealed class DarlingMcpConfigHistoryTools
                 /* #5633 item 19: a successful run that stored zero rows IS the collector saying no flag is on; only a collector that has not
                    run (or stored rows) really has "fewer than two snapshots". */
                 var runFacts = await DarlingCollectorRunFactsReader.ReadAsync(postgres, resolved.ServerId, "trace_flags", null, windowEndNaive, cancellationToken);
-                return await DarlingServerOfflineNote.EmptyAsync(postgres, resolved.ServerId, resolved.DisplayName, windowEnd, NoTraceFlagChanges(resolved.DisplayName, hours_back, DistinctCaptures(snapshots.Select(s => s.CaptureTime)), emptyNotice, runFacts), cancellationToken, windowStart);
+                /* #10250: a collector with no run ever logged looked at nothing, so the empty answer is unavailable (an offline server keeps its offline
+                   answer). Lite's twin. */
+                return await DarlingRuntimePrecondition.NeverRanAsync(postgres, resolved.ServerId, resolved.DisplayName, "trace_flags",
+                    await DarlingServerOfflineNote.EmptyAsync(postgres, resolved.ServerId, resolved.DisplayName, windowEnd, NoTraceFlagChanges(resolved.DisplayName, hours_back, DistinctCaptures(snapshots.Select(s => s.CaptureTime), UpperEdge(as_of, windowEndNaive)), emptyNotice, runFacts), cancellationToken, windowStart), cancellationToken);
             }
 
             var notice = await ReadNoticeAsync(postgres, "trace_flags", resolved.ServerName, windowStart, windowEndNaive, emptyAnswer: false, logger, cancellationToken);
             var result = changes.Select(c => new
             {
-                change_time = c.ChangeTime.ToString("o"),
+                change_time = McpHelpers.FormatUtcInstant(c.ChangeTime),
+                /* #11187: change_time is the first capture that showed the new state; the change happened after this earlier capture. Lite's twin. */
+                previous_capture_time = McpHelpers.FormatUtcInstant(c.PreviousCaptureTime),
                 trace_flag = c.TraceFlag,
                 change_type = c.ChangeType,
                 previous_status = c.PreviousStatus,
@@ -302,13 +332,14 @@ public sealed class DarlingMcpConfigHistoryTools
     }
 
     [ReadsLatestSnapshot(LatestSnapshotShape.Stamped)]
-    [McpServerTool(Name = "get_database_scoped_config"), Description("Gets database-scoped configuration settings (sys.database_scoped_configurations). Shows MAXDOP, legacy CE, parameter sniffing, and other per-database settings. LATEST IS A TIME: captured when the collector connects, not on a schedule - captured_at is the instant these settings are as of.")]
+    [DarlingToolAccess(ToolAccess.Read)]
+    [McpServerTool(Name = "get_database_scoped_config"), Description("Gets database-scoped configuration settings (sys.database_scoped_configurations). Shows MAXDOP, legacy CE, parameter sniffing, and other per-database settings. LATEST IS A TIME: captured when the collector connects, not on a schedule - captured_at is the instant these settings are as of. A reply over the 32,768-byte response budget keeps whole databases in name order and leaves the last ones off: budget_truncated is true with a budget_note saying how many of how many databases fit and the first one left off (pass database_name to read it).")]
     public static Task<string> GetDatabaseScopedConfig(
         NpgsqlDataSource postgres,
         [Description("Server name or display name.")] string? server_name = null,
         [Description("Filter to a specific database. Omit for all databases.")] string? database_name = null,
         CancellationToken cancellationToken = default)
-        => GetDatabaseScopedConfig(postgres, server_name, DatabaseFilter.One(database_name), cancellationToken);
+        => GetDatabaseScopedConfig(postgres, server_name, DatabaseFilter.One(database_name), McpResponseBudget.DefaultBytes, cancellationToken);
 
     /// <summary>
     /// #5245: the GetDatabaseScopedConfig read over a LIST of databases. The MCP tool passes <see cref="DatabaseFilter.One"/> of its one
@@ -317,10 +348,22 @@ public sealed class DarlingMcpConfigHistoryTools
     /// unavailable / not_collected for the server, never "no such database"), and the in-memory match is list-aware
     /// (<see cref="MatchesDatabases"/>, case-insensitive as it always was). The payload names no database beyond each row's own.
     /// </summary>
+    internal static Task<string> GetDatabaseScopedConfig(
+        NpgsqlDataSource postgres,
+        string? server_name,
+        DatabaseFilter databases,
+        CancellationToken cancellationToken)
+        => GetDatabaseScopedConfig(postgres, server_name, databases, null, cancellationToken);
+
+    /// <summary>
+    /// #11243: the read above under an explicit <paramref name="responseByteBudget"/>. The MCP tool passes <see cref="McpResponseBudget.DefaultBytes"/>
+    /// and keeps the whole databases that fit it. The web route passes none, and keeps every database its page lists.
+    /// </summary>
     internal static async Task<string> GetDatabaseScopedConfig(
         NpgsqlDataSource postgres,
         string? server_name,
         DatabaseFilter databases,
+        int? responseByteBudget,
         CancellationToken cancellationToken)
     {
         var (resolved, error) = await DarlingServerResolver.ResolveOrErrorAsync(postgres, server_name, cancellationToken);
@@ -331,6 +374,8 @@ public sealed class DarlingMcpConfigHistoryTools
             var snapshot = await DarlingConfigHistoryReader.GetLatestDatabaseScopedConfigAsync(postgres, resolved.ServerId, cancellationToken);
             if (snapshot.IsEmpty)
                 return await DarlingEngineCapability.NotCollectedStatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "database_scoped_config", cancellationToken)
+                    /* #10204: the collector's newest run recorded a named skip: that is the answer. Lite's twin. */
+                    ?? await DarlingRuntimePrecondition.StatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "database_scoped_config", cancellationToken)
                     ?? McpHelpers.Status(
                         "unavailable",
                         "No database-scoped configuration data available. The config collector may not have run yet.");
@@ -351,14 +396,25 @@ public sealed class DarlingMcpConfigHistoryTools
                     })
                 }).ToList();
 
-            return JsonSerializer.Serialize(new
+            var scopedReply = JsonSerializer.Serialize(new
             {
                 server = resolved.DisplayName,
                 /* #3541 A10: the connect-time capture these settings are as of. */
-                captured_at = snapshot.CapturedAt!.Value.ToString("o"),
+                captured_at = McpHelpers.FormatUtcInstant(snapshot.CapturedAt!.Value),
                 database_count = grouped.Count,
                 databases = grouped
             }, McpHelpers.JsonOptions);
+
+            /* #11243: a server with many databases ran past the 32,768-byte response budget with no word of it. The MCP tool keeps whole
+               databases in name order, leaves the last ones off, and says so (budget_truncated, budget_note with how many of how many fit and
+               the first database left off, which database_name reads). database_count is the databases returned. The web route passes no budget
+               and keeps every database. Lite's twin. */
+            return responseByteBudget is int byteBudget
+                ? McpResponseBudget.CapArrayInReply(
+                    scopedReply, "databases", "databases in name order, the last ones left off", "databases",
+                    kept => ScopedConfigBudgetCutRemedy(grouped[kept].database_name),
+                    "budget_truncated", "budget_note", byteBudget, onKept: (node, kept) => node["database_count"] = kept)
+                : scopedReply;
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
@@ -366,7 +422,16 @@ public sealed class DarlingMcpConfigHistoryTools
         }
     }
 
+    /// <summary>
+    /// #11243: the way to the databases a budget cut left off the end of <c>get_database_scoped_config</c>, a whole sentence for
+    /// <see cref="McpResponseBudget.CapArrayInReply"/>: the first database left off, and <c>database_name</c> to read one database's settings.
+    /// Whole databases are kept in name order, so the databases after the last one returned are the ones left off.
+    /// </summary>
+    internal static string ScopedConfigBudgetCutRemedy(string firstLeftOff) =>
+        $"The last databases were left off and the first one left off is {firstLeftOff}. Pass database_name to read one database's settings.";
+
     [ReadsLatestSnapshot(LatestSnapshotShape.Stamped)]
+    [DarlingToolAccess(ToolAccess.Read)]
     [McpServerTool(Name = "get_query_store_health"), Description("Per-database Query Store health: actual/desired state (desired READ_WRITE, actual READ_ONLY = the storage-cap failure). query_capture_mode (churn knob): ALL (2016/17 default) churns most; AUTO (2019+ default) skips minor ones; CUSTOM tunes AUTO; NONE stops new capture. wait_stats_capture_mode: ON default, OFF empties per-query waits. null on either: pre-rung row, or pre-2017 engine for wait_stats - never OFF. No verdict rendered. No rows = unavailable or not_collected; an unmatched database_name gives database_count 0. LATEST IS A TIME: captured_at is the newest hourly capture. <<GUIDE>> Gets per-database Query Store health (sys.database_query_store_options): actual vs desired state, readonly_reason (decoded), storage used vs cap, cleanup mode and thresholds, the runtime-stats interval length, and (the two trailing fields on every row) query_capture_mode and wait_stats_capture_mode. The classic silent failure is desired READ_WRITE with actual READ_ONLY after the storage cap hit: check this when Query Store data looks stale or missing. CAPTURE MODE IS THE PLAN-CHURN KNOB: query_capture_mode is the one option on this row that names a plan-churn factory. ALL captures every query the engine compiles, one-off ad hoc statements included, on an ad hoc workload each distinct text is a new query with a new plan, so the store fills toward max_storage_size_mb, size-based cleanup cycles, and the READ_ONLY cap hit that readonly_reason decodes follows; ALL was the engine default on SQL Server 2016 and 2017. AUTO skips insignificant queries (the engine's own thresholds over a day: fewer than 30 executions, under 1 s of compile CPU and under 100 ms of execution CPU) and has been the default since SQL Server 2019 and on Azure SQL Database. CUSTOM (2019+) is AUTO with operator-set thresholds: the capture_policy_* knobs, which this row does not collect, so CUSTOM here says the thresholds were tuned, not to what. NONE stops capturing NEW queries while the store keeps collecting compile and runtime statistics for the ones it already holds. wait_stats_capture_mode ON (the default) records per-plan wait statistics into every runtime-stats interval, at a per-execution bookkeeping cost and more store bytes per interval; OFF saves both and leaves the store's per-query wait view empty. Both are the DMV's *_desc spelling verbatim. null means the row was written by a build that did not record it or, for wait_stats_capture_mode, the engine is older than SQL Server 2017 (the column does not exist there), never OFF. Consumed by the Viewer's Query Store grid and, next, on Darling, by get_query_store_clutter as its churn × ALL 'switch to AUTO' arm; this tool reports the modes and renders no verdict on them. Collected hourly by default; OFF is recorded as OFF (an absent database means not collected, never off). LATEST IS A TIME: this is the newest hourly capture, and captured_at is its instant.")]
     public static Task<string> GetQueryStoreHealth(
         NpgsqlDataSource postgres,
@@ -396,6 +461,7 @@ public sealed class DarlingMcpConfigHistoryTools
             var snapshot = await DarlingConfigHistoryReader.GetLatestQueryStoreHealthAsync(postgres, resolved.ServerId, cancellationToken);
             if (snapshot.IsEmpty)
                 return await DarlingEngineCapability.NotCollectedStatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "query_store_health", cancellationToken)
+                    ?? await DarlingRuntimePrecondition.StatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "query_store_health", cancellationToken)
                     ?? McpHelpers.Status(
                         "unavailable",
                         QueryStoreSnapshotStaleness.NoCaptureMessage(
@@ -448,7 +514,7 @@ public sealed class DarlingMcpConfigHistoryTools
             return JsonSerializer.Serialize(new
             {
                 server = resolved.DisplayName,
-                captured_at = snapshot.CapturedAt!.Value.ToString("o"),
+                captured_at = McpHelpers.FormatUtcInstant(snapshot.CapturedAt!.Value),
                 note = QueryStoreSnapshotStaleness.Join(secondaryNote, staleNote),
                 database_count = result.Count,
                 databases = result
@@ -462,20 +528,29 @@ public sealed class DarlingMcpConfigHistoryTools
 
     /// <summary>The number of distinct config CAPTURES (capture_time values) among the snapshot rows — the
     /// reads return one row per setting/database/flag per capture, so a raw row count would never hit the
-    /// "fewer than two snapshots" branch on a freshly-connected server.</summary>
-    private static int DistinctCaptures(IEnumerable<DateTime> captureTimes) =>
-        captureTimes.Distinct().Count();
+    /// "fewer than two snapshots" branch on a freshly-connected server. Only captures at or before
+    /// <paramref name="upperEdge"/> count, so an answer as of a past instant counts the captures that existed then.</summary>
+    private static int DistinctCaptures(IEnumerable<DateTime> captureTimes, DateTime upperEdge) =>
+        captureTimes.Where(t => t <= upperEdge).Distinct().Count();
 
     /// <summary>The "empty" miss for a change tool — distinguishes "no snapshots collected yet" from "snapshots
     /// exist but nothing changed", so a caller understands why the history is empty (the on-connect cadence).</summary>
-    private static string NoChanges(string serverName, int hoursBack, int snapshotCount, McpWindowNotice notice, string? databaseScope = null) =>
+    private static string NoChanges(string serverName, int hoursBack, int snapshotCount, McpWindowNotice notice, string? databaseScope = null, bool serverConfig = false) =>
         McpHelpers.Status(
             "empty",
             snapshotCount <= 1
-                ? (databaseScope is null
-                    ? "No configuration change history yet: fewer than two config snapshots have been captured for this server."
-                    : $"No configuration change history yet: fewer than two config snapshots have been captured for {databaseScope} on this server.")
-                  + " Config is captured when the service connects to the server, so changes appear once a second connect snapshot exists."
+                ? serverConfig
+                    /* #11009: server_config is checked hourly by default and stored when a setting changed or the newest capture is a
+                       day old, and a daily or slower schedule stores every successful run (#11045), so fewer than two captures (counted over the stored history up to the answer's
+                       upper edge, DistinctCaptures) leave nothing to compare. Zero and one say different things. */
+                    ? (snapshotCount == 0
+                        ? "No server configuration capture is stored for this server yet."
+                        : "Only one server configuration capture is stored for this server, so there is nothing to compare it with.")
+                      + " The service checks the configuration hourly by default and stores a capture when a setting changed or the newest capture is a day old. A daily or slower schedule (a run time, a frequency of a day or more, or on-load only) stores every successful run. A change shows after the next run that sees it."
+                    : (databaseScope is null
+                        ? "No configuration change history yet: fewer than two config snapshots have been captured for this server."
+                        : $"No configuration change history yet: fewer than two config snapshots have been captured for {databaseScope} on this server.")
+                      + " Config is captured when the service connects to the server, so changes appear once a second connect snapshot exists."
                 : $"No configuration changes detected {McpHelpers.InTheLast($"{hoursBack} hours")} across the captured snapshots{(databaseScope is null ? "" : " for " + databaseScope)}.",
             notice.IsUnavailable
                 ? (object)new { server = serverName, snapshot_count = snapshotCount }

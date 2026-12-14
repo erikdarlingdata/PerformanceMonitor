@@ -7,12 +7,16 @@
  */
 
 using System;
+using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
+using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 using Npgsql;
+using NpgsqlTypes;
 using PerformanceMonitor.Collectors;
 using PerformanceMonitor.Common;
 using PerformanceMonitor.Darling.Service.Mcp;
@@ -37,7 +41,8 @@ public sealed class WhoDroveItLiveTests
 
     private static string? ConnectionString => Environment.GetEnvironmentVariable("DARLING_TEST_PG");
 
-    private static DateTime End => LiveClock.AnchoredEnd();
+    /// <summary>The end of every tool window, and the point each seed is placed before. The tools read the real clock and refuse an <c>as_of</c> after it, so the anchor is one both clocks have passed.</summary>
+    private static DateTime End => LiveClock.AnchoredEndNotAfterNow();
 
     private static string AsOf => End.ToString("o", CultureInfo.InvariantCulture);
 
@@ -96,6 +101,19 @@ public sealed class WhoDroveItLiveTests
                                            blocking_session_id, wait_type, wait_time_ms, cpu_time_ms, total_elapsed_time_ms, login_name, host_name, program_name, query_hash, request_id)
               VALUES ($1,$2,$3,$4,$5,$6,'00 00:00:05.000',$7,'running',$8,$9,$10,$11,$12,$13,$14,$15,$16,0)",
             CollectionIdGenerator.Next(), at, ServerId, ServerName, session, database, text, blockedBy, waitType, waitMs, cpuMs, elapsedMs, login, host, program, hash);
+    }
+
+    /// <summary>
+    /// #10204: one logged run of the query_snapshots collector at <paramref name="at"/>. A collector that wrote the snapshots above logged its run, and a read
+    /// that finds nothing from a collector with no logged run answers unavailable, so a test whose empty window stands for a collector that ran seeds it.
+    /// </summary>
+    private static async Task LogSnapshotRunAsync(NpgsqlDataSource postgres, CancellationToken ct, DateTime at)
+    {
+        await using var seed = await postgres.OpenConnectionAsync(ct);
+        await DarlingMcpTestData.ExecAsync(seed, ct,
+            @"INSERT INTO collection_log (log_id, server_id, server_name, collector_name, collection_time, duration_ms, status, rows_collected)
+              VALUES ($1,$2,$3,'query_snapshots',$4,12,'SUCCESS',1)",
+            CollectionIdGenerator.Next(), ServerId, ServerName, at);
     }
 
     private static async Task BlockingAsync(NpgsqlDataSource postgres, CancellationToken ct, DateTime at, int blocked, int blocking, long waitMs, string blockerLogin)
@@ -188,6 +206,15 @@ public sealed class WhoDroveItLiveTests
     public Task CpuByDatabase_AnEmptyWindow_SaysWhy_AndABadTopIsRefused() => RunAsync(async (postgres, ct) =>
     {
         await SeedCpuAsync(postgres, ct);
+        /* #10250: an empty window means the collector ran, so the store holds one logged run of it (a store with no run answers unavailable). */
+        await using (var run = await postgres.OpenConnectionAsync(ct))
+        {
+            await DarlingMcpTestData.ExecAsync(run, ct,
+                @"INSERT INTO collection_log (log_id, server_id, server_name, collector_name, collection_time, duration_ms, status, rows_collected)
+VALUES ($1,$2,$3,'query_stats',$4,12,'SUCCESS',0)",
+                CollectionIdGenerator.Next(), ServerId, ServerName, DarlingMcpTestData.Naive(End.AddHours(-2)));
+        }
+
         using var empty = JsonDocument.Parse(await DarlingMcpWhoDroveItTools.GetCpuByDatabaseCore(postgres, ServerName, 1, 20, End.AddHours(-12).ToString("o", CultureInfo.InvariantCulture), ct));
         Assert.Equal("empty", empty.RootElement.GetProperty("status").GetString());
         Assert.Contains("No statement CPU", empty.RootElement.GetProperty("message").GetString(), StringComparison.Ordinal);
@@ -324,6 +351,7 @@ public sealed class WhoDroveItLiveTests
     public Task LoadByCaller_AnEmptyWindow_SaysWhy_AndABadStatementCountIsRefused() => RunAsync(async (postgres, ct) =>
     {
         await SeedCallersAsync(postgres, ct);
+        await LogSnapshotRunAsync(postgres, ct, End.AddHours(-12).AddMinutes(-1));
         using var empty = JsonDocument.Parse(await DarlingMcpWhoDroveItTools.GetLoadByCallerCore(postgres, ServerName, 1, 20, 2, End.AddHours(-12).ToString("o", CultureInfo.InvariantCulture), ct));
         Assert.Equal("empty", empty.RootElement.GetProperty("status").GetString());
         Assert.Contains("No active-query snapshots", empty.RootElement.GetProperty("message").GetString(), StringComparison.Ordinal);
@@ -519,6 +547,7 @@ public sealed class WhoDroveItLiveTests
     public Task Pileups_AnEmptyWindow_SaysWhy_AndAThresholdBelowTwoIsRefused() => RunAsync(async (postgres, ct) =>
     {
         await SeedPileupsAsync(postgres, ct);
+        await LogSnapshotRunAsync(postgres, ct, End.AddMinutes(-1));
         using var empty = JsonDocument.Parse(await DarlingMcpWhoDroveItTools.GetQueryPileupsCore(postgres, ServerName, 4, 50, 10, AsOf, ct));
         Assert.Equal("empty", empty.RootElement.GetProperty("status").GetString());
         Assert.Contains("50 or more sessions", empty.RootElement.GetProperty("message").GetString(), StringComparison.Ordinal);
@@ -538,5 +567,173 @@ public sealed class WhoDroveItLiveTests
         Assert.DoesNotContain("blockerhost", masked, StringComparison.Ordinal);
         Assert.DoesNotContain("dbo.Orders SET", masked, StringComparison.Ordinal);
         Assert.Contains("login#", masked, StringComparison.Ordinal);
+    });
+
+    /* ───────────────────────── statement text (#11470) ───────────────────────── */
+
+    /// <summary>A straight <c>DISTINCT ON</c> over the joined rows, text columns included: the reference the shipped statement is compared with, row for row.</summary>
+    private const string ReferenceStatementTextSql = """
+        SELECT DISTINCT ON (q.database_name, q.query_hash)
+               COALESCE(q.database_name, '') AS database_name,
+               q.query_hash AS query_hash,
+               COALESCE(q.query_text, d.query_text) AS query_text
+        FROM collect.query_stats AS q
+        LEFT JOIN query_text_dim AS d ON d.digest = q.query_text_digest
+        WHERE q.server_id = $1
+        AND   q.query_hash = ANY($4)
+        AND   q.collection_time > $2
+        AND   q.collection_time <= $3
+        AND   (q.query_text IS NOT NULL OR d.query_text IS NOT NULL)
+        ORDER BY q.database_name, q.query_hash, q.collection_time DESC, q.collection_id DESC
+        """;
+
+    private static byte[] TextDigest(string label) => SHA256.HashData(Encoding.UTF8.GetBytes(label));
+
+    /// <summary>One raw statement row with the id, text and digest the test names; a null text or digest is a NULL column.</summary>
+    private static async Task RawTextRowAsync(
+        NpgsqlDataSource postgres, CancellationToken ct, long collectionId, string? database, string hash, DateTime at, string? text, string? digestLabel)
+    {
+        await using var seed = await postgres.OpenConnectionAsync(ct);
+        await DarlingMcpTestData.ExecAsync(seed, ct,
+            @"INSERT INTO collect.query_stats (collection_id, collection_time, server_id, server_name, database_name, query_hash, query_plan_hash, sql_handle, plan_handle,
+                                               query_text, query_text_digest, delta_execution_count, delta_worker_time, delta_elapsed_time, sample_interval_seconds)
+              VALUES ($1,$2,$3,$4,$5,$6,'0xPT','0xH','0xP',$7,$8,1,1000,2000,300)",
+            collectionId, DarlingMcpTestData.Naive(at), ServerId, ServerName, database, hash, text,
+            digestLabel is null ? null : TextDigest(digestLabel));
+    }
+
+    private static async Task DimTextAsync(NpgsqlDataSource postgres, CancellationToken ct, string digestLabel, string text)
+    {
+        await using var seed = await postgres.OpenConnectionAsync(ct);
+        await DarlingMcpTestData.ExecAsync(seed, ct,
+            "INSERT INTO collect.query_text_dim (digest, query_text, last_seen) VALUES ($1, $2, $3)",
+            TextDigest(digestLabel), text, DarlingMcpTestData.Naive(End));
+    }
+
+    /// <summary>The rows one statement returns for the window and hashes, as "database|hash|text" in the order the statement returns them.</summary>
+    private static async Task<string[]> StatementTextRowsAsync(
+        NpgsqlDataSource postgres, CancellationToken ct, string sql, DateTime start, DateTime end, string[] hashes)
+    {
+        await using var command = postgres.CreateCommand(sql);
+        DarlingMcpReadParameters.AddWindow(command, ServerId, start, end);
+        command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, Value = hashes });
+        var rows = new List<string>();
+        await using var reader = await command.ExecuteReaderAsync(ct);
+        while (await reader.ReadAsync(ct))
+        {
+            rows.Add(reader.GetString(0) + "|" + reader.GetString(1) + "|" + (reader.IsDBNull(2) ? "<null>" : reader.GetString(2)));
+        }
+
+        return rows.ToArray();
+    }
+
+    /// <summary>The shipped statement's rows, after checking the reference statement returns exactly the same rows in the same order.</summary>
+    private static async Task<string[]> ShippedRowsMatchingTheReferenceAsync(
+        NpgsqlDataSource postgres, CancellationToken ct, DateTime start, DateTime end, params string[] hashes)
+    {
+        var reference = await StatementTextRowsAsync(postgres, ct, ReferenceStatementTextSql, start, end, hashes);
+        var shipped = await StatementTextRowsAsync(postgres, ct, DarlingWhoDroveItReader.StatementTextSql, start, end, hashes);
+        Assert.Equal(reference, shipped);
+        return shipped;
+    }
+
+    [Fact]
+    public Task StatementText_TheNewestRawRowsTextWins() => RunAsync(async (postgres, ct) =>
+    {
+        var t = End.AddHours(-2);
+        await RawTextRowAsync(postgres, ct, CollectionIdGenerator.Next(), DbA, "0xT1", t.AddMinutes(-20), "SELECT old", null);
+        await RawTextRowAsync(postgres, ct, CollectionIdGenerator.Next(), DbA, "0xT1", t, "SELECT newest", null);
+        await RawTextRowAsync(postgres, ct, CollectionIdGenerator.Next(), DbA, "0xT1", t.AddMinutes(-10), "SELECT middle", null);
+        var rows = await ShippedRowsMatchingTheReferenceAsync(postgres, ct, End.AddHours(-6), End, "0xT1");
+        Assert.Equal(new[] { "SalesDb|0xT1|SELECT newest" }, rows);
+        var texts = await DarlingWhoDroveItReader.ReadStatementTextAsync(postgres, ServerId, End.AddHours(-6), End, new[] { "0xT1" }, ct);
+        Assert.Equal("SELECT newest", texts[(DbA, "0xT1")]);
+    });
+
+    [Fact]
+    public Task StatementText_ANewestRowWithNoTextAnywhere_LeavesTheOlderRowsText() => RunAsync(async (postgres, ct) =>
+    {
+        var t = End.AddHours(-2);
+        /* The newest row has no inline text and a digest the dimension does not hold: it fails the text test before the pick, so the older row answers. */
+        await RawTextRowAsync(postgres, ct, CollectionIdGenerator.Next(), DbA, "0xT2", t.AddMinutes(-30), "SELECT older", null);
+        await RawTextRowAsync(postgres, ct, CollectionIdGenerator.Next(), DbA, "0xT2", t, null, "digest-without-dim");
+        /* The same with a NULL digest. */
+        await RawTextRowAsync(postgres, ct, CollectionIdGenerator.Next(), DbA, "0xT2b", t.AddMinutes(-30), "SELECT older b", null);
+        await RawTextRowAsync(postgres, ct, CollectionIdGenerator.Next(), DbA, "0xT2b", t, null, null);
+        var rows = await ShippedRowsMatchingTheReferenceAsync(postgres, ct, End.AddHours(-6), End, "0xT2", "0xT2b");
+        Assert.Equal(new[] { "SalesDb|0xT2|SELECT older", "SalesDb|0xT2b|SELECT older b" }, rows);
+    });
+
+    [Fact]
+    public Task StatementText_InlineTextWinsOverTheDimensionText_AndTheDimensionAnswersWhenInlineIsAbsent() => RunAsync(async (postgres, ct) =>
+    {
+        var t = End.AddHours(-2);
+        await DimTextAsync(postgres, ct, "dim-both", "SELECT from dim for both");
+        await DimTextAsync(postgres, ct, "dim-only", "SELECT from dim only");
+        await RawTextRowAsync(postgres, ct, CollectionIdGenerator.Next(), DbA, "0xT3", t, "SELECT inline for both", "dim-both");
+        await RawTextRowAsync(postgres, ct, CollectionIdGenerator.Next(), DbA, "0xT4", t, null, "dim-only");
+        var rows = await ShippedRowsMatchingTheReferenceAsync(postgres, ct, End.AddHours(-6), End, "0xT3", "0xT4");
+        Assert.Equal(new[] { "SalesDb|0xT3|SELECT inline for both", "SalesDb|0xT4|SELECT from dim only" }, rows);
+    });
+
+    [Fact]
+    public Task StatementText_OneRowPerDatabase_ForTheSameHash_EvenWhenTimeAndIdAreEqual() => RunAsync(async (postgres, ct) =>
+    {
+        var t = End.AddHours(-2);
+        await RawTextRowAsync(postgres, ct, 5_000_000_000_001L, DbA, "0xT5", t, "SELECT in sales", null);
+        await RawTextRowAsync(postgres, ct, 5_000_000_000_001L, DbB, "0xT5", t, "SELECT in report", null);
+        await RawTextRowAsync(postgres, ct, CollectionIdGenerator.Next(), DbB, "0xT5", t.AddMinutes(-5), "SELECT in report, older", null);
+        var rows = await ShippedRowsMatchingTheReferenceAsync(postgres, ct, End.AddHours(-6), End, "0xT5");
+        Assert.Equal(new[] { "ReportDb|0xT5|SELECT in report", "SalesDb|0xT5|SELECT in sales" }, rows);
+    });
+
+    [Fact]
+    public Task StatementText_ANullDatabase_ReturnsAnEmptyDatabaseName() => RunAsync(async (postgres, ct) =>
+    {
+        var t = End.AddHours(-2);
+        await RawTextRowAsync(postgres, ct, CollectionIdGenerator.Next(), null, "0xT6", t, "SELECT no database", null);
+        await RawTextRowAsync(postgres, ct, CollectionIdGenerator.Next(), DbA, "0xT6", t, "SELECT with database", null);
+        var rows = await ShippedRowsMatchingTheReferenceAsync(postgres, ct, End.AddHours(-6), End, "0xT6");
+        Assert.Equal(new[] { "SalesDb|0xT6|SELECT with database", "|0xT6|SELECT no database" }, rows);
+        var texts = await DarlingWhoDroveItReader.ReadStatementTextAsync(postgres, ServerId, End.AddHours(-6), End, new[] { "0xT6" }, ct);
+        Assert.Equal("SELECT no database", texts[("", "0xT6")]);
+    });
+
+    [Fact]
+    public Task StatementText_TwoRowsOfOneInstant_TheHigherCollectionIdWins() => RunAsync(async (postgres, ct) =>
+    {
+        var t = End.AddHours(-2);
+        /* The higher id is inserted first, so neither insertion order nor physical order can pick it. */
+        await RawTextRowAsync(postgres, ct, 5_000_000_000_202L, DbA, "0xT7", t, "SELECT higher id", null);
+        await RawTextRowAsync(postgres, ct, 5_000_000_000_101L, DbA, "0xT7", t, "SELECT lower id", null);
+        var rows = await ShippedRowsMatchingTheReferenceAsync(postgres, ct, End.AddHours(-6), End, "0xT7");
+        Assert.Equal(new[] { "SalesDb|0xT7|SELECT higher id" }, rows);
+    });
+
+    [Fact]
+    public Task StatementText_AHashWithNoTextAnywhere_ReturnsNoRow() => RunAsync(async (postgres, ct) =>
+    {
+        var t = End.AddHours(-2);
+        await RawTextRowAsync(postgres, ct, CollectionIdGenerator.Next(), DbA, "0xT8", t, null, null);
+        await RawTextRowAsync(postgres, ct, CollectionIdGenerator.Next(), DbA, "0xT8", t.AddMinutes(-5), null, "digest-without-dim");
+        var rows = await ShippedRowsMatchingTheReferenceAsync(postgres, ct, End.AddHours(-6), End, "0xT8");
+        Assert.Empty(rows);
+        var texts = await DarlingWhoDroveItReader.ReadStatementTextAsync(postgres, ServerId, End.AddHours(-6), End, new[] { "0xT8" }, ct);
+        Assert.Empty(texts);
+    });
+
+    [Fact]
+    public Task StatementText_ReadsTheWindowAsAfterItsStart_AndUpToItsEnd() => RunAsync(async (postgres, ct) =>
+    {
+        var start = End.AddHours(-6);
+        /* A row at the start instant is outside (the window opens after it), a row after the end is outside, a row at the end instant is inside. */
+        await RawTextRowAsync(postgres, ct, CollectionIdGenerator.Next(), DbA, "0xT9", start, "SELECT at start, outside", null);
+        await RawTextRowAsync(postgres, ct, CollectionIdGenerator.Next(), DbA, "0xT9", start.AddHours(1), "SELECT inside", null);
+        await RawTextRowAsync(postgres, ct, CollectionIdGenerator.Next(), DbA, "0xT9", End.AddMinutes(1), "SELECT after end, outside", null);
+        await RawTextRowAsync(postgres, ct, CollectionIdGenerator.Next(), DbA, "0xT10", End.AddHours(-1), "SELECT before the end", null);
+        await RawTextRowAsync(postgres, ct, CollectionIdGenerator.Next(), DbA, "0xT10", End, "SELECT at end, inside", null);
+        await RawTextRowAsync(postgres, ct, CollectionIdGenerator.Next(), DbA, "0xT11", start, "SELECT only at start, outside", null);
+        var rows = await ShippedRowsMatchingTheReferenceAsync(postgres, ct, start, End, "0xT9", "0xT10", "0xT11");
+        Assert.Equal(new[] { "SalesDb|0xT10|SELECT at end, inside", "SalesDb|0xT9|SELECT inside" }, rows);
     });
 }

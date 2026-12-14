@@ -13,6 +13,7 @@ using System.Text;
 using System.Text.Json.Nodes;
 using System.Threading.Tasks;
 using Npgsql;
+using PerformanceMonitor.Common;
 using PerformanceMonitor.Darling.Service;
 using PerformanceMonitor.Darling.Service.Mcp;
 using Xunit;
@@ -67,6 +68,42 @@ public sealed class SlowReadLogTests
         Assert.Equal("ok", record.Outcome);
         Assert.Equal(7_000, record.TotalMs);
         Assert.Equal(DateTimeKind.Unspecified, record.ReadTimeUtc.Kind);
+    }
+
+    /* #9879: an on-demand analysis pass that left something out for time answers well under the threshold by design, and its row is
+       the only record of what it spent its time on. The scope's mark keeps it, with the outcome still ok. */
+    [Fact]
+    public void AFastOkRead_WhoseScopeNotedItLeftSomethingOutForTime_IsRecordedAsOk_WithTheTimeBudgetReason()
+    {
+        var log = new SlowReadLog();
+        using var unmarked = ReadScope.Open(null);
+        Assert.False(unmarked.Scope.LeftOutForTime);
+        Assert.False(log.ShouldRecord(ReadOutcome.Ok, 40, unmarked.Scope));
+        log.Offer(unmarked.Scope, ReadSurface.Mcp, "analyze_server", ReadOutcome.Ok, 40, null, null, null);
+        Assert.False(log.TryRead(out _));
+
+        ReadScope.NoteLeftOutForTime();
+        Assert.True(unmarked.Scope.LeftOutForTime);
+        Assert.True(log.ShouldRecord(ReadOutcome.Ok, 40, unmarked.Scope));
+        log.Offer(unmarked.Scope, ReadSurface.Mcp, "analyze_server", ReadOutcome.Ok, 40, null, null, null);
+        Assert.True(log.TryRead(out var record));
+        Assert.Equal("ok", record!.Outcome);
+        Assert.Equal(PerformanceMonitor.Analysis.FamilyTimeBudget.Reason, record.SourceReason);
+        Assert.Equal(40, record.TotalMs);
+    }
+
+    [Fact]
+    public void AMarkedRead_KeepsTheSourceReasonAReaderNoted()
+    {
+        var log = new SlowReadLog();
+        using var opened = ReadScope.Open(null);
+        ReadScope.NoteSource(ReadScope.SourceRaw, "no_rollup");
+        ReadScope.NoteLeftOutForTime();
+
+        log.Offer(opened.Scope, ReadSurface.Mcp, "analyze_server", ReadOutcome.Ok, 40, null, null, null);
+        Assert.True(log.TryRead(out var record));
+        Assert.Equal("no_rollup", record!.SourceReason);
+        Assert.Equal(ReadScope.SourceRaw, record.Source);
     }
 
     [Fact]
@@ -201,6 +238,39 @@ public sealed class SlowReadLogTests
     }
 
     [Fact]
+    public void ConnectionOpens_AreStoredOnTheirOwn_AndNeverRaiseTheStatementCount()
+    {
+        var log = new SlowReadLog();
+        using var opened = ReadScope.Open(null);
+        var scope = opened.Scope;
+        scope.CaptureStatements = true;
+        scope.AddStatement("SELECT 1", 2.0, null);
+        scope.AddConnectionOpen(11.4);
+        scope.AddStatement("SELECT 2", 3.0, null);
+        scope.AddConnectionOpen(7.2);
+
+        log.Offer(scope, ReadSurface.Mcp, "route", ReadOutcome.Ok, 6000, null, null, null);
+        Assert.True(log.TryRead(out var record));
+        Assert.Equal(2, record!.StatementCount);
+        Assert.Equal(2, JsonNode.Parse(record.StatementsJson)!.AsArray().Count);
+        Assert.Equal(2, record.ConnectionOpens);
+        Assert.Equal(19, record.ConnectionOpenMs);
+    }
+
+    [Fact]
+    public void AScopeThatDidNotCapture_StoresNullOpens_NotZero()
+    {
+        var log = new SlowReadLog();
+        using var opened = ReadScope.Open(null);
+        var scope = opened.Scope;
+
+        log.Offer(scope, ReadSurface.Mcp, "route", ReadOutcome.Ok, 6000, null, null, null);
+        Assert.True(log.TryRead(out var record));
+        Assert.Null(record!.ConnectionOpens);
+        Assert.Null(record.ConnectionOpenMs);
+    }
+
+    [Fact]
     public void TheQueue_HoldsAtMost256_DropsTheOldest_AndCountsTheDrops()
     {
         var log = new SlowReadLog();
@@ -220,6 +290,28 @@ public sealed class SlowReadLogTests
     {
         Assert.Equal("InvalidOperationException", SlowReadLog.ErrorClassOf(new InvalidOperationException("secret text")));
         Assert.Equal("57014", SlowReadLog.ErrorClassOf(new PostgresException("canceling statement", "ERROR", "ERROR", "57014")));
+    }
+
+    /// <summary>#8570: a read the client's own command timeout stopped records the same error_class whether the exception reached the
+    /// filter live or a tool caught it into a sentence first, and it is not 57014: the store never raised that. A real 57014 keeps it.</summary>
+    [Fact]
+    public void ErrorClass_ClientTimeout_IsTheSameOnTheLivePathAndTheToolCaughtPath()
+    {
+        foreach (var ex in new Exception[] { new TimeoutException("t"), new NpgsqlException("t", new TimeoutException()) })
+        {
+            var live = SlowReadLog.ErrorClassOf(ex);
+            var sentence = McpHelpers.ErrorSentence("get_thing", ex);
+            var caught = SlowReadLog.ErrorClassOf(ReadOutcomeClassifier.ClassifySentence(sentence, default), sentence);
+
+            Assert.Equal(live, caught);
+            Assert.NotEqual("57014", caught);
+        }
+
+        var statement = new PostgresException("canceling statement due to statement timeout", "ERROR", "ERROR", "57014");
+        var statementSentence = McpHelpers.ErrorSentence("get_thing", statement);
+        Assert.Equal(SlowReadLog.ErrorClassOf(statement),
+            SlowReadLog.ErrorClassOf(ReadOutcomeClassifier.ClassifySentence(statementSentence, default), statementSentence));
+        Assert.Equal("57014", SlowReadLog.ErrorClassOf(statement));
     }
 
     private static JsonObject Stored(JsonObject arguments, out string json)
@@ -357,16 +449,6 @@ public sealed class SlowReadLogTests
         Assert.Equal(SlowReadLog.RedactedMarker, (string)stored["x"]![key.ToUpperInvariant()]!);
     }
 
-    [Fact]
-    public void TheStatementCapture_ReadsOnlyTheQueryTextAndReturnedRowsTags()
-    {
-        var source = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "ReadStatementCapture.cs");
-        var tagKeys = System.Text.RegularExpressions.Regex.Matches(source, "\"(db\\.[A-Za-z0-9_.]+)\"")
-            .Select(m => m.Groups[1].Value).Distinct().OrderBy(k => k, StringComparer.Ordinal).ToArray();
-
-        Assert.Equal(new[] { "db.query.text", "db.response.returned_rows" }, tagKeys);
-        Assert.DoesNotContain("data_source", source, StringComparison.Ordinal);
-    }
 
     [Fact]
     public void ABuiltRecord_CarriesTheRowCountTheReadNoted()

@@ -84,8 +84,9 @@ public static class ParameterSensitivitySignature
 }
 
 /// <summary>
-/// The QUERY_HIGH_DOP count as SQL (#8471): the <c>high_dop_queries</c> projection of each store's query-stats fact read,
-/// written once and spliced into the SELECT list after <c>total_spills</c>.
+/// The QUERY_HIGH_DOP count as SQL (#8471): the <c>high_dop_queries</c> projection of Lite's query-stats fact read,
+/// written once and spliced into the SELECT list after <c>total_spills</c>. Darling's read groups first (#11344) and applies the
+/// same floor and unlimited setting from <see cref="FactThresholds.QueryHighDop"/> to each group.
 /// </summary>
 public static class QueryHighDopSignature
 {

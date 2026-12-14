@@ -40,6 +40,7 @@ public sealed class PgTargetVacuumTests
     public void TheEvaluatorsOutagePredictorConstants_AreAliasesOfTheSharedDefinitions()
     {
         Assert.Equal(PostgresOutagePredictorThresholds.WraparoundWarningFractionOfFreezeMaxAge, PostgresAlertEvaluator.WraparoundWarningFractionOfFreezeMaxAge);
+        Assert.Equal(PostgresOutagePredictorThresholds.WraparoundWarningSustainedMinutes, PostgresAlertEvaluator.WraparoundWarningSustainedMinutes);
         Assert.Equal(PostgresOutagePredictorThresholds.WraparoundCriticalMultipleOfFreezeMaxAge, PostgresAlertEvaluator.WraparoundCriticalMultipleOfFreezeMaxAge);
         Assert.Equal(PostgresOutagePredictorThresholds.WraparoundCeiling, PostgresAlertEvaluator.WraparoundCeiling);
         Assert.Equal(PostgresOutagePredictorThresholds.WraparoundCriticalFractionOfCeiling, PostgresAlertEvaluator.WraparoundCriticalFractionOfCeiling);
@@ -121,10 +122,13 @@ public sealed class PgTargetVacuumTests
     {
         /* keeping up = latest below the window peak (PostgresAlertInfo.XidFreezingIsKeepingUp). */
         var peak = keepingUp ? age + 1 : age;
+        var newest = new DateTime(2026, 11, 30, 12, 0, 0, DateTimeKind.Utc);
         var alert = PostgresAlertEvaluator.EvaluateWraparound(
-            new PostgresWraparoundAlertInfo("appdb", age, MultiXactAge: 0, setting, AutovacuumMultixactFreezeMaxAge: 0, WindowPeakXidAge: peak));
+            new PostgresWraparoundAlertInfo(
+                "appdb", age, MultiXactAge: 0, setting, AutovacuumMultixactFreezeMaxAge: 0, WindowPeakXidAge: peak,
+                NewestSampleUtc: newest, XidOverLineSinceUtc: newest.AddMinutes(-SustainedRunMinutes)));
 
-        var (severity, arm) = PgTargetScorer.GradeWraparoundCounter(age, setting, keepingUp);
+        var (severity, arm) = PgTargetScorer.GradeWraparoundCounter(age, setting, keepingUp, SustainedRunMinutes);
 
         if (alert is null)
         {
@@ -147,10 +151,10 @@ public sealed class PgTargetVacuumTests
     [Fact]
     public void TheWarningRamp_OrdersTwoWarningDatabasesTheWayTheAlertMessageReadsThem()
     {
-        var (nearer, _) = PgTargetScorer.GradeWraparoundCounter(390_000_000, 200_000_000, freezingIsKeepingUp: false);
-        var (justOver, _) = PgTargetScorer.GradeWraparoundCounter(201_000_000, 200_000_000, freezingIsKeepingUp: false);
+        var (nearer, _) = PgTargetScorer.GradeWraparoundCounter(390_000_000, 200_000_000, freezingIsKeepingUp: false, SustainedRunMinutes);
+        var (justOver, _) = PgTargetScorer.GradeWraparoundCounter(201_000_000, 200_000_000, freezingIsKeepingUp: false, SustainedRunMinutes);
         Assert.True(nearer > justOver);
-        Assert.Equal(0.5, PgTargetScorer.GradeWraparoundCounter(200_000_000, 200_000_000, false).Severity, precision: 9);
+        Assert.Equal(0.5, PgTargetScorer.GradeWraparoundCounter(200_000_000, 200_000_000, false, SustainedRunMinutes).Severity, precision: 9);
     }
 
     /* ── PG_AUTOVACUUM_BACKLOG: the persistence gate and the engine-defined ratio ── */
@@ -784,6 +788,23 @@ public sealed class PgTargetVacuumTests
         }
     }
 
+    /// <summary>
+    /// #11520: the card suggests a 2 ms delay to throttle one table, which a Windows server sleeps a whole timer tick. The card has no
+    /// platform among its facts, so it names the tick under its own condition and gives the table's pair for a Windows server.
+    /// </summary>
+    [Fact]
+    public void TheDisabledCard_NamesTheWindowsTickAndThePairToSetOnAWindowsTarget()
+    {
+        var disabled = Disabled(4.2, 6, hours: 6);
+        new FactScorer().ScoreAll([disabled]);
+
+        var card = FactAdvice.Compose(PgTargetFactKeys.ConfigAutovacuumDisabled, Lookup(disabled))!;
+
+        Assert.Contains("SET (autovacuum_vacuum_cost_delay = 2);", card.Remediation, StringComparison.Ordinal);
+        Assert.Contains("On a Windows server a delay below the timer tick (about 16 ms) sleeps one whole tick", card.Remediation, StringComparison.Ordinal);
+        Assert.Contains("ALTER TABLE public.hot SET (autovacuum_vacuum_cost_delay = 20, autovacuum_vacuum_cost_limit = 2000);", card.Remediation, StringComparison.Ordinal);
+    }
+
     /* ── CONFIG_PG_AUTOVACUUM_DISABLED (#3691 step 22, design §3.1) ── */
 
     /// <summary>
@@ -1074,6 +1095,9 @@ public sealed class PgTargetVacuumTests
         return fact;
     }
 
+    /// <summary>A run over the setting that has lasted well past the sustained time.</summary>
+    private const double SustainedRunMinutes = 4 * PostgresOutagePredictorThresholds.WraparoundWarningSustainedMinutes;
+
     private static Fact Wraparound(long xidAge, long setting, bool keepingUp, params (string Key, double Value)[] extra)
     {
         var fact = new Fact
@@ -1092,7 +1116,10 @@ public sealed class PgTargetVacuumTests
                 [PgTargetScorer.WraparoundMultiXactFreezeMaxAgeKey] = 400_000_000,
                 [PgTargetScorer.WraparoundMultiXactPeakKey] = 1000,
                 [PgTargetScorer.WraparoundMultiXactKeepingUpKey] = 0,
-                [PgTargetScorer.WraparoundArmKey] = PgTargetScorer.GradeWraparoundCounter(xidAge, setting, keepingUp).Arm,
+                /* A run over the line long past the sustained time, so these facts grade on the other arms' terms. */
+                [PgTargetScorer.WraparoundXidOverLineMinutesKey] = SustainedRunMinutes,
+                [PgTargetScorer.WraparoundMultiXactOverLineMinutesKey] = 0,
+                [PgTargetScorer.WraparoundArmKey] = PgTargetScorer.GradeWraparoundCounter(xidAge, setting, keepingUp, SustainedRunMinutes).Arm,
             },
         };
         foreach (var (k, v) in extra) fact.Metadata[k] = v;

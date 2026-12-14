@@ -105,19 +105,19 @@ public sealed class QueryStoreFetchProbeLivePostgresTests
                 now, TestTimeoutSeconds, ct);
 
             Assert.Equal(3, verdicts.Count);
-            Assert.Equal(new FetchProbeVerdict(1, Resolved: true, HashStale: false), verdicts[0]);
+            Assert.Equal(new FetchProbeVerdict(1, Resolved: true, HashStale: false), verdicts[0] with { StampedAtUtc = null });
             /* The marker resolves — that is its entire job. */
-            Assert.Equal(new FetchProbeVerdict(2, Resolved: true, HashStale: false), verdicts[1]);
+            Assert.Equal(new FetchProbeVerdict(2, Resolved: true, HashStale: false), verdicts[1] with { StampedAtUtc = null });
             Assert.Equal(new FetchProbeVerdict(3, Resolved: false, HashStale: false), verdicts[2]);
 
             /* Liveness: the touch advanced last_seen past the landing stamp (the rows were older than the
-               guard, so the update fired) — on the map AND on the dimension row the real digest points
+               guard, so the update fired) — on the map AND on the dimension stamp row the real digest points
                at. */
             using (var freshness = new NpgsqlCommand(@"
 SELECT
     (SELECT COUNT(*) FROM collect.query_store_plan_map
      WHERE server_id = $1 AND database_name = $2 AND last_seen > $3),
-    (SELECT COUNT(*) FROM collect.query_plan_dim d
+    (SELECT COUNT(*) FROM collect.query_plan_dim_seen d
      JOIN collect.query_store_plan_map m ON m.digest = d.digest
      WHERE m.server_id = $1 AND m.database_name = $2 AND d.last_seen > $3)", connection))
             {
@@ -134,7 +134,7 @@ SELECT
                caller refetches on the OR of the two. */
             var stale = await QueryStoreFetchProbe.TouchAndProbePlansAsync(
                 connection, ServerId, Db, new[] { (1L, (string?)"0xDEAD") }, now.AddHours(2), TestTimeoutSeconds, ct);
-            Assert.Equal(new FetchProbeVerdict(1, Resolved: true, HashStale: true), stale.Single());
+            Assert.Equal(new FetchProbeVerdict(1, Resolved: true, HashStale: true), stale.Single() with { StampedAtUtc = null });
 
             /* Text side: land one row WITHOUT a hash (the legacy shape), then probe with a live hash —
                NULL adopts rather than reading stale, and a second probe with a DIFFERENT hash is the
@@ -145,12 +145,12 @@ SELECT
 
             var adopt = await QueryStoreFetchProbe.TouchAndProbeTextsAsync(
                 connection, ServerId, Db, new[] { (10L, (string?)"0x1111"), (11L, (string?)"0x2222") }, now, TestTimeoutSeconds, ct);
-            Assert.Equal(new FetchProbeVerdict(10, Resolved: true, HashStale: false), adopt[0]);
+            Assert.Equal(new FetchProbeVerdict(10, Resolved: true, HashStale: false), adopt[0] with { StampedAtUtc = null });
             Assert.Equal(new FetchProbeVerdict(11, Resolved: false, HashStale: false), adopt[1]);
 
             var renumbered = await QueryStoreFetchProbe.TouchAndProbeTextsAsync(
                 connection, ServerId, Db, new[] { (10L, (string?)"0x9999") }, now.AddHours(2), TestTimeoutSeconds, ct);
-            Assert.Equal(new FetchProbeVerdict(10, Resolved: true, HashStale: true), renumbered.Single());
+            Assert.Equal(new FetchProbeVerdict(10, Resolved: true, HashStale: true), renumbered.Single() with { StampedAtUtc = null });
 
             bodySucceeded = true;
         }
@@ -162,8 +162,8 @@ SELECT
     }
 
     /// <summary>
-    /// #4250: the touch guard's freshness gate is the <c>last_seen</c> stored in the map, dimension and
-    /// text rows themselves — nothing about it lives in the writer's memory, because this design has none;
+    /// #4250: the touch guard's freshness gate is the <c>last_seen</c> stored in the map and dimension rows and
+    /// in the text's seen row (<c>collect.query_store_text_seen</c>, #9043) themselves — nothing about it lives in the writer's memory, because this design has none;
     /// <see cref="QueryStoreFetchProbe"/> is static and every call is connection-scoped. So a process
     /// restart — the nearest thing a live rig can rehearse is a brand-new connection, since there is no
     /// other per-process state to reset — must not re-touch rows the guard already stamped fresh: probing
@@ -204,10 +204,10 @@ SELECT
 SELECT
     (SELECT COUNT(*) FROM collect.query_store_plan_map
      WHERE server_id = $1 AND database_name = $2 AND last_seen = $3),
-    (SELECT COUNT(*) FROM collect.query_plan_dim d
+    (SELECT COUNT(*) FROM collect.query_plan_dim_seen d
      JOIN collect.query_store_plan_map m ON m.digest = d.digest
      WHERE m.server_id = $1 AND m.database_name = $2 AND d.last_seen = $3),
-    (SELECT COUNT(*) FROM collect.query_store_text
+    (SELECT COUNT(*) FROM collect.query_store_text_seen
      WHERE server_id = $1 AND database_name = $2 AND last_seen = $3)", connection);
                 freshness.Parameters.AddWithValue(ServerId);
                 freshness.Parameters.AddWithValue(Db);
@@ -245,8 +245,8 @@ SELECT
 
             // The fresh connection's verdicts still resolve correctly — the restart cost nothing but the
             // write it correctly skipped.
-            Assert.Equal(new FetchProbeVerdict(201, Resolved: true, HashStale: false), planVerdicts.Single());
-            Assert.Equal(new FetchProbeVerdict(202, Resolved: true, HashStale: false), textVerdicts.Single());
+            Assert.Equal(new FetchProbeVerdict(201, Resolved: true, HashStale: false), planVerdicts.Single() with { StampedAtUtc = null });
+            Assert.Equal(new FetchProbeVerdict(202, Resolved: true, HashStale: false), textVerdicts.Single() with { StampedAtUtc = null });
 
             bodySucceeded = true;
         }
@@ -306,7 +306,7 @@ SELECT
         {
             await DarlingMcpTestData.ExecAsync(target, token,
                 "DELETE FROM collect.query_stats WHERE server_id = $1", ServerId);
-            using var outside = new NpgsqlCommand("DELETE FROM collect.query_plan_dim WHERE digest = ANY($1)", target);
+            using var outside = new NpgsqlCommand("WITH stamps AS (DELETE FROM collect.query_plan_dim_seen WHERE digest = ANY($1)), routed AS (DELETE FROM collect.plan_content WHERE digest = ANY($1)) DELETE FROM collect.query_plan_dim WHERE digest = ANY($1)", target);
             outside.Parameters.AddWithValue(NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Bytea, new[] { outsideOurs, outsideOther });
             await outside.ExecuteNonQueryAsync(token);
         }
@@ -351,7 +351,7 @@ SELECT
 
             async Task<long> DimRowsAsync(byte[] digest)
             {
-                using var count = new NpgsqlCommand("SELECT COUNT(*) FROM collect.query_plan_dim WHERE digest = $1", connection);
+                using var count = new NpgsqlCommand("SELECT COUNT(*) FROM collect.plan_content WHERE digest = $1", connection);
                 count.Parameters.AddWithValue(digest);
                 return (long)(await count.ExecuteScalarAsync(ct))!;
             }
@@ -421,7 +421,7 @@ SELECT
     /// </summary>
     private static async Task DeleteKnownPlanDimensionRowsAsync(NpgsqlConnection connection, CancellationToken ct)
     {
-        using var dimension = new NpgsqlCommand("DELETE FROM collect.query_plan_dim WHERE digest = ANY($1)", connection);
+        using var dimension = new NpgsqlCommand("WITH stamps AS (DELETE FROM collect.query_plan_dim_seen WHERE digest = ANY($1)), routed AS (DELETE FROM collect.plan_content WHERE digest = ANY($1)) DELETE FROM collect.query_plan_dim WHERE digest = ANY($1)", connection);
         dimension.Parameters.AddWithValue(NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Bytea, KnownDigests);
         await dimension.ExecuteNonQueryAsync(ct);
     }

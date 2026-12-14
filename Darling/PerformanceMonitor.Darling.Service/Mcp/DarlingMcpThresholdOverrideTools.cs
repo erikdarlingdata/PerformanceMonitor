@@ -67,6 +67,7 @@ public sealed class DarlingMcpThresholdOverrideTools
         DarlingManagedRoles.ProvisionRolesScriptPath + " re-run (it is idempotent; single-table grants only reach a store when the script " +
         "runs again) as a superuser. Managed and compose stores grant it themselves on start. Call again after the script has run.";
 
+    [DarlingToolAccess(ToolAccess.Write)]
     [McpServerTool(Name = "set_alert_threshold_override"), Description(
         "Sets or clears a threshold for ONE server (or one database on it), or for a server TAG, leaving the global value alone. Changes the " +
         "monitoring store only; the service picks it up within its reload interval. <<GUIDE>> " +
@@ -484,6 +485,10 @@ public sealed class DarlingMcpThresholdOverrideTools
         "runnable_queue.critical_per_scheduler" => RunnableQueueEvaluator.ClampBars(read("runnable_queue.warning_per_scheduler"), read(wire)).Critical,
         "client_timeouts.warning_per_minute" => AttentionEvaluator.ClampBars(read(wire), read("client_timeouts.critical_per_minute")).Warning,
         "client_timeouts.critical_per_minute" => AttentionEvaluator.ClampBars(read("client_timeouts.warning_per_minute"), read(wire)).Critical,
+        "wait_pileup.warning_requests" => WaitPileupEvaluator.ClampBars(read(wire), read("wait_pileup.critical_requests")).Warning,
+        "wait_pileup.critical_requests" => WaitPileupEvaluator.ClampBars(read("wait_pileup.warning_requests"), read(wire)).Critical,
+        "wait_pileup.window_minutes" => WaitPileupEvaluator.ClampWindow(read(wire)),
+        DarlingThresholdKeys.ReportFailureLookbackMinutes => ReportFailureAlert.ClampLookback(read(wire)),
         _ => read(wire),
     };
 
@@ -496,10 +501,14 @@ public sealed class DarlingMcpThresholdOverrideTools
         "deadlocks.count_threshold" => s.DeadlockCountThreshold,
         "runnable_queue.warning_per_scheduler" => s.RunnableQueueWarningPerScheduler,
         "runnable_queue.critical_per_scheduler" => s.RunnableQueueCriticalPerScheduler,
+        "wait_pileup.warning_requests" => s.WaitPileupWarningRequests,
+        "wait_pileup.critical_requests" => s.WaitPileupCriticalRequests,
+        "wait_pileup.window_minutes" => s.WaitPileupWindowMinutes,
         "client_timeouts.warning_per_minute" => s.ClientTimeoutsWarningPerMinute,
         "client_timeouts.critical_per_minute" => s.ClientTimeoutsCriticalPerMinute,
         "long_running_query.threshold_minutes" => s.LongRunningQueryThresholdMinutes,
         "tempdb_space.threshold_percent" => s.TempDbSpaceThresholdPercent,
+        "tempdb_log_space.threshold_percent" => s.TempDbLogSpaceThresholdPercent,
         "low_disk.threshold_percent" => s.LowDiskThresholdPercent,
         "low_disk.threshold_gb" => s.LowDiskThresholdGb,
         "low_disk.critical_free_percent" => s.DiskCriticalFreePercent,
@@ -510,6 +519,7 @@ public sealed class DarlingMcpThresholdOverrideTools
         "file_growth.volume_percent" => s.FileGrowthVolumePercent,
         "file_growth.lookback_minutes" => s.FileGrowthLookbackMinutes,
         "long_running_job.multiplier" => s.LongRunningJobMultiplier,
+        "long_running_job.max_minutes" => s.LongRunningJobMaxMinutes,
         "failed_job.lookback_minutes" => s.FailedJobLookbackMinutes,
         DarlingThresholdKeys.PgBlockingCount => s.PgBlockingCountThreshold,
         DarlingThresholdKeys.PgDeadlockCount => s.PgDeadlockCountThreshold,
@@ -518,6 +528,7 @@ public sealed class DarlingMcpThresholdOverrideTools
         DarlingThresholdKeys.LogBackupOverdueMinutes => s.LogBackupOverdueThresholdMinutes,
         DarlingThresholdKeys.CheckDbOverdueHours => s.CheckDbOverdueThresholdHours,
         DarlingThresholdKeys.IdentityCapacityCritical => s.IdentityCapacityCriticalPercent,
+        DarlingThresholdKeys.ReportFailureLookbackMinutes => s.ReportFailureLookbackMinutes,
         _ => throw new ArgumentOutOfRangeException(nameof(wire), wire, "Not a tunable threshold."),
     };
 }

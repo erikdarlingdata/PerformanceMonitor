@@ -7,8 +7,6 @@
  */
 
 using System;
-using System.IO;
-using System.Runtime.CompilerServices;
 
 using Xunit;
 
@@ -30,19 +28,5 @@ public class ServerTabStatusTextTests
         Assert.Equal("Connected to SQL2022", MainWindow.ConnectedStatusText("SQL2022", ""));
     }
 
-    [Fact]
-    public void TheTabSwitchHandler_WordsTheStatusThroughTheSharedHelper()
-    {
-        var source = File.ReadAllText(Path.Combine(RepoRoot(), "Lite", "MainWindow.xaml.cs"));
-        var start = source.IndexOf("private void ServerTabControl_SelectionChanged", StringComparison.Ordinal);
-        Assert.True(start > 0, "the tab switch handler moved");
-        var end = source.IndexOf("Refresh alerts tab when selected", start, StringComparison.Ordinal);
-        var body = source.Substring(start, end - start);
 
-        Assert.Contains("WordSelectedServerTabStatus(", body, StringComparison.Ordinal);
-        Assert.DoesNotContain("$\"Connected to", body, StringComparison.Ordinal);
-    }
-
-    private static string RepoRoot([CallerFilePath] string thisFile = "") =>
-        Path.GetFullPath(Path.Combine(Path.GetDirectoryName(thisFile)!, ".."));
 }

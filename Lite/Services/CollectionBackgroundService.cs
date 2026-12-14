@@ -10,6 +10,7 @@ using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.Globalization;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
@@ -41,6 +42,7 @@ public class CollectionBackgroundService : BackgroundService
     private readonly RetentionService? _retentionService;
     private readonly AnalysisNotificationService? _notificationService;
     private readonly ILogger<CollectionBackgroundService>? _logger;
+    private readonly UsedDataReadRunLog _usedDataReadRun;
 
     private static readonly TimeSpan CollectionInterval = TimeSpan.FromMinutes(1);
     /* Archival starts at UtcNow so it does not fire on the very first cycle. */
@@ -162,13 +164,36 @@ public class CollectionBackgroundService : BackgroundService
     /* dismissed_archive_alerts sidecar purge — the same daily cadence as its retention siblings. */
     internal static readonly TimeSpan DismissedAlertsCleanupInterval = TimeSpan.FromHours(24);
 
-    /* Size-based trigger — when the database exceeds this size, archive ALL data
+    /* Size-based trigger — when the database reaches the reset point, archive ALL data
        to parquet and reset the database. INSERT performance degrades badly with
        large tables (33x slower at 667MB in testing). Data remains fully queryable
-       through the archive views (hot UNION parquet). */
-    private const double ArchiveSizeThresholdMb = 512;
+       through the archive views (hot UNION parquet). The reset point is 512 MB unless
+       settings.json sets hot_store_reset_mb (#9238), and every reader takes it from
+       HotStoreResetLimit.Current so the check, the log line and Store Health agree. */
+    internal HotStoreResetLimit HotStoreReset { get; set; } = HotStoreResetLimit.Current;
 
-    public bool IsPaused { get; set; }
+    /// <summary>How long the size check's data read waits for the store's read lock (#11410). A property so a test that holds the lock for a whole tick shortens it.</summary>
+    internal TimeSpan UsedDataReadLockWait { get; set; } = DuckDbInitializer.HousekeepingReadLockWait;
+
+    private bool _isPaused;
+
+    /// <summary>
+    /// Whether collection is paused. A change raises <see cref="PausedChanged"/> on the thread that set it, so the tray text
+    /// follows a pause from the tray menu and from the Settings window alike (#9892). Setting the value it already has raises nothing.
+    /// </summary>
+    public bool IsPaused
+    {
+        get => _isPaused;
+        set
+        {
+            if (_isPaused == value) return;
+            _isPaused = value;
+            PausedChanged?.Invoke(this, EventArgs.Empty);
+        }
+    }
+
+    /// <summary>Raised after <see cref="IsPaused"/> changes. Both setters run on the UI thread, and the tray's handler touches WPF.</summary>
+    public event EventHandler? PausedChanged;
     public DateTime? LastCollectionTime { get; private set; }
 
     /// <summary>
@@ -215,6 +240,7 @@ public class CollectionBackgroundService : BackgroundService
         _retentionService = retentionService;
         _notificationService = notificationService;
         _logger = logger;
+        _usedDataReadRun = new UsedDataReadRunLog(logger);
     }
 
     /// <summary>
@@ -478,14 +504,18 @@ public class CollectionBackgroundService : BackgroundService
     /// dismissed-alert purge trims). The Query Store backfill and the scheduled analysis each get a loop of their own, so
     /// a long compaction does not hold either back; both carry their own per-server timeouts.
     /// </summary>
-    private IReadOnlyList<HousekeepingLoop> BuildHousekeepingLoops() =>
+    internal IReadOnlyList<HousekeepingLoop> BuildHousekeepingLoops() =>
     [
         new HousekeepingLoop("maintenance",
         [
+            /* #9994 part 2: first, so the newest-row table is fresh before archival moves rows out of the hot table. */
+            new HousekeepingStep("query_store_interval_newest", token => RunQueryStoreIntervalNewestIfDueAsync(token)),
             new HousekeepingStep("archival", token => RunArchivalIfDueAsync(token)),
             new HousekeepingStep("retention", _ => RunRetentionIfDueAsync()),
             new HousekeepingStep("findings_cleanup", _ => RunFindingsCleanupIfDueAsync()),
             new HousekeepingStep("dismissed_alerts_cleanup", _ => RunDismissedAlertsCleanupIfDueAsync()),
+            /* #11388: last, so the cheap steps above are not held behind it. */
+            new HousekeepingStep("query_store_derived_startup", token => RunQueryStoreDerivedStartupOnceAsync(token)),
         ]),
         new HousekeepingLoop("query_store_backfill",
         [
@@ -501,6 +531,14 @@ public class CollectionBackgroundService : BackgroundService
         new HousekeepingLoop("analysis",
         [
             new HousekeepingStep("analysis", token => RunAnalysisIfDueAsync(token)),
+        ]),
+        /* #9596: the object usage chain get_object_usage reads. Its own loop, because a backfill of a large database is minutes of short
+           steps and must not hold archival, analysis or the evidence capture back. It reads Lite's own database only. */
+        new HousekeepingLoop("object_usage_chain",
+        [
+            new HousekeepingStep("object_usage_chain", token => RunObjectUsageChainIfDueAsync(token)),
+            /* #9885: after the chain's first pass, the statement parse cache get_object_usage reads is filled once per start. */
+            new HousekeepingStep("object_usage_warm", token => RunObjectUsageWarmOnceAsync(token)),
         ]),
     ];
 
@@ -782,7 +820,21 @@ public class CollectionBackgroundService : BackgroundService
         }
 
         var timeDue = HousekeepingIsDue(_lastArchiveTime, ArchiveInterval, DateTime.UtcNow);
-        var sizeDue = _duckDb != null && _duckDb.GetDatabaseSizeMb() >= ArchiveSizeThresholdMb;
+        /* #9238: the data in the store (used blocks) counts, not the file length, because the file keeps its freed blocks. The data
+           cannot exceed the file, so the used read (a connection under the read lock) is made only once the file has reached the
+           reset point. #11410: the read waits UsedDataReadLockWait for the lock, not the UI's 100 ms budget, which long reads holding
+           the lock outlasted at every tick. A null read leaves only the file's own ceiling (twice the reset point) to decide, and the
+           next tick reads again. */
+        var fileMb = _duckDb?.GetDatabaseSizeMb() ?? 0;
+        double? usedMb = null;
+        if (_duckDb != null && fileMb >= HotStoreReset.Mb)
+        {
+            /* #9250: a failed read leaves a trace: the first of a run, a periodic count, and the recovery. */
+            var read = _duckDb.ReadUsedDataSize(UsedDataReadLockWait, cancellationToken);
+            _usedDataReadRun.Record(read, fileMb, HotStoreReset);
+            usedMb = read.Mb;
+        }
+        var sizeDue = _duckDb != null && HotStoreReset.IsReached(usedMb, fileMb);
 
         if (!timeDue && !sizeDue)
         {
@@ -794,9 +846,22 @@ public class CollectionBackgroundService : BackgroundService
             var complete = true;
             if (sizeDue)
             {
-                _logger?.LogInformation("Database size ({SizeMb:F0} MB) exceeds {Threshold} MB — archiving all data and resetting database",
-                    _duckDb!.GetDatabaseSizeMb(), ArchiveSizeThresholdMb);
-                await _archiveService.ArchiveAllAndResetAsync();
+                if (usedMb is { } used && used >= HotStoreReset.Mb)
+                {
+                    _logger?.LogInformation("Store data ({UsedMb:F0} MB) reached the {Threshold:F0} MB reset point ({Source}), file {FileMb:F0} MB. Archiving all data and resetting the database",
+                        used, HotStoreReset.Mb, HotStoreReset.Source, fileMb);
+                }
+                else
+                {
+                    _logger?.LogInformation("Store file ({FileMb:F0} MB) reached twice the {Threshold:F0} MB reset point ({Source}), data {UsedMb} MB or not read. Archiving all data and resetting the database",
+                        fileMb, HotStoreReset.Mb, HotStoreReset.Source, usedMb is { } u ? u.ToString("F0", CultureInfo.InvariantCulture) : "not read");
+                }
+                /* #9250: the run ends only when the store was really reset. A deferred or failed reset leaves the
+                   same failing reads in place, so their run (and its count) continues on the next tick. */
+                if (await _archiveService.ArchiveAllAndResetAsync(cancellationToken))
+                {
+                    _usedDataReadRun.EndRunAfterReset();
+                }
             }
             else
             {
@@ -809,6 +874,66 @@ public class CollectionBackgroundService : BackgroundService
         catch (Exception ex)
         {
             _logger?.LogError(ex, "Archival cycle failed");
+            /* #8788: a pass that threw before it could record itself (the services record their own handled outcomes). */
+            _archiveService.History?.Record(new StoreHousekeepingEvent(
+                DateTime.UtcNow, sizeDue ? StoreHousekeepingHistory.KindSizeReset : StoreHousekeepingHistory.KindArchive,
+                StoreHousekeepingHistory.OutcomeFailed, Message: ex.Message));
+        }
+    }
+
+    private DateTime _lastQueryStoreIntervalNewestTime = DateTime.MinValue;
+
+    private bool _queryStoreDerivedStartupDone;
+
+    /// <summary>
+    /// #11388: once per start, on the maintenance loop's first tick, builds the Query Store derived files a format change left out. The
+    /// archive pass is first due an hour after start, and until it runs the plan-regression cost read uses raw rows. The housekeeping
+    /// loops wait for the first collection round to end and then one <see cref="HousekeepingInterval"/>, so the pass is never inside the first
+    /// collection cycle or ahead of the first window. It takes no store lock (a build reads one source on a private connection), shares the
+    /// maintenance loop with archival and retention so it never overlaps them, and takes the same per-folder gate as the hourly pass.
+    /// The stop token ends it quietly. A failed build is logged by the pass and left to the hourly pass, so the step is done either way.
+    /// </summary>
+    private async Task RunQueryStoreDerivedStartupOnceAsync(CancellationToken stoppingToken)
+    {
+        if (_archiveService == null || _queryStoreDerivedStartupDone)
+        {
+            return;
+        }
+
+        await _archiveService.ReconcileQueryStoreDerivedFilesAtStartupAsync(stoppingToken);
+        if (!stoppingToken.IsCancellationRequested)
+        {
+            _queryStoreDerivedStartupDone = true;
+        }
+    }
+
+    /// <summary>
+    /// #9994 part 2: folds the Query Store rows committed since the last refresh into the newest-row table every
+    /// <see cref="QueryStoreIntervalNewest.RefreshInterval"/>. A write lock busy for the whole budget skips the tick without a stamp, so the
+    /// next tick retries. A failure is logged and the next tick retries too: a reader of a longer pending tail is slower, never wrong.
+    /// </summary>
+    private async Task RunQueryStoreIntervalNewestIfDueAsync(CancellationToken stoppingToken)
+    {
+        if (_duckDb == null || !HousekeepingIsDue(_lastQueryStoreIntervalNewestTime, QueryStoreIntervalNewest.RefreshInterval, DateTime.UtcNow))
+        {
+            return;
+        }
+
+        try
+        {
+            var outcome = await QueryStoreIntervalNewest.RefreshAsync(_duckDb, LocalDataService.WriteLockBudget, _logger, stoppingToken);
+            if (outcome != QueryStoreIntervalNewest.RefreshOutcome.Skipped)
+            {
+                _lastQueryStoreIntervalNewestTime = DateTime.UtcNow;
+            }
+        }
+        catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            _logger?.LogWarning(ex, "Query Store newest-row refresh failed; the next tick retries");
         }
     }
 
@@ -849,6 +974,9 @@ public class CollectionBackgroundService : BackgroundService
         catch (Exception ex)
         {
             _logger?.LogError(ex, "Retention cleanup failed");
+            /* #8788: a cleanup that threw before it could record itself. */
+            _retentionService.History?.Record(new StoreHousekeepingEvent(
+                DateTime.UtcNow, StoreHousekeepingHistory.KindRetention, StoreHousekeepingHistory.OutcomeFailed, Message: ex.Message));
         }
     }
 
@@ -880,6 +1008,116 @@ public class CollectionBackgroundService : BackgroundService
         catch (Exception ex)
         {
             _logger?.LogError(ex, "Findings cleanup failed");
+        }
+    }
+
+    /// <summary>#9596: how often the object usage chain pass looks for databases whose newest <c>index_object_stats</c> snapshot is ahead of their chain.
+    /// The collector runs daily, so a pass within minutes of a collection leaves the chain behind for only that long, and a pass that finds nothing
+    /// is one grouped read of the hot table.</summary>
+    internal static readonly TimeSpan ObjectUsageChainInterval = TimeSpan.FromMinutes(5);
+
+    private DateTime _lastObjectUsageChainTime = DateTime.MinValue;
+    private ObjectUsageChainBuilder? _objectUsageChainBuilder;
+
+    /// <summary>
+    /// #9596: builds the chain of every database that is behind (a store from an earlier version backfills each database from its oldest stored
+    /// snapshot here, in the background, while <c>get_object_usage</c> folds), then purges chain rows past their horizon. Never throws: a
+    /// failed pass is logged and the next one retries.
+    /// </summary>
+    private async Task RunObjectUsageChainIfDueAsync(CancellationToken stoppingToken)
+    {
+        if (_duckDb == null || !HousekeepingIsDue(_lastObjectUsageChainTime, ObjectUsageChainInterval, DateTime.UtcNow))
+        {
+            return;
+        }
+
+        try
+        {
+            _objectUsageChainBuilder ??= new ObjectUsageChainBuilder(_duckDb);
+            var built = await _objectUsageChainBuilder.BuildPassAsync(ObjectUsageChainBuilder.MaxStepsPerPass, stoppingToken);
+            _lastObjectUsageChainTime = DateTime.UtcNow;
+            _objectUsageChainPassEnded = true;
+            if (built > 0)
+            {
+                _logger?.LogInformation("Object usage chain: built {Snapshots} snapshots", built);
+            }
+        }
+        catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            _objectUsageChainPassEnded = true;
+            _logger?.LogWarning(ex, "Object usage chain pass failed; the next pass retries");
+        }
+    }
+
+    /// <summary>#9885: the most one server's warm spends reading and parsing statement texts. The parse is about 1 ms a text, so this is tens of thousands
+    /// of texts; a store with more leaves the rest to the first reader, and what is parsed stays cached.</summary>
+    internal static readonly TimeSpan ObjectUsageWarmBudget = TimeSpan.FromMinutes(2);
+
+    private bool _objectUsageChainPassEnded;
+    private readonly HashSet<int> _objectUsageWarmedServers = [];
+
+    /// <summary>#9885: whether the MCP server is on. The warm runs only then, since only <c>get_object_usage</c> reads the cache it fills: a Lite with
+    /// MCP off pays nothing. Set by the window that starts the MCP server; off until then.</summary>
+    internal Func<bool> ObjectUsageWarmEnabled { get; set; } = static () => false;
+
+    /// <summary>The parse cache the warm fills: the one <c>get_object_usage</c> reads, unless a test counts the parses in its own.</summary>
+    internal PerformanceMonitor.Analysis.ObjectReferences.QueryTextScanCache ObjectUsageWarmCache { get; set; } = LocalDataService.ObjectUsageScanCache;
+
+    /// <summary>The time budget of one server's warm. A test shortens it.</summary>
+    internal TimeSpan ObjectUsageWarmBudgetPerServer { get; set; } = ObjectUsageWarmBudget;
+
+    /// <summary>
+    /// #9885: parses each enabled server's stored Query Store statement texts into the object usage parse cache, once per server per start, after
+    /// the chain's first pass has ended (so the warm never competes with the first backfill) and only while the MCP server is on. It runs on this
+    /// housekeeping loop, so no reader waits for it, ends with the loop's stop token, stops a server's warm at its time budget, and writes one
+    /// Information line per server. A reader that arrives meanwhile is answered (the cache is thread-safe). Never throws apart from the stop:
+    /// a failed server is logged and not retried until the next start.
+    /// </summary>
+    private async Task RunObjectUsageWarmOnceAsync(CancellationToken stoppingToken)
+    {
+        if (_duckDb == null || _serverManager == null || !_objectUsageChainPassEnded || !ObjectUsageWarmEnabled())
+        {
+            return;
+        }
+
+        var data = new LocalDataService(_duckDb);
+        var windowStart = DateTime.UtcNow.AddDays(-PerformanceMonitorLite.Mcp.McpObjectUsageTools.MaxDaysBack);
+        foreach (var server in _serverManager.GetEnabledServers())
+        {
+            stoppingToken.ThrowIfCancellationRequested();
+            if (!ObjectUsageWarmEnabled())
+            {
+                return;
+            }
+
+            var serverName = RemoteCollectorService.GetServerNameForStorage(server);
+            var serverId = RemoteCollectorService.GetDeterministicHashCode(serverName);
+            if (!_objectUsageWarmedServers.Add(serverId))
+            {
+                continue;
+            }
+
+            try
+            {
+                var warm = await data.WarmObjectUsageParseCacheAsync(serverId, windowStart, ObjectUsageWarmBudgetPerServer, ObjectUsageWarmCache, stoppingToken);
+                _logger?.LogInformation(
+                    "Object usage parse cache warmed for {Server}: {Parsed} of {Texts} statement texts parsed in {Elapsed} ms{Stopped}",
+                    serverName, warm.Parsed, warm.Texts, (long)warm.Elapsed.TotalMilliseconds,
+                    warm.StoppedByBudget ? " (stopped at the time budget; the first reader parses the rest)"
+                        : warm.StoppedByCharCap ? " (stopped at the text size cap; the first reader parses the rest)" : "");
+            }
+            catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch (Exception ex)
+            {
+                _logger?.LogWarning(ex, "Object usage parse cache warm failed for {Server}; the first reader parses its statements", serverName);
+            }
         }
     }
 
@@ -951,7 +1189,7 @@ public class CollectionBackgroundService : BackgroundService
         }
         catch (Exception ex)
         {
-            logger?.LogError(ex, "Dismissed-archive-alert cleanup failed");
+            LogPurgeFailure(logger, ex, "Dismissed-archive-alert cleanup", "nothing was purged and the next housekeeping tick retries");
         }
 
         /* #5989: the query-tag sightings age out on the same daily tick; only they are aged, the tags, assignments and rules are configuration. */
@@ -961,8 +1199,24 @@ public class CollectionBackgroundService : BackgroundService
         }
         catch (Exception ex)
         {
-            logger?.LogError(ex, "Query-tag sightings cleanup failed");
+            LogPurgeFailure(logger, ex, "Query-tag sightings cleanup", "nothing was purged and the next daily sweep retries");
         }
+    }
+
+    /// <summary>
+    /// A failed daily purge. A write-lock timeout (#9196) is the routine outcome of a burst of reads holding the store, not a fault:
+    /// one Warning line that names the holder, as the neighbouring passes write it, with no stack and no Error. Anything else keeps
+    /// its Error with the exception.
+    /// </summary>
+    private static void LogPurgeFailure(ILogger? logger, Exception ex, string pass, string outcome)
+    {
+        if (ex is StoreLockTimeoutException timeout)
+        {
+            logger?.LogWarning("{Line}", StoreBusyReport.LogLine(pass, timeout, outcome));
+            return;
+        }
+
+        logger?.LogError(ex, "{Pass} failed", pass);
     }
 
     /// <summary>
@@ -1210,7 +1464,7 @@ public class CollectionBackgroundService : BackgroundService
 
                 var cts = passCts;
                 var analyzeTask = Task.Run(
-                    () => analysisService.AnalyzeAsync(serverId, serverName, hoursBack: 4, cts.Token),
+                    () => analysisService.AnalyzeAsync(serverId, serverName, hoursBack: 4, cts.Token, scheduledPass: true),
                     CancellationToken.None);
 
                 /* Clear the in-flight marker only when the task truly finishes — not
@@ -1359,14 +1613,35 @@ public class CollectionBackgroundService : BackgroundService
             var wsMiB = process.WorkingSet64 / 1024 / 1024;
             var privMiB = process.PrivateMemorySize64 / 1024 / 1024;
             var gcMiB = GC.GetTotalMemory(forceFullCollection: false) / 1024 / 1024;
-            _logger?.LogInformation(
-                "Process memory: WS={WorkingSetMiB} MiB, Private={PrivateMiB} MiB, GC heap={GcMiB} MiB",
-                wsMiB, privMiB, gcMiB);
+            WriteProcessMemoryLine(_logger, wsMiB, privMiB, gcMiB, _duckDb == null ? null : DuckDbFactCollector.BucketCacheFigures(_duckDb));
         }
         catch (Exception ex)
         {
             _logger?.LogDebug(ex, "Failed to read process memory stats");
         }
+    }
+
+    /// <summary>The process memory line's text without the plan regression bucket cache.</summary>
+    internal const string ProcessMemoryTemplate = "Process memory: WS={WorkingSetMiB} MiB, Private={PrivateMiB} MiB, GC heap={GcMiB} MiB";
+
+    /// <summary>The bucket cache's part of the line, appended when the store's figures were read.</summary>
+    internal const string BucketCacheMemoryTemplate = ", plan regression bucket cache {BucketKeptRows} of {BucketMaxRows} rows (about {BucketMiB} MiB)";
+
+    /// <summary>
+    /// Writes the once-a-minute process memory line (#9994). The bucket cache is managed memory no Lite memory guard counts, so the line
+    /// names its kept partial rows, its cap and the rows priced at <see cref="DuckDbFactCollector.BucketBytesPerKeptRowEstimate"/>. A null
+    /// <paramref name="bucketFigures"/> (no store, or the cache's locks were busy) leaves the bucket part off.
+    /// </summary>
+    internal static void WriteProcessMemoryLine(ILogger? logger, long wsMiB, long privMiB, long gcMiB, (long Rows, int MaxRows)? bucketFigures)
+    {
+        if (bucketFigures is not { } figures)
+        {
+            logger?.LogInformation(ProcessMemoryTemplate, wsMiB, privMiB, gcMiB);
+            return;
+        }
+
+        var bucketMiB = figures.Rows * DuckDbFactCollector.BucketBytesPerKeptRowEstimate / 1024 / 1024;
+        logger?.LogInformation(ProcessMemoryTemplate + BucketCacheMemoryTemplate, wsMiB, privMiB, gcMiB, figures.Rows, figures.MaxRows, bucketMiB);
     }
 
 }

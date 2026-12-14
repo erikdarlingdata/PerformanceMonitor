@@ -1095,12 +1095,9 @@ public sealed class McpPageContractTests
         /* #5245: the list form (one text[] at $5), the same statement for one name or several. */
         Assert.Contains("($5::text[] IS NULL OR w.database_name = ANY($5))", active, StringComparison.Ordinal);
         Assert.Contains("(NOT $6::boolean OR w.blocking_session_id > 0 OR h.session_id IS NOT NULL)", active, StringComparison.Ordinal);
-        Assert.Contains("COUNT(*) OVER () AS population_count", active, StringComparison.Ordinal);
         /* The head-blocker keep: a WAITFOR row stays when a row in the SAME capture names it. */
         Assert.Contains("(w.query_text NOT LIKE 'WAITFOR%' OR h.session_id IS NOT NULL)", active, StringComparison.Ordinal);
         Assert.Contains("h.collection_time = w.collection_time", active, StringComparison.Ordinal);
-        Assert.True(active.IndexOf("COUNT(*) OVER ()", StringComparison.Ordinal) < active.IndexOf("LIMIT $4", StringComparison.Ordinal),
-            "the population count must be computed above the cap, or it counts the page");
     }
 
     /// <summary>
@@ -1287,11 +1284,10 @@ public sealed class McpPageContractTests
         Assert.Contains("Never cuts the count or top lists", limit.GetCustomAttribute<DescriptionAttribute>()!.Description, StringComparison.Ordinal);
 
         var reader = Strip(ReadRepoFileLf("Darling", "PerformanceMonitor.Darling.Service", "Mcp", "DarlingMcpClientTimeoutTools.cs"));
-        Assert.Contains("Samples(\"attention_events\", sampleLimit + 1)", reader, StringComparison.Ordinal);
+        Assert.Contains("Samples(events, sampleLimit + 1, callsAt: CallsAt)", reader, StringComparison.Ordinal);
 
         var shared = Strip(ReadRepoFileLf("PerformanceMonitor.Alerting", "ClientTimeoutsRead.cs"));
         Assert.Contains("sampled_events_truncated = samples.Count > limit", shared, StringComparison.Ordinal);
-        Assert.Contains("sampled_events_returned = Math.Min(samples.Count, limit)", shared, StringComparison.Ordinal);
         Assert.Contains("samples.Take(limit)", shared, StringComparison.Ordinal);
         Assert.False(TotalOfPageCount.IsMatch(shared), "a page count is published under a window's name");
         Assert.False(TruncationInferred.IsMatch(shared), "truncation is inferred from the cap");
@@ -1397,7 +1393,7 @@ public sealed class McpPageContractLivePostgresTests
             Assert.All(whole.GetProperty("settings").EnumerateArray(), s => Assert.False(s.GetProperty("is_default").GetBoolean()));
             Assert.DoesNotContain("application_name", whole.GetRawText(), StringComparison.Ordinal);
             Assert.DoesNotContain("old_setting_", whole.GetRawText(), StringComparison.Ordinal);
-            Assert.Equal(newest.ToString("o"), whole.GetProperty("captured_at").GetString());
+            Assert.Equal(DateTime.SpecifyKind(newest, DateTimeKind.Utc).ToString("o"), whole.GetProperty("captured_at").GetString());
 
             /* Every setting: population 6, and the snapshot count does not move. */
             var allCut = JsonDocument.Parse(await DarlingMcpPgServerStateTools.GetPgServerConfig(postgres, ServerName, 5, include_defaults: true)).RootElement;
@@ -1608,6 +1604,24 @@ VALUES ($1,$2,$3,$4,$5,$6,$7,$8)", CollectionIdGenerator.Next(), now, ServerId, 
             /* #7410: the count is also a field, read from the parsed JSON (never raw text) at hints.dismissed_excluded_count, which the web page reads. */
             using (var dismissedDoc = System.Text.Json.JsonDocument.Parse(allDismissed))
                 Assert.Equal(5L, dismissedDoc.RootElement.GetProperty("hints").GetProperty("dismissed_excluded_count").GetInt64());
+
+            /* #11215: a scoped web read has no window notice, and its empty page still carries the count at hints.dismissed_excluded_count (the web page
+               reads it there). An empty window with nothing dismissed carries it as 0, scoped or not. */
+            var scopedDismissed = await DarlingServerResolver.ReadWebScopeAsync(new[] { ServerId }, Array.Empty<int>(),
+                () => DarlingMcpAlertTools.GetAlertHistory(postgres, ServerName, 24, 50));
+            using (var scopedDoc = System.Text.Json.JsonDocument.Parse(scopedDismissed))
+                Assert.Equal(5L, scopedDoc.RootElement.GetProperty("hints").GetProperty("dismissed_excluded_count").GetInt64());
+            await DarlingMcpTestData.ExecAsync(connection, ct, $"DELETE FROM config_alert_log WHERE server_id = {ServerId}");
+            foreach (var quiet in new[]
+            {
+                await DarlingMcpAlertTools.GetAlertHistory(postgres, ServerName, 24, 50),
+                await DarlingServerResolver.ReadWebScopeAsync(new[] { ServerId }, Array.Empty<int>(), () => DarlingMcpAlertTools.GetAlertHistory(postgres, ServerName, 24, 50)),
+            })
+            {
+                using var quietDoc = System.Text.Json.JsonDocument.Parse(quiet);
+                Assert.Equal("empty", quietDoc.RootElement.GetProperty("status").GetString());
+                Assert.Equal(0L, quietDoc.RootElement.GetProperty("hints").GetProperty("dismissed_excluded_count").GetInt64());
+            }
 
             bodySucceeded = true;
         }

@@ -34,8 +34,8 @@ public sealed class OptionalRunnerLiveTests : IClassFixture<OptionalRunnerLiveTe
                 CREATE TABLE collect.pg_cpu_utilization (server_name text, collection_time timestamp,
                   cpu_percent double precision, acu_utilization_percent double precision, serverless_capacity_acu double precision,
                   memory_active_bytes bigint, memory_cached_bytes bigint, memory_buffers_bytes bigint, memory_free_bytes bigint,
-                  max_configured_acu double precision, memory_total_bytes bigint, configured_memory_bytes bigint);
-                INSERT INTO collect.pg_cpu_utilization VALUES ('srv1', '2026-10-22 11:30:00', 12.5, 1.0, 2.0, 100, 200, 300, 400, 8.0, 1000, 900);
+                  max_configured_acu double precision, memory_total_bytes bigint, configured_memory_bytes bigint, sample_time timestamp);
+                INSERT INTO collect.pg_cpu_utilization VALUES ('srv1', '2026-10-22 11:30:00', 12.5, 1.0, 2.0, 100, 200, 300, 400, 8.0, 1000, 900, '2026-10-22 11:29:00');
                 CREATE TABLE collect.pg_database_size_stats (server_name text, collection_time timestamp, database_name text, size_bytes bigint);
                 INSERT INTO collect.pg_database_size_stats VALUES ('srv1', '2026-10-21 23:00:00', 'db1', 100), ('srv1', '2026-10-21 23:30:00', 'db1', 110);
                 CREATE SCHEMA timescaledb_information;
@@ -131,13 +131,17 @@ public sealed class OptionalRunnerLiveTests : IClassFixture<OptionalRunnerLiveTe
 
         // The 00:00 window never ran for this store (this fixture's state is empty), so the 01:00 window produces
         // the day's snapshot, reading up to midnight; the 02:00 window then has nothing to add.
-        var first = await RunAsync(_store.Options(outDir, Midnight.AddHours(1)), "pg_database_size_stats");
+        var firstOptions = _store.Options(outDir, Midnight.AddHours(1));
+        var first = await RunAsync(firstOptions, "pg_database_size_stats");
         Assert.Empty(first.Failed);
         var entry = Assert.Single(first.Entries);
         Assert.Equal("pg_database_size_stats", entry.Table);
         Assert.Equal<DateTime?>(Midnight, entry.ReadTo);
         Assert.Equal<DateTime?>(Midnight.AddHours(-2), entry.ReadFrom);
         Assert.Equal(1, entry.RowCount);
+
+        // The runner does not record the day: the caller does, after the files are published. Publish this run.
+        await ExportRunner.PublishOptionalRunAsync(firstOptions, first, TextWriter.Null, CancellationToken.None);
 
         var second = await RunAsync(_store.Options(outDir, Midnight.AddHours(2)), "pg_database_size_stats");
         Assert.Empty(second.Failed);

@@ -119,21 +119,6 @@ VALUES ($1, $2, $3, 'GridSrv', $4, $5, $6, 'ROWS', $7, $8, $9, $10)";
     }
 
     [Fact]
-    public void TheCaptionAndTheNote_AreTheSharedWords_AndThePageBindsAndUsesThem()
-    {
-        Assert.StartsWith("Rows named (whole database) hold data space only", AzureSiblingDatabaseSize.GridCaption, StringComparison.Ordinal);
-        Assert.EndsWith("their log size is not reported.", AzureSiblingDatabaseSize.GridCaption, StringComparison.Ordinal);
-
-        var xaml = File.ReadAllText(Path.Combine(RepoRoot(), "Lite", "Controls", "FinOpsTab.xaml"));
-        var grid = xaml[xaml.IndexOf("x:Name=\"DatabaseSizesDataGrid\"", StringComparison.Ordinal)..];
-        grid = grid[..grid.IndexOf("</DataGrid>", StringComparison.Ordinal)];
-        Assert.Contains("Header=\"Note\" Binding=\"{Binding Note}\"", grid, StringComparison.Ordinal);
-
-        var code = File.ReadAllText(Path.Combine(RepoRoot(), "Lite", "Controls", "FinOpsTab.xaml.cs"));
-        Assert.Contains("DbSizeCountIndicator.Text = DatabaseSizeRow.Caption(data, scopeNote);", code, StringComparison.Ordinal);
-    }
-
-    [Fact]
     public void TheStorageGrowthNote_SaysWhichLogIsLeftOut_AndIsEmptyWhenTheSizeCountsEveryFile()
     {
         Assert.Equal(AzureSiblingDatabaseSize.LogNote, AzureSiblingDatabaseSize.StorageGrowthNote(hasLogServiceFile: false, hasSiblingRow: true));

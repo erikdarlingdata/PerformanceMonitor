@@ -208,7 +208,7 @@ public sealed class DailySummaryCollRolledLiveTests
     private static async Task<Dictionary<DateTime, (long Runs, long Errors)>> ReadRawCollAsync(NpgsqlConnection connection, DateTime start, DateTime end, CancellationToken ct)
     {
         var rows = new Dictionary<DateTime, (long, long)>();
-        await using var command = Bind(connection, RawCollSql, start, end);
+        await using var command = await BindAsync(connection, RawCollSql, start, end, ct);
         await using var reader = await command.ExecuteReaderAsync(ct);
         while (await reader.ReadAsync(ct))
         {
@@ -221,7 +221,7 @@ public sealed class DailySummaryCollRolledLiveTests
     private static async Task<Dictionary<DateTime, (long Runs, long Errors)>> ReadSummaryCollAsync(NpgsqlConnection connection, DateTime start, DateTime end, CancellationToken ct)
     {
         var rows = new Dictionary<DateTime, (long, long)>();
-        await using var command = Bind(connection, DailySummarySql.RangeSql, start, end);
+        await using var command = await BindAsync(connection, DailySummarySql.RangeSql, start, end, ct);
         await using var reader = await command.ExecuteReaderAsync(ct);
         var day = reader.GetOrdinal("day");
         var runs = reader.GetOrdinal("collection_runs");
@@ -239,12 +239,12 @@ public sealed class DailySummaryCollRolledLiveTests
 
     private static async Task<long> PagesAsync(NpgsqlConnection connection, string sql, DateTime start, DateTime end, CancellationToken ct)
     {
-        /* The statement has four parameters, the raw coll read three; an unused trailing parameter is refused, so bind what the text names. */
-        await using var command = Bind(connection, "EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) " + sql, start, end, withFloor: sql.Contains("$4", StringComparison.Ordinal));
+        /* The statement has eight parameters, the raw coll read three; an unused trailing parameter is refused, so bind what the text names. */
+        await using var command = await BindAsync(connection, "EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) " + sql, start, end, ct, withFloor: sql.Contains("$4", StringComparison.Ordinal));
         return ExplainBuffers.DataPages(await command.ExecuteScalarAsync(ct));
     }
 
-    private static NpgsqlCommand Bind(NpgsqlConnection connection, string sql, DateTime start, DateTime end, bool withFloor = true)
+    private static async Task<NpgsqlCommand> BindAsync(NpgsqlConnection connection, string sql, DateTime start, DateTime end, CancellationToken ct, bool withFloor = true)
     {
         var command = new NpgsqlCommand(sql, connection);
         command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Integer, Value = ServerId });
@@ -253,6 +253,11 @@ public sealed class DailySummaryCollRolledLiveTests
         if (withFloor && sql.Contains("$4", StringComparison.Ordinal))
         {
             command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = EventWindowFloor.For(start) });
+        }
+
+        if (withFloor && sql.Contains("$6", StringComparison.Ordinal))
+        {
+            await DailySummaryRunBinder.BindAsync(connection, command, ServerId, start, end, cancellationToken: ct);
         }
 
         return command;

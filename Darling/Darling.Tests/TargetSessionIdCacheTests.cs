@@ -24,6 +24,7 @@ namespace Darling.Tests;
 /// real SQL Server (DARLING_TEST_SQL, optional _USER / _PASSWORD) and a store (DARLING_TEST_PG) and skip
 /// when those are unset, as CI does.
 /// </summary>
+[Trait("LiveSql", "leg")]
 public sealed class TargetSessionIdCacheTests
 {
     [Fact]

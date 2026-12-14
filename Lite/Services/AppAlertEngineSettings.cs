@@ -41,6 +41,8 @@ public sealed class AppAlertEngineSettings : IAlertEngineSettings
     public bool ClientTimeoutsEnabled => App.AlertClientTimeoutsEnabled;
     public bool LongRunningQueryEnabled => App.AlertLongRunningQueryEnabled;
     public bool TempDbSpaceEnabled => App.AlertTempDbSpaceEnabled;
+    public bool TempDbLogSpaceEnabled => App.AlertTempDbLogSpaceEnabled;
+    public bool TempDbGrowthFitEnabled => App.AlertTempDbGrowthFitEnabled;
     public bool LowDiskEnabled => App.AlertLowDiskEnabled;
     public bool PvsEnabled => App.AlertPvsEnabled;
     public bool LongRunningJobEnabled => App.AlertLongRunningJobEnabled;
@@ -54,6 +56,23 @@ public sealed class AppAlertEngineSettings : IAlertEngineSettings
        would be silently reset on the first config_version bump. If this needs to be configurable it goes
        in the store, with the migration ladder that implies. */
     public bool ForcePlanFailureEnabled => true;
+
+    /* #8884: on by default, switched off in settings.json (alert_instance_restarted_enabled, alert_memory_dumps_enabled). Lite has no store, so the Settings window
+       writes them to settings.json. */
+    public bool InstanceRestartedEnabled => App.AlertInstanceRestartedEnabled;
+    public bool MemoryDumpsEnabled => App.AlertMemoryDumpsEnabled;
+
+    /* #8890: off by default, switched on in settings.json (alert_severe_error_enabled) through the Settings window. */
+    public bool SevereErrorEnabled => App.AlertSevereErrorEnabled;
+
+    /* #10153: off by default, switched on in settings.json (alert_wait_pileup_enabled) through the Settings window. The bars and the window
+       as the engine reads them: Warning at least 1, Critical never below Warning, the window inside its bounds. */
+    public bool WaitPileupEnabled => App.AlertWaitPileupEnabled;
+    public int WaitPileupWarningRequests =>
+        WaitPileupEvaluator.ClampBars(App.AlertWaitPileupWarningRequests, App.AlertWaitPileupCriticalRequests).Warning;
+    public int WaitPileupCriticalRequests =>
+        WaitPileupEvaluator.ClampBars(App.AlertWaitPileupWarningRequests, App.AlertWaitPileupCriticalRequests).Critical;
+    public int WaitPileupWindowMinutes => WaitPileupEvaluator.ClampWindow(App.AlertWaitPileupWindowMinutes);
 
     public int CpuThresholdPercent => App.AlertCpuThreshold;
     public int BlockingCountThreshold => App.AlertBlockingThreshold;
@@ -97,6 +116,7 @@ public sealed class AppAlertEngineSettings : IAlertEngineSettings
     public IReadOnlyList<string> LongRunningQueryExcludedLogins => App.AlertLongRunningQueryExcludedLogins;
 
     public int TempDbSpaceThresholdPercent => App.AlertTempDbSpaceThresholdPercent;
+    public int TempDbLogSpaceThresholdPercent => Math.Clamp(App.AlertTempDbLogSpaceThresholdPercent, 1, 100);
     public int LowDiskThresholdPercent => App.AlertLowDiskThresholdPercent;
     public int LowDiskThresholdGb => App.AlertLowDiskThresholdGb;
 
@@ -121,6 +141,7 @@ public sealed class AppAlertEngineSettings : IAlertEngineSettings
     public int FileGrowthVolumePercent => Math.Clamp(App.AlertFileGrowthVolumePercent, 0, 100);
     public int FileGrowthLookbackMinutes => Math.Clamp(App.AlertFileGrowthLookbackMinutes, 5, 1440);
     public int LongRunningJobMultiplier => App.AlertLongRunningJobMultiplier;
+    public int LongRunningJobMaxMinutes => Math.Clamp(App.AlertLongRunningJobMaxMinutes, 0, 10080);
     public int FailedJobLookbackMinutes => App.AlertFailedJobLookbackMinutes;
     public int CooldownMinutes => App.AlertCooldownMinutes;
 

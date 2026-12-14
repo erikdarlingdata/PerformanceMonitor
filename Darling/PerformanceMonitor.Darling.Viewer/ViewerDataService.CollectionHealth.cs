@@ -337,7 +337,7 @@ public sealed partial class ViewerDataService
             command.CommandTimeout = ViewerCommandDeadlines.CurrentInteractiveReadSeconds;
             command.Parameters.Add(new NpgsqlParameter<int> { TypedValue = serverId });
 
-            await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+            await using var reader = await command.ExecuteReaderAsync(ViewerReadScope.Effective(cancellationToken));
             while (await reader.ReadAsync(cancellationToken))
             {
                 items.Add(new CollectionCaveatRow
@@ -363,7 +363,8 @@ public sealed partial class ViewerDataService
     /// (<see cref="CollectorHealthClassifier.DeniedSinceLastSuccess"/>). One refused, then successful since, is not counted. One
     /// refused on every run and never successful is, and so is one that succeeded earlier and has been refused on every run since
     /// (a revoked grant), from its first refused run. A collector the server's engine does not run (<c>EngineGated</c>) is never
-    /// counted, as Lite's badge has it. Reads the shared fleet-by-server rollup (#4226), no read of its own.
+    /// counted, as Lite's badge has it. Reads the same 7-day aggregate as the fleet-by-server read (#4226), filtered to this one server
+    /// (<see cref="ReadServerCollectionHealthForBadgeAsync"/>, #10111).
     ///
     /// <para>The fleet rows carry no last-refusal time: the hourly aggregate behind them does not hold one, and adding it means
     /// rebuilding that aggregate. <see cref="CollectorHealthRow.LastRunTime"/> stands in for it, and only the rule's own
@@ -375,12 +376,7 @@ public sealed partial class ViewerDataService
     /// </summary>
     public async Task<int> GetPermissionDeniedCollectorCountAsync(int serverId, CancellationToken cancellationToken = default)
     {
-        var byServer = await GetFleetCollectionHealthByServerAsync(cancellationToken);
-        if (!byServer.TryGetValue(serverId, out var rows))
-        {
-            return 0;
-        }
-
+        var rows = await ReadServerCollectionHealthForBadgeAsync(serverId, cancellationToken);
         var denied = 0;
         foreach (var row in rows)
         {
@@ -392,6 +388,56 @@ public sealed partial class ViewerDataService
         }
 
         return denied;
+    }
+
+    /// <summary>
+    /// #10111: the one server's rows of <see cref="FleetCollectionHealthByServerSql"/> (or its rollup-composed form), for the tab header's count. Opening one
+    /// server's tab used to wait on the fleet-wide read, which groups every server's 7 days of the log (the shared 20 s cache of
+    /// <see cref="GetFleetCollectionHealthByServerAsync"/> is for the Overview cards and the status bar, which want every server). The statement is
+    /// wrapped and filtered on <c>server_id</c>, a grouping column, so PostgreSQL pushes the filter into every part of the statement and no other server's
+    /// rows are read. The count needs only the 14 aggregate columns and the engine gate, not the cadence, trailing-run and quiet-run follow-ups the
+    /// fleet read adds for the cards, so none run. The rollup plan, the work memory scope and the row mapper are the fleet read's own.
+    /// </summary>
+    private async Task<List<CollectorHealthRow>> ReadServerCollectionHealthForBadgeAsync(int serverId, CancellationToken cancellationToken)
+    {
+        var engineGatedServers = await FleetEngineGatedCollectors.ReadAsync(_dataSource, ViewerCommandDeadlines.CurrentInteractiveReadSeconds, cancellationToken);
+        var gatedNames = engineGatedServers.GetValueOrDefault(serverId);
+        var windowStart = DateTime.SpecifyKind(DateTime.UtcNow.AddDays(-CollectionHealthWindow.Days), DateTimeKind.Unspecified);
+        var headEnd = CollectionHealthRollupSupport.CeilingHour(windowStart);
+        var plan = await CollectionHealthRollupSupport.RollupPlanAsync(_dataSource, headEnd, cancellationToken);
+        var composedSql = plan.Usable
+            ? (plan.HoleHours.Count > 0
+                ? CollectionHealthRollupSupport.ComposeFleetSql(FleetCollectionHealthByServerSql, plan.HoleHours)
+                : FleetCollectionHealthByServerComposedSql)
+            : null;
+        /* The composed statement takes $2 (and $3 for hole hours), the raw one only $1: the filter is the next number. */
+        var serverParameter = plan.Usable ? (plan.HoleHours.Count > 0 ? 4 : 3) : 2;
+        var sql = $"SELECT * FROM ({composedSql ?? FleetCollectionHealthByServerSql}) AS fleet WHERE fleet.server_id = ${serverParameter}";
+
+        var rows = new List<CollectorHealthRow>();
+        await using var workMemScope = await CollectionHealthRollupSupport.OpenWorkMemReadAsync(_dataSource, ViewerCommandDeadlines.CurrentInteractiveReadSeconds, cancellationToken);
+        await using var command = workMemScope.CreateCommand(sql);
+        command.CommandTimeout = ViewerCommandDeadlines.CurrentInteractiveReadSeconds;
+        command.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = windowStart });
+        if (plan.Usable)
+        {
+            command.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = headEnd });
+            if (plan.HoleHours.Count > 0)
+            {
+                command.Parameters.Add(new NpgsqlParameter<DateTime[]> { TypedValue = plan.HoleHours as DateTime[] ?? plan.HoleHours.ToArray() });
+            }
+        }
+
+        command.Parameters.Add(new NpgsqlParameter<int> { TypedValue = serverId });
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        while (await reader.ReadAsync(cancellationToken))
+        {
+            var row = MapFleetByServerRow(reader);
+            row.EngineGated = gatedNames is not null && gatedNames.Contains(row.CollectorName);
+            rows.Add(row);
+        }
+
+        return rows;
     }
 
     /// <summary>
@@ -417,7 +463,7 @@ public sealed partial class ViewerDataService
             read_source
         FROM v_collection_log
         WHERE server_id = $1
-        AND   collection_time >= $2
+        AND   collection_time > $2
         AND   collection_time <= $3
         ORDER BY collection_time DESC
         LIMIT $4
@@ -444,7 +490,7 @@ public sealed partial class ViewerDataService
             COUNT(*) AS run_count
         FROM v_collection_log
         WHERE server_id = $1
-        AND   collection_time >= $2
+        AND   collection_time > $2
         AND   collection_time <= $3
         AND   status = 'SUCCESS'
         AND   duration_ms IS NOT NULL
@@ -473,7 +519,7 @@ public sealed partial class ViewerDataService
         FROM v_collection_log
         WHERE server_id = $1
         AND   collector_name = $2
-        AND   collection_time >= $3
+        AND   collection_time > $3
         AND   collection_time <= $4
         ORDER BY collection_time DESC
         """;
@@ -499,7 +545,7 @@ public sealed partial class ViewerDataService
                 TypedValue = DateTime.SpecifyKind(windowStart, DateTimeKind.Unspecified),
             });
 
-            await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+            await using var reader = await command.ExecuteReaderAsync(ViewerReadScope.Effective(cancellationToken));
             while (await reader.ReadAsync(cancellationToken))
             {
                 items.Add(MapHealthRow(reader));
@@ -545,7 +591,7 @@ public sealed partial class ViewerDataService
                 TypedValue = DateTime.SpecifyKind(DateTime.UtcNow.AddDays(-CollectionHealthWindow.Days), DateTimeKind.Unspecified),
             });
 
-            await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+            await using var reader = await command.ExecuteReaderAsync(ViewerReadScope.Effective(cancellationToken));
             while (await reader.ReadAsync(cancellationToken))
             {
                 /* Ordinals 0, 4, 5 and 6 of the statement: collector_name, avg_duration_ms, max_duration_ms, p95_duration_ms. */
@@ -618,7 +664,7 @@ LIMIT 1";
                 /* #8533: the Collection Health window, shared by every read of these rows and by the sentence that words it. */
                 TypedValue = DateTime.SpecifyKind(DateTime.UtcNow.AddDays(-CollectionHealthWindow.Days), DateTimeKind.Unspecified),
             });
-            var value = await command.ExecuteScalarAsync(cancellationToken);
+            var value = await command.ExecuteScalarAsync(ViewerReadScope.Effective(cancellationToken));
             ApplyReadSource(rows, value as string);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
@@ -645,6 +691,25 @@ LIMIT 1";
     }
 
     /// <summary>
+    /// #11009: the schedule rows with each row's run time laid on it (<see cref="CollectorScheduleOverlay.WithRunTimes"/>), for every
+    /// read that resolves a collector's interval, so a <c>server_config</c> row that sets only a run time resolves daily here as it
+    /// does in the service. A schedule read that fails propagates. A run-time read that fails costs only the run times.
+    /// </summary>
+    public async Task<IReadOnlyList<CollectorScheduleRow>> GetCollectorSchedulesWithRunTimesAsync(CancellationToken cancellationToken = default)
+    {
+        var schedules = await GetCollectorSchedulesAsync(cancellationToken);
+        try
+        {
+            return CollectorScheduleOverlay.WithRunTimes(schedules, await GetCollectorRunTimesAsync(cancellationToken));
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            System.Diagnostics.Trace.TraceWarning($"#11009 the collector run times could not be read; intervals are resolved without them: {ex.GetType().Name}: {ex.Message}");
+            return schedules;
+        }
+    }
+
+    /// <summary>
     /// #4999: every collector schedule override row, the fleet-wide ones and every server's own, for the
     /// collection-health reads, which band a collector against the interval it is scheduled at. The same rows the
     /// schedule editor reads (<see cref="GetCollectorSchedulesAsync"/>); the table is sparse. A failure to read costs
@@ -655,7 +720,7 @@ LIMIT 1";
     {
         try
         {
-            return await GetCollectorSchedulesAsync(cancellationToken);
+            return await GetCollectorSchedulesWithRunTimesAsync(cancellationToken);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
@@ -711,39 +776,7 @@ LIMIT 1";
     /// <c>UpdateCollectorHealthTextAsync</c>), rather than baking it into the shared read every other
     /// caller also pays for.</para>
     /// </summary>
-    public const string FleetCollectionHealthByServerSql = $"""
-        SELECT
-            server_id,
-            collector_name,
-            COUNT(*) AS total_runs,
-            SUM(CASE WHEN status = 'SUCCESS'
-                      AND NOT {EnumeratedCollectorDriver.AbandonedByNotePredicateSql}
-                     THEN 1 ELSE 0 END) AS success_count,
-            SUM(CASE WHEN status = 'ERROR' THEN 1 ELSE 0 END) AS error_count,
-            MAX(CASE WHEN status IN ('SUCCESS', 'SKIPPED') THEN collection_time END) AS last_success_time,
-            SUM(CASE WHEN status = 'PERMISSIONS' THEN 1 ELSE 0 END) AS permission_denied_count,
-            MAX(collection_time) AS last_run_time,
-            SUM(CASE WHEN {EnumeratedCollectorDriver.AbandonedRunPredicateSql}
-                     THEN 1 ELSE 0 END) AS abandoned_count,
-            SUM(CASE WHEN status = 'EXTENSION_MISSING' THEN 1 ELSE 0 END) AS extension_missing_count,
-            MAX(CASE WHEN status IS NULL
-                      OR status NOT IN ({CollectorRuntimePrecondition.NamedSkipStatusSqlList})
-                     THEN collection_time END) AS last_non_skip_time,
-            MAX(CASE WHEN rows_collected > 0 THEN collection_time END) AS last_productive_time,
-            MAX(CASE WHEN NOT (status = 'SUCCESS'
-                               AND COALESCE(rows_collected, 0) = 0
-                               AND NOT {EnumeratedCollectorDriver.AbandonedByNotePredicateSql})
-                     THEN collection_time END) AS last_zero_row_streak_break_time,
-            -- #4812: the newest run's partial-database-failure note, so the Overview cards band a collector that
-            -- lost half its databases the way its own Collection Health tab does (the rollup keeps the same value
-            -- per hour). Plain aggregates only. APPENDED, read positionally.
-            {CollectionHealthRollupSupport.LatestRunNoteRawSql}
-        FROM v_collection_log
-        WHERE collection_time >= $1
-        AND   server_id <> 0
-        AND   {CollectionCycleRow.NotCycleRowSql}
-        GROUP BY server_id, collector_name
-        """;
+    public const string FleetCollectionHealthByServerSql = CollectionHealthRollupSupport.FleetCollectionHealthRawSql;
 
     /// <summary><see cref="FleetCollectionHealthByServerSql"/> served from
     /// <c>collect.collection_health_hourly</c> when <see cref="CollectionHealthRollupSupport.RollupUsableAsync"/>
@@ -779,6 +812,8 @@ LIMIT 1";
     /// the others still waiting on it.</summary>
     private async Task<Dictionary<int, List<CollectorHealthRow>>> FetchFleetCollectionHealthByServerAsync()
     {
+        /* #9194: shared work, so it does not take the ambient token of whichever tab load started it. */
+        ViewerReadScope.Clear();
         /* #4999: the fleet's schedule rows, read once before the health statement's reader opens; each server's
            rows are stamped with the interval its collectors are scheduled at on THAT server, so the Overview cards
            and the status bar band them as the server's own Collection Health tab does. */
@@ -804,34 +839,39 @@ LIMIT 1";
                 ? CollectionHealthRollupSupport.ComposeFleetSql(FleetCollectionHealthByServerSql, plan.HoleHours)
                 : FleetCollectionHealthByServerComposedSql)
             : null;
-        await using var command = _dataSource.CreateCommand(composedSql ?? FleetCollectionHealthByServerSql);
-        command.CommandTimeout = ViewerCommandDeadlines.CurrentInteractiveReadSeconds;
-        command.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = windowStart });
-        if (plan.Usable)
-        {
-            command.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = headEnd });
-            if (plan.HoleHours.Count > 0)
-            {
-                command.Parameters.Add(new NpgsqlParameter<DateTime[]> { TypedValue = plan.HoleHours as DateTime[] ?? plan.HoleHours.ToArray() });
-            }
-        }
-
         var byServer = new Dictionary<int, List<CollectorHealthRow>>();
-        await using (var reader = await command.ExecuteReaderAsync(CancellationToken.None))
         {
-            while (await reader.ReadAsync(CancellationToken.None))
+            /* #8570: the read runs in a short transaction of its own with a larger work_mem (as #5812 does), so a store left at the
+               4 MB default does not pick a sort-based aggregate for the grouping; the scope is disposed after the reader closes. */
+            await using var workMemScope = await CollectionHealthRollupSupport.OpenWorkMemReadAsync(_dataSource, ViewerCommandDeadlines.CurrentInteractiveReadSeconds, CancellationToken.None);
+            await using var command = workMemScope.CreateCommand(composedSql ?? FleetCollectionHealthByServerSql);
+            command.CommandTimeout = ViewerCommandDeadlines.CurrentInteractiveReadSeconds;
+            command.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = windowStart });
+            if (plan.Usable)
             {
-                var serverId = reader.GetInt32(0);
-                if (!byServer.TryGetValue(serverId, out var rows))
+                command.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = headEnd });
+                if (plan.HoleHours.Count > 0)
                 {
-                    rows = new List<CollectorHealthRow>();
-                    byServer[serverId] = rows;
+                    command.Parameters.Add(new NpgsqlParameter<DateTime[]> { TypedValue = plan.HoleHours as DateTime[] ?? plan.HoleHours.ToArray() });
                 }
+            }
 
-                var row = MapFleetByServerRow(reader);
-                row.ServerAlwaysOnOff = alwaysOnOffServers.Contains(serverId);
-                row.EngineGated = engineGatedServers.TryGetValue(serverId, out var gatedNames) && gatedNames.Contains(row.CollectorName);
-                rows.Add(row);
+            await using (var reader = await command.ExecuteReaderAsync(CancellationToken.None))
+            {
+                while (await reader.ReadAsync(CancellationToken.None))
+                {
+                    var serverId = reader.GetInt32(0);
+                    if (!byServer.TryGetValue(serverId, out var rows))
+                    {
+                        rows = new List<CollectorHealthRow>();
+                        byServer[serverId] = rows;
+                    }
+
+                    var row = MapFleetByServerRow(reader);
+                    row.ServerAlwaysOnOff = alwaysOnOffServers.Contains(serverId);
+                    row.EngineGated = engineGatedServers.TryGetValue(serverId, out var gatedNames) && gatedNames.Contains(row.CollectorName);
+                    rows.Add(row);
+                }
             }
         }
 
@@ -1092,7 +1132,7 @@ LIMIT 1";
         command.Parameters.Add(new NpgsqlParameter<int> { TypedValue = CollectorDurationBucketMinutes(startUtc, endUtc) });
 
         var items = new List<CollectorDurationBucket>();
-        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        await using var reader = await command.ExecuteReaderAsync(ViewerReadScope.Effective(cancellationToken));
         while (await reader.ReadAsync(cancellationToken))
         {
             /* MAX and AVG read type-agnostically (an integer column's AVG is numeric); COUNT is bigint. The WHERE keeps NULL durations out,
@@ -1186,7 +1226,7 @@ LIMIT 1";
         });
 
         var items = new List<ManualPurgeRunRecord>();
-        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        await using var reader = await command.ExecuteReaderAsync(ViewerReadScope.Effective(cancellationToken));
         while (await reader.ReadAsync(cancellationToken))
         {
             items.Add(new ManualPurgeRunRecord(
@@ -1204,7 +1244,7 @@ LIMIT 1";
     private static async Task<List<CollectionLogRow>> ReadCollectionLogAsync(NpgsqlCommand command, CancellationToken cancellationToken)
     {
         var items = new List<CollectionLogRow>();
-        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        await using var reader = await command.ExecuteReaderAsync(ViewerReadScope.Effective(cancellationToken));
         while (await reader.ReadAsync(cancellationToken))
         {
             items.Add(new CollectionLogRow
@@ -1506,7 +1546,7 @@ public class CollectorHealthRow
     /// <summary>#5666: whether the newest-runs streak could move this row's band
     /// (<see cref="CollectorHealthClassifier.RecoveryCouldChangeBand"/>), over the same inputs <see cref="HealthStatus"/> reads.</summary>
     internal bool RecoveryCouldChangeBand => CollectorHealthClassifier.RecoveryCouldChangeBand(
-        TotalRuns, SuccessCount, ErrorCount, PermissionDeniedCount, ExtensionMissingCount, AbandonedCount,
+        TotalRuns, LadderSuccessCount, ErrorCount, PermissionDeniedCount, ExtensionMissingCount, AbandonedCount,
         HoursSinceLastSuccess, HoursSinceLastRun, FrequencyMinutes, LatestRunNote);
 
     /// <summary>
@@ -1518,6 +1558,14 @@ public class CollectorHealthRow
     internal int? EffectiveFrequencyMinutes { get; set; }
 
     /// <summary>
+    /// #9101: the success count the ladder reads (<see cref="CollectorHealthClassifier.SuccessCountForLadder"/>):
+    /// zero when the window's successes all stored nothing and every run since is EXTENSION_MISSING, so the row
+    /// bands EXTENSION_MISSING, and <see cref="SuccessCount"/> otherwise.
+    /// </summary>
+    internal long LadderSuccessCount => CollectorHealthClassifier.SuccessCountForLadder(
+        TotalRuns, SuccessCount, ExtensionMissingCount, LastRunTime, LastNonSkipTime, LastProductiveTime);
+
+    /// <summary>
     /// The row's band: the shared ladder's verdict, with #3819's regression FLOOR applied over it —
     /// WARNING where the ladder said HEALTHY and this collector stopped producing, the ladder's own
     /// answer everywhere else. Applied outside <c>Classify</c> because that signature takes RUN-CLASS
@@ -1526,7 +1574,7 @@ public class CollectorHealthRow
     /// </summary>
     public string HealthStatus => CollectorHealthClassifier.BandWithRegression(
         CollectorHealthClassifier.Classify(
-            TotalRuns, SuccessCount, ErrorCount, PermissionDeniedCount, ExtensionMissingCount, AbandonedCount,
+            TotalRuns, LadderSuccessCount, ErrorCount, PermissionDeniedCount, ExtensionMissingCount, AbandonedCount,
             HoursSinceLastSuccess, HoursSinceLastRun, FrequencyMinutes, LatestRunNote, TrailingSuccessRuns),
         RegressedFromProductive || ProducedThenStopped);
 

@@ -684,10 +684,11 @@ public sealed class QueryStoreCorrectedRollupLiveTests
             TimescaleSupport.QueryStoreStatsCorrectedDailyView,
             TimescaleSupport.QueryStoreStatsIntervalDailyView,
             TimescaleSupport.QueryStoreStatsDayGrainDailyView,
-            // #3653 LC: RawTierCoverage now requires BOTH successor hourlies; legacy query_stats_hourly
-            // is frozen and excluded from coverage checks, so refresh the two live successors instead.
+            // RawTierCoverage requires both successor hourlies and the io hourly; legacy query_stats_hourly
+            // is frozen and excluded from coverage checks, so refresh the three live ones instead.
             TimescaleSupport.QueryStatsIntervalHourlyView,
             TimescaleSupport.QueryStatsDbIntervalHourlyView,
+            TimescaleSupport.QueryStatsIoHourlyView,
         })
         {
             await RefreshRangeAsync(connection, view, span.From, span.To, ct);

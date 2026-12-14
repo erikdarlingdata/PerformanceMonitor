@@ -6,7 +6,7 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <IsPackable>false</IsPackable>
     <OutputType>Exe</OutputType>
-    <!-- xUnit1051: per-call-site CancellationToken style nag, suppressed as in the PerformanceMonitor test projects. -->
+    <!-- xUnit1051: per-call-site CancellationToken style nag, suppressed as in the PerformanceMonitor test projects (still fires in about 70 places). -->
     <NoWarn>$(NoWarn);xUnit1051</NoWarn>
     <RootNamespace>PerformanceMonitor.Exporter.Tests</RootNamespace>
   </PropertyGroup>
@@ -20,11 +20,18 @@
 
   <ItemGroup>
     <ProjectReference Include="..\PerformanceMonitor.Exporter\PerformanceMonitor.Exporter.csproj" />
+    <!-- StoreColumnCoverageTests builds a real store schema from the migrations (PgMigrations.MigrateAsync). -->
+    <ProjectReference Include="..\..\Darling\PerformanceMonitor.Darling.Storage\PerformanceMonitor.Darling.Storage.csproj" />
   </ItemGroup>
 
   <ItemGroup>
     <!-- The tiny child process the `run` tests start (Exporter/PerformanceMonitor.Exporter.TestChild). Built first, copied to testchild/ next to the tests. -->
     <ProjectReference Include="..\PerformanceMonitor.Exporter.TestChild\PerformanceMonitor.Exporter.TestChild.csproj" ReferenceOutputAssembly="false" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- #10270: the loopback TLS lab (a per-test certificate authority and a counting AIA and CRL responder) is one file in Darling.Tests. -->
+    <Compile Include="..\..\Darling\Darling.Tests\TlsChainLab.cs" Link="TlsChainLab.cs" />
   </ItemGroup>
 
   <Target Name="CopyTestChild" AfterTargets="Build">

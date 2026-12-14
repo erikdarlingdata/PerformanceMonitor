@@ -17,6 +17,7 @@ using Microsoft.Extensions.Logging;
 using Npgsql;
 using PerformanceMonitor.Alerting;
 using PerformanceMonitor.Analysis.Baselines;
+using PerformanceMonitor.Collectors;
 using PerformanceMonitor.Common;
 using PerformanceMonitor.Darling.Analysis;
 using PerformanceMonitor.Darling.Storage;
@@ -346,6 +347,9 @@ public sealed class DarlingAlertReadAdapter : IAlertReadAdapter
         Func<TimeSpan, CancellationToken, Task> delay,
         CancellationToken passToken)
     {
+        /* #9549: how long the first attempt ran, kept with the retry so the Store Checkpointer Pressure self-alert can
+           tell whether the read ran inside a checkpoint sync. */
+        var firstAttemptClock = System.Diagnostics.Stopwatch.StartNew();
         try
         {
             return await read(passToken);
@@ -368,7 +372,7 @@ public sealed class DarlingAlertReadAdapter : IAlertReadAdapter
                after the wait would drop every retry that a shutdown interrupts; recorded only on success
                would understate the bands' cost by exactly the episodes where the band was worst, and the
                surface's own note commits to counting both outcomes here. */
-            readFailures?.RecordRetriedRead(serverKey, readName);
+            readFailures?.RecordRetriedRead(serverKey, readName, firstAttemptClock.ElapsedMilliseconds);
 
             /* The pause, on the PASS's token: a service stopping mid-band must not spend two seconds per
                in-flight read waiting to re-ask a store it is shutting down. A trip here throws
@@ -438,7 +442,8 @@ public sealed class DarlingAlertReadAdapter : IAlertReadAdapter
     /// shared alert row's fields (same WHERE / ORDER BY event_time DESC / LIMIT 200 semantics).
     /// $1 server_id, $2 window start, $3 window end (naive UTC).
     /// </summary>
-    /// <remarks>Deliberately windows on <c>collection_time</c>, NOT <c>event_time</c>: the alert sweep is a
+    /// <remarks>#9340: leaves out a pair whose two sessions are both the monitor's own (the monitor's collectors queued behind each other), so
+    /// it raises no blocking alert. A pair with a user session on either side, or a NULL app name, stays. Deliberately windows on <c>collection_time</c>, NOT <c>event_time</c>: the alert sweep is a
     /// delivery cursor ("rows collected since the last sweep"). On the event time, a report collected seconds
     /// late, or hours late after an outage, would fall before the window and never alert.</remarks>
     public const string BlockedProcessReportsSql = @"
@@ -457,6 +462,7 @@ FROM blocked_process_reports
 WHERE server_id = $1
 AND   collection_time >= $2
 AND   collection_time <= $3
+AND   " + PerformanceMonitor.Common.MonitorApplicationNames.StoreNotMonitorOnlyBlockingPairPredicate + @"
 ORDER BY event_time DESC
 LIMIT 200";
 
@@ -480,6 +486,7 @@ FROM dmv_blocking_snapshots
 WHERE server_id = $1
 AND   collection_time >= $2
 AND   collection_time <= $3
+AND   " + PerformanceMonitor.Common.MonitorApplicationNames.StoreNotMonitorOnlyBlockingPairPredicate + @"
 ORDER BY event_time DESC
 LIMIT 200";
 
@@ -508,7 +515,7 @@ LIMIT 200";
         var items = new List<BlockedProcessAlertRow>();
         var dmvItems = new List<BlockedProcessAlertRow>();
 
-        await using (var connection = await _postgres.OpenConnectionAsync(cancellationToken))
+        await using (var connection = await _postgres.OpenConnectionAsync(StoreSessionNames.AlertEngine, cancellationToken))
         {
             using (var command = new NpgsqlCommand(BlockedProcessReportsSql, connection) { CommandTimeout = AlertPassCommandTimeoutSeconds })
             {
@@ -626,7 +633,7 @@ GROUP BY collection_time";
     {
         var serverId = ParseServerKey(serverKey);
 
-        await using var connection = await _postgres.OpenConnectionAsync(cancellationToken);
+        await using var connection = await _postgres.OpenConnectionAsync(StoreSessionNames.AlertEngine, cancellationToken);
         using var command = new NpgsqlCommand(CurrentBlockingWaitSql, connection) { CommandTimeout = AlertPassCommandTimeoutSeconds };
         command.Parameters.AddWithValue(serverId);
 
@@ -693,7 +700,7 @@ LIMIT 50";
         var (startTime, endTime) = Window(hoursBack);
 
         var items = new List<DeadlockAlertRow>();
-        await using var connection = await _postgres.OpenConnectionAsync(cancellationToken);
+        await using var connection = await _postgres.OpenConnectionAsync(StoreSessionNames.AlertEngine, cancellationToken);
         using var command = new NpgsqlCommand(DeadlocksSql, connection) { CommandTimeout = AlertPassCommandTimeoutSeconds };
         command.Parameters.AddWithValue(serverId);
         command.Parameters.AddWithValue(startTime);
@@ -744,6 +751,13 @@ LIMIT 50";
     /// "known quiet" claim. Deltas are never negative (the calculator returns 0 on a reset), so no floor is
     /// applied; a defensive one would only hide a calculator regression.</para>
     ///
+    /// <para><b>newest_collection_time (#9338).</b> It is the newest row that ADDED wait (a positive delta in time or
+    /// tasks), not the newest row of any kind. The engine refuses to re-fire on evidence it already fired on by comparing
+    /// this time, and the collector keeps writing (0, 0) rows after a spike. Taken over every row, each zero row looked like
+    /// new evidence, so one spike re-fired at every cooldown while it stayed in the window. A type with no wait in the
+    /// window returns NULL here, which the reader turns into <see cref="DateTime.MinValue"/>; it is under the bar and
+    /// never fires.</para>
+    ///
     /// <para><b>Cost, under the alert pass's 10-second read deadline while the hourly CAGG refresh runs</b>
     /// (#3597: 4–7 minutes on the largest store). Cheap by SHAPE, not by any index the planner may or may not
     /// pick: the WHERE is predicate-identical to the retired read's — one server_id, the three wait_type
@@ -764,7 +778,7 @@ SELECT
     SUM(delta_wait_time_ms)::bigint AS accumulated_wait_ms,
     SUM(delta_waiting_tasks)::bigint AS accumulated_waits,
     COUNT(*)::bigint AS observed_intervals,
-    MAX(collection_time) AS newest_collection_time
+    MAX(collection_time) FILTER (WHERE delta_wait_time_ms > 0 OR delta_waiting_tasks > 0) AS newest_collection_time
 FROM wait_stats
 WHERE server_id = $1
 AND wait_type IN ('THREADPOOL', 'RESOURCE_SEMAPHORE', 'RESOURCE_SEMAPHORE_QUERY_COMPILE')
@@ -794,7 +808,7 @@ ORDER BY accumulated_wait_ms DESC";
         var serverId = ParseServerKey(serverKey);
 
         var items = new List<PoisonWaitAccumulation>();
-        await using var connection = await _postgres.OpenConnectionAsync(cancellationToken);
+        await using var connection = await _postgres.OpenConnectionAsync(StoreSessionNames.AlertEngine, cancellationToken);
         using var command = new NpgsqlCommand(PoisonWaitsSql, connection) { CommandTimeout = AlertPassCommandTimeoutSeconds };
         command.Parameters.AddWithValue(serverId);
         /* The engine's window, not a local recency constant: the window IS the denominator the bars
@@ -869,7 +883,7 @@ ORDER BY collection_time DESC
     {
         var serverId = ParseServerKey(serverKey);
 
-        await using var connection = await _postgres.OpenConnectionAsync(cancellationToken);
+        await using var connection = await _postgres.OpenConnectionAsync(StoreSessionNames.AlertEngine, cancellationToken);
         using var command = new NpgsqlCommand(RunnableQueueSql, connection) { CommandTimeout = AlertPassCommandTimeoutSeconds };
         command.Parameters.AddWithValue(serverId);
         command.Parameters.AddWithValue(NaiveUtcNow().AddMinutes(-lookbackMinutes));
@@ -921,36 +935,42 @@ ORDER BY collection_time DESC
         var serverId = ParseServerKey(serverKey);
         var floor = NaiveUtcNow().AddMinutes(-lookbackMinutes);
 
-        await using var connection = await _postgres.OpenConnectionAsync(cancellationToken);
+        await using var connection = await _postgres.OpenConnectionAsync(StoreSessionNames.AlertEngine, cancellationToken);
 
         var runs = await QueryAttentionAsync(connection, AttentionWindowSql.Runs("collection_log"), serverId, floor,
             r => r.GetDateTime(0), cancellationToken);
-        var counts = await QueryAttentionAsync(connection, AttentionWindowSql.Counts("attention_events"), serverId, floor,
-            r => new AttentionCountRow(r.GetDateTime(0), r.GetInt64(1)), cancellationToken);
-        var groups = await QueryAttentionAsync(connection, AttentionWindowSql.SampleGroups("attention_events"), serverId, floor,
-            r => new AttentionSampleGroup(
-                r.GetDateTime(0),
-                r.IsDBNull(1) ? null : r.GetString(1),
-                r.IsDBNull(2) ? null : r.GetString(2),
-                r.GetInt64(3),
-                r.GetInt64(4),
-                r.GetInt64(5)), cancellationToken);
-        /* Round 2 of #5714 (L6): the card's top lists cover the samples inside the covered span, not the whole lookback (the span is
-           a few minutes; the lookback an hour). A span that kept no samples falls back to the lookback and says so. */
-        var (topFloor, topsFromLookback) = AttentionEvaluator.TopListFloor(runs, groups, floor);
-        /* Final round of #5714 (L2): the lists are bounded like the count is, > floor AND <= newest + RowSkewSeconds (the MCP read's cut). */
-        var topCeiling = AttentionEvaluator.TopListCeiling(runs);
-        var statements = await QueryAttentionAsync(connection, AttentionWindowSql.TopStatements("attention_events", bounded: true), serverId, topFloor, topCeiling,
-            r => new AttentionTopItem(r.GetString(0), r.GetInt64(1), r.IsDBNull(2) ? null : r.GetString(2)), cancellationToken);
-        var databases = await QueryAttentionAsync(connection, AttentionWindowSql.TopBy("attention_events", "database_name", bounded: true), serverId, topFloor, topCeiling,
-            r => new AttentionTopItem(r.GetString(0), r.GetInt64(1)), cancellationToken);
-        var applications = await QueryAttentionAsync(connection, AttentionWindowSql.TopBy("attention_events", "client_app_name", bounded: true), serverId, topFloor, topCeiling,
-            r => new AttentionTopItem(r.GetString(0), r.GetInt64(1)), cancellationToken);
+        /* #9024: while the store 277 copy runs, the older rows are in the legacy table, so the events read through the relation that counts each row once. */
+        return await AttentionReadRelation.ReadAsync(connection, async events =>
+        {
+            var counts = await QueryAttentionAsync(connection, AttentionWindowSql.Counts(events), serverId, floor,
+                r => new AttentionCountRow(r.GetDateTime(0), r.GetInt64(1)), cancellationToken);
+            var groups = await QueryAttentionAsync(connection, AttentionWindowSql.SampleGroups(events), serverId, floor,
+                r => new AttentionSampleGroup(
+                    r.GetDateTime(0),
+                    r.IsDBNull(1) ? null : r.GetString(1),
+                    r.IsDBNull(2) ? null : r.GetString(2),
+                    r.GetInt64(3),
+                    r.GetInt64(4),
+                    r.GetInt64(5),
+                    r.GetInt64(6),
+                    r.GetInt64(7)), cancellationToken);
+            /* Round 2 of #5714 (L6): the card's top lists cover the samples inside the covered span, not the whole lookback (the span is
+               a few minutes; the lookback an hour). A span that kept no samples falls back to the lookback and says so. */
+            var (topFloor, topsFromLookback) = AttentionEvaluator.TopListFloor(runs, groups, floor);
+            /* Final round of #5714 (L2): the lists are bounded like the count is, > floor AND <= newest + RowSkewSeconds (the MCP read's cut). */
+            var topCeiling = AttentionEvaluator.TopListCeiling(runs);
+            var statements = await QueryAttentionAsync(connection, AttentionWindowSql.TopStatements(events, bounded: true), serverId, topFloor, topCeiling,
+                r => new AttentionTopItem(r.GetString(0), r.GetInt64(1), r.IsDBNull(2) ? null : r.GetString(2)), cancellationToken);
+            var databases = await QueryAttentionAsync(connection, AttentionWindowSql.TopBy(events, "database_name", bounded: true), serverId, topFloor, topCeiling,
+                r => new AttentionTopItem(r.GetString(0), r.GetInt64(1)), cancellationToken);
+            var applications = await QueryAttentionAsync(connection, AttentionWindowSql.TopBy(events, "client_app_name", bounded: true), serverId, topFloor, topCeiling,
+                r => new AttentionTopItem(r.GetString(0), r.GetInt64(1)), cancellationToken);
 
-        var hosts = await QueryAttentionAsync(connection, AttentionWindowSql.TopBy("attention_events", "client_hostname", bounded: true), serverId, topFloor, topCeiling,
-            r => new AttentionTopItem(r.GetString(0), r.GetInt64(1)), cancellationToken);
+            var hosts = await QueryAttentionAsync(connection, AttentionWindowSql.TopBy(events, "client_hostname", bounded: true), serverId, topFloor, topCeiling,
+                r => new AttentionTopItem(r.GetString(0), r.GetInt64(1)), cancellationToken);
 
-        return new AttentionWindow(runs, counts, groups, statements, databases, applications, topsFromLookback, hosts);
+            return new AttentionWindow(runs, counts, groups, statements, databases, applications, topsFromLookback, hosts);
+        }, cancellationToken);
     }
 
     /// <summary>The deadline of the Client Timeouts baseline read (#5736): a 7-day range of one server, run about once a day.</summary>
@@ -977,21 +997,53 @@ ORDER BY collection_time DESC
         var to = DateTime.SpecifyKind(nowUtc, DateTimeKind.Unspecified);
         var from = to.AddDays(-AttentionBaselineMath.LookbackDays);
 
-        await using var connection = await _postgres.OpenConnectionAsync(cancellationToken);
-        await using var command = new NpgsqlCommand(AttentionWindowSql.BaselineMinutes("collection_log", "attention_events"), connection)
+        await using var connection = await _postgres.OpenConnectionAsync(StoreSessionNames.AlertEngine, cancellationToken);
+        /* #9024: the baseline is a 7-day read, so during the store 277 copy it must see the rows still waiting in the legacy table. */
+        var minutes = await AttentionReadRelation.ReadAsync(connection, async events =>
         {
-            CommandTimeout = AttentionBaselineCommandTimeoutSeconds,
-        };
-        command.Parameters.AddWithValue(serverId);
-        command.Parameters.AddWithValue(NpgsqlTypes.NpgsqlDbType.Timestamp, from);
-        command.Parameters.AddWithValue(NpgsqlTypes.NpgsqlDbType.Timestamp, to);
+            /* #9881: the captured calls of the range are read first and bound to the minutes read as arrays, so the planner knows how many there
+               are. Both statements run in one REPEATABLE READ transaction, so a collection that commits between them cannot bring samples whose
+               calls the arrays do not hold. The transaction starts inside the relation read, so the second attempt AttentionReadRelation makes
+               after an undefined table runs in a transaction of its own: a failed statement leaves its transaction aborted. */
+            await using var transaction = await connection.BeginTransactionAsync(System.Data.IsolationLevel.RepeatableRead, cancellationToken);
 
-        var minutes = new List<AttentionMinute>();
-        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
-        while (await reader.ReadAsync(cancellationToken))
-        {
-            minutes.Add(new AttentionMinute(reader.GetDateTime(0), reader.GetInt64(1)));
-        }
+            var calls = new AttentionCallArrays();
+            await using var callsCommand = new NpgsqlCommand(AttentionWindowSql.BaselineCalls(events), connection, transaction)
+            {
+                CommandTimeout = AttentionBaselineCommandTimeoutSeconds,
+            };
+            callsCommand.Parameters.AddWithValue(serverId);
+            callsCommand.Parameters.AddWithValue(NpgsqlTypes.NpgsqlDbType.Timestamp, from);
+            callsCommand.Parameters.AddWithValue(NpgsqlTypes.NpgsqlDbType.Timestamp, to);
+            await using (var callsReader = await callsCommand.ExecuteReaderAsync(cancellationToken))
+            {
+                while (await callsReader.ReadAsync(cancellationToken))
+                {
+                    _ = calls.Add(callsReader);
+                }
+            }
+
+            await using var command = new NpgsqlCommand(AttentionWindowSql.BaselineMinutes("collection_log", events, callsAt: 4), connection, transaction)
+            {
+                CommandTimeout = AttentionBaselineCommandTimeoutSeconds,
+            };
+            command.Parameters.AddWithValue(serverId);
+            command.Parameters.AddWithValue(NpgsqlTypes.NpgsqlDbType.Timestamp, from);
+            command.Parameters.AddWithValue(NpgsqlTypes.NpgsqlDbType.Timestamp, to);
+            calls.AddTo(command);
+
+            var rows = new List<AttentionMinute>();
+            await using (var reader = await command.ExecuteReaderAsync(cancellationToken))
+            {
+                while (await reader.ReadAsync(cancellationToken))
+                {
+                    rows.Add(new AttentionMinute(reader.GetDateTime(0), reader.GetInt64(1)));
+                }
+            }
+
+            await transaction.CommitAsync(cancellationToken);
+            return rows;
+        }, cancellationToken);
 
         return AttentionBaselineMath.Compute(minutes);
     }
@@ -1133,11 +1185,22 @@ LIMIT $3";
        also does Extended Events work, so it can be captured in a different wait (e.g. PREEMPTIVE_XE_GETTARGETSTATE)
        where the wait-type match alone misses it and the Long-Running Query alert fires anyway. The query-text
        match (case-insensitive, NULL-safe) catches it regardless of the wait it happens to be in at capture time. */
+    /* A request that is running and not waiting has a NULL wait_type. Each wait-type filter keeps it (wait_type IS NULL OR ...):
+       an opt-out drops the waits it names, and a request with no current wait is in none of them. Without the NULL arm a long
+       query would leave the read on every sample that catches it running, and the alert would clear while it still runs. */
     public const string SpServerDiagnosticsFilter =
-        "AND r.wait_type NOT LIKE '%SP_SERVER_DIAGNOSTICS%'\n    AND (r.query_text IS NULL OR r.query_text NOT ILIKE '%sp_server_diagnostics%')";
-    public const string WaitForFilter = "AND r.wait_type NOT IN ('WAITFOR', 'BROKER_RECEIVE_WAITFOR')";
-    public const string BackupsFilter = "AND r.wait_type NOT IN ('BACKUPTHREAD', 'BACKUPIO')";
-    public const string MiscWaitsFilter = "AND r.wait_type NOT IN ('XE_LIVE_TARGET_TVF')";
+        "AND (r.wait_type IS NULL OR r.wait_type NOT LIKE '%SP_SERVER_DIAGNOSTICS%')\n    AND (r.query_text IS NULL OR r.query_text NOT ILIKE '%sp_server_diagnostics%')";
+    public const string WaitForFilter = "AND (r.wait_type IS NULL OR r.wait_type NOT IN ('WAITFOR', 'BROKER_RECEIVE_WAITFOR'))";
+    /* #10169: the switch matches BACKUP and RESTORE statements as well as the two backup waits. A backup sample that is waiting on
+       something else (ASYNC_IO_COMPLETION, say) used to stay in the read, so a long backup still raised the alert and one that
+       alternated between waits left the read and came back. The statement test is anchored at the start of the text (leading
+       whitespace allowed), so a SELECT that only mentions a backup column or table is kept. NULL text is kept.
+       #10165: the request's command (sys.dm_exec_requests.command, BACKUP DATABASE or RESTORE VERIFYONLY) is matched on its first word too, so a
+       backup sample with no statement text, or in any wait, still leaves the read. NULL command (a row stored before V350) is kept: it falls
+       back to the wait and text match. */
+    public const string BackupsFilter =
+        "AND (r.wait_type IS NULL OR r.wait_type NOT IN ('BACKUPTHREAD', 'BACKUPIO'))\n    AND (r.query_text IS NULL OR r.query_text !~* '^\\s*(backup|restore)\\y')\n    AND (r.command IS NULL OR r.command !~* '^\\s*(backup|restore)\\y')";
+    public const string MiscWaitsFilter = "AND (r.wait_type IS NULL OR r.wait_type NOT IN ('XE_LIVE_TARGET_TVF'))";
     public const string CdcFilter = "AND COALESCE(r.is_cdc_capture, FALSE) = FALSE";
 
     /// <summary>#7573: the collector stores the monitor's own sessions again, so Active Queries can show them behind its switch. This alert read leaves them out itself, as it did when the collector dropped them (#7416). Always on: a monitor query is never the operator's long-running query to act on.</summary>
@@ -1218,7 +1281,7 @@ LIMIT $3";
         int excludedByProgramPrefix = 0;
         int excludedByLogin = 0;
         int excludedByDatabase = 0;
-        await using var connection = await _postgres.OpenConnectionAsync(cancellationToken);
+        await using var connection = await _postgres.OpenConnectionAsync(StoreSessionNames.AlertEngine, cancellationToken);
         using var command = new NpgsqlCommand(sql, connection) { CommandTimeout = AlertPassCommandTimeoutSeconds };
         command.Parameters.AddWithValue(serverId);
         command.Parameters.AddWithValue(thresholdMs);
@@ -1369,7 +1432,7 @@ ORDER BY c.database_name, c.file_name";
             DateTime.UtcNow.AddMinutes(-Math.Max(1, lookbackMinutes)), DateTimeKind.Unspecified);
 
         var items = new List<DatabaseFileGrowthInfo>();
-        await using var connection = await _postgres.OpenConnectionAsync(cancellationToken);
+        await using var connection = await _postgres.OpenConnectionAsync(StoreSessionNames.AlertEngine, cancellationToken);
         using var command = new NpgsqlCommand(DatabaseFileGrowthSql, connection) { CommandTimeout = AlertPassCommandTimeoutSeconds };
         command.Parameters.AddWithValue(serverId);
         command.Parameters.AddWithValue(windowStart);
@@ -1485,7 +1548,7 @@ ORDER BY MIN(volume_free_mb) / MAX(volume_total_mb)";
         var serverId = ParseServerKey(serverKey);
 
         var items = new List<VolumeFreeSpaceInfo>();
-        await using var connection = await _postgres.OpenConnectionAsync(cancellationToken);
+        await using var connection = await _postgres.OpenConnectionAsync(StoreSessionNames.AlertEngine, cancellationToken);
         /* #7017: the shared floor loop (see GetTempDbSpaceCoreAsync). Every row of one read carries the newest snapshot's instant,
            so the floor is the newest one seen. A bounded read that finds nothing asks again without a bound. */
         await _volumeFloor.ReadAsync(serverId, async since =>
@@ -1608,7 +1671,7 @@ ORDER BY
         var serverId = ParseServerKey(serverKey);
 
         var items = new List<PvsPressureInfo>();
-        await using var connection = await _postgres.OpenConnectionAsync(cancellationToken);
+        await using var connection = await _postgres.OpenConnectionAsync(StoreSessionNames.AlertEngine, cancellationToken);
         /* #7017: the shared floor loop (see GetTempDbSpaceCoreAsync). Every row of one read carries the newest snapshot's instant,
            so the floor is the newest one seen. A snapshot with no ADR-on database returns no row, which the floor treats as an
            empty read: the unbounded read it falls back to returns no row either, so the result is the same. */
@@ -1665,7 +1728,18 @@ SELECT
     top_session_tempdb_mb,
     top_session_id,
     max_size_mb,
-    collection_time
+    collection_time,
+    log_total_mb,
+    log_used_mb,
+    log_used_percent,
+    log_reuse_wait_desc,
+    log_truncation_holdup_reason,
+    holder_session_id,
+    holder_login_name,
+    holder_program_name,
+    holder_begin_time,
+    holder_log_bytes_used,
+    holder_log_bytes_reserved
 FROM tempdb_stats
 WHERE server_id = $1
 ORDER BY collection_time DESC
@@ -1687,7 +1761,18 @@ SELECT
     top_session_tempdb_mb,
     top_session_id,
     max_size_mb,
-    collection_time
+    collection_time,
+    log_total_mb,
+    log_used_mb,
+    log_used_percent,
+    log_reuse_wait_desc,
+    log_truncation_holdup_reason,
+    holder_session_id,
+    holder_login_name,
+    holder_program_name,
+    holder_begin_time,
+    holder_log_bytes_used,
+    holder_log_bytes_reserved
 FROM tempdb_stats
 WHERE server_id = $1
 AND   collection_time >= $2
@@ -1718,7 +1803,7 @@ LIMIT 1";
     {
         var serverId = ParseServerKey(serverKey);
 
-        await using var connection = await _postgres.OpenConnectionAsync(cancellationToken);
+        await using var connection = await _postgres.OpenConnectionAsync(StoreSessionNames.AlertEngine, cancellationToken);
         TempDbSpaceInfo? found = null;
         /* #6968: the shared floor loop remembers where the newest row is. A bounded read that finds nothing means the row the
            bound came from is gone, so it asks again without one (the read that shipped before). collection_time is NOT NULL,
@@ -1753,7 +1838,20 @@ LIMIT 1";
                        because that is what it IS and what the property's name says (the #3636 file-growth read's
                        idiom). The engine only ever compares one server's stamps with each other, so the Kind is
                        honesty rather than arithmetic. */
-                    CollectionTimeUtc = reader.IsDBNull(8) ? null : DateTime.SpecifyKind(reader.GetDateTime(8), DateTimeKind.Utc)
+                    CollectionTimeUtc = reader.IsDBNull(8) ? null : DateTime.SpecifyKind(reader.GetDateTime(8), DateTimeKind.Utc),
+                    /* #8881: the tempdb log, all NULL on a row collected before V269, on an engine that lacks the function, and (the
+                       holder) below 50 percent used. A NULL stays null here: the log alert reads null as "no measurement", never as zero. */
+                    LogTotalMb = reader.IsDBNull(9) ? null : ToDouble(reader.GetValue(9)),
+                    LogUsedMb = reader.IsDBNull(10) ? null : ToDouble(reader.GetValue(10)),
+                    LogUsedPercent = reader.IsDBNull(11) ? null : ToDouble(reader.GetValue(11)),
+                    LogReuseWaitDesc = reader.IsDBNull(12) ? null : reader.GetString(12),
+                    LogTruncationHoldupReason = reader.IsDBNull(13) ? null : reader.GetString(13),
+                    HolderSessionId = reader.IsDBNull(14) ? null : reader.GetInt32(14),
+                    HolderLoginName = reader.IsDBNull(15) ? null : reader.GetString(15),
+                    HolderProgramName = reader.IsDBNull(16) ? null : reader.GetString(16),
+                    HolderBeginTimeUtc = reader.IsDBNull(17) ? null : DateTime.SpecifyKind(reader.GetDateTime(17), DateTimeKind.Utc),
+                    HolderLogBytesUsed = reader.IsDBNull(18) ? null : reader.GetInt64(18),
+                    HolderLogBytesReserved = reader.IsDBNull(19) ? null : reader.GetInt64(19)
                 };
             }
 
@@ -1763,11 +1861,137 @@ LIMIT 1";
         return found;
     }
 
+    /* ---------------- tempdb files for the growth-fit alert (#8882) ---------------- */
+
+    /// <summary>
+    /// The tempdb files (database_id 2) of the newest <c>database_size_stats</c> collection: each file's growth settings, its volume
+    /// and the volume's free space, all from one collection so they describe one instant. $1 server_id.
+    /// </summary>
+    public const string TempDbFilesSql = @"
+SELECT
+    file_id,
+    file_name,
+    COALESCE(file_type_desc, '') AS file_type_desc,
+    total_size_mb,
+    auto_growth_mb,
+    COALESCE(is_percent_growth, false) AS is_percent_growth,
+    growth_pct,
+    max_size_mb,
+    " + VolumeKey.Sql + @" AS volume_mount_point,
+    volume_total_mb,
+    volume_free_mb,
+    is_autogrow_all_files,
+    collection_time
+FROM database_size_stats
+WHERE server_id = $1
+AND   database_id = 2
+AND   collection_time = (
+    SELECT MAX(collection_time)
+    FROM database_size_stats
+    WHERE server_id = $1
+    AND   database_id = 2
+)
+ORDER BY file_id";
+
+    /// <summary><see cref="TempDbFilesSql"/> bounded below by <c>collection_time</c> $2, a value a previous read of the same server
+    /// returned (<see cref="NewestRowFloor"/>), never a clock. Same rows, same order.</summary>
+    public const string TempDbFilesSinceSql = @"
+SELECT
+    file_id,
+    file_name,
+    COALESCE(file_type_desc, '') AS file_type_desc,
+    total_size_mb,
+    auto_growth_mb,
+    COALESCE(is_percent_growth, false) AS is_percent_growth,
+    growth_pct,
+    max_size_mb,
+    " + VolumeKey.Sql + @" AS volume_mount_point,
+    volume_total_mb,
+    volume_free_mb,
+    is_autogrow_all_files,
+    collection_time
+FROM database_size_stats
+WHERE server_id = $1
+AND   database_id = 2
+AND   collection_time >= $2
+AND   collection_time = (
+    SELECT MAX(collection_time)
+    FROM database_size_stats
+    WHERE server_id = $1
+    AND   database_id = 2
+    AND   collection_time >= $2
+)
+ORDER BY file_id";
+
+    private readonly NewestRowFloor _tempDbFilesFloor = new();
+
+    public Task<List<TempDbFileInfo>> GetTempDbFilesAsync(
+        string serverKey, CancellationToken cancellationToken = default)
+    {
+        return ExecuteWithOneRetryAsync(
+            ct => GetTempDbFilesCoreAsync(serverKey, ct),
+            serverKey,
+            "TempDB growth fit",
+            cancellationToken);
+    }
+
+    private async Task<List<TempDbFileInfo>> GetTempDbFilesCoreAsync(
+        string serverKey, CancellationToken cancellationToken)
+    {
+        var serverId = ParseServerKey(serverKey);
+
+        var items = new List<TempDbFileInfo>();
+        await using var connection = await _postgres.OpenConnectionAsync(StoreSessionNames.AlertEngine, cancellationToken);
+        await _tempDbFilesFloor.ReadAsync(serverId, async since =>
+        {
+            items.Clear();
+            DateTime? newest = null;
+            using var command = new NpgsqlCommand(since is null ? TempDbFilesSql : TempDbFilesSinceSql, connection) { CommandTimeout = AlertPassCommandTimeoutSeconds };
+            command.Parameters.AddWithValue(serverId);
+            AddFloorParameter(command, since);
+
+            using var reader = await command.ExecuteReaderAsync(cancellationToken);
+            while (await reader.ReadAsync(cancellationToken))
+            {
+                var item = new TempDbFileInfo
+                {
+                    FileId = reader.IsDBNull(0) ? 0 : Convert.ToInt32(reader.GetValue(0), System.Globalization.CultureInfo.InvariantCulture),
+                    FileName = reader.IsDBNull(1) ? "" : reader.GetString(1),
+                    FileTypeDesc = reader.IsDBNull(2) ? "" : reader.GetString(2),
+                    TotalSizeMb = reader.IsDBNull(3) ? null : ToDouble(reader.GetValue(3)),
+                    AutoGrowthMb = reader.IsDBNull(4) ? null : ToDouble(reader.GetValue(4)),
+                    IsPercentGrowth = !reader.IsDBNull(5) && reader.GetBoolean(5),
+                    GrowthPct = reader.IsDBNull(6) ? null : ToDouble(reader.GetValue(6)),
+                    MaxSizeMb = reader.IsDBNull(7) ? null : ToDouble(reader.GetValue(7)),
+                    VolumeMountPoint = reader.IsDBNull(8) ? null : reader.GetString(8),
+                    VolumeTotalMb = reader.IsDBNull(9) ? null : ToDouble(reader.GetValue(9)),
+                    VolumeFreeMb = reader.IsDBNull(10) ? null : ToDouble(reader.GetValue(10)),
+                    IsAutogrowAllFiles = reader.IsDBNull(11) ? null : reader.GetBoolean(11),
+                    CollectionTimeUtc = reader.IsDBNull(12) ? null : DateTime.SpecifyKind(reader.GetDateTime(12), DateTimeKind.Utc)
+                };
+                items.Add(item);
+                if (item.CollectionTimeUtc is { } sampled && (newest is null || sampled > newest))
+                {
+                    newest = sampled;
+                }
+            }
+
+            return newest;
+        });
+
+        return items;
+    }
+
     /* ---------------- anomalous jobs ---------------- */
 
     /// <summary>
     /// Lite's anomalous-jobs read verbatim (running_jobs table). $2 is the threshold percent
-    /// (multiplier x 100, as numeric — percent_of_average is numeric(10,1)). $3 is the newest snapshot's
+    /// (multiplier x 100, as numeric — percent_of_average is numeric(10,1)). $4 is the absolute limit in minutes (#10165, 0 is off): a job
+    /// whose current run is at least that long is read too, but only when it has a successful run in the last 30 days
+    /// (<c>successful_run_count</c> above zero, which a job with no successful run lacks). The test is the count and not the average, because the
+    /// average is a truncated integer and a job whose runs take under a second has an average of 0. <c>percent_of_average</c> is NULL when the
+    /// average is not above 0 (RunningJobsCollector), so such a job comes back with a NULL percent and the ORDER BY says NULLS LAST, which puts it
+    /// after every job that has a percent (PostgreSQL sorts NULLs first on DESC). $3 is the newest snapshot's
     /// <c>collection_time</c>, the one the freshness probe below resolved, bound as a literal so the planner
     /// excludes every other chunk at plan time instead of building a subplan per retained chunk (#8013).
     /// <para><c>start_time</c> is the monitored server's own clock, so the newest snapshot's collected UTC
@@ -1803,9 +2027,11 @@ SELECT
 FROM running_jobs
 WHERE server_id = $1
 AND collection_time = $3
-AND avg_duration_seconds >= 60
-AND percent_of_average >= $2
-ORDER BY percent_of_average DESC
+AND (
+        (avg_duration_seconds >= 60 AND percent_of_average >= $2)
+     OR ($4 > 0 AND successful_run_count > 0 AND current_duration_seconds >= $4 * 60)
+)
+ORDER BY percent_of_average DESC NULLS LAST, current_duration_seconds DESC
 LIMIT 5";
 
     /// <summary>The newest <c>running_jobs</c> snapshot inside a window: $1 server_id, $2 window start. Bounded below so
@@ -1818,7 +2044,7 @@ LIMIT 5";
     public const string RunningJobsLatestSnapshotFallbackProbeSql = "SELECT MAX(collection_time) FROM running_jobs WHERE server_id = $1";
 
     public Task<AnomalousJobsResult> GetAnomalousJobsAsync(
-        string serverKey, int multiplier, CancellationToken cancellationToken = default)
+        string serverKey, int multiplier, int maxMinutes = 0, CancellationToken cancellationToken = default)
     {
         /* #3848: every read in this type goes out through the one retry seam, which re-asks
            the store once two seconds later when this read crosses its own 10 s command
@@ -1827,20 +2053,20 @@ LIMIT 5";
            same one the engine's own catch arm records a failure under, so one read has one name
            across both counts. */
         return ExecuteWithOneRetryAsync(
-            ct => GetAnomalousJobsCoreAsync(serverKey, multiplier, ct),
+            ct => GetAnomalousJobsCoreAsync(serverKey, multiplier, maxMinutes, ct),
             serverKey,
             "anomalous jobs",
             cancellationToken);
     }
 
     private async Task<AnomalousJobsResult> GetAnomalousJobsCoreAsync(
-        string serverKey, int multiplier, CancellationToken cancellationToken)
+        string serverKey, int multiplier, int maxMinutes, CancellationToken cancellationToken)
     {
         var serverId = ParseServerKey(serverKey);
         var thresholdPercent = (decimal)(multiplier * 100);
 
         var items = new List<AnomalousJobInfo>();
-        await using var connection = await _postgres.OpenConnectionAsync(cancellationToken);
+        await using var connection = await _postgres.OpenConnectionAsync(StoreSessionNames.AlertEngine, cancellationToken);
 
         /* #1812: the latest snapshot is only evidence when fresh — a stopped collector, missed cycles,
            or lost msdb access leaves a stale "latest" that would otherwise read as NOW, and the engine's
@@ -1880,6 +2106,7 @@ LIMIT 5";
         command.Parameters.AddWithValue(thresholdPercent);
         /* The store's naive stamp, bound as it came back, so the equality is timestamp against timestamp. */
         command.Parameters.AddWithValue(DateTime.SpecifyKind(snapshotTime, DateTimeKind.Unspecified));
+        command.Parameters.AddWithValue(maxMinutes);
 
         ServerClock? clock = null;
         using var reader = await command.ExecuteReaderAsync(cancellationToken);
@@ -2105,7 +2332,7 @@ AND   (e.expected_state = '(ignore)'
         var serverId = ParseServerKey(serverKey);
 
         var items = new List<DatabaseStateInfo>();
-        await using var connection = await _postgres.OpenConnectionAsync(cancellationToken);
+        await using var connection = await _postgres.OpenConnectionAsync(StoreSessionNames.AlertEngine, cancellationToken);
 
         /* #4606: the seed/heal/prune/clear-recovered maintenance run ahead of the deviation read is wrapped
            in its OWN deadlock retry — the narrowest seam that covers the victim statement — rather than
@@ -2380,6 +2607,115 @@ AND   qs.collection_time > $2";
         IReadOnlyList<(ForcePlanFailureInfo Info, DateTime PriorObservedAt)> rows, DateTime windowStartNaive) =>
         rows.Where(r => r.PriorObservedAt > windowStartNaive).Select(r => r.Info).ToList();
 
+    /// <summary>The restart and memory dump rise the store holds (#8884): the shared <see cref="InstanceEvents.StateSql"/> over this server's
+    /// <c>collector_state</c> rows, judged by the shared <see cref="InstanceEvents"/> functions. Lite's twin is
+    /// <c>LocalDataService.GetInstanceEventsAsync</c>.</summary>
+    public Task<InstanceEventInfo> GetInstanceEventsAsync(
+        string serverKey, CancellationToken cancellationToken = default)
+    {
+        return ExecuteWithOneRetryAsync(
+            ct => GetInstanceEventsCoreAsync(serverKey, ct),
+            serverKey,
+            "instance events",
+            cancellationToken);
+    }
+
+    private async Task<InstanceEventInfo> GetInstanceEventsCoreAsync(
+        string serverKey, CancellationToken cancellationToken)
+    {
+        var serverId = ParseServerKey(serverKey);
+        await using var connection = await _postgres.OpenConnectionAsync(StoreSessionNames.AlertEngine, cancellationToken);
+        using var command = new NpgsqlCommand(InstanceEvents.StateSql, connection) { CommandTimeout = AlertPassCommandTimeoutSeconds };
+        command.Parameters.AddWithValue(serverId);
+        var state = new List<BaselineDiscontinuities.StateRow>();
+        using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        while (await reader.ReadAsync(cancellationToken))
+        {
+            state.Add(new BaselineDiscontinuities.StateRow(
+                reader.GetString(0),
+                reader.GetString(1),
+                reader.GetString(2),
+                reader.GetDateTime(3)));
+        }
+
+        return InstanceEventInfoMapper.ToInstanceEventInfo(state);
+    }
+
+    /// <summary>
+    /// The Severe Error alert's read (#8890): the raw <c>error_reported</c> events the system_health collector FIRST stored for one server at or after
+    /// <c>$2</c>, each stored event once. A collector run can store again an event the store already holds, up to
+    /// <see cref="CollectorContext.EventFallbackWindow"/> after it, so the read looks that far back (<c>$4</c>) for the first copy and drops an event whose first
+    /// copy is older than <c>$2</c>, the same rule as Lite's <c>StoredEventCopies.SystemHealthEvents</c>. A copy is the same event time and the same XML. The
+    /// event time is also held to at most the collector's skew allowance before <c>$2</c> (<c>$3</c>, <see cref="EventWindowFloor.SkewAllowance"/>), which lets
+    /// the read use the hypertable's time index. The shred and the filter are the shared <see cref="SevereErrorAlertRule.FromStoredEvents"/>.
+    /// </summary>
+    public const string SevereErrorEventsSql = @"
+SELECT
+    first_copy.event_xml,
+    first_copy.collection_time
+FROM
+(
+    SELECT DISTINCT ON (event_time, md5(event_xml))
+        event_xml,
+        collection_time
+    FROM v_system_health_events
+    WHERE server_id = $1
+    AND   collection_time >= $4
+    AND   event_time >= $3
+    AND   event_type = 'error_reported'
+    AND   event_xml IS NOT NULL
+    ORDER BY event_time, md5(event_xml), collection_time
+) AS first_copy
+WHERE first_copy.collection_time >= $2
+ORDER BY first_copy.collection_time";
+
+    /// <summary>The severe errors the store holds for the Severe Error alert (#8890), each event once, with its database named as it was at the error's
+    /// time. Lite's twin is <c>LocalDataService.GetSevereErrorAlertEventsAsync</c>.</summary>
+    public Task<List<SevereErrorEventInfo>> GetSevereErrorsAsync(
+        string serverKey, DateTime collectedSinceUtc, CancellationToken cancellationToken = default)
+    {
+        return ExecuteWithOneRetryAsync(
+            ct => GetSevereErrorsCoreAsync(serverKey, collectedSinceUtc, ct),
+            serverKey,
+            "severe errors",
+            cancellationToken);
+    }
+
+    private async Task<List<SevereErrorEventInfo>> GetSevereErrorsCoreAsync(
+        string serverKey, DateTime collectedSinceUtc, CancellationToken cancellationToken)
+    {
+        var serverId = ParseServerKey(serverKey);
+        var stored = new List<(string EventXml, DateTime CollectedAtUtc)>();
+        await using (var connection = await _postgres.OpenConnectionAsync(StoreSessionNames.AlertEngine, cancellationToken))
+        await using (var command = new NpgsqlCommand(SevereErrorEventsSql, connection) { CommandTimeout = AlertPassCommandTimeoutSeconds })
+        {
+            command.Parameters.AddWithValue(serverId);
+            command.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = DateTime.SpecifyKind(collectedSinceUtc, DateTimeKind.Unspecified) });
+            command.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = DateTime.SpecifyKind(collectedSinceUtc - EventWindowFloor.SkewAllowance, DateTimeKind.Unspecified) });
+            command.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = DateTime.SpecifyKind(collectedSinceUtc - CollectorContext.EventFallbackWindow, DateTimeKind.Unspecified) });
+            await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+            while (await reader.ReadAsync(cancellationToken))
+            {
+                stored.Add((reader.GetString(0), reader.GetDateTime(1)));
+            }
+        }
+
+        var errors = SevereErrorAlertRule.FromStoredEvents(stored);
+        if (errors.Count == 0)
+        {
+            return errors;
+        }
+
+        /* #5373: each error is named by what its database id carried at the error's own time. */
+        var ids = stored
+            .Select(s => SystemHealthParser.ParseSevereError(s.EventXml))
+            .Where(r => r is not null && SevereErrorAlertRule.Qualifies(r))
+            .Select(r => (r!.DatabaseId, r.EventTime))
+            .ToList();
+        var names = await DatabaseNameHistoryReader.ReadAsync(_postgres, serverId, ids, AlertPassCommandTimeoutSeconds, cancellationToken);
+        return SevereErrorAlertRule.FromStoredEvents(stored, (id, time) => names.Resolve(id, time));
+    }
+
     public Task<List<ForcePlanFailureInfo>> GetForcePlanFailuresAsync(
         string serverKey, CancellationToken cancellationToken = default)
     {
@@ -2406,7 +2742,7 @@ AND   qs.collection_time > $2";
         var windowStart = FloorToMicrosecond(NaiveUtcNow() - ForcePlanFailureWindow);
         var fence = _queryStoreWriteFence;
         var before = fence?.Snapshot(serverId);
-        await using var connection = await _postgres.OpenConnectionAsync(cancellationToken);
+        await using var connection = await _postgres.OpenConnectionAsync(StoreSessionNames.AlertEngine, cancellationToken);
 
         DateTime? newest;
         using (var probe = new NpgsqlCommand(ForcePlanFailuresNewestCollectionSql, connection) { CommandTimeout = AlertPassCommandTimeoutSeconds })
@@ -2499,6 +2835,210 @@ AND   qs.collection_time > $2";
         return PerformanceMonitor.Collectors.CollectorScheduleDefaults.All.TryGetValue(collectorName, out var schedule)
             ? schedule.FrequencyMinutes
             : 2;
+    }
+
+    /* ---------------- wait pile-up (#10153) ---------------- */
+
+    /// <summary>
+    /// The Wait Pile-up alert's collector runs (#10153): every SUCCESSFUL <c>query_snapshots</c> run that started in the lookback, from the collection log.
+    /// A run that found no active request writes no snapshot row, so this is the only proof it ran. $1 server_id, $2 the naive-UTC floor.
+    /// <para><b>The run's start, not its log time.</b> Darling stamps the log row when the run ends (<c>DarlingObservability.LogCollectionAsync</c>) and the
+    /// snapshot rows when it starts (<c>DarlingCollectorRunner.RunCoreAsync</c>), so the log time minus <c>duration_ms</c> is returned: Lite's log row already
+    /// carries the start. <c>duration_ms</c> is the SQL fetch plus the storage phase, not the whole run, so the result lands near the run's start, a moment
+    /// after its rows' stamp, and <see cref="WaitPileupEvaluator.Read"/> matches the two within <see cref="WaitPileupEvaluator.MatchTolerance"/>. Without it,
+    /// a run slower than half the cadence would sit nearer the NEXT run's rows than its own, and the newest run would match nothing.</para>
+    /// <para><b>Floors.</b> The log time floor finds the runs that ended in the lookback, and the start floor keeps those that also started in it, so a run
+    /// that straddles the floor is not handed to the evaluator without its rows.</para>
+    /// </summary>
+    public static readonly string WaitPileupRunsSql = $"""
+SELECT DISTINCT runs.run_start
+FROM
+(
+    SELECT collection_time - make_interval(secs => COALESCE(duration_ms, 0) / 1000.0) AS run_start
+    FROM collection_log
+    WHERE server_id = $1
+    AND   collection_time >= $2
+    AND   collector_name = '{WaitPileupEvaluator.CollectorName}'
+    AND   status = '{PerformanceMonitor.Common.AttentionWindowSql.SuccessStatus}'
+) AS runs
+WHERE runs.run_start >= $2
+ORDER BY runs.run_start DESC
+""";
+
+    /// <summary>
+    /// The Wait Pile-up alert's counts (#10153): the snapshot rows in the lookback that were waiting, per (collection_time, trimmed wait_type, database_name).
+    /// The monitor's own sessions are left out (<see cref="MonitorSessionFilter"/>), and so are system sessions (<c>session_id &gt; 50</c>, the Long-Running Query
+    /// read's rule). No other filter: the excluded waits and databases are the engine's (<see cref="WaitPileupEvaluator.Read"/>). $1 server_id, $2 the floor.
+    /// <para><b>Cost.</b> One server, from <see cref="WaitPileupEvaluator.CountsFloor"/>: the oldest judged run less the match tolerance, so at the
+    /// 5-minute default about 5 minutes of <c>query_snapshots</c>, grouped to a few rows per collection, not the 60-minute lookback of the runs.</para>
+    /// </summary>
+    public static readonly string WaitPileupCountsSql = $"""
+SELECT
+    r.collection_time,
+    btrim(r.wait_type) AS wait_type,
+    r.database_name,
+    CAST(COUNT(*) AS integer) AS requests
+FROM query_snapshots AS r
+WHERE r.server_id = $1
+AND   r.collection_time >= $2
+AND   r.session_id > 50
+AND   r.wait_type IS NOT NULL
+AND   btrim(r.wait_type) <> ''
+{MonitorSessionFilter}
+GROUP BY r.collection_time, btrim(r.wait_type), r.database_name
+""";
+
+    /// <summary>
+    /// The Wait Pile-up card's requests (#10153): the rows of the one snapshot collection $2 (the one matched to the newest judged run)
+    /// whose trimmed wait type is in $3, longest elapsed first, at most $4 rows for EACH wait type. The same session rules as
+    /// <see cref="WaitPileupCountsSql"/>. <see cref="ExcludedDatabasesToken"/> is replaced by the excluded-database predicate (operands $5 onward),
+    /// applied ahead of the per-wait-type rank so the cap counts only rows the card can show (#10752).
+    /// </summary>
+    public static readonly string WaitPileupRequestsSql = $"""
+SELECT
+    ranked.wait_type,
+    ranked.database_name,
+    ranked.login_name,
+    ranked.program_name,
+    ranked.query_hash,
+    ranked.query_text,
+    ranked.total_elapsed_time_ms
+FROM (
+    SELECT
+        btrim(r.wait_type) AS wait_type,
+        r.database_name,
+        r.login_name,
+        r.program_name,
+        r.query_hash,
+        r.query_text,
+        r.total_elapsed_time_ms,
+        row_number() OVER (PARTITION BY btrim(r.wait_type) ORDER BY r.total_elapsed_time_ms DESC NULLS LAST, r.session_id) AS wait_rank
+    FROM query_snapshots AS r
+    WHERE r.server_id = $1
+    AND   r.collection_time = $2
+    AND   r.session_id > 50
+    AND   btrim(r.wait_type) = ANY($3)
+    {MonitorSessionFilter}
+    AND   NOT {ExcludedDatabasesToken}
+) AS ranked
+WHERE ranked.wait_rank <= $4
+ORDER BY ranked.wait_type, ranked.wait_rank
+""";
+
+    /// <summary>The place in <see cref="WaitPileupRequestsSql"/> the excluded-database predicate goes.</summary>
+    private const string ExcludedDatabasesToken = "/*excluded_databases*/";
+
+    public Task<WaitPileupWindow> GetWaitPileupWindowAsync(
+        string serverKey, int lookbackMinutes, DateTime now, int windowMinutes, CancellationToken cancellationToken = default)
+    {
+        /* The one retry seam (#3848), under the name the engine's catch arm records a failure under. */
+        return ExecuteWithOneRetryAsync(
+            ct => GetWaitPileupWindowCoreAsync(serverKey, lookbackMinutes, now, windowMinutes, ct),
+            serverKey,
+            "wait pile-up",
+            cancellationToken);
+    }
+
+    private async Task<WaitPileupWindow> GetWaitPileupWindowCoreAsync(
+        string serverKey, int lookbackMinutes, DateTime now, int windowMinutes, CancellationToken cancellationToken)
+    {
+        var serverId = ParseServerKey(serverKey);
+        /* The engine's evaluation time, naive UTC, so the floors here and the runs the evaluator judges are on one clock. */
+        var evaluatedAt = DateTime.SpecifyKind(now, DateTimeKind.Unspecified);
+        var floor = FloorToMicrosecond(evaluatedAt.AddMinutes(-lookbackMinutes));
+
+        await using var connection = await _postgres.OpenConnectionAsync(StoreSessionNames.AlertEngine, cancellationToken);
+
+        var runs = new List<DateTime>();
+        using (var command = new NpgsqlCommand(WaitPileupRunsSql, connection) { CommandTimeout = AlertPassCommandTimeoutSeconds })
+        {
+            command.Parameters.AddWithValue(serverId);
+            command.Parameters.AddWithValue(floor);
+            using var reader = await command.ExecuteReaderAsync(cancellationToken);
+            while (await reader.ReadAsync(cancellationToken))
+            {
+                runs.Add(reader.GetDateTime(0));
+            }
+        }
+
+        /* Only the collections the rule can match: from the oldest judged run less the match tolerance. No evaluation, no counts read. */
+        var countsFloor = WaitPileupEvaluator.CountsFloor(runs, evaluatedAt, windowMinutes);
+        if (countsFloor is null)
+        {
+            return runs.Count == 0 ? WaitPileupWindow.Empty : new WaitPileupWindow(runs, Array.Empty<WaitPileupCount>());
+        }
+
+        var counts = new List<WaitPileupCount>();
+        using (var command = new NpgsqlCommand(WaitPileupCountsSql, connection) { CommandTimeout = AlertPassCommandTimeoutSeconds })
+        {
+            command.Parameters.AddWithValue(serverId);
+            command.Parameters.AddWithValue(FloorToMicrosecond(countsFloor.Value));
+            using var reader = await command.ExecuteReaderAsync(cancellationToken);
+            while (await reader.ReadAsync(cancellationToken))
+            {
+                counts.Add(new WaitPileupCount(
+                    reader.GetDateTime(0),
+                    reader.GetString(1),
+                    reader.IsDBNull(2) ? null : reader.GetString(2),
+                    reader.GetInt32(3)));
+            }
+        }
+
+        return runs.Count == 0 && counts.Count == 0 ? WaitPileupWindow.Empty : new WaitPileupWindow(runs, counts);
+    }
+
+    public Task<IReadOnlyList<WaitPileupRequest>> GetWaitPileupRequestsAsync(
+        string serverKey, DateTime collectionTimeUtc, IReadOnlyList<string> waitTypes, IReadOnlyList<string> excludedDatabases, int maxRows,
+        CancellationToken cancellationToken = default)
+    {
+        return ExecuteWithOneRetryAsync(
+            ct => GetWaitPileupRequestsCoreAsync(serverKey, collectionTimeUtc, waitTypes, excludedDatabases, maxRows, ct),
+            serverKey,
+            "wait pile-up requests",
+            cancellationToken);
+    }
+
+    private async Task<IReadOnlyList<WaitPileupRequest>> GetWaitPileupRequestsCoreAsync(
+        string serverKey, DateTime collectionTimeUtc, IReadOnlyList<string> waitTypes, IReadOnlyList<string> excludedDatabases, int maxRows,
+        CancellationToken cancellationToken)
+    {
+        if (waitTypes.Count == 0)
+        {
+            return Array.Empty<WaitPileupRequest>();
+        }
+
+        var serverId = ParseServerKey(serverKey);
+        await using var connection = await _postgres.OpenConnectionAsync(StoreSessionNames.AlertEngine, cancellationToken);
+        /* #10752: the excluded databases are left out in the query, ahead of the per-wait-type cap. The builder's database operands bind from $5. */
+        var exclusionSql = LongRunningQueryExclusions.None.BuildSqlPredicates("r.program_name", "r.login_name", "r.database_name", excludedDatabases, firstParameterOrdinal: 5);
+        var sql = WaitPileupRequestsSql.Replace(ExcludedDatabasesToken, exclusionSql.DatabasePredicate, StringComparison.Ordinal);
+        using var command = new NpgsqlCommand(sql, connection) { CommandTimeout = AlertPassCommandTimeoutSeconds };
+        command.Parameters.AddWithValue(serverId);
+        /* The collection time came back from the store as naive UTC; Kind is pinned so Npgsql binds it as timestamp, never timestamptz. */
+        command.Parameters.AddWithValue(DateTime.SpecifyKind(collectionTimeUtc, DateTimeKind.Unspecified));
+        command.Parameters.AddWithValue(waitTypes.Select(w => w.Trim()).ToArray());
+        command.Parameters.AddWithValue(Math.Clamp(maxRows, 1, 1000));
+        foreach (var operand in exclusionSql.Operands)
+        {
+            command.Parameters.AddWithValue(operand);
+        }
+
+        var requests = new List<WaitPileupRequest>();
+        using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        while (await reader.ReadAsync(cancellationToken))
+        {
+            requests.Add(new WaitPileupRequest(
+                reader.GetString(0),
+                reader.IsDBNull(1) ? null : reader.GetString(1),
+                reader.IsDBNull(2) ? null : reader.GetString(2),
+                reader.IsDBNull(3) ? null : reader.GetString(3),
+                reader.IsDBNull(4) ? null : reader.GetString(4),
+                /* The whole statement is judged, then cut to the alert's preview length (#5320). */
+                reader.IsDBNull(5) ? null : McpHelpers.StatementPreview(reader.GetString(5), AlertStatementPreviewLength),
+                reader.IsDBNull(6) ? 0 : reader.GetInt64(6)));
+        }
+
+        return requests;
     }
 
     /* ---------------- helpers ---------------- */

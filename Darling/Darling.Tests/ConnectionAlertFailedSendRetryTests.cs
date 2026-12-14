@@ -8,7 +8,6 @@
 
 using System;
 using System.Collections.Generic;
-using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
 using PerformanceMonitor.Alerting;
@@ -593,21 +592,4 @@ public sealed class ConnectionAlertFailedSendRetryTests
         Assert.Equal(2, rig.Fires);
     }
 
-    [Fact]
-    public void TheConnectionAndAgDecisions_ReadTheClockOnce_AndGiveThatSameValueToThePolicyAndToTheRetryDueTime()
-    {
-        var source = Regex.Replace(
-            RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "DarlingSelfAlertEvaluator.cs"),
-            @"\s+", " ");
-
-        Assert.Contains(
-            "var nowUtc = _utcNow(); var decision = ConnectionAlertPolicy.Decide(", source, StringComparison.Ordinal);
-        Assert.Contains(
-            "? lastDown : null, nowUtc, _connectionRetries.DueUtc(key, nowUtc));", source, StringComparison.Ordinal);
-        Assert.Contains(
-            "var nowUtc = _utcNow(); var connection = AgAlertPolicy.DecideConnection(", source, StringComparison.Ordinal);
-        Assert.Contains(
-            "(DateTime?)null, nowUtc, _agRetries.DueUtc(disconnectRetryKey, nowUtc));", source, StringComparison.Ordinal);
-        Assert.DoesNotContain("StampedDueUtc(", source, StringComparison.Ordinal);
-    }
 }

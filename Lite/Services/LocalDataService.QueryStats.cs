@@ -28,13 +28,13 @@ public partial class LocalDataService
     /// This prevents SQL injection via malicious database names.
     /// </summary>
     private static async Task<string?> GetValidatedDatabaseNameAsync(
-        SqlConnection connection, string databaseName, CancellationToken cancellationToken = default)
+        SqlConnection connection, string databaseName, int commandTimeoutSeconds = 30, CancellationToken cancellationToken = default)
     {
         using var command = new SqlCommand(@"
 SELECT
     quoted_name = QUOTENAME(d.name)
 FROM sys.databases AS d
-WHERE d.name = @database_name;", connection);
+WHERE d.name = @database_name;", connection) { CommandTimeout = commandTimeoutSeconds };
         command.Parameters.Add(new SqlParameter("@database_name", SqlDbType.NVarChar, 128) { Value = databaseName });
         var result = await command.ExecuteScalarAsync(cancellationToken);
         return result as string;
@@ -42,7 +42,8 @@ WHERE d.name = @database_name;", connection);
 
     /// <summary>
     /// Gets the Top Queries strip's buckets for a server over a time period, at the width <see cref="SlicerBuckets"/> picks for the
-    /// window: a minute over a short window, an hour over a day.
+    /// window: a minute over a short window, an hour over a day. A restart row (a stored sample interval of 0) is left out, so its
+    /// query is not counted and a bucket that holds only restart rows is not drawn. A row with no stored interval is kept.
     /// </summary>
     public async Task<List<TimeSliceBucket>> GetQueryStatsSlicerDataAsync(
         int serverId, int hoursBack, DateTime? fromDate = null, DateTime? toDate = null, IReadOnlyList<string>? databaseNames = null)
@@ -72,8 +73,9 @@ SELECT
     COALESCE(SUM(delta_physical_reads), 0) AS total_physical_reads
 FROM v_query_stats
 WHERE server_id = $1
-AND   collection_time >= $2
-AND   collection_time <= $3" + dbClause + @"
+AND   collection_time > $2
+AND   collection_time <= $3
+AND   sample_interval_seconds IS DISTINCT FROM 0" + dbClause + @"
 GROUP BY " + bucket + @"
 ORDER BY bucket";
 
@@ -124,7 +126,7 @@ WITH winners AS (
         host_object_name AS win_host_object_name
     FROM v_query_stats
     WHERE server_id = $1
-    AND   collection_time >= $2
+    AND   collection_time > $2
     AND   collection_time <= $3
     AND   last_execution_time >= $2 + $5 * INTERVAL '1' MINUTE" + dbClause + @"
     GROUP BY database_name, query_hash, host_object_name
@@ -199,7 +201,7 @@ ranked AS (
       AND q.query_hash IS NOT DISTINCT FROM w.win_query_hash
       AND q.host_object_name IS NOT DISTINCT FROM w.win_host_object_name
     WHERE q.server_id = $1
-    AND   q.collection_time >= $2
+    AND   q.collection_time > $2
     AND   q.collection_time <= $3
     AND   q.last_execution_time >= $2 + $5 * INTERVAL '1' MINUTE
     GROUP BY database_name, query_hash, host_object_name
@@ -233,8 +235,10 @@ module AS (
            the archive holds for the server (432,000 rows from one day of a 344-database server, 3.2 s of the read; it grows
            with the archive, not the window, so a month of history made this read take minutes). The page joins on
            sql_handle alone, so a handle outside the ranked groups was never used, and a handle inside them keeps the
-           same newest row. */
-        AND   sql_handle IN (SELECT sql_handle FROM ranked)
+           same newest row.
+           #8549: and only the groups with no host_object_name. QueryStatsRow.ModuleName shows the host when the group has one, so
+           nothing reads the stitch's answer for it. */
+        AND   sql_handle IN (SELECT sql_handle FROM ranked WHERE host_object_name IS NULL)
         GROUP BY sql_handle
     ) AS ranked_modules
 ),
@@ -273,7 +277,7 @@ texts AS (
           AND r.database_name = q.database_name
           AND r.host_object_name IS NOT DISTINCT FROM q.host_object_name
         WHERE q.server_id = $1
-        AND   q.collection_time >= $2
+        AND   q.collection_time > $2
         AND   q.collection_time <= $3
         GROUP BY q.database_name, q.query_hash, q.host_object_name
     ) w_pick
@@ -323,7 +327,7 @@ ORDER BY p.page_ord";
         command.CommandText = @"
 SELECT
     (SELECT COUNT(*) FROM v_query_stats
-     WHERE server_id = $1 AND collection_time >= $2 AND collection_time <= $3" + dbClause + @"),
+     WHERE server_id = $1 AND collection_time > $2 AND collection_time <= $3" + dbClause + @"),
     (SELECT MAX(collection_time) FROM v_query_stats
      WHERE server_id = $1 AND collection_time <= $3" + dbClause + @"
      AND   (delta_execution_count > 0 OR delta_elapsed_time > 0))";
@@ -488,7 +492,7 @@ WITH top_current AS (
     SELECT query_hash, database_name
     FROM v_query_stats
     WHERE server_id = $1
-    AND   collection_time >= $2 AND collection_time <= $3" + dbClause + @"
+    AND   collection_time > $2 AND collection_time <= $3" + dbClause + @"
     AND   delta_execution_count > 0
     GROUP BY query_hash, database_name
     ORDER BY SUM(delta_execution_count) DESC
@@ -498,7 +502,7 @@ top_baseline AS (
     SELECT query_hash, database_name
     FROM v_query_stats
     WHERE server_id = $1
-    AND   collection_time >= $4 AND collection_time <= $5" + dbClause + @"
+    AND   collection_time > $4 AND collection_time <= $5" + dbClause + @"
     AND   delta_execution_count > 0
     GROUP BY query_hash, database_name
     ORDER BY SUM(delta_execution_count) DESC
@@ -524,7 +528,7 @@ current_period AS (
       ON  qs.query_hash IS NOT DISTINCT FROM th.query_hash
       AND qs.database_name IS NOT DISTINCT FROM th.database_name
     WHERE qs.server_id = $1
-    AND   qs.collection_time >= $2 AND qs.collection_time <= $3
+    AND   qs.collection_time > $2 AND qs.collection_time <= $3
     AND   qs.delta_execution_count > 0
     GROUP BY th.database_name, th.query_hash
 ),
@@ -540,7 +544,7 @@ baseline_period AS (
       ON  qs.query_hash IS NOT DISTINCT FROM th.query_hash
       AND qs.database_name IS NOT DISTINCT FROM th.database_name
     WHERE qs.server_id = $1
-    AND   qs.collection_time >= $4 AND qs.collection_time <= $5
+    AND   qs.collection_time > $4 AND qs.collection_time <= $5
     AND   qs.delta_execution_count > 0
     GROUP BY th.database_name, th.query_hash
 )
@@ -587,6 +591,49 @@ FULL OUTER JOIN baseline_period b
         }
 
         return items;
+        }
+    }
+
+    /// <summary>
+    /// #11325: the host object of one query_hash, as Darling's twin reads it (DarlingTrendReader.HostObjectSql): the same table, the
+    /// interval-honest rows (a stored interval of 0 is a restart row, as <see cref="GetQueryStatsSlicerDataAsync"/> leaves it out), and
+    /// one database. A hash with no host object (ad-hoc rows keep host_object_name NULL) answers null. A hash seen under more than one
+    /// host object takes its newest host object in the window. The count of distinct hashes the host object holds is not read: no
+    /// index bounds it. Not wrapped in a try/catch, so an error in this read is an error and not an answer without the host_object keys.
+    /// </summary>
+    public async Task<string?> GetHostObjectAsync(
+        int serverId, string databaseName, string queryHash, int hoursBack = 24, DateTime? asOfUtc = null)
+    {
+        var (startTime, endTime) = GetTimeRange(hoursBack, null, null, asOfUtc);
+
+        return await ReadWindowSkippingEmptyArchiveAsync("query_stats", "collection_time", startTime, ReadAsync, CancellationToken.None);
+
+        async Task<string?> ReadAsync(string relation)
+        {
+        using var connection = await OpenConnectionAsync();
+        using var command = connection.CreateCommand();
+        command.CommandText = @"
+SELECT host_object_name
+FROM v_query_stats
+WHERE server_id = $1
+AND   database_name = $2
+AND   query_hash = $3
+AND   collection_time > $4
+AND   collection_time <= $5
+AND   host_object_name IS NOT NULL
+AND   sample_interval_seconds IS DISTINCT FROM 0
+ORDER BY collection_time DESC, host_object_name
+LIMIT 1";
+
+        command.CommandText = SwapArchiveView(command.CommandText, "query_stats", relation);
+        command.Parameters.Add(new DuckDBParameter { Value = serverId });
+        command.Parameters.Add(new DuckDBParameter { Value = databaseName });
+        command.Parameters.Add(new DuckDBParameter { Value = queryHash });
+        command.Parameters.Add(new DuckDBParameter { Value = startTime });
+        command.Parameters.Add(new DuckDBParameter { Value = endTime });
+
+        using var reader = await command.ExecuteReaderAsync();
+        return await reader.ReadAsync() && !reader.IsDBNull(0) ? reader.GetString(0) : null;
         }
     }
 
@@ -657,7 +704,7 @@ FROM v_query_stats
 WHERE server_id = $1
 AND   database_name = $2
 AND   query_hash = $3
-AND   collection_time >= $4
+AND   collection_time > $4
 AND   collection_time <= $5
 ORDER BY collection_time";
 
@@ -785,8 +832,11 @@ WHERE server_id = $1
 AND   database_name = $2
 AND   schema_name = $3
 AND   object_name = $4
+/* A pre-v61 row takes its interval from the row before it, so the row stamped on $5 is read as that predecessor only:
+   QUALIFY drops it after the LAG, and every row returned was collected in ($5, $6]. */
 AND   collection_time >= $5
 AND   collection_time <= $6
+QUALIFY collection_time > $5
 ORDER BY collection_time";
 
         command.CommandText = SwapArchiveView(command.CommandText, "procedure_stats", relation);
@@ -866,7 +916,7 @@ FROM v_collection_log
 WHERE server_id = $1
 AND   collector_name = 'procedure_stats'
 AND   status = 'SUCCESS'
-AND   collection_time >= $2
+AND   collection_time > $2
 AND   collection_time <= $3
 ORDER BY collection_time";
         command.Parameters.Add(new DuckDBParameter { Value = serverId });
@@ -909,7 +959,7 @@ LIMIT 1";
         return result as string;
     }
 
-    public async Task<string?> GetCachedProcedurePlanAsync(int serverId, string planHandle)
+    public async Task<string?> GetCachedProcedurePlanAsync(int serverId, string planHandle, CancellationToken cancellationToken = default)
     {
         const string query = @"
 SELECT query_plan_xml
@@ -921,12 +971,12 @@ AND   query_plan_xml <> ''
 ORDER BY collection_time DESC
 LIMIT 1";
 
-        using var connection = await OpenConnectionAsync();
+        using var connection = await OpenConnectionAsync(timer: null, cancellationToken);
         using var cmd = connection.CreateCommand();
         cmd.CommandText = query;
         cmd.Parameters.Add(new DuckDB.NET.Data.DuckDBParameter { Value = serverId });
         cmd.Parameters.Add(new DuckDB.NET.Data.DuckDBParameter { Value = planHandle });
-        var result = await cmd.ExecuteScalarAsync();
+        var result = await cmd.ExecuteScalarAsync(cancellationToken);
         return result as string;
     }
 
@@ -1070,7 +1120,8 @@ OPTION(RECOMPILE);',
 
     /// <summary>
     /// Gets the Top Procedures strip's buckets for a server, at the width <see cref="SlicerBuckets"/> picks for the window: a minute
-    /// over a short window, an hour over a day.
+    /// over a short window, an hour over a day. A restart row (a stored sample interval of 0) is left out, so a bucket that holds
+    /// only restart rows is not drawn. A row with no stored interval is kept.
     /// </summary>
     public async Task<List<TimeSliceBucket>> GetProcStatsSlicerDataAsync(
         int serverId, int hoursBack, DateTime? fromDate = null, DateTime? toDate = null, IReadOnlyList<string>? databaseNames = null)
@@ -1102,8 +1153,9 @@ SELECT
     COALESCE(SUM(delta_physical_reads), 0) AS total_physical_reads
 FROM v_procedure_stats
 WHERE server_id = $1
-AND   collection_time >= $2
-AND   collection_time <= $3" + dbClause + @"
+AND   collection_time > $2
+AND   collection_time <= $3
+AND   sample_interval_seconds IS DISTINCT FROM 0" + dbClause + @"
 GROUP BY " + bucket + @"
 ORDER BY bucket";
 
@@ -1189,7 +1241,7 @@ SELECT
     CAST(SUM(delta_spills) AS DOUBLE PRECISION) / NULLIF(SUM(delta_execution_count), 0) AS avg_spills
 FROM v_procedure_stats
 WHERE server_id = $1
-AND   collection_time >= $2
+AND   collection_time > $2
 AND   collection_time <= $3
 AND   last_execution_time >= $2 + $5 * INTERVAL '1' MINUTE" + dbClause + excludeClause + (tags is null ? "" : QueryTagReadScope.ObjectToken("database_name", "schema_name", "object_name")) + @"
 GROUP BY database_name, schema_name, object_name, object_type
@@ -1268,7 +1320,7 @@ WITH top_current AS (
     SELECT database_name, schema_name, object_name
     FROM v_procedure_stats
     WHERE server_id = $1
-    AND   collection_time >= $2 AND collection_time <= $3" + dbClause + @"
+    AND   collection_time > $2 AND collection_time <= $3" + dbClause + @"
     AND   delta_execution_count > 0
     GROUP BY database_name, schema_name, object_name
     ORDER BY SUM(delta_execution_count) DESC
@@ -1278,7 +1330,7 @@ top_baseline AS (
     SELECT database_name, schema_name, object_name
     FROM v_procedure_stats
     WHERE server_id = $1
-    AND   collection_time >= $4 AND collection_time <= $5" + dbClause + @"
+    AND   collection_time > $4 AND collection_time <= $5" + dbClause + @"
     AND   delta_execution_count > 0
     GROUP BY database_name, schema_name, object_name
     ORDER BY SUM(delta_execution_count) DESC
@@ -1305,7 +1357,7 @@ current_period AS (
       AND ps.schema_name IS NOT DISTINCT FROM tp.schema_name
       AND ps.object_name IS NOT DISTINCT FROM tp.object_name
     WHERE ps.server_id = $1
-    AND   ps.collection_time >= $2 AND ps.collection_time <= $3
+    AND   ps.collection_time > $2 AND ps.collection_time <= $3
     AND   ps.delta_execution_count > 0
     GROUP BY tp.database_name, tp.schema_name, tp.object_name
 ),
@@ -1322,7 +1374,7 @@ baseline_period AS (
       AND ps.schema_name IS NOT DISTINCT FROM tp.schema_name
       AND ps.object_name IS NOT DISTINCT FROM tp.object_name
     WHERE ps.server_id = $1
-    AND   ps.collection_time >= $4 AND ps.collection_time <= $5
+    AND   ps.collection_time > $4 AND ps.collection_time <= $5
     AND   ps.delta_execution_count > 0
     GROUP BY tp.database_name, tp.schema_name, tp.object_name
 ),
@@ -1364,8 +1416,8 @@ texts AS (
       ON h.text_handle = qs.sql_handle
     WHERE qs.server_id = $1
     AND   qs.query_text IS NOT NULL
-    AND   ((qs.collection_time >= $2 AND qs.collection_time <= $3)
-        OR (qs.collection_time >= $4 AND qs.collection_time <= $5))
+    AND   ((qs.collection_time > $2 AND qs.collection_time <= $3)
+        OR (qs.collection_time > $4 AND qs.collection_time <= $5))
     GROUP BY qs.sql_handle
 )
 SELECT j.database_name, j.schema_name, j.object_name,
@@ -1640,7 +1692,7 @@ ORDER BY 1";
         AND   collection_time <= $3
         GROUP BY collection_time
     ) AS g
-    WHERE collection_time >= $2
+    WHERE collection_time > $2
 ),";
     }
 
@@ -1747,7 +1799,7 @@ raw AS
             LAG(collection_time) OVER (ORDER BY collection_time) AS prev_t
         FROM axis
     ) AS a
-    WHERE collection_time >= $2
+    WHERE collection_time > $2
     AND   collection_time <= $3
 ),";
     }
@@ -1918,8 +1970,6 @@ ORDER BY 1";
         return await command.ExecuteScalarAsync() is not null and not DBNull;
     }
 
-    private static readonly double[] HeatmapBucketThresholds = { 0, 1, 10, 100, 1000, 10000, 100000, 1000000 };
-
     private static readonly Dictionary<HeatmapMetric, string[]> BucketLabelsMap = new()
     {
         [HeatmapMetric.Duration] = new[] { "0-1ms", "1-10ms", "10-100ms", "100ms-1s", "1-10s", "10-100s", ">100s" },
@@ -2053,31 +2103,41 @@ WITH per_query AS (
         time_bucket(INTERVAL '5 minutes', collection_time) AS time_bin,
         {metricExpr} AS metric_value,
         query_hash,
-        LEFT(query_text, 120) AS query_preview,
+        query_text,
         delta_execution_count
     FROM v_query_stats
     WHERE server_id = $1
-    AND   collection_time >= $2
+    AND   collection_time > $2
     AND   collection_time <= $3
     AND   delta_execution_count > 0
     AND   {metricExpr} IS NOT NULL{dbClause}
 )
+/* #11264: the cell's top query is picked ONCE, as one row, so its hash and its text belong together. Two ARG_MAX calls skip a row whose own
+   argument is NULL, so a top row with no hash (or no text) gave the hash of one row and the text of another. A struct argument is never NULL.
+   The text is cut to the preview width after the group by, once per cell, not per row of the window. */
 SELECT
     time_bin,
-    CASE
-        WHEN metric_value < 1 THEN 0
-        WHEN metric_value < 10 THEN 1
-        WHEN metric_value < 100 THEN 2
-        WHEN metric_value < 1000 THEN 3
-        WHEN metric_value < 10000 THEN 4
-        WHEN metric_value < 100000 THEN 5
-        ELSE 6
-    END AS bucket_index,
-    COUNT(DISTINCT COALESCE(query_hash, '')) AS query_count, /* #7881: distinct queries, not sample rows; a NULL hash is one group */
-    ARG_MAX(query_hash, delta_execution_count) AS top_query_hash,
-    ARG_MAX(query_preview, delta_execution_count) AS top_query_text
-FROM per_query
-GROUP BY time_bin, bucket_index
+    bucket_index,
+    query_count,
+    pick.query_hash AS top_query_hash,
+    LEFT(pick.query_text, 120) AS top_query_text
+FROM (
+    SELECT
+        time_bin,
+        CASE
+            WHEN metric_value < 1 THEN 0
+            WHEN metric_value < 10 THEN 1
+            WHEN metric_value < 100 THEN 2
+            WHEN metric_value < 1000 THEN 3
+            WHEN metric_value < 10000 THEN 4
+            WHEN metric_value < 100000 THEN 5
+            ELSE 6
+        END AS bucket_index,
+        COUNT(DISTINCT COALESCE(query_hash, '')) AS query_count, /* #7881: distinct queries, not sample rows; a NULL hash is one group */
+        ARG_MAX({{'query_hash': query_hash, 'query_text': query_text}}, delta_execution_count) AS pick
+    FROM per_query
+    GROUP BY time_bin, bucket_index
+) AS cells
 ORDER BY time_bin, bucket_index";
 
         command.CommandText = SwapArchiveView(command.CommandText, "query_stats", relation);
@@ -2209,6 +2269,11 @@ public class QueryTrendPoint
     /// The rates are over this, not over the whole interval, and are null when it is under 60 seconds. Null on a closed interval and
     /// on every other trend. Darling's twin is <c>QueryDurationTrendPoint.PartialCoveredSeconds</c>.</summary>
     public double? PartialCoveredSeconds { get; set; }
+
+    /// <summary>#11187: set only on a Query Store point: the stored end of its interval (naive UTC, as <see cref="CollectionTime"/> is the
+    /// start), so the span is read, not guessed from the gap to the next point. Null where the point stored no end, and on every
+    /// other trend. Darling's twin is <c>QueryDurationTrendPoint.IntervalEnd</c>.</summary>
+    public DateTime? IntervalEnd { get; set; }
 }
 
 public class QueryStatsRow

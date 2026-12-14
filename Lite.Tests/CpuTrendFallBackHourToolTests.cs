@@ -99,6 +99,27 @@ public sealed class CpuTrendFallBackHourToolTests : IClassFixture<SharedDuckDbFi
         Assert.Equal(new[] { 10, 20, 80, 40 }, points.Select(p => p.GetProperty("peak_sql_server_cpu").GetInt32()).ToArray());
     }
 
+    /// <summary>
+    /// #11487: <c>sample_time</c> is the monitored server's wall clock, so the reply says so with <c>time_basis</c> and
+    /// the stamp stays zone-less. A trailing Z would present a server-local time as an instant in UTC.
+    /// </summary>
+    [Fact]
+    public async Task TheReply_SaysSampleTimeIsServerLocal_AndTheStampCarriesNoZone()
+    {
+        await SeedServerClockAsync();
+        await SeedCpuAsync(sampleTimeLocal: new DateTime(2026, 11, 1, 0, 30, 0), sampleTimeUtc: new DateTime(2026, 11, 1, 4, 30, 0), sqlCpu: 10);
+
+        var service = new LocalDataService(_duckDb);
+        var root = JsonDocument.Parse(await McpCpuTools.GetCpuUtilization(service, _serverManager, ServerName, 4, AsOfUtc.ToString("o"), 60)).RootElement;
+        Assert.False(root.TryGetProperty("status", out _), root.GetRawText());
+
+        Assert.Equal("server_local", root.GetProperty("time_basis").GetString());
+        Assert.False(string.IsNullOrWhiteSpace(root.GetProperty("time_basis_note").GetString()));
+        var stamp = root.GetProperty("samples")[0].GetProperty("sample_time").GetString()!;
+        Assert.False(stamp.EndsWith("Z", StringComparison.Ordinal), stamp);
+        Assert.Equal("2026-11-01T00:00:00", stamp.Substring(0, 19));
+    }
+
     private async Task<DuckDBConnection> SeedConnectionAsync()
     {
         if (_seedConn is null)

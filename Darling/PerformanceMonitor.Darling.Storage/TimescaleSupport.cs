@@ -158,13 +158,21 @@ public static partial class TimescaleSupport
     private const int BackfillTimeoutSeconds = 6 * 60 * 60;
 
     /// <summary>
-    /// The tables converted to hypertables — the shared collector catalog less the entries that declare
-    /// <see cref="ICollectorSchemaInfo.StaysPlainTable"/> (the attention table, #5640: the 73rd hypertable is a
-    /// grid decision, and its rows are low volume). Pinned by test so scope can never silently widen to the
-    /// registry/config/analysis tables (see the class remarks for why those stay plain) nor silently narrow:
-    /// <c>AttentionPlainTableTests</c> lists the opt-outs.
+    /// The tables on the hypertable GRID — the shared collector catalog less the entries that declare
+    /// <see cref="ICollectorSchemaInfo.StaysPlainTable"/> (the small tables, #5640) and less the entries that declare
+    /// <see cref="ICollectorSchemaInfo.CompressionOffGrid"/> (the attention table, #8967: a hypertable with no phase slot or worker,
+    /// whose compression <see cref="EnsureAttentionEventsCompressionAsync"/> adds, #9216). Compression, the phase order and the worker sizing read this list. Pinned by test so scope can never
+    /// silently widen to the registry/config/analysis tables (see the class remarks for why those stay plain) nor silently narrow:
+    /// <c>AttentionPlainTableTests</c> lists the opt-outs and the deferrals.
     /// </summary>
     public static IReadOnlyList<ICollectorSchemaInfo> HypertableTables { get; } =
+        CollectorCatalog.All.Where(c => !c.StaysPlainTable && !c.CompressionOffGrid).ToArray();
+
+    /// <summary>
+    /// Every table <see cref="ConvertToHypertablesAsync"/> converts: <see cref="HypertableTables"/> plus the off-grid
+    /// ones (#8967), which are hypertables that have no phase slot.
+    /// </summary>
+    public static IReadOnlyList<ICollectorSchemaInfo> ConvertedTables { get; } =
         CollectorCatalog.All.Where(c => !c.StaysPlainTable).ToArray();
 
     /// <summary>
@@ -172,7 +180,10 @@ public static partial class TimescaleSupport
     /// (<see cref="HypertableTables"/>) PLUS <c>collection_log</c>, which is a hypertable (converted by the
     /// V23 migration) but lives OUTSIDE the catalog. Worker sizing derives from THIS so it is not under-sized
     /// by one background-worker slot for collection_log's compression policy. The <c>+ 1</c> must move if
-    /// another non-catalog table is ever converted (pinned by test).
+    /// another non-catalog table is ever converted (pinned by test). An off-grid table (#8967, the attention table) is
+    /// a hypertable too and its policy job (#9216) is not counted here: the worker headroom
+    /// (<c>DarlingManagedPostgres.WorkerSlotHeadroom</c>) covers the one job, and counting it would move the compression band and the
+    /// managed configuration every store was sized with.
     /// </summary>
     public static int HypertableCount => HypertableTables.Count + 1;
 
@@ -314,7 +325,9 @@ public static partial class TimescaleSupport
     /// <summary>The raw-name compression-enable overload — the collection_log path (see
     /// <see cref="CreateHypertableSql(string, string)"/>).</summary>
     public static string EnableCompressionSql(string table)
-        => $"ALTER TABLE {table} SET (timescaledb.compress, timescaledb.compress_segmentby = '{CompressionSegmentByFor(table)}')";
+        => CompressionOrderByFor(table) is { } orderBy
+            ? $"ALTER TABLE {table} SET (timescaledb.compress, timescaledb.compress_segmentby = '{CompressionSegmentByFor(table)}', timescaledb.compress_orderby = '{orderBy}')"
+            : $"ALTER TABLE {table} SET (timescaledb.compress, timescaledb.compress_segmentby = '{CompressionSegmentByFor(table)}')";
 
     /// <summary>
     /// The segmentby column every collector hypertable compresses on. Promoted to a constant by #3817 so the
@@ -351,10 +364,88 @@ public static partial class TimescaleSupport
     /// </summary>
     public const string PerfmonStatsSegmentBy = CompressionSegmentByColumn + ", counter_name";
 
+    /// <summary>The collector table the Client Timeouts (attention) collector writes (the bare name, as
+    /// <c>hypertable_name</c> spells it).</summary>
+    public const string AttentionEventsTable = "attention_events";
+
+    /// <summary>
+    /// attention_events's segmentby (#9216): by event kind as well as by server. Every read of it asks for one server, a
+    /// time range and ONE <c>event_kind</c> by equality: the per-run counter rows (a few per minute, the 7-day baseline and
+    /// the window counts) or the sampled ring-buffer events (the bulk, with their statement text, for the top lists). With
+    /// <c>server_id</c> alone the 7-day baseline decompressed the sampled events of the whole range to keep the counter rows.
+    /// Spelled with ", " for the reason <see cref="CollectionLogSegmentBy"/> gives. The orderby is not set, so it stays what
+    /// the table already had (<c>collection_time DESC</c>).
+    /// </summary>
+    public const string AttentionEventsSegmentBy = CompressionSegmentByColumn + ", event_kind";
+
+    /// <summary>The collector table the file I/O collector writes (the bare name, as <c>hypertable_name</c> spells it).</summary>
+    public const string FileIoStatsTable = "file_io_stats";
+
+    /// <summary>
+    /// file_io_stats's segmentby (#11222): by database as well as by server. get_file_io_trend asks for one server, a window and,
+    /// usually, a handful of named databases. With <c>server_id</c> alone every compressed batch of the server's window was read and
+    /// decompressed to keep one database's rows (the database filter was a vectorized filter after decompression), so a one-database
+    /// read of 168 hours read as many blocks as an all-databases read. Spelled with ", " for the reason
+    /// <see cref="CollectionLogSegmentBy"/> gives. The orderby is not set, so it stays what the table already had (<c>collection_time DESC</c>).
+    /// </summary>
+    public const string FileIoStatsSegmentBy = CompressionSegmentByColumn + ", database_name";
+
+    /// <summary>
+    /// How many chunks one run of the attention_events compression policy may compress (#9267): the policy config key
+    /// <c>maxchunks_to_compress</c>. A store that already holds weeks of attention events, when the policy is first added,
+    /// would otherwise compress the whole backlog in the first run, and store writes ran several times slower for the minutes
+    /// that took. With the cap the backlog goes over several hourly runs, each short; the chunks past the cap are still
+    /// eligible and the next run takes the next ones. A store with no backlog compresses one daily chunk a day, far under
+    /// the cap, so it sees no change in what gets compressed.
+    /// </summary>
+    public const int AttentionEventsCompressionChunkCap = 3;
+
+    /// <summary>
+    /// How long after it is added the attention_events policy first runs (#9267): one hour. Without an <c>initial_start</c>
+    /// TimescaleDB starts a new policy at once, which on the upgrade that adds it is the service's restart warm-up. One hour
+    /// also puts the first run after the next hourly convergence pass, which sets the cap if the pass that added the policy
+    /// could not. <c>initial_start</c> also puts the job on a fixed schedule (measured on 2.32.1: <c>fixed_schedule</c> turns
+    /// true and <c>next_start</c> is the given instant), so later runs start on the same minute each hour. Taking the job off
+    /// the fixed schedule again would reset <c>next_start</c> to the past and run it at once, which is what this delay avoids.
+    /// The job does one daily chunk a day once the backlog is gone, so its minute does not need a slot on the compression grid.
+    /// </summary>
+    public static readonly TimeSpan AttentionEventsCompressionFirstRunDelay = TimeSpan.FromHours(1);
+
+    /// <summary>The collector table the Query Stats collector writes (the bare name, as <c>hypertable_name</c> spells it).</summary>
+    public const string QueryStatsTable = "query_stats";
+
+    /// <summary>
+    /// query_stats's compression orderby (#11404): by statement hash first, then newest first. The plan-risk spills read (and every other
+    /// read that names <c>query_hash</c>) filters a compressed window by hash, and with the default <c>collection_time DESC</c> order each
+    /// batch spans the whole hash range, so the read decompresses every batch of the window. Sorted by hash within each server's rows, a
+    /// batch carries a narrow hash range, and the auto-created min/max sparse index on <c>query_hash</c> lets the read skip the batches
+    /// outside it; measured in a lab, this order cut the cold read's block reads by 82 percent with the same rows. The sparse
+    /// index is left to TimescaleDB: a bloom filter on an orderby column is refused. The segmentby stays <c>server_id</c>.
+    /// Spelled as <see cref="CompressionEnabledStateSql"/> spells the hypertable's orderby (<see cref="CompressionOrderByFor"/>).
+    /// </summary>
+    public const string QueryStatsOrderBy = "query_hash, collection_time DESC";
+
+    /// <summary>
+    /// The orderby the enable statement sets for <paramref name="table"/> and the convergence read compares against, or <c>null</c> for a
+    /// table that wants TimescaleDB's default (the partition column descending), which is every table but query_stats (#11404). A table
+    /// with <c>null</c> keeps the statement and the comparison it always had. The value is spelled the way
+    /// <see cref="CompressionEnabledStateSql"/> reads the hypertable's setting back from
+    /// <c>timescaledb_information.compression_settings</c>: the columns in <c>orderby_column_index</c> order joined with ", ", each followed
+    /// by <c> DESC</c> when <c>orderby_asc</c> is false, and by <c> NULLS FIRST</c> or <c> NULLS LAST</c> only when <c>orderby_nullsfirst</c>
+    /// differs from TimescaleDB's default for that direction (NULLS LAST ascending, NULLS FIRST descending). A bare or schema-qualified name
+    /// matches by its last part, as <see cref="CompressionSegmentByFor"/> does.
+    /// </summary>
+    public static string? CompressionOrderByFor(string table)
+    {
+        var bare = table.AsSpan(table.LastIndexOf('.') + 1);
+        return bare.Equals(QueryStatsTable, StringComparison.Ordinal) ? QueryStatsOrderBy : null;
+    }
+
     /// <summary>
     /// The segmentby the enable statement sets for <paramref name="table"/> and the convergence read compares
     /// against: <see cref="CollectionLogSegmentBy"/> for collection_log, <see cref="PerfmonStatsSegmentBy"/> for
-    /// perfmon_stats (#5574), <see cref="CompressionSegmentByColumn"/> for every other table. Keyed by the bare
+    /// perfmon_stats (#5574), <see cref="AttentionEventsSegmentBy"/> for attention_events (#9216), <see cref="FileIoStatsSegmentBy"/> for file_io_stats (#11222),
+    /// <see cref="CompressionSegmentByColumn"/> for every other table. Keyed by the bare
     /// name, which is how <see cref="CollectionLogTable"/>, <see cref="PerfmonStatsTable"/> and the read's
     /// <c>hypertable_name</c> spell it; a schema-qualified name (<c>collect.collection_log</c>) is matched by
     /// its last part, so a statement built from that spelling sets the value the read compares against. One lookup
@@ -366,6 +457,24 @@ public static partial class TimescaleSupport
         if (bare.Equals(CollectionLogTable, StringComparison.Ordinal))
         {
             return CollectionLogSegmentBy;
+        }
+
+        foreach (var objectUsageTable in ObjectUsageChain.PerSnapshotTables)
+        {
+            if (bare.Equals(objectUsageTable, StringComparison.Ordinal))
+            {
+                return ObjectUsageChain.CompressionSegmentBy;
+            }
+        }
+
+        if (bare.Equals(AttentionEventsTable, StringComparison.Ordinal))
+        {
+            return AttentionEventsSegmentBy;
+        }
+
+        if (bare.Equals(FileIoStatsTable, StringComparison.Ordinal))
+        {
+            return FileIoStatsSegmentBy;
         }
 
         return bare.Equals(PerfmonStatsTable, StringComparison.Ordinal) ? PerfmonStatsSegmentBy : CompressionSegmentByColumn;
@@ -594,6 +703,31 @@ public static partial class TimescaleSupport
     /// TimescaleDB store, a plain view over the same select elsewhere. OFF the hourly phase grid: see <see cref="OffGridAggregates"/>.</summary>
     public const string WaitStatsDailyView = "wait_stats_daily";
 
+    /// <summary>The hourly wait totals rollup (#8824): per server, per UTC hour, per stored wait type, the summed positive
+    /// <c>delta_wait_time_ms</c>. Read by <c>DailySummarySql</c>'s <c>wait_per_spelling</c> part for the hours of a day that
+    /// <see cref="WaitStatsDailyView"/> does not hold yet (the open day, and the day or two the daily refresh has not reached), so the
+    /// first visit of the day no longer sums those hours from raw <c>wait_stats</c>. Holds only the days that read needs
+    /// (<see cref="WaitStatsHourlyRetentionInterval"/>); the daily rollup holds the long history. A continuous aggregate (materialized
+    /// only) on a TimescaleDB store, a plain view over the same select elsewhere. OFF the hourly phase grid: see
+    /// <see cref="OffGridAggregates"/>.</summary>
+    public const string WaitStatsHourlyView = "wait_stats_hourly";
+
+    /// <summary>How long <see cref="WaitStatsHourlyView"/> keeps its buckets (#8824): one day past the four days of refresh window
+    /// (<see cref="DailyRefreshStartOffset"/>), so a retention drop never outruns a refresh. The daily rollup holds everything older.</summary>
+    public const string WaitStatsHourlyRetentionInterval = "5 days";
+
+    /// <summary>How long the hourly CPU rollups (<see cref="CpuHourlyRollup.SqlServerView"/>, <see cref="CpuHourlyRollup.PostgresView"/>)
+    /// keep their buckets (#10530): <see cref="CpuHourlyRollup.RetentionInterval"/>, named here so the retention summary line reads it
+    /// beside every other horizon the sweep applies.</summary>
+    public const string CpuHourlyRollupRetentionInterval = CpuHourlyRollup.RetentionInterval;
+
+    /// <summary>How long the grant-only hourly rollup (<see cref="GrantHourlyRollup.View"/>) keeps its buckets (#11213): <see cref="GrantHourlyRollup.RetentionInterval"/>, named here so the retention summary line reads it
+    /// beside every other horizon the sweep applies.</summary>
+    public const string GrantHourlyRollupRetentionInterval = GrantHourlyRollup.RetentionInterval;
+
+    /// <summary>How long the pick hourly rollup (<see cref="PickHourlyRollup.View"/>) keeps its buckets (#11213): <see cref="PickHourlyRollup.RetentionInterval"/>.</summary>
+    public const string PickHourlyRollupRetentionInterval = PickHourlyRollup.RetentionInterval;
+
     /// <summary>The oldest run per server per UTC day of collection (#8549): <c>min(run_datetime)</c> of <c>job_history</c> by
     /// <c>time_bucket('1 day', collection_time)</c>. Read by the Job History time range picker's "Data starts" note for every day it
     /// holds, so the note no longer sorts every compressed chunk to find each server's first run. A continuous aggregate (materialized
@@ -820,7 +954,7 @@ GROUP BY server_id, date_trunc('day', collection_time), wait_type";
 
     /// <summary><see cref="WaitStatsDailyView"/>'s refresh policy (#8549): the daily tier's four days of window, and the HOURLY tier's
     /// <see cref="HourlyRefreshScheduleInterval"/> as BOTH <c>schedule_interval</c> and <c>end_offset</c>, never the end offset alone
-    /// (<see cref="ScheduleIntervalDoublesAsEndOffset"/>: every refresh policy here passes one value for both). A day is materialized
+    /// (<see cref="ScheduleIntervalDoublesAsEndOffset"/>: every refresh policy here passes one value for both, except the query_stats io hourly's and its sample-count child's own end offset). A day is materialized
     /// once it is a whole day inside <c>[now - 4 days, now - 1 hour]</c>, so yesterday lands at the first run after 01:00 UTC. With the
     /// daily tier's own one-day end offset a refresh over that window wrote the day before yesterday and left yesterday raw for the
     /// whole of the next day. Four days minus one hour is still more than the two buckets TimescaleDB requires. The open day is never
@@ -834,6 +968,52 @@ GROUP BY server_id, date_trunc('day', collection_time), wait_type";
             HourlyRefreshScheduleInterval,
             phaseMinutes: null,
             bucketsPerBatch: DailyRefreshBucketsPerBatch);
+
+    /// <summary>The hourly wait totals rollup (#8824), <see cref="WaitStatsHourlyView"/>. <see cref="CreateWaitStatsDailySql"/> at hour
+    /// grain: key (server_id, bucket, wait_type), the stored spelling kept, the same <c>delta_wait_time_ms &gt; 0</c> filter and sum, over
+    /// a <c>time_bucket('1 hour')</c> that is the same hour <c>date_trunc('hour', collection_time)</c> gives on the naive-UTC column.
+    /// <c>materialized_only = true</c>: the read takes an hour from the rollup when it holds it and from raw for every other hour, so a
+    /// real-time branch would only add a second read of the newest hours. Created <c>WITH NO DATA</c>: the refresh policy comes from
+    /// the ensure sweep.</summary>
+    public const string CreateWaitStatsHourlySql = @"CREATE MATERIALIZED VIEW IF NOT EXISTS collect.wait_stats_hourly
+WITH (timescaledb.continuous, timescaledb.materialized_only = true) AS
+SELECT
+    server_id,
+    time_bucket('1 hour', collection_time) AS bucket,
+    wait_type,
+    sum(delta_wait_time_ms) AS delta_wait_time_ms
+FROM collect.wait_stats
+WHERE delta_wait_time_ms > 0
+GROUP BY server_id, bucket, wait_type
+WITH NO DATA";
+
+    /// <summary>The plain view <see cref="WaitStatsHourlyView"/> is on a store whose <c>wait_stats</c> is not a hypertable (no
+    /// TimescaleDB, or a fresh store before its conversion): the same select with <c>date_trunc('hour')</c> for <c>time_bucket</c>. The
+    /// ensure sweep drops it for the aggregate once the table is a hypertable. It holds every hour, which reads the same rows the raw
+    /// statement would.</summary>
+    public const string CreateWaitStatsHourlyFallbackViewSql = @"CREATE OR REPLACE VIEW collect.wait_stats_hourly AS
+SELECT
+    server_id,
+    date_trunc('hour', collection_time) AS bucket,
+    wait_type,
+    sum(delta_wait_time_ms) AS delta_wait_time_ms
+FROM collect.wait_stats
+WHERE delta_wait_time_ms > 0
+GROUP BY server_id, date_trunc('hour', collection_time), wait_type";
+
+    /// <summary><see cref="WaitStatsHourlyView"/>'s refresh policy (#8824): <see cref="WaitStatsDailyView"/>'s schedule and end offset
+    /// exactly (the hourly interval as BOTH <c>schedule_interval</c> and <c>end_offset</c>, see
+    /// <see cref="ScheduleIntervalDoublesAsEndOffset"/>), over <see cref="DailyRefreshStartOffset"/> of window: the open day plus the days
+    /// the daily refresh can lag. An hour is materialized once it is whole and an hour old, and a row that arrives for an already
+    /// materialized hour invalidates its bucket so the next run re-sums it. One run re-sums at most the hours whose raw rows changed,
+    /// so there is nothing to batch.</summary>
+    public static string AddWaitStatsHourlyRefreshPolicySql()
+        => AddContinuousAggregatePolicySql(
+            WaitStatsHourlyView,
+            DailyRefreshStartOffset,
+            HourlyRefreshScheduleInterval,
+            HourlyRefreshScheduleInterval,
+            phaseMinutes: null);
 
     /// <summary>The oldest-run rollup (#8549), <see cref="JobHistoryOldestDailyView"/>. Key (server_id, bucket); the one value is the
     /// smallest <c>run_datetime</c> (the server's wall clock as stored, NULLs ignored as the note's ordered read puts them last) among
@@ -1247,6 +1427,13 @@ SELECT
 
             var windowEnd = DateTime.SpecifyKind(utcNow.Date, DateTimeKind.Unspecified);
             if (needFrom is null || needFrom >= windowEnd || (coverageOldest is not null && coverageOldest <= needFrom))
+            {
+                return false;
+            }
+
+            /* #10634: the first slice's refresh creates the materialization's first chunks, at TimescaleDB's default width when the ensure
+               sweep's width step failed for this view. A width that cannot be set skips the backfill this start. */
+            if (!await TryEnsureOffGridWidthBeforeFirstWriteAsync(connection, logger, view, "the startup backfill", "the next start retries", cancellationToken))
             {
                 return false;
             }
@@ -2363,6 +2550,23 @@ AND   EXISTS (SELECT 1 FROM unnest($1::integer[]) AS id WHERE a.backend_type LIK
             /* A Broken connection must be closed before it can open again; closing a Closed one is a no-op. */
             await connection.CloseAsync();
             await connection.OpenAsync(cancellationToken);
+
+            /* #11529: the reopen starts from the pool's name, so a connection that was named when it was leased is named again, or the
+               rest of the pass shows in pg_stat_activity under the service's default name. A failed naming is a failed reopen: the
+               connection is closed again so the caller's next check reopens and names it, instead of carrying on unnamed. */
+            if (StoreSessionNames.NameOf(connection) is { } applicationName)
+            {
+                try
+                {
+                    await StoreSessionNames.NameAsync(connection, applicationName, cancellationToken);
+                }
+                catch
+                {
+                    await connection.CloseAsync();
+                    throw;
+                }
+            }
+
             return true;
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
@@ -2510,8 +2714,7 @@ AND   EXISTS (SELECT 1 FROM unnest($1::integer[]) AS id WHERE a.backend_type LIK
         DateTime? successorOldest = null;
         if (legacyIsContinuousAggregate && legacyHoldsRows)
         {
-            using var probe = new NpgsqlCommand(BaselineCoverageOldestSql(successor), connection) { CommandTimeout = SetupTimeoutSeconds };
-            successorOldest = await probe.ExecuteScalarAsync(cancellationToken) is DateTime oldest ? oldest : null;
+            successorOldest = await ReadBaselineCoverageOldestAsync(connection, successor, cancellationToken);
         }
 
         var decision = SupersededBaselineRelationDropsAt(legacyIsContinuousAggregate, legacyHoldsRows, successorOldest, utcNow)
@@ -2529,9 +2732,44 @@ AND   EXISTS (SELECT 1 FROM unnest($1::integer[]) AS id WHERE a.backend_type LIK
 
     /// <summary>How far back a baseline relation reaches — its oldest hourly bucket, or NULL when it holds
     /// nothing. On a continuous aggregate with real-time aggregation this is the materialized floor when the
-    /// materialization is non-empty, which is the coverage question the superseded pass asks.</summary>
-    public static string BaselineCoverageOldestSql(string view)
-        => $"SELECT min(bucket) FROM collect.{view}";
+    /// materialization is non-empty, which is the coverage question the superseded pass asks.
+    ///
+    /// <para>#11494: with <paramref name="batchMetadata"/> (<see cref="BatchMetadataCatalogSql"/>) the value is read through
+    /// <see cref="OldestRowSql"/>'s walk, which takes the oldest materialized bucket one chunk at a time without aggregating
+    /// the raw tail the view adds or decompressing a chunk whose compression order does not lead with <c>bucket</c>. The
+    /// walk's value is the plain <c>min</c> through the view in every shape, and when the walk finds no row below the
+    /// aggregate's watermark (an empty materialization) the plain <c>min</c> through the view answers. Without
+    /// <paramref name="batchMetadata"/> it is that plain <c>min</c>.</para></summary>
+    public static string BaselineCoverageOldestSql(string view, bool batchMetadata)
+        => batchMetadata
+            ? $"SELECT {OldestRowSql(view, "bucket", string.Empty, batchMetadata: true)}"
+            : $"SELECT min(bucket) FROM collect.{view}";
+
+    /// <summary>Does this store's catalog carry what <see cref="OldestRowSql"/>'s walk reads (<see cref="BatchMetadataCatalogSql"/>)?
+    /// False on a store without the extension, where the catalog tables do not resolve.</summary>
+    internal static async Task<bool> BatchMetadataAvailableAsync(NpgsqlConnection connection, CancellationToken cancellationToken)
+    {
+        using var catalog = new NpgsqlCommand(BatchMetadataCatalogSql, connection) { CommandTimeout = SetupTimeoutSeconds };
+        return await catalog.ExecuteScalarAsync(cancellationToken) is true;
+    }
+
+    /// <summary>
+    /// #11494: the oldest bucket <see cref="BaselineCoverageOldestSql"/> reads for <paramref name="view"/>, null when the relation
+    /// holds nothing. Every superseded-rollup check reads its oldest bucket here, so a rollup's coverage is never a plain
+    /// <c>min(bucket)</c> through its view on a store whose catalog the walk can read.
+    /// </summary>
+    public static async Task<DateTime?> ReadBaselineCoverageOldestAsync(
+        NpgsqlConnection connection, string view, CancellationToken cancellationToken = default)
+    {
+        if (connection is null)
+        {
+            throw new ArgumentNullException(nameof(connection));
+        }
+
+        var batchMetadata = await BatchMetadataAvailableAsync(connection, cancellationToken);
+        using var probe = new NpgsqlCommand(BaselineCoverageOldestSql(view, batchMetadata), connection) { CommandTimeout = SetupTimeoutSeconds };
+        return await probe.ExecuteScalarAsync(cancellationToken) is DateTime oldest ? oldest : null;
+    }
 
     /// <summary>Does this baseline relation hold any rows through its own view (#4289)? Read through the VIEW
     /// rather than the materialization hypertable, so on a legacy aggregate's <c>timescaledb.materialized_only =
@@ -2549,6 +2787,9 @@ AND   EXISTS (SELECT 1 FROM unnest($1::integer[]) AS id WHERE a.backend_type LIK
         PerfmonIntervalBaselineView => "perfmon_stats",
         WaitStatsCadenceBaselineView => "wait_stats",
         WaitStatsDailyView => "wait_stats",
+        WaitStatsHourlyView => "wait_stats",
+        CpuHourlyRollup.SqlServerView => "cpu_utilization_stats",
+        CpuHourlyRollup.PostgresView => "pg_cpu_utilization",
         JobHistoryOldestDailyView => "job_history",
         WaitStatsIntervalBaselineView => "wait_stats",
         /* The superseded pair reads the same raw tables; named so the retirement fixture and any coverage probe
@@ -2607,9 +2848,10 @@ AND   EXISTS (SELECT 1 FROM unnest($1::integer[]) AS id WHERE a.backend_type LIK
            procedure_stats_hourly, query_stats_db_hourly — into FrozenRollupAggregates, off the phase grid and
            the compression band for good (see that list, and SupersededHourlyRollups for the coverage/stitch
            story the legacy trio still plays). Six again, exactly as before Q12 added the successors, because
-           the successors REPLACE the legacy trio's grid membership rather than merely joining it now. */
-        (CreateQueryStatsIntervalHourlySql,       QueryStatsIntervalHourlyView),
-        (CreateProcedureStatsIntervalHourlySql,   ProcedureStatsIntervalHourlyView),
+           the successors REPLACE the legacy trio's grid membership rather than merely joining it now. The query and
+           procedure successors are frozen in their turn (#10226): their io hourlies below hold the same rows plus
+           the I/O sums, so they moved to FrozenRollupAggregates and only the db-grain successor, which has no io
+           sibling, stays here. */
         (CreateQueryStatsDbIntervalHourlySql,     QueryStatsDbIntervalHourlyView),
         /* The two hourly rollups that CARRY LOGICAL READS (#5329), appended after the interval pair they copy.
            The query one groups by statement (query_hash, sql_handle), so it is an UNBOUNDED-cardinality refresh
@@ -2729,10 +2971,18 @@ AND   EXISTS (SELECT 1 FROM unnest($1::integer[]) AS id WHERE a.backend_type LIK
     private static string RequireSuccessorOf(string legacyHourly)
         => SuccessorOf(legacyHourly) ?? throw new InvalidOperationException($"{legacyHourly} has no successor in {nameof(SupersededHourlyRollups)}.");
 
-    /// <summary>The legacy hourly that <paramref name="successor"/> supersedes, or <c>null</c> when
-    /// <paramref name="successor"/> is not a member of <see cref="SupersededHourlyRollups"/>.  Used by
-    /// <see cref="RetentionArmSafetySql"/> to generate stitched coverage SQL for frozen-legacy + successor
-    /// pairs — see that member's doc for the full rationale (#3653 high-fix, Option 4).</summary>
+    /// <summary>The frozen hourly that <paramref name="successor"/> supersedes, or <c>null</c> when
+    /// <paramref name="successor"/> is not a successor in <see cref="SupersededHourlyRollups"/> or an io hourly in
+    /// <see cref="IoSupersededHourlyRollups"/>. Used by <see cref="RetentionArmSafetySql"/> to generate stitched
+    /// coverage SQL for frozen-legacy + successor pairs — see that member's doc for the full rationale (#3653
+    /// high-fix, Option 4) — and by the repair walk to fill a successor contiguously downward to raw's floor.
+    /// <para>#10226: each io hourly stands for its frozen interval hourly (query io hourly for the query interval
+    /// hourly, procedure io hourly for the procedure interval hourly), exactly as each interval hourly stands for its
+    /// frozen legacy hourly. On an upgraded store whose io hourly starts after raw's oldest row, raw is covered where
+    /// the frozen interval hourly or the io hourly holds it, with the seam between them probed; a plain
+    /// <c>min(bucket)</c> slot on the io hourly alone would hold raw there with nothing to release it. Once the frozen
+    /// interval hourly's own retention drops its chunks, its floor and ceiling read NULL and the slot is the io
+    /// hourly's own floor.</para></summary>
     private static string? LegacyOf(string successor)
     {
         foreach (var (legacy, s, _) in SupersededHourlyRollups)
@@ -2743,14 +2993,25 @@ AND   EXISTS (SELECT 1 FROM unnest($1::integer[]) AS id WHERE a.backend_type LIK
             }
         }
 
+        foreach (var (interval, io) in IoSupersededHourlyRollups)
+        {
+            if (string.Equals(io, successor, StringComparison.Ordinal))
+            {
+                return interval;
+            }
+        }
+
         return null;
     }
 
     /// <summary>The interval-honest successor DAILY that covers <paramref name="successorHourly"/> once the
     /// hourly-tier read routes past its own horizon (#3653, A6/LB's three successor dailies) — the coverage
     /// relation <see cref="RetentionPolicies"/> arms a successor hourly's own drop_chunks against, in place of
-    /// the LEGACY daily <see cref="SupersededHourlyRollups"/> already froze off the refresh grid. <c>null</c> for
-    /// anything that is not a <c>SuccessorHourly</c> in <see cref="SupersededDailyRollups"/>.</summary>
+    /// the LEGACY daily <see cref="SupersededHourlyRollups"/> already froze off the refresh grid. #10226: an io
+    /// hourly (<see cref="IoSupersededHourlyRollups"/>) is stitched to its frozen interval hourly the same way, so
+    /// its successor daily is the io daily built from it (<see cref="IoSupersededDailyRollups"/>), which its own
+    /// retention is armed against and which the seam repair chains after it fills the io hourly. <c>null</c> for
+    /// anything else.</summary>
     public static string? SuccessorDailyOf(string successorHourly)
     {
         foreach (var (_, successorDaily, hourly) in SupersededDailyRollups)
@@ -2758,6 +3019,15 @@ AND   EXISTS (SELECT 1 FROM unnest($1::integer[]) AS id WHERE a.backend_type LIK
             if (string.Equals(hourly, successorHourly, StringComparison.Ordinal))
             {
                 return successorDaily;
+            }
+        }
+
+        foreach (var (interval, io) in IoSupersededHourlyRollups)
+        {
+            if (string.Equals(io, successorHourly, StringComparison.Ordinal))
+            {
+                var intervalDaily = SuccessorDailyOf(interval);
+                return intervalDaily is null ? null : IoDailyOf(intervalDaily);
             }
         }
 
@@ -2769,6 +3039,81 @@ AND   EXISTS (SELECT 1 FROM unnest($1::integer[]) AS id WHERE a.backend_type LIK
     /// rather than silently naming a policy's coverage <c>null</c>.</summary>
     private static string RequireSuccessorDailyOf(string successorHourly)
         => SuccessorDailyOf(successorHourly) ?? throw new InvalidOperationException($"{successorHourly} has no successor daily in {nameof(SupersededDailyRollups)}.");
+
+    /// <summary>
+    /// The interval-honest hourlies whose READ can move to the io hourly sibling (#10226): <see cref="CreateQueryStatsIoHourlySql"/> and
+    /// <see cref="CreateProcedureStatsIoHourlySql"/> repeat every column of <see cref="CreateQueryStatsIntervalHourlySql"/> and
+    /// <see cref="CreateProcedureStatsIntervalHourlySql"/> (same dimensions, same <c>WHERE</c>, same names) and add the three I/O sums, so a
+    /// reader that selects interval columns reads the io relation by changing the relation name only. The two views are separate
+    /// materializations of the same raw groups, which is why a store pays for both refreshes until every reader and the daily tier follow.
+    /// A reader asks <see cref="RollupCoverage.IoHourlyFor"/>, which answers the io relation only where it holds as much of the window as
+    /// the interval view does (<see cref="PrefersSuccessor"/>) and the interval view everywhere else.
+    /// </summary>
+    public static readonly (string IntervalHourly, string IoHourly)[] IoSupersededHourlyRollups =
+    {
+        (QueryStatsIntervalHourlyView,     QueryStatsIoHourlyView),
+        (ProcedureStatsIntervalHourlyView, ProcedureStatsIoHourlyView),
+    };
+
+    /// <summary>
+    /// #10226: each interval daily and the io daily built from the io hourly that stands for its interval hourly. The io daily repeats every column of
+    /// the interval daily and adds the three I/O sums, so a daily reader moves by changing the relation name only.
+    /// <see cref="RollupCoverage.IoDailyFor"/> answers the io daily where it reaches as far back into the window as the interval daily does.
+    /// </summary>
+    public static readonly (string IntervalDaily, string IoDaily)[] IoSupersededDailyRollups =
+    {
+        (QueryStatsIntervalDailyView,     QueryStatsIoDailyView),
+        (ProcedureStatsIntervalDailyView, ProcedureStatsIoDailyView),
+    };
+
+    /// <summary>The io daily of <paramref name="intervalDaily"/> (<see cref="IoSupersededDailyRollups"/>), or <c>null</c> for any other relation.</summary>
+    public static string? IoDailyOf(string intervalDaily)
+    {
+        foreach (var (interval, io) in IoSupersededDailyRollups)
+        {
+            if (string.Equals(interval, intervalDaily, StringComparison.Ordinal))
+            {
+                return io;
+            }
+        }
+
+        return null;
+    }
+
+    /// <summary>The io hourly sibling of <paramref name="intervalHourly"/> (<see cref="IoSupersededHourlyRollups"/>), or <c>null</c> for any
+    /// other relation.</summary>
+    public static string? IoSuccessorOf(string intervalHourly)
+    {
+        foreach (var (interval, io) in IoSupersededHourlyRollups)
+        {
+            if (string.Equals(interval, intervalHourly, StringComparison.Ordinal))
+            {
+                return io;
+            }
+        }
+
+        return null;
+    }
+
+    /// <summary>
+    /// The interval-honest hourly that <paramref name="relation"/> stands for (#10226): <paramref name="relation"/> itself when it is the interval hourly of
+    /// a pair in <see cref="IoSupersededHourlyRollups"/>, that pair's interval hourly when <paramref name="relation"/> is its io hourly, and <c>null</c> for
+    /// any other relation. A reader that decides by relation name which family a rollup belongs to (the interval daily it counts closed days from, the
+    /// floor and ceiling it reads, the relation a notice names) asks this instead of comparing the name with the interval view's, so the io hourly gets the
+    /// answer the interval hourly gets when it serves in its place.
+    /// </summary>
+    public static string? IntervalHourlyOf(string relation)
+    {
+        foreach (var (interval, io) in IoSupersededHourlyRollups)
+        {
+            if (string.Equals(interval, relation, StringComparison.Ordinal) || string.Equals(io, relation, StringComparison.Ordinal))
+            {
+                return interval;
+            }
+        }
+
+        return null;
+    }
 
     /// <summary>
     /// THE SUPPLY RULE (#3653), pure so the tests can walk it, and shared: <c>PgBaselineProvider</c> applies it
@@ -2829,8 +3174,9 @@ AND   EXISTS (SELECT 1 FROM unnest($1::integer[]) AS id WHERE a.backend_type LIK
     /// refresh, or at once after a <c>--backfill-rollups</c> that reached raw's oldest row on a store whose raw
     /// is deep enough).
     ///
-    /// <para>An instrument, not a mechanism: it changes nothing. The two <c>min(bucket)</c> reads per pair are the
-    /// same expression the coverage cycle's cold measure (<see cref="RollupColdFloorSql"/>) runs, once each here. Failure-isolated per
+    /// <para>An instrument, not a mechanism: it changes nothing. The two oldest-bucket reads per pair
+    /// (<see cref="ReadBaselineCoverageOldestAsync"/>) read the value the coverage cycle's cold measure
+    /// (<see cref="RollupColdFloorSql"/>) reads as <c>min(bucket)</c>, once each here. Failure-isolated per
     /// pair and never fatal — a store without the extension or with an aggregate whose setup failed logs the
     /// miss at Debug and moves on. Runs AFTER <see cref="EnsureContinuousAggregatesAsync"/> so both relations
     /// exist on the start that creates the successors. <paramref name="utcNow"/> is the service clock, bound as
@@ -2849,17 +3195,8 @@ AND   EXISTS (SELECT 1 FROM unnest($1::integer[]) AS id WHERE a.backend_type LIK
         {
             try
             {
-                DateTime? legacyOldest;
-                using (var probe = new NpgsqlCommand(BaselineCoverageOldestSql(legacy), connection) { CommandTimeout = SetupTimeoutSeconds })
-                {
-                    legacyOldest = await probe.ExecuteScalarAsync(cancellationToken) is DateTime oldest ? oldest : null;
-                }
-
-                DateTime? successorOldest;
-                using (var probe = new NpgsqlCommand(BaselineCoverageOldestSql(successor), connection) { CommandTimeout = SetupTimeoutSeconds })
-                {
-                    successorOldest = await probe.ExecuteScalarAsync(cancellationToken) is DateTime oldest ? oldest : null;
-                }
+                var legacyOldest = await ReadBaselineCoverageOldestAsync(connection, legacy, cancellationToken);
+                var successorOldest = await ReadBaselineCoverageOldestAsync(connection, successor, cancellationToken);
 
                 var horizon = utcNow - HourlyRetentionSpan;
                 logger?.LogInformation(
@@ -2949,9 +3286,11 @@ AND   EXISTS (SELECT 1 FROM unnest($1::integer[]) AS id WHERE a.backend_type LIK
            successors above (which must therefore precede these three) rather than from the legacy trio.
            SupersededDailyRollups names the legacy each one replaced on this list. Compression-registered like
            any other member here now that LC has removed the deferral that used to hold them back (see
-           SupersededDailyRollups). */
-        (CreateQueryStatsIntervalDailySql,        QueryStatsIntervalDailyView),
-        (CreateProcedureStatsIntervalDailySql,     ProcedureStatsIntervalDailyView),
+           SupersededDailyRollups). The query and procedure successor dailies are frozen with their hourlies
+           (#10226, FrozenRollupAggregates). The io dailies take their two places here, built from the io hourlies
+           above, so they hold the band hours and the daily-tier policy the interval dailies held. */
+        (CreateQueryStatsIoDailySql,               QueryStatsIoDailyView),
+        (CreateProcedureStatsIoDailySql,           ProcedureStatsIoDailyView),
         (CreateQueryStatsDbIntervalDailySql,       QueryStatsDbIntervalDailyView),
     };
 
@@ -2996,9 +3335,18 @@ AND   EXISTS (SELECT 1 FROM unnest($1::integer[]) AS id WHERE a.backend_type LIK
         (CreateQueryStatsDailySql,      QueryStatsDailyView),
         (CreateProcedureStatsDailySql,  ProcedureStatsDailyView),
         (CreateQueryStatsDbDailySql,    QueryStatsDbDailyView),
+        /* #10226: the query and procedure interval hourlies, their hourly sample-count children and their interval dailies. The io hourlies
+           (IoSupersededHourlyRollups) hold the same rows plus the I/O sums, their own sample-count children (IoHourlySampleCounts) serve the hour
+           ledger guard, and the io dailies serve the daily tier, so these six get no refresh policy. Each parent precedes what is built from it. */
+        (CreateQueryStatsIntervalHourlySql,               QueryStatsIntervalHourlyView),
+        (CreateProcedureStatsIntervalHourlySql,           ProcedureStatsIntervalHourlyView),
+        (IntervalHourlySampleCounts.CreateQueryStatsSql,     IntervalHourlySampleCounts.QueryStatsView),
+        (IntervalHourlySampleCounts.CreateProcedureStatsSql, IntervalHourlySampleCounts.ProcedureStatsView),
+        (CreateQueryStatsIntervalDailySql,                QueryStatsIntervalDailyView),
+        (CreateProcedureStatsIntervalDailySql,            ProcedureStatsIntervalDailyView),
     };
 
-    /// <summary>Is <paramref name="view"/> (bare or <c>collect.</c>-qualified) one of the six frozen legacy
+    /// <summary>Is <paramref name="view"/> (bare or <c>collect.</c>-qualified) one of the frozen
     /// rollups (<see cref="FrozenRollupAggregates"/>)? Same bare-name resolution as
     /// <see cref="IsOffGridAggregate"/>.</summary>
     public static bool IsFrozenRollupAggregate(string? view)
@@ -3014,28 +3362,23 @@ AND   EXISTS (SELECT 1 FROM unnest($1::integer[]) AS id WHERE a.backend_type LIK
     }
 
     /// <summary>
-    /// The rollups that read a raw table directly and must NOT hold its purge (#5329, the #1661 rule: a fresh
-    /// rollup must not hold the raw purge): the two io hourlies. Both raw-purge gates honor it: the coverage
-    /// verdict leaves them out of <see cref="RawTierCoverage"/>, and the service-triggered purge's hole gate
-    /// (<c>DarlingWorker.TriggerRawPurgeCoreAsync</c>) skips them through <see cref="HoldsRawPurge"/>.
+    /// The rollups that read a raw table directly and are exempt from holding its purge (the #1661 rule: a fresh
+    /// rollup must not hold the raw purge). None: the two io hourlies hold the purge like the interval hourlies.
+    /// Both raw-purge gates agree: <see cref="RawTierCoverage"/> names the io hourlies, and the service-triggered
+    /// purge's hole gate (<c>DarlingWorker.TriggerRawPurgeCoreAsync</c>) walks them through
+    /// <see cref="HoldsRawPurge"/>, so raw is held until an hour the io hourly lacks is repaired.
     ///
-    /// <para><b>Why the hole gate needs its own exemption.</b> The hole gate walks
-    /// <see cref="MaterializationHoleTargets"/>, which derives from every registered rollup, so registering an
-    /// io view put it under the gate without anyone naming it. An io view is created WITH NO DATA and its
-    /// refresh policy reaches back only <see cref="HourlyRefreshStartSpan"/> (a day), so a store that took this
-    /// build holds up to <see cref="RawRetentionSpan"/> of raw hours the io view never saw. The purge range
-    /// starts at the oldest raw chunk, so those hours sit in it until the chunk drops, and the repair walk
-    /// closes at most <see cref="MaterializationHoleRepairCapBuckets"/> (24) buckets per start. A purge gated on
-    /// them would hold query_stats and procedure_stats (the largest tables) for as many restarts as it takes,
-    /// which is the unbounded raw growth the #1661 rule exists to prevent. What the exemption costs is the
-    /// documented one: the io view is partial for that window (<c>--backfill-rollups</c> fills it), and every
-    /// reader already falls back to raw below the io floor.</para>
+    /// <para><b>Why the io hourlies hold the purge.</b> Readers name an io hourly on its floor and ceiling alone
+    /// (<see cref="RollupCoverage.PrefersSuccessor"/>), so an hour missing from the middle of an io hourly while
+    /// the interval hourly holds it would be dropped silently from the top lists and the fleet summary, and once
+    /// raw ages out nothing could rebuild it. The hole gate walks <see cref="MaterializationHoleTargets"/>, which
+    /// derives from every registered rollup, from the oldest raw chunk (<see cref="RawPurgeHoleScanFrom"/>), and
+    /// the repair walk (<see cref="RepairMaterializationHolesAsync"/>) fills the io hourlies' holes the way it
+    /// fills the interval hourlies'. An io view is created WITH NO DATA and its refresh policy reaches back only
+    /// <see cref="HourlyRefreshStartSpan"/>, so a store that took the io hourlies holds the raw purge until the
+    /// repair walk or <c>--backfill-rollups</c> has filled the io hourlies back to the oldest raw chunk.</para>
     /// </summary>
-    public static readonly IReadOnlyList<string> RawPurgeUngatedRollups = new[]
-    {
-        QueryStatsIoHourlyView,
-        ProcedureStatsIoHourlyView,
-    };
+    public static readonly IReadOnlyList<string> RawPurgeUngatedRollups = Array.Empty<string>();
 
     /// <summary>Does <paramref name="view"/> hold the raw purge when it has a hole? False for
     /// <see cref="RawPurgeUngatedRollups"/>; true for every other rollup that reads a raw table.</summary>
@@ -3080,14 +3423,23 @@ AND   EXISTS (SELECT 1 FROM unnest($1::integer[]) AS id WHERE a.backend_type LIK
     public const string QueryStatsDbIntervalHourlyView = "query_stats_db_interval_hourly";
 
     /// <summary>The per-query hourly rollup that CARRIES LOGICAL READS (#5329): <see cref="QueryStatsIntervalHourlyView"/>'s
-    /// text, every column, plus the three I/O sums the database-grain rollup carries. Named "io" for them.
-    /// HOURLY ONLY, on purpose: the daily tier is not read for a Top Queries ranking, and a daily would take the
-    /// compression band to 24 of 23 (see <see cref="AggregateCompressionBandFirstHour"/>); see
+    /// text, every column, plus the three I/O sums the database-grain rollup carries. Named "io" for them. Its daily is
+    /// <see cref="QueryStatsIoDailyView"/>, which holds the frozen interval daily's band hour (#10226); see
     /// <see cref="CreateQueryStatsIoHourlySql"/>.</summary>
     public const string QueryStatsIoHourlyView = "query_stats_io_hourly";
 
     /// <summary><see cref="QueryStatsIoHourlyView"/>'s procedure_stats sibling (#5329).</summary>
     public const string ProcedureStatsIoHourlyView = "procedure_stats_io_hourly";
+
+    /// <summary>#10226: the daily built from <see cref="QueryStatsIoHourlyView"/>, <see cref="QueryStatsIntervalDailyView"/>'s columns plus the three
+    /// I/O sums. A <see cref="DailyAggregates"/> member in the interval daily's place, so it holds that daily's compression band hour and
+    /// its <c>query_hash, bucket DESC</c> order (<see cref="AggregateCompressionOrderByFor"/>). A daily reader names it in place of the interval daily where
+    /// it reaches as far back (<see cref="RollupCoverage.IoDailyFor"/>).</summary>
+    public const string QueryStatsIoDailyView = "query_stats_io_daily";
+
+    /// <summary><see cref="QueryStatsIoDailyView"/>'s procedure_stats sibling, built from <see cref="ProcedureStatsIoHourlyView"/>, in the procedure interval
+    /// daily's place on <see cref="DailyAggregates"/> and its band hour, in the bucket order.</summary>
+    public const string ProcedureStatsIoDailyView = "procedure_stats_io_daily";
 
     /// <summary>The INTERVAL-HONEST successor DAILY of <see cref="QueryStatsDailyView"/> (#3653, A6) —
     /// hierarchical from <see cref="QueryStatsIntervalHourlyView"/>, not from the legacy hourly its sibling
@@ -3617,6 +3969,64 @@ FROM collect.procedure_stats_interval_hourly
 GROUP BY server_id, server_name, database_name, schema_name, object_name, time_bucket('1 day', bucket)
 WITH NO DATA";
 
+    /// <summary>#10226: <see cref="CreateQueryStatsIntervalDailySql"/>'s text built from <see cref="QueryStatsIoHourlyView"/>, plus the io hourly's three I/O
+    /// sums re-summed. The io hourly holds the interval hourly's rows under the same <c>WHERE</c>, so each day holds the interval daily's rows.
+    /// <c>WITH NO DATA</c>; created by the ensure sweep after its parent (<see cref="OffGridAggregates"/>).</summary>
+    public const string CreateQueryStatsIoDailySql = @"CREATE MATERIALIZED VIEW IF NOT EXISTS collect.query_stats_io_daily
+WITH (timescaledb.continuous) AS
+SELECT
+    server_id,
+    server_name,
+    database_name,
+    query_hash,
+    sql_handle,
+    time_bucket('1 day', bucket) AS bucket,
+    sum(worker_time_sum) AS worker_time_sum,
+    min(worker_time_min) AS worker_time_min,
+    max(worker_time_max) AS worker_time_max,
+    sum(elapsed_time_sum) AS elapsed_time_sum,
+    min(elapsed_time_min) AS elapsed_time_min,
+    max(elapsed_time_max) AS elapsed_time_max,
+    sum(execution_count_sum) AS execution_count_sum,
+    min(execution_count_min) AS execution_count_min,
+    max(execution_count_max) AS execution_count_max,
+    sum(sample_interval_seconds_sum) AS sample_interval_seconds_sum,
+    sum(sample_count) AS sample_count,
+    sum(logical_reads_sum) AS logical_reads_sum,
+    sum(physical_reads_sum) AS physical_reads_sum,
+    sum(logical_writes_sum) AS logical_writes_sum
+FROM collect.query_stats_io_hourly
+GROUP BY server_id, server_name, database_name, query_hash, sql_handle, time_bucket('1 day', bucket)
+WITH NO DATA";
+
+    /// <summary>#10226: <see cref="CreateQueryStatsIoDailySql"/>'s procedure_stats sibling, built from <see cref="ProcedureStatsIoHourlyView"/>.</summary>
+    public const string CreateProcedureStatsIoDailySql = @"CREATE MATERIALIZED VIEW IF NOT EXISTS collect.procedure_stats_io_daily
+WITH (timescaledb.continuous) AS
+SELECT
+    server_id,
+    server_name,
+    database_name,
+    schema_name,
+    object_name,
+    time_bucket('1 day', bucket) AS bucket,
+    sum(worker_time_sum) AS worker_time_sum,
+    min(worker_time_min) AS worker_time_min,
+    max(worker_time_max) AS worker_time_max,
+    sum(elapsed_time_sum) AS elapsed_time_sum,
+    min(elapsed_time_min) AS elapsed_time_min,
+    max(elapsed_time_max) AS elapsed_time_max,
+    sum(execution_count_sum) AS execution_count_sum,
+    min(execution_count_min) AS execution_count_min,
+    max(execution_count_max) AS execution_count_max,
+    sum(sample_interval_seconds_sum) AS sample_interval_seconds_sum,
+    sum(sample_count) AS sample_count,
+    sum(logical_reads_sum) AS logical_reads_sum,
+    sum(physical_reads_sum) AS physical_reads_sum,
+    sum(logical_writes_sum) AS logical_writes_sum
+FROM collect.procedure_stats_io_hourly
+GROUP BY server_id, server_name, database_name, schema_name, object_name, time_bucket('1 day', bucket)
+WITH NO DATA";
+
     /// <summary>The INTERVAL-HONEST successor of <see cref="CreateQueryStatsDbDailySql"/> (#3653, A6) —
     /// <see cref="CreateQueryStatsIntervalDailySql"/>'s database-grain sibling, hierarchical from
     /// <see cref="CreateQueryStatsDbIntervalHourlySql"/>, carrying the same I/O sums FinOps reads.</summary>
@@ -3891,21 +4301,21 @@ GROUP BY server_id, server_name, database_name, module_name, query_hash, time_bu
 WITH NO DATA";
 
     /// <summary>
-    /// The two group indexes #4503 KEEPS on <see cref="CreateQueryStoreStatsCorrectedHourlySql"/>'s
-    /// materialization: <c>(server_id, bucket)</c> for every reader's server + time-range filter, and
-    /// <c>(server_name, bucket)</c> for a scoped composer read — not the same measured-131-scan reason as
+    /// The group index #4503 still KEEPS on <see cref="CreateQueryStoreStatsCorrectedHourlySql"/>'s
+    /// materialization: <c>(server_name, bucket)</c> for a scoped composer read — not the same measured-131-scan reason as
     /// the legacy hourly view above; this materialization's own <c>server_name</c> index showed 0 lifetime
     /// scans in the production catalog read, and is kept for the composer's scoped-panel reads instead.
     /// <c>database_name</c>'s group index is DROPPED even though
     /// <see cref="QueryStoreTrendRouting.BuildRollupTrendSql"/> can filter on it (<c>rollupFilter</c>): that
     /// same read also filters <c>server_id = $1</c> plus the bucket range, so it is served by the
-    /// <c>(server_id, bucket)</c> index kept here (a composed panel filtering on <c>database_name</c> gets
+    /// <c>(server_id, bucket)</c> index (#9215: now the covering <see cref="QueryStoreCorrectedHourlyServerCoveringIndexName"/>, which
+    /// replaced the plain one so the trend read answers from the index; a composed panel filtering on <c>database_name</c> gets
     /// the same rows via that index, just without a secondary key on the dropped column) — and the
     /// production catalog showed ZERO lifetime scans of the real <c>database_name</c> index on this view's
     /// chunks. See the PR body's reader table.
     /// </summary>
     public static readonly string CreateQueryStoreStatsCorrectedHourlyKeptIndexesSql =
-        KeptIndexesSql(QueryStoreStatsCorrectedHourlyView, "server_id", "server_name");
+        KeptIndexesSql(QueryStoreStatsCorrectedHourlyView, "server_name");
 
     /// <summary>The name of the (query_hash, bucket DESC) index on <see cref="QueryStoreStatsCorrectedHourlyView"/>'s materialization (#7609, V246).</summary>
     public const string QueryStoreCorrectedHourlyHashIndexName = "ix_qs_corrected_hourly_hash_bucket";
@@ -3951,8 +4361,267 @@ BEGIN
         RETURN;
     END IF;
 
-    EXECUTE format('CREATE INDEX IF NOT EXISTS " + QueryStoreCorrectedHourlyHashIndexName + @" ON %s (query_hash, bucket DESC)', v_mat_oid);
+    EXECUTE format('CREATE INDEX IF NOT EXISTS " + QueryStoreCorrectedHourlyHashIndexName + @" ON %I.%I (query_hash, bucket DESC)', 'collect', '" + QueryStoreStatsCorrectedHourlyView + @"');
 END $$;";
+
+    /// <summary>The name of the covering (server_id, bucket DESC) index on <see cref="QueryStoreStatsCorrectedHourlyView"/>'s materialization (#9215, V291).</summary>
+    public const string QueryStoreCorrectedHourlyServerCoveringIndexName = "ix_qs_corrected_hourly_server_bucket";
+
+    /// <summary>The columns the rollup arm of <see cref="QueryStoreTrendRouting.BuildRollupTrendSql"/> reads besides the server and the bucket.</summary>
+    private const string QueryStoreTrendIncludeColumns = "database_name, execution_count_sum, duration_us_weighted_sum";
+
+    /// <summary>
+    /// #9215 (V291): the one server index on the corrected hourly rollup's materialization,
+    /// <c>(server_id, bucket DESC) INCLUDE (database_name, execution_count_sum, duration_us_weighted_sum)</c>, under
+    /// <see cref="QueryStoreCorrectedHourlyServerCoveringIndexName"/>. The 7-day <c>get_query_store_duration_trend</c> read filters on the server and a
+    /// bucket range and sums two columns by bucket. On the newest, uncompressed chunks nothing led with <c>server_id</c> and carried those columns, so the
+    /// plain <c>(server_id, bucket)</c> index went to the heap once per row (the rows of one server are scattered across a chunk) or the planner read
+    /// the whole covering hash index and filtered by server. With the columns in the index the read answers from a range of it. The key is the plain
+    /// index's, so every reader the plain one served is served, and the plain one is dropped: the refresh writes one server index, not two.
+    ///
+    /// <para>One <c>DO</c> block, the same lock behaviour as <see cref="CreateQueryStoreCorrectedHourlyHashIndexSql"/> (#7609): a catalog read first,
+    /// <c>CREATE INDEX</c> only when the named index is missing (a plain <c>IF NOT EXISTS</c> would still take a ShareLock that conflicts with the
+    /// refresh), the V152 <c>lock_timeout</c> so the build waits out one refresh and then fails retryably (#7667), and a return before touching anything
+    /// on a store without TimescaleDB or without the view. The plain index, found by shape as <see cref="KeptIndexesSql(string, string)"/> finds it, is dropped
+    /// only after the covering one exists, so a reader always has a server index. A settled store (covering index there, no plain one) does a catalog
+    /// read with no lock request. Run by V291 on an upgraded store and by <see cref="QueryStoreRollupKeptIndexesSql"/> after the view is created and on
+    /// every convergence pass, so a fresh store lands the same index and a rebuilt view never keeps the plain one.</para>
+    /// </summary>
+    public static readonly string CreateQueryStoreCorrectedHourlyServerCoveringIndexSql = @"
+SET LOCAL lock_timeout = '" + (PgMigrations.MigrationCommandTimeoutSeconds - 20) + @"s';
+DO $$
+DECLARE
+    v_mat_oid regclass;
+    v_has_covering boolean;
+    v_plain regclass;
+BEGIN
+    IF to_regclass('timescaledb_information.continuous_aggregates') IS NULL THEN
+        RETURN;
+    END IF;
+
+    EXECUTE 'SELECT format(''%I.%I'', materialization_hypertable_schema, materialization_hypertable_name)::regclass
+             FROM timescaledb_information.continuous_aggregates
+             WHERE view_schema = ''collect'' AND view_name = ''" + QueryStoreStatsCorrectedHourlyView + @"'''
+    INTO v_mat_oid;
+
+    IF v_mat_oid IS NULL THEN
+        RETURN;
+    END IF;
+
+    SELECT EXISTS (
+        SELECT 1
+        FROM pg_index i
+        JOIN pg_class c ON c.oid = i.indexrelid
+        WHERE i.indrelid = v_mat_oid
+        AND   c.relname = '" + QueryStoreCorrectedHourlyServerCoveringIndexName + @"'
+        AND   i.indnatts > i.indnkeyatts
+    ) INTO v_has_covering;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM pg_index i
+        JOIN pg_attribute a1 ON a1.attrelid = i.indrelid AND a1.attnum = i.indkey[0]
+        JOIN pg_attribute a2 ON a2.attrelid = i.indrelid AND a2.attnum = i.indkey[1]
+        WHERE i.indrelid = v_mat_oid
+        AND   i.indnatts = 2
+        AND   a1.attname = 'server_id'
+        AND   a2.attname = 'bucket'
+    ) AND v_has_covering THEN
+        RETURN;
+    END IF;
+
+    IF NOT v_has_covering THEN
+        EXECUTE format('CREATE INDEX IF NOT EXISTS " + QueryStoreCorrectedHourlyServerCoveringIndexName + @" ON %I.%I (server_id, bucket DESC) INCLUDE (" + QueryStoreTrendIncludeColumns + @")', 'collect', '" + QueryStoreStatsCorrectedHourlyView + @"');
+    END IF;
+
+    FOR v_plain IN
+        SELECT i.indexrelid::regclass
+        FROM pg_index i
+        JOIN pg_attribute a1 ON a1.attrelid = i.indrelid AND a1.attnum = i.indkey[0]
+        JOIN pg_attribute a2 ON a2.attrelid = i.indrelid AND a2.attnum = i.indkey[1]
+        WHERE i.indrelid = v_mat_oid
+        AND   i.indnatts = 2
+        AND   a1.attname = 'server_id'
+        AND   a2.attname = 'bucket'
+    LOOP
+        EXECUTE format('DROP INDEX %s', v_plain);
+    END LOOP;
+END $$;";
+
+    /// <summary>The name of the covering (query_hash, bucket DESC) index on <see cref="QueryStatsIntervalHourlyView"/>'s materialization (#9149, V284).</summary>
+    public const string QueryStatsIntervalHourlyHashCoveringIndexName = "ix_query_stats_interval_hourly_hash_cov";
+
+    /// <summary>The name of the covering (query_hash, bucket DESC) index on <see cref="QueryStatsHourlyView"/>'s materialization (#9149, V284).</summary>
+    public const string QueryStatsHourlyHashCoveringIndexName = "ix_query_stats_hourly_hash_cov";
+
+    /// <summary>The name of the covering (query_hash, bucket DESC) index on <see cref="QueryStatsIoHourlyView"/>'s materialization (#10226, V331). The procedure io hourly has no
+    /// query_hash column and no hash-filtered read, so it has no such index.</summary>
+    public const string QueryStatsIoHourlyHashCoveringIndexName = "ix_query_stats_io_hourly_hash_cov";
+
+    /// <summary>The columns <c>get_query_fleet_summary</c>'s plan cache arms read besides the hash and the bucket: the pair's keys and the three sums.</summary>
+    private const string PlanCacheFleetSummaryIncludeColumns = "server_id, database_name, execution_count_sum, worker_time_sum, elapsed_time_sum";
+
+    /// <summary>The columns the Query Store arm of <c>get_query_fleet_summary</c> reads besides the hash and the bucket.</summary>
+    private const string QueryStoreFleetSummaryIncludeColumns = "server_id, database_name, execution_count_sum, cpu_us_weighted_sum, duration_us_weighted_sum";
+
+    /// <summary>
+    /// #9149 (V284): one <c>DO</c> block that gives <paramref name="view"/>'s materialization the covering index
+    /// <c>(query_hash, bucket DESC) INCLUDE (<paramref name="includeColumns"/>)</c> under <paramref name="indexName"/>. The fleet summary filters on
+    /// the hash alone across every server, so it read one heap page per matching hourly row through a plain (query_hash, bucket) index. With the
+    /// columns it sums in the index, the planner answers from the index alone. The block is a catalog read when the covering index is already there
+    /// (an index with included columns, found by name, has more attributes than key attributes), and it asks for no lock then. With no index of that
+    /// name it builds the covering index under its own name. With a narrow index of that name (V246's, on the Query Store rollup) it builds the
+    /// covering index under a temporary name first, drops the narrow one, and renames the new one, so the narrow index stays available to readers
+    /// until the covering one is built and the exclusive lock of the DROP lasts only to the commit. Every build is issued against the aggregate's
+    /// view, which TimescaleDB routes to the materialization, so the owner of a database needs no privilege on <c>_timescaledb_internal</c> (#9691).
+    /// A store without TimescaleDB, or without the view, returns before touching anything. <paramref name="keyColumns"/> is the key (the hash and
+    /// the bucket by default, #11206 passes a key that leads with the server).
+    /// </summary>
+    private static string FleetSummaryCoveringIndexBlock(string view, string indexName, string includeColumns, string keyColumns = "query_hash, bucket DESC") => $@"
+DO $$
+DECLARE
+    v_mat_oid regclass;
+    v_old regclass;
+    v_new regclass;
+BEGIN
+    IF to_regclass('timescaledb_information.continuous_aggregates') IS NULL THEN
+        RETURN;
+    END IF;
+
+    EXECUTE 'SELECT format(''%I.%I'', materialization_hypertable_schema, materialization_hypertable_name)::regclass
+             FROM timescaledb_information.continuous_aggregates
+             WHERE view_schema = ''collect'' AND view_name = ''{view}'''
+    INTO v_mat_oid;
+
+    IF v_mat_oid IS NULL THEN
+        RETURN;
+    END IF;
+
+    IF EXISTS (
+        SELECT 1
+        FROM pg_index i
+        JOIN pg_class c ON c.oid = i.indexrelid
+        WHERE i.indrelid = v_mat_oid
+        AND   c.relname = '{indexName}'
+        AND   i.indnatts > i.indnkeyatts
+    ) THEN
+        RETURN;
+    END IF;
+
+    SELECT i.indexrelid::regclass INTO v_old
+    FROM pg_index i
+    JOIN pg_class c ON c.oid = i.indexrelid
+    WHERE i.indrelid = v_mat_oid AND c.relname = '{indexName}';
+
+    IF v_old IS NULL THEN
+        EXECUTE format('CREATE INDEX IF NOT EXISTS {indexName} ON %I.%I ({keyColumns}) INCLUDE ({includeColumns})', 'collect', '{view}');
+        RETURN;
+    END IF;
+
+    EXECUTE format('CREATE INDEX IF NOT EXISTS {indexName}_new ON %I.%I ({keyColumns}) INCLUDE ({includeColumns})', 'collect', '{view}');
+    EXECUTE format('DROP INDEX %s', v_old);
+
+    SELECT i.indexrelid::regclass INTO v_new
+    FROM pg_index i
+    JOIN pg_class c ON c.oid = i.indexrelid
+    WHERE i.indrelid = v_mat_oid AND c.relname = '{indexName}_new';
+
+    IF v_new IS NOT NULL THEN
+        EXECUTE format('ALTER INDEX %s RENAME TO {indexName}', v_new);
+    END IF;
+END $$;";
+
+    /// <summary>
+    /// #9149 (V284): the Query Store arm's covering hash index. It replaces V246's narrow <see cref="QueryStoreCorrectedHourlyHashIndexName"/> in
+    /// place (same name, so the Viewer's V246 sentinel and every reader of the name still hold) with
+    /// <c>(query_hash, bucket DESC) INCLUDE (server_id, database_name, execution_count_sum, cpu_us_weighted_sum, duration_us_weighted_sum)</c>. Run by
+    /// V284 on an upgraded store and by <see cref="QueryStoreRollupKeptIndexesSql"/> (after the view is created and on every convergence pass) in
+    /// place of V246's block, so a fresh store lands the same index and a store that rebuilt the view never gets the narrow one back. See
+    /// <see cref="FleetSummaryCoveringIndexBlock"/> for the lock behaviour.
+    /// </summary>
+    public static readonly string CreateQueryStoreCorrectedHourlyHashCoveringIndexSql =
+        "SET LOCAL lock_timeout = '" + (PgMigrations.MigrationCommandTimeoutSeconds - 20) + "s';"
+        + FleetSummaryCoveringIndexBlock(QueryStoreStatsCorrectedHourlyView, QueryStoreCorrectedHourlyHashIndexName, QueryStoreFleetSummaryIncludeColumns);
+
+    /// <summary>The name of the covering (query_hash, bucket DESC) index on <see cref="QueryStoreStatsCorrectedDailyView"/>'s materialization (#9223, V292).</summary>
+    public const string QueryStoreCorrectedDailyHashIndexName = "ix_qs_corrected_daily_hash_bucket";
+
+    /// <summary>
+    /// #9223 (V292): the hourly rollup's covering hash index (<see cref="CreateQueryStoreCorrectedHourlyHashCoveringIndexSql"/>), on the corrected DAILY
+    /// rollup's materialization. The <c>mid</c> arm of <c>get_query_fleet_summary</c>'s Query Store statement filters the daily rollup on the hash
+    /// alone, and the newest daily chunks are still uncompressed (inside the rollup's compress-after window) with a bucket index only, so the plan
+    /// read every row of each of them. The index carries the columns the arm sums, so the planner answers from the index. Same block as the hourly
+    /// one: a catalog read when the index is there, no lock request then, the build under the V246 lock timeout, and a store without TimescaleDB or
+    /// without the view returns before touching anything. No narrow index of this name ever existed, so nothing is dropped.
+    /// </summary>
+    public static readonly string CreateQueryStoreCorrectedDailyHashCoveringIndexSql =
+        "SET LOCAL lock_timeout = '" + (PgMigrations.MigrationCommandTimeoutSeconds - 20) + "s';"
+        + FleetSummaryCoveringIndexBlock(QueryStoreStatsCorrectedDailyView, QueryStoreCorrectedDailyHashIndexName, QueryStoreFleetSummaryIncludeColumns);
+
+    /// <summary>
+    /// #9149 (V284): the covering hash indexes under the plan cache arms of <c>get_query_fleet_summary</c>, one per hourly rollup the read can
+    /// name (the interval-honest one, and the legacy one while the stitched read still reaches it). The planner reads the pair keys and the three sums
+    /// from the index, so the newest days, which the daily rollup cannot serve without changing the answer, no longer cost a heap page per row.
+    /// </summary>
+    public static readonly string CreateQueryStatsHourlyHashCoveringIndexesSql =
+        "SET LOCAL lock_timeout = '" + (PgMigrations.MigrationCommandTimeoutSeconds - 20) + "s';"
+        + FleetSummaryCoveringIndexBlock(QueryStatsIntervalHourlyView, QueryStatsIntervalHourlyHashCoveringIndexName, PlanCacheFleetSummaryIncludeColumns)
+        + "\n" + FleetSummaryCoveringIndexBlock(QueryStatsHourlyView, QueryStatsHourlyHashCoveringIndexName, PlanCacheFleetSummaryIncludeColumns);
+
+    /// <summary>
+    /// #10226 (V331): the covering hash index under the plan cache arms of <c>get_query_fleet_summary</c>, the per-query trend walk and the heat map, on
+    /// the io hourly those reads name where it holds the window. Built exactly as V284 builds the interval hourly's: the same block (a catalog read when
+    /// the index is there, a plain <c>CREATE INDEX</c> issued against the aggregate's view otherwise) and the same <c>SET LOCAL lock_timeout</c> of
+    /// V284's rung, so a large io hourly is built under the same lock behavior. The io hourly carries every column the interval hourly does, so the
+    /// include list is the same.
+    /// </summary>
+    public static readonly string CreateQueryStatsIoHourlyHashCoveringIndexSql =
+        "SET LOCAL lock_timeout = '" + (PgMigrations.MigrationCommandTimeoutSeconds - 20) + "s';"
+        + FleetSummaryCoveringIndexBlock(QueryStatsIoHourlyView, QueryStatsIoHourlyHashCoveringIndexName, PlanCacheFleetSummaryIncludeColumns);
+
+    /// <summary>The name of the covering (server_id, query_hash, bucket DESC) index on <see cref="QueryStatsIoHourlyView"/>'s materialization (#11206).
+    /// <see cref="QueryStatsIoHourlyHashCoveringIndexName"/> stays: it serves the fleet summary, which filters on the hash alone.</summary>
+    public const string QueryStatsIoHourlyHashBucketCoveringIndexName = "ix_query_stats_io_hourly_hash_bucket_cov";
+
+    /// <summary><see cref="QueryStatsIoHourlyHashBucketCoveringIndexName"/>'s twin on <see cref="QueryStatsIoDailyView"/>'s materialization (#11206).</summary>
+    public const string QueryStatsIoDailyHashBucketCoveringIndexName = "ix_query_stats_io_daily_hash_bucket_cov";
+
+    /// <summary>The key of the io rollups' plan_risk rank index (#11206): one server, then each hash's rows newest first.</summary>
+    private const string IoHashBucketKeyColumns = "server_id, query_hash, bucket DESC";
+
+    /// <summary>The columns the plan_risk rank reads besides the key (#11206): the database and the CPU sum it ranks on.</summary>
+    private const string IoHashBucketIncludeColumns = "database_name, worker_time_sum";
+
+    /// <summary>
+    /// #11206 (V353): the covering index under the plan_risk two-pass rank, on the io hourly's and the io daily's materializations. The rank reads one
+    /// server's rows by hash and bucket and sums <c>worker_time_sum</c> per (hash, database). A compressed chunk is read through its own compressed
+    /// layout and is unchanged by this index, but each uncompressed chunk (the newest days, inside the rollups' compress-after window) was read from the
+    /// heap row by row. With the database and the sum in the index the planner answers those chunks from the index. Built the way
+    /// <see cref="CreateQueryStatsIoHourlyHashCoveringIndexSql"/> is: the same block (a catalog read when the index is there, a plain
+    /// <c>CREATE INDEX IF NOT EXISTS</c> issued against the aggregate's view otherwise, never CONCURRENTLY, as TimescaleDB refuses it on a hypertable)
+    /// under the same <c>SET LOCAL lock_timeout</c>, in the rung's own transaction. A store without TimescaleDB, or whose view is not built yet,
+    /// returns before touching anything: the views are created by the ensure sweep, which builds both indexes with them
+    /// (<see cref="QueryStatsHourlyCoveringIndexSql"/>).
+    /// </summary>
+    public static readonly string CreateQueryStatsIoHashBucketCoveringIndexesSql =
+        "SET LOCAL lock_timeout = '" + (PgMigrations.MigrationCommandTimeoutSeconds - 20) + "s';"
+        + FleetSummaryCoveringIndexBlock(QueryStatsIoHourlyView, QueryStatsIoHourlyHashBucketCoveringIndexName, IoHashBucketIncludeColumns, IoHashBucketKeyColumns)
+        + "\n" + FleetSummaryCoveringIndexBlock(QueryStatsIoDailyView, QueryStatsIoDailyHashBucketCoveringIndexName, IoHashBucketIncludeColumns, IoHashBucketKeyColumns);
+
+    /// <summary>
+    /// #9149: the plan cache hourly rollups' covering hash indexes by view, run right after each view is created (a fresh store) and on every
+    /// convergence pass, next to <see cref="QueryStoreRollupKeptIndexesSql"/>. A catalog read when the index is there. The io hourly's entry
+    /// (#10226) is the same block, so a fresh store and an upgraded one end with the same index. The io hourly and io daily also get the plan_risk rank's
+    /// covering index here (<see cref="CreateQueryStatsIoHashBucketCoveringIndexesSql"/>, #11206), so a fresh store matches a migrated one.
+    /// </summary>
+    public static readonly IReadOnlyDictionary<string, string> QueryStatsHourlyCoveringIndexSql = new Dictionary<string, string>(StringComparer.Ordinal)
+    {
+        [QueryStatsIntervalHourlyView] = FleetSummaryCoveringIndexBlock(QueryStatsIntervalHourlyView, QueryStatsIntervalHourlyHashCoveringIndexName, PlanCacheFleetSummaryIncludeColumns),
+        [QueryStatsHourlyView] = FleetSummaryCoveringIndexBlock(QueryStatsHourlyView, QueryStatsHourlyHashCoveringIndexName, PlanCacheFleetSummaryIncludeColumns),
+        [QueryStatsIoHourlyView] = FleetSummaryCoveringIndexBlock(QueryStatsIoHourlyView, QueryStatsIoHourlyHashCoveringIndexName, PlanCacheFleetSummaryIncludeColumns)
+            + "\n" + FleetSummaryCoveringIndexBlock(QueryStatsIoHourlyView, QueryStatsIoHourlyHashBucketCoveringIndexName, IoHashBucketIncludeColumns, IoHashBucketKeyColumns),
+        [QueryStatsIoDailyView] = FleetSummaryCoveringIndexBlock(QueryStatsIoDailyView, QueryStatsIoDailyHashBucketCoveringIndexName, IoHashBucketIncludeColumns, IoHashBucketKeyColumns),
+    };
 
     /// <summary>
     /// The corrected composer-grain DAILY rollup (#1849) — the same columns as
@@ -4162,6 +4831,45 @@ WITH NO DATA";
     public static readonly TimeSpan HourlyRefreshScheduleSpan = TimeSpan.FromHours(1);
 
     /// <summary>
+    /// The <c>end_offset</c> of <see cref="QueryStatsIoHourlyView"/>'s refresh policy and of its sample-count child
+    /// (<see cref="IoHourlySampleCounts.QueryStatsView"/>): 15 minutes, in place of the one hour every other hourly
+    /// policy carries (<see cref="HourlyRefreshEndOffsetFor"/>) (#11477).
+    ///
+    /// <para><b>What it buys.</b> A refresh materializes the whole buckets that end at or before <c>now - end_offset</c>. With the
+    /// offset at one hour and the refresh on a fixed minute of the hour, bucket B lands at (B+2):minute, so a read reaches an
+    /// hour of raw rows past the rollup's ceiling that a 15-minute offset does not. With 15 minutes and a refresh minute of 15 or
+    /// later (<see cref="QueryStatsIoHourlyRefreshMinute"/>) the run still stops at the hour just closed, and bucket B lands at
+    /// (B+1):minute.</para>
+    ///
+    /// <para><b>Why 15 and not less.</b> The collector commits each batch seconds after the batch's stamp, far inside a quarter of an
+    /// hour, so a refresh that materializes an hour 15 minutes after it closed finds every batch of the hour committed. A batch committed after the run is not in the rollup, the hour's sample count no longer
+    /// matches the hour ledger, and the count guard sends that cell to raw until the next refresh. The refresh minute must stay at or
+    /// after this offset's minutes, or the run stops an hour earlier than the bucket it is meant to reach.</para>
+    /// </summary>
+    public const string QueryStatsIoHourlyEndOffset = "15 minutes";
+
+    /// <summary><see cref="TimeSpan"/> twin of <see cref="QueryStatsIoHourlyEndOffset"/>.</summary>
+    public static readonly TimeSpan QueryStatsIoHourlyEndSpan = TimeSpan.FromMinutes(15);
+
+    /// <summary>
+    /// The <c>end_offset</c> text of <paramref name="view"/>'s hourly refresh policy: <see cref="QueryStatsIoHourlyEndOffset"/> for
+    /// <see cref="QueryStatsIoHourlyView"/> and its query_stats sample-count child, <see cref="HourlyRefreshScheduleInterval"/> for
+    /// every other hourly aggregate, so the still-filling current bucket is the only one left unmaterialized for those.
+    /// </summary>
+    public static string HourlyRefreshEndOffsetFor(string view)
+        => HasOwnRefreshEndOffset(view) ? QueryStatsIoHourlyEndOffset : HourlyRefreshScheduleInterval;
+
+    /// <summary><see cref="TimeSpan"/> twin of <see cref="HourlyRefreshEndOffsetFor"/>.</summary>
+    public static TimeSpan HourlyRefreshEndSpanFor(string view)
+        => HasOwnRefreshEndOffset(view) ? QueryStatsIoHourlyEndSpan : HourlyRefreshScheduleSpan;
+
+    /// <summary>Whether <paramref name="view"/>'s refresh policy carries an <c>end_offset</c> of its own rather than its
+    /// <c>schedule_interval</c>: the query_stats io hourly and its sample-count child.</summary>
+    public static bool HasOwnRefreshEndOffset(string? view)
+        => string.Equals(view, QueryStatsIoHourlyView, StringComparison.Ordinal)
+            || string.Equals(view, IoHourlySampleCounts.QueryStatsView, StringComparison.Ordinal);
+
+    /// <summary>
     /// The DAILY refresh window: 4 days.
     ///
     /// <para>The daily tier is NOT the tier #3012 was about and must not be "made consistent" with the hourly
@@ -4279,7 +4987,8 @@ WITH NO DATA";
     /// <para><b>The grid is four bands, read left to right across the hour.</b> First the LIGHT refreshes,
     /// one per minute, <see cref="LightRefreshStepMinutes"/> apart. Then <see cref="CompressionPhaseGuardMinutes"/>
     /// of clear, so the last of them has finished. Then the HEAVIEST refresh's window,
-    /// <see cref="HeaviestRefreshWindowMinutes"/> wide, which no other refresh starts inside. Then the
+    /// <see cref="HeaviestRefreshWindowMinutes"/> wide, which no other refresh starts inside until that refresh's recorded run has ended
+    /// (<see cref="QueryStatsIoHourlyRefreshMinute"/>, #11477). Then the
     /// compression band, <see cref="CompressionPhaseBandMinutes"/> wide. Then the TAIL (#8053): the hourly
     /// refreshes built from another hourly refresh, one per minute in the hour's last
     /// <see cref="HierarchicalHourlyRefreshCount"/> minutes, after every parent's slot and window have closed.
@@ -4382,7 +5091,7 @@ WITH NO DATA";
     /// the hour is the one that waits behind it. Opening with the light band puts that wait on a policy whose
     /// whole recorded ceiling is <see cref="OtherHourlyRefreshObservedCeilingSeconds"/> and which has no
     /// window to fit inside, and leaves the heaviest refresh — the one whose runtime has to stay under
-    /// <see cref="RefreshSlotWarningSeconds"/> — starting a full light band clear of the previous hour's
+    /// <see cref="HeaviestRefreshWatchLineSeconds"/> — starting a full light band clear of the previous hour's
     /// compression.</para>
     /// </summary>
     public static int HeaviestRefreshStartMinute =>
@@ -4417,6 +5126,39 @@ WITH NO DATA";
         MinutesInHourlyCadence - HeaviestRefreshStartMinute - CompressionPhaseBandMinutes - HierarchicalHourlyRefreshCount;
 
     /// <summary>
+    /// The minute <see cref="QueryStatsIoHourlyView"/>'s refresh starts on (#11477): the first whole minute at or past the end of
+    /// <see cref="HeaviestHourlyRefreshView"/>'s recorded run, <see cref="HeaviestRefreshStartMinute"/> plus
+    /// <see cref="HeaviestHourlyRefreshObservedCeilingSeconds"/> rounded up to minutes.
+    ///
+    /// <para><b>Why this minute.</b> The io hourly's <c>end_offset</c> is <see cref="QueryStatsIoHourlyEndOffset"/>, so a run reaches
+    /// the hour just closed only from 15 minutes past the hour on, and the light band (:00 to :10) ends before that. Every minute
+    /// from there to the end of <see cref="HeaviestRefreshWindowMinutes"/> is the heaviest refresh's, and a start inside its run
+    /// would put two long aggregations on one CPU and one disk (#3185). The first minute past that run is the earliest start that
+    /// overlaps no other refresh. It sits inside the window, which the compression grid already excludes whole, and its own
+    /// <see cref="CompressionPhaseGuardMinutes"/> ends before the compression band opens, so the band keeps its minutes and the
+    /// tiling of the hour is unchanged.</para>
+    ///
+    /// <para><b>The margin is 4 s, and the live watch is placed on it.</b> The recorded run is 896 s and the minute is 900 s past
+    /// the heaviest refresh's start (<see cref="QueryStatsIoHourlyStartOffsetSeconds"/>), so a run of 900 s or more is still going
+    /// when the io hourly starts. <see cref="HeaviestRefreshWatchLineSeconds"/> is that offset, so such a run classifies
+    /// <see cref="RefreshSlotHeadroom.ApproachingSlot"/> and logs a Warning that names the io hourly, while the wall
+    /// (<see cref="RefreshPhaseSlotSeconds"/>) stays where the compression grid's precondition is false.</para>
+    ///
+    /// <para><b>The light band keeps the position the io hourly would have taken.</b> The band is laid out as if the io hourly
+    /// were a member of it, so every other aggregate keeps its minute, and the position it leaves is a gap
+    /// (<see cref="LightBandHoleMinutes"/>), the only unused minute of the band.</para>
+    /// </summary>
+    public static int QueryStatsIoHourlyRefreshMinute =>
+        HeaviestRefreshStartMinute + (int)Math.Ceiling(HeaviestHourlyRefreshObservedCeilingSeconds / 60.0);
+
+    /// <summary>The minute of the light band the io hourly's slot left unused (#11477): where
+    /// <see cref="RefreshPhaseMinutesFor(IReadOnlyList{string}, string)"/> would have put it were it a light member.</summary>
+    public static IReadOnlyList<int> LightBandHoleMinutes =>
+        HourlyRefreshPhaseOrder.Contains(QueryStatsIoHourlyView)
+            ? new[] { LightBandMinuteOf(HourlyRefreshPhaseOrder, QueryStatsIoHourlyView) }
+            : Array.Empty<int>();
+
+    /// <summary>
     /// One refresh slot as a percent of the hourly cadence — the value #2136's Store Job Over Cadence warning
     /// knob ships as its default (<c>AlertsConfig.StoreJobCadenceWarnPercent</c>).
     ///
@@ -4448,7 +5190,7 @@ WITH NO DATA";
     /// clamped [5, 100] and a value above this one fires later — deliberately, because the knob judges
     /// families that have no window, and silently retuning a live fleet's setting would be a worse trade than
     /// the alert arriving late for one family. The heaviest refresh's window is watched independently of this
-    /// knob, on the grid's own terms, by #3044's <see cref="RefreshSlotWarningSeconds"/> line — so raising
+    /// knob, on the grid's own terms, by #3044's <see cref="HeaviestRefreshWatchLineSeconds"/> line — so raising
     /// the knob cannot leave the grid's precondition unattended, which is what makes leaving the clamp alone
     /// the cheaper trade.</para>
     /// </summary>
@@ -4914,6 +5656,16 @@ WITH NO DATA";
         => RefreshPhaseMinutesFor(HourlyRefreshPhaseOrder, view);
 
     /// <summary>
+    /// The minute an existing hourly refresh policy converges onto (#11477): <see cref="RefreshPhaseMinutesFor(string)"/> for a view on the
+    /// grid, and <see cref="IoHourlySampleCounts.QueryStatsRefreshMinute"/> for the query_stats io sample-count child, which sits off the grid
+    /// (<see cref="OffGridAggregates"/>) and takes the minute its own policy statement names.
+    /// </summary>
+    public static int RefreshPhaseMinuteOf(string view)
+        => string.Equals(view, IoHourlySampleCounts.QueryStatsView, StringComparison.Ordinal)
+            ? IoHourlySampleCounts.QueryStatsRefreshMinute
+            : RefreshPhaseMinutesFor(view);
+
+    /// <summary>
     /// The phase map itself, over an EXPLICIT order — the seam that lets the injectivity claim be tested
     /// against the shipped algorithm rather than against a copy of its rule.
     ///
@@ -4963,11 +5715,30 @@ WITH NO DATA";
     /// aggregate. It is reported by that predicate at build time rather than by an exception at run time,
     /// and a build it is false on does not ship.</para>
     ///
+    /// <para><b>One member is answered by identity at <see cref="QueryStatsIoHourlyRefreshMinute"/> (#11477):</b>
+    /// <see cref="QueryStatsIoHourlyView"/>, whose <c>end_offset</c> asks for a minute of 15 or later. The band is
+    /// laid out as though it were a light member (<see cref="LightBandMinuteOf"/>), so every other member keeps the
+    /// minute it has, and the io hourly's own band position is the band's one hole.</para>
+    ///
     /// <para><c>internal</c> rather than public: the product must always reach the map through the overload
     /// that supplies its own list, or a caller could phase a policy against an order the converge does not
     /// share.</para>
     /// </summary>
     internal static int RefreshPhaseMinutesFor(IReadOnlyList<string> order, string view)
+    {
+        var layoutMinute = LightBandMinuteOf(order, view);
+
+        return string.Equals(view, QueryStatsIoHourlyView, StringComparison.Ordinal)
+            ? QueryStatsIoHourlyRefreshMinute
+            : layoutMinute;
+    }
+
+    /// <summary>
+    /// The minute <paramref name="view"/> takes in the grid's layout of <paramref name="order"/>: its light-band position, the
+    /// heaviest refresh's start or its tail minute. <see cref="QueryStatsIoHourlyView"/> is laid out as a light member here, which
+    /// keeps every other member where it is, and <see cref="RefreshPhaseMinutesFor(IReadOnlyList{string}, string)"/> moves it.
+    /// </summary>
+    private static int LightBandMinuteOf(IReadOnlyList<string> order, string view)
     {
         if (order is null)
         {
@@ -5445,9 +6216,17 @@ WITH NO DATA";
     public const int WindowWatchLeadDenominator = 6;
 
     /// <summary>
-    /// The line at which the heaviest hourly refresh's LIVE runtime is worth a warning — five sixths of
-    /// <see cref="RefreshPhaseSlotSeconds"/>, so 950 s against today's 1,140 s window (1,050 s against
-    /// the 1,260 s of #3174 and #3653's A6 freeze, before #5329's two io hourlies re-derived it).
+    /// The lead-time line of the heaviest hourly refresh's slot — five sixths of
+    /// <see cref="RefreshPhaseSlotSeconds"/>, so 1,050 s against today's 1,260 s window.
+    ///
+    /// <para><b>The live watch does not speak at this line alone.</b> <see cref="ClassifyRefreshSlotHeadroom"/> reads
+    /// <see cref="HeaviestRefreshWatchLineSeconds"/>, the smaller of this line and
+    /// <see cref="QueryStatsIoHourlyStartOffsetSeconds"/>, because the io hourly's refresh starts 900 s after the
+    /// heaviest one's and a run of 900 s or more overlaps it (#11477). This line stays the five-sixths expression
+    /// because the slot geometry is stated over it: <see cref="RefreshSlotWarningSecondsForGuardMinutes"/> and
+    /// <see cref="RefreshSlotWarningSecondsForLightBandAndGuard"/> evaluate it at a hypothetical guard or band, the
+    /// compression watch shares its fraction (<see cref="WindowWatchLeadNumerator"/>), and the io hourly's start
+    /// does not depend on either.</para>
     ///
     /// <para><b>Why this exists at all, which is the whole of #3044.</b> The assertion on
     /// <see cref="HeaviestHourlyRefreshObservedCeilingSeconds"/> bounds a CONSTANT, and the thing it bounds is
@@ -5462,7 +6241,7 @@ WITH NO DATA";
     /// 293 s — 26.6% to 47.1% of the window — so a line at 83.3% leaves the peak of THAT set more than a
     /// third of the window below it, which is what keeps it off the load those five represent. And it must
     /// leave usable lead
-    /// time: the remaining sixth is 190 s here, while the walk that carries this job through the hour advances
+    /// time: the remaining sixth is 210 s here, while the walk that carries this job through the hour advances
     /// by its own runtime each cycle (see the finish-to-start note on
     /// <see cref="SetCompressionSchedulePhaseSql"/>), so the warning lands while the job still finishes inside
     /// its slot and the grid's stated precondition is still TRUE.</para>
@@ -5489,29 +6268,51 @@ WITH NO DATA";
     /// <c>step / 2</c> and both lines were functions of the same step, which is exactly why the argument had
     /// to be about ordering back then and can be about coupling now.</para>
     ///
-    /// <para><b>This line sits ABOVE <see cref="HeaviestHourlyRefreshObservedCeilingSeconds"/>, and that is
+    /// <para><b>The watch line sits ABOVE <see cref="HeaviestHourlyRefreshObservedCeilingSeconds"/>, and that is
     /// what makes a crossing mean something.</b> The census re-derivation (#3166) put that constant at
     /// <b>896 s</b>, which INVERTED the ordering against the 750 s line a 15-minute slot produced — and
-    /// restoring it is one of the two things the re-derived grid is for. Against the window the hour can
-    /// spare, this line is 950 s and the ceiling is 54 s below it (#3653's 18-minute window had it at 900 s
-    /// and 4 s; #3653's A6 freeze restored #3174's 21-minute window, 1,050 s and 154 s; #5329's two io
-    /// hourlies took it to the 19-minute window), so a
-    /// reading in this band is again past the whole of the record the compression grid is sized against: a
-    /// different signal calling for a different response, rather than a restatement of the grid's own
-    /// sizing. <b>The relationship is what is pinned, not the two numbers</b> — a ceiling that rose past
-    /// this line would put the grid's own sizing figure inside the warning band, and TimescaleSupportTests
-    /// says so by going RED rather than leaving a reader to notice. That pin has now fired once and been
-    /// answered by re-deriving the geometry instead of by renumbering the band, which is the only answer
-    /// that changes anything — and at four seconds of margin the next re-derivation has no geometry left to
-    /// give and has to take a member OFF the grid or a minute off the compression band.</para>
+    /// restoring it is one of the two things the re-derived grid is for. Against the 1,260 s window this lead-time
+    /// line is 1,050 s and the ceiling is 154 s below it. The live watch line,
+    /// <see cref="HeaviestRefreshWatchLineSeconds"/>, is the io hourly's start at 900 s, and the ceiling is
+    /// <b>4 s</b> below that: the rounding of 896 s up to a whole minute is the whole of the margin the io hourly's
+    /// minute leaves. So a reading in the warning band is past the whole of the record the compression grid is
+    /// sized against, and past the point where the io hourly's refresh starts beside it: a different signal
+    /// calling for a different response, rather than a restatement of the grid's own sizing. <b>The relationship
+    /// is what is pinned, not the numbers</b> — a ceiling that rose past the watch line would put the grid's own
+    /// sizing figure inside the warning band, and TimescaleSupportTests says so by going RED rather than leaving a
+    /// reader to notice. A ceiling re-derived past a whole minute moves the io hourly's minute one minute later with it
+    /// (<see cref="QueryStatsIoHourlyRefreshMinute"/>), and the watch line follows.</para>
     ///
-    /// <para><b>The alternative's ordering is ABOVE the ceiling at #5329</b>: 1,140 - 240 = 900 s
-    /// sits only 4 s above the 896 s constant (124 s at the 21-minute window), so coupling stands as the
-    /// reason for the rejection and the ordering argument is available again only by a hair. TimescaleSupportTests pins both
-    /// reasons and says which one remains if a narrower window re-takes the ordering.</para>
+    /// <para><b>The alternative's ordering is ABOVE the ceiling</b>: 1,260 - 240 = 1,020 s sits 124 s above the
+    /// 896 s constant, so coupling stands as the reason for the rejection and the ordering argument is not
+    /// available. TimescaleSupportTests pins both reasons and says which one remains if a narrower window
+    /// re-takes the ordering.</para>
     /// </summary>
     public static int RefreshSlotWarningSeconds =>
         RefreshPhaseSlotSeconds * WindowWatchLeadNumerator / WindowWatchLeadDenominator;
+
+    /// <summary>
+    /// Seconds from <see cref="HeaviestRefreshStartMinute"/> to <see cref="QueryStatsIoHourlyRefreshMinute"/> (#11477): how long
+    /// the heaviest refresh can run before <see cref="QueryStatsIoHourlyView"/>'s refresh starts beside it.
+    ///
+    /// <para>The io hourly's minute is the first whole minute past <see cref="HeaviestHourlyRefreshObservedCeilingSeconds"/>, so this
+    /// offset is that ceiling rounded up to a whole minute: 900 s for the 896 s ceiling, a margin of 4 s. A heaviest run of 900 s or
+    /// more is running when the io hourly starts, which is the overlap the io hourly's minute exists to avoid (#3185), and
+    /// <see cref="HeaviestRefreshWatchLineSeconds"/> speaks from here.</para>
+    /// </summary>
+    public static int QueryStatsIoHourlyStartOffsetSeconds =>
+        (QueryStatsIoHourlyRefreshMinute - HeaviestRefreshStartMinute) * 60;
+
+    /// <summary>
+    /// The line at which the heaviest hourly refresh's LIVE runtime is worth a warning (#3044): the smaller of
+    /// <see cref="RefreshSlotWarningSeconds"/> and <see cref="QueryStatsIoHourlyStartOffsetSeconds"/>. A run that has
+    /// reached the io hourly's start has no lead time left on it, whatever the five-sixths line says, so the watch speaks
+    /// from there. <see cref="ClassifyRefreshSlotHeadroom"/> and the watch's log lines read this line; the wall
+    /// (<see cref="RefreshPhaseSlotSeconds"/>) stays where the grid's precondition is false, because a run past the io hourly's
+    /// start does not make that precondition false.
+    /// </summary>
+    public static int HeaviestRefreshWatchLineSeconds =>
+        Math.Min(RefreshSlotWarningSeconds, QueryStatsIoHourlyStartOffsetSeconds);
 
     /// <summary>
     /// Where one live reading of <see cref="HeaviestHourlyRefreshView"/>'s runtime sits against the slot it
@@ -5520,13 +6321,16 @@ WITH NO DATA";
     /// </summary>
     public enum RefreshSlotHeadroom
     {
-        /// <summary>Under <see cref="RefreshSlotWarningSeconds"/> — the routine band, and therefore inside
-        /// the slot the refresh has to fit in. Not worth a line above Debug.</summary>
+        /// <summary>Under <see cref="HeaviestRefreshWatchLineSeconds"/> — the routine band, and therefore inside
+        /// the slot the refresh has to fit in and finished before the io hourly's refresh starts. Not worth a
+        /// line above Debug.</summary>
         InsideSlot,
 
-        /// <summary>At or past <see cref="RefreshSlotWarningSeconds"/> but still inside
+        /// <summary>At or past <see cref="HeaviestRefreshWatchLineSeconds"/> but still inside
         /// <see cref="RefreshPhaseSlotSeconds"/>: the grid's precondition still holds, and there is still
-        /// time to re-derive it deliberately.</summary>
+        /// time to re-derive it deliberately. The run has either used up the slot's lead time
+        /// (<see cref="RefreshSlotWarningSeconds"/>) or reached the io hourly's start
+        /// (<see cref="QueryStatsIoHourlyStartOffsetSeconds"/>), whichever comes first.</summary>
         ApproachingSlot,
 
         /// <summary>At or past <see cref="RefreshPhaseSlotSeconds"/>. The refresh no longer fits inside its
@@ -5557,6 +6361,13 @@ WITH NO DATA";
     /// <c>&gt;=</c> the same width: the runtime watch and the constant's assertion agree on where the wall is
     /// by construction, which is the property a second hand-written comparison could not offer.</para>
     ///
+    /// <para><b>The wall and the watch line answer different questions (#11477).</b> The wall is where the
+    /// compression grid's precondition is false, and a run past the io hourly's start does not make it false, so the wall
+    /// stays at <see cref="RefreshPhaseSlotSeconds"/>. The watch line is <see cref="HeaviestRefreshWatchLineSeconds"/>:
+    /// the smaller of the five-sixths lead line and the io hourly's start, so a run that is still going when the io hourly's
+    /// refresh starts is <see cref="RefreshSlotHeadroom.ApproachingSlot"/> and logs a Warning. The recorded ceiling sits 4 s
+    /// under that line (896 s against 900 s), and TimescaleSupportTests holds that ordering.</para>
+    ///
     /// <para>Negative and NaN readings classify as <see cref="RefreshSlotHeadroom.InsideSlot"/> rather than
     /// throwing: this feeds a log line on an observability sweep, and a catalog that hands back something
     /// impossible must cost the line, never the sweep.</para>
@@ -5568,7 +6379,7 @@ WITH NO DATA";
             return RefreshSlotHeadroom.SlotExceeded;
         }
 
-        return observedSeconds >= RefreshSlotWarningSeconds
+        return observedSeconds >= HeaviestRefreshWatchLineSeconds
             ? RefreshSlotHeadroom.ApproachingSlot
             : RefreshSlotHeadroom.InsideSlot;
     }
@@ -6775,13 +7586,14 @@ WITH NO DATA";
 
     /// <summary>
     /// An HOURLY continuous aggregate's refresh policy: <see cref="HourlyRefreshStartOffset"/> of window, an
-    /// <see cref="HourlyRefreshScheduleInterval"/> cadence, and this view's own slot on the phase grid.
+    /// <see cref="HourlyRefreshScheduleInterval"/> cadence, this view's own <c>end_offset</c>
+    /// (<see cref="HourlyRefreshEndOffsetFor"/>: the cadence, except for the io hourly) and its own slot on the phase grid.
     /// </summary>
     public static string AddHourlyRefreshPolicySql(string view)
         => AddContinuousAggregatePolicySql(
             view,
             HourlyRefreshStartOffset,
-            HourlyRefreshScheduleInterval,
+            HourlyRefreshEndOffsetFor(view),
             HourlyRefreshScheduleInterval,
             RefreshPhaseMinutesFor(view));
 
@@ -6811,11 +7623,16 @@ WITH NO DATA";
     /// Whether a background job's <c>schedule_interval</c> is ALSO its <c>end_offset</c>, decided from the
     /// job label the store telemetry names it by.
     ///
-    /// <para><b>It is the same argument twice for every refresh policy this product creates.</b>
+    /// <para><b>It is the same argument twice for every refresh policy this product creates except the
+    /// query_stats io hourly's and its sample-count child's.</b>
     /// <see cref="AddHourlyRefreshPolicySql"/> passes <see cref="HourlyRefreshScheduleInterval"/> as both,
     /// and <see cref="AddDailyRefreshPolicySql"/> passes <see cref="DailyRefreshScheduleInterval"/> as both;
     /// TimescaleContinuousAggregateTests pins that equality out of the EMITTED statement, so this predicate
-    /// cannot outlive the fact it reports.</para>
+    /// cannot outlive the fact it reports. The two views with their own end offset
+    /// (<see cref="HasOwnRefreshEndOffset"/>) are answered false: their <c>end_offset</c> is
+    /// <see cref="QueryStatsIoHourlyEndOffset"/> whatever the interval is, so widening the interval does not move
+    /// it. The view is the second token of the label (<see cref="JobCadenceReadSql"/> builds the label as
+    /// <c>proc_name</c> then <c>hypertable_name</c>); a label that names no view keeps the default answer.</para>
     ///
     /// <para><b>Which makes "widen the interval" a collection change here, not a relaxed deadline</b> — the
     /// half of #3060 an operator actually hits. On the hourly tier it does three things at once: the refresh
@@ -6832,9 +7649,40 @@ WITH NO DATA";
     /// policy.</para>
     /// </summary>
     public static bool ScheduleIntervalDoublesAsEndOffset(string? jobLabel)
+        => IsRefreshPolicyLabel(jobLabel) && !HasOwnRefreshEndOffset(ViewOfRefreshPolicyLabel(jobLabel));
+
+    /// <summary>Whether <paramref name="jobLabel"/> is a continuous-aggregate refresh policy's label: the policy proc,
+    /// alone or followed by a space and the view.</summary>
+    public static bool IsRefreshPolicyLabel(string? jobLabel)
         => jobLabel is not null
             && (jobLabel.Equals(RefreshPolicyProcName, StringComparison.Ordinal)
                 || jobLabel.StartsWith(RefreshPolicyProcName + " ", StringComparison.Ordinal));
+
+    /// <summary>The view a refresh policy's label names (its second token: a telemetry label's <c>[job_id]</c> suffix is not part of it), or null when <paramref name="jobLabel"/> is not a refresh label or names none.</summary>
+    public static string? ViewOfRefreshPolicyLabel(string? jobLabel)
+    {
+        if (!IsRefreshPolicyLabel(jobLabel) || jobLabel!.Length <= RefreshPolicyProcName.Length + 1)
+        {
+            return null;
+        }
+
+        var view = jobLabel[(RefreshPolicyProcName.Length + 1)..].Trim();
+        var end = view.IndexOf(' ', StringComparison.Ordinal);
+        if (end >= 0)
+        {
+            view = view[..end];
+        }
+
+        return view.Length == 0 ? null : view;
+    }
+
+    /// <summary>The <c>end_offset</c> text of the refresh policy <paramref name="jobLabel"/> names when that policy has one of its own
+    /// (<see cref="HasOwnRefreshEndOffset"/>), otherwise null: the label of every other policy, and of a policy that names no view.</summary>
+    public static string? OwnRefreshEndOffsetOfLabel(string? jobLabel)
+    {
+        var view = ViewOfRefreshPolicyLabel(jobLabel);
+        return view is not null && HasOwnRefreshEndOffset(view) ? HourlyRefreshEndOffsetFor(view) : null;
+    }
 
     /// <summary>
     /// The refresh policy for a continuous aggregate: materialize
@@ -7012,6 +7860,15 @@ WITH NO DATA";
         return dropped;
     }
 
+    /// <summary>The view of every continuous aggregate <see cref="EnsureContinuousAggregatesAsync"/> builds, frozen rollups included, in its order.
+    /// Read on demand: <see cref="OffGridAggregates"/> is declared further down the file than any static initializer that could hold this list.</summary>
+    public static IReadOnlyList<string> DeclaredContinuousAggregateViews => HourlyAggregates.Select(a => a.View)
+        .Concat(DailyAggregates.Select(a => a.View))
+        .Concat(BaselineAggregates.Select(a => a.View))
+        .Concat(OffGridAggregates.Select(a => a.View))
+        .Concat(FrozenRollupAggregates.Select(a => a.View))
+        .ToArray();
+
     /// <summary>
     /// Creates the continuous aggregates and attaches each one's refresh policy
     /// (<see cref="AddContinuousAggregatePolicySql"/>): three HOURLY (query_stats, procedure_stats,
@@ -7078,9 +7935,10 @@ WITH NO DATA";
            and the retention list cannot drift apart. HourlyRefreshPhaseOrder appends them from the same list,
            so every view here has a slot on the phase grid. */
         .Concat(BaselineAggregates.Select(a => Staged(a.CreateSql, a.View, () => AddHourlyRefreshPolicySql(a.View))))
-        /* #3893: the off-grid aggregates, LAST - raw-sourced, so no ordering requirement - each with its own
-           policy builder rather than a tier flag, because they take neither tier's policy (no grid minute, no
-           daily window). See OffGridAggregates. */
+        /* #3893: the off-grid aggregates, LAST, each with its own policy builder rather than a tier flag, because
+           they take neither tier's policy (no derived grid minute, no daily window). Most are raw-sourced; the two
+           hourly sample-count children (#9960) are hierarchical from interval hourlies created above, which LAST
+           satisfies. See OffGridAggregates. */
         .Concat(OffGridAggregates.Select(a => Staged(a.CreateSql, a.View, a.PolicySql)))
         /* #3653 LC: the six FROZEN legacy rollups, LAST like the off-grid ones — raw- or hourly-sourced, so no
            ordering requirement against anything above. A NULL policy rather than a builder: the loop below
@@ -7094,7 +7952,8 @@ WITH NO DATA";
            would quietly do nothing against them, leaving the store permanently on raw scans, so the stale
            fallback is dropped first. Guarded to never touch a real continuous aggregate, and isolated per
            view — this is a transition path, and failing it must not stop the sweep. */
-        foreach (var view in BaselineAggregates.Select(a => a.View).Append(WaitStatsDailyView).Append(JobHistoryOldestDailyView))
+        foreach (var view in BaselineAggregates.Select(a => a.View).Append(WaitStatsDailyView).Append(WaitStatsHourlyView).Append(JobHistoryOldestDailyView)
+            .Append(CpuHourlyRollup.SqlServerView).Append(CpuHourlyRollup.PostgresView))
         {
             try
             {
@@ -7123,9 +7982,41 @@ WITH NO DATA";
                     createsBlockedBaseline = await exists.ExecuteScalarAsync(cancellationToken) is false;
                 }
 
+                /* #10320: is a backfill target absent before this CREATE? The sweep then builds it WITH NO DATA, and a raw table that
+                   still holds rows gets a refill marker the housekeeping pass works off (RefillRebuiltRollupsAsync). */
+                var refillTarget = RebuiltRollupRefillTargetFor(view);
+                var createsRefillTarget = false;
+                if (refillTarget is not null)
+                {
+                    using var exists = new NpgsqlCommand(BaselineRelationExistsSql(view), connection) { CommandTimeout = SetupTimeoutSeconds };
+                    createsRefillTarget = await exists.ExecuteScalarAsync(cancellationToken) is false;
+                }
+
                 using (var create = new NpgsqlCommand(createSql, connection) { CommandTimeout = SetupTimeoutSeconds })
                 {
                     await create.ExecuteNonQueryAsync(cancellationToken);
+                }
+
+                /* Isolated from the policy attach below: a failed marker write leaves the refill to --backfill-rollups, never the rollup without its policy. */
+                try
+                {
+                    /* #10335: a legacy Query Store hourly this store froze (#10227) is not refreshed, so it gets no marker. Read after the
+                       CREATE: the recreated view has no policy, so a store whose copy is whole reads Frozen. */
+                    if (createsRefillTarget && await RawHoldsRowsAsync(connection, refillTarget!.RawTable, cancellationToken)
+                        && !(IsLegacyQueryStoreHourly(view)
+                            && await ReadLegacyQueryStoreHourlyFreezeAsync(connection, DateTime.UtcNow, cancellationToken) == LegacyQueryStoreFreeze.Frozen))
+                    {
+                        await MarkRebuiltRollupAsync(connection, view, cancellationToken);
+                        logger?.LogInformation(
+                            "TimescaleDB: {View} was built WITH NO DATA while {RawTable} holds rows; the housekeeping pass refills it from its source.",
+                            view, refillTarget.RawTable);
+                    }
+                }
+                catch (Exception ex) when (ex is not OperationCanceledException)
+                {
+                    logger?.LogWarning(
+                        "Could not write the refill marker for {View}; its older days wait for --backfill-rollups: {Message}",
+                        view, ex.Message);
                 }
 
                 /* #6705: the floor is written on the pass that CREATES the baseline, before its refresh policy can materialize
@@ -7143,11 +8034,7 @@ WITH NO DATA";
                    only; the policy's first run is the seven-day backfill and creates the materialization's first
                    chunks at whatever width the hypertable has at that moment. Catalog-gated, so a settled start
                    calls nothing. See SetOffGridMaterializationChunkIntervalSql. */
-                if (IsOffGridAggregate(view))
-                {
-                    using var width = new NpgsqlCommand(SetOffGridMaterializationChunkIntervalSql(view), connection) { CommandTimeout = SetupTimeoutSeconds };
-                    await width.ExecuteNonQueryAsync(cancellationToken);
-                }
+                await EnsureOffGridMaterializationChunkIntervalAsync(connection, view, cancellationToken);
 
                 /* #4503: a fresh migrate gets the SAME kept-index shape an upgraded store reaches through
                    V152's DO block — the CREATE INDEX statements ride right after this view's own CREATE,
@@ -7155,8 +8042,20 @@ WITH NO DATA";
                    name to guard with one), so every start after the first is a read with no write. */
                 if (QueryStoreRollupKeptIndexesSql.TryGetValue(view, out var keptIndexesSql))
                 {
-                    using var keptIndexes = new NpgsqlCommand(keptIndexesSql, connection) { CommandTimeout = SetupTimeoutSeconds };
-                    await keptIndexes.ExecuteNonQueryAsync(cancellationToken);
+                    /* #9343: these blocks open with SET LOCAL lock_timeout (shared with V246, V284, V291 and V292, which run them
+                       inside their own migration transaction). On this plain connection that statement is outside any transaction,
+                       PostgreSQL warns "SET LOCAL can only be used in transaction blocks" for it: a fresh-store setup on PostgreSQL 17.12 raised it
+                       three times, once per block. Measured on 17.12 and 18.7: the lock timeout still held for the later statements of the SAME command,
+                       so a build did give up at the set value, but the setting is gone for the next command. The transaction gives the blocks the scope
+                       they were written for and ends the warning. */
+                    await ExecuteInTransactionAsync(connection, keptIndexesSql, cancellationToken);
+                }
+
+                /* #9149: the plan cache hourly rollups' covering hash indexes, a catalog read when they are there. */
+                if (QueryStatsHourlyCoveringIndexSql.TryGetValue(view, out var coveringIndexSql))
+                {
+                    using var coveringIndex = new NpgsqlCommand(coveringIndexSql, connection) { CommandTimeout = SetupTimeoutSeconds };
+                    await coveringIndex.ExecuteNonQueryAsync(cancellationToken);
                 }
 
                 if (policyFor is null)
@@ -7167,6 +8066,13 @@ WITH NO DATA";
                        never attach one. */
                     using var removePolicy = new NpgsqlCommand(RemoveFrozenRollupRefreshPolicySql(view), connection) { CommandTimeout = SetupTimeoutSeconds };
                     await removePolicy.ExecuteNonQueryAsync(cancellationToken);
+                }
+                else if (IsLegacyQueryStoreHourly(view)
+                    && !AttachesLegacyQueryStoreHourlyPolicy(await FreezeLegacyQueryStoreHourlyAsync(connection, logger, DateTime.UtcNow, cancellationToken)))
+                {
+                    /* #10227: this store is at the legacy Query Store hourly's freeze point, and the call above detached its
+                       refresh policy, or the call could not read the store and left the policy as it is. Nothing attaches one
+                       either way. A store that has not reached the freeze point falls through to the policy below, unchanged. */
                 }
                 else
                 {
@@ -7231,7 +8137,7 @@ WITH NO DATA";
     /// This was a real defect caught by the live test rather than a hypothetical: the materialization-only
     /// form shipped first and read back nothing at all.</para>
     ///
-    /// <para>Emitted as NUMBERS, not text: <c>start_offset</c> comes back as seconds so a C# comparison cannot
+    /// <para>Emitted as NUMBERS, not text: <c>start_offset</c> and <c>end_offset</c> come back as seconds so a C# comparison cannot
     /// be fooled by <c>1 day</c> / <c>1 day 00:00:00</c> / <c>24:00:00</c> all meaning the same interval, and
     /// the phase comes back as a minute-of-hour already converted to UTC (a bare
     /// <c>EXTRACT(MINUTE FROM initial_start)</c> would read the SESSION time zone). A policy created with a
@@ -7247,7 +8153,8 @@ SELECT
     CASE
         WHEN j.initial_start IS NULL THEN NULL
         ELSE EXTRACT(MINUTE FROM j.initial_start AT TIME ZONE 'UTC')::int
-    END AS phase_minutes
+    END AS phase_minutes,
+    EXTRACT(EPOCH FROM (j.config->>'end_offset')::interval)::bigint AS end_offset_seconds
 FROM timescaledb_information.jobs AS j
 JOIN timescaledb_information.continuous_aggregates AS ca
   ON  (ca.view_schema = j.hypertable_schema AND ca.view_name = j.hypertable_name)
@@ -7259,7 +8166,7 @@ AND   ca.view_schema = 'collect'";
     /// Moves one EXISTING hourly refresh policy onto the shipped window and phase. <c>$1</c> the job id
     /// (<c>::integer</c> — <c>alter_job</c> takes <c>job_id INTEGER</c> and PostgreSQL does not down-cast
     /// bigint during function resolution, the #1586 trap), <c>$2</c> the <c>start_offset</c> text, <c>$3</c>
-    /// the minute of the hour.
+    /// the minute of the hour, <c>$4</c> the <c>end_offset</c> text (#11477) or NULL to leave the job's own <c>end_offset</c> as it is.
     ///
     /// <para><b>Why this has to exist, and why it is worse than the sibling cases.</b>
     /// <see cref="ConvergeRetentionHorizonSql"/> and <see cref="ConvergeCompressionScheduleAsync"/> exist
@@ -7274,7 +8181,7 @@ AND   ca.view_schema = 'collect'";
     /// into the same convoy.</para>
     ///
     /// <para><c>config</c> is updated with <c>jsonb_set</c> against the job's OWN config so the other keys
-    /// (<c>end_offset</c>, <c>mat_hypertable_id</c>) are preserved untouched, which is why this is a
+    /// (<c>mat_hypertable_id</c>, and <c>end_offset</c> when <c>$4</c> is NULL) are preserved untouched, which is why this is a
     /// <c>SELECT ... FROM timescaledb_information.jobs</c> rather than a bare function call. <c>scheduled</c>
     /// is deliberately not named: every un-named <c>alter_job</c> parameter means "leave unchanged", so this
     /// cannot arm a paused job.</para>
@@ -7282,7 +8189,7 @@ AND   ca.view_schema = 'collect'";
     public const string SetContinuousAggregateRefreshSql = @"
 SELECT alter_job(
     j.job_id,
-    config => jsonb_set(j.config, '{start_offset}', to_jsonb($2::text)),
+    config => jsonb_set(jsonb_set(j.config, '{start_offset}', to_jsonb($2::text)), '{end_offset}', COALESCE(to_jsonb($4::text), j.config->'end_offset')),
     fixed_schedule => true,
     initial_start => date_trunc('hour', now() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC' + INTERVAL '1 hour' + ($3::int * INTERVAL '1 minute'))
 FROM timescaledb_information.jobs AS j
@@ -7311,6 +8218,12 @@ WHERE j.job_id = $1::integer";
     /// obvious future regression — a "make every refresh window consistent" edit — arriving through the
     /// converge path instead of through the create path.</para>
     ///
+    /// <para><b>The io hourly's own end offset (#11477).</b> <see cref="QueryStatsIoHourlyView"/> and its sample-count child
+    /// (<see cref="IoHourlySampleCounts.QueryStatsView"/>, off the grid) are also stale when their <c>end_offset</c> is not
+    /// <see cref="QueryStatsIoHourlyEndOffset"/>, and are rewritten to it together with their minute in one <c>alter_job</c>. Every other
+    /// view's <c>end_offset</c> is neither compared nor written. The first start after deploy rewrites the two policies and the
+    /// next start finds them current and returns 0.</para>
+    ///
     /// <para>Failure-isolated PER JOB, the #1775 shape: one <c>alter_job</c> that fails (most often because a
     /// least-privilege bring-your-own store's login does not own the job) leaves that one policy on its old
     /// window and the rest still converge. Returns how many it moved.</para>
@@ -7326,7 +8239,7 @@ WHERE j.job_id = $1::integer";
         var hourly = new HashSet<string>(HourlyRefreshPhaseOrder, StringComparer.Ordinal);
         var desiredSeconds = (long)HourlyRefreshStartSpan.TotalSeconds;
 
-        var stale = new List<(int JobId, string View, long? WasSeconds, bool WasFixed, int? WasPhase)>();
+        var stale = new List<(int JobId, string View, long? WasSeconds, bool WasFixed, int? WasPhase, long? WasEndSeconds)>();
         try
         {
             using var probe = new NpgsqlCommand(ContinuousAggregateRefreshStateSql, connection) { CommandTimeout = SetupTimeoutSeconds };
@@ -7334,7 +8247,7 @@ WHERE j.job_id = $1::integer";
             while (await reader.ReadAsync(cancellationToken))
             {
                 var view = reader.GetString(1);
-                if (!hourly.Contains(view))
+                if (!hourly.Contains(view) && !HasOwnRefreshEndOffset(view))
                 {
                     continue;
                 }
@@ -7342,13 +8255,17 @@ WHERE j.job_id = $1::integer";
                 var seconds = reader.IsDBNull(2) ? (long?)null : reader.GetInt64(2);
                 var fixedSchedule = !reader.IsDBNull(3) && reader.GetBoolean(3);
                 var phase = reader.IsDBNull(4) ? (int?)null : reader.GetInt32(4);
+                var endSeconds = reader.IsDBNull(5) ? (long?)null : reader.GetInt64(5);
 
-                if (seconds == desiredSeconds && fixedSchedule && phase == RefreshPhaseMinutesFor(view))
+                /* A view with its own end offset (#11477) is also stale on that offset; every other view's end offset is not read. */
+                var endOffsetCurrent = !HasOwnRefreshEndOffset(view) || endSeconds == (long)HourlyRefreshEndSpanFor(view).TotalSeconds;
+
+                if (seconds == desiredSeconds && fixedSchedule && phase == RefreshPhaseMinuteOf(view) && endOffsetCurrent)
                 {
                     continue;
                 }
 
-                stale.Add((Convert.ToInt32(reader.GetValue(0), CultureInfo.InvariantCulture), view, seconds, fixedSchedule, phase));
+                stale.Add((Convert.ToInt32(reader.GetValue(0), CultureInfo.InvariantCulture), view, seconds, fixedSchedule, phase, endSeconds));
             }
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
@@ -7360,21 +8277,22 @@ WHERE j.job_id = $1::integer";
         }
 
         var converged = 0;
-        foreach (var (jobId, view, wasSeconds, wasFixed, wasPhase) in stale)
+        foreach (var (jobId, view, wasSeconds, wasFixed, wasPhase, wasEndSeconds) in stale)
         {
-            var phase = RefreshPhaseMinutesFor(view);
+            var phase = RefreshPhaseMinuteOf(view);
             try
             {
                 using var alter = new NpgsqlCommand(SetContinuousAggregateRefreshSql, connection) { CommandTimeout = SetupTimeoutSeconds };
                 alter.Parameters.AddWithValue(jobId);
                 alter.Parameters.AddWithValue(HourlyRefreshStartOffset);
                 alter.Parameters.AddWithValue(phase);
+                alter.Parameters.AddWithValue(HasOwnRefreshEndOffset(view) ? (object)HourlyRefreshEndOffsetFor(view) : DBNull.Value);
                 await alter.ExecuteNonQueryAsync(cancellationToken);
                 converged++;
 
                 logger?.LogInformation(
-                    "TimescaleDB: moved {View}'s refresh policy to a {Now} window on a fixed :{Phase} schedule (was {WasSeconds}s of window, fixed_schedule={WasFixed}, phase {WasPhase}) — a refresh window wider than its own cadence is what turns a shared lock into a convoy (#3012).",
-                    view, HourlyRefreshStartOffset, phase.ToString("00", CultureInfo.InvariantCulture), wasSeconds, wasFixed, wasPhase);
+                    "TimescaleDB: moved {View}'s refresh policy to a {Now} window on a fixed :{Phase} schedule (was {WasSeconds}s of window, fixed_schedule={WasFixed}, phase {WasPhase}, end offset {WasEndSeconds}s) — a refresh window wider than its own cadence is what turns a shared lock into a convoy (#3012).",
+                    view, HourlyRefreshStartOffset, phase.ToString("00", CultureInfo.InvariantCulture), wasSeconds, wasFixed, wasPhase, wasEndSeconds);
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {
@@ -7746,6 +8664,259 @@ AND   j.retry_period IS DISTINCT FROM INTERVAL '{PolicyJobRetryPeriod}'";
         }
 
         return converged;
+    }
+
+    /// <summary>The most chunks one pass of <see cref="EnsureRollupChunkVisibilityAsync"/> vacuums (#9274). A lagging chunk the cap leaves
+    /// is found again by the next hourly pass.</summary>
+    public const int RollupVacuumMaxChunksPerPass = 8;
+
+    /// <summary>A chunk is vacuumed when fewer than this share of its pages are all-visible (#9274), as a percentage.</summary>
+    public const int RollupVacuumAllVisibleFloorPercent = 90;
+
+    /// <summary>Chunks smaller than this many pages are left to autovacuum (#9274): at 1 MB a heap fetch per row costs nothing worth a vacuum.</summary>
+    public const int RollupVacuumMinPages = 128;
+
+    /// <summary>A chunk whose last vacuum (manual or automatic) is younger than this is left alone (#9274), so a vacuum that could set no
+    /// page because an old snapshot was open is retried at most once an hour.</summary>
+    public static readonly TimeSpan RollupVacuumMinAge = TimeSpan.FromHours(1);
+
+    /// <summary>How long <see cref="EnsureRollupChunkVisibilityAsync"/> keeps starting vacuums (#9274): once this much time has passed since
+    /// the step began it starts no new one, and a vacuum already running finishes. The chunks it did not reach wait for the next hourly pass,
+    /// worst lag first. The step is the last in the hourly list and runs inside its five-minute budget, so this bounds how much of that budget it
+    /// can take.</summary>
+    public static readonly TimeSpan RollupVacuumStepBudget = TimeSpan.FromSeconds(60);
+
+    /// <summary>The SQLSTATEs of the notices <c>VACUUM (SKIP_LOCKED)</c> raises that this step names in its Debug line (#9274): lock not available
+    /// and relation gone. They only name a reason: whether a chunk counts is read from <c>relallvisible</c>, because the not-owner and not-a-table
+    /// skips arrive as plain <c>01000</c> warnings that carry no code of their own.</summary>
+    private const string VacuumLockedSqlState = "55P03";
+    private const string VacuumGoneSqlState = "42P01";
+
+    /// <summary>One chunk's visibility map counts, read from <c>pg_class</c> (#9274): <c>relallvisible</c> and <c>relpages</c>, which a VACUUM
+    /// updates before it returns. No row when the chunk no longer exists.</summary>
+    private const string RollupChunkVisibilityReadSql = "SELECT relallvisible, relpages FROM pg_class WHERE oid = to_regclass($1)";
+
+    /// <summary>
+    /// The uncompressed chunks of the <c>collect</c> rollups that lag on the visibility map (#9274): under
+    /// <see cref="RollupVacuumAllVisibleFloorPercent"/> percent of their pages all-visible, at least <see cref="RollupVacuumMinPages"/> pages,
+    /// a last vacuum at least <see cref="RollupVacuumMinAge"/> old (<c>$2</c>, so a test can ask for none; a chunk whose stats were reset counts as old), and
+    /// either no insert since the last vacuum (autovacuum's insert trigger will not come back for it) or a range that ends before its aggregate's refresh
+    /// window starts (<c>range_end</c> older than <c>$1</c>, the clock the caller binds as a timestamptz, minus the refresh policy's <c>start_offset</c>), so no refresh can write it again and the inserts it
+    /// counts are the refresh's own, below the insert trigger. An aggregate with no refresh policy keeps the first test only, and a chunk inside the window is
+    /// never listed for having inserts. Compressed chunks are never listed: their heap is empty and the compression policy has rewritten them. One catalog
+    /// read, no row on a settled store. Only chunks the login can vacuum (it owns them, is a member of the owner role, or is a superuser): VACUUM skips
+    /// any other with a warning and success. Worst lag first, at most <see cref="RollupVacuumMaxChunksPerPass"/>.
+    /// </summary>
+    public static string RollupChunkVisibilityLagSql =>
+        $@"SELECT format('%I.%I', ch.chunk_schema, ch.chunk_name) AS chunk, c.relpages, c.relallvisible
+FROM timescaledb_information.continuous_aggregates AS ca
+JOIN timescaledb_information.chunks AS ch
+  ON ch.hypertable_schema = ca.materialization_hypertable_schema AND ch.hypertable_name = ca.materialization_hypertable_name
+JOIN pg_class AS c ON c.relname = ch.chunk_name AND c.relnamespace = (SELECT oid FROM pg_namespace WHERE nspname = ch.chunk_schema)
+JOIN pg_stat_all_tables AS st ON st.relid = c.oid
+LEFT JOIN LATERAL (
+    SELECT (j.config->>'start_offset')::interval AS start_offset
+    FROM timescaledb_information.jobs AS j
+    WHERE j.proc_name = 'policy_refresh_continuous_aggregate'
+    AND   ((j.hypertable_schema = ca.view_schema AND j.hypertable_name = ca.view_name)
+           OR (j.hypertable_schema = ca.materialization_hypertable_schema AND j.hypertable_name = ca.materialization_hypertable_name))
+    ORDER BY j.job_id
+    LIMIT 1) AS rp ON true
+WHERE ca.view_schema = 'collect'
+AND   NOT ch.is_compressed
+AND   pg_has_role(c.relowner, 'USAGE')
+AND   c.relpages >= {RollupVacuumMinPages}
+AND   c.relallvisible::bigint * 100 < c.relpages::bigint * {RollupVacuumAllVisibleFloorPercent}
+AND   (st.n_ins_since_vacuum = 0 OR ch.range_end < $1::timestamptz - rp.start_offset)
+AND   coalesce(greatest(st.last_vacuum, st.last_autovacuum), '-infinity'::timestamptz) < $1::timestamptz - $2::interval
+ORDER BY (c.relpages - c.relallvisible) DESC
+LIMIT {RollupVacuumMaxChunksPerPass}";
+
+    /// <summary>Sets the session's <c>vacuum_cost_delay</c> and <c>vacuum_cost_limit</c> to what autovacuum runs with (#9274): its own setting, or
+    /// the plain one where its setting is -1.</summary>
+    private const string RollupVacuumThrottleSql = @"
+SELECT set_config('vacuum_cost_delay',
+         (SELECT CASE WHEN a.setting::numeric = -1 THEN v.setting ELSE a.setting END
+          FROM pg_settings AS a, pg_settings AS v
+          WHERE a.name = 'autovacuum_vacuum_cost_delay' AND v.name = 'vacuum_cost_delay'), false),
+       set_config('vacuum_cost_limit',
+         (SELECT CASE WHEN a.setting::numeric = -1 THEN v.setting ELSE a.setting END
+          FROM pg_settings AS a, pg_settings AS v
+          WHERE a.name = 'autovacuum_vacuum_cost_limit' AND v.name = 'vacuum_cost_limit'), false)";
+
+    /// <summary>
+    /// Vacuums the rollup chunks <see cref="RollupChunkVisibilityLagSql"/> lists (#9274), on the hourly store-maintenance tick, last in its list. A chunk
+    /// of a rollup that is written once, by the refresh, gets one autovacuum. If that vacuum runs while a transaction that began before the refresh
+    /// committed is still open, it can mark no page all-visible, and with no update or delete on the chunk autovacuum never returns, so every index-only
+    /// scan of it (the fleet summary's read of <c>query_store_stats_corrected_daily</c>) fetches each row from the heap until compression rewrites the
+    /// chunk. A plain <c>VACUUM (SKIP_LOCKED)</c>, never FULL: it reads the chunk once, takes no lock that blocks a reader or the refresh, and leaves a
+    /// chunk it cannot lock for the next pass. Paced like autovacuum: the session's cost delay and limit are autovacuum's for the loop (a manual vacuum has
+    /// none, and a first pass over a large store is a write burst), reset in a <c>finally</c> so a pooled connection never keeps them. It starts no vacuum
+    /// once <see cref="RollupVacuumStepBudget"/> has passed since it began (<paramref name="stepElapsed"/> is the clock, for a test). A chunk the vacuum
+    /// skipped or could mark nothing in (SKIP_LOCKED warns and succeeds; an old snapshot can pin the horizon) is logged at Debug and not counted: a chunk
+    /// counts, and logs at Information, only when its <c>relallvisible</c> rose across the VACUUM. Failure-isolated per chunk (a chunk compression dropped or
+    /// compressed meanwhile): logged, and the rest still run. A settled store pays one catalog read. Returns how many chunks it vacuumed.
+    /// </summary>
+    public static async Task<int> EnsureRollupChunkVisibilityAsync(
+        NpgsqlConnection connection, ILogger? logger, TimeSpan? minVacuumAge = null, Func<TimeSpan>? stepElapsed = null,
+        CancellationToken cancellationToken = default)
+    {
+        if (connection is null)
+        {
+            throw new ArgumentNullException(nameof(connection));
+        }
+
+        var stepClock = Stopwatch.StartNew();
+        var elapsed = stepElapsed ?? (() => stepClock.Elapsed);
+        var lagging = new List<(string Chunk, int Pages, int AllVisible)>();
+        try
+        {
+            using var probe = new NpgsqlCommand(RollupChunkVisibilityLagSql, connection) { CommandTimeout = SetupTimeoutSeconds };
+            probe.Parameters.AddWithValue(NpgsqlTypes.NpgsqlDbType.TimestampTz, DateTime.UtcNow);
+            probe.Parameters.AddWithValue(NpgsqlTypes.NpgsqlDbType.Interval, minVacuumAge ?? RollupVacuumMinAge);
+            await using var reader = await probe.ExecuteReaderAsync(cancellationToken);
+            while (await reader.ReadAsync(cancellationToken))
+            {
+                lagging.Add((reader.GetString(0), Convert.ToInt32(reader.GetValue(1), CultureInfo.InvariantCulture), Convert.ToInt32(reader.GetValue(2), CultureInfo.InvariantCulture)));
+            }
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            logger?.LogDebug("Rollup chunk visibility: could not read the chunks: {Message}", ex.Message);
+            return 0;
+        }
+
+        if (lagging.Count == 0)
+        {
+            return 0;
+        }
+
+        var throttled = false;
+        try
+        {
+            using var throttle = new NpgsqlCommand(RollupVacuumThrottleSql, connection) { CommandTimeout = SetupTimeoutSeconds };
+            await throttle.ExecuteNonQueryAsync(cancellationToken);
+            throttled = true;
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            /* An unpaced vacuum is the write burst this step must not cause on a large store: leave the chunks for the next pass. */
+            logger?.LogDebug("Rollup chunk visibility: could not set autovacuum's cost limits ({Message}); the next hourly pass looks again.", ex.Message);
+            return 0;
+        }
+
+        var vacuumed = 0;
+        try
+        {
+            for (var i = 0; i < lagging.Count; i++)
+            {
+                var (chunk, pages, allVisible) = lagging[i];
+                if (elapsed() >= RollupVacuumStepBudget)
+                {
+                    logger?.LogDebug(
+                        "Rollup chunk visibility: {Left} lagging chunk(s) left for the next hourly pass after {Seconds:F0}s.", lagging.Count - i, RollupVacuumStepBudget.TotalSeconds);
+                    break;
+                }
+
+                string? reason = null;
+                void OnNotice(object? sender, NpgsqlNoticeEventArgs e)
+                {
+                    if (e.Notice.SqlState == VacuumLockedSqlState)
+                    {
+                        reason = "it was locked";
+                    }
+                    else if (e.Notice.SqlState == VacuumGoneSqlState)
+                    {
+                        reason = "it no longer exists";
+                    }
+                }
+
+                try
+                {
+                    var before = await ReadRollupChunkVisibilityAsync(connection, chunk, cancellationToken);
+                    if (before is null)
+                    {
+                        logger?.LogDebug("Rollup chunk visibility: {Chunk} no longer exists, so it was skipped.", chunk);
+                        continue;
+                    }
+
+                    var clock = Stopwatch.StartNew();
+                    connection.Notice += OnNotice;
+                    try
+                    {
+                        using var vacuum = new NpgsqlCommand($"VACUUM (SKIP_LOCKED) {chunk}", connection) { CommandTimeout = SetupTimeoutSeconds };
+                        await vacuum.ExecuteNonQueryAsync(cancellationToken);
+                    }
+                    finally
+                    {
+                        connection.Notice -= OnNotice;
+                    }
+
+                    var after = await ReadRollupChunkVisibilityAsync(connection, chunk, cancellationToken);
+                    if (after is null || after.Value.AllVisible <= before.Value.AllVisible)
+                    {
+                        logger?.LogDebug(
+                            "Rollup chunk visibility: the vacuum of {Chunk} marked no page all-visible ({Reason}); the next hourly pass looks again.",
+                            chunk, reason ?? (after is null ? "the chunk is gone" : "an old snapshot may pin the horizon, or the login cannot vacuum it"));
+                        continue;
+                    }
+
+                    vacuumed++;
+                    logger?.LogInformation(
+                        "TimescaleDB: vacuumed rollup chunk {Chunk} in {Seconds:F1}s, all-visible {Before} -> {After} of {Pages} pages (it had {AllVisible} of {ListedPages} when listed), so index-only scans of it stop reading the heap for those pages.",
+                        chunk, clock.Elapsed.TotalSeconds, before.Value.AllVisible, after.Value.AllVisible, after.Value.Pages, allVisible, pages);
+                }
+                catch (PostgresException ex) when (ex.SqlState == VacuumGoneSqlState)
+                {
+                    logger?.LogDebug("Rollup chunk visibility: {Chunk} was dropped before its vacuum ran, so it was skipped.", chunk);
+                }
+                catch (OperationCanceledException)
+                {
+                    logger?.LogInformation(
+                        "Rollup chunk visibility: the vacuum of {Chunk} was cancelled by the pass's budget; the next hourly pass looks again.", chunk);
+                    throw;
+                }
+                catch (Exception ex)
+                {
+                    logger?.LogInformation("Rollup chunk visibility: vacuuming {Chunk} failed ({Message}); the next hourly pass looks again.", chunk, ex.Message);
+                    if (connection.State != System.Data.ConnectionState.Open)
+                    {
+                        break;
+                    }
+                }
+            }
+        }
+        finally
+        {
+            if (throttled && connection.State == System.Data.ConnectionState.Open)
+            {
+                try
+                {
+                    using var reset = new NpgsqlCommand("RESET vacuum_cost_delay; RESET vacuum_cost_limit", connection) { CommandTimeout = SetupTimeoutSeconds };
+                    await reset.ExecuteNonQueryAsync(CancellationToken.None);
+                }
+                catch (Exception ex)
+                {
+                    logger?.LogDebug("Rollup chunk visibility: could not reset the session's vacuum cost limits ({Message}).", ex.Message);
+                }
+            }
+        }
+
+        return vacuumed;
+    }
+
+    private static async Task<(int AllVisible, int Pages)?> ReadRollupChunkVisibilityAsync(
+        NpgsqlConnection connection, string chunk, CancellationToken cancellationToken)
+    {
+        using var read = new NpgsqlCommand(RollupChunkVisibilityReadSql, connection) { CommandTimeout = SetupTimeoutSeconds };
+        read.Parameters.AddWithValue(NpgsqlTypes.NpgsqlDbType.Text, chunk);
+        await using var reader = await read.ExecuteReaderAsync(cancellationToken);
+        if (!await reader.ReadAsync(cancellationToken))
+        {
+            return null;
+        }
+
+        return (Convert.ToInt32(reader.GetValue(0), CultureInfo.InvariantCulture), Convert.ToInt32(reader.GetValue(1), CultureInfo.InvariantCulture));
     }
 
     /// <summary>Raw-tier retention horizon: keep per-sweep raw ~4 days — comfortably past the hourly CAGG's own
@@ -8406,6 +9577,167 @@ AND   j.hypertable_name = '{relation}'";
         => DateTime.SpecifyKind(utcNow - HourlyRefreshStartSpan, DateTimeKind.Unspecified);
 
     /// <summary>
+    /// #10567: does this store's TimescaleDB catalog have the compression settings columns
+    /// <see cref="OldestRowSql"/> reads with <c>batchMetadata</c>? One boolean row. When it reads false the gate
+    /// statement is built without them and every oldest-row read is the plain <c>min</c>, so a TimescaleDB that
+    /// renames them still parses the gate statement. #11141: it also names the catalog table and the two functions
+    /// the walk of a real-time continuous aggregate reads its watermark with, so a TimescaleDB without them builds the
+    /// plain statement too.
+    /// </summary>
+    internal const string BatchMetadataCatalogSql =
+        "SELECT (SELECT count(*) FROM pg_attribute"
+        + " WHERE attrelid = to_regclass('_timescaledb_catalog.compression_settings')"
+        + " AND attname IN ('relid', 'compress_relid', 'orderby') AND NOT attisdropped) = 3"
+        + " AND (SELECT count(*) FROM pg_attribute"
+        + " WHERE attrelid = to_regclass('_timescaledb_catalog.continuous_agg')"
+        + " AND attname IN ('mat_hypertable_id', 'user_view_schema', 'user_view_name') AND NOT attisdropped) = 3"
+        + " AND to_regprocedure('_timescaledb_functions.cagg_watermark(integer)') IS NOT NULL"
+        + " AND to_regprocedure('_timescaledb_functions.to_timestamp_without_timezone(bigint)') IS NOT NULL";
+
+    /// <summary>
+    /// #10567: the oldest <paramref name="column"/> value of <c>collect.<paramref name="relation"/></c> that
+    /// <paramref name="filter"/> admits (no filter when empty), always the value of
+    /// <c>(SELECT min(column) FROM collect.relation WHERE filter)</c>.
+    ///
+    /// <para>With a filter, or without <paramref name="batchMetadata"/>, it is that plain <c>min</c>.</para>
+    ///
+    /// <para>Unfiltered with <paramref name="batchMetadata"/>, the relation's chunks are walked oldest range first
+    /// (a continuous aggregate's chunks sit under its materialization hypertable) and the walk stops at the first
+    /// chunk that holds a row. A compressed chunk is answered from its compressed batches' own minimum metadata for
+    /// the column (<c>_ts_meta_min_N</c>, N the column's place in the chunk's compression orderby) together with the
+    /// minimum of the rows still in the chunk's own table (a partly compressed chunk keeps rows written after its
+    /// compression there), so no batch is decompressed. The plain <c>min</c> on a partly compressed chunk whose
+    /// orderby does not lead with the column (the query store rollups: segmentby server_id, orderby query_hash then
+    /// bucket) decompresses and sorts every row of the chunk. An uncompressed chunk is read with a <c>min</c>
+    /// bounded to its range. An empty chunk moves the walk to the next one. A range bound is never the answer.</para>
+    ///
+    /// <para>The plain <c>min</c> answers when the walk cannot: a compressed chunk with no metadata column for the
+    /// column (not in the orderby, not a <c>timestamp</c>, or a TimescaleDB that names it differently) stops the
+    /// walk there, and no chunk at all, every chunk empty, or a relation that is not a hypertable leaves it with no
+    /// row.</para>
+    ///
+    /// <para>#11141: a real-time continuous aggregate (<c>materialized_only = false</c>, the baseline aggregates) is
+    /// walked too, but only its materialization hypertable's rows below the aggregate's watermark count. Its view is
+    /// those rows plus raw-computed buckets at or above the watermark (a raw bucket is never below it), so when the walk
+    /// finds a row below the watermark that row's bucket is the view's <c>min</c>: the walk reads the oldest chunk that
+    /// holds a row and every row of a later chunk is newer than every row of that chunk. A walk value at or above the
+    /// watermark is not a row the view shows, and a watermark that is NULL compares as no row, so both leave the
+    /// plain <c>min</c> through the view to answer.</para>
+    /// </summary>
+    internal static string OldestRowSql(string relation, string column, string filter, bool batchMetadata)
+        => OldestRowWalkSql("collect", relation, $"collect.{relation}", column, filter, batchMetadata);
+
+    /// <summary>
+    /// #11494: the oldest <c>bucket</c> of a continuous aggregate's materialization hypertable, read through
+    /// <see cref="OldestRowSql"/>'s walk and not through the aggregate's view. <paramref name="materialization"/> is the
+    /// hypertable itself (<see cref="ResolveMaterializationAsync"/>), so every row it holds is a materialized row and no
+    /// watermark applies. Always the value of <c>(SELECT min(bucket) FROM schema.name)</c>.
+    /// </summary>
+    internal static string MaterializationOldestRowSql((string Schema, string Name) materialization, bool batchMetadata)
+        => OldestRowWalkSql(materialization.Schema, materialization.Name, MaterializationQualifiedName(materialization), "bucket", string.Empty, batchMetadata);
+
+    /// <summary>The quoted <c>schema.name</c> of a materialization hypertable.</summary>
+    internal static string MaterializationQualifiedName((string Schema, string Name) materialization)
+        => $"{QuoteIdentifier(materialization.Schema)}.{QuoteIdentifier(materialization.Name)}";
+
+    /// <summary>
+    /// #11494: the newest <c>bucket</c> of a materialization hypertable, always the value of
+    /// <c>(SELECT max(bucket) FROM schema.name)</c>. The newest chunk's range comes from the chunk catalog and the
+    /// <c>ORDER BY bucket DESC LIMIT 1</c> read is bounded to that range, so the planner opens that chunk alone. A chunk
+    /// holds only buckets inside its range, so a row there is the maximum. The plain <c>max</c> answers when the newest
+    /// chunk holds no row (its rows deleted, the chunk kept) and when the relation has no chunk. Without
+    /// <paramref name="batchMetadata"/> (a TimescaleDB whose catalog the walk cannot read) it is the plain <c>max</c>.
+    /// </summary>
+    internal static string MaterializationNewestRowSql((string Schema, string Name) materialization, bool batchMetadata)
+    {
+        var qualified = MaterializationQualifiedName(materialization);
+        var plain = $"(SELECT max(bucket) FROM {qualified})";
+        if (!batchMetadata)
+        {
+            return plain;
+        }
+
+        return $"COALESCE((SELECT (SELECT n.bucket FROM {qualified} AS n WHERE n.bucket >= newest.lo AND n.bucket < newest.hi ORDER BY n.bucket DESC LIMIT 1)"
+            + $" FROM (SELECT ch.range_start AT TIME ZONE 'UTC' AS lo, ch.range_end AT TIME ZONE 'UTC' AS hi"
+            + $" FROM timescaledb_information.chunks AS ch"
+            + $" WHERE ch.hypertable_schema = '{SqlLiteral(materialization.Schema)}' AND ch.hypertable_name = '{SqlLiteral(materialization.Name)}'"
+            + $" ORDER BY ch.range_start DESC LIMIT 1) AS newest), {plain})";
+    }
+
+    private static string SqlLiteral(string value) => value.Replace("'", "''", StringComparison.Ordinal);
+
+    /// <summary>
+    /// The walk <see cref="OldestRowSql"/> describes, over the hypertable <paramref name="qualified"/> (the SQL name the plain
+    /// <c>min</c> reads) whose chunks the catalog lists under <paramref name="schema"/> and <paramref name="relation"/>. For a
+    /// relation that is a continuous aggregate's view those are the view's own schema and name and the walk reads the aggregate's
+    /// materialization chunks. For a materialization hypertable they are its own, and no aggregate matches them.
+    /// </summary>
+    private static string OldestRowWalkSql(string schema, string relation, string qualified, string column, string filter, bool batchMetadata)
+    {
+        var filterWhere = filter.Length == 0 ? string.Empty : $" WHERE {filter}";
+        var plain = $"(SELECT min({column}) FROM {qualified}{filterWhere})";
+        if (!batchMetadata || filter.Length > 0)
+        {
+            /* Batch metadata cannot apply a filter on another column, and a walk probe bounded to one chunk's range
+               loses the plain min's ordered batch path on a fully compressed chunk and decompresses the chunk. */
+            return plain;
+        }
+
+        /* The metadata minimum and the chunk table's own minimum are read in one dynamic query: a chunk's name is
+           known only from the catalog, and query_to_xml runs it inside this statement. An uncompressed chunk of a
+           real-time aggregate is read the same way, from its own table (#11141): a read through the aggregate's view
+           would add the view's raw-computed rows above the watermark, which is the cost this walk exists to avoid. */
+        string Probe(string step) =>
+            $"CASE WHEN {step}.batch_min IS NOT NULL"
+            + $" THEN (xpath('/table/row/m/text()', query_to_xml(format('SELECT LEAST((SELECT min(%I) FROM %s), (SELECT min(%I) FROM ONLY %s)) AS m',"
+            + $" {step}.batch_min, {step}.batches, '{column}', {step}.chunk), false, false, '')))[1]::text::timestamp"
+            + $" WHEN NOT {step}.compressed"
+            + $" THEN CASE WHEN {step}.realtime"
+            + $" THEN (xpath('/table/row/m/text()', query_to_xml(format('SELECT min(%I) AS m FROM %s', '{column}', {step}.chunk_rel), false, false, '')))[1]::text::timestamp"
+            + $" ELSE (SELECT min({column}) FROM {qualified} WHERE {column} >= {step}.lo AND {column} < {step}.hi) END END";
+        string Blind(string step) => $"{step}.compressed AND {step}.batch_min IS NULL";
+
+        /* The bound a walked value must be under to be a row the relation shows (#11141): infinity for a hypertable and a
+           materialized-only aggregate (their view is every materialized row), the aggregate's watermark for a real-time one,
+           and infinity when the relation is no aggregate at all. The watermark is read only for a real-time aggregate, as
+           the engine reads it for the view's own rewrite. */
+        var schemaLiteral = SqlLiteral(schema);
+        var relationLiteral = SqlLiteral(relation);
+        var visibleBelow = $"(CASE WHEN EXISTS (SELECT 1 FROM timescaledb_information.continuous_aggregates AS rt"
+            + $" WHERE rt.view_schema = '{schemaLiteral}' AND rt.view_name = '{relationLiteral}' AND rt.materialized_only = false)"
+            + $" THEN (SELECT _timescaledb_functions.to_timestamp_without_timezone(_timescaledb_functions.cagg_watermark(cc.mat_hypertable_id))"
+            + $" FROM _timescaledb_catalog.continuous_agg AS cc WHERE cc.user_view_schema = '{schemaLiteral}' AND cc.user_view_name = '{relationLiteral}')"
+            + $" ELSE 'infinity'::timestamp END)";
+
+        /* Recursive, so the walk stops by construction: each step reads the next chunk only while the step before
+           found no row and could read its chunk. A join to the chunk list under ORDER BY ... LIMIT 1 is not lazy,
+           because the planner sorts above the join and probes every chunk first. */
+        return $"COALESCE((WITH RECURSIVE chunk_ranges AS ("
+            + $"SELECT ch.range_start AT TIME ZONE 'UTC' AS lo, ch.range_end AT TIME ZONE 'UTC' AS hi, ch.is_compressed AS compressed,"
+            + $" format('%I.%I', ch.chunk_schema, ch.chunk_name) AS chunk_rel, COALESCE(ca.materialized_only = false, false) AS realtime,"
+            + $" m.chunk, m.batches, m.batch_min"
+            + $" FROM timescaledb_information.chunks AS ch"
+            + $" LEFT JOIN timescaledb_information.continuous_aggregates AS ca ON ca.view_schema = '{schemaLiteral}' AND ca.view_name = '{relationLiteral}'"
+            + $" LEFT JOIN LATERAL (SELECT cs.relid AS chunk, cs.compress_relid AS batches, a.attname AS batch_min"
+            + $" FROM _timescaledb_catalog.compression_settings AS cs"
+            + $" JOIN pg_attribute AS a ON a.attrelid = cs.compress_relid AND a.attname = '_ts_meta_min_' || array_position(cs.orderby, '{column}')"
+            + $" AND a.atttypid = 'timestamp'::regtype AND NOT a.attisdropped"
+            + $" WHERE cs.relid = to_regclass(format('%I.%I', ch.chunk_schema, ch.chunk_name)) AND cs.compress_relid IS NOT NULL) AS m ON true"
+            + $" WHERE ch.hypertable_schema = COALESCE(ca.materialization_hypertable_schema, '{schemaLiteral}')"
+            + $" AND ch.hypertable_name = COALESCE(ca.materialization_hypertable_name, '{relationLiteral}')"
+            + $"),"
+            + $" walk (lo, mn, blind) AS ("
+            + $"SELECT first_chunk.lo, {Probe("first_chunk")}, {Blind("first_chunk")}"
+            + $" FROM (SELECT cr.* FROM chunk_ranges AS cr ORDER BY cr.lo LIMIT 1) AS first_chunk"
+            + $" UNION ALL"
+            + $" SELECT next_chunk.lo, {Probe("next_chunk")}, {Blind("next_chunk")}"
+            + $" FROM walk CROSS JOIN LATERAL (SELECT cr.* FROM chunk_ranges AS cr WHERE cr.lo > walk.lo ORDER BY cr.lo LIMIT 1) AS next_chunk"
+            + $" WHERE walk.mn IS NULL AND NOT walk.blind)"
+            + $" SELECT walk.mn FROM walk WHERE walk.mn IS NOT NULL AND walk.mn < {visibleBelow} LIMIT 1),"
+            + $" {plain})";
+    }
+
+    /// <summary>
     /// Is it safe to arm <paramref name="relation"/>'s retention policy — i.e. does EVERY tier below it already
     /// cover everything this relation holds? Emits the source's oldest row followed by one
     /// <c>min(bucket)</c> column per coverage relation, in <paramref name="coverageRelations"/> order.
@@ -8526,18 +9858,74 @@ AND   j.hypertable_name = '{relation}'";
     /// <see cref="RetentionArmSafetyHorizonPlaceholder"/>, to be bound as <see cref="RetentionArmSafetyHorizon"/>;
     /// it is not computed from <c>now()</c> in the text, so the verdict does not move with the store session's
     /// time zone.</para>
+    ///
+    /// <para><paramref name="batchMetadata"/> (#10567, set from <see cref="BatchMetadataCatalogSql"/>) reads each
+    /// unfiltered oldest row through <see cref="OldestRowSql"/>'s compressed batch metadata walk. Every value is the
+    /// plain <c>min</c>'s value either way, and without it the text is the plain <c>min</c> statement. With it, an
+    /// oldest-row expression the statement names more than once (#11141: a leaf slot names its own relation in three
+    /// columns) is read once, from a materialized CTE.</para>
     /// </summary>
-    public static string RetentionArmSafetySql(string relation, string sourceTimeColumn, IReadOnlyList<string> coverageRelations)
+    public static string RetentionArmSafetySql(
+        string relation, string sourceTimeColumn, IReadOnlyList<string> coverageRelations, IReadOnlySet<string>? absentRelations = null,
+        bool batchMetadata = false)
     {
         if (coverageRelations is null)
         {
             throw new ArgumentNullException(nameof(coverageRelations));
         }
 
+        if (!batchMetadata)
+        {
+            /* The plain min statement, text unchanged: it is what a catalog without the walk's columns builds. */
+            return BuildRetentionArmSafetySql(relation, sourceTimeColumn, coverageRelations, absentRelations, batchMetadata, expression => expression);
+        }
+
+        /* #11141: an oldest-row expression the statement names more than once is read once. A leaf slot (a baseline
+           aggregate gated on itself) names its relation in source_oldest, source_oldest_0 and coverage_oldest_0, and
+           PostgreSQL runs each copy of an identical subquery. A first pass counts the identical expressions, and the
+           second reads each repeated one from a MATERIALIZED CTE, so it is evaluated once whatever the planner would
+           have inlined. Every reference is the one value the expression gave, so no answer changes. */
+        var uses = new List<(string Expression, int Count)>();
+        BuildRetentionArmSafetySql(relation, sourceTimeColumn, coverageRelations, absentRelations, batchMetadata, expression =>
+        {
+            var at = uses.FindIndex(u => string.Equals(u.Expression, expression, StringComparison.Ordinal));
+            if (at < 0)
+            {
+                uses.Add((expression, 1));
+            }
+            else
+            {
+                uses[at] = (expression, uses[at].Count + 1);
+            }
+
+            return expression;
+        });
+
+        var shared = uses.Where(u => u.Count > 1).Select(u => u.Expression).ToList();
+        var body = BuildRetentionArmSafetySql(relation, sourceTimeColumn, coverageRelations, absentRelations, batchMetadata, expression =>
+        {
+            var at = shared.FindIndex(s => string.Equals(s, expression, StringComparison.Ordinal));
+            return at < 0 ? expression : $"(SELECT mn FROM oldest_{at})";
+        });
+
+        if (shared.Count == 0)
+        {
+            return body;
+        }
+
+        return "WITH " + string.Join("," + Environment.NewLine + "     ", shared.Select((expression, at) => $"oldest_{at} AS MATERIALIZED (SELECT {expression} AS mn)"))
+            + Environment.NewLine + body;
+    }
+
+    private static string BuildRetentionArmSafetySql(
+        string relation, string sourceTimeColumn, IReadOnlyList<string> coverageRelations, IReadOnlySet<string>? absentRelations,
+        bool batchMetadata, Func<string, string> shareOldest)
+    {
+
         /* The FIRST column stays one shared, unfiltered source_oldest — the empty-store check
            (MeasureRetentionCoverageAsync reads column 0 only for that) must see every row regardless of
            any slot's own filter. */
-        var sourceOldest = $"(SELECT min({sourceTimeColumn}) FROM collect.{relation}) AS source_oldest";
+        var sourceOldest = $"{shareOldest(OldestRowSql(relation, sourceTimeColumn, string.Empty, batchMetadata))} AS source_oldest";
 
         /* Per-slot source filter (#4300, #4423) applies ONLY to query_stats and procedure_stats — the two
            relations whose successors bake IntervalHonestSourceFilter (or an equivalent WHERE) into their
@@ -8587,34 +9975,55 @@ AND   j.hypertable_name = '{relation}'";
            bound above exists to catch. LEGACY.mx is NULL for a legacy that never materialized anything; the
            WHEN branch below only applies when l.mx IS NOT NULL, and in that case the stitch behaves exactly
            as it did before this probe existed (today's plain LEAST). LegacyOf() returns null for any
-           relation that is not in SupersededHourlyRollups (dailies, query_store_stats, baseline aggregates),
-           keeping those as simple min(bucket). PostgreSQL's LEAST ignores NULL arguments (returns NULL only
+           relation that is not a successor in SupersededHourlyRollups or an io hourly in IoSupersededHourlyRollups
+           (dailies, query_store_stats, baseline aggregates), keeping those as simple min(bucket). An io hourly's
+           legacy is its frozen interval hourly (#10226), so the seam probed there is the one between them. PostgreSQL's LEAST ignores NULL arguments (returns NULL only
            when EVERY argument is NULL), so LEAST(l.mn, s.mn) already is what
            COALESCE(LEAST(l.mn, s.mn), l.mn, s.mn) computed. */
+        /* #10226: an io daily slot (the io hourly's coverage) stitches the same way, one day wide: its legacy is the frozen interval daily it
+           stands for (IoSupersededDailyRollups), so the io hourly's retention arms once the two together cover its oldest row, with every day
+           between them probed against the io hourly's own rows. A store with no frozen interval daily (absentRelations) reads the io daily alone. */
         var columns = coverageRelations.Select((c, i) =>
         {
             var legacy = LegacyOf(c);
+            var dailyLegacy = legacy is null ? IoSupersededDailyRollups.FirstOrDefault(p => string.Equals(p.IoDaily, c, StringComparison.Ordinal)).IntervalDaily : null;
+            if (dailyLegacy is not null && absentRelations?.Contains(dailyLegacy) == true)
+            {
+                dailyLegacy = null;
+            }
+
+            var width = dailyLegacy is not null ? "INTERVAL '1 day'" : "INTERVAL '1 hour'";
+            legacy ??= dailyLegacy;
             var successorFilter = legacy is not null
-                ? MaterializationHoleSourceFilterFor(HourlyAggregates.Single(a => a.View == c).CreateSql)
+                ? MaterializationHoleSourceFilterFor((dailyLegacy is not null ? DailyAggregates : HourlyAggregates).Single(a => a.View == c).CreateSql)
                 : string.Empty;
             var successorFloorWhere = successorFilter.Length == 0 ? string.Empty : $" WHERE {successorFilter}";
+            var successorFloor = batchMetadata && successorFilter.Length == 0
+                ? shareOldest(OldestRowSql(relation, sourceTimeColumn, string.Empty, batchMetadata: true))
+                : $"(SELECT min(src.{sourceTimeColumn}) FROM collect.{relation} AS src{successorFloorWhere})";
+            var legacySpan = legacy is null
+                ? string.Empty
+                : batchMetadata
+                    ? $"(SELECT {shareOldest(OldestRowSql(legacy, "bucket", string.Empty, batchMetadata: true))} AS mn, (SELECT max(bucket) FROM collect.{legacy}) AS mx)"
+                    : $"(SELECT min(bucket) AS mn, max(bucket) AS mx FROM collect.{legacy})";
+            var successorOldest = batchMetadata
+                ? $"(SELECT {shareOldest(OldestRowSql(c, "bucket", string.Empty, batchMetadata: true))} AS mn)"
+                : $"(SELECT min(bucket) AS mn FROM collect.{c})";
             var subquery = legacy is not null
                 ? $"(SELECT CASE{Environment.NewLine}"
                 + $"                WHEN l.mx IS NULL THEN LEAST(l.mn, s.mn){Environment.NewLine}"
                 + $"                WHEN {LegacySuccessorHoleExistsSql(
                         relation, sourceTimeColumn, successorFilter, legacy, c,
-                        fromExpr: $"time_bucket(INTERVAL '1 hour', (SELECT min(src.{sourceTimeColumn}) FROM collect.{relation} AS src{successorFloorWhere}))",
-                        toExpr: $"COALESCE((SELECT min(sa.bucket) FROM collect.{c} AS sa WHERE sa.bucket > l.mx), time_bucket(INTERVAL '1 hour', {RetentionArmSafetyHorizonPlaceholder})) - INTERVAL '1 hour'",
-                        bucketWidthLiteral: "INTERVAL '1 hour'")}{Environment.NewLine}"
+                        fromExpr: $"time_bucket({width}, {successorFloor})",
+                        toExpr: $"COALESCE((SELECT min(sa.bucket) FROM collect.{c} AS sa WHERE sa.bucket > l.mx), time_bucket({width}, {RetentionArmSafetyHorizonPlaceholder})) - {width}",
+                        bucketWidthLiteral: width)}{Environment.NewLine}"
                 + $"                THEN NULL{Environment.NewLine}"
                 + $"                ELSE LEAST(l.mn, s.mn){Environment.NewLine}"
                 + $"           END{Environment.NewLine}"
-                + $"     FROM (SELECT min(bucket) AS mn, max(bucket) AS mx FROM collect.{legacy}) l{Environment.NewLine}"
-                + $"     CROSS JOIN (SELECT min(bucket) AS mn FROM collect.{c}) s)"
-                : $"(SELECT min(bucket) FROM collect.{c})";
-            var slotFilter = SlotSourceFilterFor(c);
-            var slotFilterWhere = slotFilter.Length == 0 ? string.Empty : $" WHERE {slotFilter}";
-            var slotSourceOldest = $"    (SELECT min({sourceTimeColumn}) FROM collect.{relation}{slotFilterWhere}) AS source_oldest_{i}";
+                + $"     FROM {legacySpan} l{Environment.NewLine}"
+                + $"     CROSS JOIN {successorOldest} s)"
+                : shareOldest(OldestRowSql(c, "bucket", string.Empty, batchMetadata));
+            var slotSourceOldest = $"    {shareOldest(OldestRowSql(relation, sourceTimeColumn, SlotSourceFilterFor(c), batchMetadata))} AS source_oldest_{i}";
             return $"{slotSourceOldest},{Environment.NewLine}    {subquery} AS coverage_oldest_{i}";
         });
 
@@ -8667,11 +10076,15 @@ AND   j.hypertable_name = '{relation}'";
            query_stats has TWO consumers, same #1849 reason query_store_stats does below: the query-grain
            successor AND query_stats_db_interval_hourly (CreateQueryStatsDbIntervalHourlySql), the db-grain
            successor, both read raw collect.query_stats directly, so raw cannot purge over history either is
-           missing. */
-        ("query_stats", "collection_time", new[] { RequireSuccessorOf(QueryStatsHourlyView), RequireSuccessorOf(QueryStatsDbHourlyView) }),
-        ("procedure_stats", "collection_time", new[] { RequireSuccessorOf(ProcedureStatsHourlyView) }),
+           missing. #10226: the query and procedure successors are frozen too (FrozenRollupAggregates), so each raw table's query-grain
+           consumer is its io hourly, the one relation per grain that still refreshes. A gate keyed on a frozen interval hourly would hold the purge
+           once its retention trimmed it, the LC reason above. */
+        ("query_stats", "collection_time", new[] { QueryStatsIoHourlyView, RequireSuccessorOf(QueryStatsDbHourlyView) }),
+        ("procedure_stats", "collection_time", new[] { ProcedureStatsIoHourlyView }),
         /* query_store_stats is not one of #3653's legacy six (see FrozenRollupAggregates) — both consumers
-           below go on refreshing, so their coverage is still named directly. */
+           below go on refreshing, so their coverage is still named directly. A store at the legacy hourly's freeze point
+           (LegacyQueryStoreHourlyFreezes) stops waiting on the first one: MeasureRetentionCoverageAsync leaves it out of
+           the slots it measures, at the same read that detaches its refresh policy. */
         ("query_store_stats", "collection_time", new[] { QueryStoreStatsHourlyView, QueryStoreStatsIntervalHourlyView }),
     };
 
@@ -8683,6 +10096,35 @@ AND   j.hypertable_name = '{relation}'";
     /// </summary>
     public static readonly IReadOnlyList<string> RawRelations =
         RawTierCoverage.Select(t => t.Relation).ToArray();
+
+    /// <summary>
+    /// The raw relations (<see cref="RawRelations"/>) that are hypertables in this database: the ones only the gated raw purge drops, at
+    /// <see cref="RawRetentionSpan"/>. Empty when the timescaledb extension is not created here, so a store without it has no hypertable. One
+    /// catalog read, shared by the retention sweep's probe and the clutter rollups' unstamp.
+    /// </summary>
+    public static async Task<IReadOnlySet<string>> ReadRawHypertablesAsync(NpgsqlConnection connection, int timeoutSeconds, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(connection);
+
+        var hypertables = new HashSet<string>(StringComparer.Ordinal);
+        if (!await DetectAsync(connection, cancellationToken))
+        {
+            return hypertables;
+        }
+
+        await using var command = new NpgsqlCommand(
+            "SELECT hypertable_name FROM timescaledb_information.hypertables WHERE hypertable_schema = 'collect' AND hypertable_name = ANY($1)",
+            connection) { CommandTimeout = timeoutSeconds };
+        command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, Value = RawRelations.ToArray() });
+
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        while (await reader.ReadAsync(cancellationToken))
+        {
+            hypertables.Add(reader.GetString(0));
+        }
+
+        return hypertables;
+    }
 
     /// <summary>
     /// EVERY retention policy this store attaches, each naming the tier(s) that must already cover it before
@@ -8745,10 +10187,21 @@ AND   j.hypertable_name = '{relation}'";
                rule's one assumption is that NOTHING is built from io -- no daily, no hierarchical view -- so no
                consumer's floor has to be waited on. The day a daily is built from either, that daily belongs
                in Coverage here (as RequireSuccessorDailyOf does for the interval pair) or this purge could
-               drop buckets the new daily has not captured. They are not in RawTierCoverage on purpose (#1661:
-               a fresh rollup must not hold the raw purge). */
-            (Relation: QueryStatsIoHourlyView,           DropAfter: HourlyRetentionInterval, TimeColumn: "bucket", Coverage: new[] { QueryStatsIoHourlyView }),
-            (Relation: ProcedureStatsIoHourlyView,       DropAfter: HourlyRetentionInterval, TimeColumn: "bucket", Coverage: new[] { ProcedureStatsIoHourlyView }),
+               drop buckets the new daily has not captured. They are in RawTierCoverage (#10226): the readers that
+               name them answer from them, so the raw purge waits for each to hold the window it drops. #10226: each io
+               daily is built from its io hourly, so Coverage names that daily, as it names the interval daily for the
+               interval pair: the io hourly drops only the buckets its daily has captured. */
+            (Relation: QueryStatsIoHourlyView,           DropAfter: HourlyRetentionInterval, TimeColumn: "bucket", Coverage: new[] { QueryStatsIoDailyView }),
+            (Relation: ProcedureStatsIoHourlyView,       DropAfter: HourlyRetentionInterval, TimeColumn: "bucket", Coverage: new[] { ProcedureStatsIoDailyView }),
+
+            /* #9960: the hourly sample-count children are LEAVES (#1757's rule): their one reader is the hour ledger guard, so Coverage names
+               the aggregate itself, and each keeps its parent's horizon. */
+            (Relation: IntervalHourlySampleCounts.QueryStatsView,     DropAfter: HourlyRetentionInterval, TimeColumn: "bucket", Coverage: new[] { IntervalHourlySampleCounts.QueryStatsView }),
+            (Relation: IntervalHourlySampleCounts.ProcedureStatsView, DropAfter: HourlyRetentionInterval, TimeColumn: "bucket", Coverage: new[] { IntervalHourlySampleCounts.ProcedureStatsView }),
+
+            /* #10226: the io hourlies' sample-count children are leaves too, with their parents' horizon. */
+            (Relation: IoHourlySampleCounts.QueryStatsView,     DropAfter: HourlyRetentionInterval, TimeColumn: "bucket", Coverage: new[] { IoHourlySampleCounts.QueryStatsView }),
+            (Relation: IoHourlySampleCounts.ProcedureStatsView, DropAfter: HourlyRetentionInterval, TimeColumn: "bucket", Coverage: new[] { IoHourlySampleCounts.ProcedureStatsView }),
 
             /* The corrected Query Store tier (#1849, extended by #1869).
 
@@ -8783,6 +10236,21 @@ AND   j.hypertable_name = '{relation}'";
             /* #8549: the daily wait totals are a LEAF (#1757's rule): their consumer is the Daily Summary's 30-day read, so Coverage names
                the aggregate itself. 35 days, the baseline tier's span, five days past the 30-day window. */
             (Relation: WaitStatsDailyView, DropAfter: BaselineRetentionInterval, TimeColumn: "bucket", Coverage: new[] { WaitStatsDailyView }),
+
+            /* #8824: the hourly wait totals are a LEAF too: the open-day read is their only consumer, and the daily rollup above holds
+               everything older, so Coverage names the aggregate itself. 5 days, one past the four days its refresh policy re-materializes. */
+            (Relation: WaitStatsHourlyView, DropAfter: WaitStatsHourlyRetentionInterval, TimeColumn: "bucket", Coverage: new[] { WaitStatsHourlyView }),
+
+            /* #10530: the hourly CPU rollups are LEAVES: the CPU lookback past raw retention is their only consumer, so Coverage names each
+               aggregate itself. 13 months, so a lookback holds a year and the same weeks of the year before. */
+            (Relation: CpuHourlyRollup.SqlServerView, DropAfter: CpuHourlyRollupRetentionInterval, TimeColumn: "bucket", Coverage: new[] { CpuHourlyRollup.SqlServerView }),
+            (Relation: CpuHourlyRollup.PostgresView, DropAfter: CpuHourlyRollupRetentionInterval, TimeColumn: "bucket", Coverage: new[] { CpuHourlyRollup.PostgresView }),
+
+            /* #11213: the grant-only hourly rollup is a LEAF: the high-impact read's memory rank is its only consumer, so Coverage names the aggregate itself. 3 days, two past the one day its refresh policy re-materializes. */
+            (Relation: GrantHourlyRollup.View, DropAfter: GrantHourlyRollupRetentionInterval, TimeColumn: "bucket", Coverage: new[] { GrantHourlyRollup.View }),
+
+            /* #11213: the pick hourly rollup is a LEAF too: the high-impact sample lookup is its only consumer, so Coverage names the aggregate itself. 3 days, two past the one day its refresh policy re-materializes. */
+            (Relation: PickHourlyRollup.View, DropAfter: PickHourlyRollupRetentionInterval, TimeColumn: "bucket", Coverage: new[] { PickHourlyRollup.View }),
         })
         /* The seven baseline-tier policies (#1757; nine until #2007). Coverage is the tier ITSELF: see the leaf rule in the
            summary above -- their consumer is the baseline computation, whose capture requirement is the
@@ -8977,7 +10445,68 @@ AND   j.hypertable_name = '{relation}'";
     /// <summary>#7114: what one coverage measure found: the verdict, every short consumer, and every consumer
     /// that covered only within its own retention.</summary>
     internal readonly record struct RetentionCoverageMeasure(
-        RetentionCoverage Verdict, IReadOnlyList<string> ShortConsumers, IReadOnlyList<HorizonCoveredConsumer> HorizonCovered);
+        RetentionCoverage Verdict, IReadOnlyList<string> ShortConsumers, IReadOnlyList<HorizonCoveredConsumer> HorizonCovered)
+    {
+        /// <summary>#9695: the oldest row the relation holds (column 0 of the coverage statement, the same value the
+        /// empty-store check reads), or null when the measure did not reach it: an empty relation, or a probe that
+        /// could not answer.</summary>
+        public DateTime? SourceOldest { get; init; }
+    }
+
+    /// <summary>
+    /// #9695: is the relation's oldest row newer than its retention cutoff, so that no chunk can have expired and
+    /// the purge has nothing to drop yet? True only when the oldest row is known and <paramref name="dropAfter"/>
+    /// reads as a whole number of days (every <see cref="RetentionPolicies"/> horizon does). Anything the check
+    /// cannot read is false, which leaves the hold lines at their Warning level.
+    /// </summary>
+    internal static bool NothingToDropYet(DateTime? sourceOldest, string dropAfter, DateTime utcNow)
+    {
+        if (sourceOldest is not { } oldest || !TryReadWholeDays(dropAfter, out var span))
+        {
+            return false;
+        }
+
+        return oldest >= utcNow - span;
+    }
+
+    /// <summary>
+    /// #9695: how far past its horizon a held relation's oldest row may be and still count as having just crossed it.
+    /// Two hourly passes wide, so a late or skipped pass still sees the crossing. A held policy purges nothing, so the
+    /// oldest row stays where it is while the cutoff moves past it.
+    /// </summary>
+    internal static readonly TimeSpan HorizonCrossingWindow = TimeSpan.FromHours(2);
+
+    /// <summary>
+    /// #9695: did the relation's oldest row pass its retention cutoff within <see cref="HorizonCrossingWindow"/>? On the
+    /// hourly pass a held policy logs at Debug, and a young store's hold logs below Warning, so without this a store that
+    /// ages past the horizon while the service runs would never write the Warning that names the remedy until a restart.
+    /// False when the oldest row is unknown or <paramref name="dropAfter"/> is not a whole number of days.
+    /// </summary>
+    internal static bool CrossedHorizonRecently(DateTime? sourceOldest, string dropAfter, DateTime utcNow)
+    {
+        if (sourceOldest is not { } oldest || !TryReadWholeDays(dropAfter, out var span))
+        {
+            return false;
+        }
+
+        var cutoff = utcNow - span;
+        return oldest < cutoff && oldest >= cutoff - HorizonCrossingWindow;
+    }
+
+    private static bool TryReadWholeDays(string interval, out TimeSpan span)
+    {
+        span = default;
+        var parts = interval.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+        if (parts.Length != 2
+            || !string.Equals(parts[1], "days", StringComparison.Ordinal)
+            || !int.TryParse(parts[0], NumberStyles.None, CultureInfo.InvariantCulture, out var days))
+        {
+            return false;
+        }
+
+        span = TimeSpan.FromDays(days);
+        return true;
+    }
 
     /// <summary>
     /// #7114: the retention of each named consumer whose own <c>policy_retention</c> job is scheduled, with its
@@ -9001,6 +10530,16 @@ AND   j.scheduled";
     {
         try
         {
+            /* #10227: a store at the legacy Query Store hourly's freeze point stops waiting on it. Its refresh is detached, so its
+               floor stops advancing while its own retention keeps trimming the oldest chunks, and a slot left in the list would
+               read Short for good once the frozen view empties. Measured here, on the same clock as the verdict below, so the
+               arming sweep, the drop check and the purge trigger all drop it at the same point. */
+            if (string.Equals(relation, "query_store_stats", StringComparison.Ordinal)
+                && coverageRelations.Any(IsLegacyQueryStoreHourly))
+            {
+                coverageRelations = CoverageFor(await ReadLegacyQueryStoreHourlyFreezeAsync(connection, utcNow, cancellationToken), coverageRelations);
+            }
+
             /* #7114: the earliest bucket each armed consumer still keeps: now - R + one bucket width. Read first,
                off the live job catalog, only for consumers this code knows a bucket width for and that are not
                the relation itself (a leaf names itself, and its slot compares a relation with itself). */
@@ -9040,7 +10579,30 @@ AND   j.scheduled";
                 }
             }
 
-            var coverageSql = RetentionArmSafetySql(relation, sourceTimeColumn, coverageRelations);
+            /* An io daily slot reads its frozen interval daily below the io daily's floor only when the store holds that interval daily. */
+            var intervalDailies = IoSupersededDailyRollups
+                .Where(p => coverageRelations.Contains(p.IoDaily, StringComparer.Ordinal))
+                .Select(p => p.IntervalDaily)
+                .ToArray();
+            HashSet<string>? absentRelations = null;
+            if (intervalDailies.Length > 0)
+            {
+                using var present = new NpgsqlCommand(
+                    "SELECT r FROM unnest($1::text[]) AS r WHERE to_regclass('collect.' || r) IS NULL", connection) { CommandTimeout = SetupTimeoutSeconds };
+                present.Parameters.AddWithValue(intervalDailies);
+                using var presentReader = await present.ExecuteReaderAsync(cancellationToken);
+                while (await presentReader.ReadAsync(cancellationToken))
+                {
+                    (absentRelations ??= new HashSet<string>(StringComparer.Ordinal)).Add(presentReader.GetString(0));
+                }
+            }
+
+            /* #10567: the oldest-row reads come from compressed batch metadata only when the catalog has the columns
+               OldestRowSql names, so the statement always parses. */
+            using var catalog = new NpgsqlCommand(BatchMetadataCatalogSql, connection) { CommandTimeout = SetupTimeoutSeconds };
+            var batchMetadata = await catalog.ExecuteScalarAsync(cancellationToken) is true;
+
+            var coverageSql = RetentionArmSafetySql(relation, sourceTimeColumn, coverageRelations, absentRelations, batchMetadata);
             using var command = new NpgsqlCommand(coverageSql, connection) { CommandTimeout = SetupTimeoutSeconds };
 
             /* #4981: the stitch's fallback horizon, bound off the service's UTC clock and not computed from
@@ -9063,6 +10625,7 @@ AND   j.scheduled";
                 return new RetentionCoverageMeasure(RetentionCoverage.Covered, Array.Empty<string>(), Array.Empty<HorizonCoveredConsumer>());
             }
 
+            var sourceOldestRow = reader.GetDateTime(0);
             var horizonCovered = new List<HorizonCoveredConsumer>();
 
             /* #6081: EVERY short consumer, in the order the coverage list names them (dependency order), not
@@ -9197,8 +10760,8 @@ AND   j.scheduled";
             var shortConsumers = coverageRelations.Where((_, i) => slotShort[i]).ToList();
 
             return shortConsumers.Count > 0
-                ? new RetentionCoverageMeasure(RetentionCoverage.Short, shortConsumers, horizonCovered)
-                : new RetentionCoverageMeasure(RetentionCoverage.Covered, Array.Empty<string>(), horizonCovered);
+                ? new RetentionCoverageMeasure(RetentionCoverage.Short, shortConsumers, horizonCovered) { SourceOldest = sourceOldestRow }
+                : new RetentionCoverageMeasure(RetentionCoverage.Covered, Array.Empty<string>(), horizonCovered) { SourceOldest = sourceOldestRow };
         }
         catch (Exception)
         {
@@ -9394,7 +10957,7 @@ AND   j.hypertable_name = '{relation}'";
     /// </summary>
     public static async Task<RetentionPolicySweepSummary> EnsureRetentionPoliciesAsync(
         NpgsqlConnection connection, ILogger? logger, RetentionSweepPass pass, Func<bool>? otherRepairRunning,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken, NpgsqlDataSource? dataSource = null)
     {
         if (connection is null)
         {
@@ -9504,7 +11067,9 @@ AND   j.hypertable_name = '{relation}'";
                     }
                 }
 
-                var (verdict, shortConsumers, horizonCovered) = await MeasureRetentionCoverageAsync(connection, relation, timeColumn, coverage, DateTime.UtcNow, cancellationToken);
+                var sweepNow = DateTime.UtcNow;
+                var measure = await MeasureRetentionCoverageAsync(connection, relation, timeColumn, coverage, sweepNow, cancellationToken);
+                var (verdict, shortConsumers, horizonCovered) = measure;
                 if (verdict == RetentionCoverage.Covered)
                 {
                     if (isRawRelation)
@@ -9573,10 +11138,30 @@ AND   j.hypertable_name = '{relation}'";
 
                     /* #6081: every short consumer, each with its own remedy, not the first one only. */
                     var fills = await FillSmallFloorGapsAsync(
-                        connection, logger, relation, timeColumn, shortConsumers, fill: pass == RetentionSweepPass.Periodic, otherRepairRunning, cancellationToken);
+                        connection, logger, relation, timeColumn, shortConsumers, fill: pass == RetentionSweepPass.Periodic, otherRepairRunning, cancellationToken, dataSource);
                     var (shortNames, remedies) = DescribeShortConsumers(shortConsumers, fills);
 
-                    if (wasScheduled == true)
+                    /* #9695: on a store younger than this policy's horizon no chunk has expired, so the hold stops
+                       nothing and there is no history to protect yet. The hold itself is unchanged; only what the
+                       line says and the level it is written at differ, and no remedy is named because none is
+                       needed. Decided from the oldest row the coverage statement already read. */
+                    var nothingToDrop = NothingToDropYet(measure.SourceOldest, dropAfter, sweepNow);
+
+                    if (wasScheduled == true && nothingToDrop)
+                    {
+                        reHeld++;
+                        logger?.LogInformation(
+                            "Retention policy for {Relation} RE-HELD - it was armed, and its short consumers ({ShortConsumers}) no longer cover everything it holds, so the {DropAfter} purge is stopped. Nothing is lost by the hold: the oldest row it holds ({OldestRow:yyyy-MM-dd HH:mm} UTC) is newer than the {Horizon} horizon, so there is nothing to drop yet. The policy arms itself on the next evaluation once every consumer covers everything it holds (hourly on the running service, and at every start).",
+                            relation, shortNames, dropAfter, measure.SourceOldest, dropAfter);
+                    }
+                    else if (wasScheduled != true && nothingToDrop)
+                    {
+                        logger?.Log(
+                            pass == RetentionSweepPass.Startup ? LogLevel.Information : LogLevel.Debug,
+                            "Retention policy for {Relation} HELD PAUSED - {ShortConsumers} do not yet cover everything it holds. Nothing is lost by the hold: the oldest row it holds ({OldestRow:yyyy-MM-dd HH:mm} UTC) is newer than the {DropAfter} horizon, so there is nothing to drop yet. The policy arms itself on the next evaluation once every consumer covers everything it holds (hourly on the running service, and at every start).",
+                            relation, shortNames, measure.SourceOldest, dropAfter);
+                    }
+                    else if (wasScheduled == true)
                     {
                         /* The #1877 event itself: this policy WAS purging and its coverage is now measurably
                            short — a consumer was added under it by a build, or lost materialization. A WARNING
@@ -9594,9 +11179,14 @@ AND   j.hypertable_name = '{relation}'";
                            Retention Held alert send an operator to, once per start; on the hourly pass the same
                            line 24 times a day per held policy is noise that buries the transitions above and
                            below, so it drops to Debug there — the tally line at the end still counts it every
-                           hour, and the Retention Held self-alert judges its cost on the same tick. */
+                           hour, and the Retention Held self-alert judges its cost on the same tick. The exception
+                           is the pass that finds the oldest row has just aged past the horizon (#9695): until
+                           then the hold was logged as having nothing to drop, so this is the first time it costs
+                           history, and it warns there too. */
                         logger?.Log(
-                            pass == RetentionSweepPass.Startup ? LogLevel.Warning : LogLevel.Debug,
+                            pass == RetentionSweepPass.Startup || CrossedHorizonRecently(measure.SourceOldest, dropAfter, sweepNow)
+                                ? LogLevel.Warning
+                                : LogLevel.Debug,
                             "Retention policy for {Relation} HELD PAUSED - {ShortConsumers} do not yet cover everything it holds, so arming the {DropAfter} purge could drop history those rollups have never materialized. The remedy for each: {Remedies}. The policy arms itself on the next evaluation once every consumer covers everything it holds - the running service re-judges every held policy hourly (#3812), and at every start.",
                             relation, shortNames, dropAfter, remedies);
                     }
@@ -9662,9 +11252,9 @@ AND   j.hypertable_name = '{relation}'";
            pass's one Information line. */
         logger?.Log(
             pass == RetentionSweepPass.Startup ? LogLevel.Information : LogLevel.Debug,
-            "TimescaleDB: {Applied}/{Total} retention policies in place, {Armed} armed this pass, {Held} held paused pending backfill, {Unchanged} already in the state coverage asks for, {Indeterminate} left as-is (coverage unreadable), {Converged} moved onto a new horizon (raw {Raw}, hourly history CAGGs {Hourly}, baseline CAGGs {Baseline}, internal interval-dedup tiers {Interval} hourly and {IntervalDaily} daily, collection-health rollup {CollectionHealth}; the daily history CAGGs carry no policy and are kept indefinitely)",
+            "TimescaleDB: {Applied}/{Total} retention policies in place, {Armed} armed this pass, {Held} held paused pending backfill, {Unchanged} already in the state coverage asks for, {Indeterminate} left as-is (coverage unreadable), {Converged} moved onto a new horizon (raw {Raw}, hourly history CAGGs {Hourly}, baseline CAGGs {Baseline}, internal interval-dedup tiers {Interval} hourly and {IntervalDaily} daily, collection-health rollup {CollectionHealth}, hourly wait totals {WaitHourly}, hourly CPU rollups {CpuHourly}, grant-only hourly rollup {GrantHourly}, pick hourly rollup {PickHourly}; the daily history CAGGs carry no policy and are kept indefinitely)",
             applied, RetentionPolicies.Count, armed, held, unchanged, indeterminate, converged,
-            RawRetentionInterval, HourlyRetentionInterval, BaselineRetentionInterval, IntervalRetentionInterval, IntervalDailyRetentionInterval, CollectionHealthRetentionInterval);
+            RawRetentionInterval, HourlyRetentionInterval, BaselineRetentionInterval, IntervalRetentionInterval, IntervalDailyRetentionInterval, CollectionHealthRetentionInterval, WaitStatsHourlyRetentionInterval, CpuHourlyRollupRetentionInterval, GrantHourlyRollupRetentionInterval, PickHourlyRollupRetentionInterval);
 
         /* #3812, in the #3756 discipline: ONE Information line per evaluation, UNCONDITIONAL — written on the
            all-unchanged pass exactly as on the pass that armed something, because a check whose negative outcome
@@ -9900,11 +11490,21 @@ AND   j.hypertable_name = '{relation}'";
     /// <summary>Which <c>compress_after</c> <paramref name="view"/> takes, decided by its refresh tier — the
     /// hourly one for every hourly-refreshed aggregate (including the baselines), the daily one for the
     /// daily tier. A daily-parented daily's refresh window is a bucket wider (#6070), so its
-    /// <c>compress_after</c> is a bucket longer: the same <c>start_offset + margin</c> rule.</summary>
+    /// <c>compress_after</c> is a bucket longer: the same <c>start_offset + margin</c> rule.
+    ///
+    /// <para>One hourly is held to the daily window instead (#8570): <see cref="QueryStatsIoHourlyView"/>
+    /// is the source <see cref="QueryStatsIoDailyView"/> re-reads for its whole <see cref="DailyRefreshStartSpan"/>,
+    /// and the fleet summary's plan-cache mid route reads the same days (#10226: both read the io hourly, and
+    /// the frozen <see cref="QueryStatsIntervalHourlyView"/> is no compression target). At the hourly tier's
+    /// 2 days, two of those days are compressed, so the read decompresses whole chunks. At the daily's own span
+    /// every day of that window is an uncompressed index-only scan. Only this view moves: the procedure io hourly
+    /// and the Query Store twin keep the hourly tier's window.</para></summary>
     public static TimeSpan AggregateCompressAfterSpanFor(string view)
-        => AggregateCompressionTargetFor(view).Hourly
-            ? HourlyAggregateCompressAfterSpan
-            : DailyRefreshStartSpanFor(view) + AggregateCompressMarginSpan;
+        => string.Equals(view, QueryStatsIoHourlyView, StringComparison.Ordinal)
+            ? DailyAggregateCompressAfterSpan
+            : AggregateCompressionTargetFor(view).Hourly
+                ? HourlyAggregateCompressAfterSpan
+                : DailyRefreshStartSpanFor(view) + AggregateCompressMarginSpan;
 
     /// <summary>The INTERVAL literal of <see cref="AggregateCompressAfterSpanFor"/>.</summary>
     public static string AggregateCompressAfterFor(string view)
@@ -10109,8 +11709,8 @@ AND   j.hypertable_name = '{relation}'";
     }
 
     /// <summary>
-    /// One aggregate's compression enablement: the same <c>server_id</c> segmentation the raw tier uses, ordered
-    /// by the aggregate's own bucket column descending — the read order of every trend query.
+    /// One aggregate's compression enablement: the same <c>server_id</c> segmentation the raw tier uses, ordered as
+    /// <see cref="AggregateCompressionOrderByFor(string)"/> gives.
     ///
     /// <para><c>ALTER MATERIALIZED VIEW</c> rather than <c>ALTER TABLE</c> on the materialization: TimescaleDB
     /// resolves the settings onto the materialization hypertable itself, and the statement is idempotent — on a
@@ -10119,10 +11719,34 @@ AND   j.hypertable_name = '{relation}'";
     /// (<c>continuous_aggregates.compression_enabled</c>) so a settled store runs no ALTER at all. Same pre-2.18
     /// vocabulary as <see cref="EnableCompressionSql(string)"/>, for the same cross-2.x reason.</para>
     /// </summary>
-    public static string EnableAggregateCompressionSql(string view)
+    public static string EnableAggregateCompressionSql(string view) =>
+        $"ALTER MATERIALIZED VIEW collect.{view} SET (timescaledb.compress, timescaledb.compress_segmentby = '{AggregateCompressionSegmentBy}', timescaledb.compress_orderby = '{AggregateCompressionOrderByFor(view)}')";
+
+    /// <summary>
+    /// One aggregate's compression order: its own bucket column descending, the read order of every trend query, except
+    /// <see cref="QueryStoreStatsCorrectedHourlyView"/>, <see cref="QueryStoreStatsCorrectedDailyView"/> and the two plan cache dailies, which order by <c>query_hash</c> first (#8570, #9284, #10007). The Query Store reads behind the
+    /// fleet summary and the top list aggregate one query across days; ordered by hash, that query's hours share a compressed batch and the
+    /// batch metadata on <c>query_hash</c> skips the rest. Measured on a seven-day rig store: 19,751 buffers to 4,956 for the Query Store
+    /// statement, against 47 to 139 buffers for a one-hour server-wide trend read of one compressed day. A store compressed before this
+    /// order existed is moved to it by V279. <see cref="QueryStoreStatsCorrectedDailyView"/> takes the same order (#9284): the fleet summary's
+    /// <c>mid</c> arm reads one hash over its compressed daily chunks, and without the hash in the order a chunk with no bloom filter
+    /// decompresses every batch. A store compressed before this order existed is moved to it by V294.
+    /// The plan cache dailies, <see cref="QueryStatsIntervalDailyView"/> and <see cref="QueryStatsDailyView"/>, take it too (#10007): the plan cache
+    /// statement's <c>mid</c> arm reads one hash over them, and in the bucket order the <c>query_hash</c> bloom filter passes about one batch per server and
+    /// day, each decompressing a batch of other hashes to keep one row. A store compressed before this order existed is moved to it by
+    /// <see cref="PlanCacheDailyCompressionOrder"/>. <see cref="QueryStatsIoDailyView"/> takes it as well (#10226): it is the plan cache daily the
+    /// fleet summary's <c>mid</c> arm names once it reaches back as far as the frozen interval daily, and it is created with this order, so no rung moves it.
+    /// </summary>
+    public static string AggregateCompressionOrderByFor(string view)
     {
-        var target = AggregateCompressionTargetFor(view);
-        return $"ALTER MATERIALIZED VIEW collect.{view} SET (timescaledb.compress, timescaledb.compress_segmentby = '{AggregateCompressionSegmentBy}', timescaledb.compress_orderby = '{AggregateBucketColumnFor(target.CreateSql)} DESC')";
+        var bucket = AggregateBucketColumnFor(AggregateCompressionTargetFor(view).CreateSql);
+        return string.Equals(view, QueryStoreStatsCorrectedHourlyView, StringComparison.Ordinal)
+            || string.Equals(view, QueryStoreStatsCorrectedDailyView, StringComparison.Ordinal)
+            || string.Equals(view, QueryStatsIntervalDailyView, StringComparison.Ordinal)
+            || string.Equals(view, QueryStatsDailyView, StringComparison.Ordinal)
+            || string.Equals(view, QueryStatsIoDailyView, StringComparison.Ordinal)
+            ? $"query_hash, {bucket} DESC"
+            : $"{bucket} DESC";
     }
 
     /// <summary>
@@ -10259,7 +11883,7 @@ LEFT JOIN eligible AS e
 
     /// <summary>
     /// Applies the size rows of <see cref="AggregateCompressionSizeSql"/> to the aggregates about to be staged (#6648).
-    /// The tier picks the chunk count: an hourly target takes <c>EligibleHourly</c>, a daily or baseline one
+    /// The window picks the chunk count: a target on the hourly window takes <c>EligibleHourly</c>, any other
     /// <c>EligibleDaily</c>. A view the rows do not name is returned as unread and is NOT in the sized list: its
     /// 0 bytes and 0 eligible chunks mean "not read", and staging them would read as "nothing eligible, night zero is
     /// harmless" and put a full backlog on night zero, the thing #3581 staged against. That is what a failed read does
@@ -10282,7 +11906,7 @@ LEFT JOIN eligible AS e
                 sized.Add(state with
                 {
                     MaterializationBytes = size.Bytes,
-                    EligibleChunksNow = AggregateCompressionTargetFor(state.View).Hourly ? size.EligibleHourly : size.EligibleDaily,
+                    EligibleChunksNow = AggregateCompressAfterSpanFor(state.View) == HourlyAggregateCompressAfterSpan ? size.EligibleHourly : size.EligibleDaily,
                 });
             }
             else
@@ -11102,11 +12726,13 @@ ORDER BY i.index_name";
         }
 
         var inPlace = states.Values.Count(s => s.JobId is not null) + added;
-        var hourlyTier = AggregateCompressionTargets.Where(t => t.Hourly).Select(t => t.View).ToArray();
+        var hourlyTier = AggregateCompressionTargets.Where(t => t.Hourly && AggregateCompressAfterFor(t.View) == HourlyAggregateCompressAfter).Select(t => t.View).ToArray();
         /* #6070: a daily-parented daily compresses a bucket later than the rest of the tier (its refresh window is
            a bucket wider), so it is named with its own window rather than folded into the tier's. */
-        var dailyTier = AggregateCompressionTargets.Where(t => !t.Hourly)
-            .Select(t => AggregateCompressAfterFor(t.View) == DailyAggregateCompressAfter ? t.View : $"{t.View} at {AggregateCompressAfterFor(t.View)}")
+        var dailyTier = AggregateCompressionTargets.Where(t => !t.Hourly || AggregateCompressAfterFor(t.View) != HourlyAggregateCompressAfter)
+            .Select(t => AggregateCompressAfterFor(t.View) == DailyAggregateCompressAfter
+                ? (t.Hourly ? $"{t.View}, an hourly held to the daily window" : t.View)
+                : $"{t.View} at {AggregateCompressAfterFor(t.View)}")
             .ToArray();
 
         /* EVERY aggregate is named with its window, and the windows are interpolated rather than restated
@@ -11349,7 +12975,14 @@ AND   ca.view_name IN ({views})";
         /* #8549: the daily wait totals. Existence is the probe once more: a store on an older service, or one whose sweep has not
            made the aggregate yet, has none (or the plain view on a store without TimescaleDB), and the Daily Summary reads raw
            wait_stats for exactly that store. */
-        $"to_regclass('collect.{WaitStatsDailyView}') IS NOT NULL";
+        $"to_regclass('collect.{WaitStatsDailyView}') IS NOT NULL, " +
+        /* #8824: the hourly wait totals. Existence is the probe once more: a store on an older service has none, and the Daily Summary
+           reads its open day from raw wait_stats for exactly that store. */
+        $"to_regclass('collect.{WaitStatsHourlyView}') IS NOT NULL, " +
+        /* #10226: the io dailies. Existence is the probe once more: a store whose sweep has not made them has none, and its daily readers keep the
+           interval daily (RollupCoverage.IoDailyFor). */
+        $"to_regclass('collect.{QueryStatsIoDailyView}') IS NOT NULL, " +
+        $"to_regclass('collect.{ProcedureStatsIoDailyView}') IS NOT NULL";
 
     /// <summary>
     /// Detects which continuous-aggregate rollups exist in the store (<see cref="RollupProbeSql"/>). On a
@@ -11378,7 +13011,8 @@ AND   ca.view_name IN ({views})";
             reader.GetBoolean(11), reader.GetBoolean(12),
             reader.GetBoolean(13), reader.GetBoolean(14), reader.GetBoolean(15),
             reader.GetBoolean(16), reader.GetBoolean(17), reader.GetBoolean(18),
-            reader.GetBoolean(19), reader.GetBoolean(20), reader.GetBoolean(21));
+            reader.GetBoolean(19), reader.GetBoolean(20), reader.GetBoolean(21), reader.GetBoolean(22),
+            reader.GetBoolean(23), reader.GetBoolean(24));
     }
 
     /* ─────────────── rollup COVERAGE (the un-materialized-history guard, #1759) ─────────────── */
@@ -11458,8 +13092,9 @@ AND   ca.view_name IN ({views})";
 
         /* The two hourly rollups that carry logical reads (#5329): raw-sourced, depth 0 in the backfill order,
            hourly-bucketed. Registering them HERE puts them on --backfill-rollups, in the coverage probe and in
-           MaterializationHoleTargets. They are NOT in RawTierCoverage (#1661: a fresh rollup must not hold the
-           raw purge) and NOT in SupersededHourlyRollups (nothing older is stitched to them). */
+           MaterializationHoleTargets. They are named in RawTierCoverage (readers name them on floors and
+           ceilings alone, so raw is held until a hole in them is repaired) and NOT in SupersededHourlyRollups
+           (nothing older is stitched to them). */
         (QueryStatsIoHourlyView, "query_stats", "query_stats", "collection_time", HourlyBucket),
         (ProcedureStatsIoHourlyView, "procedure_stats", "procedure_stats", "collection_time", HourlyBucket),
 
@@ -11471,6 +13106,24 @@ AND   ca.view_name IN ({views})";
         (QueryStatsIntervalDailyView, "query_stats", QueryStatsIntervalHourlyView, "bucket", DailyBucket),
         (ProcedureStatsIntervalDailyView, "procedure_stats", ProcedureStatsIntervalHourlyView, "bucket", DailyBucket),
         (QueryStatsDbIntervalDailyView, "query_stats", QueryStatsDbIntervalHourlyView, "bucket", DailyBucket),
+
+        /* #10226: the io dailies, hierarchical from the io hourlies. Registered here so the coverage probe measures their floors and ceilings
+           (RollupCoverage.IoDailyFor reads them), the backfill verb orders them after their hourly source, and the hole scan sees them. */
+        (QueryStatsIoDailyView, "query_stats", QueryStatsIoHourlyView, "bucket", DailyBucket),
+        (ProcedureStatsIoDailyView, "procedure_stats", ProcedureStatsIoHourlyView, "bucket", DailyBucket),
+    };
+
+    /// <summary>
+    /// #10530: the raw-sourced members of <see cref="OffGridAggregates"/> that <c>--backfill-rollups</c> and the hole scan walk, in the
+    /// shape of a <see cref="RollupViews"/> row. Each is created <c>WITH NO DATA</c> with a refresh window of a few days, so an existing
+    /// store's older raw history reaches it only through the backfill. They are kept out of <see cref="RollupViews"/>, which is the
+    /// coverage-probe set: no reader routes on their floors. <see cref="RollupBackfill.Targets"/> appends them to the rollups that list
+    /// derives, and <see cref="MaterializationHoleTargets"/> reads their CREATE from <see cref="OffGridAggregates"/>.
+    /// </summary>
+    public static readonly (string View, string RawTable, string Source, string SourceTimeColumn, TimeSpan BucketWidth)[] OffGridBackfillRollups =
+    {
+        (CpuHourlyRollup.SqlServerView, "cpu_utilization_stats", "cpu_utilization_stats", "collection_time", HourlyBucket),
+        (CpuHourlyRollup.PostgresView, "pg_cpu_utilization", "pg_cpu_utilization", "collection_time", HourlyBucket),
     };
 
     /// <summary>The three raw tables the rollups roll up, in coverage-probe order (deduplicated
@@ -11664,6 +13317,28 @@ LEFT JOIN LATERAL (
         /// <summary>#5808: where a cold measure says which view it measured and why (the service log). Null logs nothing.</summary>
         public ILogger? Logger;
 
+        /// <summary>#10098 test seam: awaited with a view's name just before the calling thread measures that view, so a test
+        /// counts the inline measures and holds them. Null in production.</summary>
+        public Func<string, CancellationToken, Task>? InlineMeasureHook;
+
+        /// <summary>#11579: the inline measures in flight on the calling threads of this store's probes, keyed by view, with the identity each
+        /// measures against. A probe that needs the same view against the same identity awaits the measure in flight
+        /// (<see cref="MeasureColdRollupFloorsAsync"/>), so a cold view is measured once however many probes (a Viewer's warm-up and its
+        /// first read, three pools of the service) reach it together. Under <see cref="Lock"/>.</summary>
+        public readonly Dictionary<string, InlineFloorMeasure> InlineMeasuring = new(StringComparer.Ordinal);
+
+        /// <summary>#11579 test seam: awaited with a view's name when a probe joins the inline measure in flight for it, so a test holds
+        /// that measure (<see cref="InlineMeasureHook"/>) until the other probe has joined. Null in production.</summary>
+        public Func<string, CancellationToken, Task>? InlineJoinHook;
+
+        /// <summary>#11579 test seam: awaited with a view's name just before the ceiling read cached beside that view's floor (whether the
+        /// floor came from the chunk catalog or from a measure), so a test makes that read throw. Null in production.</summary>
+        public Func<string, CancellationToken, Task>? CeilingReadHook;
+
+        /// <summary>#10098 test seam: awaited with a view's name just before the background drain measures that view, so a test
+        /// holds the drain. Null in production.</summary>
+        public Func<string, CancellationToken, Task>? DrainMeasureHook;
+
         /// <summary>#5808: when the chunk-catalog read started failing (null while it succeeds), and when that failure was
         /// last logged at Warning.</summary>
         public DateTime? CatalogFailingSince;
@@ -11673,12 +13348,32 @@ LEFT JOIN LATERAL (
         public DateTime? CeilingReadWarnedAt;
 
         /// <summary>#5808: views whose floor measure failed, keyed by view: the identity it failed on, how many times in a
-        /// row, when the next try is due (<see cref="RollupFloorRetryDelay"/>), and whether the repeat was logged.</summary>
+        /// row, when the next try is due (<see cref="RollupFloorRetryDelayFor"/>), and whether the repeat was logged.</summary>
         public readonly Dictionary<string, RollupFloorFailure> Failing = new(StringComparer.Ordinal);
+
+        /// <summary>#10239: each legacy daily's newest bucket that holds a row, keyed by view (see <see cref="ReadLegacyDailyLastBucketsAsync"/>).</summary>
+        public readonly Dictionary<string, LegacyLastBucketEntry> LastBuckets = new(StringComparer.Ordinal);
     }
+
+    /// <summary>
+    /// #10239: one legacy daily's measured newest bucket and what it was measured against: the materialization hypertable and
+    /// database (a dropped and re-created aggregate or database is a new identity) and the aggregate's materialization ceiling
+    /// at the measure (a refresh moves it, so a legacy that took a new day is measured again). <see cref="LastBucket"/> is null
+    /// when the measure failed, which is retried after <see cref="RollupFloorRetryDelay"/> of one failure.
+    /// </summary>
+    internal readonly record struct LegacyLastBucketEntry(
+        string? MaterializationHypertable, long DatabaseOid, DateTime? Ceiling, DateTime? LastBucket, DateTime MeasuredAtUtc);
 
     /// <summary>#5808: one view's run of failed floor measures (see <see cref="RollupFloorCache.Failing"/>).</summary>
     internal readonly record struct RollupFloorFailure(RollupChunkIdentity Identity, int Count, DateTime RetryAt, bool Warned);
+
+    /// <summary>#11579: how an inline floor measure ended, for the probes that joined it. <see cref="Stopped"/> is a measure its own caller
+    /// cancelled: no answer, and not a failure of the view.</summary>
+    internal readonly record struct InlineFloorOutcome(RollupFloorCacheEntry? Entry, Exception? Failure, bool Stopped);
+
+    /// <summary>#11579: the inline measure in flight for one view (<see cref="RollupFloorCache.InlineMeasuring"/>): the identity it measures
+    /// against, and its outcome. The task never faults: a failure is a value in the outcome.</summary>
+    internal readonly record struct InlineFloorMeasure(RollupChunkIdentity Identity, Task<InlineFloorOutcome> Outcome);
 
     /// <summary>
     /// #5808 pure: how long a view whose floor measure failed <paramref name="failures"/> times in a row waits before the
@@ -11791,9 +13486,26 @@ LEFT JOIN LATERAL (
     /// count to prove the cold probe is not re-run (the alias spelling is no longer what keeps them apart).
     /// </summary>
     internal static string RollupEarlierFloorProbeSql(IReadOnlyList<string> views)
+        => RollupEarlierFloorProbeSql(views, Array.Empty<string>());
+
+    /// <summary>
+    /// #10226: <see cref="RollupEarlierFloorProbeSql(IReadOnlyList{string})"/> with one more column per io sample-count child in
+    /// <paramref name="ioChildren"/>, after the views' columns: the child's <c>min(bucket)</c> (<see cref="RollupCoverage.IoChildFloors"/>). The
+    /// children's floors ride the coverage cycle's earlier-floor read, so they cost the cycle no round trip of their own. With no view to check, the
+    /// statement reads the children only and carries <see cref="IoChildFloorMarker"/> instead of <see cref="EarlierFloorMarker"/>.
+    /// </summary>
+    internal static string RollupEarlierFloorProbeSql(IReadOnlyList<string> views, string[] ioChildren)
         => "SELECT " + string.Join(", ", views.Select((view, i) =>
-            string.Create(CultureInfo.InvariantCulture, $"(SELECT min(m.bucket) FROM collect.{view} AS m WHERE m.bucket < ${i + 1}::timestamp)")))
-           + " " + EarlierFloorMarker;
+                string.Create(CultureInfo.InvariantCulture, $"(SELECT min(m.bucket) FROM collect.{view} AS m WHERE m.bucket < ${i + 1}::timestamp)"))
+            .Concat(ioChildren.Select(child => $"(SELECT min(c.bucket) FROM collect.{child} AS c)")))
+           + " " + (views.Count > 0 ? EarlierFloorMarker : IoChildFloorMarker);
+
+    /// <summary>#10226: the marker of the statement that reads the io children's floors alone (no view's earlier floor to check).</summary>
+    internal const string IoChildFloorMarker = "/* coverage-floor:io-child */";
+
+    /// <summary>#10226: the io sample-count children whose floors a full coverage cycle reads: each child of an io hourly the store has.</summary>
+    private static string[] IoChildrenToProbe(RollupAvailability availability)
+        => IoHourlySampleCounts.Pairs.Where(pair => availability.Has(pair.Parent)).Select(pair => pair.Child).ToArray();
 
     /// <summary>
     /// #5329: runs <see cref="RollupEarlierFloorProbeSql"/> for <paramref name="views"/> against their cached floors and
@@ -11801,21 +13513,23 @@ LEFT JOIN LATERAL (
     /// is kept, the conservative direction (a later floor never claims coverage a rollup lacks), and the hour's
     /// re-measure still applies.
     /// </summary>
-    private static async Task<Dictionary<string, DateTime>> ReadEarlierRollupFloorsAsync(
+    private static async Task<(Dictionary<string, DateTime> Moved, Dictionary<string, DateTime> IoChildFloors)> ReadEarlierRollupFloorsAsync(
         NpgsqlDataSource dataSource,
         List<string> views,
         Dictionary<string, RollupFloorCacheEntry> cached,
+        string[] ioChildren,
         CancellationToken cancellationToken)
     {
         var moved = new Dictionary<string, DateTime>(StringComparer.Ordinal);
-        if (views.Count == 0)
+        var childFloors = new Dictionary<string, DateTime>(StringComparer.Ordinal);
+        if (views.Count == 0 && ioChildren.Length == 0)
         {
-            return moved;
+            return (moved, childFloors);
         }
 
         try
         {
-            await using var command = dataSource.CreateCommand(RollupEarlierFloorProbeSql(views));
+            await using var command = dataSource.CreateCommand(RollupEarlierFloorProbeSql(views, ioChildren));
             command.CommandTimeout = JobCatalogReadTimeoutSeconds;
             foreach (var view in views)
             {
@@ -11832,15 +13546,32 @@ LEFT JOIN LATERAL (
                         moved[views[i]] = reader.GetDateTime(i);
                     }
                 }
+
+                for (var j = 0; j < ioChildren.Length; j++)
+                {
+                    if (!await reader.IsDBNullAsync(views.Count + j, cancellationToken))
+                    {
+                        childFloors[ioChildren[j]] = reader.GetDateTime(views.Count + j);
+                    }
+                }
             }
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
             moved.Clear();
+            childFloors.Clear();
             _ = ex;
+
+            /* A child the store cannot read (absent between the rung and the ensure sweep) fails the shared statement. The two halves are read
+               apart then, so that child alone goes without a floor and the views' earlier-floor check still runs. */
+            if (ioChildren.Length > 0)
+            {
+                (moved, _) = await ReadEarlierRollupFloorsAsync(dataSource, views, cached, Array.Empty<string>(), cancellationToken);
+                childFloors = await ReadIoChildFloorsAsync(dataSource, ioChildren, cancellationToken);
+            }
         }
 
-        return moved;
+        return (moved, childFloors);
     }
 
     /// <summary>
@@ -11915,7 +13646,30 @@ LEFT JOIN LATERAL (
     /// </summary>
     internal static Task<RollupCoverage> DetectRollupCoverageAsync(
         NpgsqlDataSource dataSource, RollupAvailability availability, DateTime now, CancellationToken cancellationToken = default)
-        => MeasureRollupCoverageAsync(dataSource, availability, now, cancellationToken);
+        => MeasureRollupCoverageAsync(dataSource, availability, now, null, cancellationToken);
+
+    /// <summary>
+    /// #10098: the floors the Daily Summary statement reads. The tier router reads the legacy hourly and daily pair, and the
+    /// stitch reads each one's interval successor. The wait rollups are read for their existence alone (<see cref="RollupAvailability"/>),
+    /// so no floor of theirs is needed. A probe that measures these four inline leaves every other cold view for the caller that
+    /// reads it.
+    /// </summary>
+    public static IReadOnlyCollection<string> DailySummaryFloorViews
+        => new[] { QueryStatsHourlyView, QueryStatsDailyView, QueryStatsIntervalHourlyView, QueryStatsIntervalDailyView };
+
+    /// <summary>
+    /// #10098: <see cref="DetectRollupCoverageAsync(NpgsqlDataSource, RollupAvailability, CancellationToken)"/> for a caller that
+    /// reads the floors of <paramref name="inlineViews"/> only. A view outside the set that has no floor to serve is neither
+    /// measured on the calling thread nor queued for the background drain: it stays cold, it is named in
+    /// <see cref="RollupCoverage.PendingViews"/>, and the answer carries <see cref="RollupCoverage.FloorsPending"/>, so no
+    /// all-views caller caches it. The next caller that reads that view finds it not held and measures it on its own call. A view
+    /// outside the set that serves a last floor, or is aged, is queued for its re-measure as for any caller. The probe changes the
+    /// store's shared floor state only by floors it measured. Null measures every cold view inline, the behavior of the overload
+    /// without the set.
+    /// </summary>
+    public static Task<RollupCoverage> DetectRollupCoverageAsync(
+        NpgsqlDataSource dataSource, RollupAvailability availability, IReadOnlyCollection<string>? inlineViews, CancellationToken cancellationToken)
+        => MeasureRollupCoverageAsync(dataSource, availability, DateTime.UtcNow, inlineViews, cancellationToken);
 
     /// <summary>
     /// The coverage cycle behind <see cref="DetectRollupCoverageAsync(NpgsqlDataSource, RollupAvailability, CancellationToken)"/>.
@@ -11947,7 +13701,7 @@ LEFT JOIN LATERAL (
     /// database, and refreshed in the background once an entry is <see cref="RollupFloorMaxReuse"/> old.</para>
     /// </summary>
     private static async Task<RollupCoverage> MeasureRollupCoverageAsync(
-        NpgsqlDataSource dataSource, RollupAvailability availability, DateTime now, CancellationToken cancellationToken)
+        NpgsqlDataSource dataSource, RollupAvailability availability, DateTime now, IReadOnlyCollection<string>? inlineViews, CancellationToken cancellationToken)
     {
         if (dataSource is null)
         {
@@ -12162,15 +13916,20 @@ LEFT JOIN LATERAL (
         }
 
         /* #5329: a served floor can still have an EARLIER true floor when earlier buckets were filled into the chunk the
-           cache already knows. Not when the served floor is that chunk's range start: nothing in it is earlier. */
+           cache already knows. Not when the served floor is that chunk's range start: nothing in it is earlier. #10226: not
+           for a frozen rollup either (FrozenRollupAggregates): nothing refreshes it, so nothing fills an earlier bucket. */
         var checkEarlier = served
             .Where(kv => !kv.Value.NoFloor
+                && !IsFrozenRollupAggregate(kv.Key)
                 && chunksNow is not null
                 && chunksNow.TryGetValue(kv.Key, out var id)
                 && (id.RangeStart is not DateTime start || kv.Value.Floor > start))
             .Select(kv => kv.Key)
             .ToList();
-        var movedEarlier = await ReadEarlierRollupFloorsAsync(dataSource, checkEarlier, cachedSnapshot, cancellationToken);
+        /* #10226: a caller that reads the floors of some views only (inlineViews) does not route the compose raw edges, which is what the io children's
+           floors serve, so only a full cycle reads them, in the same statement as the earlier-floor check. */
+        var ioChildren = inlineViews is null ? IoChildrenToProbe(availability) : Array.Empty<string>();
+        var (movedEarlier, ioChildFloors) = await ReadEarlierRollupFloorsAsync(dataSource, checkEarlier, cachedSnapshot, ioChildren, cancellationToken);
         foreach (var (view, earlier) in movedEarlier)
         {
             catalogHits[view] = earlier;
@@ -12181,7 +13940,7 @@ LEFT JOIN LATERAL (
         foreach (var view in catalogHits.Keys.Where(v => !movedEarlier.ContainsKey(v)).ToArray())
         {
             var bucketWidth = RollupViews.First(r => r.View == view).BucketWidth;
-            var ceiling = await RollupMaterializationWatermark.GetAsync(dataSource, view, bucketWidth, JobCatalogReadTimeoutSeconds, cancellationToken);
+            var ceiling = await ReadCeilingCachedWithFloorAsync(dataSource, cache, view, bucketWidth, cancellationToken);
             newEntries[view] = newEntries[view] with { Ceiling = ceiling };
         }
 
@@ -12192,47 +13951,63 @@ LEFT JOIN LATERAL (
 
         /* The one inline cold path: a cold view with no floor to serve (a store's first probe, before the warm-up lands; a
            view that was empty and now has rows; a new view; a changed hypertable or database) is measured on the calling
-           thread, one statement per view, to completion. #5818: it had a 5 s budget, and a view the budget did not reach
+           thread, one statement per view (up to RollupColdMeasureParallelism of them at once, #10098), to completion. #5818: it had a 5 s budget, and a view the budget did not reach
            was served a null floor, which routes a past-horizon window to raw as if raw covered it and makes the hourly
            route's empty answer say the rollup materialized nothing; under CI load the first probe ran out of it. Which
            kind of nothing a read found must not depend on a clock, so only the caller's token stops it. A view served
-           its last floor is left to the drain, and so is one the drain holds or whose retry is not due (pending). The drain runs on the caller's data source,
-           so a caller that disposes it right after the probe would otherwise never see the floor land. */
-        if (cold.Any(j => !lastFloor.Contains(j.View)))
+           its last floor is left to the drain, and so is one the drain holds or whose retry is not due (pending). A caller that reads
+           the floors of a set measures those inline and leaves every other cold view alone. The drain runs on the caller's data source,
+           so a caller that disposes it right after the probe would otherwise never see the floor land. #11579: a view another probe of
+           the store is already measuring inline on the same identity is awaited and shares that outcome, and a view whose entry landed
+           since this probe read its snapshot is not measured again, so two probes that reach a cold store together (a Viewer's warm-up
+           and its first read) measure each view once. */
+        if (cold.Any(j => !lastFloor.Contains(j.View) && (inlineViews is null || inlineViews.Contains(j.View))))
         {
             ILogger? inlineLogger;
             HashSet<string> held;
+            Func<string, CancellationToken, Task>? inlineHook;
             lock (cache.Lock)
             {
                 inlineLogger = cache.Logger;
                 held = RollupFloorViewsHeld(cache, cold);
+                inlineHook = cache.InlineMeasureHook;
             }
 
-            foreach (var job in cold.ToArray())
-            {
-                /* Served its last floor (the drain re-measures it), the drain already holds it (queued or measuring), or
-                   its last measure failed and its retry is not due. */
-                if (lastFloor.Contains(job.View) || held.Contains(job.View))
-                {
-                    continue;
-                }
+            /* Served its last floor (the drain re-measures it), the drain already holds it (queued or measuring), its last
+               measure failed and its retry is not due, or (#10098) the caller reads no floor of it: it stays cold, and the
+               answer is pending. */
+            var inlineJobs = cold
+                .Where(job => !lastFloor.Contains(job.View)
+                    && !held.Contains(job.View)
+                    && (inlineViews is null || inlineViews.Contains(job.View)))
+                .ToArray();
 
-                try
+            /* #10098: up to RollupColdMeasureParallelism views at once, each on its own connection from the same data source.
+               A cold first probe costs about the slowest view, not the sum of them. Results are applied after every measure
+               finished, so the plain dictionaries below are never written from two threads. */
+            foreach (var measure in await MeasureColdRollupFloorsAsync(dataSource, cache, inlineJobs, inlineLogger, inlineHook, cancellationToken))
+            {
+                /* A failed measure was recorded where it ran (#11579), and its view stays cold: the answer is pending. */
+                if (measure.Failure is null)
                 {
-                    var entry = await MeasureOneRollupFloorAsync(dataSource, cache, job, inlineLogger, cancellationToken);
-                    cold.Remove(job);
-                    newEntries[job.View] = entry;
-                }
-                catch (Exception ex) when (ex is not OperationCanceledException)
-                {
-                    RecordRollupFloorFailure(cache, job, ex, inlineLogger);
+                    cold.Remove(measure.Job);
+                    newEntries[measure.Job.View] = measure.Entry!.Value;
                 }
             }
         }
 
+        /* A caller that reads the floors of a set queues no cold view outside it that has no last floor to serve (#10098). Such a
+           view stays cold and unqueued, so a caller that reads it finds it not held and measures it on its own call. Queued
+           behind the serial drain it would be held and skipped by every all-views probe until the drain reached it, and each of
+           those probes would route on a null floor. A view that serves a last floor is queued as ever: it has a floor to route
+           on while the drain re-measures it. */
+        var queued = inlineViews is null
+            ? cold
+            : cold.Where(job => inlineViews.Contains(job.View) || lastFloor.Contains(job.View)).ToList();
+
         /* Always: with nothing new to queue it still restarts a drain that stopped on a disposed data source with work
            left in the queue. */
-        EnqueueRollupFloorWork(dataSource, cache, cold.Concat(aged), rawAged ? now : null, databaseOid);
+        EnqueueRollupFloorWork(dataSource, cache, queued.Concat(aged), rawAged ? now : null, databaseOid);
 
         /* Every view still in cold has no floor measured against the identity the catalog reports now: either none (its
            floor is not known yet) or its LAST floor, from a chunk that changed. Both answers are pending, so neither
@@ -12290,7 +14065,271 @@ LEFT JOIN LATERAL (
             }
         }
 
-        return new RollupCoverage(floors, rawOldest, availability, ceilings) { FloorsPending = floorsPending };
+        var lastBuckets = await ReadLegacyDailyLastBucketsAsync(dataSource, cache, availability, floors, ceilings, chunksNow, databaseOid, inlineViews, now, cancellationToken);
+
+        return new RollupCoverage(floors, rawOldest, availability, ceilings)
+        {
+            FloorsPending = floorsPending,
+            PendingViews = cold.Select(job => job.View).ToArray(),
+            LastBuckets = lastBuckets,
+            IoChildFloors = ioChildFloors,
+        };
+    }
+
+    /// <summary>
+    /// #10226: the first hour each io sample-count child in <paramref name="ioChildren"/> holds a row for (<see cref="RollupCoverage.IoChildFloors"/>), one
+    /// <c>min(bucket)</c> per child over its small materialization (one row per server and hour). The coverage cycle reads the children in its earlier-floor
+    /// statement; this is its fallback when that statement fails, so one unreadable child costs only its own floor. A child that is absent (a store between the
+    /// rung and the ensure sweep), empty or unreadable has no entry, which <see cref="RollupCoverage.IoChildCovers"/> reads as "the child does not cover the window",
+    /// so the interval hourly keeps the panel.
+    /// </summary>
+    private static async Task<Dictionary<string, DateTime>> ReadIoChildFloorsAsync(
+        NpgsqlDataSource dataSource, string[] ioChildren, CancellationToken cancellationToken)
+    {
+        var childFloors = new Dictionary<string, DateTime>(StringComparer.Ordinal);
+        foreach (var child in ioChildren)
+        {
+            try
+            {
+                await using var command = dataSource.CreateCommand($"SELECT min(bucket) FROM collect.{child}");
+                command.CommandTimeout = JobCatalogReadTimeoutSeconds;
+                if (await command.ExecuteScalarAsync(cancellationToken) is DateTime floor)
+                {
+                    childFloors[child] = floor;
+                }
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                _ = ex;
+            }
+        }
+
+        return childFloors;
+    }
+
+    /// <summary>
+    /// #10239: the newest bucket each legacy daily of <see cref="SupersededDailyRollups"/> holds a row for, one
+    /// <c>max(bucket)</c> per view, for the daily stitch boundary (<see cref="RollupCoverage.DailyStitchBoundary"/>), which must not
+    /// hand a day to a legacy that ends before it. #10226: each frozen interval daily of <see cref="IoSupersededDailyRollups"/> is read
+    /// the same way, as the legacy side of its io daily's stitch. Only a legacy that has a floor beside a successor daily that exists is
+    /// read, because only that pair is stitched. The legacy stopped taking new days at the #3653 freeze, so the answer is cached per
+    /// store with the identity the floors use (materialization hypertable and database) and the view's materialization ceiling:
+    /// it is measured again only when either changes, so a steady probe pays nothing. A view whose measure fails is left out
+    /// (an unknown end, which the boundary reads as "the legacy holds the first day") and tried again after
+    /// <see cref="RollupFloorRetryDelay"/> of one failure. A caller that reads the floors of <paramref name="inlineViews"/> only
+    /// does not measure a view outside it, and a failed chunk-catalog read (<paramref name="chunksNow"/> null) measures nothing and
+    /// serves what is cached.
+    /// </summary>
+    private static async Task<Dictionary<string, DateTime>> ReadLegacyDailyLastBucketsAsync(
+        NpgsqlDataSource dataSource,
+        RollupFloorCache cache,
+        RollupAvailability availability,
+        Dictionary<string, DateTime> floors,
+        Dictionary<string, DateTime> ceilings,
+        Dictionary<string, RollupChunkIdentity>? chunksNow,
+        long databaseOid,
+        IReadOnlyCollection<string>? inlineViews,
+        DateTime now,
+        CancellationToken cancellationToken)
+    {
+        var lastBuckets = new Dictionary<string, DateTime>(StringComparer.Ordinal);
+        var stitchedDailies = SupersededDailyRollups.Select(p => (Legacy: p.LegacyDaily, Successor: p.SuccessorDaily))
+            .Concat(IoSupersededDailyRollups.Select(p => (Legacy: p.IntervalDaily, Successor: p.IoDaily)));
+        foreach (var (legacyDaily, successorDaily) in stitchedDailies)
+        {
+            if (!availability.Has(legacyDaily) || !availability.Has(successorDaily) || !floors.ContainsKey(legacyDaily))
+            {
+                continue;
+            }
+
+            string? hypertable = null;
+            var oid = databaseOid;
+            if (chunksNow is not null && chunksNow.TryGetValue(legacyDaily, out var identity))
+            {
+                hypertable = identity.MaterializationHypertable;
+                oid = identity.DatabaseOid;
+            }
+
+            DateTime? ceiling = ceilings.TryGetValue(legacyDaily, out var ceilingValue) ? ceilingValue : null;
+            LegacyLastBucketEntry entry;
+            bool held;
+            lock (cache.Lock)
+            {
+                held = cache.LastBuckets.TryGetValue(legacyDaily, out entry);
+            }
+
+            var current = held
+                && (chunksNow is null
+                    || (string.Equals(entry.MaterializationHypertable, hypertable, StringComparison.Ordinal)
+                        && entry.DatabaseOid == oid
+                        && entry.Ceiling == ceiling))
+                && (entry.LastBucket is not null || now - entry.MeasuredAtUtc < RollupFloorRetryDelay(1));
+            if (!current)
+            {
+                if (chunksNow is null || (inlineViews is not null && !inlineViews.Contains(legacyDaily)))
+                {
+                    if (held && entry.LastBucket is DateTime stale)
+                    {
+                        lastBuckets[legacyDaily] = stale;
+                    }
+
+                    continue;
+                }
+
+                DateTime? measured = null;
+                try
+                {
+                    await using var command = dataSource.CreateCommand($"SELECT max(bucket) FROM collect.{legacyDaily}");
+                    command.CommandTimeout = JobCatalogReadTimeoutSeconds;
+                    measured = await command.ExecuteScalarAsync(cancellationToken) is DateTime bucket ? bucket : null;
+                }
+                catch (Exception ex) when (ex is not OperationCanceledException)
+                {
+                    _ = ex;
+                }
+
+                entry = new LegacyLastBucketEntry(hypertable, oid, ceiling, measured, now);
+                lock (cache.Lock)
+                {
+                    cache.LastBuckets[legacyDaily] = entry;
+                }
+            }
+
+            if (entry.LastBucket is DateTime last)
+            {
+                lastBuckets[legacyDaily] = last;
+            }
+        }
+
+        return lastBuckets;
+    }
+
+    /// <summary>#10098: how many cold rollup floors the calling thread measures at once. Each measure rents its own connection, so
+    /// the bound is also the connections one coverage probe holds for them.</summary>
+    internal const int RollupColdMeasureParallelism = 4;
+
+    /// <summary>One inline floor measure's outcome for the probe that asked for it: the entry it holds, or the failure the measure hit
+    /// (never a cancellation, which propagates). A failure is recorded once, by the probe that ran the measure.</summary>
+    private readonly record struct ColdFloorMeasure(RollupFloorJob Job, RollupFloorCacheEntry? Entry, Exception? Failure);
+
+    /// <summary>
+    /// #10098: measures <paramref name="jobs"/> at most <see cref="RollupColdMeasureParallelism"/> at a time and returns every
+    /// outcome in the jobs' order. No clock stops a measure (#5818): only <paramref name="cancellationToken"/> does, and it
+    /// propagates once every started measure has ended. A view's failure is recorded (<see cref="RecordRollupFloorFailure"/>) as it
+    /// happens and returned, and does not stop the others. <paramref name="hook"/> is awaited with each view's name just before its
+    /// measure, inside the bound.
+    ///
+    /// <para>#11579: a view is measured once at a time per store. A probe that asks for a view another probe is measuring inline
+    /// against the same identity (<see cref="RollupFloorCache.InlineMeasuring"/>) awaits that measure's outcome and holds no slot of the
+    /// bound while it waits, and a view whose entry another probe wrote after this probe read its snapshot is not measured again. The
+    /// Viewer's start-up warm-up and its first routed read, or the service's warm-up and its first MCP read, reach the same cold views
+    /// together, and measured apart they contend on the pool and the statement timeout until a floor measure fails. A measure whose own
+    /// caller cancelled it hands its joiners no answer, and each joiner whose caller is still live measures the view itself.</para>
+    /// </summary>
+    private static async Task<ColdFloorMeasure[]> MeasureColdRollupFloorsAsync(
+        NpgsqlDataSource dataSource,
+        RollupFloorCache cache,
+        RollupFloorJob[] jobs,
+        ILogger? logger,
+        Func<string, CancellationToken, Task>? hook,
+        CancellationToken cancellationToken)
+    {
+        if (jobs.Length == 0)
+        {
+            return Array.Empty<ColdFloorMeasure>();
+        }
+
+        using var gate = new SemaphoreSlim(RollupColdMeasureParallelism);
+        var measures = jobs.Select(async job =>
+        {
+            while (true)
+            {
+                Task<InlineFloorOutcome>? running = null;
+                TaskCompletionSource<InlineFloorOutcome>? lead = null;
+                Func<string, CancellationToken, Task>? joinHook = null;
+                RollupFloorCacheEntry? landed = null;
+                lock (cache.Lock)
+                {
+                    if (cache.InlineMeasuring.TryGetValue(job.View, out var inFlight)
+                        && inFlight.Identity == job.Identity
+                        && !inFlight.Outcome.IsCompleted)
+                    {
+                        running = inFlight.Outcome;
+                        joinHook = cache.InlineJoinHook;
+                    }
+                    else if (cache.ByView.TryGetValue(job.View, out var current) && RollupFloorEntryMatches(current, job.Identity))
+                    {
+                        landed = current;
+                    }
+                    else
+                    {
+                        lead = new TaskCompletionSource<InlineFloorOutcome>(TaskCreationOptions.RunContinuationsAsynchronously);
+                        cache.InlineMeasuring[job.View] = new InlineFloorMeasure(job.Identity, lead.Task);
+                    }
+                }
+
+                if (landed is not null)
+                {
+                    return new ColdFloorMeasure(job, landed, null);
+                }
+
+                if (running is not null)
+                {
+                    if (joinHook is not null)
+                    {
+                        await joinHook(job.View, cancellationToken);
+                    }
+
+                    var joined = await running.WaitAsync(cancellationToken);
+                    if (joined.Stopped)
+                    {
+                        continue;
+                    }
+
+                    return new ColdFloorMeasure(job, joined.Entry, joined.Failure);
+                }
+
+                var outcome = new InlineFloorOutcome(null, null, Stopped: true);
+                try
+                {
+                    await gate.WaitAsync(cancellationToken);
+                    try
+                    {
+                        if (hook is not null)
+                        {
+                            await hook(job.View, cancellationToken);
+                        }
+
+                        outcome = new InlineFloorOutcome(await MeasureOneRollupFloorAsync(dataSource, cache, job, logger, cancellationToken), null, Stopped: false);
+                    }
+                    catch (Exception ex) when (ex is not OperationCanceledException)
+                    {
+                        RecordRollupFloorFailure(cache, job, ex, logger);
+                        outcome = new InlineFloorOutcome(null, ex, Stopped: false);
+                    }
+                    finally
+                    {
+                        gate.Release();
+                    }
+                }
+                finally
+                {
+                    lock (cache.Lock)
+                    {
+                        if (cache.InlineMeasuring.TryGetValue(job.View, out var mine) && ReferenceEquals(mine.Outcome, lead!.Task))
+                        {
+                            cache.InlineMeasuring.Remove(job.View);
+                        }
+                    }
+
+                    lead!.SetResult(outcome);
+                }
+
+                return new ColdFloorMeasure(job, outcome.Entry, outcome.Failure);
+            }
+        }).ToArray();
+
+        return await Task.WhenAll(measures);
     }
 
     /// <summary>#5808: the views in <paramref name="jobs"/> the inline path must not measure: queued for the drain, being
@@ -12322,8 +14361,22 @@ LEFT JOIN LATERAL (
             && job.Now < failure.RetryAt;
 
     /// <summary>
+    /// #11483 pure: how long a view whose floor measure failed <paramref name="failures"/> times in a row, the last
+    /// one <paramref name="timedOut"/> or not, waits before the next try. A failure of any other kind waits
+    /// <see cref="RollupFloorRetryDelay"/>. A statement timeout is usually contention (a duplicate cold measure from the
+    /// Viewer's warm-up, a refresh job, a busy store) and not a view that cannot be measured, so the first one is retried
+    /// by the very next probe, and a run of them backs off one step behind the other failures: a view that always times
+    /// out is still tried 1, 2, 4 ... and then 60 minutes apart, one try more than before. Until that retry the view is
+    /// held, its floor is pending and a High Impact read answers raw (<see cref="RollupFloorRetryNotDue"/>).
+    /// </summary>
+    internal static TimeSpan RollupFloorRetryDelayFor(int failures, bool timedOut)
+        => !timedOut ? RollupFloorRetryDelay(failures)
+            : failures <= 1 ? TimeSpan.Zero
+            : RollupFloorRetryDelay(failures - 1);
+
+    /// <summary>
     /// #5808: notes a failed floor measure of <paramref name="job"/>'s view and when to try it again
-    /// (<see cref="RollupFloorRetryDelay"/>). The first failure logs at Debug; the second in a row logs once at Warning,
+    /// (<see cref="RollupFloorRetryDelayFor"/>). The first failure logs at Debug; the second in a row logs once at Warning,
     /// and later ones at Debug again. A stopped drain or a disposed data source is not the view's failure and is not
     /// counted.
     /// </summary>
@@ -12339,11 +14392,14 @@ LEFT JOIN LATERAL (
 
         RollupFloorFailure failure;
         bool warn;
+        var timedOut = IsStatementTimeout(ex, CancellationToken.None);
+        TimeSpan retryDelay;
         lock (cache.Lock)
         {
             var count = cache.Failing.TryGetValue(job.View, out var previous) && previous.Identity == job.Identity ? previous.Count + 1 : 1;
             warn = count >= 2 && !(count > 2 && previous.Warned);
-            failure = new RollupFloorFailure(job.Identity, count, job.Now + RollupFloorRetryDelay(count), Warned: count >= 2);
+            retryDelay = RollupFloorRetryDelayFor(count, timedOut);
+            failure = new RollupFloorFailure(job.Identity, count, job.Now + retryDelay, Warned: count >= 2);
             cache.Failing[job.View] = failure;
         }
 
@@ -12351,13 +14407,54 @@ LEFT JOIN LATERAL (
         {
             logger?.LogWarning(
                 "Rollup coverage floor measure for {View} failed {Count} times in a row ({Reason}); retrying in {RetryMinutes} min, at most {MaxMinutes} min apart, logged at Debug from now on: {ExceptionType}: {Message} (#5808).",
-                job.View, failure.Count, job.Reason, (long)RollupFloorRetryDelay(failure.Count).TotalMinutes, (long)RollupFloorMaxReuse.TotalMinutes, ex.GetType().Name, ex.Message);
+                job.View, failure.Count, job.Reason, (long)retryDelay.TotalMinutes, (long)RollupFloorMaxReuse.TotalMinutes, ex.GetType().Name, ex.Message);
         }
         else
         {
             logger?.LogDebug(
                 "Rollup coverage floor measure for {View} failed ({Count} in a row); retrying in {RetryMinutes} min: {ExceptionType}: {Message}",
-                job.View, failure.Count, (long)RollupFloorRetryDelay(failure.Count).TotalMinutes, ex.GetType().Name, ex.Message);
+                job.View, failure.Count, (long)retryDelay.TotalMinutes, ex.GetType().Name, ex.Message);
+        }
+    }
+
+    /// <summary>
+    /// #11579: the ceiling cached beside <paramref name="view"/>'s floor, read after the floor was found. The read is the cached fallback
+    /// of <see cref="ComposeRollupCeilings"/> and nothing more: every probe reads each view's fresh ceiling afterwards. A read that
+    /// throws (a client command timeout, or any other failure <see cref="RollupMaterializationWatermark.GetAsync"/> does not absorb) costs
+    /// only that cached ceiling, which stays null, and not the floor just found or the probe that found it. A caller's own cancellation
+    /// and a disposed data source still propagate. The cache's <see cref="RollupFloorCache.CeilingReadHook"/> is a test seam awaited first
+    /// with the view's name.
+    /// </summary>
+    private static async Task<DateTime?> ReadCeilingCachedWithFloorAsync(
+        NpgsqlDataSource dataSource, RollupFloorCache cache, string view, TimeSpan bucketWidth, CancellationToken cancellationToken)
+    {
+        try
+        {
+            Func<string, CancellationToken, Task>? hook;
+            lock (cache.Lock)
+            {
+                hook = cache.CeilingReadHook;
+            }
+
+            if (hook is not null)
+            {
+                await hook(view, cancellationToken);
+            }
+
+            return await RollupMaterializationWatermark.GetAsync(dataSource, view, bucketWidth, JobCatalogReadTimeoutSeconds, cancellationToken);
+        }
+        catch (Exception ex) when (ex is not (OperationCanceledException or ObjectDisposedException))
+        {
+            ILogger? logger;
+            lock (cache.Lock)
+            {
+                logger = cache.Logger;
+            }
+
+            logger?.LogDebug(
+                "Rollup coverage ceiling read for {View} did not complete, so no ceiling is cached with its floor: {ExceptionType}: {Message}",
+                view, ex.GetType().Name, ex.Message);
+            return null;
         }
     }
 
@@ -12604,8 +14701,9 @@ LEFT JOIN LATERAL (
     /// MATERIALIZED (#1759). A continuous aggregate created <c>WITH NO DATA</c> over existing history serves only what
     /// was materialized, so its floor, not the age ladder, decides whether it can answer a window.
     ///
-    /// <para><c>min(bucket)</c> is deliberately the SAME expression <see cref="RetentionArmSafetySql"/> gates arming
-    /// on. Routing and arming must agree about what a rollup covers, or the router would serve a window the arming
+    /// <para><c>min(bucket)</c> is deliberately the SAME value <see cref="RetentionArmSafetySql"/> gates arming on
+    /// (the gate reads it from compressed batch metadata through <see cref="OldestRowSql"/>, #10567, and falls back to
+    /// this plain <c>min</c>). Routing and arming must agree about what a rollup covers, or the router would serve a window the arming
     /// gate considers uncovered (or the reverse). A view is named only when <see cref="RollupAvailability"/> proved it
     /// present: a relation is resolved at PARSE time, so no in-statement <c>to_regclass</c> test could keep this off a
     /// view that does not exist. Only the background drain, and a probe measuring a view with no floor to serve, run
@@ -12760,6 +14858,51 @@ LEFT JOIN LATERAL (
         }
     }
 
+    /// <summary>#10098 test seam: sets the hook a store's inline measures await before each view, or clears it with null.</summary>
+    internal static void UseRollupFloorInlineHook(NpgsqlDataSource dataSource, Func<string, CancellationToken, Task>? hook)
+    {
+        ArgumentNullException.ThrowIfNull(dataSource);
+        var cache = RollupFloorCaches.GetOrAdd(RollupStoreKey(dataSource), static _ => new RollupFloorCache());
+        lock (cache.Lock)
+        {
+            cache.InlineMeasureHook = hook;
+        }
+    }
+
+    /// <summary>#10098 test seam: sets the hook the store's background drain awaits before it measures each view, or clears it with null.</summary>
+    internal static void UseRollupFloorDrainHook(NpgsqlDataSource dataSource, Func<string, CancellationToken, Task>? hook)
+    {
+        ArgumentNullException.ThrowIfNull(dataSource);
+        var cache = RollupFloorCaches.GetOrAdd(RollupStoreKey(dataSource), static _ => new RollupFloorCache());
+        lock (cache.Lock)
+        {
+            cache.DrainMeasureHook = hook;
+        }
+    }
+
+    /// <summary>#11579 test seam: sets the hook a store's probe awaits when it joins the inline measure in flight for a view, or clears it with null.</summary>
+    internal static void UseRollupFloorInlineJoinHook(NpgsqlDataSource dataSource, Func<string, CancellationToken, Task>? hook)
+    {
+        ArgumentNullException.ThrowIfNull(dataSource);
+        var cache = RollupFloorCaches.GetOrAdd(RollupStoreKey(dataSource), static _ => new RollupFloorCache());
+        lock (cache.Lock)
+        {
+            cache.InlineJoinHook = hook;
+        }
+    }
+
+    /// <summary>#11579 test seam: sets the hook a store's probe awaits just before the ceiling read cached beside a view's floor, or clears it
+    /// with null.</summary>
+    internal static void UseRollupFloorCeilingHook(NpgsqlDataSource dataSource, Func<string, CancellationToken, Task>? hook)
+    {
+        ArgumentNullException.ThrowIfNull(dataSource);
+        var cache = RollupFloorCaches.GetOrAdd(RollupStoreKey(dataSource), static _ => new RollupFloorCache());
+        lock (cache.Lock)
+        {
+            cache.CeilingReadHook = hook;
+        }
+    }
+
     /// <summary>#5808 test seam: the store's background drain, or a completed task when none has run.</summary>
     internal static Task RollupFloorDrainFor(NpgsqlDataSource dataSource)
     {
@@ -12825,19 +14968,25 @@ LEFT JOIN LATERAL (
     /// view, which keeps its floor when a bucket still sits at its oldest chunk's range start and is otherwise measured
     /// with <see cref="RollupColdFloorSql"/>. Each cold measure writes one log line naming the view and why it was cold.
     /// Runs on no caller's token, and a failed measure leaves the entry as it was: the view is retried after
-    /// <see cref="RollupFloorRetryDelay"/> by the next probe that finds it cold or aged, and a repeated failure is logged
+    /// <see cref="RollupFloorRetryDelayFor"/> by the next probe that finds it cold or aged, and a repeated failure is logged
     /// once at Warning (<see cref="RecordRollupFloorFailure"/>).
     /// </summary>
     private static async Task DrainRollupFloorWorkAsync(NpgsqlDataSource dataSource, RollupFloorCache cache, long databaseOid)
     {
+        /* #9695: the views this drain found empty. Each one's own line is Debug (MeasureOneRollupFloorAsync); the drain says
+           how many there were once, when it ends. */
+        var emptyViews = 0;
         while (true)
         {
             RollupFloorJob job = default;
             DateTime? rawAt = null;
             ILogger? logger;
+            Func<string, CancellationToken, Task>? drainHook;
+            var drained = false;
             lock (cache.Lock)
             {
                 logger = cache.Logger;
+                drainHook = cache.DrainMeasureHook;
                 if (cache.RawPendingAt is DateTime at)
                 {
                     rawAt = at;
@@ -12853,8 +15002,20 @@ LEFT JOIN LATERAL (
                 else
                 {
                     cache.Draining = false;
-                    return;
+                    drained = true;
                 }
+            }
+
+            if (drained)
+            {
+                if (emptyViews > 0)
+                {
+                    logger?.LogInformation(
+                        "Rollup coverage floor: {Count} rollup(s) hold no rows yet, so none has a floor to read. Each is measured again once it gains rows (#5808).",
+                        emptyViews);
+                }
+
+                return;
             }
 
             try
@@ -12886,7 +15047,17 @@ LEFT JOIN LATERAL (
                     continue;
                 }
 
-                await MeasureOneRollupFloorAsync(dataSource, cache, job, logger, CancellationToken.None);
+                if (drainHook is not null)
+                {
+                    await drainHook(job.View, CancellationToken.None);
+                }
+
+                var measured = await MeasureOneRollupFloorAsync(dataSource, cache, job, logger, CancellationToken.None);
+                if (measured.NoFloor)
+                {
+                    emptyViews++;
+                }
+
                 lock (cache.Lock)
                 {
                     cache.Measuring = null;
@@ -12961,7 +15132,7 @@ LEFT JOIN LATERAL (
 
         var ceiling = floor is null
             ? null
-            : await RollupMaterializationWatermark.GetAsync(dataSource, job.View, bucketWidth, JobCatalogReadTimeoutSeconds, cancellationToken);
+            : await ReadCeilingCachedWithFloorAsync(dataSource, cache, job.View, bucketWidth, cancellationToken);
 
         var entry = new RollupFloorCacheEntry(
             job.Identity.ChunkName, job.Identity.MaterializationHypertable, floor ?? default, job.Now, ceiling, job.Identity.DatabaseOid, NoFloor: floor is null);
@@ -12973,7 +15144,10 @@ LEFT JOIN LATERAL (
 
         if (measuredCold)
         {
-            logger?.LogInformation(
+            /* #9695: a view with no rows has no floor to report, and a new store has dozens of them: they are Debug, and the drain
+               counts them in its one Information line. A view that found a floor keeps its Information line. */
+            logger?.Log(
+                floor is null ? LogLevel.Debug : LogLevel.Information,
                 "Rollup coverage floor for {View} measured from its data in the background ({Reason}): {Floor} in {ElapsedMs} ms (#5808).",
                 job.View,
                 job.Reason,
@@ -12985,22 +15159,53 @@ LEFT JOIN LATERAL (
     }
 
     /// <summary>
-    /// Converts every collector table to a hypertable (<see cref="HypertableTables"/> scope;
+    /// Converts every collector table to a hypertable (<see cref="ConvertedTables"/> scope;
     /// <see cref="CreateHypertableSql"/> per table). Failure-isolated per table: one failed
     /// conversion warns and the sweep continues — that table stays a plain PG table, keeps
     /// working (COPY and DELETE-based retention are hypertable-agnostic), and is retried on the
     /// next service start. Returns the number of tables that converted (or no-op'd) cleanly.
     /// </summary>
-    public static async Task<int> ConvertToHypertablesAsync(NpgsqlConnection connection, ILogger? logger, CancellationToken cancellationToken = default)
+    public static Task<int> ConvertToHypertablesAsync(NpgsqlConnection connection, ILogger? logger, CancellationToken cancellationToken = default) =>
+        ConvertToHypertablesAsync(connection, logger, AttentionConversionMaxHeapBytes, cancellationToken);
+
+    /// <summary>
+    /// The largest heap <c>collect.attention_events</c> may have for the conversion to copy it (#8967). <c>create_hypertable</c> with
+    /// <c>migrate_data</c> holds an exclusive lock for the whole copy, so a table over this is left alone until the swap has given it
+    /// back empty. Internal so a test can lower it.
+    /// </summary>
+    internal const long AttentionConversionMaxHeapBytes = 64L * 1024 * 1024;
+
+    /// <summary>
+    /// The conversion walk with the attention heap limit given. <c>attention_events</c> is converted when its own heap is under
+    /// <paramref name="attentionMaxHeapBytes"/>, and that is read from the table, not from what the swap did: a hypertable's parent has
+    /// no heap, a freshly swapped table is empty, and a populated plain table the swap could not move (a busy lock) is big. The hourly
+    /// pass runs this too, so a table the swap left behind is skipped each pass until the swap succeeds.
+    /// </summary>
+    internal static async Task<int> ConvertToHypertablesAsync(
+        NpgsqlConnection connection, ILogger? logger, long attentionMaxHeapBytes, CancellationToken cancellationToken = default)
     {
         if (connection is null)
         {
             throw new ArgumentNullException(nameof(connection));
         }
 
+        /* #8967: a populated plain attention table is swapped for an empty one first (a catalog-only rename, behind a short lock
+           timeout), so the conversion below never runs migrate_data over a big table. A failed swap warns and the pass goes on. */
+        await SwapAttentionEventsAsync(connection, logger, cancellationToken);
+
         var converted = 0;
-        foreach (var schema in HypertableTables)
+        foreach (var schema in ConvertedTables)
         {
+            if (string.Equals(schema.TargetTable, "attention_events", StringComparison.Ordinal)
+                && await AttentionHeapBytesAsync(connection, cancellationToken) is { } heapBytes
+                && heapBytes >= attentionMaxHeapBytes)
+            {
+                logger?.LogWarning(
+                    "collect.attention_events is a plain table with {HeapMb} MB of data, so this pass does not convert it to a hypertable: the copy would hold an exclusive lock on it for its whole length. The next hourly pass tries again (#8967).",
+                    heapBytes / (1024 * 1024));
+                continue;
+            }
+
             try
             {
                 using var command = new NpgsqlCommand(CreateHypertableSql(schema), connection) { CommandTimeout = SetupTimeoutSeconds };
@@ -13015,8 +15220,89 @@ LEFT JOIN LATERAL (
         }
 
         logger?.LogInformation("TimescaleDB: {Converted}/{Total} collector table(s) are hypertables",
-            converted, HypertableTables.Count);
+            converted, ConvertedTables.Count);
         return converted;
+    }
+
+    /// <summary>
+    /// The heap size of <c>collect.attention_events</c> in bytes, or null when the table does not exist or the read failed (the
+    /// conversion then tries as it always did). A hypertable's parent relation holds no rows, so it reads as 0.
+    /// </summary>
+    private static async Task<long?> AttentionHeapBytesAsync(NpgsqlConnection connection, CancellationToken cancellationToken)
+    {
+        try
+        {
+            using var command = new NpgsqlCommand("SELECT pg_relation_size(to_regclass('collect.attention_events'))", connection) { CommandTimeout = SetupTimeoutSeconds };
+            return await command.ExecuteScalarAsync(cancellationToken) as long?;
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// The statement V293 (#9277) and the runtime swap both run: <c>idx_attention_events_count_time</c>, the partial index the Client Timeouts counter
+    /// rows are read through. A catalog read when the index exists. Shared so the table the runtime swap puts in place gets the same index V293 gave the
+    /// table it replaced (<see cref="PgMigrations.AttentionSwapSql"/> builds only the time index, and its text is V277's).
+    /// </summary>
+    internal const string CreateAttentionCountIndexSql =
+        "CREATE INDEX IF NOT EXISTS " + PgMigrations.AttentionCountIndexName
+        + " ON collect.attention_events (server_id, collection_time) INCLUDE (attention_count) WHERE event_kind = 'count';";
+
+    /// <summary>
+    /// Run by the runtime swap just before <see cref="CreateAttentionCountIndexSql"/>: the swap renames the table it moves and the time index with it,
+    /// but not the counter-row index, and index names are unique in a schema, so the old table's index would make the build a no-op by name and leave
+    /// the new table without one. A no-op when the old table has no such index (a store that never ran V293).
+    /// </summary>
+    internal const string RenameLegacyAttentionCountIndexSql =
+        "ALTER INDEX IF EXISTS collect." + PgMigrations.AttentionCountIndexName + " RENAME TO " + PgMigrations.AttentionCountIndexName + "_legacy;";
+
+    /// <summary>How long the runtime swap waits for its lock before it gives up (#8967). The rung waits longer, with the ladder's own budget.</summary>
+    internal const string AttentionSwapLockTimeout = "5s";
+
+    /// <summary>
+    /// Runs <see cref="PgMigrations.AttentionSwapSql"/> in its own transaction (#8967): on a store that has TimescaleDB and a populated plain
+    /// <c>collect.attention_events</c>, rename it to <c>_legacy</c> and put an empty table in its place for the conversion to make a hypertable.
+    /// Does nothing for an empty, fresh, plain-PostgreSQL, already converted or already swapped table. Failure-isolated: a busy lock or any
+    /// other fault warns, rolls back and leaves the table as it was. Whether the conversion that follows may copy the table is decided
+    /// from the table's size, not from this method.
+    /// </summary>
+    internal static async Task SwapAttentionEventsAsync(NpgsqlConnection connection, ILogger? logger, CancellationToken cancellationToken)
+    {
+        try
+        {
+            var legacyExisted = await LegacyAttentionTableExistsAsync(connection, null, cancellationToken);
+            await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
+            using var command = new NpgsqlCommand(PgMigrations.AttentionSwapSql(AttentionSwapLockTimeout), connection, transaction) { CommandTimeout = SetupTimeoutSeconds };
+            await command.ExecuteNonQueryAsync(cancellationToken);
+
+            /* #9277: the swap builds only the time index, so a swap that runs after V293 would leave the counter-row index on _legacy and none on
+               the new table. Only a pass whose swap did something needs it (the statement takes a SHARE lock even when the index exists, so a
+               pass that did nothing skips it), and it runs in the swap's own transaction, still under its lock timeout: the swap and the index
+               land together or neither does. The new table is empty, so the build is instant. A swap renames the table it moves to _legacy,
+               so a _legacy that was not there before is the sign. */
+            if (!legacyExisted
+                && await LegacyAttentionTableExistsAsync(connection, transaction, cancellationToken))
+            {
+                using var index = new NpgsqlCommand(RenameLegacyAttentionCountIndexSql + " " + CreateAttentionCountIndexSql, connection, transaction) { CommandTimeout = SetupTimeoutSeconds };
+                await index.ExecuteNonQueryAsync(cancellationToken);
+            }
+
+            await transaction.CommitAsync(cancellationToken);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            logger?.LogWarning(
+                "The attention_events swap did not run (#8967). The table stays as it was and the next hourly pass tries again: {Message}",
+                ex.Message);
+        }
+    }
+
+    private static async Task<bool> LegacyAttentionTableExistsAsync(NpgsqlConnection connection, NpgsqlTransaction? transaction, CancellationToken cancellationToken)
+    {
+        using var command = new NpgsqlCommand("SELECT to_regclass('collect.attention_events_legacy') IS NOT NULL", connection, transaction) { CommandTimeout = SetupTimeoutSeconds };
+        return await command.ExecuteScalarAsync(cancellationToken) is true;
     }
 
     /// <summary>
@@ -13240,13 +15526,15 @@ LEFT JOIN LATERAL (
                 {
                     enabledAlready++;
                 }
-                else if (!string.Equals(CompressionSegmentByFor(schema.TargetTable), CompressionSegmentByColumn, StringComparison.Ordinal)
+                else if ((!string.Equals(CompressionSegmentByFor(schema.TargetTable), CompressionSegmentByColumn, StringComparison.Ordinal)
+                        || CompressionOrderByFor(schema.TargetTable) is not null)
                     && await SettingsChangeBlockedAsync(connection, schema.TargetTable, logger, cancellationToken))
                 {
                     /* #5574: a table with a grouping of its own (perfmon_stats) on a TimescaleDB that cannot change the
                        settings while compressed chunks exist keeps compressing under the ones it has, exactly as
-                       collection_log does (#4951); the policy call below still runs. The other tables all want plain
-                       server_id, so they skip this read and attempt the ALTER as before. */
+                       collection_log does (#4951); the policy call below still runs. A table with an orderby of its own
+                       (query_stats, #11404) is held back the same way. The other tables all want plain server_id and
+                       the default order, so they skip this read and attempt the ALTER as before. */
                 }
                 else
                 {
@@ -13310,7 +15598,7 @@ LEFT JOIN LATERAL (
     /// gives: a bring-your-own store may carry its own <c>wait_stats</c> hypertable elsewhere, and this
     /// product has no business reading, let alone altering, that one.</para>
     /// </summary>
-    public const string CompressionEnabledStateSql = @"
+    public const string CompressionEnabledStateSql = $@"
 SELECT
     h.hypertable_name,
     h.compression_enabled,
@@ -13320,9 +15608,30 @@ SELECT
         WHERE cs.hypertable_schema = h.hypertable_schema
         AND   cs.hypertable_name = h.hypertable_name
         AND   cs.segmentby_column_index IS NOT NULL
-    ) AS segmentby
+    ) AS segmentby,
+    (
+        SELECT {HypertableOrderBySpellingSql}
+        FROM timescaledb_information.compression_settings AS cs
+        WHERE cs.hypertable_schema = h.hypertable_schema
+        AND   cs.hypertable_name = h.hypertable_name
+        AND   cs.orderby_column_index IS NOT NULL
+    ) AS orderby
 FROM timescaledb_information.hypertables AS h
 WHERE h.hypertable_schema = 'collect'";
+
+    /// <summary>
+    /// The select-list expression that reads a hypertable's orderby back from <c>timescaledb_information.compression_settings</c> (alias <c>cs</c>,
+    /// the rows with an <c>orderby_column_index</c>) in the spelling <see cref="CompressionOrderByFor"/> documents: <c>query_hash, collection_time DESC</c>
+    /// for query_stats's wanted order and <c>collection_time DESC</c> for the default. One text for the convergence read and the re-group gate, so they
+    /// cannot read the same setting two ways (#11404).
+    /// </summary>
+    private const string HypertableOrderBySpellingSql = @"string_agg(
+                   cs.attname
+                   || CASE WHEN cs.orderby_asc THEN '' ELSE ' DESC' END
+                   || CASE WHEN cs.orderby_nullsfirst IS NOT DISTINCT FROM NOT cs.orderby_asc THEN ''
+                           WHEN cs.orderby_nullsfirst THEN ' NULLS FIRST'
+                           ELSE ' NULLS LAST' END,
+                   ', ' ORDER BY cs.orderby_column_index)";
 
     /// <summary>
     /// Every <c>collect</c> hypertable that ALREADY has compression enabled with exactly the segmentby
@@ -13354,11 +15663,15 @@ WHERE h.hypertable_schema = 'collect'";
                 var table = reader.GetString(0);
                 var enabled = !reader.IsDBNull(1) && reader.GetBoolean(1);
                 var segmentBy = reader.IsDBNull(2) ? null : reader.GetString(2);
+                var orderBy = reader.IsDBNull(3) ? null : reader.GetString(3);
 
                 /* Both halves, or the ALTER still has to run: a store whose segmentby was changed out from
                    under this product (or created by an older build with a different one) must converge, which
-                   is the whole reason this is a settings comparison and not a boolean. */
-                if (enabled && string.Equals(segmentBy, CompressionSegmentByFor(table), StringComparison.Ordinal))
+                   is the whole reason this is a settings comparison and not a boolean. A table with an orderby
+                   of its own (query_stats, #11404) also compares it; every other table's comparison is the
+                   segmentby alone, as it was. */
+                if (enabled && string.Equals(segmentBy, CompressionSegmentByFor(table), StringComparison.Ordinal)
+                    && (CompressionOrderByFor(table) is not { } wantedOrderBy || string.Equals(orderBy, wantedOrderBy, StringComparison.Ordinal)))
                 {
                     converged.Add(table);
                 }
@@ -13952,7 +16265,7 @@ WITH NO DATA";
     public static readonly TimeSpan CollectionHealthConsumerWindow = TimeSpan.FromDays(7);
 
     /// <summary>The refresh cadence of <see cref="CollectionHealthHourlyView"/>, and ALSO its end offset — the
-    /// same argument twice, like every refresh policy here (<see cref="ScheduleIntervalDoublesAsEndOffset"/>).
+    /// same argument twice, like every refresh policy here but the query_stats io hourly's (<see cref="ScheduleIntervalDoublesAsEndOffset"/>).
     /// One hour: the bucket width.</summary>
     public const string CollectionHealthRefreshScheduleInterval = "1 hour";
 
@@ -14085,6 +16398,13 @@ WITH NO DATA";
                 }
             }
 
+            /* #10634: the refresh below creates the rebuilt view's first chunks, at TimescaleDB's default width when the ensure sweep's
+               width step failed for it. A width that cannot be set leaves the refresh to a later start (the policy fills the view meanwhile). */
+            if (!await TryEnsureOffGridWidthBeforeFirstWriteAsync(connection, logger, CollectionHealthHourlyView, "the warmup refresh", "the next start retries", cancellationToken))
+            {
+                return false;
+            }
+
             var clock = Stopwatch.StartNew();
             using (var refresh = new NpgsqlCommand(
                 RollupBackfill.RefreshSliceSql(CollectionHealthHourlyView, force: false, withOptions: false), connection)
@@ -14124,7 +16444,8 @@ WITH NO DATA";
     /// <summary>
     /// Continuous aggregates <see cref="EnsureContinuousAggregatesAsync"/> creates that are on NONE of the
     /// three registry lists — no grid minute, no compression target — each paired with its own policy builder
-    /// (#3893). The sweep appends them LAST (raw-sourced, no ordering requirement). Grants: none of their own,
+    /// (#3893). The sweep appends them LAST, after every hourly aggregate, so a member built from one (the #9960 sample-count children)
+    /// finds its parent. Grants: none of their own,
     /// exactly like every other aggregate in <c>collect</c> — the roles reach them through
     /// <c>DarlingManagedRoles</c>' <c>GRANT SELECT ON ALL TABLES IN SCHEMA collect TO mcp</c> (re-run every
     /// start) and its <c>ALTER DEFAULT PRIVILEGES ... IN SCHEMA collect</c> grant to admin/viewer.
@@ -14135,8 +16456,22 @@ WITH NO DATA";
         /* #8549: the daily wait totals, off the grid for the reason the entry above is: a grid member costs the heaviest refresh
            window lead time, and its refresh only works once a day. The daily policy has no grid minute. */
         (CreateWaitStatsDailySql, WaitStatsDailyView, AddWaitStatsDailyRefreshPolicySql),
+        /* #8824: the hourly wait totals under the Daily Summary's open-day read, off the grid for the same reason as the daily ones. */
+        (CreateWaitStatsHourlySql, WaitStatsHourlyView, AddWaitStatsHourlyRefreshPolicySql),
         /* #8549: the oldest-run rollup under the Job History note, off the grid for the same reason as the daily wait totals. */
         (CreateJobHistoryOldestDailySql, JobHistoryOldestDailyView, AddJobHistoryOldestDailyRefreshPolicySql),
+        /* #10530: the hourly CPU rollups kept 13 months, off the grid for the same reason as the hourly wait totals. Raw-sourced. */
+        (CpuHourlyRollup.CreateSqlServerSql, CpuHourlyRollup.SqlServerView, CpuHourlyRollup.AddSqlServerRefreshPolicySql),
+        (CpuHourlyRollup.CreatePostgresSql, CpuHourlyRollup.PostgresView, CpuHourlyRollup.AddPostgresRefreshPolicySql),
+        /* #10226: the hourly sample-count children of the two io hourlies, read by the hour ledger guard. Hierarchical, so they follow their parents,
+           which HourlyAggregates creates first. Each policy names its own minute after its parent's slot (IoHourlySampleCounts), so they move no grid,
+           compression or tail minute. The interval hourlies' children are frozen with their parents (FrozenRollupAggregates). */
+        (IoHourlySampleCounts.CreateQueryStatsSql, IoHourlySampleCounts.QueryStatsView, IoHourlySampleCounts.AddQueryStatsRefreshPolicySql),
+        (IoHourlySampleCounts.CreateProcedureStatsSql, IoHourlySampleCounts.ProcedureStatsView, IoHourlySampleCounts.AddProcedureStatsRefreshPolicySql),
+        /* #11213: the grant-only hourly rollup under the high-impact read's memory rank, raw-sourced. Off the grid with the io hourly's window, and not compressed: it holds three days. */
+        (GrantHourlyRollup.CreateSql, GrantHourlyRollup.View, GrantHourlyRollup.AddRefreshPolicySql),
+        /* #11213: the pick hourly rollup under the high-impact sample lookup, raw-sourced. Off the grid with the grant rollup's window, and not compressed: it holds three days. */
+        (PickHourlyRollup.CreateSql, PickHourlyRollup.View, PickHourlyRollup.AddRefreshPolicySql),
     };
 
     /// <summary>
@@ -14146,22 +16481,18 @@ WITH NO DATA";
     /// column, so a view keeping two (the hourly pair's <c>server_id</c> and <c>server_name</c>) gets two
     /// separate statements concatenated by <see cref="KeptIndexesSql(string, string[])"/>.
     ///
-    /// <para><b>Why an unnamed <c>CREATE INDEX</c> resolved onto the materialization from the catalog, not
-    /// a hand-typed name.</b> The <c>DO</c> block below issues its <c>CREATE INDEX</c> directly against the
-    /// materialization OID it just resolved (<c>v_mat_oid</c>), not against the view — TimescaleDB's own
-    /// <c>create_group_indexes</c> is what issues an unnamed index against the continuous aggregate's VIEW
-    /// and lets PostgreSQL route it to the materialization, which names it by ITS OWN default-naming rule
-    /// (<c>&lt;table&gt;_&lt;column&gt;_bucket_idx</c>, truncated to 63 bytes with PostgreSQL's own
-    /// de-duplicating suffix if that truncation collides) — the same result this code reaches, never a string this
-    /// code builds. A hand-built name matching that pattern for five of the six views would still be WRONG
-    /// for the sixth: <c>query_store_stats_interval_daily</c>'s materialization name is itself a generated
-    /// <c>_materialized_hypertable_N</c>, wider than the fixed views' own table names, so a name built from
-    /// the VIEW's name would drift from what PostgreSQL actually assigns the materialization's copy — the
-    /// exact bug #4503's PR body traces on the upgrade side (<see cref="PgMigrations"/>'s V152 remarks) and
-    /// the reason this resolves the materialization from the catalog and lets PostgreSQL name the index,
-    /// the same as an upgraded store's survivor. <c>bucket DESC</c>, never ASC, for the same reason: an
-    /// upgraded store's survivor was built DESC, and an index with a different sort order is a DIFFERENT
-    /// index to <see cref="PgSchemaGeneratorTests"/>'s fresh-vs-upgraded comparison.</para>
+    /// <para><b>Why an unnamed <c>CREATE INDEX</c> issued against the aggregate's view, not a hand-typed name.</b>
+    /// The <c>DO</c> block below issues its <c>CREATE INDEX</c> against the continuous aggregate's VIEW (<c>collect.&lt;view&gt;</c>), the same
+    /// statement TimescaleDB's own <c>create_group_indexes</c> issues, and lets TimescaleDB route it to the materialization, which names it by
+    /// ITS OWN default-naming rule (<c>&lt;table&gt;_&lt;column&gt;_bucket_idx</c>, truncated to 63 bytes with PostgreSQL's own
+    /// de-duplicating suffix if that truncation collides), never a string this code builds. A hand-built name matching that pattern for five of
+    /// the six views would still be WRONG for the sixth: <c>query_store_stats_interval_daily</c>'s materialization name is itself a generated
+    /// <c>_materialized_hypertable_N</c>, wider than the fixed views' own table names, so a name built from the VIEW's name would drift from
+    /// what PostgreSQL actually assigns the materialization's copy, the exact bug #4503's PR body traces on the upgrade side
+    /// (<see cref="PgMigrations"/>'s V152 remarks). Going through the view also keeps the statement inside what the aggregate's owner may do:
+    /// naming <c>_timescaledb_internal._materialized_hypertable_N</c> needs CREATE on that schema, which a login that owns its database and is
+    /// not a superuser lacks (#9691). <c>bucket DESC</c>, never ASC, for the same reason: an upgraded store's survivor was built DESC, and an
+    /// index with a different sort order is a DIFFERENT index to <c>CaggGroupIndexDropLiveTests</c>'s fresh-vs-upgraded comparison.</para>
     ///
     /// <para><b>Idempotent by a catalog read, not by <c>IF NOT EXISTS</c></b> (an unnamed <c>CREATE INDEX</c>
     /// has no name to guard with one — a second unnamed <c>CREATE INDEX</c> on the same columns would create
@@ -14196,9 +16527,28 @@ BEGIN
         AND   a1.attname = '{column}'
         AND   a2.attname = 'bucket'
     ) THEN
-        EXECUTE format('CREATE INDEX ON %s ({column}, bucket DESC)', v_mat_oid);
+        EXECUTE format('CREATE INDEX ON %I.%I ({column}, bucket DESC)', 'collect', '{view}');
     END IF;
 END $$;";
+
+    /// <summary>
+    /// #9343: runs <paramref name="sql"/> in one transaction of its own on <paramref name="connection"/>, so a leading
+    /// <c>SET LOCAL lock_timeout</c> applies to the statements after it and ends with the commit. A <c>SET LOCAL</c> sent on a plain connection is outside
+    /// any transaction block: PostgreSQL warns "can only be used in transaction blocks" (measured on 17.12 and 18.7), the setting reaches the rest of that one
+    /// command and is gone for the next command.
+    /// The connection must not already be inside a transaction. Not for <c>CREATE MATERIALIZED VIEW ... WITH (timescaledb.continuous)</c>, which
+    /// cannot run in one.
+    /// </summary>
+    internal static async Task ExecuteInTransactionAsync(NpgsqlConnection connection, string sql, CancellationToken cancellationToken)
+    {
+        await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
+        using (var command = new NpgsqlCommand(sql, connection, transaction) { CommandTimeout = SetupTimeoutSeconds })
+        {
+            await command.ExecuteNonQueryAsync(cancellationToken);
+        }
+
+        await transaction.CommitAsync(cancellationToken);
+    }
 
     /// <summary>Concatenates one <see cref="KeptIndexesSql(string, string)"/> block per kept column on <paramref name="view"/>.</summary>
     private static string KeptIndexesSql(string view, params string[] columns) =>
@@ -14216,9 +16566,9 @@ END $$;";
     public static readonly IReadOnlyDictionary<string, string> QueryStoreRollupKeptIndexesSql = new Dictionary<string, string>(StringComparer.Ordinal)
     {
         [QueryStoreStatsHourlyView] = CreateQueryStoreStatsHourlyKeptIndexesSql,
-        [QueryStoreStatsCorrectedHourlyView] = CreateQueryStoreStatsCorrectedHourlyKeptIndexesSql + "\n" + CreateQueryStoreCorrectedHourlyHashIndexSql,
+        [QueryStoreStatsCorrectedHourlyView] = CreateQueryStoreStatsCorrectedHourlyKeptIndexesSql + "\n" + CreateQueryStoreCorrectedHourlyHashCoveringIndexSql + "\n" + CreateQueryStoreCorrectedHourlyServerCoveringIndexSql,
         [QueryStoreStatsDailyView] = CreateQueryStoreStatsDailyKeptIndexesSql,
-        [QueryStoreStatsCorrectedDailyView] = CreateQueryStoreStatsCorrectedDailyKeptIndexesSql,
+        [QueryStoreStatsCorrectedDailyView] = CreateQueryStoreStatsCorrectedDailyKeptIndexesSql + "\n" + CreateQueryStoreCorrectedDailyHashCoveringIndexSql,
         [QueryStoreStatsIntervalDailyView] = CreateQueryStoreStatsIntervalDailyKeptIndexesSql,
         [QueryStoreStatsDayGrainDailyView] = CreateQueryStoreStatsDayGrainDailyKeptIndexesSql,
     };
@@ -14237,8 +16587,9 @@ END $$;";
     }
 
     /// <summary>
-    /// Holds an off-grid aggregate's materialization at #3620's width, one raw chunk
-    /// (<see cref="MaterializationChunkInterval"/>), issuing <c>set_chunk_time_interval</c> ONLY when the catalog
+    /// Holds an off-grid aggregate's materialization at the width <see cref="OffGridMaterializationChunkIntervalSpanFor"/>
+    /// gives it: #3620's one raw chunk (<see cref="MaterializationChunkInterval"/>), or 30 days for the CPU rollups
+    /// (#10585). It issues <c>set_chunk_time_interval</c> ONLY when the catalog
     /// reads another width, so a settled start calls nothing. Run by <see cref="EnsureContinuousAggregatesAsync"/>
     /// between the aggregate's CREATE and its policy (#3893).
     ///
@@ -14262,16 +16613,87 @@ END $$;";
                 "not an off-grid continuous aggregate — it is not in OffGridAggregates; the registry aggregates take their width from #3620's EnsureMaterializationChunkIntervalAsync");
         }
 
+        var width = OffGridMaterializationChunkIntervalSpanFor(view);
+        // The catalog's view_name is the bare name, so a collect.-qualified argument is stripped here
+        // exactly as IsOffGridAggregate strips it. Left qualified, the WHERE matched no row and did nothing.
+        var dot = view.LastIndexOf('.');
+        var bareView = dot >= 0 ? view[(dot + 1)..] : view;
         return $@"SELECT set_chunk_time_interval(
     format('%I.%I', ca.materialization_hypertable_schema, ca.materialization_hypertable_name)::regclass,
-    INTERVAL '{MaterializationChunkInterval}')
+    INTERVAL '{WholeDaysInterval(width)}')
 FROM timescaledb_information.continuous_aggregates AS ca
 JOIN timescaledb_information.dimensions AS d
   ON  d.hypertable_schema = ca.materialization_hypertable_schema
   AND d.hypertable_name = ca.materialization_hypertable_name
   AND d.dimension_type = 'Time'
-WHERE ca.view_schema = 'collect' AND ca.view_name = '{view}'
-AND   EXTRACT(EPOCH FROM d.time_interval)::bigint <> {(long)MaterializationChunkIntervalSpan.TotalSeconds}";
+WHERE ca.view_schema = 'collect' AND ca.view_name = '{bareView}'
+AND   EXTRACT(EPOCH FROM d.time_interval)::bigint <> {(long)width.TotalSeconds}";
+    }
+
+    /// <summary>
+    /// Runs <see cref="SetOffGridMaterializationChunkIntervalSql"/> for <paramref name="view"/> when it is an off-grid aggregate, and
+    /// nothing otherwise. The statement already does nothing when the width is set. The ensure sweep runs it, and so do the two paths that
+    /// can write the aggregate's first chunks without a sweep before them (#10634): the <c>--backfill-rollups</c> verb on a store whose
+    /// aggregate a rung just created (V337's CPU rollups), and the rebuilt-rollup refill when the sweep's width step failed for the view.
+    /// A chunk made at TimescaleDB's default width stays until retention ages it out.
+    /// </summary>
+    public static async Task EnsureOffGridMaterializationChunkIntervalAsync(NpgsqlConnection connection, string view, CancellationToken cancellationToken)
+    {
+        if (!IsOffGridAggregate(view))
+        {
+            return;
+        }
+
+        using var width = new NpgsqlCommand(SetOffGridMaterializationChunkIntervalSql(view), connection) { CommandTimeout = SetupTimeoutSeconds };
+        await width.ExecuteNonQueryAsync(cancellationToken);
+    }
+
+    /// <summary>
+    /// <see cref="EnsureOffGridMaterializationChunkIntervalAsync"/> for a path that writes <paramref name="view"/>'s chunks on a schedule of
+    /// its own (#10634): the startup daily backfill and the collection-health warmup (both retried at the next start) and the
+    /// materialization-hole repair (retried by the next repair, #10663). Returns true when the width is set or the view is not off the grid.
+    /// When the width cannot be set (a lock timeout on the dimension row, for example) it logs a Warning that ends with
+    /// <paramref name="retry"/> and returns false, and the caller skips its write for this view this time: a write would make chunks at
+    /// TimescaleDB's default width, which stay until retention ages them out. A cancel of the caller's token goes through. The rebuilt-rollup
+    /// refill calls <see cref="EnsureOffGridMaterializationChunkIntervalAsync"/> directly instead, so its own catches tell a lock timeout
+    /// (deferred, under the refill's lock-deferral count) from any other failure.
+    /// </summary>
+    internal static async Task<bool> TryEnsureOffGridWidthBeforeFirstWriteAsync(
+        NpgsqlConnection connection, ILogger? logger, string view, string write, string retry, CancellationToken cancellationToken)
+    {
+        try
+        {
+            await EnsureOffGridMaterializationChunkIntervalAsync(connection, view, cancellationToken);
+            return true;
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            logger?.LogWarning(
+                "Could not set the chunk width of {View} before {Write} (#10634): {Write} is skipped for it this time so it makes no chunk at TimescaleDB's default width, and {Retry}: {Message}",
+                view, write, write, retry, ex.Message);
+            return false;
+        }
+    }
+
+    /// <summary>
+    /// The materialization chunk width an off-grid aggregate is held at. One raw chunk
+    /// (<see cref="MaterializationChunkIntervalSpan"/>) for every off-grid aggregate except the two hourly CPU rollups,
+    /// which take <see cref="CpuHourlyRollup.MaterializationChunkDays"/> days.
+    ///
+    /// <para><b>Why the CPU rollups are wider (#10585).</b> The one-day width (#3893) exists so a short horizon is not
+    /// held for ten extra days. The CPU rollups keep 396 days, so at one day each held about 396 uncompressed chunks with three
+    /// indexes apiece, and a 13 month read planned and opened every one of them. At 30 days a 13 month read opens about 14
+    /// chunks. <c>drop_chunks</c> removes a chunk only once its whole range is past the horizon, so a 30 day chunk holds data
+    /// up to 426 days against the 396 day horizon. That over-hold is small next to the horizon, unlike the 8 day
+    /// horizon #3893 was about.</para>
+    /// </summary>
+    public static TimeSpan OffGridMaterializationChunkIntervalSpanFor(string view)
+    {
+        var dot = view.LastIndexOf('.');
+        var bare = dot >= 0 ? view[(dot + 1)..] : view;
+        return bare == CpuHourlyRollup.SqlServerView || bare == CpuHourlyRollup.PostgresView
+            ? TimeSpan.FromDays(CpuHourlyRollup.MaterializationChunkDays)
+            : MaterializationChunkIntervalSpan;
     }
 
     /// <summary>The V23 non-catalog hypertable: the per-run observability log. Bare name — the connection's
@@ -14390,6 +16812,138 @@ AND   EXTRACT(EPOCH FROM d.time_interval)::bigint <> {(long)MaterializationChunk
     }
 
     /// <summary>
+    /// The statement that adds the attention_events compression policy (#9267): the same <c>compress_after</c> and cadence as
+    /// <see cref="AddCompressionPolicySql(string)"/> gives it, plus an <c>initial_start</c> of
+    /// <see cref="AttentionEventsCompressionFirstRunDelay"/> from now. Against a policy the store already has,
+    /// <c>if_not_exists</c> returns -1 and changes nothing, so a policy that is already running keeps its schedule.
+    /// </summary>
+    public static string AddAttentionEventsCompressionPolicySql() =>
+        $"SELECT add_compression_policy('{AttentionEventsTable}', compress_after => INTERVAL '{CompressAfterFor(AttentionEventsTable)}', schedule_interval => INTERVAL '{CompressScheduleInterval}', if_not_exists => true, "
+        + $"initial_start => now() + INTERVAL '{AttentionEventsCompressionFirstRunDelay.TotalMinutes.ToString(CultureInfo.InvariantCulture)} minutes')";
+
+    /// <summary>
+    /// Sets <c>maxchunks_to_compress</c> on the attention_events compression job (#9267), only when it differs from
+    /// <see cref="AttentionEventsCompressionChunkCap"/> (<c>$1</c>, an integer), so a converged store issues no
+    /// <c>alter_job</c>. The policy function has no argument for the key, so it is written into the job's own config with
+    /// <c>jsonb_set</c>, which leaves <c>compress_after</c> and the rest as they were. Only <c>config</c> is named, so the
+    /// schedule, <c>next_start</c> and a paused job stay as they are (measured on 2.32.1). A store whose policy already existed
+    /// takes the cap too: its backlog, if it has one left, then goes over several runs, and a store that compressed its
+    /// backlog already compresses the same chunks, one a day. Returns a row for each job changed.
+    /// </summary>
+    public const string SetAttentionEventsChunkCapSql = @"
+SELECT alter_job(j.job_id, config => jsonb_set(j.config, '{maxchunks_to_compress}', to_jsonb($1::int)))
+FROM timescaledb_information.jobs AS j
+WHERE j.proc_name = 'policy_compression'
+AND   j.hypertable_schema = 'collect'
+AND   j.hypertable_name = '" + AttentionEventsTable + @"'
+AND   (j.config ->> 'maxchunks_to_compress') IS DISTINCT FROM $1::int::text";
+
+    /// <summary>Whether <c>collect.attention_events</c> is a hypertable now: false on a store without TimescaleDB, and on a
+    /// store whose attention table is still plain (its heap was over <see cref="AttentionConversionMaxHeapBytes"/>, or the swap
+    /// has not run), where neither compression statement can work.</summary>
+    private const string AttentionEventsIsHypertableSql =
+        "SELECT EXISTS (SELECT 1 FROM timescaledb_information.hypertables WHERE hypertable_schema = 'collect' AND hypertable_name = '" + AttentionEventsTable + "')";
+
+    /// <summary>
+    /// Compression for <c>collect.attention_events</c> (#9216): the compression settings (segmentby
+    /// <see cref="AttentionEventsSegmentBy"/>) and the compression policy at <see cref="CompressAfterDays"/>, in the
+    /// convergence pass. The table is a hypertable since V277 (#8967) but is in no compression list:
+    /// <see cref="ApplyCompressionPolicyAsync"/> walks <see cref="HypertableTables"/>, which leaves out the entries that declare
+    /// <see cref="ICollectorSchemaInfo.CompressionOffGrid"/>, so a store ran with every daily chunk uncompressed until retention
+    /// dropped it. This is <see cref="EnsureCollectionLogHypertableAsync"/>'s settings and policy steps for a table the compression
+    /// grid does not own: it joins no phase slot, so the job takes TimescaleDB's own start time and the band, the worker sizing and
+    /// <see cref="HypertableCount"/> do not move. The converge of the compression schedule still keeps its cadence and its
+    /// <c>compress_after</c> (it keys on the table being owned, not on a phase).
+    ///
+    /// <para>Nothing updates or deletes an attention row outside retention (<c>drop_chunks</c> on a hypertable), so compressed
+    /// chunks are never rewritten by a writer. The legacy copy (#8967) only inserts, and a chunk takes inserts after it is
+    /// compressed.</para>
+    ///
+    /// <para>The ALTER takes an ACCESS EXCLUSIVE lock even when it changes nothing (#3817), so it runs only when the settings
+    /// differ, in its own transaction, waiting at most <see cref="HourlyDdlLockTimeout"/> (#4951): a busy lock ends the pass
+    /// before the policy step and the next pass does both. A settings change that fails for another reason still lets the
+    /// policy step run, as it does for collection_log. A table that is not a hypertable is left alone without a line; the
+    /// conversion step names why.</para>
+    ///
+    /// <para>#9267: the policy is added with a first run <see cref="AttentionEventsCompressionFirstRunDelay"/> after it is
+    /// added, and the job takes <see cref="AttentionEventsCompressionChunkCap"/> as <c>maxchunks_to_compress</c>, a pass
+    /// after pass, only when it differs. A store with weeks of uncompressed attention events then compresses them over several
+    /// hourly runs, not in one run at the restart that adds the policy.</para>
+    ///
+    /// <para>Returns true only when the table is a hypertable with the settings and the policy in place.</para>
+    /// </summary>
+    public static async Task<bool> EnsureAttentionEventsCompressionAsync(NpgsqlConnection connection, ILogger? logger, CancellationToken cancellationToken = default)
+    {
+        if (connection is null)
+        {
+            throw new ArgumentNullException(nameof(connection));
+        }
+
+        try
+        {
+            using var probe = new NpgsqlCommand(AttentionEventsIsHypertableSql, connection) { CommandTimeout = JobCatalogReadTimeoutSeconds };
+            if (await probe.ExecuteScalarAsync(cancellationToken) is not true)
+            {
+                return false;
+            }
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            logger?.LogDebug("Could not read whether attention_events is a hypertable, so its compression is left for the next pass (#9216): {Message}", ex.Message);
+            return false;
+        }
+
+        var converged = await ReadTablesNeedingCompressionEnableAsync(connection, logger, cancellationToken);
+        var settingsFailed = false;
+        if (converged is null || !converged.Contains(AttentionEventsTable))
+        {
+            var outcome = await TryRunBoundedDdlAsync(
+                connection, new[] { EnableCompressionSql(AttentionEventsTable) }, logger,
+                "attention_events's compression settings", cancellationToken);
+            switch (outcome)
+            {
+                /* The table is busy, and the policy step could queue behind the same lock: the next pass does both. */
+                case BoundedDdlOutcome.LockBusy:
+                    return false;
+
+                case BoundedDdlOutcome.Failed:
+                    settingsFailed = true;
+                    break;
+            }
+        }
+
+        try
+        {
+            using var policy = new NpgsqlCommand(AddAttentionEventsCompressionPolicySql(), connection) { CommandTimeout = SetupTimeoutSeconds };
+            await policy.ExecuteNonQueryAsync(cancellationToken);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            logger?.LogWarning(
+                "attention_events's compression policy could not be added; a policy that already exists keeps running, and the next pass tries again: {Message}",
+                ex.Message);
+            return false;
+        }
+
+        /* #9267: the cap on how many chunks one run compresses, so a backlog goes over several runs. */
+        try
+        {
+            using var cap = new NpgsqlCommand(SetAttentionEventsChunkCapSql, connection) { CommandTimeout = SetupTimeoutSeconds };
+            cap.Parameters.AddWithValue(NpgsqlTypes.NpgsqlDbType.Integer, AttentionEventsCompressionChunkCap);
+            await cap.ExecuteNonQueryAsync(cancellationToken);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            logger?.LogWarning(
+                "attention_events's compression policy could not be capped at {Cap} chunks a run; the next pass tries again: {Message}",
+                AttentionEventsCompressionChunkCap, ex.Message);
+            return false;
+        }
+
+        return !settingsFailed;
+    }
+
+    /// <summary>
     /// The TimescaleDB release from which a hypertable's compression settings can change while compressed chunks
     /// exist (#4951). The 2.14.0 release notes (2024-02-08, upstream #6513 and #6545): "Ability to change compression
     /// settings on existing compressed hypertables at any time. New compression settings take effect on any new
@@ -14464,8 +17018,8 @@ SELECT (SELECT e.extversion FROM pg_extension AS e WHERE e.extname = 'timescaled
         }
 
         logger?.LogInformation(
-            "TimescaleDB: {Table} keeps compressing by server_id: TimescaleDB {Version} cannot change compression settings while compressed chunks exist, and {Floor} and later can. Each hourly pass checks again, so the change applies after the extension is upgraded (#4951, #5574)",
-            table, version, CompressionSettingsChangeWithCompressedChunksFrom);
+            "TimescaleDB: {Table} keeps compressing {Keeps}: TimescaleDB {Version} cannot change compression settings while compressed chunks exist, and {Floor} and later can. Each hourly pass checks again, so the change applies after the extension is upgraded (#4951, #5574, #11404)",
+            table, CompressionOrderByFor(table) is null ? "by server_id" : "in its current order", version, CompressionSettingsChangeWithCompressedChunksFrom);
         return true;
     }
 
@@ -14491,6 +17045,11 @@ SELECT (SELECT e.extversion FROM pg_extension AS e WHERE e.extname = 'timescaled
     /// hourly check starts it again.</summary>
     internal const int PerfmonRegroupFailureLimit = 3;
 
+    /// <summary>Rewrites of one chunk a busy lock may cost before the drain stops trying it for the life of the process (#10007): the probe that
+    /// found a reader on the chunk, or a decompress that rolled back at its final lock, each count. A held chunk would otherwise be tried at every
+    /// hourly start.</summary>
+    internal const int PerfmonRegroupLostRewriteLimit = 3;
+
     /// <summary>
     /// How many times the compress half of one chunk's re-group is tried (#5574). By then the decompress has committed, so
     /// the chunk is uncompressed and a busy lock is worth a short retry; after the last try the chunk is left for the
@@ -14502,6 +17061,9 @@ SELECT (SELECT e.extversion FROM pg_extension AS e WHERE e.extname = 'timescaled
     /// <summary>perfmon_stats's wanted segmentby as <c>timescaledb_information.chunk_compression_settings</c> spells it
     /// (comma, no space), which is not how the hypertable-level view spells it.</summary>
     internal static readonly string PerfmonStatsChunkSegmentBy = PerfmonStatsSegmentBy.Replace(", ", ",", StringComparison.Ordinal);
+
+    /// <summary>file_io_stats's wanted segmentby in the per-chunk view's spelling (#11222), as <see cref="PerfmonStatsChunkSegmentBy"/> is for perfmon_stats.</summary>
+    internal static readonly string FileIoStatsChunkSegmentBy = FileIoStatsSegmentBy.Replace(", ", ",", StringComparison.Ordinal);
 
     /// <summary>The first TimescaleDB release with <c>timescaledb_information.chunk_compression_settings</c> (#5574).
     /// Settings can change with compressed chunks from 2.14.0
@@ -14519,7 +17081,7 @@ SELECT (SELECT e.extversion FROM pg_extension AS e WHERE e.extname = 'timescaled
        (SELECT string_agg(cs.attname, ', ' ORDER BY cs.segmentby_column_index)
         FROM timescaledb_information.compression_settings AS cs
         WHERE cs.hypertable_schema = 'collect'
-        AND   cs.hypertable_name = 'perfmon_stats'
+        AND   cs.hypertable_name = $1
         AND   cs.segmentby_column_index IS NOT NULL)";
 
     /// <summary>
@@ -14538,7 +17100,7 @@ FROM timescaledb_information.chunks AS c
 LEFT JOIN timescaledb_information.chunk_compression_settings AS s
   ON s.chunk = to_regclass(format('%I.%I', c.chunk_schema, c.chunk_name))
 WHERE c.hypertable_schema = 'collect'
-AND   c.hypertable_name = 'perfmon_stats'
+AND   c.hypertable_name = $3
 AND   c.is_compressed
 AND   c.range_end > now() - make_interval(days => $1)
 AND   s.segmentby IS DISTINCT FROM $2
@@ -14553,11 +17115,13 @@ ORDER BY c.range_start DESC";
     /// would write it with the OLD grouping again, and the next pass would find it again). An unknown version is not a
     /// reason, for the reason <see cref="CompressionSettingsChangeBlocked"/> gives; the view test covers it.
     /// </summary>
-    internal static string? PerfmonRegroupBlockedReason(Version? timescaleVersion, bool hasPerChunkSettingsView, string? hypertableSegmentBy)
+    internal static string? PerfmonRegroupBlockedReason(
+        Version? timescaleVersion, bool hasPerChunkSettingsView, string? hypertableSegmentBy,
+        string table = PerfmonStatsTable, string wantedSegmentBy = PerfmonStatsSegmentBy)
     {
         if (timescaleVersion is not null && timescaleVersion < CompressionSettingsChangeWithCompressedChunksFrom)
         {
-            return $"TimescaleDB {timescaleVersion} cannot change compression settings while compressed chunks exist, so perfmon_stats was never re-grouped";
+            return $"TimescaleDB {timescaleVersion} cannot change compression settings while compressed chunks exist, so {table} was never re-grouped";
         }
 
         if (!hasPerChunkSettingsView)
@@ -14565,9 +17129,9 @@ ORDER BY c.range_start DESC";
             return $"this TimescaleDB has no timescaledb_information.chunk_compression_settings (added in {PerChunkCompressionSettingsViewFrom}), so a chunk's grouping cannot be read";
         }
 
-        if (!string.Equals(hypertableSegmentBy, PerfmonStatsSegmentBy, StringComparison.Ordinal))
+        if (!string.Equals(hypertableSegmentBy, wantedSegmentBy, StringComparison.Ordinal))
         {
-            return $"perfmon_stats still has segmentby '{hypertableSegmentBy ?? "(none)"}', not '{PerfmonStatsSegmentBy}' (the settings change has not applied), and a chunk compressed now would get the old grouping again";
+            return $"{table} still has segmentby '{hypertableSegmentBy ?? "(none)"}', not '{wantedSegmentBy}' (the settings change has not applied), and a chunk compressed now would get the old grouping again";
         }
 
         return null;
@@ -14576,8 +17140,11 @@ ORDER BY c.range_start DESC";
     /// <summary>The wait between two tries of the compress half (see <see cref="PerfmonRegroupCompressAttempts"/>).</summary>
     internal static readonly TimeSpan PerfmonRegroupCompressRetryDelay = TimeSpan.FromSeconds(5);
 
-    /// <summary>A compressed perfmon_stats chunk inside the reach that was compressed with another grouping.</summary>
-    internal readonly record struct PerfmonRegroupCandidate(string Chunk, string? OldSegmentBy);
+    /// <summary>A compressed chunk inside the reach that was compressed with other settings than its hypertable now has: a perfmon_stats
+    /// chunk compressed with another grouping (#5574), or (#10007) an aggregate's chunk compressed in its old order, whose
+    /// <paramref name="Table"/> is the aggregate's view name and whose <paramref name="Wanted"/> is the hypertable's settings. A null
+    /// <paramref name="Wanted"/> is perfmon_stats's wanted grouping, <see cref="PerfmonStatsChunkSegmentBy"/>.</summary>
+    internal readonly record struct PerfmonRegroupCandidate(string Chunk, string? OldSegmentBy, string Table = PerfmonStatsTable, string? Wanted = null);
 
     /// <summary>What <see cref="RegroupPerfmonChunkAsync"/> did to one chunk.</summary>
     internal enum PerfmonRegroupChunkResult
@@ -14627,7 +17194,8 @@ ORDER BY c.range_start DESC";
 
     /// <summary>One candidates read: its status, the chunks (empty unless <see cref="PerfmonRegroupReadStatus.Candidates"/>),
     /// and the reason or error text for the other two.</summary>
-    internal readonly record struct PerfmonRegroupRead(PerfmonRegroupReadStatus Status, IReadOnlyList<PerfmonRegroupCandidate> Candidates, string? Detail);
+    internal readonly record struct PerfmonRegroupRead(
+        PerfmonRegroupReadStatus Status, IReadOnlyList<PerfmonRegroupCandidate> Candidates, string? Detail, IReadOnlyList<string>? LeftOutNoCompressionPolicy = null);
 
     /// <summary>The configured fleet retention of the perfmon collector in days, or <c>null</c> when it could not be read
     /// (#5574). The drain clamps its reach to it.</summary>
@@ -14659,8 +17227,184 @@ ORDER BY c.range_start DESC";
     /// one would undo the work) and the candidates are read fresh, so a chunk the compression policy has meanwhile
     /// compressed with the new grouping drops out of the list on its own.</para>
     /// </summary>
-    internal static async Task<PerfmonRegroupRead> ReadPerfmonRegroupCandidatesAsync(
+    internal static Task<PerfmonRegroupRead> ReadPerfmonRegroupCandidatesAsync(
         NpgsqlConnection connection, ILogger? logger, int reachDays, CancellationToken cancellationToken)
+        => ReadRegroupCandidatesAsync(connection, logger, reachDays, PerfmonStatsTable, PerfmonStatsSegmentBy, PerfmonStatsChunkSegmentBy, cancellationToken);
+
+    /// <summary><see cref="ReadPerfmonRegroupCandidatesAsync"/> for file_io_stats (#11222): its chunks compressed by <c>server_id</c> alone.</summary>
+    internal static Task<PerfmonRegroupRead> ReadFileIoRegroupCandidatesAsync(
+        NpgsqlConnection connection, ILogger? logger, int reachDays, CancellationToken cancellationToken)
+        => ReadRegroupCandidatesAsync(connection, logger, reachDays, FileIoStatsTable, FileIoStatsSegmentBy, FileIoStatsChunkSegmentBy, cancellationToken);
+
+    /* ---------------- query_stats chunk recompress (#11404) ---------------- */
+
+    /// <summary>How many days of the raw tier's retention the query_stats recompress leaves unreached (#11404): a chunk whose upper bound is within this many
+    /// days of the raw purge's cutoff is dropped before a rewrite could pay off, and the drain reaches chunks newest first, so a busy lock can hold a chunk
+    /// for several hourly starts.</summary>
+    public const int QueryStatsRegroupRetentionMarginDays = 1;
+
+    /// <summary>How many days back the query_stats recompress reaches (#11404): <see cref="RawRetentionSpan"/> (the raw tier's retention, 4 days, which the
+    /// gated raw purge applies to query_stats) less <see cref="QueryStatsRegroupRetentionMarginDays"/>. Every read of the raw tier is inside the retention, so
+    /// a chunk older than that is never read in the old order for long and ages out untouched.</summary>
+    public static readonly int QueryStatsRegroupReachDays = (int)RawRetentionSpan.TotalDays - QueryStatsRegroupRetentionMarginDays;
+
+    /// <summary>The multiple of a chunk's uncompressed size that must be free before the drain decompresses it (#11404): the decompressed heap, and about the
+    /// same again in WAL and index writes before the compress half frees it.</summary>
+    internal const int QueryStatsRegroupFreeDiskMultiplier = 2;
+
+    /// <summary>Free bytes kept beyond <see cref="QueryStatsRegroupFreeDiskMultiplier"/> times the chunk (#11404): 1 GiB, room for the collectors' own writes and
+    /// the compressed copy while the rewrite runs.</summary>
+    internal const long QueryStatsRegroupFreeDiskHeadroomBytes = 1L << 30;
+
+    /// <summary>The free bytes the query_stats recompress needs before it decompresses a chunk of <paramref name="uncompressedBytes"/> (#11404). Pure, so the
+    /// bar pins.</summary>
+    internal static long QueryStatsRegroupNeededFreeBytes(long uncompressedBytes)
+        => checked((QueryStatsRegroupFreeDiskMultiplier * Math.Max(0, uncompressedBytes)) + QueryStatsRegroupFreeDiskHeadroomBytes);
+
+    /// <summary>The version, whether the per-chunk and per-hypertable settings views exist, and query_stats's own orderby as
+    /// <see cref="CompressionEnabledStateSql"/> spells it, in one round trip.</summary>
+    private static readonly string QueryStatsRegroupStateSql = $@"
+SELECT (SELECT e.extversion FROM pg_extension AS e WHERE e.extname = 'timescaledb'),
+       to_regclass('timescaledb_information.chunk_compression_settings') IS NOT NULL,
+       to_regclass('timescaledb_information.hypertable_compression_settings') IS NOT NULL,
+       (SELECT {HypertableOrderBySpellingSql}
+        FROM timescaledb_information.compression_settings AS cs
+        WHERE cs.hypertable_schema = 'collect'
+        AND   cs.hypertable_name = '{QueryStatsTable}'
+        AND   cs.orderby_column_index IS NOT NULL)";
+
+    /// <summary>
+    /// The compressed query_stats chunks inside the reach ($1 days) whose own settings differ from the hypertable's, newest first (#11404). Both sides come from
+    /// the settings views (the chunk's own row, and <c>hypertable_compression_settings</c> for the hypertable), as the aggregate recompress reads them
+    /// (<see cref="AggregateRecompressCandidatesSql"/>), so the two are spelled alike whatever the TimescaleDB release. Segmentby and orderby are both compared. A
+    /// compressed chunk with no per-chunk settings row has no known settings and counts as old.
+    /// </summary>
+    private const string QueryStatsRegroupCandidatesSql = $@"
+SELECT format('%I.%I', c.chunk_schema, c.chunk_name),
+       CASE WHEN s.chunk IS NULL THEN NULL ELSE 'segmentby ' || coalesce(s.segmentby, '(none)') || ', orderby ' || coalesce(s.orderby, '(none)') END,
+       'segmentby ' || coalesce(hs.segmentby, '(none)') || ', orderby ' || coalesce(hs.orderby, '(none)')
+FROM timescaledb_information.chunks AS c
+JOIN timescaledb_information.hypertable_compression_settings AS hs
+  ON hs.hypertable = to_regclass('collect.{QueryStatsTable}')
+LEFT JOIN timescaledb_information.chunk_compression_settings AS s
+  ON s.chunk = to_regclass(format('%I.%I', c.chunk_schema, c.chunk_name))
+WHERE c.hypertable_schema = 'collect'
+AND   c.hypertable_name = '{QueryStatsTable}'
+AND   c.is_compressed
+AND   c.range_end > now() - make_interval(days => $1)
+AND   (s.segmentby IS DISTINCT FROM hs.segmentby OR s.orderby IS DISTINCT FROM hs.orderby)
+ORDER BY c.range_start DESC";
+
+    /// <summary>
+    /// Why the query_stats recompress cannot run now, or <c>null</c> when it can (#11404). Pure, so the arms pin. In this order: a TimescaleDB below
+    /// <see cref="CompressionSettingsChangeWithCompressedChunksFrom"/> (the settings never changed, so there is nothing to recompress to), no per-chunk or
+    /// per-hypertable settings view (<see cref="PerChunkCompressionSettingsViewFrom"/>), and a hypertable that does not yet carry
+    /// <see cref="QueryStatsOrderBy"/> (the settings change was busy or failed this pass: a chunk compressed now would get the old order again). An unknown
+    /// version is not a reason, for the reason <see cref="CompressionSettingsChangeBlocked"/> gives; the view test covers it.
+    /// </summary>
+    internal static string? QueryStatsRegroupBlockedReason(Version? timescaleVersion, bool hasViews, string? hypertableOrderBy)
+    {
+        if (timescaleVersion is not null && timescaleVersion < CompressionSettingsChangeWithCompressedChunksFrom)
+        {
+            return $"TimescaleDB {timescaleVersion} cannot change compression settings while compressed chunks exist, so {QueryStatsTable} was never recompressed in a new order";
+        }
+
+        if (!hasViews)
+        {
+            return $"this TimescaleDB has no timescaledb_information.chunk_compression_settings or hypertable_compression_settings (added in {PerChunkCompressionSettingsViewFrom}), so a chunk's order cannot be compared with its hypertable's";
+        }
+
+        if (!string.Equals(hypertableOrderBy, QueryStatsOrderBy, StringComparison.Ordinal))
+        {
+            return $"{QueryStatsTable} still has orderby '{hypertableOrderBy ?? "(none)"}', not '{QueryStatsOrderBy}' (the settings change has not applied), and a chunk compressed now would get the old order again";
+        }
+
+        return null;
+    }
+
+    /// <summary><see cref="ReadPerfmonRegroupCandidatesAsync"/> for query_stats (#11404): its compressed chunks whose segmentby or orderby differs from the hypertable's,
+    /// which is <see cref="QueryStatsOrderBy"/> once the gate is open.</summary>
+    internal static async Task<PerfmonRegroupRead> ReadQueryStatsRegroupCandidatesAsync(
+        NpgsqlConnection connection, ILogger? logger, int reachDays, CancellationToken cancellationToken)
+    {
+        if (connection is null)
+        {
+            throw new ArgumentNullException(nameof(connection));
+        }
+
+        var candidates = new List<PerfmonRegroupCandidate>();
+        try
+        {
+            Version? version;
+            bool hasViews;
+            string? current;
+            using (var state = new NpgsqlCommand(QueryStatsRegroupStateSql, connection) { CommandTimeout = JobCatalogReadTimeoutSeconds })
+            await using (var reader = await state.ExecuteReaderAsync(cancellationToken))
+            {
+                if (!await reader.ReadAsync(cancellationToken))
+                {
+                    return new PerfmonRegroupRead(PerfmonRegroupReadStatus.ReadFailed, candidates, "the state query returned no row");
+                }
+
+                if (reader.IsDBNull(0))
+                {
+                    return new PerfmonRegroupRead(PerfmonRegroupReadStatus.Blocked, candidates, "TimescaleDB is not installed");
+                }
+
+                version = ParseTimescaleVersion(reader.GetString(0));
+                hasViews = !reader.IsDBNull(1) && reader.GetBoolean(1) && !reader.IsDBNull(2) && reader.GetBoolean(2);
+                current = reader.IsDBNull(3) ? null : reader.GetString(3);
+            }
+
+            var blocked = QueryStatsRegroupBlockedReason(version, hasViews, current);
+            if (blocked is not null)
+            {
+                logger?.LogDebug("TimescaleDB: {Table} chunks are not recompressed now: {Reason} (#11404)", QueryStatsTable, blocked);
+                return new PerfmonRegroupRead(PerfmonRegroupReadStatus.Blocked, candidates, blocked);
+            }
+
+            using var find = new NpgsqlCommand(QueryStatsRegroupCandidatesSql, connection) { CommandTimeout = JobCatalogReadTimeoutSeconds };
+            find.Parameters.AddWithValue(reachDays);
+            await using var chunks = await find.ExecuteReaderAsync(cancellationToken);
+            while (await chunks.ReadAsync(cancellationToken))
+            {
+                candidates.Add(new PerfmonRegroupCandidate(
+                    chunks.GetString(0), chunks.IsDBNull(1) ? null : chunks.GetString(1), QueryStatsTable, chunks.IsDBNull(2) ? null : chunks.GetString(2)));
+            }
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            /* The drain logs this one (a Warning the first time in the process, then Debug), so it is not logged here. */
+            return new PerfmonRegroupRead(PerfmonRegroupReadStatus.ReadFailed, new List<PerfmonRegroupCandidate>(), ex.Message);
+        }
+
+        return new PerfmonRegroupRead(PerfmonRegroupReadStatus.Candidates, candidates, null);
+    }
+
+    /// <summary>
+    /// A query_stats chunk's uncompressed size in bytes, or <c>null</c> when the catalog cannot say (#11404). Read from <c>chunk_compression_stats</c>
+    /// (<c>before_compression_total_bytes</c>: heap, index and TOAST before the chunk was compressed), the figure a decompress puts back on disk.
+    /// </summary>
+    internal static async Task<long?> ReadChunkUncompressedBytesAsync(NpgsqlConnection connection, string chunk, CancellationToken cancellationToken)
+    {
+        try
+        {
+            using var command = new NpgsqlCommand(
+                $"SELECT s.before_compression_total_bytes FROM chunk_compression_stats('collect.{QueryStatsTable}') AS s WHERE format('%I.%I', s.chunk_schema, s.chunk_name) = $1",
+                connection) { CommandTimeout = JobCatalogReadTimeoutSeconds };
+            command.Parameters.AddWithValue(chunk);
+            var value = await command.ExecuteScalarAsync(cancellationToken);
+            return value is null or DBNull ? null : Convert.ToInt64(value, CultureInfo.InvariantCulture);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            return null;
+        }
+    }
+
+    private static async Task<PerfmonRegroupRead> ReadRegroupCandidatesAsync(
+        NpgsqlConnection connection, ILogger? logger, int reachDays, string table, string wantedSegmentBy, string wantedChunkSegmentBy,
+        CancellationToken cancellationToken)
     {
         if (connection is null)
         {
@@ -14674,7 +17418,7 @@ ORDER BY c.range_start DESC";
             bool hasView;
             string? current;
             using (var state = new NpgsqlCommand(PerfmonRegroupStateSql, connection) { CommandTimeout = JobCatalogReadTimeoutSeconds })
-            await using (var reader = await state.ExecuteReaderAsync(cancellationToken))
+            await using (var reader = await ExecuteStateReaderAsync(state, table, cancellationToken))
             {
                 if (!await reader.ReadAsync(cancellationToken))
                 {
@@ -14686,20 +17430,21 @@ ORDER BY c.range_start DESC";
                 current = reader.IsDBNull(2) ? null : reader.GetString(2);
             }
 
-            var blocked = PerfmonRegroupBlockedReason(version, hasView, current);
+            var blocked = PerfmonRegroupBlockedReason(version, hasView, current, table, wantedSegmentBy);
             if (blocked is not null)
             {
-                logger?.LogDebug("TimescaleDB: perfmon_stats chunks are not re-grouped now: {Reason} (#5574)", blocked);
+                logger?.LogDebug("TimescaleDB: {Table} chunks are not re-grouped now: {Reason} (#5574, #11222)", table, blocked);
                 return new PerfmonRegroupRead(PerfmonRegroupReadStatus.Blocked, candidates, blocked);
             }
 
             using var find = new NpgsqlCommand(PerfmonRegroupCandidatesSql, connection) { CommandTimeout = JobCatalogReadTimeoutSeconds };
             find.Parameters.AddWithValue(reachDays);
-            find.Parameters.AddWithValue(PerfmonStatsChunkSegmentBy);
+            find.Parameters.AddWithValue(wantedChunkSegmentBy);
+            find.Parameters.AddWithValue(table);
             await using var chunks = await find.ExecuteReaderAsync(cancellationToken);
             while (await chunks.ReadAsync(cancellationToken))
             {
-                candidates.Add(new PerfmonRegroupCandidate(chunks.GetString(0), chunks.IsDBNull(1) ? null : chunks.GetString(1)));
+                candidates.Add(new PerfmonRegroupCandidate(chunks.GetString(0), chunks.IsDBNull(1) ? null : chunks.GetString(1), table, wantedChunkSegmentBy));
             }
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
@@ -14709,6 +17454,12 @@ ORDER BY c.range_start DESC";
         }
 
         return new PerfmonRegroupRead(PerfmonRegroupReadStatus.Candidates, candidates, null);
+    }
+
+    private static Task<NpgsqlDataReader> ExecuteStateReaderAsync(NpgsqlCommand state, string table, CancellationToken cancellationToken)
+    {
+        state.Parameters.AddWithValue(table);
+        return state.ExecuteReaderAsync(cancellationToken);
     }
 
     /// <summary>
@@ -14742,11 +17493,21 @@ ORDER BY c.range_start DESC";
     /// line). Needs room for the whole chunk uncompressed plus its indexes, and writes it to the WAL, for the length of one
     /// chunk.</para>
     ///
+    /// <para><b>A marker for the chunk the drain left behind (#10046).</b> The decompress transaction also writes a row to
+    /// <c>collect.collector_state</c> (<see cref="LeftUncompressedMarkerSql"/>: server 0, <see cref="LeftUncompressedMarkerOwner"/>, the chunk's
+    /// quoted name as the key, and the table and grouping as the value), so the marker commits exactly when the decompress commits and rolls back with it. The
+    /// compress half (<see cref="CompressRegroupedChunkAsync"/>) deletes it in the transaction that compresses the chunk. A chunk the compress half left
+    /// uncompressed therefore keeps its marker, and the drain's next start finds the chunk by it (<see cref="ReadLeftUncompressedChunksAsync"/>), which is the
+    /// only way the drain takes a chunk it did not just decompress: a chunk decompressed by anyone else has no marker and stays as it is. A marker that
+    /// outlives its chunk, because retention dropped the chunk or the compression policy compressed it, is deleted by the next start's read. After a
+    /// rollback to a build that never reads the markers a stray marker is harmless, and the next start of this build deletes it.</para>
+    ///
     /// <para>Never throws, except for cancellation.</para>
     /// </summary>
     internal static async Task<PerfmonRegroupChunkOutcome> RegroupPerfmonChunkAsync(
         NpgsqlConnection connection, ILogger? logger, PerfmonRegroupCandidate candidate, CancellationToken cancellationToken,
-        int statementTimeoutSeconds = PerfmonRegroupStatementTimeoutSeconds, string? lockTimeoutOverride = null)
+        int statementTimeoutSeconds = PerfmonRegroupStatementTimeoutSeconds, string? lockTimeoutOverride = null,
+        Func<string, Task>? afterDecompress = null, TimeSpan? compressRetryDelay = null)
     {
         if (connection is null)
         {
@@ -14755,15 +17516,55 @@ ORDER BY c.range_start DESC";
 
         var chunk = candidate.Chunk;
         var clock = Stopwatch.StartNew();
+
+        /* #10007: the probe. The decompress takes ACCESS EXCLUSIVE at its END, and a reader that holds the chunk then rolls the whole
+           decompress back (minutes of work, and a heap that grows with each try). A short transaction that takes the same lock first, behind
+           the same lock timeout, finds that reader for the price of the wait. The lock is released at the commit, never held through the
+           work (#5574 measured 54 s of read waits that way). A test that passes a lock timeout is aiming the statement cap at a held chunk,
+           so it skips the probe, which would end the wait at the lock timeout. */
+        if (lockTimeoutOverride is null)
+        {
+            var probed = await TryRunBoundedDdlAsync(
+                connection,
+                async transaction =>
+                {
+                    /* The chunk's name came out of the catalog already quoted by format('%I.%I'), so it is safe to splice. */
+                    using var probe = new NpgsqlCommand($"LOCK TABLE {chunk} IN ACCESS EXCLUSIVE MODE", connection, transaction) { CommandTimeout = SetupTimeoutSeconds };
+                    await probe.ExecuteNonQueryAsync(cancellationToken);
+                },
+                logger, $"re-grouping {candidate.Table} chunk {chunk} (probe)", cancellationToken,
+                recordBusyStreak: false, distinguishTimeoutAndMissing: true);
+            if (probed != BoundedDdlOutcome.Applied)
+            {
+                return new PerfmonRegroupChunkOutcome(
+                    probed switch
+                    {
+                        BoundedDdlOutcome.LockBusy => PerfmonRegroupChunkResult.LockBusy,
+                        BoundedDdlOutcome.TimedOut => PerfmonRegroupChunkResult.TimedOut,
+                        BoundedDdlOutcome.RelationMissing => await ResolveMissingRelationAsync(connection, logger, chunk, "probe", cancellationToken, candidate.Table),
+                        _ => PerfmonRegroupChunkResult.Failed,
+                    },
+                    0, clock.Elapsed);
+            }
+        }
+
         var decompressed = await TryRunBoundedDdlAsync(
             connection,
             async transaction =>
             {
+                /* The marker goes in first, so the decompress's closing ACCESS EXCLUSIVE lock is not held for one more statement. It commits with the
+                   decompress or not at all. */
+                using var mark = new NpgsqlCommand(LeftUncompressedMarkerSql, connection, transaction) { CommandTimeout = SetupTimeoutSeconds };
+                mark.Parameters.AddWithValue(chunk);
+                mark.Parameters.AddWithValue(candidate.Table);
+                mark.Parameters.AddWithValue(candidate.Wanted ?? PerfmonStatsChunkSegmentBy);
+                await mark.ExecuteNonQueryAsync(cancellationToken);
+
                 using var decompress = new NpgsqlCommand("SELECT decompress_chunk($1::regclass)", connection, transaction) { CommandTimeout = statementTimeoutSeconds };
                 decompress.Parameters.AddWithValue(chunk);
                 await decompress.ExecuteNonQueryAsync(cancellationToken);
             },
-            logger, $"re-grouping perfmon_stats chunk {chunk} (decompress)", cancellationToken,
+            logger, $"re-grouping {candidate.Table} chunk {chunk} (decompress)", cancellationToken,
             distinguishTimeoutAndMissing: true, lockTimeoutOverride: lockTimeoutOverride);
 
         if (decompressed != BoundedDdlOutcome.Applied)
@@ -14773,10 +17574,16 @@ ORDER BY c.range_start DESC";
                 {
                     BoundedDdlOutcome.LockBusy => PerfmonRegroupChunkResult.LockBusy,
                     BoundedDdlOutcome.TimedOut => PerfmonRegroupChunkResult.TimedOut,
-                    BoundedDdlOutcome.RelationMissing => await ResolveMissingRelationAsync(connection, logger, chunk, "decompress", cancellationToken),
+                    BoundedDdlOutcome.RelationMissing => await ResolveMissingRelationAsync(connection, logger, chunk, "decompress", cancellationToken, candidate.Table),
                     _ => PerfmonRegroupChunkResult.Failed,
                 },
                 0, clock.Elapsed);
+        }
+
+        if (afterDecompress is not null)
+        {
+            /* The test seam (#10007): runs with the decompress committed and the compress half still to come. */
+            await afterDecompress(chunk);
         }
 
         long rows = -1;
@@ -14788,15 +17595,15 @@ ORDER BY c.range_start DESC";
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
-            logger?.LogDebug("TimescaleDB: could not count the rows of perfmon_stats chunk {Chunk} before compressing it again: {Message}", chunk, ex.Message);
+            logger?.LogDebug("TimescaleDB: could not count the rows of {Table} chunk {Chunk} before compressing it again: {Message}", candidate.Table, chunk, ex.Message);
         }
 
-        var compressResult = await CompressRegroupedChunkAsync(connection, logger, chunk, PerfmonRegroupCompressAttempts, PerfmonRegroupCompressRetryDelay, cancellationToken, statementTimeoutSeconds, lockTimeoutOverride);
+        var compressResult = await CompressRegroupedChunkAsync(connection, logger, chunk, PerfmonRegroupCompressAttempts, compressRetryDelay ?? PerfmonRegroupCompressRetryDelay, cancellationToken, statementTimeoutSeconds, lockTimeoutOverride, candidate.Table, candidate.Wanted);
         if (compressResult == PerfmonRegroupChunkResult.Regrouped)
         {
             logger?.LogInformation(
-                "TimescaleDB: re-grouped perfmon_stats chunk {Chunk} ({Rows} rows) from '{Old}' to '{New}' in {ElapsedMs} ms (#5574)",
-                chunk, rows, candidate.OldSegmentBy ?? "(none)", PerfmonStatsChunkSegmentBy, clock.ElapsedMilliseconds);
+                "TimescaleDB: re-grouped {Table} chunk {Chunk} ({Rows} rows) from '{Old}' to '{New}' in {ElapsedMs} ms (#5574, #10007)",
+                candidate.Table, chunk, rows, candidate.OldSegmentBy ?? "(none)", candidate.Wanted ?? PerfmonStatsChunkSegmentBy, clock.ElapsedMilliseconds);
         }
 
         return new PerfmonRegroupChunkOutcome(compressResult, rows, clock.Elapsed);
@@ -14811,34 +17618,33 @@ ORDER BY c.range_start DESC";
     /// anything and counts as Failed too.
     /// </summary>
     internal static async Task<PerfmonRegroupChunkResult> ResolveMissingRelationAsync(
-        NpgsqlConnection connection, ILogger? logger, string chunk, string half, CancellationToken cancellationToken)
+        NpgsqlConnection connection, ILogger? logger, string chunk, string half, CancellationToken cancellationToken, string table = PerfmonStatsTable)
     {
         bool? listed;
         try
         {
             using var read = new NpgsqlCommand(
                 @"SELECT EXISTS (SELECT 1 FROM timescaledb_information.chunks AS c
-WHERE c.hypertable_schema = 'collect' AND c.hypertable_name = 'perfmon_stats'
-AND format('%I.%I', c.chunk_schema, c.chunk_name) = $1)",
+WHERE format('%I.%I', c.chunk_schema, c.chunk_name) = $1)",
                 connection) { CommandTimeout = JobCatalogReadTimeoutSeconds };
             read.Parameters.AddWithValue(chunk);
             listed = (bool?)await read.ExecuteScalarAsync(cancellationToken);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
-            logger?.LogDebug("TimescaleDB: could not re-read the chunk catalog for perfmon_stats chunk {Chunk}: {Message}", chunk, ex.Message);
+            logger?.LogDebug("TimescaleDB: could not re-read the chunk catalog for {Table} chunk {Chunk}: {Message}", table, chunk, ex.Message);
             listed = null;
         }
 
         if (listed == false)
         {
-            logger?.LogDebug("TimescaleDB: perfmon_stats chunk {Chunk} no longer exists ({Half} half; retention dropped it), so it is not re-grouped (#5574)", chunk, half);
+            logger?.LogDebug("TimescaleDB: {Table} chunk {Chunk} no longer exists ({Half} half; retention dropped it), so it is not re-grouped (#5574)", table, chunk, half);
             return PerfmonRegroupChunkResult.Gone;
         }
 
         logger?.LogWarning(
-            "TimescaleDB: the {Half} of perfmon_stats chunk {Chunk} reported that a relation does not exist, but {Catalog}, so this is a failure and not a chunk that retention dropped (#5574)",
-            half, chunk, listed == true ? "the chunk catalog still lists the chunk" : "the chunk catalog could not be read to tell");
+            "TimescaleDB: the {Half} of {Table} chunk {Chunk} reported that a relation does not exist, but {Catalog}, so this is a failure and not a chunk that retention dropped (#5574)",
+            half, table, chunk, listed == true ? "the chunk catalog still lists the chunk" : "the chunk catalog could not be read to tell");
         return PerfmonRegroupChunkResult.Failed;
     }
 
@@ -14852,6 +17658,14 @@ AND format('%I.%I', c.chunk_schema, c.chunk_name) = $1)",
     /// at its next run. <c>if_not_compressed</c> makes a policy run that got there first a success, not an error.
     /// A cancellation (the service stopping) leaves the chunk the same way, says so at Information, and propagates.
     ///
+    /// <para><b>The extra try (#10046).</b> <paramref name="extraTry"/> marks the call the drain makes for a chunk an earlier re-group left uncompressed
+    /// (one attempt). A chunk still busy then logs Debug instead of the Warning, since the re-group that left it has said so, and any other failure
+    /// returns <see cref="PerfmonRegroupChunkResult.Failed"/>, so the caller can leave the chunk alone instead of repeating a compression that failed.</para>
+    ///
+    /// <para><b>The marker.</b> Every try deletes the chunk's marker (<see cref="LeftUncompressedMarkerOwner"/>) inside the transaction that runs
+    /// <c>compress_chunk</c>, so a chunk compressed here, or one the policy had already compressed (<c>if_not_compressed</c> is then a no-op and the delete still runs),
+    /// keeps none, and a try that rolls back leaves it for the next start.</para>
+    ///
     /// <para><b>Only a busy lock is retried</b> (55P03, behind that lock timeout): any other error, a statement that ran
     /// into its cap included, ends the tries at once, because a second try of a compression that just failed (or ran
     /// 30 minutes) is another whole compression. The busy tries are not fed to <see cref="BusyStreaks"/>: three tries inside
@@ -14859,8 +17673,10 @@ AND format('%I.%I', c.chunk_schema, c.chunk_name) = $1)",
     /// </summary>
     internal static async Task<PerfmonRegroupChunkResult> CompressRegroupedChunkAsync(
         NpgsqlConnection connection, ILogger? logger, string chunk, int attempts, TimeSpan retryDelay, CancellationToken cancellationToken,
-        int statementTimeoutSeconds = PerfmonRegroupStatementTimeoutSeconds, string? lockTimeoutOverride = null)
+        int statementTimeoutSeconds = PerfmonRegroupStatementTimeoutSeconds, string? lockTimeoutOverride = null,
+        string table = PerfmonStatsTable, string? wanted = null, bool extraTry = false)
     {
+        wanted ??= PerfmonStatsChunkSegmentBy;
         try
         {
             for (var attempt = 1; attempt <= attempts; attempt++)
@@ -14872,8 +17688,14 @@ AND format('%I.%I', c.chunk_schema, c.chunk_name) = $1)",
                         using var compress = new NpgsqlCommand("SELECT compress_chunk($1::regclass, if_not_compressed => true)", connection, transaction) { CommandTimeout = statementTimeoutSeconds };
                         compress.Parameters.AddWithValue(chunk);
                         await compress.ExecuteNonQueryAsync(cancellationToken);
+
+                        /* #10046: the chunk is compressed (or was already, when the policy got there first), so it keeps no marker. The delete commits
+                           with the compression and rolls back with it. */
+                        using var unmark = new NpgsqlCommand(DeleteLeftUncompressedMarkerSql, connection, transaction) { CommandTimeout = SetupTimeoutSeconds };
+                        unmark.Parameters.AddWithValue(chunk);
+                        await unmark.ExecuteNonQueryAsync(cancellationToken);
                     },
-                    logger, $"re-grouping perfmon_stats chunk {chunk} (compress)", cancellationToken,
+                    logger, $"re-grouping {table} chunk {chunk} (compress)", cancellationToken,
                     recordBusyStreak: false, distinguishTimeoutAndMissing: true, lockTimeoutOverride: lockTimeoutOverride);
 
                 if (compressed == BoundedDdlOutcome.Applied)
@@ -14882,7 +17704,7 @@ AND format('%I.%I', c.chunk_schema, c.chunk_name) = $1)",
                 }
 
                 if (compressed == BoundedDdlOutcome.RelationMissing
-                    && await ResolveMissingRelationAsync(connection, logger, chunk, "compress", cancellationToken) == PerfmonRegroupChunkResult.Gone)
+                    && await ResolveMissingRelationAsync(connection, logger, chunk, "compress", cancellationToken, table) == PerfmonRegroupChunkResult.Gone)
                 {
                     /* Retention dropped the chunk between the two halves: there is nothing for the policy to compress, and
                        nothing failed (a chunk the catalog still lists is the Warning above, and stays uncompressed). */
@@ -14894,9 +17716,11 @@ AND format('%I.%I', c.chunk_schema, c.chunk_name) = $1)",
                     /* Not a busy lock (an error, the cap, a relation error on a chunk that still exists): the line above says
                        why, and the chunk is the compression policy's. */
                     logger?.LogInformation(
-                        "TimescaleDB: perfmon_stats chunk {Chunk} was decompressed for re-grouping and compressing it again did not work ({Outcome}), so it stays uncompressed until the compression policy compresses it with '{New}' at its next run (#5574)",
-                        chunk, compressed, PerfmonStatsChunkSegmentBy);
-                    return PerfmonRegroupChunkResult.LeftUncompressed;
+                        "TimescaleDB: {Table} chunk {Chunk} was decompressed for re-grouping and compressing it again did not work ({Outcome}), so it stays uncompressed until the compression policy compresses it with '{New}' at its next run (#5574, #10007: the drain only touches a table that has that policy)",
+                        table, chunk, compressed, wanted);
+
+                    /* The extra try (#10046) reports a compression that failed as Failed, so its caller does not repeat a compression that just failed or ran into its cap. */
+                    return extraTry ? PerfmonRegroupChunkResult.Failed : PerfmonRegroupChunkResult.LeftUncompressed;
                 }
 
                 if (attempt < attempts)
@@ -14908,15 +17732,322 @@ AND format('%I.%I', c.chunk_schema, c.chunk_name) = $1)",
         catch (OperationCanceledException)
         {
             logger?.LogInformation(
-                "TimescaleDB: the service is stopping with perfmon_stats chunk {Chunk} decompressed; the compression policy compresses it again with '{New}' at its next run (#5574)",
-                chunk, PerfmonStatsChunkSegmentBy);
+                "TimescaleDB: the service is stopping with {Table} chunk {Chunk} decompressed; the compression policy compresses it again with '{New}' at its next run (#5574)",
+                table, chunk, wanted);
             throw;
         }
 
-        logger?.LogWarning(
-            "TimescaleDB: perfmon_stats chunk {Chunk} was decompressed for re-grouping but could not be compressed again after {Attempts} tries, so it stays uncompressed until the compression policy compresses it with '{New}' at its next run; reads of it use the heap and its indexes meanwhile (#5574)",
-            chunk, attempts, PerfmonStatsChunkSegmentBy);
+        if (!extraTry)
+        {
+            logger?.LogWarning(
+                "TimescaleDB: {Table} chunk {Chunk} was decompressed for re-grouping but could not be compressed again after {Attempts} tries, so it stays uncompressed until the compression policy compresses it with '{New}' at its next run; reads of it use the heap and its indexes meanwhile (#5574)",
+                table, chunk, attempts, wanted);
+        }
+        else
+        {
+            /* The extra try for a chunk an earlier re-group left uncompressed (#10046) runs at every start, so a chunk someone holds for hours would
+               be a Warning an hour. The re-group that left it already logged the Warning. */
+            logger?.LogDebug("TimescaleDB: {Table} chunk {Chunk} is still busy, so it is left uncompressed for the next start (#10046)", table, chunk);
+        }
+
         return PerfmonRegroupChunkResult.LeftUncompressed;
+    }
+
+    /* ---------------- aggregate chunk recompress (#10007) ---------------- */
+
+    /// <summary>
+    /// How many days back the aggregate recompress reaches (#10007): the rollup trend reads' reach
+    /// (<c>WebReadReach.RollupTrendHours</c>, 90 days), so a daily chunk older than the oldest window any read asks for is left as it is.
+    /// An aggregate with a retention policy reaches <see cref="AggregateRecompressRetentionMarginDays"/> less than its <c>drop_after</c> when that is shorter.
+    /// </summary>
+    public const int AggregateRecompressReachDays = 90;
+
+    /// <summary>A chunk that retention drops within this many days is not rewritten (#10007): a rewrite takes minutes to hours per chunk, the drain
+    /// reaches the chunks newest first, and a busy lock can skip a chunk for several hourly starts, so a chunk a week from its drop is not worth the
+    /// disk work.</summary>
+    public const int AggregateRecompressRetentionMarginDays = 7;
+
+    /// <summary>The version, whether the aggregate order history, the per-chunk settings view and the per-hypertable settings view
+    /// exist, in one round trip. <c>to_regclass</c> answers NULL rather than raising on a store without them.</summary>
+    private const string AggregateRecompressStateSql = @"
+SELECT (SELECT e.extversion FROM pg_extension AS e WHERE e.extname = 'timescaledb'),
+       to_regclass('collect.aggregate_compression_order_history') IS NOT NULL,
+       to_regclass('timescaledb_information.chunk_compression_settings') IS NOT NULL,
+       to_regclass('timescaledb_information.hypertable_compression_settings') IS NOT NULL";
+
+    /// <summary>
+    /// The compressed chunks of the aggregates whose compression order was changed (an <c>applied</c> row in
+    /// <c>collect.aggregate_compression_order_history</c>, written by V279, V294 and V324) that were compressed with other settings than
+    /// the aggregate's materialization hypertable has now, newest first: $1 the reach in days, $2 the clock (a <c>timestamptz</c> bind), $3 the
+    /// retention margin in days (<see cref="AggregateRecompressRetentionMarginDays"/>). Each chunk's OWN settings are read, as
+    /// <see cref="PerfmonRegroupCandidatesSql"/> does, because a catalog-only settings change never touches a chunk compressed before
+    /// it. The catalog is the whole record: a chunk recompressed in the hypertable's settings equals them and is no candidate. A compressed
+    /// chunk with no per-chunk settings row has no known settings and counts as a candidate. The reach is the smaller of $1 and the aggregate's
+    /// retention <c>drop_after</c> less $3 days (a hypertable with no policy has only $1).
+    ///
+    /// <para><b>Both job lookups are by the aggregate's VIEW name</b> (<c>j.hypertable_schema = 'collect' AND j.hypertable_name = m.view_name</c>), because
+    /// <c>timescaledb_information.jobs</c> lists a continuous aggregate's jobs under the view, never under its materialization hypertable (trap #3610;
+    /// <see cref="ConsumerRetentionHorizonSql"/> reads it the same way). The fifth column says whether the aggregate has a SCHEDULED compression policy job (a paused one, <c>scheduled = false</c>, compresses nothing until someone arms it again, so it counts as none): a
+    /// chunk the drain decompresses and then cannot compress again is left uncompressed for that policy, so an aggregate without one (a frozen
+    /// daily, whose policy V324 removes once it is drained) is left out by the reader, which names it once.</para>
+    /// </summary>
+    private const string AggregateRecompressCandidatesSql = @"
+WITH applied AS (
+    SELECT DISTINCT h.view_name
+    FROM collect.aggregate_compression_order_history AS h
+    WHERE h.outcome = 'applied'
+),
+mat AS (
+    SELECT a.view_name,
+           ca.materialization_hypertable_schema AS mat_schema,
+           ca.materialization_hypertable_name AS mat_name,
+           to_regclass(format('%I.%I', ca.materialization_hypertable_schema, ca.materialization_hypertable_name)) AS relid
+    FROM applied AS a
+    JOIN timescaledb_information.continuous_aggregates AS ca
+      ON ca.view_schema = 'collect' AND ca.view_name = a.view_name
+)
+SELECT format('%I.%I', c.chunk_schema, c.chunk_name),
+       m.view_name,
+       CASE WHEN s.chunk IS NULL THEN NULL ELSE 'segmentby ' || coalesce(s.segmentby, '(none)') || ', orderby ' || coalesce(s.orderby, '(none)') END,
+       'segmentby ' || coalesce(hs.segmentby, '(none)') || ', orderby ' || coalesce(hs.orderby, '(none)'),
+       EXISTS (SELECT 1
+               FROM timescaledb_information.jobs AS cj
+               WHERE cj.proc_name = 'policy_compression'
+               AND   cj.hypertable_schema = 'collect'
+               AND   cj.scheduled
+               AND   cj.hypertable_name::text = m.view_name::text)
+FROM mat AS m
+JOIN timescaledb_information.hypertable_compression_settings AS hs
+  ON hs.hypertable = m.relid
+JOIN timescaledb_information.chunks AS c
+  ON c.hypertable_schema = m.mat_schema AND c.hypertable_name = m.mat_name
+LEFT JOIN timescaledb_information.chunk_compression_settings AS s
+  ON s.chunk = to_regclass(format('%I.%I', c.chunk_schema, c.chunk_name))
+LEFT JOIN LATERAL (
+    SELECT (j.config->>'drop_after')::interval AS drop_after
+    FROM timescaledb_information.jobs AS j
+    WHERE j.proc_name = 'policy_retention'
+    AND   j.hypertable_schema = 'collect'
+    AND   j.hypertable_name::text = m.view_name::text
+    LIMIT 1
+) AS r ON true
+WHERE c.is_compressed
+AND   c.range_end > $2::timestamptz - LEAST(make_interval(days => $1), r.drop_after - make_interval(days => $3))
+AND   (s.segmentby IS DISTINCT FROM hs.segmentby OR s.orderby IS DISTINCT FROM hs.orderby)
+ORDER BY c.range_start DESC";
+
+    /// <summary>
+    /// Why the aggregate recompress cannot run now, or <c>null</c> when it can (#10007). Pure, so the arms pin. In this order: a TimescaleDB below
+    /// <see cref="CompressionSettingsChangeWithCompressedChunksFrom"/> (the settings never changed with compressed chunks, so there is nothing to
+    /// recompress to), no order history (a store before V279 has no aggregate whose order was changed), and no per-chunk or no per-hypertable
+    /// settings view (<see cref="PerChunkCompressionSettingsViewFrom"/>: without them an old chunk cannot be told from a new one). An unknown
+    /// version is not a reason, for the reason <see cref="CompressionSettingsChangeBlocked"/> gives. There is no "hypertable not yet in the wanted
+    /// settings" reason as perfmon has: a candidate is a chunk that differs from the hypertable's own current settings, so a recompress can only
+    /// write what the hypertable has, and an aggregate whose ALTER never applied has no <c>applied</c> row.
+    /// </summary>
+    internal static string? AggregateRecompressBlockedReason(Version? timescaleVersion, bool hasHistory, bool hasPerChunkSettingsView, bool hasPerHypertableSettingsView)
+    {
+        if (timescaleVersion is not null && timescaleVersion < CompressionSettingsChangeWithCompressedChunksFrom)
+        {
+            return $"TimescaleDB {timescaleVersion} cannot change compression settings while compressed chunks exist, so no aggregate chunk was compressed in an older order";
+        }
+
+        if (!hasHistory)
+        {
+            return "this store has no collect.aggregate_compression_order_history, so no aggregate's compression order was changed";
+        }
+
+        if (!hasPerChunkSettingsView || !hasPerHypertableSettingsView)
+        {
+            return $"this TimescaleDB has no timescaledb_information.chunk_compression_settings or hypertable_compression_settings (added in {PerChunkCompressionSettingsViewFrom}), so a chunk's settings cannot be compared with its hypertable's";
+        }
+
+        return null;
+    }
+
+    /// <summary>
+    /// The compressed chunks of every aggregate whose compression order was changed that still carry their old settings, newest first
+    /// (#10007), in the shape of <see cref="ReadPerfmonRegroupCandidatesAsync"/>: the candidates (empty means converged), the gate
+    /// (<see cref="AggregateRecompressBlockedReason"/>), or a failed read. A store without TimescaleDB is blocked, never read.
+    /// </summary>
+    internal static async Task<PerfmonRegroupRead> ReadAggregateRecompressCandidatesAsync(
+        NpgsqlConnection connection, ILogger? logger, int reachDays, CancellationToken cancellationToken)
+    {
+        if (connection is null)
+        {
+            throw new ArgumentNullException(nameof(connection));
+        }
+
+        var candidates = new List<PerfmonRegroupCandidate>();
+        var noPolicy = new List<string>();
+        try
+        {
+            Version? version;
+            bool hasHistory;
+            bool hasChunkView;
+            bool hasHypertableView;
+            using (var state = new NpgsqlCommand(AggregateRecompressStateSql, connection) { CommandTimeout = JobCatalogReadTimeoutSeconds })
+            await using (var reader = await state.ExecuteReaderAsync(cancellationToken))
+            {
+                if (!await reader.ReadAsync(cancellationToken))
+                {
+                    return new PerfmonRegroupRead(PerfmonRegroupReadStatus.ReadFailed, candidates, "the state query returned no row");
+                }
+
+                if (reader.IsDBNull(0))
+                {
+                    return new PerfmonRegroupRead(PerfmonRegroupReadStatus.Blocked, candidates, "TimescaleDB is not installed");
+                }
+
+                version = ParseTimescaleVersion(reader.GetString(0));
+                hasHistory = !reader.IsDBNull(1) && reader.GetBoolean(1);
+                hasChunkView = !reader.IsDBNull(2) && reader.GetBoolean(2);
+                hasHypertableView = !reader.IsDBNull(3) && reader.GetBoolean(3);
+            }
+
+            var blocked = AggregateRecompressBlockedReason(version, hasHistory, hasChunkView, hasHypertableView);
+            if (blocked is not null)
+            {
+                logger?.LogDebug("TimescaleDB: aggregate chunks are not recompressed now: {Reason} (#10007)", blocked);
+                return new PerfmonRegroupRead(PerfmonRegroupReadStatus.Blocked, candidates, blocked);
+            }
+
+            using var find = new NpgsqlCommand(AggregateRecompressCandidatesSql, connection) { CommandTimeout = JobCatalogReadTimeoutSeconds };
+            find.Parameters.AddWithValue(reachDays);
+            find.Parameters.AddWithValue(NpgsqlTypes.NpgsqlDbType.TimestampTz, DateTime.UtcNow);
+            find.Parameters.AddWithValue(AggregateRecompressRetentionMarginDays);
+            await using var chunks = await find.ExecuteReaderAsync(cancellationToken);
+            while (await chunks.ReadAsync(cancellationToken))
+            {
+                if (!chunks.GetBoolean(4))
+                {
+                    /* #10007: no compression policy, so a chunk this drain could not compress again would stay uncompressed for good. */
+                    var view = chunks.GetString(1);
+                    if (!noPolicy.Contains(view))
+                    {
+                        noPolicy.Add(view);
+                    }
+
+                    continue;
+                }
+
+                candidates.Add(new PerfmonRegroupCandidate(
+                    chunks.GetString(0), chunks.IsDBNull(2) ? null : chunks.GetString(2), chunks.GetString(1), chunks.IsDBNull(3) ? null : chunks.GetString(3)));
+            }
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            /* The drain logs this one (a Warning the first time in the process, then Debug), so it is not logged here. */
+            return new PerfmonRegroupRead(PerfmonRegroupReadStatus.ReadFailed, new List<PerfmonRegroupCandidate>(), ex.Message);
+        }
+
+        return new PerfmonRegroupRead(PerfmonRegroupReadStatus.Candidates, candidates, null, noPolicy);
+    }
+
+    /* ---------------- chunks a re-group left uncompressed (#10046) ---------------- */
+
+    /// <summary>The most chunks one start tries to compress again for a job: the read is one statement, the list is cut at newest first, and the rest
+    /// wait for the next start. A backlog of uncompressed chunks is the compression policy's to work off: the drain takes only the chunks it
+    /// decompressed itself, which are the ones a rewrite of its own could not compress again.</summary>
+    internal const int LeftUncompressedSweepLimit = 16;
+
+    /// <summary>The <c>collect.collector_state</c> owner of the markers the drain writes for the chunks it decompresses (#10046), under server 0.</summary>
+    internal const string LeftUncompressedMarkerOwner = "regroup_left_uncompressed";
+
+    /// <summary>
+    /// The marker of a chunk the drain has decompressed (#10046): $1 the chunk's quoted name (the state key), $2 the table the drain-level lines
+    /// name (the hypertable, or the aggregate's view), $3 the grouping the compress writes, the last two as a JSON object in the state value.
+    /// It runs inside the decompress transaction, so it commits with the decompress and rolls back with it.
+    /// </summary>
+    private const string LeftUncompressedMarkerSql = $@"
+INSERT INTO collect.collector_state AS s (server_id, collector_name, state_key, state_value, updated_at)
+VALUES (0, '{LeftUncompressedMarkerOwner}', $1, jsonb_build_object('table', $2::text, 'wanted', $3::text)::text, now() AT TIME ZONE 'UTC')
+ON CONFLICT (server_id, collector_name, state_key) DO UPDATE SET state_value = EXCLUDED.state_value, updated_at = EXCLUDED.updated_at";
+
+    /// <summary>Deletes a chunk's marker ($1 the chunk's quoted name). It runs inside the transaction that compresses the chunk.</summary>
+    private const string DeleteLeftUncompressedMarkerSql = $@"
+DELETE FROM collect.collector_state
+WHERE server_id = 0 AND collector_name = '{LeftUncompressedMarkerOwner}' AND state_key = $1";
+
+    /// <summary>A chunk of one of the drain's tables that it decompressed and has not compressed again (#10046): the chunk, the table name the
+    /// drain-level lines use, and the settings the compress writes, as the Warning of the compress half names them.</summary>
+    internal readonly record struct LeftUncompressedChunk(string Chunk, string Table, string Wanted);
+
+    /// <summary>
+    /// The chunks the drain decompressed and has not compressed again, for the perfmon job ($1 false) or the aggregate job ($1 true), newest first, at most
+    /// $2 (#10046). A chunk is in the list when it has a marker (<see cref="LeftUncompressedMarkerSql"/>) and the catalog shows it uncompressed: a chunk
+    /// without a marker, one an operator decompressed or one no re-group ever touched, is never in it. A marker whose chunk is compressed (the compression
+    /// policy got there) or gone (retention dropped it) is deleted by the same statement, through a data-modifying CTE, so the markers do not pile up.
+    ///
+    /// <para>The marker is the whole eligibility. The compression policy's <c>compress_after</c> and its job are not read: the chunk was compressed
+    /// when the drain took it, so it is past the policy's age, and the drain compresses it in the same grouping the policy would. The chunk's own
+    /// hypertable is found by the marker's table (a perfmon_stats marker names the hypertable, an aggregate marker its view, whose materialization
+    /// hypertable the continuous aggregate catalog gives), so the chunk catalog is read for those hypertables only, and not at all when there is no marker.</para>
+    /// </summary>
+    private const string LeftUncompressedSql = $@"
+WITH m AS MATERIALIZED (
+    SELECT s.state_key, s.state_value::jsonb AS v
+    FROM collect.collector_state AS s
+    WHERE s.server_id = 0 AND s.collector_name = '{LeftUncompressedMarkerOwner}'
+    AND   ((s.state_value::jsonb->>'table') = '{PerfmonStatsTable}') <> $1
+),
+live AS (
+    SELECT m.state_key, m.v, c.range_start, c.is_compressed
+    FROM m
+    LEFT JOIN timescaledb_information.continuous_aggregates AS ca
+      ON ca.view_schema = 'collect' AND ca.view_name = m.v->>'table'
+    JOIN timescaledb_information.chunks AS c
+      ON c.hypertable_schema = COALESCE(ca.materialization_hypertable_schema, 'collect')
+     AND c.hypertable_name = COALESCE(ca.materialization_hypertable_name, m.v->>'table')
+     AND format('%I.%I', c.chunk_schema, c.chunk_name) = m.state_key
+    WHERE EXISTS (SELECT 1 FROM m)
+),
+stale AS (
+    DELETE FROM collect.collector_state AS d
+    USING m
+    WHERE d.server_id = 0 AND d.collector_name = '{LeftUncompressedMarkerOwner}' AND d.state_key = m.state_key
+    AND   NOT EXISTS (SELECT 1 FROM live AS l WHERE l.state_key = m.state_key AND NOT l.is_compressed)
+    RETURNING d.state_key
+)
+SELECT l.state_key, l.v->>'table', l.v->>'wanted'
+FROM live AS l
+WHERE NOT l.is_compressed
+ORDER BY l.range_start DESC
+LIMIT $2";
+
+    /// <summary>
+    /// The chunks the drain decompressed and has not compressed again (#10046), for the perfmon job (<paramref name="aggregates"/> false) or the
+    /// aggregate job: one statement through <see cref="JobCatalogReadTimeoutSeconds"/> (<see cref="LeftUncompressedSql"/>), which also deletes the markers
+    /// whose chunk is compressed or gone. A chunk left by an earlier process or by a cancelled compress half is found as well as one left by this run,
+    /// because the marker is durable. Returns an empty list when the read fails (Debug): the chunks wait for the next start and nothing else depends on this read.
+    /// </summary>
+    internal static async Task<IReadOnlyList<LeftUncompressedChunk>> ReadLeftUncompressedChunksAsync(
+        NpgsqlConnection connection, ILogger? logger, bool aggregates, CancellationToken cancellationToken)
+    {
+        if (connection is null)
+        {
+            throw new ArgumentNullException(nameof(connection));
+        }
+
+        var found = new List<LeftUncompressedChunk>();
+        try
+        {
+            using var read = new NpgsqlCommand(LeftUncompressedSql, connection) { CommandTimeout = JobCatalogReadTimeoutSeconds };
+            read.Parameters.AddWithValue(aggregates);
+            read.Parameters.AddWithValue(LeftUncompressedSweepLimit);
+            await using var chunks = await read.ExecuteReaderAsync(cancellationToken);
+            while (await chunks.ReadAsync(cancellationToken))
+            {
+                found.Add(new LeftUncompressedChunk(chunks.GetString(0), chunks.GetString(1), chunks.GetString(2)));
+            }
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            logger?.LogDebug("TimescaleDB: could not read the {Job} chunks left uncompressed (#10046): {Message}", aggregates ? "aggregate" : "perfmon_stats", ex.Message);
+            return new List<LeftUncompressedChunk>();
+        }
+
+        return found;
     }
 
     /* ---------------- compression-job self-heal (#1581) ---------------- */
@@ -16416,6 +19547,12 @@ AND   js.last_run_status = 'Success'";
     /// because a documented precondition of the shipped compression grid is now FALSE — the highest level a
     /// log line has, and still not an alert, because the action it calls for is re-deriving #3035's grid
     /// rather than anything an operator does tonight.</para>
+    ///
+    /// <para><b>The Warning names the line the run crossed (#11477).</b> The watch line is the smaller of the
+    /// slot's lead line and the io hourly's start (<see cref="HeaviestRefreshWatchLineSeconds"/>). When the io hourly's
+    /// start is the lower one the line says the run reached it and names the io hourly, so an operator reading
+    /// it knows which refresh the run now overlaps; when the lead line is the lower one the line says the run is past
+    /// that line.</para>
     /// </summary>
     public static void LogHeaviestRefreshSlotHeadroom(HeaviestRefreshSlotReading? reading, ILogger? logger)
     {
@@ -16433,20 +19570,37 @@ AND   js.last_run_status = 'Success'";
                 break;
 
             case RefreshSlotHeadroom.ApproachingSlot:
-                logger.LogWarning(
-                    "TimescaleDB: {View}'s hourly refresh last ran {Seconds:F0}s against the {Slot}s refresh slot it has to fit inside ({Percent:F1}% of it, {Clear:F0}s clear) — past the {Warn}s watch line. These runtimes scale with raw data volume, and at the slot width the compression phase grid has to be re-derived rather than renumbered (#3035). Its per-run history is timescaledb_information.job_history, one row per run, but only where timescaledb.enable_job_execution_logging is on — it is off by default, and with it off only FAILED runs are written (a failure is logged regardless of the GUC; a success needs it) — so a store provisioned before that GUC gained its own conf marker shows this job's successes there only once it heals, and a result holding no successful runs is that gap and not a quiet hour (#3175/#3177). The hourly collect.store_metrics series (object_kind = 'background_job') samples one reading an hour and serves a daily point that is the day's LAST, so neither answers a maximum question on its own (#3044, #3119).",
-                    reading.View, reading.LastRunSeconds, RefreshPhaseSlotSeconds, reading.PercentOfSlot,
-                    reading.ClearOfSlotSeconds, RefreshSlotWarningSeconds);
+                if (QueryStatsIoHourlyStartOffsetSeconds <= RefreshSlotWarningSeconds)
+                {
+                    /* #11477: the io hourly's start is the lower of the two lines, so the run is past the point where that refresh
+                       starts beside it, and the line names which refresh it now overlaps. */
+                    logger.LogWarning(
+                        "TimescaleDB: {View}'s hourly refresh last ran {Seconds:F0}s against the {Slot}s refresh slot it has to fit inside ({Percent:F1}% of it, {Clear:F0}s clear) — it reached {IoStart}s, where {IoView}'s own refresh starts (minute :{IoMinute}), so the two refreshes now overlap. " + ApproachingSlotAdvice,
+                        reading.View, reading.LastRunSeconds, RefreshPhaseSlotSeconds, reading.PercentOfSlot,
+                        reading.ClearOfSlotSeconds, QueryStatsIoHourlyStartOffsetSeconds, QueryStatsIoHourlyView,
+                        QueryStatsIoHourlyRefreshMinute.ToString("00", CultureInfo.InvariantCulture));
+                }
+                else
+                {
+                    logger.LogWarning(
+                        "TimescaleDB: {View}'s hourly refresh last ran {Seconds:F0}s against the {Slot}s refresh slot it has to fit inside ({Percent:F1}% of it, {Clear:F0}s clear) — past the {Warn}s watch line. " + ApproachingSlotAdvice,
+                        reading.View, reading.LastRunSeconds, RefreshPhaseSlotSeconds, reading.PercentOfSlot,
+                        reading.ClearOfSlotSeconds, RefreshSlotWarningSeconds);
+                }
+
                 break;
 
             default:
                 logger.LogDebug(
                     "TimescaleDB: {View}'s hourly refresh last ran {Seconds:F0}s, {Percent:F1}% of its {Slot}s slot ({Clear:F0}s clear, watch line {Warn}s).",
                     reading.View, reading.LastRunSeconds, reading.PercentOfSlot, RefreshPhaseSlotSeconds,
-                    reading.ClearOfSlotSeconds, RefreshSlotWarningSeconds);
+                    reading.ClearOfSlotSeconds, HeaviestRefreshWatchLineSeconds);
                 break;
         }
     }
+
+    /// <summary>What follows the line-specific clause of <see cref="LogHeaviestRefreshSlotHeadroom"/>'s Warning, whichever line the run crossed.</summary>
+    private const string ApproachingSlotAdvice = "These runtimes scale with raw data volume, and at the slot width the compression phase grid has to be re-derived rather than renumbered (#3035). Its per-run history is timescaledb_information.job_history, one row per run, but only where timescaledb.enable_job_execution_logging is on — it is off by default, and with it off only FAILED runs are written (a failure is logged regardless of the GUC; a success needs it) — so a store provisioned before that GUC gained its own conf marker shows this job's successes there only once it heals, and a result holding no successful runs is that gap and not a quiet hour (#3175/#3177). The hourly collect.store_metrics series (object_kind = 'background_job') samples one reading an hour and serves a daily point that is the day's LAST, so neither answers a maximum question on its own (#3044, #3119).";
 
     /// <summary>
     /// The steady-state deadline for the hourly job-catalog reads (#2813 review). Deliberately NOT
@@ -16728,20 +19882,40 @@ SELECT
         WHEN js.last_successful_finish > NULLIF(js.last_run_started_at, '-infinity'::timestamptz)
         THEN EXTRACT(EPOCH FROM (js.last_successful_finish - NULLIF(js.last_run_started_at, '-infinity'::timestamptz)))
     END AS last_run_seconds,
-    (
-        SELECT count(*)
-        FROM timescaledb_information.chunks AS c
-        WHERE c.hypertable_schema = COALESCE(ca.materialization_hypertable_schema, j.hypertable_schema)
-        AND   c.hypertable_name = COALESCE(ca.materialization_hypertable_name, j.hypertable_name)
-        AND   NOT c.is_compressed
-        AND   c.range_end < now() - COALESCE((j.config->>'compress_after')::interval, INTERVAL '{CompressAfterDays} days')
-    ) AS eligible_uncompressed,
-    EXTRACT(EPOCH FROM (j.config->>'compress_after')::interval)::bigint AS compress_after_seconds
+    ch.eligible_uncompressed,
+    EXTRACT(EPOCH FROM (j.config->>'compress_after')::interval)::bigint AS compress_after_seconds,
+    ch.oldest_eligible_range_end,
+    ch.newest_compressed_range_end,
+    CASE WHEN pg_catalog.isfinite(js.last_successful_finish) THEN js.last_successful_finish END AS last_successful_finish,
+    CASE WHEN pg_catalog.isfinite(js.next_start) THEN js.next_start END AS next_start,
+    js.last_run_status,
+    j.job_id,
+    (pg_catalog.pg_has_role(current_user, j.owner, 'MEMBER')
+     OR pg_catalog.pg_has_role(
+            current_user,
+            (SELECT d.datdba FROM pg_catalog.pg_database AS d WHERE d.datname = pg_catalog.current_database()),
+            'MEMBER')) AS errors_visible,
+    CASE
+        WHEN js.next_start = 'infinity'::timestamptz THEN 'infinity'
+        WHEN js.next_start = '-infinity'::timestamptz THEN '-infinity'
+    END AS next_start_sentinel,
+    (pg_catalog.to_jsonb(j) ->> 'fixed_schedule')::boolean AS job_fixed_schedule
 FROM timescaledb_information.jobs      AS j
 JOIN timescaledb_information.job_stats AS js USING (job_id)
 LEFT JOIN timescaledb_information.continuous_aggregates AS ca
   ON  ca.view_schema = j.hypertable_schema
   AND ca.view_name = j.hypertable_name
+CROSS JOIN LATERAL (
+    SELECT
+        count(*) FILTER (WHERE NOT c.is_compressed
+                         AND   c.range_end < now() - COALESCE((j.config->>'compress_after')::interval, INTERVAL '{CompressAfterDays} days')) AS eligible_uncompressed,
+        min(c.range_end) FILTER (WHERE NOT c.is_compressed
+                                 AND   c.range_end < now() - COALESCE((j.config->>'compress_after')::interval, INTERVAL '{CompressAfterDays} days')) AS oldest_eligible_range_end,
+        max(c.range_end) FILTER (WHERE c.is_compressed) AS newest_compressed_range_end
+    FROM timescaledb_information.chunks AS c
+    WHERE c.hypertable_schema = COALESCE(ca.materialization_hypertable_schema, j.hypertable_schema)
+    AND   c.hypertable_name = COALESCE(ca.materialization_hypertable_name, j.hypertable_name)
+) AS ch
 WHERE j.proc_name LIKE '%compression%'
    OR j.proc_name LIKE '%columnstore%'";
 
@@ -16758,29 +19932,59 @@ WHERE j.proc_name LIKE '%compression%'
             throw new ArgumentNullException(nameof(connection));
         }
 
-        var activity = new List<CompressionActivity>();
         try
         {
-            using var command = new NpgsqlCommand(CompressionActivitySql, connection) { CommandTimeout = JobCatalogReadTimeoutSeconds };
-            await using var reader = await command.ExecuteReaderAsync(cancellationToken);
-            while (await reader.ReadAsync(cancellationToken))
-            {
-                activity.Add(new CompressionActivity(
-                    reader.IsDBNull(0) ? null : reader.GetString(0),
-                    reader.IsDBNull(1) ? null : reader.GetString(1),
-                    reader.IsDBNull(2) ? null : DateTime.SpecifyKind(reader.GetDateTime(2), DateTimeKind.Utc),
-                    reader.IsDBNull(3)
-                        ? null
-                        : TimeSpan.FromSeconds(Convert.ToDouble(reader.GetValue(3), CultureInfo.InvariantCulture)),
-                    Convert.ToInt64(reader.GetValue(4), CultureInfo.InvariantCulture),
-                    reader.IsDBNull(5)
-                        ? null
-                        : TimeSpan.FromSeconds(Convert.ToDouble(reader.GetValue(5), CultureInfo.InvariantCulture))));
-            }
+            return await QueryCompressionActivityAsync(connection, cancellationToken);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
-            logger?.LogDebug("Compression-run activity: could not read job stats: {Message}", ex.Message);
+            /* Warning, not Debug (#9428): this statement is shared with get_store_compression_health, so a TimescaleDB that rejects
+               one of its columns or the lateral chunk scan would otherwise end the hourly backlog line with no sign of why. The
+               tick still carries on without it. */
+            logger?.LogWarning("Compression-run activity: could not read job stats, so the hourly compression backlog line is skipped: {Message}", ex.Message);
+            return new List<CompressionActivity>();
+        }
+    }
+
+    /// <summary>
+    /// <see cref="CompressionActivitySql"/> read WITHOUT the failure isolation <see cref="ReadCompressionActivityAsync"/> adds (#9428).
+    /// The hourly tick wants a failed read to look like no policies, because observability must not break the sweep. The
+    /// <c>get_store_compression_health</c> read must not: an empty answer there means no policy, never "the read failed", so it
+    /// takes the exception.
+    /// </summary>
+    public static async Task<IReadOnlyList<CompressionActivity>> QueryCompressionActivityAsync(
+        NpgsqlConnection connection, CancellationToken cancellationToken = default)
+    {
+        if (connection is null)
+        {
+            throw new ArgumentNullException(nameof(connection));
+        }
+
+        var activity = new List<CompressionActivity>();
+        using var command = new NpgsqlCommand(CompressionActivitySql, connection) { CommandTimeout = JobCatalogReadTimeoutSeconds };
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        while (await reader.ReadAsync(cancellationToken))
+        {
+            activity.Add(new CompressionActivity(
+                reader.IsDBNull(0) ? null : reader.GetString(0),
+                reader.IsDBNull(1) ? null : reader.GetString(1),
+                reader.IsDBNull(2) ? null : DateTime.SpecifyKind(reader.GetDateTime(2), DateTimeKind.Utc),
+                reader.IsDBNull(3)
+                    ? null
+                    : TimeSpan.FromSeconds(Convert.ToDouble(reader.GetValue(3), CultureInfo.InvariantCulture)),
+                Convert.ToInt64(reader.GetValue(4), CultureInfo.InvariantCulture),
+                reader.IsDBNull(5)
+                    ? null
+                    : TimeSpan.FromSeconds(Convert.ToDouble(reader.GetValue(5), CultureInfo.InvariantCulture)),
+                OldestEligibleRangeEndUtc: reader.IsDBNull(6) ? null : DateTime.SpecifyKind(reader.GetDateTime(6), DateTimeKind.Utc),
+                NewestCompressedRangeEndUtc: reader.IsDBNull(7) ? null : DateTime.SpecifyKind(reader.GetDateTime(7), DateTimeKind.Utc),
+                LastSuccessfulFinishUtc: reader.IsDBNull(8) ? null : DateTime.SpecifyKind(reader.GetDateTime(8), DateTimeKind.Utc),
+                NextStartUtc: reader.IsDBNull(9) ? null : DateTime.SpecifyKind(reader.GetDateTime(9), DateTimeKind.Utc),
+                LastRunStatus: reader.IsDBNull(10) ? null : reader.GetString(10),
+                JobId: reader.IsDBNull(11) ? null : reader.GetInt32(11),
+                ErrorsVisible: !reader.IsDBNull(12) && reader.GetBoolean(12),
+                NextStartSentinel: reader.IsDBNull(13) ? null : reader.GetString(13),
+                JobOnFixedSchedule: reader.IsDBNull(14) ? null : reader.GetBoolean(14)));
         }
 
         return activity;
@@ -17463,6 +20667,14 @@ public sealed record RawPurgeOverHorizonReading(
 /// a policy whose config carries no <c>compress_after</c>, which this product never creates; the log line then
 /// falls back to <see cref="TimescaleSupport.CompressAfterDays"/>. Optional and last so the five-argument
 /// shape every existing caller and test constructs is unchanged.</para>
+///
+/// <para><see cref="NextStartSentinel"/> is <c>infinity</c> or <c>-infinity</c> when the job's <c>next_start</c> holds that value,
+/// which <see cref="NextStartUtc"/> reads as null, and null for a finite one (#9428). <c>infinity</c> is a parked job and
+/// <c>-infinity</c> a crash backoff, two different states.</para>
+///
+/// <para><see cref="JobOnFixedSchedule"/> is the job's <c>fixed_schedule</c> (#10264), or null when the job
+/// catalog has no such column (the #3112 store) or the reading never carried it. Optional and last so every
+/// existing constructor call is unchanged.</para>
 /// </summary>
 public sealed record CompressionActivity(
     string? HypertableName,
@@ -17470,7 +20682,16 @@ public sealed record CompressionActivity(
     DateTime? LastRunStartedAtUtc,
     TimeSpan? LastRunDuration,
     long EligibleUncompressedChunks,
-    TimeSpan? CompressAfter = null)
+    TimeSpan? CompressAfter = null,
+    DateTime? OldestEligibleRangeEndUtc = null,
+    DateTime? NewestCompressedRangeEndUtc = null,
+    DateTime? LastSuccessfulFinishUtc = null,
+    DateTime? NextStartUtc = null,
+    string? LastRunStatus = null,
+    int? JobId = null,
+    bool ErrorsVisible = false,
+    string? NextStartSentinel = null,
+    bool? JobOnFixedSchedule = null)
 {
     /// <summary>Is a compression run in progress right now?</summary>
     public bool IsRunning => string.Equals(JobStatus, "Running", StringComparison.OrdinalIgnoreCase);
@@ -17541,9 +20762,40 @@ public sealed record CompressionActivity(
     /// finish-to-start scheduling and drifts through the hour by its own runtime — and on that store the
     /// intended clearance is a fiction while the observed one is the fact. Reading the intent would report the
     /// grid working on a store where it had not been applied.</para>
+    ///
+    /// <para><b>The one exception is a ONE-OFF late run on a FIXED-SCHEDULE job (#10264).</b> When the last run
+    /// started off the assigned minute, the job is on a fixed schedule (<see cref="JobOnFixedSchedule"/> is
+    /// true) and its NEXT start is back ON the assigned minute (<see cref="NextStartOnAssignedMinute"/>), the
+    /// observed minute is a catch-up the scheduler ran right after the store started again, not a placement the
+    /// grid failed to make, so the clearance is judged on the assigned minute. A catch-up at :00 would
+    /// otherwise read as zero clearance and raise the "grid never applied" warning for a policy whose next run
+    /// is back on its own minute.</para>
+    ///
+    /// <para><b>The fixed schedule is the discriminant, and the next start's minute alone is not (#3112).</b> On
+    /// a fixed schedule TimescaleDB puts <c>next_start</c> on the <c>initial_start</c> grid, so a next start on
+    /// the assigned minute means the grid is in force. On the #3112 store (a job catalog with no
+    /// <c>fixed_schedule</c>/<c>initial_start</c>, finish-to-start scheduling) <c>next_start</c> is the last
+    /// FINISH plus <c>schedule_interval</c>, so its minute is the minute the last run finished: a drifted run
+    /// that started four minutes before its assigned minute and ran four minutes finishes ON it, and the minute
+    /// test would then suppress the warning on exactly the store where it is true. So the exception applies
+    /// only when <see cref="JobOnFixedSchedule"/> is true. False, or null (a catalog without the column, or a
+    /// reading that never carried it), keeps observed-first exactly as before. A null next start (a paused
+    /// job, a sentinel, an unreadable value) keeps observed-first too. The run still counts in the drift line,
+    /// which uses <see cref="OffAssignedPhase"/> and is Information.</para>
     /// </summary>
     public int? ClearanceMinute =>
-        AssignedPhaseMinute is null ? null : ObservedStartMinute ?? AssignedPhaseMinute;
+        AssignedPhaseMinute is null
+            ? null
+            : OffAssignedPhase && JobOnFixedSchedule == true && NextStartOnAssignedMinute
+                ? AssignedPhaseMinute
+                : ObservedStartMinute ?? AssignedPhaseMinute;
+
+    /// <summary>True when the job's next scheduled start is on the minute of the hour the grid assigns it
+    /// (#10264). False for a foreign hypertable and for a job with no known next start. Only evidence of the
+    /// grid on a fixed-schedule job: see <see cref="ClearanceMinute"/> for why the #3112 store's next start
+    /// proves nothing about the grid.</summary>
+    public bool NextStartOnAssignedMinute =>
+        AssignedPhaseMinute is int assigned && NextStartUtc is DateTime next && next.Minute == assigned;
 
     /// <summary>True when the last run started on a minute other than the one the grid assigns — the drift
     /// condition above, worth reporting because it makes every other figure here a statement about a policy
@@ -17596,7 +20848,8 @@ public readonly record struct RollupAvailability(
     bool QueryStoreIntervalDaily = false, bool QueryStoreDayGrainDaily = false,
     bool QueryGrainIntervalHourly = false, bool ProcedureGrainIntervalHourly = false, bool DbGrainIntervalHourly = false,
     bool QueryGrainIntervalDaily = false, bool ProcedureGrainIntervalDaily = false, bool DbGrainIntervalDaily = false,
-    bool QueryGrainIoHourly = false, bool ProcedureGrainIoHourly = false, bool WaitStatsDaily = false)
+    bool QueryGrainIoHourly = false, bool ProcedureGrainIoHourly = false, bool WaitStatsDaily = false, bool WaitStatsHourly = false,
+    bool QueryGrainIoDaily = false, bool ProcedureGrainIoDaily = false)
 {
     /// <summary>True when every rollup exists — the steady state on a TimescaleDB store, safe to cache
     /// permanently (a created continuous aggregate is never dropped outside the reshape sweep).</summary>
@@ -17607,13 +20860,14 @@ public readonly record struct RollupAvailability(
         && QueryStoreIntervalDaily && QueryStoreDayGrainDaily
         && QueryGrainIntervalHourly && ProcedureGrainIntervalHourly && DbGrainIntervalHourly
         && QueryGrainIntervalDaily && ProcedureGrainIntervalDaily && DbGrainIntervalDaily
-        && QueryGrainIoHourly && ProcedureGrainIoHourly && WaitStatsDaily;
+        && QueryGrainIoHourly && ProcedureGrainIoHourly && WaitStatsDaily && WaitStatsHourly
+        && QueryGrainIoDaily && ProcedureGrainIoDaily;
 
     /// <summary>No rollups at all — the plain-PostgreSQL shape, and the safe fallback when a probe fails.</summary>
     public static RollupAvailability None => default;
 
     /// <summary>Every flag true — the fully-built TimescaleDB shape (and the test shorthand for it).</summary>
-    public static RollupAvailability All => new(true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true);
+    public static RollupAvailability All => new(true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true);
 
     /// <summary>The pre-#5329 shape: every rollup up to and including the interval-honest dailies, none of the
     /// two hourly rollups that carry logical reads — a store whose ensure sweep has not created them yet. A
@@ -17669,7 +20923,10 @@ public readonly record struct RollupAvailability(
         TimescaleSupport.QueryStatsDbIntervalDailyView => DbGrainIntervalDaily,
         TimescaleSupport.QueryStatsIoHourlyView => QueryGrainIoHourly,
         TimescaleSupport.ProcedureStatsIoHourlyView => ProcedureGrainIoHourly,
+        TimescaleSupport.QueryStatsIoDailyView => QueryGrainIoDaily,
+        TimescaleSupport.ProcedureStatsIoDailyView => ProcedureGrainIoDaily,
         TimescaleSupport.WaitStatsDailyView => WaitStatsDaily,
+        TimescaleSupport.WaitStatsHourlyView => WaitStatsHourly,
         _ => false,
     };
 }
@@ -17737,6 +20994,10 @@ public sealed class RollupCoverage
     /// the closed days it holds and reads raw <c>wait_stats</c> for the rest; without it, the whole window reads raw.</summary>
     public bool HasWaitStatsDaily => _availability.WaitStatsDaily;
 
+    /// <summary>Does the store hold <see cref="TimescaleSupport.WaitStatsHourlyView"/> (#8824)? The Daily Summary read takes the hours of an
+    /// open or lagging day from it when it holds them, and reads raw <c>wait_stats</c> for the rest; without it, those days read raw.</summary>
+    public bool HasWaitStatsHourly => _availability.WaitStatsHourly;
+
     /// <summary>Does the store hold <see cref="TimescaleSupport.QueryStatsIntervalDailyView"/> (#8549)? The Daily Summary's hourly tier counts
     /// the unique queries of each closed day it holds from it instead of from the interval hourly, in about 24 times fewer rows. Without it, or
     /// with only the legacy daily, the hourly read keeps its own path.</summary>
@@ -17747,6 +21008,10 @@ public sealed class RollupCoverage
     /// restart-row partial index (#8651). A TimescaleDB store whose probe failed reads the same as none, and takes that shape too,
     /// which is correct and only costs a decompression the simple shape would not.</summary>
     public bool HasAnyRollup => _availability != RollupAvailability.None;
+
+    /// <summary>#10226: whether this coverage's store holds <paramref name="caggView"/> (<see cref="RollupAvailability.Has"/> of the availability it was
+    /// measured with), so a reader of the coverage decides from the same store state the floors and ceilings came from.</summary>
+    public bool Has(string caggView) => _availability.Has(caggView);
     private readonly IReadOnlyDictionary<string, DateTime> _ceilingsByView;
 
     public RollupCoverage(
@@ -17816,6 +21081,44 @@ public sealed class RollupCoverage
         _ceilingsByView.TryGetValue(caggView, out var ceiling) ? ceiling : null;
 
     /// <summary>
+    /// #10239: the newest bucket each LEGACY daily of <see cref="TimescaleSupport.SupersededDailyRollups"/> holds a row for,
+    /// measured in the coverage probe (<see cref="TimescaleSupport.DetectRollupCoverageAsync(NpgsqlDataSource, RollupAvailability, CancellationToken)"/>)
+    /// and cached with the floors. A legacy daily stopped taking new days at the #3653 freeze, so this value does not move once
+    /// measured. A view that was not measured (empty, absent, or a probe that could not read it) is absent, and
+    /// <see cref="LastBucketOf"/> answers null: "the legacy end is unknown". <see cref="DailyStitchBoundary"/> reads it.
+    /// </summary>
+    public IReadOnlyDictionary<string, DateTime> LastBuckets { get; init; } = new Dictionary<string, DateTime>(StringComparer.Ordinal);
+
+    /// <summary>#10239: <paramref name="caggView"/>'s newest bucket that holds a row (see <see cref="LastBuckets"/>), or null when unknown.</summary>
+    public DateTime? LastBucketOf(string caggView) =>
+        LastBuckets.TryGetValue(caggView, out var last) ? last : null;
+
+    /// <summary>
+    /// #10239: THE DAILY STITCH BOUNDARY, <c>F_d = max(D, min(E, D + 1 day, L + 1 day))</c>, where <c>D</c> is the successor daily's
+    /// floor, <c>E = ceilDay(successor hourly floor)</c> and <c>L</c> is the legacy daily's newest day
+    /// (<paramref name="legacyLastBucket"/>, unknown reads as <c>D</c>: the legacy holds the first day). One function behind
+    /// <see cref="StitchedRelationSql"/> and <see cref="StitchFloor"/>, so the two cannot disagree on the arithmetic.
+    ///
+    /// <para>Days below <c>F_d</c> read from the legacy daily and days at or after it from the successor daily. The legacy supplies
+    /// the days below <c>D</c> (the successor daily lacks them) and at most day <c>D</c> itself, the successor's first day, which is
+    /// partial when the successor hourly's first bucket sat mid-day and stays on the legacy side while the legacy holds it. It never
+    /// supplies a day after <c>D</c>, so the boundary cannot pass the legacy's last day. <c>E</c> is the only input that moves, because the
+    /// successor hourly's retention drops its oldest buckets, and it is capped at <c>D + 1 day</c>: an unrolled store keeps
+    /// <c>E</c> exactly (<c>E</c> is <c>D</c> or <c>D + 1 day</c> there), and a rolled store holds <c>D + 1 day</c> at every
+    /// roll depth instead of following <c>E</c> into the days the frozen legacy lacks. A legacy that ends before <c>D</c> (<c>L &lt; D</c>)
+    /// gives <c>D</c>: the successor daily's first day reads from the successor daily instead of coming back empty.</para>
+    /// </summary>
+    internal static DateTime DailyStitchBoundary(DateTime successorDailyFloor, DateTime successorHourlyFloor, DateTime? legacyLastBucket)
+    {
+        var ceilDay = successorHourlyFloor == successorHourlyFloor.Date ? successorHourlyFloor : successorHourlyFloor.Date.AddDays(1);
+        var firstDayEnd = successorDailyFloor.AddDays(1);
+        var legacyEnd = legacyLastBucket is DateTime last ? last.Date.AddDays(1) : firstDayEnd;
+        var cap = firstDayEnd < legacyEnd ? firstDayEnd : legacyEnd;
+        var reach = ceilDay < cap ? ceilDay : cap;
+        return successorDailyFloor > reach ? successorDailyFloor : reach;
+    }
+
+    /// <summary>
     /// #5808: true when at least one present rollup has no floor measured against its current identity, so the
     /// background drain is still measuring it. Either it has none (the drain held it when the probe ran, or its
     /// measure failed): it answers a null floor from <see cref="FloorOf"/>, which routes as a null floor always has (to
@@ -17826,6 +21129,21 @@ public sealed class RollupCoverage
     /// and gets the measured floor once the drain lands it.
     /// </summary>
     public bool FloorsPending { get; init; }
+
+    /// <summary>
+    /// #10098: the views behind <see cref="FloorsPending"/>, the ones with no floor measured against their current identity. A
+    /// caller that reads the floors of some views only asks <see cref="FloorsPendingFor"/>, so a view it does not read that the
+    /// drain is still measuring does not make its answer pending. Empty when nothing is pending, and also for a coverage built
+    /// with <see cref="FloorsPending"/> alone, which <see cref="FloorsPendingFor"/> reads as every view pending.
+    /// </summary>
+    public IReadOnlyCollection<string> PendingViews { get; init; } = Array.Empty<string>();
+
+    /// <summary>#10098: whether any of <paramref name="views"/> still has no floor measured against its current identity.</summary>
+    public bool FloorsPendingFor(IReadOnlyCollection<string> views)
+    {
+        ArgumentNullException.ThrowIfNull(views);
+        return FloorsPending && (PendingViews.Count == 0 || PendingViews.Any(view => views.Contains(view)));
+    }
 
     /// <summary>
     /// THE HOURLY-TIER RELATION for a read whose window starts at <paramref name="windowStartUtc"/> (#3653, Q12):
@@ -17882,6 +21200,268 @@ public sealed class RollupCoverage
         HourlyRelationFor(legacyHourly, windowStartUtc);
 
     /// <summary>
+    /// #10226: the relation a reader of <paramref name="intervalHourly"/> (<see cref="TimescaleSupport.QueryStatsIntervalHourlyView"/> or
+    /// <see cref="TimescaleSupport.ProcedureStatsIntervalHourlyView"/>) names for a window starting at <paramref name="windowStartUtc"/>: the io
+    /// hourly sibling (<see cref="TimescaleSupport.IoSupersededHourlyRollups"/>, same columns and same rows, plus the I/O sums) when this store
+    /// has it, it has materialized, and it reaches at least as far back into the window as the interval view does
+    /// (<see cref="TimescaleSupport.PrefersSuccessor"/> over the two measured floors), otherwise <paramref name="intervalHourly"/> itself.
+    ///
+    /// <para>The caller has already decided that the interval view serves the window, by <see cref="StitchedRelationSql"/> answering exactly that
+    /// relation, so this changes the name and nothing else: the window, the buckets read and the ceiling bound stay the ones the caller
+    /// derived, except that the ceiling and the hole scan belong to the relation named (<see cref="CeilingOf"/>,
+    /// <see cref="TimescaleSupport.RollupCoverageProbeTargets"/>). An io view that is absent or empty is never named, so a store whose
+    /// service predates the io hourly, or whose io hourly has not refreshed yet, reads what it reads today. An io view that starts later
+    /// than the interval view for this window loses to it for the same reason.</para>
+    /// </summary>
+    public string IoHourlyFor(string intervalHourly, DateTime windowStartUtc)
+    {
+        ArgumentNullException.ThrowIfNull(intervalHourly);
+
+        var io = TimescaleSupport.IoSuccessorOf(intervalHourly);
+        if (io is null || !_availability.Has(io) || FloorOf(io) is null)
+        {
+            return intervalHourly;
+        }
+
+        if (!TimescaleSupport.PrefersSuccessor(
+                legacyExists: _availability.Has(intervalHourly),
+                legacyOldest: FloorOf(intervalHourly),
+                successorOldest: FloorOf(io),
+                windowStart: windowStartUtc))
+        {
+            return intervalHourly;
+        }
+
+        /* The io hourly's refresh runs after the interval hourly's on the policy grid, so between the two it ends an hour short of the interval hourly. A read
+           that names it then would stop an hour before the interval route's answer does, so the interval hourly keeps the window until the io hourly's
+           ceiling is in the interval hourly's hour. A ceiling that is not measured on either side cannot show a lag and names the io hourly, as before. */
+        return CeilingOf(io) is DateTime ioCeiling
+            && CeilingOf(intervalHourly) is DateTime intervalCeiling
+            && FloorToHour(ioCeiling) < FloorToHour(intervalCeiling)
+            ? intervalHourly
+            : io;
+    }
+
+    /// <summary>
+    /// #10226: the relation a reader of <paramref name="intervalDaily"/> (<see cref="TimescaleSupport.QueryStatsIntervalDailyView"/> or
+    /// <see cref="TimescaleSupport.ProcedureStatsIntervalDailyView"/>) names for a window starting at <paramref name="windowStartUtc"/>: the io daily
+    /// (<see cref="TimescaleSupport.IoSupersededDailyRollups"/>, same columns and same rows, plus the I/O sums) when this store has it, it has
+    /// materialized, it reaches at least as far back into the window as the interval daily does (<see cref="TimescaleSupport.PrefersSuccessor"/>)
+    /// and its ceiling is not in an earlier day than the interval daily's; otherwise <paramref name="intervalDaily"/> itself. Any other name is
+    /// answered unchanged. The caller has already decided the interval daily serves, so this changes the name and nothing else.
+    /// </summary>
+    public string IoDailyFor(string intervalDaily, DateTime windowStartUtc)
+    {
+        ArgumentNullException.ThrowIfNull(intervalDaily);
+
+        var io = TimescaleSupport.IoDailyOf(intervalDaily);
+        if (io is null || !_availability.Has(io) || FloorOf(io) is null)
+        {
+            return intervalDaily;
+        }
+
+        if (!TimescaleSupport.PrefersSuccessor(
+                legacyExists: _availability.Has(intervalDaily),
+                legacyOldest: FloorOf(intervalDaily),
+                successorOldest: FloorOf(io),
+                windowStart: windowStartUtc))
+        {
+            return intervalDaily;
+        }
+
+        /* Both dailies refresh once a day, finish-to-start, so one can end a day short of the other. The interval daily keeps the window until the io
+           daily's ceiling is in the interval daily's day, as IoHourlyFor does by the hour. */
+        return CeilingOf(io) is DateTime ioCeiling
+            && CeilingOf(intervalDaily) is DateTime intervalCeiling
+            && ioCeiling.Date < intervalCeiling.Date
+            ? intervalDaily
+            : io;
+    }
+
+    /// <summary>
+    /// #10226: the name a reader of <paramref name="legacyDaily"/> (<see cref="TimescaleSupport.QueryStatsDailyView"/> or
+    /// <see cref="TimescaleSupport.ProcedureStatsDailyView"/>) hands to <see cref="StitchedRelationSql"/> for a daily window starting at
+    /// <paramref name="windowStartUtc"/>: the io daily when the interval daily ALONE serves the window (the stitch answers that one relation) and
+    /// <see cref="IoDailyFor"/> prefers the io daily, and <paramref name="legacyDaily"/> in every other case. The io daily has no successor and no
+    /// stitch, so the builder names it alone. A window the stitch splits keeps the stitch and the interval daily.
+    /// </summary>
+    public string IoServedDailyFor(string legacyDaily, DateTime windowStartUtc)
+    {
+        ArgumentNullException.ThrowIfNull(legacyDaily);
+
+        var interval = TimescaleSupport.SupersededDailyRollups
+            .FirstOrDefault(p => string.Equals(p.LegacyDaily, legacyDaily, StringComparison.Ordinal)).SuccessorDaily;
+        if (interval is null || TimescaleSupport.IoDailyOf(interval) is not string io)
+        {
+            return legacyDaily;
+        }
+
+        if (!string.Equals(StitchedRelationSql(legacyDaily, "f", windowStartUtc, StitchTier.Daily), $"collect.{interval} AS f", StringComparison.Ordinal))
+        {
+            return legacyDaily;
+        }
+
+        /* An io daily that starts after the window start is read stitched to the frozen interval daily below its floor (IoStitchBoundary). */
+        return string.Equals(IoDailyFor(interval, windowStartUtc), io, StringComparison.Ordinal) || IoStitchServes(interval, io, StitchTier.Daily, windowStartUtc)
+            ? io
+            : legacyDaily;
+    }
+
+    /// <summary><paramref name="instant"/> cut to the start of its hour, kind kept.</summary>
+    private static DateTime FloorToHour(DateTime instant) => instant.AddTicks(-(instant.Ticks % TimeSpan.TicksPerHour));
+
+    /// <summary>
+    /// #10226: whether <paramref name="intervalHourly"/> is an interval hourly whose io hourly sibling this store holds with a measured ceiling in a later
+    /// hour than the interval hourly's own. The interval hourlies are frozen behind the io hourlies, so a read that names the interval hourly alone ends at
+    /// the freeze while the io hourly holds the hours after it. False for any other name and for a ceiling not measured on either side.
+    /// </summary>
+    public bool FrozenBehindIo(string intervalHourly)
+    {
+        ArgumentNullException.ThrowIfNull(intervalHourly);
+
+        return TimescaleSupport.IoSuccessorOf(intervalHourly) is string io
+            && _availability.Has(io)
+            && CeilingOf(intervalHourly) is DateTime intervalCeiling
+            && CeilingOf(io) is DateTime ioCeiling
+            && FloorToHour(intervalCeiling) < FloorToHour(ioCeiling);
+    }
+
+    /// <summary>
+    /// #10226: the first hour each io hourly's sample-count child (<see cref="IoHourlySampleCounts"/>) holds a row for, measured in the coverage probe, keyed by
+    /// the child's name. The V331 rung creates a child with no data and its policy fills only the last day, so a child covers a window only from the first hour
+    /// it holds; a child that is absent, empty or unmeasured has no entry. <see cref="IoChildCovers"/> reads it.
+    /// </summary>
+    public IReadOnlyDictionary<string, DateTime> IoChildFloors { get; init; } = new Dictionary<string, DateTime>(StringComparer.Ordinal);
+
+    /// <summary>
+    /// #10226: whether the sample-count child of <paramref name="ioView"/> (the io hourly of <see cref="TimescaleSupport.IoSupersededHourlyRollups"/>) reaches as far back
+    /// into a window starting at <paramref name="windowStartUtc"/> as the io hourly itself does (<see cref="TimescaleSupport.PrefersSuccessor"/> over the two floors).
+    /// The count guard reads the child for the hours it holds and the io hourly's own rows for the rest, so a child that starts after the window makes the guard
+    /// scan the io hourly for every older hour. False for a relation with no child, a child with no measured floor and an io hourly with no floor.
+    /// </summary>
+    public bool IoChildCovers(string ioView, DateTime windowStartUtc)
+    {
+        ArgumentNullException.ThrowIfNull(ioView);
+
+        return IoHourlySampleCounts.ChildOf(ioView) is string child
+            && IoChildFloors.TryGetValue(child, out var childFloor)
+            && FloorOf(ioView) is DateTime ioFloor
+            && TimescaleSupport.PrefersSuccessor(legacyExists: true, legacyOldest: ioFloor, successorOldest: childFloor, windowStart: windowStartUtc);
+    }
+
+    /// <summary>
+    /// #10226: the name a reader of <paramref name="legacyHourly"/> (<see cref="TimescaleSupport.QueryStatsHourlyView"/> or
+    /// <see cref="TimescaleSupport.ProcedureStatsHourlyView"/>) hands to the members that route by name (<see cref="StitchedRelationSql"/>,
+    /// <see cref="HourlyEndCeiling"/>, <see cref="GetHourlyFirstBucketAsync"/>, <see cref="FloorOf"/>, <see cref="CeilingOf"/>) for a window
+    /// starting at <paramref name="windowStartUtc"/>. It is the io hourly when the interval hourly ALONE serves the window (the stitch answers
+    /// that one relation) and <see cref="IoHourlyFor"/> prefers the io hourly; it is <paramref name="legacyHourly"/> in every other case.
+    ///
+    /// <para>The io hourly is a relation of its own, with no successor and no stitch, so each of those members answers the io hourly's own floor,
+    /// ceiling and first bucket for it, which is what the reads rankings that name it already rely on. A window the stitch splits (the legacy
+    /// hourly below the interval floor, the interval hourly above it) keeps the stitch and the interval hourly: that text names the interval
+    /// view in the successor half, and a stitch moves only when the legacy hourly is retired.</para>
+    /// </summary>
+    public string IoServedHourlyFor(string legacyHourly, DateTime windowStartUtc)
+    {
+        ArgumentNullException.ThrowIfNull(legacyHourly);
+
+        var interval = TimescaleSupport.SuccessorOf(legacyHourly);
+        if (interval is null || TimescaleSupport.IoSuccessorOf(interval) is not string io)
+        {
+            return legacyHourly;
+        }
+
+        if (!string.Equals(StitchedRelationSql(legacyHourly, "f", windowStartUtc, StitchTier.Hourly), $"collect.{interval} AS f", StringComparison.Ordinal))
+        {
+            return legacyHourly;
+        }
+
+        if (!string.Equals(IoHourlyFor(interval, windowStartUtc), io, StringComparison.Ordinal) && !IoStitchServes(interval, io, StitchTier.Hourly, windowStartUtc))
+        {
+            return legacyHourly;
+        }
+
+        /* A ceiling measured for the interval hourly and not for the io hourly would leave the io read unbounded where the interval read is
+           bounded (and a heat map with no ceiling reads raw), so the interval hourly keeps the window until the io hourly's ceiling is measured. */
+        return CeilingOf(interval) is not null && CeilingOf(io) is null ? legacyHourly : io;
+    }
+
+    /// <summary>
+    /// #10226: the frozen interval rollup an io rollup is stitched to (<see cref="TimescaleSupport.IoSupersededHourlyRollups"/> for
+    /// <see cref="StitchTier.Hourly"/>, <see cref="TimescaleSupport.IoSupersededDailyRollups"/> for <see cref="StitchTier.Daily"/>), or null for
+    /// any other name.
+    /// </summary>
+    private static string? IoStitchLegacyOf(string ioView, StitchTier tier) => tier == StitchTier.Hourly
+        ? TimescaleSupport.IoSupersededHourlyRollups.FirstOrDefault(p => string.Equals(p.IoHourly, ioView, StringComparison.Ordinal)).IntervalHourly
+        : TimescaleSupport.IoSupersededDailyRollups.FirstOrDefault(p => string.Equals(p.IoDaily, ioView, StringComparison.Ordinal)).IntervalDaily;
+
+    /// <summary>
+    /// #10226: where a read of the io rollup <paramref name="ioView"/> for a window starting at <paramref name="windowStartUtc"/> splits between
+    /// its frozen interval rollup (below) and itself (from the boundary up), or null when the io rollup alone serves the window or no split
+    /// can be read. The interval rollups are frozen behind the io rollups, which start later on an upgraded store (the io hourly reaches back
+    /// to raw's floor, the io daily to its first refresh), so a window that starts before the io rollup's floor reads the frozen rollup for
+    /// the rows below it. Both relations share the bucket grid, so the split partitions every row once. The hourly boundary is the io
+    /// hourly's floor. The daily boundary is <see cref="DailyStitchBoundary"/> over the io daily's floor, its io hourly's floor and the frozen
+    /// interval daily's newest day, so a partial first day of the io daily stays on the frozen side. Null when either relation is absent or
+    /// has no measured floor, or when the boundary is at or before the window start.
+    /// </summary>
+    private DateTime? IoStitchBoundary(string ioView, StitchTier tier, DateTime windowStartUtc)
+    {
+        /* An io rollup that reaches back as far as its interval rollup holds every row the interval rollup does, so it serves alone. */
+        if (IoStitchLegacyOf(ioView, tier) is not string interval
+            || !_availability.Has(ioView) || !_availability.Has(interval)
+            || FloorOf(interval) is not DateTime intervalFloor || FloorOf(ioView) is not DateTime ioFloor
+            || ioFloor <= intervalFloor)
+        {
+            return null;
+        }
+
+        DateTime boundary;
+        if (tier == StitchTier.Hourly)
+        {
+            boundary = ioFloor;
+        }
+        else
+        {
+            var intervalHourly = TimescaleSupport.SupersededDailyRollups
+                .FirstOrDefault(p => string.Equals(p.SuccessorDaily, interval, StringComparison.Ordinal)).SuccessorHourly;
+            var ioHourly = intervalHourly is null ? null : TimescaleSupport.IoSuccessorOf(intervalHourly);
+            if (ioHourly is null || FloorOf(ioHourly) is not DateTime ioHourlyFloor)
+            {
+                return null;
+            }
+
+            boundary = DailyStitchBoundary(ioFloor, ioHourlyFloor, LastBucketOf(interval));
+        }
+
+        return boundary <= windowStartUtc ? null : boundary;
+    }
+
+    /// <summary>
+    /// #10226: whether a read of <paramref name="intervalView"/>'s window starting at <paramref name="windowStartUtc"/> reads the io rollup
+    /// <paramref name="ioView"/> stitched to the frozen interval rollup below its floor (<see cref="IoStitchBoundary"/>), because the io rollup
+    /// starts after the window start. The io rollup's ceiling must not be in an earlier hour (or day) than the interval rollup's, as
+    /// <see cref="IoHourlyFor"/> and <see cref="IoDailyFor"/> require.
+    /// </summary>
+    private bool IoStitchServes(string intervalView, string ioView, StitchTier tier, DateTime windowStartUtc)
+    {
+        return IoStitchBoundary(ioView, tier, windowStartUtc) is not null && IoCeilingServes(intervalView, ioView, tier);
+    }
+
+    /// <summary>#10226: whether <paramref name="ioView"/>'s ceiling is not in an earlier hour (or day) than <paramref name="intervalView"/>'s. True when either is not measured.</summary>
+    private bool IoCeilingServes(string intervalView, string ioView, StitchTier tier)
+    {
+        if (CeilingOf(ioView) is DateTime ioCeiling && CeilingOf(intervalView) is DateTime intervalCeiling)
+        {
+            return tier == StitchTier.Hourly
+                ? FloorToHour(ioCeiling) >= FloorToHour(intervalCeiling)
+                : ioCeiling.Date >= intervalCeiling.Date;
+        }
+
+        return true;
+    }
+
+    /// <summary>
     /// #5329: the materialization ceiling of the relation that serves the END of an hourly window over
     /// <paramref name="legacyHourly"/>: the successor when the read is stitched (the successor serves everything from
     /// the stitch floor on), otherwise the one relation <see cref="HourlyRelationNameFor"/> names. Null when that
@@ -17891,11 +21471,28 @@ public sealed class RollupCoverage
     /// </summary>
     public DateTime? HourlyEndCeiling(string legacyHourly, DateTime windowStartUtc)
     {
-        var relation = StitchFloor(legacyHourly, StitchTier.Hourly, windowStartUtc) is not null
-            ? TimescaleSupport.SuccessorOf(legacyHourly)!
-            : HourlyRelationNameFor(legacyHourly, windowStartUtc);
+        /* #10226: an io hourly stitched to its frozen interval hourly ends where the io hourly does, and so does a three-way stitch. */
+        if (HourlyStitchIoLegOf(legacyHourly, windowStartUtc) is { } ioLeg)
+        {
+            return CeilingOf(ioLeg.IoHourly);
+        }
+
+        var stitchSuccessor = HourlyStitchSuccessorOf(legacyHourly);
+        var relation = IoStitchBoundary(legacyHourly, StitchTier.Hourly, windowStartUtc) is not null
+            ? legacyHourly
+            : StitchFloor(legacyHourly, StitchTier.Hourly, windowStartUtc) is not null
+                ? stitchSuccessor!
+                : IoStandsInFor(legacyHourly, stitchSuccessor, windowStartUtc)
+                    ? stitchSuccessor!
+                    : HourlyRelationNameFor(legacyHourly, windowStartUtc);
         return CeilingOf(relation);
     }
+
+    /* #10226: the io hourly stands in for an interval hourly that holds no row (HourlyStitchSuccessor), and the stitch reads it alone for this window. */
+    private bool IoStandsInFor(string legacyHourly, string? stitchSuccessor, DateTime windowStartUtc) =>
+        stitchSuccessor is not null
+        && !string.Equals(stitchSuccessor, TimescaleSupport.SuccessorOf(legacyHourly), StringComparison.Ordinal)
+        && string.Equals(StitchedRelationSql(legacyHourly, "f", windowStartUtc, StitchTier.Hourly), $"collect.{stitchSuccessor} AS f", StringComparison.Ordinal);
 
     /// <summary>
     /// The hourly tier's per-server coverage probe when the read is stitched: the first bucket the ranked read's
@@ -17915,7 +21512,12 @@ public sealed class RollupCoverage
     public const string HourlyFirstBucketSql =
         "SELECT least(" +
         "(SELECT f.bucket FROM collect.$LEGACY$ AS f WHERE f.server_id = $1 AND f.bucket >= $2 AND f.bucket < $4 AND f.bucket < $3$CEIL$ ORDER BY f.bucket LIMIT 1), " +
-        "(SELECT f.bucket FROM collect.$SUCCESSOR$ AS f WHERE f.server_id = $1 AND f.bucket >= $4 AND f.bucket >= $2 AND f.bucket < $3$CEIL$ ORDER BY f.bucket LIMIT 1))";
+        "(SELECT f.bucket FROM collect.$SUCCESSOR$ AS f WHERE f.server_id = $1 AND f.bucket >= $4 AND f.bucket >= $2 AND f.bucket < $3$CEIL$ ORDER BY f.bucket LIMIT 1)" +
+        HourlyFirstBucketIoPlaceholder + ")";
+
+    /// <summary>#10226: where <see cref="HourlyFirstBucketSql"/> takes a three-way stitch's io hourly probe (a leading comma and one more ordered
+    /// <c>LIMIT 1</c>), and the empty string for any other stitch.</summary>
+    public const string HourlyFirstBucketIoPlaceholder = "$IOPROBE$";
 
     /// <summary>
     /// The coverage probe when <see cref="StitchFloor"/> answers null: the window is served by ONE
@@ -17945,16 +21547,17 @@ public sealed class RollupCoverage
     /// single relation serves the window (<see cref="HourlyFirstBucketSingleRelationSql"/>). It is per SERVER: the
     /// first bucket THIS server holds in the window, which is what a window that starts before the server was added
     /// needs (the store-wide floor belongs to the oldest server). Null when the server has no bucket in the window.
-    /// The single seam the service's MCP reads and the Viewer's grids share (#5329).</summary>
+    /// The single seam the service's MCP reads and the Viewer's grids share (#5329). <paramref name="alone"/> probes
+    /// <paramref name="legacy"/> by itself with no stitch, for a read that names it alone (the MCP io route, #10226).</summary>
     public async Task<DateTime?> GetHourlyFirstBucketAsync(
         NpgsqlDataSource dataSource, string legacy, int serverId, DateTime startUtc, DateTime endUtc,
-        DateTime? ceiling, int commandTimeoutSeconds, CancellationToken cancellationToken)
+        DateTime? ceiling, int commandTimeoutSeconds, CancellationToken cancellationToken, bool alone = false)
     {
-        var floor = StitchFloor(legacy, StitchTier.Hourly, startUtc);
+        var floor = alone ? null : StitchFloor(legacy, StitchTier.Hourly, startUtc);
         string sql;
         if (floor is null)
         {
-            var splice = StitchedRelationSql(legacy, "f", startUtc, StitchTier.Hourly);
+            var splice = alone ? $"collect.{legacy} AS f" : StitchedRelationSql(legacy, "f", startUtc, StitchTier.Hourly);
             if (splice.Contains("UNION", StringComparison.OrdinalIgnoreCase))
             {
                 throw new InvalidOperationException(
@@ -17967,10 +21570,32 @@ public sealed class RollupCoverage
         }
         else
         {
+            /* #10226: an io hourly stitched to its frozen interval hourly reads the interval hourly below the floor and itself from it. */
+            var ioLegacy = IoStitchBoundary(legacy, StitchTier.Hourly, startUtc) is null ? null : IoStitchLegacyOf(legacy, StitchTier.Hourly);
+            var successor = ioLegacy is null ? HourlyStitchSuccessorOf(legacy)! : legacy;
+            var ioProbe = "";
+
+            /* #10226: a three-way stitch's io hourly holds the hours after the frozen interval hourly, so a server with no row below its boundary starts there.
+               An io hourly that reaches the interval hourly's floor is the successor from the stitch floor up (IoLegAbove). */
+            if (HourlyStitchIoLegOf(legacy, startUtc) is { } ioLeg)
+            {
+                if (ioLeg.Boundary <= floor)
+                {
+                    successor = ioLeg.IoHourly;
+                }
+                else
+                {
+                    var ioFloor = string.Create(CultureInfo.InvariantCulture, $"TIMESTAMP '{ioLeg.Boundary:yyyy-MM-dd HH:mm:ss.ffffff}'");
+                    ioProbe = ", (SELECT f.bucket FROM collect." + ioLeg.IoHourly + " AS f WHERE f.server_id = $1 AND f.bucket >= " + ioFloor
+                        + " AND f.bucket >= $2 AND f.bucket < $3$CEIL$ ORDER BY f.bucket LIMIT 1)";
+                }
+            }
+
             sql = HourlyFirstBucketSql
+                .Replace(HourlyFirstBucketIoPlaceholder, ioProbe, StringComparison.Ordinal)
                 .Replace(HourlyCeilingPlaceholder, ceiling is null ? "" : HourlyCeilingClause(5), StringComparison.Ordinal)
-                .Replace("$LEGACY$", legacy, StringComparison.Ordinal)
-                .Replace("$SUCCESSOR$", TimescaleSupport.SuccessorOf(legacy)!, StringComparison.Ordinal);
+                .Replace("$LEGACY$", ioLegacy ?? legacy, StringComparison.Ordinal)
+                .Replace("$SUCCESSOR$", successor, StringComparison.Ordinal);
         }
 
         await using var command = dataSource.CreateCommand(sql);
@@ -18122,6 +21747,39 @@ public sealed class RollupCoverage
             "worker_time_sum", "logical_reads_sum", "physical_reads_sum", "logical_writes_sum",
             "execution_count_sum", "last_execution_time_max", "sample_count",
         },
+        /* #10226: an io rollup stitched to its frozen interval rollup (IoStitchBoundary) reads the interval rollup's columns from both sides; the
+           I/O sums are the io side's alone. A read that selects them starts at or after the io floor, where no split is made: the FinOps
+           high-impact route builds its relation from its first hour, which it clamps to the io floor (FinOpsIoHourlyRoute.Resolve),
+           the MCP top queries and top procedures io routes name the io hourly alone (DarlingDataReader), and the Viewer's io reads take the io
+           hourly only where its floor is at or before the window start (IoHourlyCoversWindow). */
+        [TimescaleSupport.QueryStatsIoHourlyView] = new[]
+        {
+            "server_id", "server_name", "database_name", "query_hash", "sql_handle", "bucket",
+            "worker_time_sum", "worker_time_min", "worker_time_max",
+            "elapsed_time_sum", "elapsed_time_min", "elapsed_time_max",
+            "execution_count_sum", "execution_count_min", "execution_count_max", "sample_count",
+        },
+        [TimescaleSupport.ProcedureStatsIoHourlyView] = new[]
+        {
+            "server_id", "server_name", "database_name", "schema_name", "object_name", "bucket",
+            "worker_time_sum", "worker_time_min", "worker_time_max",
+            "elapsed_time_sum", "elapsed_time_min", "elapsed_time_max",
+            "execution_count_sum", "execution_count_min", "execution_count_max", "sample_count",
+        },
+        [TimescaleSupport.IoDailyOf(TimescaleSupport.QueryStatsIntervalDailyView)!] = new[]
+        {
+            "server_id", "server_name", "database_name", "query_hash", "sql_handle", "bucket",
+            "worker_time_sum", "worker_time_min", "worker_time_max",
+            "elapsed_time_sum", "elapsed_time_min", "elapsed_time_max",
+            "execution_count_sum", "execution_count_min", "execution_count_max", "sample_count",
+        },
+        [TimescaleSupport.IoDailyOf(TimescaleSupport.ProcedureStatsIntervalDailyView)!] = new[]
+        {
+            "server_id", "server_name", "database_name", "schema_name", "object_name", "bucket",
+            "worker_time_sum", "worker_time_min", "worker_time_max",
+            "elapsed_time_sum", "elapsed_time_min", "elapsed_time_max",
+            "execution_count_sum", "execution_count_min", "execution_count_max", "sample_count",
+        },
     };
 
     /// <summary>
@@ -18144,10 +21802,12 @@ public sealed class RollupCoverage
     /// once, for any F between the successor's true floor and the legacy's frozen ceiling — a cached probe
     /// that is slightly stale is still safe.</para>
     ///
-    /// <para><b>The daily boundary</b> is <c>F_d = max(FloorOf(successorDaily), ceilDay(FloorOf(successorHourly)))</c>:
-    /// the later of the successor daily's own floor and the first WHOLE day after the successor hourly's first
-    /// bucket. Ceiling rather than floor keeps the successor hourly's partial first day on the LEGACY side of
-    /// the split, so the daily stitch never reports a partial day as if it were whole. If the successor daily
+    /// <para><b>The daily boundary</b> is <see cref="DailyStitchBoundary"/>, <c>F_d = max(D, min(E, D + 1 day, L + 1 day))</c> with
+    /// <c>D</c> the successor daily's floor, <c>E = ceilDay(FloorOf(successorHourly))</c> and <c>L</c> the legacy daily's newest day
+    /// (<see cref="LastBucketOf"/>). Ceiling rather than floor keeps the successor hourly's partial first day on the LEGACY side of
+    /// the split, so the daily stitch never reports a partial day as if it were whole. The boundary never passes <c>D + 1 day</c>:
+    /// the successor hourly's retention drops its oldest buckets, <c>E</c> moves with it, and a boundary that followed <c>E</c> past the
+    /// frozen legacy's last day would read days from the side that lacks them (#10239). If the successor daily
     /// is absent or empty, or the successor hourly it hangs off has not materialized, the read is legacy-only —
     /// inert until both exist, which is exactly LB's job.</para>
     ///
@@ -18169,6 +21829,12 @@ public sealed class RollupCoverage
 
         ArgumentException.ThrowIfNullOrWhiteSpace(alias);
 
+        /* #10226: an io rollup that starts after the window start reads its frozen interval rollup below its floor. */
+        if (IoStitchBoundary(legacy, tier, windowStartUtc) is DateTime ioBoundary)
+        {
+            return SplitRelationSql(IoStitchLegacyOf(legacy, tier)!, legacy, legacy, alias, ioBoundary);
+        }
+
         var legacyOnly = $"collect.{legacy} AS {alias}";
 
         string? successor;
@@ -18184,6 +21850,8 @@ public sealed class RollupCoverage
             {
                 return legacyOnly;
             }
+
+            successor = HourlyStitchSuccessor(successor);
         }
         else
         {
@@ -18201,6 +21869,8 @@ public sealed class RollupCoverage
             {
                 return legacyOnly;
             }
+
+            (successor, successorHourly) = DailyStitchSuccessor(successor, successorHourly);
         }
 
         var successorOnly = $"collect.{successor} AS {alias}";
@@ -18233,9 +21903,7 @@ public sealed class RollupCoverage
                 return legacyOnly;
             }
 
-            var hourlyFloor = successorHourlyFloor.Value;
-            var ceilDay = hourlyFloor == hourlyFloor.Date ? hourlyFloor : hourlyFloor.Date.AddDays(1);
-            boundary = successorFloor.Value > ceilDay ? successorFloor.Value : ceilDay;
+            boundary = DailyStitchBoundary(successorFloor.Value, successorHourlyFloor.Value, LastBucketOf(legacy));
         }
 
         if (boundary <= windowStartUtc)
@@ -18243,19 +21911,166 @@ public sealed class RollupCoverage
             return successorOnly;
         }
 
-        if (!s_stitchColumnsByLegacy.TryGetValue(legacy, out var columns))
+        /* #10226: a window that starts below the frozen interval rollup's floor reads the io rollup above it (IoLegAbove). */
+        if (IoLegAbove(successor, tier, boundary, windowStartUtc) is { } ioLeg)
+        {
+            /* An io rollup that reaches the interval rollup's floor is the successor from the legacy boundary up. */
+            return ioLeg.Boundary <= boundary
+                ? SplitRelationSql(legacy, ioLeg.Io, legacy, alias, boundary)
+                : SplitRelationSql(legacy, successor, legacy, alias, boundary, ioLeg.Io, ioLeg.Boundary);
+        }
+
+        return SplitRelationSql(legacy, successor, legacy, alias, boundary);
+    }
+
+    /// <summary>
+    /// #10226: the io rollup that carries a legacy rollup's stitch past <paramref name="successor"/>, the frozen interval rollup the stitch reads from
+    /// <paramref name="legacyBoundary"/>, and the bucket it starts at (<see cref="IoStitchBoundary"/>): the io hourly above an interval hourly, the io daily
+    /// above an interval daily. The interval rollups are frozen behind the io rollups, so a window that starts below the interval rollup's floor reads three
+    /// relations: the legacy rollup below <paramref name="legacyBoundary"/>, the interval rollup up to the io boundary and the io rollup from it. Null when
+    /// <paramref name="successor"/> has no io rollup, the io rollup does not start after <paramref name="legacyBoundary"/>, or its ceiling is in an earlier
+    /// hour (or day) than the interval rollup's (<see cref="IoStitchServes"/>), or is not measured where the interval rollup's is (as <see cref="IoServedHourlyFor"/>
+    /// refuses it). For an io rollup that reaches as far back as the interval rollup, the boundary is the interval hourly's ceiling hour (the day holding it for
+    /// the daily tier, which also needs the io hourly to reach the interval hourly's floor), so every hour the frozen interval rollup holds is read from it. The
+    /// boundary is <paramref name="legacyBoundary"/> (the legacy rollup below it and the io rollup from it) when that ceiling is not measured or not above it.
+    /// </summary>
+    private (string Io, DateTime Boundary)? IoLegAbove(string successor, StitchTier tier, DateTime legacyBoundary, DateTime windowStartUtc)
+    {
+        var io = tier == StitchTier.Hourly ? TimescaleSupport.IoSuccessorOf(successor) : TimescaleSupport.IoDailyOf(successor);
+        if (io is null || !_availability.Has(io) || !_availability.Has(successor) || (CeilingOf(successor) is not null && CeilingOf(io) is null))
+        {
+            return null;
+        }
+
+        if (FloorOf(successor) is DateTime intervalFloor && FloorOf(io) is DateTime ioFloor && ioFloor <= intervalFloor)
+        {
+            if (!IoCeilingServes(successor, io, tier))
+            {
+                return null;
+            }
+
+            /* The floors are store-wide, so they do not show that the io rollup holds each hour the interval rollup holds. The interval rollup keeps the
+               hours below its frozen ceiling's hour, and the io rollup reads from that hour, one literal on both sides (`<` / `>=`), so the ceiling hour is
+               read once, from the io rollup, which is still refreshed. */
+            if (tier == StitchTier.Hourly)
+            {
+                return CeilingOf(successor) is DateTime ceiling && FloorToHour(ceiling) > legacyBoundary
+                    ? (io, FloorToHour(ceiling))
+                    : (io, legacyBoundary);
+            }
+
+            var intervalHourly = TimescaleSupport.SupersededDailyRollups
+                .FirstOrDefault(p => string.Equals(p.SuccessorDaily, successor, StringComparison.Ordinal)).SuccessorHourly;
+            var ioHourly = intervalHourly is null ? null : TimescaleSupport.IoSuccessorOf(intervalHourly);
+            if (intervalHourly is null || ioHourly is null || FloorOf(intervalHourly) is not DateTime intervalHourlyFloor
+                || FloorOf(ioHourly) is not DateTime ioHourlyFloor)
+            {
+                return null;
+            }
+
+            /* Equal daily floors alone do not make the io daily the successor: an io hourly that starts later leaves the io daily's first day partial, so
+               the io daily reads from DailyStitchBoundary's day, the one it holds whole. A day at or below the legacy boundary means the io daily holds every
+               day from the legacy boundary whole, so it reads from there. */
+            if (ioHourlyFloor > intervalHourlyFloor)
+            {
+                var ioDay = DailyStitchBoundary(ioFloor, ioHourlyFloor, LastBucketOf(successor));
+                return (io, ioDay > legacyBoundary ? ioDay : legacyBoundary);
+            }
+
+            /* The daily cut is the day that holds the hourly cut: the interval daily holds that day at most up to the frozen hour, and the io daily holds
+               it whole, so the cut day reads from the io daily. An interval daily whose ceiling is an earlier day hands the io daily the days it lacks. */
+            if (CeilingOf(intervalHourly) is not DateTime hourlyCeiling)
+            {
+                return (io, legacyBoundary);
+            }
+
+            var cutDay = FloorToHour(hourlyCeiling).Date;
+            if (CeilingOf(successor) is DateTime dailyCeiling && dailyCeiling.Date < cutDay)
+            {
+                cutDay = dailyCeiling.Date;
+            }
+
+            return cutDay > legacyBoundary ? (io, cutDay) : (io, legacyBoundary);
+        }
+
+        if (IoStitchBoundary(io, tier, windowStartUtc) is not DateTime ioBoundary
+            || ioBoundary <= legacyBoundary
+            || !IoStitchServes(successor, io, tier, windowStartUtc))
+        {
+            return null;
+        }
+
+        return (io, ioBoundary);
+    }
+
+    /// <summary>
+    /// #10226: the io hourly (and the hour it starts at) that <see cref="StitchedRelationSql"/> reads above the frozen interval hourly for an hourly window over
+    /// <paramref name="legacyHourly"/> starting at <paramref name="windowStartUtc"/>, the third relation of a window that starts below the interval hourly's
+    /// floor (<see cref="IoLegAbove"/>). Null when the stitch reads two relations or one. <see cref="HourlyEndCeiling"/>, <see cref="GetHourlyFirstBucketAsync"/>
+    /// and <see cref="DailySummarySql"/>'s stitched hourly tier read it.
+    /// </summary>
+    public (string IoHourly, DateTime Boundary)? HourlyStitchIoLegOf(string legacyHourly, DateTime windowStartUtc)
+    {
+        ArgumentNullException.ThrowIfNull(legacyHourly);
+
+        return StitchFloor(legacyHourly, StitchTier.Hourly, windowStartUtc) is DateTime legacyBoundary && HourlyStitchSuccessorOf(legacyHourly) is string successor
+            && IoLegAbove(successor, StitchTier.Hourly, legacyBoundary, windowStartUtc) is { } leg
+            ? (leg.Io, leg.Boundary)
+            : null;
+    }
+
+    /// <summary>
+    /// #10226: the io daily (and the day it starts at) that <see cref="StitchedRelationSql"/> reads above the frozen interval daily for a daily window over
+    /// <paramref name="legacyDaily"/> starting at <paramref name="windowStartUtc"/>, the third relation of a window that starts below the interval daily's
+    /// floor (<see cref="IoDailyLegAbove"/>). Null when the stitch reads two relations or one. <see cref="DailySummarySql"/>'s stitched daily tier reads it.
+    /// </summary>
+    public (string IoDaily, DateTime Boundary)? DailyStitchIoLegOf(string legacyDaily, DateTime windowStartUtc)
+    {
+        ArgumentNullException.ThrowIfNull(legacyDaily);
+
+        return StitchFloor(legacyDaily, StitchTier.Daily, windowStartUtc) is DateTime legacyBoundary && DailyStitchSuccessorOf(legacyDaily) is string successor
+            && IoLegAbove(successor, StitchTier.Daily, legacyBoundary, windowStartUtc) is { } leg
+            ? (leg.Io, leg.Boundary)
+            : null;
+    }
+
+    /// <summary>The three-way stitch's <c>UNION ALL</c> text: <paramref name="below"/> under <paramref name="boundary"/>, <paramref name="from"/> from
+    /// it to <paramref name="aboveBoundary"/>, <paramref name="above"/> from that up, over the column list registered for <paramref name="columnsKey"/>.</summary>
+    private static string SplitRelationSql(string below, string from, string columnsKey, string alias, DateTime boundary, string above, DateTime aboveBoundary)
+    {
+        var columnList = string.Join(", ", StitchColumnsFor(columnsKey));
+        var literal = string.Create(CultureInfo.InvariantCulture, $"TIMESTAMP '{boundary:yyyy-MM-dd HH:mm:ss.ffffff}'");
+        var aboveLiteral = string.Create(CultureInfo.InvariantCulture, $"TIMESTAMP '{aboveBoundary:yyyy-MM-dd HH:mm:ss.ffffff}'");
+
+        return "(SELECT " + columnList + " FROM collect." + below + " WHERE bucket < " + literal
+            + " UNION ALL SELECT " + columnList + " FROM collect." + from + " WHERE bucket >= " + literal + " AND bucket < " + aboveLiteral
+            + " UNION ALL SELECT " + columnList + " FROM collect." + above + " WHERE bucket >= " + aboveLiteral
+            + ") AS " + alias;
+    }
+
+    private static string[] StitchColumnsFor(string columnsKey) => s_stitchColumnsByLegacy.TryGetValue(columnsKey, out var columns)
+        ? columns
+        : throw new ArgumentException(
+            $"'{columnsKey}' has no stitch column list registered (RollupCoverage.s_stitchColumnsByLegacy) — add one before stitching it (#3653 A6).",
+            nameof(columnsKey));
+
+    /// <summary>The stitch's <c>UNION ALL</c> text: <paramref name="below"/> under <paramref name="boundary"/>, <paramref name="from"/> at and
+    /// above it, over the column list registered for <paramref name="columnsKey"/>, aliased once at the end.</summary>
+    private static string SplitRelationSql(string below, string from, string columnsKey, string alias, DateTime boundary)
+    {
+        if (!s_stitchColumnsByLegacy.TryGetValue(columnsKey, out var columns))
         {
             throw new ArgumentException(
-                $"'{legacy}' has no stitch column list registered (RollupCoverage.s_stitchColumnsByLegacy) — add one before stitching it (#3653 A6).",
-                nameof(legacy));
+                $"'{columnsKey}' has no stitch column list registered (RollupCoverage.s_stitchColumnsByLegacy) — add one before stitching it (#3653 A6).",
+                nameof(columnsKey));
         }
 
         var columnList = string.Join(", ", columns);
         /* #8604: invariant culture, so a host whose time separator is not a colon cannot spoil the literal. */
         var literal = string.Create(CultureInfo.InvariantCulture, $"TIMESTAMP '{boundary:yyyy-MM-dd HH:mm:ss.ffffff}'");
 
-        return "(SELECT " + columnList + " FROM collect." + legacy + " WHERE bucket < " + literal
-            + " UNION ALL SELECT " + columnList + " FROM collect." + successor + " WHERE bucket >= " + literal
+        return "(SELECT " + columnList + " FROM collect." + below + " WHERE bucket < " + literal
+            + " UNION ALL SELECT " + columnList + " FROM collect." + from + " WHERE bucket >= " + literal
             + ") AS " + alias;
     }
 
@@ -18277,6 +22092,12 @@ public sealed class RollupCoverage
             throw new ArgumentNullException(nameof(legacy));
         }
 
+        /* #10226: the io rollup's split with its frozen interval rollup, the same branch StitchedRelationSql takes first. */
+        if (IoStitchBoundary(legacy, tier, windowStartUtc) is DateTime ioBoundary)
+        {
+            return ioBoundary;
+        }
+
         string? successor;
         string? successorHourly = null;
         if (tier == StitchTier.Hourly)
@@ -18286,6 +22107,8 @@ public sealed class RollupCoverage
             {
                 return null;
             }
+
+            successor = HourlyStitchSuccessor(successor);
         }
         else
         {
@@ -18296,6 +22119,8 @@ public sealed class RollupCoverage
             {
                 return null;
             }
+
+            (successor, successorHourly) = DailyStitchSuccessor(successor, successorHourly);
         }
 
         var legacyExists = _availability.Has(legacy);
@@ -18324,12 +22149,68 @@ public sealed class RollupCoverage
                 return null;
             }
 
-            var hourlyFloor = successorHourlyFloor.Value;
-            var ceilDay = hourlyFloor == hourlyFloor.Date ? hourlyFloor : hourlyFloor.Date.AddDays(1);
-            boundary = successorFloor.Value > ceilDay ? successorFloor.Value : ceilDay;
+            boundary = DailyStitchBoundary(successorFloor.Value, successorHourlyFloor.Value, LastBucketOf(legacy));
         }
 
         return boundary <= windowStartUtc ? null : boundary;
+    }
+
+    /// <summary>
+    /// #10226: the successor hourly a legacy hourly's stitch reads: <paramref name="successorHourly"/>, or its io hourly (<see cref="TimescaleSupport.IoSuccessorOf"/>)
+    /// when the interval hourly holds no row and the io hourly does. A store that took the interval rollups and their freeze in one upgrade has an interval
+    /// hourly that never filled, so its legacy hourly stitches to the io hourly that carries the hours after it, as <see cref="DailyStitchSuccessor"/> does
+    /// for the dailies.
+    /// </summary>
+    private string HourlyStitchSuccessor(string successorHourly) =>
+        FloorOf(successorHourly) is null
+        && TimescaleSupport.IoSuccessorOf(successorHourly) is string ioHourly
+        && _availability.Has(ioHourly)
+        && FloorOf(ioHourly) is not null
+            ? ioHourly
+            : successorHourly;
+
+    /// <summary>
+    /// #10226: the relation the successor side of <paramref name="legacyHourly"/>'s hourly stitch reads (<see cref="StitchedRelationSql"/>,
+    /// <see cref="StitchFloor"/>): the interval hourly of <see cref="TimescaleSupport.SupersededHourlyRollups"/>, or its io hourly where the interval
+    /// hourly holds no row (<see cref="HourlyStitchSuccessor"/>). Null for a name with no successor hourly.
+    /// </summary>
+    public string? HourlyStitchSuccessorOf(string legacyHourly)
+    {
+        ArgumentNullException.ThrowIfNull(legacyHourly);
+
+        return TimescaleSupport.SuccessorOf(legacyHourly) is string successor ? HourlyStitchSuccessor(successor) : null;
+    }
+
+    /// <summary>
+    /// #10226: the successor daily (and the hourly it is built from) a legacy daily's stitch reads: <paramref name="successorDaily"/>, or its io daily
+    /// (<see cref="TimescaleSupport.IoDailyOf"/>) with the io hourly when the interval daily holds no row and the io daily does. A store that took the
+    /// interval rollups and their freeze in one upgrade has an interval daily that never filled, so its legacy daily stitches to the io daily that
+    /// carries the days after it.
+    /// </summary>
+    private (string Daily, string? Hourly) DailyStitchSuccessor(string successorDaily, string? successorHourly)
+    {
+        if (FloorOf(successorDaily) is null
+            && TimescaleSupport.IoDailyOf(successorDaily) is string ioDaily
+            && _availability.Has(ioDaily)
+            && FloorOf(ioDaily) is not null)
+        {
+            return (ioDaily, successorHourly is null ? null : TimescaleSupport.IoSuccessorOf(successorHourly));
+        }
+
+        return (successorDaily, successorHourly);
+    }
+
+    /// <summary>
+    /// #10226: the relation the successor side of <paramref name="legacyDaily"/>'s daily stitch reads (<see cref="StitchedRelationSql"/>,
+    /// <see cref="StitchFloor"/>): the interval daily of <see cref="TimescaleSupport.SupersededDailyRollups"/>, or its io daily where the interval
+    /// daily holds no row (<see cref="DailyStitchSuccessor"/>). Null for a name with no successor daily.
+    /// </summary>
+    public string? DailyStitchSuccessorOf(string legacyDaily)
+    {
+        ArgumentNullException.ThrowIfNull(legacyDaily);
+
+        var pair = TimescaleSupport.SupersededDailyRollups.FirstOrDefault(p => string.Equals(p.LegacyDaily, legacyDaily, StringComparison.Ordinal));
+        return pair.SuccessorDaily is null ? null : DailyStitchSuccessor(pair.SuccessorDaily, pair.SuccessorHourly).Daily;
     }
 
     /// <summary>The raw table a rollup view's tier ladder falls back TO, or null for a name outside

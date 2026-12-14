@@ -314,7 +314,7 @@ INSERT INTO config.config_collector_schedules (server_id, collector_name, enable
             var wait = items.Single(i => i.Name == "wait_stats");
             wait.Enabled = true;
 
-            var plan = CollectorScheduleOverlay.BuildSavePlan(items, runTimes, ServerA, usesDefault: false, resetToDefaults: false, schedulesRead: true, runTimesRead: true);
+            var plan = CollectorScheduleOverlay.BuildSavePlan(items, runTimes, ServerA, usesDefault: false, resetToDefaults: false, schedulesRead: true, runTimesRead: true, scheduleRows: Array.Empty<CollectorScheduleRow>());
             Assert.Null(plan.Refusal);
             await viewer.SaveCollectorScheduleAsync(ServerA, plan.Rows, plan.RunTimeChanges, plan.ClearRunTimes, ct);
 

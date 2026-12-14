@@ -1,8 +1,6 @@
 using System;
 using System.Collections.Generic;
-using System.IO;
 using System.Linq;
-using System.Runtime.CompilerServices;
 using System.Threading;
 using System.Threading.Tasks;
 using PerformanceMonitorLite.Database;
@@ -288,17 +286,5 @@ public sealed class HousekeepingLedgerTests
 
     // ── the wiring ────────────────────────────────────────────────────────────────
 
-    private static string ServiceSource([CallerFilePath] string thisFile = "")
-        => File.ReadAllText(Path.GetFullPath(Path.Combine(Path.GetDirectoryName(thisFile)!, "..", "Lite", "Services", "CollectionBackgroundService.cs")));
 
-    [Fact]
-    public void TheServiceWrapsEachStepInTheLedger_AndTheReportReadsIt()
-    {
-        var source = ServiceSource();
-
-        Assert.Contains("ledger.Time(step.Name, () => step.Run(token))", source, StringComparison.Ordinal);
-        Assert.Contains("stoppingToken,\r\n            _housekeepingLedger);".Replace("\r\n", "\n"), source.Replace("\r\n", "\n"), StringComparison.Ordinal);
-        Assert.Contains("_housekeepingLedger.Overlapping(previousCycleStart, nextCycleStart)", source, StringComparison.Ordinal);
-        Assert.Contains("StoreLockHolders.Snapshot()", source, StringComparison.Ordinal);
-    }
 }

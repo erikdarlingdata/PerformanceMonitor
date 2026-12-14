@@ -48,6 +48,9 @@ public sealed class McpInvestigationGateTests
         [McpServerTool(Name = "submit_investigation_report"), Description("stand-in")]
         public static string Submit() => "submitted";
 
+        [McpServerTool(Name = "correct_investigation_report"), Description("stand-in")]
+        public static string Correct() => "corrected";
+
         [McpServerTool(Name = "get_investigation_reports"), Description("stand-in")]
         public static string Get() => "reports";
 
@@ -68,7 +71,7 @@ public sealed class McpInvestigationGateTests
     /// <summary>The tools that change investigation state: the ones the setting serves (#8461).</summary>
     private static readonly string[] StateChangingNames =
     {
-        "claim_investigation_request", "submit_investigation_report",
+        "claim_investigation_request", "submit_investigation_report", "correct_investigation_report",
     };
 
     /// <summary>The investigation reads: ordinary reads, served in every configuration as Darling serves them (#8461).</summary>
@@ -205,7 +208,7 @@ public sealed class McpInvestigationGateTests
 
         Assert.True(tools["list_investigation_requests"].GetProperty("readOnlyHint").GetBoolean());
         Assert.True(tools["get_investigation_reports"].GetProperty("readOnlyHint").GetBoolean());
-        foreach (var name in new[] { "claim_investigation_request", "submit_investigation_report" })
+        foreach (var name in new[] { "claim_investigation_request", "submit_investigation_report", "correct_investigation_report" })
         {
             Assert.False(tools[name].GetProperty("readOnlyHint").GetBoolean());
             Assert.False(tools[name].GetProperty("destructiveHint").GetBoolean());

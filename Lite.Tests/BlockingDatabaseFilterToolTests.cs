@@ -145,6 +145,8 @@ public sealed class BlockingDatabaseFilterToolTests : IClassFixture<SharedDuckDb
     public async Task BlockedProcessXml_FilteredEmpty_SaysForTheDatabase_AndStaysEmpty()
     {
         await SeedThreeDatabaseReportsAsync();
+        /* #10250: the collector has run (it stored the reports), so the filtered miss is a healthy empty; with no run logged it would be `unavailable`. */
+        await SeedRunAsync("blocked_process_report", Minute(10));
 
         var root = Parse(await McpBlockingTools.GetBlockedProcessXml(
             _service, _serverManager, ServerName, database_name: "NoSuchDb"));

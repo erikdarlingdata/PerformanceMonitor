@@ -12,7 +12,7 @@ using PerformanceMonitor.Notifications;
 namespace PerformanceMonitor.Alerting;
 
 /// <summary>
-/// A SQL Agent job run that FAILED within the alert lookback window. Sourced from a live
+/// A SQL Agent job run that FAILED (ended) within the alert lookback window, however long it ran. Sourced from a live
 /// msdb.dbo.sysjobhistory query at alert-check time (failure outcomes are not part of the
 /// collected running_jobs snapshot). StepId/StepName/Message describe the actual failing step
 /// (correlated from the run's step rows), falling back to the job-outcome row when a job-level
@@ -42,6 +42,40 @@ public class FailedJobInfo
     /// run.</para>
     /// </summary>
     public int? UtcOffsetMinutes { get; set; }
+
+    /// <summary>
+    /// #8972: how long the failed run lasted, in seconds (the job-outcome row's <c>run_duration</c>,
+    /// converted by <see cref="FailedJobsQuery.RunDurationToSeconds"/>). Null when the row supplied none.
+    /// <see cref="RunDateTime"/> is when the run STARTED, so the failure instant is the start plus this.
+    /// </summary>
+    public int? RunDurationSeconds { get; set; }
+
+    /// <summary>
+    /// When the run failed (start plus <see cref="RunDurationSeconds"/>) in the same server clock as
+    /// <see cref="RunDateTime"/>, or null when the duration is unknown.
+    /// </summary>
+    public DateTime? FailedAt => RunDurationSeconds is int seconds ? RunDateTime.AddSeconds(seconds) : null;
+
+    /// <summary>
+    /// #10162: the instant the run ended in failure, which is when msdb writes the outcome row this record reads and what the
+    /// alert's de-dup watermark holds: <see cref="FailedAt"/>, or the start when the duration is unknown. Server-local.
+    /// </summary>
+    public DateTime FailureInstant => FailedAt ?? RunDateTime;
+
+    /// <summary>
+    /// Whether <see cref="FailureInstant"/> falls within <paramref name="minutes"/> before <paramref name="nowUtc"/>. True when the
+    /// row carries no UTC offset, because the instant cannot be placed against a UTC clock and dropping a failure is the worse error.
+    /// </summary>
+    public bool FailedWithin(DateTime nowUtc, int minutes)
+        => AlertTimestamp.ToUtc(FailureInstant, UtcOffsetMinutes) is not DateTime failedUtc || failedUtc >= nowUtc.AddMinutes(-minutes);
+
+    /// <summary>
+    /// <see cref="FailedAt"/> as an alert body renders it, with the same UTC or marked-unconverted treatment as
+    /// <see cref="RunDateTimeFormatted"/>. Null when the duration is unknown.
+    /// </summary>
+    public string? FailedAtFormatted => FailedAt is DateTime failedAt
+        ? AlertTimestamp.ForServerInstant(failedAt, UtcOffsetMinutes)
+        : null;
 
     /// <summary>
     /// <see cref="RunDateTime"/> in naive UTC, or null when <see cref="UtcOffsetMinutes"/> is absent. The

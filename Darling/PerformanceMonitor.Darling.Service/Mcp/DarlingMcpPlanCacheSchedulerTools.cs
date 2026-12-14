@@ -48,10 +48,11 @@ public sealed class DarlingMcpPlanCacheSchedulerTools
     /// equal instead. Change one, change both.
     /// </summary>
     internal const string CpuSchedulerPressureDescription =
-        "Gets CPU scheduler pressure from the latest snapshot: runnable task queue depth, worker thread utilization, queued/blocked requests, the collector's pressure warning flags, and the banded pressure_level verdict with its recommendation. Shows whether the server has enough worker threads and if tasks are queuing for CPU time. LATEST IS A TIME: this is the newest scheduler snapshot found within hours_back of as_of, not an aggregate over those hours - captured_at is the instant it was collected and age_seconds its distance from the window's end; the verdict is that instant's, so read age_seconds before reading pressure_level as current." + McpHelpers.UtcStampsDescription;
+        "Gets CPU scheduler pressure from the latest snapshot: runnable task queue depth, worker thread utilization, queued/blocked requests, the collector's pressure warning flags, and the banded pressure_level verdict with its recommendation. Shows whether the server has enough worker threads and if tasks are queuing for CPU time. Worker thread exhaustion is a task waiting for a worker: tasks_waiting_for_worker above 0. workers counts idle pooled workers and the workers of system tasks too, so workers can pass max_workers and worker_utilization_percent can pass 100 on an idle server. LATEST IS A TIME: this is the newest scheduler snapshot found within hours_back of as_of, not an aggregate over those hours - captured_at is the instant it was collected and age_seconds its distance from the window's end; the verdict is that instant's, so read age_seconds before reading pressure_level as current." + McpHelpers.UtcStampsDescription;
 
     [ReadsLatestSnapshot(LatestSnapshotShape.SearchBound)]
-    [McpServerTool(Name = "get_plan_cache_bloat"), Description("Gets plan cache composition showing single-use vs multi-use plans, with a bloat-level classification. High single-use plan counts indicate ad-hoc query bloat consuming buffer pool memory. Consider enabling 'optimize for ad hoc workloads'. bloat_level is decided by the compiled_* figures, which leave out parse trees and extended procedures: single_use_percent counts every cache entry, so it can read high on a cache that is NORMAL. LATEST IS A TIME: this is the newest plan-cache snapshot found within hours_back of as_of, not an aggregate over those hours - captured_at is the instant the snapshot was collected and age_seconds its distance from the window's end.")]
+    [DarlingToolAccess(ToolAccess.Read)]
+    [McpServerTool(Name = "get_plan_cache_bloat"), Description("Gets plan cache composition showing single-use vs multi-use plans per cache/object type, with a bloat-level classification. High single-use plan counts indicate ad-hoc query bloat consuming buffer pool memory. Consider enabling 'optimize for ad hoc workloads' or Forced Parameterization. bloat_level is decided by the compiled_* figures, which leave out parse trees and extended procedures: single_use_percent counts every cache entry, so it can read high on a cache that is NORMAL. LATEST IS A TIME: this is the newest plan-cache snapshot found within hours_back of as_of, not an aggregate over those hours - captured_at is the instant the snapshot was collected and age_seconds its distance from the window's end.")]
     public static async Task<string> GetPlanCacheBloat(
         NpgsqlDataSource postgres,
         [Description("Server name or display name.")] string? server_name = null,
@@ -72,6 +73,8 @@ public sealed class DarlingMcpPlanCacheSchedulerTools
                 postgres, resolved.ServerId, now.AddHours(-hours_back), now, cancellationToken);
             if (rows.Count == 0)
                 return await DarlingEngineCapability.NotCollectedStatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "plan_cache_stats", cancellationToken)
+                    /* #10204: the collector's newest run recorded a named skip: that is the answer. Lite's twin. */
+                    ?? await DarlingRuntimePrecondition.StatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "plan_cache_stats", cancellationToken)
                     ?? McpHelpers.Status("unavailable", "No plan cache statistics available in the requested time range.");
 
             var figures = DarlingPlanCacheSchedulerReader.SumPlanCache(rows);
@@ -80,7 +83,7 @@ public sealed class DarlingMcpPlanCacheSchedulerTools
             return JsonSerializer.Serialize(new
             {
                 server = resolved.DisplayName,
-                captured_at = rows[0].CollectionTime.ToString("o"),
+                captured_at = McpHelpers.FormatUtcInstant(rows[0].CollectionTime),
                 age_seconds = LatestSnapshotStamp.AgeSeconds(rows[0].CollectionTime, now),
                 summary = new
                 {
@@ -118,6 +121,7 @@ public sealed class DarlingMcpPlanCacheSchedulerTools
     }
 
     [ReadsLatestSnapshot(LatestSnapshotShape.SearchBound)]
+    [DarlingToolAccess(ToolAccess.Read)]
     [McpServerTool(Name = "get_cpu_scheduler_pressure"), Description(CpuSchedulerPressureDescription)]
     public static async Task<string> GetCpuSchedulerPressure(
         NpgsqlDataSource postgres,
@@ -139,20 +143,22 @@ public sealed class DarlingMcpPlanCacheSchedulerTools
                 postgres, resolved.ServerId, now.AddHours(-hours_back), now, cancellationToken);
             if (item == null)
                 return await DarlingEngineCapability.NotCollectedStatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "cpu_scheduler_stats", cancellationToken)
+                    /* #10212: the collector's newest run recorded a named precondition: say what to fix. */
+                    ?? await DarlingRuntimePrecondition.StatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "cpu_scheduler_stats", cancellationToken)
                     ?? McpHelpers.Status("unavailable", "No CPU scheduler snapshot in the requested time range. The scheduler collector may not have run yet, or its newest snapshot is older than hours_back.");
 
             var workerUtilizationPercent = item.MaxWorkersCount > 0
                 ? Math.Round(item.TotalCurrentWorkersCount * 100.0 / item.MaxWorkersCount, 2)
                 : 0;
             var (pressureLevel, recommendation) = DarlingPlanCacheSchedulerReader.ClassifyCpuSchedulerPressure(
-                item.TotalRunnableTasksCount, item.TotalCurrentWorkersCount, item.MaxWorkersCount,
+                item.TotalRunnableTasksCount,
                 item.TotalQueuedRequestCount, item.WorkerThreadExhaustionWarning, item.RunnableTasksWarning,
                 item.QueuedRequestsWarning);
 
             return JsonSerializer.Serialize(new
             {
                 server = resolved.DisplayName,
-                captured_at = item.CollectionTime.ToString("o"),
+                captured_at = McpHelpers.FormatUtcInstant(item.CollectionTime),
                 age_seconds = LatestSnapshotStamp.AgeSeconds(item.CollectionTime, now),
                 schedulers = item.SchedulerCount,
                 runnable_tasks = item.TotalRunnableTasksCount,
@@ -160,6 +166,7 @@ public sealed class DarlingMcpPlanCacheSchedulerTools
                 workers = item.TotalCurrentWorkersCount,
                 max_workers = item.MaxWorkersCount,
                 worker_utilization_percent = workerUtilizationPercent,
+                tasks_waiting_for_worker = item.TotalWorkQueueCount,
                 runnable_percent = item.RunnablePercent,
                 queued_requests = item.TotalQueuedRequestCount,
                 active_requests = item.TotalActiveRequestCount,

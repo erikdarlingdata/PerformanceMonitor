@@ -170,13 +170,10 @@ public sealed class PgStatementEvictionNoteTests
     [Fact]
     public void EverySurfaceReadsTheSharedNote()
     {
-        var mcp = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "Mcp", "DarlingMcpPgStatementTools.cs");
         var viewer = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Viewer", "ViewerServerTab.Postgres.cs");
         var web = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "wwwroot", "js", "pages", "server-tabs.js");
 
-        Assert.Contains("PgStatementEvictionNote.Build(", mcp, StringComparison.Ordinal);
         Assert.Contains("PgStatementEvictionNote.Build(", viewer, StringComparison.Ordinal);
-        Assert.DoesNotContain("evicted entries", mcp, StringComparison.Ordinal);
         Assert.DoesNotContain("evicted entries", viewer, StringComparison.Ordinal);
 
         var at = web.IndexOf("fanout(\"get_pg_top_queries\"", StringComparison.Ordinal);

@@ -91,9 +91,13 @@ jobs:
               - 'PerformanceMonitor.Ui/**/!(*.md)'
             # The Darling export tool (Exporter/). It reads PerformanceMonitor.PlanAnalysis (and Common through it), so a change
             # there reaches it too. pr.yml's exporter job reads this filter through ci-select.py. The root files are covered
-            # by the `root` filter above.
+            # by the `root` filter above. Its store-column guard (StoreColumnCoverageTests) builds a real store schema from the
+            # migrations, whose tables come from the migration ladder and the collectors' column lists, so a change to either
+            # reaches it too.
             exporter:
               - 'Exporter/**/!(*.md)'
+              - 'Darling/PerformanceMonitor.Darling.Storage/**/!(*.md)'
+              - 'PerformanceMonitor.Collectors/**/!(*.md)'
               - 'PerformanceMonitor.PlanAnalysis/**/!(*.md)'
               - 'PerformanceMonitor.Common/**/!(*.md)'
             lite:
@@ -106,8 +110,8 @@ jobs:
               # DmvResourceDatabaseSentinelTests reads install/56). A PR that edits only an install script fires
               # `sql-validation`, which does not run Lite.Tests, so the nightly would be the first to catch drift.
               - 'install/**/!(*.md)'
-              # Lite.Tests.csproj compiles tools/ui-smoke-wpf/LiteSeedGuard.cs into its own assembly and tests it, so an edit to that tree has to reach the Lite suite.
-              - 'tools/ui-smoke-wpf/**/!(*.md)'
+              # Lite.Tests.csproj compiles tools/ui-smoke-wpf/LiteSeedGuard.cs into its own assembly and tests it, so an edit to that folder's own files has to reach the Lite suite. walk/ (the walk driver, #10490) is a separate project no test compiles, so it is not matched.
+              - 'tools/ui-smoke-wpf/!(*.md)'
               # #5669: the Lite path gate the shard legs and lite-scope read; see that file's header.
               - '.github/lite-paths-filter.yml'
               # #2489, changed by Erik's 2026-09-24 ruling that docs-only changes skip CI:
@@ -314,23 +318,10 @@ jobs:
         shell: bash
         run: bash .github/scripts/check-web-js.sh
 
-      # The exact SDK version from global.json, not its feature band. Given a band, setup-dotnet resolves the newest
-      # patch through aka.ms links, and on 2026-10-25 those links sent every run to a download that failed with HTTP 409.
-      # With an exact version the install script downloads from the release feed and never asks aka.ms.
-      - name: Read the SDK version from global.json
-        id: globaljson_sdk
-        if: steps.fastpath.outputs.engaged != 'true'
-        shell: pwsh
-        run: |
-          $version = (Get-Content -Raw (Join-Path $env:GITHUB_WORKSPACE 'global.json') | ConvertFrom-Json).sdk.version
-          if (-not $version) { throw 'global.json names no sdk.version' }
-          "version=$version" >> $env:GITHUB_OUTPUT
-
       - name: Setup .NET 10.0
         if: steps.fastpath.outputs.engaged != 'true'
-        uses: actions/setup-dotnet@v6
+        uses: ./.github/actions/setup-pinned-dotnet
         with:
-          dotnet-version: ${{ steps.globaljson_sdk.outputs.version }}
           cache: true
           cache-dependency-path: '**/packages.lock.json'
 
@@ -375,6 +366,7 @@ jobs:
           dotnet restore Darling/Darling.Tests/Darling.Tests.csproj --locked-mode
           dotnet restore Darling/PerformanceMonitor.Darling.Viewer/PerformanceMonitor.Darling.Viewer.csproj --locked-mode
           dotnet restore tools/ui-smoke-wpf/UiSmokeWpf.csproj --locked-mode
+          dotnet restore tools/ui-smoke-wpf/walk/UiWalk.csproj --locked-mode
           dotnet restore Exporter/PerformanceMonitor.Exporter/PerformanceMonitor.Exporter.csproj --locked-mode
           dotnet restore Exporter/PerformanceMonitor.Exporter.Tests/PerformanceMonitor.Exporter.Tests.csproj --locked-mode
 
@@ -1064,23 +1056,10 @@ jobs:
             echo "Changed files, none of them in the gate: ${ALL_FILES:-[]}"
           fi
 
-      # The exact SDK version from global.json, not its feature band. Given a band, setup-dotnet resolves the newest
-      # patch through aka.ms links, and on 2026-10-25 those links sent every run to a download that failed with HTTP 409.
-      # With an exact version the install script downloads from the release feed and never asks aka.ms.
-      - name: Read the SDK version from global.json
-        id: globaljson_sdk
-        if: github.event_name == 'release' || steps.filter.outputs.darling == 'true'
-        shell: pwsh
-        run: |
-          $version = (Get-Content -Raw (Join-Path $env:GITHUB_WORKSPACE 'global.json') | ConvertFrom-Json).sdk.version
-          if (-not $version) { throw 'global.json names no sdk.version' }
-          "version=$version" >> $env:GITHUB_OUTPUT
-
       - name: Setup .NET 10.0
         if: github.event_name == 'release' || steps.filter.outputs.darling == 'true'
-        uses: actions/setup-dotnet@v6
+        uses: ./.github/actions/setup-pinned-dotnet
         with:
-          dotnet-version: ${{ steps.globaljson_sdk.outputs.version }}
           cache: true
           cache-dependency-path: '**/packages.lock.json'
 
@@ -1124,7 +1103,8 @@ jobs:
           set -euo pipefail
           version="${{ steps.version.outputs.VERSION }}"
           mkdir -p releases
-          tar -C publish/DarlingService-linux -czf "releases/PerformanceMonitorDarling-linux-x64-${version}.tar.gz" .
+          # #9701: owned by root, so a root extract (sudo tar -xzf) does not leave the build machine's uid on every file.
+          tar --owner=0 --group=0 --numeric-owner -C publish/DarlingService-linux -czf "releases/PerformanceMonitorDarling-linux-x64-${version}.tar.gz" .
           # #5796: the PowerShell scripts ship signed in the Windows zip only. The service csproj leaves them out
           # of a Linux publish; this fails the job if one comes back. Same check as nightly.yml's linux job.
           listing="$(tar -tzf "releases/PerformanceMonitorDarling-linux-x64-${version}.tar.gz")"
@@ -1132,37 +1112,22 @@ jobs:
             echo "::error::The Linux tarball holds the PowerShell scripts listed above. They ship signed in the Windows zip only (#5796)."
             exit 1
           fi
+          # #9688: the systemd unit, the Linux config sample, and the install and upgrade scripts with their execute bit ship in
+          # the tarball's root. Same check as nightly.yml's linux job.
+          long_listing="$(tar -tvzf "releases/PerformanceMonitorDarling-linux-x64-${version}.tar.gz")"
+          for shipped in darling.service darling.linux.sample.json darling-script-lib.sh; do
+            grep -E " \./${shipped}\$" <<<"${long_listing}" >/dev/null || { echo "::error::The Linux tarball does not hold ${shipped} (#9688)."; exit 1; }
+          done
+          for shipped in install-darling.sh upgrade-darling.sh; do
+            grep -E "^-rwxr-xr-x .* \./${shipped}\$" <<<"${long_listing}" >/dev/null || { echo "::error::The Linux tarball does not hold ${shipped} with its execute bit (#9688)."; exit 1; }
+          done
           # #6123: the Compose files are their own release asset, because no other download holds Darling/compose/.
-          # The packed copy names THIS release's image tag instead of :latest, so a release's files pull that
-          # release's image (darling-linux-publish pushes the ghcr :<version> tag). Only tracked files ship:
-          # the checkout has no local secrets. The archive opens into one folder so a user can extract it and
-          # cd into it. Line endings are made LF, because .gitattributes checks text out as CRLF.
-          compose_dir="PerformanceMonitorDarling-compose-${version}"
-          compose_stage="$(mktemp -d)"
-          mkdir -p "${compose_stage}/${compose_dir}"
-          cp -R Darling/compose/. "${compose_stage}/${compose_dir}/"
-          find "${compose_stage}/${compose_dir}" -type f -exec sed -i 's/\r$//' {} +
-          compose_file="${compose_stage}/${compose_dir}/docker-compose.yml"
-          sed -i "s|\(image: ghcr\.io/erikdarlingdata/performancemonitor-darling\):latest|\1:${version}|" "${compose_file}"
-          if [ "$(grep -c "image: ghcr\.io/erikdarlingdata/performancemonitor-darling:${version}$" "${compose_file}")" != "1" ] || grep -q "performancemonitor-darling:latest" "${compose_file}"; then
-            echo "::error::The packed compose file does not name the darling image at :${version}."
-            exit 1
-          fi
-          # #6140: setup.sh is the quickstart's first step, so it must open with its execute bit. The checkout holds it as
-          # mode 755 already, and chmod makes that certain. The tar listing below must show it executable and the
-          # script must parse under a POSIX shell, so a bad pack fails this job and not the user's first command.
-          chmod 755 "${compose_stage}/${compose_dir}/setup.sh"
-          sh -n "${compose_stage}/${compose_dir}/setup.sh"
-          tar -C "${compose_stage}" -czf "releases/PerformanceMonitorDarling-compose-${version}.tar.gz" "${compose_dir}"
-          tar -tzf "releases/PerformanceMonitorDarling-compose-${version}.tar.gz"
-          if ! tar -tvzf "releases/PerformanceMonitorDarling-compose-${version}.tar.gz" | grep -Eq '^-rwxr-xr-x .* '"${compose_dir}"'/setup\.sh$'; then
-            echo "::error::setup.sh is missing from the compose archive or lacks its execute bit (#6140)."
-            exit 1
-          fi
+          # #9333: .github/scripts/pack-compose.sh packs it, and nightly.yml calls the same script.
+          bash .github/scripts/pack-compose.sh "${version}" releases
           # The export tool's Linux zip. zip keeps the execute bit of darling-export, and the listing check fails the job without it.
           export_zip="PerformanceMonitorDarlingExport-${version}-linux-x64.zip"
           (cd publish/DarlingExport-linux && zip -q -r -X "${GITHUB_WORKSPACE}/releases/${export_zip}" .)
-          if ! zipinfo "releases/${export_zip}" darling-export | grep -Eq '^-rwxr-xr-x '; then
+          if ! zipinfo "releases/${export_zip}" darling-export | grep -E '^-rwxr-xr-x ' >/dev/null; then
             echo "::error::darling-export is missing from ${export_zip} or lacks its execute bit."
             exit 1
           fi
@@ -1253,7 +1218,9 @@ jobs:
           version="${{ steps.version.outputs.VERSION }}"
           image="ghcr.io/${{ github.repository_owner }}/performancemonitor-darling"
           echo "$GH_TOKEN" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
-          docker build -f Darling/Dockerfile -t "${image}:${version}" -t "${image}:latest" .
+          # #9591: the checkout's own commit, since the image build's context has no .git.
+          commit="$(git rev-parse HEAD)"
+          docker build -f Darling/Dockerfile --build-arg SOURCE_COMMIT="${commit}" -t "${image}:${version}" -t "${image}:latest" .
           docker push "${image}:${version}"
           docker push "${image}:latest"
 
@@ -1262,13 +1229,15 @@ jobs:
       # workflow identity). SignPath's cosign support is edition-gated, and this path needs no keys or
       # subscription at all. Verify:
       #   cosign verify ghcr.io/erikdarlingdata/performancemonitor-darling:<version> \
-      #     --certificate-identity-regexp 'github.com/erikdarlingdata/PerformanceMonitor' \
+      #     --certificate-identity 'https://github.com/erikdarlingdata/PerformanceMonitor/.github/workflows/build.yml@refs/tags/v<version>' \
       #     --certificate-oidc-issuer https://token.actions.githubusercontent.com
+      # The identity is exact (#8871): this workflow file at the release tag, the one identity that signs a released image. An
+      # unanchored --certificate-identity-regexp is a substring match that another repository's workflow can satisfy.
       # The v4 action installs cosign v3, which stores the signature as a Sigstore bundle referrer (#7037).
-      # Checked: cosign 2.6.5 and 3.0.6 both verify it with the command above.
+      # Checked: cosign 2.6.5 and 3.0.6 both read that bundle, and cosign 3.1.3 verifies the released image with the command above.
       - name: Install cosign
         if: github.event_name == 'release'
-        uses: sigstore/cosign-installer@v4.1.3
+        uses: sigstore/cosign-installer@v4.1.4
 
       - name: Sign container image (keyless, Sigstore)
         if: github.event_name == 'release'

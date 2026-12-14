@@ -48,6 +48,7 @@ public sealed partial class StatementCollectionCensusTests
         Deltas = new QsNoDeltas(),
         Target = new CollectorTargetInfo(),
         CurrentDatabaseName = QueryStoreDb,
+        ScrubSessionFactory = StatementScrubHeldJudge.NewSession,
     };
 
     /// <summary>The 56 columns the Query Store read takes by position: only the types matter, the rest are NULL.</summary>

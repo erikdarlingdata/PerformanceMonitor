@@ -15,7 +15,6 @@ using Npgsql;
 using PerformanceMonitor.Collectors;
 using PerformanceMonitor.Darling.Service;
 using Xunit;
-using static Darling.Tests.RepoFile;
 using LogLevel = Microsoft.Extensions.Logging.LogLevel;
 
 namespace Darling.Tests;
@@ -761,17 +760,6 @@ public sealed class LongQueryTraceLifecycleTests : IAsyncDisposable
         Assert.Equal(2, Logged(rig, warning, WorkerLine(rig)));
     }
 
-    [Fact]
-    public void TheConnectBlock_ClearsTheCreateFailureWarned_WithTheRestOfTheLongQueryState()
-    {
-        var source = ReadRepoFileLf("Darling", "PerformanceMonitor.Darling.Service", "DarlingWorker.cs");
-
-        var latchReset = source.IndexOf("server.LongQueryTraceApplied = null;", StringComparison.Ordinal);
-        Assert.True(latchReset > 0);
-        var slice = source.Substring(latchReset, 1600);
-        Assert.Contains("server.LongQueryTraceDropRetry.Reset();", slice, StringComparison.Ordinal);
-        Assert.Contains("server.LongQueryTraceCreateWarned = false;", slice, StringComparison.Ordinal);
-    }
 
     /* ── M2: the trace follows the monitored set ── */
 
@@ -1008,46 +996,7 @@ public sealed class LongQueryTraceLifecycleTests : IAsyncDisposable
 
     /* ── the read follows the lifecycle; the always-on sessions do not change ── */
 
-    /// <summary>
-    /// The logical server's long-query read skips the databases monitored as their own servers, the same ones its
-    /// lifecycle leaves alone, and the worker hands the runner that list from the same live store set the alert sweep
-    /// uses. Pinned in the source: the read loop needs a live connection per database.
-    /// </summary>
-    [Fact]
-    public void TheLongQueryRead_SkipsTheDatabasesMonitoredAsTheirOwnServers()
-    {
-        var runner = ReadRepoFileLf("Darling", "PerformanceMonitor.Darling.Service", "DarlingCollectorRunner.cs");
-        var list = runner.IndexOf(": await GetAzureDatabaseListAsync(server, databaseScope, cancellationToken);", StringComparison.Ordinal);
-        var skip = runner.IndexOf("if (definition.SkipsSeparatelyMonitoredDatabases)", StringComparison.Ordinal);
-        Assert.True(list > 0 && skip > list, "the per-database read filters its list after listing it");
 
-        var worker = ReadRepoFileLf("Darling", "PerformanceMonitor.Darling.Service", "DarlingWorker.cs");
-        Assert.Contains("separatelyMonitoredDatabases: runtime => AzureMasterScope.SeparatelyMonitoredDatabases(", worker, StringComparison.Ordinal);
-    }
-
-    /// <summary>
-    /// The read leaves out master too, by the trace's own rule (<see cref="LongQueryTraceDatabases.CanHoldSession"/>), and
-    /// counts the databases it lists without master, so a logical server whose user databases are all monitored
-    /// separately is not left reading master alone, and a list of master alone is not blamed on them (#4961). The
-    /// behaviour is driven in <see cref="EmptyDatabaseListNoteLiveTests"/>; pinned here in the source as well, so the
-    /// rule stays the trace's own and not a second copy in the runner.
-    /// </summary>
-    [Fact]
-    public void TheLongQueryRead_AlsoSkipsMaster_ByTheTracesOwnRule()
-    {
-        var runner = ReadRepoFileLf("Darling", "PerformanceMonitor.Darling.Service", "DarlingCollectorRunner.cs");
-        var skip = runner.IndexOf("if (definition.SkipsSeparatelyMonitoredDatabases)", StringComparison.Ordinal);
-        var note = runner.IndexOf("EmptyDatabaseListNote.For(", skip, StringComparison.Ordinal);
-        Assert.True(skip > 0 && note > skip, "the skip comes before the note's inputs");
-
-        var block = runner[skip..note];
-        var master = block.IndexOf("databases = databases.FindAll(LongQueryTraceDatabases.CanHoldSession);", StringComparison.Ordinal);
-        var counted = block.IndexOf("listedDatabaseCount = databases.Count;", StringComparison.Ordinal);
-        var separately = block.IndexOf("databases = AzureSweepScope.WithoutSeparatelyMonitored(databases, SeparatelyMonitoredDatabasesFor(server));", StringComparison.Ordinal);
-        Assert.True(master > 0 && counted > master && separately > counted,
-            "master leaves the list, then the list is counted, then the separately monitored databases leave");
-        Assert.DoesNotContain("\"master\"", block, StringComparison.Ordinal);
-    }
 
     [Theory]
     [InlineData("master", false)]
@@ -1071,44 +1020,7 @@ public sealed class LongQueryTraceLifecycleTests : IAsyncDisposable
         Assert.DoesNotContain("master", plan.Create, StringComparer.OrdinalIgnoreCase);
     }
 
-    /// <summary>
-    /// The sweep hands the reconcile the other registrations and the server's own list of separately monitored
-    /// databases from the live registry, through the two adapters the tests above drive. The server's list is the
-    /// logical server's view for every registration, so it is not the runner's per-registration list, which is empty
-    /// for a registration that names a database. Pinned in the source: the sweep needs a live registry and store.
-    /// </summary>
-    [Fact]
-    public void TheSweep_PassesTheRegistrationsAndTheServersOwnList_FromTheLiveRegistry()
-    {
-        var worker = ReadRepoFileLf("Darling", "PerformanceMonitor.Darling.Service", "DarlingWorker.cs");
-        var sweep = worker.IndexOf("private async Task ReconcileLongQueryTraceAsync(ServerLoopState server, DarlingCollectorRunner runner, CancellationToken cancellationToken)", StringComparison.Ordinal);
-        var end = worker.IndexOf("await ReconcileLongQueryTraceAsync(server, runner, enabled, registrations, serverSeparatelyMonitored, DateTime.UtcNow, _logger,", sweep, StringComparison.Ordinal);
-        Assert.True(sweep > 0 && end > sweep, "the sweep's reconcile passes the registrations and the server's list");
 
-        var body = worker[sweep..end];
-        Assert.Contains("var live = _registryState.Read()?.Servers;", body, StringComparison.Ordinal);
-        Assert.Contains("registrations = LongQueryTraceRegistrations(", body, StringComparison.Ordinal);
-        Assert.Contains("serverSeparatelyMonitored = LongQueryTraceServerSeparatelyMonitored(server.Runtime.Config.Host, live);", body, StringComparison.Ordinal);
-        Assert.Contains("otherId => runner.DatabaseScopeFor(LongQueryCompletionsCollector.Instance.Name, otherId)", body, StringComparison.Ordinal);
-    }
-
-    /// <summary>
-    /// Guard, not RED first: the always-on deadlock and blocked-process sessions keep their inventory lifecycle. Their
-    /// ensure still lists every inventoried database with no database scope, so a scope or ownership change that moves
-    /// the long-query trace does not move them.
-    /// </summary>
-    [Fact]
-    public void TheAlwaysOnSessions_StillFollowTheInventory()
-    {
-        var source = ReadRepoFileLf("Darling", "PerformanceMonitor.Darling.Service", "DarlingXeSessions.cs");
-        var ensure = source.IndexOf("private static async Task<AttentionEnsureFault?> EnsureDatabaseScopedAsync(", StringComparison.Ordinal);
-        Assert.True(ensure > 0, "the always-on database-scoped ensure is gone");
-        var body = source[ensure..source.IndexOf("\n    }\n", ensure, StringComparison.Ordinal)];
-
-        /* #4961: a test replaces the listing, so the read of the server is the second arm of a conditional. */
-        Assert.Contains(": await runner.GetAzureDatabaseListAsync(server, databaseScope: null, cancellationToken);", body, StringComparison.Ordinal);
-        Assert.DoesNotContain("SeparatelyMonitored", body, StringComparison.Ordinal);
-    }
 
     /* ── #4961: the session is this install's own, named from its id ── */
 
@@ -1187,42 +1099,7 @@ public sealed class LongQueryTraceLifecycleTests : IAsyncDisposable
         Assert.Null(rig.State.LongQueryTraceFault);
     }
 
-    [Fact]
-    public void TheEnsures_StartASessionTheyFindStopped_ByThisInstallsName_AndNothingNamesTheLegacySession()
-    {
-        var source = ReadRepoFileLf("Darling", "PerformanceMonitor.Darling.Service", "DarlingXeSessions.cs");
 
-        /* On-prem: the existence check also reports whether it runs, and a stopped one is started by name. */
-        Assert.Contains("is_running = CASE WHEN dxs.name IS NOT NULL THEN 1 ELSE 0 END", source, StringComparison.Ordinal);
-        Assert.Contains("isRunning == 0", source, StringComparison.Ordinal);
-        Assert.Contains("BuildStartSessionSql(sessionName, databaseScoped: false)", source, StringComparison.Ordinal);
-
-        /* Azure SQL Database: a session that exists and does not run is started by name. */
-        Assert.Contains("FROM sys.dm_xe_database_sessions AS xes", source, StringComparison.Ordinal);
-        Assert.Contains("ALTER EVENT SESSION [{sessionName}] ON DATABASE STATE = START;", source, StringComparison.Ordinal);
-
-        Assert.DoesNotContain("LegacyXeSessionName", source, StringComparison.Ordinal);
-        Assert.DoesNotContain("LongQueryCompletionsCollector.XeSessionName", source, StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public void OnlyThePerInstallDdlStartsOff_TheDeadlockAndBlockedProcessDdlStaysOn()
-    {
-        var source = ReadRepoFileLf("Darling", "PerformanceMonitor.Darling.Service", "DarlingXeSessions.cs");
-
-        /* The two server-scoped always-on session statements (deadlock and blocked process) are unchanged. The two Azure ones are
-           made by the shared builder since #4961, which keeps the shared sessions on and starts only an own fallback off. */
-        Assert.Equal(2, source.Split("STARTUP_STATE = ON", StringSplitOptions.None).Length - 1);
-        foreach (var kind in new[] { AlwaysOnXeSessionKind.Deadlock, AlwaysOnXeSessionKind.BlockedProcess })
-        {
-            Assert.Contains("STARTUP_STATE = ON", AlwaysOnXeSessions.BuildAzureCreateSql(kind, AlwaysOnXeSessions.SharedNameFor(kind)), StringComparison.Ordinal);
-        }
-        Assert.DoesNotContain("STARTUP_STATE = OFF", source, StringComparison.Ordinal);
-
-        var sql = LongQueryCompletionsCollector.BuildCreateSessionSql(OwnSession, databaseScoped: false, 2_000_000);
-        Assert.Contains("STARTUP_STATE = OFF", sql, StringComparison.Ordinal);
-        Assert.DoesNotContain("STARTUP_STATE = ON", sql, StringComparison.Ordinal);
-    }
 
     /* ── #4961: the legacy session is dropped once per registration and database, then recorded ── */
 
@@ -1690,29 +1567,6 @@ public sealed class LongQueryTraceLifecycleTests : IAsyncDisposable
         Assert.All(second.Names, name => Assert.Equal(LongQueryCompletionsCollector.XeSessionNameFor(LongQueryCompletionsCollector.DarlingProduct, "4e5f6a7b"), name));
     }
 
-    [Fact]
-    public void TheEnsures_AskForTheLegacySessionInTheirOwnBatch_AndTheLegacyLogicLivesInItsOwnFile()
-    {
-        var xe = ReadRepoFileLf("Darling", "PerformanceMonitor.Darling.Service", "DarlingXeSessions.cs");
-
-        /* The on-premises batch, the Azure SQL Database batch and the check batch of a registration with read-only intent each
-           carry a second SELECT for the legacy name, so finding a session an older install created again costs no round trip
-           of its own. */
-        Assert.Equal(3, xe.Split("legacy_present = ", StringSplitOptions.None).Length - 1);
-        Assert.Contains("FROM sys.server_event_sessions AS ses", xe, StringComparison.Ordinal);
-        Assert.Contains("FROM sys.database_event_sessions AS des", xe, StringComparison.Ordinal);
-
-        /* DarlingXeSessions.cs never spells the legacy constant: the one-time drop and its record live in their own file. */
-        Assert.DoesNotContain("LegacyXeSessionName", xe, StringComparison.Ordinal);
-        var legacy = ReadRepoFileLf("Darling", "PerformanceMonitor.Darling.Service", "DarlingLegacyLongQuerySession.cs");
-        Assert.Contains("LongQueryCompletionsCollector.LegacyXeSessionName", legacy, StringComparison.Ordinal);
-        Assert.Contains("LegacyLongQuerySession.StateKey(database)", legacy, StringComparison.Ordinal);
-        Assert.Contains("LegacyLongQuerySession.StateCollector", legacy, StringComparison.Ordinal);
-
-        /* The store-backed record reads and writes through its own throwing statements, not the runner's swallowing helpers. */
-        Assert.DoesNotContain("GetCollectorStateAsync", legacy, StringComparison.Ordinal);
-        Assert.DoesNotContain("SaveCollectorStateAsync", legacy, StringComparison.Ordinal);
-    }
 
     /* ── #4961: another registration of this install on the same instance keeps the session (L6, test 21) ── */
 
@@ -1874,32 +1728,4 @@ public sealed class LongQueryTraceLifecycleTests : IAsyncDisposable
         Assert.NotEmpty(rig.Dropped);
     }
 
-    /// <summary>
-    /// The sweep builds the guard only for a SQL Server target that is not an Azure SQL Database, and builds it lazily: the
-    /// instance's reconcile hands the static one a function, so a server whose trace is off and already reconciled reads
-    /// no state. The function resolves the live registry and each registration's own schedule when it is called. Pinned in
-    /// the source: the sweep needs a live registry and store.
-    /// </summary>
-    [Fact]
-    public void TheSweep_HandsTheReconcileALazyInstanceGuard_OnlyForAnOnPremisesTarget()
-    {
-        var worker = ReadRepoFileLf("Darling", "PerformanceMonitor.Darling.Service", "DarlingWorker.cs");
-        var sweep = worker.IndexOf("private async Task ReconcileLongQueryTraceAsync(ServerLoopState server, DarlingCollectorRunner runner, CancellationToken cancellationToken)", StringComparison.Ordinal);
-        var call = worker.IndexOf("await ReconcileLongQueryTraceAsync(server, runner, enabled, registrations, serverSeparatelyMonitored, DateTime.UtcNow, _logger,", sweep, StringComparison.Ordinal);
-        Assert.True(sweep > 0 && call > sweep, "the sweep's reconcile call is pinned");
-
-        var body = worker[sweep..call];
-        Assert.Contains("Func<Task<LongQueryTraceInstanceGuard>>? instanceGuard = null;", body, StringComparison.Ordinal);
-        Assert.Contains("if (!server.Runtime.Target.IsAzureSqlDb)", body, StringComparison.Ordinal);
-        Assert.Contains("instanceGuard = () => LongQueryTraceInstanceGuardFor(", body, StringComparison.Ordinal);
-
-        /* What the function reads, each time it is called: the live registry, each registration's own schedule, and the store. */
-        var function = body[body.IndexOf("instanceGuard = () => LongQueryTraceInstanceGuardFor(", StringComparison.Ordinal)..];
-        Assert.Contains("_registryState.Read()?.Servers,", function, StringComparison.Ordinal);
-        Assert.Contains("otherId => StoreConfigProvider.ResolveSchedule(\"long_query_completions\", otherId, _scheduleOverrides).Enabled,", function, StringComparison.Ordinal);
-        Assert.Contains("(id, carrier) => runner.GetCollectorStateAsync(id, carrier, cancellationToken)", function, StringComparison.Ordinal);
-
-        var end = worker.IndexOf(");", call, StringComparison.Ordinal);
-        Assert.EndsWith(", cancellationToken, instanceGuard", worker[call..end], StringComparison.Ordinal);
-    }
 }

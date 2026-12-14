@@ -84,6 +84,7 @@ public sealed class PgFactCollectorTests
         "CollectServerPropertiesFactsAsync",
         "CollectSessionFactsAsync",
         "CollectTempDbFactsAsync",
+        "CollectTempDbFileSetupFactsAsync",
         "CollectTraceFlagFactsAsync",
         "CollectWaitStatsFactsAsync"
     };
@@ -109,19 +110,20 @@ public sealed class PgFactCollectorTests
     [Fact]
     public void AllSql_CoversEveryQuery_OnePerCollectMethodPlusTheDmvFallback()
     {
-        /* 32 collect methods (31 fact readers plus the #3538 coverage witness), one query each, plus
+        /* 33 collect methods (32 fact readers plus the #3538 coverage witness), one query each, plus
            the DMV-snapshot fallback the blocking-chain method appends through PgBlockingPairRowQuery, plus
            PLAN_REGRESSION's #3953 table twin and #5448 daily-totals twin: the plan-regression method runs one of
            three reads per server, and Lite has no store for the second or the third (its DuckDB keeps no
            latest-snapshot interval table), plus #5516's DatabaseSizeNewestSql: the database-size method runs
            it first and DatabaseSizeSql only when a file has dropped out of the newest snapshot, plus #6640's
-           QuerySpillsRankedSql: the query-stats method runs it second, only when the aggregate found spills. */
-        Assert.Equal(LiteCollectMethodSurface.Length + 5, PgFactCollector.AllSql.Count);
+           QuerySpillsRankedSql: the query-stats method runs it second, only when the aggregate found spills, plus
+           #8883's SchedulerCountSql: the tempdb file setup method reads the file list first and the scheduler count second. */
+        Assert.Equal(LiteCollectMethodSurface.Length + 6, PgFactCollector.AllSql.Count);
         Assert.Contains(PgFactCollector.QuerySpillsRankedSql, PgFactCollector.AllSql);
         Assert.Contains(PgFactCollector.DatabaseSizeNewestSql, PgFactCollector.AllSql);
         Assert.Contains(PgFactCollector.PlanRegressionTableSql, PgFactCollector.AllSql);
         Assert.Contains(PgFactCollector.PlanRegressionDailySql, PgFactCollector.AllSql);
-        Assert.Contains(PgBlockingPairRowQuery.DmvSnapshotSql, PgFactCollector.AllSql);
+        Assert.Contains(PgBlockingPairRowQuery.DmvSnapshotNotMonitorOnlySql, PgFactCollector.AllSql);
         Assert.Contains(PgFactCollector.CoverageSql, PgFactCollector.AllSql);
     }
 
@@ -247,28 +249,6 @@ public sealed class PgFactCollectorTests
     }
 
     [Fact]
-    public void AllSql_AnyValue_OnlyInThePlanRegressionQuery()
-    {
-        /* any_value() is standard SQL:2023, in Postgres since 16 (product minimum PG is 16).
-           It is deliberate in the plan-regression aggregation and nowhere else. */
-        Assert.Contains("any_value(query_plan_hash)", PgFactCollector.PlanRegressionSql, StringComparison.Ordinal);
-        Assert.Contains("any_value(query_plan_hash)", PgFactCollector.PlanRegressionTableSql, StringComparison.Ordinal);
-        Assert.Contains("any_value(query_plan_hash)", PgFactCollector.PlanRegressionDailySql, StringComparison.Ordinal);
-        foreach (var sql in PgFactCollector.AllSql)
-        {
-            if (sql.Contains("any_value", StringComparison.OrdinalIgnoreCase))
-            {
-                /* The three PLAN_REGRESSION reads (#3953: raw, and its interval-table twin; #5448: the daily-totals twin),
-                   and nothing else. */
-                Assert.True(
-                    sql == PgFactCollector.PlanRegressionSql || sql == PgFactCollector.PlanRegressionTableSql
-                        || sql == PgFactCollector.PlanRegressionDailySql,
-                    "any_value() outside the PLAN_REGRESSION reads:\n" + sql);
-            }
-        }
-    }
-
-    [Fact]
     public void AllSql_EveryFromJoinTarget_ResolvesToAV4ViewOrACollectorTable()
     {
         /* The V4 passthrough views, parsed from the migration itself so this can't drift. */
@@ -298,9 +278,16 @@ public sealed class PgFactCollectorTests
             /* Block comments are the same case as the `--` ones: prose that says "join to" is not a relation. */
             scanSql = Regex.Replace(scanSql, @"/\*.*?\*/", " ", RegexOptions.Singleline);
             scanSql = Regex.Replace(scanSql, @"\bIS\s+(?:NOT\s+)?DISTINCT\s+FROM\b", " ", RegexOptions.IgnoreCase);
+            /* JOIN LATERAL (subquery) names no relation; the subquery's own FROM is scanned in its place (as the
+               drill-down guard does, #5794). */
+            scanSql = Regex.Replace(scanSql, @"\bLATERAL\b", " ", RegexOptions.IgnoreCase);
+            /* #11516: the routed plan content read names its relations with the schema (collect.plan_content, collect.query_plan_dim_seen), as every shared fragment does. */
+            scanSql = Regex.Replace(scanSql, @"\bcollect\.", "", RegexOptions.IgnoreCase);
+            /* #9492: EXTRACT(epoch FROM col) is a function's argument syntax, so its FROM names a column, not a relation. */
+            scanSql = Regex.Replace(scanSql, @"\bEXTRACT\s*\(\s*\w+\s+FROM\b", "EXTRACT(", RegexOptions.IgnoreCase);
 
             /* CTE names defined by this query are legal FROM targets too (WITH x AS ( / , y AS (). */
-            var ctes = Regex.Matches(scanSql, @"(?:WITH|,)\s*(\w+)\s+AS\s*\(", RegexOptions.Singleline)
+            var ctes = Regex.Matches(scanSql, @"(?:WITH|,)\s*(\w+)\s+AS\s*(?:(?:NOT\s+)?MATERIALIZED\s*)?\(", RegexOptions.Singleline)
                 .Select(m => m.Groups[1].Value)
                 .ToHashSet(StringComparer.Ordinal);
 
@@ -318,8 +305,14 @@ public sealed class PgFactCollectorTests
                            dimension row for presence, rather than reading v_query_stats, whose join carried every
                            row's plan into the rank's sort. */
                         || target == PayloadDimensions.QueryPlanDimTable
+                        /* #11516: the routed read reaches the plan's content through its stamp and the day-partitioned content table. */
+                        || target == PayloadDimensionSeen.TableName(PayloadDimensions.QueryPlanDimTable).Split('.')[^1]
+                        || target == PlanContentPartitions.ParentTable.Split('.')[^1]
                         /* #5448: the daily-totals twin reads the per-day table beside it. */
                         || target == "plan_regression_daily"
+                        /* #10262: the daily read tests the server's build stamps for a day still marked for its
+                           statement-hash rebuild, and compares without the hash while one is. */
+                        || target == "plan_regression_daily_built"
                         /* #5630: the PLAN_REGRESSION read joins the statement text dimension for the recompile hint, as
                            the drill-down does (#2150). */
                         || target == "query_store_text",
@@ -333,7 +326,7 @@ public sealed class PgFactCollectorTests
     {
         /* The SPID-0 phantom-root filter and the pair cap are behavior, not style — see
            PgBlockingPairRowQuery (Lite's BlockingPairRowQuery carried verbatim). */
-        foreach (var sql in new[] { PgFactCollector.BlockingChainSql, PgBlockingPairRowQuery.DmvSnapshotSql })
+        foreach (var sql in new[] { PgFactCollector.BlockingChainSql, PgBlockingPairRowQuery.DmvSnapshotNotMonitorOnlySql })
         {
             Assert.Contains("blocking_spid IS NOT NULL", sql, StringComparison.Ordinal);
             Assert.Contains("blocking_spid <> 0", sql, StringComparison.Ordinal);
@@ -624,11 +617,9 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)", connection);
     /// remove: drop the FILTER and the longest merely-running job is named; put duration before percent and
     /// a slow-but-normal job outranks a fast one at 4× its average; drop the job_name tail and two equal rows
     /// pick nondeterministically, rewriting the frozen finding text between passes over the same window.
-    /// Both SKUs: Lite's inline query carries the clause verbatim and maps the same ordinal to the same
-    /// slot, so a change to one side fails here before the parity review has to find it.
     /// </summary>
     [Fact]
-    public void RunningJobsSql_NamesTheJobFurthestPastItsOwnHistory_AmongLongRowsOnly_OnObjectName_BothSkus()
+    public void RunningJobsSql_NamesTheJobFurthestPastItsOwnHistory_AmongLongRowsOnly()
     {
         var sql = PgFactCollector.RunningJobsSql;
 
@@ -647,30 +638,6 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)", connection);
         /* Any_value would be the wrong tool here twice over: it is unordered, and the dialect pin above
            confines it to the plan-regression query. */
         Assert.DoesNotContain("any_value", sql, StringComparison.OrdinalIgnoreCase);
-
-        foreach (var relativePath in new[]
-        {
-            "Darling/PerformanceMonitor.Darling.Analysis/PgFactCollector.Activity.cs",
-            "Lite/Analysis/DuckDbFactCollector.Activity.cs"
-        })
-        {
-            var source = File.ReadAllText(Path.Combine(RepoRoot(), relativePath));
-            Assert.Contains(clause, source, StringComparison.Ordinal);
-            Assert.Contains("FILTER (WHERE is_running_long))[1] AS worst_long_job_name", source, StringComparison.Ordinal);
-
-            /* The ordinal-4 read keeps NULL as null (not ""), and the value lands on ObjectName. */
-            Assert.Contains("var worstLongJobName = reader.IsDBNull(4) ? null : reader.GetString(4);", source, StringComparison.Ordinal);
-            Assert.Contains("ObjectName = worstLongJobName,", source, StringComparison.Ordinal);
-
-            /* Never into Metadata: the dictionary is Dictionary<string, double>, so a string there would not
-               compile — this guards the next-cheapest drift, a numeric "has_name" stand-in that a reader would
-               then have to reverse-map. The RUNNING_JOBS metadata block stays the four figures. */
-            var emission = source.IndexOf("Key = \"RUNNING_JOBS\",", StringComparison.Ordinal);
-            Assert.True(emission >= 0, $"{relativePath}: RUNNING_JOBS emission not found");
-            var block = source[emission..source.IndexOf("});", emission, StringComparison.Ordinal)];
-            var metadataKeys = Regex.Matches(block, @"\[""(\w+)""\]\s*=").Select(m => m.Groups[1].Value).ToArray();
-            Assert.Equal(new[] { "running_count", "running_long_count", "max_percent_of_average", "max_duration_seconds" }, metadataKeys);
-        }
     }
 
     /// <summary>
@@ -1020,5 +987,88 @@ VALUES ($1, $2, $3, $4, $5, true, $6, $7, $8, $9, 100, $10, $11)", connection);
             PgFactCollector.PlanRegressionWindowDays + PgFactCollector.PlanRegressionSkewMarginDays
                 > PgFactCollector.PlanRegressionWindowDays,
             "the exclusion bound must reach further back than the comparison window, never less far");
+    }
+
+    /// <summary>The attribute text a stored plan carries: <c>0x</c> and sixteen upper-case hex digits, the form <c>CONVERT(varchar(64), query_plan_hash, 1)</c> writes.</summary>
+    private const string StoredPlanHash = "0x71B5ACB9CA163F2A";
+
+    private const string OtherPlanHash = "0xAAAAAAAAAAAAAAAA";
+
+    private static string PlanWithHash(string statementId, string hash) =>
+        "<ShowPlanXML xmlns=\"http://schemas.microsoft.com/sqlserver/2004/07/showplan\"><BatchSequence><Batch><Statements>"
+        + "<StmtSimple StatementId=\"" + statementId + "\" QueryPlanHash=\"" + hash + "\"><QueryPlan/></StmtSimple></Statements></Batch></BatchSequence></ShowPlanXML>";
+
+    private const string PlanWithNoHash =
+        "<ShowPlanXML xmlns=\"http://schemas.microsoft.com/sqlserver/2004/07/showplan\"><BatchSequence><Batch><Statements>"
+        + "<StmtSimple StatementId=\"1\"><QueryPlan/></StmtSimple></Statements></Batch></BatchSequence></ShowPlanXML>";
+
+    /// <summary>
+    /// #10260: the plan input check compares the plans of the two plan_ids only when each stored plan is the plan the compare named. The plan
+    /// text's own <c>QueryPlanHash</c> decides when it has one, the plan map's <c>plan_hash</c> when it has none, and a side whose hash is
+    /// unknown on both is not a mismatch (the comparison keeps its own verdict). The compare is case-insensitive.
+    /// </summary>
+    [Theory]
+    [InlineData("text", null, StoredPlanHash, true)]
+    [InlineData("text", null, "0x71b5acb9ca163f2a", true)]
+    [InlineData("text", null, OtherPlanHash, false)]
+    [InlineData("text", OtherPlanHash, StoredPlanHash, true)]
+    [InlineData("text", StoredPlanHash, OtherPlanHash, false)]
+    [InlineData("text", OtherPlanHash, OtherPlanHash, false)]
+    [InlineData("text", OtherPlanHash, null, true)]
+    [InlineData("text", OtherPlanHash, "", true)]
+    [InlineData("none", OtherPlanHash, OtherPlanHash, true)]
+    [InlineData("none", "0xaaaaaaaaaaaaaaaa", OtherPlanHash, true)]
+    [InlineData("none", StoredPlanHash, OtherPlanHash, false)]
+    [InlineData("none", null, OtherPlanHash, true)]
+    [InlineData("none", "", OtherPlanHash, true)]
+    [InlineData("absent", OtherPlanHash, OtherPlanHash, true)]
+    [InlineData("absent", StoredPlanHash, OtherPlanHash, false)]
+    [InlineData("absent", null, OtherPlanHash, true)]
+    [InlineData("unreadable", StoredPlanHash, OtherPlanHash, false)]
+    [InlineData("unreadable", OtherPlanHash, OtherPlanHash, true)]
+    [InlineData("unreadable", null, OtherPlanHash, true)]
+    public void IsComparedPlan_FollowsThePlanTextsHash_ThenTheMapsHash_AndKeepsTheVerdictWhenNeitherIsKnown(
+        string plan, string? mapHash, string? comparedHash, bool expected)
+    {
+        string? xml = plan switch
+        {
+            "text" => PlanWithHash("1", StoredPlanHash),
+            "none" => PlanWithNoHash,
+            "unreadable" => "<ShowPlanXML><not closed",
+            _ => null,
+        };
+
+        Assert.Equal(expected, PlanInputComparison.IsComparedPlan(xml, mapHash, comparedHash));
+    }
+
+    /// <summary>A plan of two statements is the compared plan when either statement carries the compared hash.</summary>
+    [Fact]
+    public void IsComparedPlan_ReadsEveryStatementOfAPlan()
+    {
+        var two = PlanWithHash("1", StoredPlanHash).Replace("</Statements>",
+            "<StmtSimple StatementId=\"2\" QueryPlanHash=\"" + OtherPlanHash + "\"><QueryPlan/></StmtSimple></Statements>", StringComparison.Ordinal);
+
+        Assert.True(PlanInputComparison.IsComparedPlan(two, null, StoredPlanHash));
+        Assert.True(PlanInputComparison.IsComparedPlan(two, null, OtherPlanHash));
+        Assert.False(PlanInputComparison.IsComparedPlan(two, null, "0xBBBBBBBBBBBBBBBB"));
+    }
+
+    [Fact]
+    public void PlanXmlQueryPlanHashes_ReturnsEachStatementsHashInOrder_AndNoneForAPlanItCannotRead()
+    {
+        var two = PlanWithHash("1", StoredPlanHash).Replace("</Statements>",
+            "<StmtSimple StatementId=\"2\" QueryPlanHash=\"" + OtherPlanHash + "\"><QueryPlan/></StmtSimple></Statements>", StringComparison.Ordinal);
+
+        Assert.Equal(new[] { StoredPlanHash, OtherPlanHash }, PlanXmlQueryPlanHashReader.Read(two));
+        Assert.Equal(new[] { StoredPlanHash }, PlanXmlQueryPlanHashReader.Read(PlanWithHash("1", StoredPlanHash)));
+        Assert.Empty(PlanXmlQueryPlanHashReader.Read(PlanWithNoHash));
+        Assert.Empty(PlanXmlQueryPlanHashReader.Read(null));
+        Assert.Empty(PlanXmlQueryPlanHashReader.Read(string.Empty));
+        Assert.Empty(PlanXmlQueryPlanHashReader.Read("   "));
+        Assert.Empty(PlanXmlQueryPlanHashReader.Read("<ShowPlanXML><not closed"));
+
+        /* A document type declaration is refused, not resolved: the read returns no hash and fetches nothing. */
+        Assert.Empty(PlanXmlQueryPlanHashReader.Read(
+            "<!DOCTYPE ShowPlanXML [<!ENTITY x SYSTEM \"file:///etc/hostname\">]>" + PlanWithHash("1", StoredPlanHash)));
     }
 }

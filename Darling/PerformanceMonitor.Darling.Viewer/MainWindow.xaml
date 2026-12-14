@@ -121,6 +121,7 @@
                                 Padding="14,6"
                                 Margin="0,0,2,0">
                             <ContentPresenter ContentSource="Header"
+                                              RecognizesAccessKey="True"
                                               HorizontalAlignment="Center"
                                               VerticalAlignment="Center"/>
                         </Border>
@@ -180,6 +181,46 @@
                             <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" RecognizesAccessKey="True"/>
                         </Border>
                         <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Bd" Property="Background" Value="{DynamicResource ViewerButtonBorderBrush}"/>
+                            </Trigger>
+                            <Trigger Property="IsEnabled" Value="False">
+                                <Setter TargetName="Bd" Property="Background" Value="{DynamicResource ViewerDisabledBgBrush}"/>
+                                <Setter Property="Foreground" Value="{DynamicResource ViewerDisabledTextBrush}"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <!-- #10149: the DarkButton frame for a switch. A CheckBox, so it still announces on or off, drawn with DarkButton's
+             own brushes, border and corner radius so every theme follows. The check glyph and the accent border show the
+             checked state, so it never rests on colour alone. -->
+        <Style x:Key="DarkToggle" TargetType="CheckBox">
+            <Setter Property="Foreground" Value="{DynamicResource ForegroundBrush}"/>
+            <Setter Property="Background" Value="{DynamicResource ViewerSelectionBrush}"/>
+            <Setter Property="BorderBrush" Value="{DynamicResource ViewerButtonBorderBrush}"/>
+            <Setter Property="BorderThickness" Value="1"/>
+            <Setter Property="HorizontalAlignment" Value="Stretch"/>
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="CheckBox">
+                        <Border x:Name="Bd" Background="{TemplateBinding Background}"
+                                BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="{TemplateBinding BorderThickness}"
+                                CornerRadius="3" Padding="{TemplateBinding Padding}">
+                            <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" VerticalAlignment="Center">
+                                <ContentPresenter VerticalAlignment="Center" RecognizesAccessKey="True"/>
+                                <TextBlock x:Name="CheckGlyph" Text="&#xE73E;" FontFamily="Segoe MDL2 Assets" FontSize="12"
+                                           VerticalAlignment="Center" Margin="8,0,0,0" Visibility="Collapsed"/>
+                            </StackPanel>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsChecked" Value="True">
+                                <Setter TargetName="CheckGlyph" Property="Visibility" Value="Visible"/>
+                                <Setter TargetName="Bd" Property="BorderBrush" Value="{DynamicResource AccentBrush}"/>
+                            </Trigger>
                             <Trigger Property="IsMouseOver" Value="True">
                                 <Setter TargetName="Bd" Property="Background" Value="{DynamicResource ViewerButtonBorderBrush}"/>
                             </Trigger>
@@ -359,8 +400,16 @@
                                 <TextBlock Text="Manage Tags" VerticalAlignment="Center"/>
                             </StackPanel>
                         </Button>
-                        <CheckBox x:Name="AdvancedWebAccessCheckBox" Content="Enable advanced web access"
-                                  Visibility="Collapsed" Margin="0,8,0,0" Click="AdvancedWebAccess_Click"/>
+                        <CheckBox x:Name="AdvancedWebAccessCheckBox" Click="AdvancedWebAccess_Click" Visibility="Collapsed"
+                                  AutomationProperties.Name="Enable advanced web access"
+                                  Style="{StaticResource DarkToggle}" Padding="8,5" Margin="0,8,0,0"
+                                  ToolTip="Lets web access groups sign people in to the web dashboard with read-only tokens limited to server tags. Switching it on or off ends every group session.">
+                            <StackPanel Orientation="Horizontal">
+                                <TextBlock Text="&#xE774;" FontFamily="Segoe MDL2 Assets" FontSize="12"
+                                           VerticalAlignment="Center" Margin="0,0,6,0"/>
+                                <TextBlock Text="Enable advanced web access" VerticalAlignment="Center"/>
+                            </StackPanel>
+                        </CheckBox>
                         <Button x:Name="WebAccessGroupsSidebarButton" Click="WebAccessGroups_Click" Visibility="Collapsed"
                                 AutomationProperties.Name="Manage web access groups"
                                 Style="{StaticResource DarkButton}" Padding="8,5" Margin="0,8,0,0"
@@ -1114,6 +1163,12 @@
                                                             <WrapPanel/>
                                                         </ItemsPanelTemplate>
                                                     </ItemsControl.ItemsPanel>
+                                                    <!-- #11229: a tag pill reads as its tag name, not as the pill's type name. -->
+                                                    <ItemsControl.ItemContainerStyle>
+                                                        <Style TargetType="ContentPresenter">
+                                                            <Setter Property="AutomationProperties.Name" Value="{Binding Name, Mode=OneTime}"/>
+                                                        </Style>
+                                                    </ItemsControl.ItemContainerStyle>
                                                     <ItemsControl.ItemTemplate>
                                                         <DataTemplate>
                                                             <Border Background="{Binding Fill}" CornerRadius="3"
@@ -1289,11 +1344,24 @@
                     <local:FleetSweepsTab x:Name="FleetSweepsContent" Margin="0,8,0,0"/>
                 </TabItem>
 
+                <!-- Store Health (#8787): the monitoring store's own tables and indexes, their empty space, autovacuum state and rewrite
+                     candidates, read only, the same figures as the web's Store health page. Self-loading (not scoped by the sidebar
+                     selection), beside Fleet Sweeps. -->
+                <TabItem x:Name="StoreHealthTabItem" Header="Store Health">
+                    <local:StoreHealthTab x:Name="StoreHealthContent" Margin="0,8,0,0"/>
+                </TabItem>
+
                 <!-- Identity Capacity (#6875): one server's identity columns above 10 percent used, how long until each runs out
                      and each database's scan state, read only, the same figures and words as the Identity Capacity panels on the
                      web Configuration tab. Self-loading (not scoped by the sidebar selection), beside Fleet Sweeps. -->
                 <TabItem x:Name="IdentityCapacityTabItem" Header="Identity Capacity">
                     <local:IdentityCapacityTab x:Name="IdentityCapacityContent" Margin="0,8,0,0"/>
+                </TabItem>
+
+                <!-- PerfCast (#10529): one server's CPU headroom projection, the same read and engine as get_headroom_projection.
+                     Self-loading with its own server picker, beside Identity Capacity. -->
+                <TabItem x:Name="PerfCastTabItem" Header="PerfCast (projection)">
+                    <local:PerfCastTab x:Name="PerfCastContent" Margin="0,8,0,0"/>
                 </TabItem>
 
                 <!-- Availability Groups (#991): fleet-wide AG topology, one card per (reporting server, AG).
@@ -1377,6 +1445,14 @@
                                                Visibility="{Binding HasAdvice, Converter={StaticResource RecoBoolToVis}}"
                                                Foreground="{DynamicResource ForegroundBrush}" Margin="0,0,0,4"/>
 
+                                    <!-- #10486: why this finding did not page, muted like Lite's line: a status about
+                                         delivery, not more advice. Collapsed for a delivered finding and for one
+                                         below the notify floor. -->
+                                    <TextBlock Text="{Binding NotPagedText}" TextWrapping="Wrap"
+                                               Visibility="{Binding ShowNotPaged, Converter={StaticResource RecoBoolToVis}}"
+                                               FontSize="11"
+                                               Foreground="{DynamicResource ForegroundMutedBrush}" Margin="0,0,0,4"/>
+
                                     <!-- Affordances (advise-only): Open in Active Queries (incidents), Copy
                                          fix (when derivable), Ask AI. -->
                                     <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,8,0,0">
@@ -1433,7 +1509,21 @@
                                 </Expander.HeaderTemplate>
                                 <ItemsControl ItemsSource="{Binding Cards}"
                                               ItemTemplate="{StaticResource RecoCardTemplate}"
-                                              Margin="0,8,0,0"/>
+                                              Margin="0,8,0,0">
+                                    <!-- #11229: a card reads as its severity and title, not as the card view model's type name. -->
+                                    <ItemsControl.ItemContainerStyle>
+                                        <Style TargetType="ContentPresenter">
+                                            <Setter Property="AutomationProperties.Name">
+                                                <Setter.Value>
+                                                    <MultiBinding StringFormat="{}{0}: {1}" Mode="OneTime">
+                                                        <Binding Path="SeverityLabel"/>
+                                                        <Binding Path="Title"/>
+                                                    </MultiBinding>
+                                                </Setter.Value>
+                                            </Setter>
+                                        </Style>
+                                    </ItemsControl.ItemContainerStyle>
+                                </ItemsControl>
                             </Expander>
                         </DataTemplate>
                     </TabItem.Resources>
@@ -1486,7 +1576,14 @@
                             <ScrollViewer x:Name="RecommendationsScroll" VerticalScrollBarVisibility="Auto"
                                           Padding="10" Visibility="Collapsed">
                                 <ItemsControl x:Name="RecommendationsSectionsList"
-                                              ItemTemplate="{StaticResource RecoSectionTemplate}"/>
+                                              ItemTemplate="{StaticResource RecoSectionTemplate}">
+                                    <!-- #11229: a section reads as its header, not as the section view model's type name. -->
+                                    <ItemsControl.ItemContainerStyle>
+                                        <Style TargetType="ContentPresenter">
+                                            <Setter Property="AutomationProperties.Name" Value="{Binding Header, Mode=OneTime}"/>
+                                        </Style>
+                                    </ItemsControl.ItemContainerStyle>
+                                </ItemsControl>
                             </ScrollViewer>
 
                             <TextBlock x:Name="RecommendationsEmptyText"
@@ -1642,17 +1739,20 @@
              the answer was previously discoverable only by tripping a refusal. Its text, colour and tooltip
              are all set from ViewerSeatIndicator in the connect flow; the XAML holds only the not-probed-yet
              state, which is what an operator sees if the window opens before OnLoaded finishes. -->
-        <Grid Grid.Row="1" Margin="0,8,0,0">
-            <Grid.ColumnDefinitions>
-                <ColumnDefinition Width="*"/>
-                <ColumnDefinition Width="Auto"/>
-                <ColumnDefinition Width="Auto"/>
-                <ColumnDefinition Width="Auto"/>
-                <ColumnDefinition Width="Auto"/>
-                <ColumnDefinition Width="Auto"/>
-            </Grid.ColumnDefinitions>
+        <!-- #10317: the parts give way to the message first, so a message that fits in half the bar shows whole on any font metrics. -->
+        <ui:StatusBarPanel Grid.Row="1" Margin="0,8,0,0">
+            <ui:StatusBarPanel.Resources>
+                <!-- A part shows its whole text as a tooltip only while the panel trims it. A tooltip the code sets is a local value and wins. -->
+                <Style x:Key="StatusBarPart" TargetType="TextBlock">
+                    <Style.Triggers>
+                        <Trigger Property="ui:StatusBarPanel.IsTrimmed" Value="True">
+                            <Setter Property="ToolTip" Value="{Binding Text, RelativeSource={RelativeSource Self}}"/>
+                        </Trigger>
+                    </Style.Triggers>
+                </Style>
+            </ui:StatusBarPanel.Resources>
             <!-- The message keeps to one line; the whole text is its tooltip, and an empty bar opens none. -->
-            <TextBlock Grid.Column="0" x:Name="StatusText" FontSize="12" Foreground="{DynamicResource ForegroundMutedBrush}" VerticalAlignment="Center" TextWrapping="NoWrap" TextTrimming="CharacterEllipsis">
+            <TextBlock x:Name="StatusText" FontSize="12" Foreground="{DynamicResource ForegroundMutedBrush}" VerticalAlignment="Center" TextWrapping="NoWrap" TextTrimming="CharacterEllipsis">
                 <TextBlock.Style>
                     <Style TargetType="TextBlock">
                         <Setter Property="ToolTip" Value="{Binding Text, RelativeSource={RelativeSource Self}}"/>
@@ -1664,11 +1764,12 @@
                     </Style>
                 </TextBlock.Style>
             </TextBlock>
-            <TextBlock Grid.Column="1" x:Name="SeatText" Text="Access: --" FontSize="12" Foreground="{DynamicResource ForegroundMutedBrush}" Margin="16,0" VerticalAlignment="Center"/>
-            <TextBlock Grid.Column="2" x:Name="CollectorHealthText" FontSize="12" Foreground="{DynamicResource ForegroundMutedBrush}" Margin="16,0" VerticalAlignment="Center"/>
-            <TextBlock Grid.Column="3" x:Name="DatabaseSizeText" Text="Database: --" FontSize="12" Foreground="{DynamicResource ForegroundMutedBrush}" Margin="16,0" VerticalAlignment="Center"/>
-            <TextBlock Grid.Column="4" x:Name="CollectionStatusText" Text="Collection: --" FontSize="12" Foreground="{DynamicResource ForegroundMutedBrush}" Margin="16,0" VerticalAlignment="Center"/>
-            <TextBlock Grid.Column="5" x:Name="ServerCountText" Text="Servers: 0" FontSize="12" Foreground="{DynamicResource ForegroundMutedBrush}" VerticalAlignment="Center"/>
-        </Grid>
+            <!-- A part that gives way ends in an ellipsis. The seat sets its own tooltip, and the collector health sets one while collectors fail. -->
+            <TextBlock x:Name="SeatText" Text="Access: --" FontSize="12" Foreground="{DynamicResource ForegroundMutedBrush}" Margin="16,0" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" Style="{StaticResource StatusBarPart}"/>
+            <TextBlock x:Name="CollectorHealthText" FontSize="12" Foreground="{DynamicResource ForegroundMutedBrush}" Margin="16,0" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" Style="{StaticResource StatusBarPart}"/>
+            <TextBlock x:Name="DatabaseSizeText" Text="Database: --" FontSize="12" Foreground="{DynamicResource ForegroundMutedBrush}" Margin="16,0" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" Style="{StaticResource StatusBarPart}"/>
+            <TextBlock x:Name="CollectionStatusText" Text="Collection: --" FontSize="12" Foreground="{DynamicResource ForegroundMutedBrush}" Margin="16,0" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" Style="{StaticResource StatusBarPart}"/>
+            <TextBlock x:Name="ServerCountText" Text="Servers: 0" FontSize="12" Foreground="{DynamicResource ForegroundMutedBrush}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" Style="{StaticResource StatusBarPart}"/>
+        </ui:StatusBarPanel>
     </Grid>
 </Window>

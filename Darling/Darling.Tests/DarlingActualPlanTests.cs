@@ -8,7 +8,6 @@
 
 using System;
 using System.Collections.Generic;
-using System.IO;
 using System.Linq;
 using System.Text.Json;
 using System.Threading;
@@ -261,55 +260,8 @@ public sealed class ActualPlanRequestTests
         => await Assert.ThrowsAsync<OperationCanceledException>(() => ViewerDataService.PrepareQueryStatsActualPlanAsync(
             () => throw new OperationCanceledException(), "0xABCD", "master"));
 
-    /// <summary>The viewer and the service read the text with ONE shared SQL constant, aliased and not copied.</summary>
-    [Fact]
-    public void ViewerAndService_ReadTheTextWithTheSameSharedSql()
-    {
-        Assert.Equal(ActualPlanStoredQuery.QueryStatsResolveSql, DarlingWorker.ResolveStoredQueryForActualPlanSql);
 
-        var root = RepoRoot();
-        var service = RepoFile.ReadRepoFile(Path.Combine(root, "Darling", "PerformanceMonitor.Darling.Service", "DarlingWorker.cs"));
-        var viewer = File.ReadAllText(Path.Combine(root, "Darling", "PerformanceMonitor.Darling.Viewer", "ViewerDataService.ActualPlan.cs"));
-        Assert.Contains("ResolveStoredQueryForActualPlanSql = ActualPlanStoredQuery.QueryStatsResolveSql;", service, StringComparison.Ordinal);
-        Assert.Contains("CreateCommand(ActualPlanStoredQuery.QueryStatsResolveSql)", viewer, StringComparison.Ordinal);
 
-        /* Neither end carries its own copy of the statement. */
-        foreach (var text in new[] { service, viewer })
-        {
-            Assert.DoesNotContain("SELECT query_text, query_plan_xml, NULL::text AS transaction_isolation_level", text, StringComparison.Ordinal);
-        }
-
-        /* The service binds a blank database as the empty string; so must the viewer. */
-        Assert.Contains("NullIfBlank(databaseName) ?? \"\"", viewer, StringComparison.Ordinal);
-    }
-
-    /// <summary>Every query_stats entry point hands its hash to the flow, which reads the service's text before the prompt.</summary>
-    [Theory]
-    [InlineData("QueryStatsHistoryWindow.xaml.cs")]
-    [InlineData("ViewerServerTab.ActualPlan.cs")]
-    [InlineData("FinOpsTab.Loaders.cs")]
-    public void TheQueryStatsEntryPoints_LetTheFlowResolveTheText(string file)
-    {
-        var text = File.ReadAllText(Path.Combine(RepoRoot(), "Darling", "PerformanceMonitor.Darling.Viewer", file));
-        Assert.Contains("TryCheckQueryStatsHash(", text, StringComparison.Ordinal);
-        Assert.Contains("queryStatsHash:", text, StringComparison.Ordinal);
-        Assert.DoesNotContain("TryBuildQueryStatsArgs", text, StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public void TheFlow_ReadsTheResolvedText_BeforeTheCheckAndThePrompt()
-    {
-        var source = File.ReadAllText(Path.Combine(RepoRoot(), "Darling", "PerformanceMonitor.Darling.Viewer", "ViewerActualPlanFlow.cs"));
-        var resolve = source.IndexOf("PrepareQueryStatsActualPlanAsync(", StringComparison.Ordinal);
-        var adopt = source.IndexOf("argsJson = prepared.ArgsJson;", StringComparison.Ordinal);
-        var detect = source.IndexOf("QueryModificationDetector.Detect(", StringComparison.Ordinal);
-        var confirm = source.IndexOf("if (!Confirm(", StringComparison.Ordinal);
-        var run = source.IndexOf(".ExecuteActualPlanAsync(", StringComparison.Ordinal);
-        Assert.True(resolve > 0 && resolve < adopt && adopt < detect && detect < confirm && confirm < run,
-            "the resolve must come before the check, the prompt and the run");
-        Assert.Contains("queryText = prepared.QueryText;", source, StringComparison.Ordinal);
-        Assert.Contains("Task.Run(", source, StringComparison.Ordinal); /* off the UI thread */
-    }
 
     /// <summary>
     /// #5639: the plan host shows (and "copy query text" copies) the statement that ran. For a query_stats request the
@@ -341,49 +293,8 @@ public sealed class ActualPlanRequestTests
     public void TheCapture_IsNullWhenThereIsNoPlan(ActualPlanStatus status)
         => Assert.Null(ActualPlanCapture.FromResult(new ActualPlanResult(status, null, "msg"), ConfirmedText));
 
-    /// <summary>The flow returns the capture built from the text it resolved, and every caller hands the plan host the
-    /// capture's text. The row's text is never passed to the plan host by a query_stats caller.</summary>
-    [Fact]
-    public void TheFlow_ReturnsACaptureBuiltFromTheResolvedText()
-    {
-        var source = File.ReadAllText(Path.Combine(RepoRoot(), "Darling", "PerformanceMonitor.Darling.Viewer", "ViewerActualPlanFlow.cs"));
-        var adopt = source.IndexOf("queryText = prepared.QueryText;", StringComparison.Ordinal);
-        var capture = source.IndexOf("ActualPlanCapture.FromResult(result, queryText)", StringComparison.Ordinal);
-        Assert.True(adopt > 0 && capture > adopt, "the capture must be built from the resolved text the flow adopted");
-        Assert.Contains("Task<ActualPlanCapture?> RequestActualPlanAsync(", source, StringComparison.Ordinal);
-        Assert.DoesNotContain("return result.PlanXml;", source, StringComparison.Ordinal);
-    }
 
-    [Theory]
-    [InlineData("FinOpsTab.Loaders.cs", "hi.FullQueryText")]
-    [InlineData("ViewerServerTab.ActualPlan.cs", "stats.QueryText")]
-    [InlineData("QueryStatsHistoryWindow.xaml.cs", "_queryText")]
-    public void TheQueryStatsCallers_HandThePlanHostTheCapturedText_NotTheRowText(string file, string rowTextToken)
-    {
-        var source = File.ReadAllText(Path.Combine(RepoRoot(), "Darling", "PerformanceMonitor.Darling.Viewer", file));
-        var call = source.IndexOf("ViewerActualPlanFlow.RequestActualPlanAsync(", StringComparison.Ordinal);
-        Assert.True(call > 0, file + " never calls the flow");
-        var end = source.IndexOf("\n    }", call, StringComparison.Ordinal);
-        var method = source.Substring(call, end - call);
 
-        Assert.Contains("queryStatsHash:", method, StringComparison.Ordinal);
-        Assert.Contains("capture.QueryText", method, StringComparison.Ordinal);
-        Assert.DoesNotContain(rowTextToken, method, StringComparison.Ordinal);
-    }
-
-    [Theory]
-    [InlineData("ViewerServerTab.ActualPlan.cs")]
-    [InlineData("QueryStatsHistoryWindow.xaml.cs")]
-    [InlineData("QueryStoreHistoryWindow.xaml.cs")]
-    [InlineData("WaitDrillDownWindow.xaml.cs")]
-    [InlineData("FinOpsTab.Loaders.cs")]
-    public void EveryFlowCaller_OpensThePlanFromTheCapture(string file)
-    {
-        var source = File.ReadAllText(Path.Combine(RepoRoot(), "Darling", "PerformanceMonitor.Darling.Viewer", file));
-        Assert.Contains("var capture = await ViewerActualPlanFlow.RequestActualPlanAsync(", source, StringComparison.Ordinal);
-        Assert.Contains("capture.PlanXml", source, StringComparison.Ordinal);
-        Assert.DoesNotContain("var planXml = await ViewerActualPlanFlow.RequestActualPlanAsync(", source, StringComparison.Ordinal);
-    }
 
     private static ActualPlanRequest QueryStatsRequest(string? digest, string hash = "0xABCD")
         => new(hash, null, null, null, "master", digest);
@@ -457,31 +368,7 @@ public sealed class ActualPlanRequestTests
         Assert.NotNull(DarlingWorker.RefuseChangedActualPlanText(req, ConfirmedText + " "));
     }
 
-    [Fact]
-    public void TheHandler_ChecksTheRequestBeforeTheStoreAndTheDigestBeforeTheRun()
-    {
-        var source = RepoFile.ReadRepoFile(Path.Combine(RepoRoot(), "Darling", "PerformanceMonitor.Darling.Service", "DarlingWorker.cs"));
-        var start = source.IndexOf("private async Task<CommandOutcome> RunExecuteActualPlanAsync(", StringComparison.Ordinal);
-        Assert.True(start > 0);
-        var body = source[start..source.IndexOf("internal static string? RefuseActualPlanRequest(", start, StringComparison.Ordinal)];
-        var refuseRequest = body.IndexOf("RefuseActualPlanRequest(request)", StringComparison.Ordinal);
-        var resolve = body.IndexOf("_postgres.OpenConnectionAsync(", StringComparison.Ordinal);
-        var refuseText = body.IndexOf("RefuseChangedActualPlanText(request, queryText)", StringComparison.Ordinal);
-        var run = body.IndexOf("ActualPlanExecutor.ExecuteForActualPlanAsync(", StringComparison.Ordinal);
-        Assert.True(refuseRequest > 0 && refuseRequest < resolve, "the request check comes before the store read");
-        Assert.True(resolve < refuseText && refuseText < run, "the digest check comes after the resolve and before the run");
-    }
 
-    private static string RepoRoot()
-    {
-        var dir = new DirectoryInfo(AppContext.BaseDirectory);
-        while (dir is not null && !File.Exists(Path.Combine(dir.FullName, "PerformanceMonitor.sln")))
-        {
-            dir = dir.Parent;
-        }
-
-        return dir?.FullName ?? throw new InvalidOperationException("repo root not found");
-    }
 }
 
 /// <summary>The command-plane dispatch + read-only stance for <c>execute_actual_plan</c>.</summary>

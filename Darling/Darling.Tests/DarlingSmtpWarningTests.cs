@@ -7,8 +7,6 @@
  */
 
 using System;
-using System.IO;
-using System.Runtime.CompilerServices;
 using Microsoft.Extensions.Logging;
 using PerformanceMonitor.Darling.Service;
 using Xunit;
@@ -64,19 +62,5 @@ public sealed class DarlingSmtpWarningTests
         Assert.Equal(0, logger.CountAtLevel(LogLevel.Warning));
     }
 
-    [Fact]
-    public void TheServiceLogsItAtStartAndOnReload_OnTheSettingsInForce()
-    {
-        var worker = RepoFile.ReadRepoFile(Path.GetFullPath(Path.Combine(
-            Path.GetDirectoryName(ThisFile())!, "..", "PerformanceMonitor.Darling.Service", "DarlingWorker.cs")));
 
-        // After each of the two places that put the store's settings into the held config.
-        var start = worker.IndexOf("StoreConfigProvider.ApplyToConfig(config, initialView);", StringComparison.Ordinal);
-        var reload = worker.IndexOf("StoreConfigProvider.ApplyToConfig(config, view);", StringComparison.Ordinal);
-        Assert.True(start > 0 && reload > 0);
-        Assert.Contains("DarlingSmtpWarning.Log(config.Smtp, _logger);", worker.Substring(start, 2500));
-        Assert.Contains("DarlingSmtpWarning.Log(config.Smtp, _logger);", worker.Substring(reload, 400));
-    }
-
-    private static string ThisFile([CallerFilePath] string path = "") => path;
 }

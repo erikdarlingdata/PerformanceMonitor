@@ -41,8 +41,20 @@ namespace PerformanceMonitor.Darling.Analysis;
 /// changes shape silently); until it has run, the cost ceiling is one server's day of
 /// <c>query_store_stats</c> hashed on (database, query, plan, collection_time), once per tool call, only
 /// when the result carries force-plan targets.
-/// <c>plan_correction</c> is small (one row per open recommendation per capture) and
-/// <c>idx_plan_correction_time</c> covers the server/time bound.</para>
+/// <c>plan_correction</c> is not small on a large store: it holds one row per open recommendation per capture, which is millions of rows
+/// in the uncompressed day or two. The recommendation half reads it through <c>idx_plan_correction_server_db_query_time</c> (V280, <c>server_id,
+/// database_name, query_id, collection_time DESC</c> where <c>recommendation_name IS NOT NULL</c>), so it seeks each target query's rows
+/// newest first and never reads the server's whole day. The enablement half's per-database probe reads <c>idx_plan_correction_time</c>.</para>
+///
+/// <para><b>The enablement half stops at one row per target database (#8570).</b> It used to number every
+/// <c>plan_correction</c> row of the server's whole lookback by database and keep the first, which hashed and
+/// sorted a day of captures to return one row per database, and then joined only the target databases. Now a
+/// LATERAL probe per distinct target database walks <c>idx_plan_correction_time</c> newest first through the last
+/// hour of the lookback and stops at that database's first row. A database with no row in that hour (a slow
+/// collector schedule, or none at all) goes to ONE numbered pass over the lookback for just those databases, which
+/// is the old cost and not N walks of the whole window, and which does not run when every database was found.
+/// MATERIALIZED so the join to the targets reads the two branches once, not once per target row. The
+/// answer is the same as before. The recommendation half had no index that led on (server, database, query) until V280, and read the server's lookback.</para>
 ///
 /// <para><b>The VALUES rows carry casts.</b> Postgres types a <c>VALUES</c> column from its first row and
 /// an untyped parameter there is <c>unknown</c>, so every row spells <c>$n::text, $n::bigint, $n::bigint</c>;
@@ -117,7 +129,32 @@ apc_latest AS (
       AND p.collection_time > $2
     WHERE p.recommendation_name IS NOT NULL
 ),
-enablement AS (
+enablement_recent AS (
+    SELECT
+        td.database_name,
+        er.force_last_good_plan_actual_state,
+        er.collection_time
+    FROM (SELECT DISTINCT database_name FROM targets) AS td
+    CROSS JOIN LATERAL (
+        SELECT
+            e.force_last_good_plan_actual_state,
+            e.collection_time
+        FROM plan_correction AS e
+        WHERE e.server_id = $1
+        AND   e.database_name = td.database_name
+        AND   e.collection_time > $2 + INTERVAL '23 hours'
+        ORDER BY e.collection_time DESC
+        LIMIT 1
+    ) AS er
+),
+enablement_missing AS (
+    SELECT database_name FROM targets
+    EXCEPT
+    SELECT database_name FROM enablement_recent
+),
+enablement AS MATERIALIZED (
+    SELECT database_name, force_last_good_plan_actual_state, collection_time FROM enablement_recent
+    UNION ALL
     SELECT
         el.database_name,
         el.force_last_good_plan_actual_state,
@@ -131,6 +168,7 @@ enablement AS (
         FROM plan_correction AS e
         WHERE e.server_id = $1
         AND   e.collection_time > $2
+        AND   e.database_name IN (SELECT database_name FROM enablement_missing)
     ) AS el
     WHERE el.rn = 1
 )
@@ -212,6 +250,15 @@ ORDER BY t.database_name, t.query_id, t.plan_id";
         ILogger? logger = null,
         CancellationToken cancellationToken = default)
     {
+        var (states, reason, _) = await TryReadWithFailureAsync(postgres, serverId, findings, commandTimeoutSeconds, nowUtc, logger, cancellationToken);
+        return (states, reason);
+    }
+
+    /// <summary><see cref="TryReadAsync"/> and the exception a failed read ended with (null when it did not fail), so a caller can tell why it failed.</summary>
+    private static async Task<(IReadOnlyDictionary<ForcePlanTargetKey, ForcePlanTargetState>? States, string? UnavailableReason, Exception? Failure)> TryReadWithFailureAsync(
+        NpgsqlDataSource postgres, int serverId, IEnumerable<AnalysisFinding> findings, int commandTimeoutSeconds,
+        DateTime? nowUtc, ILogger? logger, CancellationToken cancellationToken)
+    {
         var targets = new List<ForcePlanTarget>();
         foreach (var finding in findings)
         {
@@ -220,11 +267,11 @@ ORDER BY t.database_name, t.query_id, t.plan_id";
         }
 
         if (targets.Count == 0)
-            return (new Dictionary<ForcePlanTargetKey, ForcePlanTargetState>(ForcePlanTargetKey.Comparer), null);
+            return (new Dictionary<ForcePlanTargetKey, ForcePlanTargetState>(ForcePlanTargetKey.Comparer), null, null);
 
         try
         {
-            return (await ReadAsync(postgres, serverId, targets, nowUtc ?? DateTime.UtcNow, commandTimeoutSeconds, cancellationToken), null);
+            return (await ReadAsync(postgres, serverId, targets, nowUtc ?? DateTime.UtcNow, commandTimeoutSeconds, cancellationToken), null, null);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
@@ -239,9 +286,49 @@ ORDER BY t.database_name, t.query_id, t.plan_id";
                only the type and (for a Postgres fault) the SQLSTATE. */
             logger?.LogWarning(ex, "The forcing and automatic-plan-correction state read failed for server {ServerId}.", serverId);
 
-            return (null, $"the forcing and automatic-plan-correction state read failed ({CollectionFailure.Describe(ex, CollectionFailureOutcome.Error)}); eligible reflects only the finding's own evidence. Check get_plan_corrections and sys.query_store_plan before forcing.");
+            return (null, $"the forcing and automatic-plan-correction state read failed ({CollectionFailure.Describe(ex, CollectionFailureOutcome.Error)}); eligible reflects only the finding's own evidence. Check get_plan_corrections and sys.query_store_plan before forcing.", ex);
         }
     }
+
+    /// <summary>
+    /// What <see cref="TryReadByAsync"/> says when the pass's last instant ended its read. Worded like the failed read's
+    /// reason, so each target's <c>state_note</c> reads the same way for both.
+    /// </summary>
+    public const string LeftOutForTimeReason =
+        "the forcing and automatic-plan-correction state read was left out for time (this call's last instant ended it); eligible reflects only the finding's own evidence";
+
+    /// <summary>
+    /// #10446: <see cref="TryReadAsync"/> for an on-demand pass's reply, which runs after the drill-downs and so ends at the
+    /// pass's last instant (<paramref name="passEnd"/>). The third element is true when that instant ended the read: the
+    /// states are then null and the reason is <see cref="LeftOutForTimeReason"/>, and the caller names the read in the
+    /// reply's <c>reads_left_out</c>. A read that failed for another reason keeps <see cref="TryReadAsync"/>'s answer.
+    /// </summary>
+    public static async Task<(IReadOnlyDictionary<ForcePlanTargetKey, ForcePlanTargetState>? States, string? UnavailableReason, bool LeftOutForTime)> TryReadByAsync(
+        NpgsqlDataSource postgres, int serverId, IEnumerable<AnalysisFinding> findings, int commandTimeoutSeconds,
+        CancellationToken passEnd, ILogger? logger = null)
+    {
+        try
+        {
+            var (states, reason, failure) = await TryReadWithFailureAsync(postgres, serverId, findings, commandTimeoutSeconds, null, logger, passEnd);
+            /* A read is left out for time only when the instant ended it. One that failed for its own reason just before the
+               instant fired keeps its failed reason, so the reply does not say time ended a read that a fault ended. */
+            return states is null && passEnd.IsCancellationRequested && IsCancellation(failure)
+                ? (null, LeftOutForTimeReason, true)
+                : (states, reason, false);
+        }
+        catch (OperationCanceledException) when (passEnd.IsCancellationRequested)
+        {
+            return (null, LeftOutForTimeReason, true);
+        }
+    }
+
+    /// <summary>
+    /// Whether a failed read's exception is the token's own <see cref="OperationCanceledException"/>. Npgsql reports a statement it
+    /// cancels for a token as that exception, with the server's 57014 inside it. A bare 57014 (a server statement_timeout, or a
+    /// pg_cancel_backend from another session) is a fault of its own, so the read keeps its failed reason (#10446 review).
+    /// </summary>
+    private static bool IsCancellation(Exception? failure) =>
+        failure is OperationCanceledException;
 
     /// <summary>Runs the statement. Distinct targets only (a finding can carry one key twice across
     /// replicas, #1882).</summary>

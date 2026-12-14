@@ -212,11 +212,11 @@ public sealed class TopTextLookupFillTests
     public void TheCallersRunTheStatementsThroughTopFill()
     {
         var reader = System.IO.File.ReadAllText(FindSource("PerformanceMonitor.Darling.Service/Mcp/DarlingDataReader.cs"));
-        /* #5815: the Query Store raw and table reads run once at TopFill.FinalCandidates instead of through the rounds. */
+        /* #5815: the Query Store raw and table reads run once at TopFill.FinalCandidates instead of through the rounds.
+           TopFillEmptyRoundLiveTests runs the raw read only, so the interval-table call site is held here. */
         Assert.Equal(2, Regex.Matches(reader, @"TopFill\.FinalCandidates\(top\)").Count);
-        Assert.Equal(2, Regex.Matches(reader, @"TopFill\.RunAsync\(top,").Count);   /* raw and hourly Top Queries */
         var viewer = System.IO.File.ReadAllText(FindSource("PerformanceMonitor.Darling.Viewer/ViewerDataService.QueryStats.cs"));
-        Assert.Single(Regex.Matches(viewer, @"TopFill\.RunAsync\(top,"));
+        Assert.Equal(2, Regex.Matches(viewer, @"TopFill\.RunAsync\(top,").Count);   /* raw and hourly Top Queries (#9164) */
         var viewerQs = System.IO.File.ReadAllText(FindSource("PerformanceMonitor.Darling.Viewer/ViewerDataService.QueryStore.cs"));
         Assert.Empty(Regex.Matches(viewerQs, @"TopFill\.RunAsync\(top,"));
         Assert.Equal(2, Regex.Matches(viewerQs, @"TopFill\.FinalCandidates\(top\)").Count);   /* #5815: raw and interval table, one run each */

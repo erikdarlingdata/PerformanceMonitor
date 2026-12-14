@@ -60,16 +60,18 @@ public sealed class DarlingMcpMemoryGrantTools
     /// <c>hints</c>, because an empty answer over a window the store does not reach back to is not a true negative.
     /// </summary>
     private static async Task<string> UnavailableAsync(
-        NpgsqlDataSource postgres, int serverId, string serverName, string displayName, DateTime start, DateTime end, CancellationToken cancellationToken)
+        NpgsqlDataSource postgres, int serverId, string serverName, string displayName, DateTime start, DateTime end, string? gated, CancellationToken cancellationToken)
     {
-        var notCollected = await DarlingEngineCapability.NotCollectedStatusAsync(postgres, serverId, displayName, "memory_grant_stats", cancellationToken);
-        if (notCollected is not null) return notCollected;
+        /* #10204: the caller passes the engine gate first and, after it, the collector's named precondition (a precondition question is asked inside the
+           tool method, capability first), so a permanent engine gap still outranks a fixable setup step. */
+        if (gated is not null) return gated;
 
         var notice = await NoticeAsync(postgres, serverName, start, end, emptyAnswer: true, cancellationToken);
         return DarlingMcpWindowNotice.FinishEmpty(McpHelpers.Status("unavailable", "No memory grant data available.", notice.AsHints()), notice);
     }
 
     [ReadsLatestSnapshot(LatestSnapshotShape.Windowed)]
+    [DarlingToolAccess(ToolAccess.Read)]
     [McpServerTool(Name = "get_resource_semaphore"), Description("Resource semaphore stats: granted/available memory vs target/max-target ceiling, waiters, timeout/forced pressure, window ends at as_of. TWO READS, per semaphore+pool: grants[] is the NEWEST snapshot (moment: captured_at/age_seconds); window[] aggregates EVERY snapshot (peak waiters+when, peak/min memory, summed timeout/forced deltas). Read window[] for 'was there pressure', grants[] for 'is there pressure now'. No rows: unavailable (not_collected first). sample_interval_seconds/interval_known null/false on a restart-marker or pre-column row; its zero deltas aren't 'no timeouts'. <<GUIDE>> Gets resource semaphore statistics showing granted vs available workspace memory against the target/max-target ceiling, waiter counts, and timeout/forced grant pressure indicators. High waiter counts or rising timeout/forced deltas indicate memory grant pressure affecting query performance. TWO READS UNDER ONE WINDOW: grants[] is the NEWEST snapshot in the window (one row per resource semaphore and pool), stamped once as captured_at with age_seconds against the window's end - it is a moment, not the window. window[] aggregates EVERY snapshot in the window per (resource_semaphore_id, pool_id): peak_waiter_count and peak_waiters_at (the most sessions ever seen waiting for a grant and when), peak_granted_memory_mb and peak_granted_at (the largest granted memory and when - not the time of peak waiters), min_available_memory_mb, and timeout_errors_in_window / forced_grants_in_window (the SUM of the per-interval deltas across the window). Each grants[] row also carries sample_interval_seconds, the measured seconds its two deltas accrued over; it is null with interval_known false when the row is a restart marker (no delta was knowable, so the zero deltas beside it are not 'no timeouts') or predates the column. interval_seconds is the interval these deltas cover, null when it can't be known - the same name the latch and spinlock tools use; sample_interval_seconds carries the same value and is kept for existing readers. " + McpToolGuideTopics.MemoryGrantWindowReadOrder)]
     public static async Task<string> GetResourceSemaphore(
         NpgsqlDataSource postgres,
@@ -91,7 +93,11 @@ public sealed class DarlingMcpMemoryGrantTools
             var rows = await DarlingMemoryGrantReader.GetResourceSemaphoreLatestAsync(
                 postgres, resolved.ServerId, windowStart, now, cancellationToken);
             if (rows.Count == 0)
-                return await UnavailableAsync(postgres, resolved.ServerId, resolved.ServerName, resolved.DisplayName, windowStart, now, cancellationToken);
+                return await UnavailableAsync(
+                    postgres, resolved.ServerId, resolved.ServerName, resolved.DisplayName, windowStart, now,
+                    await DarlingEngineCapability.NotCollectedStatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "memory_grant_stats", cancellationToken)
+                        ?? await DarlingRuntimePrecondition.StatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "memory_grant_stats", cancellationToken),
+                        cancellationToken);
 
             /* Same window bounds as the latest read, so the window's last_snapshot_at IS captured_at and the
                two halves describe one span of the same rows (#3541 A10). */
@@ -100,7 +106,7 @@ public sealed class DarlingMcpMemoryGrantTools
 
             var grants = rows.Select(r => new
             {
-                collection_time = r.CollectionTime.ToString("o"),
+                collection_time = McpHelpers.FormatUtcInstant(r.CollectionTime),
                 resource_semaphore_id = r.ResourceSemaphoreId,
                 pool_id = r.PoolId,
                 target_memory_mb = r.TargetMemoryMb,
@@ -136,11 +142,11 @@ public sealed class DarlingMcpMemoryGrantTools
                 effective_start = notice.EffectiveStart,
                 window_truncated = notice.WindowTruncated,
                 truncation_note = notice.TruncationNote,
-                window_start = windowStart.ToString("o"),
-                window_end = now.ToString("o"),
+                window_start = McpHelpers.FormatUtcInstant(windowStart),
+                window_end = McpHelpers.FormatUtcInstant(now),
                 /* Every grants[] row shares this stamp by construction (the read is WHERE collection_time =
                    MAX(...) in the window); it is published once, as the snapshot's own clock. */
-                captured_at = rows[0].CollectionTime.ToString("o"),
+                captured_at = McpHelpers.FormatUtcInstant(rows[0].CollectionTime),
                 age_seconds = LatestSnapshotStamp.AgeSeconds(rows[0].CollectionTime, now),
                 grants,
                 window = window.Select(WindowShape),
@@ -154,6 +160,7 @@ public sealed class DarlingMcpMemoryGrantTools
     }
 
     [ReadsLatestSnapshot(LatestSnapshotShape.Windowed)]
+    [DarlingToolAccess(ToolAccess.Read)]
     [McpServerTool(Name = "get_memory_grants"), Description("Gets resource semaphore stats: granted vs available workspace memory per resource pool, waiters, timeout/forced grant deltas, over a window ending at as_of (default 1h). TWO READS: grants[] is the NEWEST snapshot in the window (a moment: captured_at/age_seconds), one row per pool; window[] aggregates EVERY snapshot in it, per pool (peak waiters+when, peak/min memory, summed timeout/forced deltas). Read window[] for 'was there pressure', grants[] for 'is there pressure now'. No rows: unavailable (or not_collected first). <<GUIDE>> Gets resource semaphore statistics showing granted vs available workspace memory per resource pool, waiter counts, and timeout/forced grant deltas. High waiter counts or rising timeout deltas indicate memory grant pressure affecting query performance. TWO READS UNDER ONE WINDOW: grants[] is the NEWEST snapshot in the window (one row per pool, summed across its semaphores), stamped once as captured_at with age_seconds against the window's end - it is a moment, not the window. window[] aggregates EVERY snapshot in the window per pool: peak_waiter_count and peak_waiters_at (the most sessions ever seen waiting on the pool at one instant and when), peak_granted_memory_mb and peak_granted_at (the largest granted memory and when - not the time of peak waiters), min_available_memory_mb, and timeout_errors_in_window / forced_grants_in_window (the SUM of the per-interval deltas across the window). CHART=TRUE instead answers the whole window as a series: one point per bucket per pool (bucket_minutes picks the width, only with chart=true), each with granted/available/used/target MB, grantees, waiters and the timeout/forced-grant deltas summed in the bucket, and no grants[]/window[]. " + McpHelpers.UtcStampsDescription + McpToolGuideTopics.MemoryGrantWindowReadOrder)]
     public static Task<string> GetMemoryGrants(
         NpgsqlDataSource postgres,
@@ -201,7 +208,11 @@ public sealed class DarlingMcpMemoryGrantTools
                 /* A window with no collected snapshot is no data, never a line of zeros; a collected snapshot with no grants is a
                    point of zeros (the viewer's own reading). */
                 if (points.Count == 0)
-                    return await UnavailableAsync(postgres, resolved.ServerId, resolved.ServerName, resolved.DisplayName, windowStart, now, cancellationToken);
+                    return await UnavailableAsync(
+                        postgres, resolved.ServerId, resolved.ServerName, resolved.DisplayName, windowStart, now,
+                        await DarlingEngineCapability.NotCollectedStatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "memory_grant_stats", cancellationToken)
+                        ?? await DarlingRuntimePrecondition.StatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "memory_grant_stats", cancellationToken),
+                        cancellationToken);
 
                 notice = await NoticeAsync(postgres, resolved.ServerName, windowStart, now, emptyAnswer: false, cancellationToken);
 
@@ -212,13 +223,13 @@ public sealed class DarlingMcpMemoryGrantTools
                     effective_start = notice.EffectiveStart,
                     window_truncated = notice.WindowTruncated,
                     truncation_note = notice.TruncationNote,
-                    window_start = windowStart.ToString("o"),
-                    window_end = now.ToString("o"),
+                    window_start = McpHelpers.FormatUtcInstant(windowStart),
+                    window_end = McpHelpers.FormatUtcInstant(now),
                     bucket_minutes = bucketMinutes,
                     aggregate_note = ChartNote,
                     entries = points.Select(p => new
                     {
-                        collection_time = p.CollectionTime.ToString("o"),
+                        collection_time = McpHelpers.FormatUtcInstant(p.CollectionTime),
                         pool_id = p.PoolId,
                         available_memory_mb = Math.Round(p.AvailableMemoryMb, 2),
                         granted_memory_mb = Math.Round(p.GrantedMemoryMb, 2),
@@ -237,14 +248,18 @@ public sealed class DarlingMcpMemoryGrantTools
             var rows = await DarlingMemoryGrantReader.GetMemoryGrantsLatestAsync(
                 postgres, resolved.ServerId, windowStart, now, cancellationToken);
             if (rows.Count == 0)
-                return await UnavailableAsync(postgres, resolved.ServerId, resolved.ServerName, resolved.DisplayName, windowStart, now, cancellationToken);
+                return await UnavailableAsync(
+                    postgres, resolved.ServerId, resolved.ServerName, resolved.DisplayName, windowStart, now,
+                    await DarlingEngineCapability.NotCollectedStatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "memory_grant_stats", cancellationToken)
+                        ?? await DarlingRuntimePrecondition.StatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "memory_grant_stats", cancellationToken),
+                        cancellationToken);
 
             var window = await DarlingMemoryGrantReader.GetMemoryGrantsWindowAsync(
                 postgres, resolved.ServerId, windowStart, now, cancellationToken);
 
             var grants = rows.Select(r => new
             {
-                collection_time = r.CollectionTime.ToString("o"),
+                collection_time = McpHelpers.FormatUtcInstant(r.CollectionTime),
                 pool_id = r.PoolId,
                 available_memory_mb = Math.Round(r.AvailableMemoryMb, 2),
                 granted_memory_mb = Math.Round(r.GrantedMemoryMb, 2),
@@ -263,9 +278,9 @@ public sealed class DarlingMcpMemoryGrantTools
                 effective_start = notice.EffectiveStart,
                 window_truncated = notice.WindowTruncated,
                 truncation_note = notice.TruncationNote,
-                window_start = windowStart.ToString("o"),
-                window_end = now.ToString("o"),
-                captured_at = rows[0].CollectionTime.ToString("o"),
+                window_start = McpHelpers.FormatUtcInstant(windowStart),
+                window_end = McpHelpers.FormatUtcInstant(now),
+                captured_at = McpHelpers.FormatUtcInstant(rows[0].CollectionTime),
                 age_seconds = LatestSnapshotStamp.AgeSeconds(rows[0].CollectionTime, now),
                 grants,
                 window = window.Select(WindowShape),
@@ -301,18 +316,19 @@ public sealed class DarlingMcpMemoryGrantTools
         resource_semaphore_id = w.ResourceSemaphoreId,
         pool_id = w.PoolId,
         snapshots_in_window = w.SnapshotsInWindow,
-        first_snapshot_at = w.FirstSnapshotAt.ToString("o"),
-        last_snapshot_at = w.LastSnapshotAt.ToString("o"),
+        first_snapshot_at = McpHelpers.FormatUtcInstant(w.FirstSnapshotAt),
+        last_snapshot_at = McpHelpers.FormatUtcInstant(w.LastSnapshotAt),
         peak_waiter_count = w.PeakWaiterCount,
-        peak_waiters_at = w.PeakWaiterCount > 0 ? w.PeakWaitersAt.ToString("o") : null,
+        peak_waiters_at = w.PeakWaiterCount > 0 ? McpHelpers.FormatUtcInstant(w.PeakWaitersAt) : null,
         peak_granted_memory_mb = Math.Round(w.PeakGrantedMemoryMb, 2),
-        peak_granted_at = w.PeakGrantedMemoryMb > 0 ? w.PeakGrantedAt.ToString("o") : null,
+        peak_granted_at = w.PeakGrantedMemoryMb > 0 ? McpHelpers.FormatUtcInstant(w.PeakGrantedAt) : null,
         min_available_memory_mb = Math.Round(w.MinAvailableMemoryMb, 2),
         timeout_errors_in_window = w.TimeoutErrorsInWindow,
         forced_grants_in_window = w.ForcedGrantsInWindow
     };
 
-    [McpServerTool(Name = "get_memory_pressure_events"), Description("Gets memory pressure events (memory_notification: RESOURCE_MEMPHYSICAL_LOW/_HIGH, RESOURCE_MEMVIRTUAL_LOW, RESOURCE_MEM_STEADY) from RING_BUFFER_RESOURCE_MONITOR, over a sample_time window ending at as_of (default 24h), oldest first. Newest 200 (limit); summary counts the window; read truncated. memory_indicators_process/_system: 0-1 normal, 2 medium (Resource Monitor trims caches, cuts grants), 3+ severe (aggressive eviction); process is this instance, system is the whole box. Empty: none in the window. not_collected: Azure SQL DB (no ring buffer) or a non-SQL Server target.\n<<GUIDE>> Gets memory pressure notifications from the RING_BUFFER_RESOURCE_MONITOR ring buffer (same source as sp_pressuredetector). Returns RESOURCE_MEMPHYSICAL_LOW, RESOURCE_MEMVIRTUAL_LOW, RESOURCE_MEMPHYSICAL_HIGH, and RESOURCE_MEM_STEADY notifications with indicator values.\n\nIndicator scale (applies to both memory_indicators_process and memory_indicators_system):\n  0-1 = normal, no pressure\n  2   = medium pressure (SQL Server's Resource Monitor starts trimming caches and reducing grants)\n  3+  = severe pressure (aggressive buffer pool / plan cache eviction)\n\nmemory_indicators_process = SQL Server process itself is under memory pressure (workload-induced).\nmemory_indicators_system  = Windows is signaling low memory system-wide (could be other tenants on the box).\n\nNot available on Azure SQL DB (ring buffer not exposed)." + McpHelpers.UtcStampsDescription)]
+    [DarlingToolAccess(ToolAccess.Read)]
+    [McpServerTool(Name = "get_memory_pressure_events"), Description("Gets memory pressure events (memory_notification: RESOURCE_MEMPHYSICAL_LOW/_HIGH, RESOURCE_MEMVIRTUAL_LOW, RESOURCE_MEM_STEADY) from RING_BUFFER_RESOURCE_MONITOR, over a sample_time window ending at as_of (default 24h), oldest first. Newest 200 (limit); summary counts the window; read truncated. memory_indicators_process/_system: 0-1 normal, 2 medium (Resource Monitor trims caches, cuts grants), 3+ severe (aggressive eviction); process is this instance, system is the whole box. Empty: none in the window. not_collected: Azure SQL DB (no ring buffer) or a non-SQL Server target.\n<<GUIDE>> A reply past the 32 KB budget drops the oldest events and says so (budget_truncated, budget_note). Gets memory pressure notifications from the RING_BUFFER_RESOURCE_MONITOR ring buffer (same source as sp_pressuredetector). Returns RESOURCE_MEMPHYSICAL_LOW, RESOURCE_MEMVIRTUAL_LOW, RESOURCE_MEMPHYSICAL_HIGH, and RESOURCE_MEM_STEADY notifications with indicator values.\n\nIndicator scale (applies to both memory_indicators_process and memory_indicators_system):\n  0-1 = normal, no pressure\n  2   = medium pressure (SQL Server's Resource Monitor starts trimming caches and reducing grants)\n  3+  = severe pressure (aggressive buffer pool / plan cache eviction)\n\nmemory_indicators_process = SQL Server process itself is under memory pressure (workload-induced).\nmemory_indicators_system  = Windows is signaling low memory system-wide (could be other tenants on the box).\n\nNot available on Azure SQL DB (ring buffer not exposed). Process pressure: check get_memory_grants and get_memory_clerks. System pressure with process normal: check get_server_properties (likely another process on the box, not SQL Server)." + McpHelpers.UtcStampsDescription)]
     public static Task<string> GetMemoryPressureEvents(
         NpgsqlDataSource postgres,
         [Description("Server name or display name.")] string? server_name = null,
@@ -325,7 +341,7 @@ public sealed class DarlingMcpMemoryGrantTools
         var limitError = McpHelpers.ValidateTop(limit);
         return limitError != null
             ? Task.FromResult(limitError)
-            : GetMemoryPressureEventsCore(postgres, server_name, hours_back, limit, as_of, logger, cancellationToken);
+            : GetMemoryPressureEventsCore(postgres, server_name, hours_back, limit, as_of, logger, McpResponseBudget.DefaultBytes, cancellationToken);
     }
 
     /// <summary>The default page of get_memory_pressure_events (#7516): a server under pressure writes thousands of samples a day.</summary>
@@ -337,10 +353,12 @@ public sealed class DarlingMcpMemoryGrantTools
     /// </summary>
     internal static Task<string> GetMemoryPressureEventsUncapped(
         NpgsqlDataSource postgres, string? server_name, int hours_back, string? as_of, ILogger? logger, CancellationToken cancellationToken) =>
-        GetMemoryPressureEventsCore(postgres, server_name, hours_back, null, as_of, logger, cancellationToken);
+        GetMemoryPressureEventsCore(postgres, server_name, hours_back, null, as_of, logger, responseByteBudget: null, cancellationToken);
 
+    /* #11243: responseByteBudget is the MCP tool's reply budget. The web mirror passes null and keeps every event its chart counts. */
     private static async Task<string> GetMemoryPressureEventsCore(
-        NpgsqlDataSource postgres, string? server_name, int hours_back, int? limit, string? as_of, ILogger? logger, CancellationToken cancellationToken)
+        NpgsqlDataSource postgres, string? server_name, int hours_back, int? limit, string? as_of, ILogger? logger, int? responseByteBudget,
+        CancellationToken cancellationToken)
     {
         var (resolved, error) = await DarlingServerResolver.ResolveOrErrorAsync(postgres, server_name, cancellationToken);
         if (error != null) return error;
@@ -369,6 +387,12 @@ public sealed class DarlingMcpMemoryGrantTools
                 {
                     return notCollected;
                 }
+
+                /* #10204: the collector's newest run recorded a named precondition: say what to fix instead of an empty or unavailable answer. */
+                if (await DarlingRuntimePrecondition.StatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "memory_pressure_events", cancellationToken) is { } precondition)
+                {
+                    return precondition;
+                }
             }
 
             var notice = await DarlingMcpWindowNotice.ReadAsync(
@@ -381,6 +405,9 @@ public sealed class DarlingMcpMemoryGrantTools
                     postgres, resolved.ServerId, resolved.DisplayName, now,
                     McpHelpers.Status("empty", "No memory pressure events found in the requested time range.", notice.AsHints()), cancellationToken, windowStart);
 
+            string? rowCapNote = page.Truncated
+                ? $"Showing the newest {page.ShownEvents} of {page.TotalEvents} events in the window (limit {limit}); the older {Math.Max(0, page.TotalEvents - page.ShownEvents)} are left out. Raise limit (max {McpHelpers.MaxTop}) or narrow the window with hours_back and as_of to see them. summary counts the whole window."
+                : null;
             var payload = new
             {
                 server = resolved.DisplayName,
@@ -392,13 +419,14 @@ public sealed class DarlingMcpMemoryGrantTools
                    page's count; total_events is the window's. */
                 limit,
                 truncated = page.Truncated,
-                events_returned = rows.Count,
+                events_returned = page.ShownEvents,
+                /* #9337: the page's raw rows. events_returned counts events (a notification and one second), the unit total_events uses, so
+                   it never exceeds total_events; several rows can share an event. */
+                rows_returned = rows.Count,
                 order = "oldest_first",
                 oldest_returned_at = McpHelpers.FormatEffectiveStart(rows[0].SampleTime),
                 newest_returned_at = McpHelpers.FormatEffectiveStart(rows[^1].SampleTime),
-                limit_note = page.Truncated
-                    ? $"Showing the newest {rows.Count} of {page.TotalEvents} events in the window (limit {limit}); the older {page.TotalEvents - rows.Count} are left out. Raise limit (max {McpHelpers.MaxTop}) or narrow the window with hours_back and as_of to see them. summary counts the whole window."
-                    : null,
+                limit_note = rowCapNote,
                 summary = new
                 {
                     total_events = page.TotalEvents,
@@ -420,7 +448,31 @@ public sealed class DarlingMcpMemoryGrantTools
                 })
             };
             var json = JsonSerializer.Serialize(payload, McpHelpers.JsonOptions);
-            return notice.IsUnavailable ? DarlingMcpWindowNotice.WithoutKeys(json) : json;
+            var reply = notice.IsUnavailable ? DarlingMcpWindowNotice.WithoutKeys(json) : json;
+
+            /* #11243: the page is capped by rows (limit), not by bytes, so the default 200 rows of a busy week still ran past the 32,768-byte
+               response budget with no word of it. The MCP tool keeps the newest events that fit, whole events only, still oldest first (the
+               page is the newest limit rows, so it is the oldest that go), and says so (budget_truncated, budget_note) beside the limit_note,
+               which keeps describing the row cap until the budget cut the page, then names the events kept and drops "Raise limit". The counts that describe the array are rewritten for the rows kept. Lite's twin does the
+               same. The web mirror passes no budget. */
+            return responseByteBudget is int byteBudget
+                ? McpResponseBudget.CapArrayInReply(
+                    reply, "events", "newest events kept, oldest first", "events",
+                    kept => McpEventListBudget.CutRemedy(kept, "oldest", rows[rows.Count - kept].SampleTime),
+                    "budget_truncated", "budget_note", byteBudget,
+                    onKept: (payload, kept) =>
+                    {
+                        var keptRows = rows.Skip(rows.Count - kept).ToList();
+                        var shownEvents = DarlingMemoryGrantReader.CountEvents(keptRows);
+                        payload["events_returned"] = shownEvents;
+                        /* The row cap's "Raise limit" sentence is wrong once the budget cut the page: a larger limit cannot return more. Every
+                           measured size sets the note, so the uncut size gets the row cap's own back. */
+                        payload["limit_note"] = page.Truncated && kept < rows.Count ? McpEventListBudget.BudgetCutLimitNote(shownEvents, page.TotalEvents) : rowCapNote;
+                        payload["rows_returned"] = kept;
+                        payload["oldest_returned_at"] = McpHelpers.FormatEffectiveStart(keptRows[0].SampleTime);
+                    },
+                    keepNewest: true)
+                : reply;
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {

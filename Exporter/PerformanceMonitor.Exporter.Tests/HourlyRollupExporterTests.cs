@@ -112,6 +112,45 @@ public class HourlyRollupExporterTests
     }
 
     [Fact]
+    public async Task The_temp_database_and_its_spill_folder_are_deleted_after_the_export()
+    {
+        // Its own empty temp folder, so another test class exporting at the same moment (xunit runs classes in parallel)
+        // cannot put its in-flight working database where this test looks (#10175).
+        var tempFolder = Directory.CreateTempSubdirectory("darling-export-hourly-temp-").FullName;
+        try
+        {
+            var hour0 = new DateTime(2026, 9, 27, 3, 0, 0, DateTimeKind.Unspecified);
+            var reader = NewReader(PlantedRows(hour0, hour0.AddHours(1)));
+            var spec = RollupSql.Specs["memory_grant_stats_hourly"];
+
+            await HourlyRollupExporter.ExportAsync(
+                spec, "store_a", NewOutDir(), hour0, hour0.AddHours(2),
+                _ => Task.FromResult<DbDataReader>(reader), CancellationToken.None, tempFolder);
+
+            Assert.Empty(Directory.EnumerateFileSystemEntries(tempFolder));
+        }
+        finally
+        {
+            Directory.Delete(tempFolder, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void DeleteSpillDirectory_removes_the_folder_and_ignores_one_that_is_not_there()
+    {
+        var spill = Path.Combine(Path.GetTempPath(), $"darling-export-spill-test-{Guid.NewGuid():N}");
+        using (var connection = DuckDbSession.OpenInMemory(spill))
+        {
+            Assert.True(Directory.Exists(spill));
+        }
+
+        DuckDbSession.DeleteSpillDirectory(spill);
+        Assert.False(Directory.Exists(spill));
+
+        DuckDbSession.DeleteSpillDirectory(spill);
+    }
+
+    [Fact]
     public async Task Every_rolled_row_carries_the_store_in_source_store()
     {
         var hour0 = new DateTime(2026, 9, 27, 3, 0, 0, DateTimeKind.Unspecified);

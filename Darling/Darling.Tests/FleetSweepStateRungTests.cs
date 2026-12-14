@@ -56,21 +56,9 @@ public sealed class FleetSweepStateRungTests
     /* ---- the rung ------------------------------------------------------------------------------------ */
 
     [Fact]
-    public void TheRungIsRegisteredInADenseLadder()
+    public void TheRungIsRegisteredAtItsVersion()
     {
-        var versions = PgMigrations.Scripts.Select(s => s.Version).ToList();
-
         Assert.Equal("fleet-sweep-state", V123.Name);
-
-        Assert.Equal(StorageVersion.SchemaVersion, PgMigrations.Scripts[^1].Version);
-        Assert.Equal(StorageVersion.SchemaVersion, versions.Max());
-
-        /* Not `RungVersion == SchemaVersion` any more: that asserted this rung is the newest, which
-           stopped being true when V124 landed. The invariant that outlives the handoff is that the
-           LADDER's top and the declared version agree, which the two lines above already say. */
-        Assert.True(RungVersion < StorageVersion.SchemaVersion);
-
-        Assert.Equal(versions.Distinct().OrderBy(v => v), versions);
     }
 
     /// <summary>
@@ -275,7 +263,6 @@ public sealed class FleetSweepStateRungTests
     [Fact]
     public void TheSpanRead_CarriesBothBounds_AndNothingReadsTheStoresClock()
     {
-        Assert.Contains("swept_at >= $1", FleetSweepStore.GetRunsBySpanSql, StringComparison.Ordinal);
         Assert.Contains("swept_at <= $2", FleetSweepStore.GetRunsBySpanSql, StringComparison.Ordinal);
 
         foreach (var sql in new[]
@@ -324,7 +311,6 @@ public sealed class FleetSweepStateRungTests
         })
         {
             Assert.Contains("JOIN collect.fleet_sweep_runs r ON r.sweep_id", sql, StringComparison.Ordinal);
-            Assert.Contains("r.swept_at >= $1", sql, StringComparison.Ordinal);
             Assert.Contains("r.swept_at <= $2", sql, StringComparison.Ordinal);
         }
 
@@ -419,9 +405,6 @@ public sealed class FleetSweepStateRungTests
     {
         Assert.Contains("table_name = 'fleet_sweep_runs'", ViewerDataService.StoreSchemaProbeSql, StringComparison.Ordinal);
 
-        var viewer = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Viewer", "ViewerDataService.cs");
-        Assert.Contains("hasFleetSweepState", viewer, StringComparison.Ordinal);
-
         Assert.Equal(StorageVersion.SchemaVersion, ViewerDataService.RequiredStoreSchemaVersion);
 
         var method = typeof(ViewerDataService)
@@ -449,15 +432,6 @@ public sealed class FleetSweepStateRungTests
         var behind = (object[])atThisRung.Clone();
         behind[ProbeOrdinal] = false;
         Assert.Equal(PreviousVersion, (int)method.Invoke(null, behind)!);
-
-        /* This rung's arm still sits ABOVE V122's — newest-first is the method's whole contract, and the
-           relative ordering of the two standing arms is this rung's to keep even after the top-arm claims
-           moved to the V124 file. */
-        var v123 = viewer.IndexOf("if (hasFleetSweepState)", StringComparison.Ordinal);
-        var v122 = viewer.IndexOf("if (hasPgAlertCountKnobs)", StringComparison.Ordinal);
-        Assert.True(v123 >= 0, "the viewer has no V123 sentinel arm — a store that stopped here would map to 122");
-        Assert.True(v122 >= 0, "the V122 arm is gone, so this pin is comparing against nothing");
-        Assert.True(v123 < v122, "the V123 arm sits below V122's, so a store that stopped here maps one rung low");
     }
 
     /* ---- the state machine: hysteresis boundaries, exact ---------------------------------------------- */

@@ -31,13 +31,11 @@ public sealed class SliceRepairStartupTests : IClassFixture<SharedDuckDbFixture>
 
     private readonly DuckDbInitializer _duckDb;
     private readonly string _archivePath;
-    private readonly Func<string, long?> _originalFreeBytesProvider;
 
     public SliceRepairStartupTests(SharedDuckDbFixture fixture)
     {
         fixture.ResetData();
         _duckDb = fixture.DuckDb;
-        _originalFreeBytesProvider = _duckDb.AvailableFreeBytesProvider;
         _archivePath = Path.Combine(Path.GetTempPath(), $"pm-5653-{Guid.NewGuid():N}");
         Directory.CreateDirectory(_archivePath);
 
@@ -49,6 +47,9 @@ public sealed class SliceRepairStartupTests : IClassFixture<SharedDuckDbFixture>
             $"DROP TABLE IF EXISTS {QueryStoreSliceRepairService.MarkerTable}; " +
             $"DROP TABLE IF EXISTS {QueryStoreSliceRepairService.AttemptTable}";
         drop.ExecuteNonQuery();
+
+        /* #9352: the marker and the attempts also live in a file beside the store, which ResetData does not know either. */
+        File.Delete(QueryStoreSliceRepairState.PathFor(_duckDb.DatabasePath));
     }
 
     public void Dispose()
@@ -81,6 +82,33 @@ public sealed class SliceRepairStartupTests : IClassFixture<SharedDuckDbFixture>
 
         Assert.True(await service.AlreadyRepairedAsync(TestContext.Current.CancellationToken));
         Assert.Equal(1, service.SurveysRun);
+    }
+
+    /// <summary>
+    /// The derived newest-row files are rebuilt after the repair has recorded its completion. A shutdown during that build (it is
+    /// cancellable, and on a first run builds every file) must not drop the marker, or the next launch repeats the whole survey.
+    /// </summary>
+    [Fact]
+    public async Task StartupRepair_RecordsItsCompletion_BeforeTheDerivedFilesBuild_SoAShutdownDuringItKeepsTheMarker()
+    {
+        await WriteSplitArchiveAsync(Path.Combine(_archivePath, "202605_query_store_stats.parquet"));
+
+        using var shutdown = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+        var buildReached = false;
+        var service = new QueryStoreSliceRepairService(_duckDb, _archivePath)
+        {
+            BeforeDerivedFileMoveForTests = _ =>
+            {
+                buildReached = true;
+                shutdown.Cancel();
+                throw new OperationCanceledException(shutdown.Token);
+            },
+        };
+
+        await service.RepairOnStartupAsync(shutdown.Token);
+
+        Assert.True(buildReached, "the repair must reach the derived-file build");
+        Assert.True(await service.AlreadyRepairedAsync(TestContext.Current.CancellationToken));
     }
 
     /// <summary>The public API still surveys for itself: a caller that hands over no survey gets a fresh one.</summary>

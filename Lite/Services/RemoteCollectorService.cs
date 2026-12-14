@@ -185,6 +185,10 @@ public partial class RemoteCollectorService
     private readonly DeltaCalculator _deltaCalculator;
     public DeltaCalculator DeltaCalculator => _deltaCalculator;
 
+    /* #9529: the estimated plans query_snapshots fetched recently, kept between runs so a statement that is still
+       running is not asked for the same plan every minute. One per service, like the delta calculator. */
+    private readonly QuerySnapshotPlanCache _snapshotPlanCache = new();
+
     /// <summary>
     /// Limits how many SQL connections are <em>opened</em> at once, smoothing the login storm when many
     /// servers are polled together. A slot is held for one connect attempt - from the top of the attempt,
@@ -370,6 +374,12 @@ public partial class RemoteCollectorService
     /// </summary>
     private readonly HashSet<int> _serversSeenOffline = new();
 
+    /// <summary>
+    /// The reason last announced for each server the sweep skips (#9769), so a server that stays skipped for the same reason is
+    /// named once rather than every cycle. A new reason announces again, and a server coming back online forgets its entry.
+    /// </summary>
+    private readonly Dictionary<int, string> _skipReasonsAnnounced = new();
+
     public RemoteCollectorService(
         DuckDbInitializer duckDb,
         ServerManager serverManager,
@@ -436,10 +446,12 @@ public partial class RemoteCollectorService
 
     /// <summary>
     /// Clears collector health entries for a server that has been removed.
-    /// Prevents stale error counts from showing in the status bar.
+    /// Prevents stale error counts from showing in the status bar. The server's blocked process threshold refusal goes with
+    /// it (#9743), so a server removed and added again is asked again.
     /// </summary>
     public void ClearHealthForServer(int serverId)
     {
+        BlockedProcessThresholdBootstrap.Forget(serverId);
         lock (_healthLock)
         {
             var keys = _collectorHealth.Keys.Where(k => k.ServerId == serverId).ToList();
@@ -447,6 +459,8 @@ public partial class RemoteCollectorService
                 _collectorHealth.Remove(key);
             _refusedBackoffs.TryRemove(serverId, out _);
         }
+
+        _skipNotice.Forget(serverId);
     }
 
     /// <summary>
@@ -465,12 +479,14 @@ public partial class RemoteCollectorService
             foreach (var backedOffServer in _refusedBackoffs.Keys.Where(k => !activeServerIds.Contains(k)).ToList())
                 _refusedBackoffs.TryRemove(backedOffServer, out _);
         }
+
+        _skipNotice.ForgetExcept(activeServerIds);
     }
 
     /// <summary>
     /// Records a collector execution result for health tracking.
     /// </summary>
-    internal void RecordCollectorResult(int serverId, string collectorName, string status, string? errorMessage = null, bool xeSessionUnavailable = false)
+    internal void RecordCollectorResult(int serverId, string collectorName, string status, string? errorMessage = null, bool xeSessionUnavailable = false, bool timedOut = false)
     {
         lock (_healthLock)
         {
@@ -527,15 +543,28 @@ public partial class RemoteCollectorService
             {
                 entry.LastErrorMessage = errorMessage;
                 entry.ConsecutiveErrors++;
-                /* A different answer from the server: the refusal streak ends. */
-                GetRefusedBackoff(serverId).Record(collectorName, refused: false, null, DateTime.UtcNow, TimeSpan.Zero);
+                /* #8891: a statement that timed out extends its own streak under one fixed answer, so a collector that times out
+                   run after run is tried less often instead of holding up the collectors after it in this server's sweep. Any
+                   other error is a different answer from the server, and the streak ends. */
+                var timeout = timedOut && status == "ERROR";
+                GetRefusedBackoff(serverId).Record(
+                    collectorName,
+                    refused: timeout,
+                    timeout ? RefusedCollectorBackoff.TimedOutAnswer : null,
+                    DateTime.UtcNow,
+                    timeout ? RefusalInterval(serverId, collectorName) : TimeSpan.Zero);
             }
         }
     }
 
-    /* #6186: per server, the collectors the server keeps refusing with the same answer and when each is tried next. In memory:
-       a restart tries every collector once at its normal interval. */
+    /* #6186: per server, the collectors the server keeps refusing with the same answer, or whose statement keeps timing out
+       (#8891), and when each is tried next. In memory: a restart tries every collector once at its normal interval. */
     private readonly ConcurrentDictionary<int, RefusedCollectorBackoff> _refusedBackoffs = new();
+
+    /* #9938: the target facts behind each gated collector's last skip line, so the line is written at INFO once and not every cycle. */
+    private readonly CollectorSkipNotice _skipNotice = new();
+
+    internal CollectorSkipNotice SkipNotice => _skipNotice;
 
     internal RefusedCollectorBackoff GetRefusedBackoff(int serverId) =>
         _refusedBackoffs.GetOrAdd(serverId, static _ => new RefusedCollectorBackoff());
@@ -550,8 +579,9 @@ public partial class RemoteCollectorService
     }
 
     /// <summary>
-    /// #6186: true while a collector the server has refused with the same answer run after run is waiting out its backoff, so
-    /// the sweep skips it without a run or a log row. False after the wait, and after its first success or a different answer.
+    /// #6186: true while a collector the server has refused with the same answer run after run, or whose statement has timed out
+    /// run after run (#8891), is waiting out its backoff, so the sweep skips it without a run or a log row. False after the
+    /// wait, and after a run that ends some other way.
     /// </summary>
     internal bool IsCollectorBackedOff(int serverId, string collectorName) =>
         _refusedBackoffs.TryGetValue(serverId, out var backoff)
@@ -651,6 +681,7 @@ public partial class RemoteCollectorService
             {
                 skippedOffline++;
                 NoteServerOffline(server);
+                AnnounceSkippedServer(server, serverStatus.UnreachableReason ?? serverStatus.ErrorMessage);
                 AppLogger.Debug("Scheduler", $"Skipping offline server '{server.DisplayName}'");
                 continue;
             }
@@ -658,9 +689,10 @@ public partial class RemoteCollectorService
             /* A server whose host this user has not confirmed is not connected to at all: its status and the Edit dialog
                say why. Every connection string is refused for it anyway; skipping here keeps the cycle from logging one
                refusal per collector. */
-            if (_serverManager.HostChange(server) != null)
+            if (_serverManager.HostChange(server) is { } hostChange)
             {
                 skippedOffline++;
+                AnnounceSkippedServer(server, hostChange.Describe(server));
                 AppLogger.Debug("Scheduler", $"Skipping server '{server.DisplayName}': its host is not confirmed");
                 continue;
             }
@@ -726,30 +758,122 @@ public partial class RemoteCollectorService
     }
 
     /// <summary>
-    /// Runs CHECKPOINT after a collection round, once all collector connections are closed. The write lock ensures no
-    /// UI readers have stale file offsets when CHECKPOINT reorganizes/truncates the database file.
+    /// #11264: a post-collection CHECKPOINT that holds the checkpoint lock for at least this long writes one log line with the hold and the
+    /// lock wait, so a field log says how long a store writer could have waited behind it. A shorter hold writes nothing.
+    /// </summary>
+    internal static readonly TimeSpan CheckpointHoldLogThreshold = TimeSpan.FromMilliseconds(250);
+
+    /// <summary>Test seam (#11264): the clock the CHECKPOINT's lock wait and hold are timed on. Production leaves the system clock.</summary>
+    internal TimeProvider CheckpointClockForTests { get; set; } = TimeProvider.System;
+
+    /// <summary>
+    /// Test seam (#11264): runs inside the CHECKPOINT's hold, with the lock taken and before the statement runs. It blocks the calling
+    /// thread rather than awaiting: the lock is thread-affine, so a gate here must not resume on another thread. Null in the shipped app.
+    /// </summary>
+    internal Action? InsideCheckpointHoldForTests { get; set; }
+
+    /// <summary>
+    /// #11264: how long the post-collection CHECKPOINT waits, with the checkpoint lock released, before it retries once after DuckDB refused
+    /// it because a store writer at the read level was open. Test seam: a test shortens it. The shipped app leaves 1 second.
+    /// </summary>
+    internal TimeSpan CheckpointOverlapRetryDelay { get; set; } = TimeSpan.FromSeconds(1);
+
+    private int _consecutiveSkippedCheckpoints;
+
+    /// <summary>
+    /// #11264: post-collection CHECKPOINTs skipped in a row because a read-level row writer was open on both tries. Reset when a CHECKPOINT
+    /// runs. A run of skips lets the write-ahead log grow toward DuckDB's own automatic checkpoint, so the Info line carries this count.
+    /// </summary>
+    internal int ConsecutiveSkippedCheckpoints => Volatile.Read(ref _consecutiveSkippedCheckpoints);
+
+    /// <summary>
+    /// #11264: whether <paramref name="ex"/> is DuckDB refusing a plain CHECKPOINT because another connection holds an open write
+    /// transaction. The text comes from the engine's transaction manager: "TransactionContext Error: Cannot CHECKPOINT: there are other
+    /// write transactions active. Try using FORCE CHECKPOINT to wait until all active transactions are finished" (DuckDB.NET 1.5.5). The
+    /// engine gives no error code for it, so the stable part of the message is matched, on the driver's own exception type only. A change of wording in a DuckDB upgrade turns this into
+    /// the skipped-at-Debug handling of any other failure, and the test of this class fails first.
+    /// </summary>
+    internal static bool IsOtherWriteTransactionsActive(Exception ex) =>
+        ex is DuckDBException
+        && ex.Message.Contains("other write transactions active", StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>One hold of the checkpoint lock: take it within <paramref name="lockBudget"/>, run CHECKPOINT, release it.</summary>
+    private async Task<(TimeSpan LockWait, TimeSpan Hold)> CheckpointOnceAsync(TimeSpan lockBudget, CancellationToken cancellationToken)
+    {
+        var clock = CheckpointClockForTests;
+        var waitStarted = clock.GetTimestamp();
+        using var checkpointLock = _duckDb.AcquireCheckpointLock(lockBudget);
+        var acquired = clock.GetTimestamp();
+        var lockWait = clock.GetElapsedTime(waitStarted, acquired);
+        InsideCheckpointHoldForTests?.Invoke();
+        using var conn = _duckDb.CreateConnection();
+        await conn.OpenAsync(cancellationToken);
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = "CHECKPOINT";
+        await cmd.ExecuteNonQueryAsync(cancellationToken);
+        return (lockWait, clock.GetElapsedTime(acquired, clock.GetTimestamp()));
+    }
+
+    /// <summary>
+    /// Runs CHECKPOINT after a collection round, once all collector connections are closed. It holds the store's checkpoint lock
+    /// (<see cref="DuckDbInitializer.AcquireCheckpointLock"/>), which keeps every store-lock writer out for the statement and lets UI reads
+    /// run beside it (#11264). A few writers run at the read level and can still be open: a plain DuckDB CHECKPOINT then fails with "other
+    /// write transactions active". That failure releases the lock, waits <see cref="CheckpointOverlapRetryDelay"/> and retries once within
+    /// what is left of the budget. A second failure of the same kind skips this round's CHECKPOINT and logs it at Info with the running
+    /// count of skips, and the next round retries.
     ///
     /// <para>#5371: the wait for that lock is bounded by <paramref name="writeLockBudget"/> (the same budget every
     /// other store write uses). The process-wide lock is a <see cref="System.Threading.ReaderWriterLockSlim"/>, and a
-    /// waiting writer makes every NEW reader wait, so an unbounded wait behind one slow read parked every UI read and
+    /// waiting writer makes every NEW reader wait, so an unbounded wait behind one slow writer parked every UI read and
     /// the next collector behind it. On a timeout this round's CHECKPOINT is skipped and the next round retries.</para>
     /// </summary>
-    /// <returns>True when CHECKPOINT ran; false when it was skipped (lock budget spent) or failed.</returns>
+    /// <returns>True when CHECKPOINT ran; false when it was skipped (lock budget spent, or a read-level writer open twice) or failed.</returns>
     internal async Task<bool> RunPostCollectionCheckpointAsync(TimeSpan writeLockBudget, CancellationToken cancellationToken)
     {
         try
         {
-            using var writeLock = _duckDb.AcquireWriteLock(timeout: writeLockBudget);
-            using var conn = _duckDb.CreateConnection();
-            await conn.OpenAsync(cancellationToken);
-            using var cmd = conn.CreateCommand();
-            cmd.CommandText = "CHECKPOINT";
-            await cmd.ExecuteNonQueryAsync(cancellationToken);
+            var budgetStarted = Stopwatch.GetTimestamp();
+            TimeSpan lockWait;
+            TimeSpan hold;
+            try
+            {
+                (lockWait, hold) = await CheckpointOnceAsync(writeLockBudget, cancellationToken);
+            }
+            catch (Exception ex) when (IsOtherWriteTransactionsActive(ex))
+            {
+                /* The lock was released on the way out of CheckpointOnceAsync, so the writer that was open can finish and so can any
+                   store write queued behind the first hold. */
+                await Task.Delay(CheckpointOverlapRetryDelay, cancellationToken);
+                var left = writeLockBudget - Stopwatch.GetElapsedTime(budgetStarted);
+                if (left < TimeSpan.Zero)
+                {
+                    left = TimeSpan.Zero;
+                }
+
+                try
+                {
+                    (lockWait, hold) = await CheckpointOnceAsync(left, cancellationToken);
+                }
+                catch (Exception retryEx) when (IsOtherWriteTransactionsActive(retryEx))
+                {
+                    var skipped = Interlocked.Increment(ref _consecutiveSkippedCheckpoints);
+                    AppLogger.Info("Collector", $"Post-collection CHECKPOINT skipped: another write transaction stayed open on the store across a retry {CheckpointOverlapRetryDelay.TotalSeconds:0.###}s later ({skipped} skipped in a row). The next round retries");
+                    return false;
+                }
+            }
+
+            Interlocked.Exchange(ref _consecutiveSkippedCheckpoints, 0);
+
+            if (hold >= CheckpointHoldLogThreshold)
+            {
+                AppLogger.Info("Collector", $"Post-collection CHECKPOINT held the database checkpoint lock for {hold.TotalMilliseconds:0} ms after waiting {lockWait.TotalMilliseconds:0} ms for it. Store writers wait for the hold, reads do not");
+            }
+
             return true;
         }
         catch (TimeoutException)
         {
-            AppLogger.Debug("Collector", $"Post-collection checkpoint skipped: the database lock was not free within {writeLockBudget.TotalSeconds:0.###}s (a read is in flight); the next round retries");
+            AppLogger.Debug("Collector", $"Post-collection checkpoint skipped: the database lock was not free within {writeLockBudget.TotalSeconds:0.###}s (a store write is in flight); the next round retries");
             return false;
         }
         catch (Exception ex)
@@ -829,6 +953,7 @@ public partial class RemoteCollectorService
         string? errorMessage = null;
         int rowsCollected = 0;
         bool xeSessionUnavailable = false;
+        bool timedOut = false;
 
         /* Clear the per-call fields HERE, not only inside the definition runner: everything below can
            throw before the runner is ever entered — the XE session ensure for deadlocks /
@@ -866,7 +991,19 @@ public partial class RemoteCollectorService
 
             if (!CollectorCatalog.AppliesTo(collectorName, target))
             {
-                AppLogger.Info("Collector", $"  [{server.DisplayName}] {collectorName} SKIPPED (edition {engineEdition}, version {serverStatus.SqlMajorVersion})");
+                /* #9938: the line describes the target (the gate's own condition stays in the definition); it is written at INFO
+                   once per server and collector, and again when the target's facts change, and at DEBUG on every other cycle. */
+                var skipLine = CollectorSkipNotice.Describe(collectorName, target, engineEdition);
+                var serverId = GetServerId(server);
+                if (_skipNotice.ShouldLogAtInfo(serverId, collectorName, skipLine))
+                {
+                    AppLogger.Info("Collector", $"  [{server.DisplayName}] {skipLine}");
+                }
+                else
+                {
+                    AppLogger.Debug("Collector", $"  [{server.DisplayName}] {skipLine}");
+                }
+
                 return;
             }
 
@@ -883,11 +1020,11 @@ public partial class RemoteCollectorService
                 return;
             }
 
-            // Back off collectors the server keeps refusing with the same permission denial (#857, #6186):
-            // tried less often, not every interval, and never stopped for good.
+            // Back off collectors the server keeps refusing with the same permission denial (#857, #6186), or whose statement
+            // keeps timing out (#8891): tried less often, not every interval, and never stopped for good.
             if (IsCollectorBackedOff(GetServerId(server), collectorName))
             {
-                AppLogger.Debug("Collector", $"Skipping collector '{collectorName}' for server '{server.DisplayName}' - permission denied repeatedly, backing off");
+                AppLogger.Debug("Collector", $"Skipping collector '{collectorName}' for server '{server.DisplayName}' - refused or timed out repeatedly, backing off");
                 return;
             }
 
@@ -976,10 +1113,23 @@ public partial class RemoteCollectorService
 
             _scheduleManager.MarkCollectorRunForServer(server.Id, collectorName, scheduledAtUtc ?? startTime);
 
+            /* #9270: a database_config capture that holds a database still restoring or recovering is retaken in minutes, not a day. */
+            if (string.Equals(collectorName, "database_config", StringComparison.Ordinal))
+            {
+                await ScheduleTransitionalRecaptureAsync(server, cancellationToken);
+            }
+
             /* #4938: a new server_properties row is the server's clock arriving or changing; a run time reads it from the next check. */
             if (string.Equals(collectorName, "server_properties", StringComparison.Ordinal))
             {
                 await RefreshRunTimeClockAsync(server, cancellationToken);
+            }
+
+            /* #10166: the identity moved (a restart or a failover), so the instance's on-load snapshots are read again on the next sweep. */
+            if (telemetry.Measurements.Any(m => string.Equals(m.Label, ServerEpoch.IdentityChangesMeasurement, StringComparison.Ordinal) && m.Value > 0)
+                && _scheduleManager.ScheduleInstanceSnapshotsAfterRestartForServer(server.Id, DateTime.UtcNow) > 0)
+            {
+                AppLogger.Info("Collector", $"  [{server.DisplayName}] The instance's identity moved (a restart or a failover): its build, settings and trace flags are read again on the next sweep (#10166)");
             }
 
             /* #3653 A5: the identity-epoch account, if this run's definition saw one — the twin of the drain
@@ -1068,6 +1218,15 @@ public partial class RemoteCollectorService
                 AppLogger.Error("Collector", ensureFailure);
             }
         }
+        catch (AzureDatabaseGrantMissingException ex)
+        {
+            /* #10202: every Azure database this per-database collector read answered empty because the monitoring user lacks VIEW DEFINITION
+               there. The grant is the monitored server's to give and the next run uses it, so PERMISSIONS, with the sentence that names it.
+               Darling's twin. */
+            status = "PERMISSIONS";
+            errorMessage = ex.Message;
+            LogRunWarning(telemetry, $"Collector '{collectorName}' permission denied for server '{server.DisplayName}': {errorMessage}");
+        }
         catch (SqlException ex) when (ex.Number == 1222 && CollectorCatalog.YieldsOnLockTimeout(collectorName))
         {
             /* The 1-second LOCK_TIMEOUT guard doing its job (#1805): the snapshot sweep stepped aside
@@ -1078,12 +1237,15 @@ public partial class RemoteCollectorService
                TARGET rather than a monitoring fault. A 1222 from any collector without the guard flag
                falls through to the ERROR catch below, unchanged. */
             status = "YIELDED";
-            errorMessage = $"Lock-timeout yield (SQL error #{ex.Number}): the 1-second LOCK_TIMEOUT guard fired rather than waiting in a blocking chain. One snapshot sweep skipped; evidence of lock contention on the monitored server, not a monitoring failure.";
-            AppLogger.Info("Collector", $"  [{server.DisplayName}] {collectorName} YIELDED - 1s lock-timeout guard fired (target lock contention)");
+            errorMessage = $"Lock-timeout yield (SQL error #{ex.Number}): the short LOCK_TIMEOUT guard fired rather than waiting in a blocking chain. One snapshot sweep skipped; evidence of lock contention on the monitored server, not a monitoring failure.";
+            AppLogger.Info("Collector", $"  [{server.DisplayName}] {collectorName} YIELDED - lock-timeout guard fired (target lock contention)");
         }
         catch (SqlException ex)
         {
             status = "ERROR";
+            /* #8891: a command timeout counts toward the repeat-failure backoff. Lite opens the run's connection itself and a
+               server it reads as offline is not swept at all, so every -2 that reaches here counts. */
+            timedOut = ex.Number == -2;
             errorMessage = $"SQL Error #{ex.Number}: {ex.Message}"
                 + AzureDmvPermissionHint.For(
                     ex.Number, _serverManager.GetConnectionStatus(server.Id).SqlEngineEdition == 5, ex.Message);
@@ -1155,7 +1317,14 @@ public partial class RemoteCollectorService
         }
 
         // Track collector health
-        RecordCollectorResult(GetServerId(server), collectorName, status, errorMessage, xeSessionUnavailable);
+        RecordCollectorResult(GetServerId(server), collectorName, status, errorMessage, xeSessionUnavailable, timedOut);
+        if (timedOut
+            && status == "ERROR"
+            && GetRefusedBackoff(GetServerId(server)).Streak(collectorName) is var timeoutStreak
+            && timeoutStreak == RefusedCollectorBackoff.FreeRefusals + 1)
+        {
+            AppLogger.Info("Collector", $"  [{server.DisplayName}] {collectorName} timed out {timeoutStreak} times in a row: it is tried less often (up to every {RefusedCollectorBackoff.MaxDelay}) until a run ends some other way (#8891)");
+        }
 
         /* #4938: a run that did not succeed still wrote a collection_log row below, and the start-up read counts that
            row as the last run whatever its status. For a daily-or-longer collector, with or without a run time, the
@@ -1330,6 +1499,30 @@ public partial class RemoteCollectorService
     }
 
     /// <summary>
+    /// Names a server the sweep skips, with the reason (#9769), at Info: the "N offline, skipped" count says how many servers were
+    /// left out and not which or why. Said once per state change, so a server that stays down for the same reason adds no line per
+    /// cycle: the same reason is not repeated, a different one is announced, and <see cref="NoteServerOnline"/> clears the memory so a
+    /// later outage is announced again. The reason is the one the sidebar shows (the connection error, or the host confirmation rule).
+    /// </summary>
+    internal void AnnounceSkippedServer(ServerConnection server, string? reason)
+    {
+        var text = string.IsNullOrWhiteSpace(reason) ? "no connection error is recorded for it" : reason;
+        var serverId = GetServerId(server);
+
+        lock (_azureMasterLock)
+        {
+            if (_skipReasonsAnnounced.TryGetValue(serverId, out var announced) && announced == text)
+            {
+                return;
+            }
+
+            _skipReasonsAnnounced[serverId] = text;
+        }
+
+        AppLogger.Info("Scheduler", $"[{server.DisplayName}] skipped, not collected from: {text}");
+    }
+
+    /// <summary>
     /// Handles a server coming back after an outage by dropping the master-inaccessible verdict.
     ///
     /// An outage and a permission problem are not distinguishable from the error number alone —
@@ -1347,6 +1540,7 @@ public partial class RemoteCollectorService
         bool returnedFromOutage;
         lock (_azureMasterLock)
         {
+            _skipReasonsAnnounced.Remove(serverId);
             returnedFromOutage = _serversSeenOffline.Remove(serverId);
             if (returnedFromOutage)
             {
@@ -1590,15 +1784,17 @@ public partial class RemoteCollectorService
         if (excludedDatabaseNames is null || excludedDatabaseNames.Count == 0)
             return (string.Empty, new List<SqlParameter>());
 
-        var paramNames = new List<string>(excludedDatabaseNames.Count);
-        var sqlParams = new List<SqlParameter>(excludedDatabaseNames.Count);
-        for (int i = 0; i < excludedDatabaseNames.Count; i++)
+        /* #9050: one rule for what an entry means (a name, or a pattern holding *), so this copy delegates to the
+           shared builder rather than keeping a second spelling. A list with no * produces the text and parameters
+           this method always did. */
+        var (clause, parameters) = DatabaseExclusionFilter.Build(excludedDatabaseNames.ToList(), columnExpression);
+        var sqlParams = new List<SqlParameter>(parameters.Count);
+        foreach (var parameter in parameters)
         {
-            string p = $"@excl_db_{i}";
-            paramNames.Add(p);
-            sqlParams.Add(new SqlParameter(p, System.Data.SqlDbType.NVarChar, 128) { Value = excludedDatabaseNames[i] });
+            int size = parameter.Type == CollectorParameterType.NVarChar260 ? 260 : 128;
+            sqlParams.Add(new SqlParameter(parameter.Name, System.Data.SqlDbType.NVarChar, size) { Value = parameter.Value });
         }
-        return ($"AND {columnExpression} NOT IN ({string.Join(", ", paramNames)})", sqlParams);
+        return (clause, sqlParams);
     }
 
     /// <summary>
@@ -1615,13 +1811,8 @@ public partial class RemoteCollectorService
         if (excludedDatabaseNames is null || excludedDatabaseNames.Count == 0)
             return string.Empty;
 
-        string escapedQuote = forNestedDynamicSql ? "''" : "'";
-        string Escape(string s) => forNestedDynamicSql
-            ? s.Replace("'", "''''")
-            : s.Replace("'", "''");
-
-        var quoted = excludedDatabaseNames.Select(n => $"N{escapedQuote}{Escape(n)}{escapedQuote}");
-        return $"AND {columnExpression} NOT IN ({string.Join(", ", quoted)})";
+        /* #9050: delegates to the shared builder, so a pattern (an entry holding *) means the same here. */
+        return DatabaseExclusionFilter.BuildLiteralClause(excludedDatabaseNames.ToList(), columnExpression, forNestedDynamicSql);
     }
 
     /* #2220: delegates to the shared rule — see AzureSweepScope for why this is not duplicated per host. */

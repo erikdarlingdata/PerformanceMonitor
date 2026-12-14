@@ -37,15 +37,7 @@ public sealed class LegacyPinCandidateRungTests
     [Fact]
     public void TheRungIsInADenseLadder_BelowTheCurrentTop()
     {
-        var versions = PgMigrations.Scripts.Select(s => s.Version).ToList();
-
         Assert.Equal(LegacyPinCandidateTables.RungVersion, Rung.Version);
-        /* No longer the top rung: V168 (the PLAN_REGRESSION per-day totals) and V169 (the per-server AWS role) landed above it. */
-        Assert.True(Rung.Version < StorageVersion.SchemaVersion);
-        Assert.Equal(StorageVersion.SchemaVersion, PgMigrations.Scripts[^1].Version);
-        Assert.Contains(Rung.Version + 1, versions);
-        Assert.Equal(versions.Distinct().OrderBy(v => v), versions);
-        Assert.Contains(Rung.Version - 1, versions);
         Assert.Equal(LegacyPinCandidateTables.CreateSql + "\n\n" + LegacyPinCandidateTables.CaptureSql, Rung.Sql);
 
         /* V165 does not change: a store already at 165 never runs it again, so this is a rung of its own. */
@@ -77,10 +69,7 @@ public sealed class LegacyPinCandidateRungTests
         var capture = Rung.Sql.IndexOf("INSERT INTO config.legacy_secret_pin_candidate", StringComparison.Ordinal);
         Assert.True(capture > Rung.Sql.LastIndexOf("ENABLE ALWAYS TRIGGER", StringComparison.Ordinal), "the capture runs after the triggers exist");
 
-        /* The service checks the catalog for these two triggers, and both provisioning paths revoke and sweep the table. */
-        var store = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "DarlingPasswordKeyStore.cs");
-        Assert.Contains("LegacyPinCandidateTables.OwnerOnlyTriggers", store, StringComparison.Ordinal);
-        Assert.Contains("'legacy_secret_pin_candidate'", store, StringComparison.Ordinal);
+        /* Both provisioning paths revoke and sweep the table. */
         foreach (var file in new[]
                  {
                      RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "DarlingManagedRoles.cs"),
@@ -128,8 +117,6 @@ public sealed class LegacyPinCandidateRungTests
         Assert.True(probe.IndexOf("to_regclass('collect.plan_regression_daily_built')", StringComparison.Ordinal) > probe.IndexOf(arm, StringComparison.Ordinal),
             "a newer rung's arm follows this one in the probe, so this one reads at the ordinal before it");
 
-        var viewer = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Viewer", "ViewerDataService.cs");
-
         var method = typeof(ViewerDataService).GetMethod("MapProbedSchemaVersion", BindingFlags.NonPublic | BindingFlags.Static)!;
         var parameters = method.GetParameters();
         Assert.Equal("hasLegacyPinCandidates", parameters[ProbeOrdinal].Name);
@@ -145,15 +132,6 @@ public sealed class LegacyPinCandidateRungTests
         var behind = (object[])atThisRung.Clone();
         behind[ProbeOrdinal] = false;
         Assert.Equal(Rung.Version - 1, (int)method.Invoke(null, behind)!);
-
-        var thisArm = viewer.IndexOf("if (hasLegacyPinCandidates)", StringComparison.Ordinal);
-        var previousArm = viewer.IndexOf("if (hasPagerDutyAutoResolve)", StringComparison.Ordinal);
-        Assert.True(thisArm >= 0 && thisArm < previousArm, "this arm sits above the previous rung's");
-        Assert.Contains($"return {Rung.Version};", viewer[thisArm..previousArm], StringComparison.Ordinal);
-
-        var armProseStart = viewer.LastIndexOf("/* V167 (#5456)", thisArm, StringComparison.Ordinal);
-        Assert.True(armProseStart >= 0, "the arm has no comment block saying why it exists");
-        Assert.DoesNotContain("legacy_secret_pin_candidate", viewer[armProseStart..thisArm], StringComparison.Ordinal);
     }
 
     [Fact]

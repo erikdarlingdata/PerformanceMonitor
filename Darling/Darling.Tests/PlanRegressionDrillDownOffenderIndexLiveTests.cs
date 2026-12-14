@@ -251,7 +251,9 @@ ORDER BY q, h;", ct);
         Assert.True(seeded.Count >= 14, $"{seeded.Count} seeded partitions");
         Assert.DoesNotContain(before.Scans, scan => scan.Indexes.Any(IsNewIndex));
         var busy = after.Scans.Where(scan => seeded.Contains(scan.Leaf)).ToList();
-        Assert.Equal(seeded.OrderBy(l => l, StringComparer.Ordinal), busy.Select(s => s.Leaf).OrderBy(l => l, StringComparer.Ordinal));
+        /* #10260: a partition is read by the offender rows and again by the keyed lookup of the five output rows' best plan, so it can be
+           scanned by more than one node. Every seeded partition is scanned, and every scan of one seeks the new index. */
+        Assert.Equal(seeded.OrderBy(l => l, StringComparer.Ordinal), busy.Select(s => s.Leaf).Distinct().OrderBy(l => l, StringComparer.Ordinal));
         Assert.All(busy, scan =>
         {
             Assert.NotEqual("Seq Scan", scan.NodeType);

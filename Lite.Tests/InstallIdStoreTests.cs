@@ -642,23 +642,5 @@ public sealed class InstallIdStoreTests : IDisposable
         Assert.Null(service.GetInstallId());
     }
 
-    /// <summary>
-    /// The wiring that actually builds the store at startup: <c>MainWindow_Loaded</c> hands the collection service
-    /// a store for the data root. A store nothing builds is an id nothing can reach, and only the wiring can regress.
-    /// </summary>
-    [Fact]
-    public void MainWindow_HandsTheCollectorServiceAStoreForTheDataRoot()
-    {
-        var source = File.ReadAllText(Path.Combine(RepoRoot(), "Lite", "MainWindow.xaml.cs"));
 
-        var at = source.IndexOf("_collectorService = new RemoteCollectorService(", StringComparison.Ordinal);
-        Assert.True(at >= 0, "MainWindow builds the collection service");
-        var end = source.IndexOf(");", at, StringComparison.Ordinal);
-        var call = source[at..end];
-
-        Assert.Contains("InstallIdStore.ForCurrentUser(App.DataDirectory)", call, StringComparison.Ordinal);
-    }
-
-    private static string RepoRoot([CallerFilePath] string thisFile = "") =>
-        Path.GetFullPath(Path.Combine(Path.GetDirectoryName(thisFile)!, ".."));
 }

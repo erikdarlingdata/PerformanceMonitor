@@ -414,6 +414,9 @@ public class FactScorer
             "TEMPDB_USAGE" => Math.Max(
                 ApplyThresholdFormula(fact.Value, 0.75, 0.90),
                 ScoreTempDbVersionStore(fact)),
+            // #10352: tempdb transaction log usage (gated by #9247 at collection time so small active-VLF
+            // logs with log_reuse_wait_desc = 'NOTHING' and no holder do not emit).
+            "TEMPDB_LOG_USAGE" => ApplyThresholdFormula(fact.Value, 0.75, 0.90),
             _ => 0.0
         };
     }
@@ -588,6 +591,11 @@ public class FactScorer
             case "FILE_AUTOGROWTH_PERCENT":
                 // Base 0.3 when at least one large percent-growth file was found; 0 otherwise.
                 return fact.Metadata.GetValueOrDefault("file_count") > 0 ? 0.3 : 0.0;
+
+            // #8883: the value is how many tempdb file-setup checks the server fails, and the collectors emit
+            // the fact only when that is above zero. Advisory like FILE_AUTOGROWTH_PERCENT: no alert reads it.
+            case "TEMPDB_FILE_SETUP":
+                return fact.Value > 0 ? 0.3 : 0.0;
 
             // MAXDOP at 0 = unlimited parallelism — bad. Any other value is operator-chosen.
             case "CONFIG_MAXDOP":

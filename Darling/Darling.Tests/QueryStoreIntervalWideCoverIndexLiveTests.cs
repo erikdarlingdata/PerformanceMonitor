@@ -354,11 +354,11 @@ FROM (SELECT d.day + interval '23 hours 30 minutes 0.05 seconds' + g * interval 
                 Assert.Contains($"Index Only Scan using {QueryStoreIntervalWideCoverIndex.ShortIndexName(Leaf(day))}", plan, StringComparison.Ordinal);
             }
 
-            /* VACUUM leaves a page it cannot take the cleanup lock of (another backend's pin, a checkpoint writing the page out) as it
-               was, and the step does not vacuum a closed leaf again once its counter is reset: a couple of heap fetches on one page
-               are that, not a vacuum that did not run. A leaf the step did not vacuum shows its whole unvacuumed tail (the thousands
-               of fetches asserted above), so the bound is a fiftieth of that. */
-            Assert.True(HeapFetches(plan) <= HeapFetches(before) / 50, $"the {name} read of a closed leaf the step has vacuumed must not visit the heap (before the step: {HeapFetches(before)} heap fetches):\n{plan}");
+            /* VACUUM leaves a page it cannot take the cleanup lock of as it was, not all-visible, and the step does not vacuum a closed leaf
+               again once its counter is reset. Under a loaded run a vacuum can meet a run of pinned pages: a dev run saw 57 fetches on one
+               leaf, about a tenth of its tail (#10066). A leaf the step did not vacuum shows its whole tail, a quarter of the count before
+               the step, since four leaves share it, so the bound is half a leaf's tail. Every leaf's vacuum is asserted above by its counter. */
+            Assert.True(HeapFetches(plan) <= HeapFetches(before) / 8, $"the {name} read of a closed leaf the step has vacuumed must not visit the heap (before the step: {HeapFetches(before)} heap fetches):\n{plan}");
         }
 
         /* A leaf the upsert can still reach is not the step's to vacuum: it is written all day and autovacuum owns it. */

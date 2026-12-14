@@ -21,7 +21,7 @@ Agent dispatch needs three settings in `darling.json`, and the MCP server must r
 | Key | Value | What it does |
 |---|---|---|
 | `mcp.enabled` | `true` | Starts the MCP server. This key seeds the store on the first start. After that, the store decides. To change it later, run `--enable-mcp` or `--disable-mcp`. |
-| `mcp.allowInvestigations` | `true` | Serves `claim_investigation_request`, `submit_investigation_report` and `post_investigation_message` to your agent. |
+| `mcp.allowInvestigations` | `true` | Serves `claim_investigation_request`, `submit_investigation_report`, `correct_investigation_report` and `post_investigation_message` to your agent. |
 | `mcp.network.encryptedToken` or `mcp.network.token` | a token | The bearer token. Every MCP request must present it, loopback included. It must have at least 16 characters, and at least 6 of them must differ. Make an encrypted token with `--encrypt-password`. |
 | `mcp.dataDetail` | `full`, `maskLiterals` or `metadataOnly` | Optional. It decides how much collected text the brief and every tool answer carry. The default is `full`. |
 
@@ -31,7 +31,7 @@ The reads `list_investigation_requests`, `get_investigation_reports`, `get_inves
 
 `mcp.allowWrites` serves the write tools to a person's MCP client. Today the investigation tools are served only when `mcp.allowWrites` is `false`. One token cannot tell an agent from a person, so Darling does not serve both to one token.
 
-If both settings are `true`, `mcp.allowWrites` wins. The write tools are served. `claim_investigation_request`, `submit_investigation_report` and `post_investigation_message` are not served. The start logs one Critical line, and `--validate-config` prints a warning. Neither one stops the service or changes the exit code.
+If both settings are `true`, `mcp.allowWrites` wins. The write tools are served. `claim_investigation_request`, `submit_investigation_report`, `correct_investigation_report` and `post_investigation_message` are not served. The start logs one Critical line, and `--validate-config` prints a warning. Neither one stops the service or changes the exit code.
 
 For a setup, this means you choose one use for the MCP service at a time:
 
@@ -79,9 +79,9 @@ What each role sees:
 
 | Role | Sees | Never sees |
 |---|---|---|
-| `operator` | The reads and the write tools, whatever `mcp.allowWrites` says. The four server admin tools (`add_servers`, `edit_server`, `remove_server` and `set_server_action`) only when `mcp.allowWrites` and `mcp.allowServerAdmin` are both on. | `claim_investigation_request` and `submit_investigation_report`. |
-| `agent` | The reads, the three investigation tools (`claim_investigation_request`, `submit_investigation_report` and `post_investigation_message`), and the Level 2 action tools through the `agent_action` gate, whatever `mcp.allowInvestigations` says. | Every tool in the never-agent list: the route tools, alert settings, Custom Views, tags, collector and server controls. |
-| `reader` | The read tools only. | Every write tool, the server admin tools, the three investigation tools and the Level 2 action tools. `mcp.allowWrites`, `mcp.allowServerAdmin` and `mcp.allowInvestigations` never widen it. |
+| `operator` | The reads and the write tools, whatever `mcp.allowWrites` says. The server administration tools (`add_servers`, `edit_server`, `remove_server`, `set_server_action`, `add_alert_source`, `rotate_alert_source`, `remove_alert_source`, `new_password_key` and `reset_password_key`, and the web access group tools among them) only when `mcp.allowWrites` and `mcp.allowServerAdmin` are both on. | `claim_investigation_request` and `submit_investigation_report`. |
+| `agent` | The reads, the four investigation tools (`claim_investigation_request`, `submit_investigation_report`, `correct_investigation_report` and `post_investigation_message`), and the Level 2 action tools through the `agent_action` gate, whatever `mcp.allowInvestigations` says. | Every tool in the never-agent list: the route tools, alert settings, Custom Views, tags, collector and server controls. |
+| `reader` | The read tools only. | Every write tool, the server admin tools, the four investigation tools and the Level 2 action tools. `mcp.allowWrites`, `mcp.allowServerAdmin` and `mcp.allowInvestigations` never widen it. |
 
 The switches `mcp.allowWrites` and `mcp.allowInvestigations` set the tools of the legacy token only. A named token follows its role. Only `mcp.allowServerAdmin` still applies to an `operator`, and only together with `mcp.allowWrites`.
 
@@ -170,6 +170,7 @@ The agent calls these tools in order:
 3. The agent calls the read tools that the brief names. The brief has a budget of minutes and tool calls.
 4. `get_investigation_evidence` reads the evidence sections that Darling froze for the request. A section that is still collecting says `pending`. The call never waits. A request that a Client Timeouts alert opened also gets a `client_timeouts` section. It lists the top client applications, client hosts, databases and statements of the alert window, and the brief names `get_client_timeouts` first in `next_calls`.
 5. `submit_investigation_report` ends the work.
+6. `correct_investigation_report` adds a dated correction to the report afterward, even when the request is closed. Call it with the `request_id`, the report's `claim_id` and the `text` (1 to 4,000 characters). A report holds at most 10 corrections. The report does not change and a correction is never edited or deleted. The web page, the Viewer, the feedback list and the export show the corrections beside the report, and `get_investigation_reports` lists them oldest first.
 
 ### The brief
 
@@ -233,7 +234,7 @@ At Level 3, an agent can also change the monitored server. These tools exist:
 - `create_plan_guide` (SQL Server only; an Azure SQL Database or Managed Instance target is refused as `engine_not_supported`, because Microsoft documents `sp_control_plan_guide`, which the drop of an invalid guide and the undo use, for SQL Server alone): runs `sys.sp_create_plan_guide` to attach an `OPTION (...)` clause (`OPTIMIZE FOR`, `RECOMPILE`, `MAXDOP`, `USE PLAN`) to one statement without a change to the application. The agent names the database, the guide name, the statement, the type (`OBJECT`, `SQL` or `TEMPLATE`) and the hints, in any form `sys.sp_create_plan_guide` takes: an `OPTION (...)` clause, an XML showplan (text that starts with `<`), or none (empty: the guide applies no hints and removes the statement's own `OPTION` hints). A `TEMPLATE` guide takes no module or batch and needs `params`; `sys.sp_get_query_template` returns the statement and params for a query, and SQL Server checks which hints a type takes. Darling matches before it creates (an `OBJECT` guide's module must resolve and hold the statement exactly; a `SQL` guide reports how many cached batches compiled in its database equal its text, and zero is allowed; a `TEMPLATE` guide reports no count), refuses a name already in use, validates the new guide with `sys.fn_validate_plan_guide` in the same batch, and drops a guide that fails validation again. Every value goes to the server as a parameter. The change is journaled with the whole definition and a person can undo it from Agent changes: the undo drops the guide by name, and only while it still holds the statement and hints it was created with. 
 - `drop_plan_guide` (SQL Server only, refused on an Azure SQL target as `engine_not_supported`): drops one plan guide by name with `sys.sp_control_plan_guide N'DROP'`. One batch in the request's database reads the guide from `sys.plan_guides` (query text, scope, the module's two-part name for an `OBJECT` guide, scope batch, parameters, hints, `is_disabled`), refuses a guide that is not there (`guide_not_found`), checks the grant for its type, and drops it. Every guide form is dropped (`OBJECT`, `SQL` and `TEMPLATE`, with `OPTION`, XML showplan or NULL hints), and the journal keeps NULL hints as NULL. It is a dry run by default and the dry run shows the statement and the definition that would be journaled. The change is journaled with that whole definition, and a person can undo it from Agent changes: the undo re-creates the guide from the journal through the create path (the name must be free, an `OBJECT` guide's module must still hold the statement, the new guide is validated and dropped again if it is invalid), whatever form the guide had and disables it again if it was disabled. If a guide with that name exists by then, the undo is refused as `guide_exists` and changes nothing. The undo is gated by that server's `drop_plan_guide` switch and remediation login.
 
-Each tool runs as a dry run unless the agent passes `dry_run` as `false`. A dry run returns the exact statement and writes nothing. A dry run still signs in with the remediation login.
+Each tool runs as a dry run unless the agent passes `dry_run` as `false`. A dry run returns the exact statement and writes nothing (on PostgreSQL, `kill_session` answers with the backend's facts instead: its signal is one parameterised statement that checks the backend as it ends it). A dry run still signs in with the remediation login.
 
 A server action is allowed to run only when all of these hold:
 
@@ -248,7 +249,16 @@ When all four hold, the action runs at once only on a route with `action_approva
 
 ### Undo and its limits
 
-A person can undo a plan force or unforce from the Agent changes list. A plan eviction has no undo. A session kill has no undo.
+A person can undo some Level 3 actions from the Agent changes list. Each undo runs only inside 365 days of the change and only while that server's switch for the action being undone is on, with its remediation login. An undo of a plan force, an unforce or a plan guide create or drop shows the statement it would run, and a second step confirms it.
+
+- Plan force or unforce: undone. The undo reads the server first. It puts back the plan that was forced before the change, or unforces the plan when none was forced, and it forces the plan again to undo an unforce. It is refused as `changed_since` when another change was made since, and as `nothing_to_undo` when the server shows the change never took effect. It needs the `force_plan` switch.
+- Plan guide create: undone. The undo drops the guide by name, and only while the guide still holds the statement and hints it was created with (`guide_changed` otherwise). A guide that is already gone is refused as `guide_not_found`. It needs the `create_plan_guide` switch.
+- Plan guide drop: undone. The undo re-creates the guide from the definition the drop journaled, as described under `drop_plan_guide`. It needs the `drop_plan_guide` switch.
+- Plan eviction: no undo. An evicted plan cannot be put back. The next run compiles a new plan, and `get_compiles_after_evict` shows what that compile looked like.
+- Module recompile: no undo. The next run compiles a new plan.
+- Session kill: no undo. A killed session cannot be brought back, and its open transaction rolls back.
+
+A call with no recorded result shows **result unknown** and has no Undo button. See "The journal, Agent changes and undo" for the list and the Level 2 undo.
 
 ### The remediation login
 
@@ -288,7 +298,7 @@ Grants for the remediation login:
 | Drop a plan guide (SQL Server) | As Microsoft documents `sp_control_plan_guide`: an `OBJECT` guide on a procedure or function needs `ALTER` on that object only, which also lets the login change its code; an `OBJECT` guide on a DML trigger needs `ALTER` on the trigger's table (`ALTER` cannot be granted on a trigger), which also lets the login alter or truncate that table; a `SQL` guide needs `ALTER` on the database, which also lets the login create users, change roles and schemas, and add database DDL triggers, so grant it only on databases where that is acceptable. Without the one that applies, the drop is refused as `guide_permission_denied` (a login without `ALTER` on the database does not see a `SQL` guide in `sys.plan_guides`, so for it a guide it cannot find is refused the same way, with the permission sentence, not as `guide_not_found`). A person's undo re-creates the guide and needs the grant `sp_create_plan_guide` documents, which is the same split (`ALTER` on the procedure or function, or on the trigger's table, for an `OBJECT` guide; `ALTER` on the database for a `SQL` guide). A refusal for a trigger names its table. |
 | Create a plan guide (SQL Server) | As Microsoft documents `sp_create_plan_guide`: an `OBJECT` guide on a procedure or function needs `ALTER` on it, which also lets the login change its code; an `OBJECT` guide on a DML trigger needs `ALTER` on the trigger's table (`ALTER` cannot be granted on a trigger), which also lets the login alter or truncate that table; a `SQL` guide needs `ALTER` on the database, which also lets the login create users, change roles and schemas, and add database DDL triggers, so grant it only on databases where that is acceptable. Without the one that applies, the create is refused as `guide_permission_denied`. A refusal for a trigger names its table. A person's undo follows the same split (`sp_control_plan_guide`). |
 | Recompile a module (SQL Server, Azure SQL Database) | A procedure or function needs `ALTER` on the module. A DML trigger needs `ALTER` on its table, and that grant also allows changing and emptying that table (`ALTER TABLE`, `TRUNCATE`), so grant it only where that is acceptable. Without the grant, a recompile is refused as `recompile_permission_denied`. |
-| Kill a session (SQL Server) | `ALTER ANY CONNECTION`. This grant lets the login kill any session on that server. Grant it only where you want an agent to kill. |
+| Kill a session (SQL Server) | `ALTER ANY CONNECTION`, and `VIEW SERVER PERFORMANCE STATE` on SQL Server 2022 and later or `VIEW SERVER STATE` on earlier versions. `ALTER ANY CONNECTION` lets the login kill any session on that server, so grant it only where you want an agent to kill. The VIEW grant lets the login read the target session and its open transaction before it kills. Without `ALTER ANY CONNECTION` a kill is refused as `kill_permission_denied`, and without the VIEW grant as `kill_view_permission_denied`, which names the grant for that server's version. |
 | Kill a session (Azure SQL Database) | A user in each database, with `VIEW DATABASE STATE` and `KILL DATABASE CONNECTION`. |
 | Kill a session (PostgreSQL) | `pg_signal_backend` and `pg_read_all_stats`. |
 
@@ -327,17 +337,17 @@ Darling journals every request. Each change shows as `action_called` (with the o
 
 The Viewer's Investigations window and the web Admin page each have an **Agent changes** tab. Each row is one agent call, with the time, server, kind, tool, agent, reason and result. A call that has neither a "done" nor a "failed" result shows **result unknown**. It has no Undo button.
 
-To undo a change, select **Undo** on its row. Undo restores what the setting was before the agent's change. It works only when nobody changed the setting after the agent. If someone did, Undo says **changed since** and leaves the setting alone. Undo works for 365 days after the change. Over MCP (`mcp.allowWrites` and a token), `undo_agent_change` does the same for a change that is not a plan force or unforce. It takes the change's `called_id` from `get_agent_changes`.
+To undo a change, select **Undo** on its row. Undo restores what the setting was before the agent's change. It works only when nobody changed the setting after the agent. If someone did, Undo says **changed since** and leaves the setting alone. Undo works for 365 days after the change. Over MCP (`mcp.allowWrites` and a token), `undo_agent_change` does the same for a mute rule, a custom alert rule, a threshold override or a deadlock signature merge, and `undo_plan_change` does it for a plan force, an unforce or a plan guide create or drop. Each takes the change's `called_id` from `get_agent_changes`.
 
 To stop all agent changes at once, use **Turn off agent changes** in the Viewer or the web. The gate then refuses every change as `actions_off`. Nothing already made is undone. Over MCP, `set_agent_actions_enabled` can turn the switch off but never back on. A person turns it on in the Viewer or the web.
 
-The web can undo and switch only under the store's admin login. On a managed or compose store, the web signs in as the `web` role, so use the Viewer app there.
+The web can undo and switch only through a login that holds the write grants, which the `web` role does not. On a managed or compose store the web signs in as the `web` role, so use the Viewer app there.
 
 ## Agent notes
 
 A report can carry a `proposed_note`. The note waits until a person approves it. A person approves or rejects it in the Viewer's Investigations window or on the web Admin page, in **Pending Notes**. Once approved, the note reaches later briefs. A pending or rejected note never reaches a brief. A note stops reaching briefs 90 days after it was proposed.
 
-This is the only approval step in agent dispatch. A change an agent makes at Level 2 or 3 needs no approval.
+A Level 2 change needs no approval. A Level 3 server action needs a person's approval on a route whose `action_approval` is `required`, which is where a new route starts, and on any request that a person's chat message opened. The tool stores a proposal that expires after 60 minutes, and the action runs only when a person approves it. See [Action approval](darling/security.md#action-approval).
 
 ## Practice requests
 
@@ -347,4 +357,4 @@ Start one in the Viewer: Manage Investigations, **Practice** tab. Every Level 2 
 
 ## Lite
 
-Lite is advise-only. Lite has four investigation tools: `list_investigation_requests`, `claim_investigation_request`, `submit_investigation_report` and `get_investigation_reports`. The two that claim and report need `mcp_allow_investigations` on and `mcp_allow_writes` off in `settings.json`; the two reads are served in every configuration, as in Darling. Lite has no `wait_for_investigation_requests`, no `get_investigation_evidence`, no `agent_action`, and no tool that changes a monitored server. Its route dialog offers Off, Inherit and Investigate. See [MCP server](mcp-server.md).
+Lite is advise-only. Lite has five investigation tools: `list_investigation_requests`, `claim_investigation_request`, `submit_investigation_report`, `correct_investigation_report` and `get_investigation_reports`. The three that claim, report and correct need `mcp_allow_investigations` on and `mcp_allow_writes` off in `settings.json`; the two reads are served in every configuration, as in Darling. Lite has no `wait_for_investigation_requests`, no `get_investigation_evidence`, no `agent_action`, and no tool that changes a monitored server. Its route dialog offers Off, Inherit and Investigate. See [MCP server](mcp-server.md).

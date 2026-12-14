@@ -79,9 +79,10 @@ public partial class MainWindow : Window
     /// </summary>
     private async void CheckPerformanceAlerts(ServerSummaryItem summary)
     {
-        /* Same early return as the pre-forwarding loop: alerts off or no tray yet — leave badge
-           state untouched. (_alertEngine is wired right after the tray in MainWindow_Loaded.) */
-        if (!App.AlertsEnabled || _trayService == null || _alertEngine == null) return;
+        /* Alerts off or the engine not wired yet — leave badge state untouched. The tray is not part of the test: a headless
+           start, and a start whose tray icon could not be created, have none, and the engine's other channels still deliver
+           (#9142). */
+        if (!App.AlertsEnabled || _alertEngine == null) return;
 
         var key = summary.ServerId.ToString();
 
@@ -303,8 +304,18 @@ public partial class MainWindow : Window
             /* #1681: log the FIRING. Connection alerts bypass both the shared engine and its logging funnel
                (they fire from the connect edge, not the sweep), so without this they were invisible in the
                log while their resolution toast was not. */
-            AppLogger.Warn("Alerts", AlertFiringLog.Fired(
-                serverName, metricName, "Critical", currentValue, isMuted));
+            /* #10047: "Server Restored" is a recovery, so it is logged at Information as RESOLVED, with the
+               detail text ("Connection restored") as its message. "Server Unreachable" stays a Warning. */
+            var firing = PerformanceMonitor.Alerting.AlertFiringLine.For(
+                serverName, metricName, "Critical", currentValue, isMuted, recoveryMessage: detailText);
+            if (firing.IsRecovery)
+            {
+                AppLogger.Info("Alerts", firing.Line);
+            }
+            else
+            {
+                AppLogger.Warn("Alerts", firing.Line);
+            }
 
             /* #3430: the effective delivery mode, so this alert obeys the same per-metric repeat ceiling
                every alert the deliverer carries obeys. A network blip that drops several monitored servers
@@ -403,20 +414,16 @@ public partial class MainWindow : Window
         var server = _serverManager.GetAllServers().FirstOrDefault(s =>
             RemoteCollectorService.GetDeterministicHashCode(RemoteCollectorService.GetServerNameForStorage(s)).ToString() == serverKey);
         var connStatus = server != null ? _serverManager.GetConnectionStatus(server.Id) : null;
+        var collector = _collectorService;
 
-        if (server == null
-            || _collectorService == null
-            || connStatus == null
-            || connStatus.IsOnline != true
-            || connStatus.SqlEngineEdition == 5
-            || !connStatus.HasMsdbAccess)
-        {
-            return new List<FailedJobInfo>();
-        }
-
-        /* GetRecentlyFailedJobsAsync degrades every read failure (permissions, transient) to an
+        /* #9084: a server whose collection is off is never read, whatever its last connection check said. The gate
+           (DisabledServerGate) is the one place the whole rule lives, so a test drives it with a spy for the read.
+           GetRecentlyFailedJobsAsync degrades every read failure (permissions, transient) to an
            empty list itself, so a broken msdb read can't fail the sweep. */
-        return await _collectorService.GetRecentlyFailedJobsAsync(server, lookbackMinutes, cancellationToken);
+        return await DisabledServerGate.FetchFailedJobsAsync(
+            server,
+            connStatus,
+            collector == null ? null : target => collector.GetRecentlyFailedJobsAsync(target, lookbackMinutes, cancellationToken));
     }
 
     /// <summary>
@@ -434,12 +441,10 @@ public partial class MainWindow : Window
             RemoteCollectorService.GetDeterministicHashCode(RemoteCollectorService.GetServerNameForStorage(s)).ToString() == serverKey);
         var connStatus = server != null ? _serverManager.GetConnectionStatus(server.Id) : null;
 
+        /* #9084: the failed-jobs fetcher's gate, collection-off included. */
         if (server == null
             || _collectorService == null
-            || connStatus == null
-            || connStatus.IsOnline != true
-            || connStatus.SqlEngineEdition == 5
-            || !connStatus.HasMsdbAccess)
+            || !DisabledServerGate.MayReadLiveMsdb(server, connStatus))
         {
             return new Dictionary<AgentJobStepKey, AgentJobStepNames>();
         }

@@ -44,6 +44,11 @@ public sealed class WaitingTasksMonitorStatementsLiveTests
         await DarlingMcpTestData.RegisterServerAsync(connection, ServerId, ServerName, ct);
 
         var end = DarlingMcpTestData.TruncateToSeconds(DateTime.UtcNow);
+        /* #10250: an empty answer means the collector ran, so the store holds one logged run of it (a store with no run answers unavailable). */
+        await DarlingMcpTestData.ExecAsync(connection, ct,
+            @"INSERT INTO collection_log (log_id, server_id, server_name, collector_name, collection_time, duration_ms, status, rows_collected)
+VALUES ($1,$2,$3,'waiting_tasks',$4,12,'SUCCESS',0)",
+            CollectionIdGenerator.Next(), ServerId, ServerName, DarlingMcpTestData.Naive(end.AddMinutes(-1)));
         for (var i = 0; i < apps.Length; i++)
         {
             await DarlingMcpTestData.ExecAsync(connection, ct,
@@ -58,7 +63,7 @@ VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)",
     private static async Task DeleteRowsAsync(NpgsqlConnection connection, CancellationToken ct)
     {
         using var cleanup = new NpgsqlCommand(
-            $"DELETE FROM collect.waiting_tasks WHERE server_id = {ServerId}; DELETE FROM collect.servers WHERE server_id = {ServerId};", connection);
+            $"DELETE FROM collect.waiting_tasks WHERE server_id = {ServerId}; DELETE FROM collect.collection_log WHERE server_id = {ServerId}; DELETE FROM collect.servers WHERE server_id = {ServerId};", connection);
         await cleanup.ExecuteNonQueryAsync(ct);
     }
 

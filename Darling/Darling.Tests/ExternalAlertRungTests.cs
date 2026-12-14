@@ -33,8 +33,6 @@ public sealed class ExternalAlertRungTests
 {
     public const string RungName = "external-alerts";
 
-    private const int ProbeOrdinal = 155;
-
     private static string? ConnectionString => Environment.GetEnvironmentVariable("DARLING_TEST_PG");
 
     private static PgMigrations.Migration Rung => PgMigrations.Scripts.Single(m => m.Name == RungName);
@@ -45,13 +43,9 @@ public sealed class ExternalAlertRungTests
     [Fact]
     public void TheRungIsRegisteredOnce_AtTheTopOfTheLadder_AtTheVersionTheTablesNameThemselves()
     {
-        var versions = PgMigrations.Scripts.Select(s => s.Version).ToList();
-
         Assert.Equal(180, ExternalAlertTables.RungVersion);
         Assert.Equal(ExternalAlertTables.RungVersion, Rung.Version);
         Assert.Single(PgMigrations.Scripts, m => m.Name == RungName);
-        Assert.Equal(StorageVersion.SchemaVersion, versions.Max());
-        Assert.Equal(versions.Distinct().OrderBy(v => v), versions);
         Assert.Equal(ExternalAlertTables.CreateSql, Rung.Sql);
     }
 

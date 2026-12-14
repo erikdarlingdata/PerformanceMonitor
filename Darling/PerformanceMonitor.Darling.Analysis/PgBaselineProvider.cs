@@ -148,6 +148,20 @@ public class PgBaselineProvider
     /* #3941: the process's shared tier (see BaselineCache for the invalidation rule), or null for a private cache. */
     private readonly BaselineCache? _shared;
 
+    /* #9972: the computes that run on a provider's own token for a pass with a detector deadline (GetOrComputeKeptAsync).
+       The shared tier's set when there is one, so every provider of the process joins and counts the same computes. */
+    private readonly KeptBaselineComputes _keptComputes;
+
+    /* #9972: true on the async flow of a pass whose detectors read under a detector deadline (KeepComputesForThisFlow). */
+    private readonly AsyncLocal<bool> _keepsComputesForThisFlow = new();
+
+    /// <summary>#9972: the computes running on a provider's own token, for a test to wait on.</summary>
+    internal KeptBaselineComputes KeptComputes => _keptComputes;
+
+    /// <summary>#9972 test seam: awaited by every compute (an unkeyed series, or one chunk of a keyed set) before it reads the
+    /// store, with the metric and the token the compute runs on. Tests set it to hold a compute. The service never does.</summary>
+    internal Func<string, CancellationToken, Task>? BeforeCompute { get; set; }
+
     /* #3691 lane 33: the keyed-cardinality note's once-per-cache-period gate (NoteKeyedCardinality). */
     private readonly object _keyedWarnGate = new();
     private DateTime? _keyedCardinalityWarnedAt;
@@ -164,6 +178,7 @@ public class PgBaselineProvider
         _postgres = postgres ?? throw new ArgumentNullException(nameof(postgres));
         _logger = logger;
         _shared = sharedCache;
+        _keptComputes = sharedCache?.KeptComputes ?? new KeptBaselineComputes();
         _time = timeProvider ?? TimeProvider.System;
         /* Information, not Warning: "this host cannot resolve that zone id" is a statement about the host's
            configuration, made once per zone per process by the resolver itself — see BaselineLocalClock. */
@@ -369,8 +384,83 @@ public class PgBaselineProvider
     {
         var cacheKey = CacheKeyFor(serverId, metricName, key: null);
         var roundedHour = RoundedKeyTime(metricName, analysisTime);
+        if (_keepsComputesForThisFlow.Value)
+        {
+            return await GetOrComputeKeptAsync(
+                serverId, cacheKey, roundedHour, ownToken => BuildEntryAsync(serverId, metricName, analysisTime, roundedHour, ownToken),
+                SharedComputeTimeout, cancellationToken);
+        }
+
         return await GetOrComputeUnsharedAsync(
             serverId, cacheKey, roundedHour, () => BuildEntryAsync(serverId, metricName, analysisTime, roundedHour, cancellationToken));
+    }
+
+    /// <summary>
+    /// #9972: makes every baseline compute the current async flow starts run on the provider's own token
+    /// (<see cref="GetOrComputeKeptAsync"/> for an unkeyed series, <see cref="GetKeyedChunkKeptAsync"/> for a keyed set), or
+    /// on the caller's token again when false. The anomaly detectors set it for a
+    /// pass that has a detector deadline, so the deadline stops a detector's wait and the compute is stored for the next
+    /// pass. A pass with no deadline (the scheduled pass) leaves it false, so its token still cancels its computes.
+    /// </summary>
+    internal void KeepComputesForThisFlow(bool keep) => _keepsComputesForThisFlow.Value = keep;
+
+    /// <summary>
+    /// #9972: the cache half of an unkeyed read on a pass with a detector deadline, with the compute passed in. A fresh entry
+    /// is returned as it is, a faulted one included, as <see cref="GetOrComputeUnsharedAsync"/> returns it. Otherwise the
+    /// caller joins the compute already running for the key on this store, or starts it. The compute runs on a token the
+    /// caller cannot cancel, for at most <paramref name="timeout"/>, and stores its entry before it completes unless it
+    /// faulted. The caller's own cancellation (the detector deadline, or the pass's token) throws from the wait and leaves
+    /// the compute running, so the next pass finds the entry.
+    ///
+    /// <para>A caller still waiting when the compute ends files the answer in its own cache as its own compute would have:
+    /// a faulted one for <see cref="FaultedEntryTtl"/>, so the detector's second read of the key in the pass is a hit. A
+    /// compute that timed out or threw is such a faulted answer.</para>
+    ///
+    /// <para>At most <see cref="KeptBaselineComputes.MaxInFlight"/> of these computes run at once over the process's
+    /// store, because each holds one pooled connection after its pass has returned. A compute past that limit runs on the
+    /// caller's token through <see cref="GetOrComputeUnsharedAsync"/>: the deadline stops it and it stores nothing.</para>
+    /// </summary>
+    internal async Task<CachedBaseline> GetOrComputeKeptAsync(
+        int serverId, string cacheKey, DateTime roundedKey,
+        Func<CancellationToken, Task<CachedBaseline>> compute, TimeSpan timeout, CancellationToken cancellationToken)
+    {
+        if (TryGetFresh(serverId, cacheKey, roundedKey, out var cached))
+        {
+            return cached;
+        }
+
+        var flightKey = new KeptBaselineComputes.FlightKey(_postgres, SharedKind, cacheKey, roundedKey);
+        var flight = _keptComputes.JoinOrStart(flightKey, async () =>
+        {
+            try
+            {
+                using var own = new CancellationTokenSource(timeout);
+                var entry = await compute(own.Token);
+                /* A faulted compute is answered to the callers still waiting and not kept past them: the next pass
+                   starts a compute again. */
+                if (!entry.Faulted)
+                {
+                    Store(serverId, cacheKey, entry);
+                }
+
+                return (IReadOnlyList<CachedBaseline>?)new[] { entry };
+            }
+            catch (Exception ex)
+            {
+                _logger?.LogWarning("[PgBaselineProvider] Baseline compute for {CacheKey} did not finish: {Message}", cacheKey, ex.Message);
+                return null;
+            }
+        });
+
+        if (flight is null)
+        {
+            return await GetOrComputeUnsharedAsync(serverId, cacheKey, roundedKey, () => compute(cancellationToken));
+        }
+
+        var answer = (await flight.WaitAsync(cancellationToken))?[0]
+                     ?? new CachedBaseline { ComputedAt = roundedKey, RealTime = DateTime.UtcNow, Faulted = true };
+        Store(serverId, cacheKey, answer);
+        return answer;
     }
 
     /// <summary>The cache half of <see cref="GetOrComputeBaselinesAsync"/>, with the compute passed in. A faulted entry is kept
@@ -396,6 +486,11 @@ public class PgBaselineProvider
     private async Task<CachedBaseline> BuildEntryAsync(
         int serverId, string metricName, DateTime analysisTime, DateTime roundedHour, CancellationToken cancellationToken)
     {
+        if (BeforeCompute is { } beforeCompute)
+        {
+            await beforeCompute(metricName, cancellationToken);
+        }
+
         var (byMember, clock, utcOffsetMinutes, timeZoneId, faulted) = await ComputeBaselinesAsync(serverId, metricName, keys: null, analysisTime, cancellationToken);
 
         var buckets = BucketsOf(byMember, UnkeyedMember);
@@ -469,6 +564,125 @@ public class PgBaselineProvider
         var entry = await GetSharedEntryAsync(serverId, metricName, computeTime, cancellationToken);
         return entry is null ? [] : StepsFor(entry, windowStartUtc, windowEndUtc, _localClock);
     }
+
+    /// <summary>
+    /// #10435: the Overview lanes whose baseline the service stores once a day in <see cref="OverviewBaselineEntries.Table"/>, in the
+    /// order the writer fills them (the I/O lane is the slow read). Both are daily arms (<see cref="IsDailyCacheMetric"/>): their window
+    /// ends at the UTC midnight, so one entry answers every request of the day exactly. The wait and blocking lanes stay computed: they
+    /// are keyed by the hour and are not slow reads.
+    /// </summary>
+    internal static readonly IReadOnlyList<string> StoredOverviewMetrics = [MetricNames.IoLatencyChart, MetricNames.Cpu];
+
+    /// <summary>
+    /// #10435: the band from the stored entry for the request's key when there is one this build can use
+    /// (<see cref="ReadStoredEntryAsync"/>), otherwise from the compute, as <see cref="GetBaselineStepsSharedAsync"/> draws it.
+    /// <paramref name="storeHasEntries"/> is the caller's schema gate: false on a store too old to have the table, so the table is never
+    /// read there.
+    /// </summary>
+    public async Task<IReadOnlyList<BaselineStep>> GetBaselineStepsStoredFirstAsync(
+        int serverId, string metricName, DateTime windowStartUtc, DateTime windowEndUtc, DateTime computeTime, bool storeHasEntries,
+        CancellationToken cancellationToken = default)
+    {
+        if (storeHasEntries && await ReadStoredEntryAsync(serverId, metricName, computeTime, cancellationToken) is { } stored)
+        {
+            return StepsFor(stored, windowStartUtc, windowEndUtc, _localClock);
+        }
+
+        return await GetBaselineStepsSharedAsync(serverId, metricName, windowStartUtc, windowEndUtc, computeTime, cancellationToken);
+    }
+
+    /// <summary>
+    /// #10435: the stored entry for <paramref name="metricName"/> at <paramref name="computeTime"/>'s key, as the compute would have
+    /// built it: the same tier rows, the same clock resolved over the same window. Null, so the caller computes, when the metric is not a
+    /// stored lane, when there is no row for the key, when the row's <c>compute_version</c> is not <see cref="OverviewBaselineEntries.ComputeVersion"/>,
+    /// or when its window is not the one a compute at this key reads (the 30 days before the key day).
+    /// </summary>
+    internal async Task<CachedBaseline?> ReadStoredEntryAsync(int serverId, string metricName, DateTime computeTime, CancellationToken cancellationToken)
+    {
+        if (!StoredOverviewMetrics.Contains(metricName) || !IsDailyCacheArm(metricName))
+        {
+            return null;
+        }
+
+        var keyDay = RoundedKeyTime(metricName, computeTime);
+        var windowStart = keyDay.AddDays(-BaselineMath.BaselineWindowDays);
+
+        await using var connection = await _postgres.OpenConnectionAsync(cancellationToken);
+        await using var command = new NpgsqlCommand(OverviewBaselineEntries.ReadSql, connection) { CommandTimeout = DarlingAnalysisService.AnalysisCommandTimeoutSeconds };
+        command.Parameters.AddWithValue(serverId);
+        command.Parameters.AddWithValue(metricName);
+        command.Parameters.AddWithValue(AsNaive(keyDay));
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        if (!await reader.ReadAsync(cancellationToken))
+        {
+            return null;
+        }
+
+        if (reader.GetInt16(0) != OverviewBaselineEntries.ComputeVersion || reader.GetDateTime(1) != AsNaive(windowStart))
+        {
+            return null;
+        }
+
+        int? utcOffsetMinutes = reader.IsDBNull(2) ? null : reader.GetInt32(2);
+        var timeZoneId = reader.IsDBNull(3) ? null : reader.GetString(3);
+        var hours = reader.GetFieldValue<int[]>(4);
+        var days = reader.GetFieldValue<int[]>(5);
+        var means = reader.GetFieldValue<double[]>(6);
+        var stddevs = reader.GetFieldValue<double[]>(7);
+        var counts = reader.GetFieldValue<long[]>(8);
+        var distinctDays = reader.GetFieldValue<long[]>(9);
+        var medians = reader.GetFieldValue<double[]>(10);
+        var mads = reader.GetFieldValue<double[]>(11);
+        var n = hours.Length;
+        if (days.Length != n || means.Length != n || stddevs.Length != n || counts.Length != n || distinctDays.Length != n || medians.Length != n || mads.Length != n)
+        {
+            return null;
+        }
+
+        var absStdDevFloor = BaselineMath.AbsStdDevFloorFor(metricName);
+        var buckets = new Dictionary<(int HourOfDay, int DayOfWeek), BaselineBucket>(n);
+        for (var i = 0; i < n; i++)
+        {
+            buckets[(hours[i], days[i])] = new BaselineBucket
+            {
+                HourOfDay = hours[i],
+                DayOfWeek = days[i],
+                Mean = means[i],
+                StdDev = stddevs[i],
+                SampleCount = counts[i],
+                DistinctDays = distinctDays[i],
+                AbsStdDevFloor = absStdDevFloor,
+                Median = medians[i],
+                Mad = mads[i],
+                Tier = TierFor(hours[i], days[i])
+            };
+        }
+
+        return new CachedBaseline
+        {
+            ComputedAt = keyDay,
+            RealTime = DateTime.UtcNow,
+            Buckets = buckets,
+            Clock = _localClock.Resolve(timeZoneId, utcOffsetMinutes, AsNaive(windowStart), AsNaive(keyDay)),
+            UtcOffsetMinutes = utcOffsetMinutes,
+            TimeZoneId = timeZoneId
+        };
+    }
+
+    /// <summary>
+    /// #10435: the writer's compute for one stored entry, through the same single flight and shared tier the web Overview's read uses
+    /// (<see cref="GetBaselineStepsSharedAsync"/>), so an open during the write joins it and the service's cache fills too. Null when the
+    /// compute timed out or threw, and a faulted entry is returned as it is: neither is stored, so the next tick computes again.
+    /// </summary>
+    internal Task<CachedBaseline?> ComputeEntryToStoreAsync(int serverId, string metricName, DateTime computeTime, CancellationToken cancellationToken)
+        => GetSharedEntryAsync(serverId, metricName, computeTime, cancellationToken);
+
+    /// <summary>The tier a scaffold row is, from its key: (-1,-1) is the exact flat tier, (hour,-1) the exact hour-only tier. A real (hour, dow)
+    /// bucket is Full even when sparse; SelectBucket's thresholds decide whether it is used, not what it is.</summary>
+    internal static BaselineTier TierFor(int hour, int dow)
+        => hour < 0 ? BaselineTier.Flat
+         : dow < 0 ? BaselineTier.HourOnly
+         : BaselineTier.Full;
 
     /// <summary>The local-hour walk of <see cref="GetBaselineStepsSharedAsync"/>. Hours are the zone's: the walk goes through
     /// <see cref="LocalClockWindow.ToLocal"/>, so a +5:30 zone steps at :30 UTC, and a step ends where the clock's offset changes.
@@ -567,15 +781,37 @@ public class PgBaselineProvider
         int serverId, string metricName, IReadOnlyCollection<string> keys, DateTime analysisTime, CancellationToken cancellationToken)
         => GetOrComputeKeyedBaselinesAsync(
             serverId, metricName, keys, analysisTime,
-            set => ComputeBaselinesAsync(serverId, metricName, set, analysisTime, cancellationToken));
+            async (set, token) =>
+            {
+                if (BeforeCompute is { } beforeCompute)
+                {
+                    await beforeCompute(metricName, token);
+                }
+
+                return await ComputeBaselinesAsync(serverId, metricName, set, analysisTime, token);
+            },
+            _keepsComputesForThisFlow.Value, SharedComputeTimeout, cancellationToken);
 
     /// <summary>One chunk's compute result, the shape <see cref="ComputeBaselinesAsync"/> returns.</summary>
     internal delegate Task<(Dictionary<long, Dictionary<(int HourOfDay, int DayOfWeek), BaselineBucket>>? ByMember, LocalClockWindow Clock, int? UtcOffsetMinutes, string? TimeZoneId, bool Faulted)> KeyedChunkCompute(string[] set);
 
-    /// <summary>The keyed read with the chunk compute passed in. A member of a faulted chunk is answered and not stored (#7644), so the
-    /// next call computes it again; a member of a chunk that answered with no rows is stored.</summary>
-    internal async Task<Dictionary<string, CachedBaseline>> GetOrComputeKeyedBaselinesAsync(
+    /// <summary>One chunk's compute with the token it runs on: the caller's, or the provider's own for a kept compute (#9972).</summary>
+    internal delegate Task<(Dictionary<long, Dictionary<(int HourOfDay, int DayOfWeek), BaselineBucket>>? ByMember, LocalClockWindow Clock, int? UtcOffsetMinutes, string? TimeZoneId, bool Faulted)> KeyedChunkComputeOn(string[] set, CancellationToken token);
+
+    /// <summary>The keyed read with the chunk compute passed in, every chunk computed by the caller.</summary>
+    internal Task<Dictionary<string, CachedBaseline>> GetOrComputeKeyedBaselinesAsync(
         int serverId, string metricName, IReadOnlyCollection<string> keys, DateTime analysisTime, KeyedChunkCompute computeChunk)
+        => GetOrComputeKeyedBaselinesAsync(
+            serverId, metricName, keys, analysisTime, (set, _) => computeChunk(set), keep: false, SharedComputeTimeout, CancellationToken.None);
+
+    /// <summary>The keyed read with the chunk compute passed in. A member of a faulted chunk is answered and not stored (#7644), so the
+    /// next call computes it again; a member of a chunk that answered with no rows is stored. With <paramref name="keep"/> (a
+    /// pass with a detector deadline, #9972) each chunk of misses is a kept compute (<see cref="GetKeyedChunkKeptAsync"/>):
+    /// <paramref name="cancellationToken"/> stops the caller's wait and the chunk is stored when it finishes. Without it the
+    /// chunk computes on <paramref name="cancellationToken"/>.</summary>
+    internal async Task<Dictionary<string, CachedBaseline>> GetOrComputeKeyedBaselinesAsync(
+        int serverId, string metricName, IReadOnlyCollection<string> keys, DateTime analysisTime,
+        KeyedChunkComputeOn computeChunk, bool keep, TimeSpan timeout, CancellationToken cancellationToken)
     {
         var roundedHour = RoundedKeyTime(metricName, analysisTime);
         var entries = new Dictionary<string, CachedBaseline>(StringComparer.Ordinal);
@@ -609,25 +845,14 @@ public class PgBaselineProvider
 
         foreach (var set in misses.Chunk(KeyedSetWidth))
         {
-            var (byMember, clock, utcOffsetMinutes, timeZoneId, faulted) = await computeChunk(set);
+            var members = keep
+                ? await GetKeyedChunkKeptAsync(serverId, metricName, set, roundedHour, computeChunk, timeout, cancellationToken)
+                : await BuildKeyedChunkAsync(metricName, set, roundedHour, computeChunk, cancellationToken);
 
-            var computedAt = DateTime.UtcNow;
             for (var member = 1; member <= set.Length; member++)
             {
                 var key = set[member - 1];
-                var memberBuckets = BucketsOf(byMember, member);
-                var entry = new CachedBaseline
-                {
-                    ComputedAt = roundedHour,
-                    RealTime = computedAt,
-                    Buckets = memberBuckets,
-                    FreshUntilUtc = memberBuckets is not null && IsDailyCacheArm(metricName) ? computedAt.AddDays(1) : null,
-                    Clock = clock,
-                    UtcOffsetMinutes = utcOffsetMinutes,
-                    TimeZoneId = timeZoneId,
-                    Key = key,
-                    Faulted = faulted
-                };
+                var entry = members[member - 1];
                 /* A faulted chunk is kept for FaultedEntryTtl only (see IsFresh): the second read of the key in this pass is a hit. */
                 Store(serverId, CacheKeyFor(serverId, metricName, key), entry);
                 entries[key] = entry;
@@ -638,6 +863,92 @@ public class PgBaselineProvider
 
         return entries;
     }
+
+    /// <summary>One chunk's compute on <paramref name="token"/> and its members' entries in the set's order, each with its
+    /// compute's clock and time, built and not yet stored.</summary>
+    internal async Task<CachedBaseline[]> BuildKeyedChunkAsync(
+        string metricName, string[] set, DateTime roundedHour, KeyedChunkComputeOn computeChunk, CancellationToken token)
+    {
+        var (byMember, clock, utcOffsetMinutes, timeZoneId, faulted) = await computeChunk(set, token);
+
+        var computedAt = DateTime.UtcNow;
+        var members = new CachedBaseline[set.Length];
+        for (var member = 1; member <= set.Length; member++)
+        {
+            var memberBuckets = BucketsOf(byMember, member);
+            members[member - 1] = new CachedBaseline
+            {
+                ComputedAt = roundedHour,
+                RealTime = computedAt,
+                Buckets = memberBuckets,
+                FreshUntilUtc = memberBuckets is not null && IsDailyCacheArm(metricName) ? computedAt.AddDays(1) : null,
+                Clock = clock,
+                UtcOffsetMinutes = utcOffsetMinutes,
+                TimeZoneId = timeZoneId,
+                Key = set[member - 1],
+                Faulted = faulted
+            };
+        }
+
+        return members;
+    }
+
+    /// <summary>
+    /// #9972: one chunk of keyed misses on a pass with a detector deadline, the keyed twin of
+    /// <see cref="GetOrComputeKeptAsync"/>. The caller joins the compute already running on this store for the same keys in
+    /// the same order (<see cref="KeyedFlightKeyFor"/>), or starts it. The compute runs on a token the caller cannot cancel,
+    /// for at most <paramref name="timeout"/>, and stores every member's entry before it completes unless the chunk
+    /// faulted. The caller's own cancellation (the detector deadline, or the pass's token) throws from the wait and leaves
+    /// the compute running, so the next pass that asks for these keys finds their entries. A compute that threw or timed
+    /// out answers a faulted entry for each member, which the caller files as its own compute's. Past
+    /// <see cref="KeptBaselineComputes.MaxInFlight"/> the chunk computes on the caller's token: the deadline stops it and
+    /// it stores nothing.
+    /// </summary>
+    internal async Task<IReadOnlyList<CachedBaseline>> GetKeyedChunkKeptAsync(
+        int serverId, string metricName, string[] set, DateTime roundedHour, KeyedChunkComputeOn computeChunk,
+        TimeSpan timeout, CancellationToken cancellationToken)
+    {
+        var flightKey = new KeptBaselineComputes.FlightKey(_postgres, SharedKind, KeyedFlightKeyFor(serverId, metricName, set), roundedHour);
+        var flight = _keptComputes.JoinOrStart(flightKey, async () =>
+        {
+            try
+            {
+                using var own = new CancellationTokenSource(timeout);
+                var members = await BuildKeyedChunkAsync(metricName, set, roundedHour, computeChunk, own.Token);
+                foreach (var entry in members)
+                {
+                    /* A faulted chunk is answered to the callers still waiting and not kept past them. */
+                    if (!entry.Faulted)
+                    {
+                        Store(serverId, CacheKeyFor(serverId, metricName, entry.Key), entry);
+                    }
+                }
+
+                return (IReadOnlyList<CachedBaseline>?)members;
+            }
+            catch (Exception ex)
+            {
+                _logger?.LogWarning(
+                    "[PgBaselineProvider] Keyed baseline compute for {MetricName} on server {ServerId} did not finish: {Message}",
+                    metricName, serverId, ex.Message);
+                return null;
+            }
+        });
+
+        if (flight is null)
+        {
+            return await BuildKeyedChunkAsync(metricName, set, roundedHour, computeChunk, cancellationToken);
+        }
+
+        return await flight.WaitAsync(cancellationToken)
+               ?? Array.ConvertAll(set, key => new CachedBaseline { ComputedAt = roundedHour, RealTime = DateTime.UtcNow, Key = key, Faulted = true });
+    }
+
+    /// <summary>#9972: a keyed chunk's identity among the kept computes: the series and its keys in the order asked, each
+    /// with its length ahead of it so two sets never spell one string. The same pass again asks for the same keys in the
+    /// same order and joins.</summary>
+    internal static string KeyedFlightKeyFor(int serverId, string metricName, IReadOnlyList<string> set)
+        => $"{serverId}:{metricName}:[{string.Join(",", set.Select(key => $"{key.Length}:{key}"))}]";
 
     /// <summary>The analysis hour: the cache key's time AND, since #3941, the end of the compute's window
     /// (<see cref="ComputeBucketsAsync"/>), so the key names the rows its entry was computed from.</summary>
@@ -1131,7 +1442,7 @@ LIMIT 1";
 
         try
         {
-            await using var connection = await _postgres.OpenConnectionAsync(cancellationToken);
+            await using var connection = await _postgres.OpenConnectionAsync(StoreSessionNames.AnalysisAnomaly, cancellationToken);
 
             /* The successor/legacy supply swap is the SQL Server pair's (#3653) and compares the text against this
                class's own unkeyed successor arm; a keyed arm's text never matches it, so the swap is inert for a keyed
@@ -1153,6 +1464,20 @@ LIMIT 1";
                 && supplyFloor > windowStart)
             {
                 windowStart = supplyFloor;
+            }
+
+            /* #9152: a replay whose analysis time falls between now minus the retention and the oldest row the store keeps
+               has no window left once the two floors above move the start up: the start lands at or after the end. That
+               is the expected answer for such a replay (nothing is kept for the metric that far back), not a fault: it is
+               "no baseline for this metric", the way a metric with no arm answers, and it must not reach
+               BaselineLocalClock.Resolve (which throws on an end before the start) or the catch below (which logs a
+               failed baseline). Not Faulted, so the answer is cached like any other empty one. */
+            if (windowStart >= windowEnd)
+            {
+                _logger?.LogDebug(
+                    "[PgBaselineProvider] No baseline for {MetricName}: the retained history starts at {WindowStart:o}, at or after the window end {WindowEnd:o}",
+                    metricName, windowStart, windowEnd);
+                return (null, clock, null, null, false);
             }
 
 
@@ -1229,13 +1554,7 @@ LIMIT 1";
                     AbsStdDevFloor = absStdDevFloor,
                     Median = median,
                     Mad = mad,
-                    /* Sentinel rows from the GROUPING SETS scaffold carry their tier in their key:
-                       (-1,-1) = the exact flat tier, (hour,-1) = the exact hour-only tier. A real
-                       (hour, dow) bucket is Full even when sparse — SelectBucket's thresholds
-                       decide whether it is USED, not what it IS. */
-                    Tier = hour < 0 ? BaselineTier.Flat
-                         : dow < 0 ? BaselineTier.HourOnly
-                         : BaselineTier.Full
+                    Tier = TierFor(hour, dow)
                 };
             }
 
@@ -1339,6 +1658,80 @@ tier_mads AS (
     JOIN tier_stats AS t
       ON t.hour_of_day = k.hour_of_day
      AND t.day_of_week = k.day_of_week
+    GROUP BY t.hour_of_day, t.day_of_week
+)
+SELECT t.hour_of_day, t.day_of_week, t.mean_val, t.stddev_val, t.sample_count, t.distinct_days,
+       t.median_val, m.mad_val
+FROM tier_stats AS t
+JOIN tier_mads AS m
+  ON m.hour_of_day = t.hour_of_day
+ AND m.day_of_week = t.day_of_week";
+
+    /// <summary>
+    /// #8570: <see cref="RobustTierScaffold"/> for the two arms that read a raw hypertable at per-file-row grain over the
+    /// 30-day window (<see cref="MetricNames.IoLatency"/> and <see cref="MetricNames.IoWriteLatency"/>), where a busy server
+    /// puts about a million rows through it. It returns the same eight columns for the same rows. Three things differ, all in
+    /// how much it sorts and spills:
+    /// <list type="bullet">
+    /// <item>The MAD pass joins each tier's median to the rows once per tier and aggregates the three joins separately, then
+    /// stacks the three results. The scaffold's form expands every row three times, sorts the 3.4 million rows by tier key and
+    /// merge joins them, which is the largest sort and temp file of the statement. Each row belongs to exactly three tiers, so
+    /// both forms feed the same values to the same <c>percentile_cont</c> per tier.</item>
+    /// <item>The local clock is written once and the hour, day of week and date are read from it. PostgreSQL may still
+    /// evaluate it for each use. The saving is <c>date_part</c> in place of <c>EXTRACT</c>, which builds a <c>numeric</c>.</item>
+    /// <item>hour and day of week are <c>SMALLINT</c>, so the rows the sorts and the materialized rows carry are narrower,
+    /// and each tier joins on its own keys in the MAD pass.</item>
+    /// </list>
+    /// A row's hour and day of week are never NULL here (the clock expression of a non-NULL <c>collection_time</c>), so the
+    /// <c>-1</c> tier keys come from GROUPING SETS exactly as in the scaffold. An arm using this ends in the same
+    /// <c>clean(collection_time, v)</c> CTE, and the statement binds <c>$4</c> to <c>$6</c> like every other arm.
+    /// </summary>
+    internal const string RobustTierScaffoldWide = @"
+local_clock AS (
+    SELECT v, " + LocalCollectionTime + @" AS lt
+    FROM clean
+),
+keyed AS (
+    SELECT v,
+           date_part('hour', lt)::SMALLINT AS hh,
+           date_part('dow', lt)::SMALLINT AS dw,
+           lt::DATE AS d
+    FROM local_clock
+),
+tier_stats AS (
+    SELECT COALESCE(hh, -1)::INT AS hour_of_day,
+           COALESCE(dw, -1)::INT AS day_of_week,
+           AVG(v) AS mean_val,
+           STDDEV_SAMP(v) AS stddev_val,
+           percentile_cont(0.5) WITHIN GROUP (ORDER BY v) AS median_val,
+           COUNT(*) AS sample_count,
+           COUNT(DISTINCT d) AS distinct_days
+    FROM keyed
+    GROUP BY GROUPING SETS ((hh, dw), (hh), ())
+),
+tier_mads AS (
+    SELECT t.hour_of_day, t.day_of_week,
+           percentile_cont(0.5) WITHIN GROUP (ORDER BY ABS(k.v - t.median_val)) AS mad_val
+    FROM keyed AS k
+    JOIN tier_stats AS t
+      ON t.hour_of_day = k.hh
+     AND t.day_of_week = k.dw
+    GROUP BY t.hour_of_day, t.day_of_week
+    UNION ALL
+    SELECT t.hour_of_day, t.day_of_week,
+           percentile_cont(0.5) WITHIN GROUP (ORDER BY ABS(k.v - t.median_val))
+    FROM keyed AS k
+    JOIN tier_stats AS t
+      ON t.hour_of_day = k.hh
+     AND t.day_of_week = -1
+    GROUP BY t.hour_of_day, t.day_of_week
+    UNION ALL
+    SELECT t.hour_of_day, t.day_of_week,
+           percentile_cont(0.5) WITHIN GROUP (ORDER BY ABS(k.v - t.median_val))
+    FROM keyed AS k
+    CROSS JOIN tier_stats AS t
+    WHERE t.hour_of_day = -1
+    AND   t.day_of_week = -1
     GROUP BY t.hour_of_day, t.day_of_week
 )
 SELECT t.hour_of_day, t.day_of_week, t.mean_val, t.stddev_val, t.sample_count, t.distinct_days,
@@ -1669,7 +2062,7 @@ WITH clean AS (
     FROM file_io_stats
     WHERE server_id = $1 AND collection_time >= $2 AND collection_time < $3
     AND   (delta_reads > 0 OR delta_writes > 0)
-)," + RobustTierScaffold,
+)," + RobustTierScaffoldWide,
 
             /* #7644: the Overview strip's unit. The arm above judges each FILE ROW, so a file with ten slow reads weighs as much as the
                busy file with ten thousand fast ones, and the band sat far from the line the strip draws (reads-weighted per collection:
@@ -1700,7 +2093,7 @@ WITH clean AS (
     WHERE server_id = $1 AND collection_time >= $2 AND collection_time < $3
     AND   delta_writes > 0
     AND   (file_type = 'LOG' OR lower(database_name) = 'tempdb')
-)," + RobustTierScaffold,
+)," + RobustTierScaffoldWide,
 
             // Event-based (#4731) — mean = events per COVERED day for this bucket, sample_count = covered days: the days
             // on which the event's own collector logged a SUCCESS run in the hour, or that hold events in it. A covered

@@ -39,11 +39,6 @@ public sealed partial class ViewerDataService
         DefaultIgnoreCondition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull,
     };
 
-    private static readonly JsonSerializerOptions s_planFetchResultOptions = new()
-    {
-        PropertyNameCaseInsensitive = true,
-    };
-
     /// <summary>
     /// Builds the <c>args_json</c> for a fetch BY PLAN_HANDLE (the query-grids path — the currently-cached plan
     /// for a query/procedure row, distinct from the stored one). Pure — pinned by Darling.Tests against the

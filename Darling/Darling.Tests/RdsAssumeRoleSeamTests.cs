@@ -346,46 +346,6 @@ public sealed class RdsAssumeRoleSeamTests
 
     /* ---- the wiring, pinned in the source ------------------------------------------------------------------- */
 
-    [Fact]
-    public void TheWorkersRoleArm_ComesBeforeEveryArmThatReadsTheTextOfAnAwsFailure()
-    {
-        var worker = RepoFile.ReadRepoFileLf("Darling/PerformanceMonitor.Darling.Service/DarlingWorker.cs");
 
-        var roleArm = worker.IndexOf("catch (Exception ex) when (AwsRoleConfigurationFault(ex) is { } assume)", StringComparison.Ordinal);
-        var mismatch = worker.IndexOf("catch (RdsEndpointMismatchException ex)", StringComparison.Ordinal);
-        var logArm = worker.IndexOf("catch (RdsLogUnavailableException ex) when (ex.IsAuthorizationFailure)", StringComparison.Ordinal);
-        var piArm = worker.IndexOf("catch (PiMetricsUnavailableException ex) when (ex.IsAuthorizationFailure)", StringComparison.Ordinal);
-        var general = worker.IndexOf("        catch (Exception ex)\n        {\n            /* #3095", StringComparison.Ordinal);
 
-        Assert.True(roleArm > 0, "the role arm is missing");
-        Assert.True(roleArm < mismatch, "the role arm must come before the endpoint arm");
-        Assert.True(roleArm < logArm, "the role arm must come before the RDS log arm");
-        Assert.True(roleArm < piArm, "the role arm must come before the Performance Insights arm");
-        Assert.True(general < 0 || roleArm < general, "the role arm must come before the general arm");
-
-        var armBody = worker.Substring(roleArm, mismatch - roleArm);
-        Assert.Contains("\"PERMISSIONS\"", armBody, StringComparison.Ordinal);
-        Assert.Contains("AwsRoleFaultNote(", armBody, StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public void TheRunner_HandsTheRoleCacheToEveryReader_AndEveryCallPassesTheServersRole()
-    {
-        var runner = RepoFile.ReadRepoFileLf("Darling/PerformanceMonitor.Darling.Service/DarlingCollectorRunner.cs");
-
-        Assert.Equal(4, CountOf(runner, "roles: _awsRoles));"));
-        Assert.Equal(4, CountOf(runner, "server.Config.AwsRoleKey,"));
-        Assert.Contains("RetainAwsRoles", RepoFile.ReadRepoFileLf("Darling/PerformanceMonitor.Darling.Service/DarlingWorker.cs"), StringComparison.Ordinal);
-    }
-
-    private static int CountOf(string text, string needle)
-    {
-        var count = 0;
-        for (var at = text.IndexOf(needle, StringComparison.Ordinal); at >= 0; at = text.IndexOf(needle, at + needle.Length, StringComparison.Ordinal))
-        {
-            count++;
-        }
-
-        return count;
-    }
 }

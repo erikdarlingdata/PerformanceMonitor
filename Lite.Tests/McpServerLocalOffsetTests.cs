@@ -221,7 +221,7 @@ public sealed class McpServerLocalOffsetTests : IClassFixture<SharedDuckDbFixtur
 
             var events = await McpDefaultTraceTools.GetDefaultTraceEvents(_dataService, _serverManager, "UncollectedSrv");
             using var doc = JsonDocument.Parse(events);
-            Assert.Equal("empty", doc.RootElement.GetProperty("status").GetString());
+            Assert.Equal("unavailable", doc.RootElement.GetProperty("status").GetString());
         }
         finally
         {

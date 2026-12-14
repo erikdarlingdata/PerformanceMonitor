@@ -379,11 +379,9 @@ public sealed class PlanForceActionAuditRedactionTests
 
     /// <summary>
     /// #4346/#4377's exemption contract: the ONE named raw reader (<c>PlanForceActionDetailScrub.RunAsync</c>)
-    /// must return no <c>detail</c> text to its caller — its public <c>Summary</c> carries counts only — and
-    /// its write path must be built from <c>SanitizeDetailForAudit</c>'s output, not from the raw value it
-    /// read. Reads the scrub's own source text
-    /// rather than trusting a comment, so a later change that widens the exemption's surface fails this
-    /// pin directly.
+    /// must return no <c>detail</c> text to its caller — its public <c>Summary</c> carries counts only.
+    /// Reads the scrub's own source text rather than trusting a comment, so a later change that widens the
+    /// exemption's surface fails this pin directly. The write path is checked by a live test (see below).
     /// </summary>
     [Fact]
     public void PlanForceActionDetailScrub_ExemptedMethod_ReturnsNoDetailText()
@@ -402,11 +400,9 @@ public sealed class PlanForceActionAuditRedactionTests
         /* RunAsync's return type is Task<Summary> — not a string, not a string-bearing tuple. */
         Assert.Contains("public static async Task<Summary> RunAsync(", source, StringComparison.Ordinal);
 
-        /* The write path calls SanitizeDetailForAudit and stores exactly that result (the `sanitized`
-           local), never the raw `detail` local it read, into the list that becomes the UPDATE payload. */
-        Assert.Contains("PgPlanForceActionStore.SanitizeDetailForAudit(detail)", source, StringComparison.Ordinal);
-        Assert.Contains("toUpdateDetails.Add(sanitized)", source, StringComparison.Ordinal);
-        Assert.DoesNotContain("toUpdateDetails.Add(detail)", source, StringComparison.Ordinal);
+        /* The write path (the stored text is the sanitizer's output, not the raw value) is covered by
+           PlanForceActionDetailScrubLiveTests.TheScrub_RewritesLegacyRow_LeavesPostFixRowByteIdentical_AndIsIdempotent,
+           which runs the real scrub on a seeded legacy row. */
     }
 
     private static string ReadScrubSource([System.Runtime.CompilerServices.CallerFilePath] string thisFile = "")

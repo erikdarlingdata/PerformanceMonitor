@@ -37,6 +37,7 @@ namespace Darling.Tests;
 /// the tool as an <c>env:</c> reference set in this process, and drops both in its own <c>finally</c>. The server row's host is the test SQL Server.
 /// </summary>
 [Collection("remediation-live-sql")]
+[Trait("LiveSql", "leg")]
 public sealed partial class PlanForceToolLiveTests
 {
     private static string? StoreConnectionString => Environment.GetEnvironmentVariable("DARLING_TEST_PG");
@@ -141,6 +142,14 @@ public sealed partial class PlanForceToolLiveTests
         {
             await using var admin = await OpenAsync(Admin(Database), ct);
             var value = await ScalarAsync(admin, $"SELECT CONVERT(varchar(18), query_hash, 1) FROM sys.query_store_query WHERE query_id = {queryId};", ct);
+            return value is null or DBNull ? null : Convert.ToString(value, CultureInfo.InvariantCulture);
+        }
+
+        /// <summary>The server's <c>query_plan_hash</c> of the plan, in the <c>0x</c> uppercase text the collectors keep it in; null when Query Store has no such plan.</summary>
+        public async Task<string?> PlanHashAsync(long planId, CancellationToken ct)
+        {
+            await using var admin = await OpenAsync(Admin(Database), ct);
+            var value = await ScalarAsync(admin, $"SELECT CONVERT(varchar(64), query_plan_hash, 1) FROM sys.query_store_plan WHERE plan_id = {planId};", ct);
             return value is null or DBNull ? null : Convert.ToString(value, CultureInfo.InvariantCulture);
         }
 

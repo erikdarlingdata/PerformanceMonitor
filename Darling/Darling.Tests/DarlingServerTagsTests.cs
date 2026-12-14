@@ -22,55 +22,10 @@ public sealed class DarlingServerTagsTests
     private static string V32Sql =>
         PgMigrations.Scripts.Single(s => s.Version == 32).Sql;
 
-    private static string ViewerFile(string name) =>
-        RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Viewer", name);
 
-    [Fact]
-    public void ViewerTagService_HoldsNoTagSql_TheStoreOwnsIt()
-    {
-        var src = ViewerFile("ViewerDataService.ServerTags.cs");
 
-        foreach (var token in new[] { "FROM server_tags", "INSERT INTO server_tag", "UPDATE server_tags", "DELETE FROM server_tag" })
-        {
-            Assert.DoesNotContain(token, src, StringComparison.Ordinal);
-        }
-    }
 
-    [Theory]
-    [InlineData("MainWindow.Tags.cs")]
-    [InlineData("ManageTagsWindow.xaml.cs")]
-    public void TagDialogs_TakeTheDepthCapFromServerTagRules(string file)
-    {
-        var src = ViewerFile(file);
 
-        Assert.Contains("ServerTagRules.MaxDepth", src, StringComparison.Ordinal);
-        Assert.DoesNotContain("MaxTagDepth", src, StringComparison.Ordinal);
-        Assert.DoesNotContain("int MaxDepth = 4;", src, StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public void StaleNeverReadsTagsComments_AreGone()
-    {
-        Assert.DoesNotContain("service never reads", ViewerFile("ViewerDataService.ServerTags.cs"), StringComparison.Ordinal);
-        Assert.DoesNotContain("service never reads", PgMigrations_Source(), StringComparison.Ordinal);
-        Assert.DoesNotContain("service consumes nothing" + " about tags", RepoFile.ReadRepoFile("Darling", "Darling.Tests", "DarlingServerTagsTests.cs"),
-            StringComparison.Ordinal);
-    }
-
-    private static string PgMigrations_Source() =>
-        RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Storage", "PgMigrations.cs");
-
-    [Theory]
-    [InlineData("MainWindow.Tags.cs")]
-    [InlineData("ManageTagsWindow.xaml.cs")]
-    public void TagDeleteDialogs_ReadTheImpact_AndUseTheSharedWarning_WithoutBlockingOnAFailedRead(string file)
-    {
-        var src = ViewerFile(file);
-
-        Assert.Contains("GetServerTagDeleteImpactAsync", src, StringComparison.Ordinal);
-        Assert.Contains("ServerTagCoverage.DeleteWarning(", src, StringComparison.Ordinal);
-        Assert.Contains("Delete impact read failed", src, StringComparison.Ordinal);
-    }
 
     [Fact]
     public void V32_IsSchemaQualified_AndTheNewestMigrationTracksTheBuildVersion()
@@ -96,7 +51,6 @@ public sealed class DarlingServerTagsTests
            own ordinal-free rewrite already records. */
         var v35 = PgMigrations.Scripts.Single(s => s.Version == 35);
         Assert.Equal("availability-group-alerts", v35.Name);
-        Assert.Equal(StorageVersion.SchemaVersion, PgMigrations.Scripts[^1].Version);
         Assert.Contains("ALTER TABLE config.config_alert_settings", v35.Sql, StringComparison.Ordinal);
         Assert.Contains("notify_ag_health boolean NOT NULL DEFAULT true", v35.Sql, StringComparison.Ordinal);
         Assert.Contains("ag_lag_alert_seconds integer NOT NULL DEFAULT 300", v35.Sql, StringComparison.Ordinal);

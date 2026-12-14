@@ -268,7 +268,8 @@ public sealed class DefaultTraceEventRow
         long? integerData,
         int? severity,
         int? errorNumber,
-        string? textData)
+        string? textData,
+        string? filename = null)
     {
         EventTimeUtc = eventTimeUtc;
         EventTimeLocal = SystemEventRowFormat.StoredWallClock(eventTimeUtc);
@@ -280,6 +281,8 @@ public sealed class DefaultTraceEventRow
         HostName = hostName;
         ApplicationName = applicationName;
         Spid = spid;
+        DurationUs = durationUs;
+        IntegerData = integerData;
         /* Duration (ms) is meaningful for the auto-grow/shrink stalls; growth (MB) is the 8-KB page count on
            those (IntegerData) converted, and only meaningful for that category. */
         DurationMs = durationUs.HasValue ? durationUs.Value / 1000.0m : (decimal?)null;
@@ -289,6 +292,7 @@ public sealed class DefaultTraceEventRow
         Severity = severity;
         ErrorNumber = errorNumber;
         TextData = textData;
+        Filename = filename;
     }
 
     /// <summary>Raw naive-UTC event time (de-skewed server-local StartTime) for the MCP layer's ISO output.</summary>
@@ -302,11 +306,14 @@ public sealed class DefaultTraceEventRow
     public string? HostName { get; }
     public string? ApplicationName { get; }
     public int? Spid { get; }
+    public long? DurationUs { get; }
+    public long? IntegerData { get; }
     public decimal? DurationMs { get; }
     public decimal? GrowthMb { get; }
     public int? Severity { get; }
     public int? ErrorNumber { get; }
     public string? TextData { get; }
+    public string? Filename { get; }
 }
 
 public partial class LocalDataService
@@ -327,7 +334,7 @@ public partial class LocalDataService
         command.CommandText = @"
 SELECT
     event_xml
-FROM " + StoredEventCopies.SystemHealthEvents("server_id = $1 AND event_time >= $2 AND event_time <= $3 AND event_type = $4 AND event_xml IS NOT NULL") + @" AS ev
+FROM " + StoredEventCopies.SystemHealthEvents("server_id = $1 AND event_time > $2 AND event_time <= $3 AND event_type = $4 AND event_xml IS NOT NULL") + @" AS ev
 ORDER BY event_time DESC";
 
         command.Parameters.Add(new DuckDBParameter { Value = serverId });
@@ -447,24 +454,280 @@ ORDER BY event_time DESC";
     /// window held before the gate (#7466), so the MCP read can show what the gate filtered out. One read of the window.
     /// <c>RawEventCount</c> is the number of stored broker events read, parsed or not, which is what the empty reply's
     /// <c>events_in_window</c> counts and what Darling reports, so a broker XML that fails to shred cannot make the two paths differ.
+    /// <para>#11244: <paramref name="limit"/> is the number of rows the caller shows. <c>Rows</c> holds at most that many (the newest), and
+    /// <c>SignificantCount</c> is every SHRINK row the window held, which is what <c>event_count</c> reports. Null returns every row.</para>
     /// </summary>
-    public async Task<(List<MemoryBrokerRow> Rows, SortedDictionary<string, int> NotificationCounts, int RawEventCount)> GetMemoryBrokerWithCountsAsync(
-        int serverId, int hoursBack = 24, DateTime? fromDate = null, DateTime? toDate = null, DateTime? asOfUtc = null)
+    internal async Task<(List<MemoryBrokerRow> Rows, int SignificantCount, SortedDictionary<string, int> NotificationCounts, int RawEventCount)> GetMemoryBrokerWithCountsAsync(
+        int serverId, int hoursBack = 24, DateTime? fromDate = null, DateTime? toDate = null, DateTime? asOfUtc = null,
+        Func<string, MemoryBrokerRecord?>? shred = null, ReadPhaseSplit? phases = null, int? limit = null)
     {
         using var _q = TimeQuery("GetMemoryBrokerWithCountsAsync", "v_system_health_events memory_broker shred");
         var (startTime, endTime) = GetTimeRange(hoursBack, fromDate, toDate, asOfUtc);
-        var xmls = await ReadSystemHealthEventXmlAsync(serverId, startTime, endTime, SystemHealthParser.MemoryBrokerEvent);
+        phases ??= new ReadPhaseSplit();
 
-        var records = new List<MemoryBrokerRecord>();
-        foreach (var xml in xmls)
+        /* #11244: the store counts the events that are only counted, and hands back the XML of the rest. An event in the one shape SQL Server writes
+           (PlainBrokerEventPattern) is counted by its notification in the store, and a SHRINK among them also returns its XML only when it is one of
+           the newest `limit`, the rows the reply shows. At the field's SHRINK share (about 1 in 5) the XML of every SHRINK crossing into .NET and
+           being parsed was most of the read. Every other event (one in another shape, one with no notification node) comes back and is shredded
+           as before, because only a full parse can say whether it is a SHRINK, so the counts, the rows and events_in_window are those of shredding
+           every event. */
+        var (counted, xmls) = await phases.TimeAsync("store read", () => ReadBrokerEventsForCountingAsync(serverId, startTime, endTime, limit));
+
+        var loop = System.Diagnostics.Stopwatch.GetTimestamp();
+        long shredTicks = 0;
+        Func<string, MemoryBrokerRecord?> countShred = xml =>
         {
-            var record = SystemHealthParser.ParseMemoryBroker(xml);
-            if (record != null)
-                records.Add(record);
+            var started = System.Diagnostics.Stopwatch.GetTimestamp();
+            try { return (shred ?? SystemHealthParser.ParseMemoryBroker)(xml); }
+            finally { shredTicks += System.Diagnostics.Stopwatch.GetTimestamp() - started; }
+        };
+
+        var answer = SystemHealthSignificance.FoldBrokerWindow(counted, xmls, limit, countShred);
+
+        phases.Add("shred of shown events", shredTicks);
+        phases.Add("count", System.Diagnostics.Stopwatch.GetTimestamp() - loop - shredTicks);
+
+        return (answer.Shown.Select(r => new MemoryBrokerRow(r)).ToList(), answer.SignificantCount, answer.NotificationCounts, answer.RawEventCount);
+    }
+
+    private const string BrokerWindowWhere = "server_id = $1 AND event_time > $2 AND event_time <= $3 AND event_type = $4 AND event_xml IS NOT NULL";
+
+    /// <summary>Test seam: runs between the copies probe and the statements that read the window, so a test can store a row at that point. Null in the shipped app.</summary>
+    internal Action? AfterBrokerCopiesProbeForTests { get; set; }
+
+    /// <summary>
+    /// #11244: the broker events of a window as <see cref="GetMemoryBrokerWithCountsAsync"/> needs them. Every statement of the read runs in one
+    /// transaction, so the copies probe and the statements that follow it read one snapshot: a collector run that stores a copy of an event of the
+    /// window between them cannot make the probe say no copy exists and the statements then read one. The transaction holds no lock of its own,
+    /// and the connection (with the store's read lock) is held for the same statements as without it. The answer is the notification count of
+    /// every plain event (SHRINK too) and the XML, newest first, of each event that is not plain and of the newest <paramref name="limit"/> plain
+    /// SHRINK events (all of them when null), flagged as plain SHRINK; see <see cref="ReadBrokerEventsInSnapshotAsync"/>.
+    /// </summary>
+    internal async Task<(List<(string Notification, int Events)> Counted, List<(string Xml, bool IsPlainShrink)> Xmls)> ReadBrokerEventsForCountingAsync(
+        int serverId, DateTime startUtc, DateTime endUtc, int? limit = null)
+    {
+        using var connection = await OpenConnectionAsync();
+
+        using (var begin = connection.Connection.CreateCommand())
+        {
+            begin.CommandText = "BEGIN TRANSACTION";
+            await begin.ExecuteNonQueryAsync();
         }
 
-        var rows = records.Where(SystemHealthSignificance.IsSignificant).Select(r => new MemoryBrokerRow(r)).ToList();
-        return (rows, SystemHealthSignificance.CountBrokerNotifications(records), xmls.Count);
+        try
+        {
+            var answer = await ReadBrokerEventsInSnapshotAsync(connection, serverId, startUtc, endUtc, limit);
+            using var commit = connection.Connection.CreateCommand();
+            commit.CommandText = "COMMIT";
+            await commit.ExecuteNonQueryAsync();
+            return answer;
+        }
+        catch
+        {
+            try { using var rollback = connection.Connection.CreateCommand(); rollback.CommandText = "ROLLBACK"; rollback.ExecuteNonQuery(); }
+            catch (DuckDBException) { /* no transaction left to roll back */ }
+            throw;
+        }
+    }
+
+    /// <summary>
+    /// The statements of <see cref="ReadBrokerEventsForCountingAsync"/>. A no-XML probe asks whether any (server, event time) of the window holds
+    /// two rows. An identity group of the copies rule is inside its (server, event time) group, so when none does the rule can drop nothing.
+    /// <para>With a possible copy, one statement reads the window through the copies rule (<see cref="StoredEventCopies.SystemHealthEvents"/>),
+    /// so a stored copy is counted once, and takes an event's notification from its stored column when the row has one.</para>
+    /// <para>With no <c>plain_notification</c> column in the view (a store whose column add failed, which the next start retries), the catalog read
+    /// says so once at the top of the snapshot, the window's rows get a NULL column, and the one statement reads the whole window: through the
+    /// copies rule when the probe found a copy, over the view's rows otherwise.</para>
+    /// <para>With none, the rows are read by what they store. A row with a notification value in <c>plain_notification</c> is counted by it with no read
+    /// of its XML; the XML of the newest <paramref name="limit"/> of those that are SHRINK comes from a top-N. A row the collector marked with
+    /// <see cref="SystemHealthSignificance.NoStoredPlainNotification"/> has no plain notification, so its XML comes back to be shredded, as the
+    /// statement returns it for an event that is not plain. A row with a NULL column (written by a build that did not keep it, or an archived file
+    /// without the column) goes through that statement, which reads its XML.</para>
+    /// </summary>
+    private async Task<(List<(string Notification, int Events)> Counted, List<(string Xml, bool IsPlainShrink)> Xmls)> ReadBrokerEventsInSnapshotAsync(
+        LockedConnection connection, int serverId, DateTime startUtc, DateTime endUtc, int? limit)
+    {
+        var hasStoredColumn = DuckDbInitializer.TableHasColumn(connection.Connection, "v_system_health_events", DuckDbInitializer.StoredPlainNotificationColumn);
+
+        bool anyTimeHoldsTwoRows;
+        using (var probe = connection.CreateCommand())
+        {
+            probe.CommandText = @"
+SELECT COUNT(*)
+FROM
+(
+    SELECT 1
+    FROM v_system_health_events
+    WHERE server_id = $1
+    AND   event_time > $2
+    AND   event_time <= $3
+    AND   event_type = $4
+    GROUP BY server_id, event_time
+    HAVING COUNT(*) > 1
+)";
+            AddWindowParameters(probe, serverId, startUtc, endUtc);
+            anyTimeHoldsTwoRows = Convert.ToInt64(await probe.ExecuteScalarAsync()) > 0;
+        }
+
+        AfterBrokerCopiesProbeForTests?.Invoke();
+
+        var windowRows = $"SELECT * FROM v_system_health_events WHERE {BrokerWindowWhere}";
+
+        if (anyTimeHoldsTwoRows || !hasStoredColumn)
+        {
+            var window = anyTimeHoldsTwoRows ? StoredEventCopies.SystemHealthEvents(BrokerWindowWhere) : $"({windowRows})";
+
+            /* Without the column the relation projects it as NULL, so the statement keeps its one text and every row takes the XML path. */
+            var relation = hasStoredColumn ? window : $"(SELECT r.*, CAST(NULL AS VARCHAR) AS {DuckDbInitializer.StoredPlainNotificationColumn} FROM {window} AS r)";
+            var whole = await ReadBrokerStatementAsync(connection, relation, serverId, startUtc, endUtc, limit);
+            return (whole.Counted, whole.Xmls.Select(x => (x.Xml, x.IsPlainShrink)).ToList());
+        }
+
+        var counts = new Dictionary<string, int>(StringComparer.Ordinal);
+        void Add(string notification, int events) => counts[notification] = counts.GetValueOrDefault(notification) + events;
+
+        using (var counted = connection.CreateCommand())
+        {
+            counted.CommandText = $@"
+SELECT plain_notification, COUNT(*)
+FROM v_system_health_events
+WHERE {BrokerWindowWhere}
+AND   plain_notification IS NOT NULL
+AND   plain_notification <> $5
+GROUP BY plain_notification";
+            AddWindowParameters(counted, serverId, startUtc, endUtc);
+            counted.Parameters.Add(new DuckDBParameter { Value = SystemHealthSignificance.NoStoredPlainNotification });
+            using var reader = await counted.ExecuteReaderAsync();
+            while (await reader.ReadAsync())
+                Add(reader.GetString(0), (int)reader.GetInt64(1));
+        }
+
+        var unkept = await ReadBrokerStatementAsync(
+            connection, $"({windowRows} AND plain_notification IS NULL)", serverId, startUtc, endUtc, limit);
+        foreach (var (notification, events) in unkept.Counted)
+            Add(notification, events);
+
+        var xmls = new List<(string Xml, bool IsPlainShrink, DateTime Time)>(unkept.Xmls);
+        using (var stored = connection.CreateCommand())
+        {
+            stored.CommandText = $@"
+WITH s AS
+(
+    SELECT
+        event_xml,
+        event_time,
+        plain_notification,
+        CASE WHEN plain_notification = $6
+             THEN row_number() OVER (PARTITION BY plain_notification ORDER BY event_time DESC)
+        END AS rn
+    FROM v_system_health_events
+    WHERE {BrokerWindowWhere}
+    AND   plain_notification IN ($5, $6)
+)
+SELECT event_xml, event_time, plain_notification = $6
+FROM s
+WHERE plain_notification = $5
+OR    rn <= $7";
+            AddWindowParameters(stored, serverId, startUtc, endUtc);
+            stored.Parameters.Add(new DuckDBParameter { Value = SystemHealthSignificance.NoStoredPlainNotification });
+            stored.Parameters.Add(new DuckDBParameter { Value = SystemHealthSignificance.BrokerShrinkNotification });
+            stored.Parameters.Add(new DuckDBParameter { Value = (long)(limit ?? int.MaxValue) });
+            using var reader = await stored.ExecuteReaderAsync();
+            while (await reader.ReadAsync())
+                xmls.Add((reader.GetString(0), reader.GetBoolean(2), reader.GetDateTime(1)));
+        }
+
+        /* The newest first, as the statement returns them. Of the plain SHRINK events, those past the newest `limit` are never shown. */
+        var kept = new List<(string Xml, bool IsPlainShrink)>();
+        var plainShrinks = 0;
+        foreach (var x in xmls.OrderByDescending(x => x.Time))
+        {
+            if (x.IsPlainShrink && limit is { } cap && ++plainShrinks > cap)
+                continue;
+
+            kept.Add((x.Xml, x.IsPlainShrink));
+        }
+
+        return (counts.Select(kv => (kv.Key, kv.Value)).ToList(), kept);
+    }
+
+    private static void AddWindowParameters(DuckDBCommand command, int serverId, DateTime startUtc, DateTime endUtc)
+    {
+        command.Parameters.Add(new DuckDBParameter { Value = serverId });
+        command.Parameters.Add(new DuckDBParameter { Value = startUtc });
+        command.Parameters.Add(new DuckDBParameter { Value = endUtc });
+        command.Parameters.Add(new DuckDBParameter { Value = SystemHealthParser.MemoryBrokerEvent });
+    }
+
+    /// <summary>
+    /// One statement over <paramref name="events"/>, a relation of the window's stored events (the copies rule's, or the view's rows). The notification
+    /// of each is its stored column when the row has one (a sentinel is no notification), and otherwise it is read in the store: with instr and substr
+    /// when the first notification node is directly followed by &lt;value&gt; (in a plain event the value holds no '&lt;', so it ends at the first '&lt;'
+    /// after it, which is the value the pattern's leftmost match captures), and through the pattern for any other first node (a type element before the
+    /// value, an empty value). The pattern still decides which events are plain. A materialized CTE keeps the XML only of an event that is not plain,
+    /// has no notification node or is SHRINK. The counted branch groups every event, so the group with no notification (NULL) is skipped: those events
+    /// come back as XML rows. Evaluating the notification once per event, over the unfiltered CTE, is what the grouping buys.
+    /// </summary>
+    private static async Task<(List<(string Notification, int Events)> Counted, List<(string Xml, bool IsPlainShrink, DateTime Time)> Xmls)> ReadBrokerStatementAsync(
+        LockedConnection connection, string events, int serverId, DateTime startUtc, DateTime endUtc, int? limit)
+    {
+        using var command = connection.CreateCommand();
+
+        command.CommandText = $@"
+WITH c AS MATERIALIZED
+(
+    SELECT
+        ev.event_time,
+        CASE WHEN ev.plain_notification IS NOT NULL
+             THEN NULLIF(ev.plain_notification, $8)
+             WHEN ev.p > 0 AND regexp_full_match(ev.event_xml, $5)
+             THEN CASE WHEN substr(ev.event_xml, ev.p + 26, 7) = '<value>'
+                       THEN substr(ev.event_xml, ev.p + 33, instr(substr(ev.event_xml, ev.p + 33), '<') - 1)
+                       ELSE regexp_extract(ev.event_xml, $6, 1) END END AS n,
+        CASE WHEN n IS NULL OR n = 'SHRINK' THEN ev.event_xml END AS event_xml
+    FROM (SELECT x.*, instr(x.event_xml, '<data name=""notification"">') AS p FROM {events} AS x) AS ev
+),
+s AS
+(
+    SELECT
+        c.n,
+        c.event_time,
+        c.event_xml,
+        CASE WHEN c.n = 'SHRINK' THEN row_number() OVER (PARTITION BY c.n ORDER BY c.event_time DESC) END AS rn
+    FROM c
+    WHERE c.n IS NULL
+    OR    c.n = 'SHRINK'
+)
+SELECT n, COUNT(*) AS events, NULL AS event_xml, NULL AS event_time, NULL AS is_plain_shrink
+FROM c
+GROUP BY n
+UNION ALL
+SELECT NULL, NULL, event_xml, event_time, n IS NOT NULL
+FROM s
+WHERE s.n IS NULL
+OR    s.rn <= $7
+ORDER BY event_time DESC NULLS LAST";
+        AddWindowParameters(command, serverId, startUtc, endUtc);
+        command.Parameters.Add(new DuckDBParameter { Value = SystemHealthSignificance.PlainBrokerEventPattern });
+        command.Parameters.Add(new DuckDBParameter { Value = SystemHealthSignificance.PlainBrokerNotificationPattern });
+        command.Parameters.Add(new DuckDBParameter { Value = (long)(limit ?? int.MaxValue) });
+        command.Parameters.Add(new DuckDBParameter { Value = SystemHealthSignificance.NoStoredPlainNotification });
+
+        var counted = new List<(string Notification, int Events)>();
+        var xmls = new List<(string Xml, bool IsPlainShrink, DateTime Time)>();
+        using var reader = await command.ExecuteReaderAsync();
+        while (await reader.ReadAsync())
+        {
+            if (reader.IsDBNull(2))
+            {
+                if (!reader.IsDBNull(0))
+                    counted.Add((reader.GetString(0), (int)reader.GetInt64(1)));
+            }
+            else
+                xmls.Add((reader.GetString(2), reader.GetBoolean(4), reader.GetDateTime(3)));
+        }
+
+        return (counted, xmls);
     }
 
     // ── Memory Node OOM ──
@@ -538,7 +801,27 @@ ORDER BY event_time DESC";
     /// </summary>
     public async Task<DateTime?> GetLastSystemHealthCaptureAsync(int serverId)
     {
+        /* The archive's newest collection_time is taken before this read's lock (the span read takes its own). The hot table is asked first, and
+           the view only when the hot table holds nothing, or when the archive may hold a row newer than the hot maximum: the span says an
+           archive row is newer, or it is unknown. A span taken before an archive move (the generation changed) is unknown too. */
+        var spanGeneration = _duckDb.ArchiveViewGeneration;
+        var archiveSpan = await GetArchiveSpanAsync("system_health_events", "collection_time", CancellationToken.None);
+
         using var connection = await OpenConnectionAsync();
+
+        if (archiveSpan is ArchiveSpan span && _duckDb.ArchiveViewGeneration == spanGeneration)
+        {
+            using var hot = connection.CreateCommand();
+            hot.CommandText = @"
+SELECT MAX(collection_time)
+FROM system_health_events
+WHERE server_id = $1
+AND   event_xml IS NOT NULL";
+            hot.Parameters.Add(new DuckDBParameter { Value = serverId });
+            if (await hot.ExecuteScalarAsync() is DateTime hotStamp && (span.Newest is not DateTime archiveNewest || archiveNewest <= hotStamp))
+                return hotStamp;
+        }
+
         using var command = connection.CreateCommand();
 
         command.CommandText = @"
@@ -715,7 +998,7 @@ ORDER BY cl.collection_time";
 
         command.CommandText = @"
 SELECT COUNT(*)
-FROM " + StoredEventCopies.SystemHealthEvents("server_id = $1 AND event_time >= $2 AND event_time <= $3 AND event_type = $4 AND event_xml IS NOT NULL") + @" AS ev";
+FROM " + StoredEventCopies.SystemHealthEvents("server_id = $1 AND event_time > $2 AND event_time <= $3 AND event_type = $4 AND event_xml IS NOT NULL") + @" AS ev";
 
         command.Parameters.Add(new DuckDBParameter { Value = serverId });
         command.Parameters.Add(new DuckDBParameter { Value = startTime });
@@ -1029,7 +1312,7 @@ ORDER BY event_time DESC";
                through the clock: the offset in force at the row's own date, not the newest one (#4766). The SQL
                window is only a pre-filter, so the exact UTC window is applied here. */
             var eventTimeUtc = reader.IsDBNull(0) ? (DateTime?)null : clock.ToUtc(reader.GetDateTime(0));
-            if (eventTimeUtc is { } convertedUtc && (convertedUtc < windowStartUtc || convertedUtc > windowEndUtc))
+            if (eventTimeUtc is { } convertedUtc && (convertedUtc <= windowStartUtc || convertedUtc > windowEndUtc))
                 continue;
             var eventName = reader.IsDBNull(1) ? null : reader.GetString(1);
             var severity = reader.IsDBNull(10) ? (int?)null : reader.GetInt32(10);
@@ -1051,7 +1334,8 @@ ORDER BY event_time DESC";
                 reader.IsDBNull(9) ? (long?)null : reader.GetInt64(9),  /* integer_data */
                 severity,
                 reader.IsDBNull(11) ? (int?)null : reader.GetInt32(11), /* error_number */
-                reader.IsDBNull(12) ? null : reader.GetString(12)));    /* text_data */
+                reader.IsDBNull(12) ? null : reader.GetString(12),      /* text_data */
+                reader.IsDBNull(13) ? null : reader.GetString(13)));    /* filename */
         }
 
         return rows;

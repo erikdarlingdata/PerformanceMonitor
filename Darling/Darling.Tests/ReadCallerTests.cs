@@ -225,9 +225,10 @@ public sealed class ReadCallerTests
              .ToList();
 
     /// <summary>Every input the recorder takes (the accumulator's Record overloads, the slow-read Offer and Build, the record
-    /// and drained-row fields, and the caller helpers) and every column the two flush statements write, by name: none may be
+    /// and drained-row fields, and the caller helpers) and every column the slow-read flush statement writes, by name: none may be
     /// named like a cookie, token, authorization, header, remote address or user name. The User-Agent product token is the
-    /// one allowed name, and only on the caller helpers.</summary>
+    /// one allowed name, and only on the caller helpers. The read_latency columns are checked against the migrated store in
+    /// <c>ReadCallerRungTests</c>.</summary>
     [Fact]
     public void NoRecorderInput_OrStoredColumn_IsNamedLikePersonalData()
     {
@@ -250,11 +251,8 @@ public sealed class ReadCallerTests
         names.AddRange(typeof(ReadLatencyAccumulator).GetNestedType("DrainedLatency", BindingFlags.NonPublic)!.GetProperties().Select(p => "DrainedLatency." + p.Name));
 
         names.AddRange(InsertColumns(SlowReadLog.InsertSql).Select(c => "slow_reads." + c));
-        var accumulatorSource = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "ReadLatencyAccumulator.cs");
-        names.AddRange(InsertColumns(accumulatorSource[accumulatorSource.IndexOf("INSERT INTO collect.read_latency", StringComparison.Ordinal)..]).Select(c => "read_latency." + c));
 
         Assert.Contains("slow_reads.caller", names);
-        Assert.Contains("read_latency.distinct_callers", names);
         Assert.Contains("OfMcpClient.userAgent", names);
         Assert.Empty(PersonalDataNames(names));
     }
@@ -267,10 +265,54 @@ public sealed class ReadCallerTests
             PersonalDataNames(new[] { "Record.cookie", "Record.authToken", "Record.Authorization", "x.request_headers", "x.remote_ip_address", "x.user_name", "Offer.userAgent", "OfMcpClient.userAgent", "Record.caller", "x.distinct_callers" }));
     }
 
+    /// <summary>#8737: a personal token's caller name is rendered as the person and the token, split at the LAST <c>/</c>, because a subject
+    /// may hold one and a token name may not. The store identity carries the same text, and a file token whose name merely starts with
+    /// <c>personal:</c> (it cannot hold a <c>/</c>) stays a named token.</summary>
+    [Theory]
+    [InlineData("personal:alice@corp/ci", "personal token ci of alice@corp")]
+    [InlineData("personal:a/b@corp/ci", "personal token ci of a/b@corp")]
+    [InlineData("personal:noslash", "named token personal:noslash")]
+    [InlineData("ops-lead", "named token ops-lead")]
+    public void APersonalCallerName_IsRenderedAsThePersonAndTheToken(string name, string expected)
+    {
+        Assert.Equal(expected, ReadCaller.OfMcpIdentity(name, "a-bearer-value-0123456789abcdef"));
+
+        ReadCaller.SetAmbientMcpToken(ReadCaller.OfMcpIdentity(name, "a-bearer-value-0123456789abcdef"));
+        try
+        {
+            Assert.Equal(expected, ReadCaller.StoreTokenIdentity());
+        }
+        finally
+        {
+            ReadCaller.SetAmbientMcpToken(null);
+        }
+    }
+
     private static IEnumerable<string> InsertColumns(string sql)
     {
         var open = sql.IndexOf('(');
         var close = sql.IndexOf(')', open);
         return sql[(open + 1)..close].Split(',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries);
+    }
+
+    /// <summary>M4: a personal identity fits the 256-character identity columns with the longest token name and client name, and a long
+    /// subject is cut on whole text elements (#3625): no joined emoji is split and no lone surrogate is kept.</summary>
+    [Fact]
+    public void APersonalIdentityWithALongSubject_FitsTheIdentityColumns_AndKeepsWholeTextElements()
+    {
+        const string Family = "\U0001F468\u200D\U0001F469\u200D\U0001F467";
+        var subject = string.Concat(Enumerable.Repeat(Family, 25));
+        var longestName = new string('n', 64);
+
+        var rendered = ReadCaller.OfTokenName("personal:" + subject + "/" + longestName);
+        var stored = "mcp:" + rendered + ", client says: " + new string('c', ReadCaller.MaxLength);
+
+        Assert.StartsWith("personal token " + longestName + " of " + Family, rendered, StringComparison.Ordinal);
+        Assert.True(stored.Length <= 256, $"{stored.Length} characters");
+        var kept = rendered[("personal token " + longestName + " of ").Length..].TrimEnd('.');
+        Assert.Equal(string.Empty, kept.Replace(Family, string.Empty, StringComparison.Ordinal));
+
+        /* A subject that fits is kept as it is. */
+        Assert.Equal("personal token ci of alice@corp", ReadCaller.OfTokenName("personal:alice@corp/ci"));
     }
 }

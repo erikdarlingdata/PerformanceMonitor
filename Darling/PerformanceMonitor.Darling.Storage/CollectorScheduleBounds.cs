@@ -6,6 +6,7 @@
  * Licensed under the MIT License. See LICENSE file in the project root for full license information.
  */
 
+using PerformanceMonitor.Analysis.Baselines;
 using PerformanceMonitor.Collectors;
 
 namespace PerformanceMonitor.Darling.Storage;
@@ -36,11 +37,28 @@ public static class CollectorScheduleBounds
         return CollectorDeltaCalculator.DeltaFrequencyError(collectorName, frequencyMinutes);
     }
 
-    /// <summary>The refusal for a retention the purge cannot honor (0 would invert the purge cutoff and wipe the table), or null.</summary>
-    public static string? RetentionError(string collectorName, int retentionDays) =>
-        retentionDays < 1
-            ? $"'{collectorName}': retention (days) must be at least 1."
-            : retentionDays > CollectorScheduleDefaults.MaxRetentionDays
-                ? $"'{collectorName}': retention (days) can't be more than {CollectorScheduleDefaults.MaxRetentionDays} (ten years)."
-                : null;
+    /// <summary>The fewest days the purge keeps a collector's rows (#11043): the baseline window for a collector in
+    /// <see cref="DarlingRetentionHorizons.BaselineServingRawCollectors"/>, whose raw rows the anomaly baselines read directly, and
+    /// 1 for every other collector. It is the same floor <c>DarlingRetention.EffectivePurgeRetentionDays</c> applies at the purge, so
+    /// a value below it is one the purge never honors.</summary>
+    public static int RetentionFloorDays(string collectorName) =>
+        DarlingRetentionHorizons.BaselineServingRawCollectors.Contains(collectorName) ? BaselineMath.BaselineWindowDays : 1;
+
+    /// <summary>The refusal for a retention the purge cannot honor (0 would invert the purge cutoff and wipe the table), or null. A
+    /// collector the anomaly baselines read raw refuses anything under the baseline window and says why (#11043), because the purge
+    /// would keep the window's days anyway and a stored lower number would read as a setting that is in force.</summary>
+    public static string? RetentionError(string collectorName, int retentionDays)
+    {
+        var floor = RetentionFloorDays(collectorName);
+        if (retentionDays < floor)
+        {
+            return floor > 1
+                ? $"'{collectorName}': retention (days) can't be under {floor}. {collectorName} keeps at least {floor} days, because the anomaly baselines read {BaselineMath.BaselineWindowDays} days of its rows."
+                : $"'{collectorName}': retention (days) must be at least 1.";
+        }
+
+        return retentionDays > CollectorScheduleDefaults.MaxRetentionDays
+            ? $"'{collectorName}': retention (days) can't be more than {CollectorScheduleDefaults.MaxRetentionDays} (ten years)."
+            : null;
+    }
 }

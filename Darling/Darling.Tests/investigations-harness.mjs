@@ -198,7 +198,8 @@ try {
     reports: [
       { request_id: A, report_format: 1, agent_id: "agent-a", submitted_at: "2026-10-14T10:12:00Z", verdict: "needs_person", root_cause: "ROOTCAUSE <b>bold</b>",
         root_cause_found: false, summary: "SUMMARY <img src=x onerror=alert(1)>", evidence: [{ tool: "get_blocking", key_numbers: "head blocker 412 s" }, { tool: "get_cpu", key_numbers: "{\"sql_cpu\":\"17.9% average, 32% peak\",\"path\":\"a-\\u003Eb\"}" }],
-        labels: ["unreviewed", "self_attributed"] },
+        labels: ["unreviewed", "self_attributed"],
+        corrections: [{ corrected_at: "2026-10-15T09:00:00Z", text: "CORRECTION-ONE <img src=x onerror=alert(2)>" }, { corrected_at: "2026-10-16T09:30:00Z", text: "CORRECTION-TWO" }] },
     ],
     journal: [
       { event_time: "2026-10-14T10:12:00Z", request_id: A, server_id: 7, event: "reported", actor: "agent:agent-a", reason: null, detail: null },

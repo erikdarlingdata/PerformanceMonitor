@@ -126,6 +126,29 @@
                                 <TextBlock Text="Query text and plan XML are fetched for each database-hour's top N plans on CPU, duration, physical reads, writes, memory grant, tempdb and executions (0-100000, default 100), plus forced plans and plans the engine's plan correction names. A plan outside the top N keeps its runtime statistics, shows as not collected, and is fetched by a later run if it ranks then. 0 fetches every new plan. Takes effect on the next collection cycle, no restart."
                                            FontSize="11" FontStyle="Italic" Foreground="{DynamicResource ForegroundMutedBrush}"
                                            TextWrapping="Wrap" Margin="0,4,0,0"/>
+                                <!-- #9638: the three settings darling.json only seeds on first start. Their live values are these store columns. -->
+                                <Grid Margin="0,12,0,0">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="Auto"/>
+                                        <ColumnDefinition Width="70"/>
+                                        <ColumnDefinition Width="Auto"/>
+                                        <ColumnDefinition Width="70"/>
+                                        <ColumnDefinition Width="Auto"/>
+                                        <ColumnDefinition Width="80"/>
+                                    </Grid.ColumnDefinitions>
+                                    <TextBlock x:Name="PlanContentRetentionDaysLabel" Grid.Column="0" Text="Plan retention (days):" VerticalAlignment="Center"
+                                               Foreground="{DynamicResource ForegroundBrush}"/>
+                                    <TextBox AutomationProperties.LabeledBy="{Binding ElementName=PlanContentRetentionDaysLabel}" x:Name="PlanContentRetentionDaysTextBox" Grid.Column="1" Margin="8,0,16,0"/>
+                                    <TextBlock x:Name="ComposeStatementTimeoutSecondsLabel" Grid.Column="2" Text="Query timeout (s):" VerticalAlignment="Center"
+                                               Foreground="{DynamicResource ForegroundBrush}"/>
+                                    <TextBox AutomationProperties.LabeledBy="{Binding ElementName=ComposeStatementTimeoutSecondsLabel}" x:Name="ComposeStatementTimeoutSecondsTextBox" Grid.Column="3" Margin="8,0,16,0"/>
+                                    <TextBlock x:Name="PlanXmlCompressionLabel" Grid.Column="4" Text="Plan storage:" VerticalAlignment="Center"
+                                               Foreground="{DynamicResource ForegroundBrush}"/>
+                                    <ComboBox AutomationProperties.LabeledBy="{Binding ElementName=PlanXmlCompressionLabel}" x:Name="PlanXmlCompressionComboBox" Grid.Column="5" Margin="8,0,0,0"/>
+                                </Grid>
+                                <TextBlock x:Name="ServiceSeedSettingsHelp"
+                                           FontSize="11" FontStyle="Italic" Foreground="{DynamicResource ForegroundMutedBrush}"
+                                           TextWrapping="Wrap" Margin="0,4,0,0"/>
                             </StackPanel>
                         </Border>
 
@@ -319,7 +342,7 @@
                                           Content="Exclude WAITFOR / BROKER__RECEIVE__WAITFOR"
                                           Foreground="{DynamicResource ForegroundBrush}" Margin="20,0,0,4"/>
                                 <CheckBox x:Name="LrqExcludeBackupsCheckBox"
-                                          Content="Exclude backup waits (BACKUPTHREAD, BACKUPIO)"
+                                          Content="Exclude backups (BACKUP/RESTORE statements, BACKUPTHREAD/BACKUPIO waits)"
                                           Foreground="{DynamicResource ForegroundBrush}" Margin="20,0,0,4"/>
                                 <CheckBox x:Name="LrqExcludeMiscWaitsCheckBox"
                                           Content="Exclude miscellaneous waits (XE__LIVE__TARGET__TVF)"
@@ -338,7 +361,7 @@
                                 <TextBlock Text="Exclude sessions whose login IS (comma-separated, case-insensitive, whole name):"
                                            Foreground="{DynamicResource ForegroundBrush}" Margin="20,0,0,4" FontSize="12"/>
                                 <TextBox AutomationProperties.Name="Excluded logins" x:Name="AlertLrqExcludedLoginsBox" Margin="20,0,0,4"/>
-                                <TextBlock Text="Defaults from a 7-day read of one large production store: SQL Agent job steps (program prefix 'SQLAgent - TSQL JobStep', ~460 sessions/week, 35–62 min medians) and the NT AUTHORITY\SYSTEM / NT AUTHORITY\NETWORK SERVICE logins (the multi-day CDC-shaped background). The application's admin login is NOT a default: it runs the job wave but also real ad-hoc long-runners, and the job-step prefix already covers its share. Named humans are never excluded. They are what the alert is for. An excluded session is never evaluated (the opposite of a mute); the alert card counts how many each list removed. Empty a box to disable that default."
+                                <TextBlock Text="By default, the alert excludes SQL Agent T-SQL job steps (program names that start with 'SQLAgent - TSQL JobStep') and the NT AUTHORITY\SYSTEM and NT AUTHORITY\NETWORK SERVICE logins. These sessions run long as expected background work. The defaults never include a person's login, because long-running queries from people are what this alert is for. The alert never evaluates an excluded session, unlike a mute, which silences an alert that already fired. The alert card shows how many sessions each list removed. To turn off a default, empty its box."
                                            FontSize="11" FontStyle="Italic" Foreground="{DynamicResource ForegroundMutedBrush}"
                                            Margin="20,0,0,0" TextWrapping="Wrap"/>
                                 <WrapPanel Orientation="Horizontal" Margin="20,6,0,0">
@@ -347,6 +370,62 @@
                                     <TextBox AutomationProperties.LabeledBy="{Binding ElementName=AlertTempDbSpaceCheckBox}" x:Name="AlertTempDbSpaceThresholdBox" Width="45" Text="80" Margin="6,0,0,0" VerticalAlignment="Center"/>
                                     <TextBlock Text="%" VerticalAlignment="Center" Margin="2,0,0,0"
                                                Foreground="{DynamicResource ForegroundBrush}"/>
+                                </WrapPanel>
+                                <!-- #8884: on by default. Instance Restarted fires when the instance start time moves later under the same server name.
+                                     Memory Dumps fires when a new memory dump file appears. -->
+                                <WrapPanel Orientation="Horizontal" Margin="20,6,0,0">
+                                    <CheckBox x:Name="AlertInstanceRestartedCheckBox" Content="Instance restarted" VerticalAlignment="Center"
+                                              Foreground="{DynamicResource ForegroundBrush}"/>
+                                </WrapPanel>
+                                <WrapPanel Orientation="Horizontal" Margin="20,6,0,0">
+                                    <CheckBox x:Name="AlertMemoryDumpsCheckBox" Content="Memory dump created" VerticalAlignment="Center"
+                                              Foreground="{DynamicResource ForegroundBrush}"/>
+                                </WrapPanel>
+                                <!-- #8890: off by default. Pages on a new error_reported event of severity 20 or higher, or error 823 / 824, from system_health. -->
+                                <WrapPanel Orientation="Horizontal" Margin="20,6,0,0">
+                                    <CheckBox x:Name="AlertSevereErrorCheckBox" Content="Severe error (severity 20+, error 823/824)" VerticalAlignment="Center"
+                                              Foreground="{DynamicResource ForegroundBrush}"/>
+                                </WrapPanel>
+                                <!-- #10153: off by default. Pages when one wait type holds at least the Warning bar of active requests in every query_snapshots
+                                     collection of the window. Lock waits are left to the Blocking alert. Critical never sits below Warning. -->
+                                <WrapPanel Orientation="Horizontal" Margin="20,6,0,0">
+                                    <CheckBox x:Name="AlertWaitPileupCheckBox" Content="Wait pile-up (active requests on one wait type): Warning at" VerticalAlignment="Center"
+                                              Foreground="{DynamicResource ForegroundBrush}"
+                                              ToolTip="The Wait Pile-up alert fires when one wait type holds at least this many active requests in every active query snapshot of the window (at least 3 collections). Lock waits are left to the Blocking alert. It fires WARNING at the first bar and CRITICAL at the second. Off by default."/>
+                                    <TextBox AutomationProperties.LabeledBy="{Binding ElementName=AlertWaitPileupCheckBox}" x:Name="AlertWaitPileupWarningBox" Width="45" Text="10" Margin="6,0,0,0" VerticalAlignment="Center"
+                                             ToolTip="Warning bar: active requests on one wait type in every collection of the window. At least 1. Default 10."/>
+                                    <TextBlock Text="Critical at" VerticalAlignment="Center" Margin="6,0,0,0"
+                                               Foreground="{DynamicResource ForegroundBrush}"/>
+                                    <TextBox AutomationProperties.Name="Wait pile-up, critical at" x:Name="AlertWaitPileupCriticalBox" Width="45" Text="20" Margin="6,0,0,0" VerticalAlignment="Center"
+                                             ToolTip="Critical bar: active requests on one wait type in every collection of the window. Never below the Warning bar. Default 20."/>
+                                    <TextBlock Text="for" VerticalAlignment="Center" Margin="6,0,0,0"
+                                               Foreground="{DynamicResource ForegroundBrush}"/>
+                                    <TextBox AutomationProperties.Name="Wait pile-up, window minutes" x:Name="AlertWaitPileupWindowBox" Width="45" Text="5" Margin="6,0,0,0" VerticalAlignment="Center"
+                                             ToolTip="How many minutes the pile-up has to last: every collection in this window must hold it. 3 to 60. Default 5."/>
+                                    <TextBlock Text="min" VerticalAlignment="Center" Margin="6,0,0,0"
+                                               Foreground="{DynamicResource ForegroundBrush}"/>
+                                </WrapPanel>
+                                <!-- #1119: off by default. Pages on a report server execution whose status is not rsSuccess, from the ssrs_execution_log collector
+                                     (also off by default). A failure that ended longer ago than the lookback when it was collected is not announced. -->
+                                <WrapPanel Orientation="Horizontal" Margin="20,6,0,0">
+                                    <CheckBox x:Name="AlertReportFailureCheckBox" Content="Report failure (report server execution not rsSuccess), lookback" VerticalAlignment="Center"
+                                              Foreground="{DynamicResource ForegroundBrush}"
+                                              ToolTip="The Report Failure alert fires when a report server (SSRS or Power BI Report Server) execution ends with a status other than rsSuccess. It needs the ssrs_execution_log collector, which is off by default, switched on for the server that holds the report server catalog. One message per server lists the failed reports. Off by default."/>
+                                    <TextBox AutomationProperties.LabeledBy="{Binding ElementName=AlertReportFailureCheckBox}" x:Name="AlertReportFailureLookbackBox" Width="45" Text="60" Margin="6,0,0,0" VerticalAlignment="Center"
+                                             ToolTip="A failure that ended longer ago than this many minutes when it was collected is not announced. Keep it above the ssrs_execution_log collector's interval, or failures are missed. 1 to 1440. Default 60."/>
+                                    <TextBlock Text="min" VerticalAlignment="Center" Margin="6,0,0,0"
+                                               Foreground="{DynamicResource ForegroundBrush}"/>
+                                </WrapPanel>
+                                <WrapPanel Orientation="Horizontal" Margin="20,6,0,0">
+                                    <CheckBox x:Name="AlertTempDbLogSpaceCheckBox" Content="tempdb log used over" VerticalAlignment="Center"
+                                              Foreground="{DynamicResource ForegroundBrush}"/>
+                                    <TextBox AutomationProperties.LabeledBy="{Binding ElementName=AlertTempDbLogSpaceCheckBox}" x:Name="AlertTempDbLogSpaceThresholdBox" Width="45" Text="80" Margin="6,0,0,0" VerticalAlignment="Center"/>
+                                    <TextBlock Text="%" VerticalAlignment="Center" Margin="2,0,0,0"
+                                               Foreground="{DynamicResource ForegroundBrush}"/>
+                                </WrapPanel>
+                                <WrapPanel Orientation="Horizontal" Margin="20,6,0,0">
+                                    <CheckBox x:Name="AlertTempDbGrowthFitCheckBox" Content="tempdb next autogrowth will not fit on its volume" VerticalAlignment="Center"
+                                              Foreground="{DynamicResource ForegroundBrush}"/>
                                 </WrapPanel>
                                 <WrapPanel Orientation="Horizontal" Margin="20,6,0,0">
                                     <CheckBox x:Name="AlertLowDiskCheckBox" Content="Volume free space under" VerticalAlignment="Center"
@@ -397,6 +476,12 @@
                                               Foreground="{DynamicResource ForegroundBrush}"/>
                                     <TextBox AutomationProperties.LabeledBy="{Binding ElementName=AlertLongRunningJobCheckBox}" x:Name="AlertLongRunningJobMultiplierBox" Width="45" Text="3" Margin="6,0,0,0" VerticalAlignment="Center"/>
                                     <TextBlock Text="x historical average" VerticalAlignment="Center" Margin="2,0,0,0"
+                                               Foreground="{DynamicResource ForegroundBrush}"/>
+                                    <TextBlock x:Name="AlertLongRunningJobMaxMinutesLabel" TextWrapping="Wrap" Text="Also alert when a job runs longer than" VerticalAlignment="Center" Margin="12,0,0,0"
+                                               Foreground="{DynamicResource ForegroundBrush}"/>
+                                    <TextBox AutomationProperties.LabeledBy="{Binding ElementName=AlertLongRunningJobMaxMinutesLabel}" x:Name="AlertLongRunningJobMaxMinutesBox" Width="55" Text="0" Margin="6,0,0,0" VerticalAlignment="Center"
+                                             ToolTip="Only jobs with at least one successful run in the last 30 days count. A job with no successful run in that time never fires on this limit."/>
+                                    <TextBlock TextWrapping="Wrap" Text="minutes (0 = off)" VerticalAlignment="Center" Margin="2,0,0,0"
                                                Foreground="{DynamicResource ForegroundBrush}"/>
                                 </WrapPanel>
                                 <WrapPanel Orientation="Horizontal" Margin="20,6,0,0">
@@ -506,7 +591,7 @@
                                 <TextBlock x:Name="AlertExcludedDatabasesLabel" Text="Exclude databases from alerts (one name per line):"
                                            Foreground="{DynamicResource ForegroundBrush}" Margin="20,0,0,4" FontSize="12"/>
                                 <TextBox AutomationProperties.LabeledBy="{Binding ElementName=AlertExcludedDatabasesLabel}" x:Name="AlertExcludedDatabasesBox" Margin="20,0,0,4" AcceptsReturn="True" TextWrapping="NoWrap" Height="60" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Auto"/>
-                                <TextBlock Text="e.g. DBAtools, msdb and tempdb on three lines; a name may hold a comma. It applies to blocking, deadlock, and long-running query alerts"
+                                <TextBlock Text="e.g. DBAtools, msdb and tempdb on three lines; a name may hold a comma. * matches any run of characters, so archive_* skips every database whose name starts with archive_. It applies to blocking, deadlock, and long-running query alerts"
                                            FontSize="11" FontStyle="Italic" Foreground="{DynamicResource ForegroundMutedBrush}"
                                            Margin="20,0,0,0" TextWrapping="Wrap"/>
                                 <TextBlock x:Name="AlertExcludedVolumesLabel" Text="Exclude volumes from the Volume Free Space alert (one per line):"
@@ -549,6 +634,17 @@
                                                Foreground="{DynamicResource ForegroundBrush}"/>
                                     <TextBox AutomationProperties.Name="Straight collection failures" x:Name="AlertCollectionFailureThresholdBox" Width="45" Text="10" Margin="6,0,0,0" VerticalAlignment="Center"/>
                                     <TextBlock Text="straight failures" VerticalAlignment="Center" Margin="2,0,0,0"
+                                               Foreground="{DynamicResource ForegroundBrush}"/>
+                                </WrapPanel>
+                                <!-- #9000: Store Growth. The store or one object grew at least 3 times its own typical day, over a floor. -->
+                                <WrapPanel Orientation="Horizontal" Margin="20,6,0,0">
+                                    <CheckBox x:Name="AlertSelfStoreGrowthCheckBox" Content="Store growth: the store grew over" VerticalAlignment="Center"
+                                              Foreground="{DynamicResource ForegroundBrush}"/>
+                                    <TextBox AutomationProperties.Name="Store growth floor in 24 hours, GB" x:Name="AlertSelfStoreGrowthFloorGbBox" Width="45" Text="5" Margin="6,0,0,0" VerticalAlignment="Center"/>
+                                    <TextBlock TextWrapping="Wrap" Text="GB or one object over" VerticalAlignment="Center" Margin="2,0,0,0"
+                                               Foreground="{DynamicResource ForegroundBrush}"/>
+                                    <TextBox AutomationProperties.Name="Object growth floor in 24 hours, GB" x:Name="AlertSelfStoreGrowthObjectFloorGbBox" Width="45" Text="2" Margin="6,0,0,0" VerticalAlignment="Center"/>
+                                    <TextBlock TextWrapping="Wrap" Text="GB a day (day mean), 3 times its typical day, at a new high or two days running (0 GB = no floor)" VerticalAlignment="Center" Margin="2,0,0,0"
                                                Foreground="{DynamicResource ForegroundBrush}"/>
                                 </WrapPanel>
                                 <!-- #2136: the store's own background jobs — warn when a run reaches this percent of its cadence. -->
@@ -968,7 +1064,7 @@
                                     <Run Foreground="#D97706" FontWeight="Bold" Text="&#x25A0; Orange" />: Alert / Warning (Blocking, Long-Running Queries, Runnable Queue, Client Timeouts, tempdb, Jobs)
                                 </TextBlock>
                                 <TextBlock TextWrapping="Wrap" FontSize="11" Foreground="{DynamicResource ForegroundMutedBrush}" Margin="0,0,0,2">
-                                    <Run Foreground="#F59E0B" FontWeight="Bold" Text="&#x25A0; Yellow" />: Warning (High CPU)
+                                    <Run Foreground="#F59E0B" FontWeight="Bold" Text="&#x25A0; Yellow" />: Warning (High CPU, Capacity at ceiling)
                                 </TextBlock>
                                 <TextBlock TextWrapping="Wrap" FontSize="11" Foreground="{DynamicResource ForegroundMutedBrush}" Margin="0,0,0,2">
                                     <Run Foreground="#16A34A" FontWeight="Bold" Text="&#x25A0; Green" />: Resolved (Server Restored)

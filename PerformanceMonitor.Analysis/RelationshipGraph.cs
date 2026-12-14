@@ -403,6 +403,14 @@ public class RelationshipGraph
         AddEdge("TEMPDB_USAGE", "QUERY_SPILLS", "tempdb_pressure",
             "Query spills: spilling to TempDB consuming space",
             facts => HasFact(facts, "QUERY_SPILLS") && facts["QUERY_SPILLS"].BaseSeverity > 0);
+
+        // #10352: TEMPDB_LOG_USAGE → TEMPDB_USAGE when both clear the root bar.
+        // Intentionally one-way: InferenceEngine.Traverse follows only the single highest-severity
+        // active edge, so a reverse TEMPDB_USAGE → TEMPDB_LOG_USAGE edge would hijack a
+        // TEMPDB_USAGE-rooted story away from QUERY_SPILLS / PAGEIOLATCH_SH and stop on the cycle.
+        AddEdge("TEMPDB_LOG_USAGE", "TEMPDB_USAGE", "tempdb_pressure",
+            "TempDB usage: data-file pressure alongside tempdb log pressure",
+            facts => HasFact(facts, "TEMPDB_USAGE") && FactScorer.ClearsRootBar(facts["TEMPDB_USAGE"]));
     }
 
     /* ── Query-Level ── */

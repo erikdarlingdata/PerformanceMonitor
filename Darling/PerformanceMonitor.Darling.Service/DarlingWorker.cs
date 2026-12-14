@@ -104,7 +104,8 @@ public sealed partial class DarlingWorker : BackgroundService
        finish-to-start tick, so the delivered count sits just under that) at ~2.5 s each is ~11.9 min/day of
        this loop's wall time, of which the ~2% that crossed 5 s were the only part that logged anything. */
     private static readonly TimeSpan s_diskCheckInterval = TimeSpan.FromMinutes(5);
-    /// <summary>#7368: the Store Autovacuum Behind read runs hourly, and the alert needs it true twice in a row.</summary>
+    /// <summary>#7368: the Store Autovacuum Behind read runs hourly, and the alert needs it true twice in a row. The Store Vacuum
+    /// Stalled read (#8950) runs on the same stamp.</summary>
     private static readonly TimeSpan s_autovacuumCheckInterval = TimeSpan.FromHours(1);
 
     /* The custom-alert-rule health check's cadence (fleet-level, #3304). An integrity heuristic, not an urgent
@@ -198,6 +199,80 @@ public sealed partial class DarlingWorker : BackgroundService
        a refresh batch that commits before it is cut short leaves the floor inside already-covered ground, so
        picking the seam back up next hour repeats nothing that already closed. */
     private static readonly TimeSpan s_seamRepairBudget = TimeSpan.FromMinutes(2);
+
+    /* #10320: the rebuilt-rollup refill's own child budget, linked to the same pass budget. With the seam repair's two minutes it
+       leaves the coverage sweep, the purge trigger and the epoch relaunch at least two of the pass's five minutes. The refill also
+       stops at TimescaleSupport.RebuiltRollupRefillSlicesPerPass slices, whichever comes first. */
+    private static readonly TimeSpan s_rebuiltRollupRefillBudget = TimeSpan.FromMinutes(1);
+
+    /* #10609: the time the end of the retention pass keeps for the coverage sweep, the raw purge trigger and the epoch relaunch. The
+       corrected daily copy's reserve counts it. The seam repair's and the rebuilt-rollup refill's budgets are capped against it: each
+       gets the smaller of its own budget and what the pass has left after this reserve, and one with nothing left is skipped for the
+       pass and resumes on the next one. */
+    private static readonly TimeSpan s_retentionTailReserve = TimeSpan.FromMinutes(1);
+
+    /* #10609: the least budget the seam repair or the rebuilt-rollup refill starts on, the same floor the daily copy keeps
+       (TimescaleSupport.QueryStoreDailyCopyMinimumBudget, 10 s). A step whose capped budget is under it is skipped for the pass
+       like one with nothing left, so a sub-second cap does not start a step that pauses at once and logs a WARNING. */
+    private static readonly TimeSpan s_retentionStepMinimumBudget = TimeSpan.FromSeconds(10);
+
+    /* #10609: the budget of the count of still-deferred seam hours the seam repair's pause log reads. It runs after a capped seam
+       repair, so it gets a short budget of its own instead of the pass's. #10635: the capped step's end leaves room for it, see
+       RetentionCleanupAllowance. */
+    private static readonly TimeSpan s_seamRereadBudget = TimeSpan.FromSeconds(10);
+
+    /* #10645: the pass connection reopen's own bound, linked to the pass token. It runs after a capped step on a connection the step may
+       have broken, and a reconnect to a stalled store has no other end than the pass budget. A reopen that reaches it is logged and the
+       pass goes on, the way a reopen that fails is (ReopenPassConnectionAsync). */
+    private static readonly TimeSpan s_retentionReopenTimeout = TimeSpan.FromSeconds(10);
+
+    /* #10635/#10645: the time a step capped by CapRetentionStepBudget may still spend after its cut. Three things can follow one cut, and
+       they run in sequence, so their bounds add:
+         1. the corrected daily copy lock's release (RollupBackfill.CopyLockReleaseTimeout, 10 s), in the finally of the refresh the cut
+            ended, so it runs while the cut propagates, before either step's own catch;
+         2. the step's own cleanup in that catch: the seam repair's re-read (s_seamRereadBudget) or the refill's width write and floor read
+            (TimescaleSupport.RebuiltRollupRefillAfterCutTimeout), each on its own 10 s. These two never stack: after a seam cut the refill
+            gets nothing, because what the pass has left is already at most RetentionStepReserve, and the refill's cleanup runs only after
+            its own cut. So the larger of the two counts;
+         3. the pass connection reopen (s_retentionReopenTimeout, 10 s) that follows the step in the pass.
+       The release is not either of the two cleanups, it comes first, and the reopen comes after both, so none of the three replaces
+       another: 10 + max(10, 10) + 10 = 30 s. Each one's time starts after the cut statement's cancel has drained, and that drain is not
+       counted here: it is the store connection string's Cancellation Timeout (Npgsql's 2 s default, set nowhere in this product, and an
+       operator may raise it), not a constant. */
+    internal static TimeSpan RetentionCleanupAllowance =>
+        RollupBackfill.CopyLockReleaseTimeout
+        + (s_seamRereadBudget > TimescaleSupport.RebuiltRollupRefillAfterCutTimeout ? s_seamRereadBudget : TimescaleSupport.RebuiltRollupRefillAfterCutTimeout)
+        + s_retentionReopenTimeout;
+
+    /* #10645: the three bounds the allowance adds, for the test that walks the pass with them. */
+    internal static TimeSpan RetentionReopenTimeout => s_retentionReopenTimeout;
+    internal static TimeSpan RetentionSeamRereadBudget => s_seamRereadBudget;
+
+    /* #10635: what a capped step leaves for the steps after it: the tail reserve plus the cleanup the step itself may need after its cut.
+       Counted in the reserve the cap uses, a capped step ends early enough for its cleanup to fit and the tail keeps all of its minute
+       but the cut statement's cancel drain (about 2 s at Npgsql's default). Before this, the cleanup ran inside the tail reserve, up to
+       about 12 s of the 60 s with that drain. #10645 adds the lock release and the reopen to it, 30 s in all. */
+    internal static TimeSpan RetentionStepReserve => s_retentionTailReserve + RetentionCleanupAllowance;
+
+    /* #10635: a retention pass step's budget against the pass clock: the step's own budget, the pass's budget less what has elapsed and
+       less RetentionStepReserve, and the minimum below which the step is skipped. The pass and the test both read it from here. */
+    internal static TimeSpan CapRetentionStep(TimeSpan stepBudget, TimeSpan elapsed) =>
+        CapRetentionStepBudget(stepBudget, s_retentionReevaluationBudget, elapsed, RetentionStepReserve, s_retentionStepMinimumBudget);
+
+    /* #10609: the pass's budgets for the test that checks the capped child budgets against the real values. */
+    internal static TimeSpan RetentionPassBudget => s_retentionReevaluationBudget;
+    internal static TimeSpan RetentionSeamRepairBudget => s_seamRepairBudget;
+    internal static TimeSpan RetentionRefillBudget => s_rebuiltRollupRefillBudget;
+    internal static TimeSpan RetentionTailReserve => s_retentionTailReserve;
+    internal static TimeSpan RetentionStepMinimumBudget => s_retentionStepMinimumBudget;
+
+    /* #10609: what the pass keeps back from the corrected daily copy's batch budget: its finish budget, the seam repair's budget and
+       the tail reserve. The pass and the test both read it from here. */
+    internal static TimeSpan RetentionCopyReserve =>
+        TimescaleSupport.QueryStoreDailyCopyFinishBudget + s_seamRepairBudget + s_retentionTailReserve;
+
+    /* #10320: each kind of refill WARNING (no room, a refused plan, a pass with no progress) once per UTC day per rollup. */
+    private readonly RebuiltRollupRefillWarnings _rebuiltRollupRefillWarnings = new();
 
     /* The whole-pass budget for the hourly TimescaleDB availability re-probe (#3815), the #2327 shape and a
        far tighter number than its neighbour above, from a different enclosing constraint. The probe is two
@@ -320,7 +395,8 @@ public sealed partial class DarlingWorker : BackgroundService
         StoreObjectConvergenceStage Stage,
         StoreObjectChangeSignal Signal,
         Func<NpgsqlConnection, ILogger, CancellationToken, Task<int>> EnsureAsync,
-        Func<NpgsqlConnection, ILogger, CancellationToken, Task<int>>? HourlyEnsureAsync = null);
+        Func<NpgsqlConnection, ILogger, CancellationToken, Task<int>>? HourlyEnsureAsync = null,
+        bool StartPassDoesHourlyWork = true);
 
     /// <summary>
     /// THE list: every idempotent store-object ensure, in the one order both the start path and the hourly
@@ -351,7 +427,7 @@ public sealed partial class DarlingWorker : BackgroundService
     /// <item><description><see cref="DarlingModuleMap"/>'s table ensure — a cheap DDL that the start path runs
     /// for readers. The map's refresh is a DATA upsert rather than a store object, and since #5578 it no longer
     /// runs on the start path at all: it has periodic homes that fire in the sweep loop's first pass, after the
-    /// collectors start (the daily purge tick, and the hourly tick's own incremental tenant). A module_map table
+    /// collectors start (the daily purge tick, and the recent refresh's own 15-minute timer). A module_map table
     /// that failed to create is also the one item on this list whose absence is not silent: the table ensure
     /// warns when it fails, and the refreshes warn about it every run.</description></item>
     /// </list>
@@ -360,7 +436,8 @@ public sealed partial class DarlingWorker : BackgroundService
     /// are on the steps. The two that are worth an operator's attention: the compression ENABLE statements
     /// (<c>ALTER TABLE ... SET (timescaledb.compress ...)</c>, inside
     /// <see cref="TimescaleSupport.ApplyCompressionPolicyAsync"/> and
-    /// <see cref="TimescaleSupport.EnsureCollectionLogHypertableAsync"/>) take an ACCESS EXCLUSIVE lock even
+    /// <see cref="TimescaleSupport.EnsureCollectionLogHypertableAsync"/> and
+    /// <see cref="TimescaleSupport.EnsureAttentionEventsCompressionAsync"/>) take an ACCESS EXCLUSIVE lock even
     /// when they change nothing, so since #3817 each is issued only for a table whose compression settings
     /// differ from what the product wants, and a converged store's pass issues none. collection_log's waits at
     /// most <see cref="TimescaleSupport.HourlyDdlLockTimeout"/> for its lock (#4951). The summary
@@ -384,7 +461,17 @@ public sealed partial class DarlingWorker : BackgroundService
         new("collection_log hypertable", StoreObjectConvergenceStage.Timescale, StoreObjectChangeSignal.InPlace,
             async (connection, logger, ct) => await TimescaleSupport.EnsureCollectionLogHypertableAsync(connection, logger, ct) ? 1 : 0),
 
-        /* #1778: AFTER both compression steps, so it covers collection_log in the same pass. Selects only
+        /* #9349: the two per-snapshot object usage chain tables are outside the collector catalog too. Hypertable, compression settings and policy,
+           the same width and age as index_object_stats, the ALTER only when the settings differ. */
+        new("object usage chain hypertables", StoreObjectConvergenceStage.Timescale, StoreObjectChangeSignal.InPlace,
+            async (connection, logger, ct) => await TimescaleSupport.EnsureObjectUsageHypertablesAsync(connection, logger, ct) ? 1 : 0),
+
+        /* #9216: attention_events is a hypertable (#8967) in the catalog but off the compression grid, so the sweep above never
+           reaches it either. Its settings and policy, the ALTER only when the settings differ and with a bounded lock wait. */
+        new("attention_events compression", StoreObjectConvergenceStage.Timescale, StoreObjectChangeSignal.InPlace,
+            async (connection, logger, ct) => await TimescaleSupport.EnsureAttentionEventsCompressionAsync(connection, logger, ct) ? 1 : 0),
+
+        /* #1778: AFTER all the compression steps, so it covers collection_log and attention_events in the same pass. Selects only
            policies whose cadence or phase DIFFERS — no rows, no DDL, on a converged store. */
         new("compression schedule converge", StoreObjectConvergenceStage.Timescale, StoreObjectChangeSignal.Delta,
             (connection, logger, ct) => TimescaleSupport.ConvergeCompressionScheduleAsync(connection, logger, ct)),
@@ -468,6 +555,28 @@ public sealed partial class DarlingWorker : BackgroundService
                 logger,
                 ct) == StoreStatementStats.SetupOutcome.Ready ? 1 : 0),
 
+        /* #9440: collect.store_job_runs, the SECURITY DEFINER function get_store_job_runs reads TimescaleDB's per-run job history through, because
+           the mcp and viewer logins see no row of that history themselves. Created here (not in a migration) so the roles it is granted to exist,
+           and healed hourly like the statement readers above. Ungated: PL/pgSQL, so it is created on a store with no TimescaleDB too. */
+        new("store job runs reader", StoreObjectConvergenceStage.Ungated, StoreObjectChangeSignal.InPlace,
+            async (connection, logger, ct) => await StoreJobRunsFunction.CreateAndGrantAsync(
+                connection,
+                PgSchemaGenerator.CollectSchema,
+                [DarlingManagedPostgres.AdminRoleName, DarlingManagedPostgres.ViewerRoleName, DarlingManagedPostgres.WebRoleName, DarlingManagedPostgres.McpRoleName],
+                logger,
+                ct) ? 1 : 0),
+
+        /* collect.export_straggler_count, the SECURITY DEFINER count the export's straggler guard reads before a window: the export's login sees
+           NULL state, backend_xid and xact_start for the collectors' sessions, so its own pg_stat_activity count is always 0. Runs as the store
+           owner, the role the collectors write as. EXECUTE is revoked from PUBLIC and granted to no Darling role; the export's deployment grants
+           it to its login. Healed hourly like the reader above. Ungated: plain SQL over pg_stat_activity. */
+        new("export straggler count", StoreObjectConvergenceStage.Ungated, StoreObjectChangeSignal.InPlace,
+            async (connection, logger, ct) => await ExportStragglerCountFunction.CreateAsync(
+                connection,
+                PgSchemaGenerator.CollectSchema,
+                logger,
+                ct) ? 1 : 0),
+
         /* #3573 and the composer's covering indexes: CREATE INDEX IF NOT EXISTS (a catalog check) and the
            per-table autovacuum overrides, plus the catalog-FILTERED hypertable insert-tuning sweep, which
            finds nothing once every hypertable carries the reloption. Wrapped whole rather than per-statement
@@ -477,6 +586,16 @@ public sealed partial class DarlingWorker : BackgroundService
             (connection, logger, ct) => PgTableTuning.ApplyAsync(connection, logger, ct),
             (connection, logger, ct) => PgTableTuning.ApplyAsync(connection, logger, hourly: true, ct)),
 
+        /* #10442: the procedure plan locator's hourly mark. The start's catch-up is not a step: it runs after the collectors start, as a tracked
+           background task (ProcedurePlanLocator.CatchUpAfterCollectorsStartAsync, launched from the sweep loop), so no collector waits on its walk
+           of procedure_stats, and the start pass does nothing here. Until its first full walk sets the mark, the plan read walks procedure_stats.
+           The hourly pass only moves the mark to an hour ago, and not at all before this process's catch-up has walked every slice or once a
+           locator write has failed in this process, so the first hourly pass, seconds after the start pass and with the catch-up still walking,
+           has nothing to do and skips it like every step the start pass completed. Counted as a delta: 1 when the mark moved. */
+        new("procedure plan locator mark", StoreObjectConvergenceStage.Tuning, StoreObjectChangeSignal.Delta,
+            (connection, logger, ct) => Task.FromResult(0),
+            (connection, logger, ct) => ProcedurePlanLocator.AdvanceMarkAsync(connection, clock: null, ct)),
+
         /* #5571: the day partitions of the two Query Store interval tables. A table that is not promoted yet is
            converged first: arm the legacy CHECK when there is none, try ONE promote when it is valid, and re-arm it with
            a later S when the table is still not promoted and S is close, so the CHECK never refuses a current row
@@ -484,22 +603,57 @@ public sealed partial class DarlingWorker : BackgroundService
            Then create every missing day through today + 3 (the DEFAULT drain is the default) and drop whole expired
            days (and the legacy table once it is bounded below the cutoff). No ANALYZE here: the daily one is the
            background task's, because it samples the 91 GB legacy table too on PostgreSQL 16 and 17. Catalog-only, 5 s
-           lock_timeout per DDL, no sleeping. Last in the list and in the Tuning segment, so on the start path it runs
+           lock_timeout per DDL, no sleeping. Last in the Tuning segment, so on the start path it runs
            BEFORE the collectors and every hour after that, inside this pass's budget: one lock timeout costs an hour,
-           not the 24 h purge's day. One table's failure never stops the other; a failure is thrown after both ran so
-           the pass counts it. Counted as a delta: partitions created or dropped, and an arm, re-arm or promotion. */
+           not the 24 h purge's day. One table's failure never stops the others; a failure is thrown after all
+           of them ran so the pass counts it. The pass covers the two Query Store interval tables and the plan
+           regression daily table (#11522). Counted as a delta: partitions created or dropped, and an arm, re-arm
+           or promotion. */
         new("query store interval partitions", StoreObjectConvergenceStage.Tuning, StoreObjectChangeSignal.Delta,
             async (connection, logger, ct) =>
             {
-                var pass = await QueryStoreIntervalPartitions.RunMaintenancePassAsync(connection, DateTime.UtcNow, logger, ct);
+                var pass = await QueryStoreIntervalPartitions.RunMaintenancePassAsync(connection, DateTime.UtcNow, logger, ct, StoreSessionNames.StoreConverge);
                 if (pass.Failed > 0)
                 {
                     throw new InvalidOperationException(
-                        $"{CountText.Plural(pass.Failed, "Query Store interval table")} failed partition maintenance; each failure is logged above and the next pass retries.");
+                        $"{CountText.Plural(pass.Failed, "day-partitioned table")} failed partition maintenance; each failure is logged above and the next pass retries.");
                 }
 
                 return pass.Changed;
             }),
+
+        /* #11516: the day partitions of collect.plan_content. Creates every missing day from yesterday through today + 3 (UTC), each in its
+           own transaction under a 5 s lock_timeout (55P03 is left for the next pass), and moves the rows DEFAULT holds into their own day
+           (PostgreSQL refuses to create or attach a day while DEFAULT holds rows in its range; a stamp's content_day never changes when its
+           row moves). Then reads whether DEFAULT still holds rows and hands that to the Store Plan Content Default Rows self-alert. A failure
+           is thrown after the step ran and the reading was taken, so the pass counts it. Counted as a delta: days created. */
+        new("plan content partitions", StoreObjectConvergenceStage.Tuning, StoreObjectChangeSignal.Delta,
+            async (connection, logger, ct) =>
+            {
+                var result = await PlanContentPartitions.RunCreateAheadAsync(connection, DateTime.UtcNow, logger, ct);
+                if (result.DefaultHoldsRows is { } holds)
+                {
+                    PlanContentLifecycleReadings.NoteDefaultHoldsRows(holds);
+                }
+
+                if (result.Failure is not null)
+                {
+                    throw new InvalidOperationException(
+                        "Plan content partition maintenance failed; the failure is logged above and the next pass retries.", result.Failure);
+                }
+
+                return result.Step.Count;
+            }),
+
+        /* #9274: LAST in the list, so a budget cut can skip no step after it, and on the hourly pass only (the start path carries the
+           compression catch-up and runs nothing here). A chunk of a rollup written once by its refresh can keep zero all-visible pages for
+           days when its one autovacuum ran beside an old open snapshot, and autovacuum never returns to it. One catalog read; a VACUUM only
+           for a chunk that lags, paced like autovacuum, and none started after RollupVacuumStepBudget, so a settled store issues none and a
+           large one takes the rest next hour. Stage TimescaleAfterRepairLaunch only so a store without TimescaleDB skips it. */
+        new("rollup chunk visibility", StoreObjectConvergenceStage.TimescaleAfterRepairLaunch, StoreObjectChangeSignal.Delta,
+            (connection, logger, ct) => Task.FromResult(0),
+            (connection, logger, ct) => TimescaleSupport.EnsureRollupChunkVisibilityAsync(connection, logger, cancellationToken: ct),
+            StartPassDoesHourlyWork: false),
     };
 
     /// <summary>What one convergence pass did, accumulated across its segments so the start path's three
@@ -511,6 +665,53 @@ public sealed partial class DarlingWorker : BackgroundService
         public List<string> Changed { get; } = new();
 
         public List<string> Failed { get; } = new();
+
+        /// <summary>The steps that returned without throwing (#9858). The start-path pass hands these to the first hourly pass,
+        /// which skips them: they ran moments earlier in the same start.</summary>
+        public List<string> Completed { get; } = new();
+    }
+
+    /// <summary>
+    /// The steps the start-path convergence pass ran to completion in this start, held for the FIRST hourly pass only (#9858).
+    /// That pass fires within seconds of the start (the tick's stamp seeds at MinValue) and used to run every step again,
+    /// 21 steps and the same tuning lines twice in one start. A step that threw at start is not in the set, so the hourly
+    /// pass still retries it, and so does a step the start never reached (the TimescaleDB steps on a store that was plain
+    /// PostgreSQL at start). Taken (and cleared) by <see cref="ConvergeStoreObjectsAsync"/>, so every later pass runs the
+    /// whole list on its own schedule.
+    /// </summary>
+    private HashSet<string>? _convergedAtStartup;
+
+    /// <summary>
+    /// The steps one hourly pass runs (#3913's TimescaleDB filter, and #9858's skip of what this start's own pass already ran).
+    /// <paramref name="ranAtStartup"/> is null on every pass but the first after a start. A step that completed at start is skipped
+    /// when <see cref="StoreObjectConvergenceStep.StartPassDoesHourlyWork"/> is true, whatever its hourly delegate is: an hourly delegate that is a
+    /// conservative variant of the start work (fewer statements beside live collection, as the tuning and compression steps have) is a strict
+    /// subset of the pass the start just ran in full, and running it again repeats the work and its log lines (#9858). A step whose start pass does
+    /// not do its hourly work ("rollup chunk visibility", a no-op at start) runs on the first hourly pass.
+    /// </summary>
+    internal static List<StoreObjectConvergenceStep> SelectHourlyConvergenceSteps(
+        IEnumerable<StoreObjectConvergenceStep> steps, bool timescaleAvailable, ISet<string>? ranAtStartup, out int skippedAsRanAtStartup)
+    {
+        var selected = new List<StoreObjectConvergenceStep>();
+        skippedAsRanAtStartup = 0;
+        foreach (var step in steps)
+        {
+            /* #3913: on a store without TimescaleDB, a step that needs it is skipped rather than run to fail. */
+            if (!timescaleAvailable && NeedsTimescale(step.Stage))
+            {
+                continue;
+            }
+
+            if (ranAtStartup is not null && ranAtStartup.Contains(step.Name) && step.StartPassDoesHourlyWork)
+            {
+                skippedAsRanAtStartup++;
+                continue;
+            }
+
+            selected.Add(step);
+        }
+
+        return selected;
     }
 
     /* The whole-pass budget for the hourly store-object convergence (#3817), the #2327 shape and the same
@@ -544,12 +745,24 @@ public sealed partial class DarlingWorker : BackgroundService
        of age (QueryStoreComposeStamp.BuildLag) waits at most 15 minutes for its build, and a tick with nothing to build is a plan read. */
     private static readonly TimeSpan s_composeStampInterval = QueryStoreComposeStamp.ComposeTickInterval;
 
+    /* #9960: the recent module-map refresh's own timer. It was a tenant of the hourly maintenance tick, so the map's watermark moved once an hour and a
+       composed panel that joins module names read an overlay of procedure_stats rows 10 to 70 minutes wide (the overlay starts a slack behind the
+       watermark). Every 15 minutes it is 10 to 25. Each refresh re-reads its 10-minute slack, so the store reads about 1.4 times the rows an hour. */
+    private static readonly TimeSpan s_moduleMapRecentInterval = TimeSpan.FromMinutes(15);
+
+    /* #10580: how often the launch loop looks for the Query Store corrected daily copy's long batch. The step reads one marker row and returns
+       when no long day is owed or it already ran that day today, so ten minutes costs one small read, and a step that found the copy's lock held
+       (the hourly pass's copy takes it for up to two minutes) runs again within a tick or two. */
+    private static readonly TimeSpan s_queryStoreLongBatchInterval = TimeSpan.FromMinutes(10);
+
     /* #4823: the checkpointer's cumulative sync time is read once a minute, so the hourly Store Checkpointer Pressure
-       evaluation can judge the LONGEST single sync as well as the hour's average (a difference of two hourly rows is
-       the hour's total, which an average over the hour's checkpoints spreads thin). One trivial single-row read; the
+       evaluation knows which minutes a sync ran in (#9549: it fires when a store read or write suffered inside one) and
+       can state the LONGEST single sync as well as the hour's average (a difference of two hourly rows is the hour's
+       total, which an average over the hour's checkpoints spreads thin). One trivial single-row read; the
        budget bounds the whole sample, connection wait included, because it is awaited on the main loop. */
     private static readonly TimeSpan s_checkpointSyncSampleInterval = TimeSpan.FromMinutes(1);
     private static readonly TimeSpan s_checkpointSyncSampleBudget = TimeSpan.FromSeconds(10);
+    private static readonly TimeSpan s_storeSettingCaptureBudget = TimeSpan.FromSeconds(20);
 
     /* The Query Store backfill worker's tick (#2022): its OWN loop like the command plane, so a slow
        byte-budgeted slice can never delay or starve the collection sweep — the two share only the
@@ -639,11 +852,24 @@ public sealed partial class DarlingWorker : BackgroundService
     internal Func<string, string?>? RunOneRefusalOverride { get; set; }
 
     /// <summary>
+    /// Test seam (#8891): with <see cref="RunOneBodyOverride"/> set and no refusal answer, a non-null message here stands for
+    /// that collector's statement timing out (an ERROR run with this message, which carries the run's own elapsed time as
+    /// the real one does). The override's run is recorded the way the real run's outcome is, so the backoff sees it.
+    /// </summary>
+    internal Func<string, string?>? RunOneTimeoutOverride { get; set; }
+
+    /// <summary>
     /// Test seam (#8361): the answer to whether the server with this id is a readable secondary for every Query Store database,
     /// which decides whether a <c>query_store_hints</c> slot runs. Null in production, which asks the store
     /// (<see cref="QueryStoreHintsStandsDownAsync"/>).
     /// </summary>
     internal Func<int, bool>? QueryStoreReadableSecondaryOverride { get; set; }
+
+    /// <summary>
+    /// Test seam (#9270): when set, stands for <see cref="TransitionalDatabaseRuns.RecaptureIsDue"/> over the stored <c>database_config</c>
+    /// captures of a server id. Null in production, which reads the store.
+    /// </summary>
+    internal Func<int, bool>? RecaptureDueOverride { get; set; }
 
     /// <summary>
     /// The fleet sweep gate (#5941), set once the collection loop builds it. A <c>snapshot_now</c> takes a permit from it
@@ -821,8 +1047,9 @@ public sealed partial class DarlingWorker : BackgroundService
     /// passes (darling-network-endpoints) — NEVER inside Validate(), which is all-fatal, so an optional,
     /// default-off endpoint note can never abort collection (D-BYO / D-validate):
     /// <list type="bullet">
-    /// <item>BYO mode (<c>managed=false</c>) with any <c>postgres.network.*</c> or <c>mcp.network.*</c>
-    /// set — the fields are IGNORED; the operator's own PostgreSQL governs exposure.</item>
+    /// <item>BYO mode (<c>managed=false</c>) with any <c>postgres.network.*</c> set — the fields are IGNORED; the operator's own
+    /// PostgreSQL governs exposure. (The mcp and web network blocks are not in this list: since #9894 they are honored with a dedicated
+    /// login, and the host start says what is missing.)</item>
     /// <item>Managed mode with an EXPOSED store whose <c>network.role</c> admits <c>admin</c> — names the
     /// <c>config_command</c> / <c>config_monitored_servers</c> / <c>config_notification</c>
     /// service-credential pivot a remote admin connection can reach (D7 — the operator's informed opt-in).</item>
@@ -835,21 +1062,11 @@ public sealed partial class DarlingWorker : BackgroundService
 
         if (!config.Postgres.Managed)
         {
-            /* BYO: network.* is managed-mode only. Warn per section that is set (D-BYO). */
+            /* BYO: postgres.network.* is managed-mode only (D-BYO). */
             if (config.Postgres.Network?.IsConfigured == true)
             {
                 warnings.Add(
                     "postgres.network.* is set but postgres.managed is false. It is IGNORED in bring-your-own mode; your own PostgreSQL governs its network exposure (pg_hba / listen_addresses / TLS).");
-            }
-
-            /* #1804: in a container the mcp/web network blocks ARE honored (the bind ladder's container
-               gate), so this notice would be a lie there — the smoke test caught it warning IGNORED in
-               the same breath as 'Starting MCP server on 0.0.0.0'. The postgres.network notice above
-               stays: the bundled store never runs in BYO mode, container or not. */
-            if (config.Mcp.Network?.IsConfigured == true && !Hosting.DarlingHostBinding.IsRunningInContainer)
-            {
-                warnings.Add(
-                    "mcp.network.* is set but postgres.managed is false. The MCP network endpoint is available only with the bundled store (postgres.managed = true) or the container distribution, so it is ignored and the MCP server stays on loopback.");
             }
 
             return warnings;
@@ -901,11 +1118,31 @@ public sealed partial class DarlingWorker : BackgroundService
         set => _selfAlerts = value;
     }
 
+    /// <summary>#9743: lets a test give the reconcile the runner ExecuteAsync builds, so a removed server's blocked process threshold refusal is dropped on it.</summary>
+    internal DarlingCollectorRunner? RunnerForTests
+    {
+        set => _runner = value;
+    }
+
     /// <summary>#5378: lets a live test give a worker the store ExecuteAsync would, so a run's row can be read back.</summary>
     internal NpgsqlDataSource? StoreForTests
     {
         set => _postgres = value;
     }
+
+    /// <summary>#9858: a test sets this to read the step names each hourly convergence pass selected, in order, before the pass opens its connection.</summary>
+    internal Action<IReadOnlyList<string>>? ConvergenceSelectionObserverForTests { get; set; }
+
+    /// <summary>#9858: lets a test run the first hourly convergence pass as a start leaves it, with the set of steps the start's own pass completed.</summary>
+    internal async Task RunFirstHourlyConvergenceForTestsAsync(IEnumerable<string> ranAtStartup, bool timescaleAvailable, CancellationToken cancellationToken)
+    {
+        _convergedAtStartup = new HashSet<string>(ranAtStartup, StringComparer.Ordinal);
+        await ConvergeStoreObjectsAsync(cancellationToken, timescaleAvailable);
+    }
+
+    /// <summary>#9858: lets a test run a convergence pass as it runs once the first hourly pass has taken the start's set, so the whole list is selected.</summary>
+    internal Task RunHourlyConvergenceForTestsAsync(bool timescaleAvailable, CancellationToken cancellationToken) =>
+        ConvergeStoreObjectsAsync(cancellationToken, timescaleAvailable);
 
     /// <summary>
     /// #4961: this install's id, the eight characters that tell its Extended Events sessions from another install's on
@@ -1000,6 +1237,17 @@ public sealed partial class DarlingWorker : BackgroundService
 
     private FleetSlotWaiters? _slotWaiters;
 
+    /// <summary>#9192: the last bodies that held a fleet collection slot, each with its slowest collector run. A body that
+    /// waited past <see cref="DarlingCycleSkip.CauseFloorMs"/> for a slot names the longest of the bodies that held slots
+    /// meanwhile in the row it writes. Created on first use, like <see cref="SlotWaiters"/>. Internal so a test can read it.</summary>
+    internal FleetSlotHolds SlotHolds => LazyInitializer.EnsureInitialized(ref _slotHolds, static () => new FleetSlotHolds());
+
+    private FleetSlotHolds? _slotHolds;
+
+    /// <summary>Test seam (#9192): maps the time a body really waited for its fleet slot to the time it reports, so a test states
+    /// a wait past <see cref="DarlingCycleSkip.CauseFloorMs"/> without waiting that long. Null in production.</summary>
+    internal Func<TimeSpan, TimeSpan>? GateWaitedForTests { get; set; }
+
     /* How far past its budget an in-flight pass must be before the sweep starts reporting it. The
        ordinary overrun already gets the "exceeded Ns" warning; this is for the pass that ignored the
        cancellation raised at that budget — wedged inside one of the store reads that still take no
@@ -1036,6 +1284,9 @@ public sealed partial class DarlingWorker : BackgroundService
 
     /// <summary>The once-per-24-hours rule for the <c>collect.query_store_text</c> prune, shared by the scheduled passes (a pass the wall budget stopped brings the next one forward to within the hour).</summary>
     private readonly QueryTextPruneGate _queryTextPruneGate = new();
+
+    /// <summary>Where the retention pass's adopt step is in each liveness table, shared by the scheduled passes and <c>purge_now</c>, so each goes on from the key the last one stopped at.</summary>
+    private readonly LivenessAdoptState _livenessAdopt = new();
 
     /* MinValue = the first sweep after startup evaluates the store disk-pressure self-alert, then every
        s_diskCheckInterval. Fleet-level (one shared store), so it is a single field, not per-server. */
@@ -1130,18 +1381,23 @@ public sealed partial class DarlingWorker : BackgroundService
        beat. A pass still running at the next tick makes that tick skip the engine pass. */
     private Task? _alertEnginePass;
 
-    /* The engine pass's own overrun Warning latch and start time, like the self-alert pass's two fields below. Written and
+    /* #10164: the overrun Warning of each pass kind, at most one an hour with the count and the longest overrun. Written and
        read on the sweep loop's thread only. */
-    private bool _alertEnginePassOverranWarned;
+    private readonly PassOverrunThrottle _alertEngineOverruns = new();
 
-    private DateTime _alertEnginePassStartedUtc;
+    private readonly PassOverrunThrottle _selfAlertOverruns = new();
 
-    /* Set when the running pass has outrun the 30 s server cadence and a tick has said so, cleared when the next pass
-       starts: one Warning per pass, not one per 15-second tick. */
-    private bool _selfAlertPassOverranWarned;
+    /* #10164: when the engine pass's own work started, as UTC ticks of SelfAlertPassClock, or 0 while it is still waiting on
+       the tick's self-alert step. The wait is the step's time, which the step's own overrun line reports, so the engine
+       pass's overrun clock starts here. Written by the pass's task, read by the sweep loop, so through Volatile. */
+    private long _alertEnginePassWorkStartedTicks;
 
-    /* When the in-flight pass started, read by the skipping tick to tell a pass that is merely past one tick from one
-       that has outrun the cadence. Written and read on the sweep loop's thread only. */
+    /* #10164: the store pool's size, remembered by ApplyDailyRunCap, which sizes the alert passes (SelfAlertPassWidthFor)
+       beside the daily-run cap. Null before the loop starts or when pooling is off. */
+    private int? _storePoolMaxSize;
+
+    /* When the in-flight self-alert pass started, read by the skipping tick to tell a pass that is merely past one tick from
+       one that has outrun the cadence. Written and read on the sweep loop's thread only. */
     private DateTime _selfAlertPassStartedUtc;
 
     /* #4130: the in-flight daily retention purge, fire-and-tracked like the per-server sweeps and the
@@ -1194,12 +1450,48 @@ public sealed partial class DarlingWorker : BackgroundService
     /* #7762: the in-flight Query Store compose rollup tick and its next due time. MinValue = the first tick runs on the first pass after the start. Only
        the launch loop writes them. */
     private Task? _composeStampTick;
+
+    /* #9960: the in-flight recent module-map refresh tick and its next due time, same contract as the compose rollup's two above. */
+    private Task? _moduleMapRecentTick;
+
+    /* #10442: the procedure plan locator's catch-up and the signal it waits on. The sweep loop's first pass, which runs after the collectors
+       start, raises the signal and launches the first run; the hourly pass launches it again while this process is not caught up and no run
+       is in flight. The task and the drained flag change only under the gate, so a launch either lands before the shutdown drain takes the
+       task or is refused. */
+    private readonly TaskCompletionSource _collectorsStarted = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private readonly object _procedurePlanLocatorGate = new();
+    private Task? _procedurePlanLocatorCatchUp;
+    private bool _procedurePlanLocatorDrained;
+
+    /* #9993: the gate and the behind state of the query_stats hourly builders (the host rollup and the heatmap cells), and their catch-up run
+       in flight. Only the launch loop writes the task. */
+    private readonly HourlyBuilderCatchUp _queryStatsCatchUp = new();
+    private Task? _queryStatsCatchUpTick;
+
+    /// <summary>
+    /// #9993: how long before the hourly store-maintenance tick's next due time the catch-up run of the query_stats hourly builders starts its
+    /// last tick. Three times a tick's own time cap: a tick that starts just inside the budget ends within its cap plus the hour it has in
+    /// flight and any wait its WAL pacer asks for, and the rest of the reserve stands between that and the hourly tick's own tick of the builder.
+    /// </summary>
+    internal static readonly TimeSpan QueryStatsCatchUpReserve = QueryStatsHostHourly.MaxTickDuration * 3;
+
+    /// <summary>Test-only: the catch-up run in flight, null before the first, and the gate it shares with the hourly tick.</summary>
+    internal Task? QueryStatsCatchUpTickForTests => _queryStatsCatchUpTick;
+    internal HourlyBuilderCatchUp QueryStatsCatchUpForTests => _queryStatsCatchUp;
     /// <summary>Test-only: the tracked tick tasks, null before each tick's first launch. A tracked task completes once the tick's
     /// body has finished and any failure is logged, which is when the launcher accepts the next tick; a test awaits it instead of waiting out a delay.</summary>
     internal Task? StoreMaintenanceTickForTests => _storeMaintenanceTick;
     internal Task? StoreMetricsTickForTests => _storeMetricsTick;
     internal Task? ComposeStampTickForTests => _composeStampTick;
+    internal Task? ModuleMapRecentTickForTests => _moduleMapRecentTick;
+    internal Task? ProcedurePlanLocatorCatchUpForTests => _procedurePlanLocatorCatchUp;
+    private DateTime _nextModuleMapRecentUtc = DateTime.MinValue;
     private DateTime _nextComposeStampUtc = DateTime.MinValue;
+
+    /// <summary>#10580: the Query Store corrected daily copy's long-batch step, a tracked task of its own on the launch loop (null before its first launch).</summary>
+    private Task? _queryStoreLongBatchStep;
+
+    private DateTime _nextQueryStoreLongBatchUtc = DateTime.MinValue;
 
     /* MinValue = the first loop pass after startup runs the fleet sweep (#3466 lane 2), then on the
        operator-configured cadence (fleet_sweep_interval_minutes, default hourly, clamped by
@@ -1215,6 +1507,12 @@ public sealed partial class DarlingWorker : BackgroundService
        nothing is lost but the slot. */
     private Task? _fleetSweep;
 
+    /* #10996: a test seam, null in the product. The collection loop's teardown raises it once, right before it starts waiting for the
+       in-flight sweeps, and passes the tasks it is about to wait for. A test's stand-in sweep signals only when its own task is in
+       that list, so it can tell "the drain took my task" from "teardown never waited for it". A signal from anywhere later cannot
+       work: a correct teardown blocks in that wait on the held stand-in. */
+    internal Action<IReadOnlyCollection<Task>>? ShutdownDrainStartingForTest;
+
     /* MinValue = the first sweep after startup records the store self-metrics snapshot (#2068), then every
        s_storeMetricsInterval. Fleet-level (one shared store), so it is a single field, not per-server. NOT
        gated on _timescaleAvailable at the loop: the dimension and whole-store rows apply to plain-PG stores
@@ -1224,6 +1522,9 @@ public sealed partial class DarlingWorker : BackgroundService
     /* #4823: the once-a-minute checkpointer sync-time sample. MinValue = the first sample is taken on the first pass,
        which only sets the sampler's baseline. The sampler is in memory: a service restart starts a new baseline. */
     private DateTime _nextCheckpointSyncSampleUtc = DateTime.MinValue;
+
+    /// <summary>#9439: true while the minute read of the store's sessions is failing, so it warns once per failure run.</summary>
+    private bool _storeSessionMapFailing;
     private readonly CheckpointSyncSampler _checkpointSyncSampler = new();
 
     /* #2674: per-collector cost on the monitored servers, accumulated in memory and flushed hourly on the
@@ -1292,11 +1593,12 @@ public sealed partial class DarlingWorker : BackgroundService
        has none; every other stage runs without it (#4012's review, finding 1). */
     private PgLogHashKey? _pgDeadlockRemaskKey;
 
-    /* #3971: a store-log capture that fails for a reason the store will not change on its own warns once per
-       process, then logs at Debug: 58P01, no log directory (the Linux compose store logs to stderr and has
-       none), and 42501, a login without the log read. get_store_log already reports the gap on the read
-       surface, so the hourly Warning only repeated what nobody was going to change. */
-    private bool _storeLogCaptureUnavailableWarned;
+    /* #3971, #9695: a store-log capture that fails for a reason the store will not change on its own warns once per
+       process, then logs at Debug until the cause changes or a capture works: 58P01, no log directory (a stock
+       Debian or Ubuntu PostgreSQL and the Linux compose store log to stderr and have none), and 42501, a login
+       without the log read. get_store_log already reports the gap on the read surface, so the hourly Warning only
+       repeated what nobody was going to change. */
+    private readonly StoreLogCaptureNotice _storeLogCaptureNotice = new();
     private bool _storeStatementHistoryWarned;
 
     /* Stage 4 service self-alerts (collection-stopped, connection lost/restored, capture-down). Built
@@ -1382,10 +1684,6 @@ public sealed partial class DarlingWorker : BackgroundService
     /// digest row. Cleared when the subject pages or drops under the Warning bar, so the next episode writes its own.</summary>
     private readonly ConcurrentDictionary<string, bool> _heldPgPoisonWaitEpisode = new(StringComparer.Ordinal);
 
-    /// <summary>#7082: per server, when a held "capacity at the ceiling, low instance CPU" High CPU row was last written, so
-    /// the digest gets at most one such row per cooldown per server.</summary>
-    private readonly ConcurrentDictionary<string, DateTime> _lastPgCpuHeldRow = new(StringComparer.Ordinal);
-
     /// <summary>#7082: per server, the deadlock reports (identity to first-seen time) already counted into the signature
     /// store, so a report the window re-reads every sweep is counted once.</summary>
     private readonly ConcurrentDictionary<string, Dictionary<string, DateTime>> _pgDeadlockCounted = new(StringComparer.Ordinal);
@@ -1427,6 +1725,15 @@ public sealed partial class DarlingWorker : BackgroundService
     private readonly ConcurrentDictionary<string, DateTime> _lastPgCpuAlert = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string, AlertPersistenceRecord> _pgCpuPersistence = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string, bool> _pgCpuPersistenceSeeded = new(StringComparer.Ordinal);
+
+    /* #9501: the "Capacity at ceiling" gate's own state, the four members above under its own metric name. It has its own persisted
+       record (config.alert_persistence_state, keyed by AlertEngine.PgCapacityCeilingMetric), its own cooldown stamp and its own
+       observed-sample watermark, so it neither moves nor waits on the High CPU gate. _pgCapacityRun is the in-memory first and
+       latest sample of the held run, for the alert's detail; a restart loses it and the detail then starts at the first sample seen. */
+    private readonly ConcurrentDictionary<string, DateTime> _lastPgCapacityAlert = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<string, AlertPersistenceRecord> _pgCapacityPersistence = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<string, bool> _pgCapacityPersistenceSeeded = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<string, PgCapacityRun> _pgCapacityRun = new(StringComparer.Ordinal);
 
     /* #2716: none of the Postgres alerts' watermarks above survive a restart — AlertEngine seeds its
        own SQL Server twins of _lastAlertedPgDeadlockCount/_lastAlertedPgBlockingCount from
@@ -1551,7 +1858,7 @@ LIMIT 1";
         CancellationToken cancellationToken)
     {
         if (registry is null || !registry.ById.TryGetValue(serverId, out var server)) return null;
-        await using var connection = await postgres.OpenConnectionAsync(cancellationToken);
+        await using var connection = await postgres.OpenConnectionAsync(StoreSessionNames.AnalysisInput, cancellationToken);
         using var command = new NpgsqlCommand(StoredEngineEditionSql, connection)
         { CommandTimeout = McpCommandDeadlines.ReadSeconds };
         command.Parameters.AddWithValue(serverId);
@@ -1678,8 +1985,9 @@ LIMIT 1";
        and at each hourly flush); its own reads never go through admission. */
     private readonly ReadAdmission? _readAdmission;
 
-    public DarlingWorker(ILogger<DarlingWorker> logger, ILoggerFactory loggerFactory, McpRuntimeState mcpState, WebRuntimeState webState, MonitoredServerRegistryState registryState, CollectorRuntimeState collectorState, WebTlsCertificateState webTlsCertState, BaselineCache baselineCache, ReadLatencyAccumulator readLatency, SlowReadLog? slowReads = null, McpTlsCertificateState? mcpTlsCertState = null, ReadAdmission? readAdmission = null, StoreOwnerSource? ownerSource = null, PseudonymKeySource? pseudonymKeys = null, DailyHealthReportHub? dailyReportHub = null, PerformanceMonitor.Darling.Service.Chat.SlackListenerRuntimeState? slackListenerState = null)
+    public DarlingWorker(ILogger<DarlingWorker> logger, ILoggerFactory loggerFactory, McpRuntimeState mcpState, WebRuntimeState webState, MonitoredServerRegistryState registryState, CollectorRuntimeState collectorState, WebTlsCertificateState webTlsCertState, BaselineCache baselineCache, ReadLatencyAccumulator readLatency, SlowReadLog? slowReads = null, McpTlsCertificateState? mcpTlsCertState = null, ReadAdmission? readAdmission = null, StoreOwnerSource? ownerSource = null, PseudonymKeySource? pseudonymKeys = null, DailyHealthReportHub? dailyReportHub = null, PerformanceMonitor.Darling.Service.Chat.SlackListenerRuntimeState? slackListenerState = null, PerformanceMonitor.Darling.Service.Mcp.PasswordKeyStartupFacts? passwordKeyFacts = null)
     {
+        _passwordKeyFacts = passwordKeyFacts;
         _slackListenerState = slackListenerState;
         _ownerSource = ownerSource;
         _pseudonymKeys = pseudonymKeys;
@@ -1713,6 +2021,7 @@ LIMIT 1";
     /* #7657: where the worker publishes the opened Slack app-level and bot token readers and the live routes for the Socket Mode
        listener's host; null in a test-constructed worker. */
     private readonly PerformanceMonitor.Darling.Service.Chat.SlackListenerRuntimeState? _slackListenerState;
+    private readonly PerformanceMonitor.Darling.Service.Mcp.PasswordKeyStartupFacts? _passwordKeyFacts;
 
     /// <summary>Test hook (#5592): the pressure read the retention drain takes.</summary>
     internal CollectionPressure CollectionPressureForTest => _collectionPressure;
@@ -1781,6 +2090,18 @@ LIMIT 1";
     internal sealed class RunOutcome
     {
         public bool Succeeded { get; set; }
+
+        /// <summary>#9192: the run's monitored-server read and store write, in milliseconds, as the collection log records them.
+        /// Null when the run did not report them (it faulted, or never started).</summary>
+        public long? SqlMs { get; set; }
+
+        /// <summary>See <see cref="SqlMs"/>.</summary>
+        public long? StorageMs { get; set; }
+
+        /// <summary>#9270: for a successful <c>database_config</c> run, whether the stored captures say the collector is due again in minutes
+        /// (<see cref="TransitionalDatabaseRuns.RecaptureIsDue"/>). Null for every other run, and for a <c>database_config</c> run whose read of
+        /// the captures failed, which leaves the collector's schedule as it was.</summary>
+        public bool? RecaptureEarly { get; set; }
     }
 
     /// <summary>The failed-jobs list the body read from msdb at <paramref name="FetchedUtc"/> (#5642).</summary>
@@ -1823,9 +2144,9 @@ LIMIT 1";
            the old strict single-threaded invariant (INV-1) existed to protect from tearing. */
         public ConcurrentDictionary<string, DateTime> NextDue { get; } = new(StringComparer.OrdinalIgnoreCase);
 
-        /* #6186: the collectors this server keeps refusing with the same answer, and how long each waits for its next try. In
-           memory, so a restart (and a changed definition, which clears NextDue beside it) tries every collector once at its
-           normal interval. */
+        /* #6186: the collectors this server keeps refusing with the same answer, or whose statement keeps timing out (#8891),
+           and how long each waits for its next try. In memory, so a restart (and a changed definition, which clears NextDue
+           beside it) tries every collector once at its normal interval. */
         public RefusedCollectorBackoff RefusedBackoff { get; } = new();
 
         /* The verdict of this server's last liveness probe (#4710), reused for the command timeouts that follow it within
@@ -1859,6 +2180,10 @@ LIMIT 1";
         public string? LastBodySlowestName;
         public long LastBodySlowestMs;
         public long LastGateWaitMs;
+
+        /* #9192: what held the fleet slots during the current body's wait, when the wait was past the cause floor and bodies
+           held slots meanwhile. Set with LastGateWaitMs when the body gets its slot, read by the same body's flush. */
+        public SlotHolder? LastGateWaitHolder;
 
         /* #5824: the last finished body's scheduled analysis pass length (0 when no pass ran in it), and how many analysis
            passes held fleet slots when the current body got its slot. LastBodyMs ends with the collectors, before the
@@ -2030,6 +2355,14 @@ LIMIT 1";
            steady-state cadence is untouched. */
         public DateTime FirstSweepDueUtc { get; set; } = DateTime.MinValue;
 
+        /* The cold-start hold's one Information line (FirstConnectHold.ColdStartRemainingToAnnounce). Read and written only by
+           the OUTER launch loop, like InFlightSweep, and never reset: a server logs it for its first launch only. */
+        public bool ColdStartHoldAnnounced { get; set; }
+
+        /* The first-connect slot wait's one Information line (FirstConnectHold.SlotsInUseToAnnounce). Read and written only by
+           this server's body, which runs one at a time (INV-2), so it needs no Interlocked. */
+        public bool SlotWaitAnnounced { get; set; }
+
         /* Retired containment (#1553 D1): set TRUE (write-once) by the reconcile-remove branch when this server
            is disabled/deleted, alongside Runtime=null and _selfAlerts.Forget. A body launched — or gate-queued —
            before the removal re-checks this as its FIRST statement after acquiring the fleet gate and no-ops, so
@@ -2142,6 +2475,13 @@ LIMIT 1";
            first one that succeeds clears it. On Azure SQL Database the fault is set only when the create failed in every database; a
            failure in some leaves a partial note on the run instead. Written on the pool thread only (INV-2). */
         public DarlingXeSessions.CaptureEnsureOutcome CaptureEnsure { get; set; } = new();
+
+        /* #11261: per database on Azure SQL Database, how many ensures in a row failed to open its connection. The first failures
+           are transient (asked again in five minutes, no fault). At DarlingXeSessions.MaxTransientOpenFailures the database is
+           recorded as unreached and goes back to the hourly ensure, so a database the login can never open stops retrying every
+           five minutes for as long as the service runs. A successful open removes the entry. In memory, so a restart starts at
+           zero. Written on the pool thread only (INV-2). */
+        public Dictionary<string, int> XeOpenFailures { get; } = new(StringComparer.OrdinalIgnoreCase);
 
         /* #8528: the capture collectors whose session the last ensure found stopped or absent and started, until each one's next run
            writes its row (LogRunAsync clears it). A restart or a failover leaves the sessions stopped, and a run that read one before
@@ -2266,7 +2606,7 @@ LIMIT 1";
         server.XeSessionsEnsuredAtUtc = utcNow;
         server.AttentionXeEnsuredWhileEnabled = attentionEnabled;
         var captureOutcome = new DarlingXeSessions.CaptureEnsureOutcome();
-        var attentionFault = await DarlingXeSessions.EnsureAllAsync(server.Runtime, runner, logger, cancellationToken, attentionEnabled, captureOutcome);
+        var attentionFault = await DarlingXeSessions.EnsureAllAsync(server.Runtime, runner, logger, cancellationToken, attentionEnabled, captureOutcome, server.XeOpenFailures);
         ApplyCaptureEnsure(server, captureOutcome, attentionFault, utcNow);
     }
 

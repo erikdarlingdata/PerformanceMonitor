@@ -38,7 +38,6 @@ public partial class PlanViewerControl : UserControl
     private const double ZoomStep = 0.15;
     private const double MinZoom = 0.1;
     private const double MaxZoom = 3.0;
-    private string _label = "";
 
     // Node selection
     private Border? _selectedNodeBorder;
@@ -441,7 +440,6 @@ public partial class PlanViewerControl : UserControl
 
     public async System.Threading.Tasks.Task LoadPlan(string planXml, string label, string? queryText = null)
     {
-        _label = label;
         CapturedQueryText = queryText;
 
         if (!string.IsNullOrEmpty(queryText))

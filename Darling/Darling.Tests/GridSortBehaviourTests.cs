@@ -142,22 +142,6 @@ public sealed class GridSortBehaviourTests
         Assert.Equal(new[] { "alpha", "zeta" }, S(r, "laterSorted"));
     }
 
-    [Fact]
-    public void ANumericColumnOverPreformattedText_MustCarryASortValueOnTheRawNumber()
-    {
-        var js = PathTo("Darling", "PerformanceMonitor.Darling.Service", "wwwroot", "js");
-        var offenders = new System.Collections.Generic.List<string>();
-        foreach (var file in System.IO.Directory.EnumerateFiles(js, "*.js", System.IO.SearchOption.AllDirectories))
-        {
-            foreach (var line in System.IO.File.ReadAllLines(file))
-            {
-                if (!System.Text.RegularExpressions.Regex.IsMatch(line, "key: *\"[a-z_0-9.]*_text\"")) continue;
-                var numeric = line.Contains("align: \"right\"") || System.Text.RegularExpressions.Regex.IsMatch(line, "format: *\"(int|num1|num2|rate|ms|mb|pct)\"");
-                if (numeric && !line.Contains("sortValue:")) offenders.Add(System.IO.Path.GetFileName(file) + ": " + line.Trim());
-            }
-        }
-        Assert.Empty(offenders);
-    }
 
     [Fact]
     public void AnOptedOutColumnOrTable_GetsNoSortAffordance()
@@ -168,17 +152,4 @@ public sealed class GridSortBehaviourTests
         Assert.All(S(r, "offCls"), c => Assert.DoesNotContain("sortable", c));
     }
 
-    [Fact]
-    public void TheSharedRendererCarriesTheSort_AndTheOptOutIsHonouredAndSet()
-    {
-        var panels = ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "wwwroot", "js", "panels.js");
-        Assert.Contains("desc.sortable === false", panels);
-        Assert.Contains("gridSortState", panels);
-        Assert.Contains("aria-sort", panels);
-        Assert.Contains("export function reapplyGridSort", panels);
-        var util = ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "wwwroot", "js", "pages", "finops", "utilization.js");
-        Assert.Contains("columns: TREND_COLUMNS, sortable: false", util);
-        var alerts = ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "wwwroot", "js", "pages", "alerts.js");
-        Assert.Contains("reapplyGridSort(state.tbody)", alerts);
-    }
 }

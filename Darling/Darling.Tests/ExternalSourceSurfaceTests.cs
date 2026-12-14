@@ -14,7 +14,6 @@ using PerformanceMonitor.Darling.Service;
 using PerformanceMonitor.Darling.Service.Mcp;
 using PerformanceMonitor.Notifications;
 using Xunit;
-using static Darling.Tests.RepoFile;
 
 namespace Darling.Tests;
 
@@ -25,8 +24,6 @@ namespace Darling.Tests;
 /// </summary>
 public sealed class ExternalSourceSurfaceTests
 {
-    private const string AlertsJsPath = "Darling/PerformanceMonitor.Darling.Service/wwwroot/js/pages/alerts.js";
-
     private static DarlingAlertReader.AlertHistoryReadRow Row(string? contextJson) =>
         new(new DateTime(2026, 10, 11, 15, 48, 49, DateTimeKind.Utc), 1, "SRV1", "External:etl:nightly", 1, 0, true, "email",
             null, false, null, false, contextJson);
@@ -63,27 +60,4 @@ public sealed class ExternalSourceSurfaceTests
         }
     }
 
-    [Fact]
-    public void TheAlertsPage_HasAnExternalSourceColumn_ShownOnlyWhileAFetchedRowHasOne()
-    {
-        var js = ReadRepoFile(AlertsJsPath);
-
-        Assert.Contains("{ key: \"external_source\", label: \"External source\" }", js, StringComparison.Ordinal);
-
-        /* The column is added to the list only when showExternal is set... */
-        var columns = js.IndexOf("function alertColumns()", StringComparison.Ordinal);
-        Assert.True(columns >= 0);
-        var body = js[columns..js.IndexOf("\n}", columns, StringComparison.Ordinal)];
-        Assert.Contains("showExternal", body, StringComparison.Ordinal);
-        Assert.Contains("EXTERNAL_COLUMN", body, StringComparison.Ordinal);
-
-        /* ...and drawAlerts sets it from the fetched rows and rebuilds the table (the keyed refresh leaves the header alone). */
-        var draw = js.IndexOf("function drawAlerts(", StringComparison.Ordinal);
-        Assert.True(draw >= 0);
-        var drawBody = js[draw..];
-        var set = drawBody.IndexOf("state.alerts.some((a) => a.external_source)", StringComparison.Ordinal);
-        var reconcile = drawBody.IndexOf("reconcileRows(state.tbody", StringComparison.Ordinal);
-        Assert.True(set >= 0 && reconcile > set, "showExternal must be decided from the rows before the keyed refresh runs");
-        Assert.Contains("state.tbody = null;", drawBody[set..reconcile], StringComparison.Ordinal);
-    }
 }

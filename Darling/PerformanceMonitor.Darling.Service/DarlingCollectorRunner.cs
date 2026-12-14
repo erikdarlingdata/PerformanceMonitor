@@ -64,6 +64,12 @@ namespace PerformanceMonitor.Darling.Service;
 /// Collector Cost Regression self-alert whose baseline window is 14 days. The attribution is published
 /// instead of applied: <see cref="Mcp.DarlingDataReader.CollectionLogEntry.SqlStoreMs"/> derives the store
 /// share from the V110 columns, which makes it retroactive to every row that has them.</para>
+///
+/// <para><b>On the four AWS-API runs it is the fetch through AWS (#9523).</b> <c>IngestRdsPlansAsync</c>,
+/// <c>IngestRdsDeadlocksAsync</c>, <c>IngestRdsLogEventsAsync</c> and <c>IngestPgCpuAsync</c> send no collector
+/// query to the target. Their fetch is the AWS calls, the target's two setting reads and the parse, and
+/// <c>DarlingCollectorRunner.RdsRunPhases</c> books it here, with the store's own time in
+/// <see cref="StorageMs"/>.</para>
 /// </param>
 /// <param name="HostNote">
 /// The note the RUNNER authored for a run worth explaining on its collection_log row: the RDS ingest
@@ -251,7 +257,15 @@ public readonly record struct FetchPhaseSums(int ProbeMs, int TargetMs, int Writ
 /// half it is all-or-nothing — the <see cref="FetchPhaseSums"/> and <see cref="FanoutCost"/> discipline, where
 /// a target time without its id count is the half-answer that cannot be turned into the rate it exists for.</para>
 /// </summary>
-public readonly record struct FetchPhaseCost(FetchPhaseSums? Plan, FetchPhaseSums? Text);
+/// <param name="PlanPending">The Query Store plan fetch's pending set (V356, #11334), summed across the fan-out, or null when no database reported one. It is independent of
+/// <paramref name="Plan"/>: a run whose every database found nothing to fetch ran no fetch, but it still owes a count, and zero is the answer.</param>
+public readonly record struct FetchPhaseCost(FetchPhaseSums? Plan, FetchPhaseSums? Text, PlanFetchPending? PlanPending = null);
+
+/// <summary>
+/// What the plan fetch leaves owed after a run (V356, #11334): <paramref name="Pending"/> plans that qualify for a fetch and were not fetched, the age in seconds of the oldest
+/// of them from first seen, and the <paramref name="LeftOut"/> unranked plans tracked that do not yet qualify. Counts sum across a run's databases, the age is the largest.
+/// </summary>
+public readonly record struct PlanFetchPending(int Pending, int OldestSeconds, int LeftOut);
 
 /// <summary>
 /// Accumulates a fan-out's PER-DATABASE fetch splits into one <see cref="FetchPhaseCost"/> of sums (V110,
@@ -285,6 +299,10 @@ public sealed class FetchPhaseCostAccumulator
        zero, while a 0 ms fetch is a fetch that found nothing to do. */
     private bool _planRan, _textRan;
 
+    /* #11334: the pending set, folded from every item that reports one and gated on that report alone, so a run of quiet databases says 0 and not nothing. */
+    private bool _pendingKnown;
+    private long _pending, _pendingOldest, _leftOut;
+
     /// <summary>
     /// Folds one completed item's per-database split into the run's totals. Reads the context's
     /// <c>PerItem*</c> members, which are live at this point: they are cleared at the START of the next
@@ -304,6 +322,14 @@ public sealed class FetchPhaseCostAccumulator
             _planProbeIds += context.PerItemPlanProbeIds;
         }
 
+        if (context.PerItemPlanFetchPending is int pending)
+        {
+            _pendingKnown = true;
+            _pending += pending;
+            _pendingOldest = Math.Max(_pendingOldest, context.PerItemPlanFetchOldestSeconds ?? 0);
+            _leftOut += context.PerItemPlanFetchLeftOut ?? 0;
+        }
+
         if (context.PerItemTextFetchMs > 0)
         {
             _textRan = true;
@@ -321,10 +347,14 @@ public sealed class FetchPhaseCostAccumulator
     /// say "this run performed no deferred fetch", which is not the claim "its fetch was free".
     /// </summary>
     public FetchPhaseCost? Result =>
-        _planRan || _textRan
+        _planRan || _textRan || _pendingKnown
             ? new FetchPhaseCost(
                 _planRan ? Narrow(_planProbeMs, _planTargetMs, _planWriteMs, _planIds, _planProbeIds) : null,
-                _textRan ? Narrow(_textProbeMs, _textTargetMs, _textWriteMs, _textIds, _textProbeIds) : null)
+                _textRan ? Narrow(_textProbeMs, _textTargetMs, _textWriteMs, _textIds, _textProbeIds) : null,
+                _pendingKnown
+                    ? new PlanFetchPending(
+                        (int)Math.Min(_pending, int.MaxValue), (int)Math.Min(_pendingOldest, int.MaxValue), (int)Math.Min(_leftOut, int.MaxValue))
+                    : null)
             : null;
 
     private static FetchPhaseSums Narrow(long probeMs, long targetMs, long writeMs, long ids, long probeIds) =>
@@ -342,6 +372,8 @@ public sealed class FetchPhaseCostAccumulator
 /// separated SQL/storage phase timing. The definitions and the delta/ignored-wait/schedule
 /// defaults are the shared brain; only the storage engine differs.
 /// </summary>
+[System.Diagnostics.CodeAnalysis.SuppressMessage("Design", "CA1001:Types that own disposable fields should be disposable",
+    Justification = "#11365: the seed gate is a SemaphoreSlim that is only waited on with WaitAsync, which never creates its kernel wait handle, so there is nothing to release; the runner lives as long as the service.")]
 public sealed partial class DarlingCollectorRunner
 {
     private readonly NpgsqlDataSource _postgres;
@@ -353,6 +385,10 @@ public sealed partial class DarlingCollectorRunner
     /// </summary>
     public QueryTagSightingBuffer QueryTagSightings { get; }
     private readonly CollectorDeltaCalculator _deltas;
+
+    /* #9529: the estimated plans query_snapshots fetched recently, kept between runs so a statement that is still
+       running is not asked for the same plan every minute. One per runner, like the delta calculator. */
+    private readonly QuerySnapshotPlanCache _snapshotPlanCache = new();
     private readonly ILogger? _logger;
 
     /* Feeds CollectorContext.CapturePlanXml on every cycle — the query_stats / query_store
@@ -412,6 +448,12 @@ public sealed partial class DarlingCollectorRunner
        the store, because a probe costs more than the render it would save (#2831). */
     private readonly ConcurrentDictionary<int, PlanDigestCache<QueryStatsPlanKey>> _queryStatsPlanCaches = new();
 
+    /* #8994: the plan digest this host committed for each statement shape (QueryStatsPlanShapeKey), one cache per server
+       and per service lifetime, settled, evicted and aged out with _queryStatsPlanCaches. A row whose identity misses but
+       whose shape hits links to the stored plan, so literal-only variants of an ad hoc statement store one plan, not one
+       each. */
+    private readonly ConcurrentDictionary<int, PlanDigestCache<QueryStatsPlanShapeKey>> _queryStatsShapeCaches = new();
+
     /* #7419: the text digests of statements whose text the store already holds, by the same plan identity, one cache per
        server for the service's lifetime (a restart starts empty and each server reads its kept rows' texts once more).
        Aged out at QueryStatsPlanCacheMaxAge like the plan cache. */
@@ -438,6 +480,14 @@ public sealed partial class DarlingCollectorRunner
        marker's digest, and the row would store the marker until the entry expired. A switch clears the cache. */
     private readonly ConcurrentDictionary<int, ProcedureStatsPlanFetchMode> _procedureStatsPlanCacheModes = new();
 
+    /* #9535: the query_stats plans each server's plan fetch skipped on their own, asked last on every later run until a
+       command answers them. Bounded at the phase's MaxPlansPerRun; empty after a restart. */
+    private readonly ConcurrentDictionary<int, PlanFetchLaterKeys<QueryStatsPlanKey>> _queryStatsPlanFetchLater = new();
+
+    /* #9535: the same for procedure_stats, by plan handle (the plan phase and the deferred fetch share it: a handle is the
+       same plan whichever of the two asks for it). Bounded at the phase's MaxPlansPerRun. */
+    private readonly ConcurrentDictionary<int, PlanFetchLaterKeys<string>> _procedureStatsPlanFetchLater = new();
+
     /* #5158: how many capture cycles each server has run with the knob on or shadow. The cache's age limit counts these,
        so a cycle the cadence gate skips does not age an entry. */
     private readonly ConcurrentDictionary<int, long> _procedureStatsCaptureOrdinals = new();
@@ -450,6 +500,9 @@ public sealed partial class DarlingCollectorRunner
     /// age a plan out of the cache in that window. Null in production.
     /// </summary>
     internal Func<CancellationToken, Task>? BetweenPlanPhasesForTests { get; set; }
+
+    /// <summary>The pool-size cap pg_buffer_usage applies, in buffers (#9508), for a test that cannot build a pool over the real cap. Null in production: the collector's own cap.</summary>
+    internal long? PgBufferUsagePoolCapBuffersForTests { get; set; }
 
     /* Resolves the per-collector database scope (#3477) for one (collector, server) pair — the worker
        passes StoreConfigProvider.ResolveDatabaseScope over its live schedule overrides, so a store
@@ -474,6 +527,11 @@ public sealed partial class DarlingCollectorRunner
 
     internal int CollectorFrequencyMinutesFor(string collectorName, int serverId) => _collectorFrequencyMinutes(collectorName, serverId);
 
+    /* #8798: whether a collector is enabled on one server, resolved live over the same overrides the dispatch reads to skip a disabled one. */
+    private readonly Func<string, int, bool> _collectorEnabled;
+
+    internal bool CollectorEnabledFor(string collectorName, int serverId) => _collectorEnabled(collectorName, serverId);
+
     /// <summary>The databases monitored as their own servers, for this runtime. Empty unless it is an Azure SQL Database logical server.</summary>
     internal IReadOnlyList<string> SeparatelyMonitoredDatabasesFor(ServerRuntime server) => _separatelyMonitoredDatabases(server);
 
@@ -490,15 +548,6 @@ public sealed partial class DarlingCollectorRunner
     /// </summary>
     private readonly ConcurrentDictionary<(int ServerId, string Collector), long> _planCadenceCycles = new();
 
-    /* Azure SQL DB logins without master access fall back to single-database mode, throttled per
-       server so master isn't retried every cycle (#857 — mirrors Lite).
-
-       Stores WHEN the verdict was formed, not just that it was: it expires after
-       AzureMasterRecheckInterval, and OnServerReconnected drops it outright. Both escape hatches
-       exist because this used to latch until the process was restarted, so a transient Azure error
-       could permanently demote a healthy server to single-database collection (#1506). */
-    private readonly ConcurrentDictionary<int, DateTime> _azureMasterInaccessibleSince = new();
-
     /// <summary>
     /// In-memory server-scoped watermark cache (#4197 part b): a hit here skips the store's watermark
     /// reads entirely for a (server, collector) that has one cached. Only definitions that declare a
@@ -508,7 +557,7 @@ public sealed partial class DarlingCollectorRunner
     /// <c>Targets/RdsCpuIngestor.cs</c>, can move its watermark without this runner's knowledge) always
     /// reads fresh, exactly as before. See <c>ServerWatermarkCache</c>'s own remarks for seed/advance/
     /// invalidate. Lives here rather than on a per-cycle type because the runner itself is constructed
-    /// once per service process (mirrors <see cref="_azureMasterInaccessibleSince"/>), so the cache
+    /// once per service process so the cache
     /// outlives every cycle it needs to.
     /// </summary>
     private readonly ServerWatermarkCache _watermarkCache = new();
@@ -547,6 +596,12 @@ public sealed partial class DarlingCollectorRunner
     /// production. Settable so a test can plant slow plans without waiting 30 seconds.
     /// </summary>
     internal TimeSpan QueryStorePlanFetchBudgetSpan { get; set; } = QueryStoreReadBudget.PlanFetchBudget;
+
+    /// <summary>
+    /// The wall clock query_stats' and procedure_stats' deferred plan fetch may spend before it stops asking for more
+    /// plans (#9535), <see cref="BoundedPlanFetch.Budget"/> in production. Settable so a test can spend it at once.
+    /// </summary>
+    internal TimeSpan PlanFetchBudgetSpan { get; set; } = BoundedPlanFetch.Budget;
 
     /// <summary>
     /// Each database's last measured plan-fetch time per plan, in milliseconds (#5813), keyed like
@@ -781,6 +836,13 @@ public sealed partial class DarlingCollectorRunner
     /// </summary>
     private readonly ConcurrentDictionary<(int ServerId, string Database), int> _consecutiveQueryStoreItemFailures = new();
 
+    /// <summary>#9088: which stale-watermark catch-up clamps were already warned about and recorded as holes, so a database
+    /// with no new Query Store rows reports its gap once, not every cycle. In memory: a restart reports once more.</summary>
+    private readonly QueryStoreClampReports _queryStoreClampReports = new();
+
+    /// <summary>Lets a test land a clamp report the way a cycle does, because the outage that makes a clamp a new gap outlasts a test (#9352).</summary>
+    internal QueryStoreClampReports QueryStoreClampReportsForTests => _queryStoreClampReports;
+
     private int ConsecutiveQueryStoreItemFailures(int serverId, string database)
         => _consecutiveQueryStoreItemFailures.TryGetValue((serverId, database), out var count) ? count : 0;
 
@@ -811,7 +873,7 @@ public sealed partial class DarlingCollectorRunner
             try
             {
                 /* The databases the store saw a non-primary replica_role for in the last 24 hours, with their newest collection_time. */
-                await using var seedConnection = await _postgres.OpenConnectionAsync(cancellationToken);
+                await using var seedConnection = await _postgres.OpenConnectionAsync(StoreSessionNames.CollectorState, cancellationToken);
                 await using var seedCommand = new NpgsqlCommand(
                     "SELECT database_name, max(collection_time) FROM collect.query_store_stats WHERE server_id = $1 "
                     + "AND collection_time > (now() AT TIME ZONE 'UTC') - interval '24 hours' "
@@ -939,6 +1001,59 @@ public sealed partial class DarlingCollectorRunner
     /// </summary>
     private readonly ConcurrentDictionary<(int ServerId, string Database, string Collector), long[]> _planFetchCarryover = new();
 
+    /* #11334: when each id in the plan fetch carryover was first found owed, so the oldest pending plan's age survives the passes it waits through. Rewritten whole at the end of every
+       pass that completes, so it holds only the ids the carryover still holds. */
+    private readonly ConcurrentDictionary<(int ServerId, string Database, string Collector), Dictionary<long, DateTime>> _planFetchOwedSince = new();
+
+    /// <summary>
+    /// #11334: per (server, database), the plans that never ranked in the top-N fetch and the distinct intervals each was seen in. In memory
+    /// only: a restart empties it, and the first Query Store run per server then starts a background seed from the store (#11365, <see cref="_persistentSeeded"/>).
+    /// </summary>
+    private readonly ConcurrentDictionary<(int ServerId, string Database), QueryStorePersistentPlans> _persistentPlans = new();
+
+    /// <summary>#11365: the servers whose persistent-plan restart seed has been started in this process. Set before the read, so a failed seed is not retried by the next run.</summary>
+    private readonly ConcurrentDictionary<int, byte> _persistentSeeded = new();
+
+    /// <summary>#11365: the servers whose seed has started and not yet landed or ended. Their trackers record what a pass marks done, so the seed does not revive it.</summary>
+    private readonly ConcurrentDictionary<int, byte> _persistentSeedPending = new();
+
+    /// <summary>#11365: each server's background seed task, for <see cref="PersistentSeedTaskFor"/>.</summary>
+    private readonly ConcurrentDictionary<int, Task<bool>> _persistentSeedTasks = new();
+
+    /// <summary>
+    /// #11365: lets one server's seed run at a time, so a service start does not put every server's cold read on the store at once. A seed waits here without its own
+    /// deadline running, and gives the wait up quietly when <see cref="StopToken"/> is cancelled.
+    /// </summary>
+    private readonly SemaphoreSlim _persistentSeedGate = new(1, 1);
+
+    /// <summary>
+    /// #11365: cancelled when the service stops. The worker sets it to its stopping token right after it builds the runner. The background seed outlives the pass that started it, so it
+    /// cannot use the pass's token (a per-item budget that is gone when the pass ends). Left at <see cref="CancellationToken.None"/> by a caller that never stops, such as a test.
+    /// </summary>
+    internal CancellationToken StopToken { get; set; }
+
+    /// <summary>Test seam (#11365): awaited by a seed after it holds the gate and before it opens its connection, to hold the seed there.</summary>
+    internal Func<int, Task>? SeedBeforeReadHook { get; set; }
+
+    /// <summary>Test seam (#11365): called with the server id as a seed starts and before it waits for the gate.</summary>
+    internal Action<int>? SeedQueuedHook { get; set; }
+
+    /// <summary>The clock a seed reads its window from when its read starts (#11365), the UTC clock in production. A test moves it between queueing a seed and releasing the gate.</summary>
+    internal Func<DateTime> PersistentSeedClockForTests { get; set; } = static () => DateTime.UtcNow;
+
+    /// <summary>#11334: one database's persistent-plan counts. A test seeds earlier intervals through it, because a live Query Store takes hours to make six.</summary>
+    internal QueryStorePersistentPlans PersistentPlansFor(int serverId, string databaseName)
+    {
+        var tracker = _persistentPlans.GetOrAdd((serverId, databaseName), static _ => new QueryStorePersistentPlans());
+        if (_persistentSeedPending.ContainsKey(serverId))
+        {
+            /* #11365: a tracker made while the server's seed is in flight records what a pass marks done, like the ones the seed start listed. */
+            tracker.BeginSeedRead();
+        }
+
+        return tracker;
+    }
+
     /// <summary>Text twin of <see cref="_planFetchCarryover"/> — same deferral contract, keyed by query_id.</summary>
     private readonly ConcurrentDictionary<(int ServerId, string Database, string Collector), long[]> _textFetchCarryover = new();
 
@@ -952,6 +1067,12 @@ public sealed partial class DarlingCollectorRunner
     /// have an entry, and a pass that completes prunes it to the ids still owed.
     /// </summary>
     private readonly ConcurrentDictionary<(int ServerId, string Database, string Collector), Dictionary<long, int>> _planFetchThrowAttempts = new();
+
+    /// <summary>
+    /// #11334: <see cref="_planFetchThrowAttempts"/> for the persistent plans a pass admitted. They are never in the carryover, so their count is kept apart. An id that
+    /// reaches <see cref="MaxFetchThrowAttempts"/> is forgotten by the persistent tracker and its entry goes.
+    /// </summary>
+    private readonly ConcurrentDictionary<(int ServerId, string Database, string Collector), Dictionary<long, int>> _planFetchPersistentThrowAttempts = new();
 
     /// <summary>Text twin of <see cref="_planFetchThrowAttempts"/>, keyed by query_id.</summary>
     private readonly ConcurrentDictionary<(int ServerId, string Database, string Collector), Dictionary<long, int>> _textFetchThrowAttempts = new();
@@ -981,6 +1102,12 @@ public sealed partial class DarlingCollectorRunner
 
     /// <summary>Text twin of <see cref="_planProbeCache"/> — same memoization, keyed by query_id.</summary>
     private readonly QueryStoreProbeCache _textProbeCache = new();
+
+    /// <summary>The plan probe cache the plan fetch confirms into, for tests that read when an entry comes up for probing.</summary>
+    internal QueryStoreProbeCache PlanProbeCacheForTests => _planProbeCache;
+
+    /// <summary>The text probe cache the text fetch confirms into, for tests that read when an entry comes up for probing.</summary>
+    internal QueryStoreProbeCache TextProbeCacheForTests => _textProbeCache;
 
     /// <summary>
     /// How long <see cref="_planProbeCache"/> / <see cref="_textProbeCache"/> trust a confirmed verdict.
@@ -1048,8 +1175,6 @@ public sealed partial class DarlingCollectorRunner
     /// <summary>Ids per IN-list statement for the text fetch. Larger than the plan side because
     /// DATALENGTH(query_sql_text) is cheap — no decompression — so the only cost is statement size.</summary>
     private const int TextFetchIdsPerStatement = 1000;
-
-    private static readonly TimeSpan AzureMasterRecheckInterval = TimeSpan.FromMinutes(15);
 
     public const int CommandTimeoutSeconds = 60;
 
@@ -1278,7 +1403,7 @@ public sealed partial class DarlingCollectorRunner
     /// every cycle and therefore the pre-#2862 collector. Every existing caller and test keeps the
     /// collector it already had without naming the knob.
     /// </param>
-    public DarlingCollectorRunner(NpgsqlDataSource postgres, CollectorDeltaCalculator deltas, ILogger? logger = null, Func<bool>? capturePlans = null, Func<bool>? collectSchemaChanges = null, Func<int>? textBudgetMb = null, Func<bool>? compressPlanContent = null, Func<int>? procedureStatsPlanCycleInterval = null, Func<string, int, IReadOnlyList<string>>? databaseScope = null, PgLogHashKey? logHashKey = null, QueryStoreWriteFence? queryStoreWriteFence = null, Func<ServerRuntime, IReadOnlyList<string>>? separatelyMonitoredDatabases = null, Func<string?>? installId = null, Func<bool>? queryStatsDeferredPlanFetch = null, Func<string?>? procedureStatsDeferredPlanFetch = null, Func<int>? queryStoreFetchTopN = null, int? xeRingBufferMaxEvents = null, Func<string, int, int>? collectorFrequencyMinutes = null)
+    public DarlingCollectorRunner(NpgsqlDataSource postgres, CollectorDeltaCalculator deltas, ILogger? logger = null, Func<bool>? capturePlans = null, Func<bool>? collectSchemaChanges = null, Func<int>? textBudgetMb = null, Func<bool>? compressPlanContent = null, Func<int>? procedureStatsPlanCycleInterval = null, Func<string, int, IReadOnlyList<string>>? databaseScope = null, PgLogHashKey? logHashKey = null, QueryStoreWriteFence? queryStoreWriteFence = null, Func<ServerRuntime, IReadOnlyList<string>>? separatelyMonitoredDatabases = null, Func<string?>? installId = null, Func<bool>? queryStatsDeferredPlanFetch = null, Func<string?>? procedureStatsDeferredPlanFetch = null, Func<int>? queryStoreFetchTopN = null, int? xeRingBufferMaxEvents = null, Func<string, int, int>? collectorFrequencyMinutes = null, Func<string, int, bool>? collectorEnabled = null)
     {
         RingBufferMaxEvents = RingBufferTarget.Clamp(xeRingBufferMaxEvents);
         _queryStoreFetchTopN = queryStoreFetchTopN ?? (() => 0);
@@ -1309,6 +1434,8 @@ public sealed partial class DarlingCollectorRunner
         _databaseScope = databaseScope ?? ((_, _) => Array.Empty<string>());
         /* #7643: null provider = every collector's shipped cadence (what the worker schedules by when no override is stored). */
         _collectorFrequencyMinutes = collectorFrequencyMinutes ?? ((name, _) => CollectorScheduleDefaults.All[name].FrequencyMinutes);
+        /* #8798: null provider = every collector's shipped default (what the worker dispatches by when no override is stored). */
+        _collectorEnabled = collectorEnabled ?? ((name, _) => CollectorScheduleDefaults.All[name].DefaultEnabled);
         _separatelyMonitoredDatabases = separatelyMonitoredDatabases ?? (_ => Array.Empty<string>());
         /* #4961: null provider = no install id, so no long-query session can be named (what a test that builds a runner
            without one gets). The worker passes the id it made at start. */

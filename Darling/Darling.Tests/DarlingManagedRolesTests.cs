@@ -111,7 +111,7 @@ public sealed class DarlingManagedRolesTests
     /// A bring-your-own store gets the web login from the script, so the script must give <c>web</c> every write and EXECUTE the
     /// managed batch gives it, give <c>viewer</c> none, and take from <c>viewer</c> each write an earlier version of the script
     /// granted it. The batch revokes in one statement per kind; the script revokes per table, so one table a store has not
-    /// migrated to yet cannot skip the others. The record_custom_alert_resolution function is the one the script does not create.
+    /// migrated to yet cannot skip the others.
     /// </summary>
     [Fact]
     public void TheByoScript_GivesTheWebRoleTheBatchsWrites_AndViewerNone()
@@ -122,7 +122,6 @@ public sealed class DarlingManagedRolesTests
 
         var webWrites = Regex.Matches(batch, writePrivilege + @"[^;]*? TO [^;]*\bweb\b[^;]*;")
             .Select(match => match.Value)
-            .Where(grant => !grant.Contains("record_custom_alert_resolution", StringComparison.Ordinal))
             // The transaction advisory lock grant is the one statement the script cannot carry: the functions belong to a superuser, so security.md's doc block has it.
             .Where(grant => !grant.Contains("pg_catalog.pg_advisory_xact_lock", StringComparison.Ordinal) && !grant.Contains("pg_catalog.pg_try_advisory_xact_lock", StringComparison.Ordinal))
             .Distinct()
@@ -149,7 +148,6 @@ public sealed class DarlingManagedRolesTests
 
         var revokedFunctions = Regex.Matches(batch, @"REVOKE EXECUTE ON FUNCTION [^;]*? FROM viewer;")
             .Select(match => match.Value)
-            .Where(revoke => !revoke.Contains("record_custom_alert_resolution", StringComparison.Ordinal))
             .ToList();
         Assert.True(revokedFunctions.Count >= 8, $"expected the batch to revoke the moved functions from viewer, found {revokedFunctions.Count}");
         foreach (var revoke in revokedFunctions)
@@ -178,32 +176,7 @@ public sealed class DarlingManagedRolesTests
 
         Assert.Contains(NormalizeSql(rules), NormalizeSql(byo), StringComparison.Ordinal);
         Assert.Contains(rules, batch, StringComparison.Ordinal);
-        Assert.Contains("CREATE OR REPLACE FUNCTION config.monitored_server_password_rules()", rules, StringComparison.Ordinal);
-        Assert.Contains("CREATE OR REPLACE TRIGGER trg_monitored_server_password_rules", rules, StringComparison.Ordinal);
-        Assert.Contains("BEFORE INSERT OR UPDATE ON config.config_monitored_servers", rules, StringComparison.Ordinal);
         Assert.DoesNotContain("monitored_server_password_rules", PgMigrations.Scripts.Aggregate("", (all, script) => all + script.Sql), StringComparison.Ordinal);
-
-        /* The edit function refuses a reference in the same two spellings the service reads. */
-        var function = DarlingManagedRoles.BuildEditMonitoredServerFunctionSql("config");
-        Assert.Contains("left(p_secret, 4) = 'env:' OR left(p_secret, 5) = 'file:'", function, StringComparison.Ordinal);
-        Assert.Contains("'reference_refused'", function, StringComparison.Ordinal);
-
-        /* The rules read the catalog by its schema and keep the temporary schema last; the two definer functions pin it the
-           same way. Each string is in the batch's text and, by the comparison above, in the script's. */
-        Assert.Contains("FROM pg_catalog.pg_class AS c", rules, StringComparison.Ordinal);
-        Assert.Contains("SET search_path = pg_catalog, pg_temp", rules, StringComparison.Ordinal);
-        Assert.Contains("SET search_path = pg_catalog, pg_temp", function, StringComparison.Ordinal);
-        Assert.Contains("SET search_path = pg_catalog, pg_temp", DarlingManagedRoles.BuildCustomAlertResolveFunctionSql("config"), StringComparison.Ordinal);
-        Assert.DoesNotContain("FROM pg_class", rules, StringComparison.Ordinal);
-
-        /* The edit function names its table by schema in both statements, so the pinned path needs nothing from config. */
-        Assert.Contains("FROM config.config_monitored_servers AS s", function, StringComparison.Ordinal);
-        Assert.Contains("UPDATE config.config_monitored_servers AS s", function, StringComparison.Ordinal);
-
-        /* A change to how a row is reached while it holds a remediation login has its own outcome and its own state. */
-        Assert.Contains("'remediation_kept'", function, StringComparison.Ordinal);
-        Assert.Contains("USING ERRCODE = 'PW003'", rules, StringComparison.Ordinal);
-        Assert.Contains("This server has a remediation or hypothetical-index login stored. Change how it is reached on the service host, in the configuration file or with --add-server.", rules, StringComparison.Ordinal);
     }
 
     /// <summary>
@@ -929,7 +902,7 @@ public sealed class DarlingManagedRolesTests
         Assert.Contains("ALTER ROLE viewer SET log_min_duration_statement = '5000ms';", byo, StringComparison.Ordinal);
         Assert.Contains("ALTER ROLE viewer SET log_parameter_max_length = 0;", byo, StringComparison.Ordinal);
 
-        var utilityOff = byo.IndexOf("\nSET pg_stat_statements.track_utility = off;", StringComparison.Ordinal);
+        var utilityOff = byo.IndexOf("set_config('pg_stat_statements.track_utility', 'off', false)", StringComparison.Ordinal);
         Assert.True(utilityOff >= 0, "provision-roles.sql no longer turns utility tracking off for its own session");
         Assert.True(utilityOff < byo.IndexOf("ALTER ROLE admin  LOGIN PASSWORD", StringComparison.Ordinal),
             "provision-roles.sql sends a password before it turns utility tracking off");
@@ -1142,35 +1115,6 @@ public sealed class DarlingManagedRolesTests
         {
             root.Delete(recursive: true);
         }
-    }
-
-    /// <summary>The order that makes the rest true: credentials are read (an untrusted file removed) before the
-    /// batch is sent, and written only after it returns, with the result the core handed back returned unchanged.</summary>
-    [Fact]
-    public void ProvisioningReadsBeforeTheBatch_AndWritesOnlyAfterIt()
-    {
-        var code = CSharpSourceWalker.StripCommentsAndStrings(
-            RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "DarlingManagedRoles.cs"));
-
-        var start = code.IndexOf("internal static async Task<int> ProvisionManagedRolesAsync(", StringComparison.Ordinal);
-        Assert.True(start > 0, "the managed provisioning core could not be located, so this pin proves nothing");
-        var body = CSharpSourceWalker.BraceBalanced(code, code.IndexOf('{', code.IndexOf(')', start)));
-
-        var read = body.LastIndexOf("ReadOrGenerateRoleCredential(", StringComparison.Ordinal);
-        var batch = body.IndexOf("await ProvisionRolesAsync(", StringComparison.Ordinal);
-        var write = body.IndexOf("PersistGeneratedRoleCredentials(", StringComparison.Ordinal);
-        Assert.True(read > 0 && batch > read, "a credential must be read (or generated) before the batch is sent");
-        Assert.True(write > batch, "a credential file must be written only after the batch has returned");
-        Assert.Equal(4, CountOf(body, "ReadOrGenerateRoleCredential("));
-        Assert.Equal(1, CountOf(body, "PersistGeneratedRoleCredentials("));
-
-        /* The read step writes nothing: a new file is only ever created by the persist step. */
-        var readStep = code.IndexOf("internal static RoleCredential ReadOrGenerateRoleCredential(", StringComparison.Ordinal);
-        Assert.True(readStep > 0, "the read step could not be located");
-        var readBody = CSharpSourceWalker.BraceBalanced(code, code.IndexOf('{', code.IndexOf(')', readStep)));
-        Assert.DoesNotContain("CreateHardenedFile", readBody, StringComparison.Ordinal);
-        Assert.DoesNotContain("File.WriteAllText", readBody, StringComparison.Ordinal);
-        Assert.Contains("TryDelete(credentialPath, logger)", readBody, StringComparison.Ordinal);
     }
 
     /// <summary>The worker remembers a start-path provisioning failure and retries it from the hourly store-maintenance

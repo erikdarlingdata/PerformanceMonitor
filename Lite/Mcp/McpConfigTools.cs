@@ -11,7 +11,7 @@ namespace PerformanceMonitorLite.Mcp;
 public sealed class McpConfigTools
 {
     [ReadsLatestSnapshot(LatestSnapshotShape.Stamped)]
-    [McpServerTool(Name = "get_server_config"), Description("Gets the current SQL Server instance configuration (sys.configurations). Shows all sp_configure settings with configured and in-use values. Useful for checking CTFP, MAXDOP, max memory, and other instance-level settings right now (unlike get_server_config_changes, which shows only what changed between connect snapshots). LATEST IS A TIME: configuration is captured when the collector CONNECTS, not on a schedule, so 'current' here means 'as of the last capture' - captured_at is that instant, and a value can be days old on a server the monitor has stayed connected to.")]
+    [McpServerTool(Name = "get_server_config"), Description("Gets the current SQL Server instance configuration (sys.configurations). Shows all sp_configure settings with configured and in-use values. Useful for checking CTFP, MAXDOP, max memory, and other instance-level settings right now (unlike get_server_config_changes, which shows only what changed between snapshots). LATEST IS A TIME: configuration is captured when the collector connects and then on its schedule (hourly by default), so 'current' here means 'as of the newest capture' - captured_at is that instant. A setting changed by someone else shows up on the next capture, so on the default hourly schedule a value can be up to about an hour old while the monitor stays connected, longer if the collector's schedule was changed.")]
     public static async Task<string> GetServerConfig(
         LocalDataService dataService,
         ServerManager serverManager,
@@ -25,6 +25,7 @@ public sealed class McpConfigTools
             var rows = await dataService.GetLatestServerConfigAsync(resolved.ServerId);
             if (rows.Count == 0)
                 return await McpEngineCapability.NotCollectedStatusAsync(dataService, resolved.ServerId, resolved.DisplayName, "server_config", awsRdsKind: AwsRdsKind.None)
+                    ?? await McpRuntimePrecondition.StatusAsync(dataService, resolved.ServerId, resolved.DisplayName, "server_config")
                     ?? McpHelpers.Status(
                         "unavailable",
                         $"No server configuration data available for {resolved.DisplayName}. The config collector may not have run yet. Check get_collection_health for {resolved.DisplayName} to see if the collector is failing or still waiting for its first run.");
@@ -33,7 +34,7 @@ public sealed class McpConfigTools
             {
                 server = resolved.DisplayName,
                 /* #3541 A10: the connect-time capture this "current" configuration is as of. */
-                captured_at = rows[0].CaptureTime.ToString("o"),
+                captured_at = McpHelpers.FormatUtcInstant(rows[0].CaptureTime),
                 setting_count = rows.Count,
                 settings = rows.Select(r => new
                 {
@@ -67,7 +68,9 @@ public sealed class McpConfigTools
         {
             var rows = await dataService.GetLatestDatabaseConfigAsync(resolved.ServerId);
             if (rows.Count == 0)
-                return await McpEngineCapability.NotCollectedStatusAsync(dataService, resolved.ServerId, resolved.DisplayName, "database_config", awsRdsKind: AwsRdsKind.None)
+                return await McpEngineCapability.NotCollectedStatusAsync(dataService, serverManager, resolved.ServerId, resolved.DisplayName, "database_config")
+                    /* #10204: the collector's newest run recorded a named skip: that is the answer. Darling's twin. */
+                    ?? await McpRuntimePrecondition.StatusAsync(dataService, resolved.ServerId, resolved.DisplayName, "database_config")
                     ?? McpHelpers.Status(
                         "unavailable",
                         "No database configuration data available. The config collector may not have run yet.");
@@ -109,7 +112,7 @@ public sealed class McpConfigTools
                 return JsonSerializer.Serialize(new
                 {
                     server = resolved.DisplayName,
-                    captured_at = capturedAt.ToString("o"),
+                    captured_at = McpHelpers.FormatUtcInstant(capturedAt),
                     database_count = result.Count,
                     databases = result,
                     note = McpHelpers.DatabaseConfigFilterMissNote
@@ -119,7 +122,7 @@ public sealed class McpConfigTools
             return JsonSerializer.Serialize(new
             {
                 server = resolved.DisplayName,
-                captured_at = capturedAt.ToString("o"),
+                captured_at = McpHelpers.FormatUtcInstant(capturedAt),
                 database_count = result.Count,
                 databases = result
             }, McpHelpers.JsonOptions);
@@ -131,7 +134,7 @@ public sealed class McpConfigTools
     }
 
     [ReadsLatestSnapshot(LatestSnapshotShape.Stamped)]
-    [McpServerTool(Name = "get_database_scoped_config"), Description("Gets database-scoped configuration settings (sys.database_scoped_configurations). Shows MAXDOP, legacy CE, parameter sniffing, and other per-database settings. LATEST IS A TIME: captured when the collector connects, not on a schedule - captured_at is the instant these settings are as of.")]
+    [McpServerTool(Name = "get_database_scoped_config"), Description("Gets database-scoped configuration settings (sys.database_scoped_configurations). Shows MAXDOP, legacy CE, parameter sniffing, and other per-database settings. LATEST IS A TIME: captured when the collector connects, not on a schedule - captured_at is the instant these settings are as of. A reply over the 32,768-byte response budget keeps whole databases in name order and leaves the last ones off: budget_truncated is true with a budget_note saying how many of how many databases fit and the first one left off (pass database_name to read it).")]
     public static async Task<string> GetDatabaseScopedConfig(
         LocalDataService dataService,
         ServerManager serverManager,
@@ -145,7 +148,9 @@ public sealed class McpConfigTools
         {
             var rows = await dataService.GetLatestDatabaseScopedConfigAsync(resolved.ServerId);
             if (rows.Count == 0)
-                return await McpEngineCapability.NotCollectedStatusAsync(dataService, resolved.ServerId, resolved.DisplayName, "database_scoped_config", awsRdsKind: AwsRdsKind.None)
+                return await McpEngineCapability.NotCollectedStatusAsync(dataService, serverManager, resolved.ServerId, resolved.DisplayName, "database_scoped_config")
+                    /* #10204: the collector's newest run recorded a named skip: that is the answer. Darling's twin. */
+                    ?? await McpRuntimePrecondition.StatusAsync(dataService, resolved.ServerId, resolved.DisplayName, "database_scoped_config")
                     ?? McpHelpers.Status(
                         "unavailable",
                         "No database-scoped configuration data available. The config collector may not have run yet.");
@@ -169,19 +174,35 @@ public sealed class McpConfigTools
                     })
                 }).ToList();
 
-            return JsonSerializer.Serialize(new
+            var scopedReply = JsonSerializer.Serialize(new
             {
                 server = resolved.DisplayName,
-                captured_at = capturedAt.ToString("o"),
+                captured_at = McpHelpers.FormatUtcInstant(capturedAt),
                 database_count = grouped.Count,
                 databases = grouped
             }, McpHelpers.JsonOptions);
+
+            /* #11243: a server with many databases ran past the 32,768-byte response budget with no word of it. Whole databases are kept in
+               name order, the last ones are left off, and the reply says so (budget_truncated, budget_note with how many of how many fit and
+               the first database left off, which database_name reads). database_count is the databases returned. Darling's twin. */
+            return McpResponseBudget.CapArrayInReply(
+                scopedReply, "databases", "databases in name order, the last ones left off", "databases",
+                kept => ScopedConfigBudgetCutRemedy(grouped[kept].database_name),
+                "budget_truncated", "budget_note", McpResponseBudget.DefaultBytes, onKept: (node, kept) => node["database_count"] = kept);
         }
         catch (Exception ex)
         {
             return McpHelpers.FormatError("get_database_scoped_config", ex);
         }
     }
+
+    /// <summary>
+    /// #11243: the way to the databases a budget cut left off the end of <c>get_database_scoped_config</c>, a whole sentence for
+    /// <see cref="McpResponseBudget.CapArrayInReply"/>: the first database left off, and <c>database_name</c> to read one database's settings.
+    /// Whole databases are kept in name order, so the databases after the last one returned are the ones left off.
+    /// </summary>
+    internal static string ScopedConfigBudgetCutRemedy(string firstLeftOff) =>
+        $"The last databases were left off and the first one left off is {firstLeftOff}. Pass database_name to read one database's settings.";
 
     [ReadsLatestSnapshot(LatestSnapshotShape.Stamped)]
     [McpServerTool(Name = "get_query_store_health"), Description("Per-database Query Store health: actual/desired state (desired READ_WRITE, actual READ_ONLY = the storage-cap failure). query_capture_mode (churn knob): ALL (2016/17 default) churns most; AUTO (2019+ default) skips minor ones; CUSTOM tunes AUTO; NONE stops new capture. wait_stats_capture_mode: ON default, OFF empties per-query waits. null on either: pre-rung row, or pre-2017 engine for wait_stats - never OFF. No verdict rendered. No rows = unavailable or not_collected; an unmatched database_name gives database_count 0. LATEST IS A TIME: captured_at is the newest hourly capture. <<GUIDE>> Gets per-database Query Store health (sys.database_query_store_options): actual vs desired state, readonly_reason (decoded), storage used vs cap, cleanup mode and thresholds, the runtime-stats interval length, and (the two trailing fields on every row) query_capture_mode and wait_stats_capture_mode. The classic silent failure is desired READ_WRITE with actual READ_ONLY after the storage cap hit: check this when Query Store data looks stale or missing. CAPTURE MODE IS THE PLAN-CHURN KNOB: query_capture_mode is the one option on this row that names a plan-churn factory. ALL captures every query the engine compiles, one-off ad hoc statements included, on an ad hoc workload each distinct text is a new query with a new plan, so the store fills toward max_storage_size_mb, size-based cleanup cycles, and the READ_ONLY cap hit that readonly_reason decodes follows; ALL was the engine default on SQL Server 2016 and 2017. AUTO skips insignificant queries (the engine's own thresholds over a day: fewer than 30 executions, under 1 s of compile CPU and under 100 ms of execution CPU) and has been the default since SQL Server 2019 and on Azure SQL Database. CUSTOM (2019+) is AUTO with operator-set thresholds: the capture_policy_* knobs, which this row does not collect, so CUSTOM here says the thresholds were tuned, not to what. NONE stops capturing NEW queries while the store keeps collecting compile and runtime statistics for the ones it already holds. wait_stats_capture_mode ON (the default) records per-plan wait statistics into every runtime-stats interval, at a per-execution bookkeeping cost and more store bytes per interval; OFF saves both and leaves the store's per-query wait view empty. Both are the DMV's *_desc spelling verbatim. null means the row was written by a build that did not record it or, for wait_stats_capture_mode, the engine is older than SQL Server 2017 (the column does not exist there), never OFF. Consumed by the Viewer's Query Store grid and, next, on Darling, by get_query_store_clutter as its churn × ALL 'switch to AUTO' arm; this tool reports the modes and renders no verdict on them. Collected hourly by default; OFF is recorded as OFF (an absent database means not collected, never off). LATEST IS A TIME: this is the newest hourly capture, and captured_at is its instant.")]
@@ -202,7 +223,8 @@ public sealed class McpConfigTools
                 ?? PerformanceMonitor.Collectors.CollectorScheduleDefaults.All["query_store_health"].FrequencyMinutes;
             var rows = await dataService.GetLatestQueryStoreHealthAsync(resolved.ServerId);
             if (rows.Count == 0)
-                return await McpEngineCapability.NotCollectedStatusAsync(dataService, resolved.ServerId, resolved.DisplayName, "query_store_health", awsRdsKind: AwsRdsKind.None)
+                return await McpEngineCapability.NotCollectedStatusAsync(dataService, serverManager, resolved.ServerId, resolved.DisplayName, "query_store_health")
+                    ?? await McpRuntimePrecondition.StatusAsync(dataService, resolved.ServerId, resolved.DisplayName, "query_store_health")
                     ?? McpHelpers.Status(
                         "unavailable",
                         QueryStoreSnapshotStaleness.NoCaptureMessage("query_store_health", healthIntervalMinutes));
@@ -255,7 +277,7 @@ public sealed class McpConfigTools
             return JsonSerializer.Serialize(new
             {
                 server = resolved.DisplayName,
-                captured_at = capturedAt.ToString("o"),
+                captured_at = McpHelpers.FormatUtcInstant(capturedAt),
                 note = QueryStoreSnapshotStaleness.Join(secondaryNote, staleNote),
                 database_count = result.Count,
                 databases = result
@@ -290,12 +312,14 @@ public sealed class McpConfigTools
             var rows = await dataService.GetLatestTraceFlagsAsync(resolved.ServerId);
             if (rows.Count == 0)
                 return await McpEngineCapability.NotCollectedStatusAsync(dataService, resolved.ServerId, resolved.DisplayName, "trace_flags", awsRdsKind: AwsRdsKind.None)
+                    /* #10204: the collector's newest run recorded a named skip: that is the answer. Darling's twin. */
+                    ?? await McpRuntimePrecondition.StatusAsync(dataService, resolved.ServerId, resolved.DisplayName, "trace_flags")
                     ?? EmptyTraceFlagsStatus(await dataService.GetCollectorRunFactsAsync(resolved.ServerId, "trace_flags"));
 
             return JsonSerializer.Serialize(new
             {
                 server = resolved.DisplayName,
-                captured_at = rows[0].CaptureTime.ToString("o"),
+                captured_at = McpHelpers.FormatUtcInstant(rows[0].CaptureTime),
                 trace_flag_count = rows.Count,
                 trace_flags = rows.Select(r => new
                 {

@@ -36,9 +36,6 @@ public sealed class RunnableQueueSettingsRungTests
 
     private const int RungVersion = 177;
 
-    /// <summary>The sentinel's column in the probe's select list and its parameter in <c>MapProbedSchemaVersion</c>.</summary>
-    private const int ProbeOrdinal = 152;
-
     private static string? ConnectionString => Environment.GetEnvironmentVariable("DARLING_TEST_PG");
 
     private static PgMigrations.Migration Rung => PgMigrations.Scripts.Single(m => m.Name == RungName);
@@ -52,8 +49,6 @@ public sealed class RunnableQueueSettingsRungTests
         Assert.Equal(RungVersion, Rung.Version);
         Assert.Equal(1, PgMigrations.Scripts.Count(m => m.Name == RungName));
         Assert.Equal(1, PgMigrations.Scripts.Count(m => m.Version == RungVersion));
-        Assert.True(RungVersion <= StorageVersion.SchemaVersion);
-        Assert.Equal(StorageVersion.SchemaVersion, ViewerDataService.RequiredStoreSchemaVersion);
     }
 
     [Fact]

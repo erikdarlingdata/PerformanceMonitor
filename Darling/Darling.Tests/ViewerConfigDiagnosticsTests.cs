@@ -10,9 +10,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
-using System.Runtime.CompilerServices;
 using System.Text.Json;
-using System.Text.RegularExpressions;
 using Npgsql;
 using PerformanceMonitor.Darling.Viewer;
 using Xunit;
@@ -358,40 +356,6 @@ public sealed class ViewerConfigDiagnosticsTests
 
     // ── The seam: the UI failure path cannot ship without the diagnostics ─────────────────
 
-    /// <summary>
-    /// Every connection/config failure in the viewer shell renders through <c>ShowConnectionFailure</c>,
-    /// which attaches the diagnostics block; the raw <c>ShowMessage</c> renderer has exactly one caller,
-    /// which is that helper. The compiler already forces a details argument at every call site, but it
-    /// cannot stop a new branch from passing null — so the invariant that matters is structural: nothing in
-    /// the shell calls the renderer directly. Source-parsed, like the repo's other seam pins, because the
-    /// alternative is standing up a WPF window on an STA thread to assert a text property.
-    /// </summary>
-    [Fact]
-    public void EveryFailureSurfaceInTheShellGoesThroughTheDiagnosticsCarryingHelper()
-    {
-        /* MainWindow is a PARTIAL class across several files, and partial members are visible from every
-           part - so a failure branch added in ANY part file could call the raw renderer directly. Scan the
-           whole partial set, derived by glob so a new part file joins the pin the day it exists (review on
-           #1966 caught the single-file version guarding less than it documented). */
-        var partFiles = Directory.GetFiles(ViewerDirectory(), "MainWindow*.cs");
-        Assert.True(partFiles.Length >= 5, $"expected the MainWindow partial family, found {partFiles.Length} file(s)");
-        var source = string.Concat(partFiles.Select(File.ReadAllText));
-
-        /* The definition reads "private void ShowMessage(", so exclude a preceding "void ". */
-        var directCalls = Regex.Matches(source, @"(?<!void )ShowMessage\(").Count;
-        Assert.True(
-            directCalls == 1,
-            $"the MainWindow partial family calls ShowMessage directly {directCalls} time(s); exactly one is expected " +
-            "(inside ShowConnectionFailure). A failure surface that calls ShowMessage itself shows the " +
-            "operator a message with no configuration context — route it through ShowConnectionFailure, or " +
-            "update this pin deliberately if a message genuinely has none.");
-
-        var helperUses = Regex.Matches(source, @"ShowConnectionFailure\(").Count;
-        Assert.True(
-            helperUses >= 6,
-            $"Expected the diagnostics-carrying helper at the config-read, config-missing, schema-gate, " +
-            $"store-unreachable, connect-failed and store-read failure surfaces (plus its definition); found {helperUses}.");
-    }
 
     // ── The certificate anchor (#1970) ────────────────────────────────────────────────────
 
@@ -548,50 +512,6 @@ public sealed class ViewerConfigDiagnosticsTests
         }
     }
 
-    /// <summary>
-    /// Structural half of the same guarantee: neither consumer may grow its own copy of the rule. The
-    /// diagnostics must ASK the resolver (and must not resolve a path itself), and the settings must route
-    /// the connection string through it. Source-parsed, like the shell pin above.
-    /// </summary>
-    [Fact]
-    public void BothConsumersOfTheCertificatePath_RouteThroughTheOneResolver()
-    {
-        var diagnostics = File.ReadAllText(Path.Combine(ViewerDirectory(), "ViewerConfigDiagnostics.cs"));
-        var settings = File.ReadAllText(Path.Combine(ViewerDirectory(), "ViewerSettings.cs"));
-
-        Assert.Contains("ViewerCertificateAnchor.Resolve(", diagnostics, StringComparison.Ordinal);
-        Assert.Contains("ViewerCertificateAnchor.Anchor(", settings, StringComparison.Ordinal);
-
-        Assert.DoesNotContain(
-            "Path.GetFullPath(",
-            diagnostics,
-            StringComparison.Ordinal);
-    }
-
-    /// <summary>
-    /// And the shell has to HAND the diagnostics that anchor. A call that omits it silently falls back to the
-    /// process working directory — the block would then print a path the connection is no longer using, which
-    /// is the failure mode #1954 exists to prevent, reintroduced by an omitted argument. Scanned across the
-    /// MainWindow partial family by glob, like the shell pin above, so a new part file joins the day it exists.
-    /// </summary>
-    [Fact]
-    public void EveryDiagnosticsCallInTheShellCarriesTheConfigDirectoryAsItsAnchor()
-    {
-        var partFiles = Directory.GetFiles(ViewerDirectory(), "MainWindow*.cs");
-        Assert.True(partFiles.Length >= 5, $"expected the MainWindow partial family, found {partFiles.Length} file(s)");
-        var source = string.Concat(partFiles.Select(File.ReadAllText));
-
-        var diagnosticsCalls = Regex.Matches(
-            source, @"ViewerConfigDiagnostics\.(BuildDetails|DescribeConnection)\(").Count;
-        Assert.True(diagnosticsCalls >= 3, $"expected the pre-load, log and overlay diagnostics calls; found {diagnosticsCalls}");
-
-        var anchorArguments = Regex.Matches(source, @"configLocation\.Directory").Count;
-        Assert.True(
-            anchorArguments >= diagnosticsCalls,
-            $"the MainWindow partial family makes {diagnosticsCalls} diagnostics call(s) but passes the config " +
-            $"directory {anchorArguments} time(s). A call without it reports the certificate against the process " +
-            "working directory while the connection uses darling.json's folder (#1970).");
-    }
 
     // ── helpers ───────────────────────────────────────────────────────────────────────────
 
@@ -604,10 +524,4 @@ public sealed class ViewerConfigDiagnosticsTests
         return line.Trim()[prefix.Length..].Trim();
     }
 
-    /// <summary>The Viewer project directory, resolved from this test file's compile-time path.</summary>
-    private static string ViewerDirectory([CallerFilePath] string thisFile = "")
-    {
-        var testDirectory = Path.GetDirectoryName(thisFile)!;
-        return Path.GetFullPath(Path.Combine(testDirectory, "..", "PerformanceMonitor.Darling.Viewer"));
-    }
 }

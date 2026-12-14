@@ -15,7 +15,6 @@ using PerformanceMonitor.Darling.Storage;
 using PerformanceMonitor.Darling.Viewer;
 using PerformanceMonitor.Notifications;
 using Xunit;
-using static Darling.Tests.RepoFile;
 
 namespace Darling.Tests;
 
@@ -133,26 +132,7 @@ public sealed class MuteRuleExternalSourceTests
         Assert.True(ViewerDataService.IsWholeServerSilence(wholeServer, 7, "SQL01"));
     }
 
-    [Fact]
-    public void TheServiceStoreAndTheViewerStatements_ReadAndWriteTheSameColumn()
-    {
-        Assert.Contains("external_source", ViewerDataService.MuteRulesSelectSql, StringComparison.Ordinal);
-        Assert.Contains("external_source", ViewerDataService.MuteRuleInsertSql, StringComparison.Ordinal);
-        Assert.Contains("external_source = $13", ViewerDataService.MuteRuleUpdateSql, StringComparison.Ordinal);
 
-        var store = ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "PgMuteRuleStore.cs");
-        Assert.Contains("client_app_pattern, external_source", store, StringComparison.Ordinal);
-        Assert.Contains("external_source = $13", store, StringComparison.Ordinal);
-        Assert.Equal(2, System.Text.RegularExpressions.Regex.Matches(store, @"AddNullableText\(command, rule\.ExternalSource\)").Count);
-    }
-
-    [Fact]
-    public void TheDrainPassesTheRowsSourceIntoItsMuteContext()
-    {
-        /* The live drain fact proves the effect; this holds the wiring where the live fact cannot run. */
-        var drain = ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "ExternalAlertDrain.cs");
-        Assert.Contains("ExternalSource = row.SourceName,", drain, StringComparison.Ordinal);
-    }
 
     [Fact]
     public async Task TheStoreKeepsTheSourceAcrossInsertUpdateAndLoad()

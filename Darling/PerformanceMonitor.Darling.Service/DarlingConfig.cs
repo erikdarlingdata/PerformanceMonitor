@@ -17,6 +17,7 @@ using PerformanceMonitor.Alerting;
 using PerformanceMonitor.Collectors;
 using PerformanceMonitor.Common;
 using PerformanceMonitor.Darling.Service.FrontDoor;
+using PerformanceMonitor.Darling.Service.Hosting;
 using PerformanceMonitor.Darling.Storage;
 using System.Text.Json.Serialization;
 using PerformanceMonitor.Notifications;
@@ -116,8 +117,8 @@ public sealed class DarlingConfig
     /// <summary>
     /// #6211: how many plans per database-hour, on each of seven metrics (CPU, duration, physical reads, writes, memory grant, tempdb,
     /// executions), the Query Store collector fetches the statement text and plan XML of. Forced plans, the other plans of a query with a
-    /// forced plan, and plans named by plan correction are fetched whatever their rank. The rest keep their runtime statistics and are fetched
-    /// by a later run if they rank then. Seeds <c>config_service.query_store_fetch_top_n</c> (V209) on a fresh store; the store wins after
+    /// forced plan, and plans named by plan correction are fetched whatever their rank, and so is a plan seen in at least 6 different Query Store
+    /// intervals within 24 hours (#11334, a few per run). The rest keep their runtime statistics and are fetched by a later run if they rank then. Seeds <c>config_service.query_store_fetch_top_n</c> (V209) on a fresh store; the store wins after
     /// that, and a change there reaches the next cycle with no restart. Default 100. 0 or less fetches every new plan (the behaviour before this).
     /// </summary>
     [JsonPropertyName("queryStoreFetchTopN")]
@@ -235,11 +236,61 @@ public sealed class DarlingConfig
     /// minutes and it adds about 0.5 ms to each written row. When true the service creates the <c>pg_trgm</c> extension if the store
     /// login can, then builds the index with <c>CREATE INDEX CONCURRENTLY</c> in the background, never inside a migration rung and never
     /// ahead of collection. When false the service drops the index if it exists. A failed build is dropped, reported by
-    /// <c>get_store_metrics</c> (<c>query_text_index</c>) and retried with a growing wait. A file-only knob (not seeded into the
-    /// control-plane store), so an edit takes effect on the next restart.
+    /// <c>get_store_metrics</c> (<c>query_text_index</c>) and retried with a growing wait. #8978: this file value is the fallback. While
+    /// <c>config.config_service.query_text_trigram_index_enabled</c> is NULL (the default; it is never seeded from the file) the file
+    /// governs and an edit takes effect on the next restart; a store value (written by <c>update_service_flags</c>) overrides it and
+    /// takes effect at the next pass without a restart. The pass reads <see cref="QueryTextTrigramIndexResolved"/>.
     /// </summary>
     [JsonPropertyName("queryTextTrigramIndexEnabled")]
     public bool QueryTextTrigramIndexEnabled { get; set; }
+
+    /// <summary>
+    /// #8978: the store's value of the plan-cache trigram index option, <c>config.config_service.query_text_trigram_index_enabled</c>, as the
+    /// last config load or reload read it. NULL means darling.json governs. Never serialized: the file never holds it.
+    /// </summary>
+    [JsonIgnore]
+    public bool? QueryTextTrigramIndexStoreValue { get; set; }
+
+    /// <summary>#8978: the plan-cache trigram index option the pass acts on: the store's value when it holds one, else the file's.</summary>
+    [JsonIgnore]
+    public bool QueryTextTrigramIndexResolved => ResolveTrigramIndexOption(QueryTextTrigramIndexStoreValue, QueryTextTrigramIndexEnabled);
+
+    /// <summary>
+    /// Whether the service builds a GIN index on the Query Store text keyed by server (<c>collect.query_store_text (server_id,
+    /// query_sql_text)</c>, <c>btree_gin</c> and <c>pg_trgm</c>, #8570), which <c>find_queries_by_text</c> searches a server's Query Store
+    /// text through. Default FALSE: on a seeded store of 1,000,000 texts of about 250 characters the index is 315 MB (86% of the table), a
+    /// build takes about 30 seconds and it adds about 0.02 ms to each inserted row; the cost grows with the store's text. The liveness touch stamps a separate narrow table
+    /// (<c>collect.query_store_text_seen</c>), so it writes nothing to the index. When true the service creates the <c>pg_trgm</c> and <c>btree_gin</c> extensions if the store login can,
+    /// then builds the index with <c>CREATE INDEX CONCURRENTLY</c> in the background, never inside a migration rung and never ahead of
+    /// collection, and then drops the index on the text alone that it replaces. When false the service drops both if they exist. A failed build is dropped, reported by <c>get_store_metrics</c> (<c>query_store_text_index</c>)
+    /// and retried with a growing wait. Independent of <see cref="QueryTextTrigramIndexEnabled"/>. #8978: this file value is the fallback.
+    /// While <c>config.config_service.query_store_text_trigram_index_enabled</c> is NULL (the default; it is never seeded from the file) the
+    /// file governs and an edit takes effect on the next restart; a store value (written by <c>update_service_flags</c>) overrides it and
+    /// takes effect at the next pass without a restart. The pass reads <see cref="QueryStoreTextTrigramIndexResolved"/>.
+    /// </summary>
+    [JsonPropertyName("queryStoreTextTrigramIndexEnabled")]
+    public bool QueryStoreTextTrigramIndexEnabled { get; set; }
+
+    /// <summary>
+    /// #8978: the store's value of the Query Store trigram index option, <c>config.config_service.query_store_text_trigram_index_enabled</c>,
+    /// as the last config load or reload read it. NULL means darling.json governs. Never serialized: the file never holds it.
+    /// </summary>
+    [JsonIgnore]
+    public bool? QueryStoreTextTrigramIndexStoreValue { get; set; }
+
+    /// <summary>#8978: the Query Store trigram index option the pass acts on: the store's value when it holds one, else the file's.</summary>
+    [JsonIgnore]
+    public bool QueryStoreTextTrigramIndexResolved => ResolveTrigramIndexOption(QueryStoreTextTrigramIndexStoreValue, QueryStoreTextTrigramIndexEnabled);
+
+    /// <summary>
+    /// #8978: a trigram index option's resolved value. A store value wins; NULL defers to the file, the way a NULL
+    /// <c>analysis_uncorroborated_route</c> defers to darling.json (V137). Pure.
+    /// </summary>
+    public static bool ResolveTrigramIndexOption(bool? storeValue, bool fileValue) => storeValue ?? fileValue;
+
+    /// <summary>#8978: where a trigram index option's resolved value comes from: <c>"store"</c> when the store holds a value, else <c>"file"</c>.</summary>
+    public static string TrigramIndexOptionSource(bool? storeValue) =>
+        storeValue.HasValue ? QueryTextTrigramIndexTracker.SourceStore : QueryTextTrigramIndexTracker.SourceFile;
 
     /// <summary>
     /// #2862: how many collection cycles pass between plan-XML captures for <c>procedure_stats</c> — 1 is
@@ -265,6 +316,25 @@ public sealed class DarlingConfig
     /// </summary>
     [JsonPropertyName("procedureStatsPlanCycleInterval")]
     public int ProcedureStatsPlanCycleInterval { get; set; } = 4;
+
+    /// <summary>
+    /// #9374: how many minutes pass between the service's measurements of the size of every relation the Store Health reads size (the
+    /// tables and indexes of the store, chunks included). Each measurement is written to the store (<c>collect.store_relation_sizes_latest</c>),
+    /// so the Viewer's Store Health tab can show the last sizes at once when it opens. The default, 60, is the cadence of the store's own
+    /// size telemetry (<c>collect.store_metrics</c>, hourly). A pass takes several seconds on a store with thousands of chunks, so a short cadence
+    /// costs the store that much work each time. Clamped to [5,1440]; a nonsense value (0 or less) reads as the default.
+    ///
+    /// <para>A file-only knob like <see cref="ProcedureStatsPlanCycleInterval"/>: an edit takes effect on the next restart.</para>
+    /// </summary>
+    [JsonPropertyName("storeHealthSizesIntervalMinutes")]
+    public int StoreHealthSizesIntervalMinutes { get; set; } = DefaultStoreHealthSizesIntervalMinutes;
+
+    /// <summary>The default of <see cref="StoreHealthSizesIntervalMinutes"/>.</summary>
+    public const int DefaultStoreHealthSizesIntervalMinutes = 60;
+
+    /// <summary><see cref="StoreHealthSizesIntervalMinutes"/> as the service uses it: a value of 0 or less is the default, anything else is held to [5,1440].</summary>
+    public static TimeSpan ClampStoreHealthSizesInterval(int minutes) =>
+        TimeSpan.FromMinutes(minutes <= 0 ? DefaultStoreHealthSizesIntervalMinutes : Math.Clamp(minutes, 5, 1440));
 
     /// <summary>
     /// #8146: the <c>max_events_limit</c> every deadlock, blocked-process and long-query session is created with. The
@@ -429,6 +499,21 @@ public sealed class DarlingConfig
     private HealthConfig _health = new();
 
     /// <summary>
+    /// #9013: the opt-in Prometheus <c>/metrics</c> port, gauges only behind a bearer token. FILE-ONLY: the control plane never
+    /// writes it, and a change needs a restart. Optional; omit the section entirely.
+    /// </summary>
+    [JsonPropertyName("metrics")]
+    public MetricsConfig Metrics
+    {
+        get => _metrics;
+
+        /* "metrics": null means off, the same as an absent block (the #5460 heartbeat rule). */
+        set => _metrics = value ?? new();
+    }
+
+    private MetricsConfig _metrics = new();
+
+    /// <summary>
     /// Declared PEER STORES (#2339): what this store covers, and which sibling Darling stores cover the
     /// rest of the fleet. Pure disclosure — see <see cref="PeersConfig"/>. Optional; omit it entirely on a
     /// single-store deployment and every surface behaves exactly as it did before.
@@ -467,6 +552,20 @@ public sealed class DarlingConfig
     }
 
     private ReadsConfig _reads = new();
+
+    /// <summary>
+    /// PerfCast (#10531): the saved projection checks' CPU tolerance. File-only, read at start; see <see cref="PerfCastConfig"/>. Omit it for the default.
+    /// </summary>
+    [JsonPropertyName("perfCast")]
+    public PerfCastConfig PerfCast
+    {
+        get => _perfCast;
+
+        /* "perfCast": null means the defaults, the same as an absent block (the #5460 heartbeat rule). */
+        set => _perfCast = value ?? new();
+    }
+
+    private PerfCastConfig _perfCast = new();
 
     /// <summary>
     /// The front door (#6840): one web address and one MCP endpoint that routes to several Darling stores, each of which keeps
@@ -675,6 +774,8 @@ public sealed class DarlingConfig
         problems.AddRange(FrontDoorConfig.Validate(FrontDoor));
         /* #5450: the heartbeat block, for the same reason (a broken one is reported even with no servers yet). */
         problems.AddRange(HeartbeatConfig.Validate(Heartbeat));
+        /* #10531: the perfCast block, checked with no servers too. */
+        problems.AddRange(PerfCastConfig.Validate(PerfCast));
 
         /* #8184: the health block is not checked here (D-validate). The health port is an optional, default-off endpoint, so a bad
            value there must not stop collection: the health host refuses its own bad config with one Critical line and does not
@@ -1038,6 +1139,63 @@ public sealed class AlertsConfig
     [JsonPropertyName("tempDbSpaceThresholdPercent")]
     public int TempDbSpaceThresholdPercent { get; set; } = 80;
 
+    /// <summary>The TempDB Log Space alert (#8881): on by default. Stored as <c>config_alert_settings.tempdb_log_space_enabled</c> (V269); the service
+    /// replaces this from the store at every start, so the file only seeds a new store.</summary>
+    [JsonPropertyName("tempDbLogSpaceEnabled")]
+    public bool TempDbLogSpaceEnabled { get; set; } = true;
+
+    /// <summary>Fire when the tempdb log is at or above this percent used (#8881). Stored as
+    /// <c>config_alert_settings.tempdb_log_space_threshold_percent</c> (V269).</summary>
+    [JsonPropertyName("tempDbLogSpaceThresholdPercent")]
+    public int TempDbLogSpaceThresholdPercent { get; set; } = 80;
+    /// <summary>
+    /// The TempDB Growth Won't Fit alert (#8882): on by default. Kept in <c>config_alert_settings.tempdb_growth_fit_enabled</c> (V270),
+    /// so the stored value governs once the row exists and this one seeds a new store.
+    /// </summary>
+    [JsonPropertyName("tempDbGrowthFitEnabled")]
+    public bool TempDbGrowthFitEnabled { get; set; } = true;
+
+    /// <summary>The Instance Restarted alert (#8884): on by default. Stored in <c>config_alert_settings.instance_restarted_enabled</c> (V271).</summary>
+    [JsonPropertyName("instanceRestartedEnabled")]
+    public bool InstanceRestartedEnabled { get; set; } = true;
+
+    /// <summary>The Memory Dumps alert (#8884): on by default. Stored in <c>config_alert_settings.memory_dumps_enabled</c> (V271).</summary>
+    [JsonPropertyName("memoryDumpsEnabled")]
+    public bool MemoryDumpsEnabled { get; set; } = true;
+
+    /// <summary>The Severe Error alert (#8890): off by default. Stored in <c>config_alert_settings.severe_error_enabled</c> (V328).</summary>
+    [JsonPropertyName("severeErrorEnabled")]
+    public bool SevereErrorEnabled { get; set; }
+
+    /// <summary>The Wait Pile-up alert (#10153): off by default. Stored in <c>config_alert_settings.wait_pileup_enabled</c> (V342).</summary>
+    [JsonPropertyName("waitPileupEnabled")]
+    public bool WaitPileupEnabled { get; set; }
+
+    /// <summary>Wait Pile-up Warning bar (#10153): active requests on one wait type in every collection of the window. Shipped 10. Read through
+    /// <see cref="WaitPileupEvaluator.ClampBars"/>. Store column <c>wait_pileup_warning_requests</c> (V342).</summary>
+    [JsonPropertyName("waitPileupWarningRequests")]
+    public int WaitPileupWarningRequests { get; set; } = WaitPileupEvaluator.DefaultWarningRequests;
+
+    /// <summary>Wait Pile-up Critical bar (#10153). Shipped 20. Never read below the Warning bar. Store column <c>wait_pileup_critical_requests</c> (V342).</summary>
+    [JsonPropertyName("waitPileupCriticalRequests")]
+    public int WaitPileupCriticalRequests { get; set; } = WaitPileupEvaluator.DefaultCriticalRequests;
+
+    /// <summary>Wait Pile-up window (#10153): how many minutes of collections the pile-up has to last. Shipped 5, read through
+    /// <see cref="WaitPileupEvaluator.ClampWindow"/>. Store column <c>wait_pileup_window_minutes</c> (V342).</summary>
+    [JsonPropertyName("waitPileupWindowMinutes")]
+    public int WaitPileupWindowMinutes { get; set; } = WaitPileupEvaluator.DefaultWindowMinutes;
+
+    /// <summary>The Report Failure alert (#1119): a report server execution that did not succeed. Off by default, like the other alerts that can
+    /// fire on upgrade. Stored in <c>config_alert_settings.report_failure_enabled</c> (V363).</summary>
+    [JsonPropertyName("reportFailureEnabled")]
+    public bool ReportFailureEnabled { get; set; }
+
+    /// <summary>Report Failure lookback (#1119): a failure that ended longer ago than this when it is first seen is not announced. Shipped 60, read
+    /// through <see cref="ReportFailureAlert.ClampLookback"/>. Keep it above the ssrs_execution_log collector's interval. Store column
+    /// <c>report_failure_lookback_minutes</c> (V363). A per-server threshold override (<c>report_failure.lookback_minutes</c>) replaces it.</summary>
+    [JsonPropertyName("reportFailureLookbackMinutes")]
+    public int ReportFailureLookbackMinutes { get; set; } = ReportFailureAlert.DefaultLookbackMinutes;
+
     [JsonPropertyName("lowDiskEnabled")]
     public bool LowDiskEnabled { get; set; } = true;
 
@@ -1083,6 +1241,21 @@ public sealed class AlertsConfig
     /// which is what stops 400 GB free on a 4 TB volume reading as "act now".</summary>
     [JsonPropertyName("selfDiskFreeWarnGb")]
     public int SelfDiskFreeWarnGb { get; set; } = 50;
+
+    /// <summary>#9000: the Store Growth alert's switch. On by default. Stored as <c>config_alert_settings.self_store_growth_enabled</c> (V276).</summary>
+    [JsonPropertyName("selfStoreGrowthEnabled")]
+    public bool SelfStoreGrowthEnabled { get; set; } = true;
+
+    /// <summary>#9000: the whole store's mean size over the last 24 hours must be at least this many GB above the 24 hours before for Store
+    /// Growth to fire, on top of growing 3 times faster than its own baseline at a new 14-day high, or two days running and still climbing (#10789, #10881). 0 removes the
+    /// floor. Stored as <c>config_alert_settings.self_store_growth_floor_gb</c> (V276).</summary>
+    [JsonPropertyName("selfStoreGrowthFloorGb")]
+    public int SelfStoreGrowthFloorGb { get; set; } = 5;
+
+    /// <summary>#9000: the same floor for one object (a hypertable, a dimension table or a continuous aggregate). 0 removes the floor. Stored as
+    /// <c>config_alert_settings.self_store_growth_object_floor_gb</c> (V276).</summary>
+    [JsonPropertyName("selfStoreGrowthObjectFloorGb")]
+    public int SelfStoreGrowthObjectFloorGb { get; set; } = 2;
 
     /// <summary>#2107: how long collection may go quiet before Collection Stopped / Agent Not
     /// Running fire (was a compile-time 30 minutes). Defaults to the shared constant behind the
@@ -1258,6 +1431,11 @@ public sealed class AlertsConfig
     [JsonPropertyName("longRunningJobMultiplier")]
     public int LongRunningJobMultiplier { get; set; } = 3;
 
+    /// <summary>#10165: also fire the Long-Running Job alert when a running job that has a successful run in its 30-day history has run at least this
+    /// many minutes. 0 is off.</summary>
+    [JsonPropertyName("longRunningJobMaxMinutes")]
+    public int LongRunningJobMaxMinutes { get; set; } = 0;
+
     [JsonPropertyName("failedJobEnabled")]
     public bool FailedJobEnabled { get; set; } = true;
 
@@ -1320,7 +1498,7 @@ public sealed class AlertsConfig
     [JsonPropertyName("longRunningQueryExcludeWaitFor")]
     public bool LongRunningQueryExcludeWaitFor { get; set; } = true;
 
-    /// <summary>Exclude BACKUPTHREAD / BACKUPIO sessions (default true).</summary>
+    /// <summary>Exclude backups (default true): requests whose command or statement is BACKUP or RESTORE, and the BACKUPTHREAD and BACKUPIO waits.</summary>
     [JsonPropertyName("longRunningQueryExcludeBackups")]
     public bool LongRunningQueryExcludeBackups { get; set; } = true;
 
@@ -1557,6 +1735,11 @@ public sealed class SmtpConfig
     [JsonIgnore]
     internal LegacyPin? SecretPin { get; set; }
 
+    /// <summary>True while the one-time pin step is waiting to run when the configuration is read (#5456, #9749). An old-format
+    /// password with no pin then opens once the step has run, so its refusal says to wait and is not a failure that needs an operator.</summary>
+    [JsonIgnore]
+    internal bool SecretPinWaiting { get; set; }
+
     /// <summary>The binding a sealed SMTP password must have been sealed for.</summary>
     [JsonIgnore]
     internal PasswordBinding SecretBinding => PasswordBinding.ForSmtp(Host, Port, UseSsl, Username);
@@ -1633,11 +1816,12 @@ public sealed class McpConfig
     public bool AllowServerAdmin { get; set; }
 
     /// <summary>
-    /// Default OFF (#5632 Phase A, ruling R2). Offers <c>claim_investigation_request</c> and
-    /// <c>submit_investigation_report</c>, which write investigation state, and the 13 Level 2 agent action tools. Every
-    /// action call needs an <c>agent_action</c> argument and a live claim, and the actions also need
-    /// <c>agent_actions_enabled</c> (default on). The 9 store actions need a Level 2 route; the 4 server actions (session
-    /// kill, plan force, unforce and evict) need a Level 3 request, the server's own action switch (default off) and a
+    /// Default OFF (#5632 Phase A, ruling R2). Offers <c>claim_investigation_request</c>,
+    /// <c>post_investigation_message</c> and <c>submit_investigation_report</c>, which write investigation state, and the 16 Level 2 agent action tools. Also offers the two change window tools
+    /// (#9485, #10130), <c>declare_change_window</c> and <c>clear_change_window</c>, which write a change window in the monitoring store and take
+    /// no <c>agent_action</c>. Every action call needs an <c>agent_action</c> argument and a live claim, and the actions also need
+    /// <c>agent_actions_enabled</c> (default on). The 9 store actions need a Level 2 route; the 7 server actions (session
+    /// kill, plan force, unforce and evict among them) need a Level 3 request, the server's own action switch (default off) and a
     /// remediation login reference. Served only when a bearer token
     /// resolves AND <see cref="AllowWrites"/> is off: one token cannot tell an agent from a person, so with both on the
     /// investigation tools stay off and the start logs one Critical line. File-only and restart-only, like
@@ -1649,8 +1833,9 @@ public sealed class McpConfig
     /// <summary>
     /// Default ON (#7414). Under <see cref="AllowInvestigations"/> an agent token may create, change, enable, disable and delete a mute or digest
     /// rule with no investigation claim, for one server or all servers and a named metric, each rule expiring within 7 days of its creation, with a
-    /// reason, and journaled. Set false to refuse that path (the refusal names this setting) and write nothing. It does not touch the claim-based
-    /// Level 2 and 3 tools. Has no effect unless <see cref="AllowInvestigations"/> serves the agent. File-only and restart-only, like it.
+    /// reason, and journaled. Set false to refuse that path (the refusal names this setting) and write nothing. It also gates an agent token's
+    /// calls to the two change window tools (#9485, #10130): with it off they are still served and every call is refused. It does not touch the
+    /// claim-based Level 2 and 3 tools. Has no effect unless <see cref="AllowInvestigations"/> serves the agent. File-only and restart-only, like it.
     /// </summary>
     [JsonPropertyName("allowAgentMuteRules")]
     public bool AllowAgentMuteRules { get; set; } = true;
@@ -1680,6 +1865,22 @@ public sealed class McpConfig
     /// </summary>
     [JsonPropertyName("allowWindowsAuthOverUnverifiedTls")]
     public bool AllowWindowsAuthOverUnverifiedTls { get; set; }
+
+    /// <summary>
+    /// Default OFF. A diagnostic for a slow first byte (#10446): each MCP HTTP request appends one line to
+    /// <c>darling-mcp-timing_yyyyMMdd.log</c> (UTC date) in the service's log folder. A line holds the UTC arrival time in
+    /// milliseconds, the offset in milliseconds to the first response byte and to the end of the request, the HTTP status,
+    /// the MCP method and tool name when the request names them, the endpoint path and the connection id (so a reconnect
+    /// shows). It never holds an argument, a request body or a token. With it off, the pipeline has no timing step at all: no
+    /// file, no writer, no cost per request. A response the pipeline had not started when the request ended goes out as the
+    /// pipeline returns, so its first-byte offset equals its end offset: a dash there means the client had gone. A request refused
+    /// before the MCP step (400, 401, 403, 415, 429) gets no line: a <c># refused status=&lt;code&gt; n=&lt;count&gt;</c> line,
+    /// written at most once a minute, counts them. A day's file is held to 4 MB (request lines past that are dropped, the refused summary lines are still
+    /// written) and files are kept 14 days. File-only and
+    /// restart-only, like <see cref="AllowWrites"/>: darling.json is read when the service starts.
+    /// </summary>
+    [JsonPropertyName("requestTimingLog")]
+    public bool RequestTimingLog { get; set; }
 
     /// <summary>
     /// How much collected data the MCP tools hand out (#5632): <c>full</c> (the default, everything as read),
@@ -1716,10 +1917,51 @@ public sealed class McpConfig
     [JsonPropertyName("tokens")]
     public List<McpTokenEntry>? Tokens { get; set; }
 
+    /// <summary>
+    /// Personal MCP tokens (#8737): a person signed in to the web dashboard through <c>web.network.oidc</c> mints their own
+    /// short-lived MCP token. Default off, and then nothing changes for the tokens in <see cref="Tokens"/> or the legacy token.
+    /// Served only with <c>web.enabled</c> true in <c>darling.json</c>, <c>web.network.oidc</c> configured, no front door and
+    /// <see cref="AllowTokenlessLoopback"/> off; otherwise one start warning names the missing piece and the feature stays off.
+    /// File-only and restart-only. See <see cref="McpPersonalTokensConfig"/>.
+    /// </summary>
+    [JsonPropertyName("personalTokens")]
+    public McpPersonalTokensConfig? PersonalTokens { get; set; }
+
     /// <summary>True when <see cref="Tokens"/> has an entry. An entry that cannot be served (no value, a bad name or role) still counts:
     /// named tokens were asked for, so a start must not fall back to serving without credentials.</summary>
     [JsonIgnore]
     public bool HasNamedTokens => Tokens is { Count: > 0 } && Tokens.Any(t => t is not null);
+}
+
+/// <summary>
+/// The <c>mcp.personalTokens</c> block (#8737). Out-of-range numbers are clamped and an unknown <see cref="AdminRole"/> is served as
+/// <c>reader</c>, each with one start warning; an unparseable <see cref="DataDetail"/> leaves the feature off. See
+/// <c>DarlingPersonalTokenSettings</c>.
+/// </summary>
+public sealed class McpPersonalTokensConfig
+{
+    /// <summary>Default OFF.</summary>
+    [JsonPropertyName("enabled")]
+    public bool Enabled { get; set; }
+
+    /// <summary>The longest a personal token may live, in days (1 to 365).</summary>
+    [JsonPropertyName("maxLifetimeDays")]
+    public int MaxLifetimeDays { get; set; } = 30;
+
+    /// <summary>How many live personal tokens one person may hold (1 to 50).</summary>
+    [JsonPropertyName("maxTokensPerPerson")]
+    public int MaxTokensPerPerson { get; set; } = 5;
+
+    /// <summary>The strongest role an admin's personal token may take: <c>reader</c> (the default) or <c>operator</c>. An operator personal
+    /// token gets the write tools whatever <c>mcp.allowWrites</c> and <c>web.allowAdminWrites</c> say, as a named operator file token does, so it
+    /// is opt-in. A person who is not an admin always gets <c>reader</c>.</summary>
+    [JsonPropertyName("adminRole")]
+    public string AdminRole { get; set; } = McpTokenEntry.ReaderRole;
+
+    /// <summary>Optional: <c>full</c>, <c>maskLiterals</c> or <c>metadataOnly</c>. It can only narrow <c>mcp.dataDetail</c>.
+    /// An unrecognized value leaves personal tokens off.</summary>
+    [JsonPropertyName("dataDetail")]
+    public string? DataDetail { get; set; }
 }
 
 /// <summary>
@@ -1920,8 +2162,7 @@ public sealed class McpNetworkConfig
     public string? HostName { get; set; }
 
     /// <summary>
-    /// True when any field is set — used only for the BYO "network.* is ignored" caller warning (D-BYO);
-    /// NOT the same as "exposed".
+    /// True when any field is set, the token included. NOT the same as "exposed".
     /// </summary>
     [JsonIgnore]
     public bool IsConfigured =>
@@ -2243,6 +2484,142 @@ public sealed class HealthConfig
 }
 
 /// <summary>
+/// #9013: the Prometheus <c>/metrics</c> port's config. Off by default. FILE-ONLY: the control plane never writes it, and a
+/// change needs a restart. Unlike the health port it serves fleet numbers, so it needs a bearer <see cref="Token"/> (a literal,
+/// <c>env:</c> or <c>file:</c>) and takes an optional <see cref="AllowFrom"/> address filter. There is no TLS in v1.
+/// </summary>
+public sealed class MetricsConfig
+{
+    [JsonPropertyName("enabled")]
+    public bool Enabled { get; set; }
+
+    [JsonPropertyName("port")]
+    public int Port { get; set; } = 5155;
+
+    /// <summary>
+    /// The address to bind. Empty means <c>0.0.0.0</c> inside a container and <c>127.0.0.1</c> outside one.
+    /// </summary>
+    [JsonPropertyName("listen")]
+    public string Listen { get; set; } = "";
+
+    /// <summary>
+    /// The bearer token a scraper presents: a literal, <c>env:NAME</c> or <c>file:PATH</c>. Required when the port is on.
+    /// </summary>
+    [JsonPropertyName("token")]
+    public string? Token { get; set; }
+
+    /// <summary>
+    /// CIDRs separated by commas, or a JSON array of CIDR strings, like <c>web.network.allowFrom</c>: the converter joins an array
+    /// with commas and <see cref="Hosting.CidrAllowList"/> parses either. Empty or absent means no address filter.
+    /// </summary>
+    [JsonPropertyName("allowFrom")]
+    [JsonConverter(typeof(Hosting.CidrListJsonConverter))]
+    public string? AllowFrom { get; set; }
+
+    /// <summary>
+    /// #9013: what makes the metrics host refuse to listen, empty when the block is usable or off. Not part of
+    /// <see cref="DarlingConfig.Validate"/>, for the reason given on <see cref="HealthConfig.Problems"/>: a bad block turns off only
+    /// the port, with one Critical line, and collection keeps running. <paramref name="healthPort"/> is null when
+    /// <c>health.enabled</c> is false (a disabled health port binds nothing to clash with). Problem texts name the key, never the
+    /// token value. <paramref name="resolveSecret"/> defaults to <see cref="DarlingSecretSource.Resolve"/>.
+    /// </summary>
+    internal static MetricsCheck Check(MetricsConfig m, int? webPort, int? mcpPort, int? healthPort, Func<string, string, string>? resolveSecret = null)
+    {
+        var problems = new List<string>();
+        if (!m.Enabled)
+        {
+            return new MetricsCheck(problems, null, default, false);
+        }
+
+        if (m.Port is < 1 or > 65535)
+        {
+            problems.Add($"metrics.port must be between 1 and 65535 (got {m.Port}).");
+        }
+        else if (m.Port == webPort)
+        {
+            problems.Add($"metrics.port ({m.Port}) is the same as web.port — give the metrics listener its own port.");
+        }
+        else if (m.Port == mcpPort)
+        {
+            problems.Add($"metrics.port ({m.Port}) is the same as mcp.port — give the metrics listener its own port.");
+        }
+        else if (m.Port == healthPort)
+        {
+            problems.Add($"metrics.port ({m.Port}) is the same as health.port — give the metrics listener its own port.");
+        }
+
+        if (HealthConfig.ResolveListenAddress(m.Listen, inContainer: false) is null)
+        {
+            problems.Add($"metrics.listen (\"{m.Listen}\") is not an IP address.");
+        }
+
+        string? token = null;
+        var tokenIsLiteral = false;
+        if (string.IsNullOrWhiteSpace(m.Token))
+        {
+            problems.Add("metrics.token is required when metrics.enabled is true.");
+        }
+        else
+        {
+            tokenIsLiteral = !DarlingSecretSource.IsReference(m.Token);
+            try
+            {
+                token = (resolveSecret ?? DarlingSecretSource.Resolve)(m.Token, "metrics.token");
+            }
+            catch (InvalidOperationException ex)
+            {
+                /* The resolver's message names the setting and the env var or file, never the secret. */
+                problems.Add($"metrics.token could not be resolved: {ex.Message}");
+            }
+
+            /* #9013: the floor is the shared one (DescribeTokenProblem decides), but the shared text points at --configure-network and
+               an "exposed surface", neither of which is the metrics port's, so the floor is named here in the port's own words. Like
+               the shared text it never gives the token's length. */
+            if (token is not null && DarlingHostBinding.DescribeTokenProblem(token) is not null)
+            {
+                problems.Add(string.IsNullOrWhiteSpace(token)
+                    ? "metrics.token resolves to an empty value."
+                    : $"metrics.token is too short or too repetitive: the metrics port needs a token of at least {DarlingHostBinding.MinimumTokenLength} characters, "
+                        + $"at least {DarlingHostBinding.MinimumDistinctTokenCharacters} of them different (to make one, see the token note in the README).");
+                token = null;
+            }
+        }
+
+        var allowList = default(CidrAllowList);
+        if (!string.IsNullOrWhiteSpace(m.AllowFrom) && !CidrAllowList.TryParse(m.AllowFrom, out allowList))
+        {
+            problems.Add("metrics.allowFrom is not a comma-separated list of CIDRs (for example \"10.0.0.0/8,192.168.1.0/24\").");
+        }
+
+        return new MetricsCheck(problems, problems.Count == 0 ? token : null, allowList, tokenIsLiteral);
+    }
+}
+
+/// <summary>
+/// #9013: the outcome of <see cref="MetricsConfig.Check"/>. <see cref="Token"/> is the resolved token, set only when there are no
+/// <see cref="Problems"/>; <see cref="AllowList"/> is <c>default</c> (Count 0, no address filter) when <c>allowFrom</c> is blank.
+/// A class, not a record, so no generated <c>ToString</c> can print the resolved token into a log line.
+/// </summary>
+internal sealed class MetricsCheck
+{
+    internal MetricsCheck(IReadOnlyList<string> problems, string? token, CidrAllowList allowList, bool tokenIsLiteral)
+    {
+        Problems = problems;
+        Token = token;
+        AllowList = allowList;
+        TokenIsLiteral = tokenIsLiteral;
+    }
+
+    internal IReadOnlyList<string> Problems { get; }
+
+    internal string? Token { get; }
+
+    internal CidrAllowList AllowList { get; }
+
+    internal bool TokenIsLiteral { get; }
+}
+
+/// <summary>
 /// Opt-in NETWORK exposure for the embedded web dashboard (#1562), the twin of <see cref="McpNetworkConfig"/>.
 /// Omit the whole <c>network</c> object for the secure default = loopback-only HTTP. When present with a
 /// non-loopback <see cref="Listen"/> AND managed mode AND a token AND a valid <see cref="AllowFrom"/>, the web
@@ -2348,8 +2725,7 @@ public sealed class WebNetworkConfig
     public List<WebTokenEntry>? Tokens { get; set; }
 
     /// <summary>
-    /// True when any field is set — used only for the BYO "network.* is ignored" caller warning (D-BYO);
-    /// NOT the same as "exposed".
+    /// True when any field is set, the tokens included. NOT the same as "exposed".
     /// </summary>
     [JsonIgnore]
     public bool IsConfigured =>
@@ -2512,6 +2888,17 @@ public sealed class WebOidcConfig
     /// </summary>
     [JsonPropertyName("clientSecret")]
     public string? ClientSecret { get; set; }
+
+    /// <summary>
+    /// Whether the web token sign-in form (<c>POST /auth/login</c>) is open (#8735): <c>on</c> (the default, also for a missing or
+    /// blank value) accepts it from every connection; <c>loopback</c> accepts it only on a loopback connection (a forwarded
+    /// <c>127.0.0.1</c> through a remote trusted proxy is not one; a sidecar proxy that sends no <c>X-Forwarded-For</c> hides the client, so use <c>off</c> behind one); <c>off</c> refuses it everywhere, leaving OIDC the only way in. It covers all three token kinds
+    /// (the shared token, the <c>web.network.tokens</c> entries and the Viewer's managed group tokens) and none of the MCP tokens.
+    /// An unknown value fails closed, as <c>off</c>. File-only and restart-only: no API or store writes it, and a running service
+    /// does not re-read it. It does not count toward <see cref="IsConfigured"/>.
+    /// </summary>
+    [JsonPropertyName("tokenSignIn")]
+    public string? TokenSignIn { get; set; }
 
     /// <summary>Space-separated scopes. Default <c>openid profile email</c>; <c>openid</c> is always included
     /// even when this names a set without it, because without it there is no ID token and no sign-in.</summary>
@@ -3315,6 +3702,12 @@ public sealed class MonitoredServer
     [JsonIgnore]
     internal bool EncryptedPasswordDeclaredByFile { get; set; }
 
+    /// <summary>True when darling.json declares the reference in <see cref="EncryptedPassword"/> for this server with connection
+    /// settings that differ from this row's (#9693). It never lets the reference resolve: it only chooses the refusal's sentence.
+    /// Set where a server is built from a store row (<c>StoreConfigProvider.MarkSlotsTheFileDeclares</c>), never from a stored value.</summary>
+    [JsonIgnore]
+    internal bool EncryptedPasswordDeclaredForOtherSettings { get; set; }
+
     /// <summary><see cref="EncryptedPasswordDeclaredByFile"/> for <see cref="RemediationEncryptedPassword"/>.</summary>
     [JsonIgnore]
     internal bool RemediationEncryptedPasswordDeclaredByFile { get; set; }
@@ -3338,6 +3731,12 @@ public sealed class MonitoredServer
     /// <summary>The pin taken at upgrade for the remediation slot, when the store holds one (#5366).</summary>
     [JsonIgnore]
     internal LegacyPin? RemediationPin { get; set; }
+
+    /// <summary>True while the one-time pin step is waiting to run when the configuration is read (#5456, #9749). It is a fact about the
+    /// service, not about one slot: it covers the <c>encryptedPassword</c> and remediation slots alike. An old-format password with no pin
+    /// then opens once the step has run, so its refusal says to wait and is not a failure that needs an operator.</summary>
+    [JsonIgnore]
+    internal bool SecretPinWaiting { get; set; }
 
     /// <summary>
     /// The connection settings this server's saved password is bound to (#5366). Throws <see cref="ArgumentException"/> when a

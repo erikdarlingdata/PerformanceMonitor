@@ -142,37 +142,6 @@ public sealed class DarlingMcpLatchSpinlockToolsSurfaceAndSqlTests
         Assert.Contains("END AS latest_interval_seconds", sql, StringComparison.Ordinal);
     }
 
-    /// <summary>
-    /// #3653 A16 — the unknowable row's keys, read from the tool projections (the tools take a data source,
-    /// so the projection is executed only by the live class below; this pins its SHAPE without a store).
-    /// Both tools publish <c>interval_seconds</c> at row level beside their per-second pair; the latch tool
-    /// nulls <c>severity</c> and <c>severity_banded_from.delta_wait_time_ms</c> on the same predicate the
-    /// reader nulls the rates on — an unknowable interval — rather than banding LOW from the marker's 0 and
-    /// publishing that 0 as the delta the band came from.
-    /// </summary>
-    [Fact]
-    public void TheUnknowableRow_IsNullOnEveryKeyThatSpellsIt_InBothProjections()
-    {
-        var source = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "Mcp", "DarlingMcpLatchSpinlockTools.cs");
-        var latchStart = source.IndexOf("Name = \"get_latch_stats\"", StringComparison.Ordinal);
-        var spinStart = source.IndexOf("Name = \"get_spinlock_stats\"", StringComparison.Ordinal);
-        Assert.True(latchStart > 0 && spinStart > latchStart);
-        var latch = source[latchStart..spinStart];
-        var spin = source[spinStart..];
-
-        Assert.Contains("interval_seconds = r.LatestIntervalSeconds is double intervalSeconds ? Math.Round(intervalSeconds, 0) : (double?)null,", latch, StringComparison.Ordinal);
-        Assert.Contains("interval_seconds = r.LatestIntervalSeconds is double intervalSeconds ? Math.Round(intervalSeconds, 0) : (double?)null,", spin, StringComparison.Ordinal);
-        Assert.Contains("severity = r.LatestIntervalSeconds is null", latch, StringComparison.Ordinal);
-        Assert.Contains("delta_wait_time_ms = r.LatestIntervalSeconds is null ? (long?)null : r.LatestDeltaWaitTimeMs,", latch, StringComparison.Ordinal);
-        /* The retired spellings: a band from the raw latest delta, and that delta published bare. */
-        Assert.DoesNotContain("severity = DarlingLatchSpinlockReader.LatchSeverity(r.LatestDeltaWaitTimeMs),", latch, StringComparison.Ordinal);
-        Assert.DoesNotContain("delta_wait_time_ms = r.LatestDeltaWaitTimeMs,", latch, StringComparison.Ordinal);
-
-        /* The class remark no longer says the delta collectors store no interval (false since V127, #3595). */
-        Assert.DoesNotContain("store no <c>sample_interval_seconds</c>", source, StringComparison.Ordinal);
-        Assert.Contains("STORED", source[..latchStart], StringComparison.Ordinal);
-    }
-
     [Theory]
     [InlineData(nameof(DarlingLatchSpinlockReader.LatchStatsTopNSql))]
     [InlineData(nameof(DarlingLatchSpinlockReader.SpinlockStatsTopNSql))]

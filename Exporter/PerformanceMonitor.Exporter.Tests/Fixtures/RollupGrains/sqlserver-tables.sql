@@ -101,5 +101,6 @@ CREATE TABLE collect.ag_database_replica_states (
     last_redone_time timestamp without time zone,
     last_received_time timestamp without time zone,
     est_redo_completion_time_min double precision,
-    est_send_drain_time_min double precision
+    est_send_drain_time_min double precision,
+    group_id text
 );

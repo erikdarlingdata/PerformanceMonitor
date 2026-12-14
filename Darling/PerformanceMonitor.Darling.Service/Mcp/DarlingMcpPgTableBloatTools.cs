@@ -225,6 +225,7 @@ public sealed class DarlingMcpPgTableBloatTools
         return Math.Round(bytes / 1024.0, 0).ToString("0", CultureInfo.InvariantCulture) + " KB";
     }
 
+    [DarlingToolAccess(ToolAccess.Read)]
     [McpServerTool(Name = "get_pg_table_bloat")]
     [Description(
         "PostgreSQL per-table bloat. ESTIMATE, NOT MEASUREMENT: about 2 points off with current "
@@ -398,8 +399,8 @@ public sealed class DarlingMcpPgTableBloatTools
                         ? r.BloatBytesEstimate - r.FirstBloatBytesEstimate
                         : (long?)null,
                     sample_count = r.SampleCount,
-                    first_seen_at = r.FirstSeenAt.ToString("o"),
-                    measured_at = r.MeasuredAt.ToString("o"),
+                    first_seen_at = McpHelpers.FormatUtcInstant(r.FirstSeenAt),
+                    measured_at = McpHelpers.FormatUtcInstant(r.MeasuredAt),
                 };
             })
             .ToList();

@@ -13,6 +13,7 @@ using System.Linq;
 using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Controls;
+using System.Windows.Data;
 using System.Windows.Media;
 using System.Windows.Threading;
 
@@ -152,7 +153,9 @@ public static class AccessibleNames
             cell.SetValue(CellWatchProperty, watch);
         }
 
-        watch.Active = true;
+        /* #10148: watchers attach only to a loaded element. An element sized and dropped before it loads never gets an Unloaded to take
+           them off, and AddValueChanged would keep it alive. The name is still set now, and Loaded attaches the watchers. */
+        watch.Active = cell.IsLoaded;
 
         if (!watch.Hooked)
         {
@@ -161,7 +164,7 @@ public static class AccessibleNames
             cell.Loaded += OnCellLoaded;
         }
 
-        if (!watch.ContentWatched)
+        if (watch.Active && !watch.ContentWatched)
         {
             watch.ContentWatched = true;
             s_watcherCount++;
@@ -200,7 +203,7 @@ public static class AccessibleNames
 
         var leaves = new List<TextBlock>();
         var blank = content is string s ? string.IsNullOrWhiteSpace(s) : content is DependencyObject d && IsBlank(d, leaves);
-        Retarget(watch, leaves);
+        Retarget(watch, watch.Active ? leaves : new List<TextBlock>());
 
         if (blank)
         {
@@ -239,7 +242,8 @@ public static class AccessibleNames
             row.SetValue(RowWatchProperty, watch);
         }
 
-        watch.Active = true;
+        /* #10148: as for a cell, the watchers wait for Loaded. */
+        watch.Active = row.IsLoaded;
         HookColumnOrder(row);
 
         if (!watch.Hooked)
@@ -365,16 +369,21 @@ public static class AccessibleNames
         foreach (var column in grid.Columns.Where(c => c.Visibility == Visibility.Visible).OrderBy(c => c.DisplayIndex))
         {
             var content = column.GetCellContent(row);
+            string? text;
 
             if (content is null)
             {
-                continue;
+                /* #10111: a column the grid has not realized for this row (column virtualization, or cells not generated yet) is read
+                   from the row's item, so the name is the same wherever the grid is scrolled. Its throwaway text blocks are not watched. */
+                text = UnrealizedCellText(column, row);
             }
-
-            var own = new List<TextBlock>();
-            IsBlank(content, own);
-            leaves.AddRange(own);
-            var text = own.Select(t => t.Text?.Trim()).FirstOrDefault(t => !string.IsNullOrEmpty(t));
+            else
+            {
+                var own = new List<TextBlock>();
+                IsBlank(content, own);
+                leaves.AddRange(own);
+                text = own.Select(t => t.Text?.Trim()).FirstOrDefault(t => !string.IsNullOrEmpty(t));
+            }
 
             if (string.IsNullOrEmpty(text))
             {
@@ -390,7 +399,7 @@ public static class AccessibleNames
             }
         }
 
-        Retarget(watch, leaves);
+        Retarget(watch, watch.Active ? leaves : new List<TextBlock>());
 
         if (parts.Count > 0)
         {
@@ -400,6 +409,40 @@ public static class AccessibleNames
         {
             ClearAuto(row);
         }
+    }
+
+    /// <summary>
+    /// The text the cell of <paramref name="column"/> in <paramref name="row"/> would show, built from the row's item: a text column's
+    /// own binding (its string format and converter included) on a probe text block, or a template column's cell template built on a presenter of its own.
+    /// Other column types show no text in a cell, so they give none here either.
+    /// </summary>
+    internal static string? UnrealizedCellText(DataGridColumn column, DataGridRow row)
+    {
+        var item = row.Item;
+
+        if (item is null || ReferenceEquals(item, CollectionView.NewItemPlaceholder))
+        {
+            return null;
+        }
+
+        if (column is DataGridTextColumn { Binding: { } binding })
+        {
+            var probe = new TextBlock { DataContext = item, Language = row.Language };
+            BindingOperations.SetBinding(probe, TextBlock.TextProperty, binding);
+            return probe.Text?.Trim();
+        }
+
+        if (column is DataGridTemplateColumn { CellTemplate: { } template })
+        {
+            /* The host a cell uses (DataGridTemplateColumn.GenerateElement), so the template sees the item as its DataContext. */
+            var host = new ContentPresenter { Content = item, ContentTemplate = template, Language = row.Language };
+            host.ApplyTemplate();
+            var own = new List<TextBlock>();
+            IsBlank(host, own);
+            return own.Select(t => t.Text?.Trim()).FirstOrDefault(t => !string.IsNullOrEmpty(t));
+        }
+
+        return null;
     }
 
     /// <summary>Longest part of a row name. A query text column would otherwise put the whole statement in the name, and a screen reader reads it again at every focus.</summary>
@@ -626,6 +669,14 @@ public static class AccessibleNames
 
         if (source is null || element is not FrameworkElement fe)
         {
+            return;
+        }
+
+        if (!fe.IsLoaded)
+        {
+            /* #10148: an element dropped before it loads gets no Unloaded to take the watcher off, so it waits for Loaded. */
+            fe.Loaded -= OnHeaderLoaded;
+            fe.Loaded += OnHeaderLoaded;
             return;
         }
 

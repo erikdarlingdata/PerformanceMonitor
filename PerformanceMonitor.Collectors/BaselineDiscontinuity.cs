@@ -11,6 +11,7 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
 using System.Text.Json.Serialization;
+using PerformanceMonitor.Common;
 
 namespace PerformanceMonitor.Collectors;
 
@@ -28,7 +29,7 @@ public sealed record BaselineDiscontinuity(DateTime At, string Reason, string De
 /// <summary>
 /// The wire shape of one entry in a trend payload's <c>discontinuities[]</c> — the same three keys on both SKUs,
 /// spelled once here so <c>get_query_duration_trend</c> on Lite and on Darling cannot name them differently.
-/// <c>at</c> is the store's naive-UTC instant in round-trip form with no zone suffix, exactly as the points'
+/// <c>at</c> is the store's naive-UTC instant printed as UTC with the trailing Z (#11487), exactly as the points'
 /// <c>time</c> beside it prints, so the two read as one frame.
 /// </summary>
 public sealed record BaselineDiscontinuityPayload(
@@ -148,16 +149,27 @@ public static class BaselineDiscontinuities
     /// The marker rows for one server inside a window — every <c>collection_log</c> row whose note carries one
     /// of the three epoch labels. <c>$1</c> server_id, <c>$2</c>/<c>$3</c> the window (naive UTC, both sides
     /// inclusive, like every trend read beside it). Oldest first, then by collector, so <see cref="Compose"/>'s
-    /// walk is deterministic. Built from the label constants by concatenation so a renamed label reds the read
-    /// at compile time rather than leaving it matching a token nothing writes — the
+    /// walk is deterministic. <b>Only four collectors can write a label</b>
+    /// (<see cref="ServerEpoch.ObserveInstance"/> from <c>cpu_utilization</c> and <c>wait_stats</c>,
+    /// <see cref="ServerEpoch.ObserveStatements"/> from <c>pg_statement_stats</c>,
+    /// <see cref="ServerEpoch.ObservePostmaster"/> from <c>pg_wait_stats</c>), so the read names them. On Darling the
+    /// collector filter lets <c>idx_collection_log_watermark</c> and the compressed chunks' <c>server_id, collector_name</c>
+    /// segments narrow the read, instead of every row of the server in the window being read and its note tested
+    /// (#8570). Lite (DuckDB) runs the same text but has no such index, only <c>(server_id, collection_time)</c>: there
+    /// the filter just narrows the rows whose note is compared. A fifth carrier must be added here. The collector
+    /// names are read from each collector's <c>Instance.Name</c> at run time (which is why this is <c>static readonly</c>,
+    /// not <c>const</c>), so a rename stays consistent. The labels are constants joined by concatenation, so a renamed
+    /// label reds the read at compile time rather than leaving it matching a token nothing writes — the
     /// <c>EnumeratedCollectorDriver.AbandonedByNotePredicateSql</c> idiom.
     /// </summary>
-    public const string MarkerRowsSql =
+    public static readonly string MarkerRowsSql =
         "SELECT collection_time, collector_name, error_message\n"
         + "FROM collection_log\n"
         + "WHERE server_id = $1\n"
         + "AND   collection_time >= $2\n"
         + "AND   collection_time <= $3\n"
+        + "AND   collector_name IN ('" + CpuUtilizationCollector.Instance.Name + "', '" + WaitStatsCollector.Instance.Name
+        + "', '" + PgStatementStatsCollector.Instance.Name + "', '" + PgWaitStatsCollector.Instance.Name + "')\n"
         + "AND   error_message IS NOT NULL\n"
         + "AND   (error_message LIKE '%" + ServerEpoch.IdentityChangesMeasurement + "=%'\n"
         + "   OR  error_message LIKE '%" + ServerEpoch.StatementsChangesMeasurement + "=%'\n"
@@ -210,7 +222,7 @@ public static class BaselineDiscontinuities
         _ => "Collection started again",
     };
 
-    /// <summary>The payload projection — <see cref="BaselineDiscontinuityPayload"/> per item, oldest first, the store's frame with no zone suffix.</summary>
+    /// <summary>The payload projection — <see cref="BaselineDiscontinuityPayload"/> per item, oldest first, each <c>at</c> UTC with the trailing Z (#11487).</summary>
     public static IReadOnlyList<BaselineDiscontinuityPayload> ToPayload(IReadOnlyList<BaselineDiscontinuity> items)
     {
         ArgumentNullException.ThrowIfNull(items);
@@ -218,7 +230,7 @@ public static class BaselineDiscontinuities
         for (var i = 0; i < items.Count; i++)
         {
             payload[i] = new BaselineDiscontinuityPayload(
-                DateTime.SpecifyKind(items[i].At, DateTimeKind.Unspecified).ToString("o", CultureInfo.InvariantCulture),
+                McpHelpers.FormatUtcInstant(items[i].At),
                 items[i].Reason,
                 items[i].Detail);
         }
@@ -434,10 +446,4 @@ public static class BaselineDiscontinuities
 
         return new BaselineDiscontinuity(members[0].At, lead.Reason, detail);
     }
-
-    private static string Describe(DateTime? value)
-        => value.HasValue ? value.Value.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture) : "unknown";
-
-    private static string Describe(string? value)
-        => string.IsNullOrEmpty(value) ? "unknown" : value;
 }

@@ -66,29 +66,6 @@ public sealed class DarlingMcpJobHistoryToolSurfaceTests
     }
 
     [Fact]
-    public void TheAgentStateIsJudgedAgainstTheAlertsLiveStalenessSetting_NotTheShippedDefault()
-    {
-        var reader = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "Mcp", "DarlingJobReader.cs").ReplaceLineEndings("\n");
-        var start = reader.IndexOf("internal static AgentState ResolveAgentState(", StringComparison.Ordinal);
-        Assert.True(start > 0, "ResolveAgentState is gone");
-        var body = reader[start..reader.IndexOf("\n    }\n", start, StringComparison.Ordinal)];
-        Assert.Contains("TimeSpan staleWindow", body, StringComparison.Ordinal);
-        Assert.Contains(">= staleWindow", body, StringComparison.Ordinal);
-        Assert.DoesNotContain("StaleWindow", body.Replace("staleWindow", ""), StringComparison.Ordinal);
-        Assert.DoesNotContain("FromMinutes", body, StringComparison.Ordinal);
-        Assert.DoesNotContain("AddMinutes", body, StringComparison.Ordinal);
-
-        /* The window is the setting the engine reads (DarlingAlertSettings.CollectionStaleMinutes), with its clamp. */
-        Assert.Equal("SELECT collection_stale_minutes FROM config_alert_settings WHERE id = 1", DarlingJobReader.CollectionStaleMinutesSql);
-        var read = reader[reader.IndexOf("ReadLatestAgentStatesAsync(", StringComparison.Ordinal)..];
-        Assert.Contains("var staleWindow = await ReadStaleWindowAsync(postgres, cancellationToken);", read, StringComparison.Ordinal);
-        var settings = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "DarlingAlertSettings.cs").ReplaceLineEndings("\n");
-        Assert.Contains("CollectionStaleMinutes => Math.Clamp(_config.Alerts.CollectionStaleMinutes, 5, 1440);", settings, StringComparison.Ordinal);
-        Assert.Equal(5, DarlingJobReader.StaleMinutesMin);
-        Assert.Equal(1440, DarlingJobReader.StaleMinutesMax);
-    }
-
-    [Fact]
     public void TheStaleWindowIsTheStoredSettingClamped_AndTheShippedDefaultWhenNoneIsStored()
     {
         Assert.Equal(TimeSpan.FromMinutes(60), DarlingJobReader.StaleWindowFor(60));

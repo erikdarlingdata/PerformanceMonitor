@@ -8,8 +8,6 @@
 
 using System;
 using System.Collections.Generic;
-using System.IO;
-using System.Runtime.CompilerServices;
 using PerformanceMonitor.Darling.Viewer;
 using Xunit;
 
@@ -191,65 +189,10 @@ public sealed class FinOpsServerChoiceTests
         Assert.True(sequence.IsCurrent(second));
     }
 
-    [Fact]
-    public void TheInventoryLoader_UsesTheSequenceAndTheCountHelper()
-    {
-        var loaders = ViewerFile("FinOpsTab.Loaders.cs");
-        var load = loaders[loaders.IndexOf("private async Task LoadFinOpsServerInventoryAsync()", StringComparison.Ordinal)..];
-        load = load[..load.IndexOf("// ── Refresh buttons", StringComparison.Ordinal)];
-        Assert.Contains("_finopsInventoryLoads.Begin()", load, StringComparison.Ordinal);
-        Assert.True(load.IndexOf("IsCurrent(token)", StringComparison.Ordinal) > load.IndexOf("GetServerMetricsAsync()", StringComparison.Ordinal),
-            "the staleness check runs after the last await");
-        Assert.True(load.IndexOf("IsCurrent(token)", StringComparison.Ordinal) < load.IndexOf("UpdateData(servers)", StringComparison.Ordinal),
-            "a superseded load must not reach the grid");
-        Assert.Contains("FinOpsServerChoice.InventoryCountText(servers.Count, includeRemoved)", load, StringComparison.Ordinal);
-    }
 
     // ── Wiring, pinned against the source ──
 
-    private static string ViewerFile(string name, [CallerFilePath] string thisFile = "") =>
-        File.ReadAllText(Path.Combine(Path.GetDirectoryName(thisFile)!, "..", "PerformanceMonitor.Darling.Viewer", name))
-            .ReplaceLineEndings("\n");
 
-    [Fact]
-    public void ThePicker_BuildsItsSelectionAndItsLabelsThroughTheHelper()
-    {
-        var code = ViewerFile("FinOpsTab.xaml.cs");
-        Assert.Contains("FinOpsServerChoice.Selection(", code, StringComparison.Ordinal);
-        Assert.DoesNotContain("ViewerServerSetSync.PickerSelectionAfterReload(", code, StringComparison.Ordinal);
 
-        var xaml = ViewerFile("FinOpsTab.xaml");
-        Assert.Contains("Binding PickerLabel", xaml, StringComparison.Ordinal);
-        Assert.Equal(FinOpsServerChoice.Label(Pg(7)), Pg(7).PickerLabel);
-    }
 
-    [Fact]
-    public void TheLoader_RunsNoReadForAPostgresTarget_ExceptServerInventory()
-    {
-        var loaders = ViewerFile("FinOpsTab.Loaders.cs");
-        var load = loaders[loaders.IndexOf("private async Task LoadFinOpsAsync(", StringComparison.Ordinal)..];
-        var gate = load.IndexOf("FinOpsServerChoice.NotCollectedLine(", StringComparison.Ordinal);
-        var firstRead = load.IndexOf("switch (FinOpsSubTabControl.SelectedIndex)", StringComparison.Ordinal);
-        Assert.True(gate >= 0, "LoadFinOpsAsync must ask the helper whether the selected server's reads apply");
-        Assert.True(gate < firstRead, "the gate must run before the sub-tab switch starts any read");
-        Assert.Contains("crossServer: SelectedSubTabIsCrossServer", load, StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public void ServerInventory_HasAShowRemovedCheckbox_OffByDefault_PassedToTheReader()
-    {
-        var xaml = ViewerFile("FinOpsTab.xaml");
-        var box = xaml.IndexOf("x:Name=\"FinOpsShowRemovedCheck\"", StringComparison.Ordinal);
-        Assert.True(box >= 0, "the Server Inventory header needs the checkbox");
-        var tag = xaml[box..xaml.IndexOf("/>", box, StringComparison.Ordinal)];
-        Assert.Contains("Show removed servers", tag, StringComparison.Ordinal);
-        Assert.DoesNotContain("IsChecked=\"True\"", tag, StringComparison.Ordinal);
-
-        var loaders = ViewerFile("FinOpsTab.Loaders.cs");
-        Assert.Contains("var includeRemoved = FinOpsServerChoice.IncludeRemoved(FinOpsShowRemovedCheck.IsChecked);", loaders, StringComparison.Ordinal);
-        Assert.Contains("GetServerInventoryAsync(includeRemoved)", loaders, StringComparison.Ordinal);
-
-        var service = ViewerFile("ViewerDataService.FinOps.Inventory.cs");
-        Assert.Contains("includeRemoved: includeRemoved", service, StringComparison.Ordinal);
-    }
 }

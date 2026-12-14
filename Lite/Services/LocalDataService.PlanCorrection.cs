@@ -33,15 +33,20 @@ public partial class LocalDataService
     /// recommendation on every cycle: a handful of recommendations on a five-minute cadence fills 200 rows in
     /// roughly sixteen hours, so a week-long request was answered from its newest sixteen and nothing said
     /// so. The MCP tool passes <c>limit + 1</c> and publishes the page's reach; the grids pass nothing.</para>
+    ///
+    /// <para><paramref name="queryId"/> (#10845) narrows the rows to that Query Store query id before the cap; null, the default, keeps
+    /// every query.</para>
     /// </summary>
-    public async Task<List<PlanCorrectionRow>> GetPlanCorrectionsAsync(int serverId, int hoursBack = 24, DateTime? fromDate = null, DateTime? toDate = null, IReadOnlyList<string>? databaseNames = null, DateTime? asOfUtc = null, int limit = PlanCorrectionGridCap)
+    public async Task<List<PlanCorrectionRow>> GetPlanCorrectionsAsync(int serverId, int hoursBack = 24, DateTime? fromDate = null, DateTime? toDate = null, IReadOnlyList<string>? databaseNames = null, DateTime? asOfUtc = null, int limit = PlanCorrectionGridCap, long? queryId = null)
     {
         using var connection = await OpenConnectionAsync();
         using var command = connection.CreateCommand();
 
         var (startTime, endTime) = GetTimeRange(hoursBack, fromDate, toDate, asOfUtc);
-        /* $4 is the row cap, so the optional database list starts at $5. */
-        var dbClause = BuildDbInClause(databaseNames, "database_name", 5, out var dbValues);
+        /* $4 is the row cap. The query id, when given, is $5, and the optional database list follows it. */
+        var queryIdClause = queryId.HasValue ? @"
+AND   query_id = $5" : "";
+        var dbClause = BuildDbInClause(databaseNames, "database_name", queryId.HasValue ? 6 : 5, out var dbValues);
 
         command.CommandText = @"
 SELECT
@@ -74,9 +79,9 @@ SELECT
     implementation_script
 FROM v_plan_correction
 WHERE server_id = $1
-AND   collection_time >= $2
+AND   collection_time > $2
 AND   collection_time <= $3
-AND   recommendation_name IS NOT NULL" + dbClause + @"
+AND   recommendation_name IS NOT NULL" + queryIdClause + dbClause + @"
 ORDER BY collection_time DESC, score DESC, recommendation_name
 LIMIT $4";
 
@@ -84,6 +89,8 @@ LIMIT $4";
         command.Parameters.Add(new DuckDBParameter { Value = startTime });
         command.Parameters.Add(new DuckDBParameter { Value = endTime });
         command.Parameters.Add(new DuckDBParameter { Value = limit });
+        if (queryId is { } id)
+            command.Parameters.Add(new DuckDBParameter { Value = id });
         foreach (var db in dbValues)
             command.Parameters.Add(new DuckDBParameter { Value = db });
 
@@ -136,15 +143,19 @@ LIMIT $4";
     /// NOT_SUPPORTED / AUTO_CONFIGURED) when it was not — that is the whole diagnostic value of the grid, so
     /// null-reason rows are kept.
     /// </summary>
-    public async Task<List<AutomaticTuningRow>> GetLatestAutomaticTuningAsync(int serverId, IReadOnlyList<string>? databaseNames = null)
+    public async Task<List<AutomaticTuningRow>> GetLatestAutomaticTuningAsync(int serverId, IReadOnlyList<string>? databaseNames = null, DateTime? asOfUtc = null)
     {
         using var connection = await OpenConnectionAsync();
         using var command = connection.CreateCommand();
-        /* #7216: the newest-snapshot lookup has no time bound, so through the v_ view it read every archived row of plan_correction.
-           The hot table holds the newest snapshot of any server still being collected; the view is read only for a server with no
-           hot row (collection stopped and archival moved every row out), which still shows the last values it had. */
-        var planCorrectionRelation = await HotTableHasServerAsync(connection, "plan_correction", serverId) ? "plan_correction" : "v_plan_correction";
-        var dbClause = BuildDbInClause(databaseNames, "database_name", 2, out var dbValues);
+        /* #7216: the newest-snapshot lookup has no lower time bound, so through the v_ view it reads every archived row of
+           plan_correction. The hot table holds the newest snapshot of any server still being collected; the view is read only when
+           the hot table has no row to answer with: a server with no hot row at all (collection stopped and archival moved every row
+           out), which still shows the last values it had, or an asOfUtc older than every hot row, whose snapshot is in the archive. */
+        var planCorrectionRelation = await HotTableHasServerAsync(connection, "plan_correction", serverId, asOfUtc) ? "plan_correction" : "v_plan_correction";
+        /* asOfUtc, when given, is $2 and bounds the newest-capture anchor, so a read as of a past instant never shows a capture
+           taken after it; the optional database list follows it. */
+        var asOfClause = asOfUtc.HasValue ? " AND collection_time <= $2" : "";
+        var dbClause = BuildDbInClause(databaseNames, "database_name", asOfUtc.HasValue ? 3 : 2, out var dbValues);
         command.CommandText = $@"
 SELECT * FROM (
 SELECT DISTINCT
@@ -157,7 +168,7 @@ SELECT DISTINCT
     collection_time
 FROM {planCorrectionRelation}
 WHERE server_id = $1
-AND   collection_time = (SELECT MAX(collection_time) FROM {planCorrectionRelation} WHERE server_id = $1)" + dbClause + @"
+AND   collection_time = (SELECT MAX(collection_time) FROM {planCorrectionRelation} WHERE server_id = $1{asOfClause})" + dbClause + @"
 ) AS d
 /* #7699 item 2: tempdb is on the collector's list but sys.database_automatic_tuning_options has no row for it, so it
    came back as a name over empty states. A row with no state at all is left out. */
@@ -168,6 +179,8 @@ OR    d.drop_index_actual_state IS NOT NULL
 ORDER BY lower(database_name), database_name";
 
         command.Parameters.Add(new DuckDBParameter { Value = serverId });
+        if (asOfUtc is { } asOf)
+            command.Parameters.Add(new DuckDBParameter { Value = asOf });
         foreach (var db in dbValues)
             command.Parameters.Add(new DuckDBParameter { Value = db });
 

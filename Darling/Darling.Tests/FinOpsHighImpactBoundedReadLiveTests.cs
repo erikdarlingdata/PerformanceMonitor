@@ -9,7 +9,6 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
-using System.Reflection;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
@@ -29,6 +28,12 @@ namespace Darling.Tests;
 /// rows rather than over every raw row in the window. The scored result is the one scoring every hash gives.
 /// #8117: the text and plan lookup that follows picks each kept hash's busiest row on the base table and resolves the
 /// payload dimension once per pick, rather than joining every row of the hash to the dimension before the pick.
+///
+/// <para>The reader's clock is pinned (#10132). The sample lookup reads the newest 24 hours before the reader's own clock
+/// (<see cref="DarlingFinOpsHighImpactReader.SpanStart"/>), and the facts here expect each hash's busiest row of the whole window. The
+/// seed sits at <see cref="LiveClock.AnchoredEnd"/>, so a reader that follows the real clock loses the seeded rows from its span one
+/// after another from 22:00 UTC on and picks a different row than the busiest. The facts read at <see cref="ReaderNow"/>, a fixed
+/// instant after the seed, which puts every seeded row in the span at any hour. The statement fact reads the raw statement at the same instant (#11322).</para>
 /// </summary>
 public sealed class FinOpsHighImpactBoundedReadLiveTests
 {
@@ -46,9 +51,19 @@ public sealed class FinOpsHighImpactBoundedReadLiveTests
     /* #5608: the seed ends at LiveClock.AnchoredEnd(), so its chunk layout (and so every plan read) is the same at any hour. */
     private static DateTime At => LiveClock.AnchoredEnd();
 
-    /* The window starts an hour before the first seeded row, and the hours the product reader looks back reach it from the real clock. */
+    /* The window starts an hour before the first seeded row. */
     private static DateTime Cutoff => At.AddHours(-1);
-    private static int HoursBack => (int)Math.Ceiling((DateTime.UtcNow - Cutoff).TotalHours);
+
+    /* The reader's clock: an hour after the seed's first rows, past its last. The sample span is the 24 hours before it, which starts before
+       the window does, so the span is the whole window and every seeded row is inside it at any real hour. */
+    private static DateTime ReaderNow => At.AddHours(1);
+
+    /// <summary>The shipped read over the window that starts at <see cref="Cutoff"/>, over the route the product resolves for it, with the reader's clock at <see cref="ReaderNow"/>.</summary>
+    private static async Task<List<HighImpactQuery>> ReadHighImpactAsync(NpgsqlDataSource dataSource, int topN, CancellationToken ct)
+    {
+        var route = await FinOpsIoHourlyRoute.ResolveAsync(dataSource, ServerId, Cutoff, ct);
+        return await DarlingFinOpsHighImpactReader.ReadWithRouteAsync(dataSource, ServerId, Cutoff, ReaderNow, route, 60, ct, topN);
+    }
 
     /// <summary>
     /// The window's per-hash aggregate as the seed wrote it, before any scoring: the rows the scorer saw when the
@@ -179,7 +194,7 @@ public sealed class FinOpsHighImpactBoundedReadLiveTests
         Assert.DoesNotContain(expected, r => r.QueryHash == Hash(5));
 
         await using var dataSource = NpgsqlDataSource.Create(scratch.ConnectionString);
-        var actual = await DarlingFinOpsHighImpactReader.ReadAsync(dataSource, ServerId, HoursBack, 60, ct, TopN);
+        var actual = await ReadHighImpactAsync(dataSource, TopN, ct);
 
         Assert.Equal(expected.Select(r => r.QueryHash).ToList(), actual.Select(r => r.QueryHash).ToList());
         for (var i = 0; i < expected.Count; i++)
@@ -207,9 +222,9 @@ public sealed class FinOpsHighImpactBoundedReadLiveTests
 
     /// <summary>
     /// The statement ships the scorer at most six times its keep count, however many hashes the window holds, and what
-    /// it ships scores to the same result as every hash would. The candidate read is a public static method on the
-    /// reader, <c>ReadCandidatesAsync(NpgsqlDataSource, int serverId, DateTime cutoffUtc, int topN, int commandTimeoutSeconds, CancellationToken)</c>,
-    /// reached by name so the fact states what is missing when it is.
+    /// it ships scores to the same result as every hash would. The candidate read is the raw statement (a null route) at
+    /// <see cref="ReaderNow"/> (#11322): the statement ranks memory on the rows of the newest 24 hours before the reader's clock
+    /// (#11262), so a read at the real clock puts the seed outside that span from 22:00 UTC on and ranks every hash's memory as 0.
     /// </summary>
     [Fact]
     public async Task Statement_ShipsAtMostSixTimesTopN_AndTheyScoreTheSame()
@@ -219,13 +234,9 @@ public sealed class FinOpsHighImpactBoundedReadLiveTests
         var ct = TestContext.Current.CancellationToken;
         await using var scratch = await SeedAsync(cs!, ct);
 
-        var method = typeof(DarlingFinOpsHighImpactReader).GetMethod("ReadCandidatesAsync", BindingFlags.Public | BindingFlags.Static);
-        Assert.True(method is not null,
-            "DarlingFinOpsHighImpactReader.ReadCandidatesAsync is missing: the aggregate statement has no per-measure cap, so every query_hash in the window is shipped to the scorer.");
-
         await using var dataSource = NpgsqlDataSource.Create(scratch.ConnectionString);
         var cutoff = Cutoff;
-        var candidates = await (Task<List<HighImpactQuery>>)method!.Invoke(null, [dataSource, ServerId, cutoff, TopN, 60, ct])!;
+        var candidates = await DarlingFinOpsHighImpactReader.ReadRoutedCandidatesAsync(dataSource, ServerId, cutoff, TopN, 60, route: null, ReaderNow, ct);
 
         Assert.True(candidates.Count <= 6 * TopN, $"{candidates.Count} candidates shipped for topN {TopN}; at most {6 * TopN} can be kept");
         Assert.True(candidates.Count < HashCount, $"{candidates.Count} candidates shipped from a window of {HashCount + 2} hashes");
@@ -375,7 +386,7 @@ public sealed class FinOpsHighImpactBoundedReadLiveTests
         await using var scratch = await SeedPayloadShapesAsync(cs!, ct);
 
         await using var dataSource = NpgsqlDataSource.Create(scratch.ConnectionString);
-        var actual = await DarlingFinOpsHighImpactReader.ReadAsync(dataSource, ServerId, HoursBack, 60, ct, topN: 1);
+        var actual = await ReadHighImpactAsync(dataSource, 1, ct);
         var byHash = actual.ToDictionary(r => r.QueryHash, StringComparer.Ordinal);
         Assert.Equal(new[] { DimensionHash, InlineHash, SplitHash, PlanlessHash }.OrderBy(h => h, StringComparer.Ordinal), byHash.Keys.OrderBy(h => h, StringComparer.Ordinal));
 
@@ -429,7 +440,9 @@ public sealed class FinOpsHighImpactBoundedReadLiveTests
         Assert.Contains(PayloadDimensions.QueryTextDimTable, relations);
         Assert.Contains(PayloadDimensions.QueryPlanDimTable, relations);
 
-        var picks = nodes.Where(n => n.GetProperty("Node Type").GetString() == "Limit").ToList();
+        /* The routed plan read (#11516) carries a Limit of its own, over the plan content; the picks are the Limits over the base table. */
+        var picks = nodes.Where(n => n.GetProperty("Node Type").GetString() == "Limit"
+            && Flatten(n).Any(x => x.TryGetProperty("Relation Name", out var r) && r.GetString() == QueryStatsCollector.Instance.TargetTable)).ToList();
         Assert.NotEmpty(picks);
         foreach (var pick in picks)
         {
@@ -443,18 +456,59 @@ public sealed class FinOpsHighImpactBoundedReadLiveTests
         }
     }
 
+    /// <summary>
+    /// Rows of one hash from one collection (several plans or databases) share the collection time. When they also share
+    /// the execution count, the text is the one of the newest plan creation; with that equal too, the first by text. The
+    /// same pick on every read, and the same one Lite makes.
+    /// </summary>
+    [Fact]
+    public async Task ReadAsync_PicksTheSameTextForRowsTiedOnCountAndCollection()
+    {
+        var cs = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(cs), "Set DARLING_TEST_PG to run the live high-impact lookup test.");
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(cs!, ct);
+        using (var connection = new NpgsqlConnection(scratch.ConnectionString))
+        {
+            await connection.OpenAsync(ct);
+            await PgMigrations.MigrateAsync(connection, ct);
+            await DarlingMcpTestData.RegisterServerAsync(connection, ServerId, ServerName, ct);
+            var at = DarlingMcpTestData.Naive(At);
+
+            /* The newer plan creation wins although its text sorts last. */
+            await PlantPayload(connection, ct, at, "0xTIECREATE", exec: 8, cpuUs: 900_000L, reads: 10L, writes: 0L,
+                inlineText: "a older plan", creationTime: at.AddDays(-2));
+            await PlantPayload(connection, ct, at, "0xTIECREATE", exec: 8, cpuUs: 900_000L, reads: 10L, writes: 0L,
+                inlineText: "z newer plan", creationTime: at.AddDays(-1));
+
+            /* Same creation too: the text breaks it, whatever order the rows were written in. */
+            foreach (var text in new[] { "b second", "a first", "c third" })
+            {
+                await PlantPayload(connection, ct, at, "0xTIETEXT", exec: 8, cpuUs: 1_000L, reads: 5_000_000L, writes: 0L,
+                    inlineText: text, creationTime: at.AddDays(-1));
+            }
+        }
+
+        await using var dataSource = NpgsqlDataSource.Create(scratch.ConnectionString);
+        var actual = await ReadHighImpactAsync(dataSource, 1, ct);
+        var byHash = actual.ToDictionary(r => r.QueryHash, StringComparer.Ordinal);
+        Assert.Equal("z newer plan", byHash["0xTIECREATE"].FullQueryText);
+        Assert.Equal("a first", byHash["0xTIETEXT"].FullQueryText);
+    }
+
     private static async Task PlantPayload(NpgsqlConnection c, CancellationToken ct, DateTime at, string hash,
         long exec, long cpuUs, long reads, long writes,
-        byte[]? textDigest = null, byte[]? planDigest = null, string? inlineText = null, string? inlinePlan = null)
+        byte[]? textDigest = null, byte[]? planDigest = null, string? inlineText = null, string? inlinePlan = null,
+        DateTime? creationTime = null)
     {
         await DarlingMcpTestData.ExecAsync(c, ct,
             @"INSERT INTO query_stats (collection_id, collection_time, server_id, server_name, database_name,
                 query_hash, delta_execution_count, delta_worker_time, delta_elapsed_time, delta_logical_reads,
                 delta_logical_writes, max_grant_kb, sample_interval_seconds, last_execution_time,
-                query_text, query_text_digest, query_plan_xml, query_plan_digest)
-              VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18)",
+                query_text, query_text_digest, query_plan_xml, query_plan_digest, creation_time)
+              VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19)",
             CollectionIdGenerator.Next(), at, ServerId, ServerName, "Db0", hash, exec, cpuUs, cpuUs * 2, reads, writes, 1_024L, 60, at,
-            inlineText, textDigest, inlinePlan, planDigest);
+            inlineText, textDigest, inlinePlan, planDigest, creationTime);
     }
 
     private static IEnumerable<JsonElement> Flatten(JsonElement node)

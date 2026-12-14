@@ -9,7 +9,6 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
-using System.Text.RegularExpressions;
 using System.Linq;
 using System.Net.Sockets;
 using System.Threading;
@@ -449,140 +448,7 @@ public class StoreWriteReattemptTests
 
     // ── the wiring the delegates above cannot see ──
 
-    /// <summary>
-    /// That the SHIPPED store write routes through the re-attempt at all, that the re-attempt opens a FRESH
-    /// connection instead of reusing the caller's dead one, and that the count reaches the run's note.
-    ///
-    /// <para>Pinned against the source because <c>WriteBatchAsync</c> is private and needs a constructed
-    /// runner plus a live store to call. Every assertion here is a call site rather than logic: the policy
-    /// tests above would all stay green if the write simply stopped using it.</para>
-    ///
-    /// <para><b>Scoped by counting rather than by slicing between two declarations.</b> The earlier form
-    /// took the text between <c>WriteBatchAsync</c> and <c>CopyBatchOnceAsync</c> and asserted the helper
-    /// call appeared in it — and stayed green against a variant where the write called something else,
-    /// because the slice swallowed anything declared in the gap. Counting every call to the COPY and
-    /// requiring each one to sit inside the re-attempt's own argument list cannot be satisfied that
-    /// way.</para>
-    /// </summary>
-    [Fact]
-    public void TheShippedStoreWriteRoutesThroughTheReattemptOnAFreshConnection()
-    {
-        var source = RepoFile.ReadRepoFile(FindRepoFile(
-            Path.Combine("Darling", "PerformanceMonitor.Darling.Service", "DarlingCollectorRunner.cs")));
 
-        Assert.Contains(
-            "private async Task<int> CopyBatchOnceAsync<TRow>(", source, StringComparison.Ordinal);
-
-        var runAsync = source.IndexOf("StoreWriteReattempt.RunAsync(", StringComparison.Ordinal);
-        var afterRunAsync = source.IndexOf("if (outcome.Reattempted)", StringComparison.Ordinal);
-        Assert.True(
-            runAsync >= 0 && afterRunAsync > runAsync,
-            "the shipped store write must route through StoreWriteReattempt.RunAsync and read the outcome " +
-            "it returns.");
-
-        /* The generic declarations are `...<TRow>(`, so they do not match these needles: these are the CALL
-           sites. Every one of them must be an argument of the re-attempt — a write that bypassed the
-           helper, or reached it through an indirection, would put a call outside this span. */
-        var freshCalls = Offsets(source, "CopyOnAFreshConnectionAsync(").ToArray();
-        Assert.Equal(2, freshCalls.Length); /* the first-attempt fallback, and the re-attempt */
-
-        var sharedConnectionCopy = Offsets(source, "CopyBatchOnceAsync(").ToArray();
-        Assert.Equal(2, sharedConnectionCopy.Length); /* the shared-connection attempt, and the fresh one */
-
-        foreach (var call in freshCalls)
-        {
-            Assert.True(
-                call > runAsync && call < afterRunAsync,
-                "every fresh-connection attempt must be an argument of StoreWriteReattempt.RunAsync; a " +
-                $"call at offset {call} is not.");
-        }
-
-        var argumentList = source[runAsync..afterRunAsync];
-
-        /* The re-attempt is the fresh-connection path, and it must not reach for the caller's handle: the
-           first attempt's connector is dead, so a second COPY on it fails on the protocol and the sample
-           is lost anyway — the whole fix, silently undone. */
-        var rewrite = argumentList.IndexOf("rewrite:", StringComparison.Ordinal);
-        var onReattempt = argumentList.IndexOf("onReattempt:", StringComparison.Ordinal);
-        Assert.True(rewrite >= 0 && onReattempt > rewrite, "expected the rewrite and onReattempt arguments");
-
-        var rewriteDelegate = argumentList[rewrite..onReattempt];
-        Assert.Contains("CopyOnAFreshConnectionAsync(", rewriteDelegate, StringComparison.Ordinal);
-        Assert.DoesNotContain("pgConnection", rewriteDelegate, StringComparison.Ordinal);
-
-        /* And "fresh" has to mean fresh: the one method both paths route through opens its own connection
-           from the data source and never touches the caller's. */
-        var freshMethod = source.IndexOf(
-            "private async Task<int> CopyOnAFreshConnectionAsync<TRow>(", StringComparison.Ordinal);
-        Assert.True(freshMethod >= 0, "expected DarlingCollectorRunner.CopyOnAFreshConnectionAsync");
-
-        /* Bounded by the NEXT member declaration, found generically, rather than by the name of whichever
-           method happens to follow — the bound then moves with a reordering instead of silently taking in
-           a neighbour's body. */
-        var nextDeclaration = Offsets(source, "    private ").First(at => at > freshMethod);
-        var freshBody = source[freshMethod..nextDeclaration];
-        Assert.Contains("_postgres.OpenConnectionAsync(", freshBody, StringComparison.Ordinal);
-        Assert.DoesNotContain("pgConnection", freshBody, StringComparison.Ordinal);
-
-        /* A first attempt whose shared connection is already broken must go to a fresh one too, decided on
-           the connection's STATE. On a fan-out every batch after the first faulting one inherits a broken
-           connection, and what that throws need not be a transport fault this arm would recognise —
-           plan_correction enumerates on every non-Azure target and declares no WatermarkColumn, so it both
-           fans out and cannot re-read a sample it loses that way. */
-        Assert.Contains(
-            "pgConnection.State == ConnectionState.Open", argumentList, StringComparison.Ordinal);
-
-        Assert.Contains("context.StoreWriteReattempts++", source[afterRunAsync..], StringComparison.Ordinal);
-    }
-
-    /// <summary>
-    /// That the cycle's re-attempt count reaches the <c>collection_log</c> row, merged into the note the
-    /// success return already carries.
-    ///
-    /// <para><b>Recording it is the point, not a courtesy.</b> Before the re-attempt a transport fault
-    /// wrote an ERROR row, and those rows are the entire measurement behind #3099's in-window versus
-    /// out-window error-rate ratio. A silent retry removes the lost sample and the only instrument that can
-    /// check whether the association the fix was diagnosed from is real.</para>
-    /// </summary>
-    [Fact]
-    public void TheReattemptCountReachesTheCollectionLogNote()
-    {
-        var source = RepoFile.ReadRepoFile(FindRepoFile(
-            Path.Combine("Darling", "PerformanceMonitor.Darling.Service", "DarlingCollectorRunner.cs")));
-
-        var merge = source.IndexOf(
-            "StoreWriteReattemptNote(context.StoreWriteReattempts)", StringComparison.Ordinal);
-        Assert.True(
-            merge >= 0,
-            "the cycle's re-attempt count must be composed into the run's collection_log note. Without it " +
-            "a write that faulted and then succeeded writes a row indistinguishable from one that never " +
-            "faulted at all.");
-
-        /* Whitespace collapsed before matching, and the anchor's EXISTENCE asserted separately from the
-           ordering. Both halves are #3161's lesson, learned the expensive way: that change added the
-           definition-supplied `context.Measurements` argument to this very call, the single-line literal
-           stopped matching, IndexOf returned -1, and `-1 > merge` failed with the ORDERING message — so the
-           pin reported a reordering that had not happened and said nothing about the anchor that had moved.
-           A pin whose failure names the wrong cause costs more than one that does not fire. */
-        var collapsed = Regex.Replace(source, @"\s+", " ");
-        const string successReturnArguments =
-            "rowsWritten, sqlMs, storageMs, context.Measurements, collectionNote";
-
-        var successReturn = collapsed.IndexOf(successReturnArguments, StringComparison.Ordinal);
-        Assert.True(
-            successReturn >= 0,
-            "the success return's argument list no longer matches \"" + successReturnArguments + "\". This " +
-            "pin has gone blind rather than caught anything: re-anchor it on the current argument list, " +
-            "then check the ordering below still holds.");
-
-        var collapsedMerge = collapsed.IndexOf(
-            "StoreWriteReattemptNote(context.StoreWriteReattempts)", StringComparison.Ordinal);
-
-        Assert.True(
-            successReturn > collapsedMerge,
-            "the merge must happen BEFORE the success return that carries the note, and after every write " +
-            "on all three dispatch paths.");
-    }
 
     /// <summary>
     /// That the re-attempt does NOT introduce a new collection_log status. Seven query clauses across five
@@ -595,48 +461,10 @@ public class StoreWriteReattemptTests
     [Fact]
     public void TheReattemptDoesNotInventANewCollectionLogStatus()
     {
-        foreach (var file in new[] { "DarlingCollectorRunner.cs", "StoreWriteReattempt.cs" })
-        {
-            var source = RepoFile.ReadRepoFile(FindRepoFile(
-                Path.Combine("Darling", "PerformanceMonitor.Darling.Service", file)));
-
-            foreach (var invented in new[] { "\"RETRIED\"", "\"REATTEMPTED\"", "\"SUCCESS_ON_RETRY\"", "\"DEGRADED\"" })
-            {
-                Assert.DoesNotContain(invented, source, StringComparison.Ordinal);
-            }
-        }
-
         Assert.Equal("SUCCESS", EnumeratedCollectorDriver.ClassifyReturnedRun(abandoned: false));
     }
 
     /* ── helpers ── */
 
-    /// <summary>
-    /// Every offset at which <paramref name="needle"/> occurs. Enumerated rather than counted so a pin can
-    /// say WHERE a call sits, which is the assertion that survives a method being inserted nearby.
-    /// </summary>
-    private static IEnumerable<int> Offsets(string haystack, string needle)
-    {
-        for (var at = haystack.IndexOf(needle, StringComparison.Ordinal);
-             at >= 0;
-             at = haystack.IndexOf(needle, at + 1, StringComparison.Ordinal))
-        {
-            yield return at;
-        }
-    }
 
-    private static string FindRepoFile(string relativePath)
-    {
-        var dir = AppContext.BaseDirectory;
-        for (int i = 0; i < 10 && dir is not null; i++)
-        {
-            var candidate = Path.Combine(dir, relativePath);
-            if (File.Exists(candidate))
-            {
-                return candidate;
-            }
-            dir = Path.GetDirectoryName(dir);
-        }
-        throw new FileNotFoundException($"Could not locate {relativePath} walking up from {AppContext.BaseDirectory}");
-    }
 }

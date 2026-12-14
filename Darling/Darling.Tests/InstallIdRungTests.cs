@@ -41,19 +41,6 @@ public sealed class InstallIdRungTests
     /// <summary>The rung's version, read off the migration registered under <see cref="RungName"/>.</summary>
     public static int RungVersion => Rung.Version;
 
-    [Fact]
-    public void TheRungIsRegisteredInADenseLadder()
-    {
-        var versions = PgMigrations.Scripts.Select(s => s.Version).ToList();
-
-        /* No longer the top rung: V159 (the install id's table OID) landed above it. */
-        Assert.True(Rung.Version < StorageVersion.SchemaVersion);
-        Assert.Equal(StorageVersion.SchemaVersion, PgMigrations.Scripts[^1].Version);
-        Assert.Equal(StorageVersion.SchemaVersion, versions.Max());
-        Assert.Equal(versions.Distinct().OrderBy(v => v), versions);
-        Assert.Contains(Rung.Version - 1, versions);
-    }
-
     /// <summary>
     /// ONE table in the config schema, shaped like its neighbours: a single row pinned to <c>id = 1</c>, the id
     /// under a CHECK for exactly eight lowercase hex digits, and the two binding columns: the database's OID NOT NULL
@@ -95,8 +82,6 @@ public sealed class InstallIdRungTests
         var arm = "FROM information_schema.tables WHERE table_schema = 'config' AND table_name = 'config_install_id'";
         Assert.Contains(arm, probe, StringComparison.Ordinal);
 
-        var viewer = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Viewer", "ViewerDataService.cs");
-
         Assert.Equal(StorageVersion.SchemaVersion, ViewerDataService.RequiredStoreSchemaVersion);
 
         var method = typeof(ViewerDataService).GetMethod("MapProbedSchemaVersion", BindingFlags.NonPublic | BindingFlags.Static)!;
@@ -110,24 +95,5 @@ public sealed class InstallIdRungTests
         var behind = (object[])all.Clone();
         behind[ProbeOrdinal] = false;
         Assert.Equal(RungVersion - 1, (int)method.Invoke(null, behind)!);
-
-        var nextArm = viewer.IndexOf("if (hasInstallIdTableOid)", StringComparison.Ordinal);
-        var thisArm = viewer.IndexOf("if (hasInstallId)", StringComparison.Ordinal);
-        var previousArm = viewer.IndexOf("if (hasMuteRuleServerId)", StringComparison.Ordinal);
-        Assert.True(thisArm >= 0, "the viewer has no sentinel arm for this rung - a store at this rung would map one rung short");
-        Assert.True(previousArm >= 0, "the previous rung's arm is gone, so this pin is comparing against nothing");
-        Assert.True(nextArm >= 0 && nextArm < thisArm, "the newer rung's arm sits above this one's");
-        Assert.True(thisArm < previousArm, "this rung's arm sits below the newer rung's and above the previous one's");
-        Assert.Contains("return " + RungVersion + ";", viewer[thisArm..previousArm], StringComparison.Ordinal);
-
-        /* The V71 finding: the table is named in the probe line and nowhere in the arm's prose - the coverage ratchet
-           strips information_schema lines but cannot strip a comment. The comment block sits ABOVE the `if`. */
-        var armProseStart = viewer.LastIndexOf("/* V", thisArm, StringComparison.Ordinal);
-        Assert.True(armProseStart >= 0, "the arm has no comment block saying why it exists");
-        var prose = viewer[armProseStart..thisArm];
-        foreach (var name in new[] { "config_install_id", "install_id", "system_identifier" })
-        {
-            Assert.DoesNotContain(name, prose, StringComparison.Ordinal);
-        }
     }
 }

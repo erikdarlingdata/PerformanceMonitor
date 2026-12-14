@@ -11,7 +11,6 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
 using System.Linq;
-using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
 using Amazon.RDS;
@@ -391,20 +390,6 @@ public sealed class RdsResumePersistenceTests
         Assert.Contains(PgServerLogTail.LogResumeLostNote, selfHosted, StringComparison.Ordinal);
     }
 
-    /// <summary>Each RDS ingest passes the outcome's two new fields to the measurements, and the worker asks for the RDS
-    /// wording on an Aurora or RDS target.</summary>
-    [Fact]
-    public void TheRunnerAndWorkerCarryTheOutcomeToTheRow()
-    {
-        var service = Path.Combine(RepoFile.Root, "Darling", "PerformanceMonitor.Darling.Service");
-        var runner = RepoFile.ReadRepoFile(Path.Combine(service, "DarlingCollectorRunner.cs"));
-        var worker = RepoFile.ReadRepoFile(Path.Combine(service, "DarlingWorker.cs"));
-
-        Assert.Equal(3, Regex.Matches(runner,
-            @"filesSkipped: outcome\.FilesSkipped, resumeFileMissing: outcome\.ResumeFileMissing").Count);
-        Assert.Contains(
-            "WithLogResumeNotes(result, runtime.Target.IsAurora || runtime.Target.IsAwsRds)", worker, StringComparison.Ordinal);
-    }
 
     private static CollectorContext NewContext() => new()
     {

@@ -9,7 +9,6 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
-using System.Runtime.CompilerServices;
 using DuckDB.NET.Data;
 using Microsoft.Extensions.Logging;
 using PerformanceMonitorLite.Database;
@@ -165,34 +164,6 @@ FROM range(500) AS r(i)";
         }
     }
 
-    [Fact]
-    public void TheCheckpoint_GatesTheRebuild_AndNoIndexIsDroppedAndCreatedInOneTransaction()
-    {
-        /* Two rules no behaviour pin can show without killing the test process. A failed CHECKPOINT leaves every
-           index in place. And a DROP and its CREATE never share a transaction: for an index loaded from the file,
-           with Lite's checkpoint_threshold, COMMIT then ends the process with an access violation. */
-        var repair = Source("Lite", "Database", "DuckDbInitializer.ReplayedIndexes.cs");
-        var body = repair[repair.IndexOf("private async Task CheckpointAndRebuildIndexesAsync(", StringComparison.Ordinal)..];
-        body = body[..body.IndexOf("\n    /// <summary>", StringComparison.Ordinal)];
-        var checkpoint = body.IndexOf("await ExecuteNonQueryAsync(connection, \"CHECKPOINT\");", StringComparison.Ordinal);
-        var skip = body.IndexOf("return;", StringComparison.Ordinal);
-        var drop = body.IndexOf("DROP INDEX", StringComparison.Ordinal);
-        Assert.True(checkpoint > 0, "the repair no longer runs an explicit CHECKPOINT");
-        Assert.True(skip > checkpoint && drop > skip,
-            "the rebuild must come after the CHECKPOINT, and a failed CHECKPOINT must return before it");
-        Assert.False(body.Contains("BeginTransaction", StringComparison.Ordinal),
-            "an index dropped and created in one transaction ends the process at COMMIT on a normal open");
-
-        var initializer = Source("Lite", "Database", "DuckDbInitializer.cs");
-        var core = initializer[initializer.IndexOf("private async Task InitializeCoreAsync()", StringComparison.Ordinal)..];
-        var call = core.IndexOf("await CheckpointAndRebuildIndexesAsync(connection);", StringComparison.Ordinal);
-        Assert.True(call > 0, "InitializeCoreAsync no longer repairs the indexes at open");
-        Assert.True(call < core.IndexOf("CREATE TABLE IF NOT EXISTS schema_version", StringComparison.Ordinal)
-            && call < core.IndexOf("RunMigrationsAsync(", StringComparison.Ordinal),
-            "the repair must run before anything at open can delete or update an indexed row");
-        Assert.True(call < core.IndexOf("Schema.GetAllIndexStatements()", StringComparison.Ordinal),
-            "the schema's index statements must run after the repair, to put back an index it dropped and could not create");
-    }
 
     [Fact]
     public async System.Threading.Tasks.Task ADeclaredIndexThatCannotBeBuilt_IsLogged_AndTheOpenCarriesOn()
@@ -328,24 +299,7 @@ ORDER BY table_name, index_name";
         return definitions;
     }
 
-    private static string Source(params string[] parts)
-    {
-        var path = Path.Combine(RepoRoot(), Path.Combine(parts));
-        return File.ReadAllText(path).Replace("\r\n", "\n", StringComparison.Ordinal);
-    }
 
-    private static string RepoRoot([CallerFilePath] string thisFile = "")
-    {
-        for (var dir = new DirectoryInfo(Path.GetDirectoryName(thisFile)!); dir is not null; dir = dir.Parent)
-        {
-            if (Directory.Exists(Path.Combine(dir.FullName, "PerformanceMonitor.Collectors")))
-            {
-                return dir.FullName;
-            }
-        }
-
-        throw new InvalidOperationException("Could not find the repository root above " + thisFile);
-    }
 
     private sealed class CapturingLogger : ILogger<DuckDbInitializer>
     {

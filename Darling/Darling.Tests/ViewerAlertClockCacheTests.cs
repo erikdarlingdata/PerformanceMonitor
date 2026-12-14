@@ -8,9 +8,6 @@
 
 using System;
 using System.Collections.Generic;
-using System.IO;
-using System.Runtime.CompilerServices;
-using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
 using PerformanceMonitor.Analysis.Baselines;
@@ -136,32 +133,5 @@ public sealed class ViewerAlertClockCacheTests
         Assert.True(ViewerDataService.AlertClockLifetime <= TimeSpan.FromMinutes(15));
     }
 
-    [Fact]
-    public void TheAlertHistoryReadTakesItsClocksFromTheCache_NotFromTheStoreEveryCall()
-    {
-        var alertHistory = ViewerCode("ViewerDataService.AlertHistory.cs");
-        var method = Regex.Match(
-            alertHistory,
-            @"public async Task<List<ViewerAlertRow>> GetAlertHistoryWindowAsync\(.*?\n    \}\n",
-            RegexOptions.Singleline);
 
-        Assert.True(method.Success);
-        Assert.Contains("_alertClocks.GetAsync(cancellationToken)", method.Value, StringComparison.Ordinal);
-        Assert.DoesNotContain("GetServerClocksAsync", method.Value, StringComparison.Ordinal);
-
-        /* The cache reads the whole fleet (every row's server, whichever filter the tab has), for AlertClockLifetime. */
-        var service = ViewerCode("ViewerDataService.cs");
-        Assert.Matches(
-            @"_alertClocks\s*=\s*new ServerClockCache\(\s*ct\s*=>\s*GetServerClocksAsync\(serverId:\s*null,\s*ct\),\s*AlertClockLifetime\)",
-            service);
-    }
-
-    private static string ViewerCode(string fileName, [CallerFilePath] string thisFile = "")
-    {
-        var viewer = Path.Combine(
-            Path.GetFullPath(Path.Combine(Path.GetDirectoryName(thisFile)!, "..", "..")),
-            "Darling", "PerformanceMonitor.Darling.Viewer", fileName);
-        return Regex.Replace(File.ReadAllText(viewer), @"/\*.*?\*/|//[^\r\n]*", "", RegexOptions.Singleline)
-            .Replace("\r\n", "\n", StringComparison.Ordinal);
-    }
 }

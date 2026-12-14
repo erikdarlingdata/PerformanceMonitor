@@ -448,6 +448,11 @@ namespace PerformanceMonitor.Ui
         public string Tooltip { get; }
         public string DayNumber { get; }
         public string BandLabel { get; }
+
+        /// <summary>#11229: what a screen reader says for the cell: the full date, then the band label when the cell shows one.</summary>
+        public string AccessibleName => string.IsNullOrEmpty(BandLabel)
+            ? Date.ToString("D", CultureInfo.CurrentCulture)
+            : Date.ToString("D", CultureInfo.CurrentCulture) + ", " + BandLabel;
         public double WashOpacity { get; }
         public double NumberOpacity { get; }
     }

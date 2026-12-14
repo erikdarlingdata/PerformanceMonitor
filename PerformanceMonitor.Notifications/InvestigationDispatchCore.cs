@@ -149,7 +149,7 @@ public sealed class InvestigationDispatchCore
         string serverId, string serverName, string metricName, bool muted, DateTime alertTimeUtc, AlertContext? context,
         string? storyPathHash, InvestigationAlertFacts? facts, CancellationToken cancellationToken,
         string triggerKind = InvestigationTriggerKinds.Alert, IReadOnlyList<string>? dedupKeys = null, Action<Exception>? failed = null,
-        bool recurringAtThisHour = false)
+        bool recurringAtThisHour = false, long? heldWindowId = null)
     {
         if (muted)
         {
@@ -203,6 +203,8 @@ public sealed class InvestigationDispatchCore
                 Severity = SeverityOf(metricName, context),
                 /* #6234: a change watch's request goes through this same route, gate and store call; only its kind differs. */
                 TriggerKind = triggerKind,
+                /* #10246: the window that held every change of a change watch, for a request that opens after the window's tail. */
+                HeldWindowId = heldWindowId,
             };
 
             /* #6596 (Erik's option 1, for the request only): a story the analysis pass labelled "recurring at this hour" fired
@@ -230,7 +232,12 @@ public sealed class InvestigationDispatchCore
                     _logger.LogInformation(
                         "Investigation request {RequestId} opened for {Metric} on {Server} (family {Family}, route {RouteId})",
                         result.RequestId, metricName, serverName, family, route.RouteId);
-                    _opened?.Invoke(route.RouteId);
+                    /* #9485: a request opened inside a change window is held, not handed to the request runner. */
+                    if (!result.Held)
+                    {
+                        _opened?.Invoke(route.RouteId);
+                    }
+
                     break;
                 case InvestigationOpenOutcome.LimitReached:
                     _logger.LogWarning(
@@ -272,9 +279,10 @@ public sealed class InvestigationDispatchCore
     /// </summary>
     public Task<InvestigationOpenResult?> OpenChangeWatchAsync(
         string serverId, string serverName, DateTime alertTimeUtc, InvestigationAlertFacts facts, CancellationToken cancellationToken,
-        string? requestKey = null, Action<Exception>? failed = null) =>
+        string? requestKey = null, Action<Exception>? failed = null, long? heldWindowId = null) =>
         OpenOrJoinAsync(serverId, serverName, InvestigationTriggerKinds.ChangeWatchMetric, false, alertTimeUtc, null, null, facts,
-            cancellationToken, InvestigationTriggerKinds.ChangeWatch, requestKey is null ? null : new[] { requestKey }, failed);
+            cancellationToken, InvestigationTriggerKinds.ChangeWatch, requestKey is null ? null : new[] { requestKey }, failed,
+            heldWindowId: heldWindowId);
 
     /// <summary>
     /// #5821, shared by #5820: opens or joins the request for an alert that is about to be sent and recorded, and returns the
@@ -373,11 +381,11 @@ public sealed class InvestigationDispatchCore
         ArgumentNullException.ThrowIfNull(store);
         ArgumentNullException.ThrowIfNull(logger);
         var swept = await store.SweepAsync(cancellationToken);
-        if (swept.LeasesLapsed > 0 || swept.Expired > 0 || swept.Resolved > 0 || swept.FollowUps > 0)
+        if (swept.LeasesLapsed > 0 || swept.Expired > 0 || swept.Resolved > 0 || swept.FollowUps > 0 || swept.ChangeWindowsClosed > 0)
         {
             logger.LogInformation(
-                "Investigation sweep: {Lapsed} lapsed lease(s) journaled, {Expired} request(s) expired, {Resolved} request(s) resolved, {FollowUps} follow-up(s) opened",
-                swept.LeasesLapsed, swept.Expired, swept.Resolved, swept.FollowUps);
+                "Investigation sweep: {Lapsed} lapsed lease(s) journaled, {Expired} request(s) expired, {Resolved} request(s) resolved, {FollowUps} follow-up(s) opened, {Windows} change window(s) closed",
+                swept.LeasesLapsed, swept.Expired, swept.Resolved, swept.FollowUps, swept.ChangeWindowsClosed);
         }
 
         return swept;

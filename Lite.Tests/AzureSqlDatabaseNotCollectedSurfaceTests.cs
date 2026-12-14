@@ -69,7 +69,13 @@ public sealed class AzureSqlDatabaseNotCollectedSurfaceTests
     private const string AvailabilityGroupsReason =
         "Fleet-wide Availability Groups tab, hidden until rows exist; its empty state already says these collectors do not run on Azure SQL Database.";
 
-    private static readonly Dictionary<string, Entry> Map = new(StringComparer.Ordinal)
+    private const string DarlingOnlyResourceGovernorReason =
+        "Darling-only collector (IsDarlingOnly): Lite never reads the Resource Governor counters on any engine, so it has no surface that could say so.";
+
+    private const string DarlingOnlyReportServerReason =
+        "Darling-only collector (IsDarlingOnly): Lite never reads a report server's execution log on any engine, so it has no surface that could say so.";
+
+    private static readonly Dictionary<string, Entry> Map =new(StringComparer.Ordinal)
     {
         ["running_jobs"] = Entry.Shown(new Surface(RefreshFile, ServerTabXaml, "RunningJobsNoDataMessage")),
         ["server_config"] = Entry.Shown(
@@ -88,6 +94,8 @@ public sealed class AzureSqlDatabaseNotCollectedSurfaceTests
         ["agent_alerts"] = Entry.Because(DarlingOnlyAgentAlertsReason),
         ["ag_replica_states"] = Entry.Because(AvailabilityGroupsReason),
         ["ag_database_replica_states"] = Entry.Because(AvailabilityGroupsReason),
+        ["resource_governor_stats"] = Entry.Because(DarlingOnlyResourceGovernorReason),
+        ["ssrs_execution_log"] = Entry.Because(DarlingOnlyReportServerReason),
     };
 
     /// <summary>The collectors the catalog says do not run on an Azure SQL Database, by name.</summary>

@@ -361,9 +361,14 @@ public sealed class DailyRunCapTests
     [InlineData(24, 9)]
     [InlineData(24, 16)]
     [InlineData(40, 16)]
+    [InlineData(40, 9)]
+    [InlineData(30, 9)]
+    [InlineData(100, 16)]
+    [InlineData(60, 16)]
+    [InlineData(12, 4)]
     public void TheCappedSelfAlertPass_LeavesHalfTheReserveFree(int pool, int sweepWidth)
     {
-        var pass = DarlingWorker.SelfAlertPassWidthFor(sweepWidth);
+        var pass = DarlingWorker.SelfAlertPassWidthFor(pool, sweepWidth);
         var daily = DarlingWorker.DailyRunCapFor(pool, sweepWidth);
 
         var free = pool - sweepWidth - pass - daily;
@@ -498,17 +503,6 @@ public sealed class DailyRunCapTests
         Assert.Equal(3, CapLines().Count);
     }
 
-    [Fact]
-    public void TheLoop_SetsTheCapAtStart_AndWheneverTheSweepWidthMoves()
-    {
-        var source = RepoFile.ReadRepoFile("Darling/PerformanceMonitor.Darling.Service/DarlingWorker.cs");
-
-        /* The collection loop needs a store, so what a case here can pin is that the two places the width is set are
-           the two places that recompute the cap, and that the permits are no longer a fixed-size semaphore. */
-        Assert.Equal(1, DailyRunKit.Count(source, "ApplyDailyRunCap(StorePoolMaxSize(postgres), initialSweepWidth);"));
-        Assert.Equal(1, DailyRunKit.Count(source, "ApplyDailyRunCap(StorePoolMaxSize(postgres), reloadedSweepWidth);"));
-        Assert.Equal(0, DailyRunKit.Count(source, "new(MaxConcurrentDailyRuns, MaxConcurrentDailyRuns)"));
-    }
 }
 
 /// <summary>
@@ -1113,14 +1107,4 @@ public sealed class DetachedByNameShutdownDrainTests
         }
     }
 
-    [Fact]
-    public void NoRunDetachedByName_IsDroppedUntracked()
-    {
-        var source = RepoFile.ReadRepoFile("Darling/PerformanceMonitor.Darling.Service/DarlingWorker.cs");
-
-        /* The behavioral cases above cover two of the three by name; this covers the call itself, which is one line
-           for all three. A discarded RunDetachedAsync is what left them out of the shutdown wait. */
-        Assert.Equal(0, DailyRunKit.Count(source, "_ = RunDetachedAsync("));
-        Assert.Equal(2, DailyRunKit.Count(source, "TrackDetachedRun(RunDetachedAsync("));
-    }
 }

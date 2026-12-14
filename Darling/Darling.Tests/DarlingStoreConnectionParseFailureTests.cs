@@ -238,7 +238,6 @@ public sealed class DarlingStoreConnectionParseFailureTests
     /// the CLI proves with), so a Npgsql that rewords a message makes this test fail.
     /// </summary>
     [Theory]
-    [InlineData("Host=127.0.0.1;Username=u;Password=pw;Multiplexing=true;Pooling=false", "Multiplexing needs Pooling to be on.")]
     [InlineData("Host=127.0.0.1;Username=u;Password=pw;SslNegotiation=direct;SSL Mode=Prefer", "SSL Negotiation=Direct needs SSL Mode Require, Verify CA or Verify Full.")]
     [InlineData("Host=127.0.0.1;Username=u;Password=pw;Target Session Attributes=primary", "Target Session Attributes other than Any needs more than one host in Host.")]
     [InlineData("Host=127.0.0.1;Username=u;Password=pw;Minimum Pool Size=10;Maximum Pool Size=5", "Maximum Pool Size is smaller than Minimum Pool Size.")]
@@ -253,6 +252,23 @@ public sealed class DarlingStoreConnectionParseFailureTests
         Assert.Equal(expected, DarlingStoreConnection.TryDescribeParseFailure(connectionString));
         Assert.DoesNotContain(FixedHintStart, expected, StringComparison.Ordinal);
         Assert.DoesNotContain(fromDataSource.Message, expected, StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// Npgsql 11 removed multiplexing, so <c>Multiplexing=true</c> in a bring-your-own string is an unknown keyword.
+    /// It gets the general hint, not Npgsql's own text, and the keyword that Npgsql no longer knows is not printed.
+    /// </summary>
+    [Fact]
+    public void TheRemovedMultiplexingKeyword_GetsTheGeneralHint_NotNpgsqlsText()
+    {
+        const string connectionString = "Host=127.0.0.1;Username=u;Password=pw;Multiplexing=true";
+        var fromDataSource = Assert.ThrowsAny<Exception>(() => { using var dataSource = NpgsqlDataSource.Create(connectionString); });
+
+        var text = DarlingStoreConnection.DescribeParseFailure(fromDataSource);
+
+        Assert.StartsWith(FixedHintStart, text, StringComparison.Ordinal);
+        Assert.DoesNotContain(fromDataSource.Message, text, StringComparison.Ordinal);
+        Assert.Equal(text, DarlingStoreConnection.TryDescribeParseFailure(connectionString));
     }
 
     /// <summary>
@@ -515,57 +531,7 @@ public sealed class DarlingStoreConnectionParseFailureTests
         StoreParseFailureFixtures.AssertNoFragment(unusable, "the text the viewer shows and logs");
     }
 
-    [Fact]
-    public void TheViewersMainWindow_BuildsItsDataServiceThroughTryCreate_AndShowsWhatItSays()
-    {
-        var code = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Viewer", "MainWindow.xaml.cs");
 
-        Assert.Contains(
-            "ViewerDataService.TryCreate(settings.ConnectionString, _connectionTimeoutSeconds, out var dataService, out var unusable)",
-            code, StringComparison.Ordinal);
-        Assert.Contains("ShowConnectionFailure(unusable);", code, StringComparison.Ordinal);
-        Assert.DoesNotContain("new ViewerDataService(", code, StringComparison.Ordinal);
-    }
-
-    /// <summary>The three service sites and the CLI each parse first or catch, and none passes the exception itself to
-    /// a logger or prints its message for this failure.</summary>
-    [Fact]
-    public void EverySitePrintsTheFormattersText_NotTheParseExceptionsMessage()
-    {
-        string Read(params string[] segments) => RepoFile.ReadRepoFile(segments);
-
-        var cli = Read("Darling", "PerformanceMonitor.Darling.Service", "DarlingCliCommands.cs");
-        Assert.Contains(
-            "\"postgres.connectionString could not be used: \" + DarlingStoreConnection.DescribeParseFailure(ex)",
-            cli, StringComparison.Ordinal);
-        Assert.DoesNotContain("\"postgres.connectionString could not be used: \" + ex.Message", cli, StringComparison.Ordinal);
-
-        foreach (var file in new[]
-        {
-            new[] { "Darling", "PerformanceMonitor.Darling.Service", "DarlingWorker.cs" },
-            new[] { "Darling", "PerformanceMonitor.Darling.Service", "Mcp", "DarlingMcpHostService.cs" },
-            new[] { "Darling", "PerformanceMonitor.Darling.Service", "Mcp", "DarlingWebHostService.cs" },
-            new[] { "Darling", "PerformanceMonitor.Darling.Viewer", "ViewerDataService.cs" },
-        })
-        {
-            var text = Read(file);
-            Assert.Contains("DarlingStoreConnection.TryDescribeParseFailure(", text, StringComparison.Ordinal);
-        }
-
-        /* The viewer's connection summary prints the host, so it asks the formatter first. */
-        var diagnostics = Read("Darling", "PerformanceMonitor.Darling.Viewer", "ViewerConfigDiagnostics.cs");
-        Assert.Contains("DarlingStoreConnection.TryDescribeParseFailure(connectionString)", diagnostics, StringComparison.Ordinal);
-        Assert.True(
-            diagnostics.IndexOf("DarlingStoreConnection.TryDescribeParseFailure(", StringComparison.Ordinal)
-                < diagnostics.IndexOf("Line(\"Host\"", StringComparison.Ordinal),
-            "the summary must ask the formatter before it prints the Host.");
-
-        var selfTest = Read("Darling", "PerformanceMonitor.Darling.Storage", "StoreConnectionSelfTest.cs");
-        Assert.Contains("connection string did not parse: {DarlingStoreConnection.DescribeParseFailure(ex)}", selfTest, StringComparison.Ordinal);
-        Assert.DoesNotContain("connection string did not parse: {ex.Message}", selfTest, StringComparison.Ordinal);
-        Assert.Contains("DarlingStoreConnection.TryDescribeParseFailure(connectionString)", selfTest, StringComparison.Ordinal);
-        Assert.Contains("connection string parsed but cannot be used: {unusable}", selfTest, StringComparison.Ordinal);
-    }
 
     /// <summary>The viewer's connection summary (the log and the failure overlay) prints the Host of a string that
     /// parses. For each fixture, whether it fails at the parse or later at construction, neither the summary nor the

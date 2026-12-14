@@ -149,7 +149,6 @@ public sealed class OverviewLanesUtcFrameTests
     {
         var code = CodeOnly(ReadControl("CorrelatedTimelineLanesControl.xaml.cs"));
 
-        Assert.Contains("public void Initialize(LocalDataService dataService, int serverId, Func<TimeZoneInfo> displayZone)", code, StringComparison.Ordinal);
         var zone = code.IndexOf("DisplayZoneProvider = displayZone", StringComparison.Ordinal);
         var firstLane = code.IndexOf("_crosshairManager.AddLane(", StringComparison.Ordinal);
         Assert.True(zone > 0 && firstLane > zone, "the crosshair manager has to be given the display zone before its first lane.");

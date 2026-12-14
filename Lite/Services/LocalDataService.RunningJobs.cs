@@ -8,8 +8,10 @@
 
 using System;
 using System.Collections.Generic;
+using System.Threading;
 using System.Threading.Tasks;
 using DuckDB.NET.Data;
+using PerformanceMonitorLite.Database;
 using PerformanceMonitor.Alerting;
 using PerformanceMonitor.Analysis.Baselines;
 
@@ -58,6 +60,50 @@ FROM
     WHERE server_id = $1
 ) AS x";
 
+    /// <summary>How long the Running Jobs read waits for the store's read lock before it says the store is busy (#11264).</summary>
+    internal static readonly TimeSpan StoreBusyNoticeAfter = TimeSpan.FromMilliseconds(150);
+
+    /// <summary>
+    /// #11264: <see cref="OpenConnectionAsync()"/> for a read whose tab can say it is waiting. The store's read lock cannot be skipped: a
+    /// holder of the write lock (archive, compaction, a file move) reorganizes the file the read scans. So the read still waits for it, but
+    /// calls <paramref name="onStoreBusy"/> once after <see cref="StoreBusyNoticeAfter"/>, and the tab no longer shows nothing for the hold.
+    /// </summary>
+    private async Task<LockedConnection> OpenConnectionNoticingBusyStoreAsync(Action? onStoreBusy)
+    {
+        if (onStoreBusy is null)
+        {
+            return await OpenConnectionAsync(timer: null, CancellationToken.None, nameof(ReadRunningJobsAsync), "LocalDataService.RunningJobs.cs");
+        }
+
+        var timer = Helpers.QueryExecutionContext.CurrentPhases;
+        IDisposable? readLock;
+        using (timer?.Measure(ReadPhaseTimer.LockWait))
+        {
+            readLock = _duckDb.TryAcquireReadLock(StoreBusyNoticeAfter, nameof(ReadRunningJobsAsync), "LocalDataService.RunningJobs.cs");
+            if (readLock is null)
+            {
+                onStoreBusy();
+                readLock = _duckDb.AcquireReadLock(CancellationToken.None, nameof(ReadRunningJobsAsync), "LocalDataService.RunningJobs.cs");
+            }
+        }
+
+        try
+        {
+            using (timer?.Measure(ReadPhaseTimer.Open))
+            {
+                var connection = _duckDb.CreateConnection();
+                await connection.OpenAsync();
+                ConnectionOpened?.Invoke(connection);
+                return new LockedConnection(connection, readLock, CommandCreated);
+            }
+        }
+        catch
+        {
+            readLock.Dispose();
+            throw;
+        }
+    }
+
     /// <summary>
     /// Gets the latest snapshot of running jobs for a server, and only while that snapshot is the
     /// collector's CURRENT answer. When no job is listed because the collector's last good collection is older than the freshness
@@ -74,10 +120,15 @@ FROM
     /// went offline while a job ran (only failed runs after it), a lost msdb login or a collector switched off left the job reading
     /// as running for days.</para>
     /// </summary>
-    public async Task<RunningJobsRead> ReadRunningJobsAsync(int serverId)
+    /// <param name="serverId">The server.</param>
+    /// <param name="onStoreBusy">#11264: called once, on the reading thread, when the store's read lock is not free within
+    /// <see cref="StoreBusyNoticeAfter"/>, that is while a write-lock holder (an archive, a retention delete, a store write of a
+    /// collector) has the store. The read goes on waiting for the lock and still answers when it gets it. The tab uses the call to say at
+    /// once that it is waiting, instead of showing an empty grid for the whole hold. Null waits for the lock as every other read does.</param>
+    public async Task<RunningJobsRead> ReadRunningJobsAsync(int serverId, Action? onStoreBusy = null)
     {
         var cutoff = RunningJobsCurrency.Cutoff(DateTime.UtcNow, RunningJobsCadenceMinutes(serverId));
-        using var connection = await OpenConnectionAsync();
+        using var connection = await OpenConnectionNoticingBusyStoreAsync(onStoreBusy);
         using var command = connection.CreateCommand();
         /* #7216: the newest-snapshot lookup has no time bound, so through the v_ view it read every archived row of running_jobs.
            The hot table holds the newest snapshot of any server still being collected; the view is read only for a server with no
@@ -205,8 +256,12 @@ ORDER BY current_duration_seconds DESC";
     /// force at that job's <c>start_time</c>: a job that started before the last daylight-saving change is not
     /// stated an hour off. Same projection as Darling's <c>AnomalousJobsSql</c>, which is the parity this read
     /// is held to.</para>
+    /// <para>#10165: <paramref name="maxMinutes"/> above zero also returns a job whose current run is at least that many minutes, provided it
+    /// has a successful run in the last 30 days (<c>successful_run_count</c> above zero), so a job that never ends is not caught. 0 is off. The test is the
+    /// count and not the average, because the average is a truncated integer and a job whose runs take under a second has an average of 0.
+    /// <c>percent_of_average</c> is NULL when the average is not above 0 (RunningJobsCollector), so such a job returns a NULL percent and the ORDER BY says NULLS LAST.</para>
     /// </summary>
-    public async Task<List<AnomalousJobInfo>> GetAnomalousJobsAsync(int serverId, int multiplier)
+    public async Task<List<AnomalousJobInfo>> GetAnomalousJobsAsync(int serverId, int multiplier, int maxMinutes = 0)
     {
         using var connection = await OpenConnectionAsync();
         using var command = connection.CreateCommand();
@@ -244,13 +299,16 @@ LEFT JOIN
   ON 1 = 1
 WHERE server_id = $1
 AND collection_time = (SELECT MAX(collection_time) FROM {jobsRelation} WHERE server_id = $1)
-AND avg_duration_seconds >= 60
-AND percent_of_average >= $2
-ORDER BY percent_of_average DESC
+AND (
+        (avg_duration_seconds >= 60 AND percent_of_average >= $2)
+     OR ($3 > 0 AND successful_run_count > 0 AND current_duration_seconds >= $3 * 60)
+)
+ORDER BY percent_of_average DESC NULLS LAST, current_duration_seconds DESC
 LIMIT 5";
 
         command.Parameters.Add(new DuckDBParameter { Value = serverId });
         command.Parameters.Add(new DuckDBParameter { Value = thresholdPercent });
+        command.Parameters.Add(new DuckDBParameter { Value = maxMinutes });
 
         var items = new List<AnomalousJobInfo>();
         using var reader = await command.ExecuteReaderAsync();

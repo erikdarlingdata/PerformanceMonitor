@@ -393,12 +393,14 @@ WITH
         interval_start_time_utc = EXCLUDED.interval_start_time_utc,
         interval_end_time_utc = EXCLUDED.interval_end_time_utc
     WHERE (EXCLUDED.collection_time, EXCLUDED.execution_count) > (t.collection_time, t.execution_count)
-    RETURNING 1
+    /* #9111: the UTC day the written row is placed in, the day the closed-day rollups key it by. */
+    RETURNING CAST(COALESCE(t.interval_start_time_utc, t.collection_time) AS date) AS day_utc
 )
 SELECT
     (SELECT COUNT(*) FROM upserted) AS applied_rows,
     b.raw_rows,
-    b.null_first_execution_rows
+    b.null_first_execution_rows,
+    (SELECT array_agg(DISTINCT u.day_utc) FROM upserted AS u) AS applied_days
 FROM batch_rows AS b;";
 
     /* ---- the read-source decision (grid/MCP top reads, #3953, ruling issuecomment-5836972848) ------------ */
@@ -646,10 +648,12 @@ SELECT EXISTS
     public static readonly TimeSpan MaxBelowFloorCadence = TimeSpan.FromMinutes(60);
 
     /// <summary>How far past <c>first_execution_time</c> a deleted interval's last snapshot can still land in raw:
-    /// one interval length, plus the slowest allowed collection cadence, plus the collector's catch-up cap. The
+    /// one interval length, plus the collector's catch-up cap, plus its replica look-back
+    /// (<see cref="QueryStoreReplicaRouting.MaxLookBack"/>, #11207), plus <see cref="MaxBelowFloorCadence"/> of slack. The
     /// per-server reads of the table also use it as their <c>first_execution_time</c> floor
     /// (<see cref="PurgeEdgeMarginSql"/>, #4605).</summary>
-    public static readonly TimeSpan PurgeEdgeMargin = IntervalSpanMargin + MaxBelowFloorCadence + WatermarkPolicy.MaxCatchup;
+    public static readonly TimeSpan PurgeEdgeMargin =
+        IntervalSpanMargin + WatermarkPolicy.MaxCatchup + QueryStoreReplicaRouting.MaxLookBack + MaxBelowFloorCadence;
 
     /// <summary>
     /// <see cref="PurgeEdgeMargin"/> as a Postgres interval literal (rounded UP to whole minutes, so the SQL form
@@ -663,16 +667,23 @@ SELECT EXISTS
     /// before the heap and, where the wide btree exists, is the lower end of the range that btree scans (the upper end is
     /// <see cref="FirstExecUpperSlackSql"/>, #5523). The Custom Views route, for all
     /// servers or some, does not carry the floor (see <c>ComposeCompiler.BuildFactRelation</c>).
-    /// <para><b>Why no row is lost.</b> The collector keeps only intervals with <c>end_time &gt; @cutoff_time</c>,
-    /// and the cutoff is never more than <see cref="WatermarkPolicy.MaxCatchup"/> before the row's
-    /// <c>collection_time</c> (<c>WatermarkPolicy.ClampCatchup</c>: <c>C - MaxCatchup</c> with no watermark).
+    /// <para><b>Why no row is lost (#11207).</b> The collector keeps only intervals with <c>end_time &gt; @cutoff_time</c>.
+    /// Its cutoff is <c>max(W, C - MaxCatchup)</c> (<c>WatermarkPolicy.ClampCatchup</c>; <c>C - MaxCatchup</c> with no
+    /// watermark), or <c>W - L</c> when the read looks back at a replica and the clamp did not fire
+    /// (<c>QueryStoreReplicaRouting.ComputeCutoff</c>), where <c>W</c> is the stored watermark and <c>L</c> is at most
+    /// <see cref="QueryStoreReplicaRouting.MaxLookBack"/>. A clamp that did not fire means <c>W &gt;= C - MaxCatchup</c>, so
+    /// the cutoff is never more than <c>MaxCatchup + L</c> before the row's <c>collection_time</c> <c>C</c>.
     /// Backfill slices span at most <c>QueryStoreBackfillState.MaxSliceSpan</c> (no more than
-    /// <see cref="WatermarkPolicy.MaxCatchup"/>) and stamp the slice ceiling as <c>collection_time</c>. An interval
-    /// spans at most <see cref="IntervalSpanMargin"/>, and <c>first_execution_time</c> lies inside it. So every row
-    /// has <c>first_execution_time &gt; collection_time - (IntervalSpanMargin + MaxCatchup)</c>, and this margin is
-    /// that bound plus <see cref="MaxBelowFloorCadence"/> of slack. The upsert copies each row's
-    /// <c>collection_time</c> from its raw snapshot (never <c>now()</c>), so the two stored values the collector
-    /// compared are the two the read compares: clock skew adds nothing.</para>
+    /// <see cref="WatermarkPolicy.MaxCatchup"/>), look back by nothing, and stamp the slice ceiling as <c>collection_time</c>.
+    /// An interval spans at most <see cref="IntervalSpanMargin"/>, and <c>first_execution_time</c> lies inside it. So every
+    /// row has <c>first_execution_time &gt; collection_time - (IntervalSpanMargin + MaxCatchup + MaxLookBack)</c>, the
+    /// bound <see cref="QueryStoreCollectionCeiling"/> places on <c>collection_time</c> too, and this margin is that bound
+    /// plus <see cref="MaxBelowFloorCadence"/> of slack. The gap between two collections is not a term of the bound: the
+    /// cutoff is measured from the row's own <c>collection_time</c>, so a slow cadence cannot lengthen it. The slack stays
+    /// because the covering-index close rule (<see cref="QueryStoreIntervalWideCoverIndex"/>) relies on it for an upsert that
+    /// lands after its row's <c>collection_time</c>. The upsert copies each row's <c>collection_time</c> from its raw
+    /// snapshot (never <c>now()</c>), so the two stored values the collector compared are the two the read compares: clock
+    /// skew adds nothing.</para>
     /// </summary>
     public static readonly string PurgeEdgeMarginSql =
         $"interval '{(long)Math.Ceiling(PurgeEdgeMargin.TotalMinutes)} minutes'";
@@ -680,14 +691,15 @@ SELECT EXISTS
     /// <summary>
     /// <see cref="PurgeEdgeMargin"/> with the interval term (<see cref="IntervalSpanMargin"/>, one day, the longest
     /// interval Query Store allows) replaced by the longest interval the server has actually had (#5882):
-    /// <c>longestSpan + <see cref="MaxBelowFloorCadence"/> + <see cref="WatermarkPolicy.MaxCatchup"/></c>, the same
-    /// argument <see cref="PurgeEdgeMarginSql"/>'s summary makes with a shorter span. At a 60-minute interval that is
-    /// three hours instead of 26, so the read of a 24-hour window no longer takes yesterday's whole partition. Never
-    /// longer than <see cref="PurgeEdgeMargin"/>, so a span above a day (not a Query Store setting) cannot widen the read.
+    /// <c>longestSpan + <see cref="WatermarkPolicy.MaxCatchup"/> + <see cref="QueryStoreReplicaRouting.MaxLookBack"/> +
+    /// <see cref="MaxBelowFloorCadence"/></c>, the same argument <see cref="PurgeEdgeMarginSql"/>'s summary makes with a
+    /// shorter span (#11207). At a 60-minute interval that is four hours ten minutes instead of 27 hours ten minutes, so the
+    /// read of a 24-hour window no longer takes yesterday's whole partition. Never longer than
+    /// <see cref="PurgeEdgeMargin"/>, so a span above a day (not a Query Store setting) cannot widen the read.
     /// </summary>
     public static TimeSpan EdgeMarginFor(TimeSpan longestSpan)
     {
-        var margin = longestSpan + MaxBelowFloorCadence + WatermarkPolicy.MaxCatchup;
+        var margin = longestSpan + WatermarkPolicy.MaxCatchup + QueryStoreReplicaRouting.MaxLookBack + MaxBelowFloorCadence;
         return margin > PurgeEdgeMargin ? PurgeEdgeMargin : margin;
     }
 
@@ -763,7 +775,8 @@ SELECT EXISTS
                     AND   h2.capture_time >= $2 - interval '2 days'
                     AND   h2.capture_time <= $3 + interval '1 day'
                 )
-            )
+            ),
+            MIN(h.interval_length_minutes) FILTER (WHERE h.interval_length_minutes > 0)
         FROM v_query_store_health AS h
         LEFT JOIN wide_databases AS d
           ON d.database_name = h.database_name
@@ -786,9 +799,72 @@ SELECT EXISTS
     /// </summary>
     public static async Task<TimeSpan> ResolveEdgeMarginAsync(
         NpgsqlConnection connection, int serverId, DateTime readStart, DateTime end, int commandTimeoutSeconds,
+        CancellationToken cancellationToken) =>
+        (await ResolveEdgeMarginAndLongestSpanAsync(connection, serverId, readStart, end, commandTimeoutSeconds, cancellationToken)).EdgeMargin;
+
+    /// <summary>
+    /// <see cref="ResolveEdgeMarginAsync"/>'s answer and <see cref="ResolveLongestIntervalSpanAsync"/>'s from ONE trust statement (#9287), for a
+    /// read that needs both: the edge margin floors its rows without an interval start, and the longest span bounds from above the
+    /// <c>first_execution_time</c> of its rows with one. Where the length cannot be trusted the edge margin is <see cref="PurgeEdgeMargin"/> and
+    /// the span is <see cref="IntervalSpanMargin"/>, a day, which is what the reads used before they asked.
+    /// </summary>
+    public static async Task<(TimeSpan EdgeMargin, TimeSpan LongestSpan)> ResolveEdgeMarginAndLongestSpanAsync(
+        NpgsqlConnection connection, int serverId, DateTime readStart, DateTime end, int commandTimeoutSeconds,
         CancellationToken cancellationToken)
     {
-        await using var command = new NpgsqlCommand(LongestIntervalSpanSql, connection) { CommandTimeout = commandTimeoutSeconds };
+        var (edgeMargin, longestSpan, _) = await ResolveEdgeMarginSpanAndGridAsync(connection, serverId, readStart, end, commandTimeoutSeconds, cancellationToken);
+        return (edgeMargin, longestSpan);
+    }
+
+    /// <summary>
+    /// <see cref="ResolveEdgeMarginAndLongestSpanAsync"/>'s answer and, from the same statement, <c>OnUtcDayGrid</c> (#11220): true when every
+    /// database's captures over the trust range report ONE length, and that length divides a day (Query Store takes 1, 5, 10, 15, 30 or 60
+    /// minutes below a day). That is the length test only. Query Store's interval start times have been observed on that length counted from
+    /// UTC midnight, for stores turned on mid-hour too, but that is an observation: a server whose time zone is off the whole hour might cut on
+    /// local time, and an interval then straddles a UTC midnight. So the plan-regression read does not start its high live range at a midnight on
+    /// this flag alone. It passes it to <see cref="QueryStoreRegressionBaseline.ShowsUtcDayGridAsync"/>, which checks the grid from the
+    /// <c>interval_start_time_utc</c> of the rows the raised range reads, and only then to <see cref="QueryStoreRegressionBaseline.WithMeasuredHighStart"/>.
+    /// With the grid shown and one length throughout, a row's <c>last_execution_time</c> at or after a midnight means its <c>first_execution_time</c>
+    /// is at or after it too. False wherever the span cannot be trusted, a length changed inside the range (the interval the change cut need not
+    /// sit on the grid), or a length is a day or more (<see cref="IntervalSpanMargin"/>).
+    /// </summary>
+    public static async Task<(TimeSpan EdgeMargin, TimeSpan LongestSpan, bool OnUtcDayGrid)> ResolveEdgeMarginSpanAndGridAsync(
+        NpgsqlConnection connection, int serverId, DateTime readStart, DateTime end, int commandTimeoutSeconds,
+        CancellationToken cancellationToken)
+    {
+        var (span, shortest) = await ResolveTrustedLongestSpanAsync(connection, null, serverId, readStart, end, commandTimeoutSeconds, cancellationToken);
+        return span is { } trusted
+            ? (EdgeMarginFor(trusted), trusted < IntervalSpanMargin ? trusted : IntervalSpanMargin,
+               trusted < IntervalSpanMargin && shortest == trusted && trusted > TimeSpan.Zero && IntervalSpanMargin.Ticks % trusted.Ticks == 0)
+            : (PurgeEdgeMargin, IntervalSpanMargin, false);
+    }
+
+    /// <summary>
+    /// The server's longest Query Store interval length for a read of <paramref name="readStart"/> through <paramref name="end"/>
+    /// (#9225), or <see cref="IntervalSpanMargin"/> (a day, the longest an interval spans) whenever
+    /// <see cref="ResolveEdgeMarginAsync"/> would fall back to <see cref="PurgeEdgeMargin"/>: the same trust test, one statement. Never
+    /// longer than a day. It is the distance below a row's <c>last_execution_time</c> that its <c>first_execution_time</c> can sit, which
+    /// is what the plan-regression read's live floor needs: both times fall inside one interval, so no interval of the server holds them
+    /// further apart than its length. Where the length cannot be trusted (an interval-length change on the server that the captures did
+    /// not see, a database with no capture) the floor keeps a whole day, so a row of a longer interval is read, never dropped. The
+    /// trust test lists databases from the wide table, so it vouches only for days that table still holds: the plan-regression caller
+    /// does not ask for a day older than <see cref="QueryStoreIntervalPartitions.WideHorizonDays"/>.
+    /// <paramref name="transaction"/> is the read's own transaction, when it has one.
+    /// </summary>
+    public static async Task<TimeSpan> ResolveLongestIntervalSpanAsync(
+        NpgsqlConnection connection, NpgsqlTransaction? transaction, int serverId, DateTime readStart, DateTime end,
+        int commandTimeoutSeconds, CancellationToken cancellationToken)
+    {
+        var (span, _) = await ResolveTrustedLongestSpanAsync(connection, transaction, serverId, readStart, end, commandTimeoutSeconds, cancellationToken);
+        return span is { } trusted && trusted < IntervalSpanMargin ? trusted : IntervalSpanMargin;
+    }
+
+    /// <summary>The longest interval length <see cref="LongestIntervalSpanSql"/> reports, or null when it cannot be trusted (the fallbacks the edge margin and the live floor share), with the shortest one it reports (#11220).</summary>
+    private static async Task<(TimeSpan? Span, TimeSpan? Shortest)> ResolveTrustedLongestSpanAsync(
+        NpgsqlConnection connection, NpgsqlTransaction? transaction, int serverId, DateTime readStart, DateTime end,
+        int commandTimeoutSeconds, CancellationToken cancellationToken)
+    {
+        await using var command = new NpgsqlCommand(LongestIntervalSpanSql, connection, transaction) { CommandTimeout = commandTimeoutSeconds };
         command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Integer, Value = serverId });
         command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = DateTime.SpecifyKind(readStart, DateTimeKind.Unspecified) });
         command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = DateTime.SpecifyKind(end, DateTimeKind.Unspecified) });
@@ -798,15 +874,15 @@ SELECT EXISTS
             || reader.GetInt64(1) == 0 || reader.GetInt64(2) != 0
             || reader.GetBoolean(4))
         {
-            return PurgeEdgeMargin;
+            return (null, null);
         }
 
         if (reader.GetDateTime(3) > DateTime.SpecifyKind(readStart, DateTimeKind.Unspecified) - IntervalSpanMargin)
         {
-            return PurgeEdgeMargin;
+            return (null, null);
         }
 
-        return EdgeMarginFor(TimeSpan.FromMinutes(reader.GetInt64(0)));
+        return (TimeSpan.FromMinutes(reader.GetInt64(0)), reader.IsDBNull(5) ? null : TimeSpan.FromMinutes(reader.GetInt64(5)));
     }
 
     /// <summary>
@@ -837,6 +913,19 @@ SELECT EXISTS
     /// </summary>
     public static readonly string FirstExecUpperSlackSql =
         $"interval '{(long)Math.Ceiling(FirstExecUpperSlack.TotalMinutes)} minutes'";
+
+    /// <summary>
+    /// The clock slack of an as_of read's raw probe (#11340, #11347): how far before an interval's <c>first_execution_time</c> a snapshot of it
+    /// can be stamped. The service stores both stamps as UTC (<c>DateTimeOffset.UtcDateTime</c>), so a monitored server set to local time is
+    /// already normalised, and this covers only a monitored host's clock running ahead of the service's plus the collection cycle's lag, which a
+    /// read across a test fleet measured in seconds. An hour keeps each probe in the newest raw chunk, where <see cref="FirstExecUpperSlack"/>'s
+    /// twelve hours made a cold first call read two older raw chunks for every probed row. The trade: on a host whose clock runs more than an
+    /// hour ahead of the service's, an interval open at as_of drops out of the as_of answer.
+    /// </summary>
+    public static readonly TimeSpan AsOfProbeClockSlack = TimeSpan.FromHours(1);
+
+    /// <summary><see cref="AsOfProbeClockSlack"/> as a Postgres interval literal.</summary>
+    public const string AsOfProbeClockSlackSql = "interval '60 minutes'";
 
     /// <summary>
     /// The slack either side of a window placed by <c>interval_start_time_utc</c> (#5523, the duration trend's arm 1).
@@ -873,14 +962,66 @@ SELECT EXISTS
     /// The Viewer's grid and the MCP top and aborts reads place their window with it, so a window's rows are the intervals its bars draw.</summary>
     public const string IntervalStartExpressionSql = "COALESCE(interval_start_time_utc, collection_time)";
 
+    /// <summary>
+    /// The interval-start-placed window of a per-server read of this table as two arms, <c>UNION ALL</c>, each with the
+    /// <c>first_execution_time</c> floor that holds for its rows (#9276). <paramref name="selectList"/> is projected from both arms
+    /// and <paramref name="trailingPredicates"/> (each line starting with <c>AND</c>) is repeated in both. $1 server_id, $2/$3 the
+    /// window (naive UTC, half-open), as the single-arm window of the top read binds them.
+    /// <list type="bullet">
+    /// <item>Rows WITH <c>interval_start_time_utc</c> are placed by it, and <c>first_execution_time</c> is an end time inside the
+    /// interval (<see cref="IntervalStartSlack"/> explains it), so the floor is the window's start less that hour, not
+    /// <see cref="PurgeEdgeMargin"/> (26 hours).</item>
+    /// <item>Rows WITHOUT it are placed by <c>collection_time</c> and keep <see cref="PurgeEdgeMarginSql"/>, which
+    /// <see cref="WithEdgeMargin"/> still narrows. Only this arm carries that text. The partial index
+    /// <see cref="QueryStoreBackgroundIndexes.WideNullStartFirstExec"/> holds exactly these rows, so the arm is one short range.</item>
+    /// </list>
+    /// Every row of the one-arm window is in exactly one arm, so the rows are the same. The caller uses this statement only when
+    /// that index is built (<see cref="QueryStoreBackgroundIndexes.IsBuiltAsync"/>); without it the two arms would each walk the
+    /// server's rows. <paramref name="openEnd"/> (#9283) lets $3 be NULL, an open end that reads to now, as the Viewer grid's window
+    /// can; the end bounds of both arms are then dropped for that call.
+    /// </summary>
+    public static string IntervalStartSplitSql(string selectList, string trailingPredicates, string indent = "            ", bool openEnd = false)
+    {
+        /* #9283: the Viewer grid's window can have no end ($3 NULL, a preset that reads to now). Each end bound is then true, as the one-arm
+           statement's are, and the start bounds and floors stay. */
+        string EndBound(string predicate) => openEnd ? $"($3::timestamp IS NULL OR {predicate})" : predicate;
+
+        return $@"{indent}SELECT
+{indent}    {selectList}
+{indent}FROM query_store_interval_wide
+{indent}WHERE server_id = $1
+{indent}AND   interval_start_time_utc IS NOT NULL
+{indent}AND   interval_start_time_utc >= $2
+{indent}AND   {EndBound("interval_start_time_utc < $3")}
+{indent}AND   first_execution_time >= $2 - {IntervalStartSlackSql}
+{indent}AND   {EndBound($"first_execution_time <= $3 + {IntervalStartFirstExecMarginSql}")}
+{trailingPredicates}
+{indent}UNION ALL
+{indent}SELECT
+{indent}    {selectList}
+{indent}FROM query_store_interval_wide
+{indent}WHERE server_id = $1
+{indent}AND   interval_start_time_utc IS NULL
+{indent}AND   collection_time >= $2
+{indent}AND   {EndBound("collection_time < $3")}
+{indent}AND   first_execution_time >= $2 - {PurgeEdgeMarginSql}
+{indent}AND   {EndBound($"first_execution_time <= $3 + {IntervalStartFirstExecMarginSql}")}
+{trailingPredicates}";
+    }
+
     /// <summary>The <c>collection_time</c> floor beside an interval-start-placed window on the raw Query Store reads (#7776, #7814): an
     /// interval is collected after it starts, so the floor drops nothing, and the hour is clock-skew slack. It is chunk exclusion, not a filter.</summary>
     public const string CollectionFloorSlackSql = "interval '1 hour'";
 
-    /// <summary>The <c>collection_time</c> ceiling beside an interval-start-placed window (#7776, #7814): a day of engine-maximum interval
-    /// length plus collector-outage allowance above the window end. It is chunk exclusion, not a filter, and keeps a historical window from
-    /// scanning to the present.</summary>
-    public const string CollectionCeilingSql = "interval '30 days'";
+    /// <summary>The longest a raw row's <c>collection_time</c> can trail its interval's start: <see cref="QueryStoreCollectionCeiling.Span"/>,
+    /// which covers one interval (<see cref="IntervalSpanMargin"/>), the collector's catch-up cap and its replica look-back.</summary>
+    public static readonly TimeSpan CollectionCeiling = QueryStoreCollectionCeiling.Span;
+
+    /// <summary>The <c>collection_time</c> ceiling beside an interval-start-placed window (#7776, #7814): <see cref="CollectionCeiling"/>
+    /// above the window end, so it drops no row the window keeps. It is chunk exclusion, not a filter: a historical window reads the chunks
+    /// collected within about a day of it rather than every chunk through the present. Hours, because the same span in minutes could be the
+    /// text of <see cref="PurgeEdgeMarginSql"/>, which <see cref="WithEdgeMargin"/> rewrites.</summary>
+    public const string CollectionCeilingSql = "interval '" + QueryStoreCollectionCeiling.Hours + " hours'";
 
     /// <summary>True when the server's effective <c>query_store</c> cadence (null: the default) is at most
     /// <see cref="MaxBelowFloorCadence"/> and the largest gap between successive collections near the purge edge is
@@ -981,7 +1122,10 @@ FROM (
     /// <item>A literal <paramref name="literalWindowEnd"/> (a custom range, MCP <c>as_of</c>) must be at or
     /// after <paramref name="appliedThrough"/>. NULL means an open end (a preset), which skips this clause
     /// entirely: the WPF preset's own end is the viewer's clock, not the store's, so comparing it against
-    /// <paramref name="appliedThrough"/> would send a slow-clocked viewer to raw on every ordinary read (M1).</item>
+    /// <paramref name="appliedThrough"/> would send a slow-clocked viewer to raw on every ordinary read (M1).
+    /// #11340: a reader that handles the split (<paramref name="splitAtEnd"/>, see <see cref="WideReadPlan.SplitAtEnd"/>) skips this clause: the
+    /// table row of an interval collected at or before the end is already its exact as-of value, and only an interval whose table row was
+    /// collected after the end needs raw.</item>
     /// <item>The window (<paramref name="windowEnd"/> minus <paramref name="windowStart"/>) is at least
     /// <paramref name="minWindow"/> (<see cref="GridWideMinWindow"/> for the grid).</item>
     /// </list>
@@ -1000,7 +1144,8 @@ FROM (
         DateTime? tableFloor,
         TimeSpan minWindow,
         DateTime? tableFloorAllServers = null,
-        DateTime? utcNow = null)
+        DateTime? utcNow = null,
+        bool splitAtEnd = false)
     {
         if (filledSince is not DateTime f || hasPending)
         {
@@ -1047,7 +1192,7 @@ FROM (
             }
         }
 
-        if (literalWindowEnd is DateTime end && end < appliedThrough)
+        if (!splitAtEnd && literalWindowEnd is DateTime end && end < appliedThrough)
         {
             return false;
         }
@@ -1078,13 +1223,24 @@ FROM (
     /// truncated.</param>
     /// <param name="DecisionFailed">True only when the source decision itself faulted and the plan is the
     /// raw fallback; a legitimate "the gate says raw" leaves it false, so a caller can tell the two apart.</param>
+    /// <param name="SplitAtEnd">#11340: true only when the caller asked for the split (<c>splitAtLiteralEnd</c> of <see cref="ResolveReadAsync"/>), the
+    /// literal end is before the applied point and the table serves. The read then takes the table for every interval whose stored snapshot
+    /// (<c>collection_time</c>, the newest the table keeps) was collected at or before the end, and raw (the newest snapshot at or before
+    /// the end) for the intervals whose table row was collected after it. One state, asked the same way by every reader that passes the flag.</param>
+    /// <param name="Source">#9287: the Viewer's Query Store reads set it to the UTC days they took from the closed-day rollups and the
+    /// days they read from the interval table, with the reason when no rollup day was taken. Null elsewhere.</param>
+    /// <param name="DecisionFault">#11559: the faulted decision's exception as <c>{Type}: {Message}</c>, plus <c> (SqlState {code})</c> for an
+    /// <see cref="PostgresException"/>. Null when the decision did not fault. The Viewer passes no logger, so this is the only place the fault survives.</param>
     public readonly record struct WideReadPlan(
         bool UseTable,
         DateTime ClampedStart,
         DateTime ReadStart,
         DateTime? BelowFloorStart,
         WideStartBound StartBound = WideStartBound.Window,
-        bool DecisionFailed = false)
+        bool DecisionFailed = false,
+        QueryStoreClosedDayRollup.ReadSource? Source = null,
+        bool SplitAtEnd = false,
+        string? DecisionFault = null)
     {
         /// <summary>Where the table's proven-complete history starts for this read: <see cref="ReadStart"/>
         /// whenever the table serves. NULL when the table does not serve (the gate could not decide), because the
@@ -1273,35 +1429,69 @@ FROM (
     }
 
     /// <summary>The cadence and gap verdict for reading below raw's floor from a table whose floor is <paramref name="tableFloor"/>.
-    /// <paramref name="table"/> (#6750) keys the gap cache, so the wide table's and latest's verdicts are cached apart.</summary>
+    /// <paramref name="table"/> (#6750) keys the gap cache, so the wide table's and latest's verdicts are cached apart.
+    /// <para>#11426: <paramref name="inTransaction"/> says the connection is inside an explicit transaction. The override probe, whose
+    /// failure this method swallows, then runs under a SAVEPOINT and rolls back to it on a fault, as the table floors do
+    /// (<see cref="StoreWideInputsCache.EnsureTableFloorsAsync"/>). Without it a server-side error (a lock or statement timeout, a refused
+    /// grant) aborts the caller's transaction while the gate still answers, and the caller's next statement fails with 25P02. The gap read
+    /// after it is not swallowed here: its fault propagates to <see cref="ResolveReadAsync"/>, which answers <c>DecisionFailed</c>.</para></summary>
     internal static async Task<BelowFloorVerdict> CadenceAllowsAsync(
         NpgsqlConnection connection, int serverId, DateTime tableFloor, int commandTimeoutSeconds, ILogger? logger, CancellationToken cancellationToken,
-        string table = TableName)
+        string table = TableName, bool inTransaction = false)
     {
         int? perServer = null;
         int? fleet = null;
+        if (inTransaction)
+        {
+            /* Outside the try: a failure here means the transaction or connection is already gone, and it must reach the caller as the
+               decision's fault, not as a slow cadence. */
+            await StoreWideInputsCache.ExecuteAsync(connection, CadenceSavepointSql, commandTimeoutSeconds, cancellationToken);
+        }
+
         try
         {
-            await using var cadence = new NpgsqlCommand(CadenceOverridesSql, connection) { CommandTimeout = commandTimeoutSeconds };
-            cadence.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Integer, Value = serverId });
-            await using var reader = await cadence.ExecuteReaderAsync(cancellationToken);
-            while (await reader.ReadAsync(cancellationToken))
+            /* The reader is closed before the RELEASE below: a statement cannot run on a connection with an open reader. */
+            await using (var cadence = new NpgsqlCommand(CadenceOverridesSql, connection) { CommandTimeout = commandTimeoutSeconds })
             {
-                var minutes = reader.IsDBNull(1) ? (int?)null : reader.GetInt32(1);
-                if (reader.IsDBNull(0))
+                cadence.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Integer, Value = serverId });
+                await using var reader = await cadence.ExecuteReaderAsync(cancellationToken);
+                while (await reader.ReadAsync(cancellationToken))
                 {
-                    fleet = minutes;
+                    var minutes = reader.IsDBNull(1) ? (int?)null : reader.GetInt32(1);
+                    if (reader.IsDBNull(0))
+                    {
+                        fleet = minutes;
+                    }
+                    else
+                    {
+                        perServer = minutes;
+                    }
                 }
-                else
-                {
-                    perServer = minutes;
-                }
+            }
+
+            if (inTransaction)
+            {
+                await StoreWideInputsCache.ExecuteAsync(connection, CadenceReleaseSql, commandTimeoutSeconds, cancellationToken);
             }
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
             /* The cadence is unknown, so reading below the floor is not allowed; the at-floor table read stands. */
             logger?.LogWarning(ex, "Query Store cadence probe failed for server {ServerId}; not reading below raw's floor", serverId);
+            if (inTransaction)
+            {
+                /* Undo the failed probe only, so the transaction, its snapshot and every later statement on it carry on. If this fails
+                   too, the connection is gone, and the gap read that follows (or the caller's next statement) fails and refuses. */
+                try
+                {
+                    await StoreWideInputsCache.ExecuteAsync(connection, CadenceRollbackSql, commandTimeoutSeconds, cancellationToken);
+                }
+                catch (Exception rollback) when (rollback is not OperationCanceledException)
+                {
+                    logger?.LogWarning("Query Store cadence probe: the rollback to the savepoint failed ({Failure})", rollback.Message);
+                }
+            }
+
             return BelowFloorVerdict.SlowCadence;
         }
 
@@ -1381,11 +1571,12 @@ FROM (
         int commandTimeoutSeconds,
         ILogger? logger,
         LegacyRows legacyRows,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        bool inTransaction = false)
     {
         var p = await ResolveReadAsync(
             connection, serverId, windowStart, windowEnd, literalWindowEnd, minWindow,
-            commandTimeoutSeconds, logger, legacyRows, cancellationToken);
+            commandTimeoutSeconds, logger, legacyRows, cancellationToken, inTransaction: inTransaction);
         return (p.UseTable, p.ClampedStart);
     }
 
@@ -1432,6 +1623,9 @@ FROM (
 
         private int[]? _floorServers;
         private bool _inTransaction;
+
+        /// <summary>#11426: the caller said the connection is inside an explicit transaction (<see cref="ReadTableFloorsTogether"/>).</summary>
+        internal bool InTransaction => _inTransaction;
         private bool _floorsTried;
 
         /// <summary>
@@ -1563,12 +1757,21 @@ FROM (
             }
         }
 
-        private static async Task ExecuteAsync(NpgsqlConnection connection, string sql, int commandTimeoutSeconds, CancellationToken cancellationToken)
+        internal static async Task ExecuteAsync(NpgsqlConnection connection, string sql, int commandTimeoutSeconds, CancellationToken cancellationToken)
         {
             await using var command = new NpgsqlCommand(sql, connection) { CommandTimeout = commandTimeoutSeconds };
             await command.ExecuteNonQueryAsync(cancellationToken);
         }
     }
+
+    /// <summary>#11426: the savepoint the cadence override probe runs under inside an explicit transaction.</summary>
+    private const string CadenceSavepointSql = "SAVEPOINT query_store_cadence";
+
+    /// <summary>#11426: drops the savepoint once the cadence override probe answered.</summary>
+    private const string CadenceReleaseSql = "RELEASE SAVEPOINT query_store_cadence";
+
+    /// <summary>#11426: undoes a failed cadence override probe, and only it, so the transaction and its snapshot carry on.</summary>
+    private const string CadenceRollbackSql = "ROLLBACK TO SAVEPOINT query_store_cadence; RELEASE SAVEPOINT query_store_cadence";
 
     /// <summary>#6807: the savepoint the fleet floor statement runs under inside an explicit transaction.</summary>
     private const string TableFloorsSavepointSql = "SAVEPOINT query_store_table_floors";
@@ -1590,6 +1793,14 @@ FROM (
     /// Viewer's duration trend). A reader that keeps the newest snapshot per interval gets the same answer from the table,
     /// so it passes <see cref="LegacyRows.Allow"/> and never pays the probe, which on compressed chunks decompresses every
     /// batch of the server to prove there are none.</para>
+    /// <para>#11340: <paramref name="splitAtLiteralEnd"/> is the reader's promise that it handles <see cref="WideReadPlan.SplitAtEnd"/>. Without it a
+    /// literal end before <c>applied_through</c> reads raw, as before: a reader that does not know the split would let a snapshot collected
+    /// after the end into an as-of answer.</para>
+    /// <para>#11426: <paramref name="inTransaction"/> is the caller's statement that <paramref name="connection"/> is inside an explicit
+    /// transaction. The one probe whose fault this method swallows (the cadence override read) then runs under its own savepoint, so a
+    /// server-side error in it cannot abort the caller's transaction while the gate still answers "table". Every other probe's fault
+    /// propagates to <c>DecisionFailed</c>, and the caller rolls back its own savepoint. A caller whose <paramref name="storeWide"/>
+    /// named the transaction (<see cref="StoreWideInputsCache.ReadTableFloorsTogether"/>) need not repeat it.</para>
     /// </summary>
     public static async Task<WideReadPlan> ResolveReadAsync(
         NpgsqlConnection connection,
@@ -1602,7 +1813,9 @@ FROM (
         ILogger? logger,
         LegacyRows legacyRows,
         CancellationToken cancellationToken,
-        StoreWideInputsCache? storeWide = null)
+        StoreWideInputsCache? storeWide = null,
+        bool splitAtLiteralEnd = false,
+        bool inTransaction = false)
     {
         /* The probes bind these as timestamp-without-time-zone, which Npgsql refuses for Kind=Utc; a caller that
            resolves its window from DateTime.UtcNow (the MCP tool) would otherwise fail every decision and read raw. */
@@ -1637,7 +1850,7 @@ FROM (
                remaining round trips (RawChunkFloorSql's metadata read and, worse, PlainTableFloorSql's
                unindexed server-wide scan). A short window or a literal end before appliedThrough can only
                ever land on "raw" (UseTable's own tail), so failing here saves both queries. */
-            if (windowEnd - windowStart < minWindow || (literalWindowEnd is DateTime e && e < appliedThrough))
+            if (windowEnd - windowStart < minWindow || (!splitAtLiteralEnd && literalWindowEnd is DateTime e && e < appliedThrough))
             {
                 return new WideReadPlan(false, windowStart, windowStart, null);
             }
@@ -1683,7 +1896,7 @@ FROM (
                 tableFloor = await plain.ExecuteScalarAsync(cancellationToken) as DateTime?;
             }
 
-            var useTable = UseTable(filledSince, hasPending, rawFloor, windowStart, windowEnd, literalWindowEnd, appliedThrough, tableFloor, minWindow);
+            var useTable = UseTable(filledSince, hasPending, rawFloor, windowStart, windowEnd, literalWindowEnd, appliedThrough, tableFloor, minWindow, splitAtEnd: splitAtLiteralEnd);
             if (!useTable && tableFloor is DateTime ownFloor && IsYoungFloor(filledSince.Value, ownFloor))
             {
                 /* #7746: clauses 1, 2, 4 and 5 were checked above, so this refusal is clause 3's, on the server's own floor, and the server is
@@ -1693,7 +1906,7 @@ FROM (
                    here is the decision's, and reads raw; through storeWide the statement is tried once per check, and inside a transaction
                    it runs under a savepoint. */
                 var allServersFloor = await ReadTableFloorAllServersAsync(connection, storeWide, commandTimeoutSeconds, logger, cancellationToken);
-                useTable = UseTable(filledSince, hasPending, rawFloor, windowStart, windowEnd, literalWindowEnd, appliedThrough, tableFloor, minWindow, allServersFloor, storeNow);
+                useTable = UseTable(filledSince, hasPending, rawFloor, windowStart, windowEnd, literalWindowEnd, appliedThrough, tableFloor, minWindow, allServersFloor, storeNow, splitAtLiteralEnd);
             }
 
             var clampedStart = ClampedStart(rawFloor, windowStart);
@@ -1725,7 +1938,8 @@ FROM (
             var clampReason = (WideStartBound?)null;
             if (below is not null && tableFloor is DateTime tf)
             {
-                var verdict = await CadenceAllowsAsync(connection, serverId, tf, commandTimeoutSeconds, logger, cancellationToken);
+                var verdict = await CadenceAllowsAsync(
+                    connection, serverId, tf, commandTimeoutSeconds, logger, cancellationToken, inTransaction: inTransaction || storeWide is { InTransaction: true });
                 if (verdict != BelowFloorVerdict.Allowed)
                 {
                     below = null;
@@ -1741,12 +1955,14 @@ FROM (
             logger?.LogDebug(
                 "Query Store wide-table source for server {ServerId}: {Source} (coverage since {FilledSince:o}; applied through {AppliedThrough:o}; raw floor {RawFloor:o}; window {WindowStart:o}-{WindowEnd:o}; literal end {LiteralEnd:o}; table floor {TableFloor:o}; read start {ReadStart:o}; below-floor start {BelowFloorStart:o})",
                 serverId, useTable ? "interval table" : "raw", filledSince, appliedThrough, rawFloor, windowStart, windowEnd, literalWindowEnd, tableFloor, readStart, belowFloorStart);
-            return new WideReadPlan(useTable, clampedStart, readStart, belowFloorStart, useTable ? startBound : WideStartBound.Window);
+            var splitAtEnd = useTable && splitAtLiteralEnd && literalWindowEnd is DateTime splitEnd && splitEnd < appliedThrough;
+            return new WideReadPlan(useTable, clampedStart, readStart, belowFloorStart, useTable ? startBound : WideStartBound.Window, SplitAtEnd: splitAtEnd);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
             logger?.LogWarning(ex, "Query Store wide-table source decision failed for server {ServerId}; reading raw", serverId);
-            return new WideReadPlan(false, windowStart, windowStart, null, DecisionFailed: true);
+            var fault = $"{ex.GetType().Name}: {ex.Message}" + (ex is PostgresException pg ? $" (SqlState {pg.SqlState})" : "");
+            return new WideReadPlan(false, windowStart, windowStart, null, DecisionFailed: true, DecisionFault: fault);
         }
     }
 
@@ -2022,6 +2238,7 @@ FROM (
     {
         long rawRows;
         long nullFirstExecutionRows;
+        DateOnly[] appliedDays;
         await using (var upsert = new NpgsqlCommand(UpsertSql, connection, transaction) { CommandTimeout = commandTimeoutSeconds })
         {
             upsert.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Integer, Value = serverId });
@@ -2031,6 +2248,16 @@ FROM (
             await reader.ReadAsync(cancellationToken);
             rawRows = reader.GetInt64(1);
             nullFirstExecutionRows = reader.GetInt64(2);
+            appliedDays = reader.IsDBNull(3) ? [] : reader.GetFieldValue<DateOnly[]>(3);
+        }
+
+        /* #9111: a row written into a day the closed-day rollups may already hold marks that day for a rebuild, in this batch's own
+           transaction. Today and yesterday are never built, so an ordinary batch stops at the day test and sends nothing. */
+        var nowUtc = DateTime.UtcNow;
+        var lateDays = QueryStoreClosedDayRollup.LateDays(appliedDays, nowUtc);
+        if (lateDays.Length > 0 && await ClosedDayBuiltExistsAsync(connection, transaction, commandTimeoutSeconds, cancellationToken))
+        {
+            await QueryStoreClosedDayRollup.MarkLateDaysAsync(connection, transaction, serverId, lateDays, nowUtc, commandTimeoutSeconds, cancellationToken);
         }
 
         /* A replayed batch raw no longer holds was purged before it could apply: this table lacks it for good, so
@@ -2055,6 +2282,24 @@ FROM (
             await ResetCoverageAsync(connection, transaction, serverId, collectionTime, commandTimeoutSeconds, cancellationToken);
         }
     }
+
+    /// <summary>Whether the store has the closed-day rollups' built table (V283). A yes is kept for the life of this writer; a store below
+    /// that version has no rollup to mark.</summary>
+    private async Task<bool> ClosedDayBuiltExistsAsync(
+        NpgsqlConnection connection, NpgsqlTransaction transaction, int commandTimeoutSeconds, CancellationToken cancellationToken)
+    {
+        if (_closedDayBuiltExists)
+        {
+            return true;
+        }
+
+        await using var probe = new NpgsqlCommand(
+            "SELECT to_regclass('collect.query_store_closed_day_built') IS NOT NULL", connection, transaction) { CommandTimeout = commandTimeoutSeconds };
+        _closedDayBuiltExists = (bool)(await probe.ExecuteScalarAsync(cancellationToken))!;
+        return _closedDayBuiltExists;
+    }
+
+    private bool _closedDayBuiltExists;
 
     private async Task RecordPendingAsync(
         NpgsqlConnection connection,

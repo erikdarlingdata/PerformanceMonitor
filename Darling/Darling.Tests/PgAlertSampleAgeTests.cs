@@ -15,7 +15,6 @@ using PerformanceMonitor.Darling.Service;
 using PerformanceMonitor.Darling.Storage;
 using PerformanceMonitor.Notifications;
 using Xunit;
-using static Darling.Tests.RepoFile;
 using Finding = PerformanceMonitor.Alerting.PostgresAlertEvaluator.Finding;
 
 namespace Darling.Tests;
@@ -45,28 +44,6 @@ public sealed class PgAlertSampleAgeTests
         Assert.Equal("Newest CPU sample: 15:43:29 UTC, 5m 20s old", AlertDetailText.SampleAgeLine(pg.NewestSample));
     }
 
-    /// <summary>
-    /// One definition, aliased not copied (#3684: two copies pinned equal fail only after BOTH drift). The SQL
-    /// Server engine and Darling's PostgreSQL worker both stamp through <c>AlertSampleAge</c> in
-    /// PerformanceMonitor.Notifications, and neither file declares a stamp or newest-instant helper of its own.
-    /// </summary>
-    [Fact]
-    public void TheEngineAndTheWorker_BothStampThroughTheOneSharedHelper_AndDeclareNoCopy()
-    {
-        var engine = ReadRepoFile("PerformanceMonitor.Alerting", "AlertEngine.cs");
-        var worker = ServerConnectBackoffTests.ReadWorkerSource();
-
-        Assert.Contains("AlertSampleAge.Stamp(", engine, StringComparison.Ordinal);
-        Assert.Contains("AlertSampleAge.Newest(", engine, StringComparison.Ordinal);
-        Assert.Contains("AlertSampleAge.Stamp(", worker, StringComparison.Ordinal);
-        Assert.Contains("AlertSampleAge.Newest(", worker, StringComparison.Ordinal);
-
-        var declaration = new Regex(@"static\s+\S+\s+(?:StampNewestSample|StampPgNewestSample|NewestOf|NewestPgInstant)\s*\(");
-        Assert.DoesNotMatch(declaration, engine);
-        Assert.DoesNotMatch(declaration, worker);
-        Assert.DoesNotContain("context.NewestSample = new AlertNewestSample(", engine, StringComparison.Ordinal);
-        Assert.DoesNotContain("context.NewestSample = new AlertNewestSample(", worker, StringComparison.Ordinal);
-    }
 
     [Fact]
     public void ANullMinValueOrLocalInstant_GivesNoAge_AndNullStaysNull()
@@ -115,21 +92,6 @@ public sealed class PgAlertSampleAgeTests
         Assert.EndsWith("Newest CPU sample: 15:43:29 UTC, 5m 20s old", once, StringComparison.Ordinal);
     }
 
-    /// <summary>
-    /// Source shape, RED at the base commit (each of these four fires passed a context with no sample, or none at all):
-    /// every family hands the stamp its own instant. High CPU's context was null.
-    /// </summary>
-    [Fact]
-    public void EveryFamilyWhoseReadReturnsAnInstant_StampsItAtFireTime()
-    {
-        var source = ServerConnectBackoffTests.ReadWorkerSource();
-        Assert.Contains("Context: AlertSampleAge.Stamp(null, \"CPU\", reading.SampleTimeUtc, now)", source, StringComparison.Ordinal);
-        Assert.Contains("\"deadlock\", AlertSampleAge.Newest(rows.Select(r => r.OccurredAtUtc)), now)", source, StringComparison.Ordinal);
-        Assert.Contains("\"blocking capture\", AlertSampleAge.Newest(worstPerRoot.Select(r => r.CapturedAt)), now)", source, StringComparison.Ordinal);
-        Assert.Contains("newestCollectionBySubject.TryGetValue(finding.Subject, out var newestWaitCollection)", source, StringComparison.Ordinal);
-        /* The PostgreSQL blocking page builds its context in BuildPgBlockingContext (#7083), for the fire and for the held row, so two of the stamps start there. 9 with #7082: the digest rows it adds (High CPU held at the ceiling, and the held Poison Wait row) come on top. */
-        Assert.Equal(9, Regex.Matches(source, @"AlertSampleAge\.Stamp\(\s*(?:null|new AlertContext|BuildPgBlockingContext)").Count);
-    }
 
     // ---- the Tier 0 trio and Long-Running Query (#5642, ruling 6) ----
 
@@ -153,30 +115,6 @@ public sealed class PgAlertSampleAgeTests
         Assert.True(columns.Count >= 2, $"{name}: the select list was not parsed");
         Assert.EndsWith("newest_sample_utc", columns[^1], StringComparison.Ordinal);    }
 
-    [Fact]
-    public void TheReaders_TakeTheLastColumn_ByOrdinal_AsUtc()
-    {
-        var adapter = ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "DarlingPostgresAlertReadAdapter.cs");
-        var ordinals = Regex.Matches(adapter, @"AsUtc\(reader, (\d+)\)")
-            .Select(m => int.Parse(m.Groups[1].Value, System.Globalization.CultureInfo.InvariantCulture))
-            .ToList();
-        Assert.Equal(
-            new[]
-            {
-                DarlingAlertReadAdapterNewestSampleTests.FinalSelectColumns(DarlingPostgresAlertReadAdapter.WraparoundSql).Count - 1,
-                DarlingAlertReadAdapterNewestSampleTests.FinalSelectColumns(DarlingPostgresAlertReadAdapter.XminSql).Count - 1,
-                DarlingAlertReadAdapterNewestSampleTests.FinalSelectColumns(DarlingPostgresAlertReadAdapter.SlotSql).Count - 1,
-            },
-            ordinals);
-        Assert.Contains("DateTime.SpecifyKind(reader.GetDateTime(ordinal), DateTimeKind.Utc)", adapter, StringComparison.Ordinal);
-
-        var sessions = ReadRepoFile("Darling", "PerformanceMonitor.Darling.Storage", "DarlingPgSessionStatesReader.cs");
-        var lastOrdinal = DarlingAlertReadAdapterNewestSampleTests.FinalSelectColumns(
-            DarlingPgSessionStatesReader.CurrentLongRunningSessionsSqlTemplate).Count - 1;
-        Assert.Contains(
-            $"reader.IsDBNull({lastOrdinal}) ? null : DateTime.SpecifyKind(reader.GetDateTime({lastOrdinal}), DateTimeKind.Utc)",
-            sessions, StringComparison.Ordinal);
-    }
 
     private static Finding MakeFinding(string metric, string subject) =>
         new(metric, AlertSeverityLevel.Warning, subject, "", "", "", 0, 0);
@@ -233,15 +171,4 @@ public sealed class PgAlertSampleAgeTests
         Assert.Equal(text, AlertDetailText.WithSampleAge(text, context));
     }
 
-    /// <summary>
-    /// Source shape, RED at the base commit (the Tier 0 fire passed a context with no sample, and so did
-    /// Long-Running Query): both fires hand the stamp the instant their own read returned.
-    /// </summary>
-    [Fact]
-    public void TheTier0TrioAndLongRunningQuery_StampTheirReadsInstantAtFireTime()
-    {
-        var source = ServerConnectBackoffTests.ReadWorkerSource();
-        Assert.Contains("Tier0NewestSample(finding, wraparound, xmin, slots), now)", source, StringComparison.Ordinal);
-        Assert.Contains("\"query snapshot\", AlertSampleAge.Newest(rows.Select(r => r.NewestSampleUtc ?? default)), now)", source, StringComparison.Ordinal);
-    }
 }

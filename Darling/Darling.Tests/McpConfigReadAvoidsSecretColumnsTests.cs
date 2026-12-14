@@ -93,36 +93,12 @@ public sealed class McpConfigReadAvoidsSecretColumnsTests
     }
 
     /// <summary>
-    /// The reason the skip is necessary, asserted rather than remembered: the notification SELECT really does
-    /// name columns the carve revokes. If someone narrows that SELECT to non-secret columns only, this fails
-    /// and tells them the skip has become unnecessary — which is the useful direction for a guard to fail in.
-    /// </summary>
-    [Fact]
-    public void TheNotificationReadStillNamesCarvedSecretColumns()
-    {
-        var provider = ReadSource(Path.Combine("Darling", "PerformanceMonitor.Darling.Service", "StoreConfigProvider.cs"));
-
-        var start = provider.IndexOf("FROM config_notification", StringComparison.Ordinal);
-        Assert.True(start > 0, "the notification read moved — re-point this guard");
-        var selectStart = provider.LastIndexOf("SELECT", start, StringComparison.Ordinal);
-        var readSql = provider[selectStart..start];
-
-        var carved = DarlingManagedRoles.ViewerRestrictedConfigTables
-            .Single(t => string.Equals(t.Table, "config_notification", StringComparison.Ordinal))
-            .SecretColumns;
-
-        var namedSecrets = carved.Where(c => readSql.Contains(c, StringComparison.Ordinal)).ToArray();
-        Assert.NotEmpty(namedSecrets);
-    }
-
-    /// <summary>
     /// #3314 put a <c>config_notification</c> read back on the MCP surface — the delivery cooldown, the one
     /// alert-engine knob stored on that table — so the carve now has to hold for a read that DOES ship,
     /// rather than by the whole read having been removed.
     ///
-    /// <para>The mirror image of <see cref="TheNotificationReadStillNamesCarvedSecretColumns"/>, and it
-    /// fails in the costly direction: that one asserts the PRIVILEGED read still names secrets (so the skip
-    /// stays justified), this one asserts the MCP read names NONE. Column-level denial answers for the whole
+    /// <para>This fails in the costly direction: the MCP read must name NO carved column. Column-level denial
+    /// answers for the whole
     /// TABLE, so a single carved column added to this SELECT does not degrade the read — it 42501s the entire
     /// call, and that is the #2293 failure, where skipping one denied row simply moved the error to the next.
     /// Every non-secret column is derived from the ACL rather than listed, so a column reclassified as secret

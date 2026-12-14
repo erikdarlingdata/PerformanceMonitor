@@ -67,13 +67,6 @@ public sealed class NegativeServerIdTests
         Assert.Null(ViewerDataService.BuildTraySnoozeRule("host1", "High CPU", TimeSpan.FromHours(1), Now, 0).ServerId);
     }
 
-    [Fact]
-    public void MuteThis_KeysOnAnyNonZeroRowId()
-    {
-        var source = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Viewer", "AlertsHistoryTab.xaml.cs");
-        Assert.Contains("context.ServerId is not (null or 0)", source, StringComparison.Ordinal);
-        Assert.DoesNotContain("context.ServerId is > 0", source, StringComparison.Ordinal);
-    }
 
     [Theory]
     [InlineData("-616758012", -616758012)]

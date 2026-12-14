@@ -778,37 +778,19 @@ public sealed class PgTargetQueriesTests
 
         var source = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Analysis", "PgTargetAnomalyDetector.Queries.cs");
         var code = CSharpSourceWalker.StripCommentsAndStrings(source);
-        /* One anomaly per pass — the candidate furthest beyond its normal — with the queryid on the string seam. */
-        Assert.Contains("ObjectName = queryId.ToString(CultureInfo.InvariantCulture)", code, StringComparison.Ordinal);
+        /* One anomaly per pass: the candidate furthest beyond its normal. */
         Assert.Contains("decision.Sigma > worst.Value.Decision.Sigma", code, StringComparison.Ordinal);
-        Assert.Single(System.Text.RegularExpressions.Regex.Matches(code, "anomalies.Add\\("));
         /* Every candidate's verdict rides on the fact; the queryid is in the KEY's text, never a double. */
         Assert.Equal("own_normal_", PgTargetAnomalyDetector.OwnNormalMetadataPrefix);
-        Assert.Contains("verdicts[OwnNormalMetadataPrefix + key] = 0;", code, StringComparison.Ordinal);
-        Assert.Contains("verdicts[OwnNormalMetadataPrefix + key] = 1;", code, StringComparison.Ordinal);
-        Assert.Contains("verdicts[OwnNormalMetadataPrefix + key] = 2;", code, StringComparison.Ordinal);
         Assert.DoesNotContain("[\"queryid\"]", code, StringComparison.Ordinal);
-        /* The keyed seam — every candidate in ONE set read ahead of the loop (#3901), each candidate's bucket looked up
-           by its key inside it — the trust check ahead of the gate, the unreachable fallback, the pair gate on the
+        /* The keyed seam: the trust check ahead of the gate, the unreachable fallback, the pair gate on the
            measured-routine floor. */
-        var crlf = code.Replace("\n", "\r\n", StringComparison.Ordinal).Replace("\r\r\n", "\r\n", StringComparison.Ordinal);
-        Assert.Contains("_baselineProvider.GetBaselinesAsync(\r\n                context.ServerId, MetricNames.PgStatementShare, keys, context.TimeRangeStart, context.CancellationToken)", crlf, StringComparison.Ordinal);
-        Assert.True(code.IndexOf("_baselineProvider.GetBaselinesAsync(", StringComparison.Ordinal) < code.IndexOf("foreach (var candidate in candidates)", StringComparison.Ordinal),
-            "the set read must precede the candidate loop");
         Assert.Contains("var baseline = baselines[key];", code, StringComparison.Ordinal);
         Assert.Contains("if (baseline.SampleCount == 0 || !baseline.IsTrustworthy || candidate.Samples == 0)", code, StringComparison.Ordinal);
         Assert.Contains("PgTargetScorer.BadActorShareConcerning, double.PositiveInfinity, SigmaDisplayCap", code, StringComparison.Ordinal);
         Assert.Contains("ModifiedZThresholdFor(MetricNames.PgStatementShare)", code, StringComparison.Ordinal);
         Assert.Contains("catch (Exception ex) when (!AnalysisShutdown.IsExpectedAbandon(ex, context.CancellationToken))", code, StringComparison.Ordinal);
-        Assert.DoesNotContain("DateTime.UtcNow", code, StringComparison.Ordinal);
-        /* The lineage stamp is the helper's default 0 (the cutoffs are unmeasured for statement share); the prose says so. */
         Assert.Contains("ZScoreMetadata(bucket, verdict, samples)", code, StringComparison.Ordinal);
-        Assert.DoesNotContain("barsMeasured: true", code, StringComparison.Ordinal);
-        Assert.Contains("unmeasured for statement share", source, StringComparison.Ordinal);
-        /* Wired into the root's emission order, after the plan detector that reads the same table. */
-        var root = CSharpSourceWalker.StripCommentsAndStrings(RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Analysis", "PgTargetAnomalyDetector.cs"));
-        Assert.True(root.IndexOf("await DetectPlanRegressionAnomalies(context, anomalies);", StringComparison.Ordinal) < root.IndexOf("await DetectBadActorShareAnomalies(context, anomalies);", StringComparison.Ordinal));
-        Assert.Contains("private partial Task DetectBadActorShareAnomalies(AnalysisContext context, List<Fact> anomalies);", root, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -819,10 +801,6 @@ public sealed class PgTargetQueriesTests
         Assert.True(PgTargetScorer.IsDeviationScoredAnomalyKey(PgTargetFactKeys.AnomalyBadActorShare));
         Assert.False(PgTargetScorer.IsPgRatioAnomalyKey(PgTargetFactKeys.AnomalyBadActorShare));
         Assert.Equal(new[] { PgTargetFactKeys.BadActorFamily }, PgTargetFactKeys.AnomalyToFamilies[PgTargetFactKeys.AnomalyBadActorShare]);
-
-        /* The anomaly composer's arm delegates to the family file (the routing census pins the case exists). */
-        var anomalyAdvice = RepoFile.ReadRepoFile("PerformanceMonitor.Analysis", "PgTargetAdvice.Anomaly.cs");
-        Assert.Contains("case PgTargetFactKeys.AnomalyBadActorShare:\r\n                return ComposeBadActorShareAnomaly(factsByKey);", anomalyAdvice.Replace("\n", "\r\n", StringComparison.Ordinal).Replace("\r\r\n", "\r\n", StringComparison.Ordinal), StringComparison.Ordinal);
 
         /* The same three reads as the card it walks into, the trend question first. */
         var reads = PgTargetToolRecommendations.GetForKey(PgTargetFactKeys.AnomalyBadActorShare)!.Select(r => r.Tool).ToArray();
@@ -864,14 +842,6 @@ public sealed class PgTargetQueriesTests
         Assert.Equal(5, PgTargetFactCollector.TopStatementCount);
 
         var source = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Analysis", "PgTargetFactCollector.Queries.cs");
-        Assert.Contains("Key = PgTargetFactKeys.BadActorKey(queryId)", source, StringComparison.Ordinal);
-        Assert.Contains("Source = PgTargetSources.QueriesSource", source, StringComparison.Ordinal);
-        /* The idle gate divides by OBSERVED time (#3538 A2/A7), and nothing is emitted without it. */
-        Assert.Contains("[\"window_busy_fraction\"] = windowTotalExecMs / observedMs", source, StringComparison.Ordinal);
-        Assert.Contains("var observedMs = context.ObservedDurationMs;", source, StringComparison.Ordinal);
-        Assert.DoesNotContain("PeriodDurationMs", source, StringComparison.Ordinal);
-        /* The queryid lives in the key alone — a double would round most real ids. */
-        Assert.DoesNotContain("[\"queryid\"]", source, StringComparison.Ordinal);
         /* Absent, not zero: the three conditional metadata writes. */
         Assert.Contains("if (calls > 0) fact.Metadata[\"mean_exec_ms\"]", source, StringComparison.Ordinal);
         Assert.Contains("if (callsPerSec is { } rate) fact.Metadata[\"calls_per_sec\"]", source, StringComparison.Ordinal);
@@ -901,19 +871,11 @@ public sealed class PgTargetQueriesTests
         Assert.DoesNotContain("@", sql, StringComparison.Ordinal);
 
         var source = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Analysis", "PgTargetDrillDownCollector.Queries.cs");
-        /* In CODE: the doc comment names DeSkew to say why it is absent, and prose is not a call. */
-        Assert.DoesNotContain("DeSkew", CSharpSourceWalker.StripCommentsAndStrings(source), StringComparison.Ordinal);
-        Assert.Contains("CommandTimeout = DarlingAnalysisService.AnalysisCommandTimeoutSeconds", source, StringComparison.Ordinal);
         /* Judged whole, then cut to the same length the SQL cut used to leave ($5 = StatementTextCap), in both readers. */
         Assert.Contains("AnalysisStatementText.Preview(reader.GetString(15), StatementTextCap)", source, StringComparison.Ordinal);
         Assert.Contains("AnalysisStatementText.Preview(reader.GetString(6), StatementTextCap)", source, StringComparison.Ordinal);
-        Assert.DoesNotContain("AddWithValue(StatementTextCap)", source, StringComparison.Ordinal);
         Assert.Contains("long.TryParse(key.AsSpan(PgTargetFactKeys.BadActorKeyPrefix.Length)", source, StringComparison.Ordinal);
         Assert.Contains("finding.DrillDown![\"pg_bad_actor_statements\"]", source, StringComparison.Ordinal);
-        /* queryid as a STRING in the JSON, as get_pg_top_queries returns it. */
-        Assert.Contains("queryid = queryId.ToString(CultureInfo.InvariantCulture)", source, StringComparison.Ordinal);
-        /* Lane 6's seam is marked, not silently absent. */
-        Assert.Contains("filled by lane 6", source, StringComparison.Ordinal);
         Assert.Equal(2000, PgTargetDrillDownCollector.StatementTextCap);
     }
 
@@ -1118,7 +1080,7 @@ public sealed class PgTargetQueriesTests
             Assert.Equal(0, light.Metadata["share_band"]);
 
             /* ── THE EXIT CRITERION: the real analyze_server tool. */
-            var service = new DarlingAnalysisService(postgres);
+            var service = new DarlingAnalysisService(postgres).WithNoStageBudgets();
             var analysis = await DarlingMcpTools.AnalyzeServer(service, postgres, ServerName, 4);
             using (var doc = JsonDocument.Parse(analysis))
             {

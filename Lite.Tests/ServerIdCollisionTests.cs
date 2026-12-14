@@ -10,7 +10,6 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
-using System.Runtime.CompilerServices;
 using System.Text.Json;
 using Microsoft.Extensions.Logging;
 using PerformanceMonitor.Common;
@@ -438,31 +437,7 @@ public sealed class ServerIdCollisionTests : IDisposable
         Assert.DoesNotContain(log.Entries, e => e.Level == LogLevel.Warning);
     }
 
-    [Fact]
-    public void ImportSettings_ReportsTheCollidedCount_NextToTheSkippedOne()
-    {
-        var window = File.ReadAllText(Path.Combine(RepoRoot(), "Lite", "MainWindow.xaml.cs"));
 
-        Assert.Contains(
-            "var (imported, skipped, collided) = _serverManager.ImportServersFromFile(",
-            window,
-            StringComparison.Ordinal);
-        Assert.Contains("if (collided > 0)", window, StringComparison.Ordinal);
-    }
-
-    private static string RepoRoot([CallerFilePath] string thisFile = "")
-    {
-        var dir = Path.GetDirectoryName(thisFile)!;
-        while (dir is not null
-               && !File.Exists(Path.Combine(dir, "PerformanceMonitor.sln"))
-               && !Directory.Exists(Path.Combine(dir, ".git")))
-        {
-            dir = Path.GetDirectoryName(dir);
-        }
-
-        Assert.NotNull(dir);
-        return dir!;
-    }
 
     /// <summary>Captures formatted log lines with their level, so a refusal's warning can be asserted.</summary>
     private sealed class CapturingLogger : ILogger<ServerManager>

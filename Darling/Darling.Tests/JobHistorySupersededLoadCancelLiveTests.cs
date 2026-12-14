@@ -78,9 +78,10 @@ FROM generate_series(1, 5) AS g", seed);
             var tab = new JobHistoryTab();
             tab.Initialize(new ViewerDataService(scratch.ConnectionString));
             tab.StatusChanged += statuses.Add;
-            var host = new System.Windows.Controls.Border { Width = 1000, Height = 680, Child = tab };
-            host.Measure(new System.Windows.Size(1000, 680));
-            host.Arrange(new System.Windows.Rect(0, 0, 1000, 680));
+            /* #10145: in a window, so the grid's cells load, and unload when the host's drain closes it after the body. Laid out with Measure
+               and Arrange alone they never unloaded, and their text watchers stayed on the shared thread. */
+            var window = new System.Windows.Window { Width = 1000, Height = 680, Content = tab };
+            StaTestThread.Settle(window);
 
             /* A held lock keeps every read of the table waiting, so a read that is not cancelled is still running when it is counted. */
             await using var holder = new NpgsqlConnection(scratch.ConnectionString);

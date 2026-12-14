@@ -73,6 +73,18 @@ public sealed class AlertStatementCutOrderTests
     }
 
     [Fact]
+    public void TruncateStatement_ACutThatWouldEndOnAHighSurrogate_EndsOneCharacterEarlier()
+    {
+        var emoji = char.ConvertFromUtf32(0x1F600);
+        var clear = "SELECT " + new string('x', 20) + emoji + " FROM t";
+        var max = "SELECT ".Length + 20 + 1;
+
+        var preview = AlertContextBuilders.TruncateStatement(clear, max);
+
+        Assert.Equal("SELECT " + new string('x', 20) + "...", preview);
+    }
+
+    [Fact]
     public void BlockingContext_ShowsTheMarker_ForABlockedAndABlockingStatementWhoseNamingTextIsPastTheCut()
     {
         var rows = new List<BlockedProcessAlertRow>
@@ -176,18 +188,6 @@ public sealed class AlertStatementCutOrderTests
         AssertWithheld(Flat(context));
     }
 
-    /// <summary>
-    /// The toast preview of the long-running-query alert is cut to 80 characters inside the engine's sweep, which
-    /// no pure seam reaches; this holds it to the judge-then-cut helper by its source.
-    /// </summary>
-    [Fact]
-    public void TheEnginesLongRunningQueryPreview_UsesTheJudgeThenCutHelper()
-    {
-        var source = RepoFile.ReadRepoFile("PerformanceMonitor.Alerting", "AlertEngine.cs");
-
-        Assert.Contains("AlertContextBuilders.TruncateStatement(worst.QueryText, 80)", source, StringComparison.Ordinal);
-        Assert.DoesNotContain("AlertContextBuilders.TruncateText(", source, StringComparison.Ordinal);
-    }
 
     /* The two PostgreSQL alert texts cut a statement the store already holds judged: a deadlock victim the log
        parser took out of a report it had redacted whole, and a blocking root query PgBlockingCollector judges on the

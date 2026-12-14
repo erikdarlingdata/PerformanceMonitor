@@ -92,8 +92,8 @@ public sealed class WaitStatsDailyRollupLiveTests
             $"SELECT count(*) FROM collect.wait_stats WHERE server_id = {ServerId} AND (collection_time >= '{Ts(today)}' OR (collection_time >= '{Ts(today.AddDays(-10))}' AND collection_time < '{Ts(today.AddDays(-9))}'))", ct);
         var rawRows = await RawWaitRowsAsync(connection, RawSql(start), start, end, waitChunks, ct);
         var rollupRows = await RawWaitRowsAsync(connection, rollupSql, start, end, waitChunks, ct);
-        Assert.True(rawRows > allowed, $"the raw statement reads the whole window ({rawRows} rows), more than the open and missing days hold ({allowed})");
-        Assert.True(rollupRows <= allowed, $"the rollup statement read {rollupRows} raw wait_stats rows, more than the open day's and the missing day's {allowed}");
+        Assert.True(rawRows.AtMost > allowed, $"the raw statement reads the whole window ({rawRows.AtMost} rows at most), more than the open and missing days hold ({allowed})");
+        Assert.True(rollupRows.AtLeast <= allowed, $"the rollup statement read {rollupRows.AtLeast} raw wait_stats rows at least, more than the open day's and the missing day's {allowed}");
     }
 
     [Fact]
@@ -425,18 +425,15 @@ public sealed class WaitStatsDailyRollupLiveTests
 
     private static string Ts(DateTime value) => value.ToString("yyyy-MM-dd HH:mm:ss.ffffff", CultureInfo.InvariantCulture);
 
-    private static string Args(DateTime start, DateTime end)
-        => $"{ServerId}, '{Ts(start)}', '{Ts(end)}', '{Ts(EventWindowFloor.For(start))}'";
-
     /// <summary>EXCEPT both ways between the raw statement and the rollup statement over [start, end); returns the row count.</summary>
     private static async Task<long> AssertSameRowsAsync(NpgsqlConnection connection, DateTime start, DateTime end, CancellationToken ct, RetentionTier tier = RetentionTier.Daily)
     {
-        const string types = "int, timestamp, timestamp, timestamp";
+        const string types = DailySummaryRunBinder.PrepareTypes;
         await ExecuteAsync(connection, "DROP TABLE IF EXISTS pg_temp.ws_raw; DROP TABLE IF EXISTS pg_temp.ws_roll; DEALLOCATE ALL", ct);
         await ExecuteAsync(connection, $"PREPARE ws_raw_q({types}) AS {RawSql(start, tier)}", ct);
         await ExecuteAsync(connection, $"PREPARE ws_roll_q({types}) AS {RollupSql(start, tier)}", ct);
-        await ExecuteAsync(connection, $"CREATE TEMP TABLE ws_raw AS EXECUTE ws_raw_q({Args(start, end)})", ct);
-        await ExecuteAsync(connection, $"CREATE TEMP TABLE ws_roll AS EXECUTE ws_roll_q({Args(start, end)})", ct);
+        await ExecuteAsync(connection, $"CREATE TEMP TABLE ws_raw AS EXECUTE ws_raw_q({await DailySummaryRunBinder.ExecuteArgsAsync(connection, ServerId, start, end, ct)})", ct);
+        await ExecuteAsync(connection, $"CREATE TEMP TABLE ws_roll AS EXECUTE ws_roll_q({await DailySummaryRunBinder.ExecuteArgsAsync(connection, ServerId, start, end, ct)})", ct);
 
         var rows = await ScalarAsync<long>(connection, "SELECT count(*) FROM ws_raw", ct);
         Assert.Equal(rows, await ScalarAsync<long>(connection, "SELECT count(*) FROM ws_roll", ct));
@@ -445,29 +442,21 @@ public sealed class WaitStatsDailyRollupLiveTests
         return rows;
     }
 
-    private static async Task<long> DataPagesAsync(NpgsqlConnection connection, string sql, DateTime start, DateTime end, CancellationToken ct)
-    {
-        await ExecuteAsync(connection, "DEALLOCATE ALL", ct);
-        await ExecuteAsync(connection, $"PREPARE ws_pages_q(int, timestamp, timestamp, timestamp) AS {sql}", ct);
-        var plan = await ScalarAsync<object>(connection, $"EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) EXECUTE ws_pages_q({Args(start, end)})", ct);
-        return ExplainBuffers.DataPages(plan);
-    }
-
     /// <summary>The raw <c>wait_stats</c> rows the statement's plan read (rows of the scans over the table's chunks).</summary>
-    private static async Task<long> RawWaitRowsAsync(NpgsqlConnection connection, string sql, DateTime start, DateTime end, ISet<string> waitChunks, CancellationToken ct)
+    private static async Task<(long AtLeast, long AtMost)> RawWaitRowsAsync(NpgsqlConnection connection, string sql, DateTime start, DateTime end, ISet<string> waitChunks, CancellationToken ct)
     {
         await ExecuteAsync(connection, "DEALLOCATE ALL", ct);
-        await ExecuteAsync(connection, $"PREPARE ws_rows_q(int, timestamp, timestamp, timestamp) AS {sql}", ct);
-        var plan = await ScalarAsync<object>(connection, $"EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) EXECUTE ws_rows_q({Args(start, end)})", ct);
-        return ExplainBuffers.RowsRead(plan, waitChunks);
+        await ExecuteAsync(connection, $"PREPARE ws_rows_q({DailySummaryRunBinder.PrepareTypes}) AS {sql}", ct);
+        var plan = await ScalarAsync<object>(connection, $"EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) EXECUTE ws_rows_q({await DailySummaryRunBinder.ExecuteArgsAsync(connection, ServerId, start, end, ct)})", ct);
+        return (ExplainBuffers.RowsReadAtLeast(plan, waitChunks), ExplainBuffers.RowsReadAtMost(plan, waitChunks));
     }
 
     private static async Task<long> ReadRowCountAsync(NpgsqlConnection connection, string sql, DateTime start, DateTime end, CancellationToken ct)
     {
         await ExecuteAsync(connection, "DEALLOCATE ALL", ct);
-        await ExecuteAsync(connection, $"PREPARE ws_count_q(int, timestamp, timestamp, timestamp) AS {sql}", ct);
+        await ExecuteAsync(connection, $"PREPARE ws_count_q({DailySummaryRunBinder.PrepareTypes}) AS {sql}", ct);
         await ExecuteAsync(connection, "DROP TABLE IF EXISTS pg_temp.ws_count", ct);
-        await ExecuteAsync(connection, $"CREATE TEMP TABLE ws_count AS EXECUTE ws_count_q({Args(start, end)})", ct);
+        await ExecuteAsync(connection, $"CREATE TEMP TABLE ws_count AS EXECUTE ws_count_q({await DailySummaryRunBinder.ExecuteArgsAsync(connection, ServerId, start, end, ct)})", ct);
         return await ScalarAsync<long>(connection, "SELECT count(*) FROM ws_count", ct);
     }
 
@@ -486,25 +475,34 @@ public sealed class WaitStatsDailyRollupLiveTests
     }
 
     /// <summary>Thirty days of waits every 20 minutes for two servers and five wait types, two of them one wait type under two spellings
-    /// (the trailing space the Daily Summary merges), some zero deltas the rollup filters, ending now. Compresses the chunks older than two
-    /// days where the store can.</summary>
+    /// (the trailing space the Daily Summary merges), some zero deltas the rollup filters, ending at <see cref="LiveClock.Now"/>: the days
+    /// the tests read are cut from the same clock, so the open day holds its midnight sample at any pinned hour (#9809). Compresses the
+    /// chunks older than two days where the store can.</summary>
     private static async Task SeedThirtyDaysAsync(NpgsqlConnection connection, CancellationToken ct, int minutes = 20)
     {
-        await ExecuteAsync(connection, @"
+        var now = LiveClock.Now();
+        await using (var seed = new NpgsqlCommand(@"
 INSERT INTO collect.wait_stats (collection_id, collection_time, server_id, server_name, wait_type, delta_waiting_tasks, delta_wait_time_ms, sample_interval_seconds)
 SELECT 854900000 + row_number() OVER (), t, s.server_id, 'wait-rollup-server', w.wait_type, 5,
        CASE WHEN (extract(epoch FROM t)::bigint / 60 + w.k) % 11 = 0 THEN 0 ELSE ((extract(epoch FROM t)::bigint / 60 * w.k * 37 + w.k * 101 + s.server_id) % 997) + 1 END,
        60
-FROM generate_series(date_trunc('day', now() AT TIME ZONE 'utc') - interval '29 days', now() AT TIME ZONE 'utc', make_interval(mins => $1)) AS t
+FROM generate_series(date_trunc('day', $2::timestamp) - interval '29 days', $2::timestamp, make_interval(mins => $1)) AS t
 CROSS JOIN (VALUES (8549), (8550)) AS s(server_id)
-CROSS JOIN (VALUES ('SOS_SCHEDULER_YIELD', 1), ('PAGEIOLATCH_SH ', 2), ('PAGEIOLATCH_SH', 3), ('CXCONSUMER', 4), ('WRITELOG', 5)) AS w(wait_type, k)", ct, minutes);
+CROSS JOIN (VALUES ('SOS_SCHEDULER_YIELD', 1), ('PAGEIOLATCH_SH ', 2), ('PAGEIOLATCH_SH', 3), ('CXCONSUMER', 4), ('WRITELOG', 5)) AS w(wait_type, k)", connection) { CommandTimeout = 300 })
+        {
+            seed.Parameters.AddWithValue(minutes);
+            seed.Parameters.AddWithValue(now);
+            await seed.ExecuteNonQueryAsync(ct);
+        }
 
         if (await ScalarAsync<bool>(connection, "SELECT to_regclass('timescaledb_information.hypertables') IS NOT NULL", ct)
             && await ScalarAsync<bool>(connection, "SELECT EXISTS (SELECT 1 FROM timescaledb_information.hypertables WHERE hypertable_schema = 'collect' AND hypertable_name = 'wait_stats')", ct))
         {
             await TimescaleSupport.ApplyCompressionPolicyAsync(connection, null, ct);
-            await ExecuteAsync(connection,
-                "SELECT compress_chunk(c, if_not_compressed => true) FROM show_chunks('collect.wait_stats', older_than => (now() AT TIME ZONE 'utc') - interval '2 days') AS c", ct);
+            await using var compress = new NpgsqlCommand(
+                "SELECT compress_chunk(c, if_not_compressed => true) FROM show_chunks('collect.wait_stats', older_than => $1::timestamp - interval '2 days') AS c", connection) { CommandTimeout = 300 };
+            compress.Parameters.AddWithValue(now);
+            await compress.ExecuteNonQueryAsync(ct);
         }
     }
 

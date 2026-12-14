@@ -20,8 +20,8 @@ namespace Darling.Tests;
 /// #4716: an hourly hole repair invalidates the day of every daily that already holds a bucket for it, but no
 /// daily refresh covered that day again: the ordinary repair loop repaired only the hourly, and the daily chase
 /// ran only from the seam loop. Once the day is older than the daily policy's 3-day window it stays partial, and
-/// it becomes the only copy when the hourly ages out. Two dailies are proved end to end here (the interval
-/// query_stats and query_stats_db pairs, both raw-sourced from collect.query_stats): a day whose daily row was
+/// it becomes the only copy when the hourly ages out. Two dailies are proved end to end here (the io query_stats
+/// pair and the interval query_stats_db pair, both raw-sourced from collect.query_stats): a day whose daily row was
 /// built while two hours were missing must equal the hourly and the raw after the repair, and a day the daily
 /// holds no row for must be left to the daily's own scan.
 /// </summary>
@@ -65,9 +65,10 @@ public sealed class DailyAfterHoleRepairLiveTests
         await DarlingMcpTestData.RegisterServerAsync(connection, ServerId, ServerName, ct);
         await TimescaleSupport.EnsureContinuousAggregatesAsync(connection, null, ct);
 
+        /* #10226: the query_stats interval pair is frozen and the hole walk passes it by, so the query pair here is its io successor. */
         var pairs = new[]
         {
-            (Hourly: TimescaleSupport.QueryStatsIntervalHourlyView, Daily: TimescaleSupport.QueryStatsIntervalDailyView),
+            (Hourly: TimescaleSupport.QueryStatsIoHourlyView, Daily: TimescaleSupport.QueryStatsIoDailyView),
             (Hourly: TimescaleSupport.QueryStatsDbIntervalHourlyView, Daily: TimescaleSupport.QueryStatsDbIntervalDailyView),
         };
 

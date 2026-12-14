@@ -113,6 +113,10 @@ public partial class SettingsWindow : Window
         ArgumentNullException.ThrowIfNull(appSettingsStore);
 
         InitializeComponent();
+        /* Opens taller than a 768 screen's work area, so cap it to the work area of the monitor it is on the way the Add Server
+           dialog does, once there is an HWND to ask which monitor, and again when the window is dragged to another. */
+        SourceInitialized += (_, _) => WindowWorkArea.Clamp(this);
+        LocationChanged += (_, _) => WindowWorkArea.Clamp(this);
 
         _appSettingsStore = appSettingsStore;
         _appSettings = appSettingsStore.Load();
@@ -141,6 +145,12 @@ public partial class SettingsWindow : Window
         QueryStoreTextBudgetMbTextBox.Text = "64";
         MaxConcurrentSweepsTextBox.Text = "4";
         QueryStoreFetchTopNTextBox.Text = "100";
+        /* #9638: the three settings darling.json only seeds. The store read overwrites these. */
+        PlanXmlCompressionComboBox.ItemsSource = ServiceSeedSettings.CompressionChoices;
+        PlanContentRetentionDaysTextBox.Text = ServiceSeedSettings.DefaultRetentionDays.ToString(CultureInfo.InvariantCulture);
+        ComposeStatementTimeoutSecondsTextBox.Text = ServiceSeedSettings.DefaultTimeoutSeconds.ToString(CultureInfo.InvariantCulture);
+        PlanXmlCompressionComboBox.SelectedItem = ServiceSeedSettings.DefaultCompression;
+        ServiceSeedSettingsHelp.Text = ServiceSeedSettings.HelpText;
 
         /* Manage Mute Rules writes the shared Postgres config; needs a live store connection. */
         ManageMuteRulesButton.IsEnabled = _dataService is not null;
@@ -190,6 +200,9 @@ public partial class SettingsWindow : Window
                 QueryStoreTextBudgetMbTextBox.Text = sections.Service.QueryStoreTextBudgetMb.ToString(CultureInfo.InvariantCulture);
                 MaxConcurrentSweepsTextBox.Text = sections.Service.MaxConcurrentSweeps.ToString(CultureInfo.InvariantCulture);
                 QueryStoreFetchTopNTextBox.Text = sections.Service.QueryStoreFetchTopN.ToString(CultureInfo.InvariantCulture);
+                PlanContentRetentionDaysTextBox.Text = ServiceSeedSettings.EffectiveRetentionDays(sections.Service.PlanContentRetentionDays).ToString(CultureInfo.InvariantCulture);
+                ComposeStatementTimeoutSecondsTextBox.Text = ServiceSeedSettings.EffectiveTimeoutSeconds(sections.Service.ComposeStatementTimeoutSeconds).ToString(CultureInfo.InvariantCulture);
+                PlanXmlCompressionComboBox.SelectedItem = ServiceSeedSettings.EffectiveCompression(sections.Service.PlanXmlCompression);
                 McpEnabledCheckBox.IsChecked = sections.Service.McpEnabled;
                 McpPortTextBox.Text = sections.Service.McpPort.ToString(CultureInfo.InvariantCulture);
                 WebEnabledCheckBox.IsChecked = sections.Service.WebEnabled;
@@ -543,8 +556,12 @@ public partial class SettingsWindow : Window
     /// with a bad port keeps its last-known value and does not block the save).</summary>
     private bool TryReadServiceFlags(
         out bool capturePlans, out bool mcpEnabled, out int mcpPort, out bool webEnabled, out int webPort,
-        out int textBudgetMb, out int maxSweeps, out int fetchTopN)
+        out int textBudgetMb, out int maxSweeps, out int fetchTopN,
+        out int planRetentionDays, out int composeTimeoutSeconds, out string planXmlCompression)
     {
+        planRetentionDays = ServiceSeedSettings.DefaultRetentionDays;
+        composeTimeoutSeconds = ServiceSeedSettings.DefaultTimeoutSeconds;
+        planXmlCompression = ServiceSeedSettings.DefaultCompression;
         capturePlans = CapturePlansCheckBox.IsChecked == true;
         textBudgetMb = 64;
         maxSweeps = 4;
@@ -621,6 +638,22 @@ public partial class SettingsWindow : Window
             MessageBox.Show(
                 ServiceFlagLimits.FetchTopNMessage,
                 "Validation", MessageBoxButton.OK, MessageBoxImage.Warning);
+            return false;
+        }
+
+        /* #9638: plan retention, the composed reads' timeout and the plan storage form. Always in force, like the knobs above. */
+        var seedRefusal = ServiceSeedSettings.TryRead(
+            PlanContentRetentionDaysTextBox.Text, ComposeStatementTimeoutSecondsTextBox.Text, PlanXmlCompressionComboBox.SelectedItem as string,
+            out planRetentionDays, out composeTimeoutSeconds, out planXmlCompression, out var seedBadField);
+        if (seedRefusal is not null)
+        {
+            SelectTabOf(seedBadField switch
+            {
+                ServiceSeedSettings.RetentionDaysField => PlanContentRetentionDaysTextBox,
+                ServiceSeedSettings.TimeoutSecondsField => ComposeStatementTimeoutSecondsTextBox,
+                _ => PlanXmlCompressionComboBox,
+            });
+            MessageBox.Show(seedRefusal, "Validation", MessageBoxButton.OK, MessageBoxImage.Warning);
             return false;
         }
 
@@ -924,6 +957,18 @@ public partial class SettingsWindow : Window
         AlertExcludedVolumesBox.Text = SettingsListText.Join(r.ExcludedVolumes);
         AlertTempDbSpaceCheckBox.IsChecked = r.TempDbSpaceEnabled;
         AlertTempDbSpaceThresholdBox.Text = r.TempDbSpaceThresholdPercent.ToString(CultureInfo.InvariantCulture);
+        AlertTempDbLogSpaceCheckBox.IsChecked = r.TempDbLogSpaceEnabled;
+        AlertTempDbLogSpaceThresholdBox.Text = r.TempDbLogSpaceThresholdPercent.ToString(CultureInfo.InvariantCulture);
+        AlertTempDbGrowthFitCheckBox.IsChecked = r.TempDbGrowthFitEnabled;
+        AlertInstanceRestartedCheckBox.IsChecked = r.InstanceRestartedEnabled;
+        AlertMemoryDumpsCheckBox.IsChecked = r.MemoryDumpsEnabled;
+        AlertSevereErrorCheckBox.IsChecked = r.SevereErrorEnabled;
+        AlertWaitPileupCheckBox.IsChecked = r.WaitPileupEnabled;
+        AlertWaitPileupWarningBox.Text = r.WaitPileupWarningRequests.ToString(CultureInfo.InvariantCulture);
+        AlertWaitPileupCriticalBox.Text = r.WaitPileupCriticalRequests.ToString(CultureInfo.InvariantCulture);
+        AlertWaitPileupWindowBox.Text = r.WaitPileupWindowMinutes.ToString(CultureInfo.InvariantCulture);
+        AlertReportFailureCheckBox.IsChecked = r.ReportFailureEnabled;
+        AlertReportFailureLookbackBox.Text = r.ReportFailureLookbackMinutes.ToString(CultureInfo.InvariantCulture);
         AlertLowDiskCheckBox.IsChecked = r.LowDiskEnabled;
         AlertLowDiskThresholdPercentBox.Text = r.LowDiskThresholdPercent.ToString(CultureInfo.InvariantCulture);
         AlertLowDiskThresholdGbBox.Text = r.LowDiskThresholdGb.ToString(CultureInfo.InvariantCulture);
@@ -931,6 +976,9 @@ public partial class SettingsWindow : Window
         AlertDiskCriticalGbBox.Text = r.DiskCriticalFreeGb.ToString(CultureInfo.InvariantCulture);
         AlertSelfDiskWarnPercentBox.Text = r.SelfDiskFreeWarnPercent.ToString(CultureInfo.InvariantCulture);
         AlertSelfDiskWarnGbBox.Text = r.SelfDiskFreeWarnGb.ToString(CultureInfo.InvariantCulture);
+        AlertSelfStoreGrowthCheckBox.IsChecked = r.SelfStoreGrowthEnabled;
+        AlertSelfStoreGrowthFloorGbBox.Text = r.SelfStoreGrowthFloorGb.ToString(CultureInfo.InvariantCulture);
+        AlertSelfStoreGrowthObjectFloorGbBox.Text = r.SelfStoreGrowthObjectFloorGb.ToString(CultureInfo.InvariantCulture);
         AlertCollectionStaleMinutesBox.Text = r.CollectionStaleMinutes.ToString(CultureInfo.InvariantCulture);
         AlertCollectionFailureThresholdBox.Text = r.CollectionFailureThreshold.ToString(CultureInfo.InvariantCulture);
         AlertStoreJobCadenceWarnPercentBox.Text = r.StoreJobCadenceWarnPercent.ToString(CultureInfo.InvariantCulture);
@@ -957,6 +1005,7 @@ public partial class SettingsWindow : Window
         AlertFileGrowthLookbackMinutesBox.Text = r.FileGrowthLookbackMinutes.ToString(CultureInfo.InvariantCulture);
         AlertLongRunningJobCheckBox.IsChecked = r.LongRunningJobEnabled;
         AlertLongRunningJobMultiplierBox.Text = r.LongRunningJobMultiplier.ToString(CultureInfo.InvariantCulture);
+        AlertLongRunningJobMaxMinutesBox.Text = r.LongRunningJobMaxMinutes.ToString(CultureInfo.InvariantCulture);
         AlertFailedJobCheckBox.IsChecked = r.FailedJobEnabled;
         AlertFailedJobLookbackBox.Text = r.FailedJobLookbackMinutes.ToString(CultureInfo.InvariantCulture);
         AlertDatabaseStateCheckBox.IsChecked = r.DatabaseStateEnabled;
@@ -1078,6 +1127,13 @@ public partial class SettingsWindow : Window
             LongRunningQueryExcludedProgramNamePrefixes = LongRunningQueryExclusions.Normalize(AlertLrqExcludedProgramNamePrefixesBox.Text.Split(',')).ToList(),
             LongRunningQueryExcludedLogins = LongRunningQueryExclusions.Normalize(AlertLrqExcludedLoginsBox.Text.Split(',')).ToList(),
             TempDbSpaceEnabled = AlertTempDbSpaceCheckBox.IsChecked == true,
+            TempDbLogSpaceEnabled = AlertTempDbLogSpaceCheckBox.IsChecked == true,
+            TempDbGrowthFitEnabled = AlertTempDbGrowthFitCheckBox.IsChecked == true,
+            InstanceRestartedEnabled = AlertInstanceRestartedCheckBox.IsChecked == true,
+            MemoryDumpsEnabled = AlertMemoryDumpsCheckBox.IsChecked == true,
+            SevereErrorEnabled = AlertSevereErrorCheckBox.IsChecked == true,
+            WaitPileupEnabled = AlertWaitPileupCheckBox.IsChecked == true,
+            ReportFailureEnabled = AlertReportFailureCheckBox.IsChecked == true,
             LowDiskEnabled = AlertLowDiskCheckBox.IsChecked == true,
             PvsEnabled = AlertPvsCheckBox.IsChecked == true,
             FileGrowthEnabled = AlertFileGrowthCheckBox.IsChecked == true,
@@ -1147,6 +1203,45 @@ public partial class SettingsWindow : Window
                 : "Runnable queue Critical must be a whole number no lower than the Warning bar.",
                 AlertRunnableQueueWarningBox);
         }
+        /* #10153: the Wait Pile-up bars and window, the engine's own rules (WaitPileupEvaluator.ClampBars and ClampWindow), refused rather than
+           clamped and whatever the checkbox says, for the reason above (the row is built fresh with the 10/20/5 defaults). */
+        var wpWarningOk = int.TryParse(AlertWaitPileupWarningBox.Text, NumberStyles.Integer, CultureInfo.InvariantCulture, out var wpWarning) && wpWarning >= 1;
+        var wpCriticalOk = int.TryParse(AlertWaitPileupCriticalBox.Text, NumberStyles.Integer, CultureInfo.InvariantCulture, out var wpCritical) && wpCritical >= 1;
+        if (wpWarningOk && wpCriticalOk && wpCritical >= wpWarning)
+        {
+            row.WaitPileupWarningRequests = wpWarning;
+            row.WaitPileupCriticalRequests = wpCritical;
+        }
+        else
+        {
+            errors.Add(!wpWarningOk
+                ? "Wait pile-up Warning must be a whole number of at least 1 request."
+                : "Wait pile-up Critical must be a whole number no lower than the Warning bar.",
+                AlertWaitPileupWarningBox);
+        }
+        if (int.TryParse(AlertWaitPileupWindowBox.Text, NumberStyles.Integer, CultureInfo.InvariantCulture, out var wpWindow)
+            && wpWindow >= WaitPileupEvaluator.MinWindowMinutes && wpWindow <= WaitPileupEvaluator.MaxWindowMinutes)
+        {
+            row.WaitPileupWindowMinutes = wpWindow;
+        }
+        else
+        {
+            errors.Add(string.Create(CultureInfo.InvariantCulture,
+                $"Wait pile-up window must be a whole number of minutes from {WaitPileupEvaluator.MinWindowMinutes} to {WaitPileupEvaluator.MaxWindowMinutes}."),
+                AlertWaitPileupWindowBox);
+        }
+        /* #1119: the Report Failure lookback, refused outside the bounds the service reads it with (ReportFailureLookback) rather than clamped. */
+        if (int.TryParse(AlertReportFailureLookbackBox.Text, NumberStyles.Integer, CultureInfo.InvariantCulture, out var reportLookback)
+            && reportLookback >= ReportFailureLookback.MinMinutes && reportLookback <= ReportFailureLookback.MaxMinutes)
+        {
+            row.ReportFailureLookbackMinutes = reportLookback;
+        }
+        else
+        {
+            errors.Add(string.Create(CultureInfo.InvariantCulture,
+                $"The Report Failure lookback must be a whole number of minutes from {ReportFailureLookback.MinMinutes} to {ReportFailureLookback.MaxMinutes}."),
+                AlertReportFailureLookbackBox);
+        }
         /* #5640: the Client Timeouts bars, the engine's own rule (AttentionEvaluator.ClampBars: Warning at least 1, Critical never
            below Warning), refused rather than clamped, and whatever the checkbox says, for the reason above (the row is built fresh
            with the 10/60 defaults). */
@@ -1190,6 +1285,8 @@ public partial class SettingsWindow : Window
             row.LongRunningQueryMaxResults = lrqMax;
         if (int.TryParse(AlertTempDbSpaceThresholdBox.Text, out var tempDb) && tempDb is > 0 and <= 100)
             row.TempDbSpaceThresholdPercent = tempDb;
+        if (int.TryParse(AlertTempDbLogSpaceThresholdBox.Text, out var tempDbLog) && tempDbLog is > 0 and <= 100)
+            row.TempDbLogSpaceThresholdPercent = tempDbLog;
         if (int.TryParse(AlertLowDiskThresholdPercentBox.Text, out var lowDiskPct) && lowDiskPct is >= 0 and <= 100)
             row.LowDiskThresholdPercent = lowDiskPct;
         if (int.TryParse(AlertLowDiskThresholdGbBox.Text, out var lowDiskGb) && lowDiskGb >= 0)
@@ -1205,6 +1302,12 @@ public partial class SettingsWindow : Window
            writer accepts ([0, int.MaxValue]) — 0 is IN range because it removes the floor. */
         if (int.TryParse(AlertSelfDiskWarnGbBox.Text, out var selfDiskGb) && selfDiskGb >= 0)
             row.SelfDiskFreeWarnGb = selfDiskGb;
+        /* #9000: a floor of 0 is in range because it removes that floor. */
+        row.SelfStoreGrowthEnabled = AlertSelfStoreGrowthCheckBox.IsChecked == true;
+        if (int.TryParse(AlertSelfStoreGrowthFloorGbBox.Text, out var growthFloorGb) && growthFloorGb >= 0)
+            row.SelfStoreGrowthFloorGb = growthFloorGb;
+        if (int.TryParse(AlertSelfStoreGrowthObjectFloorGbBox.Text, out var growthObjectFloorGb) && growthObjectFloorGb >= 0)
+            row.SelfStoreGrowthObjectFloorGb = growthObjectFloorGb;
         if (int.TryParse(AlertCollectionStaleMinutesBox.Text, out var staleMin) && staleMin is >= 5 and <= 1440)
             row.CollectionStaleMinutes = staleMin;
         if (int.TryParse(AlertCollectionFailureThresholdBox.Text, out var failThresh) && failThresh is >= 1 and <= 1000)
@@ -1297,6 +1400,11 @@ public partial class SettingsWindow : Window
             row.FileGrowthLookbackMinutes = growthLookback;
         if (int.TryParse(AlertLongRunningJobMultiplierBox.Text, out var jobMult) && jobMult is >= 2 and <= 20)
             row.LongRunningJobMultiplier = jobMult;
+        /* #10165: the absolute limit. A refused box stops the save instead of resetting to 0, which would silently turn the limit off. */
+        if (int.TryParse(AlertLongRunningJobMaxMinutesBox.Text, NumberStyles.None, CultureInfo.InvariantCulture, out var jobMaxMinutes) && jobMaxMinutes is >= 0 and <= 10080)
+            row.LongRunningJobMaxMinutes = jobMaxMinutes;
+        else
+            errors.Add("The Long-Running Job limit must be a whole number of minutes from 0 to 10080 (0 = off).", AlertLongRunningJobMaxMinutesBox);
         if (int.TryParse(AlertFailedJobLookbackBox.Text, out var failedJobLookback) && failedJobLookback is >= 1 and <= 1440)
             row.FailedJobLookbackMinutes = failedJobLookback;
         /* #7611: the three overdue ages, refused outside the registry's bounds (ViewerDatabaseProtectionRules). A refused box leaves the
@@ -1404,6 +1512,10 @@ public partial class SettingsWindow : Window
         AlertPoisonWaitThresholdBox.Text = "500";
         AlertRunnableQueueWarningBox.Text = RunnableQueueEvaluator.DefaultWarningPerScheduler.ToString(CultureInfo.InvariantCulture);
         AlertRunnableQueueCriticalBox.Text = RunnableQueueEvaluator.DefaultCriticalPerScheduler.ToString(CultureInfo.InvariantCulture);
+        AlertWaitPileupWarningBox.Text = WaitPileupEvaluator.DefaultWarningRequests.ToString(CultureInfo.InvariantCulture);
+        AlertWaitPileupCriticalBox.Text = WaitPileupEvaluator.DefaultCriticalRequests.ToString(CultureInfo.InvariantCulture);
+        AlertWaitPileupWindowBox.Text = WaitPileupEvaluator.DefaultWindowMinutes.ToString(CultureInfo.InvariantCulture);
+        AlertReportFailureLookbackBox.Text = ReportFailureLookback.DefaultMinutes.ToString(CultureInfo.InvariantCulture);
         AlertClientTimeoutsWarningBox.Text = AttentionEvaluator.DefaultWarningPerMinute.ToString(CultureInfo.InvariantCulture);
         AlertClientTimeoutsCriticalBox.Text = AttentionEvaluator.DefaultCriticalPerMinute.ToString(CultureInfo.InvariantCulture);
         AlertClientTimeoutsWarningMultipleBox.Text = AttentionBaselineMath.DefaultWarningMultiple.ToString(CultureInfo.InvariantCulture);
@@ -1420,6 +1532,7 @@ public partial class SettingsWindow : Window
         AlertLrqExcludedProgramNamePrefixesBox.Text = string.Join(", ", LongRunningQueryExclusions.DefaultProgramNamePrefixes);
         AlertLrqExcludedLoginsBox.Text = string.Join(", ", LongRunningQueryExclusions.DefaultLogins);
         AlertTempDbSpaceThresholdBox.Text = "80";
+        AlertTempDbLogSpaceThresholdBox.Text = "80";
         AlertLowDiskThresholdPercentBox.Text = "10";
         AlertLowDiskThresholdGbBox.Text = "5";
         /* #2107: the previously-hardcoded knobs reset to the constants they replaced. */
@@ -1430,6 +1543,10 @@ public partial class SettingsWindow : Window
            constant lives on the Service assembly the viewer does not reference, and the V126 rung test
            pins this literal equal to it. */
         AlertSelfDiskWarnGbBox.Text = "50";
+        /* #9000: the V276 defaults. */
+        AlertSelfStoreGrowthCheckBox.IsChecked = true;
+        AlertSelfStoreGrowthFloorGbBox.Text = "5";
+        AlertSelfStoreGrowthObjectFloorGbBox.Text = "2";
         AlertCollectionStaleMinutesBox.Text = "30";
         AlertCollectionFailureThresholdBox.Text = "10";
         /* #3060: derived, unlike its neighbours, because this one is not merely a mirrored default — it is
@@ -1467,6 +1584,7 @@ public partial class SettingsWindow : Window
         AlertFileGrowthVolumePercentBox.Text = "60";
         AlertFileGrowthLookbackMinutesBox.Text = "60";
         AlertLongRunningJobMultiplierBox.Text = "3";
+        AlertLongRunningJobMaxMinutesBox.Text = "0";
         AlertFailedJobLookbackBox.Text = "60";
         AlertBackupOverdueHoursBox.Text = "168";
         AlertLogBackupOverdueMinutesBox.Text = "60";
@@ -1597,10 +1715,24 @@ public partial class SettingsWindow : Window
             parts.Add($"queries > {AlertLongRunningQueryThresholdBox.Text}min");
         if (AlertTempDbSpaceCheckBox.IsChecked == true)
             parts.Add($"tempdb > {AlertTempDbSpaceThresholdBox.Text}%");
+        if (AlertTempDbLogSpaceCheckBox.IsChecked == true)
+            parts.Add($"tempdb log > {AlertTempDbLogSpaceThresholdBox.Text}%");
+        if (AlertTempDbGrowthFitCheckBox.IsChecked == true)
+            parts.Add("tempdb growth will not fit");
         if (AlertLowDiskCheckBox.IsChecked == true)
             parts.Add($"disk free < {AlertLowDiskThresholdPercentBox.Text}% or {AlertLowDiskThresholdGbBox.Text}GB");
         if (AlertPvsCheckBox.IsChecked == true)
             parts.Add($"PVS >= {AlertPvsThresholdPercentBox.Text}% of database");
+        if (AlertInstanceRestartedCheckBox.IsChecked == true)
+            parts.Add("instance restarted");
+        if (AlertMemoryDumpsCheckBox.IsChecked == true)
+            parts.Add("memory dumps");
+        if (AlertSevereErrorCheckBox.IsChecked == true)
+            parts.Add("severe errors");
+        if (AlertWaitPileupCheckBox.IsChecked == true)
+            parts.Add($"wait pile-up >= {AlertWaitPileupWarningBox.Text}/{AlertWaitPileupCriticalBox.Text} requests for {AlertWaitPileupWindowBox.Text}min");
+        if (AlertReportFailureCheckBox.IsChecked == true)
+            parts.Add($"report failures (last {AlertReportFailureLookbackBox.Text}min)");
         if (AlertAgentAlertGapsCheckBox.IsChecked == true)
             parts.Add("Agent alert setup gaps");
         if (AlertBackupOverdueCheckBox.IsChecked == true)
@@ -1615,7 +1747,9 @@ public partial class SettingsWindow : Window
                "10240MB/60m", which was the per-window delta the engine then compared literally. */
             parts.Add($"file growth > {AlertFileGrowthRiseMbBox.Text} {AlertContextBuilders.FileGrowthRiseUnit} over {AlertFileGrowthLookbackMinutesBox.Text}m or volume > {AlertFileGrowthVolumePercentBox.Text}%");
         if (AlertLongRunningJobCheckBox.IsChecked == true)
-            parts.Add($"jobs > {AlertLongRunningJobMultiplierBox.Text}x avg");
+            parts.Add(int.TryParse(AlertLongRunningJobMaxMinutesBox.Text, out var summaryJobMax) && summaryJobMax > 0
+                ? $"jobs > {AlertLongRunningJobMultiplierBox.Text}x avg or > {summaryJobMax}m"
+                : $"jobs > {AlertLongRunningJobMultiplierBox.Text}x avg");
         if (AlertIdentityCapacityCheckBox.IsChecked == true)
             parts.Add("identity columns near the end of their type");
         if (AlertFailedJobCheckBox.IsChecked == true)
@@ -1701,6 +1835,18 @@ public partial class SettingsWindow : Window
         AlertLrqExcludedLoginsBox.IsEnabled = enabled;
         AlertTempDbSpaceCheckBox.IsEnabled = enabled;
         AlertTempDbSpaceThresholdBox.IsEnabled = enabled;
+        AlertTempDbLogSpaceCheckBox.IsEnabled = enabled;
+        AlertTempDbLogSpaceThresholdBox.IsEnabled = enabled;
+        AlertTempDbGrowthFitCheckBox.IsEnabled = enabled;
+        AlertInstanceRestartedCheckBox.IsEnabled = enabled;
+        AlertMemoryDumpsCheckBox.IsEnabled = enabled;
+        AlertSevereErrorCheckBox.IsEnabled = enabled;
+        AlertWaitPileupCheckBox.IsEnabled = enabled;
+        AlertWaitPileupWarningBox.IsEnabled = enabled;
+        AlertWaitPileupCriticalBox.IsEnabled = enabled;
+        AlertWaitPileupWindowBox.IsEnabled = enabled;
+        AlertReportFailureCheckBox.IsEnabled = enabled;
+        AlertReportFailureLookbackBox.IsEnabled = enabled;
         AlertLowDiskCheckBox.IsEnabled = enabled;
         AlertLowDiskThresholdPercentBox.IsEnabled = enabled;
         AlertPvsCheckBox.IsEnabled = enabled;
@@ -1719,6 +1865,9 @@ public partial class SettingsWindow : Window
         AlertDiskCriticalGbBox.IsEnabled = enabled;
         AlertSelfDiskWarnPercentBox.IsEnabled = enabled;
         AlertSelfDiskWarnGbBox.IsEnabled = enabled;
+        AlertSelfStoreGrowthCheckBox.IsEnabled = enabled;
+        AlertSelfStoreGrowthFloorGbBox.IsEnabled = enabled;
+        AlertSelfStoreGrowthObjectFloorGbBox.IsEnabled = enabled;
         AlertCollectionStaleMinutesBox.IsEnabled = enabled;
         AlertCollectionFailureThresholdBox.IsEnabled = enabled;
         AlertStoreJobCadenceWarnPercentBox.IsEnabled = enabled;
@@ -1734,6 +1883,7 @@ public partial class SettingsWindow : Window
         AlertFileGrowthLookbackMinutesBox.IsEnabled = enabled;
         AlertLongRunningJobCheckBox.IsEnabled = enabled;
         AlertLongRunningJobMultiplierBox.IsEnabled = enabled;
+        AlertLongRunningJobMaxMinutesBox.IsEnabled = enabled;
         AlertFailedJobCheckBox.IsEnabled = enabled;
         AlertIdentityCapacityCheckBox.IsEnabled = enabled;
         AlertFailedJobLookbackBox.IsEnabled = enabled;
@@ -2540,7 +2690,8 @@ public partial class SettingsWindow : Window
         var errors = new SettingsValidationErrors();
         var mcpValid = TryReadServiceFlags(
             out var capturePlans, out var mcpEnabled, out var mcpPort, out var webEnabled, out var webPort,
-            out var textBudgetMb, out var maxSweeps, out var fetchTopN);
+            out var textBudgetMb, out var maxSweeps, out var fetchTopN,
+            out var planRetentionDays, out var composeTimeoutSeconds, out var planXmlCompression);
         var alertRow = BuildAlertRowFromControls(errors);
         SaveViewerLocalAlertFields(errors);
         var notifyRow = BuildNotificationRowFromControls(errors);
@@ -2643,7 +2794,8 @@ public partial class SettingsWindow : Window
                 await _dataService.UpsertAlertSettingsAsync(alertRow);
                 await _dataService.UpsertNotificationCheckingSigningKeysAsync(notifyRow, (stored, ids) => SigningKeyRefusal(notifyRow, stored, ids));
                 await _dataService.UpdateServiceFlagsAsync(capturePlans, mcpEnabled, mcpPort, webEnabled, webPort,
-                    QueryStoreBackfillCheckBox.IsChecked == true, textBudgetMb, maxSweeps, fetchTopN);
+                    QueryStoreBackfillCheckBox.IsChecked == true, textBudgetMb, maxSweeps, fetchTopN,
+                    planRetentionDays, composeTimeoutSeconds, planXmlCompression);
                 if (routeValuesNeedEnteringAgain)
                 {
                     /* The settings were saved; the routes' sealed values were bound to the old proxy (#5366). */

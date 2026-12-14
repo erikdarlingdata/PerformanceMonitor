@@ -338,11 +338,7 @@ public sealed class QueryStoreComposeStampTests
         Assert.Equal(QueryStoreIntervalPartitions.WideHorizonDays, QueryStoreIntervalPartitions.Wide.HorizonDays);
         Assert.Equal(QueryStoreIntervalPartitions.WideHorizonDays, DarlingRetention.QueryStoreIntervalWideRetentionDays);
 
-        /* Defined once: the retention constant is the storage one, not a second literal; and the rollup tick is handed that constant. */
-        var retention = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "DarlingRetention.cs");
-        Assert.Contains("QueryStoreIntervalWideRetentionDays = QueryStoreIntervalPartitions.WideHorizonDays;", retention, StringComparison.Ordinal);
-        var partitions = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Storage", "QueryStoreIntervalPartitions.cs");
-        Assert.Contains("new(\"query_store_interval_wide\", WideHorizonDays)", partitions, StringComparison.Ordinal);
+        /* The rollup tick is handed that constant. */
         var worker = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "DarlingWorker.cs");
         var tick = worker[worker.IndexOf("await QueryStoreComposeStamp.RunTickAsync(", StringComparison.Ordinal)..];
         Assert.Contains("DarlingRetention.QueryStoreIntervalWideRetentionDays", tick[..300], StringComparison.Ordinal);
@@ -386,11 +382,8 @@ public sealed class QueryStoreComposeStampTests
     [Fact]
     public void TheRung_IsV173_AboveV172_AndBelowTheStorageVersion()
     {
-        /* V173's own content. Newer rungs land above it (V174, #5655), so this pins its place, not the top of the ladder. */
         Assert.Equal(173, QueryStoreComposeStamp.RungVersion);
         var rung = PgMigrations.Scripts.Single(s => s.Version == QueryStoreComposeStamp.RungVersion);
-        Assert.True(QueryStoreComposeStamp.RungVersion <= StorageVersion.SchemaVersion);
-        Assert.Equal(StorageVersion.SchemaVersion, PgMigrations.Scripts[^1].Version);
         Assert.Equal("query-store-compose-stamp", rung.Name);
         var below = PgMigrations.Scripts.Where(s => s.Version < rung.Version).Max(s => s.Version);
         Assert.Equal(172, below);
@@ -398,7 +391,6 @@ public sealed class QueryStoreComposeStampTests
         Assert.EndsWith(QueryStoreComposeStamp.CreateSql, rung.Sql, StringComparison.Ordinal);
         Assert.StartsWith("SET LOCAL lock_timeout", rung.Sql, StringComparison.Ordinal);
     }
-
 
     [Fact]
     public void TheRungText_HasTheTablesTheIndexTheFunctionAndBothTriggers_OnTheParent_WithTheWriterClock()

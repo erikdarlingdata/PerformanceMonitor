@@ -39,6 +39,8 @@ public sealed class McpToolGuideHeadsClocksTests
         "get_perfmon_trend",
         "get_file_io_trend",
         "get_tempdb_trend",
+        "find_hotspots",
+        "analyze_window",
         "get_blocking_trend",
         "get_deadlock_trend",
         "get_lock_wait_trend",

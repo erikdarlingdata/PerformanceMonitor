@@ -151,9 +151,9 @@ public sealed class CollectionHealthEverySurfaceEffectiveIntervalTests
     [Fact]
     public void AnOnLoadCollectorReadsAsItsDailyRecapture_AndAnUnknownNameHasNoInterval()
     {
-        Assert.Equal(0, CollectorScheduleDefaults.All["server_config"].FrequencyMinutes);
-        Assert.Equal(CollectorScheduleDefaults.OnLoadRecaptureMinutes, Resolve("server_config"));
-        Assert.Equal(60, Resolve("server_config", Override(null, "server_config", 60)));
+        Assert.Equal(0, CollectorScheduleDefaults.All["database_config"].FrequencyMinutes);
+        Assert.Equal(CollectorScheduleDefaults.OnLoadRecaptureMinutes, Resolve("database_config"));
+        Assert.Equal(60, Resolve("database_config", Override(null, "database_config", 60)));
 
         Assert.Null(Resolve("not_a_collector", Override(null, "not_a_collector", 60)));
     }
@@ -279,7 +279,7 @@ public sealed class CollectionHealthEverySurfaceEffectiveIntervalTests
         Assert.Equal(1, Count(fleet, "MapFleetHealthRow(reader, serverId, serverOverrides)"));
         Assert.True(
             fleet.IndexOf("DarlingDataReader.ReadScheduleOverridesAsync(postgres, null, cancellationToken)", StringComparison.Ordinal)
-            < fleet.IndexOf("postgres.CreateCommand(composedSql ?? FleetCollectionHealthSql)", StringComparison.Ordinal));
+            < fleet.IndexOf("workMemScope.CreateCommand(composedSql ?? FleetCollectionHealthSql)", StringComparison.Ordinal));
 
         /* The viewer stamps what its two row-building reads return, and resolves only through the shared rule. */
         Assert.Equal(1, Count(viewer, "ApplyScheduledFrequencies(items, serverId, scheduleOverrides);"));

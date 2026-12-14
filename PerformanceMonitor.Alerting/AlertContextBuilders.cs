@@ -75,7 +75,8 @@ public static class AlertContextBuilders
             var item = new AlertDetailItem
             {
                 Heading = g.OccurrenceCount > 1 ? $"Blocking chain (x{g.OccurrenceCount})" : "Blocking chain",
-                Fields = new()
+                Fields = new(),
+                OwnerDedupKey = g.Incident.DedupKey /* #10433 */
             };
             if (!string.IsNullOrEmpty(g.Database))
                 item.Fields.Add(("Database", g.Database));
@@ -268,12 +269,18 @@ public static class AlertContextBuilders
            one incident. The original rule extends to it: a query whose hash is unknown (NULL, empty or all-zero,
            QueryHashIdentity.IsUnknown) emits no incident, whatever its text. A known hash keys exactly as before. */
         return queries
-            .Where(q => !QueryHashIdentity.IsUnknown(q.QueryHash))
-            .Select(q => AlertFingerprint.ForKey(serverName, AlertFingerprint.Query, q.QueryHash!,
-                string.IsNullOrEmpty(q.DatabaseName) ? Array.Empty<string>() : new[] { q.DatabaseName },
-                database: q.DatabaseName))
+            .Select(q => LongRunningQueryIncident(serverName, q))
             .Where(i => i is not null).Select(i => i!).ToList();
     }
+
+    /// <summary>#10433: one session's incident, or null when its hash is unknown. The list above and the card's session
+    /// item (<see cref="AlertDetailItem.OwnerDedupKey"/>) both read it, so the item and its incident cannot disagree.</summary>
+    private static AlertIncident? LongRunningQueryIncident(string serverName, LongRunningQueryInfo q) =>
+        QueryHashIdentity.IsUnknown(q.QueryHash)
+            ? null
+            : AlertFingerprint.ForKey(serverName, AlertFingerprint.Query, q.QueryHash!,
+                string.IsNullOrEmpty(q.DatabaseName) ? Array.Empty<string>() : new[] { q.DatabaseName },
+                database: q.DatabaseName);
 
     /// <inheritdoc cref="LongRunningQueryIncidents"/>
     public static IReadOnlyList<AlertIncident> VolumeFreeSpaceIncidents(
@@ -283,9 +290,12 @@ public static class AlertContextBuilders
 
         /* #1140: dedup key per volume (the drive/mount point). */
         return volumes
-            .Select(v => AlertFingerprint.ForKey(serverName, AlertFingerprint.Disk, v.MountPoint, new[] { v.MountPoint }))
+            .Select(v => VolumeFreeSpaceIncident(serverName, v))
             .Where(i => i is not null).Select(i => i!).ToList();
     }
+
+    private static AlertIncident? VolumeFreeSpaceIncident(string serverName, VolumeFreeSpaceInfo v) =>
+        AlertFingerprint.ForKey(serverName, AlertFingerprint.Disk, v.MountPoint, new[] { v.MountPoint });
 
     /// <inheritdoc cref="LongRunningQueryIncidents"/>
     public static IReadOnlyList<AlertIncident> PvsPressureIncidents(
@@ -294,10 +304,13 @@ public static class AlertContextBuilders
         if (databases is null || databases.Count == 0) return Array.Empty<AlertIncident>();
 
         return databases
-            .Select(d => AlertFingerprint.ForKey(serverName, AlertFingerprint.Database, d.DatabaseName, new[] { d.DatabaseName },
-                database: d.DatabaseName))
+            .Select(d => PvsPressureIncident(serverName, d))
             .Where(i => i is not null).Select(i => i!).ToList();
     }
+
+    private static AlertIncident? PvsPressureIncident(string serverName, PvsPressureInfo d) =>
+        AlertFingerprint.ForKey(serverName, AlertFingerprint.Database, d.DatabaseName, new[] { d.DatabaseName },
+            database: d.DatabaseName);
 
     /// <inheritdoc cref="LongRunningQueryIncidents"/>
     public static IReadOnlyList<AlertIncident> AnomalousJobIncidents(
@@ -307,9 +320,13 @@ public static class AlertContextBuilders
 
         /* #1140: dedup key per job (job name, scoped to the instance via serverName). */
         return jobs
-            .Select(j => AlertFingerprint.ForKey(serverName, AlertFingerprint.Job, j.JobName, new[] { j.JobName }))
+            .Select(j => JobIncident(serverName, j.JobName))
             .Where(i => i is not null).Select(i => i!).ToList();
     }
+
+    /// <summary>The per-job incident both job cards key on (job name, scoped to the instance via serverName).</summary>
+    private static AlertIncident? JobIncident(string serverName, string jobName) =>
+        AlertFingerprint.ForKey(serverName, AlertFingerprint.Job, jobName, new[] { jobName });
 
     /// <inheritdoc cref="LongRunningQueryIncidents"/>
     public static IReadOnlyList<AlertIncident> FailedJobIncidents(
@@ -318,7 +335,7 @@ public static class AlertContextBuilders
         if (jobs is null || jobs.Count == 0) return Array.Empty<AlertIncident>();
 
         return jobs
-            .Select(j => AlertFingerprint.ForKey(serverName, AlertFingerprint.Job, j.JobName, new[] { j.JobName }))
+            .Select(j => JobIncident(serverName, j.JobName))
             .Where(i => i is not null).Select(i => i!).ToList();
     }
 
@@ -337,12 +354,15 @@ public static class AlertContextBuilders
         if (files is null || files.Count == 0) return Array.Empty<AlertIncident>();
 
         return files
-            .Select(f => AlertFingerprint.ForKey(
-                serverName, AlertFingerprint.Disk, $"{f.DatabaseName}|{f.FileName}",
-                new[] { $"{f.DatabaseName}.{f.FileName}" },
-                database: f.DatabaseName))
+            .Select(f => FileGrowthIncident(serverName, f))
             .Where(i => i is not null).Select(i => i!).ToList();
     }
+
+    private static AlertIncident? FileGrowthIncident(string serverName, DatabaseFileGrowthInfo f) =>
+        AlertFingerprint.ForKey(
+            serverName, AlertFingerprint.Disk, $"{f.DatabaseName}|{f.FileName}",
+            new[] { $"{f.DatabaseName}.{f.FileName}" },
+            database: f.DatabaseName);
 
     /// <summary>
     /// The unit phrase every surface that shows the file-growth rise threshold uses (#3539 A8c). Both Settings
@@ -478,6 +498,7 @@ public static class AlertContextBuilders
 
             context.Details.Add(new AlertDetailItem
             {
+                OwnerDedupKey = FileGrowthIncident(serverName, f)?.DedupKey, /* #10433 */
                 Heading = $"{f.DatabaseName}.{f.FileName}: {f.TotalSizeGb:F1} GB ({(f.VolumeTotalMb is double headTotal && headTotal > 0 ? $"{f.VolumePercent:F0}% of {(string.IsNullOrEmpty(f.VolumeMountPoint) ? "(unknown)" : f.VolumeMountPoint)}" : "volume unknown")})",
                 Fields = fields
             });
@@ -538,8 +559,7 @@ public static class AlertContextBuilders
 
         return events
             .Where(e => string.IsNullOrEmpty(e.DatabaseName) ||
-                !excludedDatabases.Any(ex =>
-                    string.Equals(ex, e.DatabaseName, StringComparison.OrdinalIgnoreCase)))
+                !PerformanceMonitor.Common.DatabaseNamePattern.MatchesAny(excludedDatabases, e.DatabaseName))
             .ToList();
     }
 
@@ -658,7 +678,7 @@ public static class AlertContextBuilders
     /// </summary>
     public static bool IsDeadlockExcluded(DeadlockAlertRow row, IReadOnlyList<string> excludedDatabases)
     {
-        return PerformanceMonitor.Common.DeadlockGraphDatabases.AllIn(row.DeadlockGraphXml, excludedDatabases);
+        return PerformanceMonitor.Common.DeadlockGraphDatabases.AllInExcluded(row.DeadlockGraphXml, excludedDatabases);
     }
     public static AlertContext? BuildPoisonWaitContext(List<PoisonWaitDelta> triggeredWaits)
     {
@@ -789,14 +809,26 @@ public static class AlertContextBuilders
 
         if (finding.ShortSamples > 0)
         {
-            reading.Fields.Add(("Under 1 ms", string.Create(CultureInfo.InvariantCulture,
-                $"{finding.ShortSamples:N0} of {finding.SampledEvents:N0} sampled events lasted under 1 ms (a cancel on a command that had already finished); they are left out of the rate judged")));
+            reading.Fields.Add(($"Under {AttentionWindowSql.MinInterruptDurationText}", string.Create(CultureInfo.InvariantCulture,
+                $"{finding.ShortSamples:N0} of {finding.SampledEvents:N0} sampled events lasted under {AttentionWindowSql.MinInterruptDurationText} (too short to be a client timeout); they are left out of the rate judged")));
+        }
+
+        if (finding.MatchedCalls > 0)
+        {
+            reading.Fields.Add(("Matched calls", string.Create(CultureInfo.InvariantCulture,
+                $"{finding.MatchedCalls:N0} of {finding.SampledEvents:N0} sampled events lasted under {AttentionWindowSql.MinInterruptDurationText} but each matched a call the client cancelled while it ran; they count as client timeouts. The attention event times the cancel, not the command, so its length is not the timeout's length")));
         }
 
         if (finding.AzdataMetadataSamples > 0)
         {
             reading.Fields.Add(("Azure Data Studio", string.Create(CultureInfo.InvariantCulture,
                 $"{finding.AzdataMetadataSamples:N0} of {finding.SampledEvents:N0} sampled events were Azure Data Studio metadata queries; they are left out of the rate judged")));
+        }
+
+        if (finding.DbatoolsMetadataSamples > 0)
+        {
+            reading.Fields.Add(("dbatools", string.Create(CultureInfo.InvariantCulture,
+                $"{finding.DbatoolsMetadataSamples:N0} of {finding.SampledEvents:N0} sampled events were dbatools SMO metadata reads; they are left out of the rate judged")));
         }
 
         if (finding.Bars is not null)
@@ -975,7 +1007,11 @@ public static class AlertContextBuilders
             var item = new AlertDetailItem
             {
                 Heading = $"Session #{q.SessionId}: {q.ElapsedSeconds / 60}m {q.ElapsedSeconds % 60}s",
-                Fields = new()
+                Fields = new(),
+                /* #10433: the session belongs to its query's incident, so a card that holds the incident back (still
+                   inside its cooldown) drops this block with it. Null for an unknown hash: no incident, never held. */
+                OwnerDedupKey = LongRunningQueryIncident(serverName, q)?.DedupKey,
+                ElapsedSeconds = q.ElapsedSeconds /* #10433: the delivered headline reads it off the delivered items */
             };
 
             if (!string.IsNullOrEmpty(q.DatabaseName))
@@ -1009,10 +1045,46 @@ public static class AlertContextBuilders
             context.Details.Add(item);
         }
 
+        /* #10433: the headline counts every session over threshold, which includes the ones a held-back incident
+           owns. When the delivery filter drops some session blocks it asks for the headline over the blocks it kept. */
+        context.CurrentValueForDelivery = LongRunningQueryDeliveredValue(queries.Count);
+
         /* #1140: dedup key = query_hash (stable across literals/plans). Null hash -> no incident. */
         AlertIncidentRenderer.Apply(context, Decorate(LongRunningQueryIncidents(serverName, shown).ToList(), decorateIncidents));
         return context;
     }
+
+    /// <summary>The card's current value when every session over threshold is on it: <c>2 queries, longest 66m</c>.
+    /// The engine and the delivery filter's <see cref="AlertContext.CurrentValueForDelivery"/> read one spelling (#10433).</summary>
+    public static string FormatLongRunningQueryValue(int count, long longestMinutes) =>
+        string.Create(CultureInfo.InvariantCulture,
+            $"{count} {(count == 1 ? "query" : "queries")}, longest {longestMinutes}m");
+
+    /// <summary>#10433: the <see cref="AlertContext.CurrentValueForDelivery"/> of a Long-Running Query card, given the
+    /// count of every session over threshold. It counts the delivered items that carry
+    /// <see cref="AlertDetailItem.ElapsedSeconds"/> and takes the longest from them. It matches no item by identity, so it
+    /// still counts a session the statement filter copied to rewrite. Null when no session is delivered.</summary>
+    public static Func<IReadOnlyCollection<AlertDetailItem>, string?> LongRunningQueryDeliveredValue(int overThreshold) =>
+        delivered =>
+        {
+            var count = 0;
+            long longestSeconds = 0;
+            foreach (var item in delivered)
+            {
+                if (item.ElapsedSeconds is not { } elapsedSeconds) continue;
+                count++;
+                if (elapsedSeconds > longestSeconds) longestSeconds = elapsedSeconds;
+            }
+
+            return count == 0 ? null : FormatLongRunningQueryDeliveredValue(count, overThreshold, longestSeconds / 60);
+        };
+
+    /// <summary>#10433: the value when some sessions are held back: <c>1 query on this card (2 running over threshold),
+    /// longest 35m</c>. It counts the session blocks the card carries, not fresh incidents (a session with no query hash has no
+    /// incident and is always kept), and the longest is taken from those blocks.</summary>
+    public static string FormatLongRunningQueryDeliveredValue(int delivered, int overThreshold, long longestMinutes) =>
+        string.Create(CultureInfo.InvariantCulture,
+            $"{delivered} {(delivered == 1 ? "query" : "queries")} on this card ({overThreshold} running over threshold), longest {longestMinutes}m");
 
     /// <summary>The <c>Excluded Count</c> label on the Long-Running Query card's knob item (#3653 A5, Q5) — the
     /// one field a reader of the card or of <c>get_alert_history</c>'s <c>context_json</c> looks up to see the
@@ -1264,6 +1336,7 @@ public static class AlertContextBuilders
         {
             context.Details.Add(new AlertDetailItem
             {
+                OwnerDedupKey = VolumeFreeSpaceIncident(serverName, v)?.DedupKey, /* #10433 */
                 Heading = $"{v.MountPoint}: {v.FreePercent:F0}% Free",
                 Fields = new()
                 {
@@ -1340,6 +1413,7 @@ public static class AlertContextBuilders
             }
             context.Details.Add(new AlertDetailItem
             {
+                OwnerDedupKey = PvsPressureIncident(serverName, d)?.DedupKey, /* #10433 */
                 Heading = $"{d.DatabaseName}: PVS {d.PvsPercent:F0}% of database",
                 Fields = fields
             });
@@ -1347,6 +1421,76 @@ public static class AlertContextBuilders
 
         AlertIncidentRenderer.Apply(context, Decorate(PvsPressureIncidents(serverName, shown).ToList(), decorateIncidents));
         return context;
+    }
+
+    /// <summary>The headline of the TempDB Growth Won't Fit alert (#8882): the largest shortfall, and how many more volumes are short.</summary>
+    public static string TempDbGrowthFitMessage(TempDbGrowthFitResult result) => TempDbGrowthFit.Describe(result);
+
+    /// <summary>
+    /// The TempDB Growth Won't Fit context (#8882): one item per volume that cannot take the next growth, naming the volume, the files, the
+    /// MB needed and the MB free, then one item with the count of files that cannot grow at all.
+    /// </summary>
+    public static AlertContext? BuildTempDbGrowthFitContext(TempDbGrowthFitResult result)
+    {
+        if (result is null) throw new ArgumentNullException(nameof(result));
+
+        var context = new AlertContext();
+        foreach (var shortfall in result.Shortfalls)
+        {
+            context.Details.Add(new AlertDetailItem
+            {
+                Heading = $"{shortfall.Volume}: next {(shortfall.IsLog ? "log" : "data file")} growth needs {shortfall.NeededMb:F0} MB, {shortfall.FreeMb:F0} MB free",
+                Fields = new()
+                {
+                    ("Volume", shortfall.Volume),
+                    ("Files", string.Join(", ", shortfall.FileNames)),
+                    ("Growth Needed", $"{shortfall.NeededMb:F0} MB"),
+                    ("Volume Free", $"{shortfall.FreeMb:F0} MB"),
+                    ("Short By", $"{shortfall.ShortByMb:F0} MB")
+                }
+            });
+        }
+
+        var cannotGrow = BuildTempDbCannotGrowItem(result, onlyWhenNoDataFileCanGrow: false);
+        if (cannotGrow is not null)
+        {
+            context.Details.Add(cannotGrow);
+        }
+
+        return context;
+    }
+
+    /// <summary>
+    /// The count of tempdb files that cannot grow (growth turned off, or already at the ceiling), and "no data file can grow" when that
+    /// is true of every data file (#8882). Null when there is nothing to say: no such file, or, with
+    /// <paramref name="onlyWhenNoDataFileCanGrow"/>, when at least one data file can still grow.
+    /// </summary>
+    public static AlertDetailItem? BuildTempDbCannotGrowItem(TempDbGrowthFitResult result, bool onlyWhenNoDataFileCanGrow)
+    {
+        if (result is null) throw new ArgumentNullException(nameof(result));
+
+        if (result.FilesUnableToGrow.Count == 0 || (onlyWhenNoDataFileCanGrow && !result.NoDataFileCanGrow))
+        {
+            return null;
+        }
+
+        var fields = new List<(string, string)>
+        {
+            ("Files That Cannot Grow", $"{result.FilesUnableToGrow.Count} of {result.FileCount}"),
+            ("Names", string.Join(", ", result.FilesUnableToGrow))
+        };
+        if (result.NoDataFileCanGrow)
+        {
+            fields.Insert(0, ("No Data File Can Grow", $"All {result.DataFileCount} data files are at their ceiling or have growth turned off"));
+        }
+
+        return new AlertDetailItem
+        {
+            Heading = result.NoDataFileCanGrow
+                ? $"tempdb: no data file can grow ({result.FilesUnableToGrow.Count} of {result.FileCount} files cannot grow)"
+                : $"tempdb: {result.FilesUnableToGrow.Count} of {result.FileCount} files cannot grow",
+            Fields = fields
+        };
     }
 
     public static AlertContext? BuildTempDbSpaceContext(TempDbSpaceInfo tempDb)
@@ -1377,6 +1521,143 @@ public static class AlertContextBuilders
                     ? $"Session #{tempDb.TopConsumerSessionId} ({tempDb.TopConsumerMb:F0} MB)"
                     : "None")
             }
+        });
+        return context;
+    }
+
+    /// <summary>The TempDB Log Space alert's one-line message (#8881): the used percent, the truncation holdup reason and the holder
+    /// (session, login, program, transaction age and log bytes) when the collector captured one.</summary>
+    public static string TempDbLogSpaceMessage(TempDbSpaceInfo tempDb, DateTime now)
+    {
+        var used = tempDb.LogUsedPercent ?? 0;
+        var sb = new System.Text.StringBuilder();
+        sb.Append(System.Globalization.CultureInfo.InvariantCulture, $"tempdb log at {used:F0}% of its size");
+        if (tempDb.LogUsedMb is { } usedMb && tempDb.LogTotalMb is { } totalMb)
+        {
+            sb.Append(System.Globalization.CultureInfo.InvariantCulture, $" ({usedMb:F0} of {totalMb:F0} MB)");
+        }
+
+        sb.Append(", holdup reason ").Append(string.IsNullOrWhiteSpace(tempDb.LogTruncationHoldupReason) ? "unknown" : tempDb.LogTruncationHoldupReason);
+        if (tempDb.HolderSessionId is { } session)
+        {
+            sb.Append(System.Globalization.CultureInfo.InvariantCulture, $", held by session {session}");
+            sb.Append(", login ").Append(string.IsNullOrWhiteSpace(tempDb.HolderLoginName) ? "unknown" : tempDb.HolderLoginName);
+            sb.Append(", program ").Append(string.IsNullOrWhiteSpace(tempDb.HolderProgramName) ? "unknown" : tempDb.HolderProgramName);
+            if (TempDbHolderAge(tempDb, now) is { } age)
+            {
+                sb.Append(", transaction open ").Append(FormatHolderAge(age));
+            }
+
+            if (tempDb.HolderLogBytesUsed is { } bytesUsed)
+            {
+                sb.Append(System.Globalization.CultureInfo.InvariantCulture, $", {bytesUsed / 1048576.0:F0} MB of log used");
+            }
+
+            if (tempDb.HolderLogBytesReserved is { } bytesReserved)
+            {
+                sb.Append(System.Globalization.CultureInfo.InvariantCulture, $", {bytesReserved / 1048576.0:F0} MB reserved");
+            }
+        }
+        else if (tempDb.HolderBeginTimeUtc is not null || tempDb.HolderLogBytesUsed is not null)
+        {
+            /* The collector keeps the oldest open tempdb transaction even when no session owns it, so a begin time or log bytes without a session
+               id is a real holder: a system or orphaned transaction. Saying "none captured" for it would be false. */
+            sb.Append(", the oldest open tempdb transaction has no session (a system or orphaned transaction)");
+            if (TempDbHolderAge(tempDb, now) is { } age)
+            {
+                sb.Append(", open ").Append(FormatHolderAge(age));
+            }
+
+            if (tempDb.HolderLogBytesUsed is { } bytesUsed)
+            {
+                sb.Append(System.Globalization.CultureInfo.InvariantCulture, $", {bytesUsed / 1048576.0:F0} MB of log used");
+            }
+        }
+        else if (HolderWasNotRead(tempDb))
+        {
+            sb.Append(", ").Append(TempDbLogHolderLine.NotReadBelowBarText);
+        }
+        else if (tempDb.HolderLoginName is null)
+        {
+            sb.Append(", no holding transaction captured");
+        }
+
+        return sb.ToString();
+    }
+
+    /// <summary>True when the snapshot's log is under the percent the collector starts reading the holder at, so an empty holder means
+    /// "not read" and not "none found". An alert bar set below that percent fires in this range (#8881).</summary>
+    private static bool HolderWasNotRead(TempDbSpaceInfo tempDb) =>
+        (tempDb.LogUsedPercent ?? 0) < TempDbLogHolderLine.MinLogUsedPercent;
+
+    /// <summary>How long the holder's transaction has been open at <paramref name="now"/>, or null when the snapshot has no begin time.
+    /// Never negative: a clock that reads a moment behind the server's would otherwise print a negative age.</summary>
+    public static TimeSpan? TempDbHolderAge(TempDbSpaceInfo tempDb, DateTime now) =>
+        tempDb.HolderBeginTimeUtc is { } begin ? (now > begin ? now - begin : TimeSpan.Zero) : null;
+
+    private static string FormatHolderAge(TimeSpan age) =>
+        age.TotalHours >= 1
+            ? System.FormattableString.Invariant($"{(int)age.TotalHours} h {age.Minutes} min")
+            : age.TotalMinutes >= 1
+                ? System.FormattableString.Invariant($"{(int)age.TotalMinutes} min {age.Seconds} s")
+                : System.FormattableString.Invariant($"{(int)age.TotalSeconds} s");
+
+    /// <summary>The TempDB Log Space alert's detail card (#8881): the log's size and use, why it cannot truncate, and the holder.</summary>
+    public static AlertContext? BuildTempDbLogSpaceContext(TempDbSpaceInfo tempDb, DateTime now)
+    {
+        var context = new AlertContext();
+        var fields = new List<(string, string)>
+        {
+            ("Log Used", tempDb.LogUsedMb is { } u && tempDb.LogTotalMb is { } t ? System.FormattableString.Invariant($"{u:F0} of {t:F0} MB") : "Unknown"),
+            ("Log Reuse Wait", string.IsNullOrWhiteSpace(tempDb.LogReuseWaitDesc) ? "Unknown" : tempDb.LogReuseWaitDesc),
+            ("Truncation Holdup", string.IsNullOrWhiteSpace(tempDb.LogTruncationHoldupReason) ? "Unknown" : tempDb.LogTruncationHoldupReason),
+        };
+        if (tempDb.HolderSessionId is { } session)
+        {
+            fields.Add(("Holder Session", System.FormattableString.Invariant($"#{session}")));
+            fields.Add(("Holder Login", string.IsNullOrWhiteSpace(tempDb.HolderLoginName) ? "Unknown" : tempDb.HolderLoginName));
+            fields.Add(("Holder Program", string.IsNullOrWhiteSpace(tempDb.HolderProgramName) ? "Unknown" : tempDb.HolderProgramName));
+            if (TempDbHolderAge(tempDb, now) is { } age)
+            {
+                fields.Add(("Transaction Age", FormatHolderAge(age)));
+            }
+
+            if (tempDb.HolderLogBytesUsed is { } bytesUsed)
+            {
+                fields.Add(("Holder Log Used", System.FormattableString.Invariant($"{bytesUsed / 1048576.0:F0} MB")));
+            }
+
+            if (tempDb.HolderLogBytesReserved is { } bytesReserved)
+            {
+                fields.Add(("Holder Log Reserved", System.FormattableString.Invariant($"{bytesReserved / 1048576.0:F0} MB")));
+            }
+        }
+        else if (tempDb.HolderBeginTimeUtc is not null || tempDb.HolderLogBytesUsed is not null)
+        {
+            fields.Add(("Holder", "Oldest open tempdb transaction has no session (a system or orphaned transaction)"));
+            if (TempDbHolderAge(tempDb, now) is { } age)
+            {
+                fields.Add(("Transaction Age", FormatHolderAge(age)));
+            }
+
+            if (tempDb.HolderLogBytesUsed is { } bytesUsed)
+            {
+                fields.Add(("Holder Log Used", System.FormattableString.Invariant($"{bytesUsed / 1048576.0:F0} MB")));
+            }
+        }
+        else if (HolderWasNotRead(tempDb))
+        {
+            fields.Add(("Holder", "Not read: " + TempDbLogHolderLine.NotReadBelowBarText));
+        }
+        else
+        {
+            fields.Add(("Holder", "None captured"));
+        }
+
+        context.Details.Add(new AlertDetailItem
+        {
+            Heading = System.FormattableString.Invariant($"tempdb log at {tempDb.LogUsedPercent ?? 0:F0}% of its size"),
+            Fields = fields
         });
         return context;
     }
@@ -1435,6 +1716,7 @@ public static class AlertContextBuilders
         {
             context.Details.Add(new AlertDetailItem
             {
+                OwnerDedupKey = JobIncident(serverName, j.JobName)?.DedupKey, /* #10433 */
                 Heading = j.JobName,
                 Fields = new()
                 {
@@ -1461,16 +1743,14 @@ public static class AlertContextBuilders
     /// <param name="windowEndUtc">
     /// The instant the window was read, in UTC, and <paramref name="lookbackMinutes"/> its length — together
     /// the <see cref="FailureWindowHeading"/> item.
-    /// <para><b>Why the body states its own window.</b> The window is longer than the interval between
-    /// firings, so consecutive alerts overlap and a failure appears in every body whose window contains it.
-    /// That is what a window report does, and it is NOT narrowed to "new since the last alert": the only
-    /// discriminator available is the engine's failed-job watermark, which holds the newest RUN START it has
-    /// reported — and a job whose run started before that instant and failed after it is new, not repeated,
-    /// so filtering on it would drop a failure nobody has been told about. Losing a repeat costs a reader a
-    /// second look; losing a first report costs them the page. So the repeat stays and the window is
-    /// declared, which is what lets a reader tell "this failed again" from "this is the same failure in a
-    /// later window". <c>sysjobhistory.instance_id</c> is the append cursor that would make a cursored body
-    /// exact; the watermark is not it.</para>
+    /// <para><b>Why the body states its own window.</b> The list is whatever the caller passes, and the body
+    /// declares the window it covers so a reader can tell "this failed again" from "this is the same failure in
+    /// a later window". The engine narrows the list to the failures that ENDED after its failed-job watermark
+    /// (#10162), which holds the instant the newest reported failure ended (the run start when no duration
+    /// came back). A run that started before that instant and failed after it is therefore new and listed.
+    /// With no watermark the list is the whole lookback. <c>sysjobhistory.instance_id</c> is the append cursor
+    /// that would make a cursored body exact; the watermark is not it, and two failures that end in the same
+    /// second as the watermark are not told apart.</para>
     /// <para>Null omits the item, for a caller with no clock — the window is a fact about the read, not
     /// about the rows, so it is stated only when the reader actually supplied it.</para>
     /// </param>
@@ -1486,9 +1766,19 @@ public static class AlertContextBuilders
         var shown = jobs.GetRange(0, Math.Min(5, jobs.Count));
         foreach (var j in shown)
         {
-            var item = new AlertDetailItem { Heading = j.JobName, Fields = new() };
+            var item = new AlertDetailItem { Heading = j.JobName, Fields = new(), OwnerDedupKey = JobIncident(serverName, j.JobName)?.DedupKey /* #10433 */ };
             item.Fields.Add(("Job", j.JobName));
-            item.Fields.Add(("Failed At", j.RunDateTimeFormatted));
+            /* #8972: RunDateTime is when the run STARTED. "Failed At" is the start plus the run's duration, so it
+               is stated only when the duration is known; without one the start is labelled as what it is. */
+            if (j.FailedAtFormatted is string failedAt)
+            {
+                item.Fields.Add(("Started", j.RunDateTimeFormatted));
+                item.Fields.Add(("Failed At", failedAt));
+            }
+            else
+            {
+                item.Fields.Add(("Run Started", j.RunDateTimeFormatted));
+            }
             if (j.StepId > 0 && !string.IsNullOrEmpty(j.StepName))
                 item.Fields.Add(("Step", $"{j.StepId}: {j.StepName}"));
             if (!string.IsNullOrEmpty(j.Message))
@@ -1540,13 +1830,17 @@ public static class AlertContextBuilders
 
     /// <summary>
     /// Collapses newlines to spaces, trims, and truncates to <paramref name="maxLength"/> with a
-    /// trailing ellipsis — the single-line preview treatment for query text / job messages.
+    /// trailing ellipsis — the single-line preview treatment for query text / job messages. A cut that
+    /// would end on the high half of a surrogate pair ends one character earlier, so the preview never
+    /// carries a lone surrogate (#11625).
     /// </summary>
     public static string TruncateText(string text, int maxLength = 300)
     {
         if (string.IsNullOrEmpty(text)) return "";
         text = text.Replace('\r', ' ').Replace('\n', ' ').Trim();
-        return text.Length <= maxLength ? text : text.Substring(0, maxLength) + "...";
+        if (text.Length <= maxLength) return text;
+        var cut = maxLength > 0 && char.IsHighSurrogate(text[maxLength - 1]) ? maxLength - 1 : maxLength;
+        return text.Substring(0, cut) + "...";
     }
 
     /// <summary>
@@ -1560,6 +1854,53 @@ public static class AlertContextBuilders
     {
         var judged = SensitiveStatements.Text(text) ?? "";
         return TruncateText(judged, maxLength);
+    }
+
+    /// <summary>The length a Wait Pile-up card cuts each sample statement to: three of them share one detail item.</summary>
+    public const int WaitPileupStatementLength = 150;
+
+    /// <summary>
+    /// The Wait Pile-up card's item for one firing wait type (#10153): the counts from the window read, then, when the requests read succeeded and
+    /// still found requests on the wait, the longest elapsed time and the top statements, databases, logins and programs of the snapshot collection matched to the newest judged run.
+    /// A statement goes through <see cref="TruncateStatement"/>, so a sensitive one reads as the placeholder.
+    /// </summary>
+    public static AlertDetailItem BuildWaitPileupItem(WaitPileupEvaluator.Finding finding, WaitPileupEvaluator.Detail? detail)
+    {
+        var item = new AlertDetailItem
+        {
+            Heading = finding.WaitType,
+            Fields = new()
+            {
+                ("Active requests", string.Create(CultureInfo.InvariantCulture,
+                    $"{finding.NewestRequests:N0} now, at least {finding.FewestRequests:N0} in each of the last {finding.RunCount} collections ({finding.SpanMinutes} min)")),
+                ("Severity", finding.Severity == AlertSeverityLevel.Critical ? "CRITICAL" : "WARNING"),
+            }
+        };
+
+        if (detail is null)
+        {
+            return item;
+        }
+
+        item.Fields.Add(("Longest elapsed", FormatDuration(detail.LongestElapsedMs / 1000)));
+        for (var i = 0; i < detail.TopStatements.Count; i++)
+        {
+            var (name, count, sampleText) = detail.TopStatements[i];
+            var text = string.IsNullOrWhiteSpace(sampleText) ? name : TruncateStatement(sampleText, WaitPileupStatementLength);
+            item.Fields.Add((string.Create(CultureInfo.InvariantCulture, $"Statement {i + 1}"),
+                string.Create(CultureInfo.InvariantCulture, $"{count:N0} request{(count == 1 ? "" : "s")}: {text}")));
+        }
+
+        static string List(IReadOnlyList<(string Name, int Count)> top) =>
+            string.Join(", ", top.Select(t => string.Create(CultureInfo.InvariantCulture, $"{t.Name} ({t.Count:N0})")));
+
+        if (detail.TopDatabases.Count > 0)
+            item.Fields.Add(("Databases", List(detail.TopDatabases)));
+        if (detail.TopLogins.Count > 0)
+            item.Fields.Add(("Logins", List(detail.TopLogins)));
+        if (detail.TopPrograms.Count > 0)
+            item.Fields.Add(("Programs", List(detail.TopPrograms)));
+        return item;
     }
 
     private static string FormatDuration(long seconds)

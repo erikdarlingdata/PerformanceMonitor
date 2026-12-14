@@ -12,6 +12,7 @@ using System.Threading.Tasks;
 using Npgsql;
 using PerformanceMonitor.Analysis;
 using PerformanceMonitor.Common;
+using PerformanceMonitor.Darling.Storage;
 
 namespace PerformanceMonitor.Darling.Analysis;
 
@@ -20,7 +21,12 @@ public sealed partial class PgFactCollector
     // Latest value PER configuration_name (ROW_NUMBER, not LIMIT N): server_config accumulates
     // a row per capture, so LIMIT-N-ORDER-BY-time returns the newest N ROWS — which collapses to
     // one config when captures are frequent, silently dropping settings. Partition by name and
-    // take rn = 1 so each requested setting is its latest value.
+    // take rn = 1 so each requested setting is its latest value at or before $2, the analysis window's end.
+    // #11009: the read takes only the newest capture for each server within the bound, which is why unchanged hours (no rows
+    // written) do not hide the current values: the newest capture still holds every setting as it stands.
+    // #11009: the read is held to the server's newest capture at or before $2 (a capture writes every setting), through a
+    // scalar subquery TimescaleDB runs as an InitPlan so it drops the older chunks at run time. Without it the only index is on
+    // capture_time, so the read walked every capture the server had ever written to return seven rows.
     public const string ServerConfigSql = @"
 WITH latest AS (
     SELECT
@@ -29,6 +35,8 @@ WITH latest AS (
         ROW_NUMBER() OVER (PARTITION BY configuration_name ORDER BY capture_time DESC) AS rn
     FROM server_config
     WHERE server_id = $1
+    AND   capture_time <= $2
+    AND   capture_time = (SELECT MAX(capture_time) FROM server_config WHERE server_id = $1 AND capture_time <= $2)
     AND   configuration_name IN (
         'cost threshold for parallelism',
         'max degree of parallelism',
@@ -50,10 +58,11 @@ WHERE rn = 1";
     /// </summary>
     private async Task CollectServerConfigFactsAsync(AnalysisContext context, List<Fact> facts)
     {
-        await using var connection = await _postgres.OpenConnectionAsync(context.CancellationToken);
+        await using var connection = await _postgres.OpenConnectionAsync(StoreSessionNames.AnalysisFacts, context.CancellationToken);
 
         using var cmd = new NpgsqlCommand(ServerConfigSql, connection) { CommandTimeout = FactCommandTimeoutSeconds };
         cmd.Parameters.AddWithValue(context.ServerId);
+        cmd.Parameters.AddWithValue(DateTime.SpecifyKind(context.TimeRangeEnd, DateTimeKind.Unspecified));
 
         // max/min server memory are read alongside the rooted CONFIG_* facts so the
         // narrow-memory derivation below can compare them without a second query.
@@ -110,6 +119,7 @@ SELECT engine_edition,
        CAST(SPLIT_PART(product_version, '.', 1) AS INTEGER) AS major_version
 FROM server_properties
 WHERE server_id = $1
+AND   collection_time <= $2
 ORDER BY collection_time DESC
 LIMIT 1";
 
@@ -121,10 +131,11 @@ LIMIT 1";
     {
         try
         {
-            await using var connection = await _postgres.OpenConnectionAsync(context.CancellationToken);
+            await using var connection = await _postgres.OpenConnectionAsync(StoreSessionNames.AnalysisFacts, context.CancellationToken);
 
             using var cmd = new NpgsqlCommand(ServerMetadataSql, connection) { CommandTimeout = FactCommandTimeoutSeconds };
             cmd.Parameters.AddWithValue(context.ServerId);
+            cmd.Parameters.AddWithValue(DateTime.SpecifyKind(context.TimeRangeEnd, DateTimeKind.Unspecified));
 
             using var reader = await cmd.ExecuteReaderAsync(context.CancellationToken);
             if (!await reader.ReadAsync(context.CancellationToken)) return;
@@ -149,7 +160,12 @@ LIMIT 1";
        and a per-database latest-ever read kept counting it (and its auto_shrink, its recovery model) until
        retention aged its old captures out. The drill-down that lists these databases
        (PgDrillDownCollector.ConfigIssuesSql) was already anchored this way. No lookback bound: an on-load
-       capture can be weeks old on a healthy, long-connected server. */
+       capture can be weeks old on a healthy, long-connected server.
+
+       #9587: master, msdb, model, tempdb and rdsadmin are left out of every count. rdsadmin is the platform's own
+       database on Amazon RDS for SQL Server: the customer cannot change its settings, so an RCSI-off count that
+       included it would raise DB_CONFIG on a server whose user databases are all fine. The drill-down
+       (PgDrillDownCollector.ConfigIssuesSql) leaves out the same five. */
     public const string DatabaseConfigSql = @"
 WITH latest AS (
     SELECT database_name, recovery_model, is_auto_shrink_on, is_auto_close_on,
@@ -159,7 +175,7 @@ WITH latest AS (
            ROW_NUMBER() OVER (PARTITION BY database_name ORDER BY capture_time DESC) AS rn
     FROM database_config
     WHERE server_id = $1
-    AND   capture_time = (SELECT MAX(capture_time) FROM database_config WHERE server_id = $1)
+    AND   capture_time = (SELECT MAX(capture_time) FROM database_config WHERE server_id = $1 AND capture_time <= $2)
     /*SEC*/
 )
 SELECT
@@ -174,7 +190,7 @@ SELECT
     COUNT(CASE WHEN recovery_model = 'SIMPLE' THEN 1 END) AS simple_recovery_count,
     COUNT(CASE WHEN is_query_store_on THEN 1 END) AS query_store_on_count
 FROM latest WHERE rn = 1
-AND database_name NOT IN ('master', 'msdb', 'model', 'tempdb')";
+AND database_name NOT IN ('master', 'msdb', 'model', 'tempdb', 'rdsadmin')";
 
     /// <summary>
     /// Collects database configuration facts: RCSI status, auto_shrink, auto_close,
@@ -185,10 +201,11 @@ AND database_name NOT IN ('master', 'msdb', 'model', 'tempdb')";
         await AddQueryStoreErrorFactAsync(context, facts);
         try
         {
-            await using var connection = await _postgres.OpenConnectionAsync(context.CancellationToken);
+            await using var connection = await _postgres.OpenConnectionAsync(StoreSessionNames.AnalysisFacts, context.CancellationToken);
 
             using var cmd = new NpgsqlCommand(DatabaseConfigSql, connection) { CommandTimeout = FactCommandTimeoutSeconds };
             cmd.Parameters.AddWithValue(context.ServerId);
+            cmd.Parameters.AddWithValue(DateTime.SpecifyKind(context.TimeRangeEnd, DateTimeKind.Unspecified));
             /* #5558: a database this node holds only as a secondary copy is the primary's to report (and drops out of
                every count here, database_count included). */
             PgSecondaryReplicaScope.Apply(cmd, context, "DB_CONFIG", "database_name");
@@ -259,7 +276,7 @@ ORDER BY database_name";
     {
         try
         {
-            await using var connection = await _postgres.OpenConnectionAsync(context.CancellationToken);
+            await using var connection = await _postgres.OpenConnectionAsync(StoreSessionNames.AnalysisFacts, context.CancellationToken);
 
             using var cmd = new NpgsqlCommand(QueryStoreErrorSql, connection) { CommandTimeout = FactCommandTimeoutSeconds };
             cmd.Parameters.AddWithValue(context.ServerId);
@@ -332,7 +349,7 @@ ORDER BY trace_flag";
     {
         try
         {
-            await using var connection = await _postgres.OpenConnectionAsync(context.CancellationToken);
+            await using var connection = await _postgres.OpenConnectionAsync(StoreSessionNames.AnalysisFacts, context.CancellationToken);
 
             using var cmd = new NpgsqlCommand(TraceFlagsSql, connection) { CommandTimeout = FactCommandTimeoutSeconds };
             cmd.Parameters.AddWithValue(context.ServerId);
@@ -378,14 +395,16 @@ ORDER BY trace_flag";
     /// fact), not the stored cpu_count: that is the number of schedulers the database can see, which can be higher than its vCores
     /// (a 1-vCore database reads 2). There hyperthread_ratio, physical_memory_mb, socket_count and cores_per_socket describe the
     /// HOST, and <see cref="FactCollectorHelpers.BuildServerHardwareFact"/> carries none of them; the recommended MAXDOP is taken
-    /// from the vCores. Every other edition reads as it always did. Lite's DuckDbFactCollector carries the same CASE.
+    /// from the vCores. A Managed Instance (engine_edition 8) keeps its cpu_count with its vCores recorded (#10566), the count its ring
+    /// buffer CPU percent is a share of. Every other edition reads as it always did. Lite's DuckDbFactCollector carries the same CASE.
     /// </summary>
     public const string ServerPropertiesSql = @"
-SELECT CASE WHEN engine_edition = 5 THEN vcore_count ELSE COALESCE(vcore_count, cpu_count) END AS cpu_count, hyperthread_ratio, physical_memory_mb,
+SELECT CASE WHEN engine_edition = 5 THEN vcore_count WHEN engine_edition = 8 THEN cpu_count ELSE COALESCE(vcore_count, cpu_count) END AS cpu_count, hyperthread_ratio, physical_memory_mb,
        socket_count, cores_per_socket, is_hadr_enabled, edition, product_version,
        lock_pages_in_memory, instant_file_initialization_enabled, memory_dump_count, engine_edition
 FROM server_properties
 WHERE server_id = $1
+AND   collection_time <= $2
 ORDER BY collection_time DESC
 LIMIT 1";
 
@@ -397,10 +416,11 @@ LIMIT 1";
     {
         try
         {
-            await using var connection = await _postgres.OpenConnectionAsync(context.CancellationToken);
+            await using var connection = await _postgres.OpenConnectionAsync(StoreSessionNames.AnalysisFacts, context.CancellationToken);
 
             using var cmd = new NpgsqlCommand(ServerPropertiesSql, connection) { CommandTimeout = FactCommandTimeoutSeconds };
             cmd.Parameters.AddWithValue(context.ServerId);
+            cmd.Parameters.AddWithValue(DateTime.SpecifyKind(context.TimeRangeEnd, DateTimeKind.Unspecified));
 
             using var reader = await cmd.ExecuteReaderAsync(context.CancellationToken);
             if (!await reader.ReadAsync(context.CancellationToken)) return;

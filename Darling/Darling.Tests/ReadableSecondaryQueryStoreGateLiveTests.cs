@@ -32,6 +32,7 @@ namespace Darling.Tests;
 /// that is the engine's documented meaning of the bit, and the field evidence in #6252.</para>
 /// </summary>
 [Collection("remediation-live-sql")]
+[Trait("LiveSql", "leg")]
 public sealed class ReadableSecondaryQueryStoreGateLiveTests
 {
     private const string ServerName = "darling-readable-secondary-gate";

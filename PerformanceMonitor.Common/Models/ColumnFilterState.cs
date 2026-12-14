@@ -95,6 +95,7 @@ public class ColumnFilterState
             return Operator switch
             {
                 FilterOperator.Contains => $"Contains '{Value}'",
+                FilterOperator.DoesNotContain => $"Does not contain '{Value}'",
                 FilterOperator.Equals => $"= '{Value}'",
                 FilterOperator.NotEquals => $"!= '{Value}'",
                 FilterOperator.GreaterThan => $"> {Value}",
@@ -115,6 +116,7 @@ public class ColumnFilterState
         return op switch
         {
             FilterOperator.Contains => "Contains",
+            FilterOperator.DoesNotContain => "Does Not Contain",
             FilterOperator.Equals => "Equals (=)",
             FilterOperator.NotEquals => "Not Equals (!=)",
             FilterOperator.GreaterThan => "Greater Than (>)",

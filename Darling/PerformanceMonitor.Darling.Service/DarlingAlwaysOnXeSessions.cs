@@ -113,7 +113,7 @@ internal static class DarlingAlwaysOnXeSessions
                carry every failure, classified the same way. #7639: the client-timeout session's other failures are carried too (as
                not a permission), so the caller can name the databases that refused it in the run note, as Lite does; the caller's
                PERMISSIONS rule still looks at IsPermission alone. */
-            return kind == AlwaysOnXeSessionKind.Attention && DarlingXeSessions.AttentionFaultFor(ex) is { } attentionFault
+            return kind == AlwaysOnXeSessionKind.Attention && DarlingXeSessions.AttentionFaultFor(ex, runner.AlwaysOnOwnSessionName(kind)) is { } attentionFault
                 ? new DarlingXeSessions.XeEnsureFailure(attentionFault.Message, IsPermission: true) { ServerText = ex.Message }
                 : DarlingXeSessions.CaptureFaultFor(ex, captureName);
         }

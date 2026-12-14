@@ -551,11 +551,15 @@ public class BaselineSupplyTests
            injective (TimescaleSupportTests pins that and carries the derivation). */
         /* #8053: the corrected Query Store hourly is on the hour's tail, so the light band has 13 positions and the
            unbounded members start at position 3; the baseline pair takes 4 and 5, and the heaviest starts at :16. */
-        Assert.Equal(15, TimescaleSupport.HourlyRefreshPhaseOrder.Count);
-        Assert.Equal(4, TimescaleSupport.RefreshPhaseMinutesFor(TimescaleSupport.PerfmonIntervalBaselineView));
-        Assert.Equal(5, TimescaleSupport.RefreshPhaseMinutesFor(TimescaleSupport.WaitStatsCadenceBaselineView));
-        Assert.Equal(16, TimescaleSupport.HeaviestRefreshStartMinute);
-        Assert.Equal(950, TimescaleSupport.RefreshSlotWarningSeconds);
+        /* #10226: the freeze takes the query and procedure interval hourlies off the registry, 6 + 7 = 13. The light
+           band has 11 positions with its two unbounded members at 3 and 7, so the bounded members take 0, 1, 2, 4 and
+           on, the baseline pair takes 2 and 4, the heaviest starts at :14 with a 21-minute window and the watch line
+           is 1,050 s. */
+        Assert.Equal(13, TimescaleSupport.HourlyRefreshPhaseOrder.Count);
+        Assert.Equal(2, TimescaleSupport.RefreshPhaseMinutesFor(TimescaleSupport.PerfmonIntervalBaselineView));
+        Assert.Equal(4, TimescaleSupport.RefreshPhaseMinutesFor(TimescaleSupport.WaitStatsCadenceBaselineView));
+        Assert.Equal(14, TimescaleSupport.HeaviestRefreshStartMinute);
+        Assert.Equal(1050, TimescaleSupport.RefreshSlotWarningSeconds);
     }
 
     /// <summary>

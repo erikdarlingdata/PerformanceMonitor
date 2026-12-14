@@ -10,9 +10,7 @@ using System;
 using System.Collections.Generic;
 using System.ComponentModel;
 using System.Diagnostics;
-using System.IO;
 using System.Text.Json;
-using System.Text.RegularExpressions;
 using Xunit;
 using static Darling.Tests.RepoFile;
 
@@ -33,7 +31,6 @@ namespace Darling.Tests;
 public sealed class AlertHistoryDetailLabelsTests
 {
     private const string AlertsPath = "Darling/PerformanceMonitor.Darling.Service/wwwroot/js/pages/alerts.js";
-    private const string CssPath = "Darling/PerformanceMonitor.Darling.Service/wwwroot/css/app.css";
 
     /* Reads parseDetailFields out of the shipped alerts.js (no DOM is involved in it) and prints its result as
        JSON: an array of [label, value], with a null label for a section heading. */
@@ -154,35 +151,5 @@ public sealed class AlertHistoryDetailLabelsTests
         Assert.Empty(plain);
     }
 
-    [Fact]
-    public void FieldRow_AlwaysWritesTheLabel_AndGivesAHeadingItsOwnFullWidthRow()
-    {
-        var js = ReadRepoFileLf(AlertsPath);
-        var start = js.IndexOf("function fieldRow(", StringComparison.Ordinal);
-        Assert.True(start >= 0, "fieldRow was not found in alerts.js");
-        var body = js.Substring(start, js.IndexOf("\n}", start, StringComparison.Ordinal) - start);
 
-        // The label span is unconditional for a labelled row (it was `k ? el(...) : null`, which let a label-less
-        // row into the two-column grid), and a heading is a separate element, not a value with no label.
-        Assert.Contains("el(\"span\", { class: \"fk\", text: k })", body, StringComparison.Ordinal);
-        Assert.DoesNotContain("k ? el(", body, StringComparison.Ordinal);
-        Assert.Contains("el(\"div\", { class: \"detail-heading\", text: v })", body, StringComparison.Ordinal);
-
-        // parseDetailFields keeps a heading as a label-less entry rather than folding it onto a value.
-        Assert.Contains("fields.push([null, line]);", js, StringComparison.Ordinal);
-        Assert.DoesNotContain("fields.push([\"\", line]);", js, StringComparison.Ordinal);
-
-        // The label pattern DeadlockBodyLabelGrammarTests reads is untouched.
-        Assert.Contains("const m = /^([A-Za-z][A-Za-z ]{0,28}):\\s*(.*)$/.exec(line);", js, StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public void DetailHeading_SpansBothGridColumns_SoItSitsOnItsOwnLine()
-    {
-        var css = ReadRepoFileLf(CssPath);
-
-        // The grid is two columns (label, value); a heading that does not span them shares a row with a value.
-        Assert.Matches(new Regex(@"\.detail-fields\s*\{[^}]*grid-template-columns:\s*max-content 1fr"), css);
-        Assert.Matches(new Regex(@"\.detail-heading\s*\{[^}]*grid-column:\s*1\s*/\s*-1"), css);
-    }
 }

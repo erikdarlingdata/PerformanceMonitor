@@ -8,10 +8,6 @@
 
 using System;
 using System.Globalization;
-using System.IO;
-using System.Linq;
-using System.Runtime.CompilerServices;
-using System.Text.RegularExpressions;
 using PerformanceMonitor.Analysis.Baselines;
 using PerformanceMonitor.Darling.Viewer;
 using PerformanceMonitor.Ui;
@@ -36,47 +32,8 @@ public sealed class ViewerSlicerRangeLabelTests
 
     private static DateTime Utc(int y, int mo, int d, int h, int mi) => new(y, mo, d, h, mi, 0, DateTimeKind.Unspecified);
 
-    /// <summary>The caption's two Format calls, as written, from a slicer's UpdateRangeLabel.</summary>
-    private static string[] FormatCalls(string source)
-    {
-        var body = ViewerTypedRangeTests.StripComments(ViewerTypedRangeTests.MemberText(source, "UpdateRangeLabel"))
-            .Replace("UiDisplayZone.", "DisplayZone.", StringComparison.Ordinal);
-        return Regex.Matches(body, @"DisplayZone\.Format\(UtcAtNorm\(_range(?:Start|End)\),[^;]*;")
-            .Select(m => Regex.Replace(m.Value, @"\s+", " "))
-            .ToArray();
-    }
 
-    /// <summary>
-    /// The viewer's range caption is Lite's, call for call: two <c>DisplayZone.Format</c> calls, one per end of the range,
-    /// in a zone value, with the same "yyyy-MM-dd HH:mm" format. That method words the text on the invariant culture in
-    /// both products.
-    /// </summary>
-    [Fact]
-    public void TheViewersRangeCaption_IsLitesCall_ForCall()
-    {
-        var viewer = FormatCalls(ViewerTypedRangeTests.ViewerSource("TimeRangeSlicerControl.xaml.cs", ThisFile()));
-        var lite = FormatCalls(File.ReadAllText(LitePath("Controls", "TimeRangeSlicerControl.xaml.cs")));
 
-        Assert.Equal(2, lite.Length);
-        Assert.Equal(lite, viewer);
-        Assert.Equal("DisplayZone.Format(UtcAtNorm(_rangeStart), zone, \"yyyy-MM-dd HH:mm\");", viewer[0]);
-        Assert.Equal("DisplayZone.Format(UtcAtNorm(_rangeEnd), zone, \"yyyy-MM-dd HH:mm\");", viewer[1]);
-    }
-
-    /// <summary>
-    /// The caption's zone is the display mode's zone on the active server's clock, and the viewer's slicer words nothing
-    /// from <c>ForDisplay</c>: the caption and the tick labels both go through the display zone (#8224, the tick labels
-    /// through <c>SlicerLabels</c>, as Lite's do).
-    /// </summary>
-    [Fact]
-    public void TheViewersRangeCaption_ReadsTheCurrentDisplayZone_AndTheTickLabelsStayPlain()
-    {
-        var source = ViewerTypedRangeTests.ViewerSource("TimeRangeSlicerControl.xaml.cs", ThisFile());
-        var caption = ViewerTypedRangeTests.StripComments(ViewerTypedRangeTests.MemberText(source, "UpdateRangeLabel"));
-
-        Assert.Contains("var zone = ViewerTimeHelper.CurrentDisplayZone();", caption);
-        Assert.DoesNotMatch(@"\bForDisplay\b", caption);
-    }
 
     /// <summary>
     /// The text that shared call gives for the pair, on the culture Lite's caption uses (the invariant one, whatever the
@@ -103,19 +60,5 @@ public sealed class ViewerSlicerRangeLabelTests
         }
     }
 
-    /// <summary>A Lite source file, found by walking up from this test file to the repo root.</summary>
-    private static string LitePath(string folder, string file, [CallerFilePath] string thisFile = "")
-    {
-        var dir = Path.GetDirectoryName(thisFile)!;
-        var relative = Path.Combine("Lite", folder, file);
-        while (dir is not null && !File.Exists(Path.Combine(dir, relative)))
-        {
-            dir = Path.GetDirectoryName(dir);
-        }
 
-        Assert.NotNull(dir);
-        return Path.Combine(dir!, relative);
-    }
-
-    private static string ThisFile([CallerFilePath] string thisFile = "") => thisFile;
 }

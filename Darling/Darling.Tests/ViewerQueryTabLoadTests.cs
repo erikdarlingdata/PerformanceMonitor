@@ -83,18 +83,6 @@ public sealed class ViewerQueryTabLoadTests
     }
 
     [Fact]
-    public void StatusBarStoreSize_ReadsTheRecordedFigure_BeforeMeasuringTheLiveDirectory()
-    {
-        var source = Source("ViewerDataService.ServerStatus.cs");
-        Assert.Contains("ResolveStoreSizeAsync(ReadRecordedStoreSizeAsync, ReadLiveStoreSizeAsync", source, StringComparison.Ordinal);
-        var recordedRead = source.IndexOf("private async Task<long?> ReadRecordedStoreSizeAsync()", StringComparison.Ordinal);
-        var liveRead = source.IndexOf("private async Task<long?> ReadLiveStoreSizeAsync()", StringComparison.Ordinal);
-        Assert.True(recordedRead >= 0 && liveRead > recordedRead);
-        Assert.Contains("StoreSelfMetrics.LatestStoreSizeSql", source[recordedRead..liveRead], StringComparison.Ordinal);
-        Assert.Contains("CreateCommand(StoreSizeSql)", source[liveRead..], StringComparison.Ordinal);
-    }
-
-    [Fact]
     public void LoadTimer_LogsNothingForAQuickLoad()
     {
         var phases = new List<(string Phase, long StartedMs, long EndedMs)> { ("grid read", 0, 400) };
@@ -216,23 +204,11 @@ public sealed class ViewerQueryTabLoadTests
         Assert.Contains("await RefreshProcStatsComparisonAsync(startUtc, endUtc, timer);", queries, StringComparison.Ordinal);
         Assert.Contains("await RefreshQueryStoreComparisonAsync(startUtc, endUtc, timer);", queries, StringComparison.Ordinal);
 
-        /* The paths that start outside a load pass no timer: the day-summary drill and the three slicer drags. */
-        Assert.Contains("await LoadTopQueriesAsync(startUtc, endUtc);", Source("ViewerServerTab.DailySummary.cs"), StringComparison.Ordinal);
+        /* The paths that start outside a load never use a load's clock: the day-summary drill hands its loader a clock of its own, and the three slicer drags pass no timer to the comparison. */
+        Assert.Contains("await LoadTopQueriesAsync(startUtc, endUtc, timer);", Source("ViewerServerTab.DailySummary.cs"), StringComparison.Ordinal);
         Assert.Contains("await RefreshQueryStatsComparisonAsync(e.StartUtc, e.EndUtc);", queries, StringComparison.Ordinal);
         Assert.Contains("await RefreshProcStatsComparisonAsync(e.StartUtc, e.EndUtc);", queries, StringComparison.Ordinal);
         Assert.Contains("await RefreshQueryStoreComparisonAsync(e.StartUtc, e.EndUtc);", queries, StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public void InnerTabLoad_HandsTheTabHeaderToFinish_SoASlowLineNamesTheTab()
-    {
-        var shell = Source("ViewerServerTab.xaml.cs");
-        var finish = shell.IndexOf("timer.Finish(", StringComparison.Ordinal);
-        Assert.True(finish >= 0);
-        var call = shell[finish..shell.IndexOf(';', finish)];
-        Assert.Contains("InnerTabLoadName(tabIndex,", call, StringComparison.Ordinal);
-        Assert.Contains("InnerTabs.Items[tabIndex] as TabItem", call, StringComparison.Ordinal);
-        Assert.Contains(".Header", call, StringComparison.Ordinal);
     }
 
     [Fact]

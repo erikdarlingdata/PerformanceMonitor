@@ -1,0 +1,18 @@
+# Every PostgreSQL open in product code goes through PostgresTlsChainPolicy (#10270). Its callback sets the chain policy
+# for the handshake, and a second options callback on the same connection or data source would replace it. Each product
+# project that opens PostgreSQL (Storage, Service, Viewer, Remediation, Analysis and the Exporter) includes this one list
+# as an AdditionalFile, and RS0030 is an error (.editorconfig). PostgresTlsChainPolicy.cs holds the suppression for the
+# factories, and StoreServerCertificate.cs holds one for its own chain-policy builder.
+M:Npgsql.NpgsqlConnection.#ctor;Use PostgresTlsChainPolicy.CreateConnection (#10270)
+M:Npgsql.NpgsqlConnection.#ctor(System.String);Use PostgresTlsChainPolicy.CreateConnection (#10270)
+M:Npgsql.NpgsqlDataSourceBuilder.#ctor(System.String);Use PostgresTlsChainPolicy.CreateDataSourceBuilder (#10270)
+M:Npgsql.NpgsqlSlimDataSourceBuilder.#ctor(System.String);Use PostgresTlsChainPolicy.CreateDataSourceBuilder (#10270)
+M:Npgsql.NpgsqlDataSource.Create(System.String);Use PostgresTlsChainPolicy.CreateDataSource (#10270)
+M:Npgsql.NpgsqlDataSource.Create(Npgsql.NpgsqlConnectionStringBuilder);Use PostgresTlsChainPolicy.CreateDataSource (#10270)
+T:Npgsql.NpgsqlFactory;The provider factory builds a connection that skips PostgresTlsChainPolicy (#10270)
+M:Npgsql.NpgsqlConnection.CloneWith(System.String);A clone copies the chain policy callback, and the ban keeps PostgresTlsChainPolicy.CreateConnection the one way a product connection is made (#10270)
+M:Npgsql.NpgsqlConnection.CloneWithAsync(System.String,System.Threading.CancellationToken);A clone copies the chain policy callback, and the ban keeps PostgresTlsChainPolicy.CreateConnection the one way a product connection is made (#10270)
+M:System.ICloneable.Clone;A clone copies the chain policy callback, and the ban keeps PostgresTlsChainPolicy.CreateConnection the one way a product connection is made (#10270)
+M:Npgsql.NpgsqlDataSourceBuilder.UseSslClientAuthenticationOptionsCallback(System.Action{System.Net.Security.SslClientAuthenticationOptions});A second callback replaces the chain policy PostgresTlsChainPolicy sets (#10270)
+M:Npgsql.NpgsqlSlimDataSourceBuilder.UseSslClientAuthenticationOptionsCallback(System.Action{System.Net.Security.SslClientAuthenticationOptions});A second callback replaces the chain policy PostgresTlsChainPolicy sets (#10270)
+P:Npgsql.NpgsqlConnection.SslClientAuthenticationOptionsCallback;A second callback replaces the chain policy PostgresTlsChainPolicy sets (#10270)

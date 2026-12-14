@@ -59,11 +59,13 @@ internal sealed record CpuBucketPoint(
     int PeakSqlServerCpu, int? PeakTotalCpu, long Samples);
 
 /// <summary>One bucket of tempdb samples (#3960): each space figure averaged, the fullest collection's reserved and
-/// version-store space, and the most sessions and the single largest consumer any collection in it saw.</summary>
+/// version-store space, and the most sessions and the single largest consumer any collection in it saw. The two log figures are
+/// the fullest the tempdb log was in the bucket (#8881); the log's total size, reuse wait and holder are stated once for the window.</summary>
 internal sealed record TempDbBucketPoint(
     DateTime BucketStart, double UserObjectsMb, double InternalObjectsMb, double VersionStoreMb, double TotalReservedMb,
     double UnallocatedMb, double PeakTotalReservedMb, double PeakVersionStoreMb, long SessionsUsingTempDb,
-    int TopConsumerSessionId, double TopConsumerMb);
+    int TopConsumerSessionId, double TopConsumerMb,
+    double? PeakLogUsedPercent = null, double? PeakLogUsedMb = null);
 
 /// <summary>One bucket of memory samples (#3960): each level averaged over the samples in the bucket.</summary>
 internal sealed record MemoryBucketPoint(DateTime BucketStart, double TotalServerMemoryMb, double TargetServerMemoryMb, double BufferPoolMb, double PlanCacheMb);
@@ -375,6 +377,10 @@ internal static class TrendPayloads
     public const string CpuCadenceNote =
         "Source cadence: one RING_BUFFER_SCHEDULER_MONITOR record per minute on-prem, Managed Instance and RDS; one sys.dm_db_resource_stats row per 15 seconds on Azure SQL DB. samples_in_bucket is the measured count per bucket.";
 
+    /// <summary>What <c>sample_time</c> is on Lite's <c>get_cpu_utilization</c> (#11487): the monitored server's wall clock, with no zone.</summary>
+    public const string CpuServerClockNote =
+        "sample_time is the monitored server's local clock and carries no zone, so it is not UTC. get_server_properties has its utc_offset_minutes.";
+
     /// <summary>Said on <c>get_cpu_utilization</c> when any bucket has no host figure (#7682): the null fields are not zeros.</summary>
     public const string HostCpuUnavailableNote =
         "other_process_cpu, total_cpu, idle_cpu and peak_total_cpu are null for buckets where the server cannot report host CPU (SQL Server on Linux before 2025 CU1). Only sql_server_cpu is measured there; null is not 0.";
@@ -382,10 +388,11 @@ internal static class TrendPayloads
     /// <summary>
     /// <c>get_cpu_utilization</c>'s data envelope (#3960), both SKUs. The percentages are the bucket's averages,
     /// rounded to whole percents as they always were; the peaks keep the busiest sample, so a one-minute spike
-    /// survives a ten-minute bucket. A point sits on its samples' own clock, not clamped to the window's start.
+    /// survives a ten-minute bucket. A point sits on its samples' own clock, and the first is stamped at the window's start (#11218).
     /// </summary>
     public static string CpuUtilization(
-        string serverName, int hoursBack, IReadOnlyList<CpuBucketPoint> points, int bucketMinutes, bool requested, int autoBudget)
+        string serverName, int hoursBack, IReadOnlyList<CpuBucketPoint> points, int bucketMinutes, bool requested, int autoBudget,
+        bool serverClock = false)
     {
         var envelope = new Dictionary<string, object?>
         {
@@ -393,11 +400,20 @@ internal static class TrendPayloads
             ["hours_back"] = hoursBack,
             ["bucket"] = TrendBuckets.Word(bucketMinutes),
             ["bucket_minutes"] = bucketMinutes,
-            ["aggregate_note"] = TrendBuckets.LevelNote(bucketMinutes, requested, autoBudget, firstAtWindowStart: false),
+            ["aggregate_note"] = TrendBuckets.LevelNote(bucketMinutes, requested, autoBudget),
             ["note"] = CpuCadenceNote,
-            ["samples"] = points.Select(p => new
+        };
+        if (serverClock)
+        {
+            /* #11487: Lite stamps sample_time on the monitored server's own clock. It stays zone-less, because a Z would
+               claim an instant it is not, and the basis is said in the reply so a reader does not take it for UTC. */
+            envelope["time_basis"] = "server_local";
+            envelope["time_basis_note"] = CpuServerClockNote;
+        }
+
+        envelope["samples"] = points.Select(p => new
             {
-                sample_time = Stamp(p.BucketStart),
+                sample_time = serverClock ? ServerClockStamp(p.BucketStart) : Stamp(p.BucketStart),
                 sql_server_cpu = (int)Math.Round(p.SqlServerCpu),
                 other_process_cpu = p.OtherProcessCpu is { } other ? (int)Math.Round(other) : (int?)null,
                 total_cpu = p.TotalCpu is { } total ? (int)Math.Round(total) : (int?)null,
@@ -405,8 +421,7 @@ internal static class TrendPayloads
                 peak_sql_server_cpu = p.PeakSqlServerCpu,
                 peak_total_cpu = p.PeakTotalCpu,
                 samples_in_bucket = p.Samples,
-            }),
-        };
+            });
         if (points.Any(p => p.OtherProcessCpu is null))
         {
             envelope["host_cpu_note"] = HostCpuUnavailableNote;
@@ -418,12 +433,65 @@ internal static class TrendPayloads
     /// <summary>What a tempdb point's session and consumer fields are (#3960): the one sentence the level note cannot
     /// say for them, because they are the bucket's busiest collection, not averages.</summary>
     public const string TempDbFiguresNote =
-        "sessions_using_tempdb is the most sessions any collection in the bucket saw, and top_consumer_* the single largest consumer.";
+        "sessions_using_tempdb is the most sessions any collection in the bucket saw, and top_consumer_* the single largest consumer. "
+        + "peak_log_used_percent and peak_log_used_mb are the fullest the tempdb LOG was in the bucket, and are left out of a point where the engine could not report them or the row predates them. "
+        + "The rest of the log picture is stated once for the window: log_total_mb, log_reuse_wait_desc, and log_truncation_holdup_reason are always as of the newest collection in the window. "
+        + "log_holder_session_id, log_holder_login_name, and log_holder_note name the oldest open tempdb log transaction (captured only while the log is 50 percent used or more); "
+        + "log_holder_source is latest_sample when the newest collection captured a holder, otherwise peak_in_window, and the holder is then the worst-ranked sample in the window that has one, captured at log_holder_captured_at. "
+        + "peak_log_holder is the fullest sample by log_used_percent that passes the holder gate (a captured holder, or 50% used or more with a log reuse wait other than NOTHING), emitted when fuller than the reported holder or when none is reported. "
+        + "worst_log_holder names the worst sample that has a holder, emitted only when the newest collection has a holder and that fuller, older holder sits behind a peak that has none. These holder fields are null when no holder was captured.";
 
-    /// <summary><c>get_tempdb_trend</c>'s data envelope (#3960), both SKUs.</summary>
-    public static string TempDbTrend(
-        string serverName, int hoursBack, IReadOnlyList<TempDbBucketPoint> points, int bucketMinutes, bool requested, int autoBudget)
+    /// <summary>One tempdb point. The two log peaks (#8881) are written only where the bucket has a value: a store with no log reading, or rows stored before the log
+    /// columns, spends nothing on them. The log's size, reuse wait and holder repeat on nearly every point, so they are stated once for the window instead.</summary>
+    private static Dictionary<string, object?> TempDbPoint(TempDbBucketPoint p)
     {
+        var point = new Dictionary<string, object?>
+        {
+            ["time"] = Stamp(p.BucketStart),
+            ["user_objects_mb"] = Math.Round(p.UserObjectsMb, 1),
+            ["internal_objects_mb"] = Math.Round(p.InternalObjectsMb, 1),
+            ["version_store_mb"] = Math.Round(p.VersionStoreMb, 1),
+            ["total_reserved_mb"] = Math.Round(p.TotalReservedMb, 1),
+            ["unallocated_mb"] = Math.Round(p.UnallocatedMb, 1),
+            ["peak_total_reserved_mb"] = Math.Round(p.PeakTotalReservedMb, 1),
+            ["peak_version_store_mb"] = Math.Round(p.PeakVersionStoreMb, 1),
+            ["sessions_using_tempdb"] = p.SessionsUsingTempDb,
+            ["top_consumer_session_id"] = p.TopConsumerSessionId,
+            ["top_consumer_mb"] = Math.Round(p.TopConsumerMb, 1),
+        };
+        if (p.PeakLogUsedPercent is { } lp) point["peak_log_used_percent"] = Math.Round(lp, 1);
+        if (p.PeakLogUsedMb is { } lm) point["peak_log_used_mb"] = Math.Round(lm, 1);
+        return point;
+    }
+
+    /// <summary>The companion object peak_log_holder and worst_log_holder share (#10369): one holder sample, its login under the <c>login_name</c> key so metadataOnly masks it.</summary>
+    private static Dictionary<string, object?> HolderCompanion(TempDbLogHolder holder, string openingWord) => new()
+    {
+        ["captured_at"] = Stamp(holder.AsOfUtc),
+        ["log_used_percent"] = holder.LogUsedPercent is { } pct ? Math.Round(pct, 1) : null,
+        ["log_reuse_wait_desc"] = holder.LogReuseWaitDesc,
+        ["log_truncation_holdup_reason"] = holder.HoldupReason,
+        ["session_id"] = holder.SessionId,
+        ["login_name"] = holder.LoginName,
+        ["note"] = TempDbLogHolderLine.BuildHistorical(holder, openingWord: openingWord),
+    };
+
+    /// <summary><c>get_tempdb_trend</c>'s data envelope (#3960, #8881, #10350), both SKUs.</summary>
+    public static string TempDbTrend(
+        string serverName, int hoursBack, IReadOnlyList<TempDbBucketPoint> points, int bucketMinutes, bool requested, int autoBudget,
+        TempDbLogHolder? newestHolder = null, TempDbLogHolder? peakHolder = null, TempDbLogHolder? worstHolder = null)
+    {
+        /* #10369: peakHolder is the window's highest-percent sample and may carry no holder columns. worstHolder is the worst sample that has one,
+           read beside it, and is the fallback holder when the newest collection has none. */
+        var windowHolder = TempDbLogHolderLine.HasHolder(worstHolder) ? worstHolder : peakHolder;
+        var newestHasHolder = TempDbLogHolderLine.HasHolder(newestHolder);
+        var windowHasHolder = TempDbLogHolderLine.HasHolder(windowHolder);
+        var reportedHolder = newestHasHolder ? newestHolder : (windowHasHolder ? windowHolder : null);
+        var holderSource = newestHasHolder ? "latest_sample" : (windowHasHolder ? "peak_in_window" : null);
+        /* A fuller sample than the reported holder is the peak and is named by peak_log_holder. The reported holder is then the worst sample that
+           has a holder, not the peak, so its note says "Worst". The test is the one that emits peak_log_holder below (#10369). */
+        var peakIsWorse = peakHolder is not null && reportedHolder is not null && (peakHolder.LogUsedPercent ?? -1) > (reportedHolder.LogUsedPercent ?? -1);
+
         var envelope = new Dictionary<string, object?>
         {
             ["server"] = serverName,
@@ -432,21 +500,38 @@ internal static class TrendPayloads
             ["bucket_minutes"] = bucketMinutes,
             ["aggregate_note"] = TrendBuckets.LevelNote(bucketMinutes, requested, autoBudget),
             ["note"] = TempDbFiguresNote,
-            ["trend"] = points.Select(p => new
-            {
-                time = Stamp(p.BucketStart),
-                user_objects_mb = Math.Round(p.UserObjectsMb, 1),
-                internal_objects_mb = Math.Round(p.InternalObjectsMb, 1),
-                version_store_mb = Math.Round(p.VersionStoreMb, 1),
-                total_reserved_mb = Math.Round(p.TotalReservedMb, 1),
-                unallocated_mb = Math.Round(p.UnallocatedMb, 1),
-                peak_total_reserved_mb = Math.Round(p.PeakTotalReservedMb, 1),
-                peak_version_store_mb = Math.Round(p.PeakVersionStoreMb, 1),
-                sessions_using_tempdb = p.SessionsUsingTempDb,
-                top_consumer_session_id = p.TopConsumerSessionId,
-                top_consumer_mb = Math.Round(p.TopConsumerMb, 1),
-            }),
+            /* #8881: the log's size, reuse wait and holder stated once for the window. log_holder_note is the one line the web page draws under the tempdb chart, null (so the page draws nothing) when no holder is reported.
+               #10350: when the newest collection has no holder, fall back to the worst log-pressure holder in the window so historical spikes do not vanish when pressure clears; log_holder_source distinguishes latest_sample vs peak_in_window. */
+            ["log_total_mb"] = newestHolder?.LogTotalMb is { } total ? Math.Round(total, 1) : null,
+            ["log_reuse_wait_desc"] = newestHolder?.LogReuseWaitDesc,
+            ["log_truncation_holdup_reason"] = newestHolder?.HoldupReason,
+            ["log_holder_session_id"] = reportedHolder?.SessionId,
+            ["log_holder_login_name"] = reportedHolder?.LoginName,
+            ["log_holder_note"] = holderSource == "peak_in_window"
+                ? TempDbLogHolderLine.BuildHistorical(reportedHolder, openingWord: peakIsWorse ? "Worst" : "Peak")
+                : TempDbLogHolderLine.Build(reportedHolder),
+            ["log_holder_source"] = holderSource,
+            ["log_holder_captured_at"] = reportedHolder is not null ? Stamp(reportedHolder.AsOfUtc) : null,
         };
+
+        /* #10350: when the window saw a worse log-pressure sample than the reported holder (or pressure with no holder columns),
+           surface peak_log_holder as a companion object so neither the active holder nor the window peak is lost.
+           #10369: worse means a higher log_used_percent. A tie, or an older sample no fuller than the reported holder, is not worse. */
+        if (peakHolder is not null && (reportedHolder is null || peakIsWorse))
+        {
+            envelope["peak_log_holder"] = HolderCompanion(peakHolder, "Peak");
+        }
+
+        /* #10369: a newest-sample holder and a fuller peak that has no holder columns leave a worse older holder named nowhere, since the
+           peak names no session and the reported holder is the newest one. worst_log_holder names it, only when it is a different, fuller
+           sample than the newest holder. Every other case already names the worst holder through log_holder_* or peak_log_holder. */
+        if (holderSource == "latest_sample" && TempDbLogHolderLine.HasHolder(worstHolder) && !TempDbLogHolderLine.HasHolder(peakHolder)
+            && (worstHolder!.LogUsedPercent ?? -1) > (newestHolder!.LogUsedPercent ?? -1))
+        {
+            envelope["worst_log_holder"] = HolderCompanion(worstHolder!, "Worst");
+        }
+
+        envelope["trend"] = points.Select(TempDbPoint);
 
         return JsonSerializer.Serialize(envelope, McpHelpers.JsonOptions);
     }
@@ -730,7 +815,9 @@ internal static class TrendPayloads
         + "blocked_count is the distinct blocked sessions of a database in ONE collection, averaged the same way. "
         + "A collection in which a wait type or database had nothing waiting or blocked writes no row but still counts as 0, so a series seen in 1 of 60 collections reads about 1/60 of one seen in all 60 (blocked_count is given to three decimals so that stays visible). "
         + "peak_wait_ms and peak_blocked_count are the largest single collection in the bucket, so a spike survives the rollup, and collection_count is how many collections ran in the bucket, the divisor of the average. "
-        + "A bucket that holds one collection is that collection's own figure.";
+        + "A bucket that holds one collection is that collection's own figure. "
+        /* #11474: the engine's health-diagnostics task (sp_server_diagnostics) is always waiting by design. */
+        + "Idle background waits are left out: the wait types wait statistics ignores, and any wait type with SP_SERVER_DIAGNOSTICS in its name (the engine's health-diagnostics task, which is always waiting).";
 
     /// <summary>
     /// <c>get_current_waits_trend</c>'s data envelope (#7877, #7904), both SKUs: the waiting-task series per wait type and the
@@ -745,7 +832,7 @@ internal static class TrendPayloads
         head["bucket"] = TrendBuckets.Word(bucketMinutes);
         head["bucket_minutes"] = bucketMinutes;
         head["aggregate_note"] = TrendBuckets.Sizing(requested, autoBudget, pointsOverTarget);
-        head["note"] = $"Each point is one {TrendBuckets.Adjective(bucketMinutes)} bucket stamped at the bucket's start (the first point at the window's start). {CurrentWaitsFiguresNote}";
+        head["note"] = $"Each point is one {TrendBuckets.Adjective(bucketMinutes)} bucket stamped at the bucket's start (a point in the window's first bucket at the window's start). {CurrentWaitsFiguresNote}";
         /* Two series in one payload because they are read together: a wait-type spike with no blocked sessions is a resource wait,
            and the same spike WITH them is contention. */
         head["waiting_tasks"] = waits.Select(w => new
@@ -768,8 +855,12 @@ internal static class TrendPayloads
         return JsonSerializer.Serialize(head, McpHelpers.JsonOptions);
     }
 
-    /// <summary>A point's stamp in the store's own frame (naive UTC, printed like every collection time).</summary>
-    private static string Stamp(DateTime value) =>
+    /// <summary>A point's stamp: the store's naive UTC bucket start, printed as UTC with the trailing Z like every collection time
+    /// (#11487, #11469: a zone-less stamp read as local time is off by the reader's offset).</summary>
+    private static string Stamp(DateTime value) => McpHelpers.FormatUtcInstant(value);
+
+    /// <summary>A stamp on the monitored server's own clock: no zone, because it is not an instant in UTC.</summary>
+    private static string ServerClockStamp(DateTime value) =>
         DateTime.SpecifyKind(value, DateTimeKind.Unspecified).ToString("o", CultureInfo.InvariantCulture);
 
     private static double? Round2(double? value) => value.HasValue ? Math.Round(value.Value, 2) : null;

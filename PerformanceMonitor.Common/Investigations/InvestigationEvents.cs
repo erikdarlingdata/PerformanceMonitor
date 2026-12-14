@@ -22,6 +22,14 @@ public static class InvestigationEvents
 {
     public const string Opened = "opened";
 
+    /// <summary>#9485: a request held by a planned change window (<c>InvestigationChangeWindows</c>) was released because an alert joined it after the
+    /// window's tail ended. It is an event like <see cref="Opened"/>, so the long-poll and the signed POST give the request to the runner then.</summary>
+    public const string HoldReleased = "hold_released";
+
+    /// <summary>#9485: the one summary row journaled when a change window's tail ends (or the window is cleared): the held count, the counts by
+    /// family and by server, and the reason. It belongs to no request and is audit only: no reader delivers it.</summary>
+    public const string ChangeWindowClosed = "change_window_closed";
+
     /// <summary>A join that brought a new metric or a higher severity (D6). Any other join is <see cref="QuietJoin"/>.</summary>
     public const string Joined = "joined";
 
@@ -50,6 +58,9 @@ public static class InvestigationEvents
     /// <summary>#6979: the journal row that marks a report's notice as sent to the route's human channels (once key <see cref="ReportNoticeOnceKey"/>).</summary>
     public const string ReportNoticeSent = "report_notice_sent";
 
+    /// <summary>#10345: the journal row that marks one report correction's notice as sent to the report notice's channels (once key <see cref="ReportCorrectionNoticeOnceKey"/>).</summary>
+    public const string ReportCorrectionNoticeSent = "report_correction_notice_sent";
+
     /// <summary>
     /// #6596: an alert on an agent route whose story the analysis pass labelled "recurring at this hour", so no request was
     /// opened or joined for it. Journaled with no request id, for a person to read; not an event (an agent is not woken for it).
@@ -74,7 +85,7 @@ public static class InvestigationEvents
 
     /// <summary>Every event kind, in the order D6 lists them.</summary>
     public static IReadOnlyList<string> Kinds { get; } =
-        [Opened, Joined, Resolved, Expired, ClaimsExhausted, EvidenceReady, FollowUp, DeadlockDigest];
+        [Opened, Joined, Resolved, Expired, ClaimsExhausted, EvidenceReady, FollowUp, DeadlockDigest, HoldReleased];
 
     /// <summary>The severities a request's <c>max_severity</c> holds, lowest first.</summary>
     public const string Warning = "warning", Critical = "critical";
@@ -100,8 +111,15 @@ public static class InvestigationEvents
     /// <summary>The once key of an expired request's fallback.</summary>
     public static string FallbackOnceKey(Guid requestId) => "fallback:" + requestId.ToString("D");
 
+    /// <summary>The once key of a request's <c>hold_released</c> row (#9485): one per request, because a hold is released once.</summary>
+    public static string HoldReleasedOnceKey(Guid requestId) => "hold_released:" + requestId.ToString("D");
+
     /// <summary>The once key of a report's notice (#6979): one per request, so a report is announced at most once whatever replays the pass.</summary>
     public static string ReportNoticeOnceKey(Guid requestId) => "report_notice:" + requestId.ToString("D");
+
+    /// <summary>The once key of one report correction's notice (#10345): one per correction id, so a correction is announced at most once whatever replays the pass.</summary>
+    public static string ReportCorrectionNoticeOnceKey(long correctionId) =>
+        "report_correction_notice:" + correctionId.ToString(System.Globalization.CultureInfo.InvariantCulture);
 
     /// <summary>The once key of a follow-up's event (#6008): one <c>follow_up</c> row per earlier request, whatever replays the sweep.</summary>
     public static string FollowUpOnceKey(Guid earlierRequestId) => "follow_up:" + earlierRequestId.ToString("D");
@@ -125,6 +143,8 @@ public static class InvestigationEvents
         /* #6005: the digest names signatures (a hash) and counts, never object names or statements. */
         [DeadlockDigest] = ["window_hours", "total", "signatures"],
         [FollowUp] = ["follow_up_of", "trigger", "force_check_of", "check_no"],
+        /* #9485: the joining alert's metric and time and the window that held the request. */
+        [HoldReleased] = ["window_id", "metric", "alert_time"],
     };
 
     /// <summary>

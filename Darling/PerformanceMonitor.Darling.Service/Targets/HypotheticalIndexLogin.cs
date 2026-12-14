@@ -34,25 +34,28 @@ internal static class HypotheticalIndexLogin
     /// <summary>What the check's sign-in needs from the server, and what to change when the server does not offer it. The rule the remediation login follows.</summary>
     public const string SignInRule =
         "The hypothetical-index login signs in with SCRAM-SHA-256 only (set password_encryption = 'scram-sha-256', set the login's password again, "
-        + "and give it a scram-sha-256 line in pg_hba.conf). Unless the server entry verifies the server's certificate in full (encryption not "
-        + "Optional and Trust server certificate off), it also needs SCRAM channel binding, which needs TLS turned on at the server (ssl = on).";
+        + "and give it a scram-sha-256 line in pg_hba.conf). It always signs in over TLS, so TLS must be turned on at the server (ssl = on): "
+        + "channel binding needs TLS, and so does a certificate verified in full. Unless the server entry verifies the server's certificate in full "
+        + "(encryption not Optional and Trust server certificate off), the sign-in also needs SCRAM channel binding.";
 
     /// <summary>
-    /// Npgsql's own refusals of a sign-in the connection string rules out (#6170): the server asked for a method other than SCRAM-SHA-256
-    /// (<c>RequireAuth</c>), or offered SCRAM without channel binding when it is required. Npgsql raises both as a plain
-    /// <see cref="NpgsqlException"/>, so the text is what tells them apart from other connection failures. The same test the remediation login uses.
+    /// The TLS mode of the check's sign-in: the monitoring connection's, except that <see cref="SslMode.Prefer"/>, <see cref="SslMode.Allow"/> and
+    /// <see cref="SslMode.Disable"/> become Require, so the check always signs in over TLS. The check requires SCRAM channel binding unless the
+    /// certificate is verified in full, and both channel binding and a verified certificate exist only on TLS, so a sign-in without TLS can only end
+    /// in the channel binding refusal, and that refusal replaces the reason TLS failed (#10242). Prefer signs in without TLS on one of its attempts,
+    /// Allow starts without TLS and Disable never uses it, so all three are raised. Require, VerifyCA and VerifyFull are kept.
+    /// A PostgreSQL target's connection string is built by <c>MonitoredServerConnection.BuildPostgresConnectionString</c>, which sets Prefer
+    /// (encryption Optional), Require (the server certificate is trusted) or VerifyFull and nothing else, so neither Allow nor Disable arrives from
+    /// that builder, and a string that carried either is handled as above.
     /// </summary>
-    public static bool IsSignInRuleRefusal(NpgsqlException ex) =>
-        ex is not PostgresException
-        && ex.InnerException is null
-        && (ex.Message.Contains("authentication method is not allowed", StringComparison.Ordinal)
-            || ex.Message.Contains(nameof(ChannelBinding), StringComparison.Ordinal));
+    public static SslMode CheckSslMode(SslMode monitoringSslMode) =>
+        (monitoringSslMode is SslMode.Prefer or SslMode.Allow or SslMode.Disable) ? SslMode.Require : monitoringSslMode;
 
     /// <summary>
-    /// The connection string for the check, or the one sentence that says why there is none. The host, port, database, TLS mode, timeouts and
-    /// the search_path pin are the monitoring connection's; the login and password are this login's. The password is resolved here, on the Darling
-    /// host, through <see cref="DarlingSecrets.ResolveHypotheticalIndexPassword"/> (a reference to one of the service's own secrets is
-    /// refused), and is never put in a message.
+    /// The connection string for the check, or the one sentence that says why there is none. The host, port, database, TLS mode (see
+    /// <see cref="CheckSslMode"/>), timeouts and the search_path pin are the monitoring connection's; the login and password are this login's.
+    /// The password is resolved here, on the Darling host, through <see cref="DarlingSecrets.ResolveHypotheticalIndexPassword"/> (a reference to
+    /// one of the service's own secrets is refused), and is never put in a message.
     ///
     /// <para>Built explicitly, the way <c>RemediationConnection.BuildPostgresConnectionString</c> builds the remediation connection, so a
     /// setting the monitoring string happens to carry cannot reach the check's sign-in: SCRAM-SHA-256 only (<c>RequireAuth</c>), and SCRAM
@@ -96,6 +99,7 @@ internal static class HypotheticalIndexLogin
         }
 
         var monitoring = new NpgsqlConnectionStringBuilder(monitoringConnectionString);
+        var sslMode = CheckSslMode(monitoring.SslMode);
         var builder = new NpgsqlConnectionStringBuilder
         {
             Host = monitoring.Host,
@@ -110,9 +114,9 @@ internal static class HypotheticalIndexLogin
             Pooling = false,
             /* The monitoring connection's startup options, which carry the search_path pin CreatePinnedConnection checks. */
             Options = monitoring.Options,
-            SslMode = monitoring.SslMode,
+            SslMode = sslMode,
             RequireAuth = "ScramSHA256",
-            ChannelBinding = monitoring.SslMode == SslMode.VerifyFull ? ChannelBinding.Prefer : ChannelBinding.Require,
+            ChannelBinding = sslMode == SslMode.VerifyFull ? ChannelBinding.Prefer : ChannelBinding.Require,
         };
         if (monitoring.Port > 0)
         {

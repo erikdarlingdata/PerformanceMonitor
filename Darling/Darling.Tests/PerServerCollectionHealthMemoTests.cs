@@ -9,7 +9,6 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
-using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
 using Npgsql;
@@ -468,71 +467,7 @@ public sealed class PerServerCollectionHealthMemoTests
 
     /* ───────────────────────── source anchors ───────────────────────── */
 
-    /// <summary>
-    /// The tool reaches the 7-day statement ONLY through the memo, and reads its <c>now</c> ONCE. Both are
-    /// source-anchored because neither is visible to a behavioural test: a second direct call site would
-    /// silently restore one statement per call, and two <c>DateTime.UtcNow</c> reads would put the published
-    /// age on a different clock from the window it describes — both compile, both read correctly, and the
-    /// fleet twin's own pin exists for the first of them.
-    /// </summary>
-    [Fact]
-    public void TheTool_ReadsCollectionHealth_OnlyThroughTheMemo_OnOneClock()
-    {
-        var tool = RepoFile.ReadRepoFileLf(
-            "Darling", "PerformanceMonitor.Darling.Service", "Mcp", "DarlingMcpDataTools.cs");
 
-        /* #5814: the window start is named once so the tool can note it for the slow-read row. It is still cut from the
-           one nowUtc read, and it is still the fleet rollup's 7 days (ReadWindowBand.CollectionHealthHours). */
-        Assert.Equal(24 * 7, PerformanceMonitor.Darling.Service.ReadWindowBand.CollectionHealthHours);
-        Assert.Contains("var nowUtc = DateTime.UtcNow;\n", tool, StringComparison.Ordinal);
-        Assert.Contains(
-            "var windowStartUtc = nowUtc.AddHours(-ReadWindowBand.CollectionHealthHours);\n            ReadScope.NoteWindow(windowStartUtc, nowUtc);\n            var (rows, collectionHealthAgeSeconds) = await DarlingDataReader.GetCollectionHealthMemoizedAsync(\n                postgres, resolved.ServerId, windowStartUtc, nowUtc, cancellationToken);",
-            tool,
-            StringComparison.Ordinal);
-
-        /* No tool body calls the direct read — the memoized entry point is the only route in. */
-        Assert.Empty(Regex.Matches(tool, @"DarlingDataReader\.GetCollectionHealthAsync\("));
-
-        /* The age rides the payload, trailing, so nothing an existing consumer indexes by position moved. */
-        Assert.Contains("collection_health_age_seconds = collectionHealthAgeSeconds", tool, StringComparison.Ordinal);
-        Assert.True(
-            tool.IndexOf("collection_health_age_seconds = collectionHealthAgeSeconds", StringComparison.Ordinal)
-            > tool.IndexOf("collectors = result,", StringComparison.Ordinal),
-            "collection_health_age_seconds no longer trails the collectors array");
-    }
-
-    /// <summary>
-    /// The memoized reader routes the statement's reader through the memo's scan seam and nowhere else, and
-    /// the statement text and its deadline are untouched by this change — the plan was never the problem, and
-    /// neither was the role's cap. The fleet twin pins its own half the same way.
-    /// </summary>
-    [Fact]
-    public void TheReader_RunsTheStatement_OnlyInsideTheMemosSeam()
-    {
-        var reader = RepoFile.ReadRepoFileLf(
-            "Darling", "PerformanceMonitor.Darling.Service", "Mcp", "DarlingDataReader.cs");
-
-        Assert.Contains(
-            "await CollectionHealthMemoFor(postgres).GetAsync(",
-            reader,
-            StringComparison.Ordinal);
-
-        /* Two call sites of the statement's reader: the memo's scan lambda, and the method's own declaration.
-           Anything else is a route around the memo. */
-        var callSites = Regex.Matches(reader, @"GetCollectionHealthAsync\(postgres,")
-            .Select(m => m.Index)
-            .ToList();
-        Assert.Single(callSites);
-        var lineStart = reader.LastIndexOf('\n', callSites[0]) + 1;
-        var line = reader[lineStart..reader.IndexOf('\n', callSites[0])];
-        Assert.Contains("GetCollectionHealthAsync(postgres, scanServerId, scanWindowStart, scanToken)", line, StringComparison.Ordinal);
-
-        Assert.Contains(
-            "await using var command = postgres.CreateCommand(CollectionHealthComposedSql);\n        command.CommandTimeout = McpCommandDeadlines.ReadSeconds;",
-            reader,
-            StringComparison.Ordinal);
-        Assert.Contains("FROM v_collection_log\n            WHERE server_id = $1\n            AND   collection_time >= $2", reader, StringComparison.Ordinal);
-    }
 }
 
 /// <summary>

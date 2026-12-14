@@ -253,6 +253,142 @@ public class RollupSqlTests
         Assert.Equal(3, RowCount(connection, sql)); // (srv1, 10:00), (srv2, 10:00), (srv1, 11:00)
     }
 
+    // -- pg_statement_stats_hourly carries database_name as the last sample's value, without changing the grain. --
+
+    [Fact]
+    public void Pg_statement_stats_hourly_carries_the_last_database_name_and_keeps_one_row_per_key_and_hour()
+    {
+        using var connection = OpenConnection();
+        Exec(connection, ReadFixture("postgres-tables.sql"));
+        Exec(connection, "CREATE TABLE raw AS SELECT * FROM collect.pg_statement_stats LIMIT 0");
+        // One key (queryid, database_id, user_id, toplevel) seen three times in the hour; the name was renamed in between, and the
+        // samples are inserted out of time order. A second database_id is a second key.
+        Exec(connection, """
+            INSERT INTO raw
+                (collection_id, collection_time, server_id, server_name, queryid, database_id, user_id, toplevel, calls, database_name)
+            VALUES
+                (1, TIMESTAMP '2026-09-28 10:40:00', 1, 'srv1', 7, 16384, 10, true, 30, 'renamed_db'),
+                (2, TIMESTAMP '2026-09-28 10:10:00', 1, 'srv1', 7, 16384, 10, true, 10, 'old_db'),
+                (3, TIMESTAMP '2026-09-28 10:25:00', 1, 'srv1', 7, 16384, 10, true, 20, 'old_db'),
+                (4, TIMESTAMP '2026-09-28 10:25:00', 1, 'srv1', 7, 16385, 10, true, 5, 'other_db')
+            """);
+
+        var sql = RollupSql.Build("pg_statement_stats_hourly");
+        var columns = ColumnsOf(connection, sql);
+        using var command = connection.CreateCommand();
+        command.CommandText = sql;
+        using var reader = command.ExecuteReader();
+        var names = new Dictionary<long, string?>();
+        var samples = new Dictionary<long, long>();
+        while (reader.Read())
+        {
+            var databaseId = ToLong(reader.GetValue(columns["database_id"]));
+            names[databaseId] = reader.IsDBNull(columns["database_name"]) ? null : reader.GetString(columns["database_name"]);
+            samples[databaseId] = ToLong(reader.GetValue(columns["sample_count"]));
+        }
+
+        Assert.Equal(2, names.Count);                       // the grain is still (key, hour)
+        Assert.Equal("renamed_db", names[16384]);           // the 10:40 sample's value, not the alphabetically or first-inserted one
+        Assert.Equal("other_db", names[16385]);
+        Assert.Equal(3L, samples[16384]);
+    }
+
+    // -- Columns a rollup spec took on later: each reaches the output of its spec. --
+
+    [Theory]
+    [InlineData("ag_database_replica_states_hourly", "is_local")]
+    [InlineData("ag_database_replica_states_hourly", "is_suspended")]
+    [InlineData("ag_database_replica_states_hourly", "suspend_reason_desc")]
+    [InlineData("ag_database_replica_states_hourly", "availability_mode_desc")]
+    [InlineData("ag_database_replica_states_hourly", "last_hardened_lsn")]
+    [InlineData("ag_database_replica_states_hourly", "last_commit_lsn")]
+    [InlineData("pg_wait_stats_hourly", "wait_type_id")]
+    [InlineData("pg_wait_stats_hourly", "wait_event_id")]
+    [InlineData("pg_cpu_utilization_hourly", "sample_time")]
+    [InlineData("pg_replication_slot_stats_hourly", "active_pid")]
+    [InlineData("pg_replication_slot_stats_hourly", "is_temporary")]
+    [InlineData("pg_replication_slot_stats_hourly", "two_phase")]
+    public void A_late_added_store_column_is_a_column_of_its_rollups_output(string specName, string column)
+    {
+        using var connection = OpenConnection();
+        Exec(connection, ReadFixture("sqlserver-tables.sql"));
+        Exec(connection, ReadFixture("postgres-tables.sql"));
+        Exec(connection, $"CREATE TABLE raw AS SELECT * FROM collect.\"{SourceTableByOutput[specName]}\" LIMIT 0");
+
+        Assert.Contains(column, ColumnsOf(connection, RollupSql.Build(specName)).Keys);
+    }
+
+    // -- group_id is part of the AG rollup's key; a NULL last sample is the last value. --
+
+    [Fact]
+    public void The_ag_database_replica_states_key_has_every_column_of_the_change_grain_key()
+    {
+        var changeKey = OptionalTables.TryGet("ag_database_replica_states")!.Change!.Key;
+        var rollupKey = RollupSql.Specs["ag_database_replica_states_hourly"].Key.Prepend("server_name").ToHashSet();
+
+        Assert.All(changeKey, column => Assert.Contains(column, rollupKey));
+    }
+
+    [Fact]
+    public void Two_availability_groups_with_one_name_database_and_replica_roll_up_to_two_rows()
+    {
+        using var connection = OpenConnection();
+        Exec(connection, ReadFixture("sqlserver-tables.sql"));
+        Exec(connection, "CREATE TABLE raw AS SELECT * FROM collect.ag_database_replica_states LIMIT 0");
+        Exec(connection, """
+            INSERT INTO raw (collection_id, collection_time, server_id, server_name, ag_name, database_name, replica_server_name, group_id, redo_queue_size)
+            VALUES
+                (1, TIMESTAMP '2026-09-28 10:00:00', 1, 'srv1', 'ag', 'db', 'rep', 'group-1', 10),
+                (2, TIMESTAMP '2026-09-28 10:00:00', 1, 'srv1', 'ag', 'db', 'rep', 'group-2', 20)
+            """);
+
+        Assert.Equal(2, RowCount(connection, RollupSql.Build("ag_database_replica_states_hourly")));
+    }
+
+    [Fact]
+    public void A_null_last_sample_is_the_last_value_not_the_last_non_null_one()
+    {
+        using var connection = OpenConnection();
+        Exec(connection, ReadFixture("sqlserver-tables.sql"));
+        Exec(connection, "CREATE TABLE raw AS SELECT * FROM collect.ag_database_replica_states LIMIT 0");
+        Exec(connection, """
+            INSERT INTO raw (collection_id, collection_time, server_id, server_name, ag_name, database_name, replica_server_name, group_id,
+                             redo_queue_size, synchronization_state_desc)
+            VALUES
+                (1, TIMESTAMP '2026-09-28 10:10:00', 1, 'srv1', 'ag', 'db', 'rep', 'g', 5, 'SYNCHRONIZED'),
+                (2, TIMESTAMP '2026-09-28 10:20:00', 1, 'srv1', 'ag', 'db', 'rep', 'g', NULL, NULL)
+            """);
+
+        var sql = RollupSql.Build("ag_database_replica_states_hourly");
+        var row = Row1(connection, sql);
+        var columns = ColumnsOf(connection, sql);
+
+        Assert.Null(row[columns["redo_queue_size_last"]]);
+        Assert.Null(row[columns["synchronization_state_desc"]]);
+        Assert.Equal(5L, ToLong(row[columns["redo_queue_size_avg"]]));
+    }
+
+    [Fact]
+    public void A_counter_whose_last_sample_is_null_reports_a_null_last_and_the_first_value_still_comes_from_the_first_sample()
+    {
+        using var connection = OpenConnection();
+        Exec(connection, ReadFixture("postgres-tables.sql"));
+        Exec(connection, "CREATE TABLE raw AS SELECT * FROM collect.pg_database_stats LIMIT 0");
+        Exec(connection, """
+            INSERT INTO raw (collection_id, collection_time, server_id, server_name, database_name, xact_commit)
+            VALUES
+                (1, TIMESTAMP '2026-09-28 10:10:00', 1, 'srv1', 'db1', 100),
+                (2, TIMESTAMP '2026-09-28 10:20:00', 1, 'srv1', 'db1', NULL)
+            """);
+
+        var sql = RollupSql.Build("pg_database_stats_hourly");
+        var row = Row1(connection, sql);
+        var columns = ColumnsOf(connection, sql);
+
+        Assert.Equal(100L, ToLong(row[columns["xact_commit_first"]]));
+        Assert.Null(row[columns["xact_commit_last"]]);
+    }
+
     // -- CountFalse (pg_replication_slot_stats_hourly.inactive_samples). --
 
     [Fact]

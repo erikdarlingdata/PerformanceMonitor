@@ -165,12 +165,12 @@ public sealed class DarlingWorkerTests
     }
 
     /// <summary>
-    /// D-BYO: managed=false with any network.* set warns per section that the fields are ignored (the
-    /// operator's own PostgreSQL governs exposure). Asserted against the pure function's returned strings,
-    /// NOT a live logger and NOT Validate().
+    /// D-BYO: managed=false with postgres.network.* set warns that the fields are ignored (the operator's own
+    /// PostgreSQL governs exposure). Asserted against the pure function's returned strings, NOT a live logger and
+    /// NOT Validate().
     /// </summary>
     [Fact]
-    public void GetNetworkStartupWarnings_ByoWithNetwork_WarnsBothSectionsIgnored()
+    public void GetNetworkStartupWarnings_ByoWithStoreNetwork_WarnsItIgnored()
     {
         var config = new DarlingConfig
         {
@@ -185,13 +185,31 @@ public sealed class DarlingWorkerTests
 
         var warnings = DarlingWorker.GetNetworkStartupWarnings(config);
         Assert.Contains(warnings, w => w.Contains("postgres.network", StringComparison.Ordinal) && w.Contains("bring-your-own", StringComparison.Ordinal));
-        /* #1804: the mcp notice names the container path now — in a container the block is HONORED, so
-           the notice is suppressed there (see the bind ladder's container gate); outside one (this test
-           process) it still fires. The postgres.network notice is container-independent: the bundled
-           store never runs in BYO mode. */
-        Assert.Contains(warnings, w => w.Contains("mcp.network", StringComparison.Ordinal) && w.Contains("available only with the bundled store", StringComparison.Ordinal));
+        /* #9894: the mcp network block is honored with a dedicated login, so it never lands in this list. */
+        Assert.DoesNotContain(warnings, w => w.Contains("mcp.network", StringComparison.Ordinal));
         /* BYO never emits the admin-pivot warning — the network config is ignored anyway. */
         Assert.DoesNotContain(warnings, w => w.Contains("pivot", StringComparison.OrdinalIgnoreCase) || w.Contains("config_command", StringComparison.Ordinal));
+    }
+
+    /// <summary>
+    /// #9894: an own-store config's mcp network block is honored, not ignored: with a dedicated login it exposes, and without one the
+    /// host start says so at Critical. The startup warnings list never calls it ignored, whatever the block holds.
+    /// </summary>
+    [Theory]
+    [InlineData("a-long-token-value-0123456789", null, null, null)]
+    [InlineData(null, "encrypted-token-blob", null, null)]
+    [InlineData("a-long-token-value-0123456789", null, "192.168.1.205", "192.168.1.0/24")]
+    [InlineData(null, null, "0.0.0.0", "10.0.0.0/8")]
+    public void GetNetworkStartupWarnings_ByoWithMcpNetworkBlock_HasNoMcpNetworkWarning(
+        string? token, string? encryptedToken, string? listen, string? allowFrom)
+    {
+        var config = new DarlingConfig
+        {
+            Postgres = new PostgresConfig { Managed = false, ConnectionString = "Host=pg;Database=darling" },
+            Mcp = new McpConfig { Network = new McpNetworkConfig { Token = token, EncryptedToken = encryptedToken, Listen = listen, AllowFrom = allowFrom } },
+        };
+
+        Assert.DoesNotContain(DarlingWorker.GetNetworkStartupWarnings(config), w => w.Contains("mcp.network", StringComparison.Ordinal));
     }
 
     /// <summary>

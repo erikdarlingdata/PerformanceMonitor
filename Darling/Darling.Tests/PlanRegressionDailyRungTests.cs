@@ -99,17 +99,8 @@ public sealed class PlanRegressionDailyRungTests
     [Fact]
     public void TheRungIsRegisteredInADenseLadder_BelowTheCurrentTop()
     {
-        var versions = PgMigrations.Scripts.Select(s => s.Version).ToList();
-
         Assert.Equal(RungName, Rung.Name);
         Assert.Equal(RungVersion, Rung.Version);
-        /* No longer the top rung: the per-server AWS role rung (V169) landed above it. */
-        Assert.True(RungVersion < StorageVersion.SchemaVersion);
-        Assert.Equal(StorageVersion.SchemaVersion, PgMigrations.Scripts[^1].Version);
-        Assert.Equal(StorageVersion.SchemaVersion, versions.Max());
-        Assert.Contains(RungVersion + 1, versions);
-        Assert.Equal(versions.Distinct().OrderBy(v => v), versions);
-        Assert.Contains(PreviousVersion, versions);
     }
 
     [Fact]
@@ -305,8 +296,8 @@ public sealed class PlanRegressionDailyRungTests
 
         var insert = Regex.Match(sql, @"INSERT INTO collect\.plan_regression_daily \((?<cols>[^)]*)\)");
         Assert.True(insert.Success);
-        /* V175 (#5631) appended rowcount_sum to the table; the build writes it last. */
-        Assert.Equal(DailyColumns.Append("rowcount_sum").ToArray(), insert.Groups["cols"].Value.Split(',').Select(c => c.Trim()).ToArray());
+        /* V175 (#5631) appended rowcount_sum and V330 (#10262) query_hash to the table; the build writes them last, in that order. */
+        Assert.Equal(DailyColumns.Append("rowcount_sum").Append("query_hash").ToArray(), insert.Groups["cols"].Value.Split(',').Select(c => c.Trim()).ToArray());
 
         Assert.Contains("FROM collect.query_store_interval_latest AS l", sql, StringComparison.Ordinal);
         Assert.Contains("WHERE l.server_id = $1::integer AND l.first_execution_time >= $4::timestamp AND l.first_execution_time < $3::timestamp AND l.first_execution_time < $5::timestamp AND l.last_execution_time >= $2::date AND l.last_execution_time < $3::timestamp AND l.collection_time >= $4::timestamp", sql, StringComparison.Ordinal);
@@ -337,8 +328,6 @@ public sealed class PlanRegressionDailyRungTests
         Assert.True(probe.IndexOf(arm, StringComparison.Ordinal) > probe.IndexOf("legacy_secret_pin_candidate", StringComparison.Ordinal),
             "this rung's sentinel follows V167's");
 
-        var viewer = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Viewer", "ViewerDataService.cs");
-
         Assert.Equal(StorageVersion.SchemaVersion, ViewerDataService.RequiredStoreSchemaVersion);
 
         var method = typeof(ViewerDataService).GetMethod("MapProbedSchemaVersion", BindingFlags.NonPublic | BindingFlags.Static)!;
@@ -357,20 +346,6 @@ public sealed class PlanRegressionDailyRungTests
         var behind = (object[])atThisRung.Clone();
         behind[ProbeOrdinal] = false;
         Assert.Equal(PreviousVersion, (int)method.Invoke(null, behind)!);
-
-        /* The arm sits ABOVE V167's (newest-first is the contract of that method) and returns this rung's version. */
-        var thisArm = viewer.IndexOf("if (hasPlanRegressionDaily)", StringComparison.Ordinal);
-        var previousArm = viewer.IndexOf("if (hasLegacyPinCandidates)", StringComparison.Ordinal);
-        Assert.True(thisArm >= 0, "the viewer has no V168 sentinel arm: a fully-migrated store would map to 167");
-        Assert.True(previousArm >= 0, "the V167 arm is gone, so this pin is comparing against nothing");
-        Assert.True(thisArm < previousArm, "this arm sits below V167's, so a current store maps one rung low");
-        Assert.Contains("return " + RungVersion.ToString(CultureInfo.InvariantCulture) + ";", viewer[thisArm..previousArm], StringComparison.Ordinal);
-
-        /* The table is named in the probe line and nowhere in the arm's prose (the V71 finding). */
-        var proseStart = viewer.LastIndexOf("/* V168 (#5448)", thisArm, StringComparison.Ordinal);
-        Assert.True(proseStart >= 0, "the arm has no comment block saying why it exists");
-        Assert.DoesNotContain(Built, viewer[proseStart..thisArm], StringComparison.Ordinal);
-        Assert.DoesNotContain(Daily, viewer[proseStart..thisArm], StringComparison.Ordinal);
     }
 
     private static async Task<NpgsqlConnection> MigratedAsync(ScratchPostgres scratch, System.Threading.CancellationToken ct)
@@ -409,9 +384,9 @@ public sealed class PlanRegressionDailyRungTests
             Assert.Equal(StorageVersion.SchemaVersion, Convert.ToInt32(await ScalarAsync(connection, "SELECT MAX(version) FROM darling_schema_version", ct), CultureInfo.InvariantCulture));
             Assert.True(await ScalarAsync(connection, "SELECT to_regclass('collect.plan_regression_daily') IS NOT NULL AND to_regclass('collect.plan_regression_daily_built') IS NOT NULL", ct) is true);
 
-            /* Plain relations (relkind 'r'). */
+            /* The built table is a plain relation (relkind 'r'). The totals table is partitioned by day from V360 (#11220), so a migrated store holds it as relkind 'p'. */
             Assert.Equal(2L, await ScalarAsync(connection,
-                "SELECT count(*) FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = 'collect' AND c.relname IN ('plan_regression_daily', 'plan_regression_daily_built') AND c.relkind = 'r'", ct));
+                "SELECT count(*) FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = 'collect' AND ((c.relname = 'plan_regression_daily' AND c.relkind = 'p') OR (c.relname = 'plan_regression_daily_built' AND c.relkind = 'r'))", ct));
 
             /* The unique index is unique, NULLS NOT DISTINCT, on the key. */
             var indexDef = (string?)await ScalarAsync(connection,

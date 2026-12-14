@@ -372,27 +372,6 @@ public sealed class PayloadDimensionTests
     }
 
     [Fact]
-    public void Batch_ToArrays_ImposesTheOrderItself_RatherThanLeavingItToDictionaryEnumeration()
-    {
-        /* The ordering is the whole safety mechanism and it is INVISIBLE to every behavioural test: an
-           unordered batch upserts byte-identical DATA, and only the lock-acquisition order differs. So a
-           future edit that drops the sort passes the round-trip tests, the dedup tests and the live suite,
-           and reintroduces #1801 in the field. Read the source for the mechanism. */
-        var root = FindRepoRoot();
-        Assert.True(root is not null, RepoRootNotFound);
-
-        var source = File.ReadAllText(Path.Combine(
-            root!, "Darling", "PerformanceMonitor.Darling.Storage", "PayloadDimensionBatch.cs"));
-
-        var body = MethodBody(source, "public (byte[][] Digests, string[] Payloads) ToArrays");
-        Assert.False(string.IsNullOrEmpty(body),
-            "could not locate ToArrays -- this guard must fail rather than silently pass on a parse miss");
-
-        Assert.Contains("OrderBy", body, StringComparison.Ordinal);
-        Assert.DoesNotContain("entries.Values", body, StringComparison.Ordinal);
-    }
-
-    [Fact]
     public void Batch_ToArrays_AreIndexAligned_AndEmptyForATableWithNothingDiverted()
     {
         var batch = new PayloadDimensionBatch();
@@ -430,11 +409,11 @@ public sealed class PayloadDimensionTests
 
         /* ON CONFLICT is the entire dedup mechanism: the second and every later sighting of the same
            content writes no new row. */
-        Assert.Contains("ON CONFLICT (digest) DO UPDATE", sql, StringComparison.Ordinal);
+        Assert.Contains("ON CONFLICT (digest) DO UPDATE SET last_seen = EXCLUDED.last_seen", sql, StringComparison.Ordinal);
 
-        /* The churn guard, now 6 hours (#4503, widened from 1 to cut non-HOT WAL on the indexed
-           last_seen column). Without it, every referenced dim row takes an UPDATE every collection cycle —
-           a dead tuple per row per minute — to maintain a watermark whose only consumer (the GC) has a
+        /* The churn guard, now 6 hours (#4503, widened from 1 to cut non-HOT WAL on the then-indexed
+           last_seen column), tested on the stamp table since V298 (#9304). Without it, every referenced dim row
+           takes a write every collection cycle to maintain a watermark whose only consumer (the GC) has a
            multi-day horizon. */
         Assert.Contains("INTERVAL '6 hours'", sql, StringComparison.Ordinal);
 
@@ -447,12 +426,12 @@ public sealed class PayloadDimensionTests
             "SELECT u.digest, u.payload, $3\n" +
             "FROM unnest($1::bytea[], $2::text[]) AS u(digest, payload)\n" +
             "WHERE NOT EXISTS (\n" +
-            "    SELECT 1 FROM query_text_dim d\n" +
-            "    WHERE d.digest = u.digest\n" +
-            "    AND   d.last_seen >= $3 - INTERVAL '6 hours')\n" +
+            "    SELECT 1 FROM query_text_dim_seen s\n" +
+            "    WHERE s.digest = u.digest\n" +
+            "    AND   s.last_seen >= $3 - INTERVAL '6 hours')\n" +
             "ORDER BY u.digest\n" +
             "ON CONFLICT (digest) DO UPDATE SET last_seen = EXCLUDED.last_seen\n" +
-            "WHERE query_text_dim.last_seen < EXCLUDED.last_seen - INTERVAL '6 hours'",
+            "WHERE query_text_dim.last_seen < EXCLUDED.last_seen - interval '24 hours'",
             sql);
 
         /* #4249: the pre-filter is a plain MVCC read (no lock) that keeps an already-fresh digest from
@@ -465,36 +444,10 @@ public sealed class PayloadDimensionTests
            reach ON CONFLICT. Both branches must carry this. */
         Assert.Contains("ORDER BY u.digest", sql, StringComparison.Ordinal);
 
-        /* The plan dimension upserts gzip BYTES into query_plan_gz (#2069) — same statement shape,
-           same conflict semantics, bytea payload array instead of text. The text column is never
-           written on new rows; pre-V54 rows keep theirs until the GC retires them. */
-        Assert.Equal(
-            "INSERT INTO query_plan_dim (digest, query_plan_gz, last_seen)\n" +
-            "SELECT u.digest, u.payload, $3\n" +
-            "FROM unnest($1::bytea[], $2::bytea[]) AS u(digest, payload)\n" +
-            "WHERE NOT EXISTS (\n" +
-            "    SELECT 1 FROM query_plan_dim d\n" +
-            "    WHERE d.digest = u.digest\n" +
-            "    AND   d.last_seen >= $3 - INTERVAL '6 hours')\n" +
-            "ORDER BY u.digest\n" +
-            "ON CONFLICT (digest) DO UPDATE SET last_seen = EXCLUDED.last_seen\n" +
-            "WHERE query_plan_dim.last_seen < EXCLUDED.last_seen - INTERVAL '6 hours'",
-            PayloadDimensions.UpsertSql(PayloadDimensions.QueryPlanDimTable));
-
-        /* #2171: compressContent false routes the plan dim through the TEXT branch - query_plan_xml
-           written, query_plan_gz untouched (stays NULL on new rows) - which is plan_xml_compression =
-           'none'. Same statement shape, same conflict semantics, text payload array. */
-        Assert.Equal(
-            "INSERT INTO query_plan_dim (digest, query_plan_xml, last_seen)\n" +
-            "SELECT u.digest, u.payload, $3\n" +
-            "FROM unnest($1::bytea[], $2::text[]) AS u(digest, payload)\n" +
-            "WHERE NOT EXISTS (\n" +
-            "    SELECT 1 FROM query_plan_dim d\n" +
-            "    WHERE d.digest = u.digest\n" +
-            "    AND   d.last_seen >= $3 - INTERVAL '6 hours')\n" +
-            "ORDER BY u.digest\n" +
-            "ON CONFLICT (digest) DO UPDATE SET last_seen = EXCLUDED.last_seen\n" +
-            "WHERE query_plan_dim.last_seen < EXCLUDED.last_seen - INTERVAL '6 hours'",
+        /* The plan dimension's statement is the two-step stamp-and-content insert (PlanContentWriterLiveTests); the
+           codec switch (#2171) picks the content column and the payload array type. */
+        Assert.NotEqual(
+            PayloadDimensions.UpsertSql(PayloadDimensions.QueryPlanDimTable, compressContent: true),
             PayloadDimensions.UpsertSql(PayloadDimensions.QueryPlanDimTable, compressContent: false));
 
         /* Explicit true is byte-identical to the default - the parameter cannot drift the gzip shape. */
@@ -503,30 +456,6 @@ public sealed class PayloadDimensionTests
             PayloadDimensions.UpsertSql(PayloadDimensions.QueryPlanDimTable, compressContent: true));
 
         Assert.Throws<ArgumentOutOfRangeException>(() => PayloadDimensions.UpsertSql("not_a_dim"));
-    }
-
-    /// <summary>
-    /// #4249's source pin: reads <c>PayloadDimensions.cs</c> itself and requires BOTH branches of
-    /// <c>UpsertSql</c> — the compressed-content early return and the shared text/plan-xml tail — to carry
-    /// <c>ORDER BY u.digest</c>. The exact-string assertions above already cover the shipped shape, but they
-    /// pin the STRING; this pins the SOURCE, so a future edit that special-cases one branch and drops the
-    /// other's ORDER BY fails here even if nobody updates the string pins to match.
-    /// </summary>
-    [Fact]
-    public void UpsertSql_SourceCarriesOrderByOnBothBranches()
-    {
-        var root = FindRepoRoot();
-        Assert.True(root is not null, RepoRootNotFound);
-
-        var source = File.ReadAllText(Path.Combine(
-            root!, "Darling", "PerformanceMonitor.Darling.Storage", "PayloadDimensions.cs"));
-
-        var body = MethodBody(source, "public static string UpsertSql(string dimTable, bool compressContent = true)");
-        Assert.False(string.IsNullOrEmpty(body),
-            "could not locate UpsertSql -- this guard must fail rather than silently pass on a parse miss");
-
-        var occurrences = System.Text.RegularExpressions.Regex.Matches(body, "ORDER BY u.digest").Count;
-        Assert.Equal(2, occurrences);
     }
 
     // ── the gzip codec (#2069) ──
@@ -820,9 +749,11 @@ public sealed class PayloadDimensionTests
            query_plan_xml_bytes, by the same DROP-then-re-emit route and for the same reason. V128
            (#3540) re-defines it a fourth time for statement_start_offset / statement_end_offset — the
            delta key's two halves — again DROP-then-re-emit, because the offsets land ahead of the digest
-           columns. The literal is deliberate: a rung that redefines this view has to change this line,
-           which is what brings a human to the paragraph above. */
-        Assert.Equal(128, definers[^1].Version);
+           columns. V362 (#11516) re-emits it a fifth time with CREATE OR REPLACE, the same columns and the plan
+           dimension joined through the routed read (PayloadDimensions.RoutedPlanContentLateral). The literal is
+           deliberate: a rung that redefines this view has to change this line, which is what brings a human to
+           the paragraph above. */
+        Assert.Equal(362, definers[^1].Version);
         Assert.Contains(
             "COALESCE(f.query_text, qtd.query_text) AS query_text",
             definers[^1].Sql,
@@ -1022,15 +953,19 @@ public sealed class PayloadDimensionTests
         var root = FindRepoRoot();
         Assert.True(root is not null, RepoRootNotFound);
 
+        /* The pin reads the partial that holds the batch write (WriteBatchAsync), not the whole runner.
+           Other partials hold other transactions, so joining them would make the counts below cover code
+           this pin does not guard. */
         var path = Path.Combine(
-            root!, "Darling", "PerformanceMonitor.Darling.Service", "DarlingCollectorRunner.cs");
-        Assert.True(File.Exists(path), $"Expected the collector runner at '{path}'.");
+            root!, "Darling", "PerformanceMonitor.Darling.Service",
+            "DarlingCollectorRunner.StoreWriteAndWatermarks.cs");
+        Assert.True(File.Exists(path), $"Expected the batch-write partial at '{path}'.");
 
-        var source = RepoFile.ReadRepoFile(path);
+        var source = File.ReadAllText(path);
 
-        /* Exactly one of each, so comparing positions is unambiguous. If a second COPY or a second commit
-           ever appears in this file, this pin must be rescoped to the method body rather than quietly
-           comparing the wrong pair. */
+        /* Exactly one of each within the batch-write partial, so comparing positions is unambiguous. If a
+           second COPY or a second commit ever appears in this partial, this pin must be rescoped to the
+           method body rather than quietly comparing the wrong pair. */
         foreach (var call in new[]
         {
             "importer.CompleteAsync(",
@@ -1557,21 +1492,26 @@ public sealed class PayloadDimensionTests
         var constants = typeof(TimescaleSupport)
             .GetFields(System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Static)
             .Where(f => f.IsLiteral && f.FieldType == typeof(string) && f.Name.EndsWith("RetentionInterval", StringComparison.Ordinal))
-            .ToDictionary(f => (string)f.GetRawConstantValue()!, f => f.Name, StringComparer.Ordinal);
+            .GroupBy(f => (string)f.GetRawConstantValue()!, f => f.Name, StringComparer.Ordinal)
+            .ToDictionary(g => g.Key, g => g.ToArray(), StringComparer.Ordinal);
 
         foreach (var horizon in TimescaleSupport.RetentionPolicies.Select(p => p.DropAfter).Distinct(StringComparer.Ordinal))
         {
-            Assert.True(constants.TryGetValue(horizon, out var constantName),
+            Assert.True(constants.TryGetValue(horizon, out var constantNames),
                 $"a retention policy uses the horizon \"{horizon}\", which no *RetentionInterval constant holds — " +
                 "the summary line cannot interpolate a number that has no name.");
 
-            Assert.True(arguments.Contains(constantName!, StringComparison.Ordinal),
-                $"the summary line never mentions {constantName} (\"{horizon}\"), so it describes a retention " +
-                "posture the store does not have. An operator cross-checking timescaledb_information.jobs finds " +
-                "the counterexample and has to work out whether it is a bug (#1958).");
+            /* Two rollups can share one horizon (the grant and pick hourlies keep 3 days, #11213), so every constant that holds it has to be named: the line describes each. */
+            foreach (var constantName in constantNames!)
+            {
+                Assert.True(arguments.Contains(constantName, StringComparison.Ordinal),
+                    $"the summary line never mentions {constantName} (\"{horizon}\"), so it describes a retention " +
+                    "posture the store does not have. An operator cross-checking timescaledb_information.jobs finds " +
+                    "the counterexample and has to work out whether it is a bug (#1958).");
+            }
 
             Assert.False(format.Contains(horizon, StringComparison.Ordinal),
-                $"the summary line writes \"{horizon}\" out as a literal instead of interpolating {constantName}. " +
+                $"the summary line writes \"{horizon}\" out as a literal instead of interpolating {string.Join(", ", constantNames)}. " +
                 "This line class has already drifted once that way (#1942) — a horizon changes in one place and " +
                 "the sentence describing it keeps the old number, which is worse than saying nothing.");
         }

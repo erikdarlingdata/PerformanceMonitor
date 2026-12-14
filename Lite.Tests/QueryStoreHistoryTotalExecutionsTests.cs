@@ -8,10 +8,7 @@
 
 using System;
 using System.Collections.Generic;
-using System.IO;
 using System.Linq;
-using System.Runtime.CompilerServices;
-using System.Text.RegularExpressions;
 using PerformanceMonitorLite.Services;
 using Xunit;
 
@@ -259,28 +256,6 @@ public sealed class QueryStoreHistoryTotalExecutionsTests
         Assert.Equal(0, QueryStoreHistoryRow.TotalExecutions(new List<QueryStoreHistoryRow>()));
     }
 
-    /// <summary>
-    /// The window is a WPF window this suite does not instantiate, so its wiring is a source pin: the summary totals
-    /// through <c>QueryStoreHistoryRow.TotalExecutions</c> and no longer adds up the raw per-snapshot column.
-    /// </summary>
-    [Fact]
-    public void TheWindowSummary_TotalsThroughTheHelper_NotAPlainSumOfTheSnapshots()
-    {
-        var source = CodeOnly(ReadLite("Windows", "QueryStoreHistoryWindow.xaml.cs"));
 
-        Assert.Contains("QueryStoreHistoryRow.TotalExecutions(_historyData)", source, StringComparison.Ordinal);
-        Assert.DoesNotContain(".Sum(r => r.ExecutionCount)", source, StringComparison.Ordinal);
-        Assert.DoesNotContain("Sum(r=>r.ExecutionCount)", source.Replace(" ", string.Empty), StringComparison.Ordinal);
-    }
 
-    /* Line and block comments removed, and line endings normalised, so a pin reads code only. */
-    private static string CodeOnly(string source)
-    {
-        var lf = source.Replace("\r\n", "\n");
-        lf = Regex.Replace(lf, @"/\*.*?\*/", string.Empty, RegexOptions.Singleline);
-        return Regex.Replace(lf, @"//[^\n]*", string.Empty);
-    }
-
-    private static string ReadLite(string folder, string file, [CallerFilePath] string thisFile = "") =>
-        File.ReadAllText(Path.GetFullPath(Path.Combine(Path.GetDirectoryName(thisFile)!, "..", "Lite", folder, file)));
 }

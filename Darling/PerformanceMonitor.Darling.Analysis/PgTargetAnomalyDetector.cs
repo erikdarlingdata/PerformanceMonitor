@@ -15,6 +15,7 @@ using Microsoft.Extensions.Logging;
 using Npgsql;
 using PerformanceMonitor.Analysis;
 using PerformanceMonitor.Analysis.Baselines;
+using PerformanceMonitor.Darling.Storage;
 using static PerformanceMonitor.Analysis.Baselines.AnomalyThresholds;
 
 namespace PerformanceMonitor.Darling.Analysis;
@@ -380,45 +381,84 @@ LIMIT 6";
     /// The detectors, in order, behind the gate. Each is fenced in its own try so one metric's failure costs the
     /// pass that metric and nothing else (<see cref="PgAnomalyDetector"/>'s per-detector tolerance), and each
     /// reaches the shared bucket machinery through <see cref="Baselines"/>.
+    ///
+    /// <para>#9966: the detectors run one after another through <see cref="StageDeadline.RunDetectorsInTurnAsync"/>,
+    /// the loop the SQL Server detector runs one at a time. When the context carries a
+    /// <see cref="AnalysisContext.DetectorDeadline"/> (an on-demand pass), a detector that has not finished when it
+    /// fires is stopped, adds no fact and no failure line, and is named in
+    /// <see cref="AnalysisContext.DetectorsLeftOutForTime"/>. One not started by then is not started and is named the
+    /// same way. The gate read stays on the pass's token: it is one count, and it decides whether any detector runs.
+    /// With no deadline (the scheduled pass) every detector runs to its end.</para>
+    ///
+    /// <para>#9972: a baseline compute the stopped detector was waiting for, an unkeyed series or a keyed set, goes on, on
+    /// the provider's own token, and is stored when it finishes, so the same call again finds it
+    /// (<see cref="PgBaselineProvider.KeepComputesForThisFlow"/>). The detectors run one after another, so one pass
+    /// leaves at most one such compute behind, and it counts toward <see cref="KeptBaselineComputes.MaxInFlight"/> with
+    /// the SQL Server detectors' computes: one past that limit runs on the detector's token, stops with it and stores
+    /// nothing. With no deadline the pass's token cancels its baseline computes.</para>
     /// </summary>
     public async Task<List<Fact>> DetectAnomaliesAsync(AnalysisContext context)
     {
         ArgumentNullException.ThrowIfNull(context);
         var anomalies = new List<Fact>();
 
-        if (!await HasBaselineDataAsync(context.ServerId, context.TimeRangeEnd, context.CancellationToken))
+        /* #9879: on an on-demand pass the gate reads under the detector deadline, as the detectors do. A gate the deadline
+           stopped, or one not started because it had fired, ran no detector, so each is named as left out. */
+        var hasBaseline = await StageDeadline.RunDetectorGateAsync(
+            context, token => HasBaselineDataAsync(context.ServerId, context.TimeRangeEnd, token));
+        if (hasBaseline is null)
+        {
+            foreach (var detector in Detectors())
+                context.DetectorsLeftOutForTime.Add(PgAnomalyDetector.DetectorName(detector));
+            return anomalies;
+        }
+
+        if (hasBaseline is false)
             return anomalies;
 
-        await DetectTpsAnomalies(context, anomalies);
-        await DetectSessionAnomalies(context, anomalies);
-        await DetectCpuAnomalies(context, anomalies);
-        await DetectDeadlockRateAnomalies(context, anomalies);
-        await DetectWaitProfileAnomalies(context, anomalies);
+        /* Under a deadline the baseline computes this flow's detectors start belong to the provider, not to the detector
+           the deadline stops. */
+        _baselineProvider.KeepComputesForThisFlow(context.DetectorDeadline.CanBeCanceled);
+
+        await StageDeadline.RunDetectorsInTurnAsync(context, anomalies, Detectors());
+        return anomalies;
+    }
+
+    /// <summary>
+    /// The detectors in the order a pass runs them. A reply names one the time budget left out by the words of its
+    /// method between <c>Detect</c> and <c>Anomalies</c> (<see cref="PgAnomalyDetector.DetectorName"/>):
+    /// <c>bad_actor_share</c> for <see cref="DetectBadActorShareAnomalies"/>.
+    /// </summary>
+    internal Func<AnalysisContext, List<Fact>, Task>[] Detectors() =>
+    [
+        DetectTpsAnomalies,
+        DetectSessionAnomalies,
+        DetectCpuAnomalies,
+        DetectDeadlockRateAnomalies,
+        DetectWaitProfileAnomalies,
         /* v2 (#3691): the three new detectors, each in its own partial file (PgTargetAnomalyDetector.{Io,
            Replication,Wal}.cs) so the lanes that fill them (11 / 12 / 15) never edit this one. Reachable and
            inert until then: each stub returns without a read or a fact. */
-        await DetectIoAnomalies(context, anomalies);
-        await DetectReplicationAnomalies(context, anomalies);
-        await DetectWalVolumeAnomalies(context, anomalies);
+        DetectIoAnomalies,
+        DetectReplicationAnomalies,
+        DetectWalVolumeAnomalies,
         /* wave 3 (#3691, between waves): the blocking detector (PgTargetAnomalyDetector.Blocking.cs), inert until lane 17. */
-        await DetectBlockingAnomalies(context, anomalies);
+        DetectBlockingAnomalies,
         /* lane 24 (#3691): stock's SAMPLED wait profile over sampled_ms (PgTargetAnomalyDetector.WaitsSampled.cs); sits
            out on Aurora and wherever pg_wait_stats also wrote the window. */
-        await DetectSampledWaitProfileAnomalies(context, anomalies);
+        DetectSampledWaitProfileAnomalies,
         /* v3 (#3691 plumbing): the plan-regression and CPU-burn detectors (PgTargetAnomalyDetector.Plans.cs / .Kernel.cs),
            inert until lanes 27 / 28. */
-        await DetectPlanRegressionAnomalies(context, anomalies);
-        await DetectCpuBurnAnomalies(context, anomalies);
+        DetectPlanRegressionAnomalies,
+        DetectCpuBurnAnomalies,
         /* lane 34 (#3691, ruled 2026-09-20): one statement's share against its OWN hour-of-week share bucket
            (PgTargetAnomalyDetector.Queries.cs) — the bad actor's grade since the ruling; after the plan detector because
            it reads the same table and its candidates are the queries family's own. */
-        await DetectBadActorShareAnomalies(context, anomalies);
+        DetectBadActorShareAnomalies,
         /* lane 38 (#3691): the instance total's growth rate against its own baseline (PgTargetAnomalyDetector.Growth.cs);
            silent wherever total_bytes is NULL (a database the role may not size). */
-        await DetectDatabaseGrowthAnomalies(context, anomalies);
-
-        return anomalies;
-    }
+        DetectDatabaseGrowthAnomalies,
+    ];
 
     /* v2 (#3691) detector partials — declared here in emission order, stubbed in their own files. A filled
        body copies the five above: its own try / catch (Exception ex) when (!AnalysisShutdown.IsExpectedAbandon(
@@ -447,7 +487,7 @@ LIMIT 6";
     {
         try
         {
-            await using var connection = await _postgres.OpenConnectionAsync(cancellationToken);
+            await using var connection = await _postgres.OpenConnectionAsync(StoreSessionNames.AnalysisAnomaly, cancellationToken);
 
             using var cmd = new NpgsqlCommand(HasBaselineDataSql, connection) { CommandTimeout = DarlingAnalysisService.AnalysisCommandTimeoutSeconds };
             cmd.Parameters.AddWithValue(serverId);
@@ -1019,7 +1059,7 @@ LIMIT 6";
             if (isTiled)
                 WindowTiles.AddTileMetadata(metadata, tv!.Value, tiles, map!.WindowClock);
 
-            await using var connection = await _postgres.OpenConnectionAsync(context.CancellationToken);
+            await using var connection = await _postgres.OpenConnectionAsync(StoreSessionNames.AnalysisAnomaly, context.CancellationToken);
             using (var contribCmd = WindowCommand(WaitContribWindowSql, connection, context))
             {
                 using var contribReader = await contribCmd.ExecuteReaderAsync(context.CancellationToken);
@@ -1059,7 +1099,7 @@ LIMIT 6";
     /// no rows.</summary>
     private async Task<(double PeakTps, double AvgTps, long TpsSamples, long Deadlocks, long DeadlockIntervals, string? TopDatabase, long TopCount)?> ReadDatabaseCounterWindowAsync(AnalysisContext context)
     {
-        await using var connection = await _postgres.OpenConnectionAsync(context.CancellationToken);
+        await using var connection = await _postgres.OpenConnectionAsync(StoreSessionNames.AnalysisAnomaly, context.CancellationToken);
         using var cmd = WindowCommand(DatabaseCounterWindowSql, connection, context);
         using var reader = await cmd.ExecuteReaderAsync(context.CancellationToken);
         if (!await reader.ReadAsync(context.CancellationToken)) return null;
@@ -1107,7 +1147,7 @@ LIMIT 6";
         string sql, AnalysisContext context, BaselineBucketMap map, int peakOrdinal, int meanOrdinal, int samplesOrdinal, int peakTimeOrdinal = -1)
     {
         var tiles = new List<WindowTile>();
-        await using var connection = await _postgres.OpenConnectionAsync(context.CancellationToken);
+        await using var connection = await _postgres.OpenConnectionAsync(StoreSessionNames.AnalysisAnomaly, context.CancellationToken);
         using var cmd = WindowCommand(sql, connection, context);
         BindTileClock(cmd, map);
         using var reader = await cmd.ExecuteReaderAsync(context.CancellationToken);
@@ -1129,7 +1169,7 @@ LIMIT 6";
     {
         var tiles = new List<WindowTile>();
         var peakCpuPercentByTile = new Dictionary<DateTime, double>();
-        await using var connection = await _postgres.OpenConnectionAsync(context.CancellationToken);
+        await using var connection = await _postgres.OpenConnectionAsync(StoreSessionNames.AnalysisAnomaly, context.CancellationToken);
         using var cmd = WindowCommand(CpuTileWindowSql, connection, context);
         BindTileClock(cmd, map);
         using var reader = await cmd.ExecuteReaderAsync(context.CancellationToken);
@@ -1154,7 +1194,7 @@ LIMIT 6";
         var tiles = new List<WindowTile>();
         var totalWaitMsByTile = new Dictionary<DateTime, double>();
         var collectionCountByTile = new Dictionary<DateTime, long>();
-        await using var connection = await _postgres.OpenConnectionAsync(context.CancellationToken);
+        await using var connection = await _postgres.OpenConnectionAsync(StoreSessionNames.AnalysisAnomaly, context.CancellationToken);
         using var cmd = WindowCommand(WaitRateTileWindowSql, connection, context);
         BindTileClock(cmd, map);
         using var reader = await cmd.ExecuteReaderAsync(context.CancellationToken);

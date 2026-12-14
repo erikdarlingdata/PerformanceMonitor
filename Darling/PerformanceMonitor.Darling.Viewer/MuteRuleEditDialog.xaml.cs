@@ -12,6 +12,7 @@ using System.Linq;
 using System.Windows;
 using System.Windows.Controls;
 using PerformanceMonitor.Notifications;
+using PerformanceMonitor.Ui;
 
 namespace PerformanceMonitor.Darling.Viewer;
 
@@ -45,6 +46,9 @@ public partial class MuteRuleEditDialog : Window
     public MuteRuleEditDialog(MuteRule? existingRule = null, bool scheduleSupported = true)
     {
         InitializeComponent();
+        /* The form scrolls above its pinned buttons when it is taller than the work area of the monitor it is on (#8804). */
+        SourceInitialized += (_, _) => WindowWorkArea.Clamp(this);
+        SizeChanged += (_, _) => WindowWorkArea.Clamp(this);
         AppendCensusMetrics();
         _scheduleSupported = scheduleSupported;
         BuildScheduleSection();
@@ -237,7 +241,7 @@ public partial class MuteRuleEditDialog : Window
     {
         var index = IndexOfMetric(metricName);
         if (index < 0)
-            index = MetricCombo.Items.Add(new ComboBoxItem { Content = metricName });
+            index = InsertMetricSorted(new ComboBoxItem { Content = metricName }); /* #10326: at its sorted place */
         MetricCombo.SelectedIndex = index;
     }
 
@@ -248,11 +252,45 @@ public partial class MuteRuleEditDialog : Window
     /// </summary>
     private void AppendCensusMetrics()
     {
+        SortMetricItems();
         foreach (var metric in MuteRuleMetricList.Names)
         {
             if (IndexOfMetric(metric) < 0)
-                MetricCombo.Items.Add(new ComboBoxItem { Content = metric });
+                InsertMetricSorted(new ComboBoxItem { Content = metric });
         }
+    }
+
+    /// <summary>
+    /// #10326: the Metric list reads alphabetically after "(any)", so a name is found by scanning instead of by its place in the
+    /// markup. Inserts <paramref name="item"/> before the first entry (after index 0) that sorts after it, ignoring case, and
+    /// returns where it landed.
+    /// </summary>
+    private int InsertMetricSorted(ComboBoxItem item)
+    {
+        var name = item.Content?.ToString() ?? "";
+        var at = MetricCombo.Items.Count;
+        for (int i = 1; i < MetricCombo.Items.Count; i++)
+        {
+            var other = (MetricCombo.Items[i] as ComboBoxItem)?.Content?.ToString() ?? "";
+            if (StringComparer.OrdinalIgnoreCase.Compare(other, name) > 0)
+            {
+                at = i;
+                break;
+            }
+        }
+
+        MetricCombo.Items.Insert(at, item);
+        return at;
+    }
+
+    /// <summary>#10326: puts the entries the markup lists in order, leaving "(any)" first.</summary>
+    private void SortMetricItems()
+    {
+        var listed = MetricCombo.Items.Cast<ComboBoxItem>().Skip(1).ToList();
+        for (int i = MetricCombo.Items.Count - 1; i >= 1; i--)
+            MetricCombo.Items.RemoveAt(i);
+        foreach (var item in listed)
+            InsertMetricSorted(item);
     }
 
     private int IndexOfMetric(string metricName)
@@ -398,9 +436,12 @@ public partial class MuteRuleEditDialog : Window
         /* #1839's "Blocking Wait Time" carries the same blocked-process context as "Blocking Detected",
            so it offers the same database/query-text pattern fields. */
         /* Database State carries the database whose state changed, so a rule from it is scoped to that database. */
-        bool showDatabase = metric is null or "(any)" or "Blocking Detected" or "Blocking Wait Time" or "Deadlocks Detected" or "Long-Running Query" or "Database State" or AlertFamily.ClientTimeoutsMetric;
-        bool showWaitType = metric is null or "(any)" or "Poison Wait" or "Long-Running Query";
-        bool showQueryText = metric is null or "(any)" or "Blocking Detected" or "Blocking Wait Time" or "Long-Running Query";
+        /* #1119: Report Failure is judged per report: the database is the report server catalog and the statement pattern is matched against the
+           report's path, so a pattern mutes one report (its whole path) or a report name in every folder. */
+        bool showDatabase = metric is null or "(any)" or "Blocking Detected" or "Blocking Wait Time" or "Deadlocks Detected" or "Long-Running Query" or "Database State" or "Report Failure" or AlertFamily.ClientTimeoutsMetric;
+        /* #10153: Wait Pile-up carries the wait type it fired on (the worst one), the same key the engine mutes on. */
+        bool showWaitType = metric is null or "(any)" or "Poison Wait" or "Long-Running Query" or "Wait Pile-up";
+        bool showQueryText = metric is null or "(any)" or "Blocking Detected" or "Blocking Wait Time" or "Long-Running Query" or "Report Failure";
         bool showJobName = metric is null or "(any)" or "Long-Running Job" or "Failed Agent Job";
         /* #5640: Client Timeouts offers Database AND Client Application, the two dimensions its alert carries, so the
            same "Mute this alert" click makes the same rule here, in Lite and on the web page. */

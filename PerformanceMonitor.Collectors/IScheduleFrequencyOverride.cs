@@ -26,4 +26,10 @@ public interface IScheduleFrequencyOverride
 
     /// <summary>The row's interval in minutes, or null when the row leaves the interval to the next level.</summary>
     int? FrequencyMinutes { get; }
+
+    /// <summary>
+    /// #11009: the row's run time of day in minutes after midnight, or -1 for "no fixed time", or null when the row
+    /// sets none or does not carry run times. A row type that holds no run time keeps the null this returns.
+    /// </summary>
+    int? RunAtMinute => null;
 }

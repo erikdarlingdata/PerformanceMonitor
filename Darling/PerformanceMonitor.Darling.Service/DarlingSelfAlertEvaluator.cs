@@ -80,7 +80,7 @@ namespace PerformanceMonitor.Darling.Service;
 /// <c>notify_connection_changes</c> toggle (Lite's <c>App.NotifyConnectionChanges</c> twin); the
 /// collection-stopped / capture-down / disk-pressure thresholds stay sensible hardcoded defaults.
 /// </summary>
-internal sealed class DarlingSelfAlertEvaluator
+internal sealed partial class DarlingSelfAlertEvaluator
 {
     /* No successful collection within this window (a server that HAS collected before) reads as
        stopped — matches the Dashboard's CollectionStaleThresholdMinutes (NocHealth.cs). The frequent
@@ -1149,6 +1149,44 @@ internal sealed class DarlingSelfAlertEvaluator
     /// <summary>Prefixes the fleet-level TOAST-slack alert serverKey so it never parses as a server_id.</summary>
     private const string ToastSlackKeyPrefix = "toastslack:";
 
+    /* -------- the plan content partitions' own conditions (#11516) -------- */
+
+    /* Three STANDING conditions in the Store TOAST Slack idiom: an active flag, a daily re-fire while the condition holds, one Cleared
+       resolution when it ends. FLEET-level (the partitions are the store's own tables), one key each. */
+    private readonly ConcurrentDictionary<string, bool> _activePlanContent = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<string, DateTime> _lastPlanContentDefaultAlert = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<string, DateTime> _lastPlanContentExpiryAlert = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<string, DateTime> _lastPlanContentDanglingAlert = new(StringComparer.Ordinal);
+
+    /// <summary>The plan content DEFAULT-partition metric name. A WEBHOOK AUTOMATION KEY, a const, stable across releases. Fires Warning
+    /// when <c>collect.plan_content_default</c> still holds rows after the create-ahead step: a row there is outside every day partition,
+    /// and the next create-ahead pass moves it, so rows that stay mean the step is failing or its lock waits keep timing out.</summary>
+    internal const string PlanContentDefaultRowsMetric = "Store Plan Content Default Rows";
+
+    /// <summary>The resolution title <see cref="PlanContentDefaultRowsMetric"/> clears with, once DEFAULT is empty after a create-ahead step.</summary>
+    internal const string PlanContentDefaultRowsClearedMetric = "Store Plan Content Default Rows Cleared";
+
+    /// <summary>The plan content expiry-held metric name. Fires Warning when the gated expiry kept a partition past its edge this pass
+    /// because the routed stamp GC did not finish; a partition two days behind the edge expires anyway.</summary>
+    internal const string PlanContentExpiryHeldMetric = "Store Plan Content Expiry Held";
+
+    /// <summary>The resolution title <see cref="PlanContentExpiryHeldMetric"/> clears with, once a pass holds no partition.</summary>
+    internal const string PlanContentExpiryHeldClearedMetric = "Store Plan Content Expiry Held Cleared";
+
+    /// <summary>The plan content dangling-stamp metric name. Fires Info when the daily sweep deleted stamps that routed to a day with no
+    /// partition and no content row (a restore from a partial backup, or an operator's DROP).</summary>
+    internal const string PlanContentDanglingStampsMetric = "Store Plan Content Dangling Stamps";
+
+    /// <summary>The resolution title <see cref="PlanContentDanglingStampsMetric"/> clears with, once a sweep finds none.</summary>
+    internal const string PlanContentDanglingStampsClearedMetric = "Store Plan Content Dangling Stamps Cleared";
+
+    /// <summary>How long a standing plan content condition waits before it re-states itself.</summary>
+    internal static readonly TimeSpan PlanContentRefire = TimeSpan.FromDays(1);
+
+    private const string PlanContentDefaultKey = "plancontent:default";
+    private const string PlanContentExpiryKey = "plancontent:expiry";
+    private const string PlanContentDanglingKey = "plancontent:dangling";
+
     /// <summary>
     /// Under this utilisation a dimension's TOAST file is SLACK (#3783): 50 %. The measured case was 40 %
     /// (154 GB holding ~61 GB of live chunks on one production store class, ~93 GB of slack left by the V54
@@ -1190,15 +1228,19 @@ internal sealed class DarlingSelfAlertEvaluator
        key, STANDING like Store Job Over Cadence: active flag + shared-cooldown re-fire while each new hourly
        interval keeps breaching, one "Store Checkpointer Pressure Recovered" resolution when an interval comes
        back clean. The shared cooldown rather than a daily interval, deliberately: every breaching hour is a NEW
-       hour of fsync storms the store's readers sat inside, not a restatement of a standing fact. */
+       hour in which a store read or write suffered inside a checkpoint sync of at least the read deadline (#9549), or a
+       checkpoint was requested,
+       not a restatement of a standing fact. */
     private readonly ConcurrentDictionary<string, bool> _activeCheckpointerPressure = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string, DateTime> _lastCheckpointerPressureAlert = new(StringComparer.Ordinal);
 
     /// <summary>The #3783 checkpointer metric name. A WEBHOOK AUTOMATION KEY like its siblings. Fired with NO
     /// severity override so the declared INFO arm styles it, for <see cref="ToastSlackMetric"/>'s reason: the
-    /// two levers are configuration the maintainer weighs, not a page. The value it carries is the interval's
-    /// average sync milliseconds PER CHECKPOINT (#4037), not the interval's summed sync milliseconds - or, when the
-    /// longest single sync in the interval is what breached, that sync's milliseconds (#4823).</summary>
+    /// two levers are configuration the maintainer weighs, not a page. The value it carries is how many store
+    /// operations suffered inside a checkpoint sync of at least <see cref="CheckpointSyncBarMs"/>, against a threshold of one
+    /// (#9549). A fire on the requested arm
+    /// alone carries the interval's average sync milliseconds PER CHECKPOINT (#4037) against
+    /// <see cref="CheckpointSyncBarMs"/>, as attribution.</summary>
     internal const string CheckpointerPressureMetric = "Store Checkpointer Pressure";
 
     /// <summary>The resolution title when an interval reads clean again. "Recovered" for the classifier.</summary>
@@ -1209,27 +1251,24 @@ internal sealed class DarlingSelfAlertEvaluator
     private const string CheckpointerKey = "checkpointer";
 
     /// <summary>
-    /// Milliseconds PER CHECKPOINT (#4037; originally #3783) past which the checkpointer's sync (fsync) phase
-    /// is PRESSURE: 10,000. The MCP host's read deadline is the bound this is derived from — a checkpoint
-    /// whose fsync phase runs past ten seconds is one whose I/O stall can outlast a read the deadline kills,
-    /// which is exactly what happened: three unattributed read kills on a production store in one day all sat
-    /// inside sync phases of 25.2 s and 14.0 s. Judged on <c>SyncMs / (timed + requested)</c> — the interval's
-    /// AVERAGE sync milliseconds per checkpoint — rather than the interval's summed sync milliseconds: the
-    /// series stores the cumulative counter and an hourly interval on the default five-minute
-    /// <c>checkpoint_timeout</c> covers about twelve timed checkpoints, so judging the sum against a
-    /// per-checkpoint bar breached on a healthy store whose checkpoints each synced five to eight seconds and
-    /// never recovered (#4037's own measured population). The second arm, <c>checkpoints_requested &gt; 0</c>,
-    /// has no threshold to tune: one requested checkpoint in an hour is worth a look, and it is a look, not a
-    /// verdict, because a requested checkpoint comes from WAL volume reaching <c>max_wal_size</c>, a base backup,
-    /// or a <c>CHECKPOINT</c> statement and the counters do not say which (#4758).
-    /// Both arms are judged on an interval with no postmaster restart inside it: across one, the shutdown
-    /// checkpoint is in the requested count and in the phase times alike, so neither is judged (#3955); and the
-    /// average arm needs a TIMED count on both samples of the pair (V140), so a row from before that rung
-    /// leaves the average unmeasured rather than falling back to the old sum.
-    /// Not a knob, for <see cref="ToastSlackUtilisationBarPercent"/>'s reason.
+    /// The read deadline a checkpoint sync is set against, in milliseconds: 10,000 (#3783, #4037). It is the MCP
+    /// host's read deadline and the alert pass's, so a checkpoint whose sync (fsync) phase runs past it is one whose
+    /// I/O stall can outlast a read that started inside it: three read kills on a production store in one day all sat
+    /// inside sync phases of 25.2 s and 14.0 s.
     ///
-    /// <para>The same bar judges the longest SINGLE sync too (#4823): an average over several checkpoints hides one
-    /// long sync among short ones, and the once-a-minute samples of the cumulative sync time find it.</para>
+    /// <para><b>It is attribution and the floor on the syncs that can carry harm, and breaches nothing (#9549).</b> The
+    /// Store Checkpointer Pressure self-alert fires when a store read or a collector store write suffered while a sync of
+    /// at least this length ran (a shorter sync cannot cut a read off by itself), or a checkpoint was requested; the
+    /// text and <c>get_store_metrics</c> state the interval's average sync per checkpoint
+    /// (<c>SyncMs / (timed + requested)</c>, #4037) and its longest single sync (#4823) beside this line to say why
+    /// the operation suffered. A sync past it with nothing suffering inside is not a finding: on a store where
+    /// PostgreSQL cannot flush early (every <c>*_flush_after</c> setting is 0 and has no effect, as on Windows) a
+    /// checkpoint's whole write lands on its fsync, and long syncs are normal there. The requested arm,
+    /// <c>checkpoints_requested &gt; 0</c>, has no threshold to tune: one requested checkpoint in an hour is worth a
+    /// look, and it is a look, not a verdict, because a requested checkpoint comes from WAL volume reaching
+    /// <c>max_wal_size</c>, a base backup, or a <c>CHECKPOINT</c> statement and the counters do not say which
+    /// (#4758). Both arms are judged on an interval with no postmaster restart inside it (#3955).
+    /// Not a knob, for <see cref="ToastSlackUtilisationBarPercent"/>'s reason.</para>
     /// </summary>
     internal const long CheckpointSyncBarMs = 10_000;
 
@@ -1353,9 +1392,17 @@ internal sealed class DarlingSelfAlertEvaluator
         Func<int>? identityCapacityWarningPercent = null,
         Func<int>? identityCapacityCriticalPercent = null,
         Func<string, string, string?, int, int>? resolveThreshold = null,
-        Func<AlertMuteContext, string?>? digestWindowReason = null)
+        Func<AlertMuteContext, string?>? digestWindowReason = null,
+        Func<StoreGrowthSettings>? storeGrowthSettings = null,
+        Func<bool>? reportFailureEnabled = null,
+        Func<int>? reportFailureLookbackMinutes = null)
     {
         _digestWindowReason = digestWindowReason;
+        /* #1119: unsupplied behaves like a store at its shipped defaults: Report Failure off, a 60-minute lookback. */
+        _reportFailureEnabled = reportFailureEnabled ?? (() => false);
+        _reportFailureLookbackMinutes = reportFailureLookbackMinutes ?? (() => ReportFailureAlert.DefaultLookbackMinutes);
+        /* #9000: unsupplied falls back to the V276 column defaults (on, 5 GB for the store, 2 GB for one object). */
+        _storeGrowthSettings = storeGrowthSettings ?? (() => new StoreGrowthSettings(true, 5, 2));
         _settings = settings ?? throw new ArgumentNullException(nameof(settings));
         _deliverer = deliverer ?? throw new ArgumentNullException(nameof(deliverer));
         _historyStore = historyStore ?? throw new ArgumentNullException(nameof(historyStore));
@@ -1662,7 +1709,12 @@ internal sealed class DarlingSelfAlertEvaluator
             {
                 var read = await ReadAgentAlertSetupAsync(postgres, serverId, cancellationToken);
                 agentAlertReadClock.Restart();
-                await ApplyAgentAlertSetupAsync(serverId, serverName, read, cancellationToken, sweepGeneration: generation);
+                /* #11361: the Severe Error alert covers severities 20 and up and errors 823 and 824 while it would page for this server. The
+                   one resolver the other surfaces use, so the alert and the card agree. A capture-less pass judges nothing, so it asks nothing. */
+                var severeCoverage = read is not null
+                    && await SevereErrorCoverage.IsCoveredAsync(postgres, serverId, _utcNow(), DarlingAlertReadAdapter.AlertPassCommandTimeoutSeconds, cancellationToken);
+                agentAlertReadClock.Restart();
+                await ApplyAgentAlertSetupAsync(serverId, serverName, read, cancellationToken, sweepGeneration: generation, severeErrorCoverage: severeCoverage);
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
             {
@@ -1718,6 +1770,31 @@ internal sealed class DarlingSelfAlertEvaluator
                 _logger?.LogError(ex, "[{Server}] Identity-capacity self-alert failed after {ElapsedMs} ms: {Message}", serverName, identityReadClock.ElapsedMilliseconds, ex.Message);
                 _readFailures?.RecordReadFailure(Key(serverId), IdentityCapacityReadName, identityReadClock.ElapsedMilliseconds);
             }
+        }
+
+        /* Report Failure (#1119): off by default, so a fleet that never turned it on pays no read here. Only a SQL Server target that holds a report
+           server catalog writes rows (the ssrs_execution_log collector ships off too), so a server with none reads nothing and fires nothing. */
+        if (_reportFailureEnabled() && engine != CollectorTargetEngine.PostgreSql)
+        {
+            var reportReadClock = Stopwatch.StartNew();
+            try
+            {
+                await CheckReportFailuresAsync(postgres, serverId, serverName, cancellationToken, sweepGeneration: generation);
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch (Exception ex)
+            {
+                _logger?.LogError(ex, "[{Server}] Report-failure self-alert failed after {ElapsedMs} ms: {Message}", serverName, reportReadClock.ElapsedMilliseconds, ex.Message);
+                _readFailures?.RecordReadFailure(Key(serverId), ReportFailureReadName, reportReadClock.ElapsedMilliseconds);
+            }
+        }
+        else
+        {
+            /* Off: when it is turned on again it starts from the lookback, not from where it stopped. */
+            ForgetReportFailureMark(Key(serverId));
         }
 
         /* Availability Group health (#991). Skipped entirely when the master AG switch is off, so a fleet that
@@ -2420,7 +2497,18 @@ internal sealed class DarlingSelfAlertEvaluator
     private Task<(int EngineEdition, string? EngineKind, AwsRdsKind AwsRdsKind)> ReadCaptureDownEngineFactsAsync(
         NpgsqlDataSource postgres, int serverId, CancellationToken cancellationToken)
         => ReadWithOneRetryAsync(
-            token => (CaptureDownEngineReadOverride ?? Mcp.DarlingEngineCapability.ReadServerEngineAsync)(postgres, serverId, token),
+            async token =>
+            {
+                if (CaptureDownEngineReadOverride is { } overridden)
+                {
+                    return await overridden(postgres, serverId, token);
+                }
+
+                /* The three captures (blocking, deadlock, client timeouts) are not version-floored collectors (#9099), so the probed major the
+                   read also returns is not needed here. */
+                var (edition, kind, awsRdsKind, _) = await Mcp.DarlingEngineCapability.ReadServerEngineAsync(postgres, serverId, token);
+                return (edition, kind, awsRdsKind);
+            },
             serverId, CaptureDownEngineReadName, cancellationToken);
 
     /// <summary>
@@ -3786,10 +3874,16 @@ internal sealed class DarlingSelfAlertEvaluator
     /// that times out or fails logs one warning, is counted in the alert-read-failure census, and leaves THAT source
     /// unread; the audit goes on with the others.</para>
     /// </summary>
-    public Task EvaluateCollectionHistoryAuditAsync(NpgsqlDataSource postgres, CancellationToken cancellationToken)
-        => ApplyCollectionHistoryAuditAsync(
+    public async Task EvaluateCollectionHistoryAuditAsync(NpgsqlDataSource postgres, CancellationToken cancellationToken)
+    {
+        /* #10227: a store at the legacy Query Store hourly's freeze point does not audit it, and neither does a store that could not be measured. */
+        var rollups = CollectionHistoryAudit.RollupsFor(
+            await CollectionHistoryAudit.ReadLegacyQueryStoreHourlyFreezeAsync(postgres, cancellationToken));
+
+        await ApplyCollectionHistoryAuditAsync(
             (rollup, from, to, token) => CollectionHistoryAudit.ReadAsync(postgres, rollup, from, to, token),
-            CollectionHistoryAudit.Rollups, cancellationToken);
+            rollups, cancellationToken);
+    }
 
     /// <summary>One audit day's held state: the sources read so far and the findings of the ones that flagged.</summary>
     private sealed class HistoryAuditDay
@@ -5277,7 +5371,8 @@ internal sealed class DarlingSelfAlertEvaluator
     /// <c>agent_alert_gaps_enabled</c> setting is on, and gated on the master alerts switch.
     /// </summary>
     internal async Task ApplyAgentAlertSetupAsync(
-        int serverId, string serverName, AgentAlertRead? read, CancellationToken cancellationToken, int? sweepGeneration = null)
+        int serverId, string serverName, AgentAlertRead? read, CancellationToken cancellationToken, int? sweepGeneration = null,
+        bool severeErrorCoverage = false)
     {
         if (IsStaleSweep(serverId, sweepGeneration) || !_settings.AlertsEnabled || !_agentAlertSetupEnabled() || read is null)
         {
@@ -5286,7 +5381,7 @@ internal sealed class DarlingSelfAlertEvaluator
 
         var key = Key(serverId);
         var now = _utcNow();
-        var status = AgentAlertStatus.Evaluate(read.Alerts);
+        var status = AgentAlertStatus.Evaluate(read.Alerts, severeErrorCoverage);
         if (status.Gaps.Count > 0)
         {
             _activeAgentAlertGaps[key] = true;
@@ -5415,9 +5510,13 @@ internal sealed class DarlingSelfAlertEvaluator
                     (items.Count > OverdueDetailDatabases
                         ? string.Create(CultureInfo.InvariantCulture, $", and {items.Count - OverdueDetailDatabases} more")
                         : string.Empty);
+                /* #8865: a CHECKDB that found errors is overdue whatever its age, so "older than" alone would misread it. */
+                var lateness = items.Any(i => i.State == DatabaseProtectionBands.ErrorsFound)
+                    ? $"The {factName} is older than {threshold}, or CHECKDB found errors,"
+                    : $"The {factName} is older than {threshold}";
                 var delivery = await FireAsync(
                     key, serverName, metric, string.Create(CultureInfo.InvariantCulture, $"{items.Count} overdue"), $"older than {threshold}",
-                    detail: StateRepeatNote(decision, refire) + $"The {factName} is older than {threshold} on {CountText.Plural(items.Count, "database")}: {names}." + consequence,
+                    detail: StateRepeatNote(decision, refire) + $"{lateness} on {CountText.Plural(items.Count, "database")}: {names}." + consequence,
                     severity: AlertSeverityLevel.Warning,
                     shortMessage: string.Create(CultureInfo.InvariantCulture, $"{metric}: {CountText.Plural(items.Count, "database")}") + " - " + string.Join(", ", items.Take(5).Select(i => i.Database)) +
                         (items.Count > 5 ? ", ..." : string.Empty),
@@ -5440,6 +5539,32 @@ internal sealed class DarlingSelfAlertEvaluator
         }
     }
 
+    /// <summary>
+    /// The 100 percent bar is the mute: a user sets a database's (or server's) warning bar to 100 to quiet it, and sets the critical bar to 100 to quiet
+    /// only the critical page. The days-left grade (#8818) honors it the same way, so a muted bar is never raised by days. A days grade that would
+    /// land on a muted bar drops to the next bar that is not muted. The tool and the cards keep the true band: only the alert is quieted.
+    /// </summary>
+    internal static IdentityBand MutedGrade(IdentityBand graded, double percent, int warning, int critical)
+    {
+        if (graded.Reason != IdentityCapacityMath.ReasonDays)
+        {
+            return graded;
+        }
+
+        if (warning >= 100)
+        {
+            return IdentityCapacityMath.Grade(percent, null, warning, critical);
+        }
+
+        if (graded.Band == IdentityCapacityMath.BandCritical && critical >= 100)
+        {
+            var byPercent = IdentityCapacityMath.Grade(percent, null, warning, critical);
+            return byPercent.Band == IdentityCapacityMath.BandWarning ? byPercent : new IdentityBand(IdentityCapacityMath.BandWarning, IdentityCapacityMath.ReasonDays);
+        }
+
+        return graded;
+    }
+
     /// <summary>The scans the Identity Capacity alert judges: seven days, the window <c>get_identity_capacity</c> reads by default, so a database
     /// the pass budget has not reached again keeps the answer of its last scan.</summary>
     internal static readonly TimeSpan IdentityCapacityWindow = TimeSpan.FromHours(168);
@@ -5460,16 +5585,20 @@ internal sealed class DarlingSelfAlertEvaluator
             token => DarlingIdentityCapacityReader.ReadNewestScansAsync(
                 postgres, serverId, DatabaseFilter.All, now - IdentityCapacityWindow, now, DarlingAlertReadAdapter.AlertPassCommandTimeoutSeconds, logger: _logger, cancellationToken: token),
             serverId, IdentityCapacityReadName, cancellationToken);
-        return read.HasScan ? read : null;
+        /* #10247: a read whose every scanned database was left out (set OFFLINE, or dropped) still judged them, and judged them clean, so an open
+           alert for them clears. A window with no scan at all judges nothing. */
+        return read.HasScan || read.Omitted.Count > 0 ? read : null;
     }
 
     /// <summary>
     /// Edge-applies "Identity Capacity" (#6875) from <see cref="ReadIdentityCapacityAsync"/>. A column is judged by the same percent and the same
-    /// <see cref="IdentityCapacityMath.Band(double, double, double)"/> the tool and the Viewer use, against the bars that apply to its server and
-    /// database (a threshold override replaces the global bar for that scope, the critical bar never below the warning bar). Fires once when a column
+    /// <see cref="IdentityCapacityMath.Grade"/> the tool and the Viewer use, against the percent bars that apply to its server and
+    /// database (a threshold override replaces the global bar for that scope, the critical bar never below the warning bar) and the fixed days-left bars
+    /// (#8818: under 30 days is warning, under 7 critical, the worse grade wins, and no days grade without a rate). Fires once when a column
     /// reaches a bar, again when the worst band rises from warning to critical, re-fires after the cooldown while one stands, and writes one
     /// "Identity Capacity Cleared" history row when no column is at a bar any more. A null <paramref name="read"/> judges nothing. Off unless the
-    /// <c>identity_capacity_enabled</c> setting is on, and gated on the master alerts switch.
+    /// <c>identity_capacity_enabled</c> setting is on, and gated on the master alerts switch. A column an Identity Capacity exclusion covers (#10154) is
+    /// not judged: the read marks it, and the alert skips it.
     /// </summary>
     internal async Task ApplyIdentityCapacityAsync(
         int serverId, string serverName, IdentityCapacityRead? read, CancellationToken cancellationToken, int? sweepGeneration = null)
@@ -5483,26 +5612,30 @@ internal sealed class DarlingSelfAlertEvaluator
         var now = _utcNow();
         var globalWarning = Math.Clamp(_identityCapacityWarningPercent(), 1, 100);
         var globalCritical = Math.Clamp(_identityCapacityCriticalPercent(), globalWarning, 100);
-        var hits = new List<(IdentityColumnFact Column, double Percent, string Band, int Warning, int Critical)>();
+        var hits = new List<(IdentityColumnFact Column, double Percent, string Band, string? Reason, int Warning, int Critical)>();
         foreach (var column in read.Columns)
         {
-            if (column.PercentUsed is not double percent)
+            /* #10154: an excluded column is managed by hand (gaps reused with IDENTITY_INSERT, the negative side in use), so its percent does not say
+               the table is running out. It is not judged, so a server whose only column at a bar is excluded clears. */
+            if (column.PercentUsed is not double percent || column.IsExcluded)
             {
                 continue;
             }
 
             var warning = Math.Clamp(_resolveThreshold(DarlingThresholdKeys.IdentityCapacityWarning, key, column.DatabaseName, globalWarning), 1, 100);
             var critical = Math.Max(warning, Math.Clamp(_resolveThreshold(DarlingThresholdKeys.IdentityCapacityCritical, key, column.DatabaseName, globalCritical), 1, 100));
-            var band = IdentityCapacityMath.Band(percent, warning, critical);
-            if (band != IdentityCapacityMath.BandOk)
+            /* #8818: the percent grade against this scope's bars and the days-left grade against the fixed days bars, the worse winning. */
+            var graded = MutedGrade(IdentityCapacityMath.Grade(percent, column.Exhaustion?.DaysLeft, warning, critical), percent, warning, critical);
+            if (graded.Band != IdentityCapacityMath.BandOk)
             {
-                hits.Add((column, percent, band, warning, critical));
+                hits.Add((column, percent, graded.Band, graded.Reason, warning, critical));
             }
         }
 
         if (hits.Count > 0)
         {
-            hits.Sort((a, b) => b.Percent.CompareTo(a.Percent));
+            /* The worst first: critical before warning, then the fullest. A column banded on days can be less full than one banded on percent. */
+            hits.Sort((a, b) => IdentityCapacityMath.Rank(b.Band).CompareTo(IdentityCapacityMath.Rank(a.Band)) is var byBand and not 0 ? byBand : b.Percent.CompareTo(a.Percent));
             var isCritical = hits.Any(h => h.Band == IdentityCapacityMath.BandCritical);
             _activeIdentityCapacity[key] = true;
             await SeedStandingStateAsync(_lastIdentityCapacityAlert, key, key, key, IdentityCapacityMetric, cancellationToken, ranked: true);
@@ -5512,23 +5645,26 @@ internal sealed class DarlingSelfAlertEvaluator
                 _lastIdentityCapacityAlert[key] = now;
                 var worst = hits[0];
                 var worstBar = worst.Band == IdentityCapacityMath.BandCritical ? worst.Critical : worst.Warning;
+                var worstOnDays = worst.Reason == IdentityCapacityMath.ReasonDays && worst.Column.Exhaustion is not null;
+                var worstDays = worstOnDays ? worst.Column.Exhaustion!.Value.DaysLeft : 0;
+                var worstDaysBar = worst.Band == IdentityCapacityMath.BandCritical ? IdentityCapacityMath.CriticalDays : IdentityCapacityMath.WarningDays;
                 var lines = hits.Take(IdentityCapacityDetailColumns).Select(h =>
-                    $"{h.Column.DatabaseName}.{h.Column.SchemaName}.{h.Column.TableName}.{h.Column.ColumnName}: {h.Percent.ToString("F1", CultureInfo.InvariantCulture)}% used ({h.Band}), " +
+                    $"{h.Column.DatabaseName}.{h.Column.SchemaName}.{h.Column.TableName}.{h.Column.ColumnName}: {h.Percent.ToString("F1", CultureInfo.InvariantCulture)}% used ({h.Band}{(h.Reason == IdentityCapacityMath.ReasonDays ? " on days left" : "")}), " +
                     (h.Column.Exhaustion is { } e
                         ? $"about {e.DaysLeft.ToString("F0", CultureInfo.InvariantCulture)} days to exhaustion."
                         : "days to exhaustion unknown."));
                 var more = hits.Count > IdentityCapacityDetailColumns ? $" And {hits.Count - IdentityCapacityDetailColumns} more." : "";
                 var delivery = await FireAsync(
                     key, serverName, IdentityCapacityMetric,
-                    $"{worst.Percent.ToString("F1", CultureInfo.InvariantCulture)}%",
-                    $"{worstBar.ToString(CultureInfo.InvariantCulture)}%",
+                    worstOnDays ? $"{worstDays.ToString("F1", CultureInfo.InvariantCulture)} days" : $"{worst.Percent.ToString("F1", CultureInfo.InvariantCulture)}%",
+                    worstOnDays ? $"{worstDaysBar.ToString("F0", CultureInfo.InvariantCulture)} days" : $"{worstBar.ToString(CultureInfo.InvariantCulture)}%",
                     detail: StateRepeatNote(decision, refire) +
                         $"{CountText.Plural(hits.Count, "identity column")} on this server {(hits.Count == 1 ? "is" : "are")} near the end of {(hits.Count == 1 ? "its" : "their")} type. An identity column that runs out stops every insert into its table. " +
                         string.Join(" ", lines) + more,
                     severity: isCritical ? AlertSeverityLevel.Critical : AlertSeverityLevel.Warning,
                     shortMessage: $"{CountText.Plural(hits.Count, "identity column")} near the end of {(hits.Count == 1 ? "its" : "their")} type, fullest {worst.Column.DatabaseName}.{worst.Column.TableName}.{worst.Column.ColumnName} at {worst.Percent.ToString("F1", CultureInfo.InvariantCulture)}% used",
-                    numericCurrentValue: worst.Percent,
-                    numericThresholdValue: worstBar,
+                    numericCurrentValue: worstOnDays ? worstDays : worst.Percent,
+                    numericThresholdValue: worstOnDays ? worstDaysBar : worstBar,
                     cancellationToken);
                 if (IsStaleSweep(serverId, sweepGeneration))
                 {
@@ -6352,6 +6488,357 @@ internal sealed class DarlingSelfAlertEvaluator
         }
     }
 
+    /* ---------------- store growth (fleet-level, polled hourly, #9000) ---------------- */
+
+    /// <summary>The fixed key for the fleet-level Store Growth edge (not a real server); non-numeric so the deliverer's #1236 int.TryParse
+    /// override no-ops on it, like <see cref="DiskKey"/>.</summary>
+    private const string GrowthKey = "store-growth";
+
+    /// <summary>The alert metric name the Store Growth edge fires under (#9000). A WEBHOOK AUTOMATION KEY like its siblings and keyed on by the
+    /// triage map, so it is a const and must stay stable across releases. Its value in GB is the mean size over the last 24 hours less the
+    /// mean over the 24 hours before.</summary>
+    internal const string StoreGrowthMetric = "Store Growth";
+
+    /// <summary>The resolution title the recovery edge records into <c>config_alert_log.metric_name</c>; the triage map aliases it back to
+    /// <see cref="StoreGrowthMetric"/>.</summary>
+    internal const string StoreGrowthResolvedMetric = "Store Growth Resolved";
+
+    /// <summary>A standing breach alerts again only when its growth reaches this multiple of the growth the last alert reported (and the shared
+    /// cooldown has run out). The condition reads a 24 hour window, so one spike stays true for a day.</summary>
+    internal const double StoreGrowthWorseningFactor = 1.25;
+
+    /// <summary>A day's size is a 24-hour mean, so one step in size keeps raising the growth for the 24 hours after it (from a 24th of the
+    /// step to the whole step, #10789). For this long after an alert names a line, that line's growth only raises its reported marker, and
+    /// its worsening test starts from the highest growth of that day. One step pages once.</summary>
+    internal static readonly TimeSpan StoreGrowthSettleWindow = TimeSpan.FromHours(24);
+
+    /// <summary>What an alert reported for one line (#10871): the highest growth it counts as reported, and when an alert last named it.
+    /// <see cref="Crossed"/> is true once the line crossed while the alert stands: an open line, which the climb check does not uncross
+    /// (#10897). It goes back to false at the first reading that judges the line neither crossed nor held, while the growth and the time
+    /// stay. The store line is named by every alert, so a mark alone does not make it open.</summary>
+    private readonly record struct StoreGrowthMark(double GrowthBytes, DateTime ReportedAt, bool Crossed = false);
+
+    private readonly Func<StoreGrowthSettings> _storeGrowthSettings;
+    private readonly ConcurrentDictionary<string, bool> _activeStoreGrowth = new();
+    private readonly ConcurrentDictionary<string, DateTime> _lastStoreGrowthAlert = new();
+
+    /// <summary>One mark per line an alert named (#10871), keyed by <see cref="StoreGrowthMarkKey"/>: the store line, named by every
+    /// alert's text, and each object that crossed. In memory like the other self-alert markers, so a restart starts the alert afresh.</summary>
+    private readonly ConcurrentDictionary<string, StoreGrowthMark> _storeGrowthMarks = new();
+
+    private static string StoreGrowthMarkKey(StoreGrowthLine line) => StoreGrowthJudge.LineKey(line.IsStore, line.Name, line.Kind);
+
+    /// <summary>
+    /// The entry point the worker's hourly check calls. Skips the read when the master alerts switch or the Store Growth switch is off, reads
+    /// the store once (<see cref="StoreGrowthReader"/>), and hands the reading to <see cref="ApplyStoreGrowthAsync"/> in the same failure
+    /// isolation the disk-pressure sweep has. A FAILED read changes no state. <paramref name="freeBytes"/> is the store volume's free space
+    /// when the service can see it (null for a remote store), and only adds the days until the volume is full to the text.
+    /// </summary>
+    public async Task EvaluateStoreGrowthAsync(NpgsqlDataSource postgres, long? freeBytes, CancellationToken cancellationToken)
+    {
+        if (!_settings.AlertsEnabled || !_storeGrowthSettings().Enabled)
+        {
+            return;
+        }
+
+        StoreGrowthReading reading;
+        var readClock = Stopwatch.StartNew();
+        try
+        {
+            reading = await StoreGrowthReader.ReadAsync(postgres, cancellationToken);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            _logger?.LogDebug(ex, "store growth self-alert read failed after {ElapsedMs} ms", readClock.ElapsedMilliseconds);
+            _readFailures?.RecordReadFailure(null, "store growth self-alert", readClock.ElapsedMilliseconds);
+            return;
+        }
+
+        try
+        {
+            await ApplyStoreGrowthAsync(reading, freeBytes, cancellationToken);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            /* Not counted as a swallowed read: the read above succeeded, this catch covers the apply/deliver half. */
+            _logger?.LogError(ex, "Store growth self-alert failed: {Message}", ex.Message);
+        }
+    }
+
+    /// <summary>
+    /// Edge-applies the fleet-level Store Growth condition (#9000) from one reading. Each line an alert names (the store line, and every object
+    /// that crossed) keeps its own mark (#10871). An alert is sent when a crossed line is new (no mark) or, after its
+    /// <see cref="StoreGrowthSettleWindow"/>, has grown to <see cref="StoreGrowthWorseningFactor"/> times its mark, and the shared cooldown has
+    /// run out. Only the store line and the objects the text lists (<see cref="StoreGrowthVerdict.Listed"/>) can send it. Inside a line's
+    /// window its growth only raises its mark, so one step pages once while a listed object the alert did not name still pages. A line that
+    /// crossed while the alert stands is open, and the judge keeps it crossed while it grows two days running over its line (#10897), so the
+    /// last day's climb check starts a below-high alert and does not end one. A line stays open only while each reading judges it crossed
+    /// or held: the first that judges it neither ends it, though another line keeps the alert standing. The first reading with the store line judged against a typical day and no line crossed or held clears the state and, when the
+    /// alert had fired, writes ONE "Store Growth Resolved" row. A null reading is a read that failed, a reading whose store line cannot be
+    /// judged (the last 24 hours or the 24 hours before have too few hourly samples) is a missing day, a store line with no typical day is an
+    /// unknown rate, and a line held for a day before with no growth value or for an unknown rise is an unknown rate: nothing changes, except
+    /// that a line judged neither crossed nor held is no longer open, on a missing store-line day too (#10911). Internal so it pins directly
+    /// with a recording deliverer and a controllable clock.
+    /// </summary>
+    internal async Task ApplyStoreGrowthAsync(StoreGrowthReading? reading, long? freeBytes, CancellationToken cancellationToken)
+    {
+        var growthSettings = _storeGrowthSettings();
+        if (!_settings.AlertsEnabled || !growthSettings.Enabled || reading is null)
+        {
+            return;
+        }
+
+        var now = _utcNow();
+        /* #10897: a line that crossed on the standing alert stays crossed while it grows two days running, so the alert ends when that
+           growth ends, not when the last day's climb check fails. */
+        var open = new HashSet<string>(_storeGrowthMarks.Where(m => m.Value.Crossed).Select(m => m.Key));
+        var verdict = StoreGrowthJudge.Judge(reading, growthSettings, open);
+
+        /* #10897: open means crossed on the alert still standing, at this reading. A marked line judged neither crossed nor held has ended
+           its growth two days running, so it is no longer open, while its growth and its time stay for the settle window and the 25 percent
+           rule. A held line and a line with no verdict keep their state. Each line is judged on its own samples, so this runs before the
+           store-line check below: an object that ends on a day the store line cannot be judged is no longer open either (#10911). It runs
+           before the send, so a failed send's rollback restores the marks as this left them. */
+        foreach (var key in verdict.Ended ?? Array.Empty<string>())
+        {
+            if (_storeGrowthMarks.TryGetValue(key, out var endedMark) && endedMark.Crossed)
+            {
+                _storeGrowthMarks[key] = endedMark with { Crossed = false };
+            }
+        }
+
+        if (verdict.Store is null)
+        {
+            /* The store line has no growth value for the last day: the last 24 hours or the 24 hours before have fewer than
+               StoreGrowthJudge.MinDaySamples hourly samples (a restart, skipped sweeps). That is a missing reading, not a recovery.
+               No resolution and no alert. Every mark keeps its growth and its time, and a line judged ended is no longer open (above). */
+            return;
+        }
+
+        if (!verdict.Crossed)
+        {
+            if (verdict.Store.BaselineBytes is null)
+            {
+                /* The store line has fewer than StoreGrowthJudge.MinBaselineDays daily changes in the 14 days before, so no line can be judged
+                   against a typical day. An unknown rate is not the usual rate: no resolution, and a standing alert keeps its state. */
+                return;
+            }
+
+            if (verdict.Held)
+            {
+                /* #10871: a line below an older high would cross but its day before (48 to 72 hours back) has too few hourly samples to give
+                   a growth, or (#10897) it grew two days running and a span of its last day's rise has too few samples. An unknown rate is
+                   not the usual rate: no resolution, no alert, and every mark keeps its growth and its time. A held line stays open, and
+                   another line judged neither crossed nor held is no longer open (above). */
+                return;
+            }
+
+            _storeGrowthMarks.Clear();
+            if (_activeStoreGrowth.TryRemove(GrowthKey, out var was) && was)
+            {
+                await RecordResolutionAsync(new AlertResolution(
+                    StoreKey(GrowthKey), _storeLabel, StoreGrowthMetric,
+                    StoreGrowthResolvedMetric, "The store and its objects are growing at their usual rate again"), cancellationToken);
+            }
+
+            return;
+        }
+
+        _activeStoreGrowth[GrowthKey] = true;
+        var headline = verdict.Store is { Crossed: true } storeLine ? storeLine : verdict.Objects[0];
+        /* The store line is named by every alert's text, crossed or not, and every crossed object is marked, the ones past the listed five
+           too, so an object the text leaves out does not count as new at every cooldown. Only the store line and the listed objects can
+           make a page: the text lists no object past the five, so a page one of them set off would show no cause. */
+        var named = new List<StoreGrowthLine> { verdict.Store };
+        named.AddRange(verdict.Objects);
+        var listed = new HashSet<string>(verdict.Listed.Select(StoreGrowthMarkKey)) { StoreGrowthMarkKey(verdict.Store) };
+        var fresh = false;
+        foreach (var line in named)
+        {
+            var key = StoreGrowthMarkKey(line);
+            if (!_storeGrowthMarks.TryGetValue(key, out var mark))
+            {
+                fresh |= line.Crossed && listed.Contains(key);
+                continue;
+            }
+
+            if (line.Crossed && !mark.Crossed)
+            {
+                /* A line named before it crossed (the store line, on an object's page) is open from the first reading it crosses. */
+                mark = mark with { Crossed = true };
+                _storeGrowthMarks[key] = mark;
+            }
+
+            if (now >= mark.ReportedAt && now - mark.ReportedAt < StoreGrowthSettleWindow)
+            {
+                /* The day mean is still taking in what the alert reported for this line: the same event, so its mark rises and it is not
+                   a reason to send. */
+                if (line.GrowthBytes > mark.GrowthBytes)
+                {
+                    _storeGrowthMarks[key] = mark with { GrowthBytes = line.GrowthBytes };
+                }
+
+                continue;
+            }
+
+            fresh |= line.Crossed && listed.Contains(key) && line.GrowthBytes >= mark.GrowthBytes * StoreGrowthWorseningFactor;
+        }
+
+        if (!fresh)
+        {
+            return;
+        }
+
+        if (!CooldownElapsed(_lastStoreGrowthAlert, GrowthKey, now))
+        {
+            return;
+        }
+
+        _lastStoreGrowthAlert[GrowthKey] = now;
+        /* Every line the alert names takes the growth it reports (never below its mark) and a settle window from now. The priors come back
+           if every channel fails. */
+        var priorMarks = new List<(string Key, StoreGrowthMark? Mark)>();
+        foreach (var line in named)
+        {
+            var key = StoreGrowthMarkKey(line);
+            StoreGrowthMark? prior = _storeGrowthMarks.TryGetValue(key, out var mark) ? mark : null;
+            priorMarks.Add((key, prior));
+            _storeGrowthMarks[key] = new StoreGrowthMark(Math.Max(prior?.GrowthBytes ?? line.GrowthBytes, line.GrowthBytes), now, line.Crossed || prior is { Crossed: true });
+        }
+
+        var floorGb = headline.IsStore ? growthSettings.StoreFloorGb : growthSettings.ObjectFloorGb;
+        var shortMessage = BuildStoreGrowthShortMessage(verdict);
+        var delivery = await FireAsync(
+            StoreKey(GrowthKey), _storeLabel, StoreGrowthMetric,
+            currentValue: StoreGrowthReader.FormatGb(headline.GrowthBytes),
+            thresholdValue: BuildStoreGrowthThreshold(verdict, floorGb),
+            detail: BuildStoreGrowthDetail(verdict, freeBytes),
+            severity: AlertSeverityLevel.Warning,
+            shortMessage: shortMessage,
+            numericCurrentValue: headline.GrowthBytes / (1024.0 * 1024.0 * 1024.0),
+            numericThresholdValue: floorGb,
+            cancellationToken);
+        if (AfterSelfFire(StoreGrowthMetric, _lastStoreGrowthAlert, GrowthKey, now, SharedCooldown, delivery))
+        {
+            /* #4795, as on disk pressure: the marks moved before the send. Put each back so the retry still counts as new or worse, and
+               each settle window back so it does not hold the retry. */
+            foreach (var (key, prior) in priorMarks)
+            {
+                RestoreMarker(_storeGrowthMarks, key, prior);
+            }
+        }
+    }
+
+    /// <summary>The alert's threshold text. A crossed line on the page that is open and not known to climb (<see cref="StoreGrowthLine.Kept"/>)
+    /// is not still climbing, so the text then says two days running only (#10897).</summary>
+    internal static string BuildStoreGrowthThreshold(StoreGrowthVerdict verdict, int floorGb)
+    {
+        var multiple = StoreGrowthJudge.BaselineMultiple.ToString("0.#", CultureInfo.InvariantCulture);
+        var kept = verdict.Store is { Crossed: true, Kept: true } || verdict.Listed.Any(o => o.Kept);
+        var running = kept ? "two days running" : "two days running and still climbing";
+        return floorGb > 0
+            ? $"{multiple} times its own baseline and at least {floorGb.ToString(CultureInfo.InvariantCulture)} GB a day, at a new 14-day high, or {running}"
+            : $"{multiple} times its own baseline, at a new 14-day high, or {running}";
+    }
+
+    private static string DescribeStoreGrowthLine(StoreGrowthLine line) =>
+        $"{line.Name} grew {StoreGrowthReader.FormatGb(line.GrowthBytes)} against a typical {StoreGrowthReader.FormatGb(line.BaselineBytes ?? 0)}";
+
+    /// <summary>The headline of the alert: the store's growth when it crossed, then the largest object. No em dashes and no semicolons.</summary>
+    internal static string BuildStoreGrowthShortMessage(StoreGrowthVerdict verdict)
+    {
+        var parts = new List<string>();
+        if (verdict.Store is { Crossed: true } store)
+        {
+            parts.Add($"The store's mean size grew {StoreGrowthReader.FormatGb(store.GrowthBytes)} in a day against a typical {StoreGrowthReader.FormatGb(store.BaselineBytes ?? 0)}");
+        }
+
+        if (verdict.Objects.Count > 0)
+        {
+            parts.Add(DescribeStoreGrowthLine(verdict.Objects[0]));
+        }
+
+        return string.Join(". Largest object: ", parts) + ".";
+    }
+
+    /// <summary>The alert text. No em dashes and no semicolons: it is public text.</summary>
+    internal static string BuildStoreGrowthDetail(StoreGrowthVerdict verdict, long? freeBytes)
+    {
+        var text = new StringBuilder();
+        if (verdict.Store is { } store)
+        {
+            if (store.GrowthBytes > 0)
+            {
+                text.Append(CultureInfo.InvariantCulture,
+                    $"The store's mean size over the last 24 hours is {StoreGrowthReader.FormatGb(store.GrowthBytes)} above its mean over the 24 hours before. ");
+            }
+            else
+            {
+                text.Append("The store's mean size over the last 24 hours is no higher than over the 24 hours before. ");
+            }
+
+            if (store.BaselineBytes is long baseline)
+            {
+                text.Append(CultureInfo.InvariantCulture, $"Its typical day over the 14 days before is {StoreGrowthReader.FormatGb(baseline)}. ");
+            }
+            else
+            {
+                text.Append(CultureInfo.InvariantCulture, $"It has no typical day yet: fewer than {StoreGrowthJudge.MinBaselineDays} daily changes in the 14 days before. ");
+            }
+            if (freeBytes is long free && store.GrowthBytes > 0)
+            {
+                if (verdict.TakingIn || store.NotSteady)
+                {
+                    /* #10868: a crossed line on the page is taking in a change, so the store's growth holds the part taken in so far and free
+                       space over it is not a count of days. #10915: free space over the store's growth is a count of days only when the
+                       store's own last day is a known steady climb, although an object pages. A finished step (#10881, #10900), a step
+                       still being taken in, an unknown rise or a held line (#10897) and a store held level are not, and none of them is
+                       named as a change being taken in. */
+                    var why = verdict.TakingIn
+                        ? "while a day mean is still taking in a change"
+                        : "because the store's growth over its last day is not shown to be a steady daily rate";
+                    text.Append(CultureInfo.InvariantCulture,
+                        $"The store volume has {StoreGrowthReader.FormatGb(free)} free. The days until it is full are left out {why}. ");
+                }
+                else
+                {
+                    var days = free / (double)store.GrowthBytes;
+                    text.Append(CultureInfo.InvariantCulture,
+                        $"The store volume has {StoreGrowthReader.FormatGb(free)} free. At that rate it is full in about {days.ToString("0.#", CultureInfo.InvariantCulture)} days. ");
+                }
+            }
+        }
+
+        if (verdict.Objects.Count > 0)
+        {
+            text.Append("Objects at a new high, or growing two days running, at least 3 times faster than their own typical day: ");
+            text.Append(string.Join(", ", verdict.Listed.Select(DescribeStoreGrowthLine)));
+            text.Append(". ");
+        }
+
+        if (verdict.TakingIn)
+        {
+            var names = new List<string>();
+            if (verdict.Store is { Crossed: true, TakingIn: true })
+            {
+                names.Add("the store");
+            }
+
+            names.AddRange(verdict.Listed.Where(o => o.TakingIn).Select(o => o.Name));
+            /* No start time: a day before that was usual can still hold the first hours of a slow ramp, so the change may have begun up to
+               about 36 hours back (#10871). */
+            text.Append(CultureInfo.InvariantCulture,
+                $"Still taking in a change: {string.Join(", ", names)}. A day's size is the mean of its hourly samples, so a change shows in full only a day after it, and until then its growth is the part taken in so far, not a daily rate. ");
+        }
+
+        text.Append("Find what is writing more than before. Shorten retention (config_collector_schedules), enable TimescaleDB compression, or move the store to a larger disk.");
+        return text.ToString();
+    }
+
     /* ---------------- store autovacuum behind (fleet-level, polled hourly — #7368) ---------------- */
 
     /// <summary>The fixed key for the fleet-level Store Autovacuum Behind edge (not a real server); non-numeric so the
@@ -6509,6 +6996,13 @@ internal sealed class DarlingSelfAlertEvaluator
         }
     }
 
+    /// <summary>The closing sentence of the managed-store advice on the autovacuum cost limit (#11520). On a Windows store the service
+    /// writes the cost delay and limit itself, so the sentence says where an operator's lines win. No em dash and no semicolon.</summary>
+    private static readonly string ManagedVacuumThrottleSentence =
+        "On a Windows store the service writes " + PerformanceMonitor.Common.WindowsVacuumTick.CostDelaySetting + " and "
+        + PerformanceMonitor.Common.WindowsVacuumTick.CostLimitSetting + " to darling-managed.conf, and a line of yours below the include or in ALTER SYSTEM wins over it. "
+        + "The service does not manage autovacuum_max_workers, so there is nothing for it in darling.json, and darling-managed.conf is rewritten on every start.";
+
     private static string FormatAutovacuumRatio(double ratio) =>
         ratio.ToString("0.#", CultureInfo.InvariantCulture);
 
@@ -6571,10 +7065,245 @@ internal sealed class DarlingSelfAlertEvaluator
         text.Append(reading.ServerVersionNum >= 180000
             ? "On PostgreSQL 18 both take a reload, and autovacuum_max_workers can go up to autovacuum_worker_slots without a restart. "
             : "autovacuum_vacuum_cost_limit takes a reload, and autovacuum_max_workers takes a restart on this PostgreSQL version. ");
+        /* #11520: a Windows server sleeps a delay below the timer tick a whole tick, so the cost limit and delay overstate the rate. */
+        if (reading.SleepsATick)
+        {
+            text.Append(PerformanceMonitor.Common.WindowsVacuumTick.StoreNote);
+        }
+
         text.Append(managedStore
-            ? "On the managed store, set them with ALTER SYSTEM or add lines below the include line in postgresql.conf. The service does not manage these settings, so there is nothing for them in darling.json, and darling-managed.conf is rewritten on every start."
+            ? "On the managed store, set them with ALTER SYSTEM or add lines below the include line in postgresql.conf. " + ManagedVacuumThrottleSentence
             : "Change them on the store's PostgreSQL.");
         return text.ToString();
+    }
+
+    /* ---------------- store vacuum stalled (fleet-level, polled hourly, #8950) ---------------- */
+
+    /// <summary>The fixed key for the fleet-level Store Vacuum Stalled edge (not a real server); non-numeric so the deliverer's
+    /// #1236 int.TryParse override no-ops on it, like <see cref="AutovacuumKey"/>.</summary>
+    private const string VacuumStalledKey = "vacuum-stalled";
+
+    /// <summary>The alert metric name the Store Vacuum Stalled edge fires under (#8950). A WEBHOOK AUTOMATION KEY like its siblings
+    /// and keyed on by the triage map, so it is a const and must stay stable across releases. Its value is the count of store
+    /// tables behind on autovacuum or repeatedly cancelled (a count metric to <c>AlertMetricClassifier</c>).</summary>
+    internal const string VacuumStalledMetric = "Store Vacuum Stalled";
+
+    /// <summary>The resolution title the recovery edge records into <c>config_alert_log.metric_name</c>; the triage map aliases it back
+    /// to <see cref="VacuumStalledMetric"/>.</summary>
+    internal const string VacuumStalledResolvedMetric = "Store Vacuum Stalled Resolved";
+
+    /// <summary>How many hourly reads in a row must find a stalled table before the alert fires. A table that crossed its start point
+    /// minutes before a read counts as behind when its last vacuum is over a day old, and autovacuum usually reaches it well inside
+    /// the hour, so one read is not enough.</summary>
+    internal const int VacuumStalledReadsToFire = 2;
+
+    /// <summary>The Store Vacuum Stalled edge, in memory only like <see cref="_autovacuumBehindReads"/> and its siblings: a service
+    /// restart forgets them, so the first read after a restart counts as the first of two, and a standing alert that clears across a
+    /// restart records no resolution row.</summary>
+    private readonly ConcurrentDictionary<string, int> _vacuumStalledReads = new();
+    private readonly ConcurrentDictionary<string, bool> _activeVacuumStalled = new();
+    private readonly ConcurrentDictionary<string, DateTime> _lastVacuumStalledAlert = new();
+
+    /// <summary>What the last Store Vacuum Stalled alert reported: the tables behind and the tables repeatedly cancelled. The
+    /// worsening gate compares the next reading with it.</summary>
+    internal readonly record struct VacuumStalledMarker(int Behind, int Cancelled);
+
+    private readonly ConcurrentDictionary<string, VacuumStalledMarker> _lastAlertedVacuumStalled = new();
+
+    /// <summary>True when <paramref name="reading"/> is worse than what the last alert reported: more tables behind or more tables
+    /// repeatedly cancelled. True when nothing has been reported yet. The hours behind and the cancel counts grow on their own while
+    /// the condition stands, so they never count as worse.</summary>
+    internal static bool VacuumStalledWorsened(StoreVacuumStalledReading reading, VacuumStalledMarker? last) =>
+        last is not { } prior
+        || reading.TablesBehind > prior.Behind
+        || reading.TablesRepeatedlyCancelled > prior.Cancelled;
+
+    /// <summary>
+    /// The entry point the worker's hourly autovacuum check calls. Skips the read when the master alerts switch is off, reads the
+    /// store's autovacuum progress once (<see cref="DarlingStoreTableHealthReader.GetVacuumAsync"/>, bounded by the MCP read
+    /// deadline), and hands the reading to <see cref="ApplyVacuumStalledAsync"/>. A FAILED read changes no state: it neither counts
+    /// toward the two reads nor resolves a standing alert. Cancellation propagates.
+    /// </summary>
+    public async Task EvaluateVacuumStalledAsync(
+        NpgsqlDataSource postgres, bool managedStore, CancellationToken cancellationToken)
+    {
+        if (!_settings.AlertsEnabled)
+        {
+            return;
+        }
+
+        StoreVacuumStalledReading reading;
+        var readClock = Stopwatch.StartNew();
+        try
+        {
+            var asOf = _utcNow();
+            reading = StoreVacuumStalledReading.From(
+                await DarlingStoreTableHealthReader.GetVacuumAsync(postgres, asOf, cancellationToken), asOf);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
+        {
+            _logger?.LogDebug(ex, "store vacuum stalled self-alert read failed after {ElapsedMs} ms", readClock.ElapsedMilliseconds);
+            _readFailures?.RecordReadFailure(null, "store vacuum stalled self-alert", readClock.ElapsedMilliseconds);
+            return;
+        }
+
+        try
+        {
+            await ApplyVacuumStalledAsync(reading, managedStore, cancellationToken);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            /* Not counted as a swallowed read: the read above succeeded, this catch covers the apply/deliver half. */
+            _logger?.LogError(ex, "Store vacuum stalled self-alert failed: {Message}", ex.Message);
+        }
+    }
+
+    /// <summary>
+    /// Edge-applies the fleet-level Store Vacuum Stalled condition (#8950) from one hourly reading. A reading with a stalled table
+    /// counts as one read toward <see cref="VacuumStalledReadsToFire"/>. The alert fires on the second such read in a row and re-fires
+    /// while the condition stands only when it is worse than what the last alert reported (<see cref="VacuumStalledWorsened"/>) and
+    /// the shared cooldown has run out. The first read that finds no stalled table clears the count and, when the alert had fired,
+    /// writes ONE "Store Vacuum Stalled Resolved" row. A null reading is a read that failed: nothing changes. Gated on the master
+    /// alerts switch. Internal so it pins directly with a recording deliverer and a controllable clock.
+    /// </summary>
+    internal async Task ApplyVacuumStalledAsync(
+        StoreVacuumStalledReading? reading, bool managedStore, CancellationToken cancellationToken)
+    {
+        if (!_settings.AlertsEnabled || reading is null)
+        {
+            return;
+        }
+
+        var now = _utcNow();
+        if (!reading.IsStalled)
+        {
+            _vacuumStalledReads.TryRemove(VacuumStalledKey, out _);
+            _lastAlertedVacuumStalled.TryRemove(VacuumStalledKey, out _);
+            if (_activeVacuumStalled.TryRemove(VacuumStalledKey, out var was) && was)
+            {
+                await RecordResolutionAsync(new AlertResolution(
+                    StoreKey(VacuumStalledKey), _storeLabel, VacuumStalledMetric,
+                    VacuumStalledResolvedMetric,
+                    string.Create(CultureInfo.InvariantCulture,
+                        $"No store table is behind on autovacuum or has had it cancelled {DarlingStoreTableHealthReader.RepeatedCancelMinimum} or more times in 24 hours any more")),
+                    cancellationToken);
+            }
+
+            return;
+        }
+
+        var reads = _vacuumStalledReads.AddOrUpdate(VacuumStalledKey, 1, static (_, n) => n < int.MaxValue ? n + 1 : n);
+        if (reads < VacuumStalledReadsToFire)
+        {
+            return;
+        }
+
+        _activeVacuumStalled[VacuumStalledKey] = true;
+        VacuumStalledMarker? lastReported =
+            _lastAlertedVacuumStalled.TryGetValue(VacuumStalledKey, out var marker) ? marker : null;
+        if (!VacuumStalledWorsened(reading, lastReported)
+            || !CooldownElapsed(_lastVacuumStalledAlert, VacuumStalledKey, now))
+        {
+            return;
+        }
+
+        _lastVacuumStalledAlert[VacuumStalledKey] = now;
+        _lastAlertedVacuumStalled[VacuumStalledKey] = new VacuumStalledMarker(reading.TablesBehind, reading.TablesRepeatedlyCancelled);
+        var delivery = await FireAsync(
+            StoreKey(VacuumStalledKey), _storeLabel, VacuumStalledMetric,
+            currentValue: reading.TablesStalled.ToString(CultureInfo.InvariantCulture),
+            thresholdValue: "0",
+            detail: BuildVacuumStalledDetail(reading, managedStore),
+            severity: AlertSeverityLevel.Warning,
+            shortMessage: BuildVacuumStalledShortMessage(reading),
+            numericCurrentValue: reading.TablesStalled,
+            numericThresholdValue: 0,
+            cancellationToken);
+        if (AfterSelfFire(VacuumStalledMetric, _lastVacuumStalledAlert, VacuumStalledKey, now, SharedCooldown, delivery))
+        {
+            /* #4795, as on the autovacuum-behind edge: the marker moved before the send. Put it back so the retry still counts as worse. */
+            RestoreMarker(_lastAlertedVacuumStalled, VacuumStalledKey, lastReported);
+        }
+    }
+
+    private static string StalledTables(int count) =>
+        string.Create(CultureInfo.InvariantCulture, $"{count} {(count == 1 ? "table" : "tables")}");
+
+    private static string StalledTimes(long count) =>
+        string.Create(CultureInfo.InvariantCulture, $"{count} {(count == 1 ? "time" : "times")}");
+
+    /// <summary>"last vacuumed 31 h ago", or "with no vacuum on record" for a table with a part never vacuumed since the statistics began.
+    /// No hours for that one: the statistics can be older than the time they give (they survive a clean restart) and a part can be newer
+    /// (a chunk made since), so no figure is true of both.</summary>
+    private static string DescribeVacuumBehind(StoreVacuumStalledReading reading) =>
+        reading.WorstBehindNeverVacuumed
+            ? "with no vacuum on record"
+            : $"last vacuumed {StoreVacuumStalledReading.FormatHours(reading.WorstBehindHours ?? 0)} ago";
+
+    internal static string BuildVacuumStalledShortMessage(StoreVacuumStalledReading reading)
+    {
+        var text = new StringBuilder($"autovacuum is stalled on {StalledTables(reading.TablesStalled)}");
+        if (reading.TablesBehind > 0 && reading.WorstBehindTable is { } behind)
+        {
+            text.Append(CultureInfo.InvariantCulture,
+                $", {reading.TablesBehind} behind (worst {behind}, {DescribeVacuumBehind(reading)})");
+        }
+
+        if (reading.TablesRepeatedlyCancelled > 0 && reading.WorstCancelledTable is { } cancelled)
+        {
+            text.Append(CultureInfo.InvariantCulture,
+                $", {reading.TablesRepeatedlyCancelled} cancelled repeatedly (worst {cancelled}, {StalledTimes(reading.WorstCancels)} in 24 hours)");
+        }
+
+        return text.ToString();
+    }
+
+    /// <summary>The alert text. No em dashes and no semicolons: it is public text.</summary>
+    internal static string BuildVacuumStalledDetail(StoreVacuumStalledReading reading, bool managedStore)
+    {
+        var text = new StringBuilder();
+        text.Append(CultureInfo.InvariantCulture,
+            $"Autovacuum is stalled on {StalledTables(reading.TablesStalled)} in the store on two hourly reads in a row. ");
+        if (reading.TablesBehind > 0 && reading.WorstBehindTable is { } behind)
+        {
+            text.Append(CultureInfo.InvariantCulture,
+                $"{StalledTables(reading.TablesBehind)} {(reading.TablesBehind == 1 ? "has" : "have")} dead or inserted rows past the point where autovacuum starts and no vacuum in 24 hours. ");
+            text.Append(CultureInfo.InvariantCulture, $"The worst is {behind}, {DescribeVacuumBehind(reading)}. ");
+        }
+
+        if (reading.TablesRepeatedlyCancelled > 0 && reading.WorstCancelledTable is { } cancelled)
+        {
+            text.Append(CultureInfo.InvariantCulture,
+                $"{StalledTables(reading.TablesRepeatedlyCancelled)} had autovacuum cancelled {DarlingStoreTableHealthReader.RepeatedCancelMinimum} or more times in 24 hours. ");
+            text.Append(CultureInfo.InvariantCulture, $"The worst is {cancelled}, cancelled {StalledTimes(reading.WorstCancels)}");
+            text.Append(reading.WorstLastCancel is DateTime last
+                ? string.Create(CultureInfo.InvariantCulture, $", last at {last:yyyy-MM-dd HH:mm} UTC. ")
+                : ". ");
+            text.Append("A cancelled autovacuum stops before it finishes the table, and the next one starts the table again. PostgreSQL cancels one when another session waits on a lock that conflicts with it, such as ALTER TABLE, TRUNCATE, DROP, LOCK TABLE or a TimescaleDB job that compresses or drops chunks. The store log has the lines around each cancel. ");
+        }
+
+        text.Append("Store Health in the Viewer and on the web page, and the get_store_table_health tool, list these tables first, with the store's autovacuum settings and write budget. ");
+        if (reading.TablesRepeatedlyCancelled > 0)
+        {
+            text.Append("Move the job that takes the lock away from the times autovacuum works on the table, or run VACUUM on the table after the job. ");
+        }
+
+        if (reading.TablesBehind > 0)
+        {
+            text.Append("When every autovacuum worker is busy, raise autovacuum_vacuum_cost_limit and autovacuum_max_workers, or run VACUUM on the table at a quiet hour. ");
+            text.Append("autovacuum_vacuum_cost_limit takes a reload, and autovacuum_max_workers takes a restart before PostgreSQL 18. ");
+            /* #11520: this read has no platform or delay, so the sentence carries its own condition. */
+            text.Append(PerformanceMonitor.Common.WindowsVacuumTick.ConditionalNote);
+            text.Append(managedStore
+                ? "On the managed store, set them with ALTER SYSTEM or add lines below the include line in postgresql.conf. " + ManagedVacuumThrottleSentence
+                : "Change them on the store's PostgreSQL.");
+        }
+
+        return text.ToString().TrimEnd();
     }
 
     /* ---------------- custom-alert-rule health (fleet-level, polled — #3304) ---------------- */
@@ -8381,6 +9110,13 @@ WHERE c.is_enabled";
     /// one family that cannot take the advice is told the lever that does work while the other three keep
     /// the concrete sentence. Softening it for all four instead would have made every alert vaguer to fix
     /// one of them.</para>
+    ///
+    /// <para><b>The query_stats io hourly has an <c>end_offset</c> of its own (#11477).</b> Its policy (and its
+    /// sample-count child's) is answered false by <see cref="TimescaleSupport.ScheduleIntervalDoublesAsEndOffset"/>,
+    /// and its advice names that policy's own end offset (<see cref="TimescaleSupport.OwnRefreshEndOffsetOfLabel"/>)
+    /// rather than the schedule interval: widening the interval delays each run and leaves the end offset where it
+    /// is, so the lever is the same as the other refresh policies' (reduce raw volume or scale the host), for a
+    /// different reason.</para>
     /// </summary>
     internal async Task ApplyStoreJobCadenceAsync(
         IReadOnlyList<StoreJobCadenceReading> jobs, CancellationToken cancellationToken)
@@ -8429,7 +9165,13 @@ WHERE c.is_enabled";
                                   "store is outgrowing its job schedule. An onboarding wave moves this number first. ") +
                             "Compare the job's duration series in collect.store_metrics (object_kind = " +
                             "'background_job') to see the trend, and " +
-                            (TimescaleSupport.ScheduleIntervalDoublesAsEndOffset(job.JobName)
+                            (TimescaleSupport.OwnRefreshEndOffsetOfLabel(job.JobName) is { } ownEndOffset
+                                ? "either reduce raw volume or scale the store host. Do NOT widen this job's " +
+                                  "schedule_interval: this continuous-aggregate refresh policy has its own " +
+                                  $"end_offset ({ownEndOffset}), so widening the interval does not move it, it " +
+                                  "only delays when each hour lands. Narrow the refresh window or re-phase the " +
+                                  "grid instead."
+                            : TimescaleSupport.ScheduleIntervalDoublesAsEndOffset(job.JobName)
                                 ? "either reduce raw volume or scale the store host. Do NOT widen this job's " +
                                   "schedule_interval: on a continuous-aggregate refresh policy it is also the " +
                                   "aggregate's end_offset, so widening it changes what the refresh " +
@@ -9129,6 +9871,152 @@ WHERE c.is_enabled";
     }
 
     /// <summary>
+    /// The plan content lifecycle's three self-alerts (#11516), read from <see cref="PlanContentLifecycleReadings"/> on the hourly store
+    /// self-metrics tick. A reading that was never taken (null) leaves the standing state as it found it. Master-gated inside.
+    /// </summary>
+    public async Task EvaluatePlanContentLifecycleAsync(CancellationToken cancellationToken)
+    {
+        await ApplyPlanContentDefaultRowsAsync(PlanContentLifecycleReadings.DefaultHoldsRows, cancellationToken);
+        await ApplyPlanContentExpiryHeldAsync(PlanContentLifecycleReadings.ExpiryHeld, cancellationToken);
+        await ApplyPlanContentDanglingStampsAsync(PlanContentLifecycleReadings.TakeDanglingDeleted(), cancellationToken);
+    }
+
+    /// <summary>
+    /// DEFAULT holds rows after the create-ahead step (Warning). STANDING like Store TOAST Slack: fires once, re-fires after
+    /// <see cref="PlanContentRefire"/> while it holds, one Cleared resolution when a create-ahead step leaves DEFAULT empty.
+    /// <paramref name="defaultHoldsRows"/> null is an unread DEFAULT: neither fires nor resolves.
+    /// </summary>
+    internal async Task ApplyPlanContentDefaultRowsAsync(bool? defaultHoldsRows, CancellationToken cancellationToken)
+    {
+        if (!_settings.AlertsEnabled || defaultHoldsRows is not bool holds)
+        {
+            return;
+        }
+
+        var now = _utcNow();
+        if (holds)
+        {
+            _activePlanContent[PlanContentDefaultKey] = true;
+            if (!LastFiredStamp.TryGet(_lastPlanContentDefaultAlert, PlanContentDefaultKey, now, out var last) || now - last >= PlanContentRefire)
+            {
+                _lastPlanContentDefaultAlert[PlanContentDefaultKey] = now;
+                var delivery = await FireAsync(
+                    StoreKey(PlanContentDefaultKey), _storeLabel, PlanContentDefaultRowsMetric,
+                    "rows in the DEFAULT partition",
+                    "none after a create-ahead step",
+                    detail: "collect.plan_content_default still holds rows after the create-ahead step ran. A plan content row lands there when its " +
+                        "collection timestamp falls on a day with no partition. The step creates that day, moves the rows into it and attaches it " +
+                        "in one transaction, so rows that remain mean the step failed or its lock waits keep timing out (5 s lock_timeout, retried " +
+                        "every hour). The plans stay readable from DEFAULT, and a stamp keeps its day when its row moves, so nothing is lost; " +
+                        "the day's partition cannot be dropped by expiry while rows sit outside it. Read the service log lines starting " +
+                        "'Plan content partitions'. The alert re-states itself once a day and clears when DEFAULT is empty after a pass.",
+                    severity: null,
+                    shortMessage: "plan content rows are in the DEFAULT partition after the create-ahead step",
+                    numericCurrentValue: 1,
+                    numericThresholdValue: 0,
+                    cancellationToken);
+                AfterSelfFire(PlanContentDefaultRowsMetric, _lastPlanContentDefaultAlert, PlanContentDefaultKey, now, PlanContentRefire, delivery);
+            }
+        }
+        else if (_activePlanContent.TryRemove(PlanContentDefaultKey, out var was) && was)
+        {
+            await RecordResolutionAsync(new AlertResolution(
+                StoreKey(PlanContentDefaultKey), _storeLabel, PlanContentDefaultRowsMetric,
+                PlanContentDefaultRowsClearedMetric,
+                $"{_storeLabel}: the plan content DEFAULT partition is empty after the create-ahead step"), cancellationToken);
+        }
+    }
+
+    /// <summary>
+    /// The gated expiry held a partition past its edge this pass (Warning): <paramref name="heldPartitions"/> above 0. STANDING like
+    /// Store TOAST Slack; a pass that holds none resolves it. Null (no expiry pass yet) leaves the standing state alone.
+    /// </summary>
+    internal async Task ApplyPlanContentExpiryHeldAsync(int? heldPartitions, CancellationToken cancellationToken)
+    {
+        if (!_settings.AlertsEnabled || heldPartitions is not int held)
+        {
+            return;
+        }
+
+        var now = _utcNow();
+        if (held > 0)
+        {
+            _activePlanContent[PlanContentExpiryKey] = true;
+            if (!LastFiredStamp.TryGet(_lastPlanContentExpiryAlert, PlanContentExpiryKey, now, out var last) || now - last >= PlanContentRefire)
+            {
+                _lastPlanContentExpiryAlert[PlanContentExpiryKey] = now;
+                var delivery = await FireAsync(
+                    StoreKey(PlanContentExpiryKey), _storeLabel, PlanContentExpiryHeldMetric,
+                    $"{held.ToString(CultureInfo.InvariantCulture)} partition(s) held past their edge",
+                    "0 held",
+                    detail: $"The plan content expiry kept {held.ToString(CultureInfo.InvariantCulture)} day partition(s) past their expiry edge " +
+                        "because the stamp GC of the retention pass did not finish (it stopped on its time budget or failed). A partition is " +
+                        "copied forward and dropped only after that GC has finished, so a plan whose stamp the GC deletes next is not copied for " +
+                        "nothing. The cost is disk: each held day stays on disk. A partition two days behind its edge is expired anyway, so " +
+                        "no day is held for more than two daily passes, and that count is read from the store, so a service restart does " +
+                        "not reset it. Read the retention pass lines starting 'Retention purge' for what stopped the GC. The alert " +
+                        "re-states itself once a day and clears when a pass holds no partition.",
+                    severity: null,
+                    shortMessage: $"plan content expiry held {held.ToString(CultureInfo.InvariantCulture)} partition(s): the stamp GC did not finish",
+                    numericCurrentValue: held,
+                    numericThresholdValue: 0,
+                    cancellationToken);
+                AfterSelfFire(PlanContentExpiryHeldMetric, _lastPlanContentExpiryAlert, PlanContentExpiryKey, now, PlanContentRefire, delivery);
+            }
+        }
+        else if (_activePlanContent.TryRemove(PlanContentExpiryKey, out var was) && was)
+        {
+            await RecordResolutionAsync(new AlertResolution(
+                StoreKey(PlanContentExpiryKey), _storeLabel, PlanContentExpiryHeldMetric,
+                PlanContentExpiryHeldClearedMetric,
+                $"{_storeLabel}: the plan content expiry held no partition this pass"), cancellationToken);
+        }
+    }
+
+    /// <summary>
+    /// The daily sweep deleted dangling stamps (Info): <paramref name="deletedStamps"/> above 0. A sweep that finds none resolves it.
+    /// Null (no sweep ran since the last read) leaves the standing state alone.
+    /// </summary>
+    internal async Task ApplyPlanContentDanglingStampsAsync(int? deletedStamps, CancellationToken cancellationToken)
+    {
+        if (!_settings.AlertsEnabled || deletedStamps is not int deleted)
+        {
+            return;
+        }
+
+        var now = _utcNow();
+        if (deleted > 0)
+        {
+            _activePlanContent[PlanContentDanglingKey] = true;
+            if (!LastFiredStamp.TryGet(_lastPlanContentDanglingAlert, PlanContentDanglingKey, now, out var last) || now - last >= PlanContentRefire)
+            {
+                _lastPlanContentDanglingAlert[PlanContentDanglingKey] = now;
+                var delivery = await FireAsync(
+                    StoreKey(PlanContentDanglingKey), _storeLabel, PlanContentDanglingStampsMetric,
+                    $"{deleted.ToString(CultureInfo.InvariantCulture)} stamp(s) deleted",
+                    "0 stamps",
+                    detail: $"The daily plan content sweep deleted {deleted.ToString(CultureInfo.InvariantCulture)} stamp(s) that routed to a day with no " +
+                        "partition and had no content row in collect.plan_content. Expiry never leaves such a stamp, so the cause is a store " +
+                        "restored from a partial backup or a partition dropped by hand. The next sighting of each plan writes its content " +
+                        "again, so nothing needs doing.",
+                    severity: null,
+                    shortMessage: $"plan content sweep deleted {deleted.ToString(CultureInfo.InvariantCulture)} dangling stamp(s)",
+                    numericCurrentValue: deleted,
+                    numericThresholdValue: 0,
+                    cancellationToken);
+                AfterSelfFire(PlanContentDanglingStampsMetric, _lastPlanContentDanglingAlert, PlanContentDanglingKey, now, PlanContentRefire, delivery);
+            }
+        }
+        else if (_activePlanContent.TryRemove(PlanContentDanglingKey, out var was) && was)
+        {
+            await RecordResolutionAsync(new AlertResolution(
+                StoreKey(PlanContentDanglingKey), _storeLabel, PlanContentDanglingStampsMetric,
+                PlanContentDanglingStampsClearedMetric,
+                $"{_storeLabel}: the plan content sweep found no dangling stamp"), cancellationToken);
+        }
+    }
+
+    /// <summary>
     /// The isolating entry point for the #3783 Store Checkpointer Pressure check — rides the same hourly
     /// store self-metrics tick as <see cref="EvaluateToastSlackAsync"/>, right after the sweep wrote the newest
     /// checkpointer row, and differences it against the one before through the SAME reader
@@ -9136,9 +10024,15 @@ WHERE c.is_enabled";
     ///
     /// <para>The hour's longest single checkpoint sync (#4823) is on the reading: the worker's once-a-minute sampler
     /// finds it, the sweep stores it on the hour's checkpointer row (#4834), and the reader returns it with the
-    /// interval, so this check and <c>get_store_metrics</c> judge one stored value.</para>
+    /// interval, so this check and <c>get_store_metrics</c> state one stored value.</para>
+    ///
+    /// <para><paramref name="harm"/> (#9549) is the tick's judgment of the same window from process memory: the syncs
+    /// the minute samples saw and the store operations that suffered inside one. The worker judges it once and keeps
+    /// it where <c>get_store_metrics</c> reads it, so both are handed one verdict. Null judges the requested arm
+    /// alone.</para>
     /// </summary>
-    public async Task EvaluateCheckpointerPressureAsync(NpgsqlDataSource postgres, CancellationToken cancellationToken)
+    public async Task EvaluateCheckpointerPressureAsync(
+        NpgsqlDataSource postgres, CancellationToken cancellationToken, CheckpointHarmVerdict? harm = null)
     {
         if (!_settings.AlertsEnabled)
         {
@@ -9158,25 +10052,22 @@ WHERE c.is_enabled";
             return;
         }
 
-        await ApplyCheckpointerPressureAsync(reading, cancellationToken);
+        await ApplyCheckpointerPressureAsync(reading, cancellationToken, harm);
     }
 
     /// <summary>
     /// Applies the fleet-level Store Checkpointer Pressure condition (#3783) from the store's last measured
-    /// checkpointer interval: the sync (fsync) phase averaged more than <see cref="CheckpointSyncBarMs"/> per
-    /// checkpoint (#4037), OR the interval's longest single sync was over it (#4823), OR at least one checkpoint
-    /// was REQUESTED — started by WAL volume reaching <c>max_wal_size</c>, a base backup, or a <c>CHECKPOINT</c>
-    /// statement rather than by the clock. PostgreSQL's counters do not record
-    /// which, only its <c>log_checkpoints</c> lines do, so the text names all three causes and offers raising
-    /// <c>max_wal_size</c> as the remedy for the first only (#4758). Three unattributed read kills on a
-    /// production store in one day all sat inside checkpoint sync phases of 25.2 s and 14.0 s with nothing
-    /// recording that the checkpointer had been there; this is that record, as an alert. A STANDING condition (the Store Job Over Cadence idiom): fire once on
-    /// breach, re-fire on the shared alert cooldown while each new interval keeps breaching, one "Store
-    /// Checkpointer Pressure Recovered" resolution when an interval reads clean. INFORMATIONAL, fired with no
-    /// severity override: the two levers are configuration — #3802's WAL sizing (<c>max_wal_size</c> /
-    /// <c>checkpoint_completion_target</c>, landed for the managed store as the v12 postgresql.conf block) and
-    /// #3745's refresh slicing (smaller aggregate refreshes write less WAL per tick) — which the maintainer
-    /// weighs against the store's disk, not a page.
+    /// checkpointer interval. It fires on HARM, not on how long a sync took (#9549): at least one store operation
+    /// suffered while a checkpoint sync of at least <see cref="CheckpointSyncBarMs"/> ran, OR at least one checkpoint was REQUESTED — started by WAL volume
+    /// reaching <c>max_wal_size</c>, a base backup, or a <c>CHECKPOINT</c> statement rather than by the clock.
+    /// PostgreSQL's counters do not record which, only its <c>log_checkpoints</c> lines do, so the text names all
+    /// three causes and offers raising <c>max_wal_size</c> as the remedy for the first only (#4758). A STANDING
+    /// condition (the Store Job Over Cadence idiom): fire once on breach, re-fire on the shared alert cooldown while
+    /// each new interval keeps breaching, one "Store Checkpointer Pressure Recovered" resolution when an interval
+    /// reads clean. INFORMATIONAL, fired with no severity override: the levers are configuration — #3802's WAL
+    /// sizing (<c>max_wal_size</c> / <c>checkpoint_completion_target</c>, landed for the managed store as the v12
+    /// postgresql.conf block), #3745's refresh slicing (smaller aggregate refreshes write less WAL per tick) and the
+    /// store host's disk — which the maintainer weighs, not a page.
     ///
     /// <para><b>Only an Observed interval is judged.</b> <see cref="Mcp.DarlingStoreMetricsReader.CheckpointerDeltaStatus.Absent"/>
     /// (no row yet), <c>NoPrevious</c> (one row, nothing to subtract), <c>Reset</c> (the counters went
@@ -9185,20 +10076,33 @@ WHERE c.is_enabled";
     /// agent-status discipline. Gated on the master alerts switch. Internal so it pins directly with a recording
     /// deliverer and a controllable clock.</para>
     ///
-    /// <para><b>The longest single sync is judged beside the average (#4823).</b> The average divides the hour's
-    /// sync time by its checkpoint count, so one long sync among several short ones hides inside it: in the field one
-    /// checkpoint synced for 23.5 s among four in the hour, the average stayed near 5.9 s, and the alert stayed quiet
-    /// while collection stalled on every server. The worker therefore reads the checkpointer's cumulative
-    /// <c>sync_time</c> once a minute; PostgreSQL adds a checkpoint's whole sync time to it when the checkpoint ends,
-    /// so a minute's difference is one checkpoint's sync (or two that ended in the same minute, which can only
-    /// over-report). The largest such difference in the hour is stored on the hour's checkpointer row by the sweep
-    /// (#4834), and the reading carries it as
-    /// <see cref="Mcp.DarlingStoreMetricsReader.CheckpointerReading.LongestSyncMs"/>, the value
-    /// <c>get_store_metrics</c> publishes. The condition breaches when the average arm or the requested arm does,
-    /// OR when that longest sync is over <see cref="CheckpointSyncBarMs"/>, and the text names how long it took and
-    /// in which minute (UTC). The edge state, cooldown and Recovered resolution are unchanged, so an hour reads
-    /// clean only when the longest sync is under the bar as well. A null stored longest sync (no sample yet, a row
-    /// from before the rung, or every read of the window failed) leaves the other two arms to decide alone.</para>
+    /// <para><b>What harm is, and where it comes from (#9549).</b> Four kinds of store operation, each recorded in
+    /// process memory with the time it ran: an alert pass's store read that failed, one that crossed its deadline and
+    /// was retried (both from <see cref="AlertReadFailureCounter.RecentReads"/>), a read the MCP host, the web API or
+    /// a composed panel served that ended at its deadline, and a collector store write that ended in a transport
+    /// fault (both from <see cref="StoreHarmLog"/>). The worker's once-a-minute sampler keeps every sync it saw
+    /// finish, as the two sample times it finished between and its length, and
+    /// <see cref="StoreHarmLog.Judge"/> pairs each operation with a sync it overlapped that ran for at least
+    /// <see cref="CheckpointSyncBarMs"/> (<see cref="StoreHarmLog.CanCarryHarm"/>). The worker hands the result
+    /// here as <paramref name="harm"/>, and <see cref="Mcp.DarlingStoreMetricsReader.CheckpointerReading.WithHarm"/>
+    /// applies it to the reading only when it describes this interval. A sync that nothing suffered inside does not
+    /// breach, however long it took: on a store where PostgreSQL cannot flush early (every <c>*_flush_after</c>
+    /// setting is 0 and has no effect, as on Windows) a checkpoint's whole write lands on its fsync, so a sync past
+    /// <see cref="CheckpointSyncBarMs"/> is normal there.</para>
+    ///
+    /// <para><b>Sync length is the attribution.</b> The average sync per checkpoint (#4037), the hour's longest single
+    /// sync and its minute (#4823, stored on the row by #4834) are in the text of every fire and of the recovery, to
+    /// say why the read or the write suffered. No judgment for the interval (a null <paramref name="harm"/>, or one
+    /// for another hour, which is what a service that started inside the interval has) is no evidence, and leaves
+    /// the requested arm to decide alone.</para>
+    ///
+    /// <para><b>One harm, one alert.</b> A failed or retried alert read and a served read cut off at its deadline
+    /// raise no alert of their own: they are counted on <c>get_collection_health</c> and stored in
+    /// <c>collect.slow_reads</c>. A collector whose store writes keep failing does: Collection Stopped for its server,
+    /// or Collection Falling Behind for the fleet. While either stands, collector store writes are left out of the
+    /// harm this condition counts, so the same failure is not announced twice; the reads still count. An interval whose
+    /// harm was all left out this way, with no requested checkpoint to make it pressure, neither fires nor recovers: it
+    /// was not clean, so the standing state and the hold count stay as found.</para>
     ///
     /// <para><b>An interval that spans a postmaster restart judges neither arm (#3955).</b> PostgreSQL counts the
     /// shutdown checkpoint as requested and keeps the count across the restart, so every service restart that
@@ -9208,11 +10112,11 @@ WHERE c.is_enabled";
     /// long one is not a stall anyone's read sat inside). The reader therefore calls such an interval
     /// <see cref="Mcp.DarlingStoreMetricsReader.CheckpointerDeltaStatus.Restarted"/> and states no delta, and the
     /// gate below treats it like every other non-measurement. The cost is one skipped hourly interval after each
-    /// restart; the next interval is judged normally. The minute samples difference the same counters, so the
-    /// shutdown checkpoint's sync sits inside the stored longest sync too, and the same gate keeps it unjudged.</para>
+    /// restart; the next interval is judged normally.</para>
     /// </summary>
     internal async Task ApplyCheckpointerPressureAsync(
-        Mcp.DarlingStoreMetricsReader.CheckpointerReading reading, CancellationToken cancellationToken)
+        Mcp.DarlingStoreMetricsReader.CheckpointerReading reading, CancellationToken cancellationToken,
+        CheckpointHarmVerdict? harm = null)
     {
         if (reading is null)
         {
@@ -9222,6 +10126,25 @@ WHERE c.is_enabled";
         if (!_settings.AlertsEnabled || reading.Status != Mcp.DarlingStoreMetricsReader.CheckpointerDeltaStatus.Observed)
         {
             return;
+        }
+
+        /* #9549: the harm arm. WithHarm keeps the verdict only when it describes this interval, so a null count below
+           means the running service holds no judgment for it. */
+        reading = reading.WithHarm(harm);
+        IReadOnlyList<CheckpointHarmFinding> suffered = reading.HarmInsideSync is null || harm is null
+            ? Array.Empty<CheckpointHarmFinding>()
+            : harm.Findings;
+        var harmJudged = reading.HarmInsideSync is not null;
+
+        /* One harm, one alert: a collector store write that a standing collection alert already announced is not
+           counted here a second time. */
+        var harmLeftOut = false;
+        if (suffered.Count > 0 && CollectionAlertStanding())
+        {
+            var kept = suffered.Where(finding => finding.Harm.Kind != StoreHarmKind.CollectorWriteStalled).ToList();
+            harmLeftOut = kept.Count < suffered.Count;
+            suffered = kept;
+            reading = reading with { HarmInsideSync = suffered.Count };
         }
 
         var now = _utcNow();
@@ -9237,10 +10160,7 @@ WHERE c.is_enabled";
         CheckpointSyncMax? longestSync = reading.LongestSyncMs is long longestMs && reading.LongestSyncAtUtc is DateTime longestAt
             ? new CheckpointSyncMax(longestAt, longestMs)
             : null;
-        var longestOverBar = longestSync is CheckpointSyncMax overBar && overBar.SyncMs > CheckpointSyncBarMs;
 
-        /* IsPressure already carries the longest-sync arm (Observed only, which the gate above guarantees), so
-           longestOverBar is not repeated here; it only names that arm in the text below. */
         if (reading.IsPressure)
         {
             _activeCheckpointerPressure[CheckpointerKey] = true;
@@ -9258,21 +10178,13 @@ WHERE c.is_enabled";
                 }
 
                 var writeSeconds = (writeMs / 1000.0).ToString("0.0", CultureInfo.InvariantCulture);
-                var averageOverBar = averageSyncMs is double avg && avg > CheckpointSyncBarMs;
                 var averageSecondsText = averageSyncMs is double a ? (a / 1000.0).ToString("0.0", CultureInfo.InvariantCulture) : "unmeasured";
 
-                /* Each arm that breached, in the order average, longest single sync, requested. One arm reads as
-                   itself, two as "a and b", three as "a, b and c" - the first two shapes are the ones the text
-                   had before the longest-sync arm, unchanged. */
-                var armParts = new List<string>(3);
-                if (averageOverBar)
+                /* Each arm that breached, harm first. One arm reads as itself, two as "a and b". */
+                var armParts = new List<string>(2);
+                if (suffered.Count > 0)
                 {
-                    armParts.Add($"average sync {averageSecondsText}s per checkpoint");
-                }
-
-                if (longestOverBar && longestSync is CheckpointSyncMax named)
-                {
-                    armParts.Add($"longest single sync {FormatSyncSeconds(named.SyncMs)}s in the minute ending {FormatSyncMinute(named.SampledUtc)}");
+                    armParts.Add($"{StoreHarmLog.CountText(suffered.Count)} suffered inside a checkpoint sync");
                 }
 
                 if (requested > 0 || armParts.Count == 0)
@@ -9280,28 +10192,42 @@ WHERE c.is_enabled";
                     armParts.Add($"{requested} requested {(requested == 1 ? "checkpoint" : "checkpoints")}");
                 }
 
-                var arms = armParts.Count == 1
-                    ? armParts[0]
-                    : string.Join(", ", armParts.Take(armParts.Count - 1)) + " and " + armParts[^1];
+                var arms = string.Join(" and ", armParts);
 
-                /* The sentence for a sample that exists, breaching or not: what the minute samples saw is part of
-                   the evidence either way. Empty with no sample, which keeps the text of an unsampled hour as it was. */
+                /* The attribution: what the minute samples saw is part of the evidence on every fire. Empty with no
+                   sample, which keeps the text of an unsampled hour to the counters alone. */
                 var longestDetail = longestSync is CheckpointSyncMax seen
                     ? $"The longest single checkpoint sync a once-a-minute sample of the counter saw in that interval was {FormatSyncSeconds(seen.SyncMs)}s, " +
                       $"in the minute ending {FormatSyncMinute(seen.SampledUtc)}. "
                     : "";
 
-                var thresholdText = longestSync is null
-                    ? $"average sync > {barSeconds}s per checkpoint, or any requested checkpoint"
-                    : $"average sync > {barSeconds}s per checkpoint, any single checkpoint sync > {barSeconds}s, or any requested checkpoint";
+                /* What suffered and the sync it sat inside: up to three by name, the rest as a count. */
+                var named = suffered.Take(MaxNamedHarm)
+                    .Select(finding => $"{finding.Harm.Describe()}, inside the {FormatSyncSeconds(finding.Sync.SyncMs)}s sync " +
+                                       $"that finished in the minute ending {FormatSyncMinute(finding.Sync.SampledUtc)}")
+                    .ToList();
+                var harmDetail = suffered.Count == 0
+                    ? harmJudged
+                        ? $"No store read or collector store write suffered while a checkpoint sync of {barSeconds}s or longer ran in this interval. "
+                        : "Whether a store read or a collector store write suffered inside a sync is judged from the running service's " +
+                          "own record, which does not cover this interval. "
+                    : $"{StoreHarmLog.CountText(suffered.Count)} suffered while a checkpoint sync ran: {string.Join("; ", named)}" +
+                      (suffered.Count > named.Count ? $"; and {suffered.Count - named.Count} more" : "") + ". " +
+                      "A sync is an I/O stall every reader and writer on the store shares, which is why this alert names the sync. " +
+                      $"Only a sync of {barSeconds}s or longer, the read deadline of an alert-pass read and of a read the MCP host serves, " +
+                      "is counted: a shorter one cannot cut a read off by itself. " +
+                      "How long a sync takes is a property of the store host's disk and of how much each checkpoint has to write. ";
 
-                /* The value the alert carries is the figure that breached: the average when the average did, the
-                   longest single sync when that did (the larger when both did). */
-                var currentValue = averageSyncMs is double current ? (long)Math.Round(current) : syncMs;
-                if (longestOverBar && longestSync is CheckpointSyncMax peak && (!averageOverBar || peak.SyncMs > currentValue))
-                {
-                    currentValue = peak.SyncMs;
-                }
+                var thresholdText = "any store read or collector store write that failed, was retried, was cut off or stalled inside a " +
+                                    "checkpoint sync, or any requested checkpoint";
+
+                /* The value the alert carries: how many store operations suffered inside a sync, against the one that
+                   breaches. A fire on the requested arm alone carries the interval's average sync per checkpoint
+                   against the read deadline, as attribution. */
+                long currentValue = suffered.Count > 0
+                    ? suffered.Count
+                    : averageSyncMs is double current ? (long)Math.Round(current) : syncMs;
+                long thresholdValue = suffered.Count > 0 ? 1 : CheckpointSyncBarMs;
 
                 var delivery = await FireAsync(
                     StoreKey(CheckpointerKey), _storeLabel, CheckpointerPressureMetric,
@@ -9313,28 +10239,22 @@ WHERE c.is_enabled";
                         $"per checkpoint), and {requested} of those checkpoints were REQUESTED, meaning started by something other than " +
                         "checkpoint_timeout: WAL volume reaching max_wal_size, a base backup, or a CHECKPOINT statement. " +
                         longestDetail +
-                        (averageOverBar
-                            ? $"A per-checkpoint sync average past {barSeconds}s means at least some of this interval's checkpoints ran " +
-                              "an I/O stall every reader on the store shares: on one production store, three read kills in a day that " +
-                              "nothing else explained all sat inside 25.2 s and 14.0 s sync phases, and the MCP host's read deadline is " +
-                              $"the {barSeconds}s this line is drawn at. "
-                            : longestOverBar
-                            ? $"A single checkpoint whose sync phase ran past {barSeconds}s is an I/O stall every reader on the store shares, " +
-                              $"even though this interval's average per checkpoint ({averageSecondsText}s) stayed under the line: an average " +
-                              "spreads one long sync over the interval's short ones, which is why the sync time is also read once a minute. "
-                            : "PostgreSQL's counters do not say which of those started a requested checkpoint; the log_checkpoints " +
+                        harmDetail +
+                        (requested > 0
+                            ? "PostgreSQL's counters do not say which of those started a requested checkpoint; the log_checkpoints " +
                               "lines do. Raising max_wal_size is the remedy only for the first cause: when WAL volume did it, the " +
                               "store wrote more WAL between checkpoints than max_wal_size allows, so the checkpointer ran early and " +
-                              "the next one is closer. Checkpoint pressure compounds. ") +
+                              "the next one is closer. Checkpoint pressure compounds. "
+                            : "") +
                         "The interval series is collect.store_metrics (object_kind = 'checkpointer'; the stored columns are the " +
                         "server's cumulative counters, and get_store_metrics' checkpointer block publishes the per-interval " +
-                        "differences and the same per-checkpoint average). This alert re-fires on the alert cooldown while each " +
-                        "new interval breaches and recovers when one reads clean.",
+                        "differences, the same per-checkpoint average and the same count of operations that suffered inside a sync). " +
+                        "This alert re-fires on the alert cooldown while each new interval breaches and recovers when one reads clean.",
                     /* No override: the per-metric map's declared INFO arm decides (the digest reasoning). */
                     severity: null,
                     shortMessage: $"store checkpointer: {arms} over {checkpointCount} {(checkpointCount == 1 ? "checkpoint" : "checkpoints")} in the last {intervalMinutes} min",
                     numericCurrentValue: currentValue,
-                    numericThresholdValue: CheckpointSyncBarMs,
+                    numericThresholdValue: thresholdValue,
                     cancellationToken,
                     hold: hold);
                 if (hold is null)
@@ -9343,7 +10263,10 @@ WHERE c.is_enabled";
                 }
             }
         }
-        else if (_activeCheckpointerPressure.TryRemove(CheckpointerKey, out var was) && was)
+        /* An interval whose harm was all left out above (collector store writes a standing collection alert announces)
+           is not a clean one: it neither fires nor recovers. The standing flag and the hold count stay as found, and
+           the next interval that reads clean writes the one Recovered row. */
+        else if (!harmLeftOut && _activeCheckpointerPressure.TryRemove(CheckpointerKey, out var was) && was)
         {
             EndSelfHoldEpisode(CheckpointerPressureMetric, CheckpointerKey);
             var recoveredAverageText = averageSyncMs is double recoveredAvg
@@ -9356,9 +10279,19 @@ WHERE c.is_enabled";
                 $"{_storeLabel}: checkpointer {recoveredAverageText} and {requested} requested {(requested == 1 ? "checkpoint" : "checkpoints")} over {checkpointCount} " +
                 $"{(checkpointCount == 1 ? "checkpoint" : "checkpoints")} in the last {intervalMinutes} min" +
                 (longestSync is CheckpointSyncMax recoveredLongest ? $", longest single sync {FormatSyncSeconds(recoveredLongest.SyncMs)}s" : "") +
-                ". Under the line again"), cancellationToken);
+                (harmJudged ? $", and no store operation suffered inside a checkpoint sync of {barSeconds}s or longer" : "") +
+                ". Clean again"), cancellationToken);
         }
     }
+
+    /// <summary>(#9549) How many suffering operations the Store Checkpointer Pressure text names before it counts the rest.</summary>
+    internal const int MaxNamedHarm = 3;
+
+    /// <summary>(#9549) True while a collection alert stands that announces failing collector store writes on its own:
+    /// Collection Stopped for any server, or the fleet's Collection Falling Behind.</summary>
+    private bool CollectionAlertStanding() =>
+        _activeCollectionStopped.Values.Any(standing => standing)
+        || (_activeFleetGate.TryGetValue(FleetGateKey, out var gateActive) && gateActive);
 
     /// <summary>(#4823) Milliseconds as seconds to one decimal, invariant culture: the form every checkpointer figure in
     /// the alert text takes ("23.5s").</summary>
@@ -10024,6 +10957,7 @@ WHERE c.is_enabled";
         _lastAgentAlertGapAlert.TryRemove(key, out _);
         _activeIdentityCapacity.TryRemove(key, out _);
         _lastIdentityCapacityAlert.TryRemove(key, out _);
+        ForgetReportFailures(key);
         _stateRetries.Clear(StateRetryKey(IdentityCapacityMetric, key));
         _stateRetries.Clear(StateRetryKey(CaptureDownMetric, key));
         _stateRetries.Clear(StateRetryKey(AgentDownMetric, key));
@@ -10153,7 +11087,7 @@ WHERE c.is_enabled";
     private static async Task<(DateTime? LastSuccessUtc, int RecentRunCount, int RecentSuccessCount)> ReadCollectionSignalsCoreAsync(
         NpgsqlDataSource postgres, int serverId, int recentWindow, CancellationToken cancellationToken)
     {
-        await using var connection = await postgres.OpenConnectionAsync(cancellationToken);
+        await using var connection = await postgres.OpenConnectionAsync(StoreSessionNames.SelfAlert, cancellationToken);
         using var command = new NpgsqlCommand($@"
 SELECT
     (SELECT MAX(collection_time)
@@ -10264,7 +11198,7 @@ ORDER BY x.collector_name";
     {
         var missing = new List<string>();
 
-        await using var connection = await postgres.OpenConnectionAsync(cancellationToken);
+        await using var connection = await postgres.OpenConnectionAsync(StoreSessionNames.SelfAlert, cancellationToken);
         using var command = new NpgsqlCommand(MissingCaptureSessionsSql, connection) { CommandTimeout = DarlingAlertReadAdapter.AlertPassCommandTimeoutSeconds };
         command.Parameters.AddWithValue(serverId);
 
@@ -10306,7 +11240,7 @@ ORDER BY x.collector_name";
     private static async Task<bool> HasAgentEverBeenSeenRunningCoreAsync(
         NpgsqlDataSource postgres, int serverId, CancellationToken cancellationToken)
     {
-        await using var connection = await postgres.OpenConnectionAsync(cancellationToken);
+        await using var connection = await postgres.OpenConnectionAsync(StoreSessionNames.SelfAlert, cancellationToken);
         using var command = new NpgsqlCommand(@"
 SELECT EXISTS
 (
@@ -10336,7 +11270,7 @@ SELECT EXISTS
     private static async Task<(DateTime? CollectionTimeUtc, bool? AgentRunning)> ReadLatestAgentStatusCoreAsync(
         NpgsqlDataSource postgres, int serverId, NewestRowFloor floor, CancellationToken cancellationToken)
     {
-        await using var connection = await postgres.OpenConnectionAsync(cancellationToken);
+        await using var connection = await postgres.OpenConnectionAsync(StoreSessionNames.SelfAlert, cancellationToken);
         (DateTime? CollectionTimeUtc, bool? AgentRunning) result = (null, null);
         /* #7017: the shared newest-row floor loop (#6968). collection_time is NOT NULL, so a found row has one. */
         await floor.ReadAsync(serverId, async since =>
@@ -10434,7 +11368,7 @@ LIMIT 1";
         var replicas = new List<AgReplicaReading>();
         DateTime? newest = null;
 
-        await using var connection = await postgres.OpenConnectionAsync(cancellationToken);
+        await using var connection = await postgres.OpenConnectionAsync(StoreSessionNames.SelfAlert, cancellationToken);
         /* #7017: the shared newest-row floor loop (#6968). The floor is the snapshot's time, so a bounded read that finds no row
            means the snapshot is gone and the loop reads again without a bound. A server with no Availability Group has no rows
            either way and gets the loop's empty-read floor. */
@@ -10511,7 +11445,7 @@ ORDER BY ag_name, replica_server_name";
         var databases = new List<AgDatabaseReading>();
         DateTime? newest = null;
 
-        await using var connection = await postgres.OpenConnectionAsync(cancellationToken);
+        await using var connection = await postgres.OpenConnectionAsync(StoreSessionNames.SelfAlert, cancellationToken);
         /* #7017: the shared newest-row floor loop (#6968), as in the replica read above. */
         await floor.ReadAsync(serverId, async since =>
         {
@@ -10702,10 +11636,19 @@ ORDER BY ag_name, database_name, replica_server_name";
         }
         else
         {
-            _logger?.LogWarning(
-                "{Line}",
-                AlertFiringLog.Fired(
-                    serverName, metricName, severity?.ToString() ?? "Warning", shortMessage, isMuted, hold is not null));
+            /* #10047: a recovery fired as an alert of its own ("Server Restored", fired with no severity) is a clear,
+               not a fault. It is logged at Information in the RESOLVED shape, so it neither reads as TRIGGERED nor
+               counts in the Windows event log and the start's warning count. Delivery below is unchanged. */
+            var entry = AlertFiringLine.For(
+                serverName, metricName, severity?.ToString() ?? "Warning", shortMessage, isMuted, hold is not null);
+            if (entry.IsRecovery)
+            {
+                _logger?.LogInformation("{Line}", entry.Line);
+            }
+            else
+            {
+                _logger?.LogWarning("{Line}", entry.Line);
+            }
         }
 
         return await _deliverer.DeliverAndReportAsync(new AlertOutcome(
@@ -10890,6 +11833,8 @@ ORDER BY ag_name, database_name, replica_server_name";
     internal const string AgentDownMetric = "Agent Not Running";
     internal const string AgentAlertSetupMetric = "Agent Alert Gaps";
     internal const string AgentAlertSetupReadName = "agent-alert-setup self-alert";
+    /// <summary>#1119: the Report Failure read, as the read-failure counter names it.</summary>
+    internal const string ReportFailureReadName = "report-failure self-alert";
     internal const string BackupOverdueMetric = "Backup Overdue";
     internal const string LogBackupOverdueMetric = "Log Backup Overdue";
     internal const string CheckDbOverdueMetric = "CHECKDB Overdue";

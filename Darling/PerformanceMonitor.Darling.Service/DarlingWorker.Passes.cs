@@ -302,6 +302,7 @@ public sealed partial class DarlingWorker
            live list: a reload during the step changes nothing the step is walking, and a server that is still monitored is
            never read as gone. */
         var fleet = SnapshotFleet(servers);
+        _storeVolumeConfig = config;
 
         /* Stage 4 fleet-level self-alert: the store disk-pressure backstop. The daily purge is the ONLY
            other maintenance cadence and it is purely time-based (no disk-free check), so on its own the
@@ -324,6 +325,16 @@ public sealed partial class DarlingWorker
             _nextAutovacuumCheckUtc = DateTime.UtcNow.Add(s_autovacuumCheckInterval);
             await _selfAlerts.EvaluateAutovacuumBehindAsync(
                 _postgres, config.Postgres.Managed && OperatingSystem.IsWindows(), stoppingToken);
+
+            /* #8950: on the same hourly cadence, store tables past their autovacuum start point with no vacuum in 24 hours, or with
+               autovacuum cancelled repeatedly. One catalog read plus one day of one store log class, bounded by the MCP read
+               deadline. Also two true reads in a row, failure-isolated and gated on the master switch inside. */
+            await _selfAlerts.EvaluateVacuumStalledAsync(
+                _postgres, config.Postgres.Managed && OperatingSystem.IsWindows(), stoppingToken);
+
+            /* #9000: the store and each object against their own growth baseline. It runs under _nextAutovacuumCheckUtc. The sizes it reads are written by
+               SweepStoreSelfMetricsAsync on its own cadence, so the two stamps drift and a day can lack a sample near an anchor (the read allows 3 hours). */
+            await _selfAlerts.EvaluateStoreGrowthAsync(_postgres, TryReadStoreFreeBytes(config), stoppingToken);
         }
 
         /* #3304: the custom-alert-rule integrity check. A stored rule silently stops compiling when a
@@ -448,6 +459,10 @@ public sealed partial class DarlingWorker
             _nextStoreSettingsCheckUtc = DateTime.UtcNow.Add(s_storeSettingsCheckInterval);
             await EvaluateStoreSettingsAsync(config, managedConfWriteResult, managedUsedLastGoodConf, managedConfVerification, stoppingToken);
         }
+
+        /* #9432: the upgrade run file beside the install, recorded on the same five-minute store-side pass but on its own stamp, so it runs with
+           the alert engine off too. The upgrade restarts the service before its script ends, so the result and the verified state are read here. */
+        await RunUpgradeRunPassAsync(AppContext.BaseDirectory, stoppingToken);
     }
 
     /// <summary>
@@ -467,6 +482,213 @@ public sealed partial class DarlingWorker
         _composeStampTick = RunTrackedTickAsync("Query Store compose rollup tick", runTick, stoppingToken);
         return true;
     }
+
+    /// <summary>
+    /// The recent module-map refresh timer's launcher (#9960): one tracked background tick at a time, every 15 minutes
+    /// (<see cref="s_moduleMapRecentInterval"/>). When the previous refresh is still running at the next due time this one is skipped with a
+    /// Debug line: the caller has already advanced the due stamp, so a refresh that outlasts 15 minutes has the next one at the following slot.
+    /// </summary>
+    internal bool TryStartModuleMapRecentTick(Func<CancellationToken, Task> runTick, CancellationToken stoppingToken)
+    {
+        if (_moduleMapRecentTick is { IsCompleted: false })
+        {
+            _logger.LogDebug("the previous recent module-map refresh was still running at this tick's due time — skipping this slot");
+            return false;
+        }
+
+        _moduleMapRecentTick = RunTrackedTickAsync("recent module-map refresh tick", runTick, stoppingToken);
+        return true;
+    }
+
+    /// <summary>
+    /// The Query Store corrected daily copy's long-batch step launcher (#10580): one tracked background run at a time, on a task of its own
+    /// outside the hourly store-maintenance tick, so a batch that takes up to <see cref="TimescaleSupport.QueryStoreDailyCopyLongBatchBudget"/>
+    /// holds neither that tick's tenants nor the hourly retention pass's reserved steps. A run still going at the next due time leaves the
+    /// launch to the next one. The task ends on the service's stopping token: the batch rolls back with its transaction, and the shutdown drain
+    /// waits for the task like it does for the other ticks.
+    /// </summary>
+    internal bool TryStartQueryStoreLongBatchStep(Func<CancellationToken, Task> runStep, CancellationToken stoppingToken)
+    {
+        if (_queryStoreLongBatchStep is { IsCompleted: false })
+        {
+            return false;
+        }
+
+        _queryStoreLongBatchStep = RunTrackedTickAsync("Query Store corrected daily copy long-batch step", runStep, stoppingToken);
+        return true;
+    }
+
+    /// <summary>
+    /// The long-batch step's body (#10580): the marker's owed long day, if any, on its own budget
+    /// (<see cref="TimescaleSupport.RunQueryStoreDailyCopyLongBatchAsync"/> holds the copy's lock. A run that fails counts as the day's attempt for that UTC day, so the day does not run again until the next
+    /// one. A run that copies uses no attempt (#10649), so the next heavy slice of the same day runs on the same UTC day).
+    /// A store without TimescaleDB has no copy. The stamp that paces the launches is in memory, so a service restart can run the step again
+    /// on a day it already ran.
+    /// </summary>
+    internal async Task RunQueryStoreLongBatchAsync(CancellationToken stoppingToken)
+    {
+        if (!_timescaleAvailable)
+        {
+            return;
+        }
+
+        await using var connection = await _postgres!.OpenConnectionAsync(StoreSessionNames.QueryStoreLongBatch, stoppingToken);
+        await TimescaleSupport.RunQueryStoreDailyCopyLongBatchAsync(
+            connection, _logger, DateTime.UtcNow, TimescaleSupport.QueryStoreDailyCopyLongBatchBudget, stoppingToken);
+    }
+
+    /// <summary>
+    /// The procedure plan locator's first catch-up launch (#10442): from the sweep loop's first pass, which runs after the collectors start, the
+    /// shape #5578 gave the module map's refresh. It raises the collectors-started signal and launches
+    /// <see cref="ProcedurePlanLocator.CatchUpAfterCollectorsStartAsync"/>, which waits on that signal, so no collector waits on its walk of
+    /// procedure_stats. Once per start: a run that is cut or fails, or a locator write lost later, is launched again by the hourly pass
+    /// (<see cref="TryRelaunchProcedurePlanLocatorCatchUp"/>).
+    /// </summary>
+    internal bool TryStartProcedurePlanLocatorCatchUp(CancellationToken stoppingToken) => StartProcedurePlanLocatorCatchUp(relaunch: false, stoppingToken);
+
+    /// <summary>
+    /// The hourly pass's relaunch of the procedure plan locator's catch-up (#10442): only after the first launch, only while
+    /// <see cref="ProcedurePlanLocator.NeedsCatchUp"/> (the read's and the hourly mark's own predicate) and only when no run is in flight. A run
+    /// cut by its 300 s budget, or one that failed, resumes from the last committed slice with a fresh budget, so a store whose first full walk
+    /// takes more than one budget finishes it an hour at a time instead of waiting for a restart; after a lost locator write, the run heals it.
+    /// </summary>
+    internal bool TryRelaunchProcedurePlanLocatorCatchUp(CancellationToken stoppingToken) => StartProcedurePlanLocatorCatchUp(relaunch: true, stoppingToken);
+
+    /// <summary>
+    /// One launcher for both: one run at a time, never after the shutdown drain has taken the task, and never on a stopping token. The check
+    /// and the launch are one step under the gate, so two callers can never start two runs. A stop cancels the run through the tracked task's
+    /// token, and the shutdown drain waits for it.
+    /// </summary>
+    private bool StartProcedurePlanLocatorCatchUp(bool relaunch, CancellationToken stoppingToken)
+    {
+        if (_postgres is not { } postgres)
+        {
+            return false;
+        }
+
+        lock (_procedurePlanLocatorGate)
+        {
+            var previous = _procedurePlanLocatorCatchUp;
+            if (_procedurePlanLocatorDrained || stoppingToken.IsCancellationRequested || previous is { IsCompleted: false })
+            {
+                return false;
+            }
+
+            if (relaunch ? previous is null || !ProcedurePlanLocator.NeedsCatchUp : previous is not null)
+            {
+                return false;
+            }
+
+            _collectorsStarted.TrySetResult();
+            _procedurePlanLocatorCatchUp = RunTrackedTickAsync(
+                "procedure plan locator catch-up",
+                token => ProcedurePlanLocator.CatchUpAfterCollectorsStartAsync(
+                    _collectorsStarted.Task,
+                    async open => await postgres.OpenConnectionAsync(StoreSessionNames.ProcedurePlanLocator, open),
+                    _logger,
+                    clock: null,
+                    token),
+                stoppingToken);
+            return true;
+        }
+    }
+
+    /// <summary>
+    /// The shutdown drain's half of the gate: adds the run in flight, if any, to <paramref name="inFlight"/>, and after this no launch starts,
+    /// so every run there is sits in the list the drain awaits.
+    /// </summary>
+    internal void CloseProcedurePlanLocatorCatchUpInto(List<Task> inFlight)
+    {
+        ArgumentNullException.ThrowIfNull(inFlight);
+        lock (_procedurePlanLocatorGate)
+        {
+            _procedurePlanLocatorDrained = true;
+            if (_procedurePlanLocatorCatchUp is { IsCompleted: false } running)
+            {
+                inFlight.Add(running);
+            }
+        }
+    }
+
+    /// <summary>
+    /// The catch-up launcher of the <c>query_stats</c> hourly builders (#9993): one tracked background run at a time, started by the launch loop
+    /// once the hourly store-maintenance tick has ended with one of the two builders still behind. It never starts while that tick runs, so the
+    /// tick's own tenants never wait on it, and it is its own task, so the store self-metrics tick does not wait on it either. The run starts no
+    /// tick later than <see cref="QueryStatsCatchUpReserve"/> before <paramref name="nextHourlyDueUtc"/>, the hourly tick's next due time.
+    /// </summary>
+    internal bool TryStartQueryStatsCatchUp(DateTime nextHourlyDueUtc, Func<DateTime, CancellationToken, Task> runCatchUp, CancellationToken stoppingToken)
+    {
+        if (!_queryStatsCatchUp.Wanted || _storeMaintenanceTick is not { IsCompleted: true } || _queryStatsCatchUpTick is { IsCompleted: false })
+        {
+            return false;
+        }
+
+        var deadlineUtc = nextHourlyDueUtc - QueryStatsCatchUpReserve;
+        _queryStatsCatchUpTick = RunTrackedTickAsync("query_stats hourly builders catch-up", token => runCatchUp(deadlineUtc, token), stoppingToken);
+        return true;
+    }
+
+    /// <summary>
+    /// The catch-up run's body (#9993): the two builders' further ticks through <see cref="HourlyBuilderCatchUp.RunCatchUpAsync"/>, each writing its
+    /// step row as the hourly tick's own does. Ticks that run one after another are a longer burst of writes than the hourly tick's one, so
+    /// every hour a catch-up tick builds, and every slice its prune removes (the host rollup's and the heatmap's), goes to one retention WAL pacer
+    /// for the whole run. The pacer is built on first use and shared, so its bucket carries from one tick to the next, from one builder to the
+    /// other, and from a builder's prune to its builds.
+    /// </summary>
+    private async Task RunQueryStatsCatchUpAsync(DateTime deadlineUtc, CancellationToken stoppingToken)
+    {
+        Task<IBatchWalPacer?>? pacer = null;
+        Func<CancellationToken, Task<IBatchWalPacer?>> pacerFactory = token => pacer ??= NewRetentionWalPacerAsync(token);
+        await _queryStatsCatchUp.RunCatchUpAsync(
+            [HostHourlyBuilder(pacerFactory), HeatmapHourlyBuilder(pacerFactory)],
+            WriteStoreMaintenanceStepAsync, () => DateTime.UtcNow, deadlineUtc, _logger, stoppingToken);
+    }
+
+    private async Task<IBatchWalPacer?> NewRetentionWalPacerAsync(CancellationToken cancellationToken) =>
+        new AttentionLegacyCopyPacer(await RetentionWalPacer.CreateAsync(_postgres!, _logger, cancellationToken));
+
+    private Task WriteStoreMaintenanceStepAsync(string step, Func<Task<StorePassSteps.StepCounts>> body) =>
+        PassSteps.StepAsync(StorePassSteps.StoreMaintenancePass, step, body);
+
+    /// <summary>
+    /// #9164: one tick of the hourly host rollup of <c>query_stats</c>, as the hourly tick and the catch-up run it. It takes the retention
+    /// query_stats' raw rows are purged on, resolved the way the purge resolves it, and takes the gated raw horizon instead on a store where raw
+    /// is a raw hypertable (#9684). Its prune runs in slices under the retention purge's WAL pacer. With <paramref name="buildPacerFactory"/>
+    /// (a catch-up tick) the prune and the builds share that pacer.
+    /// </summary>
+    private HourlyBuilderCatchUp.Builder HostHourlyBuilder(Func<CancellationToken, Task<IBatchWalPacer?>>? buildPacerFactory) =>
+        new("query_stats_host_hourly", async token =>
+        {
+            var tick = await QueryStatsHostHourly.RunTickAsync(
+                _postgres!,
+                DateTime.UtcNow,
+                DarlingRetention.EffectivePurgeRetentionDays("query_stats", StoreConfigProvider.ResolveFleetRetentionDays("query_stats", _scheduleOverrides)),
+                _logger,
+                token,
+                buildPacerFactory ?? new Func<CancellationToken, Task<IBatchWalPacer?>>(NewRetentionWalPacerAsync),
+                buildPacerFactory);
+            return new HourlyBuilderCatchUp.TickOutcome(
+                HostHourlyStepCounts(tick),
+                HourlyBuilderCatchUp.LeftWorkBehind(tick.HoursBuilt, tick.Failed, tick.Deferred, QueryStatsHostHourly.MaxHoursPerTick));
+        });
+
+    /// <summary>#9993: one tick of the Query Heatmap's hourly cells, built from the same raw rows and held to the same horizon and caps as the
+    /// host rollup, as the hourly tick and the catch-up run it. With <paramref name="buildPacerFactory"/> (a catch-up tick) the prune's slices
+    /// and the builds share that pacer; the hourly tick passes null and prunes and builds unpaced.</summary>
+    private HourlyBuilderCatchUp.Builder HeatmapHourlyBuilder(Func<CancellationToken, Task<IBatchWalPacer?>>? buildPacerFactory) =>
+        new("query_heatmap_hourly", async token =>
+        {
+            var tick = await QueryHeatmapHourly.RunTickAsync(
+                _postgres!,
+                DateTime.UtcNow,
+                DarlingRetention.EffectivePurgeRetentionDays("query_stats", StoreConfigProvider.ResolveFleetRetentionDays("query_stats", _scheduleOverrides)),
+                _logger,
+                token,
+                buildPacerFactory);
+            return new HourlyBuilderCatchUp.TickOutcome(
+                new StorePassSteps.StepCounts(Built: tick.HoursBuilt, Removed: tick.RowsRemoved, Failed: tick.Failed, Detail: DeferredText(tick.Deferred)),
+                HourlyBuilderCatchUp.LeftWorkBehind(tick.HoursBuilt, tick.Failed, tick.Deferred, QueryStatsHostHourly.MaxHoursPerTick));
+        });
 
     /// <summary>
     /// The hourly store self-metrics tick's launcher (#4970). The sweep and the self-alert evaluators that judge
@@ -517,6 +739,13 @@ public sealed partial class DarlingWorker
     {
             await SweepStoreSelfMetricsAsync(checkpointWindow, stoppingToken);
 
+            /* #9549: which store operations suffered inside a checkpoint sync of at least the read deadline in the window the launch
+               just took. Judged
+               once, after the sweep stored the hour's checkpointer row (so a read that began inside the window's last
+               sync has had its deadline to land), with or without the alert engine, and kept where get_store_metrics
+               reads it: the Store Checkpointer Pressure check below and that tool are handed one verdict. */
+            var checkpointHarm = StoreHarmLog.Shared.JudgeAndKeep(DateTime.UtcNow, _checkpointSyncSampler.TakenSyncs(), _readFailures);
+
             /* #2674: right after the flush wrote the latest hour, evaluate whether any of our collectors
                regressed in cost on a target — a fleet-level self-alert, failure-isolated like the sweep. */
             if (_selfAlerts is not null)
@@ -537,15 +766,27 @@ public sealed partial class DarlingWorker
                    the alert judges the hour the sweep measured rather than the one before it. Both
                    master-gated inside and failure-isolated inside; the outer catch is the belt.
                    #4834: the checkpointer check reads the hour's longest single sync from the row the
-                   sweep just wrote, the same value get_store_metrics publishes. */
+                   sweep just wrote, the same value get_store_metrics publishes. #9549: it fires on the
+                   harm verdict above (or a requested checkpoint), and the sync figures are its attribution. */
                 try
                 {
                     await _selfAlerts.EvaluateToastSlackAsync(_postgres!, stoppingToken);
-                    await _selfAlerts.EvaluateCheckpointerPressureAsync(_postgres!, stoppingToken);
+                    await _selfAlerts.EvaluateCheckpointerPressureAsync(_postgres!, stoppingToken, checkpointHarm);
                 }
                 catch (Exception ex) when (ex is not OperationCanceledException)
                 {
                     _logger.LogDebug(ex, "store TOAST slack / checkpointer pressure self-alert evaluation failed");
+                }
+
+                /* #11516: the plan content partitions' conditions (DEFAULT holds rows, the expiry held a partition, the sweep deleted
+                   dangling stamps). The create-ahead step and the retention pass leave their readings; this tick hands them on. */
+                try
+                {
+                    await _selfAlerts.EvaluatePlanContentLifecycleAsync(stoppingToken);
+                }
+                catch (Exception ex) when (ex is not OperationCanceledException)
+                {
+                    _logger.LogDebug(ex, "plan content lifecycle self-alert evaluation failed");
                 }
 
                 /* #3466 (lane 4): the fleet sweep's DAILY channel rollup — the delivery half the sweep
@@ -624,7 +865,7 @@ public sealed partial class DarlingWorker
     /// body, so a body the memory launch guard held off, or one that never finished, silenced them; a fleet that had
     /// stopped collecting paged nobody for 25 hours. Called by the sweep loop every tick whether or not any body
     /// launches, fire-and-tracked like the per-server bodies and the hourly ticks, never awaited. One pass at a time: a
-    /// pass still running at the next tick makes that tick skip (one Warning per pass, once it has outrun the 30 s cadence), so no server is ever
+    /// pass still running at the next tick makes that tick skip (a Warning once it has outrun the 30 s cadence, at most one an hour, #10164), so no server is ever
     /// evaluated by two threads at once, and the stamps in <see cref="ServerLoopState"/> are written by this pass only.
     /// </summary>
     /// <param name="sweepWidth">The fleet gate's width (<c>max_concurrent_sweeps</c>). The self-alert pass and the engine pass split
@@ -649,22 +890,23 @@ public sealed partial class DarlingWorker
         {
             /* A server's cadence is 30 s (s_alertSweepInterval) and the sweep tick is 15 s, so a pass that runs past
                one tick but ends inside the cadence is on time and logs nothing here. Only a pass that has outrun the
-               cadence warns, once per pass, with how long it has run. */
-            var runningFor = SelfAlertPassClock() - _selfAlertPassStartedUtc;
-            if (!_selfAlertPassOverranWarned && runningFor > s_alertSweepInterval)
+               cadence warns, at most one Warning an hour (#10164), with how long it has run. */
+            var now = SelfAlertPassClock();
+            var runningFor = now - _selfAlertPassStartedUtc;
+            if (runningFor > s_alertSweepInterval
+                && _selfAlertOverruns.RecordOverrun(runningFor, now, out var passes, out var longest))
             {
-                _selfAlertPassOverranWarned = true;
                 _logger.LogWarning(
-                    "the previous per-server self-alert pass has been running for {RunningFor:F0}s, longer than its {Cadence:F0}s cadence, so this tick starts no second one; the running pass is still judging the servers, and the next tick after it ends starts a new pass",
-                    runningFor.TotalSeconds, s_alertSweepInterval.TotalSeconds);
+                    "the previous per-server self-alert pass has been running for {RunningFor:F0}s, longer than its {Cadence:F0}s cadence, so this tick starts no second one; the running pass is still judging the servers, and the next tick after it ends starts a new pass. {Passes} pass(es) overran since the last line of this kind, the longest for {Longest:F0}s; this line is logged at most once an hour (#10164)",
+                    runningFor.TotalSeconds, s_alertSweepInterval.TotalSeconds, passes, longest.TotalSeconds);
             }
 
             return false;
         }
 
-        _selfAlertPassOverranWarned = false;
+        _selfAlertOverruns.PassStarted();
         _selfAlertPassStartedUtc = SelfAlertPassClock();
-        _selfAlertPass = RunTrackedTickAsync("per-server self-alert pass", token => RunSelfAlertPassAsync(targets, sweepWidth, token), stoppingToken);
+        _selfAlertPass = RunTrackedTickAsync("per-server self-alert pass", token => RunSelfAlertPassAsync(targets, _storePoolMaxSize, sweepWidth, token), stoppingToken);
         return true;
     }
 
@@ -674,8 +916,8 @@ public sealed partial class DarlingWorker
     /// the pass's length, and with it Collection Stopped's cadence, grew with every alert read: a store in a slow write
     /// band stretched it from a few seconds to a minute or more. Now the self-alert step ends and frees its slot first;
     /// this pass waits for the step launched in the same tick (or the one still running) and only then starts its reads,
-    /// and a pass still running at the next tick makes that tick skip it, with one Warning per pass once it has outrun
-    /// the 30 s cadence, as the self-alert pass does. The servers' alert stamps do not move on a skip, so the next free
+    /// and a pass still running at the next tick makes that tick skip it, with a Warning (at most one an hour, #10164) once it has outrun
+    /// the 30 s cadence, as the self-alert pass does, timed from when the pass's own work starts, not from the wait on the step. The servers' alert stamps do not move on a skip, so the next free
     /// tick picks up what was due. Not started when no engine, seam or pileup finding is configured.
     /// </summary>
     internal bool TryStartAlertEnginePass(
@@ -691,21 +933,32 @@ public sealed partial class DarlingWorker
 
         if (_alertEnginePass is { IsCompleted: false })
         {
-            var runningFor = SelfAlertPassClock() - _alertEnginePassStartedUtc;
-            if (!_alertEnginePassOverranWarned && runningFor > s_alertSweepInterval)
+            /* #10164: a pass still waiting on the tick's self-alert step has not started its own work, and that wait is the
+               step's time (its own overrun line reports it), so it is not an engine overrun. */
+            var workStartedTicks = Volatile.Read(ref _alertEnginePassWorkStartedTicks);
+            if (workStartedTicks == 0)
             {
-                _alertEnginePassOverranWarned = true;
+                _logger.LogDebug("the previous per-server alert engine pass is still waiting on the self-alert step, so this tick starts no second one");
+                return false;
+            }
+
+            var now = SelfAlertPassClock();
+            var runningFor = now - new DateTime(workStartedTicks, DateTimeKind.Utc);
+            if (runningFor > s_alertSweepInterval
+                && _alertEngineOverruns.RecordOverrun(runningFor, now, out var passes, out var longest))
+            {
                 _logger.LogWarning(
-                    "the previous per-server alert engine pass has been running for {RunningFor:F0}s, longer than its {Cadence:F0}s cadence, so this tick starts no second one; the self-alerts (Collection Stopped and the rest) are not waiting on it, and the next tick after it ends starts a new engine pass",
-                    runningFor.TotalSeconds, s_alertSweepInterval.TotalSeconds);
+                    "the previous per-server alert engine pass has been running for {RunningFor:F0}s, longer than its {Cadence:F0}s cadence, so this tick starts no second one; the self-alerts (Collection Stopped and the rest) are not waiting on it, and the next tick after it ends starts a new engine pass. {Passes} pass(es) overran since the last line of this kind, the longest for {Longest:F0}s; this line is logged at most once an hour (#10164)",
+                    runningFor.TotalSeconds, s_alertSweepInterval.TotalSeconds, passes, longest.TotalSeconds);
             }
 
             return false;
         }
 
-        _alertEnginePassOverranWarned = false;
-        _alertEnginePassStartedUtc = SelfAlertPassClock();
+        _alertEngineOverruns.PassStarted();
+        Volatile.Write(ref _alertEnginePassWorkStartedTicks, 0);
         var selfAlertStep = _selfAlertPass;
+        var poolMaxSize = _storePoolMaxSize;
         _alertEnginePass = RunTrackedTickAsync("per-server alert engine pass", async token =>
         {
             /* RunTrackedTickAsync swallows the step's own failures, so this wait only ends: it never throws. */
@@ -714,7 +967,9 @@ public sealed partial class DarlingWorker
                 await selfAlertStep.WaitAsync(token);
             }
 
-            await RunAlertEnginePassAsync(targets, sweepWidth, engine, config, notifications, token);
+            /* #10164: the overrun clock starts with the pass's own work, after the wait. */
+            Volatile.Write(ref _alertEnginePassWorkStartedTicks, SelfAlertPassClock().Ticks);
+            await RunAlertEnginePassAsync(targets, poolMaxSize, sweepWidth, engine, config, notifications, token);
         }, stoppingToken);
         return true;
     }
@@ -733,12 +988,12 @@ public sealed partial class DarlingWorker
     /// (#3285) read the collected store, so they evaluate for a disconnected server too. One server's throw, or a
     /// cancellation that is not the service shutting down, is logged and does not skip the rest.
     /// </summary>
-    private async Task RunSelfAlertPassAsync(ServerLoopState[] targets, int sweepWidth, CancellationToken stoppingToken)
+    private async Task RunSelfAlertPassAsync(ServerLoopState[] targets, int? poolMaxSize, int sweepWidth, CancellationToken stoppingToken)
     {
         var started = Stopwatch.StartNew();
         var options = new ParallelOptions
         {
-            MaxDegreeOfParallelism = SelfAlertStepWidthFor(sweepWidth),
+            MaxDegreeOfParallelism = SelfAlertStepWidthFor(poolMaxSize, sweepWidth),
             CancellationToken = stoppingToken,
         };
 
@@ -807,13 +1062,13 @@ public sealed partial class DarlingWorker
     /// is logged and does not skip the rest.
     /// </summary>
     private async Task RunAlertEnginePassAsync(
-        ServerLoopState[] targets, int sweepWidth, AlertEngine? engine, DarlingConfig? config,
+        ServerLoopState[] targets, int? poolMaxSize, int sweepWidth, AlertEngine? engine, DarlingConfig? config,
         AnalysisNotificationService? notifications, CancellationToken stoppingToken)
     {
         var started = Stopwatch.StartNew();
         var options = new ParallelOptions
         {
-            MaxDegreeOfParallelism = AlertEnginePassWidthFor(sweepWidth),
+            MaxDegreeOfParallelism = AlertEnginePassWidthFor(poolMaxSize, sweepWidth),
             CancellationToken = stoppingToken,
         };
 
@@ -958,6 +1213,10 @@ public sealed partial class DarlingWorker
         {
             /* Expected on shutdown drain. */
         }
+        catch (Exception ex) when (IsStopping(ex, ct))
+        {
+            /* #9392: a dependency the host disposed while the tick was still using it, once the service is stopping. */
+        }
         catch (Exception ex)
         {
             _logger.LogError(ex, "{Tick} failed", name);
@@ -1040,7 +1299,13 @@ public sealed partial class DarlingWorker
                MinValue), and that is deliberate for the reason #3812 gives about its own: the
                "Store object convergence:" line without the "at startup" prefix is the proof the
                hourly path is wired on THIS store, in the same log window an operator reads after a
-               restart. On a converged store that pass costs catalog reads and two metadata ALTERs.
+               restart (#3817). #9858: that pass leaves out every step the start's own pass ran
+               without throwing (ConvergeStoreObjectsAsync takes the set the start path left),
+               because it re-ran all 21 steps and wrote the tuning and group-index lines a second
+               time in the same start. It still writes the line, saying it ran 0 steps because they
+               all ran at start, so the proof survives without the duplicate work. It still runs a
+               step the start threw on or never reached, so a failure heals within seconds as
+               before. Every pass after the first runs the whole list.
 
                #5094: the FIFTH tenant, same contract — its own method, its own catch-all, one awaited
                statement, LAST. The Query Store daily summary builder runs after the convergence pass
@@ -1048,6 +1313,10 @@ public sealed partial class DarlingWorker
                builder fault or an expired budget cannot skip any tenant above it. */
             await ConvergeStoreObjectsAsync(stoppingToken);
             await BuildQueryStoreTopDailyAsync(stoppingToken);
+
+            /* #11247: the stored per-day unique-query count of the io daily's closed days, its own method and catch-all, after the tenants above. It needs the
+               io daily, so it sits inside the TimescaleDB gate. */
+            await BuildQueryStatsIoDailyCountAsync(stoppingToken);
         }
         else
         {
@@ -1073,41 +1342,121 @@ public sealed partial class DarlingWorker
 
         /* #5495: the eighth tenant, same contract — its own method, its own catch-all, one awaited statement. The hourly
            PostgreSQL I/O rollup needs no TimescaleDB (its tables are plain), so it sits outside the gate and runs on every
-           store shape. It sits BEFORE the module-map refresh and the PLAN_REGRESSION builder, not after them: the pins keep
-           the plan-regression builder, which can run up to a 10-minute tick, as the last await, with the refresh directly
-           before it, so the rollup (budget-bounded to 2 minutes) goes ahead of both and a fault in it skips nothing. */
+           store shape. It sits BEFORE the PLAN_REGRESSION builder, not after it: the pins keep the plan-regression builder,
+           which can run up to a 10-minute tick, as the last await, so the rollup (budget-bounded to 2 minutes) goes ahead of it
+           and a fault in it skips nothing. */
         await BuildPgIoStatsHourlyAsync(stoppingToken);
 
-        /* #4605: the sixth tenant, same contract — its own method, its own catch-all, one awaited statement.
-           It sits AFTER the gate rather than inside it because it needs no TimescaleDB: procedure_stats and
-           module_map are plain tables on every store shape, and the daily refresh already runs on all of them.
-           It comes after the gate and the I/O rollup so a store still being converged, or a summary builder that ran
-           out its budget, is never made to wait behind it, and a fault here skips nothing above. */
-        await RefreshModuleMapRecentAsync(stoppingToken);
+        /* #10435: the ninth tenant, same contract: its own method, its own catch-all, one awaited statement. The Overview baseline writer
+           needs no TimescaleDB, so it sits outside the gate, ahead of the PLAN_REGRESSION builder, and its 60 s budget bounds what it holds. */
+        await WriteOverviewBaselinesAsync(stoppingToken);
+
+        /* #10531: the saved PerfCast projection checks, their own pass (StorePassSteps.PerfCastChecksPass) with their own 60 s deadline, never
+           a step of the retention re-evaluation pass or the store-maintenance pass. Its own method, its own catch-all, one awaited statement,
+           ahead of the PLAN_REGRESSION builder, which stays last. They need no TimescaleDB. */
+        await CheckPerfCastProjectionsAsync(stoppingToken);
+
+        /* #10531: the PerfCast mark rules, after the projection checks and in the same shape: their own pass with their own 60 s deadline, their
+           own method, their own catch-all, one awaited statement, ahead of the PLAN_REGRESSION builder. */
+        await CheckPerfCastMarksAsync(stoppingToken);
+
+        /* #10536: the PerfCast applied-change pass, after the mark rules and in the same shape: its own 60 s deadline, its own method, its own
+           catch-all, one awaited statement, ahead of the PLAN_REGRESSION builder. */
+        await MeasurePerfCastAppliedChangesAsync(stoppingToken);
+
+        /* #9960: the recent module-map refresh (#4605, the sixth tenant) is no longer a tenant of this tick. It runs on its own 15-minute timer
+           (TryStartModuleMapRecentTick): at one run an hour the map's watermark was up to an hour old, and the overlay a composed panel reads
+           from the watermark on was 10 to 70 minutes wide. */
 
         /* #5448: the seventh tenant, same contract — its own method, its own catch-all, one awaited statement, LAST.
            The PLAN_REGRESSION per-day totals builder needs no TimescaleDB either (collect.plan_regression_daily and
-           its built table are plain tables), so it sits outside the gate, directly after the module-map refresh: a builder
+           its built table are plain tables), so it sits outside the gate, directly after the I/O rollup: a builder
            that runs out its budget never makes the cheaper tenants above it wait, and a fault here skips nothing. */
         await BuildPlanRegressionDailyAsync(stoppingToken);
+
+        /* #11499: the index rebuild, after every hourly builder of this tick (the host and heatmap rollups inside the TimescaleDB gate above, the
+           PostgreSQL I/O rollup before the PLAN_REGRESSION builder), so it never rebuilds an index a builder is deleting from and inserting into. It
+           takes the builders' gate, which keeps it from a catch-up run. Its own method, its own catch-all. */
+        await RebuildBloatedStoreIndexesAsync(stoppingToken);
     }
 
     /// <summary>
-    /// The hourly store-maintenance tick's sixth tenant (#4605): the incremental module-map refresh, which keeps
-    /// the <c>collect.module_map</c> watermark within about an hour of procedure_stats so a reader can trust the
+    /// #9411: the recorder the passes write each step's row through (<see cref="StorePassSteps"/>). Made on first use, after the store is open, and
+    /// never fails or slows a step: a write that fails is logged and the pass goes on.
+    /// </summary>
+    private StorePassSteps.Recorder PassSteps => _passSteps ??= new StorePassSteps.Recorder(_postgres!, _logger, shutdown: _stoppingToken);
+
+    private StorePassSteps.Recorder? _passSteps;
+
+    /// <summary>#9411: the host's stopping token, kept so the step recorder can tell a shutdown from a step that ran out its own time slice.</summary>
+    private CancellationToken _stoppingToken;
+
+    /// <summary>#9411: the step row's note for builds a tick left to the next one, or null when it left none.</summary>
+    private static string? DeferredText(int deferred) => deferred > 0 ? $"{deferred} left for the next tick" : null;
+
+    /// <summary>
+    /// #9711: the host hourly rollup tick as step counts. A prune slice that failed is caught inside the tick so the builds still run. It counts as
+    /// one failure here and its text leads the detail, ahead of the deferred note, so the step records as failed while the rollup grows past its horizon.
+    /// </summary>
+    internal static StorePassSteps.StepCounts HostHourlyStepCounts(QueryStatsHostHourly.TickResult tick)
+    {
+        var deferred = DeferredText(tick.Deferred);
+        var detail = tick.PruneFailure is null ? deferred : deferred is null ? tick.PruneFailure : $"{tick.PruneFailure}; {deferred}";
+        return new StorePassSteps.StepCounts(Built: tick.HoursBuilt, Removed: tick.RowsRemoved, Failed: tick.Failed + (tick.PruneFailure is null ? 0 : 1), Detail: detail);
+    }
+
+    /// <summary>
+    /// The Query Store daily summary tick as step counts. Built is the days the tick processed. The detail says how many of them were
+    /// found unchanged and how many summary rows were written out of those computed, so a tick that only checked days reads as such and
+    /// the days' rows are not mistaken for rows written. The deferred note follows it.
+    /// </summary>
+    internal static StorePassSteps.StepCounts QueryStoreTopDailyStepCounts(QueryStoreTopDaily.TickResult tick)
+    {
+        var parts = new List<string>();
+        if (tick.Built > 0)
+        {
+            parts.Add($"{tick.Unchanged} of {tick.Built} day(s) unchanged, {tick.RowsWritten} of {tick.RowsComputed} summary row(s) written");
+        }
+
+        if (DeferredText(tick.Deferred) is { } deferred)
+        {
+            parts.Add(deferred);
+        }
+
+        return new StorePassSteps.StepCounts(
+            Built: tick.Built, Removed: tick.DaysRemoved, Failed: tick.Failed, Detail: parts.Count == 0 ? null : string.Join(", ", parts));
+    }
+
+    /// <summary>
+    /// #10216: the collection log hourly pass as step counts. The step's built count is the rows the pass wrote, and the detail names the rows it
+    /// recomputed beside it: a pass that finds every stored row unchanged recomputes its rows and writes none, so a zero built is not read as a pass
+    /// that did nothing.
+    /// </summary>
+    internal static StorePassSteps.StepCounts CollectionLogHourlyStepCounts(CollectionLogHourly.RollUpResult pass) =>
+        new(Built: pass.Written, Detail: $"recomputed {pass.Recomputed} hour rows, wrote {pass.Written}");
+
+    /// <summary>
+    /// The recent module-map refresh's tick body (#4605, on its own 15-minute timer since #9960): the incremental refresh, which keeps
+    /// the <c>collect.module_map</c> watermark within about 15 minutes of procedure_stats so a reader can trust the
     /// map up to it. Reads only the rows since the last watermark (<see cref="DarlingModuleMap.RefreshRecentAsync"/>),
-    /// failure-isolated inside that method and again here. Its own catch-all: nothing here can fail the tick.
+    /// failure-isolated inside that method and again here. Its own catch-all: nothing here can fail anything else.
+    /// It can overlap the daily repair (<c>RefreshAsync</c>) as it could when it rode the hourly tick, since the two were always separate tracked
+    /// ticks: the statement is safe to run concurrently (ordered upsert, a watermark that only moves forward, unchanged rows left alone).
     /// </summary>
     private async Task RefreshModuleMapRecentAsync(CancellationToken stoppingToken)
     {
         try
         {
-            await using var connection = await _postgres!.OpenConnectionAsync(stoppingToken);
-            await DarlingModuleMap.RefreshRecentAsync(connection, _logger, stoppingToken);
+            await PassSteps.StepAsync(StorePassSteps.ModuleMapRecentPass, "module_map_refresh", async () =>
+            {
+                await using var connection = await _postgres!.OpenConnectionAsync(StoreSessionNames.ModuleMap, stoppingToken);
+                var rows = await DarlingModuleMap.RefreshRecentAsync(connection, _logger, stoppingToken);
+                return new StorePassSteps.StepCounts(Built: rows);
+            });
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
-            _logger.LogWarning("module_map hourly refresh could not run; the next hourly tick retries: {Message}", ex.Message);
+            _logger.LogWarning("module_map recent refresh could not run; the next 15-minute tick retries: {Message}", ex.Message);
         }
     }
 
@@ -1121,13 +1470,186 @@ public sealed partial class DarlingWorker
     {
         try
         {
-            await PgIoStatsHourlyBuilder.RunTickAsync(_postgres!, DateTime.UtcNow, _logger, stoppingToken);
+            await PassSteps.StepAsync(StorePassSteps.StoreMaintenancePass, "pg_io_stats_hourly", async () =>
+            {
+                var tick = await PgIoStatsHourlyBuilder.RunTickAsync(_postgres!, DateTime.UtcNow, _logger, stoppingToken);
+                return new StorePassSteps.StepCounts(Built: tick.Built, Failed: tick.Failed, Detail: DeferredText(tick.Deferred));
+            });
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
             _logger.LogWarning("PostgreSQL I/O hourly rollup could not run; the next hourly tick retries: {Message}", ex.Message);
         }
     }
+
+    /// <summary>
+    /// The hourly store-maintenance tick's ninth tenant (#10435): writes the day's stored Overview baselines for the CPU and I/O lanes, one
+    /// failure-isolated pass bounded by <see cref="OverviewBaselineWriter.TickBudget"/> (see <see cref="OverviewBaselineWriter.RunTickAsync"/>).
+    /// The provider shares the process's baseline tier, so an entry this writes is also the service's cached answer for the day. Its own
+    /// catch-all: nothing here can fail the tick.
+    /// </summary>
+    private async Task WriteOverviewBaselinesAsync(CancellationToken stoppingToken)
+    {
+        try
+        {
+            var provider = _overviewBaselineProvider ??= new PgBaselineProvider(_postgres!, _logger, _baselineCache);
+            await PassSteps.StepAsync(StorePassSteps.StoreMaintenancePass, "overview_baselines", async () =>
+            {
+                var tick = await OverviewBaselineWriter.RunTickAsync(
+                    _postgres!, provider.ComputeEntryToStoreAsync, DateTime.UtcNow, OverviewBaselineWriter.TickBudget, TimeProvider.System, _logger, stoppingToken);
+                return new StorePassSteps.StepCounts(
+                    Built: tick.Written, Failed: tick.Failed,
+                    Detail: tick.Due ? $"{tick.Skipped} already written{(tick.Deferred > 0 ? $", {tick.Deferred} left for the next tick" : "")}" : "not due before 00:15 UTC");
+            });
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            _logger.LogWarning("Overview baselines could not be written; the next hourly tick retries: {Message}", ex.Message);
+        }
+    }
+
+    /// <summary>#10435: the Overview baseline writer's provider, made on the first tick.</summary>
+    private PgBaselineProvider? _overviewBaselineProvider;
+
+    /// <summary>#10531: the saved projection check pass's deadline. It stops there and the next hourly pass resumes.</summary>
+    internal static readonly TimeSpan PerfCastCheckPassBudget = TimeSpan.FromSeconds(60);
+
+    /// <summary>#10531: perfCast.guardrailToleranceCpuPoints, set from darling.json at start.</summary>
+    private double _perfCastToleranceCpuPoints = PerformanceMonitor.Analysis.PerfCast.PerfCastProjectionCheckRules.DefaultToleranceCpuPoints;
+
+    /// <summary>
+    /// #10531: the hourly check of saved PerfCast projections against what happened, its own pass with its own deadline
+    /// (<see cref="PerfCastCheckPassBudget"/>, see <see cref="PerfCastProjectionCheckStore.RunPassAsync"/>). It logs what it checked, missed and
+    /// skipped. Its own catch-all: a failure is logged and never fails the tick or another pass.
+    /// </summary>
+    private async Task CheckPerfCastProjectionsAsync(CancellationToken stoppingToken)
+    {
+        try
+        {
+            await PassSteps.StepAsync(StorePassSteps.PerfCastChecksPass, "perfcast_projection_checks", async () =>
+            {
+                var pass = await PerfCastProjectionCheckStore.RunPassAsync(
+                    _postgres!, DateTime.UtcNow, _perfCastToleranceCpuPoints, PerfCastCheckPassBudget, TimeProvider.System, _logger, stoppingToken);
+                return new StorePassSteps.StepCounts(
+                    Built: pass.Checked, Failed: pass.Failed,
+                    Detail: $"{pass.Missed} missed, {pass.Skipped} skipped, {pass.Outcomes} outcomes{(pass.Deferred > 0 ? $", {pass.Deferred} left for the next pass" : "")}");
+            });
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            _logger.LogWarning("PerfCast projection checks could not run; the next hourly pass retries: {Message}", ex.Message);
+        }
+    }
+
+    /// <summary>
+    /// #10531: the hourly rule pass over PerfCast marks of resolved (<see cref="PerfCastMarkRulePass.RunPassAsync"/>), its own pass with its own
+    /// deadline (<see cref="PerfCastMarkRulePass.Budget"/>), recorded as a step of the PerfCast checks pass. It records a sighting or a check per
+    /// due mark and logs what it did. Its own catch-all: a failure is logged and never fails the tick or another pass.
+    /// </summary>
+    private async Task CheckPerfCastMarksAsync(CancellationToken stoppingToken)
+    {
+        try
+        {
+            await PassSteps.StepAsync(StorePassSteps.PerfCastChecksPass, "perfcast_mark_rules", async () =>
+            {
+                var pass = await PerfCastMarkRulePass.RunPassAsync(
+                    _postgres!, DateTime.UtcNow, PerfCastMarkRulePass.Budget, TimeProvider.System, _logger, stoppingToken);
+                return new StorePassSteps.StepCounts(
+                    Built: pass.Seen + pass.Checked, Failed: pass.Failed,
+                    Detail: $"{pass.Seen} still in the data, {pass.Checked} not raised, {pass.Skipped} not evaluated{(pass.Deferred > 0 ? $", {pass.Deferred} left for the next pass" : "")}");
+            });
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            _logger.LogWarning("PerfCast mark rules could not run; the next hourly pass retries: {Message}", ex.Message);
+        }
+    }
+
+    /// <summary>#10536: the row the last applied-change pass's deadline stopped on (<see cref="PerfCastAppliedChangePassResult.ResumeAfterId"/>),
+    /// 0 when the last pass reached every row. Held in the process: a restart reads every open row in id order again.</summary>
+    private long _perfCastAppliedResumeAfterId;
+
+    /// <summary>
+    /// #10536: the hourly PerfCast applied-change pass (<see cref="PerfCastAppliedChangePass.RunPassAsync"/>), its own pass with its own
+    /// deadline (<see cref="PerfCastAppliedChangePass.Budget"/>), recorded as a step of the PerfCast checks pass. It chooses each recorded
+    /// change's control set once and measures each measuring one. Its own catch-all: a failure is logged and never fails the tick or another pass.
+    /// </summary>
+
+    private async Task MeasurePerfCastAppliedChangesAsync(CancellationToken stoppingToken)
+    {
+        try
+        {
+            await PassSteps.StepAsync(StorePassSteps.PerfCastChecksPass, "perfcast_applied_changes", async () =>
+            {
+                var pass = await PerfCastAppliedChangePass.RunPassAsync(
+                    _postgres!, DateTime.UtcNow, PerfCastAppliedChangePass.Budget, TimeProvider.System, _logger, stoppingToken,
+                    resumeAfterId: _perfCastAppliedResumeAfterId);
+                _perfCastAppliedResumeAfterId = pass.ResumeAfterId;
+                return new StorePassSteps.StepCounts(
+                    Built: pass.Started + pass.Measured + pass.Unmeasured, Failed: pass.Failed,
+                    Detail: $"{pass.Started} started, {pass.Measured} measured, {pass.Unmeasured} unmeasured, {pass.StillMeasuring} still measuring{(pass.StartedElsewhere > 0 ? $", {pass.StartedElsewhere} started by another service" : "")}{(pass.Reopened > 0 ? $", {pass.Reopened} reopened by a later record" : "")}{(pass.Deferred > 0 ? $", {pass.Deferred} left for the next pass" : "")}");
+            });
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            _logger.LogWarning("PerfCast applied changes could not be measured; the next hourly pass retries: {Message}", ex.Message);
+        }
+    }
+
+    /// <summary>
+    /// The hourly store-maintenance tick's tenant for the io daily's stored per-day unique-query count (#11247): the boundary delete, the catch-up and the
+    /// verify sweep of <see cref="QueryStatsIoDailyCount.RunPassAsync"/>. A pass that cannot run (no io daily, an unreadable refresh window, a manual refresh
+    /// holding the lock) records itself as skipped with the reason. Its own catch-all: nothing here can fail the tick.
+    /// </summary>
+    private async Task BuildQueryStatsIoDailyCountAsync(CancellationToken stoppingToken)
+    {
+        try
+        {
+            await PassSteps.StepAsync(StorePassSteps.StoreMaintenancePass, "query_stats_io_daily_count", async () =>
+            {
+                var pass = await QueryStatsIoDailyCount.RunPassAsync(_postgres!, _logger, stoppingToken);
+                return new StorePassSteps.StepCounts(Built: pass.Counted, Removed: pass.Removed, Failed: pass.Failed, Detail: pass.Detail, Skipped: pass.Skipped);
+            });
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            _logger.LogWarning("Query stats io daily counts could not run; the next hourly tick retries: {Message}", ex.Message);
+        }
+    }
+
+    /// <summary>The step's detail when the builders' gate is busy: a catch-up run never rebuilds an index, so the next hourly tick is what retries it.</summary>
+    private const string IndexRebuildBusyDetail = "a catch-up tick was still running, so the next hourly tick retries the index rebuild";
+
+    /// <summary>
+    /// #11499: rebuilds the bloated indexes of the tables the hourly builders clear and fill again (<see cref="StoreIndexRebuild"/>). It runs
+    /// after every hourly builder of the tick, and under the builders' own gate so it never overlaps a catch-up run: a catch-up run that holds the gate
+    /// makes this pass record itself as skipped, and the next hourly tick takes it. A pass holds the gate for up to the listed indexes times
+    /// <see cref="StoreIndexRebuild.RebuildCommandTimeoutSeconds"/>, which also delays a catch-up run. Its own catch-all: nothing here can fail the tick.
+    /// </summary>
+    private async Task RebuildBloatedStoreIndexesAsync(CancellationToken stoppingToken)
+    {
+        try
+        {
+            await PassSteps.StepAsync(StorePassSteps.StoreMaintenancePass, "store_index_rebuild", async () =>
+            {
+                var result = default(StoreIndexRebuild.Result);
+                var ran = await _queryStatsCatchUp.TryRunExclusiveAsync(
+                    async () => result = await StoreIndexRebuild.RunAsync(_postgres!, _logger, StoreIndexRebuild.RebuildThresholdBytes, stoppingToken),
+                    stoppingToken);
+                if (!ran)
+                {
+                    return new StorePassSteps.StepCounts(Skipped: true, Detail: IndexRebuildBusyDetail);
+                }
+
+                return new StorePassSteps.StepCounts(Built: result.Rebuilt, Removed: result.Dropped, Failed: result.Failed);
+            });
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            _logger.LogWarning("Store index rebuild could not run; the next hourly tick retries: {Message}", ex.Message);
+        }
+    }
+
     /// <summary>
     /// The hourly store-maintenance tick's seventh tenant (#5448): builds the per-day per-plan totals PLAN_REGRESSION reads
     /// for closed days, one failure-isolated pass (see <see cref="PlanRegressionDaily.RunTickAsync(NpgsqlDataSource, DateTime, ILogger, CancellationToken)"/>).
@@ -1137,7 +1659,13 @@ public sealed partial class DarlingWorker
     {
         try
         {
-            await PlanRegressionDaily.RunTickAsync(_postgres!, DateTime.UtcNow, _logger, stoppingToken);
+            await PassSteps.StepAsync(StorePassSteps.StoreMaintenancePass, "plan_regression_daily", async () =>
+            {
+                var tick = await PlanRegressionDaily.RunTickAsync(_postgres!, DateTime.UtcNow, _logger, stoppingToken);
+                return new StorePassSteps.StepCounts(
+                    Built: tick.Built + tick.BlocksBuilt, Removed: tick.DaysRemoved + tick.BlocksRemoved,
+                    Failed: tick.Failed + tick.BlocksFailed, Detail: DeferredText(tick.Deferred));
+            });
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
@@ -1157,8 +1685,13 @@ public sealed partial class DarlingWorker
     {
         try
         {
-            await QueryStoreComposeStamp.RunTickAsync(
-                _postgres!, DateTime.UtcNow, DarlingRetention.QueryStoreIntervalWideRetentionDays, _logger, stoppingToken);
+            await PassSteps.StepAsync(StorePassSteps.QueryStoreComposePass, "query_store_compose_stamp", async () =>
+            {
+                var tick = await QueryStoreComposeStamp.RunTickAsync(
+                    _postgres!, DateTime.UtcNow, DarlingRetention.QueryStoreIntervalWideRetentionDays, _logger, stoppingToken);
+                return new StorePassSteps.StepCounts(
+                    Built: tick.Built + tick.DaysBuilt, Removed: tick.HoursRemoved, Failed: tick.Failed + tick.DaysFailed, Detail: DeferredText(tick.Deferred));
+            });
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
@@ -1185,7 +1718,7 @@ public sealed partial class DarlingWorker
         IReadOnlyList<QueryStoreComposeStamp.HourFailure> failures;
         try
         {
-            await using var connection = await _postgres!.OpenConnectionAsync(cancellationToken);
+            await using var connection = await _postgres!.OpenConnectionAsync(StoreSessionNames.ComposeStuckCheck, cancellationToken);
             failures = await QueryStoreComposeStamp.ReadFailuresAsync(connection, cancellationToken);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
@@ -1208,12 +1741,154 @@ public sealed partial class DarlingWorker
     {
         try
         {
-            await QueryStoreTopDaily.RunTickAsync(
-                _postgres!, DateTime.UtcNow, DarlingRetention.QueryStoreIntervalWideRetentionDays, _logger, stoppingToken);
+            await PassSteps.StepAsync(StorePassSteps.StoreMaintenancePass, "query_store_top_daily", async () =>
+            {
+                var tick = await QueryStoreTopDaily.RunTickAsync(
+                    _postgres!, DateTime.UtcNow, DarlingRetention.QueryStoreIntervalWideRetentionDays, _logger, stoppingToken);
+                return QueryStoreTopDailyStepCounts(tick);
+            });
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
             _logger.LogWarning("Query Store top daily summary could not run; the next hourly tick retries: {Message}", ex.Message);
+        }
+
+        /* #8784: the per-day module execution summary is copied from the days the pass above just built, so it runs straight after it, on the
+           same tick. Its own catch, so a failure here leaves the Query Store summary's work standing. */
+        try
+        {
+            await PassSteps.StepAsync(StorePassSteps.StoreMaintenancePass, "object_executions_daily", async () =>
+            {
+                var tick = await ObjectExecutionsDaily.RunTickAsync(_postgres!, DateTime.UtcNow, _logger, stoppingToken);
+                return new StorePassSteps.StepCounts(Built: tick.Copied, Failed: tick.Failed, Detail: DeferredText(tick.Deferred));
+            });
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            _logger.LogWarning("Object executions daily summary could not run; the next hourly tick retries: {Message}", ex.Message);
+        }
+
+        /* #8784 part 2: the per-day summary of the names Query Store statements referenced, built from the same days and applying the
+           retention the pass above just applied, so it runs straight after it. Its own catch, so a failure here leaves the work above standing. */
+        try
+        {
+            await PassSteps.StepAsync(StorePassSteps.StoreMaintenancePass, "object_references_daily", async () =>
+            {
+                var tick = await ObjectReferencesDaily.RunTickAsync(_postgres!, DateTime.UtcNow, _logger, stoppingToken);
+                return new StorePassSteps.StepCounts(Built: tick.Built, Failed: tick.Failed, Detail: DeferredText(tick.Deferred));
+            });
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            _logger.LogWarning("Object references daily summary could not run; the next hourly tick retries: {Message}", ex.Message);
+        }
+
+        /* #9110: the per-day successful job outcomes the Job History read's per-job average and last success read whole days from, built by collection_time against a watermark. It reads
+           job_history, not the Query Store tables, so it has no dependence on the passes above; it sits here to run on the same hourly tick,
+           with its own catch so a failure leaves their work standing. */
+        try
+        {
+            await PassSteps.StepAsync(StorePassSteps.StoreMaintenancePass, "job_outcome_daily", async () =>
+            {
+                var tick = await JobOutcomeDaily.RunTickAsync(_postgres!, null, _logger, stoppingToken);
+                return new StorePassSteps.StepCounts(
+                    Built: tick.Steps, Removed: tick.DaysRemoved, Failed: tick.Failed, Detail: tick.Deferred ? "the rest follows on the next tick" : null);
+            });
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            _logger.LogWarning("Job outcome daily summary could not run; the next hourly tick retries: {Message}", ex.Message);
+        }
+
+        /* #9349: the persisted object usage chain get_object_usage reads: each pair's new index_object_stats snapshots are folded forward in
+           the builder's own transactions. It reads index_object_stats, not the Query Store tables, so it has no dependence on the passes above;
+           bounded by its step cap and MaxTickDuration, with its own catch so a failure leaves their work standing. Never on a request path. */
+        try
+        {
+            var chain = default(ObjectUsageChainTick.TickResult);
+            await PassSteps.StepAsync(StorePassSteps.StoreMaintenancePass, "object_usage_chain", async () =>
+            {
+                chain = await ObjectUsageChainTick.RunTickAsync(_postgres!, _logger, stoppingToken);
+                return new StorePassSteps.StepCounts(
+                    Built: chain.Steps, Failed: chain.Failed, Detail: chain.Deferred ? "the rest follows on the next tick" : null);
+            });
+            if (chain.Steps > 0 || chain.Failed > 0 || chain.Deferred)
+            {
+                _logger.LogInformation(
+                    "Object usage chain: {Steps} snapshot(s) folded over {Pairs} pair(s), {Failed} failed{Deferred}",
+                    chain.Steps, chain.PairsBuilt, chain.Failed, chain.Deferred ? "; the rest follows on the next tick" : string.Empty);
+            }
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            _logger.LogWarning("Object usage chain could not run; the next hourly tick retries: {Message}", ex.Message);
+        }
+
+        /* #9111: the closed-day rollups the Query Store grid and its slicer read whole UTC days from. It reads the interval table the
+           daily summary above reads and writes its own three tables, so it has its own catch and a failure leaves the passes above standing. */
+        await RunQueryStoreClosedDayTickAsync(stoppingToken);
+
+        /* #9164: the hourly host rollup of query_stats the top-queries read ranks whole hours from (HostHourlyBuilder). It reads query_stats and
+           the count ledger, and writes its own two tables, so it has its own catch and a failure leaves the passes above standing. #9993: this
+           is one capped tick, under the gate it shares with the heatmap builder and the catch-up. A tick that leaves work behind is followed by
+           the catch-up run, which the launch loop starts once this hourly tick has ended (TryStartQueryStatsCatchUp). */
+        try
+        {
+            await _queryStatsCatchUp.RunHourlyTickAsync(HostHourlyBuilder(buildPacerFactory: null), WriteStoreMaintenanceStepAsync, stoppingToken);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            _logger.LogWarning("Query stats host hourly rollup could not run; the next hourly tick retries: {Message}", ex.Message);
+        }
+
+        /* #9993: the Query Heatmap's hourly cells, built from the same raw rows and held to the same horizon as the host rollup above
+           (HeatmapHourlyBuilder). It has its own tables and its own catch, so a failure here leaves the host rollup standing and the reverse.
+           One capped tick under the same gate, followed by the same catch-up run when it leaves work behind. */
+        try
+        {
+            await _queryStatsCatchUp.RunHourlyTickAsync(HeatmapHourlyBuilder(buildPacerFactory: null), WriteStoreMaintenanceStepAsync, stoppingToken);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            _logger.LogWarning("Query heatmap hourly could not run; the next hourly tick retries: {Message}", ex.Message);
+        }
+    }
+
+    /// <summary>
+    /// #9690: the step row for one closed-day tick. A prune slice that failed counts as one failure and its text leads the detail, ahead of the deferred
+    /// text: the tick goes on to the builds, but a prune that fails every tick must show as a failed step and not as an ok one.
+    /// </summary>
+    internal static StorePassSteps.StepCounts QueryStoreClosedDayStepCounts(QueryStoreClosedDayRollup.TickResult tick)
+    {
+        var deferred = DeferredText(tick.Deferred + tick.HoursDeferred);
+        var detail = tick.PruneFailure is null ? deferred : deferred is null ? tick.PruneFailure : $"{tick.PruneFailure}. {deferred}";
+        return new StorePassSteps.StepCounts(
+            Built: tick.Built + tick.HoursBuilt + tick.ClutterDaysFolded, Removed: tick.DaysRemoved + tick.HoursRemoved,
+            Failed: tick.Failed + tick.HoursFailed + tick.ClutterDaysFailed + (tick.PruneFailure is null ? 0 : 1), Detail: detail);
+    }
+
+    /// <summary>
+    /// The closed-day rollup pass of the hourly store-maintenance tick (#9111), with its own catch so a failure leaves the passes before it
+    /// standing. The hourly clutter step follows the retention <c>query_store_stats</c>' raw rows are purged on (#9173), taken from
+    /// <see cref="DarlingRetention.QueryStoreStatsPurgeRetentionDays"/> so the clutter step and the purge agree (#9221).
+    /// </summary>
+    internal async Task RunQueryStoreClosedDayTickAsync(CancellationToken stoppingToken)
+    {
+        try
+        {
+            await PassSteps.StepAsync(StorePassSteps.StoreMaintenancePass, "query_store_closed_day", async () =>
+            {
+                var tick = await QueryStoreClosedDayRollup.RunTickAsync(
+                    _postgres!, DateTime.UtcNow, DarlingRetention.QueryStoreIntervalWideRetentionDays,
+                    DarlingRetention.QueryStoreStatsPurgeRetentionDays(_scheduleOverrides),
+                    _logger, stoppingToken,
+                    async token => new AttentionLegacyCopyPacer(await RetentionWalPacer.CreateAsync(_postgres!, _logger, token)));
+                return QueryStoreClosedDayStepCounts(tick);
+            });
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            _logger.LogWarning("Query Store closed-day rollups could not run; the next hourly tick retries: {Message}", ex.Message);
         }
     }
 
@@ -1256,6 +1931,10 @@ public sealed partial class DarlingWorker
         catch (OperationCanceledException)
         {
             /* Expected on shutdown drain. */
+        }
+        catch (Exception ex) when (IsStopping(ex, stoppingToken))
+        {
+            /* #9392: a dependency the host disposed while the purge was still using it, once the service is stopping. */
         }
         catch (Exception ex)
         {
@@ -1313,7 +1992,9 @@ public sealed partial class DarlingWorker
             config.PlanContentRetentionDays,
             paceWal: true,
             collectionPressure: _collectionPressure,
-            queryTextPruneGate: _queryTextPruneGate);
+            queryTextPruneGate: _queryTextPruneGate,
+            livenessAdopt: _livenessAdopt,
+            sightings: _runner?.QueryTagSightings);
 
         /* #5592: a pass the wall budget stopped brings the next scheduled pass forward to within the hour. */
         NotePurgePassEnded(purgeSummary, DateTime.UtcNow);
@@ -1346,7 +2027,7 @@ public sealed partial class DarlingWorker
             DateTime.UtcNow,
             async token =>
             {
-                await using var moduleMapConnection = await postgres.OpenConnectionAsync(token);
+                await using var moduleMapConnection = await postgres.OpenConnectionAsync(StoreSessionNames.ModuleMap, token);
                 var outcome = new ModuleMapRefreshOutcome();
                 await DarlingModuleMap.RefreshAsync(moduleMapConnection, _logger, outcome, token);
                 return !outcome.Failed;
@@ -1365,7 +2046,7 @@ public sealed partial class DarlingWorker
                 var budgetBytes = await ResolveRawChunkIntervalBudgetBytesAsync(postgres, config, stoppingToken);
                 if (budgetBytes is double resolvedBudget)
                 {
-                    await using var reconcileConnection = await postgres.OpenConnectionAsync(stoppingToken);
+                    await using var reconcileConnection = await postgres.OpenConnectionAsync(StoreSessionNames.RetentionPurge, stoppingToken);
                     await RawChunkIntervalReconciler.ReconcileAsync(
                         reconcileConnection, resolvedBudget, DateTime.UtcNow, _logger, stoppingToken);
                 }
@@ -1373,6 +2054,10 @@ public sealed partial class DarlingWorker
             catch (OperationCanceledException)
             {
                 /* Expected on shutdown drain. */
+            }
+            catch (Exception ex) when (IsStopping(ex, stoppingToken))
+            {
+                /* #9392: a dependency the host disposed while the reconcile was still using it, once the service is stopping. */
             }
             catch (Exception ex)
             {
@@ -1409,7 +2094,7 @@ public sealed partial class DarlingWorker
             return RawChunkIntervalPlanner.ManagedBudgetBytes(DarlingManagedPostgres.QuantizeRam(hostFacts.Memory.TotalBytes));
         }
 
-        await using var connection = await postgres.OpenConnectionAsync(cancellationToken);
+        await using var connection = await postgres.OpenConnectionAsync(StoreSessionNames.RetentionPurge, cancellationToken);
         await using var command = new NpgsqlCommand(
             "SELECT pg_size_bytes(current_setting('shared_buffers')), pg_size_bytes(current_setting('effective_cache_size'))",
             connection)
@@ -1477,7 +2162,9 @@ public sealed partial class DarlingWorker
                 config.PlanContentRetentionDays,
                 paceWal: true,
                 runLabel: runLabel,
-                collectionPressure: _collectionPressure);
+                collectionPressure: _collectionPressure,
+                livenessAdopt: _livenessAdopt,
+                sightings: _runner?.QueryTagSightings);
 
             _logger.LogInformation(
                 "{Label} purged {Tables} table(s), {Rows} row(s)/chunk(s)",
@@ -1507,7 +2194,7 @@ public sealed partial class DarlingWorker
             List<RawPurgeNowEntry> rawTables;
             try
             {
-                await using var rawConnection = await postgres.OpenConnectionAsync(stoppingToken);
+                await using var rawConnection = await postgres.OpenConnectionAsync(StoreSessionNames.PurgeNow, stoppingToken);
 
                 /* #4427 H1: read the clock BEFORE the trigger runs, on the SAME connection the trigger and the
                    report both use. RecordRawLastPurgeOutcomeAsync never throws (TimescaleSupport, logs at

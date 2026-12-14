@@ -138,7 +138,11 @@ public sealed class QueryStoreInlineViewTests
                     };
                     window.UpdateLayout();
 
-                    var buttons = ClippedTextProbe.Descendants(grid).OfType<Button>()
+                    /* #10111: the grid realizes only the columns in its viewport, and Query Plan sits past the edge of a 900 px window. */
+                    grid.ScrollIntoView(grid.Items[0], grid.Columns.Single(c => Equals(c.Header, "Query Plan")));
+                    ClippedTextProbe.Settle(window);
+
+                    var buttons =ClippedTextProbe.Descendants(grid).OfType<Button>()
                         .Where(b => b.DataContext is QueryStoreRow && Equals(b.Content, "View")).ToList();
                     Assert.True(buttons.Count == 2, $"the Query Store grid rendered {buttons.Count} View buttons for two rows");
                     var view = buttons.Single(b => ((QueryStoreRow)b.DataContext).PlanId == 7);

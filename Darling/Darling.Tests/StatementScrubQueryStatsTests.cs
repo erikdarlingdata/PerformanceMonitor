@@ -56,6 +56,7 @@ public sealed partial class StatementCollectionCensusTests
         CapturePlanXml = capture,
         DeferPlanXmlFetch = defer,
         PlanIdentityColumns = identity,
+        ScrubSessionFactory = StatementScrubHeldJudge.NewSession,
     };
 
     private static Type QueryStatsColumnType(int ordinal) => ordinal switch
@@ -188,8 +189,8 @@ public sealed partial class StatementCollectionCensusTests
     public async Task QueryStats_QueryPlanXml_DeferredFetchPlanIsFiltered_AndTheDigestIsOfTheFilteredPlan()
     {
         var plan = StatementScrubCanary.CanaryPlan();
-        var first = await FetchOneAsync(plan, new SensitiveStatements.Session());
-        var second = await FetchOneAsync(plan, new SensitiveStatements.Session());
+        var first = await FetchOneAsync(plan, StatementScrubHeldJudge.NewSession());
+        var second = await FetchOneAsync(plan, StatementScrubHeldJudge.NewSession());
 
         StatementFilterCensus.AssertPlanFilteredKeepsTheRest(plan, first!);
         Assert.Equal(first, second);
@@ -206,7 +207,7 @@ public sealed partial class StatementCollectionCensusTests
         Assert.True(spent.Spent);
 
         var whole = await FetchOneAsync(plan, spent);
-        var next = await FetchOneAsync(plan, new SensitiveStatements.Session());
+        var next = await FetchOneAsync(plan, StatementScrubHeldJudge.NewSession());
 
         Assert.Equal(SensitiveStatements.PlaceholderText, whole);
         Assert.NotEqual(SensitiveStatements.PlaceholderText, next);
@@ -333,7 +334,7 @@ public sealed partial class StatementCollectionCensusTests
 
         var rows2 = new List<ProcedureStatsCollector.Row> { row };
         unjudged.Clear();
-        var second = await ProcedureStatsPlanReuse.ApplyOnAsync(1, cache, rows2, true, 2, s_now, FetchThrough(new SensitiveStatements.Session()), CancellationToken.None, unjudged);
+        var second = await ProcedureStatsPlanReuse.ApplyOnAsync(1, cache, rows2, true, 2, s_now, FetchThrough(StatementScrubHeldJudge.NewSession()), CancellationToken.None, unjudged);
         cache.ConfirmPending(second.Pending, s_now);
 
         Assert.Equal(0, second.Hit);
@@ -341,7 +342,7 @@ public sealed partial class StatementCollectionCensusTests
         Assert.Single(second.Pending);
 
         var rows3 = new List<ProcedureStatsCollector.Row> { row };
-        var third = await ProcedureStatsPlanReuse.ApplyOnAsync(1, cache, rows3, true, 3, s_now, FetchThrough(new SensitiveStatements.Session()), CancellationToken.None, unjudged);
+        var third = await ProcedureStatsPlanReuse.ApplyOnAsync(1, cache, rows3, true, 3, s_now, FetchThrough(StatementScrubHeldJudge.NewSession()), CancellationToken.None, unjudged);
         Assert.Equal(1, third.Hit);
         Assert.Equal(ProcedureStatsPlanReuse.DigestOf(rows2[0].QueryPlanXml!), rows3[0].KnownPlanDigest);
     }

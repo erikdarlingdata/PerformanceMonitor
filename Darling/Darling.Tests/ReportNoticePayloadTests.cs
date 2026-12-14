@@ -189,6 +189,45 @@ public sealed class ReportNoticePayloadTests
         }
     }
 
+    private static ReportCorrectionNoticeContent Correction(string? text = "The blocker was a backup job, not the app", string baseUrl = Base) =>
+        new(RequestId, "real", "srv-one", "Blocking", new DateTime(2026, 12, 3, 14, 5, 0, DateTimeKind.Utc), text, baseUrl);
+
+    [Fact]
+    public void ACorrectionNotice_CarriesTheServerTheVerdictTheTimeTheTextAndTheRequestLink_OnBothChannels()
+    {
+        var slack = string.Join("\n", Strings(WebhookAlertService.BuildReportCorrectionSlackPayload(Correction(), DarlingAlertDeliverer.Branding)));
+        var teams = string.Join("\n", Strings(WebhookAlertService.BuildReportCorrectionTeamsPayload(Correction())));
+        foreach (var text in new[] { slack, teams })
+        {
+            Assert.Contains("srv-one", text);
+            Assert.Contains("Blocking", text);
+            Assert.Contains("real", text);
+            Assert.Contains("2026-12-03 14:05 UTC", text);
+            Assert.Contains("The blocker was a backup job, not the app", text);
+            Assert.Contains(RequestLink, text);
+            Assert.DoesNotContain(ChangesLink, text);
+        }
+    }
+
+    [Fact]
+    public void ACorrectionNotice_WithNoText_SaysSo_AndWithNoBaseUrlHasNoLink()
+    {
+        var slack = string.Join("\n", Strings(WebhookAlertService.BuildReportCorrectionSlackPayload(Correction(text: null, baseUrl: ""), DarlingAlertDeliverer.Branding)));
+        var teams = string.Join("\n", Strings(WebhookAlertService.BuildReportCorrectionTeamsPayload(Correction(text: null, baseUrl: ""))));
+        foreach (var text in new[] { slack, teams })
+        {
+            Assert.Contains("A correction was added", text);
+            Assert.DoesNotContain("#/investigations", text);
+        }
+    }
+
+    [Fact]
+    public void ACorrectionNotice_LongText_IsCut_SoTheSlackSectionFits()
+    {
+        var payload = WebhookAlertService.BuildReportCorrectionSlackPayload(Correction(text: new string('x', 4000)), DarlingAlertDeliverer.Branding);
+        Assert.All(Strings(payload), s => Assert.True(s.Length <= 3000, "a Slack text object holds at most 3000 characters"));
+    }
+
     [Theory]
     [InlineData("email")]
     [InlineData("pagerduty")]

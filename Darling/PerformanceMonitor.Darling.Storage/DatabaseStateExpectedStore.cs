@@ -64,16 +64,16 @@ AND   EXISTS (
     AND   (CASE WHEN ds.is_in_standby THEN 'STANDBY' ELSE ds.state_desc END) = 'ONLINE'
 )";
 
-    /// <summary>Every database in the server's latest snapshot with its current effective state and expectation (a
+    /// <summary>Every database in the server's latest snapshot with its current effective state, log reuse wait, and expectation (a
     /// database with none has NULL expected columns).</summary>
     public const string ReadSql = @"
 WITH latest AS (
-    SELECT ds.collection_time, ds.database_name, CASE WHEN ds.is_in_standby THEN 'STANDBY' ELSE ds.state_desc END AS eff
+    SELECT ds.collection_time, ds.database_name, CASE WHEN ds.is_in_standby THEN 'STANDBY' ELSE ds.state_desc END AS eff, ds.log_reuse_wait_desc
     FROM collect.database_states ds
     WHERE ds.server_id = $1
     AND   ds.collection_time = (SELECT MAX(collection_time) FROM collect.database_states WHERE server_id = $1)
 )
-SELECT l.database_name, l.eff, e.expected_state, e.is_user_override, l.collection_time
+SELECT l.database_name, l.eff, e.expected_state, e.is_user_override, l.collection_time, l.log_reuse_wait_desc
 FROM latest l
 LEFT JOIN config.database_state_expected e
   ON  e.server_id = $1
@@ -145,8 +145,8 @@ RETURNING expected_state, is_user_override";
         NpgsqlDataSource dataSource, int serverId, string databaseName, int timeoutSeconds) =>
         Create(dataSource, ClearSql, timeoutSeconds, serverId, databaseName, null);
 
-    /// <summary>One database of the latest snapshot: its current effective state and expectation (null when none).</summary>
-    public sealed record Row(string DatabaseName, string CurrentState, string? ExpectedState, bool IsUserOverride, DateTime CapturedAt);
+    /// <summary>One database of the latest snapshot: its current effective state, expectation (null when none), and log reuse wait (null for rows stored before V333).</summary>
+    public sealed record Row(string DatabaseName, string CurrentState, string? ExpectedState, bool IsUserOverride, DateTime CapturedAt, string? LogReuseWaitDesc = null);
 
     /// <summary>Reads the latest snapshot's databases with their expectations. Writes nothing.</summary>
     public static async Task<List<Row>> ReadAsync(
@@ -162,7 +162,8 @@ RETURNING expected_state, is_user_override";
                 reader.IsDBNull(1) ? "" : reader.GetString(1),
                 reader.IsDBNull(2) ? null : reader.GetString(2),
                 !reader.IsDBNull(3) && reader.GetBoolean(3),
-                reader.GetDateTime(4)));
+                reader.GetDateTime(4),
+                reader.IsDBNull(5) ? null : reader.GetString(5)));
         }
 
         return rows;

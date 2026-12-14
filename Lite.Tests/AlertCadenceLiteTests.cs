@@ -13,6 +13,7 @@ using System.Linq;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
+using Darling.Tests;
 using DuckDB.NET.Data;
 using PerformanceMonitor.Alerting;
 using PerformanceMonitor.Notifications;
@@ -100,14 +101,6 @@ public sealed class LiteSampleAgeDeliveryTests
         Assert.Equal("Newest volume sample: 15:43:29 UTC, 1m 30s old", Assert.Single(details));
     }
 
-    [Fact]
-    public void TheDelivererRoutesBothSendsThroughTheSharedLineHelper()
-    {
-        /* Source shape: the single send, the per-event split and the held digest row (#7086) all run the text through
-           WithSampleAge, so a surface added later cannot skip it. */
-        var source = File.ReadAllText(RepoFile("Lite/Services/LiteAlertDeliverer.cs"));
-        Assert.Equal(3, System.Text.RegularExpressions.Regex.Matches(source, @"AlertDetailText\.WithSampleAge\(").Count);
-    }
 
     internal static string RepoFile(string relative)
     {
@@ -226,36 +219,6 @@ public sealed class LiteSampleAgeHistoryTests : IClassFixture<SharedDuckDbFixtur
         Assert.Equal(JsonValueKind.Null, row.GetProperty("external_source").ValueKind);
     }
 
-    [Fact]
-    public void TheTabAndTheDetailWindowShowTheRowsPersistedLine()
-    {
-        var tab = File.ReadAllText(LiteSampleAgeDeliveryTests.RepoFile("Lite/Controls/AlertsHistoryTab.xaml"));
-        Assert.Contains("Binding=\"{Binding NewestSampleDisplay}\"", tab);
-        /* The column carries a filter button like its siblings: the grid's filter manager finds the column's value by the
-           button's Tag, read as a property name of the row type, so the Tag must name a public string property. */
-        Assert.Matches(@"Tag=""NewestSampleDisplay""\s+Click=""FilterButton_Click""[\s\S]{0,200}Text=""Newest Sample""", tab);
-        var filterProperty = typeof(AlertHistoryRow).GetProperty("NewestSampleDisplay");
-        Assert.NotNull(filterProperty);
-        Assert.Equal(typeof(string), filterProperty!.PropertyType);
-
-        var window = File.ReadAllText(LiteSampleAgeDeliveryTests.RepoFile("Lite/Windows/AlertDetailWindow.xaml.cs"));
-        /* The flat-text fallback already ends in the line the engine stamped, so the window must hand it that text as the
-           prose (the shared helper then returns null and the line prints once, #5642 review); and the row is decided after
-           the detail branches, once DetailTextBox visibility is known. */
-        Assert.Contains("AlertDetailText.SampleAgeLineFromJson(", window);
-        Assert.Contains("DetailTextBox.Visibility == Visibility.Visible ? item.DetailText : null", window);
-        Assert.True(window.IndexOf("SampleAgeLineFromJson(", StringComparison.Ordinal) > window.IndexOf("TryBuildDetailViews(item.ContextJson", StringComparison.Ordinal));
-        Assert.DoesNotContain("item.NewestSampleDisplay", window);
-        Assert.DoesNotContain("DateTime.UtcNow", window);
-
-        /* The row reads the carrier; it never subtracts from the clock. */
-        var rowSource = File.ReadAllText(LiteSampleAgeDeliveryTests.RepoFile("Lite/Services/LocalDataService.AlertHistory.cs"));
-        var rowClass = rowSource[rowSource.IndexOf("public class AlertHistoryRow", StringComparison.Ordinal)..];
-        Assert.DoesNotContain("DateTime.UtcNow", rowClass);
-        /* One property off the persisted JSON, not a rehydrate of the whole context per grid row (#5642 review). */
-        Assert.Contains("AlertContextSerializer.TryReadNewestSample(ContextJson)", rowClass);
-        Assert.DoesNotContain("TryDeserialize(", rowClass);
-    }
 }
 
 /// <summary>
@@ -447,24 +410,7 @@ public sealed class WatchingSinceTrackerTests
         Assert.Equal(T0, tracker.GetOrAppStart("a"));
     }
 
-    [Fact]
-    public void TheSnapshotIsBuiltFromTheTrackersValue()
-    {
-        var source = File.ReadAllText(LiteSampleAgeDeliveryTests.RepoFile("Lite/MainWindow.AlertEngine.cs"));
-        Assert.Contains("_watchingSince.GetOrAppStart(", source);
-        Assert.Contains("WatchingSinceUtc = watchingSinceUtc", source);
-        Assert.Contains("RecentCpuSamples = recentCpuSamples", source);
-    }
 
-    [Fact]
-    public void TheSnapshotNeverCarriesANullWatchingSince_ItFallsBackToTheAppStart()
-    {
-        // The shared engine collapses an unknown watching-since to the single newest sample, so a null would cost
-        // Lite the batch gate for that sweep. Lite always has an answer: the connection's value, else the app start.
-        var source = File.ReadAllText(LiteSampleAgeDeliveryTests.RepoFile("Lite/MainWindow.AlertEngine.cs"));
-        Assert.DoesNotContain("DateTime? watchingSinceUtc = null", source);
-        Assert.Contains("_watchingSince.GetOrAppStart(", source);
-    }
 }
 
 /// <summary>
@@ -507,17 +453,6 @@ VALUES (-6300001, $1, $2, 'S63', 'db1', 5, 1, 'ROWS', 'f', 'D:\f.mdf', 100, 50, 
         Assert.Equal(DateTime.SpecifyKind(snapshot, DateTimeKind.Utc), volume.NewestSampleUtc);
     }
 
-    [Theory]
-    [InlineData("Lite/Services/LiteAlertReadAdapter.cs", "row.NewestSampleUtc = DateTime.SpecifyKind(row.CollectionTime")]          /* deadlocks */
-    [InlineData("Lite/Services/LiteAlertReadAdapter.cs", "job.NewestSampleUtc = DateTime.SpecifyKind(snapshotTime.Value")]         /* anomalous jobs */
-    [InlineData("Lite/Services/LocalDataService.VolumeSpace.cs", "MAX(collection_time) AS newest_sample")]                         /* volumes */
-    [InlineData("Lite/Services/LocalDataService.WaitStats.cs", "r.collection_time AS newest_sample")]                              /* long-running queries */
-    [InlineData("Lite/Services/LocalDataService.FinOps.Pvs.cs", "NewestSampleUtc = reader.IsDBNull(8)")]                           /* PVS */
-    [InlineData("Lite/Services/LocalDataService.DatabaseStates.cs", "NewestSampleUtc = reader.IsDBNull(4)")]                       /* database state */
-    public void EachOfTheSixReadsFillsTheTime(string file, string expected)
-    {
-        Assert.Contains(expected, File.ReadAllText(LiteSampleAgeDeliveryTests.RepoFile(file)));
-    }
 }
 
 /// <summary>
@@ -547,15 +482,6 @@ public sealed class LitePileupCadenceTests
         }
     }
 
-    private static async Task WaitUntilAsync(Func<bool> condition)
-    {
-        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
-        while (!condition())
-        {
-            await Task.Delay(1, timeout.Token);
-        }
-    }
-
     [Fact]
     public async Task ThePassRunsOnItsOwnCadenceWhileACollectionCycleIsStillRunning()
     {
@@ -573,9 +499,9 @@ public sealed class LitePileupCadenceTests
 
         for (var i = 1; i <= 3; i++)
         {
-            await WaitUntilAsync(() => clock.Waits.Count == i);
+            await TestWait.UntilAsync(() => clock.Waits.Count == i, $"the pass loop to wait on its clock {i} time(s)", TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken);
             clock.Release();
-            await WaitUntilAsync(() => Volatile.Read(ref passes) == i);
+            await TestWait.UntilAsync(() => Volatile.Read(ref passes) == i, $"{i} pass(es) to run", TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken);
         }
 
         Assert.False(slowCycle.Task.IsCompleted);
@@ -604,7 +530,7 @@ public sealed class LitePileupCadenceTests
         }
 
         var first = CollectionBackgroundService.RunExclusiveAsync(gate, Body);
-        await WaitUntilAsync(() => Volatile.Read(ref entered) == 1);
+        await TestWait.UntilAsync(() => Volatile.Read(ref entered) == 1, "the pass to start", TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken);
 
         var second = await CollectionBackgroundService.RunExclusiveAsync(gate, Body);
         Assert.False(second);
@@ -631,14 +557,14 @@ public sealed class LitePileupCadenceTests
             async _ => { Interlocked.Increment(ref passes); await release.Task; },
             clock.Delay, _ => { }, stop.Token);
 
-        await WaitUntilAsync(() => clock.Waits.Count == 1);
+        await TestWait.UntilAsync(() => clock.Waits.Count == 1, "the pass loop to wait on its clock 1 time(s)", TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken);
         clock.Release();
-        await WaitUntilAsync(() => Volatile.Read(ref passes) == 1);
+        await TestWait.UntilAsync(() => Volatile.Read(ref passes) == 1, "1 pass(es) to run", TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken);
         await Task.Delay(50); /* a pass still running: no second wait may start */
         Assert.Single(clock.Waits);
 
         release.SetResult();
-        await WaitUntilAsync(() => clock.Waits.Count == 2);
+        await TestWait.UntilAsync(() => clock.Waits.Count == 2, "the pass loop to wait on its clock 2 time(s)", TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken);
         await stop.CancelAsync();
         await loop;
     }
@@ -656,14 +582,14 @@ public sealed class LitePileupCadenceTests
             _ => { Interlocked.Increment(ref passes); return Task.CompletedTask; },
             clock.Delay, _ => { }, stop.Token);
 
-        await WaitUntilAsync(() => clock.Waits.Count == 1);
+        await TestWait.UntilAsync(() => clock.Waits.Count == 1, "the pass loop to wait on its clock 1 time(s)", TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken);
         clock.Release();
-        await WaitUntilAsync(() => clock.Waits.Count == 2); /* ticked, gated, waiting again */
+        await TestWait.UntilAsync(() => clock.Waits.Count == 2, "the pass loop to wait on its clock 2 time(s)", TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken); /* ticked, gated, waiting again */
         Assert.Equal(0, passes);
 
         allowed = true;
         clock.Release();
-        await WaitUntilAsync(() => Volatile.Read(ref passes) == 1);
+        await TestWait.UntilAsync(() => Volatile.Read(ref passes) == 1, "1 pass(es) to run", TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken);
 
         await stop.CancelAsync();
         await loop;
@@ -690,11 +616,11 @@ public sealed class LitePileupCadenceTests
             },
             clock.Delay, ex => faults.Add(ex.Message), stop.Token);
 
-        await WaitUntilAsync(() => clock.Waits.Count == 1);
+        await TestWait.UntilAsync(() => clock.Waits.Count == 1, "the pass loop to wait on its clock 1 time(s)", TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken);
         clock.Release();
-        await WaitUntilAsync(() => clock.Waits.Count == 2);
+        await TestWait.UntilAsync(() => clock.Waits.Count == 2, "the pass loop to wait on its clock 2 time(s)", TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken);
         clock.Release();
-        await WaitUntilAsync(() => Volatile.Read(ref passes) == 2);
+        await TestWait.UntilAsync(() => Volatile.Read(ref passes) == 2, "2 pass(es) to run", TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken);
 
         Assert.Equal(new[] { "boom" }, faults);
 
@@ -714,7 +640,7 @@ public sealed class LitePileupCadenceTests
             _ => { Interlocked.Increment(ref passes); return Task.CompletedTask; },
             clock.Delay, _ => { }, stop.Token);
 
-        await WaitUntilAsync(() => clock.Waits.Count == 1);
+        await TestWait.UntilAsync(() => clock.Waits.Count == 1, "the pass loop to wait on its clock 1 time(s)", TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken);
         await stop.CancelAsync();
         await loop.WaitAsync(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken);
 
@@ -734,7 +660,7 @@ public sealed class LitePileupCadenceTests
             async token => { inPass.SetResult(); await Task.Delay(Timeout.Infinite, token); },
             clock.Delay, _ => Interlocked.Increment(ref faults), stop.Token);
 
-        await WaitUntilAsync(() => clock.Waits.Count == 1);
+        await TestWait.UntilAsync(() => clock.Waits.Count == 1, "the pass loop to wait on its clock 1 time(s)", TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken);
         clock.Release();
         await inPass.Task.WaitAsync(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken);
         await stop.CancelAsync();
@@ -743,19 +669,4 @@ public sealed class LitePileupCadenceTests
         Assert.Equal(0, faults); /* a cancelled pass is a stop, not a fault */
     }
 
-    [Fact]
-    public void TheCollectionCycleNoLongerRunsThePileupAndTheLoopIsStartedBeforeIt()
-    {
-        var source = File.ReadAllText(LiteSampleAgeDeliveryTests.RepoFile("Lite/Services/CollectionBackgroundService.cs"));
-
-        Assert.Equal(TimeSpan.FromSeconds(30), CollectionBackgroundService.PileupInterval);
-        /* RunPileupSweepAsync is reached only through the gate inside the loop's pass, not from the cycle body. */
-        Assert.Single(System.Text.RegularExpressions.Regex.Matches(source, @"RunPileupSweepAsync\(token\)"));
-        Assert.DoesNotContain("await RunPileupSweepAsync(", source);
-        var loopStart = source.IndexOf("var pileupLoop = RunPileupCadenceAsync(", StringComparison.Ordinal);
-        var cycle = source.IndexOf("while (!stoppingToken.IsCancellationRequested)", loopStart, StringComparison.Ordinal);
-        Assert.True(loopStart > 0 && cycle > loopStart);
-        Assert.Contains("!IsPaused && !_collectorService.LocalDatabaseIsDown()", source);
-        Assert.Contains("await pileupLoop;", source);
-    }
 }

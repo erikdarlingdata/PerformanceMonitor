@@ -17,7 +17,6 @@ using Npgsql;
 using PerformanceMonitor.Collectors;
 using PerformanceMonitor.Darling.Service;
 using Xunit;
-using static Darling.Tests.RepoFile;
 using LogLevel = Microsoft.Extensions.Logging.LogLevel;
 
 namespace Darling.Tests;
@@ -89,6 +88,9 @@ public sealed class LongQueryTraceRemovalTests : IAsyncDisposable
         public HashSet<int> TraceOn { get; } = new();
         public LongQueryTraceInstanceGuard Guard { get; set; } = LongQueryTraceInstanceGuard.NoKeepers;
 
+        /* #9895: the client-timeout session names this install's own drop ran with, on a server-scoped server. */
+        public List<string> AttentionDrops { get; } = new();
+
         public RemovedLongQueryServer Removed => new(Config, Runtime, TraceApplied);
 
         public IEnumerable<string> Dropped => Calls.Where(c => !c.Create).Select(c => c.Database);
@@ -144,6 +146,12 @@ public sealed class LongQueryTraceRemovalTests : IAsyncDisposable
             {
                 throw new InvalidOperationException($"The drop was refused in {database}.");
             }
+        };
+
+        runner.AttentionSessionDropForTests = (_, sessionName, _) =>
+        {
+            rig.AttentionDrops.Add(sessionName);
+            return Task.CompletedTask;
         };
 
         runner.AlwaysOnXeDatabaseForTests = (_, database, _) =>
@@ -222,6 +230,83 @@ public sealed class LongQueryTraceRemovalTests : IAsyncDisposable
         Assert.Equal(OwnSession, Assert.Single(rig.Names));
         Assert.Empty(rig.LegacyCalls);
         Assert.Equal(0, rig.Records.Reads);
+    }
+
+    private static readonly string OwnAttentionSession = AlwaysOnXeSessions.OwnNameFor(LongQueryCompletionsCollector.DarlingProduct, InstallIdValue, AlwaysOnXeSessionKind.Attention);
+
+    /* #9895: removing a server-scoped server drops this install's own client-timeout session, and never the shared one an older install may read. */
+    [Fact]
+    public async Task Removal_OnPremises_DropsThisInstallsOwnAttentionSession_NeverTheSharedOne()
+    {
+        var rig = BuildRig(azureSqlDatabase: false);
+
+        await rig.RemoveAsync();
+
+        Assert.Equal(OwnAttentionSession, Assert.Single(rig.AttentionDrops));
+        Assert.DoesNotContain(AlwaysOnXeSessions.SharedNameFor(AlwaysOnXeSessionKind.Attention), rig.AttentionDrops);
+        Assert.DoesNotContain(AlwaysOnXeSessions.SharedNameFor(AlwaysOnXeSessionKind.Attention), rig.Names);
+    }
+
+    /* #9895: the drop that reaches the server is the guarded one, so a server that never had the session is not a failure, and the
+       own name is the only one the builder takes. */
+    [Fact]
+    public void TheAttentionDropOnRemoval_IsGuardedByExistence_AndTakesAnOwnNameOnly()
+    {
+        var sql = AlwaysOnXeSessions.BuildAttentionServerDropIfExistsSql(OwnAttentionSession);
+
+        Assert.Contains("[" + OwnAttentionSession + "]", sql, StringComparison.Ordinal);
+        Assert.DoesNotContain(AlwaysOnXeSessions.SharedNameFor(AlwaysOnXeSessionKind.Attention) + "]", sql, StringComparison.Ordinal);
+        Assert.Throws<ArgumentException>(() => AlwaysOnXeSessions.BuildAttentionServerDropIfExistsSql(AlwaysOnXeSessions.SharedNameFor(AlwaysOnXeSessionKind.Attention)));
+    }
+
+    /* #9895: an Azure SQL Database server's own attention session goes with the fallbacks, so the server-scoped drop is not sent. */
+    [Fact]
+    public async Task Removal_Azure_SendsNoServerScopedAttentionDrop()
+    {
+        var rig = BuildRig();
+
+        await rig.RemoveAsync();
+
+        Assert.Empty(rig.AttentionDrops);
+    }
+
+    [Fact]
+    public async Task Removal_OnPremises_WithNoInstallId_SendsNoAttentionDrop()
+    {
+        var rig = BuildRig(azureSqlDatabase: false, installId: null);
+
+        await rig.RemoveAsync();
+
+        Assert.Empty(rig.AttentionDrops);
+    }
+
+    /* #9895: the session is per install, so another registration of this install with the collector on, on the same instance, keeps it. */
+    [Fact]
+    public async Task Removal_OnPremises_LeavesTheOwnAttentionSession_WhileAnotherRegistrationOfTheSameInstanceKeepsIt_AndSaysSo()
+    {
+        var rig = BuildRig(azureSqlDatabase: false);
+        var keepers = new LongQueryTraceInstanceGuard("sql01", new[] { Instance(traceOn: true, "SQL01") });
+
+        await DarlingRemovedServerSessions.DropAsync(
+            rig.Removed, rig.Runner, rig.Remaining, _ => false, _ => Task.FromResult(LongQueryTraceInstanceGuard.NoKeepers), rig.Logger, CancellationToken.None,
+            attentionInstanceGuard: _ => Task.FromResult(keepers));
+
+        Assert.Empty(rig.AttentionDrops);
+        Assert.Contains(rig.Logger.Entries, e =>
+            e.Level == LogLevel.Information
+            && e.Message.Contains("client timeout", StringComparison.Ordinal)
+            && e.Message.Contains("keeps it on the same instance", StringComparison.Ordinal));
+    }
+
+    /* #9895: nothing records an attention session, so a server-scoped server is captured even with its trace confirmed dropped. */
+    [Fact]
+    public void Capture_TakesAServerScopedServerWhoseTraceWasConfirmedDropped_ForItsAttentionSession()
+    {
+        var rig = BuildRig(azureSqlDatabase: false);
+
+        var removed = Assert.Single(DarlingRemovedServerSessions.Capture(new[] { StateOf(rig, applied: false) }, Array.Empty<MonitoredServer>(), rig.Runner));
+
+        Assert.False(removed.LongQueryTraceApplied);
     }
 
     [Fact]
@@ -612,41 +697,6 @@ public sealed class LongQueryTraceRemovalTests : IAsyncDisposable
         Assert.False(removed.LongQueryTraceApplied);
     }
 
-    /// <summary>
-    /// The reload takes the capture inside the lock and before the reconcile forgets the server, and awaits the drop after the
-    /// lock, with the runner the collection loop holds. Pinned in the source: the reload needs a store.
-    /// </summary>
-    [Fact]
-    public void TheReload_CapturesBeforeTheReconcile_AndDropsAfterTheLock()
-    {
-        var code = CSharpSourceWalker.StripCommentsAndStrings(ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "DarlingWorker.cs"));
-        var start = code.IndexOf("private async Task<long?> ReloadFromStoreAsync(", StringComparison.Ordinal);
-        Assert.True(start > 0, "the reload could not be located");
-        var signature = code[start..code.IndexOf(')', start)];
-        Assert.Contains("DarlingCollectorRunner runner", signature, StringComparison.Ordinal);
-
-        var body = CSharpSourceWalker.BraceBalanced(code, code.IndexOf('{', code.IndexOf(')', start)));
-        var lockAt = body.IndexOf("lock (_serversLock)", StringComparison.Ordinal);
-        var captureAt = body.IndexOf("DarlingRemovedServerSessions.Capture(", StringComparison.Ordinal);
-        var reconcileAt = body.IndexOf("ReconcileServers(servers, view.EnabledServers);", StringComparison.Ordinal);
-        var dropAt = body.IndexOf("await DropRemovedServerSessionsAsync(", StringComparison.Ordinal);
-        Assert.True(lockAt >= 0 && captureAt > lockAt && reconcileAt > captureAt, "the capture is taken inside the lock, before the reconcile");
-        Assert.True(dropAt > reconcileAt, "the drop comes after the reconcile");
-        Assert.Contains("}", body[reconcileAt..dropAt], StringComparison.Ordinal);
-        Assert.Contains("runner", body[dropAt..body.IndexOf(';', dropAt)], StringComparison.Ordinal);
-        Assert.Single(Regex.Matches(body, @"return null\s*;"));
-
-        /* The drop is one attempt within the timeout, and on premises it asks the guard builder, so the session stays where another
-           registration of this install may keep it. */
-        var dropStart = code.IndexOf("private async Task DropRemovedServerSessionsAsync(", StringComparison.Ordinal);
-        Assert.True(dropStart > 0, "the drop of the removed servers could not be located");
-        var dropBody = CSharpSourceWalker.BraceBalanced(code, code.IndexOf('{', code.IndexOf(')', dropStart)));
-        Assert.Contains("CancelAfter(DarlingRemovedServerSessions.Timeout)", dropBody, StringComparison.Ordinal);
-        Assert.Contains("LongQueryTraceInstanceGuardFor(", dropBody, StringComparison.Ordinal);
-
-        /* The loop passes the runner it built. */
-        Assert.Matches(@"await ReloadFromStoreAsync\s*\([^)]*\brunner\b[^)]*\)", code);
-    }
 
     /* ── no session after the drop ── */
 

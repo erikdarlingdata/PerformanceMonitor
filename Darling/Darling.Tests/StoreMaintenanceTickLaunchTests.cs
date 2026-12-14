@@ -170,6 +170,45 @@ public sealed class StoreMaintenanceTickLaunchTests
         await third.Task.WaitAsync(TimeSpan.FromSeconds(10));
     }
 
+    /* #9960: the recent module-map refresh's own 15-minute timer launches through TryStartModuleMapRecentTick, the same contract as the compose build's. */
+    [Fact]
+    public async Task ModuleMapRecentLauncher_RunsTheTick_SkipsASecondWhileItRuns_AndStartsTheNextAfterItCompletes()
+    {
+        var (worker, _) = MakeWorker();
+        var gate = new TaskCompletionSource();
+        var firstRan = new TaskCompletionSource();
+        Assert.True(worker.TryStartModuleMapRecentTick(_ => { firstRan.SetResult(); return gate.Task; }, CancellationToken.None));
+        await firstRan.Task.WaitAsync(TimeSpan.FromSeconds(10));
+
+        var secondRan = false;
+        Assert.False(worker.TryStartModuleMapRecentTick(_ => { secondRan = true; return Task.CompletedTask; }, CancellationToken.None));
+        Assert.False(secondRan);
+
+        gate.SetResult();
+        await worker.ModuleMapRecentTickForTests!.WaitAsync(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken);
+        var third = new TaskCompletionSource();
+        Assert.True(
+            worker.TryStartModuleMapRecentTick(_ => { third.SetResult(); return Task.CompletedTask; }, CancellationToken.None),
+            "the launcher refused a refresh after the first completed");
+        await third.Task.WaitAsync(TimeSpan.FromSeconds(10));
+    }
+
+    [Fact]
+    public async Task AFaultingModuleMapRecentTick_IsObservedAndDoesNotBlockTheNext_NorTheComposeTimer()
+    {
+        var (worker, logger) = MakeWorker();
+        Assert.True(worker.TryStartModuleMapRecentTick(_ => throw new InvalidOperationException("boom"), CancellationToken.None));
+        await worker.ModuleMapRecentTickForTests!.WaitAsync(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken);
+
+        Assert.Contains(logger.Entries, e => e.Level == LogLevel.Error && e.Exception is InvalidOperationException);
+        Assert.True(worker.TryStartModuleMapRecentTick(_ => Task.CompletedTask, CancellationToken.None));
+        /* The two 15-minute timers are independent: a refresh in flight never holds the compose rollup back, and the reverse. */
+        var gate = new TaskCompletionSource();
+        Assert.True(worker.TryStartComposeStampTick(_ => gate.Task, CancellationToken.None));
+        Assert.True(worker.TryStartModuleMapRecentTick(_ => Task.CompletedTask, CancellationToken.None));
+        gate.SetResult();
+    }
+
     [Fact]
     public async Task AFaultingMetricsTick_IsObservedAndDoesNotBlockTheNext()
     {

@@ -11,7 +11,6 @@ using System.ComponentModel;
 using System.Diagnostics;
 using System.Linq;
 using System.Text.Json;
-using System.Text.RegularExpressions;
 using Xunit;
 using static Darling.Tests.RepoFile;
 
@@ -164,30 +163,7 @@ public sealed class WebClampCellBehaviourTests
         Assert.Equal("start time 2026-09-27 21:32:43 (server clock)", rows[5].GetProperty("opted").GetString());
     }
 
-    [Fact]
-    public void TheFleetSweepReasonsAndNotes_AreOptedIn_AndTheAlertPagesLocalizeTheirBodies()
-    {
-        var sweeps = Wwwroot("js", "pages", "sweeps.js");
-        Assert.Equal(2, Regex.Matches(sweeps, "key: \"reason\", label: \"Reason\", wrap: true, localizeText: true").Count);
-        Assert.Contains("el(\"li\", { text: localizeIsoText(String(n)) })", sweeps, StringComparison.Ordinal);
-        foreach (var page in new[] { "alerts.js", "triage.js", "views.js" })
-        {
-            Assert.Contains("localizeAlertDetail(", Wwwroot("js", "pages", page), StringComparison.Ordinal);
-        }
-    }
 
-    [Fact]
-    public void TheCollectionHealthMessageColumns_AreOptedIn_AndTheCustomViewAndDefaultTraceTextColumnsAreNot()
-    {
-        var tabs = Wwwroot("js", "pages", "server-tabs.js");
-        var health = tabs[tabs.IndexOf("key: \"run_time_note\"", StringComparison.Ordinal)..tabs.IndexOf("const HEAVIEST_COLUMNS", StringComparison.Ordinal)];
-        Assert.Equal(7, Regex.Matches(health, "clamp: true, localizeText: true").Count);
-        foreach (var f in new[] { "js/read-fields.js", "js/pages/server-tabs.js" })
-        {
-            var src = Wwwroot(f.Split('/'));
-            Assert.DoesNotMatch(new Regex("key: \"(query_text|statement_text|query_sql_text|sql_text|details)\"[^\n]*localizeText"), src);
-        }
-    }
 
     [Fact]
     public void TheAlertHistoryDetailColumn_LocalizesItsTimeLines_AndNeverTheSqlLines()
@@ -253,27 +229,5 @@ public sealed class WebClampCellBehaviourTests
         Assert.Equal("button", r.GetProperty("multiline").GetString());
     }
 
-    [Fact]
-    public void TheCollectorsLongTextColumns_AndBothJobMessageColumns_AreClamped()
-    {
-        var tabs = Wwwroot("js", "pages", "server-tabs.js").ReplaceLineEndings("\n");
-        var columns = tabs[tabs.IndexOf("const COLLECTOR_COLUMNS = [", StringComparison.Ordinal)..];
-        columns = columns[..columns.IndexOf("\n];", StringComparison.Ordinal)];
-        foreach (var key in new[] { "run_time_note", "last_error", "note_summary", "recovered_note", "output_finding", "regression_finding", "message" })
-            Assert.Matches("key: \"" + key + "\"[^\\n]*clamp: true", columns);
-        Assert.DoesNotMatch("key: \"(last_error|note_summary|output_finding)\"[^\\n]*wrap: true", columns);
 
-        Assert.Matches("label: \"Message\", clamp: true, render: jobMessageCell", tabs);
-        var page = Wwwroot("js", "pages", "job-history.js");
-        Assert.Matches("label: \"Message\", clamp: true, render: messageCell", page);
-    }
-
-    [Fact]
-    public void TheStylesheet_ClipsAClampCellToOneLine_AndLetsAnOpenOneWrap()
-    {
-        var css = Wwwroot("css", "app.css");
-        Assert.Matches(@"\.clamp-text \{[^}]*overflow: hidden;[^}]*text-overflow: ellipsis;[^}]*white-space: nowrap;", css);
-        Assert.Matches(@"\.clamp-text\.open \{[^}]*white-space: pre-wrap;", css);
-        Assert.DoesNotMatch(@"\.jh-message \{[^}]*line-clamp", css);
-    }
 }

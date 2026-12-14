@@ -62,6 +62,7 @@ import {
   clampText,
   plainEmptyStrip,
   noteStrip,
+  chartNote,
   disclosure,
   markPartialSubtitle,
   applyDataSubtitle,
@@ -124,6 +125,18 @@ export function emptyHeadline(desc, res) {
      session), "unavailable" or "precondition" envelope is a different statement, and "No deadlocks" over it would be a false
      all-clear that also drops the server's own engine-gate line; those keep the read's message. */
   return desc && desc.emptyWins && desc.emptyText && res.status === "empty" ? desc.emptyText : res.message;
+}
+
+/**
+ * #8840: what two panels that read the same tool with different parameters share, so the second can point at the first when both come back
+ * empty with one message. `fanout` does this for panels over ONE read; two reads cannot, so the page makes one of these per tab build and
+ * gives it to both panels as `emptyShare: { holder, leads }`. The leading panel records what it said; the follower waits for the leader's
+ * read to settle (in any way) and points at it only when the leader said the same message.
+ */
+export function emptyShare() {
+  let settle;
+  const settled = new Promise((resolve) => { settle = resolve; });
+  return { said: null, settled, settle };
 }
 
 /**
@@ -225,6 +238,8 @@ async function loadPanel(desc, body, signal, onSettled, onRetry = null) {
   try {
     await loadPanelBody(desc, body, signal, onRetry);
   } finally {
+    /* #8840: the follower of a shared empty message must never wait on a leader that was aborted or failed. */
+    if (desc.emptyShare && desc.emptyShare.leads) desc.emptyShare.holder.settle();
     if (onSettled) onSettled();
   }
 }
@@ -281,6 +296,19 @@ async function loadPanelBody(desc, body, signal, onRetry = null) {
        window's start (the server adds the note to that envelope only, never to an unavailable or not_collected one), so a
        new server's empty week does not read as a quiet one. windowFloorStrip is null for a chart and for an envelope
        without the note. */
+    const share = desc.emptyShare;
+    if (share && res.status === "empty") {
+      if (share.leads) {
+        share.holder.said = { title: desc.title, message: res.message };
+      } else {
+        await share.holder.settled;
+        const said = share.holder.said;
+        if (said && said.message === res.message) {
+          mount(body, [kept, readPinStrip(desc, res), windowFloorStrip(res.data, desc), leftOutStrip(res.data, desc), emptyStrip("Empty for the same reason as " + said.title + ".")]);
+          return;
+        }
+      }
+    }
     mount(body, [kept, readPinStrip(desc, res), windowFloorStrip(res.data, desc), leftOutStrip(res.data, desc), panelEmptyStrip(desc, res)]);
     return;
   }
@@ -605,7 +633,9 @@ function gridTools(desc, cols, tbody) {
 /* Column filters (#4843). Every column that has text to match carries a small header button (`filter: false` on a
    column or the descriptor opts out; a `copy: false` control column has none) that opens a text box above the
    table. Typing alone is a case-insensitive substring match of the cell's rendered text, so it matches what the
-   user sees, a list-valued cell included. A small "Match" list beside the box offers the desktop's other operators
+   user sees, a list-valued cell included. A comma in Contains separates alternatives (a cell holding any of them
+   matches), and Does not contain, offered wherever Contains is, passes a cell holding none of them (a blank cell
+   passes), as on the desktop (#11288). A small "Match" list beside the box offers the desktop's other operators
    for the column's kind (the kind the sort decides, sortKindOf): a number column adds Equals, Not equals, >, >=, <
    and <=, which compare the SAME raw value the sort orders by (sortKeyOf over columnValue), never the formatted text,
    so "> 900" does not match "1,000" the way a string comparison would; a text column adds Equals, Not equals, Starts
@@ -645,6 +675,7 @@ const tbodyFilter = new WeakMap();
 
 const FILTER_OP_LABELS = {
   contains: "Contains",
+  notContains: "Does not contain",
   equals: "Equals",
   notEquals: "Not equals",
   gt: ">",
@@ -657,9 +688,9 @@ const FILTER_OP_LABELS = {
   isNotEmpty: "Is not empty",
 };
 const FILTER_OPS_BY_KIND = {
-  number: ["contains", "equals", "notEquals", "gt", "gte", "lt", "lte", "isEmpty", "isNotEmpty"],
-  time: ["contains", "isEmpty", "isNotEmpty"],
-  text: ["contains", "equals", "notEquals", "startsWith", "endsWith", "isEmpty", "isNotEmpty"],
+  number: ["contains", "notContains", "equals", "notEquals", "gt", "gte", "lt", "lte", "isEmpty", "isNotEmpty"],
+  time: ["contains", "notContains", "isEmpty", "isNotEmpty"],
+  text: ["contains", "notContains", "equals", "notEquals", "startsWith", "endsWith", "isEmpty", "isNotEmpty"],
 };
 const filterNeedsNoText = (op) => op === "isEmpty" || op === "isNotEmpty";
 /* Whether the text part of a filter narrows anything, and whether the filter as a whole does. */
@@ -743,6 +774,15 @@ function filterCellEmpty(c, raw, text) {
   return t === "" || t === "\u2014";
 }
 
+/* The terms of a Contains or Does not contain filter (#11288). A comma separates alternatives, except inside a number
+   written with thousands separators (an optional sign, 1 to 3 digits, one or more ",ddd" groups, an optional decimal
+   part: 1,000 or -12,345.6). Contains reads the rendered cell text and a number column renders 1,000 with its
+   separator, so typing what the cell shows has to stay one term and not split into 1 and 000. */
+const THOUSANDS_TERM = /\s*-?\d{1,3}(?:,\d{3})+(?:\.\d+)?(?=\s*(?:,|$))|[^,]+/g;
+function containsTerms(t) {
+  return (String(t).match(THOUSANDS_TERM) || []).map((x) => x.trim()).filter(Boolean);
+}
+
 /* Whether one cell passes one filter. `kind` is the column's sort kind, `text` the rendered cell text, `raw` the
    value the sort reads. A numeric operator needs a number on both sides; otherwise the row does not match. */
 function filterPasses(op, kind, term, c, raw, text) {
@@ -750,7 +790,13 @@ function filterPasses(op, kind, term, c, raw, text) {
   if (op === "isNotEmpty") return !filterCellEmpty(c, raw, text);
   const lower = text.toLowerCase();
   const t = String(term).trim().toLowerCase();
-  if (op === "contains") return lower.includes(t);
+  if (op === "contains" || op === "notContains") {
+    /* A comma separates alternatives, as on the desktop (#11288): Contains matches a cell holding any of them, Does
+       not contain passes a cell holding none of them. A blank cell holds none, so it passes Does not contain. */
+    const parts = containsTerms(t);
+    if (!parts.length) return true;
+    return op === "contains" ? parts.some((x) => lower.includes(x)) : parts.every((x) => !lower.includes(x));
+  }
   if (kind === "number" && op !== "startsWith" && op !== "endsWith") {
     const want = parseFilterNumber(term);
     const have = sortKeyOf("number", raw);
@@ -1533,7 +1579,7 @@ function vizStat(data, desc) {
   if (desc.emptyText && stats.every((s) => getPath(data, s.key) == null)) return emptyStrip(desc.emptyText);
   /* `hideWhenEmpty` drops a tile whose value is missing (and that has no sentence of its own to show instead): a panel
      of fifteen tiles, half of them dashes, said less than the seven that had a value. */
-  const shown = stats.filter((s) => !s.pageCut && !(s.hideWhenEmpty && getPath(data, s.key) == null && !(s.nullKey && getPath(data, s.nullKey))));
+  const shown = stats.filter((s) => !s.pageCut && !(s.hideWhenEmpty && getPath(data, s.key) == null && !(s.nullKey && getPath(data, s.nullKey))) && !(s.hideWhenDisplayEmpty && typeof s.display === "function" && s.display(data) == null));
   /* #7410: a stat with `pageCut` is no tile. The read's "the window held more than this page" flag is about the grid, not the server,
      so when it is true the panel says so in words (the stat's `pageCut` sentence, or what its `pageCut(data)` returns when the sentence carries a count, #7551) under the tiles. */
   const cutNotes = stats.filter((s) => s.pageCut && getPath(data, s.key) === true).map((s) => noticeStrip(typeof s.pageCut === "function" ? s.pageCut(data) : s.pageCut));
@@ -1734,6 +1780,12 @@ function vizLine(data, desc) {
   const under = [];
   if (typeof footNote === "string" && footNote) under.push(noticeStrip(footNote));
   if (typeof seamCaption === "string" && seamCaption) under.push(captionStrip(seamCaption));
+  /* #8881: `captionKey` names a text field of the reply drawn as a plain line under the chart when it has text, and nothing when it is null or empty. */
+  const lineCaption = desc.captionKey ? getPath(data, desc.captionKey) : null;
+  if (typeof lineCaption === "string" && lineCaption) under.push(captionStrip(lineCaption));
+  /* #8927: `noteKind` ("summed" or "level", as chartNote takes it) draws what a point covers under the chart and, when the read's `source` is "hourly", the sentence that the newest hours are not in it yet. Opt-in per chart: the Queries tab's three hourly-rollup trends name it. */
+  const widthNote = desc.noteKind ? chartNote(data, desc.noteKind) : null;
+  if (widthNote) under.push(widthNote);
   return under.length ? el("div", {}, [chart, ...under]) : chart;
 }
 

@@ -537,6 +537,14 @@ internal static class McpHelpers
     public static readonly IReadOnlyList<string> QueryStoreExecutionTypes = new[] { "Regular", "Aborted", "Exception" };
 
     /// <summary>
+    /// #9341: why a Query Store ranking is empty over a window whose collector runs stored rows. The ranking places a window by each
+    /// interval's start time, so an interval collected inside the window that started before it, such as an hourly interval that is
+    /// still open, is not in it yet. Shared so both SKUs say it in the same words.
+    /// </summary>
+    public const string QueryStoreNoIntervalInWindow =
+        "The window holds no Query Store interval yet. A window is placed by each interval's start time, so an hourly interval that is still open, or one that started before the window, is not in it. Try a wider window with hours_back.";
+
+    /// <summary>
     /// The <c>empty</c> answer for an <c>execution_type</c> filter that matched nothing while the same read
     /// without it returns rows. Most queries never abort, so this is the common answer to an Aborted or
     /// Exception filter, and it is a measured zero: Query Store is collecting and the window has rows, just none
@@ -727,6 +735,20 @@ internal static class McpHelpers
     /// </summary>
     public static string FormatEffectiveStart(DateTime effectiveStart) =>
         DateTime.SpecifyKind(effectiveStart, DateTimeKind.Utc).ToString("o", CultureInfo.InvariantCulture);
+
+    /// <summary>
+    /// #11216: a stored collection instant (captured_at, last_collection, generated_at, window_start and the like) as UTC
+    /// with the trailing Z. A <c>DateTime</c> read back from the store has <c>Kind=Unspecified</c>, and a plain "o" writes
+    /// no zone for it, so the reply carried an instant that looked like local time beside <c>sqlserver_start_time</c>,
+    /// which ends in Z. Only the kind is set (Unspecified becomes Utc, Utc stays): the instant is never shifted. A caller
+    /// passes only a value whose frame is UTC. A value on a monitored server's own clock does not go through here.
+    /// </summary>
+    public static string FormatUtcInstant(DateTime utcInstant) =>
+        DateTime.SpecifyKind(utcInstant, DateTimeKind.Utc).ToString("o", CultureInfo.InvariantCulture);
+
+    /// <summary><see cref="FormatUtcInstant(DateTime)"/> for an instant that may be absent: null stays null.</summary>
+    public static string? FormatUtcInstant(DateTime? utcInstant) =>
+        utcInstant is DateTime instant ? FormatUtcInstant(instant) : null;
 
     /// <summary>
     /// #5015: <see cref="FormatEffectiveStart(DateTime)"/> for an instant that may be absent (the oldest or newest of a page
@@ -936,6 +958,15 @@ internal static class McpHelpers
     }
 
     /// <summary>
+    /// Validates an optional Query Store <c>query_id</c> filter (#10845). Returns null when it is omitted or 1 or more, the
+    /// <see cref="Refusal"/> envelope for a smaller one: Query Store numbers its queries from 1, so no row matches 0 or below.
+    /// </summary>
+    public static string? ValidateQueryId(long? queryId, string paramName = "query_id") =>
+        queryId is { } id && id < 1
+            ? Refusal(paramName, $"Invalid {paramName} value '{id}'. Must be a positive integer (a Query Store query_id).")
+            : null;
+
+    /// <summary>
     /// Turns a read fetched at <c>limit + 1</c> into the page the caller asked for and the truncation the extra
     /// row PROVES — the one place the page-contract rule "bound the page, not the request" (#3541 A3, #3594)
     /// is spelled in code rather than re-derived at every tool.
@@ -1118,7 +1149,26 @@ internal static class McpHelpers
     /// sentence in the envelope; nothing else spells the sentence, so the words a web card shows and the
     /// words an MCP client reads cannot drift.
     /// </summary>
-    public static string ErrorSentence(string operation, Exception ex) => $"Error during {operation}: {ex.Message}";
+    public static string ErrorSentence(string operation, Exception ex) =>
+        IsClientTimeout(ex)
+            ? $"Error during {operation}: {CommandTimeoutToken}: {ex.Message}"
+            : $"Error during {operation}: {ex.Message}";
+
+    /// <summary>
+    /// The stable token <see cref="ErrorSentence"/> puts right after the operation when the read was stopped by the CLIENT's own command
+    /// timeout (#8570). A read's driver timeout (30 s) fires before the role's <c>statement_timeout</c> (60 s), so the store never reports
+    /// SQLSTATE 57014 for it: the driver throws a <see cref="TimeoutException"/> (bare, or wrapped by the driver's own exception) whose
+    /// message is driver prose, and the sentence a tool builds from it matched nothing a web surface could classify. The token is a word the
+    /// service's sentence matcher anchors on, the same way it anchors on a SQLSTATE, so a tool-caught client timeout answers as a timeout.
+    /// </summary>
+    public const string CommandTimeoutToken = "command timeout";
+
+    /// <summary>True for a <see cref="TimeoutException"/>, bare or wrapped by the database driver's own exception (a
+    /// <see cref="System.Data.Common.DbException"/>, which is what Npgsql's exception derives from). The same two shapes the service's
+    /// live-exception classifier treats as a statement timeout. A <see cref="TimeoutException"/> inside any OTHER wrapper is not one: an
+    /// HttpClient request that timed out is a <see cref="TaskCanceledException"/> over a <see cref="TimeoutException"/>, and it is no store timeout.</summary>
+    internal static bool IsClientTimeout(Exception ex) =>
+        ex is TimeoutException || (ex is System.Data.Common.DbException && ex.InnerException is TimeoutException);
 
     /// <summary>
     /// The ONE wire shape a tool REFUSAL takes, on both SKUs — <see cref="FormatError"/>'s twin for the fourth
@@ -1433,6 +1483,43 @@ internal static class McpHelpers
 
         node["database_name"] = databaseName;
         return node.ToJsonString(JsonOptions);
+    }
+
+    /// <summary>
+    /// #10250: <paramref name="emptyAnswer"/> (the read's own <c>empty</c> envelope) as the <c>unavailable</c> answer for a collector that has never run
+    /// for the server: nobody looked, so "nothing found" is not an all-clear. Any other answer (a data page, not_collected, precondition, an offline
+    /// <c>unavailable</c>) comes back unchanged, and so does an <c>empty</c> one that is not an envelope. The <c>database_name</c> echo of the empty
+    /// envelope rides along. The caller asks the never-ran probe only when <see cref="IsEmptyEnvelope"/> says it matters; Lite's twin of the probe is
+    /// <c>McpRuntimePrecondition.NeverRanAsync</c>, Darling's <c>DarlingRuntimePrecondition.NeverRanAsync</c>. A read whose empty sentence already
+    /// says more than the generic one (get_pvs_stats: "its collector has not completed a cycle", #7699) passes it as <paramref name="message"/>,
+    /// and the unavailable answer carries that sentence instead.
+    /// </summary>
+    public static string NeverRanUnavailable(string emptyAnswer, string serverName, string collectorName, string? message = null)
+    {
+        if (System.Text.Json.Nodes.JsonNode.Parse(emptyAnswer) is not System.Text.Json.Nodes.JsonObject node
+            || node["status"]?.GetValue<string>() != "empty")
+        {
+            return emptyAnswer;
+        }
+
+        message ??= $"No {collectorName} collector run has EVER been recorded for {serverName}, so nothing has been collected yet and this is NOT an all-clear: "
+            + "there is nothing to read. Check that collection is running for this server before concluding it was quiet.";
+        return node.ContainsKey("database_name")
+            ? StatusForDatabase("unavailable", message, node["database_name"]?.GetValue<string>())
+            : Status("unavailable", message);
+    }
+
+    /// <summary>Whether <paramref name="answer"/> is an <c>empty</c> status envelope (the only answer <see cref="NeverRanUnavailable"/> changes).</summary>
+    public static bool IsEmptyEnvelope(string answer)
+    {
+        try
+        {
+            return System.Text.Json.Nodes.JsonNode.Parse(answer) is System.Text.Json.Nodes.JsonObject node && node["status"]?.GetValue<string>() == "empty";
+        }
+        catch (JsonException)
+        {
+            return false;
+        }
     }
 
     /// <summary>

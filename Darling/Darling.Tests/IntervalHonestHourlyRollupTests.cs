@@ -66,18 +66,29 @@ public sealed class IntervalHonestHourlyRollupTests
         var frozen = TimescaleSupport.FrozenRollupAggregates.Select(a => a.View).ToHashSet(StringComparer.Ordinal);
 
         Assert.Equal(3, TimescaleSupport.SupersededHourlyRollups.Length);
-        /* 6 + the two io hourlies #5329 appended (query_stats_io_hourly, procedure_stats_io_hourly). */
-        Assert.Equal(8, hourly.Length);
-        Assert.Equal(6, TimescaleSupport.FrozenRollupAggregates.Length);
+        /* The three Query Store rollups, the three successors and the two io hourlies #5329 appended, less the interval hourly of each io
+           pair, frozen by #10226: 3 + 3 + 2 - 2. */
+        Assert.Equal(3 + TimescaleSupport.SupersededHourlyRollups.Length, hourly.Length);
+        /* The legacy six, plus per io pair (#10226) its interval hourly, that hourly's sample-count child and its interval daily. */
+        Assert.Equal(6 + 3 * TimescaleSupport.IoSupersededHourlyRollups.Length, TimescaleSupport.FrozenRollupAggregates.Length);
 
         foreach (var (legacy, successor, dependentDaily) in TimescaleSupport.SupersededHourlyRollups)
         {
             Assert.DoesNotContain(legacy, hourly);
             Assert.Contains(legacy, frozen);
-            Assert.Contains(successor, hourly);
             Assert.NotEqual(legacy, successor);
-            Assert.True(Array.IndexOf(hourly, successor) > Array.IndexOf(hourly, TimescaleSupport.QueryStoreStatsCorrectedHourlyView),
-                $"{successor} must hold a position after the corrected Query Store pair, the shape the phase grid derives its light-band ordinals from");
+            if (TimescaleSupport.IoSuccessorOf(successor) is not null)
+            {
+                /* #10226: a successor with an io sibling froze in its turn; the io hourly holds its grid position. */
+                Assert.DoesNotContain(successor, hourly);
+                Assert.Contains(successor, frozen);
+            }
+            else
+            {
+                Assert.Contains(successor, hourly);
+                Assert.True(Array.IndexOf(hourly, successor) > Array.IndexOf(hourly, TimescaleSupport.QueryStoreStatsCorrectedHourlyView),
+                    $"{successor} must hold a position after the corrected Query Store pair, the shape the phase grid derives its light-band ordinals from");
+            }
             Assert.Equal(successor, TimescaleSupport.SuccessorOf(legacy));
             Assert.Null(TimescaleSupport.SuccessorOf(successor));
 
@@ -133,12 +144,20 @@ public sealed class IntervalHonestHourlyRollupTests
                OWN daily left the backfill plan with the rest of the frozen six (#3653 LC: nothing ever advances
                its watermark again); the successor's consumer there is now its own successor daily (#3653 LB),
                read through SuccessorDailyOf rather than restated. */
-            var target = RollupBackfill.Targets.Single(t => t.View == successor);
-            Assert.False(target.IsHierarchical);
             var successorDaily = TimescaleSupport.SuccessorDailyOf(successor)
                 ?? throw new InvalidOperationException($"{successor} must be in {nameof(TimescaleSupport.SupersededDailyRollups)}.");
-            Assert.True(Array.IndexOf(RollupBackfill.Targets, target) < Array.IndexOf(RollupBackfill.Targets, RollupBackfill.Targets.Single(t => t.View == successorDaily)),
-                "a raw-sourced successor must be planned before its own successor daily");
+            if (TimescaleSupport.IoSuccessorOf(successor) is not null)
+            {
+                /* #10226: frozen with its daily, so both left the backfill plan the way the legacy six did. */
+                Assert.DoesNotContain(RollupBackfill.Targets, t => t.View == successor || t.View == successorDaily);
+            }
+            else
+            {
+                var target = RollupBackfill.Targets.Single(t => t.View == successor);
+                Assert.False(target.IsHierarchical);
+                Assert.True(Array.IndexOf(RollupBackfill.Targets, target) < Array.IndexOf(RollupBackfill.Targets, RollupBackfill.Targets.Single(t => t.View == successorDaily)),
+                    "a raw-sourced successor must be planned before its own successor daily");
+            }
 
             /* The hourly tier's horizon; coverage is the successor's OWN daily (#3653 LC), not the legacy daily
                SupersededHourlyRollups' third element still names for FrozenRollupAggregates and the coverage
@@ -160,8 +179,9 @@ public sealed class IntervalHonestHourlyRollupTests
             ?? throw new InvalidOperationException($"{TimescaleSupport.ProcedureStatsHourlyView} must be in {nameof(TimescaleSupport.SupersededHourlyRollups)}.");
         var dbSuccessor = TimescaleSupport.SuccessorOf(TimescaleSupport.QueryStatsDbHourlyView)
             ?? throw new InvalidOperationException($"{TimescaleSupport.QueryStatsDbHourlyView} must be in {nameof(TimescaleSupport.SupersededHourlyRollups)}.");
-        Assert.Equal(new[] { querySuccessor, dbSuccessor }, TimescaleSupport.RawTierCoverage.Single(t => t.Relation == "query_stats").Coverage);
-        Assert.Equal(new[] { procedureSuccessor }, TimescaleSupport.RawTierCoverage.Single(t => t.Relation == "procedure_stats").Coverage);
+        /* #10226: the query and procedure successors froze, so their io hourlies stand for them in the raw gate; the db-grain successor has no io sibling. */
+        Assert.Equal(new[] { TimescaleSupport.IoSuccessorOf(querySuccessor)!, dbSuccessor }, TimescaleSupport.RawTierCoverage.Single(t => t.Relation == "query_stats").Coverage);
+        Assert.Equal(new[] { TimescaleSupport.IoSuccessorOf(procedureSuccessor)! }, TimescaleSupport.RawTierCoverage.Single(t => t.Relation == "procedure_stats").Coverage);
         /* dbSuccessor belongs in "query_stats"'s own row (asserted above) and nowhere else — it has no
            RawTierCoverage row of its own to gate. */
         Assert.All(TimescaleSupport.RawTierCoverage.Where(t => t.Relation != "query_stats"), tier => Assert.DoesNotContain(dbSuccessor, tier.Coverage));
@@ -170,8 +190,8 @@ public sealed class IntervalHonestHourlyRollupTests
         Assert.True(RollupAvailability.All.AllPresent);
         /* 16 through #3653 Q12, +3 for the A6 successor DAILIES this lane registers
            (query_stats_interval_daily, procedure_stats_interval_daily, query_stats_db_interval_daily). */
-        /* 19 through the A6 dailies, +2 for #5329's io hourlies. */
-        Assert.Equal(21, TimescaleSupport.RollupViews.Length);
+        /* 19 through the A6 dailies, +2 for #5329's io hourlies, +2 for the io dailies built from them (#10226). */
+        Assert.Equal(23, TimescaleSupport.RollupViews.Length);
     }
 
     /// <summary>
@@ -190,11 +210,10 @@ public sealed class IntervalHonestHourlyRollupTests
             var expectedConsumers = TimescaleSupport.RollupViews
                 .Where(r => string.Equals(r.Source, row.Relation, StringComparison.Ordinal))
                 .Where(r => !TimescaleSupport.IsFrozenRollupAggregate(r.View))
-                /* #5329: the two io hourlies read raw directly and are deliberately NOT named in a raw purge
-                   gate (the #1661 rule: a fresh rollup must not hold the raw purge; the hole below an io
-                   floor is --backfill-rollups' job). The exemption is the product's own list
-                   (RawPurgeUngatedRollups, which the hole gate honors too) so a THIRD raw-direct consumer
-                   still has to be named or exempted. */
+                /* The two io hourlies read raw directly and are named in the raw purge gate like every other
+                   raw-direct rollup. An exemption is the product's own list (RawPurgeUngatedRollups, which
+                   the hole gate honors too, empty today) so a raw-direct consumer still has to be named or
+                   exempted. */
                 .Where(r => TimescaleSupport.HoldsRawPurge(r.View))
                 .Select(r => r.View)
                 .OrderBy(v => v, StringComparer.Ordinal)
@@ -205,16 +224,16 @@ public sealed class IntervalHonestHourlyRollupTests
     }
 
     /// <summary>
-    /// #5329: the raw purge's hole gate skips exactly the two io hourlies (the #1661 rule), every other rollup
-    /// still holds the purge, and every exempt view is a registered rollup (so a rename cannot leave a stale name
-    /// that exempts nothing).
+    /// The raw purge's hole gate exempts no rollup: the two io hourlies hold the purge like every other rollup
+    /// that reads a raw table, and every exempt view (none today) is a registered rollup, so a rename cannot
+    /// leave a stale name that exempts nothing.
     /// </summary>
     [Fact]
-    public void TheHoleGateExemption_IsExactlyTheTwoIoHourlies()
+    public void TheHoleGateExemption_IsEmpty_SoTheTwoIoHourliesHoldTheRawPurge()
     {
-        Assert.Equal(
-            new[] { TimescaleSupport.ProcedureStatsIoHourlyView, TimescaleSupport.QueryStatsIoHourlyView },
-            TimescaleSupport.RawPurgeUngatedRollups.OrderBy(v => v, StringComparer.Ordinal).ToArray());
+        Assert.Empty(TimescaleSupport.RawPurgeUngatedRollups);
+        Assert.True(TimescaleSupport.HoldsRawPurge(TimescaleSupport.QueryStatsIoHourlyView));
+        Assert.True(TimescaleSupport.HoldsRawPurge(TimescaleSupport.ProcedureStatsIoHourlyView));
         foreach (var view in TimescaleSupport.RawPurgeUngatedRollups)
         {
             Assert.Contains(TimescaleSupport.MaterializationHoleTargets, t => t.View == view);
@@ -273,9 +292,10 @@ public sealed class IntervalHonestHourlyRollupTests
         }
 
         /* The unbounded-cardinality classification follows the group key, so the query-grain successor is
-           unbounded like its legacy and the other two are bounded like theirs. */
-        Assert.True(TimescaleSupport.IsUnboundedCardinalityRefresh(TimescaleSupport.QueryStatsIntervalHourlyView));
-        Assert.False(TimescaleSupport.IsUnboundedCardinalityRefresh(TimescaleSupport.ProcedureStatsIntervalHourlyView));
+           unbounded like its legacy and the other two are bounded like theirs. The query and procedure successors
+           are frozen (#10226) and hold no refresh, so their io hourlies, which share their group key, carry the class. */
+        Assert.True(TimescaleSupport.IsUnboundedCardinalityRefresh(TimescaleSupport.IoSuccessorOf(TimescaleSupport.QueryStatsIntervalHourlyView)!));
+        Assert.False(TimescaleSupport.IsUnboundedCardinalityRefresh(TimescaleSupport.IoSuccessorOf(TimescaleSupport.ProcedureStatsIntervalHourlyView)!));
         Assert.False(TimescaleSupport.IsUnboundedCardinalityRefresh(TimescaleSupport.QueryStatsDbIntervalHourlyView));
     }
 

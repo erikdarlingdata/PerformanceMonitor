@@ -354,7 +354,7 @@ internal static class DarlingAgReader
 
             /* The AGs (seed keys) with no chosen view at all: the note must not claim a coverage it lacks. */
             var chosenKeys = new HashSet<string>(chosen.Select(i => GroupKey(groups[i])), StringComparer.Ordinal);
-            var missing = seedByKey.Where(kv => !chosenKeys.Contains(kv.Key)).Select(kv => groups[kv.Value].AgName).OrderBy(n => n, StringComparer.Ordinal).ToList();
+            var missing = seedByKey.Where(kv => !chosenKeys.Contains(kv.Key)).Select(kv => MissingViewLabel(groups[kv.Value])).OrderBy(n => n, StringComparer.Ordinal).ToList();
             var order = missing.Count == 0
                 ? "at least one view of each availability group is kept first, then most severe first, then by the largest lag/queue depth"
                 : "most severe first, then by the largest lag/queue depth";
@@ -383,6 +383,23 @@ internal static class DarlingAgReader
         }
 
         return result;
+    }
+
+    /// <summary>#8816: how the truncation note names a left-out view. Every Amazon RDS Multi-AZ instance calls its group the
+    /// same thing, so the group name alone lists one name over and over. The reporting server (the display name) is what a
+    /// caller can scope by, so it leads, and the group name follows in parentheses only when it differs from the server name.</summary>
+    private static string MissingViewLabel(AvailabilityGroupView view)
+    {
+        var server = view.ServerName;
+        var group = view.AgName;
+        if (string.IsNullOrWhiteSpace(server))
+        {
+            return string.IsNullOrWhiteSpace(group) ? "(unnamed group)" : group;
+        }
+
+        return string.IsNullOrWhiteSpace(group) || string.Equals(group, server, StringComparison.OrdinalIgnoreCase)
+            ? server
+            : $"{server} ({group})";
     }
 
     /// <summary>The identity of the availability group a view belongs to: its group_id (V151) when known, else
@@ -464,13 +481,13 @@ internal static class DarlingAgReader
 
     private static AgReplicaView ToReplicaView(ReplicaRow row)
     {
-        var syncHealth = SynchronizationHealthSeverity(row.SynchronizationHealthDesc);
-        var connected = ConnectedStateSeverity(row.ConnectedStateDesc);
-        var operational = OperationalStateSeverity(row.OperationalStateDesc);
-        var recovery = RecoveryHealthSeverity(row.RecoveryHealthDesc);
-        var role = RoleSeverity(row.RoleDesc);
+        var syncHealth = DarlingAgReplicaBands.SynchronizationHealthSeverity(row.SynchronizationHealthDesc);
+        var connected = DarlingAgReplicaBands.ConnectedStateSeverity(row.ConnectedStateDesc);
+        var operational = DarlingAgReplicaBands.OperationalStateSeverity(row.OperationalStateDesc);
+        var recovery = DarlingAgReplicaBands.RecoveryHealthSeverity(row.RecoveryHealthDesc);
+        var role = DarlingAgReplicaBands.RoleSeverity(row.RoleDesc);
 
-        var worst = Worse(Worse(Worse(Worse(syncHealth, connected), operational), recovery), role);
+        var worst = DarlingAgReplicaBands.ReplicaSeverity(syncHealth, connected, operational, recovery, role);
 
         return new AgReplicaView
         {
@@ -518,72 +535,6 @@ internal static class DarlingAgReader
 
     /* ─────────────────────────── banding (internal for unit tests) ─────────────────────────── */
 
-    /// <summary>Bands a replica's <c>synchronization_health_desc</c> — the one health column the DMV populates for
-    /// EVERY replica, not just the local one, which is why it anchors the group's badge.</summary>
-    internal static HealthSeverity SynchronizationHealthSeverity(string? healthDesc) =>
-        Normalize(healthDesc) switch
-        {
-            "HEALTHY" => HealthSeverity.Healthy,
-            "PARTIALLY_HEALTHY" => HealthSeverity.Warning,
-            "NOT_HEALTHY" => HealthSeverity.Critical,
-            _ => HealthSeverity.Unknown,
-        };
-
-    /// <summary>Bands <c>connected_state_desc</c>. Only meaningful on the primary's row for its own replicas;
-    /// NULL elsewhere, which bands Unknown.</summary>
-    internal static HealthSeverity ConnectedStateSeverity(string? connectedDesc) =>
-        Normalize(connectedDesc) switch
-        {
-            "CONNECTED" => HealthSeverity.Healthy,
-            "DISCONNECTED" => HealthSeverity.Critical,
-            _ => HealthSeverity.Unknown,
-        };
-
-    /// <summary>
-    /// Bands <c>operational_state_desc</c>, whose documented values are exactly PENDING_FAILOVER / PENDING /
-    /// ONLINE / OFFLINE / FAILED / FAILED_NO_QUORUM / NULL. The DMV reports it for the LOCAL replica only
-    /// (<c>NULL</c> = "replica isn't local"), so a remote replica's NULL bands Unknown rather than reading as a
-    /// problem. A failover in progress is a warning (the AG is transitioning, not broken); a failed or
-    /// quorum-less replica is critical. <c>ONLINE_IN_PROGRESS</c> deliberately does NOT appear here — it belongs
-    /// to <see cref="RecoveryHealthSeverity"/>, not this column.
-    /// </summary>
-    internal static HealthSeverity OperationalStateSeverity(string? operationalDesc) =>
-        Normalize(operationalDesc) switch
-        {
-            "ONLINE" => HealthSeverity.Healthy,
-            "PENDING" or "PENDING_FAILOVER" => HealthSeverity.Warning,
-            "OFFLINE" or "FAILED" or "FAILED_NO_QUORUM" => HealthSeverity.Critical,
-            _ => HealthSeverity.Unknown,
-        };
-
-    /// <summary>
-    /// Bands <c>recovery_health_desc</c> — documented as exactly ONLINE_IN_PROGRESS / ONLINE / NULL. It rolls up
-    /// the replica's databases' <c>database_state</c>: ONLINE means every joined database is online, and
-    /// ONLINE_IN_PROGRESS means at least one is still coming up, which is a transitional warning rather than a
-    /// failure. NULL when the replica is not local, like <see cref="OperationalStateSeverity"/>.
-    /// </summary>
-    internal static HealthSeverity RecoveryHealthSeverity(string? recoveryDesc) =>
-        Normalize(recoveryDesc) switch
-        {
-            "ONLINE" => HealthSeverity.Healthy,
-            "ONLINE_IN_PROGRESS" => HealthSeverity.Warning,
-            _ => HealthSeverity.Unknown,
-        };
-
-    /// <summary>
-    /// Bands <c>role_desc</c> — PRIMARY / SECONDARY / RESOLVING. RESOLVING is the one role that is itself a
-    /// finding: the replica holds neither role, which is what a replica looks like while the AG is failing over or
-    /// has lost quorum (it is also the only role under which operational_state can read PENDING_FAILOVER or
-    /// FAILED_NO_QUORUM). A healthy replica is in one of the two real roles.
-    /// </summary>
-    internal static HealthSeverity RoleSeverity(string? roleDesc) =>
-        Normalize(roleDesc) switch
-        {
-            "PRIMARY" or "SECONDARY" => HealthSeverity.Healthy,
-            "RESOLVING" => HealthSeverity.Warning,
-            _ => HealthSeverity.Unknown,
-        };
-
     /// <summary>
     /// Bands a database's <c>synchronization_state_desc</c> AGAINST ITS AVAILABILITY MODE — the distinction a flat
     /// state-to-color map gets wrong. SYNCHRONIZING is the steady, correct state for an ASYNCHRONOUS_COMMIT
@@ -603,10 +554,10 @@ internal static class DarlingAgReader
         /* The database grain reports states space-separated ("NOT SYNCHRONIZING") where the replica grain uses
            underscores ("NOT_HEALTHY"); both spellings are accepted so neither collector's verbatim text slips
            through as Unknown. */
-        return Normalize(stateDesc) switch
+        return DarlingAgReplicaBands.Normalize(stateDesc) switch
         {
             "SYNCHRONIZED" => HealthSeverity.Healthy,
-            "SYNCHRONIZING" => string.Equals(Normalize(availabilityModeDesc), "ASYNCHRONOUS_COMMIT", StringComparison.Ordinal)
+            "SYNCHRONIZING" => string.Equals(DarlingAgReplicaBands.Normalize(availabilityModeDesc), "ASYNCHRONOUS_COMMIT", StringComparison.Ordinal)
                 ? HealthSeverity.Healthy
                 : HealthSeverity.Warning,
             "NOT_SYNCHRONIZING" => HealthSeverity.Critical,
@@ -649,13 +600,6 @@ internal static class DarlingAgReader
         HealthSeverity.Critical => "Critical",
         _ => "Unknown",
     };
-
-    /// <summary>Upper-cases and collapses the DMVs' two spellings (spaces vs underscores) to one form, so the
-    /// switch arms above match either grain's verbatim text.</summary>
-    private static string Normalize(string? value) =>
-        string.IsNullOrWhiteSpace(value)
-            ? ""
-            : value.Trim().Replace(' ', '_').ToUpperInvariant();
 
     /* ─────────────────────────── reads ─────────────────────────── */
 
@@ -833,11 +777,11 @@ public sealed class AvailabilityGroupView
     /// <summary>When the reporting server's newest REPLICA-grain snapshot was taken (naive UTC). The collectors
     /// write nothing for a server with no AGs, so a group that stops refreshing keeps its last instant here —
     /// surfaced rather than silently aged out.</summary>
-    [JsonPropertyName("collection_time")] public DateTime CollectionTime { get; init; }
+    [JsonPropertyName("collection_time")] [JsonConverter(typeof(UtcInstantJsonConverter))] public DateTime CollectionTime { get; init; }
 
     /// <summary>When the newest DATABASE-grain snapshot was taken; may differ from
     /// <see cref="CollectionTime"/> (separate collector sweeps) and is null when the group has no database rows.</summary>
-    [JsonPropertyName("database_collection_time")] public DateTime? DatabaseCollectionTime { get; init; }
+    [JsonPropertyName("database_collection_time")] [JsonConverter(typeof(NullableUtcInstantJsonConverter))] public DateTime? DatabaseCollectionTime { get; init; }
 
     /// <summary>The primary: the replica holding the PRIMARY role in this view, else the primary the engine reported to this replica (stored, #6159; the
     /// monitored server's display name when it is one). Null when neither is known.</summary>
@@ -872,7 +816,7 @@ public sealed class AvailabilityGroupView
 /// serialized result. An AG-less fleet returns zero groups, not an error.</summary>
 public sealed class AgHealthResult
 {
-    [JsonPropertyName("generated_at")] public DateTime GeneratedAt { get; init; }
+    [JsonPropertyName("generated_at")] [JsonConverter(typeof(UtcInstantJsonConverter))] public DateTime GeneratedAt { get; init; }
 
     /// <summary>How many (reporting server, AG) groups are below — the card count, NOT the number of distinct
     /// AGs (see <see cref="DistinctAgCount"/>).</summary>

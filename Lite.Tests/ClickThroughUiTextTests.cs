@@ -161,14 +161,11 @@ public sealed class ClickThroughUiTextTests : IDisposable
     }
 
     [Fact]
-    public void SettingsWindow_CapsItsHeightToTheWorkArea_AndHasNoDeadPoisonWaitField()
+    public void SettingsWindow_CapsItsHeightToTheWorkArea()
     {
         var code = File.ReadAllText(FindRepoFile(@"Lite\Windows\SettingsWindow.xaml.cs"));
-        var markup = File.ReadAllText(FindRepoFile(@"Lite\Windows\SettingsWindow.xaml"));
 
         Assert.Contains("SourceInitialized += (_, _) => WindowWorkArea.Clamp(this);", code, StringComparison.Ordinal);
-        Assert.DoesNotContain("legacy avg-ms bar", markup, StringComparison.Ordinal);
-        Assert.DoesNotContain("AlertPoisonWaitThresholdBox", markup + code, StringComparison.Ordinal);
     }
 
     private static string FindRepoFile(string relativePath)

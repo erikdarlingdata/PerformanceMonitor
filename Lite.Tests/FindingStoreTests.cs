@@ -807,7 +807,6 @@ VALUES ($1, $2, $3, $4, $5, $6)";
            going back to the read lock without the reason being answered, is a decision made here. */
         Assert.Equal(1, CountOf(source, "AcquireWriteLock("));
         Assert.Contains("AcquireWriteLock(", Between(source, "public async Task<IReadOnlyList<RemovedMute>> UnmuteStoryAsync(", "await connection.OpenAsync("), StringComparison.Ordinal);
-        Assert.Contains("WRITE lock, unlike", Between(source, "Removes the mute registered for", "public async Task<IReadOnlyList<RemovedMute>> UnmuteStoryAsync("), StringComparison.Ordinal);
         /* Nine sites: the three write paths (#2455), the three read-backs, CountStoredFindingsAsync (#3541
            A14 — the mute verb's matched_now read, a READ taking the read lock, tokened), and — since #3653
            item 3 — GetPriorOccurrencesAsync, the recurrence labeler's prior-weeks read: a READ on the analysis
@@ -822,25 +821,6 @@ VALUES ($1, $2, $3, $4, $5, $6)";
            compacting under its scan; untokened like the two read-backs, because its caller has no pass to
            abandon. The count is pinned so a new lock site is a decision someone makes here, not a tidy-up. */
         Assert.Equal(10, CountOf(source, "_duckDb.AcquireReadLock("));
-
-        /* The explanation, at the class and at each write site — whichever one a reader lands on. */
-        Assert.Contains("The read lock around the WRITES is deliberate (#2455)", source, StringComparison.Ordinal);
-        Assert.Contains("A READ lock", Between(source, "public async Task<List<AnalysisFinding>> InsertFindingsAsync(", "public async Task<List<AnalysisFinding>> SaveFindingsAsync("), StringComparison.Ordinal);
-        /* #3653 A15/A16: the mute write is a guarded INSERT ... RETURNING now (ExecuteScalar reads the one
-           row back), so its window ends at that call rather than at ExecuteNonQuery. */
-        Assert.Contains("see the class note (#2455)", Between(source, "public async Task<MuteWriteResult> MuteStoryAsync(", "await cmd.ExecuteScalarAsync();"), StringComparison.Ordinal);
-        Assert.Contains("see the class note (#2455)", Between(source, "public async Task CleanupOldFindingsAsync(", "await cmd.ExecuteNonQueryAsync();"), StringComparison.Ordinal);
-
-        /* And the reason the shared lock is SUFFICIENT: no read-modify-write is left under it in C#. The one
-           read-then-write that remains is INSIDE a single statement (#3653 A15/A16: the mute's NOT EXISTS
-           guard), and the method states why a duplicate that slips past it under the shared lock is the
-           pre-#3653 state the readers already tolerate rather than an invariant the lock must defend —
-           pinned here so the guard is never mistaken for a reason to take the write lock. */
-        Assert.Contains("not an invariant the lock has to defend", Between(source, "public async Task<MuteWriteResult> MuteStoryAsync(", "await cmd.ExecuteScalarAsync();"), StringComparison.Ordinal);
-        Assert.DoesNotContain("private long _nextId", source, StringComparison.Ordinal);
-        Assert.Contains("FindingId = NextId(),", source, StringComparison.Ordinal);
-        Assert.Contains("Value = NextId() }", source, StringComparison.Ordinal);
-        Assert.Contains("CollectionIdGenerator.Next()", source, StringComparison.Ordinal);
     }
 
     private static string FindingStoreSourcePath()

@@ -54,9 +54,8 @@ public sealed class PgTableTuningTests
         Assert.Contains("CREATE INDEX IF NOT EXISTS idx_query_store_stats_server_time_null_start ON collect.query_store_stats (server_id, collection_time) WHERE interval_start_time_utc IS NULL", sql, StringComparison.Ordinal);
 
         /* #4605: the restart-row partial indexes — only rows with sample_interval_seconds = 0, the rows the hourly
-           rollups exclude. The statement text is exact: the predicate is what keeps each one small. */
-        Assert.Contains("CREATE INDEX IF NOT EXISTS idx_query_stats_restart_rows_time ON collect.query_stats (collection_time) WHERE sample_interval_seconds = 0", sql, StringComparison.Ordinal);
-        Assert.Contains("CREATE INDEX IF NOT EXISTS idx_procedure_stats_restart_rows_time ON collect.procedure_stats (collection_time) WHERE sample_interval_seconds = 0", sql, StringComparison.Ordinal);
+           rollups exclude. #10440, #10445: both are led by the server, and their keys and predicates are read from pg_index on a
+           live store by RestartRowIndexLiveTests. */
 
         /* #3934: the store-metrics latest read's skip-scan index — the (kind, name) prefix for the loose
            index scan that walks distinct objects, the full three columns for each object's per-key
@@ -67,11 +66,17 @@ public sealed class PgTableTuningTests
 
         /* Every remaining index is idempotent (no-op where a field box already hand-applied it, or a prior
            start made it); every #4247 drop is idempotent the same way (IF EXISTS no-ops once it is gone). */
-        Assert.Equal(8, CountOccurrences(sql, "CREATE INDEX IF NOT EXISTS"));   /* #7147 the plain-store wait_stats daily-summary cover; server_hash_time; server_db_query_plan_time; #3573 forced-plan covering index; #4972 legacy-row partial index; #4605 two restart-row partial indexes; #3934 store-metrics skip-scan index */
-        Assert.Equal(5, CountOccurrences(sql, "DROP INDEX IF EXISTS"));         /* #4247: the two handle indexes + the three composer covering indexes */
+        /* The one rule here is derived from the list itself, never pinned to a total: every index the start list
+           creates is idempotent, so each CREATE [UNIQUE] INDEX carries IF NOT EXISTS. The two forms are counted
+           against each other, so adding or removing an index moves neither side of the comparison. */
+        var allCreates = CountMatches(sql, @"\bCREATE\s+(UNIQUE\s+)?INDEX\b");
+        var idempotentCreates = CountMatches(sql, @"\bCREATE\s+(UNIQUE\s+)?INDEX\s+IF\s+NOT\s+EXISTS\b");
+        Assert.True(allCreates > 0, "the start list creates no index at all, so the idempotency comparison below would be vacuous");
+        Assert.Equal(allCreates, idempotentCreates);   /* a plain CREATE INDEX re-run fails on a store that already has it */
+        Assert.Equal(8, CountOccurrences(sql, "DROP INDEX IF EXISTS"));         /* #9171 the narrow database_states index, dropped once the cover is valid; #10440 and #10445 the time-led query_stats and procedure_stats restart-row indexes, each dropped once its server-led one is valid; #4247: the two handle indexes + the three composer covering indexes */
         Assert.DoesNotContain("CREATE INDEX ON", sql, StringComparison.Ordinal);
 
-        /* Per-table autovacuum-insert override on exactly the FOUR high-rate insert tables (NOT a global GUC
+        /* Per-table autovacuum-insert override on the FOUR high-rate insert hypertables (NOT a global GUC
            change). pg_statement_stats joined them: it is query_stats' per-minute PostgreSQL twin, same shape
            and cadence and the same pure-insert hypertable chunks, so the stock 0.2 scale factor leaves the
            day's hot chunk stale before the TimescaleDB rollover exactly as it did for the other three. */
@@ -80,14 +85,17 @@ public sealed class PgTableTuningTests
         Assert.Contains("ALTER TABLE collect.query_store_stats SET (autovacuum_vacuum_insert_scale_factor = 0.02, autovacuum_vacuum_insert_threshold = 10000)", sql, StringComparison.Ordinal);
         Assert.Contains("ALTER TABLE collect.pg_statement_stats SET (autovacuum_vacuum_insert_scale_factor = 0.02, autovacuum_vacuum_insert_threshold = 10000)", sql, StringComparison.Ordinal);
 
+        /* #9482: the clutter plan rollups are plain tables the hypertable sweep never reaches, read index-only newest hours first, so
+           they take the insert knob by name. */
+        Assert.Contains("ALTER TABLE collect.query_store_clutter_plan_hourly SET (autovacuum_vacuum_insert_scale_factor = 0.02, autovacuum_vacuum_insert_threshold = 10000)", sql, StringComparison.Ordinal);
+        Assert.Contains("ALTER TABLE collect.query_store_clutter_plan_daily SET (autovacuum_vacuum_insert_scale_factor = 0.02, autovacuum_vacuum_insert_threshold = 10000)", sql, StringComparison.Ordinal);
+
         /* #2402: the plan dimension takes the DEAD-TUPLE knob, not the insert one. It is a plain table
            whose churn comes from retention DELETEs, so autovacuum_vacuum_insert_* — which governs every
            entry above — does not apply to it at all. Asserted by exact text because the two knob families
            differ by one word and the wrong one would be silently inert. */
         Assert.Contains("ALTER TABLE collect.query_plan_dim SET (autovacuum_vacuum_scale_factor = 0.02, autovacuum_vacuum_threshold = 10000)", sql, StringComparison.Ordinal);
         Assert.DoesNotContain("collect.query_plan_dim SET (autovacuum_vacuum_insert_scale_factor", sql, StringComparison.Ordinal);
-
-        Assert.Equal(18, PgTableTuning.Statements.Count);   /* 8 CREATE INDEX (#4972 added the legacy-row partial index, #4605 the two restart-row ones, #7147 the plain-store wait_stats daily-summary cover) + 5 DROP INDEX + 5 ALTER TABLE */
     }
 
     /// <summary>
@@ -125,14 +133,21 @@ public sealed class PgTableTuningTests
             "autovacuum_vacuum_insert_scale_factor = 0.02, autovacuum_vacuum_insert_threshold = 10000",
             PgTableTuning.InsertTuningOptions);
 
+        /* The per-collection summary and the Query Store self-keys table are plain tables the hypertable sweep never
+           reaches, so each carries its own spelling (#11275, #11220). */
         var literals = PgTableTuning.Statements
             .Where(s => s.Contains("autovacuum_vacuum_insert_scale_factor", StringComparison.Ordinal))
+            .Where(s => !s.Contains(QueryStatsCollectionSummary.Table, StringComparison.Ordinal))
+            .Where(s => !s.Contains(QueryStoreSelfKeys.TableName, StringComparison.Ordinal))
             .ToList();
 
-        Assert.Equal(4, literals.Count);
+        Assert.Equal(6, literals.Count);   /* the four high-rate insert hypertables and #9482's two clutter plan rollups */
         Assert.All(literals, s =>
             Assert.Contains("(" + PgTableTuning.InsertTuningOptions + ")", s, StringComparison.Ordinal));
     }
+
+    private static int CountMatches(string haystack, string pattern) =>
+        System.Text.RegularExpressions.Regex.Matches(haystack, pattern).Count;
 
     private static int CountOccurrences(string haystack, string needle)
     {

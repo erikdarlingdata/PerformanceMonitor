@@ -32,6 +32,7 @@ namespace Darling.Tests;
 /// so it is not in the <c>live-postgres</c> collection.</para>
 /// </summary>
 [Collection("remediation-live-sql")]
+[Trait("LiveSql", "cannot-run: needs an availability group primary with a readable secondary replica, which one container cannot give")]
 public sealed class QueryStoreReplicaAgFixtureLiveTests
 {
     private const string FixtureDatabase = "AgFixtureDb";

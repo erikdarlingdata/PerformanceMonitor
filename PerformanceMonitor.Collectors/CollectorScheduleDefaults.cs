@@ -9,6 +9,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using PerformanceMonitor.Common;
 
 namespace PerformanceMonitor.Collectors;
 
@@ -51,16 +52,21 @@ public static class CollectorScheduleDefaults
         ["memory_pressure_events"] = new(5, 30),
         ["tempdb_stats"] = new(1, 30),
         ["perfmon_stats"] = new(1, 30),
-        /* #1963: the deadlocks read costs ~273ms of FIXED dm_xe_session_targets serialization no matter
-           how empty the ring buffer is (field-measured at 284 bytes of content), so cadence is the only
-           lever on its overhead. The buffer retains events between polls and the watermark catches up, so
+        /* #1963: the deadlocks read has a per-run cost that stays however empty its ring buffer is (field-measured at
+           284 bytes of content), so cadence is a lever on its overhead. The read finds its target by the session's
+           address (#9517), so the target data of the other running sessions adds nothing to that cost; the session lookup
+           and the batch's round trips remain. The buffer retains events between polls and the watermark catches up, so
            a slower cadence keeps the same data - the trade is detection latency, and a deadlock is
            forensic by the time anyone reads it (the victim already rolled back). Erik ruled 2026-08-01:
            default to the 5-minute tier beside the other event-buffer readers (system_health_events,
            default_trace_events). Loss bound: a storm big enough to cycle the buffer between polls drops
            events a faster poll would have caught - the buffer's capacity bounds that either way. */
         ["deadlocks"] = new(5, 30),
-        ["server_config"] = new(0, 30),
+        /* #11009: Darling checks server_config hourly, so a setting changed by someone else while the monitor stays connected shows
+           within the hour, and it stores a capture only when a value changed or the newest capture is a day old (see
+           ServerConfigChangeGate), so the hourly check does not grow the table. Lite takes its own default from its schedule
+           table (ScheduleManager, collection_schedule.json), not from this entry, so this line does not move Lite's schedule. */
+        ["server_config"] = new(60, 30),
         ["database_config"] = new(0, 30),
         /* Per-database state as a time series (#db-offline-alert): unlike the load-time
            database_config snapshot (frequency 0), this feeds the "database offline / unhealthy
@@ -92,7 +98,9 @@ public static class CollectorScheduleDefaults
         ["running_jobs"] = new(5, 7),
         ["database_size_stats"] = new(60, 90),
         ["index_object_stats"] = new(1440, 90),
-        ["server_properties"] = new(0, 365),
+        /* #10530: 396 days, the horizon of Darling's hourly CPU rollups, whose reader takes each hour's CPU count from the newest
+           server_properties row at or before it. A year of CPU and the same weeks of the year before then each have a count. */
+        ["server_properties"] = new(0, 396),
         ["session_stats"] = new(5, 30),
         ["session_summary_stats"] = new(5, 30),
         ["system_health_events"] = new(5, 30),
@@ -133,9 +141,23 @@ public static class CollectorScheduleDefaults
         /* #6875 identity column capacity. A column fills over months, so a read every six hours is plenty and costs little: catalog views only,
            at most 21 rows per database. 90 days keeps enough samples for the time-to-exhaustion estimate. */
         ["identity_capacity"] = new(360, 90),
+        /* #8784 the list of procedures, functions and views per database, so get_object_usage can name the modules Query Store never saw run.
+           Objects are created and dropped by deployments, so daily is plenty; one catalog read per database. Only the newest capture is read,
+           so 30 days is generous. */
+        ["object_inventory"] = new(1440, 30),
+        /* #8784 part 2 the dependency list per database (sys.sql_expression_dependencies), so get_object_usage can see a view used only
+           through another view or an inline function. Changes only with deployments, like the object list, so daily; one catalog read per
+           database. Every read takes only the newest capture, so 3 days keeps it and a spare or two (#8784 review): 30 kept thirty times the
+           rows with no reader. The purge never deletes a database's newest capture, however old (#8784 follow-up), so a capture that fails
+           for days keeps the last list; a dropped database's list goes once database_states no longer names it (DarlingRetention). */
+        ["object_dependencies"] = new(1440, 3),
         /* #7643 schema tracking: table and view definitions kept as versions. Off until switched on, because the change-tracking session needs
            ALTER ANY EVENT SESSION. A pass reads the session and only the databases it names, so 15 minutes is cheap. Closed versions are kept 30 days. */
         ["schema_objects"] = new(15, 30, DefaultEnabled: false),
+        /* #8798 part of schema tracking: column selectivity from the statistics density vectors. Off by default because it needs SELECT in each database.
+           Optional, for the column_stats collector (column selectivity). This grant lets the monitoring login read every row of the databases listed here. Darling copies into its store only statistic and column names, densities, row and sample counts and update times; it never copies column values, and it never reads histograms or filter expressions.
+           Hourly: it re-reads only the statistics whose STATS_DATE changed, so a quiet hour costs one catalog read per database. Run records are kept 30 days. */
+        ["column_stats"] = new(60, 30, DefaultEnabled: false),
         /* #1951 ADR persistent version store. Cadence and retention deliberately MATCH
            database_size_stats (60/90) rather than the per-minute health tier: PVS size is the same
            kind of slow-moving disk-pressure telemetry, it is read beside database sizes, and pairing
@@ -146,6 +168,16 @@ public static class CollectorScheduleDefaults
            this collector adds is the slow CONSEQUENCE, and 90 days is the window that shows a PVS
            trend against the database-growth trend it explains. */
         ["pvs_stats"] = new(60, 90),
+        /* #10539 Resource Governor workload group and pool counters, the PerfCast workload-group unit's CPU per group. Cumulative counters
+           differenced on write, so 5 minutes keeps it inside the delta-family bound and gives 12 samples an hour. One statement over three
+           in-memory DMVs and one catalog view, one row per group. 30 days covers PerfCast's 28-day lookback. */
+        ["resource_governor_stats"] = new(5, 30),
+        /* #1119 report server executions (SSRS / Power BI Report Server ExecutionLog3), the Report Failure alert's source. Off until switched on,
+           because only a server that holds a report server catalog has anything to read, and the login needs SELECT on the view in that catalog.
+           Incremental on the execution's end time, so a pass reads only what ended since the last one: 15 minutes keeps a failure's alert
+           within about a quarter of an hour at the cost of one indexed read per catalog. 90 days covers the report server's own default log
+           retention (60 days) with room to compare a quarter. */
+        ["ssrs_execution_log"] = new(15, 90, DefaultEnabled: false),
 
         /* PostgreSQL. Same cadence and horizon as wait_stats, deliberately: it is the same kind of
            signal (cumulative counters, delta-on-write) read at the same resolution, and matching the
@@ -410,7 +442,7 @@ public static class CollectorScheduleDefaults
         /* #3691 (V136) per-database size. HOURLY: a database's size moves in checkpoint- and
            autovacuum-sized steps, and the questions the series answers ("how fast is it growing", "when
            does it cross the volume") are rates over days, not minutes. A YEAR of retention — the existing
-           365-day tier, beside server_properties and the PostgreSQL configuration snapshots — because
+           365-day tier, beside job_history and the PostgreSQL configuration snapshots — because
            "how has this grown since last year" is what a size series is for, and the row cost is trivial:
            ~50 clusters × ~5 databases × 24 rows a day is ~6,000 rows a day fleet-wide, a rounding error
            beside any per-minute family. One read of a shared catalog per cycle, no per-database fan-out. */
@@ -433,6 +465,41 @@ public static class CollectorScheduleDefaults
         HonouredFrequency(collectorName, perServerOverride)
         ?? HonouredFrequency(collectorName, fleetOverride)
         ?? All[collectorName].FrequencyMinutes;
+
+    /// <summary>
+    /// #11009: <see cref="ResolveFrequencyMinutes(string, int?, int?)"/> for a collector that may carry a run time of day.
+    /// <c>server_config</c> was on-load (0, so daily) until #11009 made it hourly, and a row that set only a run time of day
+    /// ran it once a day at that time. Hourly would refuse that time (a run time needs a whole number of days), so a
+    /// <c>server_config</c> row that sets a run time and no frequency at either level still resolves to 0, as before.
+    /// A row with an explicit frequency, and every other collector, resolves as <see cref="ResolveFrequencyMinutes(string, int?, int?)"/>.
+    /// </summary>
+    /// <param name="runAtSet">The run time layered for this server is a time of day (see <see cref="HasLayeredRunAt"/>).</param>
+    public static int ResolveFrequencyMinutes(string collectorName, int? perServerOverride, int? fleetOverride, bool runAtSet) =>
+        runAtSet
+            && string.Equals(collectorName, "server_config", StringComparison.OrdinalIgnoreCase)
+            && HonouredFrequency(collectorName, perServerOverride) is null
+            && HonouredFrequency(collectorName, fleetOverride) is null
+        ? 0
+        : ResolveFrequencyMinutes(collectorName, perServerOverride, fleetOverride);
+
+    /// <summary>
+    /// #11009: <see cref="ResolveFrequencyMinutes(string, int?, int?, bool)"/> over two picked schedule rows, reading the layered
+    /// run time from the rows themselves. The one place the service's scheduler and every interval read resolve the cadence of
+    /// a collector that may have a run time.
+    /// </summary>
+    public static int ResolveScheduledFrequencyMinutes(string collectorName, IScheduleFrequencyOverride? perServer, IScheduleFrequencyOverride? fleet) =>
+        ResolveFrequencyMinutes(
+            collectorName, perServer?.FrequencyMinutes, fleet?.FrequencyMinutes, HasLayeredRunAt(perServer?.RunAtMinute, fleet?.RunAtMinute));
+
+    /// <summary>
+    /// #11009: true when the run time layered for a server is a time of day: the server's own when it holds a valid value (0 to
+    /// 1439, or -1 for "no fixed time", which stops the fleet's), else the fleet's. A value outside that range counts as not set,
+    /// as the service's schedule resolution reads it.
+    /// </summary>
+    public static bool HasLayeredRunAt(int? perServerRunAtMinute, int? fleetRunAtMinute) =>
+        perServerRunAtMinute is >= -1 and <= 1439
+            ? perServerRunAtMinute >= 0
+            : fleetRunAtMinute is >= 0 and <= 1439;
 
     private static int? HonouredFrequency(string collectorName, int? minutes) =>
         minutes is int v
@@ -503,7 +570,7 @@ public static class CollectorScheduleDefaults
         }
 
         var (perServer, fleet) = SelectScheduleOverrides(collectorName, serverId, overrides);
-        return EffectiveRecurringIntervalMinutes(ResolveFrequencyMinutes(collectorName, perServer?.FrequencyMinutes, fleet?.FrequencyMinutes));
+        return EffectiveRecurringIntervalMinutes(ResolveScheduledFrequencyMinutes(collectorName, perServer, fleet));
     }
 
     /// <summary>
@@ -515,6 +582,21 @@ public static class CollectorScheduleDefaults
     /// every on-load collector on this cadence, in addition to on connect.
     /// </summary>
     public const int OnLoadRecaptureMinutes = 1440;
+
+    /// <summary>
+    /// #9270: a <c>database_config</c> capture that holds a database in a transitional state (RESTORING, RECOVERING or
+    /// RECOVERY_PENDING, the minutes after a restart or failover) is taken again after this many minutes, not after
+    /// <see cref="OnLoadRecaptureMinutes"/>, so a database that has since come back is captured settled within minutes.
+    /// Defined in <see cref="TransitionalDatabaseRuns"/>, beside <see cref="TransitionalDatabaseRuns.StuckAfter"/> that the change diff uses.
+    /// </summary>
+    public const int TransitionalRecaptureMinutes = TransitionalDatabaseRuns.RecaptureMinutes;
+
+    /// <summary>
+    /// #9270: how many times in a row a transitional <c>database_config</c> capture is retaken after
+    /// <see cref="TransitionalRecaptureMinutes"/>. After that the collector keeps its normal interval, so a database that stays
+    /// restoring for good (a log-shipping standby) does not hold a recapture every ten minutes.
+    /// </summary>
+    public const int MaxTransitionalRecaptures = TransitionalDatabaseRuns.MaxRecaptures;
 
     /// <summary>
     /// How far back the newest CPU reading may be and still count as current (#7196, #3267), in minutes. One value for

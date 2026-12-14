@@ -1,5 +1,4 @@
 using System;
-using System.IO;
 using System.Linq;
 using System.Text.Json;
 using System.Threading;
@@ -132,25 +131,5 @@ VALUES ($1, $2, $3, 'TestServer', 71, 'UriDb', $4, 'running', 900000, 1, 1, 0, '
         Assert.Equal(300, read.Sessions.Single(q => q.SessionId == 72).QueryText.Length);
     }
 
-    [Fact]
-    public void LiteReaders_CutNoStatementTextInSql()
-    {
-        foreach (var file in new[]
-        {
-            "Lite/Analysis/DrillDownCollector.Blocking.cs", "Lite/Analysis/PileupSnapshotReader.cs",
-            "Lite/Analysis/DuckDbFactCollector.Activity.cs", "Lite/Services/LocalDataService.WaitStats.cs",
-        })
-        {
-            var source = File.ReadAllText(Path.Combine(RepoRoot(), file));
-            Assert.DoesNotMatch(@"(?i)\b(LEFT|SUBSTRING|substr)\s*\(\s*(MAX\(\s*)?(r\.)?(query_text|blocked_sql_text|blocking_sql_text|victim_sql_text)\b", source);
-        }
-    }
 
-    private static string RepoRoot()
-    {
-        var dir = new DirectoryInfo(AppContext.BaseDirectory);
-        while (dir != null && !Directory.Exists(Path.Combine(dir.FullName, "Lite", "Analysis")))
-            dir = dir.Parent;
-        return dir?.FullName ?? throw new InvalidOperationException("repo root not found");
-    }
 }

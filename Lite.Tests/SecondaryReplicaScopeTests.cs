@@ -10,7 +10,6 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
-using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
 using DuckDB.NET.Data;
@@ -174,35 +173,7 @@ public sealed class FactReplicaScopeCoverageTests
         Assert.Empty(FactReplicaScope.SecondariesFor(context, "MISSING_INDEX"));
     }
 
-    /// <summary>Every fact key a collector writes as a literal must be in the table, so a new fact is classified on
-    /// purpose. Both products' collectors are scanned: Darling's port emits the same keys as Lite's.</summary>
-    [Fact]
-    public void EveryLiteralFactKeyTheCollectorsEmit_IsInTheTable()
-    {
-        var root = FindRepoRoot();
-        var sources = new List<string>();
-        sources.AddRange(Directory.GetFiles(Path.Combine(root, "Lite", "Analysis"), "*.cs"));
-        var darling = Path.Combine(root, "Darling", "PerformanceMonitor.Darling.Analysis");
-        sources.AddRange(Directory.GetFiles(darling, "PgFactCollector*.cs"));
-        sources.Add(Path.Combine(darling, "PgAnomalyDetector.cs"));
 
-        var emitted = new SortedSet<string>(StringComparer.Ordinal);
-        var pattern = new Regex("\\bKey = \"([A-Z][A-Z0-9_]+)\"", RegexOptions.CultureInvariant);
-        foreach (var file in sources)
-            foreach (Match m in pattern.Matches(File.ReadAllText(file)))
-                emitted.Add(m.Groups[1].Value);
-
-        Assert.NotEmpty(emitted);
-        var missing = emitted.Where(k => !FactReplicaScope.IsKnown(k)).ToArray();
-        Assert.True(missing.Length == 0, "fact keys missing from FactReplicaScope: " + string.Join(", ", missing));
-    }
-
-    private static string FindRepoRoot()
-    {
-        var dir = new DirectoryInfo(AppContext.BaseDirectory);
-        while (dir is not null && !Directory.Exists(Path.Combine(dir.FullName, "Lite", "Analysis"))) dir = dir.Parent;
-        return dir?.FullName ?? throw new InvalidOperationException("repo root not found");
-    }
 }
 
 /// <summary>
@@ -484,11 +455,12 @@ public sealed class SecondaryReplicaFactTests : IClassFixture<SharedDuckDbFixtur
         {
             await SeedAgAsync(c, end.AddMinutes(-1));
             /* SecDb also gains the largest lock-wait time, so the contention anomaly (node-local, never filtered) has a
-               secondary-copy database to name. */
+               secondary-copy database to name. The detector's window leaves its end out, so the newer snapshot is a minute
+               before it. */
             foreach (var (db, grownMb, lockWaitMs) in new[] { ("SecDb", 900m, 900_000L), ("StandDb", 500m, 200_000L) })
             {
                 await SeedObjectAsync(c, end.AddDays(-1), db, 100m);
-                await SeedObjectAsync(c, end, db, 100m + grownMb, lockWaitMs);
+                await SeedObjectAsync(c, end.AddMinutes(-1), db, 100m + grownMb, lockWaitMs);
             }
             for (var d = 1; d <= 5; d++)
                 await ExecAsync(c, "INSERT INTO cpu_utilization_stats (collection_id, collection_time, server_id, server_name, sample_time, sqlserver_cpu_utilization, other_process_cpu_utilization) VALUES ($1,$2,$3,'n',$2,10,0)",

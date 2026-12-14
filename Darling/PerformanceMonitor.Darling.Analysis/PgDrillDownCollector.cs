@@ -9,6 +9,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Extensions.Logging;
 using Npgsql;
@@ -61,7 +62,6 @@ public sealed partial class PgDrillDownCollector : IDrillDownCollector
     private readonly NpgsqlDataSource _postgres;
     private readonly IPlanFetcher? _planFetcher;
     private readonly ILogger? _logger;
-    private const int TextLimit = 500;
 
     /// <summary>
     /// #4535: the plan analyzer's per-rule config (darling.json's optional "analyzer" section).
@@ -115,117 +115,204 @@ public sealed partial class PgDrillDownCollector : IDrillDownCollector
         PendingGrantsSql,
         FileLatencyBreakdownSql,
         AutogrowthPercentFilesSql,
-        TempDbBreakdownSql
+        TempDbBreakdownSql,
+        TempDbLogBreakdownSql,
+        PgTempDbFileSetupReader.FilesSql
     };
 
     /// <summary>
     /// Enriches each finding's DrillDown dictionary based on its story path.
     /// </summary>
-    public async Task EnrichFindingsAsync(List<AnalysisFinding> findings, AnalysisContext context)
+    public Task EnrichFindingsAsync(List<AnalysisFinding> findings, AnalysisContext context) =>
+        EnrichEachAsync(findings, context, EnrichFindingAsync);
+
+    /// <summary>
+    /// Runs the drill-down of each finding and stops at the pass's <see cref="AnalysisContext.DrillDownDeadline"/> when it
+    /// carries one (#9879). Over a long window one finding's drill-down reads can take longer than every stage before them.
+    ///
+    /// <para>With a deadline (an on-demand pass), each drill-down reads through a token that also ends at the deadline.
+    /// One that has not finished when it fires is stopped and its finding keeps no drill-down: a drill-down stopped half
+    /// way would build a remediation from half the rows. A finding not reached by then is not drilled. Either one is named
+    /// in <see cref="AnalysisContext.DrillDownsLeftOutForTime"/> by its root fact key, in finding order, and the finding itself
+    /// stays in the pass's answer. With no deadline (the scheduled pass) every drill-down runs to its end on the pass's token.</para>
+    ///
+    /// <para>#11353: a pass whose <see cref="AnalysisContext.FamilyParallelism"/> is above 1 (an on-demand pass) runs up to that
+    /// many findings at once, at most <see cref="PgFactCollector.MaxFamilyParallelism"/>, taking the findings in order. A finding's
+    /// enrichers still run one after another and each writes only its own <see cref="AnalysisFinding.DrillDown"/>, so the answer is
+    /// the serial pass's. Width 1, the scheduled pass's, is the serial loop.</para>
+    /// </summary>
+    internal static async Task EnrichEachAsync(
+        List<AnalysisFinding> findings, AnalysisContext context, Func<AnalysisFinding, AnalysisContext, Task> enrichOne)
     {
-        foreach (var finding in findings)
+        var width = Math.Min(Math.Clamp(context.FamilyParallelism, 1, PgFactCollector.MaxFamilyParallelism), findings.Count);
+        if (width <= 1)
         {
-            /* #2299: between findings is the natural abandon point — the per-finding catch below
-               deliberately does NOT swallow shutdown residue, so this throw (and any residue from
-               a drill-down mid-read) unwinds the pass to the service's single Information line. */
-            context.CancellationToken.ThrowIfCancellationRequested();
-
-            try
+            foreach (var finding in findings)
             {
-                finding.DrillDown = new Dictionary<string, object>();
-                /* #3859: the finding's OWN typed keys, not a re-parse of its display string — see
-                   DrillDownCollector's twin of this line and AnalysisFinding.PathKeys for the six-site
-                   corruption surface this retired. Same keys, same order. */
-                var pathKeys = finding.PathKeys.ToHashSet(StringComparer.Ordinal);
+                if (!await EnrichOneUnderDeadlineAsync(finding, context, enrichOne))
+                    context.DrillDownsLeftOutForTime.Add(finding.RootFactKey);
+            }
 
-                /* D7: the config drill-down is a single cheap config-table read and is
-                   required to build config/RCSI/db-config advice, which legitimately scores
-                   below 0.5 (RCSI-off base severity is 0.3). Collect it regardless of the
-                   0.5 display gate. */
-                if (pathKeys.Contains("DB_CONFIG"))
-                    await CollectConfigIssues(finding, context);
+            return;
+        }
 
-                /* WS3: the percent-autogrowth drill-down is a single cheap config-table read
-                   and is required to render the copy-paste MODIFY FILE fix for a
-                   FILE_AUTOGROWTH_PERCENT finding, which scores 0.3 (advisory). Collect it
-                   regardless of the 0.5 display gate, like the config drill-down above. */
-                if (pathKeys.Contains("FILE_AUTOGROWTH_PERCENT"))
-                    await CollectAutogrowthPercentFiles(finding, context);
+        /* Each worker takes the next finding in order. The left-out record is written after they end, in finding order, the
+           one writer of it, so it does not depend on which finding a worker finished first. */
+        var leftOut = new bool[findings.Count];
+        var next = -1;
+        async Task WorkAsync()
+        {
+            while (true)
+            {
+                var index = Interlocked.Increment(ref next);
+                if (index >= findings.Count)
+                    return;
 
-                /* WS4: re-parse the top collected query plans to render the specific missing
-                   indexes / warnings for a MISSING_INDEX or PLAN_WARNING finding, which scores 0.4
-                   (advisory). Run regardless of the 0.5 display gate, like the config drill-downs
-                   above — the fact carries only counts, so the strings live here. */
-                if (pathKeys.Contains("MISSING_INDEX") || pathKeys.Contains("PLAN_WARNING"))
-                    await CollectPlanAdvisoryDetail(finding, context, pathKeys);
+                leftOut[index] = !await EnrichOneUnderDeadlineAsync(findings[index], context, enrichOne);
+            }
+        }
 
-                // Below the 0.5 display gate, only the cheap config drill-down above runs;
-                // the expensive collectors (plan fetches, multi-row reads) are skipped.
-                if (finding.Severity < 0.5)
-                {
-                    if (finding.DrillDown.Count == 0)
-                        finding.DrillDown = null;
-                    continue;
-                }
+        await Task.WhenAll(Enumerable.Range(0, width).Select(_ => Task.Run(WorkAsync)));
 
-                if (pathKeys.Contains("DEADLOCKS"))
-                    await CollectTopDeadlocks(finding, context);
+        for (var i = 0; i < findings.Count; i++)
+        {
+            if (leftOut[i])
+                context.DrillDownsLeftOutForTime.Add(findings[i].RootFactKey);
+        }
+    }
 
-                if (pathKeys.Contains("BLOCKING_EVENTS"))
-                    await CollectTopBlockingChains(finding, context);
+    /// <summary>
+    /// One finding's drill-down under the stage deadline. False when the finding was left out: the deadline had fired before it
+    /// started or stopped it, and it keeps no drill-down.
+    /// </summary>
+    private static async Task<bool> EnrichOneUnderDeadlineAsync(
+        AnalysisFinding finding, AnalysisContext context, Func<AnalysisFinding, AnalysisContext, Task> enrichOne)
+    {
+        /* #2299: between findings is the natural abandon point. The per-finding catch deliberately does NOT swallow
+           shutdown residue, so this throw (and any residue from a drill-down mid-read) unwinds the pass to the
+           service's single Information line. */
+        context.CancellationToken.ThrowIfCancellationRequested();
 
-                if (pathKeys.Contains("BLOCKING_CHAIN"))
-                    await CollectReconstructedBlockingChains(finding, context);
+        var deadline = context.DrillDownDeadline;
+        if (!deadline.CanBeCanceled)
+        {
+            await enrichOne(finding, context);
+            return true;
+        }
 
-                if (pathKeys.Contains("CPU_SPIKE"))
-                    await CollectQueriesAtSpike(finding, context);
+        if (await StageDeadline.RunAsync(context, () => enrichOne(finding, context), deadline))
+            return true;
 
-                if (pathKeys.Contains("CPU_SQL_PERCENT") || pathKeys.Contains("CPU_SPIKE"))
-                    await CollectTopCpuQueries(finding, context);
+        finding.DrillDown = null;
+        return false;
+    }
 
-                if (pathKeys.Contains("QUERY_SPILLS"))
-                    await CollectTopSpillingQueries(finding, context);
+    /// <summary>
+    /// The drill-down of one finding. Its catch does not swallow a stop from the token the flow reads, so a stop of the
+    /// pass or of the drill-down deadline (#9879) reaches <see cref="EnrichEachAsync"/>.
+    /// </summary>
+    private async Task EnrichFindingAsync(AnalysisFinding finding, AnalysisContext context)
+    {
+        try
+        {
+            finding.DrillDown = new Dictionary<string, object>();
+            /* #3859: the finding's OWN typed keys, not a re-parse of its display string — see
+               DrillDownCollector's twin of this line and AnalysisFinding.PathKeys for the six-site
+               corruption surface this retired. Same keys, same order. */
+            var pathKeys = finding.PathKeys.ToHashSet(StringComparer.Ordinal);
 
-                if (pathKeys.Contains("IO_READ_LATENCY_MS") || pathKeys.Contains("IO_WRITE_LATENCY_MS"))
-                    await CollectFileLatencyBreakdown(finding, context);
+            /* D7: the config drill-down is a single cheap config-table read and is
+               required to build config/RCSI/db-config advice, which legitimately scores
+               below 0.5 (RCSI-off base severity is 0.3). Collect it regardless of the
+               0.5 display gate. */
+            if (pathKeys.Contains("DB_CONFIG"))
+                await CollectConfigIssues(finding, context);
 
-                if (pathKeys.Contains("LCK") || pathKeys.Contains("LCK_M_S") || pathKeys.Contains("LCK_M_IS"))
-                    await CollectLockModeBreakdown(finding, context);
+            /* WS3: the percent-autogrowth drill-down is a single cheap config-table read
+               and is required to render the copy-paste MODIFY FILE fix for a
+               FILE_AUTOGROWTH_PERCENT finding, which scores 0.3 (advisory). Collect it
+               regardless of the 0.5 display gate, like the config drill-down above. */
+            if (pathKeys.Contains("FILE_AUTOGROWTH_PERCENT"))
+                await CollectAutogrowthPercentFiles(finding, context);
 
-                if (pathKeys.Contains("TEMPDB_USAGE"))
-                    await CollectTempDbBreakdown(finding, context);
+            /* #8883: the tempdb file list is one cheap read of the newest collection and renders the TEMPDB_FILE_SETUP
+               finding, which scores 0.3 (advisory). Collect it regardless of the 0.5 display gate. */
+            if (pathKeys.Contains("TEMPDB_FILE_SETUP"))
+                await CollectTempDbSetupFiles(finding, context);
 
-                if (pathKeys.Contains("MEMORY_GRANT_PENDING"))
-                    await CollectPendingGrants(finding, context);
+            /* WS4: re-parse the top collected query plans to render the specific missing
+               indexes / warnings for a MISSING_INDEX or PLAN_WARNING finding, which scores 0.4
+               (advisory). Run regardless of the 0.5 display gate, like the config drill-downs
+               above — the fact carries only counts, so the strings live here. */
+            if (pathKeys.Contains("MISSING_INDEX") || pathKeys.Contains("PLAN_WARNING"))
+                await CollectPlanAdvisoryDetail(finding, context, pathKeys);
 
-                if (pathKeys.Any(k => k.StartsWith("BAD_ACTOR_", StringComparison.OrdinalIgnoreCase)))
-                    await CollectBadActorDetail(finding, context);
-
-                if (pathKeys.Contains("PARAMETER_SENSITIVITY"))
-                    await CollectParameterSensitiveQueries(finding, context);
-
-                if (pathKeys.Contains("PLAN_REGRESSION"))
-                {
-                    /* #6267: the queries whose timeouts or errors rose go in alongside the cost offenders; a fact raised by
-                       failures alone has no cost offender to list. */
-                    PlanRegressionFailureRule.AddDrillDown(finding.DrillDown!, context);
-                    if (!PlanRegressionFailureRule.RaisedByFailuresAlone(context))
-                        await CollectRegressedQueries(finding, context);
-                }
-
-                // Plan analysis: for findings with top queries, analyze their cached plans
-                await CollectPlanAnalysis(finding, context);
-
-                // Remove empty drill-down dictionaries
+            // Below the 0.5 display gate, only the cheap config drill-down above runs;
+            // the expensive collectors (plan fetches, multi-row reads) are skipped.
+            if (finding.Severity < 0.5)
+            {
                 if (finding.DrillDown.Count == 0)
                     finding.DrillDown = null;
+                return;
             }
-            catch (Exception ex) when (!AnalysisShutdown.IsExpectedAbandon(ex, context.CancellationToken))
+
+            if (pathKeys.Contains("DEADLOCKS"))
+                await CollectTopDeadlocks(finding, context);
+
+            if (pathKeys.Contains("BLOCKING_EVENTS"))
+                await CollectTopBlockingChains(finding, context);
+
+            if (pathKeys.Contains("BLOCKING_CHAIN"))
+                await CollectReconstructedBlockingChains(finding, context);
+
+            if (pathKeys.Contains("CPU_SPIKE"))
+                await CollectQueriesAtSpike(finding, context);
+
+            if (pathKeys.Contains("CPU_SQL_PERCENT") || pathKeys.Contains("CPU_SPIKE"))
+                await CollectTopCpuQueries(finding, context);
+
+            if (pathKeys.Contains("QUERY_SPILLS"))
+                await CollectTopSpillingQueries(finding, context);
+
+            if (pathKeys.Contains("IO_READ_LATENCY_MS") || pathKeys.Contains("IO_WRITE_LATENCY_MS"))
+                await CollectFileLatencyBreakdown(finding, context);
+
+            if (pathKeys.Contains("LCK") || pathKeys.Contains("LCK_M_S") || pathKeys.Contains("LCK_M_IS"))
+                await CollectLockModeBreakdown(finding, context);
+
+            if (pathKeys.Contains("TEMPDB_USAGE") || pathKeys.Contains("TEMPDB_LOG_USAGE"))
+                await CollectTempDbBreakdown(finding, context, byLogUsage: string.Equals(finding.RootFactKey, "TEMPDB_LOG_USAGE", StringComparison.Ordinal));
+
+            if (pathKeys.Contains("MEMORY_GRANT_PENDING"))
+                await CollectPendingGrants(finding, context);
+
+            if (pathKeys.Any(k => k.StartsWith("BAD_ACTOR_", StringComparison.OrdinalIgnoreCase)))
+                await CollectBadActorDetail(finding, context);
+
+            if (pathKeys.Contains("PARAMETER_SENSITIVITY"))
+                await CollectParameterSensitiveQueries(finding, context);
+
+            if (pathKeys.Contains("PLAN_REGRESSION"))
             {
-                _logger?.LogError("[PgDrillDownCollector] Drill-down failed for {StoryPath}: {ExceptionType}: {Message}",
-                    finding.StoryPath, ex.GetType().Name, ex.Message);
-                // Don't null out — keep whatever was collected before the error
+                /* #6267: the queries whose timeouts or errors rose go in alongside the cost offenders; a fact raised by
+                   failures alone has no cost offender to list. */
+                PlanRegressionFailureRule.AddDrillDown(finding.DrillDown!, context);
+                if (!PlanRegressionFailureRule.RaisedByFailuresAlone(context))
+                    await CollectRegressedQueries(finding, context);
             }
+
+            // Plan analysis: for findings with top queries, analyze their cached plans
+            await CollectPlanAnalysis(finding, context);
+
+            // Remove empty drill-down dictionaries
+            if (finding.DrillDown.Count == 0)
+                finding.DrillDown = null;
+        }
+        catch (Exception ex) when (!AnalysisShutdown.IsExpectedAbandon(ex, context.CancellationToken))
+        {
+            _logger?.LogError("[PgDrillDownCollector] Drill-down failed for {StoryPath}: {ExceptionType}: {Message}",
+                finding.StoryPath, ex.GetType().Name, ex.Message);
+            // Don't null out — keep whatever was collected before the error
         }
     }
 

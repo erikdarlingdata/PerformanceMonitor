@@ -72,6 +72,8 @@ public sealed class DarlingManagedPostgresTests
             parsed.SearchPath);
     }
 
+    // #9686: Exercises the managed PostgreSQL store, which the product runs on Windows only.
+    [Trait("Platform", "Windows")]
     [Fact]
     public void RoleCredentialPaths_BesideTheDataDirectory()
     {
@@ -508,6 +510,8 @@ public sealed class DarlingManagedPostgresTests
     /// re-reads the file for v13, and this proves it: the last live assignment is timescaledb plus the library,
     /// utility tracking is off, and a second heal appends no second v13 block.
     /// </summary>
+    // #9686: Reaches kernel32.dll through the code under test, and only Windows has it.
+    [Trait("Platform", "Windows")]
     [Fact]
     public void FreshConfHeal_KeepsTimescaleInThePreloadList_AndASecondHealAppendsNoSecondV13()
     {
@@ -544,6 +548,8 @@ public sealed class DarlingManagedPostgresTests
     /// list-replacement hazard <see cref="HealingAConfWithoutV11_AppendsOnlyThatBlock_AndReAppliesNoV1Setting"/>
     /// documents, applied to the one block that has to restate the list.
     /// </summary>
+    // #9686: Reaches kernel32.dll through the code under test, and only Windows has it.
+    [Trait("Platform", "Windows")]
     [Fact]
     public void ExistingConfHeal_KeepsTheOperatorsPreloadLibraries()
     {
@@ -682,6 +688,8 @@ public sealed class DarlingManagedPostgresTests
     /// the block without the library turns statement statistics off. Both are named, per start, with the line
     /// in force; a pristine healed conf says nothing.
     /// </summary>
+    // #9686: Reaches kernel32.dll through the code under test, and only Windows has it.
+    [Trait("Platform", "Windows")]
     [Fact]
     public void AnEditTheV13BlockOverrides_AndALaterListWithoutTheLibrary_AreBothNamed()
     {
@@ -731,6 +739,8 @@ public sealed class DarlingManagedPostgresTests
     /// list PostgreSQL would actually read, includes followed (a relative include, then an include_dir's
     /// <c>*.conf</c> files in name order, a dot-file and a non-.conf file skipped), and keeps its libraries.
     /// </summary>
+    // #9686: Reaches kernel32.dll through the code under test, and only Windows has it.
+    [Trait("Platform", "Windows")]
     [Fact]
     public void TheV13Merge_FollowsIncludes_SoAnIncludedPreloadListIsKept()
     {
@@ -866,6 +876,8 @@ public sealed class DarlingManagedPostgresTests
 
     /// <summary>The v13 heal over an invalid list says so, and writes the list corrected, since the server has
     /// been loading nothing from it.</summary>
+    // #9686: Reaches kernel32.dll through the code under test, and only Windows has it.
+    [Trait("Platform", "Windows")]
     [Fact]
     public void TheV13Heal_OverAnInvalidList_SaysSo_AndWritesItCorrected()
     {
@@ -1903,8 +1915,13 @@ public sealed class DarlingManagedPostgresTests
         Assert.Contains("effective_cache_size = 24576MB", block, StringComparison.Ordinal);  /* 75% of 32 GB (was 11.86 GB = 75% of 16 GB) */
         Assert.Contains("maintenance_work_mem = 1638MB", block, StringComparison.Ordinal);   /* 5% of 32 GB, past the 1536 floor, under the 2 GB cap */
         Assert.Contains("work_mem = 64MB", block, StringComparison.Ordinal);                 /* RAM/512 = 64 MB, exactly the ceiling */
-        Assert.Contains("timescaledb.max_background_workers = 151", block, StringComparison.Ordinal);  /* 32 GB x 16 = 512, clamped to the ceiling 40 + 3 x 31 aggregates + 2 + 16 (30 since V259, 31 since V263, #8549), #5633 item 14 */
-        Assert.Contains("max_worker_processes = 162", block, StringComparison.Ordinal);      /* 3 + 151 + 8 */
+        /* 32 GB x 16 = 512, clamped to the ceiling: the 40 hypertables passed in, the policy jobs of every continuous aggregate, the store-wide jobs and the headroom, from the formula's own parts (#5633 item 14).
+           A new aggregate moves the ceiling by itself (the grant hourly and the pick hourly, #11213), so no literal here goes stale with it. */
+        var expectedBackgroundWorkers = 40 + DarlingManagedPostgres.PolicyJobsPerContinuousAggregate * TimescaleSupport.ContinuousAggregateCount
+            + DarlingManagedPostgres.NonObjectPolicyJobs + DarlingManagedPostgres.WorkerSlotHeadroom;
+        Assert.True(32 * DarlingManagedPostgres.WorkerSlotsPerGb > expectedBackgroundWorkers, "32 GB must sit above the ceiling for this test to read the clamp");
+        Assert.Contains($"timescaledb.max_background_workers = {expectedBackgroundWorkers}", block, StringComparison.Ordinal);
+        Assert.Contains($"max_worker_processes = {3 + expectedBackgroundWorkers + 8}", block, StringComparison.Ordinal);
     }
 
     /// <summary>
@@ -2088,6 +2105,8 @@ public sealed class DarlingManagedPostgresTests
     /// <c>work_mem</c>. A second heal is a no-op for v8: the fingerprint the first heal just wrote matches
     /// this machine, so nothing is rewritten.
     /// </summary>
+    // #9686: Reaches kernel32.dll through the code under test, and only Windows has it.
+    [Trait("Platform", "Windows")]
     [Fact]
     public void EnsureConfAppended_ThreeExistingV8Blocks_CollapseToOneOnTheNextHeal()
     {
@@ -2434,6 +2453,8 @@ public sealed class DarlingManagedPostgresTests
     /// through the real <see cref="DarlingManagedPostgres.EnsureConfAppended"/> rather than string
     /// concatenation.
     /// </summary>
+    // #9686: Reaches kernel32.dll through the code under test, and only Windows has it.
+    [Trait("Platform", "Windows")]
     [Fact]
     public void EnsureConfAppended_AppendsV15Once_AndNotAgainOnANextStart()
     {
@@ -2503,6 +2524,8 @@ public sealed class DarlingManagedPostgresTests
     /// cref="EnsureConfAppended_AppendsV15Once_AndNotAgainOnANextStart"/>), exercised here through the real
     /// <see cref="DarlingManagedPostgres.EnsureConfAppended"/> rather than string concatenation.
     /// </summary>
+    // #9686: Reaches kernel32.dll through the code under test, and only Windows has it.
+    [Trait("Platform", "Windows")]
     [Fact]
     public void EnsureConfAppended_AppendsV16Once_AndNotAgainOnANextStart()
     {
@@ -2571,6 +2594,8 @@ public sealed class DarlingManagedPostgresTests
     /// cref="EnsureConfAppended_AppendsV16Once_AndNotAgainOnANextStart"/>), exercised here through the real
     /// <see cref="DarlingManagedPostgres.EnsureConfAppended"/> rather than string concatenation.
     /// </summary>
+    // #9686: Reaches kernel32.dll through the code under test, and only Windows has it.
+    [Trait("Platform", "Windows")]
     [Fact]
     public void EnsureConfAppended_AppendsV17Once_AndNotAgainOnANextStart()
     {
@@ -2696,6 +2721,8 @@ public sealed class DarlingManagedPostgresTests
     /// of the heal predates the v1 and v13 appends), and a second start appends nothing. The Information line
     /// says the library loads at the next start the service owns.
     /// </summary>
+    // #9686: Reaches kernel32.dll through the code under test, and only Windows has it.
+    [Trait("Platform", "Windows")]
     [Fact]
     public void EnsureConfAppended_AppendsV18LastAndOnce_KeepsTimescaleFirst_AndSaysWhenItLoads()
     {
@@ -2737,6 +2764,8 @@ public sealed class DarlingManagedPostgresTests
     }
 
     /// <summary>An operator's library on v1's line survives v13 and v18, in order, with auto_explain last.</summary>
+    // #9686: Reaches kernel32.dll through the code under test, and only Windows has it.
+    [Trait("Platform", "Windows")]
     [Fact]
     public void EnsureConfAppended_V18_KeepsTheOperatorsPreloadLibraries()
     {
@@ -3158,6 +3187,8 @@ public sealed class DarlingManagedPostgresTests
     /// signal the WAL sizing waits for. Asked of the drive letter above it, the same read answers for any path
     /// under the drive, which is how a wrong volume's free space got through.
     /// </summary>
+    // #9686: Reaches kernel32.dll through the code under test, and only Windows has it.
+    [Trait("Platform", "Windows")]
     [Fact]
     public void TryReadDataVolumeSpace_DirectoryThatIsNotThere_IsUnreadable_AndWarnsOnce()
     {
@@ -3407,6 +3438,8 @@ public sealed class DarlingManagedPostgresTests
         Assert.NotEqual(first, second);
     }
 
+    // #9686: Exercises the managed PostgreSQL store, which the product runs on Windows only.
+    [Trait("Platform", "Windows")]
     [Fact]
     public void PathConventions_DefaultDataDirectory_AndCredentialBesideIt()
     {
@@ -3423,6 +3456,8 @@ public sealed class DarlingManagedPostgresTests
     /// <summary>Round-1 security review, #4280 Low 3: ResolveDataDirectory itself normalizes a trailing
     /// separator, rather than relying on every caller downstream to trim it before building a quoted "-D"
     /// argument (a trailing backslash there escapes the closing quote).</summary>
+    // #9686: Exercises the managed PostgreSQL store, which the product runs on Windows only.
+    [Trait("Platform", "Windows")]
     [Fact]
     public void ResolveDataDirectory_TrimsATrailingSeparator()
     {
@@ -3467,6 +3502,8 @@ public sealed class DarlingManagedPostgresTests
         }
     }
 
+    // #9686: Exercises the managed PostgreSQL store, which the product runs on Windows only.
+    [Trait("Platform", "Windows")]
     [Fact]
     public void McpCredentialPath_BesideTheDataDirectory_AndDistinctFile()
     {
@@ -4904,7 +4941,9 @@ public sealed class DarlingManagedPostgresTests
         Assert.SkipUnless(OperatingSystem.IsWindows(), "The child is a Windows PowerShell command line.");
 
         var root = Directory.CreateTempSubdirectory("darling-detach-cancel-");
-        using var deadline = new CancellationTokenSource(TimeSpan.FromMinutes(2));
+        var deadlineAfter = TimeSpan.FromMinutes(2);
+        var giveUpAt = DateTime.UtcNow + deadlineAfter;
+        using var deadline = new CancellationTokenSource(deadlineAfter);
         using var cts = CancellationTokenSource.CreateLinkedTokenSource(deadline.Token);
         Process? child = null;
         try
@@ -4937,7 +4976,12 @@ public sealed class DarlingManagedPostgresTests
                 await Task.Delay(10, deadline.Token);
             }
 
-            child = Process.GetProcessById(int.Parse(File.ReadAllText(pidFile).Trim(), CultureInfo.InvariantCulture));
+            child = Process.GetProcessById(await ReadChildIdAsync(pidFile, giveUpAt));
+
+            /* GetProcessById keeps only the id. Holding a handle from here on means the exit wait and the cleanup
+               below look at this child, never at another process that is given the same id once the child is gone
+               and the runner has let go of its own handle (#10880). */
+            _ = child.SafeHandle;
 
             cts.Cancel();
 
@@ -4971,6 +5015,237 @@ public sealed class DarlingManagedPostgresTests
             {
                 /* A leftover temp tree is not a test failure. */
             }
+        }
+    }
+
+    /// <summary>
+    /// A tree kill that falls short after a cancelled or timed-out wait never replaces what the runner throws: the
+    /// caller still gets the cancellation, or the <see cref="TimeoutException"/> naming the kill that fell short
+    /// (#10880). <see cref="Process.Kill(bool)"/> throws <see cref="AggregateException"/> when it cannot end every
+    /// process in the tree (the held kill ends the child for real, then throws it), and
+    /// <see cref="System.ComponentModel.Win32Exception"/>, <see cref="NotSupportedException"/> or
+    /// <see cref="InvalidOperationException"/> when it ends nothing (the held kill throws while the child still runs).
+    /// An <see cref="InvalidOperationException"/> after a cancellation throws the cancellation either way, so that kind
+    /// runs on the timeout only, where the note shows it was not taken for a child that had exited. The run call
+    /// returns once the child has started and the wait on it is pending, so the cancel always lands on a running
+    /// child, and the child sleeps far past the 200 ms timeout, so the timeout always fires first. The child writes its
+    /// own process id to a file, so the cleanup ends it even when a runner never calls the held kill.
+    /// </summary>
+    [Theory]
+    [InlineData(false, false, "aggregate")]
+    [InlineData(false, true, "aggregate")]
+    [InlineData(true, false, "aggregate")]
+    [InlineData(true, true, "aggregate")]
+    [InlineData(false, false, "win32")]
+    [InlineData(false, true, "win32")]
+    [InlineData(true, false, "win32")]
+    [InlineData(true, true, "win32")]
+    [InlineData(false, false, "notSupported")]
+    [InlineData(false, true, "notSupported")]
+    [InlineData(true, false, "notSupported")]
+    [InlineData(true, true, "notSupported")]
+    [InlineData(false, true, "invalidOperation")]
+    [InlineData(true, true, "invalidOperation")]
+    public async Task ARunner_WhoseTreeKillFallsShort_StillThrowsTheCancellationOrTheTimeout(bool detaching, bool timedOut, string kind)
+    {
+        var root = Directory.CreateTempSubdirectory("darling-kill-short-");
+        var pidFile = Path.Combine(root.FullName, "pid");
+        var pidFileInProgress = pidFile + ".tmp";
+
+        /* The id goes to a temporary name and is renamed into place, so the file is whole when it appears. */
+        var (exe, arguments) = OperatingSystem.IsWindows()
+            ? (Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), "WindowsPowerShell", "v1.0", "powershell.exe"),
+                "-NoProfile -NonInteractive -Command \"" +
+                $"Set-Content -LiteralPath '{pidFileInProgress}' -Value $PID; " +
+                $"Move-Item -LiteralPath '{pidFileInProgress}' -Destination '{pidFile}'; " +
+                "Start-Sleep -Seconds 600\"")
+            : ("/bin/sh", $"-c \"echo $$ > '{pidFileInProgress}' && mv '{pidFileInProgress}' '{pidFile}' && exec /bin/sleep 600\"");
+
+        var killCalls = 0;
+        Process? child = null;
+        void KillThatFallsShort(Process process)
+        {
+            Interlocked.Increment(ref killCalls);
+
+            /* A handle of the test's own, taken while the child runs, so the cleanup below can end it after the
+               runner has let go of its handle. */
+            child = Process.GetProcessById(process.Id);
+            _ = child.SafeHandle;
+
+            switch (kind)
+            {
+                case "aggregate":
+                    process.Kill(entireProcessTree: true);
+                    throw new AggregateException("held kill", new InvalidOperationException("one process in the tree could not be ended"));
+                case "win32":
+                    throw new System.ComponentModel.Win32Exception(5, "held kill: the process could not be ended");
+                case "notSupported":
+                    throw new NotSupportedException("held kill: the process cannot be ended from here");
+                default:
+                    throw new InvalidOperationException("held kill: the process tree could not be listed");
+            }
+        }
+
+        try
+        {
+            using var cts = new CancellationTokenSource();
+            var timeout = timedOut ? TimeSpan.FromMilliseconds(200) : TimeSpan.FromMinutes(10);
+            Task run = detaching
+                ? DarlingManagedPostgres.RunDetachingToolAsync(exe, arguments, timeout, cts.Token, killTree: KillThatFallsShort)
+                : DarlingManagedPostgres.RunToolAsync(exe, arguments, timeout, cts.Token, killTree: KillThatFallsShort);
+
+            if (timedOut)
+            {
+                var thrown = await Assert.ThrowsAsync<TimeoutException>(() => run);
+                Assert.Contains("Ending its process tree fell short: held kill", thrown.Message, StringComparison.Ordinal);
+                if (kind == "aggregate")
+                {
+                    Assert.Contains("one process in the tree could not be ended", thrown.Message, StringComparison.Ordinal);
+                }
+            }
+            else
+            {
+                cts.Cancel();
+                await Assert.ThrowsAnyAsync<OperationCanceledException>(() => run);
+            }
+
+            Assert.Equal(1, killCalls);
+        }
+        finally
+        {
+            /* A runner that never called the held kill left its child running: find it by the id it wrote. */
+            child ??= await ChildFromPidFileAsync(pidFile);
+            if (child is not null)
+            {
+                try
+                {
+                    if (!child.HasExited)
+                    {
+                        child.Kill(entireProcessTree: true);
+                    }
+                }
+                catch (InvalidOperationException)
+                {
+                    /* Exited between the check and the kill. */
+                }
+
+                child.Dispose();
+            }
+
+            try
+            {
+                root.Delete(recursive: true);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                /* A leftover temp tree is not a test failure. */
+            }
+        }
+    }
+
+    /// <summary>
+    /// The pid read keeps trying while another handle holds the file (#11547): a handle that does not share reads
+    /// refuses the first open, and the read returns the id once that handle is released. The first attempt runs before
+    /// the helper's first await, so the helper is still pending after it fails on the held handle.
+    /// </summary>
+    [Fact]
+    public async Task ReadChildId_WhileAnotherHandleHoldsThePidFile_WaitsAndReturnsTheIdOnceItIsReleased()
+    {
+        var root = Directory.CreateTempSubdirectory("darling-pid-read-");
+        try
+        {
+            var pidFile = Path.Combine(root.FullName, "pid");
+            await File.WriteAllTextAsync(pidFile, "4242" + Environment.NewLine);
+
+            var holder = new FileStream(pidFile, FileMode.Open, FileAccess.Read, FileShare.None);
+            Task<int> read;
+            try
+            {
+                read = ReadChildIdAsync(pidFile, DateTime.UtcNow.AddMinutes(2));
+
+                Assert.False(read.IsCompleted, "the first open should have failed on the held handle");
+            }
+            finally
+            {
+                holder.Dispose();
+            }
+
+            Assert.Equal(4242, await read);
+        }
+        finally
+        {
+            try
+            {
+                root.Delete(recursive: true);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                /* A leftover temp tree is not a test failure. */
+            }
+        }
+    }
+
+    /// <summary>
+    /// Reads the child's process id from its pid file (#11547). The file opens with read and write sharing and delete
+    /// sharing, so a holder that shares reads (a scanner that opened the new file after the rename) does not block it.
+    /// An open that another handle refuses, and a text that is not a number yet, are tried again after a short wait
+    /// until <paramref name="giveUpAt"/>, and past it the last failure is thrown. The first attempt runs before the
+    /// first await.
+    /// </summary>
+    private static async Task<int> ReadChildIdAsync(string pidFile, DateTime giveUpAt)
+    {
+        while (true)
+        {
+            Exception failure;
+            try
+            {
+                using var stream = new FileStream(pidFile, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+                using var reader = new StreamReader(stream);
+                var text = reader.ReadToEnd().Trim();
+                if (int.TryParse(text, NumberStyles.Integer, CultureInfo.InvariantCulture, out var id))
+                {
+                    return id;
+                }
+
+                failure = new FormatException($"The pid file holds '{text}', which is not a process id.");
+            }
+            catch (IOException ex)
+            {
+                failure = ex;
+            }
+
+            if (DateTime.UtcNow >= giveUpAt)
+            {
+                throw failure;
+            }
+
+            await Task.Delay(25);
+        }
+    }
+
+    private static async Task<Process?> ChildFromPidFileAsync(string pidFile)
+    {
+        var giveUpAt = DateTime.UtcNow.AddSeconds(30);
+        while (!File.Exists(pidFile))
+        {
+            if (DateTime.UtcNow >= giveUpAt)
+            {
+                return null;
+            }
+
+            await Task.Delay(50);
+        }
+
+        try
+        {
+            var byId = Process.GetProcessById(await ReadChildIdAsync(pidFile, giveUpAt));
+            _ = byId.SafeHandle;
+            return byId;
+        }
+        catch (ArgumentException)
+        {
+            /* No process has that id: the child is gone. */
+            return null;
         }
     }
 
@@ -5142,6 +5417,8 @@ public sealed class DarlingManagedPostgresTests
 
     /* Case B, a non-empty folder with neither file: it is moved aside, never deleted, and the credential the next
        initdb overwrites is copied beside it first. */
+    // #9686: Needs the Windows identity and file ACL APIs, which .NET offers on Windows only.
+    [Trait("Platform", "Windows")]
     [Fact]
     public async Task ANonEmptyFailedFolderWithNoEvidenceItHasRun_IsMovedAside_NotDeleted_WithACopyOfTheCredential()
     {

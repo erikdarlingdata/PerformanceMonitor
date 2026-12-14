@@ -12,6 +12,7 @@ using System.Threading.Tasks;
 using Npgsql;
 using PerformanceMonitor.Analysis;
 using PerformanceMonitor.Collectors;
+using PerformanceMonitor.Darling.Storage;
 
 namespace PerformanceMonitor.Darling.Analysis;
 
@@ -26,6 +27,12 @@ public sealed partial class PgTargetFactCollector
     /// the finding list turning into a top-queries report — which is <c>get_pg_top_queries</c>' job.
     /// </summary>
     internal const int TopStatementCount = 5;
+
+    /// <summary>
+    /// The name a reply gives this family when the on-demand time budget leaves it out (#9966): <c>queries</c>, the
+    /// label its collection failures carry.
+    /// </summary>
+    internal static readonly string QueriesFamily = FamilyOfThisFile();
 
     /// <summary>
     /// The top statements of the window from <c>pg_statement_stats</c> — the read behind
@@ -297,7 +304,7 @@ LIMIT $4";
 
         try
         {
-            await using var connection = await _postgres.OpenConnectionAsync(context.CancellationToken);
+            await using var connection = await _postgres.OpenConnectionAsync(StoreSessionNames.AnalysisFacts, context.CancellationToken);
 
             using var cmd = new NpgsqlCommand(PgTargetTopStatementsSql, connection) { CommandTimeout = FactCommandTimeoutSeconds };
             cmd.Parameters.AddWithValue(context.ServerId);

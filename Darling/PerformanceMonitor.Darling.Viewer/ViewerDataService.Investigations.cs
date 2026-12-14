@@ -165,7 +165,7 @@ VALUES ($1, $2, $3, $4, $5)";
         await using var command = _dataSource.CreateCommand(InvestigationRequestsSelectSql(withPractice));
         command.CommandTimeout = ViewerCommandDeadlines.CurrentInteractiveReadSeconds;
         AddNullableText(command, string.IsNullOrWhiteSpace(state) ? null : state.Trim());
-        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        await using var reader = await command.ExecuteReaderAsync(ViewerReadScope.Effective(cancellationToken));
         while (await reader.ReadAsync(cancellationToken))
         {
             rows.Add(new InvestigationRequestViewRow
@@ -199,10 +199,10 @@ VALUES ($1, $2, $3, $4, $5)";
         Guid requestId, CancellationToken cancellationToken = default)
     {
         var detail = new InvestigationRequestDetail { RequestId = requestId };
-        await using var connection = await _dataSource.OpenConnectionAsync(cancellationToken);
+        await using var connection = await _dataSource.OpenConnectionAsync(ViewerReadScope.Effective(cancellationToken));
 
         await using (var brief = Command(connection, InvestigationBriefSelectSql, requestId))
-        await using (var reader = await brief.ExecuteReaderAsync(cancellationToken))
+        await using (var reader = await brief.ExecuteReaderAsync(ViewerReadScope.Effective(cancellationToken)))
         {
             if (await reader.ReadAsync(cancellationToken))
             {
@@ -212,7 +212,7 @@ VALUES ($1, $2, $3, $4, $5)";
         }
 
         await using (var alerts = Command(connection, InvestigationRequestAlertsSelectSql, requestId))
-        await using (var reader = await alerts.ExecuteReaderAsync(cancellationToken))
+        await using (var reader = await alerts.ExecuteReaderAsync(ViewerReadScope.Effective(cancellationToken)))
         {
             while (await reader.ReadAsync(cancellationToken))
             {
@@ -222,7 +222,7 @@ VALUES ($1, $2, $3, $4, $5)";
         }
 
         await using (var reports = Command(connection, InvestigationReportsSelectSql, requestId))
-        await using (var reader = await reports.ExecuteReaderAsync(cancellationToken))
+        await using (var reader = await reports.ExecuteReaderAsync(ViewerReadScope.Effective(cancellationToken)))
         {
             while (await reader.ReadAsync(cancellationToken))
             {
@@ -244,7 +244,7 @@ VALUES ($1, $2, $3, $4, $5)";
         if (detail.Reports.Count > 0)
         {
             await using var links = Command(connection, InvestigationLinksSelectSql, requestId);
-            await using var reader = await links.ExecuteReaderAsync(cancellationToken);
+            await using var reader = await links.ExecuteReaderAsync(ViewerReadScope.Effective(cancellationToken));
             while (await reader.ReadAsync(cancellationToken))
             {
                 if (InvestigationReportLinks.FromDetail(reader.IsDBNull(0) ? null : reader.GetString(0)) is { } link)
@@ -252,8 +252,17 @@ VALUES ($1, $2, $3, $4, $5)";
             }
         }
 
+        /* #10245: the agent's dated corrections, oldest first, beside the report they correct. A store below V332 has none. */
+        if (detail.Reports.Count > 0)
+        {
+            var corrections = await new InvestigationRequestStore(_dataSource, ViewerCommandDeadlines.CurrentInteractiveReadSeconds)
+                .ReadCorrectionsOrNoneAsync(connection, [requestId], ViewerReadScope.Effective(cancellationToken));
+            if (corrections.TryGetValue(requestId, out var list))
+                detail.Reports[0].Corrections.AddRange(list);
+        }
+
         await using (var journal = Command(connection, InvestigationJournalSelectSql, requestId))
-        await using (var reader = await journal.ExecuteReaderAsync(cancellationToken))
+        await using (var reader = await journal.ExecuteReaderAsync(ViewerReadScope.Effective(cancellationToken)))
         {
             while (await reader.ReadAsync(cancellationToken))
             {
@@ -273,7 +282,7 @@ VALUES ($1, $2, $3, $4, $5)";
         await using var command = _dataSource.CreateCommand(InvestigationNotesSelectSql);
         command.CommandTimeout = ViewerCommandDeadlines.CurrentInteractiveReadSeconds;
         AddNullableText(command, string.IsNullOrWhiteSpace(state) ? null : state.Trim());
-        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        await using var reader = await command.ExecuteReaderAsync(ViewerReadScope.Effective(cancellationToken));
         while (await reader.ReadAsync(cancellationToken))
         {
             rows.Add(new InvestigationNoteViewRow
@@ -564,44 +573,6 @@ VALUES ($1, $2, $3, $4, $5)";
         command.Parameters.Add(new NpgsqlParameter<Guid> { TypedValue = requestId });
         return command;
     }
-
-    private static async Task JournalAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, Guid? requestId,
-        int? serverId, string journalEvent, string actor, string? reason, CancellationToken cancellationToken)
-    {
-        await using var journal = new NpgsqlCommand(InvestigationJournalInsertSql, connection, transaction);
-        journal.CommandTimeout = ViewerCommandDeadlines.CurrentInteractiveReadSeconds;
-        journal.Parameters.Add(requestId.HasValue
-            ? new NpgsqlParameter<Guid> { TypedValue = requestId.Value }
-            : new NpgsqlParameter { Value = DBNull.Value, NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Uuid });
-        AddNullableInt(journal, serverId);
-        journal.Parameters.Add(new NpgsqlParameter<string> { TypedValue = journalEvent });
-        journal.Parameters.Add(new NpgsqlParameter<string> { TypedValue = actor });
-        AddNullableText(journal, reason);
-        await journal.ExecuteNonQueryAsync(cancellationToken);
-    }
-
-    /// <summary>Runs a write and its journal row in one transaction, with the house translation of 42501 and a missing
-    /// V184 table.</summary>
-    private async Task<T> InTransactionAsync<T>(
-        Func<NpgsqlConnection, NpgsqlTransaction, Task<T>> body, CancellationToken cancellationToken)
-    {
-        await using var connection = await _dataSource.OpenConnectionAsync(cancellationToken);
-        await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
-        try
-        {
-            var result = await body(connection, transaction);
-            await transaction.CommitAsync(cancellationToken);
-            return result;
-        }
-        catch (PostgresException ex) when (ex.SqlState == InsufficientPrivilegeSqlState)
-        {
-            throw new ViewerReadOnlyException(ex);
-        }
-        catch (PostgresException ex) when (ex.SqlState is UndefinedColumnSqlState or UndefinedTableSqlState)
-        {
-            throw new ViewerSchemaSkewException(ex);
-        }
-    }
 }
 
 /// <summary>One investigation request as the Investigations window lists it (#5632).</summary>
@@ -679,6 +650,9 @@ public sealed class InvestigationReportViewRow
     /// <summary>The links the report recorded (#5914), as stored: render each through
     /// <see cref="InvestigationReportLinks.IsSafeUrl"/>, never straight.</summary>
     public List<InvestigationReportLink> Links { get; } = new();
+
+    /// <summary>The agent's dated corrections to this report (#10245), oldest first. The report above never changes.</summary>
+    public List<InvestigationReportCorrection> Corrections { get; } = new();
 }
 
 /// <summary>A note as the Notes tab lists it.</summary>

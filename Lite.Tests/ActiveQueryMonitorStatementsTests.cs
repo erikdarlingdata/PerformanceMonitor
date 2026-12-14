@@ -113,7 +113,7 @@ VALUES ($1, $2, $3, $4, $5, 'TestDb', $6, 'running', 0, 1000, 1500, $7, 0)",
     {
         static object[] Live(int session, string? program)
         {
-            var row = new object[35];
+            var row = new object[36];
             Array.Fill(row, DBNull.Value);
             row[0] = session;
             row[22] = program ?? (object)DBNull.Value;

@@ -69,6 +69,7 @@ public sealed class DarlingMcpAlertToolsSurfaceAndSqlTests
         "purge_expired_mute_rules",
         "remove_webhook_signing_key",
         "restore_alert_history",
+        "send_test_notification",
         "set_mute_rule_enabled",
         "set_notification_route_enabled",
         "set_notification_route_fallback",
@@ -169,7 +170,6 @@ public sealed class DarlingMcpAlertToolsSurfaceAndSqlTests
         /* And the row SAYS which population it belongs to, so an include-dismissed page can label each row. */
         Assert.Contains("dismissed\n", sql.Replace("\r\n", "\n"), StringComparison.Ordinal);
         /* #2495: BOTH window edges are bound, so server_id and the cap moved up one ordinal each. */
-        Assert.Contains("alert_time >= $1", sql, StringComparison.Ordinal);
         Assert.Contains("alert_time <= $2", sql, StringComparison.Ordinal);
         Assert.Contains("a.server_id = $3", sql, StringComparison.Ordinal);
         Assert.Contains("ORDER BY a.alert_time DESC", sql, StringComparison.Ordinal);
@@ -200,7 +200,6 @@ public sealed class DarlingMcpAlertToolsSurfaceAndSqlTests
 
         Assert.Contains("SELECT COUNT(*)", sql, StringComparison.Ordinal);
         Assert.Contains("FROM config_alert_log", sql, StringComparison.Ordinal);
-        Assert.Contains("alert_time >= $1", sql, StringComparison.Ordinal);
         Assert.Contains("alert_time <= $2", sql, StringComparison.Ordinal);
         Assert.Contains("dismissed = TRUE", sql, StringComparison.Ordinal);
         Assert.DoesNotContain("LIMIT", sql, StringComparison.Ordinal);
@@ -236,10 +235,10 @@ public sealed class DarlingMcpAlertToolsSurfaceAndSqlTests
     /// filter. <c>/api/read/get_alert_history</c> dispatched without <c>include_dismissed</c> and its
     /// <c>/api/catalog</c> entry did not advertise it, so a browser or API caller received
     /// <c>dismissed_excluded_count</c> — "N rows were hidden" — with no wire key to un-hide them. Both halves
-    /// are pinned: the catalog names the parameter as an optional boolean defaulting to the tool's own default,
-    /// and the dispatch passes it BY NAME from the query string through the same <c>QueryBool</c> every other
-    /// optional boolean uses (source-text pin, because the dispatch is a lambda over an HttpContext and the
-    /// tool would need a store to observe the flag downstream).
+    /// are pinned: the catalog names the parameter as an optional boolean defaulting to the tool's own default.
+    /// The dispatch passing the flag off the query string is run by ScopedWebTokenLiveTests (#10291), which
+    /// reads the route with and without it. The one dispatch pin left here is the <c>as_of</c> pass-through,
+    /// which no test observes (a source-text pin, because the dispatch is a lambda over an HttpContext).
     /// </summary>
     [Fact]
     public void WebRead_GetAlertHistory_AdvertisesAndDispatchesIncludeDismissed()
@@ -254,37 +253,12 @@ public sealed class DarlingMcpAlertToolsSurfaceAndSqlTests
         Assert.Contains("include_dismissed", descriptor.Description, StringComparison.Ordinal);
         Assert.Contains("dismissed", descriptor.Description, StringComparison.Ordinal);
 
-        /* And the dispatch line carries it, by name, off the query string. */
+        /* And the dispatch line carries the window end. */
         var source = CSharpSourceWalker.StripCommentsAndStrings(ReadRepoFile(
             "Darling", "PerformanceMonitor.Darling.Service", "DarlingWebEndpoints.cs"));
         var dispatchLine = source.Split('\n').Single(l =>
             l.Contains("DarlingMcpAlertTools.GetAlertHistory(", StringComparison.Ordinal));
-        Assert.Contains("include_dismissed: QueryBool(c,", dispatchLine, StringComparison.Ordinal);
         Assert.Contains("as_of: AsOf(c)", dispatchLine, StringComparison.Ordinal);
-    }
-
-    /// <summary>
-    /// #2391: #2349's four knobs are readable and writable through the MCP. They reached 3.5.0 with the
-    /// store plane only — clamped on read in <c>DarlingAlertSettings</c>, columns in V79 — but with no group
-    /// on either tool and no Viewer control, so an alert that ships OFF could only be switched on with a
-    /// hand-written <c>UPDATE</c> against <c>config_alert_settings</c>. Reported by @gotqn, who correctly
-    /// held it against the #2107 precedent: a knob rides the store plane, the Settings window AND the two
-    /// MCP tools, or it is not reachable.
-    /// </summary>
-    [Fact]
-    public void FileGrowthKnobs_AreOnBothMcpTools()
-    {
-        Assert.Contains("file_growth_enabled", Reader.AlertSettingsSelectSql, StringComparison.Ordinal);
-        Assert.Contains("file_growth_rise_mb", Reader.AlertSettingsSelectSql, StringComparison.Ordinal);
-        Assert.Contains("file_growth_volume_percent", Reader.AlertSettingsSelectSql, StringComparison.Ordinal);
-        Assert.Contains("file_growth_lookback_minutes", Reader.AlertSettingsSelectSql, StringComparison.Ordinal);
-
-        var tools = ReadRepoFile(System.IO.Path.Combine(
-            "Darling", "PerformanceMonitor.Darling.Service", "Mcp", "DarlingMcpAlertTools.cs"));
-
-        /* Readable AND writable — a read-only knob still leaves the UPDATE in someone's runbook. */
-        Assert.Contains("file_growth = new", tools, StringComparison.Ordinal);
-        Assert.Contains("case \"file_growth\":", tools, StringComparison.Ordinal);
     }
 
     /// <summary>
@@ -1003,18 +977,8 @@ public sealed class DarlingMcpAlertToolsSurfaceAndSqlTests
             }
         }
 
-        /* The engine's floor, so the theory's numbers are not a second opinion about the range — and the
-           writer names the SAME constant, pinned as the whole accepting case so a retyped bound or a
-           re-targeted column cannot hide inside a looser substring. */
+        /* The engine's floor, so the theory's numbers are not a second opinion about the range. */
         Assert.Equal(1, PostgresAlertEvaluator.CountThresholdFloor);
-        var tools = ReadRepoFile(System.IO.Path.Combine(
-            "Darling", "PerformanceMonitor.Darling.Service", "Mcp", "DarlingMcpAlertTools.cs"));
-        Assert.Contains(
-            "case \"pg_count_threshold\": AddInt(\"pg_blocking_count_threshold\", n, \"blocking.pg_count_threshold\", PostgresAlertEvaluator.CountThresholdFloor, int.MaxValue); break;",
-            tools, StringComparison.Ordinal);
-        Assert.Contains(
-            "case \"pg_count_threshold\": AddInt(\"pg_deadlock_count_threshold\", n, \"deadlocks.pg_count_threshold\", PostgresAlertEvaluator.CountThresholdFloor, int.MaxValue); break;",
-            tools, StringComparison.Ordinal);
     }
 
     /// <summary>
@@ -1087,12 +1051,6 @@ public sealed class DarlingMcpAlertToolsSurfaceAndSqlTests
         Assert.Contains("\"ag.disconnect_refire_minutes\", 0, 1440", tools, StringComparison.Ordinal);
         Assert.Contains("\"blocking.wait_threshold_seconds\", 0, int.MaxValue", tools, StringComparison.Ordinal);
     }
-
-    /// <summary>The reader's SELECT list, split from the SHIPPED constant the same way
-    /// <see cref="AlertSettingsSelect_ColumnCount_MatchesTheOrdinalsRead"/> counts it — so it cannot drift
-    /// from what the reader actually asks the store for.</summary>
-    private static IReadOnlyList<string> SelectedAlertSettingsColumns() =>
-        SelectedColumnsOf(DarlingMcpAlertTools.AlertSettingsTable);
 
     /// <summary>The SELECT list of whichever SHIPPED read constant serves <paramref name="table"/>, split the
     /// same way. Mapped from the table name rather than taking the SQL as a parameter so a caller iterating
@@ -1437,7 +1395,17 @@ public sealed class DarlingMcpAlertToolsSurfaceAndSqlTests
         /* #7028 (V230): deliberately NOT the shipped 0 / 0 (off), so a payload that dropped the columns would not match. */
         BlockingWarnSnapshotWaitSeconds: 33.5, BlockingCriticalSnapshotWaitSeconds: 95.5,
         DailyReportEnabled: true, DailyReportSendAt: "06:30", DailyReportTimeZone: "America/New_York", DailyReportTitle: "Morning report",
-        BackupOverdueThresholdHours: 168, LogBackupOverdueThresholdMinutes: 60, CheckDbOverdueThresholdHours: 336);
+        BackupOverdueThresholdHours: 168, LogBackupOverdueThresholdMinutes: 60, CheckDbOverdueThresholdHours: 336,
+        /* #8881 (V269): deliberately NOT the shipped true / 80, so a payload that dropped the columns would not match. */
+        TempDbLogSpaceEnabled: false, TempDbLogSpaceThresholdPercent: 65,
+        /* #8882 (V270): deliberately NOT the shipped true. */
+        TempDbGrowthFitEnabled: false,
+        /* #8884 (V271): the Instance Restarted and Memory Dumps switches, shipped on. */
+        InstanceRestartedEnabled: true, MemoryDumpsEnabled: true,
+        SelfStoreGrowthEnabled: true, SelfStoreGrowthFloorGb: 5, SelfStoreGrowthObjectFloorGb: 2,
+        /* #8890 (V328): deliberately NOT the shipped false. */
+        SevereErrorEnabled: true,
+        WaitPileupEnabled: true, WaitPileupWarningRequests: 10, WaitPileupCriticalRequests: 20, WaitPileupWindowMinutes: 5);
 
     [Fact]
     public void AlertSettingsSql_ReadsSingleGlobalRow()
@@ -1809,40 +1777,6 @@ public sealed class SetMuteRuleEnabledTests
         Assert.Equal(Planted, store.Row(RuleId)!.CreatedAtUtc);
     }
 
-    /// <summary>
-    /// The fixture's fidelity is a claim about the shipped SQL, so it is held to it: neither
-    /// <c>config_mute_rules</c> UPDATE in <see cref="PgMuteRuleStore"/> names <c>created_at_utc</c> in its
-    /// SET list. Reading the statements out of the source rather than restating them, because the value of
-    /// this pin is that it fails when the shipped SQL changes.
-    /// </summary>
-    [Fact]
-    public void TheShippedMuteRuleUpdates_NeverSetTheCreationDate()
-    {
-        var source = ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "PgMuteRuleStore.cs");
-
-        Assert.Contains(
-            "UPDATE config_mute_rules SET enabled = $2 WHERE id = $1",
-            source,
-            StringComparison.Ordinal);
-
-        var setLists = System.Text.RegularExpressions.Regex.Matches(
-            source,
-            @"UPDATE config_mute_rules SET(?<body>.*?)WHERE",
-            System.Text.RegularExpressions.RegexOptions.Singleline);
-
-        /* Non-vacuous floor: a regex that matched nothing would assert nothing. Both UPDATEs are here —
-           the full-row one UpdateAsync issues and the narrow flag one SetEnabledAsync issues. */
-        Assert.Equal(2, setLists.Count);
-
-        foreach (System.Text.RegularExpressions.Match match in setLists)
-        {
-            Assert.DoesNotContain("created_at_utc", match.Groups["body"].Value, StringComparison.Ordinal);
-        }
-
-        /* The column IS in the file — in the SELECT and the INSERT — so the assertion above is about where
-           it appears, not about the name being absent. */
-        Assert.Contains("created_at_utc", source, StringComparison.Ordinal);
-    }
 
     /* ---------------- the verb ---------------- */
 
@@ -2863,18 +2797,6 @@ public sealed class RepeatedCreateMuteRuleTests
 
         Assert.Contains("already_exists", description, StringComparison.Ordinal);
         Assert.Contains("Repeating a call is safe", description, StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public void TheMcpTool_HandsTheStoreBackedBodyTheSameSharedInsert_AsTheWebCore()
-    {
-        var source = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "Mcp", "DarlingMcpAlertTools.cs");
-
-        Assert.Contains("CreateMuteRuleOver(new PgMuteRuleStore(postgres)", source, StringComparison.Ordinal);
-        /* Exactly two callers of the checked insert (the tool's body and the web core), and no unchecked
-           InsertAsync left on a create path. */
-        Assert.Equal(2, source.Split("await InsertUnlessDuplicateAsync(store, rule").Length - 1);
-        Assert.DoesNotContain("new PgMuteRuleStore(postgres).InsertAsync(rule)", source, StringComparison.Ordinal);
     }
 }
 

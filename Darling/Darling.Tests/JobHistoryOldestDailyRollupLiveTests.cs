@@ -73,12 +73,26 @@ public sealed class JobHistoryOldestDailyRollupLiveTests
         Assert.Equal(LiveClock.Now().Date, range!.Value.Hi);
         await AssertSameAnswersAsync(viewer, connection, ct);
 
-        /* A late collection: today's rows for server 8002 carry a run from a year back. It is in the open day, which reads raw. */
-        await ExecuteAsync(connection, @"
+        /* A late collection: today's rows for server 8002 carry a run from a year back. It is in the open day, which reads raw. The rows are
+           collected at the test clock the backfill above was given, not the database's now(): with the clock pinned past UTC midnight (the
+           00:30 pass) the backfill has closed the day now() is on, and a row collected there is a collection the rollup has missed. */
+        var clock = "timestamp '" + LiveClock.Now().ToString("yyyy-MM-dd HH:mm:ss", System.Globalization.CultureInfo.InvariantCulture) + "'";
+        await ExecuteAsync(connection, $@"
 INSERT INTO collect.job_history (job_history_id, collection_time, server_id, server_name, instance_id, job_id, job_name, run_datetime, run_status)
-VALUES (860000001, (now() AT TIME ZONE 'utc'), 8002, 'jh-oldest', 1, 'j', 'late job', (now() AT TIME ZONE 'utc') - interval '365 days', 1)", ct);
+VALUES (860000001, {clock}, 8002, 'jh-oldest', 1, 'j', 'late job', {clock} - interval '365 days', 1)", ct);
         var late = (await viewer.GetJobHistoryOldestRunsAsync(null, ct)).Single(r => r.ServerId == 8002).RunWall;
         Assert.True(late < LiveClock.Now().AddDays(-300), "the open day's older run is the answer");
+        await AssertSameAnswersAsync(viewer, connection, ct);
+
+        /* #10112: the open day's read takes each server's oldest run with an ordered one-row read. Servers whose only rows in the open day have no run
+           (8004), or a mix of no run and a run (8005), and a server the store holds rows for that is not registered (8099), answer as the grouped read did. */
+        await ExecuteAsync(connection, "INSERT INTO servers (server_id, server_name, display_name) VALUES (8004, 'jh-oldest-d', 'd'), (8005, 'jh-oldest-e', 'e') ON CONFLICT DO NOTHING", ct);
+        await ExecuteAsync(connection, $@"
+INSERT INTO collect.job_history (job_history_id, collection_time, server_id, server_name, instance_id, job_id, job_name, run_datetime, run_status)
+VALUES (860000002, {clock}, 8004, 'jh-oldest', 1, 'j', 'null run', NULL, 1),
+       (860000003, {clock}, 8005, 'jh-oldest', 1, 'j', 'null run', NULL, 1),
+       (860000004, {clock}, 8005, 'jh-oldest', 2, 'j', 'a run', {clock} - interval '2 days', 1),
+       (860000005, {clock}, 8099, 'jh-oldest', 1, 'j', 'unregistered', {clock} - interval '400 days', 1)", ct);
         await AssertSameAnswersAsync(viewer, connection, ct);
 
         /* Retention drops the oldest raw chunks. The rollup still holds buckets for them; the read must not take a bucket on raw's edge day or
@@ -91,6 +105,35 @@ VALUES (860000001, (now() AT TIME ZONE 'utc'), 8002, 'jh-oldest', 1, 'j', 'late 
         /* The retention pass trims the rollup to the same horizon. */
         await ExecuteAsync(connection, PerformanceMonitor.Darling.Service.DarlingRetention.DropJobHistoryOldestDailySql(12), ct);
         Assert.Equal(0L, await ScalarAsync<long>(connection, "SELECT count(*) FROM collect.job_history_oldest_daily WHERE bucket < date_trunc('day', now() AT TIME ZONE 'utc') - interval '25 days'", ct));
+        await AssertSameAnswersAsync(viewer, connection, ct);
+    }
+
+    /* #10112: a rollup whose refresh has not reached the last week (a stopped service, a long backfill) leaves a wide open side: every day
+       after its last bucket reads raw, one ordered row per server. The answers, and the whole "Data starts" read against the old statements,
+       stay what the ordered reads on raw give, including a late older run collected inside that window. */
+    [Fact]
+    public async Task TheRollupRead_EqualsTheOrderedReads_WhenTheRollupLagsSeveralDaysBehindRaw()
+    {
+        var connectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(connectionString), Skip);
+        var ct = TestContext.Current.CancellationToken;
+
+        await using var scratch = await ScratchPostgres.CreateAsync(connectionString!, ct);
+        await using var connection = await BuildTimescaleStoreAsync(scratch, ct);
+        await SeedAsync(connection, ct);
+        await ExecuteAsync(connection, "CALL refresh_continuous_aggregate('collect.job_history_oldest_daily', NULL, (now() AT TIME ZONE 'utc') - interval '7 days')", ct);
+
+        await using var viewer = new ViewerDataService(scratch.ConnectionString);
+        var range = await viewer.ReadJobHistoryOldestDailyRangeAsync(ct);
+        Assert.NotNull(range);
+        Assert.True(range!.Value.Hi <= LiveClock.Now().Date.AddDays(-6), "the rollup stops at least six days behind raw");
+        await AssertSameAnswersAsync(viewer, connection, ct);
+
+        await ExecuteAsync(connection, @"
+INSERT INTO collect.job_history (job_history_id, collection_time, server_id, server_name, instance_id, job_id, job_name, run_datetime, run_status)
+VALUES (860000010, (now() AT TIME ZONE 'utc') - interval '1 day', 8002, 'jh-oldest', 1, 'j', 'late job', (now() AT TIME ZONE 'utc') - interval '300 days', 1)", ct);
+        var late = (await viewer.GetJobHistoryOldestRunsAsync(null, ct)).Single(r => r.ServerId == 8002).RunWall;
+        Assert.True(late < LiveClock.Now().AddDays(-250), "the older run in the days the rollup has not reached is the answer");
         await AssertSameAnswersAsync(viewer, connection, ct);
     }
 
@@ -139,6 +182,12 @@ VALUES (860000001, (now() AT TIME ZONE 'utc'), 8002, 'jh-oldest', 1, 'j', 'late 
         {
             var one = await viewer.GetJobHistoryOldestRunsAsync(serverId, ct);
             Assert.Equal(oldest, Assert.Single(one).RunWall);
+        }
+
+        /* #10112: and the whole "Data starts" read, which starts from one head statement now, is what the old statements one after another gave. */
+        foreach (int? scope in new int?[] { null }.Concat(expected.Keys.Select(k => (int?)k)))
+        {
+            Assert.Equal(await JobHistoryOldestRetainedOracle.ExpectedAsync(connection, viewer, scope, ct), await viewer.GetJobHistoryOldestRetainedAsync(scope, ct));
         }
     }
 

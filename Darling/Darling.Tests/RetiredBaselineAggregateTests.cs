@@ -7,9 +7,7 @@
  */
 
 using System;
-using System.IO;
 using System.Linq;
-using System.Runtime.CompilerServices;
 using System.Threading.Tasks;
 using Darling.Tests;
 using Npgsql;
@@ -67,43 +65,7 @@ public sealed class RetiredBaselineAggregateTests
         Assert.Contains("to_regclass('timescaledb_information.continuous_aggregates')", sql, StringComparison.Ordinal);
     }
 
-    [Fact]
-    public void Worker_RunsTheRetirementDrop_InTheUngatedFallbackBlock()
-    {
-        var worker = ReadWorkerSource();
 
-        /* #3817: both calls moved into the shared convergence list, so their ORDER is now the list's order
-           (pinned in StoreObjectConvergenceTests, where the one-order claim lives) and their REACHABILITY is
-           the ungated segment call's. Both halves of the original property are still asserted here — the drop
-           runs, and it runs before the ensure — because this file is where a reader looks for the retirement
-           drop's placement; what changed is that "before the ensure" is read off the list the product
-           iterates rather than off two adjacent awaits. */
-        var dropAt = worker.IndexOf("TimescaleSupport.DropRetiredBaselineAggregatesAsync(", StringComparison.Ordinal);
-        var ensureAt = worker.IndexOf("TimescaleSupport.EnsureBaselineFallbackViewsAsync(", StringComparison.Ordinal);
-        var plainModeAt = worker.IndexOf("StoreObjectConvergenceStage.Ungated, startupConvergence, stoppingToken);", StringComparison.Ordinal);
-
-        Assert.True(dropAt > 0, "the worker must run the retirement drop");
-        /* Same reachability argument the fallback ensure carries (BaselineSupplyTests): after the
-           TimescaleDB block's catch, so plain-PG stores' fallback VIEWS are cleaned too — the
-           retired names exist in both implementations in the field. */
-        Assert.True(plainModeAt > 0,
-            "the retirement drop must be run by the UNGATED convergence segment — after the TimescaleDB block, on every path");
-        Assert.True(ensureAt > dropAt,
-            "drop retired names before the ensure sweep runs (order is hygiene, not correctness — the ensure list no longer contains them)");
-    }
-
-    private static string ReadWorkerSource([CallerFilePath] string thisFile = "")
-    {
-        var relative = Path.Combine("Darling", "PerformanceMonitor.Darling.Service", "DarlingWorker.cs");
-        var dir = Path.GetDirectoryName(thisFile)!;
-        while (dir is not null && !File.Exists(Path.Combine(dir, relative)))
-        {
-            dir = Path.GetDirectoryName(dir);
-        }
-
-        Assert.False(dir is null, "could not locate the repo root from the test source path");
-        return RepoFile.ReadRepoFile(Path.Combine(dir!, relative));
-    }
 }
 
 /// <summary>
@@ -244,14 +206,15 @@ WITH NO DATA", ct);
                 EXISTS would silently no-op against a plain fallback view), our rows gone. */
         await ExecuteAsync(connection,
             "SELECT create_hypertable('collect.wait_stats', by_range('collection_time', INTERVAL '1 day'), if_not_exists => true, migrate_data => true)", ct);
-        await ExecuteAsync(connection, TimescaleSupport.DropRetiredBaselineRelationSql(legacy), ct);
-        await ExecuteAsync(connection, TimescaleSupport.DropRetiredBaselineRelationSql(successor), ct);
-        await ExecuteAsync(connection, $"DELETE FROM collect.wait_stats WHERE server_id = {serverId}", ct);
-
         await using var postgres = NpgsqlDataSource.Create(connectionString!);
         var bodySucceeded = false;
         try
         {
+            /* #10593: the drops sit inside the try, so a failure after the first one still reaches the cleanup that puts the view back. */
+            await ExecuteAsync(connection, TimescaleSupport.DropRetiredBaselineRelationSql(legacy), ct);
+            await ExecuteAsync(connection, TimescaleSupport.DropRetiredBaselineRelationSql(successor), ct);
+            await ExecuteAsync(connection, $"DELETE FROM collect.wait_stats WHERE server_id = {serverId}", ct);
+
             /* Monday 10:00 UTC, 8-14 days back — inside every 30-day window used below, and a different
                (hour, dow) bucket from the anomaly tests' fixture only by server id. */
             var day = DateTime.UtcNow.Date.AddDays(-8);
@@ -423,6 +386,7 @@ WITH NO DATA", ct);
                 await ExecuteAsync(cleanup, TimescaleSupport.DropRetiredBaselineRelationSql(legacy), cleanupCt);
                 await ExecuteAsync(cleanup, TimescaleSupport.DropRetiredBaselineRelationSql(successor), cleanupCt);
                 await ExecuteAsync(cleanup, $"DELETE FROM collect.wait_stats WHERE server_id = {serverId}", cleanupCt);
+                await PutBackPlainBaselineViewsAsync(cleanup, [legacy, successor], cleanupCt);
             });
         }
     }
@@ -457,13 +421,15 @@ WITH NO DATA", ct);
 
         await ExecuteAsync(connection,
             "SELECT create_hypertable('collect.wait_stats', by_range('collection_time', INTERVAL '1 day'), if_not_exists => true, migrate_data => true)", ct);
-        await ExecuteAsync(connection, TimescaleSupport.DropRetiredBaselineRelationSql(legacy), ct);
-        await ExecuteAsync(connection, TimescaleSupport.DropRetiredBaselineRelationSql(skipped), ct);
-        await ExecuteAsync(connection, TimescaleSupport.DropRetiredBaselineRelationSql(successor), ct);
-        await ExecuteAsync(connection, $"DELETE FROM collect.wait_stats WHERE server_id = {serverId}", ct);
-
+        var bodySucceeded = false;
         try
         {
+            /* #10593: the drops sit inside the try, so a failure after the first one still reaches the cleanup that puts the view back. */
+            await ExecuteAsync(connection, TimescaleSupport.DropRetiredBaselineRelationSql(legacy), ct);
+            await ExecuteAsync(connection, TimescaleSupport.DropRetiredBaselineRelationSql(skipped), ct);
+            await ExecuteAsync(connection, TimescaleSupport.DropRetiredBaselineRelationSql(successor), ct);
+            await ExecuteAsync(connection, $"DELETE FROM collect.wait_stats WHERE server_id = {serverId}", ct);
+
             var day = DateTime.UtcNow.Date.AddDays(-8);
             while (day.DayOfWeek != DayOfWeek.Monday) day = day.AddDays(-1);
             var hour = DateTime.SpecifyKind(day.AddHours(10), DateTimeKind.Unspecified);
@@ -501,12 +467,37 @@ WITH NO DATA", ct);
             Assert.Equal(0L, await ScalarAsync<long>(connection,
                 $"SELECT count(*) FROM timescaledb_information.jobs WHERE hypertable_schema = 'collect' AND hypertable_name = '{legacy}' AND proc_name = 'policy_refresh_continuous_aggregate'", null, ct));
             Assert.True(await ScalarAsync<bool>(connection, TimescaleSupport.BaselineRelationExistsSql(successor), null, ct), "the cadence supply stays");
+
+            bodySucceeded = true;
         }
         finally
         {
-            await ExecuteAsync(connection, TimescaleSupport.DropRetiredBaselineRelationSql(legacy), ct);
-            await ExecuteAsync(connection, TimescaleSupport.DropRetiredBaselineRelationSql(successor), ct);
-            await ExecuteAsync(connection, $"DELETE FROM collect.wait_stats WHERE server_id = {serverId}", ct);
+            await LiveStoreCleanup.RunAsync(connectionString!, bodySucceeded, async (cleanup, cleanupCt) =>
+            {
+                await ExecuteAsync(cleanup, TimescaleSupport.DropRetiredBaselineRelationSql(legacy), cleanupCt);
+                await ExecuteAsync(cleanup, TimescaleSupport.DropRetiredBaselineRelationSql(skipped), cleanupCt);
+                await ExecuteAsync(cleanup, TimescaleSupport.DropRetiredBaselineRelationSql(successor), cleanupCt);
+                await ExecuteAsync(cleanup, $"DELETE FROM collect.wait_stats WHERE server_id = {serverId}", cleanupCt);
+                await PutBackPlainBaselineViewsAsync(cleanup, [legacy, skipped, successor], cleanupCt);
+            });
+        }
+    }
+
+    /// <summary>
+    /// #10593: the supersession tests drop the legacy and the successor wait baselines to build a pair of their own. On the shared
+    /// store <c>wait_stats_cadence_baseline</c> is a plain view V255 created, so dropping it and leaving the drop standing starts every
+    /// later class without it and fails the end-of-run residue check. Puts back each name the store held as a plain view when the run
+    /// began (names it did not hold are skipped), and throws when one cannot be created, so the cleanup reports it.
+    /// </summary>
+    private static async Task PutBackPlainBaselineViewsAsync(
+        NpgsqlConnection cleanup, string[] views, System.Threading.CancellationToken ct)
+    {
+        var failures = await LiveStoreBaselineViews.RestoreMissingAsync(cleanup, views, ct);
+        if (failures.Count > 0)
+        {
+            throw new InvalidOperationException(
+                $"could not put back plain view collect.{failures[0].View} after the supersession test dropped it: {failures[0].Error.Message}",
+                failures[0].Error);
         }
     }
 
@@ -551,304 +542,5 @@ WITH NO DATA", ct);
     {
         using var command = new NpgsqlCommand(sql, connection) { CommandTimeout = 120 };
         await command.ExecuteNonQueryAsync(ct);
-    }
-}
-
-/// <summary>
-/// #4289: the field-store defect, reproduced. A legacy CONTINUOUS AGGREGATE with nothing ever feeding its
-/// source (no <c>wait_stats</c> rows at all) leaves it, and its interval-honest successor backfilled from
-/// that same empty source, BOTH empty — the state <see cref="TimescaleSupport.SupersededBaselineRelationDropsAt"/>'s
-/// coverage rule could never resolve, because a <c>NULL</c> successor oldest bucket never compares <c>&lt;=</c>
-/// any horizon. Before #4289 that verdict was <c>SuccessorShort</c> forever; the legacy relation, and its
-/// refresh/retention/compression jobs, would outlive the store.
-///
-/// <para><b>#1776 own-store</b>, not <c>[Collection("live-postgres")]</c>: <see cref="TimescaleSupport.BaselineRelationHasRowsSql"/>
-/// reads through the legacy view's real-time aggregation (every legacy CREATE carries
-/// <c>timescaledb.materialized_only = false</c>), which unions in EVERY row of the raw source table —
-/// unscoped by <c>server_id</c>. On the shared <c>darlingtest</c> store, other live tests' own
-/// <c>wait_stats</c> rows would make the legacy view non-empty regardless of what this test seeds or deletes,
-/// so "empty" can only be asserted truthfully on a database nothing else ever writes to.</para>
-/// </summary>
-public sealed class EmptySupersededBaselineLiveTests
-{
-    [Fact]
-    public async Task EmptyLegacyAggregate_DropsOnSight_EvenWithAnEmptySuccessor_AgainstDevPostgres()
-    {
-        var baseConnectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
-        Assert.SkipWhen(string.IsNullOrEmpty(baseConnectionString),
-            "Set DARLING_TEST_PG to a Postgres connection string (with TimescaleDB installed) to run the live #4289 empty-legacy test.");
-
-        var ct = TestContext.Current.CancellationToken;
-
-        await using var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct);
-        await using var connection = new NpgsqlConnection(scratch.ConnectionString);
-        await connection.OpenAsync(ct);
-        await PgMigrations.MigrateAsync(connection, ct);
-
-        var timescaleEnabled = await TimescaleSupport.TryEnableAsync(connection, null, ct);
-        Assert.SkipWhen(!timescaleEnabled, "The live #4289 empty-legacy test needs TimescaleDB.");
-        await TimescaleSupport.ConvertToHypertablesAsync(connection, null, ct);
-        /* Same start order as the real service (DailyStitchLiveTests, SuccessorDailyLiveTests): collection_log
-           becomes a hypertable BEFORE the ensure sweep, because collection_health_hourly (one of the ordinary
-           HourlyAggregates the sweep also creates) selects FROM it. */
-        Assert.True(await TimescaleSupport.EnsureCollectionLogHypertableAsync(connection, null, ct));
-
-        /* No refresh policy on this scratch database is ever exercised — nothing here calls run_job or waits on
-           the scheduler — but stopped anyway, matching every other own-store fixture in this file, so a policy
-           firing mid-test can never be the explanation for an unexpected row. */
-        await using (var stop = new NpgsqlCommand("SELECT _timescaledb_functions.stop_background_workers()", connection))
-        {
-            await stop.ExecuteNonQueryAsync(ct);
-        }
-
-        /* The successor (wait_stats_cadence_baseline) comes from the ordinary ensure sweep, WITH NO DATA — an
-           empty successor, half of this test's state. Nothing ever inserts into collect.wait_stats on this
-           scratch database, so the LEGACY's real-time aggregation stays empty too, once created below. */
-        await TimescaleSupport.EnsureContinuousAggregatesAsync(connection, null, ct);
-
-        /* #8106: the pair under test is the newest, wait_stats_interval_baseline -> wait_stats_cadence_baseline; the legacy is created by hand
-           from its retained CREATE text, as the ensure sweep no longer knows its name. */
-        const string legacy = TimescaleSupport.WaitStatsIntervalBaselineView;
-        const string successor = TimescaleSupport.WaitStatsCadenceBaselineView;
-
-        await using (var create = new NpgsqlCommand(TimescaleSupport.CreateWaitStatsIntervalBaselineSql, connection) { CommandTimeout = 120 })
-        {
-            await create.ExecuteNonQueryAsync(ct);
-        }
-
-        Assert.False(await HasRowsAsync(connection, legacy, ct), "the legacy aggregate must be empty for this test to mean anything");
-        Assert.False(await HasRowsAsync(connection, successor, ct), "the successor must be empty for this test to mean anything");
-
-        var verdict = await TimescaleSupport.JudgeSupersededBaselineRelationAsync(connection, legacy, successor, DateTime.UtcNow, ct);
-        Assert.Equal(TimescaleSupport.SupersededBaselineDecision.Drop, verdict.Decision);
-        Assert.True(verdict.LegacyIsContinuousAggregate);
-        Assert.False(verdict.LegacyHoldsRows);
-        Assert.Null(verdict.SuccessorOldest);
-
-        Assert.Equal(1, await TimescaleSupport.DropRetiredBaselineAggregatesAsync(connection, null, DateTime.UtcNow, ct));
-        Assert.False(await RelationExistsAsync(connection, legacy, ct), "the empty legacy aggregate must be gone");
-        Assert.True(await RelationExistsAsync(connection, successor, ct), "the successor must stay, empty or not");
-    }
-
-    /* #5667: the probe's lock_timeout and the release of the held lock are two timers this test owns, and the test needs the probe
-       to time out BEFORE the release (else the probe succeeds and the drop runs) and the release to come BEFORE a wrongly
-       attempted drop would itself time out (else a regression is hidden). At 1 s and 1.5 s that was 0.5 s each side, which a
-       slow runner closes; 4 s and 6 s leave 2 s each side, and no assertion changed. */
-    private static readonly TimeSpan ProbeLockTimeout = TimeSpan.FromSeconds(4);
-    private static readonly TimeSpan ReleaseAfter = TimeSpan.FromSeconds(6);
-
-    /// <summary>#4292 Low 1: when the has-rows probe itself fails, the legacy must survive, not read as empty.
-    /// <see cref="TimescaleSupport.JudgeSupersededBaselineRelationAsync"/> has no catch of its own, so the
-    /// exception reaches <see cref="TimescaleSupport.DropRetiredBaselineAggregatesAsync"/>'s
-    /// per-relation catch, which logs and skips the drop. Forced with a lock timeout (a plain <c>REVOKE SELECT</c>
-    /// does not work here — <see cref="ScratchPostgres"/> connects as a superuser, which bypasses grants):
-    /// a second connection holds <c>ACCESS EXCLUSIVE</c> on the legacy relation in an open transaction, and the
-    /// judged connection carries a <see cref="ProbeLockTimeout"/> <c>lock_timeout</c>, so its <c>EXISTS</c> read against the legacy
-    /// view times out server-side.</summary>
-    [Fact]
-    public async Task LegacyProbeFails_LegacySurvives_AgainstDevPostgres()
-    {
-        var baseConnectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
-        Assert.SkipWhen(string.IsNullOrEmpty(baseConnectionString),
-            "Set DARLING_TEST_PG to a Postgres connection string (with TimescaleDB installed) to run the live #4292 probe-error test.");
-
-        var ct = TestContext.Current.CancellationToken;
-
-        await using var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct);
-        await using var connection = new NpgsqlConnection(scratch.ConnectionString);
-        await connection.OpenAsync(ct);
-        await PgMigrations.MigrateAsync(connection, ct);
-
-        var timescaleEnabled = await TimescaleSupport.TryEnableAsync(connection, null, ct);
-        Assert.SkipWhen(!timescaleEnabled, "The live #4292 probe-error test needs TimescaleDB.");
-        await TimescaleSupport.ConvertToHypertablesAsync(connection, null, ct);
-        Assert.True(await TimescaleSupport.EnsureCollectionLogHypertableAsync(connection, null, ct));
-
-        /* Stopped for the same reason as the sibling test above: a policy firing mid-test must never be able
-           to explain an unexpected lock wait or row. */
-        await using (var stop = new NpgsqlCommand("SELECT _timescaledb_functions.stop_background_workers()", connection))
-        {
-            await stop.ExecuteNonQueryAsync(ct);
-        }
-
-        await TimescaleSupport.EnsureContinuousAggregatesAsync(connection, null, ct);
-
-        /* #8106: the pair under test is the newest, wait_stats_interval_baseline -> wait_stats_cadence_baseline; the legacy is created by hand
-           from its retained CREATE text, as the ensure sweep no longer knows its name. */
-        const string legacy = TimescaleSupport.WaitStatsIntervalBaselineView;
-        const string successor = TimescaleSupport.WaitStatsCadenceBaselineView;
-
-        await using (var create = new NpgsqlCommand(TimescaleSupport.CreateWaitStatsIntervalBaselineSql, connection) { CommandTimeout = 120 })
-        {
-            await create.ExecuteNonQueryAsync(ct);
-        }
-
-        await using var locker = new NpgsqlConnection(scratch.ConnectionString);
-        await locker.OpenAsync(ct);
-        await using var lockTransaction = await locker.BeginTransactionAsync(ct);
-        await using (var lockCommand = new NpgsqlCommand($"LOCK TABLE collect.{legacy} IN ACCESS EXCLUSIVE MODE", locker, lockTransaction))
-        {
-            await lockCommand.ExecuteNonQueryAsync(ct);
-        }
-
-        await using (var setLockTimeout = new NpgsqlCommand($"SET lock_timeout = '{ProbeLockTimeout.TotalSeconds:0}s'", connection))
-        {
-            await setLockTimeout.ExecuteNonQueryAsync(ct);
-        }
-
-        /* The lock blocks the has-rows probe, which times out at ProbeLockTimeout and (correctly, today) propagates all the
-           way out of DropRetiredBaselineAggregatesAsync's per-relation try, so the drop statement it guards is
-           never attempted and this returns once the probe has timed out -- dropped stays 0. Released ReleaseAfter in regardless,
-           on its own timer: a REGRESSION this test must still be able to catch -- a catch inside
-           JudgeSupersededBaselineRelationAsync that swallows the probe error and answers "empty" -- reaches
-           that same drop statement, which would otherwise sit behind the SAME lock and time out too, hiding the
-           regression behind a false "dropped stayed 0". Releasing on a fixed timer, not after the drop
-           completes, lets a wrongly-attempted drop actually succeed once unblocked, so it shows up as dropped=1. */
-        var dropTask = TimescaleSupport.DropRetiredBaselineAggregatesAsync(connection, null, DateTime.UtcNow, ct);
-        var releaseTask = Task.Run(async () =>
-        {
-            await Task.Delay(ReleaseAfter, ct);
-            await lockTransaction.RollbackAsync(ct);
-        }, ct);
-
-        Assert.Equal(0, await dropTask);
-        await releaseTask;
-
-        Assert.True(await RelationExistsAsync(connection, legacy, ct), "the legacy aggregate must survive a failed probe");
-        Assert.True(await RelationExistsAsync(connection, successor, ct), "the successor must stay regardless");
-    }
-
-    /// <summary>#4292: the keep side of the same coverage question. A legacy CONTINUOUS AGGREGATE that HOLDS
-    /// rows, paired with a successor whose own oldest bucket is NEWER than the retention horizon (the
-    /// successor is "short"), must not be dropped: <see cref="TimescaleSupport.SupersededBaselineRelationDropsAt"/>
-    /// only drops a row-holding CAGG once the successor's coverage reaches the horizon. Two hours are planted
-    /// into <c>collect.wait_stats</c> — one 40 days back (older than the 35-day <see
-    /// cref="TimescaleSupport.BaselineRetentionSpan"/> horizon) and one 5 days back — and the LEGACY aggregate
-    /// is never refreshed, so its real-time aggregation (<c>timescaledb.materialized_only = false</c>) unions in
-    /// BOTH raw hours regardless of age, and it holds rows. The SUCCESSOR is refreshed ONLY from the 5-day-back
-    /// hour forward, the same trick <see cref="RetiredBaselineAggregateLiveTests.Supersession_RestartZeroInNeitherRelation_ProviderFollowsCoverage_SweepWaitsForTheTier_AgainstDevPostgres"/>
-    /// uses to make a successor shallower than its legacy: the un-materialized 40-day-old hour sits BELOW the
-    /// resulting watermark, so it is served by neither the materialization nor the real-time union, and the
-    /// successor's own oldest bucket lands at the 5-day-back hour — newer than the horizon, i.e. short.</summary>
-    [Fact]
-    public async Task NonEmptyLegacyAggregate_SuccessorShort_IsKept()
-    {
-        var baseConnectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
-        Assert.SkipWhen(string.IsNullOrEmpty(baseConnectionString),
-            "Set DARLING_TEST_PG to a Postgres connection string (with TimescaleDB installed) to run the live #4292 non-empty-legacy test.");
-
-        var ct = TestContext.Current.CancellationToken;
-
-        await using var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct);
-        await using var connection = new NpgsqlConnection(scratch.ConnectionString);
-        await connection.OpenAsync(ct);
-        await PgMigrations.MigrateAsync(connection, ct);
-
-        var timescaleEnabled = await TimescaleSupport.TryEnableAsync(connection, null, ct);
-        Assert.SkipWhen(!timescaleEnabled, "The live #4292 non-empty-legacy test needs TimescaleDB.");
-        await TimescaleSupport.ConvertToHypertablesAsync(connection, null, ct);
-        /* Same start order as the real service (DailyStitchLiveTests, SuccessorDailyLiveTests): collection_log
-           becomes a hypertable BEFORE the ensure sweep, because collection_health_hourly (one of the ordinary
-           HourlyAggregates the sweep also creates) selects FROM it. */
-        Assert.True(await TimescaleSupport.EnsureCollectionLogHypertableAsync(connection, null, ct));
-
-        /* Stopped for the same reason as the sibling facts above: a policy firing mid-test must never be able
-           to explain an unexpected row or watermark move. */
-        await using (var stop = new NpgsqlCommand("SELECT _timescaledb_functions.stop_background_workers()", connection))
-        {
-            await stop.ExecuteNonQueryAsync(ct);
-        }
-
-        /* The successor (wait_stats_cadence_baseline) comes from the ordinary ensure sweep, WITH NO DATA. */
-        await TimescaleSupport.EnsureContinuousAggregatesAsync(connection, null, ct);
-
-        /* #8106: the pair under test is the newest, wait_stats_interval_baseline -> wait_stats_cadence_baseline; the legacy is created by hand
-           from its retained CREATE text, as the ensure sweep no longer knows its name. */
-        const string legacy = TimescaleSupport.WaitStatsIntervalBaselineView;
-        const string successor = TimescaleSupport.WaitStatsCadenceBaselineView;
-
-        await using (var create = new NpgsqlCommand(TimescaleSupport.CreateWaitStatsIntervalBaselineSql, connection) { CommandTimeout = 120 })
-        {
-            await create.ExecuteNonQueryAsync(ct);
-        }
-
-        const int serverId = 9292; // own id — this own-store scratch database has no sibling rows to collide with
-        const string serverName = "nonempty-legacy-short-successor";
-        const string waitType = "NONEMPTY_LEGACY_SHORT_SUCCESSOR_WAIT";
-        var hourOld = DateTime.SpecifyKind(DateTime.UtcNow.AddDays(-40).Date.AddHours(9), DateTimeKind.Unspecified);
-        var hourRecent = DateTime.SpecifyKind(DateTime.UtcNow.AddDays(-5).Date.AddHours(9), DateTimeKind.Unspecified);
-
-        await InsertWaitAsync(connection, 929201L, hourOld, serverId, serverName, waitType, 60000, 300, ct);
-        await InsertWaitAsync(connection, 929202L, hourRecent, serverId, serverName, waitType, 60000, 300, ct);
-
-        /* The legacy aggregate is never refreshed: its real-time aggregation (materialized_only = false) unions
-           in every raw row regardless of age when nothing has ever been materialized, so it holds both hours. */
-        Assert.True(await HasRowsAsync(connection, legacy, ct), "the legacy aggregate must hold rows for this test to mean anything");
-
-        /* The successor is refreshed ONLY from the recent hour forward, so the 40-day-old hour falls below the
-           resulting watermark and is invisible to it — the successor's own oldest bucket lands at the recent
-           hour, newer than the 35-day horizon. */
-        await RefreshFromAsync(connection, successor, hourRecent, ct);
-        Assert.Equal(hourRecent, await ScalarAsync<DateTime>(connection, $"SELECT min(bucket) FROM collect.{successor} WHERE server_id = {serverId}", null, ct));
-
-        var verdict = await TimescaleSupport.JudgeSupersededBaselineRelationAsync(connection, legacy, successor, DateTime.UtcNow, ct);
-        Assert.Equal(TimescaleSupport.SupersededBaselineDecision.SuccessorShort, verdict.Decision);
-        Assert.True(verdict.LegacyIsContinuousAggregate);
-        Assert.True(verdict.LegacyHoldsRows);
-        Assert.Equal(hourRecent, verdict.SuccessorOldest);
-
-        Assert.Equal(0, await TimescaleSupport.DropRetiredBaselineAggregatesAsync(connection, null, DateTime.UtcNow, ct));
-        Assert.True(await RelationExistsAsync(connection, legacy, ct), "a row-holding legacy aggregate must survive while its successor is short");
-        Assert.True(await HasRowsAsync(connection, legacy, ct), "the surviving legacy aggregate must still return its rows");
-        Assert.True(await RelationExistsAsync(connection, successor, ct), "the successor must stay regardless");
-    }
-
-    private static async Task InsertWaitAsync(
-        NpgsqlConnection connection, long collectionId, DateTime at, int serverId, string serverName, string waitType, long deltaWaitMs, int? intervalSeconds, System.Threading.CancellationToken ct)
-    {
-        using var command = new NpgsqlCommand(
-            "INSERT INTO collect.wait_stats (collection_id, collection_time, server_id, server_name, wait_type, delta_waiting_tasks, delta_wait_time_ms, sample_interval_seconds) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)",
-            connection);
-        command.Parameters.AddWithValue(collectionId);
-        command.Parameters.AddWithValue(at);
-        command.Parameters.AddWithValue(serverId);
-        command.Parameters.AddWithValue(serverName);
-        command.Parameters.AddWithValue(waitType);
-        command.Parameters.AddWithValue(10L);
-        command.Parameters.AddWithValue(deltaWaitMs);
-        command.Parameters.AddWithValue(intervalSeconds.HasValue ? intervalSeconds.Value : DBNull.Value);
-        await command.ExecuteNonQueryAsync(ct);
-    }
-
-    private static async Task RefreshFromAsync(NpgsqlConnection connection, string view, DateTime from, System.Threading.CancellationToken ct)
-    {
-        using var command = new NpgsqlCommand(TimescaleSupport.RefreshContinuousAggregateSql(view), connection) { CommandTimeout = 120 };
-        command.Parameters.AddWithValue(from);
-        await command.ExecuteNonQueryAsync(ct);
-    }
-
-    private static async Task<T> ScalarAsync<T>(NpgsqlConnection connection, string sql, DateTime? at, System.Threading.CancellationToken ct)
-    {
-        using var command = new NpgsqlCommand(sql, connection) { CommandTimeout = 120 };
-        if (at is DateTime bound)
-        {
-            command.Parameters.AddWithValue(bound);
-        }
-
-        var value = await command.ExecuteScalarAsync(ct);
-        Assert.NotNull(value);
-        return (T)Convert.ChangeType(value, typeof(T), System.Globalization.CultureInfo.InvariantCulture)!;
-    }
-
-    private static async Task<bool> HasRowsAsync(NpgsqlConnection connection, string view, System.Threading.CancellationToken ct)
-    {
-        using var probe = new NpgsqlCommand(TimescaleSupport.BaselineRelationHasRowsSql(view), connection) { CommandTimeout = 120 };
-        return await probe.ExecuteScalarAsync(ct) is true;
-    }
-
-    private static async Task<bool> RelationExistsAsync(NpgsqlConnection connection, string view, System.Threading.CancellationToken ct)
-    {
-        using var probe = new NpgsqlCommand(TimescaleSupport.BaselineRelationExistsSql(view), connection) { CommandTimeout = 120 };
-        return await probe.ExecuteScalarAsync(ct) is true;
     }
 }

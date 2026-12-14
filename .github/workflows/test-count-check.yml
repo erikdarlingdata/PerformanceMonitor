@@ -1,0 +1,40 @@
+name: Test count check
+
+# #11107: test methods grew from 8,416 to 49,783 in three months, and most never caught a
+# defect. A PR that adds more than 5 test methods net must say why in a `Tests added:` line
+# of its body. Branch protection does not require it, but merge flows treat a red test-count
+# as blocking. Separate from pr.yml so a body edit re-runs only this check and not the build.
+on:
+  pull_request:
+    # `edited` is load-bearing: the reason lives in the body, so adding it must re-run the check.
+    types: [opened, synchronize, reopened, edited]
+    # Only PRs into dev. A release PR from dev to main carries every test the release added,
+    # each already counted on its own PR, so counting them again would fail every release.
+    branches: [dev]
+
+concurrency:
+  group: test-count-check-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
+# Read-only. The check reads the diff and the body and posts nothing, so a fork PR's
+# read-only token is enough.
+permissions:
+  contents: read
+
+jobs:
+  test-count:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      # Full history: the diff needs the merge base of the PR head and its base.
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Count test methods added
+        env:
+          # The body is read through the environment only, never inside the script text.
+          PR_BODY: ${{ github.event.pull_request.body }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: python3 .github/scripts/test-count-check.py "$BASE_SHA" "$HEAD_SHA"

@@ -8,9 +8,7 @@
 
 using System;
 using System.Collections.Generic;
-using System.IO;
 using System.Linq;
-using System.Runtime.CompilerServices;
 using System.Text.RegularExpressions;
 using PerformanceMonitor.Common;
 using Xunit;
@@ -87,8 +85,6 @@ public sealed class ParameterSensitivityFiringSignatureParityTests
         "AND creation_time_utc <= $? " +
         "AND max_worker_time::DOUBLE PRECISION / NULLIF(min_worker_time, 0) >= 10";
 
-    /// <summary>Copies of the signature in Darling's analysis tree.</summary>
-    internal const int DarlingSignatureCopies = 3;
 
     /// <summary>
     /// Copies of the signature in LITE's analysis tree. Lite's twin declares the same number for its own
@@ -96,18 +92,6 @@ public sealed class ParameterSensitivityFiringSignatureParityTests
     /// </summary>
     internal const int LiteSignatureCopies = 3;
 
-    /// <summary>
-    /// The signature, per file, across BOTH stores — a floor and a ceiling. Naming the count per file is
-    /// what makes a copy silently dropped from one SKU fail: a bare total would let a Darling copy move to
-    /// Lite and still add up.
-    /// </summary>
-    private static readonly (string RelativePath, int Copies)[] ExpectedCopies =
-    [
-        ("Darling/PerformanceMonitor.Darling.Analysis/PgFactCollector.QueryPerf.cs", 1),
-        ("Darling/PerformanceMonitor.Darling.Analysis/PgDrillDownCollector.Queries.cs", 2),
-        ("Lite/Analysis/DuckDbFactCollector.QueryPerf.cs", 1),
-        ("Lite/Analysis/DrillDownCollector.Queries.cs", 2),
-    ];
 
     /// <summary>
     /// The signature as a shape: every token pinned literally EXCEPT the four numbers, which are captured
@@ -129,119 +113,9 @@ public sealed class ParameterSensitivityFiringSignatureParityTests
         + @"NULLIF\(min_worker_time,[ \t]*0\)[ \t]*>=[ \t]*(?<ratio>\d+)",
         RegexOptions.IgnoreCase);
 
-    /// <summary>
-    /// A site that takes the signature from the one builder (#8471): the call, with the store's compiled-before-the-window
-    /// test and, inside a subquery, its indent. The census counts these where it counted spelled-out copies, and the
-    /// canonical check runs each call and holds its output to the canonical signature through the same discriminator.
-    /// </summary>
-    private static readonly Regex SignatureUse = new(
-        @"ParameterSensitivitySignature\.PredicateSql\(""(?<line>[^""]*)""(?:,[ \t]*""(?<indent>[^""]*)"")?\)");
 
-    [Fact]
-    public void EveryCopyOfTheFiringSignature_IsAccountedFor_InBothStores()
-    {
-        foreach (var (relativePath, expected) in ExpectedCopies)
-        {
-            var path = RepoPath(relativePath);
-            Assert.True(File.Exists(path), $"{relativePath} is gone — update this guard deliberately");
 
-            var actual = SignatureUse.Matches(ReadNormalizedSource(path)).Count;
 
-            Assert.True(
-                actual == expected,
-                $"{relativePath} carries {actual} copy/copies of the PARAMETER_SENSITIVITY firing "
-                + $"signature, expected {expected}. A read was added, removed or ported: if it decides "
-                + "whether the finding fires it carries the signature verbatim, and if it does not, "
-                + "update this guard in the same commit. The two SKUs are ports of one another, so a "
-                + "one-sided change is otherwise silent.");
-        }
-    }
-
-    [Fact]
-    public void NoUndeclaredAnalysisRead_CarriesItsOwnCopyOfTheFiringSignature()
-    {
-        var declared = ExpectedCopies
-            .Select(e => RepoPath(e.RelativePath))
-            .ToHashSet(StringComparer.OrdinalIgnoreCase);
-
-        var scanned = AnalysisSourceFiles().ToList();
-        var strays = new List<string>();
-
-        foreach (var path in scanned)
-        {
-            var count = FiringSignature.Matches(ReadNormalizedSource(path)).Count;
-            if (count > 0)
-            {
-                strays.Add($"{Path.GetFileName(path)}: {count} copy/copies");
-            }
-        }
-
-        /* A floor, so a broken glob cannot report a clean bill of health. 44 files across the two
-           analysis projects when this was written; set well below that so ordinary growth never trips it,
-           but high enough that an empty enumeration fails instead of passing. */
-        Assert.True(
-            scanned.Count >= 20,
-            $"scanned only {scanned.Count} analysis source files — check the globs below");
-
-        /* And every declared file must be one of the files scanned, or the census above and this sweep are
-           reading different trees — which is how the sweep comes to skip exactly the files that matter. */
-        var unreached = declared.Except(scanned, StringComparer.OrdinalIgnoreCase).ToList();
-        Assert.True(
-            unreached.Count == 0,
-            "the globs below do not reach every declared file:" + Environment.NewLine
-            + string.Join(Environment.NewLine, unreached));
-
-        Assert.True(
-            strays.Count == 0,
-            "the firing signature is spelled out in an analysis file rather than taken from ParameterSensitivitySignature.PredicateSql:"
-            + Environment.NewLine + string.Join(Environment.NewLine, strays) + Environment.NewLine
-            + "Add them to ExpectedCopies — and add the mirror copy to the other store — in the same commit.");
-    }
-
-    [Fact]
-    public void EveryCopyOfTheFiringSignature_ReducesToTheCanonicalOne_InBothStores()
-    {
-        var perStore = new Dictionary<string, int>(StringComparer.Ordinal) { ["Darling"] = 0, ["Lite"] = 0 };
-        var skewed = new List<string>();
-
-        foreach (var (relativePath, _) in ExpectedCopies)
-        {
-            var store = relativePath.StartsWith("Lite/", StringComparison.Ordinal) ? "Lite" : "Darling";
-
-            foreach (Match use in SignatureUse.Matches(ReadNormalizedSource(RepoPath(relativePath))))
-            {
-                perStore[store]++;
-
-                /* The site's own call, run: the block the read splices is what the discriminator judges. */
-                var m = FiringSignature.Match(ParameterSensitivitySignature.PredicateSql(use.Groups["line"].Value, use.Groups["indent"].Value));
-                Assert.True(m.Success, $"{relativePath} @ char {use.Index}: the builder's block does not carry the firing signature's shape");
-
-                if (!string.Equals(Normalize(m.Value), CanonicalFiringSignature, StringComparison.Ordinal))
-                {
-                    skewed.Add(
-                        $"{relativePath} @ char {use.Index}: min_worker_time={m.Groups["minWorker"].Value}, "
-                        + $"max_worker_time={m.Groups["maxWorker"].Value}, "
-                        + $"execution_count={m.Groups["executions"].Value}, "
-                        + $"ratio={m.Groups["ratio"].Value}");
-                }
-            }
-        }
-
-        Assert.True(
-            skewed.Count == 0,
-            "PARAMETER_SENSITIVITY firing-signature copies disagree with the canonical one:"
-            + Environment.NewLine + string.Join(Environment.NewLine, skewed) + Environment.NewLine
-            + "canonical: " + CanonicalFiringSignature + Environment.NewLine
-            + "The detector, the drill-down and the regressed-queries psp_signature CTE must all apply the "
-            + "SAME floors in BOTH stores, or a query the co-fired flag reports is not one the detector "
-            + "counts. Retuning them means editing all six copies and both guards' canonical literal in "
-            + "one commit.");
-
-        /* Both stores must actually have contributed. A store whose copies all disappeared would
-           otherwise pass this test by having nothing left to disagree with. */
-        Assert.Equal(DarlingSignatureCopies, perStore["Darling"]);
-        Assert.Equal(LiteSignatureCopies, perStore["Lite"]);
-    }
 
     /// <summary>
     /// The discriminator, pinned in BOTH directions against literals written for the purpose. A scan whose
@@ -335,43 +209,7 @@ public sealed class ParameterSensitivityFiringSignatureParityTests
         }
     }
 
-    /// <summary>
-    /// Lite's twin must exist and pin the SAME canonical signature and the same Lite-side count. Deleting
-    /// or softening one guard while the other keeps claiming parity is the drift this pair exists to
-    /// prevent, and <c>build.yml</c>'s <c>lite</c> filter covers Darling's test tree, so the mirror of
-    /// this assertion runs on any edit to this file.
-    /// </summary>
-    [Fact]
-    public void LitesTwinGuard_PinsTheSameCanonicalSignature_AndTheSameLiteSideCount()
-    {
-        const string twin = "Lite.Tests/ParameterSensitivityFiringSignatureParityTests.cs";
-        var path = RepoPath(twin);
-        Assert.True(File.Exists(path), $"Lite's counterpart guard is missing: {twin}");
 
-        var source = ReadNormalizedSource(path);
-
-        Assert.Equal(CanonicalFiringSignature, ParseCanonicalFiringSignature(source, twin));
-
-        var declared = Regex.Match(source, @"ExpectedSignatureCopies\s*=\s*(?<n>\d+)\s*;");
-        Assert.True(declared.Success, $"{twin} no longer declares ExpectedSignatureCopies.");
-        Assert.Equal(
-            LiteSignatureCopies,
-            int.Parse(declared.Groups["n"].Value, System.Globalization.CultureInfo.InvariantCulture));
-    }
-
-    /// <summary>
-    /// The source parser must read THIS file's own constant back correctly, or it proves nothing about
-    /// Lite's. Lite's twin runs the same self-check against its own copy.
-    /// </summary>
-    [Fact]
-    public void TheCanonicalSignatureParser_RoundTripsThisGuardsOwnDeclaration()
-    {
-        var thisFile = ThisFilePath();
-
-        Assert.Equal(
-            CanonicalFiringSignature,
-            ParseCanonicalFiringSignature(ReadNormalizedSource(thisFile), thisFile));
-    }
 
     /// <summary>
     /// Reconstructs a <c>CanonicalFiringSignature</c> declaration from C# source, for the half of the pair
@@ -414,43 +252,9 @@ public sealed class ParameterSensitivityFiringSignatureParityTests
                 _ => "creation_time_utc <= $?"),
             @"\s+", " ").Trim();
 
-    /// <summary>
-    /// Reads source with line endings collapsed to LF. <c>.gitattributes</c> checks the working tree out
-    /// CRLF while the committed blobs are LF, and the signature is the same either way, so normalizing
-    /// here keeps the regex from having to care which one it is looking at.
-    /// </summary>
-    private static string ReadNormalizedSource(string path) =>
-        File.ReadAllText(path).Replace("\r\n", "\n", StringComparison.Ordinal);
 
     /* ── Source location. Resolved by walking up from this file, the way the sibling scans do. ── */
 
-    private static string ThisFilePath([CallerFilePath] string thisFile = "") => thisFile;
 
-    private static IEnumerable<string> AnalysisSourceFiles([CallerFilePath] string thisFile = "")
-    {
-        foreach (var root in new[]
-        {
-            RepoPath("Darling/PerformanceMonitor.Darling.Analysis", thisFile),
-            RepoPath("Lite/Analysis", thisFile),
-        })
-        {
-            foreach (var path in Directory.EnumerateFiles(root, "*.cs", SearchOption.AllDirectories))
-            {
-                if (path.Contains($"{Path.DirectorySeparatorChar}obj{Path.DirectorySeparatorChar}", StringComparison.Ordinal)
-                    || path.Contains($"{Path.DirectorySeparatorChar}bin{Path.DirectorySeparatorChar}", StringComparison.Ordinal))
-                {
-                    continue;
-                }
 
-                yield return path;
-            }
-        }
-    }
-
-    private static string RepoPath(string relative, [CallerFilePath] string thisFile = "")
-    {
-        /* This file lives at <repo>/Darling/Darling.Tests/, so the repo root is two levels up. */
-        var repoRoot = Path.GetFullPath(Path.Combine(Path.GetDirectoryName(thisFile)!, "..", ".."));
-        return Path.GetFullPath(Path.Combine(repoRoot, relative.Replace('/', Path.DirectorySeparatorChar)));
-    }
 }

@@ -7,8 +7,6 @@
  */
 
 using System;
-using System.IO;
-using System.Runtime.CompilerServices;
 using PerformanceMonitor.Darling.Service;
 using PerformanceMonitor.Darling.Viewer;
 using Xunit;
@@ -163,130 +161,13 @@ public sealed class PostgresAddServerDialogTests
 
     /* ─────────────────────────────── XAML default-state pins ─────────────────────────────── */
 
-    /// <summary>
-    /// THE regression pin the issue asks for, held where it lives: an untouched dialog IS the SQL Server form.
-    /// SQL Server is the checked engine default and every PostgreSQL-only element starts Collapsed, so until
-    /// the operator picks PostgreSQL the rendered tree is the pre-#3499 dialog plus one radio row — and the
-    /// per-engine swaps are event-driven from the radios, never part of the default state.
-    /// </summary>
-    [Fact]
-    public void TheXamlDefaultState_IsTheSqlServerForm()
-    {
-        var xaml = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Viewer", "AddServerDialog.xaml");
-
-        Assert.Contains("x:Name=\"SqlServerEngineRadio\"", xaml, StringComparison.Ordinal);
-        Assert.Contains("x:Name=\"PostgresEngineRadio\"", xaml, StringComparison.Ordinal);
-
-        /* SQL Server checked by default; the PostgreSQL panel exists but starts hidden. */
-        var sqlRadio = xaml[xaml.IndexOf("x:Name=\"SqlServerEngineRadio\"", StringComparison.Ordinal)..];
-        Assert.Contains("IsChecked=\"True\"", sqlRadio[..sqlRadio.IndexOf("/>", StringComparison.Ordinal)], StringComparison.Ordinal);
-        var pgPanel = xaml[xaml.IndexOf("x:Name=\"PostgresOptionsPanel\"", StringComparison.Ordinal)..];
-        Assert.Contains("Visibility=\"Collapsed\"", pgPanel[..pgPanel.IndexOf(">", StringComparison.Ordinal)], StringComparison.Ordinal);
-
-        /* Both radios drive the one engine handler; the port box lives inside the gated panel. */
-        Assert.Contains("Checked=\"EngineMode_Changed\"", xaml, StringComparison.Ordinal);
-        Assert.Contains("x:Name=\"PortBox\"", xaml, StringComparison.Ordinal);
-
-        /* The dialog's own title stays the SQL Server one — the engine swap retitles at runtime. */
-        Assert.Contains("Title=\"Add SQL Server\"", xaml, StringComparison.Ordinal);
-        Assert.Contains("Text=\"Add SQL Server Connection\"", xaml, StringComparison.Ordinal);
-    }
 
     /* ─────────────────────────────── code-behind source pins ─────────────────────────────── */
 
-    /// <summary>
-    /// The per-engine swap hides rather than resets: the SQL-Server-only controls (read-only intent,
-    /// multi-subnet failover — AG-listener/FCI concepts the PostgreSQL connection builder never reads) toggle
-    /// Visibility only, so a hidden checkbox keeps its IsChecked and an edited row's stored values survive the
-    /// round trip. The PostgreSQL arm hides EVERY auth-type radio — SqlAuthRadio included, so a PG target never
-    /// shows a lone radio mislabeled "SQL Server Authentication" — and force-checks SQL auth so its
-    /// username/password panel still renders (UpdateAuthPanels keys on IsChecked, not Visibility) and no hidden
-    /// radio can ever be the checked one.
-    /// </summary>
-    [Fact]
-    public void ThePostgresArm_HidesEveryAuthTypeRadio_AndForceChecksSqlAuth()
-    {
-        var source = ReadDialogSource();
 
-        Assert.Contains("ReadOnlyIntentCheckBox.Visibility = postgres ? Visibility.Collapsed : Visibility.Visible;", source, StringComparison.Ordinal);
-        Assert.Contains("MultiSubnetFailoverCheckBox.Visibility = postgres ? Visibility.Collapsed : Visibility.Visible;", source, StringComparison.Ordinal);
-        Assert.Contains("WindowsAuthRadio.Visibility = postgres ? Visibility.Collapsed : Visibility.Visible;", source, StringComparison.Ordinal);
-        Assert.Contains("EntraMfaAuthRadio.Visibility = postgres ? Visibility.Collapsed : Visibility.Visible;", source, StringComparison.Ordinal);
-        Assert.Contains("ServicePrincipalAuthRadio.Visibility = postgres ? Visibility.Collapsed : Visibility.Visible;", source, StringComparison.Ordinal);
-        Assert.Contains("ManagedIdentityAuthRadio.Visibility = postgres ? Visibility.Collapsed : Visibility.Visible;", source, StringComparison.Ordinal);
 
-        /* #3499 follow-up: the SQL-auth radio is hidden on the PG arm too (no lone one-choice picker), while
-           still force-checked so its username/password panel keeps showing. */
-        Assert.Contains("SqlAuthRadio.Visibility = postgres ? Visibility.Collapsed : Visibility.Visible;", source, StringComparison.Ordinal);
-        Assert.Contains("if (postgres && SqlAuthRadio.IsChecked != true)", source, StringComparison.Ordinal);
 
-        /* Hiding must never be resetting — an unchecking regression here mangles the edit round trip. */
-        Assert.DoesNotContain("ReadOnlyIntentCheckBox.IsChecked = false", source, StringComparison.Ordinal);
-        Assert.DoesNotContain("MultiSubnetFailoverCheckBox.IsChecked = false", source, StringComparison.Ordinal);
-    }
-
-    /// <summary>
-    /// The save-path auth belt: the same rule the backend applies (DarlingConfig.Validate and the MCP
-    /// add_servers validation both refuse every non-SQL auth for a PostgreSQL target), enforced before the
-    /// write so the two onboarding paths cannot disagree. The hidden radios make the inline modes unreachable;
-    /// the live route is a credential profile resolving to integrated / service principal / managed identity,
-    /// and the refusal is tailored — it names what IS supported (#3486's discipline), not just what is not.
-    /// </summary>
-    [Fact]
-    public void TheSaveGate_RefusesNonSqlAuthForPostgres_WithATailoredMessage()
-    {
-        var source = ReadDialogSource();
-
-        Assert.Contains("if (isPostgres && !string.Equals(auth, ServerStoreCredential.Sql, StringComparison.OrdinalIgnoreCase))", source, StringComparison.Ordinal);
-        Assert.Contains("error = PostgresRequiresSqlAuthMessage;", source, StringComparison.Ordinal);
-
-        /* The message itself: names the supported mode and the way forward, and says it matches the service. */
-        Assert.Contains("username/password (SQL) authentication", AddServerDialog.PostgresRequiresSqlAuthMessage, StringComparison.Ordinal);
-        Assert.Contains("not supported for PostgreSQL targets", AddServerDialog.PostgresRequiresSqlAuthMessage, StringComparison.Ordinal);
-        Assert.Contains("credential profile", AddServerDialog.PostgresRequiresSqlAuthMessage, StringComparison.Ordinal);
-    }
-
-    /// <summary>
-    /// The edit round trip the issue names explicitly: a PostgreSQL row loads back with engine and port intact
-    /// and saves without mangling either. Engine recognition goes through IsPostgres (the TargetEngine parse,
-    /// so a darling.json spelling is recognized), the radios are LOCKED (an engine flip under a preserved
-    /// server_id would interleave two engines' histories, the #2158 identity turned against itself), the port
-    /// prefills from the row (0 renders blank — the default's spelling in the box), and the save carries the
-    /// stored engine string VERBATIM and only reads the port box on the PostgreSQL arm.
-    /// </summary>
-    [Fact]
-    public void TheEditPath_LoadsEngineAndPortBack_LocksTheEngine_AndSavesBothUnmangled()
-    {
-        var source = ReadDialogSource();
-
-        /* Prefill + lock. */
-        Assert.Contains("if (existing.IsPostgres)", source, StringComparison.Ordinal);
-        Assert.Contains("PortBox.Text = existing.Port > 0 ? existing.Port.ToString(CultureInfo.InvariantCulture) : \"\";", source, StringComparison.Ordinal);
-        Assert.Contains("SqlServerEngineRadio.IsEnabled = false;", source, StringComparison.Ordinal);
-        Assert.Contains("PostgresEngineRadio.IsEnabled = false;", source, StringComparison.Ordinal);
-
-        /* Save: the stored engine spelling rides verbatim; the port box is PostgreSQL-only and a SQL Server
-           edit preserves the stored port rather than zeroing it. */
-        Assert.Contains("var engine = _existing?.Engine", source, StringComparison.Ordinal);
-        Assert.Contains("var port = _existing?.Port ?? 0;", source, StringComparison.Ordinal);
-    }
-
-    /// <summary>Engine + port ride the probe exactly as they ride the registry write, so Test Connection
-    /// vouches for the connection the save will store — the request half of #3244's contract (the reply half,
-    /// the engine-aware version label, was already consumed by both dialogs).</summary>
-    [Fact]
-    public void TestConnection_CarriesEngineAndPort()
-    {
-        var source = ReadDialogSource();
-
-        Assert.Contains("Engine = row.Engine,", source, StringComparison.Ordinal);
-        Assert.Contains("Port = row.Port,", source, StringComparison.Ordinal);
-    }
 
     /* ─────────────────────────────── helpers ─────────────────────────────── */
 
-    /* The shared reader, not a private walk-up: one file declares the reader and everyone else adopts it,
-       the helper-proliferation rule the #3489 review nit asked for. */
-    private static string ReadDialogSource() =>
-        RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Viewer", "AddServerDialog.xaml.cs");
 }

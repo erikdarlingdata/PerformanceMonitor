@@ -25,6 +25,7 @@ namespace Lite.Tests;
 /// {tool, arguments} shape Darling uses. Every test calls the tool, replays the returned undo through the real tool core against a temp
 /// DuckDB, and checks the store is back where it started.
 /// </summary>
+[Collection(global::Lite.Tests.StoreLockRendezvousCollection.Name)]
 public sealed class McpQueryTagWriteUndoTests : IDisposable
 {
     private const int Server = 4242;

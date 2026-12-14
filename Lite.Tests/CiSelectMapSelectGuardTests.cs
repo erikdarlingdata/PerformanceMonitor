@@ -685,8 +685,8 @@ public sealed class CiSelectMapSelectGuardTests : IDisposable
     public void TheMapShardsEnvironment_AndTheGateRule_CannotDriftApart()
     {
         // ci-select.py's MAP_SHARD_ENV must be exactly what nightly.yml's map shards set, and every DARLING_TEST_* variable
-        // either workflow sets must be a map-shard variable or one the gate rule finds in the source (the PG_ and PGRUNTIME_
-        // families). A new CI-set gate variable outside both fails here instead of silently never selecting its class.
+        // either workflow sets must be a map-shard variable or one the gate rule finds in the source (the PG_, PGRUNTIME_
+        // and SQL families). A new CI-set gate variable outside both fails here instead of silently never selecting its class.
         var root = ParitySource.RepoRoot();
         var script = File.ReadAllText(Path.Combine(root, ".github", "scripts", "ci-select.py"));
         var declared = System.Text.RegularExpressions.Regex.Match(script, "MAP_SHARD_ENV = frozenset\\(\\{([^}]*)\\}\\)");
@@ -714,7 +714,7 @@ public sealed class CiSelectMapSelectGuardTests : IDisposable
 
         Assert.Equal(mapEnv, stepKeys.Distinct().OrderBy(v => v, StringComparer.Ordinal));
 
-        var gateShape = new System.Text.RegularExpressions.Regex("^DARLING_TEST_PG(RUNTIME)?_[A-Z0-9_]+$");
+        var gateShape = new System.Text.RegularExpressions.Regex("^DARLING_TEST_(PG(RUNTIME)?_[A-Z0-9_]+|SQL(_[A-Z0-9_]+)?)$");
         foreach (var wf in new[] { "build.yml", "nightly.yml" })
         {
             foreach (var line in File.ReadAllLines(Path.Combine(root, ".github", "workflows", wf)))

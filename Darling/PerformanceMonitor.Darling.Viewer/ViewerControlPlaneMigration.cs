@@ -144,7 +144,8 @@ public sealed class ViewerControlPlaneMigration
                 await dataService.UpdateServiceFlagsAsync(
                     storeService.CapturePlans, _appSettings.McpEnabled, _appSettings.McpPort,
                     _appSettings.WebEnabled, _appSettings.WebPort, storeService.QueryStoreBackfillEnabled,
-                    storeService.QueryStoreTextBudgetMb, storeService.MaxConcurrentSweeps, storeService.QueryStoreFetchTopN, cancellationToken);
+                    storeService.QueryStoreTextBudgetMb, storeService.MaxConcurrentSweeps, storeService.QueryStoreFetchTopN,
+                    storeService.PlanContentRetentionDays, storeService.ComposeStatementTimeoutSeconds, storeService.PlanXmlCompression, cancellationToken);
                 imported++;
             }
         }
@@ -291,6 +292,7 @@ public sealed class ViewerControlPlaneMigration
             LowDiskThresholdGb = s.AlertLowDiskThresholdGb,
             LongRunningJobEnabled = s.AlertLongRunningJobEnabled,
             LongRunningJobMultiplier = s.AlertLongRunningJobMultiplier,
+            LongRunningJobMaxMinutes = s.AlertLongRunningJobMaxMinutes,
             FailedJobEnabled = s.AlertFailedJobEnabled,
             FailedJobLookbackMinutes = s.AlertFailedJobLookbackMinutes,
             CooldownMinutes = s.AlertCooldownMinutes,

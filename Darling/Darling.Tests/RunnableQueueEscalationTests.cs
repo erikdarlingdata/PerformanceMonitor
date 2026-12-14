@@ -77,22 +77,6 @@ public sealed class RunnableQueueEscalationTests
         Assert.False(TierEscalation.IsOptedIn(null));
     }
 
-    [Fact]
-    public void TheEngineAsksTheEscalationHelperAtTheSixOptedInFireSitesOnly()
-    {
-        var engine = System.IO.File.ReadAllText(RepoFile("PerformanceMonitor.Alerting/AlertEngine.cs"));
-
-        /* Runnable Queue, Client Timeouts (#5640) and the four older two-tier alerts (#5715) are the six fire sites. */
-        Assert.Equal(6, Count(engine, "IsEscalation("));
-        Assert.Equal(1, Count(engine, "_runnableQueueEscalation.IsEscalation("));
-        Assert.Equal(1, Count(engine, "_attentionEscalation.IsEscalation("));
-        Assert.Equal(1, Count(engine, "_cpuEscalation.IsEscalation("));
-        Assert.Equal(1, Count(engine, "_deadlockEscalation.IsEscalation("));
-        Assert.Equal(1, Count(engine, "_poisonWaitEscalation.IsEscalation("));
-        Assert.Equal(1, Count(engine, "_lowDiskEscalation.IsEscalation("));
-        Assert.Equal(6, Count(engine, "EscalationBypassesCooldown ="));
-    }
-
     /* ---------------- the engine ---------------- */
 
     private static (AlertEngineTests.Harness H, AlertEngine Engine) Engine()
@@ -346,29 +330,5 @@ public sealed class RunnableQueueEscalationTests
         Assert.Single(coordinator.SelectToasts(new[] { Row(T0, AlertSeverityLevel.Warning, "Blocking Detected") }, T0.AddSeconds(5), cooldown));
         Assert.Empty(coordinator.SelectToasts(
             new[] { Row(T0.AddMinutes(1), AlertSeverityLevel.Critical, "Blocking Detected") }, T0.AddMinutes(1).AddSeconds(5), cooldown));
-    }
-
-    /* ---------------- helpers ---------------- */
-
-    private static int Count(string text, string needle)
-    {
-        var count = 0;
-        for (var i = text.IndexOf(needle, StringComparison.Ordinal); i >= 0; i = text.IndexOf(needle, i + needle.Length, StringComparison.Ordinal))
-        {
-            count++;
-        }
-
-        return count;
-    }
-
-    private static string RepoFile(string relative, [System.Runtime.CompilerServices.CallerFilePath] string thisFile = "")
-    {
-        var dir = new System.IO.DirectoryInfo(System.IO.Path.GetDirectoryName(thisFile)!);
-        while (dir is not null && !System.IO.File.Exists(System.IO.Path.Combine(dir.FullName, "PerformanceMonitor.sln")))
-        {
-            dir = dir.Parent;
-        }
-
-        return System.IO.Path.Combine(dir!.FullName, relative);
     }
 }

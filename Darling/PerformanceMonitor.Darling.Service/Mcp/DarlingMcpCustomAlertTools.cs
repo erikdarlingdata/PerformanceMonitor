@@ -19,6 +19,7 @@ using ModelContextProtocol.Server;
 using Npgsql;
 using PerformanceMonitor.Common;
 using PerformanceMonitor.Darling.Storage;
+using PerformanceMonitor.Darling.Service.FrontDoor;
 
 #pragma warning disable CA1707 // MCP tools use snake_case naming convention
 
@@ -58,6 +59,8 @@ namespace PerformanceMonitor.Darling.Service.Mcp;
 [McpServerToolType]
 public sealed class DarlingMcpCustomAlertTools
 {
+    [FrontDoorClass(FrontDoorToolClass.FanOut)]
+    [DarlingToolAccess(ToolAccess.Read)]
     [McpServerTool(Name = "list_custom_alert_rules"), Description(
         "Lists every saved custom alert rule as a lightweight summary - id, name, description, whether it is " +
         "enabled, version, who/when it was last updated, and when it last fired (last_fired, an ISO-8601 UTC " +
@@ -80,6 +83,8 @@ public sealed class DarlingMcpCustomAlertTools
         }
     }
 
+    [FrontDoorClass(FrontDoorToolClass.FanOut)]
+    [DarlingToolAccess(ToolAccess.Read)]
     [McpServerTool(Name = "get_custom_alert_rule"), Description(
         "Gets one saved custom alert rule in full, including its definition JSON (the metric + predicate + " +
         "optional hysteresis/scope/cadence) plus name, description, enabled, version, and expires_at_utc / expired (see " +
@@ -104,6 +109,8 @@ public sealed class DarlingMcpCustomAlertTools
         }
     }
 
+    [FrontDoorClass(FrontDoorToolClass.AnyOneStore)]
+    [DarlingToolAccess(ToolAccess.Read)]
     [McpServerTool(Name = "validate_custom_alert_rule"), Description(
         "Dry-run: validates a custom-alert-rule definition JSON WITHOUT persisting anything, returning {valid:true} or " +
         "{valid:false, error} naming the first problem. This is the exact authority create_custom_alert_rule / " +
@@ -116,7 +123,10 @@ public sealed class DarlingMcpCustomAlertTools
         "create_custom_alert_rule / update_custom_alert_rule run before saving AND the evaluator applies when " +
         "it loads a rule, so use it to iterate on a generated definition until it is valid. The definition is a " +
         "JSON object: a 'metric' (a compose SCALAR panel - a 'source' + 'measure'|'ratio' + 'aggregate', plus " +
-        "an optional 'hours' window between one minute and 24 hours; no 'timeBucket'/'topN', since the metric " +
+        "an optional 'hours' window between one minute and 24 hours, and an optional 'labelBy' naming one dimension of the " +
+        "measure (for example job_name on a running-jobs measure): with the 'max' or 'min' aggregate only, a fire then names that " +
+        "dimension's value on the row behind the extreme, so a rule that pages on the longest job says which job; any other " +
+        "aggregate, or a dimension the measure does not have, is refused; no 'timeBucket'/'topN', since the metric " +
         "must reduce to a single value), a 'predicate' (either a SCALAR comparison - 'op' one of gt/ge/lt/le, a " +
         "numeric 'warnThreshold', and an optional 'criticalThreshold' that must be more extreme than warn in the " +
         "operator's direction; or a RANGE band - 'op' 'between' or 'outside', with numeric 'lowerBound' and " +
@@ -279,6 +289,7 @@ public sealed class DarlingMcpCustomAlertTools
             + consequence + ". unmatched_servers lists each entry with the registry name it points at, or the candidates when several match.";
     }
 
+    [DarlingToolAccess(ToolAccess.Write)]
     [McpServerTool(Name = "create_custom_alert_rule"), Description(
         "Agent arm: needs agent_action, request's server only. Creates a new saved custom alert rule. The definition is VALIDATED first (same as " +
         "validate_custom_alert_rule); an invalid definition returns {status:\"invalid\", ...} and saves " +
@@ -341,6 +352,7 @@ public sealed class DarlingMcpCustomAlertTools
         }
     }
 
+    [DarlingToolAccess(ToolAccess.Write)]
     [McpServerTool(Name = "update_custom_alert_rule"), Description(
         "Agent arm: needs agent_action, request's server only. Partial update of an existing rule: send only the fields to change (incl. expires_at_utc); an " +
         "omitted field keeps its current value. description ALSO accepts an empty string \"\" to clear it (vocabulary " +
@@ -460,6 +472,7 @@ public sealed class DarlingMcpCustomAlertTools
         }
     }
 
+    [DarlingToolAccess(ToolAccess.Write)]
     [McpServerTool(Name = "delete_custom_alert_rule"), Description(
         "Agent arm: needs agent_action, request's server only. Deletes a saved custom alert rule by id. Returns {status:\"deleted\", rule_id:N, previous (the deleted rule), undo (the create_custom_alert_rule call that recreates it under a new id), undo_note} on success, or " +
         "{status:\"not_found\", ...} when no rule has that id. This is permanent, and it also drops the rule's " +
@@ -549,6 +562,8 @@ public sealed class DarlingMcpCustomAlertTools
         "So breaching:true means the condition is true this instant (it would start counting toward a fire), " +
         "not that the rule has fired. A null current_value is no-data and never breaches.";
 
+    [FrontDoorClass(FrontDoorToolClass.StoreRequired)]
+    [DarlingToolAccess(ToolAccess.Read)]
     [McpServerTool(Name = "test_custom_alert_rule"), Description(
         "Evaluate-now for a SAVED rule (rule_id) OR a supplied definition (exactly one): compiles the metric and reads " +
         "its CURRENT value on each in-scope server, reporting per-server {server, current_value, breaching, severity} " +
@@ -562,7 +577,10 @@ public sealed class DarlingMcpCustomAlertTools
         "(and at which severity tier) right now - WITHOUT delivering a notification, writing history, or touching " +
         "any per-server streak state. Pass EXACTLY ONE of rule_id or definition (definition is validated but not " +
         "saved, same shape as validate_custom_alert_rule). Returns per-server {server, current_value, breaching, " +
-        "severity}. This is the INSTANTANEOUS predicate only - a real alert also requires the " +
+        "severity}. A rule with metric.labelBy that would fire also carries {label_status, label_by, label}: the dimension and its value on the row " +
+        "behind the max or min. label_status is 'found' (label_by and label are set), 'none' (the read found no row, so both are null) or " +
+        "'unavailable' (the read failed, so both are null and the label may exist). label_status, label_by and label are null on a row " +
+        "that would not fire or a rule without labelBy. This is the INSTANTANEOUS predicate only - a real alert also requires the " +
         "condition to persist across the rule's hysteresis (breachSamples/clearSamples) and per-server streak, " +
         "which a one-shot cannot reproduce, so breaching:true means 'true right now', not 'has fired'. A null " +
         "current_value is no-data (an empty window, or a measure that is NULL for that server) and never breaches. " +
@@ -662,6 +680,17 @@ public sealed class DarlingMcpCustomAlertTools
                 var value = await CustomAlertEvaluator.EvaluateScalarNowAsync(
                     postgres, def, server.ServerName, now, rollups, coverage, composedSeconds, logger: null, CancellationToken.None);
                 var (breaching, severity) = CustomAlertEvaluator.ClassifyTestValue(def, value);
+
+                // #10165: a labelBy rule that would fire names the dimension value behind its max or min, the one extra read a live fire makes.
+                // A failed or empty read leaves the answer without a label, as it leaves a live fire, and label_status says which.
+                string? label = null;
+                string? labelStatus = null;
+                if (breaching && def.LabelBy is not null)
+                {
+                    (label, labelStatus) = await ReadLabelWithStatusAsync(() => CustomAlertEvaluator.ReadExtremeLabelAsync(
+                        postgres, def, server.ServerName, now, rollups, coverage, composedSeconds, logger: null, CancellationToken.None));
+                }
+
                 results.Add(new
                 {
                     server = server.DisplayName ?? server.ServerName,
@@ -669,6 +698,9 @@ public sealed class DarlingMcpCustomAlertTools
                     breaching,
                     severity = severity?.ToString(),
                     no_data = value is null,
+                    label_status = labelStatus,
+                    label_by = label is null ? null : def.LabelBy!.Name,
+                    label = label is null ? null : CustomAlertEvaluator.SanitizeDisplayText(label, CustomAlertEvaluator.MaxLabelValueLength),
                 });
             }
 
@@ -686,6 +718,8 @@ public sealed class DarlingMcpCustomAlertTools
         }
     }
 
+    [FrontDoorClass(FrontDoorToolClass.StoreRequired)]
+    [DarlingToolAccess(ToolAccess.Read)]
     [McpServerTool(Name = "backtest_custom_alert_rule"), Description(
         "Replays a SAVED rule (rule_id) OR a supplied definition over STORED history and reports per server the fire and clear " +
         "points it WOULD have produced, with the same persistence rule the live engine applies. Writes and delivers nothing. " +
@@ -710,7 +744,7 @@ public sealed class DarlingMcpCustomAlertTools
         "do the arithmetic from step_seconds and breach_samples in the answer. " +
         "ANSWER: {status, rule_id, name, span_hours, start_utc, end_utc, effective_start, window_truncated, truncation_note, breach_samples, clear_samples, queries_run, elapsed_ms, servers:[{server, status, reason, " +
         "step_seconds, steps, steps_run, samples_evaluated, no_data_steps, breaching_samples, fire_count, clear_count, fires:[{at_utc, " +
-        "value, severity}], clears:[{at_utc, value}], firing_at_end, covered_from_utc, covered_to_utc}]}. status is ok when every " +
+        "value, severity}], clears:[{at_utc, value}] (value is null on a clear whose window had no rows), firing_at_end, covered_from_utc, covered_to_utc}]}. status is ok when every " +
         "step of every server ran. partial when a cap stopped it: stopped_at {cap: servers|queries|time|error, at_utc, reason} names " +
         "the cap and the first step not run (at_utc is null for the servers cap, which replays the first 10 servers by name and " +
         "lists the rest in servers_not_covered), and each server's covered_from_utc / covered_to_utc say what it did cover. A " +
@@ -729,6 +763,7 @@ public sealed class DarlingMcpCustomAlertTools
         [Description("Comma-separated server names (at most 10 are replayed). Omitted: the servers the rule is in scope for.")] string? servers = null,
         [Description("The span to replay, in hours ending at as_of. Default 24; more than 168 (7 days) is refused.")] double? hours = null,
         [Description(McpHelpers.AsOfDescription)] string? as_of = null,
+        ILogger? logger = null,
         CancellationToken cancellationToken = default)
     {
         try
@@ -848,20 +883,38 @@ public sealed class DarlingMcpCustomAlertTools
 
             var replays = new List<CustomAlertBacktest.ServerReplay>(covered.Count);
             var unregisteredByServer = new Dictionary<int, IReadOnlyList<string>>();
+            var serverIdsByServer = new Dictionary<int, IReadOnlyList<int>?>();
             foreach (var target in covered)
             {
                 var step = CustomAlertBacktest.StepFor(span, CustomAlertBacktest.CadenceFor(def.Plan.Measure.SourceTable, target.ServerId, overrides));
-                replays.Add(new CustomAlertBacktest.ServerReplay(def, target, step, CustomAlertBacktest.StepTimes(windowEnd, span, step)));
+                var stepTimes = CustomAlertBacktest.StepTimes(windowEnd, span, step);
+                Func<DateTime, bool>? collectorRanAt = null;
+                if (def.NoRowsIsClear)
+                {
+                    // #10193: an empty step is a clear only where the collector logged a successful run in the rule's window, as in the
+                    // live engine. One read of the log per server for the whole replay, not one per step.
+                    var runs = await CustomAlertEvaluator.ReadSuccessfulRunTimesAsync(
+                        postgres, target.ServerId, def.Plan.Measure.SourceTable,
+                        stepTimes[0].AddHours(-def.WindowHours), windowEnd, composedSeconds, cancellationToken);
+                    collectorRanAt = CustomAlertBacktest.CollectorRanIn(runs, TimeSpan.FromHours(def.WindowHours));
+                }
+
+                replays.Add(new CustomAlertBacktest.ServerReplay(def, target, step, stepTimes) { CollectorRanAt = collectorRanAt });
                 unregisteredByServer[target.ServerId] =
                     await ComposeServerScope.FindUnregisteredAsync(postgres, new[] { target.StorageName }, cancellationToken)
                     ?? Array.Empty<string>();
+                /* #10279: the storage name's registry ids, once per server for every step of its replay. A faulted lookup is logged and
+                   answers null, and each step then resolves its own ids in its own transaction. */
+                serverIdsByServer[target.ServerId] =
+                    await ComposeServerScope.ResolveServerIdsAsync(postgres, new[] { target.StorageName }, cancellationToken, logger);
             }
 
             // Every step is the evaluator's own scalar seam as of that step, on this least-privilege mcp pool, never the owner's.
             var run = await CustomAlertBacktest.ReplayAsync(
                 replays,
                 (target, at, ct) => CustomAlertEvaluator.EvaluateScalarNowAsync(
-                    postgres, def, target.StorageName, at, rollups, coverage, composedSeconds, logger: null, ct, unregisteredByServer[target.ServerId]),
+                    postgres, def, target.StorageName, at, rollups, coverage, composedSeconds, logger: null, ct, unregisteredByServer[target.ServerId],
+                    serverIdsByServer[target.ServerId]),
                 CustomAlertBacktest.MaxQueries,
                 CustomAlertBacktest.MaxElapsed,
                 cancellationToken);
@@ -874,6 +927,21 @@ public sealed class DarlingMcpCustomAlertTools
         catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
         {
             return McpHelpers.FormatError("backtest_custom_alert_rule", ex);
+        }
+    }
+
+    /// <summary>#10165: the label read behind a labelBy answer. A read that throws is "unavailable" and a read that finds no
+    /// row is "none", so a caller can tell a label that is not there from one that could not be read.</summary>
+    internal static async Task<(string? Label, string Status)> ReadLabelWithStatusAsync(Func<Task<string?>> read)
+    {
+        try
+        {
+            var label = await read();
+            return label is null ? (null, "none") : (label, "found");
+        }
+        catch (Exception)
+        {
+            return (null, "unavailable");
         }
     }
 
@@ -1033,6 +1101,8 @@ public sealed class DarlingMcpCustomAlertTools
         return notice is null ? DarlingMcpWindowNotice.WithoutKeys(json) : json;
     }
 
+    [FrontDoorClass(FrontDoorToolClass.AnyOneStore)]
+    [DarlingToolAccess(ToolAccess.Read)]
     [McpServerTool(Name = "list_custom_alert_templates"), Description(
         "Lists the built-in STARTER custom-alert-rule templates: curated {key, name, description, definition} entries for " +
         "common PostgreSQL and SQL Server signals, where definition is a ready-to-use rule body. The starters are " +

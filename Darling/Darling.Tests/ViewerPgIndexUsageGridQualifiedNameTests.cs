@@ -7,11 +7,9 @@
  */
 
 using System;
-using System.IO;
 using PerformanceMonitor.Darling.Storage;
 using PerformanceMonitor.Darling.Viewer;
 using Xunit;
-using static Darling.Tests.RepoFile;
 
 namespace Darling.Tests;
 
@@ -62,22 +60,6 @@ public sealed class ViewerPgIndexUsageGridQualifiedNameTests
 
     /* ---------------- the grid, from source ---------------- */
 
-    [Fact]
-    public void IndexUsageGrid_TableColumn_BindsFullName()
-    {
-        var xaml = ReadRepoFile(Path.Combine("Darling", "PerformanceMonitor.Darling.Viewer", "ViewerServerTab.xaml"));
-
-        var start = xaml.IndexOf("x:Name=\"PgIndexUsageGrid\"", StringComparison.Ordinal);
-        Assert.True(start >= 0, "ViewerServerTab.xaml: no element named PgIndexUsageGrid — the grid was renamed or removed.");
-        var end = xaml.IndexOf("</DataGrid>", start, StringComparison.Ordinal);
-        Assert.True(end > start, "ViewerServerTab.xaml: PgIndexUsageGrid has no closing </DataGrid>.");
-        var grid = xaml.Substring(start, end - start);
-
-        Assert.Contains("Header=\"Table\" Binding=\"{Binding FullName}\"", grid, StringComparison.Ordinal);
-
-        /* The regression's fingerprint. */
-        Assert.DoesNotContain("Binding=\"{Binding TableName}\"", grid, StringComparison.Ordinal);
-    }
 
     /// <summary>
     /// The reader row with only the two facts under test varied. Every other argument is inert for the

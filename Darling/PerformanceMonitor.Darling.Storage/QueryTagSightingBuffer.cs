@@ -37,6 +37,10 @@ namespace PerformanceMonitor.Darling.Storage;
 /// fails a collection cycle or a map pass. A flush cancelled by a stop puts what it had not written back, and the worker's
 /// shutdown drain makes one last flush (<see cref="FlushOnShutdownAsync"/>), so a query that ran only in the last minute is
 /// still sighted.</para>
+///
+/// <para><b>A flush asks the store only about what it does not already know (#10224).</b> <see cref="Seen"/> holds the identities whose
+/// row is complete and whose stamp is not due, learned from a read of the store after each flush's writes. A flush leaves them out of
+/// both statements and opens no connection when it covers every entry.</para>
 /// </summary>
 public sealed class QueryTagSightingBuffer
 {
@@ -57,12 +61,26 @@ public sealed class QueryTagSightingBuffer
     private Dictionary<int, QueryTagSightingWriter.SightingSet> _byServer = new();
     private int _entries;
 
-    public QueryTagSightingBuffer(NpgsqlDataSource postgres, ILogger? logger = null, int cap = SightingBufferCap)
+    public QueryTagSightingBuffer(NpgsqlDataSource postgres, ILogger? logger = null, int cap = SightingBufferCap, QueryTagSightingSeenCache? seen = null)
     {
         _postgres = postgres ?? throw new ArgumentNullException(nameof(postgres));
         _logger = logger;
         _cap = cap > 0 ? cap : SightingBufferCap;
+        Seen = seen ?? new QueryTagSightingSeenCache();
     }
+
+    /// <summary>
+    /// The identities the store's rows already say a flush would leave alone (#10224), so a flush sends the store only the others.
+    /// One per buffer, so one per service. The purge clears it before and after its pass (<see cref="InvalidateSeen"/>).
+    /// </summary>
+    public QueryTagSightingSeenCache Seen { get; }
+
+    /// <summary>
+    /// Forgets every identity the seen cache holds and discards what any flush in progress would learn. The retention purge calls it before
+    /// and after its pass over <c>collect.query_tag_sightings</c>, so an identity whose row the purge moved out is probed, and inserted
+    /// again, by its next sighting.
+    /// </summary>
+    public void InvalidateSeen() => Seen.Clear();
 
     /// <summary>How many distinct sightings are waiting to be flushed.</summary>
     public int Count
@@ -121,8 +139,11 @@ public sealed class QueryTagSightingBuffer
     /// entries not yet written go back into the buffer first (counts summed into any entry sighted since, the first sample
     /// kept), so a flush cut short by a stop leaves them for the next flush.</para>
     /// </summary>
+    /// <param name="cancellationToken">Cancels the flush.</param>
+    /// <param name="stopNotice">The stop's notice, passed only by the shutdown flush (#9794): entries the store was going down
+    /// for are added to it instead of being logged as a failed write.</param>
     /// <returns>How many distinct sightings were written.</returns>
-    public async Task<int> FlushAsync(CancellationToken cancellationToken)
+    public async Task<int> FlushAsync(CancellationToken cancellationToken, StoreStopNotice? stopNotice = null)
     {
         List<QueryTagSightingWriter.CollapsedSighting> rows;
         lock (_gate)
@@ -146,7 +167,7 @@ public sealed class QueryTagSightingBuffer
         var progress = new QueryTagSightingWriter.WriteProgress();
         try
         {
-            return await QueryTagSightingWriter.WriteAsync(_postgres, rows, _logger, cancellationToken, progress).ConfigureAwait(false);
+            return await QueryTagSightingWriter.WriteAsync(_postgres, rows, _logger, cancellationToken, progress, stopNotice, Seen).ConfigureAwait(false);
         }
         catch (OperationCanceledException)
         {
@@ -165,15 +186,16 @@ public sealed class QueryTagSightingBuffer
     /// <summary>
     /// The last flush before the service stops (#5985): writes what is buffered, with its own time limit because the service's
     /// token is already cancelled. A flush that runs out of time keeps its rows in the buffer, which a stopping process then
-    /// loses; this never throws.
+    /// loses; this never throws. With <paramref name="stopNotice"/> (#9794), sightings a store that is going down did not take
+    /// are added to the notice instead of being logged as a failed write. The flush is tried once.
     /// </summary>
     /// <returns>How many distinct sightings were written.</returns>
-    public async Task<int> FlushOnShutdownAsync(TimeSpan limit)
+    public async Task<int> FlushOnShutdownAsync(TimeSpan limit, StoreStopNotice? stopNotice = null)
     {
         using var timeout = new CancellationTokenSource(limit);
         try
         {
-            return await FlushAsync(timeout.Token).ConfigureAwait(false);
+            return await FlushAsync(timeout.Token, stopNotice).ConfigureAwait(false);
         }
         catch (OperationCanceledException)
         {

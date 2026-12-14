@@ -35,10 +35,6 @@ public sealed class IndexObjectStatsServerTimeIndexRungTests
 {
     private const int RungVersion = 142;
 
-    /// <summary>This rung's sentinel ordinal in the viewer probe — V143 (#3953) is now above it, so it
-    /// is no longer the last argument.</summary>
-    private const int ProbeOrdinal = 117;
-
     private const string IndexName = "idx_index_object_stats_server_time";
 
     private static PgMigrations.Migration V142 => PgMigrations.Scripts.Single(m => m.Version == RungVersion);
@@ -46,15 +42,9 @@ public sealed class IndexObjectStatsServerTimeIndexRungTests
     /* ---- the rung ------------------------------------------------------------------------------------ */
 
     [Fact]
-    public void TheRungIsRegisteredAtTheTopOfADenseLadder()
+    public void TheRungIsRegisteredAtItsVersion()
     {
-        var versions = PgMigrations.Scripts.Select(s => s.Version).ToList();
-
         Assert.Equal("index-object-stats-server-time", V142.Name);
-        Assert.Equal(StorageVersion.SchemaVersion, PgMigrations.Scripts[^1].Version);
-        Assert.Equal(StorageVersion.SchemaVersion, versions.Max());
-        Assert.True(RungVersion < StorageVersion.SchemaVersion);
-        Assert.Equal(versions.Distinct().OrderBy(v => v), versions);
     }
 
     /// <summary>

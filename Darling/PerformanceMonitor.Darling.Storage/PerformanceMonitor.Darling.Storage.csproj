@@ -8,7 +8,7 @@
     <Company>Darling Data, LLC</Company>
     <Copyright>Copyright © 2026 Darling Data, LLC</Copyright>
     <EnableNETAnalyzers>true</EnableNETAnalyzers>
-    <AnalysisLevel>latest-recommended</AnalysisLevel>
+    <AnalysisLevel>$(PinnedAnalysisLevel)-recommended</AnalysisLevel>
     <WarningsAsErrors>CS4014</WarningsAsErrors>
   </PropertyGroup>
 
@@ -47,5 +47,12 @@
          forwarders that name the internal members, and the Viewer calls the internal expiry and compose helpers. -->
     <InternalsVisibleTo Include="PerformanceMonitor.Darling.Service" />
     <InternalsVisibleTo Include="PerformanceMonitor.Darling.Viewer" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- #10270: the build bans the Npgsql constructors and factories outside PostgresTlsChainPolicy (RS0030 is an error, see .editorconfig).
+         Every product project that opens PostgreSQL includes the one list. -->
+    <PackageReference Include="Microsoft.CodeAnalysis.BannedApiAnalyzers" PrivateAssets="all" />
+    <AdditionalFiles Include="..\BannedSymbols.txt" />
   </ItemGroup>
 </Project>

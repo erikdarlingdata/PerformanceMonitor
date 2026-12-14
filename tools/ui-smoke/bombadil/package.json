@@ -1,0 +1,9 @@
+{
+  "name": "darling-bombadil-explore",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Nightly random exploration of the Darling web dashboard (#11448). Not shipped.",
+  "dependencies": {
+    "@antithesishq/bombadil": "0.8.1"
+  }
+}

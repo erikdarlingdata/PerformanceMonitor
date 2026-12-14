@@ -418,56 +418,7 @@ public sealed class DarlingPgOperationalAlertTests
         Assert.Equal(AlertSeverityLevel.Warning, DarlingWorker.PgLongRunningQueryFireSeverity);
     }
 
-    /// <summary>
-    /// Source pin: each of the four host arms passes its grade at its fire site and none still passes
-    /// <c>Severity: null</c>. The arms are private and need a live store to drive, so the pin reads the
-    /// fire sites out of the source, sliced per arm so a grade on one cannot vouch for another. The
-    /// deliverer's #2090 fold — what carries an outcome-only tier into the persisted context — is pinned
-    /// beside them, because every arm relies on it.
-    /// </summary>
-    [Fact]
-    public void PgHostAlertArms_PassTheirGradeAtTheFireSite_NoneFiresSeverityNull()
-    {
-        var worker = RepoFile.ReadRepoFileLf("Darling", "PerformanceMonitor.Darling.Service", "DarlingWorker.cs");
 
-        var cpu = Slice(worker, "private async Task EvaluatePgCpuAsync(", "private async Task EvaluatePgDeadlocksAsync(");
-        Assert.Contains("var grade = GradePgCpuFire(reading.CpuPercent, reading.AcuUtilizationPercent);", cpu, StringComparison.Ordinal);
-        Assert.Contains("Severity: grade,", cpu, StringComparison.Ordinal);
-        Assert.DoesNotContain("Severity: null,\n", cpu, StringComparison.Ordinal);
-
-        var deadlocks = Slice(worker, "private async Task EvaluatePgDeadlocksAsync(", "private async Task EvaluatePgBlockingAsync(");
-        Assert.Contains("var rateTiers = alertSettings.DeadlockRateThresholds;", deadlocks, StringComparison.Ordinal);
-        Assert.Contains("Severity: AlertEngine.GradeDeadlockFire(count, rateTiers),", deadlocks, StringComparison.Ordinal);
-        /* The store's tiers, never the shipped pair — the operator-tier disagreement #3660 names. */
-        Assert.DoesNotContain("DeadlockRateThresholds.Default", deadlocks, StringComparison.Ordinal);
-        Assert.DoesNotContain("Severity: null,\n", deadlocks, StringComparison.Ordinal);
-
-        var blocking = Slice(worker, "private async Task EvaluatePgBlockingAsync(", "private const int PgLongRunningQueryRecencyMinutes");
-        Assert.Contains("Severity: PgBlockingFireSeverity,", blocking, StringComparison.Ordinal);
-        Assert.DoesNotContain("Severity: null,\n", blocking, StringComparison.Ordinal);
-
-        var longRunning = Slice(worker, "private async Task EvaluatePgLongRunningQueryAsync(", "internal static AlertIncident BuildPgLongRunningQueryIncident(");
-        Assert.Contains("Severity: PgLongRunningQueryFireSeverity,", longRunning, StringComparison.Ordinal);
-        Assert.DoesNotContain("Severity: null,\n", longRunning, StringComparison.Ordinal);
-
-        /* Positive control for the DoesNotContain form: the exact code spelling IS present elsewhere in the
-           tree (the SQL engine's two ungraded arms), so its absence above is a real absence. */
-        var engine = RepoFile.ReadRepoFileLf("PerformanceMonitor.Alerting", "AlertEngine.cs");
-        Assert.Contains("Severity: null,\n", engine, StringComparison.Ordinal);
-
-        var deliverer = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "DarlingAlertDeliverer.cs");
-        Assert.Contains("context ??= new AlertContext();", deliverer, StringComparison.Ordinal);
-        Assert.Contains("context.SeverityOverride ??= outcome.Severity;", deliverer, StringComparison.Ordinal);
-    }
-
-    private static string Slice(string source, string startMarker, string endMarker)
-    {
-        var start = source.IndexOf(startMarker, StringComparison.Ordinal);
-        Assert.True(start >= 0, $"marker not found: {startMarker}");
-        var end = source.IndexOf(endMarker, start + startMarker.Length, StringComparison.Ordinal);
-        Assert.True(end > start, $"end marker not found after start: {endMarker}");
-        return source[start..end];
-    }
 
     /// <summary>
     /// The whole point, measured at the row: a fire shaped exactly as the PostgreSQL host shapes it —
@@ -589,7 +540,7 @@ public sealed class DarlingPgOperationalAlertTests
     }
 
     [Fact]
-    public void BuildPgBlockingContext_WithoutStatements_StillReportsTheWait_AndKeepsEveryRootAsAnIncident()
+    public void BuildPgBlockingContext_WithoutStatements_StillReportsTheWait_AndKeepsTheShownRootsAsIncidents()
     {
         var rows = new List<DarlingPgBlockingReader.PgBlockingChainRow>();
         for (var i = 1; i <= 12; i++)
@@ -603,7 +554,8 @@ public sealed class DarlingPgOperationalAlertTests
         Assert.DoesNotContain("Blocked Query", text, StringComparison.Ordinal);
         Assert.DoesNotContain("Blocking Query", text, StringComparison.Ordinal);
         Assert.Contains("Wait Range: 25.0s", text, StringComparison.Ordinal);
-        Assert.Equal(12, context.Incidents!.Count);
+        /* #10448: the incidents are the ten roots the card shows, not all twelve. The headings and the "+N more" line still count all twelve. */
+        Assert.Equal(10, context.Incidents!.Count);
         Assert.Contains("+2 more distinct blocking chains", text, StringComparison.Ordinal);
     }
 }

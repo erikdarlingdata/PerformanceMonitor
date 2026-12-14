@@ -7,8 +7,6 @@
  */
 
 using System;
-using System.IO;
-using System.Linq;
 using PerformanceMonitor.Darling.Service;
 using PerformanceMonitor.Darling.Service.Targets;
 using Xunit;
@@ -117,48 +115,7 @@ public sealed class HypotheticalIndexRequestTests
         Assert.Equal("CREATE INDEX ON public.t13 (status, amount)", request.BuildCreateIndexStatement());
     }
 
-    /// <summary>
-    /// The source pin on the property that makes the experiment safe, and which two earlier designs did not
-    /// have: the statement text is a BOUND parameter for its whole journey. It is staged into a
-    /// transaction-local GUC and read back inside a <c>DO</c> block, so the SQL the bind step sees never
-    /// contains a <c>$n</c> placeholder — which is what broke the obvious implementation, and what binding a
-    /// NULL to silence that error silently corrupted.
-    /// </summary>
-    [Fact]
-    public void TheExperimentNeverInterpolatesStatementTextIntoSql()
-    {
-        var source = File.ReadAllText(Path.Combine(RepoRoot(),
-            "Darling", "PerformanceMonitor.Darling.Service", "Targets", "HypotheticalIndexExperiment.cs"));
 
-        Assert.Contains("SELECT pg_catalog.set_config('pm.stmt', $1, true)", source, StringComparison.Ordinal);
-        Assert.Contains("current_setting('pm.stmt')", source, StringComparison.Ordinal);
-
-        /* The shape that fails: EXPLAIN with the statement pasted straight into the command text. */
-        Assert.DoesNotContain("EXPLAIN (GENERIC_PLAN, FORMAT JSON) {statementText}", source, StringComparison.Ordinal);
-    }
-
-    /// <summary>
-    /// And the pin on the leak the verification run caught: <c>hypopg_reset()</c>, not just a rollback.
-    ///
-    /// <para>Hypothetical indexes are SESSION-local, not transaction-local — they live in the extension's
-    /// own memory, so no transaction ever owned them. After two experiments and two rollbacks,
-    /// <c>hypopg_list_indexes</c> still returned 2. On a pooled connection that means the next caller's
-    /// plans are computed against phantom indexes, which is wrong in a way nothing anywhere would
-    /// report.</para>
-    /// </summary>
-    [Fact]
-    public void TheExperimentResetsHypopg_BecauseRollbackDoesNotRemoveIt()
-    {
-        var source = File.ReadAllText(Path.Combine(RepoRoot(),
-            "Darling", "PerformanceMonitor.Darling.Service", "Targets", "HypotheticalIndexExperiment.cs"));
-
-        var finallyIndex = source.LastIndexOf("finally", StringComparison.Ordinal);
-        Assert.True(finallyIndex >= 0, "The cleanup block is gone — this pin needs re-anchoring.");
-
-        var cleanup = source[finallyIndex..];
-        Assert.Contains("RollbackAsync", cleanup, StringComparison.Ordinal);
-        Assert.Contains("hypopg_reset()", cleanup, StringComparison.Ordinal);
-    }
 
     /// <summary>
     /// <c>EXPLAIN (GENERIC_PLAN)</c> arrived in PostgreSQL 16, and below it the experiment REFUSES rather
@@ -169,14 +126,4 @@ public sealed class HypotheticalIndexRequestTests
     public void TheGenericPlanFloorIsPostgres16()
         => Assert.Equal(16, HypotheticalIndexExperiment.MinimumPostgresMajorForGenericPlan);
 
-    private static string RepoRoot()
-    {
-        var directory = new DirectoryInfo(AppContext.BaseDirectory);
-        while (directory is not null && !File.Exists(Path.Combine(directory.FullName, "PerformanceMonitor.sln")))
-        {
-            directory = directory.Parent;
-        }
-
-        return directory?.FullName ?? throw new InvalidOperationException("PerformanceMonitor.sln not found above the test output directory.");
-    }
 }

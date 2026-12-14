@@ -103,12 +103,16 @@ internal static class DarlingTriageEndpoint
     internal static readonly IReadOnlyList<(string Alias, string Canonical)> ResolutionAliases = new[]
     {
         ("CPU Resolved", "High CPU"),
+        (AlertFamily.CapacityAtCeilingClearedTitle, AlertFamily.CapacityAtCeilingMetric),
         ("Blocking Cleared", "Blocking Detected"),
         ("Blocking Wait Cleared", "Blocking Wait Time"),
         ("Deadlocks Cleared", "Deadlocks Detected"),
         ("Poison Waits Cleared", "Poison Wait"),
         ("Long-Running Queries Cleared", "Long-Running Query"),
+        (PerformanceMonitor.Alerting.WaitPileupEvaluator.ClearedTitle, PerformanceMonitor.Alerting.WaitPileupEvaluator.MetricName),
         ("tempdb Space Resolved", "tempdb Space"),
+        ("tempdb Log Space Resolved", "tempdb Log Space"),
+        ("tempdb Growth Fit Resolved", "tempdb Growth Fit"),
         ("Volume Free Space Resolved", "Volume Free Space"),
         ("Version Store (PVS) Resolved", "Version Store (PVS)"),
         ("Database File Growth Resolved", "Database File Growth"),
@@ -120,6 +124,10 @@ internal static class DarlingTriageEndpoint
         (DarlingSelfAlertEvaluator.DiskPressureResolvedMetric, DarlingSelfAlertEvaluator.DiskPressureMetric),
         /* #7368: the autovacuum-behind check's recovery. */
         (DarlingSelfAlertEvaluator.AutovacuumBehindResolvedMetric, DarlingSelfAlertEvaluator.AutovacuumBehindMetric),
+        /* #8950: the vacuum-stalled check's recovery. */
+        (DarlingSelfAlertEvaluator.VacuumStalledResolvedMetric, DarlingSelfAlertEvaluator.VacuumStalledMetric),
+        /* #9000: the store growth check's recovery. */
+        (DarlingSelfAlertEvaluator.StoreGrowthResolvedMetric, DarlingSelfAlertEvaluator.StoreGrowthMetric),
         ("Store Job Cadence Recovered", DarlingSelfAlertEvaluator.JobCadenceMetric),
         ("Compression Job Recovered", DarlingSelfAlertEvaluator.CompressionJobMetric),
         /* #3816: the other two policy families' recovery edges. The total_failures arm has none — it reports
@@ -145,6 +153,10 @@ internal static class DarlingTriageEndpoint
         /* #5654: the external-alert delivery check's recovery. */
         (DarlingSelfAlertEvaluator.ExternalAlertsDeliveredAgainMetric, DarlingSelfAlertEvaluator.ExternalAlertsUndeliveredMetric),
         (DarlingSelfAlertEvaluator.ToastSlackClearedMetric, DarlingSelfAlertEvaluator.ToastSlackMetric),
+        /* #11516: the plan content partitions' three conditions. */
+        (DarlingSelfAlertEvaluator.PlanContentDefaultRowsClearedMetric, DarlingSelfAlertEvaluator.PlanContentDefaultRowsMetric),
+        (DarlingSelfAlertEvaluator.PlanContentExpiryHeldClearedMetric, DarlingSelfAlertEvaluator.PlanContentExpiryHeldMetric),
+        (DarlingSelfAlertEvaluator.PlanContentDanglingStampsClearedMetric, DarlingSelfAlertEvaluator.PlanContentDanglingStampsMetric),
         (DarlingSelfAlertEvaluator.CheckpointerPressureRecoveredMetric, DarlingSelfAlertEvaluator.CheckpointerPressureMetric),
         (DarlingSelfAlertEvaluator.StoreSettingsResolvedMetric, DarlingSelfAlertEvaluator.StoreSettingsMetric),
         (DarlingSelfAlertEvaluator.RawPurgeOverHorizonClearedMetric, DarlingSelfAlertEvaluator.RawPurgeOverHorizonMetric),
@@ -199,6 +211,13 @@ internal static class DarlingTriageEndpoint
                 S("Top queries by CPU", "get_top_queries_by_cpu", ("hours", "2"), ("top", "10")),
                 S("Scheduler pressure", "get_cpu_scheduler_pressure"),
             },
+            /* #9501: PostgreSQL only (a serverless target held at its capacity ceiling with low instance CPU), so the reads are the
+               PostgreSQL ones: the Performance Insights samples that hold the ACU, CPU and memory figures, and the query shapes. */
+            [AlertFamily.CapacityAtCeilingMetric] = new[]
+            {
+                S("Instance CPU, capacity and memory (Performance Insights)", "get_pg_cpu_utilization", ("hours", "4")),
+                S("Top queries", "get_pg_top_queries", ("hours", "2"), ("limit", "10")),
+            },
             ["Blocking Detected"] = new[]
             {
                 S("Blocking chains", "get_blocking", ("hours", "4"), ("limit", "20")),
@@ -238,9 +257,31 @@ internal static class DarlingTriageEndpoint
                 S("Active queries", "get_active_queries", ("hours", "1"), ("limit", "25")),
                 S("Completed long queries", "get_long_query_completions", ("hours", "4"), ("limit", "20")),
             },
+            /* #10153: the requests piled up on one wait are in the active query snapshots; the waits read shows whether
+               the wait is also heavy server-wide, and the waiting tasks show what each task waits on. */
+            ["Wait Pile-up"] = new[]
+            {
+                S("Active queries", "get_active_queries", ("hours", "1"), ("limit", "25")),
+                S("Waiting tasks", "get_waiting_tasks", ("hours", "1"), ("limit", "25")),
+                S("Top waits", "get_wait_stats", ("hours", "4"), ("limit", "20")),
+            },
             ["tempdb Space"] = new[]
             {
                 S("tempdb usage trend", "get_tempdb_trend", ("hours", "24")),
+                S("Active queries", "get_active_queries", ("hours", "1"), ("limit", "25")),
+            },
+            ["tempdb Log Space"] = new[]
+            {
+                S("tempdb usage trend", "get_tempdb_trend", ("hours", "24")),
+                S("Active queries", "get_active_queries", ("hours", "1"), ("limit", "25")),
+                S("Database sizes", "get_database_sizes"),
+                S("Default trace events", "get_default_trace_events", ("hours", "24"), ("limit", "50")),
+            },
+            ["tempdb Growth Fit"] = new[]
+            {
+                S("tempdb usage trend", "get_tempdb_trend", ("hours", "24")),
+                S("Database sizes", "get_database_sizes"),
+                S("Default trace events", "get_default_trace_events", ("hours", "24"), ("limit", "50")),
                 S("Active queries", "get_active_queries", ("hours", "1"), ("limit", "25")),
             },
             ["Volume Free Space"] = new[]

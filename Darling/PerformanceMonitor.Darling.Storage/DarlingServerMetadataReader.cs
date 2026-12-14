@@ -102,6 +102,14 @@ LEFT JOIN dbconfig ON true";
     /// <see cref="ServerMetadata.Database"/>, which stays null.
     /// </summary>
     public static async Task<ServerMetadata?> ReadAsync(
+        NpgsqlDataSource postgres, int serverId, string? databaseName = null, CancellationToken cancellationToken = default) =>
+        (await ReadWithOutcomeAsync(postgres, serverId, databaseName, cancellationToken)).Metadata;
+
+    /// <summary>
+    /// <see cref="ReadAsync"/> and whether the read ran: no <c>server_properties</c> row is a successful read of <c>null</c>, a failed
+    /// read is not. A caller that keeps the answer keeps only the first (#11353).
+    /// </summary>
+    public static async Task<(ServerMetadata? Metadata, bool Succeeded)> ReadWithOutcomeAsync(
         NpgsqlDataSource postgres, int serverId, string? databaseName = null, CancellationToken cancellationToken = default)
     {
         try
@@ -114,7 +122,7 @@ LEFT JOIN dbconfig ON true";
 
             await using var reader = await command.ExecuteReaderAsync(cancellationToken);
             if (!await reader.ReadAsync(cancellationToken))
-                return null;
+                return (null, true);
 
             /* On an Azure SQL Database the server context's Hardware row names the vCores (n/a for a DTU objective or an elastic
                pool) and no RAM: the stored physical_memory_mb is the HOST's. The stored cpu_count there is the database's own
@@ -125,7 +133,7 @@ LEFT JOIN dbconfig ON true";
             int? storedCpuCount = reader.IsDBNull(4) ? null : Convert.ToInt32(reader.GetValue(4));
             long? storedPhysicalMemoryMb = reader.IsDBNull(5) ? null : Convert.ToInt64(reader.GetValue(5));
 
-            return new ServerMetadata
+            return (new ServerMetadata
             {
                 ServerName = reader.IsDBNull(0) ? null : reader.GetString(0),
                 Edition = reader.IsDBNull(1) ? null : reader.GetString(1),
@@ -151,11 +159,11 @@ LEFT JOIN dbconfig ON true";
                         IsAutoUpdateStatsAsyncOn = !reader.IsDBNull(15) && reader.GetBoolean(15),
                         IsParameterizationForced = !reader.IsDBNull(16) && reader.GetBoolean(16),
                     },
-            };
+            }, true);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
-            return null;
+            return (null, false);
         }
     }
 }

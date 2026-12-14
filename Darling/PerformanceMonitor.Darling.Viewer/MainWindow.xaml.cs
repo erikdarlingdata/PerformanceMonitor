@@ -163,6 +163,10 @@ public partial class MainWindow : Window
     private bool _alertsEnabled;
     private int _alertCooldownMinutes;
 
+    /* #10486: the notify floor and routing knob the service's gate applies, read with the toast knobs from the same store row, so
+       the Recommendations cards say why a finding did not page without a read of their own. Null until that row has been read. */
+    private PerformanceMonitor.Notifications.FindingRoutingLens? _recommendationsRoutingLens;
+
     /// <summary>How far back each toast poll reads alert history; the coordinator dedupes the overlap.</summary>
     private static readonly TimeSpan s_alertPollWindow = TimeSpan.FromMinutes(15);
 
@@ -215,13 +219,16 @@ public partial class MainWindow : Window
     public MainWindow()
     {
         InitializeComponent();
+        _windowState.Attach(this);
         /* Each fleet tab's status line is kept for that tab and shown while it is the tab on screen. */
         AlertsHistoryContent.StatusChanged += StatusWriterFor(AlertsTab);
         JobHistoryContent.StatusChanged += StatusWriterFor(JobHistoryTabItem);
         DatabaseProtectionContent.StatusChanged += StatusWriterFor(DatabaseProtectionTabItem);
         FleetSweepsContent.StatusChanged += StatusWriterFor(FleetSweepsTabItem);
+        StoreHealthContent.StatusChanged += StatusWriterFor(StoreHealthTabItem);
         AgentAlertsContent.StatusChanged += StatusWriterFor(AgentAlertsTabItem);
         IdentityCapacityContent.StatusChanged += StatusWriterFor(IdentityCapacityTabItem);
+        PerfCastContent.StatusChanged += StatusWriterFor(PerfCastTabItem);
         AvailabilityGroupsContent.StatusChanged += StatusWriterFor(AvailabilityGroupsTabItem);
         FinOpsContent.StatusChanged += StatusWriterFor(FinOpsTab);
         /* #8221: a calm card's border is read from the theme when the card is bound, so a theme change binds the cards again. */
@@ -509,10 +516,14 @@ public partial class MainWindow : Window
         /* Fleet Sweeps (#6390): a self-loading read-only control over the fleet sweep engine's record. */
         FleetSweepsContent.Initialize(_dataService);
 
+        /* Store Health (#8787): a self-loading read-only control over the monitoring store's own tables and indexes. */
+        StoreHealthContent.Initialize(_dataService);
+
         /* Agent Alerts (#6874): a self-loading control over the SQL Server Agent alert setup of one server; it loads on activation and its own Refresh. */
         AgentAlertsContent.Initialize(_dataService);
         /* Identity Capacity (#6875): a self-loading read-only control over the identity column capacity scans. */
         IdentityCapacityContent.Initialize(_dataService);
+        PerfCastContent.Initialize(_dataService);
 
         /* Availability Groups (#991): a self-loading fleet-wide control. Its TabItem ships Collapsed and is
            revealed only once a load finds AG rows, so an Always-On-less fleet never carries a dead tab. */
@@ -688,12 +699,16 @@ public partial class MainWindow : Window
            growth), so polling the whole aggregate tab every NocRefreshIntervalSeconds re-ran its costliest reads
            (including the raw query_stats top-consumer grids and the object-growth bounds scan) for numbers that
            had not moved since the last poll; and the Overview has its OWN timer, so this one skips it (they'd
-           otherwise double-refresh the same grid). Every other aggregate tab still auto-refreshes. */
+           otherwise double-refresh the same grid). PerfCast (#11075) refreshes on tab-activation, its pickers and its
+           own Refresh button ONLY: its projection is made from whole hours of up to 28 days, and a tick that lands
+           while a pick's load runs would queue a second full load behind it. Every other aggregate tab still
+           auto-refreshes. */
         if (ReferenceEquals(MainTabs.SelectedItem, RecommendationsTab)
             || ReferenceEquals(MainTabs.SelectedItem, JobHistoryTabItem)
             || ReferenceEquals(MainTabs.SelectedItem, DatabaseProtectionTabItem)
             || ReferenceEquals(MainTabs.SelectedItem, AgentAlertsTabItem)
             || ReferenceEquals(MainTabs.SelectedItem, FinOpsTab)
+            || ReferenceEquals(MainTabs.SelectedItem, PerfCastTabItem)
             || ReferenceEquals(MainTabs.SelectedItem, OverviewTab))
         {
             return;
@@ -766,6 +781,7 @@ public partial class MainWindow : Window
             {
                 _alertsEnabled = row.Enabled;
                 _alertCooldownMinutes = row.CooldownMinutes;
+                _recommendationsRoutingLens = RecommendationsViewModel.RoutingLensFor(row);
             }
         }
         catch (Exception ex)
@@ -909,7 +925,8 @@ public partial class MainWindow : Window
     /// did not, the operator had been told "snoozed" and was toasted again five minutes later (the report).</para>
     ///
     /// <para>A failed write is REPORTED, not just logged: the balloon has already closed by the time the
-    /// callback returns, so the status line is the only place the operator can learn the snooze did not
+    /// callback returns, so the status line and a box the operator closes (<see cref="AlertActionNotice"/>, since
+    /// the next refresh replaces the status line) are where the operator learns the snooze did not
     /// happen. A read-only seat's <see cref="ViewerReadOnlyException"/> carries its own friendly text. The
     /// local set is touched only on success — a snooze that did not persist must not suppress toasts on this
     /// seat while every other surface says no such rule exists.</para>
@@ -930,15 +947,19 @@ public partial class MainWindow : Window
         }
         catch (Exception ex)
         {
-            ViewerLogger.Warn("AlertToasts", $"Snooze of {metricName} on {serverName} was not saved: {ex.Message}");
-            StatusText.Text = $"Snooze not saved: {metricName} on {serverName} will keep alerting ({ex.Message})";
+            /* #10088: plain words in the status line, and in a box the user closes, since the toast is gone and the next refresh
+               replaces the status line. */
+            var text = ViewerRefreshFailure.ActionFailed("AlertToasts", $"Snooze of {metricName} on {serverName}",
+                $"Could not snooze {metricName} on {serverName}, so it will keep alerting.", ex);
+            OnServerTabStatusChanged(text);
+            AlertActionNotice.SnoozeFailed(this, text);
             return;
         }
 
         _viewerMuteRules.Add(rule);
-        StatusText.Text =
+        OnServerTabStatusChanged(
             $"Snoozed {metricName} on {serverName} for {label}: tray toasts stop now; the service applies it within "
-            + $"{ViewerDataService.ServiceReloadTickSeconds} s ({ViewerTimeHelper.RefreshedStamp()})";
+            + $"{ViewerDataService.ServiceReloadTickSeconds} s ({ViewerTimeHelper.RefreshedStamp()})");
     }
 
     /// <summary>
@@ -1109,9 +1130,20 @@ public partial class MainWindow : Window
         {
             FinOpsContent.BeginFirstOpen();
         }
+        else if (ReferenceEquals(MainTabs.SelectedItem, PerfCastTabItem))
+        {
+            /* #11075: the open's clock starts here, so a wait behind another tab's refresh counts in a slow open's line. */
+            PerfCastContent.BeginOpen();
+        }
         else if (ReferenceEquals(MainTabs.SelectedItem, JobHistoryTabItem))
         {
             JobHistoryContent.BeginFirstOpen();
+        }
+        else if (ReferenceEquals(MainTabs.SelectedItem, StoreHealthTabItem))
+        {
+            /* #8819: the cue goes up now, not when the lane gets to the load: another tab's refresh can hold the lane for seconds. */
+            StoreHealthContent.BeginFirstOpen();
+            StoreHealthContent.ShowRefreshPending();
         }
 
         await RefreshVisibleAsync();
@@ -1325,20 +1357,24 @@ public partial class MainWindow : Window
             return;
         }
 
-        await _refreshLanes.RunLaneAsync(() => MainTabs.SelectedItem is TabItem { Content: ViewerServerTab }, LoadVisibleTabAsync);
+        await _refreshLanes.RunLaneWithReplayAsync(() => MainTabs.SelectedItem is TabItem { Content: ViewerServerTab }, LoadVisibleTabAsync);
     }
 
-    private async Task LoadVisibleTabAsync()
+    /// <summary>Loads the tab on screen. <paramref name="replay"/> is true on a lane pass a trigger asked for while an earlier pass ran
+    /// (<see cref="ViewerRefreshLanes"/>): the PerfCast tab starts no load then when the earlier pass's load already answered its picks
+    /// (#11075).</summary>
+    private async Task LoadVisibleTabAsync(bool replay = false)
     {
         /* The tab whose load this is, read once: the reader may have moved to another tab by the time the load finishes or fails, and
            its stamp or its failure belongs to this one. */
         var selected = MainTabs.SelectedItem as TabItem;
+        var loadClock = System.Diagnostics.Stopwatch.StartNew();
         try
         {
             switch (selected)
             {
                 case TabItem { Content: ViewerServerTab serverTab }:
-                    /* The tab writes its own line, "<display name>: refreshed …" or "refresh failed: …", through the writer wired in OpenServerTab. */
+                    /* The tab writes its own line, "<display name>: refreshed …" or its plain "did not load" line, through the writer wired in OpenServerTab. */
                     await serverTab.RefreshActiveInnerTabAsync();
                     break;
                 case TabItem tab when ReferenceEquals(tab, OverviewTab):
@@ -1367,8 +1403,15 @@ public partial class MainWindow : Window
                 case TabItem tab when ReferenceEquals(tab, FleetSweepsTabItem):
                     await FleetSweepsContent.RefreshAsync();
                     break;
+                case TabItem tab when ReferenceEquals(tab, StoreHealthTabItem):
+                    StoreHealthContent.FirstOpenRefreshStarted();
+                    await StoreHealthContent.RefreshAsync();
+                    break;
                 case TabItem tab when ReferenceEquals(tab, IdentityCapacityTabItem):
                     await IdentityCapacityContent.RefreshAsync();
+                    break;
+                case TabItem tab when ReferenceEquals(tab, PerfCastTabItem):
+                    await PerfCastContent.RefreshAsync(replay);
                     break;
                 case TabItem tab when ReferenceEquals(tab, AvailabilityGroupsTabItem):
                     await RefreshAvailabilityGroupsAsync();
@@ -1400,9 +1443,15 @@ public partial class MainWindow : Window
         {
             /* #8133: a failed fleet read must not leave the Overview saying it is loading. */
             OverviewLoadingText.Visibility = Visibility.Collapsed;
-            SetTabStatus(selected, $"refresh failed: {ex.Message}");
+            /* #9365: one warning line naming the tab, and plain words in the status bar in place of the driver's text. */
+            SetTabStatus(selected, ViewerRefreshFailure.Report(FailedTabName(selected), null, loadClock.ElapsedMilliseconds, ex));
         }
     }
+
+    /// <summary>The name a tab's failed load is reported under: a server tab's server display name, as its slow-load lines name it (its header is
+    /// a panel holding the name, the badge and the close button, with no text of its own), and any other tab's header text.</summary>
+    internal static string FailedTabName(TabItem? tab) =>
+        tab?.Content is ViewerServerTab serverTab ? serverTab.Server.DisplayName : tab?.Header as string ?? "tab";
 
     // ── Per-server tabs (open / focus / close) ──────────────────────────────────────
 
@@ -2137,7 +2186,8 @@ public partial class MainWindow : Window
                 windowEmptyMessage: analysisState?.Message,
                 isPostgres: server.IsPostgres,
                 forcePlanStates: forcePlanStates,
-                forcePlanStateUnavailableReason: forcePlanStateUnavailableReason).WithReplicaNote(replicaNote));
+                forcePlanStateUnavailableReason: forcePlanStateUnavailableReason,
+                routingLens: _recommendationsRoutingLens).WithReplicaNote(replicaNote));
 
         /* #4766: the status line's time and the zone named after it both come from the selected server's clock in
            the display mode now in force. It used to end in a fixed "(local)" on a time that follows the display
@@ -2567,23 +2617,24 @@ public partial class MainWindow : Window
     /// restore, and the single-instance second-launch surface, so the window can never be left hidden-but-blank.
     /// Reconciles a tray-hidden window — minimize-to-tray calls <see cref="Window.Hide"/>, which sets
     /// Visibility=Hidden; only <see cref="Window.Show"/> re-runs layout/render (a raw Win32 ShowWindow would
-    /// leave it blank, Lite #1050) — and restores a minimized window to the viewer's Maximized startup state.
+    /// leave it blank, Lite #1050) — and restores a minimized window to the state it had before it was minimized.
     /// Must run on the UI thread.
     /// </summary>
     public void SurfaceWindow()
     {
-        if (WindowState == WindowState.Minimized)
-        {
-            WindowState = WindowState.Maximized;
-        }
-
-        Show();
-        ShowInTaskbar = true;
+        /* #9735: a minimized window goes back to the state it had before it was minimized (Maximized by default),
+           so a window that was Normal does not come back Maximized. A window that is not minimized keeps its state.
+           #9886: the window is shown first and its handle restored when it is still minimized, because setting the state on a
+           window the tray hid leaves a Normal window minimized. */
+        _windowState.ShowRestored(this);
         Activate();
         /* Nudge to the top without pinning topmost. */
         Topmost = true;
         Topmost = false;
     }
+
+    /// <summary>The last non-minimized window state, which <see cref="SurfaceWindow"/> restores to (#9735).</summary>
+    private readonly WindowStateMemory _windowState = new();
 
     /// <summary>
     /// The full-window message state. <paramref name="details"/> is the non-secret configuration block

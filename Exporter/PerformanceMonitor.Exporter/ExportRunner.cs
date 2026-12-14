@@ -32,15 +32,58 @@ public sealed class ExportRunner
 
         var connectionStringBuilder = StoreConnectionFactory.Build(options);
 
-        var stragglerResult = await RunStragglerGuardAsync(connectionStringBuilder, options, output, ct).ConfigureAwait(false);
+        // The pre-flight below runs before the first table's log line and used to be untimed: one line with each
+        // step's wall time (and the time since process start) shows where a slow start goes.
+        var sinceStartMs = MsSinceProcessStart();
+        double stragglerMs = 0, schemaVersionMs = 0, chunkGuardMs = 0;
+        var chunkGuardTables = 0;
+        var preflightStep = 0;
+        StragglerGuardResult stragglerResult;
+        int? darlingSchemaVersion;
+        var stepStart = System.Diagnostics.Stopwatch.GetTimestamp();
+        // A step that throws still gets its time in the line (the slow start is the case this line is for); a step that
+        // did not run shows 0.
+        try
+        {
+            stragglerResult = await RunStragglerGuardAsync(connectionStringBuilder, options, output, ct).ConfigureAwait(false);
+            stragglerMs = System.Diagnostics.Stopwatch.GetElapsedTime(stepStart).TotalMilliseconds;
+            preflightStep = 1;
 
-        int? darlingSchemaVersion = await ReadDarlingSchemaVersionAsync(connectionStringBuilder, ct).ConfigureAwait(false);
+            stepStart = System.Diagnostics.Stopwatch.GetTimestamp();
+            darlingSchemaVersion = await ReadDarlingSchemaVersionAsync(connectionStringBuilder, ct).ConfigureAwait(false);
+            schemaVersionMs = System.Diagnostics.Stopwatch.GetElapsedTime(stepStart).TotalMilliseconds;
+            preflightStep = 2;
 
-        // the chunk guard now runs as a pre-flight, before ANY store read of a core table's data. This replaces
-        // the per-read guard calls inside the window caches / TableExporter / OptionalTableRunner's core-table path;
-        // there is exactly one guard call per requested core hypertable now, run here, before the schema-version
-        // read's connection is even reused for data.
-        await RunChunkGuardPreflightAsync(connectionStringBuilder, options, ct).ConfigureAwait(false);
+            // the chunk guard now runs as a pre-flight, before ANY store read of a core table's data. This replaces
+            // the per-read guard calls inside the window caches / TableExporter / OptionalTableRunner's core-table path;
+            // there is exactly one guard call per requested core hypertable now, run here, before the schema-version
+            // read's connection is even reused for data.
+            stepStart = System.Diagnostics.Stopwatch.GetTimestamp();
+            chunkGuardTables = await RunChunkGuardPreflightAsync(connectionStringBuilder, options, ct).ConfigureAwait(false);
+            chunkGuardMs = System.Diagnostics.Stopwatch.GetElapsedTime(stepStart).TotalMilliseconds;
+        }
+        catch
+        {
+            // preflightStep is the step that threw: 0 straggler guard, 1 schema version read, 2 chunk guard
+            var failedStepMs = System.Diagnostics.Stopwatch.GetElapsedTime(stepStart).TotalMilliseconds;
+            if (preflightStep == 0)
+            {
+                stragglerMs = failedStepMs;
+            }
+            else if (preflightStep == 1)
+            {
+                schemaVersionMs = failedStepMs;
+            }
+            else
+            {
+                chunkGuardMs = failedStepMs;
+            }
+
+            output.WriteLine(PreflightTimingLine(sinceStartMs, stragglerMs, schemaVersionMs, chunkGuardMs, chunkGuardTables));
+            throw;
+        }
+
+        output.WriteLine(PreflightTimingLine(sinceStartMs, stragglerMs, schemaVersionMs, chunkGuardMs, chunkGuardTables));
 
         // A registry optional name given to --tables is an optional table: it runs through OptionalTableRunner below,
         // with its column policy, schema gate and chunk guard, and lands in the optional manifest. Only core names run
@@ -145,6 +188,13 @@ public sealed class ExportRunner
             output.WriteLine($"  {entry.RowCount} rows, {entry.ByteSize} bytes -> {entry.OutputFile}");
         }
 
+        // The core loop above is the windows' last reader. Release them now (Dispose is idempotent, so the `using`
+        // disposals at the end of the run do nothing), so their memory is free for the manifest, the upload and the
+        // optional tables' own DuckDB instances.
+        rawWindowCache.Dispose();
+        queryStatsWindowCache.Dispose();
+        procedureStatsWindowCache.Dispose();
+
         // A --tables list of optional names only has no core export, so no core manifest: the optional manifest below
         // is the run's record.
         if (coreTables.Length > 0)
@@ -171,27 +221,77 @@ public sealed class ExportRunner
             await ManifestWriter.WriteAsync(manifest, manifestPath, ct).ConfigureAwait(false);
             output.WriteLine($"Manifest written to {manifestPath}");
 
-            if (options.Upload is not null)
+            if (options.UploadTarget() is { } settings)
             {
-                var settings = UploadSettings.FromUri(options.Upload, options.AwsRegion);
                 await using var uploader = UploaderFactory.Create(settings);
-                await RunUpload.UploadRunAsync(uploader, settings.Layout, options, manifest, manifestPath, output, ct).ConfigureAwait(false);
+                await RunUpload.UploadRunAsync(uploader, settings.Layout, options, manifest, manifestPath, output, ct, beforeManifest: c => RewriteManifestWithUploadTimesAsync(manifest, manifestPath, output, c)).ConfigureAwait(false);
                 output.WriteLine($"Uploaded to {settings.Display}");
             }
 
-            // Every table the run touched has now succeeded (and, if --upload was given, the
-            // upload has too): only now is it safe to record this run's dimension keys as
-            // exported, so a run that fails partway through records nothing and a later retry
-            // still fetches the content it did not get to write.
+        }
+
+        var exitCode = optionalNames.Length == 0
+            ? 0
+            : await RunOptionalTablesAsync(connectionStringBuilder, options, optionalNames, output, darlingSchemaVersion, ct).ConfigureAwait(false);
+
+        // Every table the run touched has now succeeded (and, if --upload was given, the uploads have too, the
+        // optional phase's included): only now is it safe to record this run's dimension keys as exported. A run
+        // that throws partway records nothing, and the retry rewrites the dimension files WITH these keys instead of
+        // skipping them as already sent. An optional table that failed (exit 3) does not throw, so it does not hold
+        // the keys back: the core files they belong to are already published.
+        if (coreTables.Length > 0)
+        {
             RecordExportedDimensionKeys(options);
         }
 
-        if (optionalNames.Length == 0)
-        {
-            return 0;
-        }
+        return exitCode;
+    }
 
-        return await RunOptionalTablesAsync(connectionStringBuilder, options, optionalNames, output, darlingSchemaVersion, ct).ConfigureAwait(false);
+    /// <summary>
+    /// Writes the manifest again with each entry's <see cref="ManifestTableEntry.UploadMs"/>, which only exists after the
+    /// entry's file is uploaded. It goes through a temp file so a crash never leaves a half-written manifest where the
+    /// scheduler looks for it. The manifest is uploaded right after, so the copy at the destination carries the times.
+    /// The times are diagnostics: when the move keeps failing (see <see cref="ReplaceManifestFile"/>) the manifest written
+    /// first, without them, stays in place and the upload goes on.
+    /// </summary>
+    private static async Task RewriteManifestWithUploadTimesAsync(Manifest manifest, string manifestPath, TextWriter output, CancellationToken ct)
+    {
+        var temp = manifestPath + ".tmp";
+        await ManifestWriter.WriteAsync(manifest, temp, ct).ConfigureAwait(false);
+        ReplaceManifestFile(temp, manifestPath, File.Move, output.WriteLine, attempts: 3, delay: TimeSpan.FromMilliseconds(200));
+    }
+
+    /// <summary>
+    /// Moves <paramref name="temp"/> over <paramref name="manifestPath"/>. On Windows another process (a virus scanner,
+    /// an operator's read) can hold the manifest open, and the move then throws <see cref="IOException"/> or, when the
+    /// holder did not share delete access, <see cref="UnauthorizedAccessException"/>: it is tried
+    /// <paramref name="attempts"/> times, <paramref name="delay"/> apart. If every attempt fails the temp file is deleted,
+    /// one line is logged, and the first-written manifest stays, so a run that has uploaded its parquet files does not
+    /// fail over diagnostics. Returns whether the manifest was replaced.
+    /// </summary>
+    internal static bool ReplaceManifestFile(
+        string temp, string manifestPath, Action<string, string, bool> move, Action<string> log, int attempts, TimeSpan delay)
+    {
+        for (var attempt = 1; ; attempt++)
+        {
+            try
+            {
+                move(temp, manifestPath, true);
+                return true;
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                if (attempt < attempts)
+                {
+                    Thread.Sleep(delay);
+                    continue;
+                }
+
+                try { File.Delete(temp); } catch (IOException) { } catch (UnauthorizedAccessException) { }
+                log($"Manifest upload times not written ({ex.GetType().Name}: {ex.Message}); uploading the manifest without them.");
+                return false;
+            }
+        }
     }
 
     /// <summary>
@@ -230,20 +330,23 @@ public sealed class ExportRunner
     {
         var (known, unknown) = OptionalTableRunner.Resolve(optionalNames, OptionalTables.TryGet);
         var runResult = await OptionalTableRunner.RunAsync(connectionStringBuilder, options, known, unknown, output, ct, darlingSchemaVersion).ConfigureAwait(false);
-        await PublishOptionalRunAsync(options, runResult, output, ct, optionalNames: optionalNames).ConfigureAwait(false);
+        await PublishOptionalRunAsync(options, runResult, output, ct, optionalNames: optionalNames, darlingSchemaVersion: darlingSchemaVersion).ConfigureAwait(false);
         return runResult.Failed.Count > 0 || runResult.DeniedCount > 0 ? 3 : 0;
     }
 
     /// <summary>
     /// Writes the optional manifest, uploads the run when `--upload` is set and at least one table produced a file, and
-    /// only then records the run's new `pg_statement_text` keys. The keys follow the upload, as the core path's dimension
-    /// keys do: a failed upload records nothing, so the next run fetches that text again instead of skipping it as known.
+    /// only then records what the run's files cover: the new `pg_statement_text` keys, the `query_snapshots` plan keys
+    /// and feature digests, and the daily-snapshot markers. They follow the upload, as the core path's dimension keys
+    /// do: a failed upload records nothing, so the next run sends that content again instead of skipping it as known.
+    /// <paramref name="darlingSchemaVersion"/> is the store's schema version, stamped on the manifest as on a core one.
     /// <paramref name="createUploader"/> exists for tests; the default is <see cref="UploaderFactory.Create"/>.
     /// <paramref name="optionalNames"/> names the manifest: the run's optional names, which default to `--also` alone.
     /// </summary>
     public static async Task PublishOptionalRunAsync(
         ExportOptions options, OptionalRunResult runResult, TextWriter output, CancellationToken ct,
-        Func<UploadSettings, IUploader>? createUploader = null, IReadOnlyCollection<string>? optionalNames = null)
+        Func<UploadSettings, IUploader>? createUploader = null, IReadOnlyCollection<string>? optionalNames = null,
+        int? darlingSchemaVersion = null)
     {
         var optionalManifest = new Manifest
         {
@@ -251,7 +354,7 @@ public sealed class ExportRunner
             FromUtc = options.FromUtc,
             ToUtc = options.ToUtc,
             ExporterVersion = ExporterVersion.Current,
-            DarlingSchemaVersion = null,
+            DarlingSchemaVersion = darlingSchemaVersion,
             Tables = runResult.Entries,
             SkippedOptional = runResult.Skipped.Count > 0 ? runResult.Skipped : null,
             FailedOptional = runResult.Failed.Count > 0 ? runResult.Failed : null,
@@ -262,17 +365,35 @@ public sealed class ExportRunner
         await ManifestWriter.WriteAsync(optionalManifest, optionalManifestPath, ct).ConfigureAwait(false);
         output.WriteLine($"Optional manifest written to {optionalManifestPath}");
 
-        if (options.Upload is not null && runResult.Entries.Count > 0)
+        if (runResult.Entries.Count > 0 && options.UploadTarget() is { } settings)
         {
-            var settings = UploadSettings.FromUri(options.Upload, options.AwsRegion);
             await using var uploader = createUploader is null ? UploaderFactory.Create(settings) : createUploader(settings);
-            await RunUpload.UploadRunAsync(uploader, settings.Layout, options, optionalManifest, optionalManifestPath, output, ct).ConfigureAwait(false);
+            await RunUpload.UploadRunAsync(uploader, settings.Layout, options, optionalManifest, optionalManifestPath, output, ct, beforeManifest: c => RewriteManifestWithUploadTimesAsync(optionalManifest, optionalManifestPath, output, c)).ConfigureAwait(false);
         }
 
-        if (runResult.PgTextKeys is { Count: > 0 } pgTextKeys)
+        var hasPgTextKeys = runResult.PgTextKeys is { Count: > 0 };
+        var hasDailySnapshots = runResult.DailySnapshots is { Count: > 0 };
+        var hasPlanKeys = runResult.QuerySnapshotPlanKeys is { Count: > 0 } || runResult.QuerySnapshotFeatureDigests is { Count: > 0 };
+        if (!hasPgTextKeys && !hasDailySnapshots && !hasPlanKeys)
         {
-            using var stateStore = StateStore.Open(options.StateDir);
-            stateStore.RecordPgTextKeys(options.Store, pgTextKeys);
+            return;
+        }
+
+        using var stateStore = StateStore.Open(options.StateDir);
+        if (hasPgTextKeys)
+        {
+            stateStore.RecordPgTextKeys(options.Store, runResult.PgTextKeys!);
+        }
+
+        if (hasPlanKeys)
+        {
+            stateStore.RecordExportedKeys(
+                options.Store, runResult.QuerySnapshotPlanKeys ?? [], [], runResult.QuerySnapshotFeatureDigests ?? []);
+        }
+
+        foreach (var (table, day) in runResult.DailySnapshots ?? [])
+        {
+            stateStore.RecordDailySnapshot(options.Store, table, day);
         }
     }
 
@@ -350,7 +471,7 @@ public sealed class ExportRunner
 
             connectionStringBuilder ??= StoreConnectionFactory.Build(options);
             await using var optionalConnection = await StoreConnectionFactory.OpenAsync(connectionStringBuilder, ct).ConfigureAwait(false);
-            await using var command = new NpgsqlCommand(SqlBuilder.OptionalColumnDiscoverySql, optionalConnection);
+            await using var command = new NpgsqlCommand(SqlBuilder.OptionalColumnDiscoverySqlFor(table), optionalConnection);
             command.Parameters.AddWithValue("schema", table.Schema);
             command.Parameters.AddWithValue("table", table.Name);
             var columns = new List<DiscoveredColumn>();
@@ -391,13 +512,13 @@ public sealed class ExportRunner
     /// System_health tables and dimension-only reads that don't touch a raw hypertable (query_text/plan_shape under a
     /// query_stats-only origin) have no entry in <see cref="CoreGuardTargets"/> and are skipped, same as today.
     /// </summary>
-    private static async Task RunChunkGuardPreflightAsync(
+    private static async Task<int> RunChunkGuardPreflightAsync(
         NpgsqlConnectionStringBuilder connectionStringBuilder, ExportOptions options, CancellationToken ct)
     {
         var targets = CoreGuardTargets(options);
         if (targets.Count == 0)
         {
-            return;
+            return 0;
         }
 
         await using var connection = await StoreConnectionFactory.OpenAsync(connectionStringBuilder, ct).ConfigureAwait(false);
@@ -415,11 +536,31 @@ public sealed class ExportRunner
 
         if (offenders.Count == 0 || options.AllowCompressed)
         {
-            return;
+            return targets.Count;
         }
 
         throw new StoreCapabilities.CompressedChunkException(offenders);
     }
+
+    /// <summary>Wall ms from this process's start to now, or null when the OS will not say.</summary>
+    private static double? MsSinceProcessStart()
+    {
+        try
+        {
+            using var self = System.Diagnostics.Process.GetCurrentProcess();
+            return (DateTime.Now - self.StartTime).TotalMilliseconds;
+        }
+        catch (Exception ex) when (ex is InvalidOperationException or NotSupportedException or System.ComponentModel.Win32Exception)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>The one log line that times the run's pre-flight steps, before the first table is read.</summary>
+    internal static string PreflightTimingLine(double? sinceStartMs, double stragglerMs, double schemaVersionMs, double chunkGuardMs, int chunkGuardTables) =>
+        string.Create(System.Globalization.CultureInfo.InvariantCulture,
+            $"Pre-flight: process start to export {(sinceStartMs is { } s ? $"{s:F0} ms" : "unknown")}, straggler guard {stragglerMs:F0} ms, " +
+            $"schema version {schemaVersionMs:F0} ms, chunk guard {chunkGuardMs:F0} ms ({chunkGuardTables} table(s))");
 
     /// <summary>
     /// The (table, scanTo) pairs the pre-flight guard checks for this run: every requested raw table (<see
@@ -496,12 +637,7 @@ public sealed class ExportRunner
             waitAsync = (_, token) => Task.Delay(TimeSpan.FromMilliseconds(waitMs), token);
         }
 
-        var result = waitAsync is null
-            ? await StragglerGuard.CheckAsync(connectionStringBuilder, collectionTo, ct).ConfigureAwait(false)
-            : await StragglerGuard.CheckAsync(
-                innerCt => StragglerGuard.CountStragglersAsync(connectionStringBuilder, collectionTo, innerCt),
-                ct,
-                waitAsync).ConfigureAwait(false);
+        var result = await StragglerGuard.CheckAsync(connectionStringBuilder, collectionTo, ct, waitAsync, output).ConfigureAwait(false);
 
         if (result.LastCount > 0)
         {

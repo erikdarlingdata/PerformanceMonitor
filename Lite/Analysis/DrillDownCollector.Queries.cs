@@ -109,7 +109,7 @@ LIMIT 5";
             {
                 items.Add(new
                 {
-                    time = reader.IsDBNull(0) ? "" : reader.GetDateTime(0).ToString("o"),
+                    time = reader.IsDBNull(0) ? "" : McpHelpers.FormatUtcInstant(reader.GetDateTime(0)),
                     session_id = reader.IsDBNull(1) ? 0 : reader.GetInt32(1),
                     database = reader.IsDBNull(2) ? "" : reader.GetString(2),
                     status = reader.IsDBNull(3) ? "" : reader.GetString(3),
@@ -128,7 +128,7 @@ LIMIT 5";
         {
             finding.DrillDown!["spike_peak"] = new
             {
-                time = peakTime.Value.ToString("o"),
+                time = McpHelpers.FormatUtcInstant(peakTime.Value),
                 cpu_percent = peakCpu
             };
             finding.DrillDown!["queries_at_spike"] = items;
@@ -198,7 +198,7 @@ LIMIT 5";
                 query_text = reader.IsDBNull(6) ? "" : McpHelpers.StatementPreview(reader.GetString(6), 500),
                 plan_count = planCount,
                 max_dop_any_plan = maxDopAnyPlan,
-                max_dop_any_plan_last_seen = maxDopAnyPlanLastSeen?.ToString("o"),
+                max_dop_any_plan_last_seen = McpHelpers.FormatUtcInstant(maxDopAnyPlanLastSeen),
                 dop_note = QueryDopProvenance.Note(maxDop, maxDopAnyPlan, maxDopAnyPlanLastSeen, planCount)
             });
         }
@@ -291,34 +291,53 @@ WITH svr AS
 ),
 latest AS
 (
+    -- #9195: each plan's newest row by one hash aggregate, not ROW_NUMBER() over the window (the same change as the fact read,
+    -- DuckDbFactCollector.CollectParameterSensitivityFactsAsync). The window sorted every row of the analysis window, so its time
+    -- and memory grew with the window. The newest row is the largest (collection_time, collection_id), the old ORDER BY
+    -- collection_time DESC, collection_id DESC, and a NULL key groups with its own kind in both. Its fields ride in the struct.
+    -- #5361: no text here. The text of the plans that print is read afterwards (ParameterSensitiveTextSql); a plan whose
+    -- newest row has no text prints empty text, as before.
     SELECT
-        database_name,
-        query_hash,
-        query_plan_hash,
-        execution_count,
-        creation_time,
-        creation_time - svr.offset_minutes * INTERVAL '1' MINUTE AS creation_time_utc,
+        g.database_name,
+        g.query_hash,
+        g.query_plan_hash,
+        g.w.execution_count AS execution_count,
+        g.w.creation_time AS creation_time,
+        g.w.creation_time - svr.offset_minutes * INTERVAL '1' MINUTE AS creation_time_utc,
         svr.offset_minutes AS server_offset_minutes,
         svr.time_zone_id AS server_time_zone_id,
-        min_worker_time,
-        max_worker_time,
-        min_grant_kb,
-        max_grant_kb,
-        min_spills,
-        max_spills,
-        -- #5361: no text here. This window sort would carry every row's whole text (up to 64 KB each) to keep five
-        -- plans, and even a test of the column for NULL reads it, so the text of the plans that print is read afterwards
-        -- (ParameterSensitiveTextSql); a plan whose newest row has no text prints empty text, as before.
-        ROW_NUMBER() OVER
-        (
-            PARTITION BY database_name, query_hash, query_plan_hash
-            ORDER BY collection_time DESC, collection_id DESC
-        ) AS rn
-    FROM v_query_stats, svr
-    WHERE server_id = $1
-    AND   collection_time >= $2
-    AND   collection_time <= $3
-    AND   delta_execution_count > 0
+        g.w.min_worker_time AS min_worker_time,
+        g.w.max_worker_time AS max_worker_time,
+        g.w.min_grant_kb AS min_grant_kb,
+        g.w.max_grant_kb AS max_grant_kb,
+        g.w.min_spills AS min_spills,
+        g.w.max_spills AS max_spills
+    FROM
+    (
+        SELECT
+            database_name,
+            query_hash,
+            query_plan_hash,
+            max(
+            {
+                'collection_time': collection_time,
+                'collection_id': collection_id,
+                'execution_count': execution_count,
+                'creation_time': creation_time,
+                'min_worker_time': min_worker_time,
+                'max_worker_time': max_worker_time,
+                'min_grant_kb': min_grant_kb,
+                'max_grant_kb': max_grant_kb,
+                'min_spills': min_spills,
+                'max_spills': max_spills
+            }) AS w
+        FROM v_query_stats
+        WHERE server_id = $1
+        AND   collection_time >= $2
+        AND   collection_time <= $3
+        AND   delta_execution_count > 0
+        GROUP BY database_name, query_hash, query_plan_hash
+    ) AS g, svr
 )
 SELECT
     database_name,
@@ -334,7 +353,7 @@ SELECT
     server_offset_minutes,
     server_time_zone_id
 FROM latest
-WHERE rn = 1
+WHERE 1 = 1
 " + ParameterSensitivitySignature.PredicateSql("creation_time_utc <= $4") + @"
 ORDER BY worker_ratio DESC";
 
@@ -420,7 +439,7 @@ ORDER BY worker_ratio DESC";
     /// <summary>
     /// The whole text of the parameter-sensitive plans the reader keeps (#5361): each plan's newest row of the window
     /// with <c>delta_execution_count &gt; 0</c>, the row the ranking read called <c>rn = 1</c>, so a kept plan prints
-    /// the text it printed when the ranking read carried it. <c>$1</c> to <c>$3</c> are the server and the window; the
+    /// the text it printed when the ranking read carried it (two rows on one stamp: the larger collection_id, as the ranking read has it). <c>$1</c> to <c>$3</c> are the server and the window; the
     /// plans follow as <c>$4</c> upward, three to a plan, and a NULL part matches a NULL part (as the ranking's
     /// <c>PARTITION BY</c> groups it). <c>{KEYS}</c> is replaced with that plan list.
     /// </summary>
@@ -435,7 +454,7 @@ AND   ({KEYS})
 QUALIFY ROW_NUMBER() OVER
 (
     PARTITION BY database_name, query_hash, query_plan_hash
-    ORDER BY collection_time DESC
+    ORDER BY collection_time DESC, collection_id DESC
 ) = 1";
 
     private async Task<Dictionary<PlanKey, string>> ReadParameterSensitiveTextAsync(
@@ -485,13 +504,75 @@ QUALIFY ROW_NUMBER() OVER
     /// </summary>
     private async Task CollectRegressedQueries(AnalysisFinding finding, AnalysisContext context)
     {
-        var plan = await _duckDb.PlanArchiveReadAsync(context.CancellationToken, new ArchiveWindow("query_stats", "collection_time", context.TimeRangeStart), new ArchiveWindow("query_store_stats", "last_execution_time", context.TimeRangeStart.AddDays(-14)));
-        using var readLock = _duckDb.AcquireReadLock(context.CancellationToken);
-        using var connection = _duckDb.CreateConnection();
-        await connection.OpenAsync(context.CancellationToken);
+        /* #11246: the fact pass hands over the window it scored and the rows it kept, so the reply shows the rows the fact scored and the
+           Query Store is not read a second time. A pass with none to hand over (the family was left out at its deadline, the read faulted,
+           or the fact kept nothing) reads below, over the fact's window when it resolved one, else the context's own as before. */
+        var handover = PlanRegressionHandover.For(context);
+        if (handover?.Kept is { Count: > 0 } kept)
+        {
+            var handed = await RegressedQueriesFromFactAsync(kept, context);
+            if (handed.Count > 0) finding.DrillDown!["regressed_queries"] = handed;
+            return;
+        }
 
-        using var cmd = connection.CreateCommand();
-        cmd.CommandText = @"
+        var window = handover?.Window;
+        var plan = await _duckDb.PlanArchiveReadAsync(context.CancellationToken, new ArchiveWindow("query_stats", "collection_time", context.TimeRangeStart), new ArchiveWindow("query_store_stats", "last_execution_time", (window ?? DuckDbFactCollector.PlanRegressionCostWindow.Exact(context)).ScanStart));
+
+        /* #9353: read the databases in batches, each under its own hold of the read lock, as the PLAN_REGRESSION fact's cost read is (the same
+           helper). Each batch's top five include its rows of the whole read's top five, so the five best of them in the statement's order
+           are the whole read's five. A fact that named its offenders leaves the databases they are not in unread. */
+        var offenders = context.PlanRegressionOffenders is { Count: > 0 } reported ? reported : null;
+        var (rows, _) = await DuckDbFactCollector.ReadPlanRegressionByDatabaseAsync(
+            _duckDb, context, plan,
+            (connection, databases) => ReadRegressedQueriesAsync(connection, context, plan, databases, window, StatementObserver),
+            AfterRegressedQueriesDatabaseReadForTests,
+            offenders?.Select(o => o.DatabaseName).ToHashSet(StringComparer.Ordinal),
+            RegressedQueriesHoldTargetForTests);
+
+        var items = DuckDbFactCollector.InRankOrder(rows, r => r.Key).Take(RegressedQueriesLimit).Select(r => r.Item).ToList();
+
+        if (items.Count > 0)
+            finding.DrillDown!["regressed_queries"] = items;
+    }
+
+    /// <summary>The most regressed queries the drill-down lists.</summary>
+    internal const int RegressedQueriesLimit = 5;
+
+    /// <summary>
+    /// A test seam: runs before each database's read after the first, with the store's read lock let go (#9353). Null in production.
+    /// </summary>
+    internal Action? AfterRegressedQueriesDatabaseReadForTests { get; set; }
+
+    /// <summary>A test seam: the longest hold a batch of databases aims for (#9353), so a test can make every database a batch of its own (zero). Null in production.</summary>
+    internal TimeSpan? RegressedQueriesHoldTargetForTests { get; set; }
+
+    /// <summary>A drill-down row, and the key the statement ranks it by.</summary>
+    internal readonly record struct RegressedQueryRow(object Item, DuckDbFactCollector.PlanRegressionRankKey Key);
+
+    /// <summary>
+    /// #10260: the best plan's force target in the regressed-queries statement, from <c>plan_pick</c>'s group of the best hash: its plan_id when one no other
+    /// hash holds remains, else 0, not forceable, and why (<c>plan_id_reused</c>, or <c>plan_id_unconfirmed</c> when the read has no group for the hash).
+    /// Darling's drill-down gives the same target for the same groups (<c>PgDrillDownCollector.RegressedQueriesBestPlanIdSql</c>).
+    /// </summary>
+    internal const string BestPlanIdSql = "COALESCE(pk.plan_id, 0)";
+
+    internal const string BestPlanForceableSql = "(pk.plan_id IS NOT NULL)";
+
+    internal const string BestPlanWithheldSql = "CASE WHEN pk.plan_id IS NULL THEN CASE WHEN pk.hash_groups > 0 THEN 'plan_id_reused' ELSE 'plan_id_unconfirmed' END END";
+
+    internal const string BestPlanJoin = @"LEFT JOIN plan_pick AS pk
+  ON  pk.database_name = t.database_name
+  AND pk.query_id = t.query_id
+  AND pk.query_hash IS NOT DISTINCT FROM t.query_hash
+  AND pk.replica_role IS NOT DISTINCT FROM t.replica_role
+  AND pk.query_plan_hash = t.best_plan_hash";
+
+    /// <summary>
+    /// #11246: the regressed-queries statement's first two steps, shared with the narrow parameter-sensitivity read: the server's clock
+    /// (<c>svr</c>) and the (database, query_hash) set that carries the PARAMETER_SENSITIVITY detector's firing signature (<c>psp_signature</c>).
+    /// $1 is the server, $3 and $4 the standard window, $7 the rough compiled-before bound, and <c>/*DB*/</c> the read's database scope.
+    /// </summary>
+    internal static readonly string PspSignatureCtesSql = @"
 WITH svr AS
 (
     -- Detector A's creation_time de-skew, same shape and same reason: creation_time is the monitored
@@ -530,30 +611,59 @@ psp_signature AS
         MIN(creation_time) AS creation_time
     FROM
     (
+        -- #9195: each plan's newest row by one hash aggregate, not ROW_NUMBER() over the window: the same read as the
+        -- latest CTE of CollectParameterSensitivity (and the fact read), so a tie on (collection_time, collection_id) picks
+        -- the same row in all three. The newest row is the largest (collection_time, collection_id), the old ORDER BY
+        -- collection_time DESC, collection_id DESC. Its fields ride in the struct.
         SELECT
-            database_name,
-            query_hash,
-            query_plan_hash,
-            execution_count,
-            creation_time,
-            creation_time - svr.offset_minutes * INTERVAL '1' MINUTE AS creation_time_utc,
-            min_worker_time,
-            max_worker_time,
-            ROW_NUMBER() OVER
-            (
-                PARTITION BY database_name, query_hash, query_plan_hash
-                ORDER BY collection_time DESC, collection_id DESC
-            ) AS rn
-        FROM v_query_stats, svr
-        WHERE server_id = $1
-        AND   collection_time >= $3
-        AND   collection_time <= $4
-        AND   delta_execution_count > 0
+            g.database_name,
+            g.query_hash,
+            g.query_plan_hash,
+            g.w.execution_count AS execution_count,
+            g.w.creation_time AS creation_time,
+            g.w.creation_time - svr.offset_minutes * INTERVAL '1' MINUTE AS creation_time_utc,
+            g.w.min_worker_time AS min_worker_time,
+            g.w.max_worker_time AS max_worker_time
+        FROM
+        (
+            SELECT
+                database_name,
+                query_hash,
+                query_plan_hash,
+                max(
+                {
+                    'collection_time': collection_time,
+                    'collection_id': collection_id,
+                    'execution_count': execution_count,
+                    'creation_time': creation_time,
+                    'min_worker_time': min_worker_time,
+                    'max_worker_time': max_worker_time
+                }) AS w
+            FROM v_query_stats
+            WHERE server_id = $1
+            AND   collection_time >= $3
+            AND   collection_time <= $4
+            AND   delta_execution_count > 0
+            /*DB*/
+            GROUP BY database_name, query_hash, query_plan_hash
+        ) AS g, svr
     ) AS latest_cache
-    WHERE rn = 1
+    WHERE 1 = 1
 " + ParameterSensitivitySignature.PredicateSql("creation_time_utc <= $7", "    ") + @"
     GROUP BY database_name, query_hash
 ),
+";
+
+    /// <summary>
+    /// Runs the regressed-queries statement on the caller's open connection, which holds the store's read lock: for one
+    /// <paramref name="database"/>, or for all of them when it is null (#9353).
+    /// </summary>
+    internal static async Task<List<RegressedQueryRow>> ReadRegressedQueriesAsync(
+        DuckDBConnection connection, AnalysisContext context, ArchiveReadPlan plan, IReadOnlyList<string>? databases,
+        DuckDbFactCollector.PlanRegressionCostWindow? window = null, Action<string, string>? observer = null)
+    {
+        using var cmd = connection.CreateCommand();
+        cmd.CommandText = PspSignatureCtesSql + @"
 deduped AS
 (
     -- #1850: replica_role is part of the interval's identity, not a passenger.
@@ -587,31 +697,39 @@ deduped AS
     WHERE server_id = $1
     AND   execution_type_desc = 'Regular'
     AND   last_execution_time >= $2
+    -- $10 is the cost window's end: the rows collected by then, the same slice the PLAN_REGRESSION fact reads (#11246: the window the fact resolved, not the standard window's end $4).
+    AND   collection_time <= $10
     -- #3902: the PLAN_REGRESSION fact's offenders when the fact ran this pass ($5/$6, from
     -- AnalysisContext.PlanRegressionOffenders), otherwise every query ($5 NULL). The top five this read
     -- returns are the head of the ranking the fact has already computed -- the same detection over the same
     -- window -- so deduplicating the server's whole slice again to find them was the pass's most expensive
-    -- read run twice. The two reads fold plans the same way (plan_agg, then plan_dedup) and rank the same
-    -- way (the CPU the regression lost, then the factor: PlanRegressionRanking, #7417), so this read's top five are among the fact's twenty. The lists are matched independently, which
+    -- read run twice. The two reads fold plans the same way (plan_agg, then plan_dedup), pick each query's latest and best
+    -- plan the same way (a tie between two hash groups breaks on the hash), and rank the same way (the CPU the regression lost, then the factor:
+    -- PlanRegressionRanking, #7417), so this read's top five are among the fact's twenty. The lists are matched independently, which
     -- admits every pairing of the listed databases and query ids: a superset of the offenders, never a
     -- subset.
     AND   ($5::VARCHAR[] IS NULL
            OR (list_contains($5::VARCHAR[], database_name) AND list_contains($6::BIGINT[], query_id)))
     /*SEC*/
+    /*DB*/
 ),
 plan_agg AS
 (
-    -- Per-exec cost per plan_id, per replica. Keeping replica_role in the grain all the way down is what
+    -- Per-exec cost per plan_id and plan hash, per replica. Keeping replica_role in the grain all the way down is what
     -- makes the wider dedup key an improvement rather than a blend: were it dropped here, both replicas'
     -- rows would survive the dedup and then be summed into one number, and primary and secondary
     -- workload would be indistinguishable in the output.
+    -- The hash is in the grain, as in the PLAN_REGRESSION fact (#10260): a plan_id can carry two hashes (Query Store renumbers its ids after a
+    -- clear, a restore or a database recreate), and each hash is its own plan, costed on its own rows. plan_dedup sums the rows that share a hash.
+    -- #10262: the statement's query_hash is in the grain as well, as in the fact. After a renumbering one query_id can hold two statements, one per
+    -- generation, and their plans are plans of two queries, never two plans of one. A NULL query_hash is a key of its own.
     SELECT
         database_name,
         query_id,
+        query_hash,
         plan_id,
         replica_role,
-        any_value(query_plan_hash) AS query_plan_hash,
-        any_value(query_hash) AS query_hash,
+        query_plan_hash,
         any_value(query_text) AS query_text,
         SUM(execution_count) AS execs,
         SUM(avg_cpu_time_us * execution_count)::DOUBLE PRECISION / NULLIF(SUM(execution_count), 0) AS cpu_per_exec,
@@ -619,7 +737,7 @@ plan_agg AS
         MAX(last_execution_time) AS last_exec
     FROM deduped
     WHERE rn = 1
-    GROUP BY database_name, query_id, plan_id, replica_role
+    GROUP BY database_name, query_id, query_hash, plan_id, replica_role, query_plan_hash
 ),
 plan_dedup AS
 (
@@ -632,24 +750,28 @@ plan_dedup AS
         replica_role,
         query_plan_hash,
         MAX(plan_id) AS plan_id,
-        any_value(query_hash) AS query_hash,
+        query_hash,
         any_value(query_text) AS query_text,
         SUM(execs) AS execs,
         SUM(cpu_per_exec * execs) / NULLIF(SUM(execs), 0) AS cpu_per_exec,
         SUM(dur_per_exec * execs) / NULLIF(SUM(execs), 0) AS dur_per_exec,
         MAX(last_exec) AS last_exec
     FROM plan_agg
-    GROUP BY database_name, query_id, replica_role, query_plan_hash
+    -- A group with no hash is not a plan (#10260, as in Darling's reads): it takes no rank and makes no pair.
+    WHERE query_plan_hash IS NOT NULL
+    GROUP BY database_name, query_id, query_hash, replica_role, query_plan_hash
     HAVING SUM(execs) >= 25
 ),
 ranked AS
 (
     -- Rank WITHIN a replica: a regression means this replica's current plan is worse than the best plan
-    -- this replica has run, never a cross-replica comparison of two different workloads.
+    -- this replica has run, never a cross-replica comparison of two different workloads. Within one statement too (#10262):
+    -- the plans of two statements that share a renumbered query_id are ranked apart. A tie breaks on the
+    -- hash as in the PLAN_REGRESSION fact (DuckDbFactCollector.PlanRegressionCost.cs), so the card names the fact's plans.
     SELECT
         *,
-        ROW_NUMBER() OVER (PARTITION BY database_name, query_id, replica_role ORDER BY last_exec DESC) AS recency,
-        ROW_NUMBER() OVER (PARTITION BY database_name, query_id, replica_role ORDER BY cpu_per_exec ASC) AS cheapness
+        ROW_NUMBER() OVER (PARTITION BY database_name, query_id, query_hash, replica_role ORDER BY last_exec DESC, query_plan_hash DESC) AS recency,
+        ROW_NUMBER() OVER (PARTITION BY database_name, query_id, query_hash, replica_role ORDER BY cpu_per_exec ASC, query_plan_hash) AS cheapness
     FROM plan_dedup
 ),
 compared AS
@@ -661,11 +783,13 @@ compared AS
     SELECT
         l.database_name,
         l.query_id,
+        l.query_hash,
         l.query_plan_hash AS latest_plan_hash,
         l.cpu_per_exec AS latest_cpu,
         l.dur_per_exec AS latest_dur,
         b.query_plan_hash AS best_plan_hash,
-        b.plan_id AS best_plan_id,
+        -- The best hash group's plan_id as the dedup carries it; the force target's own id is picked below, for the five rows only.
+        b.plan_id AS dedup_best_plan_id,
         b.cpu_per_exec AS best_cpu,
         b.dur_per_exec AS best_dur,
         -- #3953 parity with Darling: when the best plan last ran, which the shared force-plan remediation and
@@ -700,41 +824,113 @@ compared AS
     JOIN ranked AS b
       ON  b.database_name = l.database_name
       AND b.query_id = l.query_id
+      -- #10262: one statement's plans only. NULL-safe, as replica_role is, so a NULL query_hash pairs with itself.
+      AND b.query_hash IS NOT DISTINCT FROM l.query_hash
       AND b.replica_role IS NOT DISTINCT FROM l.replica_role
       AND b.cheapness = 1
     WHERE l.recency = 1
     AND   l.query_plan_hash <> b.query_plan_hash
+),
+top_rows AS
+(
+    SELECT
+        compared.*,
+        svr.offset_minutes AS server_offset_minutes,
+        svr.time_zone_id AS server_time_zone_id
+    FROM compared
+    CROSS JOIN svr
+    WHERE regression_factor >= 2
+    AND   latest_total_cpu_us >= 10000000
+    -- #7417: the fact's lost-CPU floor on the CPU path, and its order. The first row is the fact's lead offender.
+    AND   " + PerformanceMonitor.Analysis.PlanRegressionRanking.LostCpuFloorSql + @"
+    -- #10262: the fact's statements only ($8/$9, PlanRegressionOffender.StatementFilter's two key lists), before the LIMIT. A row of a
+    -- query every offender of names a known statement is kept only when its own statement is one of them, so a statement the input
+    -- check left out never reaches the list or a force. A NULL-hash row of such a query is dropped too: the fact named no NULL-hash
+    -- statement of it, so the input check judged it by its hashed statements only (its NULL-hash statement ranked below the fact's cut).
+    -- Every row of a query not in $8 (one of its offenders has a NULL hash) is kept as before. The input check judged such a query
+    -- whole only over its candidates inside the cost read's cut of 50: a statement of it that ranked below the cut was not judged.
+    AND   ($8::VARCHAR[] IS NULL
+           OR NOT list_contains($8::VARCHAR[], database_name || chr(1) || CAST(query_id AS VARCHAR))
+           OR (query_hash IS NOT NULL
+               AND list_contains($9::VARCHAR[], database_name || chr(1) || CAST(query_id AS VARCHAR) || chr(1) || query_hash)))
+    -- #6548: SQL Server own housekeeping statements are not application code; left out before the LIMIT, as the PLAN_REGRESSION fact does.
+    AND   NOT regexp_matches(lower(COALESCE(query_text, '')), '" + PerformanceMonitor.Common.InternalStatements.LowerTextPattern + @"')
+    -- #9353: then the row's own key (one row per database, query, statement and replica), so ties come out in the same order every time and
+    -- in the order a read that took the databases one at a time puts them in.
+    ORDER BY " + PerformanceMonitor.Analysis.PlanRegressionRanking.OrderBySql + @", database_name, query_id, query_hash NULLS LAST, replica_role
+    LIMIT 5
+),
+plan_pick AS
+(
+    -- #10260: the plan_id a force names for each hash group, chosen from this read's own rows (Lite has no plan map to ask), for the five rows
+    -- above only: it reads the plan_agg rows of those queries, not of every query of the window. A plan_id that carries two hashes of its
+    -- query on a replica names more than one plan (Query Store renumbers its ids after a clear, a restore or a database recreate), so a force
+    -- by it can name the wrong plan: it is not offered for the hash. plan_id is the newest id of the hash (a NULL last_exec is the oldest)
+    -- that no other hash holds, NULL when none remains; reused is true when some id of the hash is held by another hash. A group with no
+    -- hash is not a plan, so it does not make an id shared. The groups are per statement (#10262), and the shared-id count is not: a
+    -- stored plan is one per plan_id, so an id that both statements of a renumbered query_id hold is shared.
+    SELECT
+        g.database_name,
+        g.query_id,
+        g.query_hash,
+        g.replica_role,
+        g.query_plan_hash,
+        COUNT(*) AS hash_groups,
+        arg_max(g.plan_id, (COALESCE(g.last_exec, '-infinity'), g.plan_id)) FILTER (WHERE g.plan_hashes = 1) AS plan_id,
+        COALESCE(bool_or(g.plan_hashes > 1), FALSE) AS reused
+    FROM
+    (
+        SELECT
+            a.database_name,
+            a.query_id,
+            a.query_hash,
+            a.replica_role,
+            a.plan_id,
+            a.query_plan_hash,
+            a.last_exec,
+            COUNT(a.query_plan_hash) OVER (PARTITION BY a.database_name, a.query_id, a.replica_role, a.plan_id) AS plan_hashes
+        FROM plan_agg AS a
+        WHERE EXISTS (SELECT 1 FROM top_rows AS t
+                      WHERE t.database_name = a.database_name
+                      AND   t.query_id = a.query_id
+                      AND   t.replica_role IS NOT DISTINCT FROM a.replica_role)
+    ) AS g
+    WHERE g.query_plan_hash IS NOT NULL
+    GROUP BY g.database_name, g.query_id, g.query_hash, g.replica_role, g.query_plan_hash
 )
 SELECT
-    database_name,
-    query_id,
-    latest_plan_hash,
-    latest_cpu,
-    latest_dur,
-    best_plan_hash,
-    best_plan_id,
-    best_cpu,
-    best_dur,
-    regression_factor,
-    query_text,
-    replica_role,
-    psp_creation_time,
-    best_plan_last_seen,
-    svr.offset_minutes AS server_offset_minutes,
-    svr.time_zone_id AS server_time_zone_id
-FROM compared
-CROSS JOIN svr
-WHERE regression_factor >= 2
-AND   latest_total_cpu_us >= 10000000
--- #7417: the fact's lost-CPU floor on the CPU path, and its order. The first row is the fact's lead offender.
-AND   " + PerformanceMonitor.Analysis.PlanRegressionRanking.LostCpuFloorSql + @"
--- #6548: SQL Server own housekeeping statements are not application code; left out before the LIMIT, as the PLAN_REGRESSION fact does.
-AND   NOT regexp_matches(lower(COALESCE(query_text, '')), '" + PerformanceMonitor.Common.InternalStatements.LowerTextPattern + @"')
-ORDER BY " + PerformanceMonitor.Analysis.PlanRegressionRanking.OrderBySql + @"
-LIMIT 5";
+    t.database_name,
+    t.query_id,
+    t.latest_plan_hash,
+    t.latest_cpu,
+    t.latest_dur,
+    t.best_plan_hash,
+    -- #10260: the best hash's own plan_id from plan_pick, 0 when every id of the hash is held by another hash or plan_pick has no group for
+    -- the hash (best_plan_forceable and best_plan_withheld_reason say which), so a plan_id this read did not confirm is never offered.
+    " + BestPlanIdSql + @" AS best_plan_id,
+    t.best_cpu,
+    t.best_dur,
+    t.regression_factor,
+    t.query_text,
+    t.replica_role,
+    t.psp_creation_time,
+    t.best_plan_last_seen,
+    t.server_offset_minutes,
+    t.server_time_zone_id,
+    -- #9353: appended, the ranking key, so a read that took the databases one at a time can put their rows in this statement's order.
+    t.lost_cpu_us,
+    -- #10260: appended, whether the best plan has a force target, why not, and whether its plan_id was chosen from among ids another hash also holds.
+    " + BestPlanForceableSql + @" AS best_plan_forceable,
+    " + BestPlanWithheldSql + @" AS best_plan_withheld_reason,
+    COALESCE(pk.reused, FALSE) AS best_plan_id_shared,
+    -- #10262: appended, the row's statement hash, the ranking key's tie-break after the query_id, as in the ORDER BY below.
+    t.query_hash
+FROM top_rows AS t
+" + BestPlanJoin + @"
+ORDER BY " + PerformanceMonitor.Analysis.PlanRegressionRanking.OrderBySql + @", t.database_name, t.query_id, t.query_hash NULLS LAST, t.replica_role";
 
         cmd.Parameters.Add(new DuckDBParameter { Value = context.ServerId });
-        cmd.Parameters.Add(new DuckDBParameter { Value = context.TimeRangeStart.AddDays(-14) });
+        cmd.Parameters.Add(new DuckDBParameter { Value = (window ?? DuckDbFactCollector.PlanRegressionCostWindow.Exact(context)).ScanStart });
         /* $3/$4: the STANDARD analysis window for the psp_signature CTE — deliberately not the 14-day
            comparison window above, so the flag matches what the PARAMETER_SENSITIVITY detector itself
            would report for this run. */
@@ -757,47 +953,164 @@ LIMIT 5";
         /* $7 (#4821): the psp_signature filter's first-pass bound, opened by an hour. The exact
            compiled-before-the-window test for the co-fired flag is made below, per row. */
         cmd.Parameters.Add(new DuckDBParameter { Value = PlanCreationClock.RoughBound(context.TimeRangeStart) });
-        /* $8 and up (#5558): the same databases the PLAN_REGRESSION fact skipped, for the pass where the fact did not
+        /* $8/$9 (#10262): the statement filter's two key lists, NULL when the fact named no offenders. */
+        string[]? statementQueries = null, statements = null;
+        if (offenders is not null) (statementQueries, statements) = PlanRegressionOffender.StatementFilter(offenders);
+        cmd.Parameters.Add(new DuckDBParameter { Value = statementQueries is null ? DBNull.Value : statementQueries.ToList() });
+        cmd.Parameters.Add(new DuckDBParameter { Value = statements is null ? DBNull.Value : statements.ToList() });
+        /* $10 (#11246): the end of the cost window, the one the fact's cost read scanned to. */
+        cmd.Parameters.Add(new DuckDBParameter { Value = (window ?? DuckDbFactCollector.PlanRegressionCostWindow.Exact(context)).ScanEnd });
+        /* $11 and up (#5558): the same databases the PLAN_REGRESSION fact skipped, for the pass where the fact did not
            run and the offender list above is NULL. */
-        cmd.CommandText = SecondaryReplicaScope.Apply(cmd.CommandText, cmd, context, "PLAN_REGRESSION", "database_name", 8);
+        cmd.CommandText = SecondaryReplicaScope.Apply(cmd.CommandText, cmd, context, "PLAN_REGRESSION", "database_name", 11);
 
-        var items = new List<object>();
-        cmd.CommandText = plan.Apply(cmd.CommandText);
+        var items = new List<RegressedQueryRow>();
+        cmd.CommandText = plan.Apply(cmd.CommandText).Replace("/*DB*/", DuckDbFactCollector.DatabaseFilter(databases), StringComparison.Ordinal);
+        observer?.Invoke("regressed_queries", cmd.CommandText);
         using var reader = await cmd.ExecuteReaderAsync(context.CancellationToken);
         while (await reader.ReadAsync(context.CancellationToken))
         {
-            items.Add(new
-            {
-                database = reader.IsDBNull(0) ? "" : reader.GetString(0),
-                query_id = reader.IsDBNull(1) ? 0L : Convert.ToInt64(reader.GetValue(1)),
-                latest_plan_hash = reader.IsDBNull(2) ? "" : reader.GetString(2),
-                latest_cpu_per_exec_us = reader.IsDBNull(3) ? 0.0 : Convert.ToDouble(reader.GetValue(3)),
-                latest_duration_per_exec_us = reader.IsDBNull(4) ? 0.0 : Convert.ToDouble(reader.GetValue(4)),
-                best_plan_hash = reader.IsDBNull(5) ? "" : reader.GetString(5),
-                best_plan_id = reader.IsDBNull(6) ? 0L : Convert.ToInt64(reader.GetValue(6)),
-                best_cpu_per_exec_us = reader.IsDBNull(7) ? 0.0 : Convert.ToDouble(reader.GetValue(7)),
-                best_duration_per_exec_us = reader.IsDBNull(8) ? 0.0 : Convert.ToDouble(reader.GetValue(8)),
-                regression_factor = reader.IsDBNull(9) ? 0.0 : Convert.ToDouble(reader.GetValue(9)),
-                query_text = reader.IsDBNull(10) ? "" : McpHelpers.StatementPreview(reader.GetString(10), 500),
-                /* #1850: which replica this regression was measured on. NULL — rendered as "" — on every
-                   standalone/non-AG/pre-2022 server, which is the overwhelming majority; it is only
-                   populated on an AG primary with Query Store for secondary replicas enabled, where two
-                   rows for the same query are now legitimately distinct rather than one silently dropped.
-                   Appended after the older columns so the existing reader ordinals are untouched. */
-                replica_role = reader.IsDBNull(11) ? "" : reader.GetString(11),
-                /* #2138 gap 3: the plan-cache PSP signature co-fired for this query's hash. Steers the
-                   force-plan caution text; the future bot never auto-forces a flagged target. */
-                parameter_sensitivity_cofired = !reader.IsDBNull(12)
-                    && PlanCreationClock.CompiledBeforeWindow(
-                        PlanCreationClock.ClockFrom(reader, 14, 15), Convert.ToDateTime(reader.GetValue(12)), context.TimeRangeStart),
-                /* #3953 parity with Darling: when the best plan last ran, appended so the ordinals above are
-                   untouched. */
-                best_plan_last_seen = reader.IsDBNull(13) ? (DateTime?)null : Convert.ToDateTime(reader.GetValue(13))
-            });
+            items.Add(new RegressedQueryRow(
+                BuildRegressedQueryItem(
+                    database: reader.IsDBNull(0) ? "" : reader.GetString(0),
+                    queryId: reader.IsDBNull(1) ? 0L : Convert.ToInt64(reader.GetValue(1)),
+                    latestPlanHash: reader.IsDBNull(2) ? "" : reader.GetString(2),
+                    latestCpu: reader.IsDBNull(3) ? 0.0 : Convert.ToDouble(reader.GetValue(3)),
+                    latestDuration: reader.IsDBNull(4) ? 0.0 : Convert.ToDouble(reader.GetValue(4)),
+                    bestPlanHash: reader.IsDBNull(5) ? "" : reader.GetString(5),
+                    bestPlanId: reader.IsDBNull(6) ? 0L : Convert.ToInt64(reader.GetValue(6)),
+                    bestCpu: reader.IsDBNull(7) ? 0.0 : Convert.ToDouble(reader.GetValue(7)),
+                    bestDuration: reader.IsDBNull(8) ? 0.0 : Convert.ToDouble(reader.GetValue(8)),
+                    factor: reader.IsDBNull(9) ? 0.0 : Convert.ToDouble(reader.GetValue(9)),
+                    queryText: reader.IsDBNull(10) ? "" : reader.GetString(10),
+                    replicaRole: reader.IsDBNull(11) ? "" : reader.GetString(11),
+                    parameterSensitivityCofired: !reader.IsDBNull(12)
+                        && PlanCreationClock.CompiledBeforeWindow(
+                            PlanCreationClock.ClockFrom(reader, 14, 15), Convert.ToDateTime(reader.GetValue(12)), context.TimeRangeStart),
+                    bestPlanLastSeen: reader.IsDBNull(13) ? (DateTime?)null : Convert.ToDateTime(reader.GetValue(13)),
+                    bestPlanForceable: !reader.IsDBNull(17) && reader.GetBoolean(17),
+                    bestPlanWithheldReason: reader.IsDBNull(18) ? "" : reader.GetString(18),
+                    bestPlanIdShared: !reader.IsDBNull(19) && reader.GetBoolean(19)),
+            new DuckDbFactCollector.PlanRegressionRankKey(
+                LostCpu: reader.IsDBNull(16) ? double.NegativeInfinity : Convert.ToDouble(reader.GetValue(16)),
+                Factor: reader.IsDBNull(9) ? 0.0 : Convert.ToDouble(reader.GetValue(9)),
+                Database: reader.IsDBNull(0) ? "" : reader.GetString(0),
+                QueryId: reader.IsDBNull(1) ? 0L : Convert.ToInt64(reader.GetValue(1)),
+                QueryHash: reader.IsDBNull(20) ? null : reader.GetString(20),
+                ReplicaRole: reader.IsDBNull(11) ? null : reader.GetString(11))));
         }
 
-        if (items.Count > 0)
-            finding.DrillDown!["regressed_queries"] = items;
+        return items;
+    }
+
+    /// <summary>
+    /// One regressed-queries row of the reply, built the same way from a statement row and from the fact pass's kept candidate (#11246), so
+    /// the two reads give one shape and one key order.
+    /// </summary>
+    private static object BuildRegressedQueryItem(
+        string database, long queryId, string latestPlanHash, double latestCpu, double latestDuration, string bestPlanHash, long bestPlanId,
+        double bestCpu, double bestDuration, double factor, string queryText, string replicaRole, bool parameterSensitivityCofired,
+        DateTime? bestPlanLastSeen, bool bestPlanForceable, string bestPlanWithheldReason, bool bestPlanIdShared) => new
+    {
+        database,
+        query_id = queryId,
+        latest_plan_hash = latestPlanHash,
+        latest_cpu_per_exec_us = latestCpu,
+        latest_duration_per_exec_us = latestDuration,
+        best_plan_hash = bestPlanHash,
+        best_plan_id = bestPlanId,
+        best_cpu_per_exec_us = bestCpu,
+        best_duration_per_exec_us = bestDuration,
+        regression_factor = factor,
+        query_text = queryText.Length == 0 ? "" : McpHelpers.StatementPreview(queryText, 500),
+        /* #1850: which replica this regression was measured on. NULL, rendered as "", on every standalone, non-AG or pre-2022 server. */
+        replica_role = replicaRole,
+        /* #2138 gap 3: the plan-cache PSP signature co-fired for this query's hash. Steers the force-plan caution text; the future bot never
+           auto-forces a flagged target. */
+        parameter_sensitivity_cofired = parameterSensitivityCofired,
+        /* #3953 parity with Darling: when the best plan last ran. */
+        best_plan_last_seen = bestPlanLastSeen,
+        /* #10260, as Darling's drill-down: whether the best plan has a force target, and when it has none why. best_plan_id is 0 when there is
+           none. best_plan_id_shared is true when another plan_id of the best hash is also the id of a different plan. */
+        best_plan_forceable = bestPlanForceable,
+        best_plan_withheld_reason = bestPlanWithheldReason,
+        best_plan_id_shared = bestPlanIdShared
+    };
+
+    /// <summary>
+    /// #11246: the top <see cref="RegressedQueriesLimit"/> rows of the fact pass's kept candidates, as the regressed-queries reply. The kept
+    /// candidates are in the cost statement's order, the order the statement here ranks by, over the window the fact scored. The parameter
+    /// sensitivity flag is one narrow read for the five (database, query_hash) pairs: the kept rows carry no standard-window context.
+    /// </summary>
+    private async Task<List<object>> RegressedQueriesFromFactAsync(IReadOnlyList<DuckDbFactCollector.PlanRegressionCandidate> kept, AnalysisContext context)
+    {
+        var top = kept.Take(RegressedQueriesLimit).ToList();
+        var psp = await ReadParameterSensitivityCofiredAsync(top, context);
+        return top.ConvertAll(c =>
+        {
+            var forceable = c.BestForcePlanId is not null;
+            return BuildRegressedQueryItem(
+                database: c.DatabaseName,
+                queryId: c.QueryId,
+                latestPlanHash: c.LatestHash ?? "",
+                latestCpu: c.LatestCpu,
+                latestDuration: c.LatestDuration ?? 0.0,
+                bestPlanHash: c.BestHash ?? "",
+                bestPlanId: c.BestForcePlanId ?? 0L,
+                bestCpu: c.BestCpu,
+                bestDuration: c.BestDuration ?? 0.0,
+                factor: c.RegressionFactor,
+                queryText: c.QueryText ?? "",
+                replicaRole: c.ReplicaRole ?? "",
+                parameterSensitivityCofired: c.QueryHash is not null && psp.Contains((c.DatabaseName, c.QueryHash)),
+                bestPlanLastSeen: c.BestLastExec,
+                bestPlanForceable: forceable,
+                bestPlanWithheldReason: forceable ? "" : "plan_id_reused",
+                bestPlanIdShared: c.BestPlanShared);
+        });
+    }
+
+    /// <summary>
+    /// #11246: the (database, query_hash) pairs among <paramref name="top"/> that carry the PARAMETER_SENSITIVITY detector's firing signature
+    /// and were compiled before the window, by the statement's own CTEs (<see cref="PspSignatureCtesSql"/>) over the standard window, read for
+    /// those hashes alone.
+    /// </summary>
+    private async Task<HashSet<(string Database, string QueryHash)>> ReadParameterSensitivityCofiredAsync(
+        List<DuckDbFactCollector.PlanRegressionCandidate> top, AnalysisContext context)
+    {
+        var cofired = new HashSet<(string, string)>();
+        var hashed = top.Where(c => c.QueryHash is not null).ToList();
+        if (hashed.Count == 0) return cofired;
+
+        var plan = await _duckDb.PlanArchiveReadAsync("query_stats", "collection_time", context.TimeRangeStart, context.CancellationToken);
+        using var readLock = _duckDb.AcquireReadLock(context.CancellationToken);
+        using var connection = _duckDb.CreateConnection();
+        await connection.OpenAsync(context.CancellationToken);
+
+        using var cmd = connection.CreateCommand();
+        /* The shared CTEs number their parameters $1, $3, $4 and $7: the narrow read binds them as $1 to $4, in order, so no number is left unbound. */
+        var ctes = PspSignatureCtesSql.TrimEnd().TrimEnd(',')
+            .Replace("$3", "$2", StringComparison.Ordinal).Replace("$4", "$3", StringComparison.Ordinal).Replace("$7", "$4", StringComparison.Ordinal);
+        cmd.CommandText = ctes + @"
+SELECT p.database_name, p.query_hash, p.creation_time, svr.offset_minutes, svr.time_zone_id
+FROM psp_signature AS p
+CROSS JOIN svr";
+        cmd.Parameters.Add(new DuckDBParameter { Value = context.ServerId });
+        cmd.Parameters.Add(new DuckDBParameter { Value = context.TimeRangeStart });
+        cmd.Parameters.Add(new DuckDBParameter { Value = context.TimeRangeEnd });
+        cmd.Parameters.Add(new DuckDBParameter { Value = PlanCreationClock.RoughBound(context.TimeRangeStart) });
+        var scope = DuckDbFactCollector.DatabaseFilter(hashed.Select(c => c.DatabaseName).Distinct(StringComparer.Ordinal).ToList())
+            + " AND query_hash IN (" + string.Join(", ", hashed.Select(c => DuckDbFactCollector.SqlStringConstant(c.QueryHash!)).Distinct()) + ")";
+        cmd.CommandText = plan.Apply(cmd.CommandText).Replace("/*DB*/", scope, StringComparison.Ordinal);
+        using var reader = await cmd.ExecuteReaderAsync(context.CancellationToken);
+        while (await reader.ReadAsync(context.CancellationToken))
+        {
+            if (reader.IsDBNull(0) || reader.IsDBNull(1) || reader.IsDBNull(2)) continue;
+            if (PlanCreationClock.CompiledBeforeWindow(PlanCreationClock.ClockFrom(reader, 3, 4), Convert.ToDateTime(reader.GetValue(2)), context.TimeRangeStart))
+                cofired.Add((reader.GetString(0), reader.GetString(1)));
+        }
+
+        return cofired;
     }
 
     private async Task CollectBadActorDetail(AnalysisFinding finding, AnalysisContext context)
@@ -806,6 +1119,43 @@ LIMIT 5";
         var queryHash = finding.RootFactKey.Replace("BAD_ACTOR_", "");
         if (string.IsNullOrEmpty(queryHash)) return;
 
+        /* #11246: the pass reads every bad actor's detail in one scan of the window (BadActorBatchSql, the shared text without its single
+           hash and its LIMIT), and each finding takes its own row from it: its database's, or the database with the most CPU when it has none.
+           A hash the pass did not read, or a batch that failed, reads for itself below. */
+        var batch = await BadActorBatchOncePerPassAsync(context);
+        var row = batch is not null && batch.Requested.Contains(queryHash)
+            ? batch.DetailFor(queryHash, finding.DatabaseName ?? "")
+            : await ReadOneBadActorDetailAsync(finding, context, queryHash);
+        if (row is null) return;
+
+        var maxDop = row[10] is null ? (int?)null : Convert.ToInt32(row[10]);
+        var planCount = row[11] is null ? 0L : Convert.ToInt64(row[11]);
+        var maxDopAnyPlan = row[12] is null ? (int?)null : Convert.ToInt32(row[12]);
+        var maxDopAnyPlanLastSeen = row[13] is null ? (DateTime?)null : Convert.ToDateTime(row[13]);
+        finding.DrillDown!["bad_actor_query"] = new
+        {
+            database = row[0] is null ? "" : (string)row[0]!,
+            query_hash = row[1] is null ? "" : (string)row[1]!,
+            query_text = row[2] is null ? "" : McpHelpers.StatementPreview((string)row[2]!, 500),
+            execution_count = row[3] is null ? 0L : Convert.ToInt64(row[3]),
+            avg_cpu_ms = row[4] is null ? 0.0 : Math.Round(Convert.ToDouble(row[4]), 2),
+            avg_elapsed_ms = row[5] is null ? 0.0 : Math.Round(Convert.ToDouble(row[5]), 2),
+            avg_reads = row[6] is null ? 0.0 : Math.Round(Convert.ToDouble(row[6]), 0),
+            total_cpu_ms = row[7] is null ? 0.0 : Convert.ToDouble(row[7]) / 1000.0,
+            total_reads = row[8] is null ? 0L : Convert.ToInt64(row[8]),
+            total_spills = row[9] is null ? 0L : Convert.ToInt64(row[9]),
+            /* #3648: newest plan's reading, null when unknown — never 0. History fields follow. */
+            max_dop = maxDop,
+            plan_count = planCount,
+            max_dop_any_plan = maxDopAnyPlan,
+            max_dop_any_plan_last_seen = McpHelpers.FormatUtcInstant(maxDopAnyPlanLastSeen),
+            dop_note = QueryDopProvenance.Note(maxDop, maxDopAnyPlan, maxDopAnyPlanLastSeen, planCount)
+        };
+    }
+
+    /// <summary>One hash's <see cref="DrillDownSql.BadActorDetail"/> row (the 14 columns), or null when it has none in the window.</summary>
+    private async Task<object?[]?> ReadOneBadActorDetailAsync(AnalysisFinding finding, AnalysisContext context, string queryHash)
+    {
         var plan = await _duckDb.PlanArchiveReadAsync("query_stats", "collection_time", context.TimeRangeStart, context.CancellationToken);
         using var readLock = _duckDb.AcquireReadLock(context.CancellationToken);
         using var connection = _duckDb.CreateConnection();
@@ -831,32 +1181,7 @@ LIMIT 5";
         cmd.CommandText = plan.Apply(cmd.CommandText);
         StatementObserver?.Invoke("bad_actor_query", cmd.CommandText);
         using var reader = await cmd.ExecuteReaderAsync(context.CancellationToken);
-        if (await reader.ReadAsync(context.CancellationToken))
-        {
-            var maxDop = reader.IsDBNull(10) ? (int?)null : Convert.ToInt32(reader.GetValue(10));
-            var planCount = reader.IsDBNull(11) ? 0L : Convert.ToInt64(reader.GetValue(11));
-            var maxDopAnyPlan = reader.IsDBNull(12) ? (int?)null : Convert.ToInt32(reader.GetValue(12));
-            var maxDopAnyPlanLastSeen = reader.IsDBNull(13) ? (DateTime?)null : reader.GetDateTime(13);
-            finding.DrillDown!["bad_actor_query"] = new
-            {
-                database = reader.IsDBNull(0) ? "" : reader.GetString(0),
-                query_hash = reader.IsDBNull(1) ? "" : reader.GetString(1),
-                query_text = reader.IsDBNull(2) ? "" : McpHelpers.StatementPreview(reader.GetString(2), 500),
-                execution_count = reader.IsDBNull(3) ? 0L : Convert.ToInt64(reader.GetValue(3)),
-                avg_cpu_ms = reader.IsDBNull(4) ? 0.0 : Math.Round(Convert.ToDouble(reader.GetValue(4)), 2),
-                avg_elapsed_ms = reader.IsDBNull(5) ? 0.0 : Math.Round(Convert.ToDouble(reader.GetValue(5)), 2),
-                avg_reads = reader.IsDBNull(6) ? 0.0 : Math.Round(Convert.ToDouble(reader.GetValue(6)), 0),
-                total_cpu_ms = reader.IsDBNull(7) ? 0.0 : Convert.ToDouble(reader.GetValue(7)) / 1000.0,
-                total_reads = reader.IsDBNull(8) ? 0L : Convert.ToInt64(reader.GetValue(8)),
-                total_spills = reader.IsDBNull(9) ? 0L : Convert.ToInt64(reader.GetValue(9)),
-                /* #3648: newest plan's reading, null when unknown — never 0. History fields follow. */
-                max_dop = maxDop,
-                plan_count = planCount,
-                max_dop_any_plan = maxDopAnyPlan,
-                max_dop_any_plan_last_seen = maxDopAnyPlanLastSeen?.ToString("o"),
-                dop_note = QueryDopProvenance.Note(maxDop, maxDopAnyPlan, maxDopAnyPlanLastSeen, planCount)
-            };
-        }
+        return await reader.ReadAsync(context.CancellationToken) ? BadActorBatchRows.DetailColumns(reader) : null;
     }
 
     private async Task CollectPendingGrants(AnalysisFinding finding, AnalysisContext context)
@@ -891,7 +1216,7 @@ LIMIT 5";
         {
             items.Add(new
             {
-                time = reader.IsDBNull(0) ? "" : reader.GetDateTime(0).ToString("o"),
+                time = reader.IsDBNull(0) ? "" : McpHelpers.FormatUtcInstant(reader.GetDateTime(0)),
                 target_memory_mb = reader.IsDBNull(1) ? 0.0 : Convert.ToDouble(reader.GetValue(1)),
                 total_memory_mb = reader.IsDBNull(2) ? 0.0 : Convert.ToDouble(reader.GetValue(2)),
                 available_memory_mb = reader.IsDBNull(3) ? 0.0 : Convert.ToDouble(reader.GetValue(3)),

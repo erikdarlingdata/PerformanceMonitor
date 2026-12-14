@@ -293,7 +293,7 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 20000, $10, 1024, 2048, 0, 0, $11, $
                dimension read for the kept plans. */
             var oracleSql = PgDrillDownCollector.ParameterSensitiveSql
                 .Replace("query_text IS NOT NULL AS has_inline_text,", "query_text,", StringComparison.Ordinal)
-                .Replace("        has_inline_text,", "        query_text,", StringComparison.Ordinal)
+                .Replace("        t.has_inline_text,", "        t.query_text,", StringComparison.Ordinal)
                 .Replace("    o.has_inline_text,", "    o.query_text,", StringComparison.Ordinal);
             Assert.DoesNotContain("has_inline_text", oracleSql, StringComparison.Ordinal);
             var kept = new List<(object?[] Row, string? Inline, byte[]? Digest)>();
@@ -471,7 +471,7 @@ VALUES ($1, $2, $3, $4, 'FetchDb', '0xQH_DIM', $5, $6, 500, 20000, 400000, 1024,
             {
                 await DeleteRowsAsync(cleanup, cleanupCt);
                 foreach (var digest in digests)
-                    await DarlingMcpTestData.ExecAsync(cleanup, cleanupCt, "DELETE FROM query_text_dim WHERE digest = $1", digest);
+                    await DarlingMcpTestData.ExecAsync(cleanup, cleanupCt, "WITH stamps AS (DELETE FROM query_text_dim_seen WHERE digest = $1) DELETE FROM query_text_dim WHERE digest = $1", digest);
             });
         }
     }

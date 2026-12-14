@@ -98,13 +98,15 @@ public sealed class QueryStoreFirstOpenFallbackLogLiveTests : IDisposable
             }
 
             /* The gate reads the table's server_id and first_execution_time; the table read selects every column. */
-            await ExecAsync(connection, "CREATE ROLE " + role + " LOGIN", ct);
+            /* The role has a password, so the connect works on a store that authenticates by password as well as under trust (#11165). */
+            const string RolePassword = "qs-fallback-live-pw";
+            await ExecAsync(connection, "CREATE ROLE " + role + " LOGIN PASSWORD '" + RolePassword + "'", ct);
             await ExecAsync(connection, "GRANT USAGE ON SCHEMA collect, config, public TO " + role, ct);
             await ExecAsync(connection, "GRANT SELECT ON ALL TABLES IN SCHEMA collect, config TO " + role, ct);
             await ExecAsync(connection, "REVOKE SELECT ON collect.query_store_interval_wide FROM " + role, ct);
             await ExecAsync(connection, "GRANT SELECT (server_id, first_execution_time) ON collect.query_store_interval_wide TO " + role, ct);
 
-            var restricted = new NpgsqlConnectionStringBuilder(scratch.ConnectionString) { Username = role, Password = null }.ConnectionString;
+            var restricted = new NpgsqlConnectionStringBuilder(scratch.ConnectionString) { Username = role, Password = RolePassword }.ConnectionString;
             var gridEnd = WindowStart.AddDays(3);
             var slicerStart = WindowStart.AddDays(-22);
             var slicerEnd = WindowStart.AddDays(8);

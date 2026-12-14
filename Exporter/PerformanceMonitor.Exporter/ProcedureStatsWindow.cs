@@ -26,6 +26,12 @@ public static class ProcedureStatsWindow
         "delta_execution_count", "delta_worker_time", "delta_elapsed_time",
         "delta_logical_reads", "delta_logical_writes", "delta_physical_reads", "delta_spills",
         "query_plan_digest", "plan_handle", "cached_time",
+        // DMV attributes, carried into procedure_stats_hourly as the value of the hour's last counted sample.
+        "module_modify_date", "sql_handle", "last_execution_time", "execution_count", "total_worker_time",
+        "total_elapsed_time", "total_logical_reads", "total_physical_reads", "total_logical_writes", "total_spills",
+        "min_worker_time", "max_worker_time", "min_elapsed_time", "max_elapsed_time", "min_logical_reads",
+        "max_logical_reads", "min_physical_reads", "max_physical_reads", "min_logical_writes", "max_logical_writes",
+        "min_spills", "max_spills", "query_plan_xml_bytes",
         "plan_xml_is_null", "has_plan_xml_bytes",
     ];
 
@@ -48,6 +54,29 @@ public static class ProcedureStatsWindow
         ["query_plan_digest"] = "BLOB",
         ["plan_handle"] = "VARCHAR",
         ["cached_time"] = "TIMESTAMP",
+        ["module_modify_date"] = "TIMESTAMP",
+        ["sql_handle"] = "VARCHAR",
+        ["last_execution_time"] = "TIMESTAMP",
+        ["execution_count"] = "BIGINT",
+        ["total_worker_time"] = "BIGINT",
+        ["total_elapsed_time"] = "BIGINT",
+        ["total_logical_reads"] = "BIGINT",
+        ["total_physical_reads"] = "BIGINT",
+        ["total_logical_writes"] = "BIGINT",
+        ["total_spills"] = "BIGINT",
+        ["min_worker_time"] = "BIGINT",
+        ["max_worker_time"] = "BIGINT",
+        ["min_elapsed_time"] = "BIGINT",
+        ["max_elapsed_time"] = "BIGINT",
+        ["min_logical_reads"] = "BIGINT",
+        ["max_logical_reads"] = "BIGINT",
+        ["min_physical_reads"] = "BIGINT",
+        ["max_physical_reads"] = "BIGINT",
+        ["min_logical_writes"] = "BIGINT",
+        ["max_logical_writes"] = "BIGINT",
+        ["min_spills"] = "BIGINT",
+        ["max_spills"] = "BIGINT",
+        ["query_plan_xml_bytes"] = "BIGINT",
         ["plan_xml_is_null"] = "BOOLEAN",
         ["has_plan_xml_bytes"] = "BOOLEAN",
     };
@@ -88,17 +117,27 @@ public static class ProcedureStatsWindow
 
         await using var reader = await command.ExecuteReaderAsync(RawWindowAppender.Behavior, ct).ConfigureAwait(false);
 
-        using var duckConnection = DuckDbSession.Open(tempDbPath);
-
-        var columnDefs = string.Join(", ", RawColumns.Select(c => $"\"{c}\" {DuckDbTypeFor(c)}"));
-        using (var createCommand = duckConnection.CreateCommand())
+        // An in-memory window database (see DuckDbSession.CreateWindowDatabase), opened by every consumer with this path.
+        try
         {
-            createCommand.CommandText = $"CREATE TABLE procedure_stats_raw ({columnDefs})";
-            createCommand.ExecuteNonQuery();
-        }
+            using var duckConnection = DuckDbSession.CreateWindowDatabase(tempDbPath, options.ToUtc - options.FromUtc);
 
-        await RawWindowAppender.AppendAllAsync(reader, duckConnection, "procedure_stats_raw",
-            RawColumns.Select(DuckDbTypeFor).ToArray(), ct).ConfigureAwait(false);
+            var columnDefs = string.Join(", ", RawColumns.Select(c => $"\"{c}\" {DuckDbTypeFor(c)}"));
+            using (var createCommand = duckConnection.CreateCommand())
+            {
+                createCommand.CommandText = $"CREATE TABLE procedure_stats_raw ({columnDefs})";
+                createCommand.ExecuteNonQuery();
+            }
+
+            await RawWindowAppender.AppendAllAsync(reader, duckConnection, "procedure_stats_raw",
+                RawColumns.Select(DuckDbTypeFor).ToArray(), ct).ConfigureAwait(false);
+        }
+        catch
+        {
+            // The window is held in memory until deleted, and the cache only owns it once this returns.
+            TryDeleteTempFile(tempDbPath);
+            throw;
+        }
 
         return tempDbPath;
     }

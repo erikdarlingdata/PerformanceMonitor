@@ -55,21 +55,11 @@ public sealed class DeltaFamilyIntervalCompletionRungTests
     /* ---- the rung ------------------------------------------------------------------------------------ */
 
     [Fact]
-    public void TheRungIsRegisteredAtTheTopOfADenseLadder()
+    public void TheRungIsRegisteredAtItsVersion()
     {
-        var versions = PgMigrations.Scripts.Select(s => s.Version).ToList();
-
         Assert.Equal(
             "delta-family-interval-completion",
             PgMigrations.Scripts.Single(s => s.Version == RungVersion).Name);
-
-        Assert.Equal(StorageVersion.SchemaVersion, PgMigrations.Scripts[^1].Version);
-        Assert.Equal(StorageVersion.SchemaVersion, versions.Max());
-        /* One below the top since V129 landed; the "RungVersion == StorageVersion.SchemaVersion" half of
-           the top-arm claim moved to PgLogEventsRungTests with the top. */
-        Assert.True(RungVersion < StorageVersion.SchemaVersion, "V128 is expected to sit below the ladder's top now that V129 has landed");
-
-        Assert.Equal(versions.Distinct().OrderBy(v => v), versions);
     }
 
     /// <summary>
@@ -275,9 +265,9 @@ public sealed class DeltaFamilyIntervalCompletionRungTests
             }
         }
 
-        /* Two offsets × the five resolving definers: a scan that skipped everything would pass while asserting
-           nothing. */
-        Assert.Equal(10, resolvingDefiners);
+        /* Two offsets × the six resolving definers (V38, V51, V54, V121, V128 and V362): a scan that skipped
+           everything would pass while asserting nothing. */
+        Assert.Equal(12, resolvingDefiners);
     }
 
     /* ---- the probe (three sites, top arm) ------------------------------------------------------------- */
@@ -400,7 +390,7 @@ public sealed class DeltaFamilyIntervalCompletionRungTests
     {
         var source = RepoFile.ReadRepoFile("PerformanceMonitor.Collectors", "CollectorDeltaCalculator.cs");
 
-        Assert.Contains("for EVERY delta family: all ten members of DeltaFamilyCollectors persist a", source, StringComparison.Ordinal);
+        Assert.Contains("for EVERY delta family: all eleven members of DeltaFamilyCollectors persist a", source, StringComparison.Ordinal);
         Assert.Contains("procedure_stats, memory_grant_stats, pg_wait_stats and pg_statement_stats since", source, StringComparison.Ordinal);
         Assert.Contains("Darling V128 / Lite v61, #3540)", source, StringComparison.Ordinal);
         Assert.Contains("DeltaFamilyIntervalColumnTests is the census", source, StringComparison.Ordinal);

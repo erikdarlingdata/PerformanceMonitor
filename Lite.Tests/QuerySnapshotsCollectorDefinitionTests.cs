@@ -19,8 +19,8 @@ namespace Lite.Tests;
 /// <summary>
 /// Pins the parity contract of the extracted query_snapshots definition: the live-query-plan
 /// version gate (2016 SP1+/MI, never Azure SQL DB — #857), the Azure #req-staging variant, the
-/// CDC-capture detection on boxed vs the constant-0 on Azure, the exclusion clause injected ahead
-/// of the ORDER BY, and the 35-column payload with the #1286 triage columns.
+/// CDC-capture detection on boxed vs the constant-0 on Azure, the exclusion clause injected into
+/// the ranked request set, and the 36-column payload with the #1286 triage columns.
 /// </summary>
 public sealed class QuerySnapshotsCollectorDefinitionTests
 {
@@ -45,6 +45,26 @@ public sealed class QuerySnapshotsCollectorDefinitionTests
         Assert.Equal(expected, QuerySnapshotsCollector.SupportsLiveQueryPlan(target));
     }
 
+    [Theory]
+    [InlineData(false, 16, false, true)]   /* modern boxed */
+    [InlineData(false, 13, false, true)]   /* 2016 boundary (matches collector floor) */
+    [InlineData(false, 0, false, true)]    /* version unknown — optimistic */
+    [InlineData(false, 12, false, false)]  /* 2014 boxed — column added in SP1, not RTM */
+    [InlineData(false, 11, false, false)]  /* 2012 boxed — column added in SP2, not RTM */
+    [InlineData(false, 12, true, true)]    /* Managed Instance overrides version */
+    [InlineData(true, 12, false, true)]    /* Azure SQL DB always has the column */
+    public void SupportsDeferredDealloc_PinsVersionGate(bool isAzureSqlDb, int major, bool isManagedInstance, bool expected)
+    {
+        var target = new CollectorTargetInfo
+        {
+            IsAzureSqlDb = isAzureSqlDb,
+            IsAzureManagedInstance = isManagedInstance,
+            SqlMajorVersion = major,
+        };
+
+        Assert.Equal(expected, QuerySnapshotsCollector.SupportsDeferredDealloc(target));
+    }
+
     [Fact]
     public void BuildSnapshotQuery_Standard_WithLivePlan_FillsBothHoles()
     {
@@ -60,8 +80,10 @@ public sealed class QuerySnapshotsCollectorDefinitionTests
         Assert.Contains("IF OBJECT_ID(N'msdb.dbo.cdc_jobs') IS NOT NULL", sql, StringComparison.Ordinal);
         Assert.Contains("sp_MScdc_capture_job", sql, StringComparison.Ordinal);
         Assert.DoesNotContain("#req", sql, StringComparison.Ordinal);
-        Assert.Contains("der.database_id <> ISNULL(DB_ID(N'PerformanceMonitor'), 0)", sql, StringComparison.Ordinal);
-        Assert.Contains("OPTION(MAXDOP 1, RECOMPILE);", sql, StringComparison.Ordinal);
+        /* Allow-list entry (#9683): the unbounded form takes no parameters, and the lab runs on SQL Server 2022 and 2025 showed the
+           statement without RECOMPILE uses far less CPU and returns the same rows (see the comment at OnPremCachedOptions in
+           QuerySnapshotsCollector). The collector's form with excluded databases keeps the hint. */
+        Assert.Contains("OPTION(MAXDOP 1);", sql, StringComparison.Ordinal);
     }
 
     /* #7573: Active Queries STORES the monitor's own sessions now (the Monitor statements switch hides them at read time, so a monitor
@@ -141,7 +163,7 @@ public sealed class QuerySnapshotsCollectorDefinitionTests
     }
 
     [Fact]
-    public void BuildQuery_InjectsExclusionClause_BeforeOrderBy()
+    public void BuildQuery_BindsEachExcludedDatabaseName_AsAParameter()
     {
         var plan = QuerySnapshotsCollector.Instance.BuildQuery(new CollectorContext
         {
@@ -152,10 +174,6 @@ public sealed class QuerySnapshotsCollectorDefinitionTests
             ExcludedDatabases = new[] { "SO", "AdventureWorks" },
         });
 
-        Assert.Contains(
-            "AND d.name NOT IN (@excl_db_0, @excl_db_1)\nORDER BY der.cpu_time DESC, der.parallel_worker_count DESC",
-            plan.Text,
-            StringComparison.Ordinal);
         Assert.Equal(2, plan.Parameters.Count);
         Assert.Equal("SO", plan.Parameters[0].Value);
         Assert.Equal("AdventureWorks", plan.Parameters[1].Value);
@@ -176,11 +194,11 @@ public sealed class QuerySnapshotsCollectorDefinitionTests
     }
 
     [Fact]
-    public void PayloadColumns_MatchSchemaOrder_35Columns()
+    public void PayloadColumns_MatchSchemaOrder_36Columns()
     {
         var names = QuerySnapshotsCollector.Instance.PayloadColumns.Select(c => c.Name).ToArray();
 
-        Assert.Equal(35, names.Length);
+        Assert.Equal(36, names.Length);
         Assert.Equal("session_id", names[0]);
         Assert.Equal("live_query_plan", names[5]);
         Assert.Equal("is_cdc_capture", names[25]);
@@ -188,18 +206,19 @@ public sealed class QuerySnapshotsCollectorDefinitionTests
         Assert.Equal("requested_memory_mb", names[27]);
         Assert.Equal("tran_start_time", names[33]);
         Assert.Equal("request_id", names[34]);
+        Assert.Equal("command", names[35]);
         Assert.Equal("query_snapshots", QuerySnapshotsCollector.Instance.Name);
         Assert.Equal("query_snapshots", QuerySnapshotsCollector.Instance.TargetTable);
     }
 
     [Fact]
-    public async Task WritePayload_Pins35ColumnOrder_NullHandling_NoDeltas()
+    public async Task WritePayload_Pins36ColumnOrder_NullHandling_NoDeltas()
     {
         var deltas = new RecordingCollectorDeltaCalculator();
         var context = CollectorTestContext.Make(deltas);
         var tranStart = new DateTime(2026, 7, 2, 3, 0, 0, DateTimeKind.Utc);
 
-        var row = new object[35];
+        var row = new object[36];
         row[0] = 55;                         /* session_id */
         row[1] = "SO";                       /* database_name */
         row[2] = "00 00:00:01.000";          /* elapsed_time_formatted */
@@ -235,6 +254,7 @@ public sealed class QuerySnapshotsCollectorDefinitionTests
         row[32] = DBNull.Value;              /* tran_log_used_mb -> null */
         row[33] = tranStart;                 /* tran_start_time */
         row[34] = 0;                         /* request_id */
+        row[35] = "BACKUP DATABASE";         /* command */
 
         using var reader = new FakeCollectorDataReader(row);
         var rows = await QuerySnapshotsCollector.Instance.ReadAsync(reader, context, CancellationToken.None);
@@ -242,7 +262,7 @@ public sealed class QuerySnapshotsCollectorDefinitionTests
         var writer = new RecordingCollectorRowWriter();
         QuerySnapshotsCollector.Instance.WritePayload(Assert.Single(rows), writer, context);
 
-        Assert.Equal(35, writer.Values.Count);
+        Assert.Equal(36, writer.Values.Count);
         Assert.Equal(55, writer.Values[0]);
         Assert.Equal("<live/>", writer.Values[5]);
         Assert.Equal(0, writer.Values[7]);              /* NULL blocking_session_id coalesces to 0 */
@@ -254,6 +274,7 @@ public sealed class QuerySnapshotsCollectorDefinitionTests
         Assert.Null(writer.Values[32]);
         Assert.Equal(tranStart, writer.Values[33]);
         Assert.Equal(0, writer.Values[34]);
+        Assert.Equal("BACKUP DATABASE", writer.Values[35]);
         Assert.Empty(deltas.Calls);                     /* point-in-time snapshot — no deltas */
     }
 }

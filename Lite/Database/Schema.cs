@@ -1,4 +1,5 @@
 using System.Collections.Generic;
+using System.Linq;
 
 namespace PerformanceMonitorLite.Database;
 
@@ -62,6 +63,116 @@ CREATE TABLE IF NOT EXISTS collection_log (
     slowest_item_ms INTEGER,
     read_source VARCHAR
 )";
+
+    /// <summary>
+    /// #9423, #9424: one row per MCP tool call that took over the slow-call threshold. Not archived to Parquet: the table holds
+    /// at most <c>LocalDataService.McpSlowCallMaxRows</c> rows and none older than <c>LocalDataService.McpSlowCallRetentionDays</c>
+    /// days, trimmed by the write that adds a row, so it stays small. It is not in the 512 MB reset's preserved list, so a reset clears it.
+    /// Argument values are never stored: only the window (hours_back) when the call has one, and the server name the call or its reply carries.
+    /// </summary>
+    public const string CreateMcpSlowCallsTable = @"
+CREATE TABLE IF NOT EXISTS mcp_slow_calls (
+    call_time TIMESTAMP NOT NULL,
+    tool VARCHAR NOT NULL,
+    outcome VARCHAR NOT NULL,
+    server_name VARCHAR,
+    rows_returned BIGINT,
+    total_ms BIGINT NOT NULL,
+    lock_wait_ms BIGINT,
+    hot_ms BIGINT,
+    archive_ms BIGINT,
+    archive_files BIGINT,
+    response_bytes BIGINT NOT NULL,
+    hours_back DOUBLE,
+    peak_working_set_bytes BIGINT,
+    duckdb_memory_bytes BIGINT,
+    memory_source VARCHAR,
+    answered_from VARCHAR,
+    phase_split VARCHAR
+)";
+
+    /// <summary>
+    /// #9596 (v87, twinning Darling's V299 tables): the persisted object usage chain <c>get_object_usage</c> reads instead of every index row
+    /// of every snapshot in its window. One row per (server, database, snapshot): the chain step's facts. Derived from <c>index_object_stats</c>
+    /// by <c>ObjectUsageChainBuilder</c> and never archived: it holds one row per snapshot, so it stays small, and a 512 MB reset that clears it
+    /// costs a background rebuild from the archive and a full-fold read until that finishes. Columns as Darling's <c>collect.object_usage_snapshots</c>.
+    /// </summary>
+    public const string CreateObjectUsageSnapshotsTable = @"
+CREATE TABLE IF NOT EXISTS object_usage_snapshots (
+    server_id INTEGER NOT NULL,
+    database_name VARCHAR NOT NULL,
+    collection_time TIMESTAMP NOT NULL,
+    step_version SMALLINT NOT NULL,
+    answering_server_name VARCHAR,
+    sqlserver_start_time TIMESTAMP,
+    node_key VARCHAR NOT NULL,
+    compared_with TIMESTAMP,
+    kept_start TIMESTAMP,
+    reasons INTEGER NOT NULL,
+    counted SMALLINT NOT NULL,
+    index_resets INTEGER NOT NULL,
+    blind_from TIMESTAMP,
+    built_at TIMESTAMP NOT NULL
+)";
+
+    /// <summary>
+    /// #9596 (v87): one row per (server, database, snapshot, index) where the step contributed or anything moved. No key: it is the largest
+    /// of the three, and the builder deletes a pair's rows before it rebuilds the pair. Columns as Darling's <c>collect.object_usage_deltas</c>.
+    /// </summary>
+    public const string CreateObjectUsageDeltasTable = @"
+CREATE TABLE IF NOT EXISTS object_usage_deltas (
+    server_id INTEGER NOT NULL,
+    database_name VARCHAR NOT NULL,
+    collection_time TIMESTAMP NOT NULL,
+    object_id INTEGER NOT NULL,
+    index_id INTEGER NOT NULL,
+    reads BIGINT NOT NULL,
+    updates BIGINT NOT NULL,
+    last_read TIMESTAMP,
+    last_update TIMESTAMP
+)";
+
+    /// <summary>
+    /// #9596 (v87): index presence and identity runs. An open run has a NULL <c>last_time</c>. Columns as Darling's
+    /// <c>collect.object_usage_runs</c>.
+    /// </summary>
+    public const string CreateObjectUsageRunsTable = @"
+CREATE TABLE IF NOT EXISTS object_usage_runs (
+    server_id INTEGER NOT NULL,
+    database_name VARCHAR NOT NULL,
+    object_id INTEGER NOT NULL,
+    index_id INTEGER NOT NULL,
+    first_time TIMESTAMP NOT NULL,
+    last_time TIMESTAMP,
+    schema_name VARCHAR NOT NULL,
+    object_name VARCHAR NOT NULL,
+    is_indexed_view BOOLEAN NOT NULL,
+    is_memory_optimized BOOLEAN
+)";
+
+    /// <summary>The three chain tables (v87), in the order a pair is deleted: deltas, runs, snapshots.</summary>
+    public static IEnumerable<string> ObjectUsageChainTableStatements()
+    {
+        yield return CreateObjectUsageSnapshotsTable;
+        yield return CreateObjectUsageDeltasTable;
+        yield return CreateObjectUsageRunsTable;
+    }
+
+    /// <summary>
+    /// The hot newest-row-per-interval tables (v89, #9994 part 2): <c>qs_interval_newest</c> (the newest Regular row of every key of
+    /// query_store_stats plus its bounds), <c>qs_interval_pending</c> (the rows committed since the last refresh) and
+    /// <c>qs_interval_state</c> (one row: ready). Typed from query_store_stats itself, so a derived row has the source's types, and
+    /// created empty. No index: Lite avoids ART indexes. Yielded after the collector tables, which they read their types from.
+    /// </summary>
+    public static IEnumerable<string> QueryStoreIntervalNewestTableStatements()
+    {
+        var columns = string.Join(", ", QueryStoreIntervalNewestSql.KeyColumns
+            .Concat(["execution_type_desc"]).Concat(QueryStoreIntervalNewestSql.PayloadColumns));
+        yield return $"CREATE TABLE IF NOT EXISTS {QueryStoreIntervalNewestSql.PendingTable} AS SELECT {columns} FROM query_store_stats LIMIT 0";
+        yield return $"CREATE TABLE IF NOT EXISTS {QueryStoreIntervalNewestSql.NewestTable} AS SELECT {columns}, " +
+            "collection_time AS first_ct, last_execution_time AS min_let, last_execution_time AS max_let FROM query_store_stats LIMIT 0";
+        yield return $"CREATE TABLE IF NOT EXISTS {QueryStoreIntervalNewestSql.StateTable} (ready BOOLEAN NOT NULL, rebuilt_at TIMESTAMP)";
+    }
 
     public const string CreateCollectionLogIndex = @"
 CREATE INDEX IF NOT EXISTS idx_collection_log_time ON collection_log(server_id, collection_time)";
@@ -585,6 +696,22 @@ CREATE TABLE IF NOT EXISTS investigation_evidence (
     CHECK (state IN ('pending', 'ready', 'not_collected'))
 )";
 
+    /// <summary>
+    /// The dated corrections the agent that submitted a report added to it after its request closed (v91, #10245). Mirrors Darling's
+    /// <c>config.investigation_report_corrections</c> (V332). Append-only: the store only inserts, and the report row beside it never changes.
+    /// No foreign key, as the tables above (DuckDB has no ON DELETE CASCADE): the ids are max + 1 under the write lock and retention
+    /// deletes a request's corrections before its report. The CHECK holds the text to <c>InvestigationRules.MaxReportCorrectionChars</c>.
+    /// </summary>
+    public const string CreateInvestigationReportCorrectionsTable = @"
+CREATE TABLE IF NOT EXISTS investigation_report_corrections (
+    correction_id BIGINT PRIMARY KEY,
+    report_id BIGINT NOT NULL,
+    corrected_at TIMESTAMP NOT NULL,
+    agent_id VARCHAR NOT NULL,
+    text VARCHAR NOT NULL,
+    CHECK (length(text) BETWEEN 1 AND 4000)
+)";
+
     /// <summary>The investigation tables in the order the v69 step creates them (none depends on another).</summary>
     public static IEnumerable<string> InvestigationTableStatements()
     {
@@ -595,6 +722,7 @@ CREATE TABLE IF NOT EXISTS investigation_evidence (
         yield return CreateInvestigationNotesTable;
         yield return CreateAgentEnvironmentProfilesTable;
         yield return CreateInvestigationEvidenceTable;
+        yield return CreateInvestigationReportCorrectionsTable;
     }
 
     /// <summary>
@@ -619,6 +747,12 @@ CREATE TABLE IF NOT EXISTS investigation_evidence (
         yield return CreateServerTagsTable;
         yield return CreateServerTagMapTable;
         yield return CreateNotificationRoutesTable;
+        yield return CreateMcpSlowCallsTable;
+
+        foreach (var statement in ObjectUsageChainTableStatements())
+        {
+            yield return statement;
+        }
 
         foreach (var statement in QueryTagTableStatements())
         {
@@ -630,7 +764,16 @@ CREATE TABLE IF NOT EXISTS investigation_evidence (
             yield return statement;
         }
 
+        /* #9241: the one query text dimension (v85). */
+        yield return LiteTextDimensions.CreateQueryTextDimTable;
+
         foreach (var statement in DuckDbSchemaGenerator.CreateTableStatements())
+        {
+            yield return statement;
+        }
+
+        /* #9994 part 2 (v89): after the collector tables, whose types they copy. */
+        foreach (var statement in QueryStoreIntervalNewestTableStatements())
         {
             yield return statement;
         }

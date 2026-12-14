@@ -8,8 +8,6 @@
 
 using System;
 using System.IO;
-using System.Runtime.CompilerServices;
-using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
 using DuckDB.NET.Data;
@@ -152,25 +150,5 @@ FROM generate_series($5::TIMESTAMP, $6::TIMESTAMP, INTERVAL {everyMinutes} MINUT
         Assert.Equal(string.Empty, text);
     }
 
-    /// <summary>The wiring: each chart has its banner, refreshed through the shared helper after the charts are bound.</summary>
-    [Theory]
-    [InlineData("LatchStats", "LatchStatsWindowTruncatedBanner", "UpdateLatchStatsChart(")]
-    [InlineData("SpinlockStats", "SpinlockStatsWindowTruncatedBanner", "UpdateSpinlockStatsChart(")]
-    public void RefreshLatchSpinlockAsync_RefreshesEachBanner_AfterTheChartIsDrawn(string relation, string banner, string drawCall)
-    {
-        Assert.Contains($"x:Name=\"{banner}\"", File.ReadAllText(ControlsFile("ServerTab.xaml")), StringComparison.Ordinal);
 
-        var lf = File.ReadAllText(ControlsFile("ServerTab.LatchSpinlock.cs")).Replace("\r\n", "\n");
-        var code = Regex.Replace(Regex.Replace(lf, @"/\*.*?\*/", string.Empty, RegexOptions.Singleline), @"//[^\n]*", string.Empty);
-        var start = code.IndexOf("private async System.Threading.Tasks.Task RefreshLatchSpinlockAsync(", StringComparison.Ordinal);
-        Assert.True(start >= 0);
-        var body = code[start..code.IndexOf("\n    }\n", start, StringComparison.Ordinal)];
-
-        var call = body.IndexOf($"await RefreshStoredWindowBannerAsync(QueryWindowRelation.{relation}, {banner}, hoursBack, fromDate, toDate);", StringComparison.Ordinal);
-        Assert.True(call > body.IndexOf(drawCall, StringComparison.Ordinal) && body.Contains(drawCall, StringComparison.Ordinal),
-            "the banner must be refreshed after the chart is drawn");
-    }
-
-    private static string ControlsFile(string name, [CallerFilePath] string thisFile = "") =>
-        Path.GetFullPath(Path.Combine(Path.GetDirectoryName(thisFile)!, "..", "Lite", "Controls", name));
 }

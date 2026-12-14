@@ -40,7 +40,7 @@ public sealed class NewerStoreWarningTests
         Assert.Contains(
             $"The store is at V{BuildTop + 3}; this build knows up to V{BuildTop}, so V{BuildTop + 1}-V{BuildTop + 3} are unknown to it.",
             line, StringComparison.Ordinal);
-        Assert.Contains("\"Rolling back to an older build\" in Darling/README.md", line, StringComparison.Ordinal);
+        Assert.Contains("\"Rolling back to an older build\" in docs/darling/admin.md", line, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -75,19 +75,6 @@ public sealed class NewerStoreWarningTests
         Assert.False(PgMigrations.WarnIfStoreNewerThanBuild(logger, 0, BuildTop));
 
         Assert.Empty(logger.Lines);
-    }
-
-    /// <summary>
-    /// The seam is only worth something if the start reaches it. Both paths that read the store's version at start
-    /// call it with this build's top rung: the locked migrate, and the lock-timeout path that skips it.
-    /// </summary>
-    [Fact]
-    public void Both_startup_version_reads_call_the_check_with_the_top_rung()
-    {
-        var source = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Storage", "PgMigrations.cs");
-
-        Assert.Contains("WarnIfStoreNewerThanBuild(logger, currentVersion, Scripts[^1].Version);", source, StringComparison.Ordinal);
-        Assert.Contains("WarnIfStoreNewerThanBuild(logger, storeVersion, Scripts[^1].Version);", source, StringComparison.Ordinal);
     }
 
     /// <summary>

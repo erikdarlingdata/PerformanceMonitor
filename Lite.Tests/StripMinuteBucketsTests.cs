@@ -20,7 +20,8 @@ namespace PerformanceMonitorLite.Tests;
 /// <summary>
 /// The Deadlocks, Top Queries, Top Procedures and Query Store strips over a short window. Each read buckets a one-hour window by the
 /// minute, the width <c>SlicerBuckets</c> picks for it, so the strip's line reaches the window's end instead of stopping at the last
-/// whole hour while the grid below holds rows up to the end. Over a day the same reads keep the hour.
+/// whole hour while the grid below holds rows up to the end. Over a day the same reads keep the hour. The Top Queries and Top
+/// Procedures strips leave a restart row (a stored sample interval of 0) out.
 /// </summary>
 public sealed class StripMinuteBucketsTests : IClassFixture<SharedDuckDbFixture>, IDisposable
 {
@@ -95,6 +96,39 @@ public sealed class StripMinuteBucketsTests : IClassFixture<SharedDuckDbFixture>
         Assert.Equal(new long[] { 1, 2 }, buckets.Select(b => b.SessionCount).ToArray());
     }
 
+    /* A restart row beside a measured row is not counted or summed, and a minute that holds only a restart row draws no bucket. */
+    [Fact]
+    public async Task TheTopQueriesStrip_LeavesRestartRowsOut()
+    {
+        var (older, newer) = TwoMinutes();
+        await SeedQueryStatsAsync(older, "0x0A", 300, sampleIntervalSeconds: 0);
+        await SeedQueryStatsAsync(newer, "0x0B", 200, sampleIntervalSeconds: 60);
+        await SeedQueryStatsAsync(newer, "0x0C", 300, sampleIntervalSeconds: 0);
+
+        var buckets = await _dataService.GetQueryStatsSlicerDataAsync(_serverId, hoursBack: 1);
+
+        var bucket = Assert.Single(buckets);
+        Assert.Equal(MinuteFloor(newer), bucket.BucketTime);
+        Assert.Equal(1, bucket.SessionCount);
+        Assert.Equal(0.2, bucket.TotalCpu, precision: 6);
+    }
+
+    [Fact]
+    public async Task TheTopProceduresStrip_LeavesRestartRowsOut()
+    {
+        var (older, newer) = TwoMinutes();
+        await SeedProcedureStatsAsync(older, "usp_Restarted", sampleIntervalSeconds: 0);
+        await SeedProcedureStatsAsync(newer, "usp_Measured", sampleIntervalSeconds: 60);
+        await SeedProcedureStatsAsync(newer, "usp_RestartedToo", sampleIntervalSeconds: 0);
+
+        var buckets = await _dataService.GetProcStatsSlicerDataAsync(_serverId, hoursBack: 1);
+
+        var bucket = Assert.Single(buckets);
+        Assert.Equal(MinuteFloor(newer), bucket.BucketTime);
+        Assert.Equal(1, bucket.SessionCount);
+        Assert.Equal(0.1, bucket.TotalCpu, precision: 6);
+    }
+
     /* The Query Store strip keys its bars on the interval's start, so two one-minute intervals three minutes apart are two bars a minute wide each. */
     [Fact]
     public async Task TheQueryStoreStrip_BucketsAOneHourWindowByTheMinute()
@@ -141,6 +175,18 @@ INSERT INTO procedure_stats
     (collection_id, collection_time, server_id, server_name, database_name, schema_name, object_name, delta_execution_count, delta_worker_time, delta_elapsed_time)
 VALUES ($1, $2, $3, $4, 'TestDb', 'dbo', $5, 1, 100, 100)",
         _nextId--, at, _serverId, ServerName, objectName);
+
+    private Task SeedQueryStatsAsync(DateTime at, string queryHash, long workerTime, int sampleIntervalSeconds) => ExecAsync(@"
+INSERT INTO query_stats
+    (collection_id, collection_time, server_id, server_name, database_name, query_hash, delta_execution_count, delta_worker_time, delta_elapsed_time, sample_interval_seconds)
+VALUES ($1, $2, $3, $4, 'TestDb', $5, 1, $6, $6, $7)",
+        _nextId--, at, _serverId, ServerName, queryHash, workerTime, sampleIntervalSeconds);
+
+    private Task SeedProcedureStatsAsync(DateTime at, string objectName, int sampleIntervalSeconds) => ExecAsync(@"
+INSERT INTO procedure_stats
+    (collection_id, collection_time, server_id, server_name, database_name, schema_name, object_name, delta_execution_count, delta_worker_time, delta_elapsed_time, sample_interval_seconds)
+VALUES ($1, $2, $3, $4, 'TestDb', 'dbo', $5, 1, 100, 100, $6)",
+        _nextId--, at, _serverId, ServerName, objectName, sampleIntervalSeconds);
 
     private Task SeedQueryStoreAsync(DateTime intervalStart, long queryId) => ExecAsync(@"
 INSERT INTO query_store_stats

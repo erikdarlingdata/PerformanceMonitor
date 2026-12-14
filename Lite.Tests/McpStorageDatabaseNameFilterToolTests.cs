@@ -202,6 +202,9 @@ public sealed class McpStorageDatabaseNameFilterToolTests : IClassFixture<Shared
     {
         var noData = await McpPvsTools.GetPvsStats(_dataService, _serverManager, ServerName, database_name: "DbA");
         Assert.Contains("No PVS data collected for this server", noData);
+        /* #10204: no run of the collector was ever logged, so the answer is unavailable, and it keeps the read's own sentence. */
+        using (var noDataDoc = JsonDocument.Parse(noData))
+            Assert.Equal("unavailable", noDataDoc.RootElement.GetProperty("status").GetString());
 
         await SeedPvsAsync("DbB", 5, 10);
         await SeedPvsAsync("DbC", 5, 10);
@@ -406,6 +409,12 @@ VALUES ($1, $2, $3, $4, $5, $6, 'ROWS', '', 100, 10, 10, 81920, 81920, 20, 30, 6
             await ExecAsync(Db, _nextId++, Minute(6), _serverId, ServerName, database);
     }
 
+    /// <summary>#10204: one logged run of the pvs_stats collector, so a miss reads as a collector that ran and found nothing.</summary>
+    private Task LogPvsRunAsync() =>
+        ExecAsync(@"INSERT INTO collection_log (log_id, server_id, server_name, collector_name, collection_time, status, rows_collected)
+            VALUES ($1, $2, $3, 'pvs_stats', $4, 'SUCCESS', 0)",
+            _nextId++, _serverId, ServerName, Minute(2));
+
     private static string? SecondaryNoteOf(string json)
     {
         using var doc = JsonDocument.Parse(json);
@@ -511,9 +520,12 @@ VALUES ($1, $2, $3, $4, $5, $6, 'ROWS', '', 100, 10, 10, 81920, 81920, 20, 30, 6
         foreach (var database in new string?[] { null, "DbSecondary" })
         {
             var reply = await McpPvsTools.GetPvsStats(_dataService, _serverManager, ServerName, database_name: database);
-            Assert.Equal("empty", StatusOf(reply));
+            Assert.Equal("not_collected", StatusOf(reply));
             using var doc = JsonDocument.Parse(reply);
-            Assert.Contains("no persistent version store", doc.RootElement.GetProperty("message").GetString(), StringComparison.Ordinal);
+            var message = doc.RootElement.GetProperty("message").GetString();
+            Assert.Contains("SQL Server 2017", message, StringComparison.Ordinal);
+            Assert.Contains("SQL Server 2019 or later", message, StringComparison.Ordinal);
+            Assert.DoesNotContain("primary", message, StringComparison.OrdinalIgnoreCase);
             Assert.Null(SecondaryNoteOf(reply));
         }
     }
@@ -539,6 +551,8 @@ VALUES ($1, $2, $3, $4, $5, $6, 'ROWS', '', 100, 10, 10, 81920, 81920, 20, 30, 6
     {
         SetServerMajorVersion(15);
         await SeedSecondaryAsync("DbSecondary");
+        /* #10204: the collector ran on the secondary and had no row to write, so the store holds a run of it. */
+        await LogPvsRunAsync();
 
         var reply = await McpPvsTools.GetPvsStats(_dataService, _serverManager, ServerName);
         Assert.Equal("empty", StatusOf(reply));

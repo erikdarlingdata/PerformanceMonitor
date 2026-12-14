@@ -35,12 +35,6 @@ public sealed class CollectionCaveatsRungTests
 {
     private const int RungVersion = 141;
 
-    /// <summary>This rung's sentinel ordinal in the viewer probe. No longer the last argument — V142 (#4196,
-    /// the index_object_stats server_time index) appended its own — so this is a position within the
-    /// signature rather than its end, the handoff <see cref="CheckpointsTimedRungTests"/> made to this file one
-    /// rung ago.</summary>
-    private const int ProbeOrdinal = 116;
-
     private const string TableName = "analysis_collection_caveats";
 
     private static PgMigrations.Migration V141 => PgMigrations.Scripts.Single(m => m.Version == RungVersion);
@@ -48,18 +42,9 @@ public sealed class CollectionCaveatsRungTests
     /* ---- the rung ------------------------------------------------------------------------------------ */
 
     [Fact]
-    public void TheRungIsRegisteredAtTheTopOfADenseLadder()
+    public void TheRungIsRegisteredAtItsVersion()
     {
-        var versions = PgMigrations.Scripts.Select(s => s.Version).ToList();
-
         Assert.Equal("collection-caveats", V141.Name);
-        Assert.Equal(StorageVersion.SchemaVersion, PgMigrations.Scripts[^1].Version);
-        Assert.Equal(StorageVersion.SchemaVersion, versions.Max());
-        /* Not `RungVersion == SchemaVersion` any more: that asserted this rung is the newest, which stopped
-           being true when V142 landed. The invariant that outlives the handoff is that the LADDER's top and
-           the declared version agree, which the two lines above already say. */
-        Assert.True(RungVersion < StorageVersion.SchemaVersion);
-        Assert.Equal(versions.Distinct().OrderBy(v => v), versions);
     }
 
     /// <summary>

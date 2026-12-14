@@ -13,7 +13,7 @@ namespace PerformanceMonitor.Darling.Service;
 /// unless <c>postgres.webConnectionString</c> names another login, and the service already knows which kind of store it runs on. On the managed
 /// store that setting is a validation error, so naming it (or "the admin login") sends the user to an option the store refuses. The sentence
 /// therefore depends on <see cref="PostgresConfig.Managed"/>: a managed store says the dashboard lists only and the Viewer app makes the change,
-/// a store the operator brought keeps the advice to give the web an admin store login. On the managed store with <c>web.allowAdminWrites</c>
+/// a store the operator brought points <c>postgres.webConnectionString</c> at the web role the roles script creates, never an admin or owner login (#9894). On the managed store with <c>web.allowAdminWrites</c>
 /// off (#6600) the sentence says changes are turned off and names that switch, and with it on the refusal is about the store login's privilege and names no switch (#7402).
 /// </summary>
 internal static class DarlingWebStoreWrites
@@ -71,8 +71,9 @@ internal static class DarlingWebStoreWrites
             : webLoginWrite
                 ? $"This dashboard's store login cannot {cannot}. Point postgres.webConnectionString at the web role "
                   + DarlingManagedRoles.ProvisionRolesScriptPath + " creates." + bringYourOwnExtra
-                : $"This dashboard's store login cannot {cannot}. {instead}, or give the web an admin store login "
-                  + "(set postgres.webConnectionString to an admin login)." + bringYourOwnExtra;
+                // #9894: never an admin or owner login for the web. On this store the dashboard is exposed to the network only on a login that is not the owner's, a superuser or a member of the owner role.
+                : $"This dashboard's store login cannot {cannot}. {instead}. postgres.webConnectionString should name the web role "
+                  + DarlingManagedRoles.ProvisionRolesScriptPath + " creates, not an admin or owner login." + bringYourOwnExtra;
 
     /// <summary>Whether the managed store's dashboard has no admin pool, so its Admin writes are list-only until <c>web.allowAdminWrites</c> is on.</summary>
     internal static bool AdminWritesOff(bool managedStore, WebAdminArm? arm) => managedStore && arm is null;
@@ -122,9 +123,11 @@ public sealed class WebAdminArm : IDisposable
     /// identity provider then holds the edit seat. What that reaches depends on the store: on the managed store it is the web login's own writes
     /// (<see cref="DarlingWebStoreWrites.EditSeatWrites"/>, adding a server among them), plus the Admin writes while
     /// <paramref name="adminArm"/> exists; on a store you bring it is whatever the web login's own grants allow
-    /// (<c>postgres.webConnectionString</c>), which the service cannot see from here. Logs nothing when there is no OIDC sign-in or a role mapping
-    /// exists (viewer-only included). Returns whether it warned.</summary>
-    internal static bool WarnWhenOidcHasNoRoleMapping(DarlingWebOidcClient? oidc, bool managedStore, WebAdminArm? adminArm, ILogger logger)
+    /// (<c>postgres.webConnectionString</c>), which the service cannot see from here. With <paramref name="personalOperatorTokens"/> (personal MCP
+    /// tokens served with <c>adminRole: operator</c>, #8737) it also says that each of them can mint an MCP operator token. Logs nothing when there
+    /// is no OIDC sign-in or a role mapping exists (viewer-only included). Returns whether it warned.</summary>
+    internal static bool WarnWhenOidcHasNoRoleMapping(DarlingWebOidcClient? oidc, bool managedStore, WebAdminArm? adminArm, ILogger logger,
+        bool personalOperatorTokens = false)
     {
         if (oidc is null || oidc.Options.RoleClaim is not null)
         {
@@ -137,6 +140,12 @@ public sealed class WebAdminArm : IDisposable
                 ? "web.allowAdminWrites is on, so every user who signs in can make the dashboard's Admin writes."
                 : "web.allowAdminWrites is off, and that turns off only the dashboard's Admin writes (" + DarlingWebStoreWrites.AdminArmWrites
                   + "): every user who signs in can still " + DarlingWebStoreWrites.EditSeatWrites + ".";
+        if (personalOperatorTokens)
+        {
+            effect += " mcp.personalTokens.adminRole is operator, so every one of them can also mint an MCP operator token, which gets the write tools"
+                + " whatever mcp.allowWrites and web.allowAdminWrites say.";
+        }
+
         logger.LogWarning("web.network.oidc has no role mapping, so every user who signs in has the edit seat. {Effect} Set web.network.oidc.roleClaim with adminRoles and viewerRoles to limit who can edit.", effect);
         return true;
     }
@@ -155,7 +164,7 @@ public sealed class WebAdminArm : IDisposable
 
                 if (_source is null && _connectionString() is { } connectionString)
                 {
-                    _source = NpgsqlDataSource.Create(DarlingStoreConnection.PinSessionTimeZoneUtc(
+                    _source = PostgresTlsChainPolicy.CreateDataSource(DarlingStoreConnection.PinSessionTimeZoneUtc(
                         DarlingStoreConnection.WithApplicationName(connectionString, DarlingManagedPostgres.WebAdminApplicationName)));
                 }
 

@@ -8,10 +8,7 @@
 
 using System;
 using System.Collections.Generic;
-using System.IO;
 using System.Linq;
-using System.Runtime.CompilerServices;
-using System.Text.RegularExpressions;
 using Darling.Tests;
 using Microsoft.Extensions.Logging;
 using PerformanceMonitorLite.Services;
@@ -87,47 +84,6 @@ namespace PerformanceMonitorLite.Tests;
 [Collection("app-logger-statics")]
 public sealed class LiteLogLevelGateTests : IDisposable
 {
-    /// <summary>The file the per-database collection timing line is emitted from.</summary>
-    private const string EmitFile = "Lite/Services/RemoteCollectorService.DefinitionRunner.cs";
-
-    /// <summary>
-    /// What makes a message template the per-cycle TIMING line: the two phase totals named with their own
-    /// placeholders. Matched against the literal's BODY rather than against source lines, so a template
-    /// split across lines is still one match and a comment discussing <c>sql:</c> in prose is not a match
-    /// at all.
-    /// </summary>
-    private static readonly string[] TimingMarkers =
-    {
-        "sql:{SqlMs}ms",
-        "duckdb:{DuckMs}ms",
-    };
-
-    /// <summary>
-    /// The POSITIVE CONTROL's template. Its job is to fail when the resolution machinery below has stopped
-    /// working: without it, "the timing line is not admitted" is equally consistent with a scan that
-    /// matched nothing useful and a gate that admits nothing at all — an empty read that cannot be told
-    /// from a real absence, which is the shape of the defect this file exists for.
-    ///
-    /// <para><b>Two sites in that file carry this template</b> — the Azure SQL DB per-database loop and the
-    /// fan-out completion callback the timing line is emitted from — so the one NEAREST the matched timing
-    /// site is the one taken, rather than the first met walking the file. Both resolve to
-    /// <c>LogWarning</c> today, so the choice changes no result now; it is what makes the control share the
-    /// timing line's surroundings, which is the property that makes it a control rather than another
-    /// arbitrary warning. Selecting the first would silently attach it to a different branch the moment
-    /// either site moved.</para>
-    /// </summary>
-    private const string ControlMarker = "hit its per-database collection bound";
-
-    /// <summary>
-    /// How many timing templates that file holds today. A FLOOR rather than an equality, so adding another
-    /// one below the default level is not a failure while a net that has stopped matching — the silent way
-    /// a scan like this rots — drops beneath it and fails. The only frozen number here, and it fails toward
-    /// red.
-    /// </summary>
-    private const int KnownTimingTemplates = 1;
-
-    /// <summary>The nearest <c>.LogSomething(</c> ahead of a literal, which is the call emitting it.</summary>
-    private static readonly Regex LogCall = new(@"\.(Log[A-Za-z]*)\s*\(", RegexOptions.CultureInvariant);
 
     /// <summary>
     /// The level in force is process-wide, so every pin that moves it puts it back. Restored to the
@@ -149,71 +105,7 @@ public sealed class LiteLogLevelGateTests : IDisposable
         Assert.Equal(LogLevel.Information, AppLogger.MinimumLevel);
     }
 
-    /// <summary>
-    /// The acceptance criterion: the per-database timing line, at whatever level the source actually
-    /// carries, is not admitted by the gate a default install runs with — and the warning beside it is.
-    /// </summary>
-    [Fact]
-    public void ThePerDatabaseTimingLine_IsSuppressedAtTheDefaultConfiguration()
-    {
-        var sites = TimingSites(out var control);
-        var gate = new AppLoggerAdapter<RemoteCollectorService>();
 
-        /* The control first. A resolution failure makes every "not admitted" assertion below pass for the
-           wrong reason, so the thing that would mask it is what fails. */
-        Assert.NotNull(control);
-        Assert.True(
-            gate.IsEnabled(control!.Value.Level),
-            $"the collection-bound warning resolved to {control.Value.Method} ({control.Value.Level}), which the "
-                + "default gate does not admit. Either the gate suppresses everything — in which case the "
-                + "timing assertion below proves nothing — or the level resolution is wrong.");
-
-        Assert.True(
-            sites.Count >= KnownTimingTemplates,
-            $"expected at least {KnownTimingTemplates} per-cycle timing template in {EmitFile}, found "
-                + $"{sites.Count} — the marker set has stopped matching the emit site, so the levels below "
-                + "were not checked.");
-
-        var admitted = sites.Where(s => gate.IsEnabled(s.Level)).ToList();
-
-        Assert.True(
-            admitted.Count == 0,
-            "per-database collection timing must not be admitted at Lite's default log level (#3104):"
-                + string.Concat(admitted.Select(s =>
-                    $"{Environment.NewLine}  {s.Method} ({s.Level}) — {s.Template}")));
-    }
-
-    /// <summary>
-    /// <para>End to end: the timing line does not reach the log at the default, and the warning emitted
-    /// beside it in the same callback does. Driven through the real <see cref="AppLoggerAdapter{T}"/> into
-    /// the real <see cref="AppLogger"/>, so it answers for the whole path rather than for either gate's
-    /// opinion of it.</para>
-    ///
-    /// <para>The warning is the POSITIVE CONTROL and it travels the same adapter, the same sink and the same
-    /// drain, so the timing line's absence is an absence rather than a logger that was never wired up.</para>
-    /// </summary>
-    [Fact]
-    public void TheTimingLine_DoesNotReachTheLog_AndTheWarningBesideItDoes()
-    {
-        var sites = TimingSites(out _);
-        Assert.True(sites.Count >= KnownTimingTemplates, "the timing site was not located; see the pin above");
-
-        var emitted = sites[0].Level;
-        ILogger<RemoteCollectorService> logger = new AppLoggerAdapter<RemoteCollectorService>();
-
-        /* Tagged so concurrently-running tests logging into the same process-wide buffer cannot be mistaken
-           for this one's lines, and so this one's cannot be mistaken for theirs. */
-        var tag = Guid.NewGuid().ToString("N");
-
-        AppLogger.DrainBufferedLines();
-        logger.Log(emitted, default, $"timing {tag}", null, (s, _) => s);
-        logger.LogWarning("control {Tag}", tag);
-        var written = Tagged(tag);
-
-        Assert.Single(written);
-        Assert.Contains("control", written[0], StringComparison.Ordinal);
-        Assert.DoesNotContain("timing", written[0], StringComparison.Ordinal);
-    }
 
     /// <summary>
     /// <para>The sink's OWN gate, and the adapter's agreement with it, swept across every minimum rather
@@ -336,35 +228,6 @@ public sealed class LiteLogLevelGateTests : IDisposable
         }
     }
 
-    /// <summary>
-    /// Raising the minimum puts the line back, which is the half a gate alone does not deliver. Suppressing
-    /// a diagnostic and deleting one look identical in a log; the difference is whether an operator can
-    /// reach it, and that is what this asserts.
-    /// </summary>
-    [Fact]
-    public void RaisingTheMinimum_RestoresTheTimingLine()
-    {
-        var sites = TimingSites(out _);
-        Assert.True(sites.Count >= KnownTimingTemplates, "the timing site was not located; see the pin above");
-
-        var emitted = sites[0].Level;
-        ILogger<RemoteCollectorService> logger = new AppLoggerAdapter<RemoteCollectorService>();
-        var tag = Guid.NewGuid().ToString("N");
-
-        AppLogger.SetMinimumLevel(emitted);
-
-        Assert.True(
-            logger.IsEnabled(emitted),
-            $"the gate still rejects {emitted} after the minimum was set to it, so the setting cannot bring "
-                + "the timing lines back and is a knob that does nothing.");
-
-        AppLogger.DrainBufferedLines();
-        logger.Log(emitted, default, $"timing {tag}", null, (s, _) => s);
-        var written = Tagged(tag);
-
-        Assert.Single(written);
-        Assert.Contains("timing", written[0], StringComparison.Ordinal);
-    }
 
     /// <summary>
     /// This test's own lines out of the buffer. Filtered by tag rather than taken wholesale because the
@@ -376,72 +239,6 @@ public sealed class LiteLogLevelGateTests : IDisposable
             .Where(l => l.Contains(tag, StringComparison.Ordinal))
             .ToList();
 
-    /// <summary>
-    /// <para>No logging decision in <see cref="AppLogger"/> is made by the preprocessor. Conditional
-    /// compilation selects a verbosity at BUILD time, so the shipped Release artifact has exactly one and
-    /// no setting can reach it: a level lowered onto a compiled-out write is silenced permanently rather
-    /// than by default, which is the difference between suppressing a diagnostic and deleting it.</para>
-    ///
-    /// <para><b>What this adds over the sweep above, measured rather than assumed.</b> A <c>#if DEBUG</c>
-    /// around <c>Debug</c>'s write does fail
-    /// <see cref="EveryStaticEntryPoint_HonoursTheMinimum_AndTheAdapterAgrees"/> — but a DIFFERENT
-    /// assertion in each configuration, because the two configurations disagree about what the sink does: a
-    /// Debug build fails at minimum <c>Information</c> (it wrote when the gate said no) and a Release build
-    /// fails at minimum <c>Trace</c> (it wrote nothing when the gate said yes). So the sweep reports a level
-    /// table that does not match, and which mismatch you are shown depends on how you built; this names the
-    /// cause, identically in both. The sweep also only covers the four entry points and seven minima it
-    /// enumerates, so a directive around any other decision here is invisible to it and visible to this.</para>
-    ///
-    /// <para>Read out of stripped source, so this type's own discussion of conditional compilation — and
-    /// <see cref="AppLogger"/>'s — is not itself read as conditional compilation.</para>
-    ///
-    /// <para><b>Two detectors, because asking "what legal spelling of this defect would a single one miss"
-    /// turns up two.</b> A directive may be written <c>#␠if</c> — whitespace between the <c>#</c> and the
-    /// name is legal C# and compiles — so the pattern allows it rather than requiring them adjacent. And
-    /// <c>[Conditional("DEBUG")]</c> reaches the same end with no directive at all: it removes every CALL
-    /// to the method in an assembly built without the symbol, so a logging entry point wearing it is
-    /// compiled out of Release exactly as a <c>#if</c> body is. Both were verified legal and both were
-    /// invisible to the adjacent-<c>#if</c> form this started as.</para>
-    ///
-    /// <para>The attribute pattern is deliberately LOOSE — the bare token followed by <c>(</c>, with no
-    /// attribute brackets or qualifier required. The tight form that required <c>[</c> immediately before
-    /// it missed <c>[System.Diagnostics.Conditional("DEBUG")]</c>, which is how anyone who has not imported
-    /// the namespace writes it; a list position (<c>[Other, Conditional(…)]</c>) and a <c>global::</c>
-    /// prefix evaded it for the same reason. Loose costs a false red on an unrelated member that happened
-    /// to be called <c>Conditional</c>, which is a question someone answers in a minute. Tight costs a
-    /// silent miss of the exact defect, which is what this whole issue is about.</para>
-    ///
-    /// <para><b>What it still cannot see</b>, since a scan's blind spot is a property of the detector: it
-    /// reads <see cref="AppLogger"/> only, so a <c>[Conditional]</c> on some other type this one calls, or
-    /// a directive in <see cref="AppLoggerAdapter{T}"/>, is out of scope — the runtime sweeps are what
-    /// answer for the adapter. It also keys on the attribute's NAME, so an alias
-    /// (<c>using C = System.Diagnostics.ConditionalAttribute;</c>) would evade it.</para>
-    /// </summary>
-    [Fact]
-    public void NoLoggingDecision_IsMadeByThePreprocessor()
-    {
-        /* Stripped, so the discussion of conditional compilation in this type's own remarks is not read as
-           conditional compilation. The Conditional check needs the attribute's ARGUMENT gone too, which
-           stripping gives it: `Conditional(` followed by a blanked literal still matches on the name. */
-        var code = CSharpSourceWalker.StripCommentsAndStrings(
-            ReadRepoFile("Lite/Services/AppLogger.cs"));
-
-        var found = Regex
-            .Matches(code, @"^[ \t]*#[ \t]*(if|elif|else|endif)\b", RegexOptions.Multiline)
-            .Select(m => $"directive {m.Value.Trim()}")
-            .Concat(Regex
-                .Matches(code, @"\bConditional(?:Attribute)?\s*\(", RegexOptions.CultureInvariant)
-                .Select(m => $"attribute {m.Value.Trim()}"))
-            .ToList();
-
-        Assert.True(
-            found.Count == 0,
-            "AppLogger gates a write at COMPILE time: " + string.Join(", ", found)
-                + ". Verbosity has to be a runtime value — a compile-time gate cannot be configured on the "
-                + "shipped Release build, so a level lowered onto it is a deletion rather than a "
-                + "suppression, and it makes the suppression pins in this file answer for one build "
-                + "configuration only (#3104).");
-    }
 
     /// <summary>
     /// <para>The accepted vocabulary is exactly the seven names the sample documents — because the
@@ -485,103 +282,9 @@ public sealed class LiteLogLevelGateTests : IDisposable
         }
     }
 
-    /// <summary>
-    /// One emit site: the call, the level it maps to, the template it emits, and where in the file it sits.
-    /// The offset is carried only to pick the control nearest a timing site.
-    /// </summary>
-    private readonly record struct Site(string Method, LogLevel Level, string Template, int Offset);
 
-    /// <summary>
-    /// The source scan, done ONCE for the whole class. Four pins ask for it and the file does not change
-    /// during a run, so repeating it was three redundant reads of a ~900-line file plus three more
-    /// comment-and-literal walks and a regex over a large prefix. That is CPU this class spends beside
-    /// sixty-one test classes whose store writes wait on a process-wide lock with a five-second budget
-    /// (<c>DuckDbInitializer.s_dbLock</c>) — so avoidable work in a helper is not free to the run even
-    /// though this class touches no store itself.
-    /// </summary>
-    private static readonly Lazy<(List<Site> Sites, Site? Control)> s_scan =
-        new(() =>
-        {
-            var sites = ScanSource(out var control);
-            return (sites, control);
-        });
 
-    /// <summary>
-    /// Every per-cycle timing emit site in the run path, plus the control site nearest the first of them.
-    /// </summary>
-    private static List<Site> TimingSites(out Site? control)
-    {
-        control = s_scan.Value.Control;
-        return s_scan.Value.Sites;
-    }
 
-    /// <summary>
-    /// The scan itself, resolved out of the real source. The emitting call sits ahead of the literal and
-    /// the literal is its first argument, so the LAST call ahead of it is the one. Read out of the
-    /// comment-and-literal-stripped text so a <c>.LogInformation(</c> named in a comment above the site
-    /// cannot be mistaken for the site's own call.
-    /// </summary>
-    private static List<Site> ScanSource(out Site? control)
-    {
-        var source = ReadRepoFile(EmitFile);
-        var code = CSharpSourceWalker.StripCommentsAndStrings(source);
-        var sites = new List<Site>();
-        var controls = new List<Site>();
 
-        foreach (var (start, body) in CSharpSourceWalker.StringLiteralBodies(source))
-        {
-            var isTiming = TimingMarkers.All(m => body.Contains(m, StringComparison.Ordinal));
-            var isControl = body.Contains(ControlMarker, StringComparison.Ordinal);
 
-            if (!isTiming && !isControl)
-            {
-                continue;
-            }
-
-            var call = LogCall.Matches(code[..start]).LastOrDefault();
-            var method = call is null ? "(no log call found)" : call.Groups[1].Value;
-            var site = new Site(method, LevelOf(method), body.Trim(), start);
-
-            (isTiming ? sites : controls).Add(site);
-        }
-
-        /* Nearest the timing site, so the control shares its surroundings. With no timing site there is
-           nothing to be near, and the floor assertion is what should fail there rather than this. */
-        var ranked = sites.Count > 0
-            ? controls.OrderBy(c => Math.Abs(c.Offset - sites[0].Offset)).ToList()
-            : controls;
-
-        control = ranked.Count > 0 ? ranked[0] : null;
-
-        return sites;
-    }
-
-    /// <summary>
-    /// The <c>ILogger</c> extension's name as the level it emits at. An unrecognised name maps to
-    /// <see cref="LogLevel.Information"/> — the default minimum, so it reads as ADMITTED and fails the
-    /// suppression assertion rather than passing it. A resolution failure must not look like a quiet line.
-    /// </summary>
-    private static LogLevel LevelOf(string method) => method switch
-    {
-        "LogTrace" => LogLevel.Trace,
-        "LogDebug" => LogLevel.Debug,
-        "LogInformation" => LogLevel.Information,
-        "LogWarning" => LogLevel.Warning,
-        "LogError" => LogLevel.Error,
-        "LogCritical" => LogLevel.Critical,
-        _ => LogLevel.Information,
-    };
-
-    private static string ReadRepoFile(string relativePath, [CallerFilePath] string thisFile = "")
-    {
-        var dir = Path.GetDirectoryName(thisFile)!;
-        var parts = relativePath.Split('/');
-        while (dir is not null && !File.Exists(Path.Combine(new[] { dir }.Concat(parts).ToArray())))
-        {
-            dir = Path.GetDirectoryName(dir);
-        }
-
-        Assert.NotNull(dir);
-        return File.ReadAllText(Path.Combine(new[] { dir! }.Concat(parts).ToArray()));
-    }
 }

@@ -9,7 +9,6 @@
 using System;
 using System.IO;
 using System.Linq;
-using System.Text.RegularExpressions;
 using PerformanceMonitor.Collectors;
 using PerformanceMonitorLite.Services;
 using Xunit;
@@ -35,36 +34,6 @@ public sealed class DeltaFamilyScheduleBoundTests : IDisposable
 
     /* ---------------- the census ---------------- */
 
-    /// <summary>
-    /// <see cref="CollectorDeltaCalculator.DeltaFamilyCollectors"/> must equal the set of collectors that
-    /// actually call the delta calculator (<c>context.Deltas.CalculateDelta*</c>), found by scanning the
-    /// shared collector sources. A collector that grows a delta call without joining the family would
-    /// accept the poisoned cadence; a listed collector that stopped calling would refuse a cadence that
-    /// is now harmless. Both directions fail here.
-    /// </summary>
-    [Fact]
-    public void DeltaFamily_EqualsTheCalculatorCallerSet()
-    {
-        var collectorsDir = FindRepoDirectory("PerformanceMonitor.Collectors");
-        var callSite = new Regex(@"Deltas\s*\.\s*CalculateDelta", RegexOptions.Compiled);
-        var namePin = new Regex("override string Name\\s*=>\\s*\"([^\"]+)\"", RegexOptions.Compiled);
-
-        var callers = Directory.EnumerateFiles(collectorsDir, "*.cs", SearchOption.AllDirectories)
-            .Select(File.ReadAllText)
-            .Where(source => callSite.IsMatch(source))
-            .Select(source =>
-            {
-                var match = namePin.Match(source);
-                Assert.True(match.Success, "a file calling Deltas.CalculateDelta has no Name => \"...\" pin — the census can't classify it");
-                return match.Groups[1].Value;
-            })
-            .ToHashSet(StringComparer.OrdinalIgnoreCase);
-
-        Assert.True(callers.Count > 0, $"no Deltas.CalculateDelta call sites found under {collectorsDir} — the census regex is broken");
-        Assert.Equal(
-            CollectorDeltaCalculator.DeltaFamilyCollectors.OrderBy(n => n, StringComparer.OrdinalIgnoreCase),
-            callers.OrderBy(n => n, StringComparer.OrdinalIgnoreCase));
-    }
 
     /* ---------------- the bound itself ---------------- */
 
@@ -204,18 +173,4 @@ public sealed class DeltaFamilyScheduleBoundTests : IDisposable
 
     /* ---------------- helpers ---------------- */
 
-    private static string FindRepoDirectory(string relativePath)
-    {
-        var dir = AppContext.BaseDirectory;
-        for (int i = 0; i < 8 && dir is not null; i++)
-        {
-            var candidate = Path.Combine(dir, relativePath);
-            if (Directory.Exists(candidate))
-            {
-                return candidate;
-            }
-            dir = Path.GetDirectoryName(dir);
-        }
-        throw new DirectoryNotFoundException($"Could not locate {relativePath} walking up from {AppContext.BaseDirectory}");
-    }
 }

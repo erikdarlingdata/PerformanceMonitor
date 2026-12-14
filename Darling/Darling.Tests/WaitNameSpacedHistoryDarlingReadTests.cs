@@ -211,6 +211,7 @@ public sealed class WaitNameSpacedHistoryLivePostgresTests
         read.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = day });
         read.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = day.AddDays(1) });
         read.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = EventWindowFloor.For(day) });
+        await DailySummaryRunBinder.BindAsync(connection, read, ServerId, day, day.AddDays(1), cancellationToken: ct);
 
         string? topWait = null;
         await using (var reader = await read.ExecuteReaderAsync(ct))
@@ -268,6 +269,7 @@ public sealed class WaitNameSpacedHistoryLivePostgresTests
     [Theory]
     [InlineData("eq", 600.0)]
     [InlineData("like", 600.0)]
+    [InlineData("not_like", 500.0)]
     [InlineData("neq", 500.0)]
     [InlineData("gt", 500.0)]
     [InlineData("lte", 600.0)]

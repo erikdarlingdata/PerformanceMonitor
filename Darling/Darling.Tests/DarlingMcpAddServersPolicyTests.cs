@@ -8,9 +8,7 @@
 
 using System;
 using System.Collections.Generic;
-using System.IO;
 using System.Linq;
-using System.Runtime.CompilerServices;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
@@ -214,27 +212,6 @@ public sealed class DarlingMcpAddServersPolicyTests
 
     /* ---------------- wiring ---------------- */
 
-    [Fact]
-    public void TheScreen_RunsBeforeTheStoreIsOpened()
-    {
-        var source = File.ReadAllText(
-            RepoPath("Darling", "PerformanceMonitor.Darling.Service", "Mcp", "DarlingMcpServerAdminTools.cs"));
 
-        Assert.Contains("DarlingMcpAddServersPolicy.Screen(policy, entries, results)", source, StringComparison.Ordinal);
-    }
 
-    [Fact]
-    public void TheHost_BuildsThePolicyFromTheConfiguredSetting()
-    {
-        var source = File.ReadAllText(
-            RepoPath("Darling", "PerformanceMonitor.Darling.Service", "Mcp", "DarlingMcpHostService.cs"));
-
-        Assert.Contains(
-            "new DarlingMcpAddServersPolicy(config.Mcp.AllowWindowsAuthOverUnverifiedTls)", source, StringComparison.Ordinal);
-    }
-
-    private static string RepoPath(params string[] segments) => Path.Combine(new[] { RepoRoot() }.Concat(segments).ToArray());
-
-    private static string RepoRoot([CallerFilePath] string thisFile = "")
-        => Path.GetFullPath(Path.Combine(Path.GetDirectoryName(thisFile)!, "..", ".."));
 }

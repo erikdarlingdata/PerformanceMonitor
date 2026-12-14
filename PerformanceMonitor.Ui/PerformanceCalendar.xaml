@@ -74,6 +74,13 @@
 
         <!-- Row 2: day cells -->
         <ItemsControl Grid.Row="2" x:Name="DayCells" ItemsSource="{Binding Cells, ElementName=Root}">
+            <!-- #11229: UI Automation names a day from its container, else from the cell's ToString(), which is its type name.
+                 The container takes the day's date and, for a warning or critical day, the band label the cell shows. -->
+            <ItemsControl.ItemContainerStyle>
+                <Style TargetType="ContentPresenter">
+                    <Setter Property="AutomationProperties.Name" Value="{Binding AccessibleName, Mode=OneTime}"/>
+                </Style>
+            </ItemsControl.ItemContainerStyle>
             <ItemsControl.ItemsPanel>
                 <ItemsPanelTemplate>
                     <UniformGrid Columns="7"/>

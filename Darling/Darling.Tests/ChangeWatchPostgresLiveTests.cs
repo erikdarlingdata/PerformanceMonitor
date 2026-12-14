@@ -232,8 +232,9 @@ public sealed class ChangeWatchPostgresLiveTests
             var change = h.Now.AddMinutes(-90);
             await WaitsAsync(h.Connection, change.AddMinutes(-60), 100, ct);
             await WaitsAsync(h.Connection, change, 100, ct);
-            await StatementAsync(h.Connection, change.AddMinutes(-60), 50, 500, ct);
-            await StatementAsync(h.Connection, change, 50, 2500, ct);
+            /* #10246: 5,000 calls going from 10 ms to 50 ms add 200 seconds in the after window, over the 60-second floor. */
+            await StatementAsync(h.Connection, change.AddMinutes(-60), 5_000, 50_000, ct);
+            await StatementAsync(h.Connection, change, 5_000, 250_000, ct);
             await h.Store.RecordChangesAsync(PgServerId, PgServerName, await OneChange(change, "random_page_cost"), ct);
 
             await h.NewPass().EvaluateDueAsync(ct);

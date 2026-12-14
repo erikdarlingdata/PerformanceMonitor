@@ -189,8 +189,15 @@ public sealed class AlwaysOnXeReadOnlyIntentDatabase : IAlwaysOnXeDatabase, IDis
 /// (<see cref="LongQueryCompletionsCollector.XeSessionNameFor"/>), and the two capture suffixes are cut from the shared
 /// names, so no second spelling of either exists.</para>
 ///
-/// <para><b>Nothing here drops a session it did not make.</b> The only drop builder takes an own name, and refuses any other.
-/// The shared session is never dropped, because another install may be reading it.</para>
+/// <para><b>The client-timeout capture has no shared session in this build (#9895).</b> Two installs at different builds that
+/// monitor one server used to replace each other's <c>PerformanceMonitor_Attention</c> session, each dropping the other's
+/// definition on connect. Every install now makes and reads only its own, <c>PerformanceMonitor_{product}_{id}_Attention</c>, on
+/// a server and in an Azure SQL Database alike, the way the long-query completions session has been named since #1496. The shared
+/// name (<see cref="AttentionXeSessionName"/>) is the one older builds make: no builder here creates, starts, reads, stops or drops
+/// it, because an older install may still read it.</para>
+///
+/// <para><b>Nothing here drops a session it did not make.</b> The drop builder takes an own name, and refuses any other.
+/// A shared deadlock or blocked-process session is not dropped, because another install may be reading it.</para>
 /// </summary>
 public static class AlwaysOnXeSessions
 {
@@ -236,8 +243,9 @@ public static class AlwaysOnXeSessions
     };
 
     /// <summary>
-    /// The shared name of the client-timeout capture (#5640), the one every install and both products read. It is the
-    /// attention collector's own constant, so the reader and this lifecycle can never disagree.
+    /// The shared name of the client-timeout capture (#5640), the one every install and both products read before #9895. It is
+    /// the attention collector's own constant. A build with #9895 never creates, reads, alters or drops it (an older install may
+    /// still read it), so it stays only to cut the capture's suffix from, and for the verb an operator runs to drop sessions.
     /// </summary>
     public const string AttentionXeSessionName = AttentionCollector.XeSessionName;
 
@@ -306,6 +314,23 @@ public static class AlwaysOnXeSessions
     /// </summary>
     public static string ReadNameFor(AlwaysOnXeSessionKind kind, string? chosen)
     {
+        /* #9895: the client-timeout read names this install's own session only. With no name (an install with no id) there is no
+           session to read, and the shared one is another install's, so the read refuses instead of falling back to it. */
+        if (kind == AlwaysOnXeSessionKind.Attention)
+        {
+            if (string.IsNullOrEmpty(chosen))
+            {
+                throw new InvalidOperationException(NoOwnAttentionSessionMessage);
+            }
+
+            if (!IsOwnName(chosen, kind))
+            {
+                throw new ArgumentException("The client-timeout session name must be this install's own name.", nameof(chosen));
+            }
+
+            return chosen;
+        }
+
         if (string.IsNullOrEmpty(chosen))
         {
             return SharedNameFor(kind);
@@ -319,9 +344,15 @@ public static class AlwaysOnXeSessions
         return chosen;
     }
 
+    /// <summary>What a client-timeout read, create or start says when this install has no id to name its own session with (#9895).</summary>
+    public const string NoOwnAttentionSessionMessage =
+        "The client-timeout session is one per install, named from the install's id, and this install has no id for now, so there is no session to create or read.";
+
     private static void RequireName(AlwaysOnXeSessionKind kind, string sessionName)
     {
-        if (!string.Equals(sessionName, SharedNameFor(kind), StringComparison.Ordinal) && !IsOwnName(sessionName, kind))
+        /* #9895: no shared client-timeout session is made, started or read any more. */
+        var sharedAllowed = kind != AlwaysOnXeSessionKind.Attention;
+        if (!(sharedAllowed && string.Equals(sessionName, SharedNameFor(kind), StringComparison.Ordinal)) && !IsOwnName(sessionName, kind))
         {
             throw new ArgumentException("The session name is neither the shared name nor an own name of this capture.", nameof(sessionName));
         }
@@ -346,7 +377,10 @@ public static class AlwaysOnXeSessions
         AlwaysOnXeSessionKind kind, string sessionName, bool withoutUnverifiedActions = false, int? ringBufferMaxEvents = RingBufferTarget.DefaultMaxEvents)
     {
         RequireName(kind, sessionName);
-        var shared = string.Equals(sessionName, SharedNameFor(kind), StringComparison.Ordinal);
+        /* An own deadlock or blocked-process session is a fallback and does not start with the database (OFF). The client-timeout
+           session is always own (#9895) and is the install's only one, so it starts with the database as a shared one did. */
+        var startsWithDatabase = kind == AlwaysOnXeSessionKind.Attention
+            || string.Equals(sessionName, SharedNameFor(kind), StringComparison.Ordinal);
         /* One arm per kind, so a new kind cannot fall into the deadlock arm (#5640). */
         var (eventClause, targets, retention) = kind switch
         {
@@ -373,7 +407,7 @@ public static class AlwaysOnXeSessions
             + "(\n"
             + "    MAX_DISPATCH_LATENCY = 5 SECONDS,\n"
             + retention
-            + "    STARTUP_STATE = " + (shared ? "ON" : "OFF") + "\n"
+            + "    STARTUP_STATE = " + (startsWithDatabase ? "ON" : "OFF") + "\n"
             + ");\n";
     }
 
@@ -429,14 +463,60 @@ public static class AlwaysOnXeSessions
             }
         }
 
-        return "ADD EVENT sqlserver.attention\n"
-            + "(\n"
-            + "    ACTION\n"
+        var actionBlock = "    ACTION\n"
             + "    (\n"
             + string.Join(",\n", actions) + "\n"
-            + "    )\n"
+            + "    )\n";
+        var floor = " AND [duration] >= " + CapturedCallMinDurationUs.ToString(CultureInfo.InvariantCulture);
+        var abortPredicate = "    WHERE (([result] = " + AbortResultMapKey.ToString(CultureInfo.InvariantCulture) + floor + ")"
+            + " OR ([result] = " + ErrorResultMapKey.ToString(CultureInfo.InvariantCulture) + floor + "))\n";
+
+        /* #9507: a real application command timeout raises an attention event that times the cancel (milliseconds), so the
+           attention duration says nothing about how long the command ran. The call that was still running when the client
+           cancelled ends with an rpc_completed or sql_batch_completed carrying its elapsed duration, its object or statement
+           and the same actions. SQL Server 2016 to 2022 end it with result Abort, 2025 with result Error, so the predicate keeps
+           an Abort or an Error that ran at least 0.9 s (a command timeout is whole seconds in every driver). A cancel that
+           arrives after the command finished raises no such event, and one a data layer issues a few milliseconds into a call
+           (a reader closed with rows unread) is left out, so it takes no ring buffer slot from the attention samples (#9538).
+           The two completed events keep their statement and batch_text fields OFF (the SET lines). rpc_completed's statement
+           carries the call's parameter values, which sensitive-statement withholding does not strip, and the engine copies the
+           field on every call of every monitored server before the predicate drops the event. The sql_text action carries the
+           text without values, so the collector reads that. */
+        return "ADD EVENT sqlserver.attention\n"
+            + "(\n"
+            + actionBlock
+            + "),\n"
+            + "ADD EVENT sqlserver.rpc_completed\n"
+            + "(\n"
+            + "    SET collect_statement = (0)\n"
+            + actionBlock
+            + abortPredicate
+            + "),\n"
+            + "ADD EVENT sqlserver.sql_batch_completed\n"
+            + "(\n"
+            + "    SET collect_batch_text = (0)\n"
+            + actionBlock
+            + abortPredicate
             + ")\n";
     }
+
+    /// <summary>
+    /// The key of <c>Abort</c> in the <c>sys.dm_xe_map_values</c> map that the <c>result</c> field of <c>rpc_completed</c> and of
+    /// <c>sql_batch_completed</c> uses (map <c>rpc_return_result</c>: 0 OK, 1 Error, 2 Abort, 3 Skipped). The same on SQL Server
+    /// 2016, 2017, 2019, 2022 and 2025 (#9507).
+    /// </summary>
+    internal const int AbortResultMapKey = 2;
+
+    /// <summary>The key of <c>Error</c> in the same map. SQL Server 2025 ends a client-cancelled call with it (#9507).</summary>
+    internal const int ErrorResultMapKey = 1;
+
+    /// <summary>
+    /// The shortest elapsed time, in microseconds, of a completed call the session keeps (#9507). A command timeout is whole seconds in
+    /// every driver, so a real one runs about 1 s and can be recorded just under it, and the floor keeps ordinary fast failed batches out of
+    /// the ring buffer. The value lives in <see cref="PerformanceMonitor.Common.AttentionWindowSql.CapturedCallMinDurationUs"/> so the read of the captured calls
+    /// keeps the same floor (#9538).
+    /// </summary>
+    internal const long CapturedCallMinDurationUs = PerformanceMonitor.Common.AttentionWindowSql.CapturedCallMinDurationUs;
 
     /* event_counter is the exact count (it never drops an event); the ring buffer is a sample for the detail. 1024 KB is
        Microsoft's tip for a ring buffer and stays under the 4 MB cut-off of the XML a read shreds. */
@@ -451,10 +531,12 @@ public static class AlwaysOnXeSessions
     /// The create and the start of the client-timeout session on a server, box, VM, managed instance, RDS or a read replica
     /// (#5640): <c>ON SERVER</c>, <c>MEMORY_PARTITION_MODE = NONE</c> (AWS RDS requires it), <c>STARTUP_STATE = ON</c>. Both
     /// products build it here, so there is one copy of this statement; the deadlock and blocked-process statements are still
-    /// spelled out by each host. The name is the shared one: a server-scoped session is shared by every install.
+    /// spelled out by each host. <paramref name="sessionName"/> is this install's own session (<see cref="OwnNameFor"/>, #9895):
+    /// the shared name older builds make is refused, so a build never creates the session another install reads. Throws for any
+    /// other name.
     /// </summary>
-    public static string BuildAttentionServerCreateSql() =>
-        "\nCREATE EVENT SESSION [" + AttentionXeSessionName + "]\n"
+    public static string BuildAttentionServerCreateSql(string sessionName) =>
+        "\nCREATE EVENT SESSION [" + RequireOwnAttention(sessionName) + "]\n"
         + "ON SERVER\n"
         + AttentionEventClause(azure: false)
         + AttentionTargets
@@ -466,15 +548,48 @@ public static class AlwaysOnXeSessions
         + "    STARTUP_STATE = ON\n"
         + ");\n"
         + "\n"
-        + BuildAttentionServerStartSql();
+        + BuildAttentionServerStartSql(sessionName);
 
-    /// <summary>The start of the server-scoped client-timeout session (#5640).</summary>
-    public static string BuildAttentionServerStartSql() =>
-        "ALTER EVENT SESSION [" + AttentionXeSessionName + "] ON SERVER STATE = START;";
+    /// <summary>The start of the server-scoped client-timeout session (#5640). Own name only, as <see cref="BuildAttentionServerCreateSql"/>.</summary>
+    public static string BuildAttentionServerStartSql(string sessionName) =>
+        "ALTER EVENT SESSION [" + RequireOwnAttention(sessionName) + "] ON SERVER STATE = START;";
 
-    /// <summary>The drop of the server-scoped client-timeout session (#5640), for a session with another definition. The name is ours.</summary>
-    public static string BuildAttentionServerDropSql() =>
-        "DROP EVENT SESSION [" + AttentionXeSessionName + "] ON SERVER;";
+    /// <summary>
+    /// The drop of the server-scoped client-timeout session (#5640), for this install's own session with another definition.
+    /// Own name only: a session under the shared name belongs to an older install, and is never dropped here (#9895).
+    /// </summary>
+    public static string BuildAttentionServerDropSql(string sessionName) =>
+        "DROP EVENT SESSION [" + RequireOwnAttention(sessionName) + "] ON SERVER;";
+
+    /// <summary>
+    /// The drop of this install's own server-scoped client-timeout session when a server is removed (#9895): a no-op where the
+    /// session is not there, so a server that never had one is not a failure. Own name only, as <see cref="BuildAttentionServerDropSql"/>.
+    /// </summary>
+    public static string BuildAttentionServerDropIfExistsSql(string sessionName)
+    {
+        var name = RequireOwnAttention(sessionName);
+        return $@"
+IF EXISTS
+(
+    SELECT
+        1/0
+    FROM sys.server_event_sessions
+    WHERE name = N'{name}'
+)
+BEGIN
+    DROP EVENT SESSION [{name}] ON SERVER;
+END;";
+    }
+
+    private static string RequireOwnAttention(string sessionName)
+    {
+        if (!IsOwnName(sessionName, AlwaysOnXeSessionKind.Attention))
+        {
+            throw new ArgumentException("Only this install's own client-timeout session is created, started or dropped, never the shared one.", nameof(sessionName));
+        }
+
+        return sessionName;
+    }
 
     /// <summary>The <see cref="BuildAttentionServerProbeSql"/> answer for a session that exists with another definition (#5640).</summary>
     public const int AttentionDefinitionMismatch = 2;
@@ -483,11 +598,13 @@ public static class AlwaysOnXeSessions
     /// The presence probe for the server-scoped client-timeout session (#5640): no row when the session does not exist, and
     /// <c>session_state</c> 0 (stopped), 1 (running) or <see cref="AttentionDefinitionMismatch"/> (2: it exists with events, actions or
     /// targets other than the ones <see cref="BuildAttentionServerCreateSql"/> makes, which is an older definition of our own
-    /// session, since the name is ours). <c>@session_name</c> is the shared name. <paramref name="appTag"/> is the host's own
-    /// comment tag.
+    /// session, since the name is ours). <c>@session_name</c> is this install's own name. <paramref name="appTag"/> is the host's own
+    /// comment tag. The first read of an ensure is a dirty read, so it sees a session another caller is still creating, which can
+    /// read as another definition (#9675): <paramref name="committedRead"/> asks for the read that waits for that create to commit,
+    /// and the confirming read of <see cref="ConfirmAttentionMismatchAsync"/> uses it.
     /// </summary>
-    public static string BuildAttentionServerProbeSql(string appTag) => @"
-SET TRANSACTION ISOLATION LEVEL READ UNCOMMITTED;
+    public static string BuildAttentionServerProbeSql(string appTag, bool committedRead = false) => @"
+SET TRANSACTION ISOLATION LEVEL " + (committedRead ? "READ COMMITTED" : "READ UNCOMMITTED") + @";
 
 SELECT /* " + appTag + @" */
     session_state =
@@ -501,9 +618,60 @@ LEFT JOIN sys.dm_xe_sessions AS dxs
   ON dxs.name = ses.name
 WHERE ses.name = @session_name;";
 
+    /// <summary>How long a probe that read another definition waits before it reads again (#9675): the create of the session is a few milliseconds of catalog writes.</summary>
+    public static readonly TimeSpan AttentionMismatchConfirmPause = TimeSpan.FromSeconds(2);
+
     /// <summary>
-    /// The T-SQL condition that a session's definition is the client-timeout one (#5640): the one <c>attention</c> event, every
-    /// action the builder adds to it and none other, and the <c>event_counter</c> and <c>ring_buffer</c> targets and no other.
+    /// #9675: the step that goes between the first probe of the server-scoped client-timeout session and the drop of a session that
+    /// probe called another definition. Several entries on one instance run the ensure at the same moment, and the first probe is a
+    /// dirty read: while one entry's CREATE EVENT SESSION is still writing the session's events, actions and targets, another
+    /// entry's probe can read the half-written definition as another one, and its drop then removes the session the first entry is
+    /// about to start. So an answer of <see cref="AttentionDefinitionMismatch"/> is read again, after <paramref name="pause"/>
+    /// and with <paramref name="probeAgain"/> (the committed read), and that second answer is the one the ensure acts on. Any
+    /// other first answer is returned as it is, with no second read.
+    /// </summary>
+    public static async Task<object?> ConfirmAttentionMismatchAsync(
+        object? probe, Func<CancellationToken, Task<object?>> probeAgain, TimeSpan pause, CancellationToken cancellationToken)
+    {
+        if (!(probe is int mismatch && mismatch == AttentionDefinitionMismatch))
+        {
+            return probe;
+        }
+
+        if (pause > TimeSpan.Zero)
+        {
+            await Task.Delay(pause, cancellationToken).ConfigureAwait(false);
+        }
+
+        return await probeAgain(cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// #9675: runs the drop of a session of another definition. When the drop fails because another entry on the same instance
+    /// dropped it first (both read the same older definition, which is every upgrade with two entries on one instance), the
+    /// session is read again: one that is gone, or that now has this version's definition, is what the drop was for, so the
+    /// failure is not one. A session that is still another definition rethrows the drop's own failure.
+    /// </summary>
+    public static async Task DropAttentionMismatchAsync(
+        Func<CancellationToken, Task> drop, Func<CancellationToken, Task<object?>> probeAgain, CancellationToken cancellationToken)
+    {
+        try
+        {
+            await drop(cancellationToken).ConfigureAwait(false);
+        }
+        catch (System.Data.Common.DbException)
+        {
+            var now = await probeAgain(cancellationToken).ConfigureAwait(false);
+            if (now is int mismatch && mismatch == AttentionDefinitionMismatch)
+            {
+                throw;
+            }
+        }
+    }
+
+    /// <summary>
+    /// The T-SQL condition that a session's definition is the client-timeout one (#5640): the <c>attention</c> event and the two completed events that carry a predicate (<c>rpc_completed</c>, <c>sql_batch_completed</c>, #9507) and no other event, every
+    /// action the builder adds to them and none other, and the <c>event_counter</c> and <c>ring_buffer</c> targets and no other.
     /// On Azure SQL Database the actions Azure rejects are not required and the unverified ones are optional, because a create the
     /// engine refused is retried without them. Built from the same lists as the DDL, so the two cannot drift.
     /// </summary>
@@ -531,15 +699,27 @@ WHERE ses.name = @session_name;";
         var allowedList = string.Join(", ", allowed);
         var requiredList = string.Join(", ", required);
 
+        /* #9538: the engine stores the predicate text with the floor as written, so a completed event whose predicate holds the floor
+           fewer than twice (once per arm) is a session an older build made, with the floor on the Error arm only. It reads as another
+           definition, so the host drops it and creates it again. */
+        var floorText = CapturedCallMinDurationUs.ToString(CultureInfo.InvariantCulture);
+
         return @"
             (
-                EXISTS
+                (
+                    SELECT
+                        COUNT_BIG(DISTINCT e.name)
+                    FROM " + prefix + @"_events AS e
+                    WHERE e.event_session_id = " + key + @"
+                    AND   e.name IN (N'attention', N'rpc_completed', N'sql_batch_completed')
+                ) = 3
+                AND NOT EXISTS
                 (
                     SELECT
                         1/0
                     FROM " + prefix + @"_events AS e
                     WHERE e.event_session_id = " + key + @"
-                    AND   e.name = N'attention'
+                    AND   e.name NOT IN (N'attention', N'rpc_completed', N'sql_batch_completed')
                 )
                 AND NOT EXISTS
                 (
@@ -547,7 +727,8 @@ WHERE ses.name = @session_name;";
                         1/0
                     FROM " + prefix + @"_events AS e
                     WHERE e.event_session_id = " + key + @"
-                    AND   e.name <> N'attention'
+                    AND   e.name IN (N'rpc_completed', N'sql_batch_completed')
+                    AND   (e.predicate IS NULL OR (LEN(e.predicate) - LEN(REPLACE(e.predicate, N'" + floorText + @"', N''))) < " + (2 * floorText.Length).ToString(CultureInfo.InvariantCulture) + @")
                 )
                 AND
                 (
@@ -615,7 +796,7 @@ WHERE ses.name = @session_name;";
     }
 
     /// <summary>
-    /// The drop of one session. Takes an own name only: the shared session is never dropped by an install, because another
+    /// The drop of one session. Takes an own name only: the shared session is not dropped by this builder, because another
     /// install may be reading it. Throws for any other name.
     /// </summary>
     public static string BuildAzureDropSql(AlwaysOnXeSessionKind kind, string sessionName)
@@ -667,8 +848,8 @@ SELECT /* " + appTag + @" */
             ELSE 0
         END;";
             case AlwaysOnXeSessionKind.Attention:
-                /* #5640: present (2) only with the client-timeout definition; another definition under our name is 1, which the
-                   Azure ensure treats as unusable: the install reads its own session and never drops a shared one. */
+                /* #5640: present (2) only with the client-timeout definition; another definition under our name is 1. The Azure ensure
+                   drops and creates again this install's own session (#9507, #9895), and leaves every shared session alone. */
                 return @"
 SET TRANSACTION ISOLATION LEVEL READ UNCOMMITTED;
 
@@ -831,7 +1012,9 @@ public sealed class AlwaysOnXeChoices
     /// an own name, else the shared name.
     /// </summary>
     public string NameFor(string serverKey, string database, AlwaysOnXeSessionKind kind, string? ownName) =>
-        Get(serverKey, database, kind) == AlwaysOnXeChoice.Own && ownName is not null
+        kind == AlwaysOnXeSessionKind.Attention
+            ? AlwaysOnXeSessions.ReadNameFor(kind, ownName)
+            : Get(serverKey, database, kind) == AlwaysOnXeChoice.Own && ownName is not null
             ? AlwaysOnXeSessions.ReadNameFor(kind, ownName)
             : AlwaysOnXeSessions.SharedNameFor(kind);
 
@@ -913,6 +1096,8 @@ public static class AlwaysOnXeAzureEnsure
     /// <summary>
     /// One pass of the ensure in one database. <paramref name="ownName"/> is null for a host with no install id, and
     /// <paramref name="idFailure"/> is why, when the host's id store knows (see <see cref="NoOwnSessionMessage"/>).
+    /// The client-timeout kind has no shared session (#9895): it is ensured as this install's own session and never falls back to
+    /// the shared one an older install may read, so it throws when the host has no own name.
     /// </summary>
     public static async Task<AlwaysOnXeAzureResult> RunAsync(
         IAlwaysOnXeDatabase database,
@@ -924,6 +1109,19 @@ public static class AlwaysOnXeAzureEnsure
         int ringBufferMaxEvents = RingBufferTarget.DefaultMaxEvents)
     {
         ArgumentNullException.ThrowIfNull(database);
+
+        if (kind == AlwaysOnXeSessionKind.Attention)
+        {
+            if (ownName is null)
+            {
+                throw new InvalidOperationException(idFailure is { } failure
+                    ? $"{AlwaysOnXeSessions.NoOwnAttentionSessionMessage} The id store says: {failure}. The next cycle tries again."
+                    : AlwaysOnXeSessions.NoOwnAttentionSessionMessage);
+            }
+
+            var attentionChange = await EnsureOwnAsync(database, kind, ownName, ringBufferMaxEvents, cancellationToken);
+            return new AlwaysOnXeAzureResult(AlwaysOnXeChoice.Own, attentionChange);
+        }
 
         if (current == AlwaysOnXeChoice.Own && ownName is not null)
         {
@@ -984,21 +1182,27 @@ public static class AlwaysOnXeAzureEnsure
                 return await StartAndReadBackAsync(database, kind, shared, cancellationToken);
 
             default:
-                try
-                {
-                    var withoutStatementText = await CreateAsync(database, kind, shared, ringBufferMaxEvents, cancellationToken);
-                    return (true, withoutStatementText ? AlwaysOnXeChange.CreatedWithoutStatementText : AlwaysOnXeChange.Created);
-                }
-                catch (Exception ex) when (database.IsAlreadyPresent(ex))
-                {
-                    /* The catalog missed a session the engine has: another install's, or one this login cannot list. */
-                    if (await database.IsStartedAsync(shared, cancellationToken))
-                    {
-                        return (true, AlwaysOnXeChange.None);
-                    }
+                return await CreateSharedAsync(database, kind, shared, ringBufferMaxEvents, cancellationToken);
+        }
+    }
 
-                    return await StartAndReadBackAsync(database, kind, shared, cancellationToken);
-                }
+    private static async Task<(bool Usable, AlwaysOnXeChange Change)> CreateSharedAsync(
+        IAlwaysOnXeDatabase database, AlwaysOnXeSessionKind kind, string shared, int ringBufferMaxEvents, CancellationToken cancellationToken)
+    {
+        try
+        {
+            var withoutStatementText = await CreateAsync(database, kind, shared, ringBufferMaxEvents, cancellationToken);
+            return (true, withoutStatementText ? AlwaysOnXeChange.CreatedWithoutStatementText : AlwaysOnXeChange.Created);
+        }
+        catch (Exception ex) when (database.IsAlreadyPresent(ex))
+        {
+            /* The catalog missed a session the engine has: another install's, or one this login cannot list. */
+            if (await database.IsStartedAsync(shared, cancellationToken))
+            {
+                return (true, AlwaysOnXeChange.None);
+            }
+
+            return await StartAndReadBackAsync(database, kind, shared, cancellationToken);
         }
     }
 
@@ -1015,6 +1219,15 @@ public static class AlwaysOnXeAzureEnsure
         IAlwaysOnXeDatabase database, AlwaysOnXeSessionKind kind, string ownName, int ringBufferMaxEvents, CancellationToken cancellationToken)
     {
         var catalog = await database.ReadCatalogAsync(kind, ownName, cancellationToken);
+        if (catalog == AlwaysOnXeCatalog.WrongEvent)
+        {
+            /* #9507: the own name is this install's to drop. A session under it with another definition is one an older version of
+               this install made (the attention session before it gained its completed events), and starting it would read it forever
+               without the rows the current definition captures. Dropped and created again with the current definition. */
+            await DropOwnSessionAsync(database, kind, ownName, cancellationToken);
+            return await CreateOwnAsync(database, kind, ownName, ringBufferMaxEvents, cancellationToken);
+        }
+
         if (catalog != AlwaysOnXeCatalog.Missing)
         {
             if (await database.IsStartedAsync(ownName, cancellationToken))
@@ -1026,6 +1239,12 @@ public static class AlwaysOnXeAzureEnsure
             return AlwaysOnXeChange.Started;
         }
 
+        return await CreateOwnAsync(database, kind, ownName, ringBufferMaxEvents, cancellationToken);
+    }
+
+    private static async Task<AlwaysOnXeChange> CreateOwnAsync(
+        IAlwaysOnXeDatabase database, AlwaysOnXeSessionKind kind, string ownName, int ringBufferMaxEvents, CancellationToken cancellationToken)
+    {
         try
         {
             var withoutStatementText = await CreateAsync(database, kind, ownName, ringBufferMaxEvents, cancellationToken);
@@ -1062,7 +1281,14 @@ public static class AlwaysOnXeAzureEnsure
     {
         ArgumentNullException.ThrowIfNull(database);
 
-        var drop = AlwaysOnXeSessions.BuildAzureDropSql(kind, ownName);
+        await DropByStatementsAsync(
+            database, ownName, AlwaysOnXeSessions.BuildAzureStopSql(kind, ownName), AlwaysOnXeSessions.BuildAzureDropSql(kind, ownName), cancellationToken);
+    }
+
+    /// <summary>The drop's order for one session, with its statements already built (so a name the builders refuse never gets here).</summary>
+    private static async Task DropByStatementsAsync(
+        IAlwaysOnXeDatabase database, string sessionName, string stop, string drop, CancellationToken cancellationToken)
+    {
         if (!database.ReadOnlyIntent)
         {
             await database.ExecuteAsync(drop, cancellationToken);
@@ -1073,9 +1299,9 @@ public static class AlwaysOnXeAzureEnsure
            cannot choose, so this stop reaches only that one, and a copy of the session that runs on another replica is not stopped.
            Microsoft Learn describes no way to address one HA replica; it says the read-intent workload is "distributed arbitrarily
            across all available HA replicas": https://learn.microsoft.com/azure/azure-sql/database/service-tier-hyperscale-replicas#connect-to-an-ha-replica */
-        if (await database.IsStartedAsync(ownName, cancellationToken))
+        if (await database.IsStartedAsync(sessionName, cancellationToken))
         {
-            await database.ExecuteAsync(AlwaysOnXeSessions.BuildAzureStopSql(kind, ownName), cancellationToken);
+            await database.ExecuteAsync(stop, cancellationToken);
         }
 
         await database.ExecuteWithoutReadOnlyIntentAsync(drop, cancellationToken);

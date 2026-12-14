@@ -58,7 +58,7 @@ public sealed class ReadCacheWebEndToEndTests
     /// <summary>The production web pipeline over an unreachable store, plus a test-only write route (any 2xx non-GET
     /// <c>/api/*</c> answer moves the cache's write generation) and an optional middleware ahead of everything.</summary>
     internal static async Task<(WebApplication App, NpgsqlDataSource Postgres)> BuildServer(ReadAdmission admission, ReadLatencyAccumulator readLatency,
-        Func<RequestDelegate, RequestDelegate>? first = null, Task? heldWriteEnd = null)
+        Func<RequestDelegate, RequestDelegate>? first = null, Task? heldWriteEnd = null, SlowReadLog? slowReads = null)
     {
         var builder = WebApplication.CreateBuilder(new WebApplicationOptions
         {
@@ -90,7 +90,7 @@ public sealed class ReadCacheWebEndToEndTests
 
         var host = new DarlingWebHostService(
             new NullLogger<DarlingWebHostService>(), new WebRuntimeState(), new CollectorRuntimeState(), new WebTlsCertificateState(),
-            baselineCache: null, readLatency: readLatency, readAdmission: admission);
+            baselineCache: null, readLatency: readLatency, readAdmission: admission, slowReads: slowReads);
         host.ConfigurePipeline(app, postgres, networkMode: false, networkListenIp: null,
             allowedCidr: IPNetwork.Parse("127.0.0.1/32"), accessToken: "read-cache-end-to-end-token-0123456789", oidcClient: null,
             requireTokenWhenLoopbackOnly: true, sessionSigningKeyForTests: signingKey);
@@ -108,14 +108,30 @@ public sealed class ReadCacheWebEndToEndTests
         return (app, postgres);
     }
 
-    private static async Task WaitUntil(Func<bool> condition, string what)
+    /// <summary>#9433: a web read records the size of the reply it sent, in the hourly histogram and in the slow-read row, and both equal the bytes
+    /// the client received. The answer holds multi-byte text, so a count of characters instead of bytes would not match.</summary>
+    [Fact(Timeout = 60_000)]
+    public async Task AWebRead_RecordsTheBytesTheClientReceived_InTheHistogramAndTheSlowReadRow()
     {
-        for (var i = 0; i < 2_000 && !condition(); i++)
-        {
-            await Task.Delay(10, TestContext.Current.CancellationToken);
-        }
+        const string route = "get_test_reply_bytes";
+        var readLatency = new ReadLatencyAccumulator();
+        var slowReads = new SlowReadLog(0);
+        using var entry = new ReadLatencyWebRecordingTests.ExtraDispatchEntryScope((route, (_, _, _) =>
+            Task.FromResult("{\"note\":\"" + new string('\u00e9', 300) + "\",\"rows\":[1,2,3]}")));
+        var (app, postgres) = await BuildServer(HeavyAdmission(2, ReadSurface.Web, "get_test_other", ReadWindowBand.None), readLatency, slowReads: slowReads);
+        await using var _app = app;
+        await using var _postgres = postgres;
+        using var client = app.GetTestServer().CreateClient();
 
-        Assert.True(condition(), what);
+        var received = await client.GetByteArrayAsync("/api/read/" + route, TestContext.Current.CancellationToken);
+
+        Assert.True(received.Length > 600, "the answer holds 300 two-byte characters");
+        var sample = Assert.Single(readLatency.Drain(), d => d.Route == route && d.Outcome == ReadOutcome.Ok);
+        Assert.Equal(received.Length, sample.ReplyBytesTotal);
+        Assert.Equal(1L, sample.ReplyBytesCount);
+        Assert.True(slowReads.TryRead(out var record));
+        Assert.Equal(route, record!.Route);
+        Assert.Equal(received.Length, record.ReplyBytes);
     }
 
     [Fact(Timeout = 60_000)]
@@ -210,11 +226,11 @@ public sealed class ReadCacheWebEndToEndTests
         try
         {
             /* Round 2, L9: the second caller has joined when the flight counts two waiters (no fixed delay). */
-            await WaitUntil(() => admission.Cache.WaitingCallers == 2, "the second caller never joined the shared read");
+            await TestWait.UntilAsync(() => admission.Cache.WaitingCallers == 2, "the second caller to join the shared read", TimeSpan.FromSeconds(20), TestContext.Current.CancellationToken);
             await firstLeaves.CancelAsync();
 
             /* The first caller has left (one waiter) and the joined caller still waits: the shared read must not be cancelled. */
-            await WaitUntil(() => admission.Cache.WaitingCallers == 1, "the first caller never left the shared read");
+            await TestWait.UntilAsync(() => admission.Cache.WaitingCallers == 1, "the first caller to leave the shared read", TimeSpan.FromSeconds(20), TestContext.Current.CancellationToken);
             Assert.NotNull(readContext);
             Assert.False(readContext!.RequestAborted.IsCancellationRequested, "the shared read was cancelled while a caller still waited for it");
             Assert.False(joinedCall.IsCompleted, "the joined caller was answered before the shared read ended");
@@ -272,7 +288,7 @@ public sealed class ReadCacheWebEndToEndTests
                 client.GetAsync("/api/read/" + route, TestContext.Current.CancellationToken),
                 client.GetAsync("/api/read/" + route, TestContext.Current.CancellationToken),
             ];
-            await WaitUntil(() => admission.Cache.WaitingCallers == 3, "the two callers never joined the shared read");
+            await TestWait.UntilAsync(() => admission.Cache.WaitingCallers == 3, "the two callers to join the shared read", TimeSpan.FromSeconds(20), TestContext.Current.CancellationToken);
         }
         finally
         {
@@ -321,9 +337,9 @@ public sealed class ReadCacheWebEndToEndTests
         try
         {
             var lead = client.GetAsync("/api/read/" + route, TestContext.Current.CancellationToken);
-            await WaitUntil(() => admission.Stats().Queued == 1, "the first caller never queued");
+            await TestWait.UntilAsync(() => admission.Stats().Queued == 1, "the first caller to queue", TimeSpan.FromSeconds(20), TestContext.Current.CancellationToken);
             var joined = client.GetAsync("/api/read/" + route, TestContext.Current.CancellationToken);
-            await WaitUntil(() => admission.Cache.WaitingCallers == 2, "the second caller never joined the queued read");
+            await TestWait.UntilAsync(() => admission.Cache.WaitingCallers == 2, "the second caller to join the queued read", TimeSpan.FromSeconds(20), TestContext.Current.CancellationToken);
 
             /* The cap passes while the first caller waits: it is refused, and the joined caller gets the same answer. */
             clock.Advance(ReadAdmission.DefaultWaitCap);
@@ -424,7 +440,7 @@ public sealed class ReadCacheWebEndToEndTests
                 DarlingWebEndpoints.RunComposedPanelAsync(postgres, body, TestContext.Current.CancellationToken, recorder,
                     remapClientTimeout: true, cacheHost: ReadSurface.Mcp),
             ];
-            await WaitUntil(() => cache.WaitingCallers == 3, "the two callers never joined the composed run");
+            await TestWait.UntilAsync(() => cache.WaitingCallers == 3, "the two callers to join the composed run", TimeSpan.FromSeconds(20), TestContext.Current.CancellationToken);
         }
         finally
         {

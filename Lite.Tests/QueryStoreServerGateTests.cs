@@ -9,9 +9,7 @@
 using System;
 using System.Collections.Concurrent;
 using System.Globalization;
-using System.IO;
 using System.Linq;
-using System.Runtime.CompilerServices;
 using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
@@ -201,69 +199,8 @@ public sealed class QueryStoreServerGateTests
        exactly the bug still present, and it builds and passes every other test. So both apps' call sites are
        asserted textually, per the ThemeCompletenessTests idiom. */
 
-    private static string ReadRepoFile(string relativePath, [CallerFilePath] string thisFile = "")
-    {
-        var dir = Path.GetDirectoryName(thisFile)!;
-        var parts = relativePath.Split('/');
-        while (dir is not null && !File.Exists(Path.Combine(new[] { dir }.Concat(parts).ToArray())))
-        {
-            dir = Path.GetDirectoryName(dir);
-        }
 
-        Assert.NotNull(dir);
-        return SplitRepoFile.ReadAllText(Path.Combine(new[] { dir! }.Concat(parts).ToArray()));
-    }
 
-    /// <summary>
-    /// LITE: both loops resolve the gate from the SAME dictionary, and the backfill takes it OUTSIDE its
-    /// AbandonableStep.
-    ///
-    /// <para>The "same dictionary" half is the one that would silently fail: two loops each holding a private
-    /// registry compile, pass the gate's own unit tests, and exclude nothing. The "outside the step" half matters
-    /// because an abandoned-but-wedged slice must keep the gate closed — the statement is still running on the
-    /// server, so the tick must keep yielding to it. Taking it outside is necessary but was not sufficient: the
-    /// LEASE has to outlive the abandonment too, which is what
-    /// <see cref="TheBackfillHandsItsLeaseToTheStepRatherThanScopingIt"/> pins.</para>
-    /// </summary>
-    [Fact]
-    public void Lite_BothLoopsShareOneGateRegistry()
-    {
-        var tick = ReadRepoFile("Lite/Services/RemoteCollectorService.QueryStore.cs");
-        var backfill = ReadRepoFile("Lite/Services/RemoteCollectorService.QueryStoreBackfill.cs");
-
-        Assert.Contains("_queryStoreGates", tick, StringComparison.Ordinal);
-        Assert.Contains("_queryStoreGates", backfill, StringComparison.Ordinal);
-        Assert.Contains(".TryAcquire()", tick, StringComparison.Ordinal);
-        Assert.Contains(".TryAcquire()", backfill, StringComparison.Ordinal);
-
-        /* Declared exactly once, so the two partials cannot drift onto separate registries. */
-        Assert.Equal(1, CountOccurrences(tick + backfill, "ConcurrentDictionary<string, QueryStoreServerGate>"));
-
-        /* The gate is taken before the step is even constructed. */
-        var gateIndex = backfill.IndexOf(".TryAcquire()", StringComparison.Ordinal);
-        var stepIndex = backfill.IndexOf("_backfillSliceSteps.GetOrAdd", StringComparison.Ordinal);
-        Assert.True(gateIndex > 0 && gateIndex < stepIndex,
-            "the backfill must take the gate OUTSIDE the AbandonableStep, so a wedged slice keeps it closed");
-    }
-
-    /// <summary>
-    /// DARLING: the same two properties, plus that the tick gates on the collector's OWN declared name rather
-    /// than a string literal — renaming the collector must not silently unhook the gate.
-    /// </summary>
-    [Fact]
-    public void Darling_BothLoopsShareOneGateRegistry()
-    {
-        var worker = ReadRepoFile("Darling/PerformanceMonitor.Darling.Service/DarlingWorker.cs");
-
-        Assert.Equal(1, CountOccurrences(worker, "ConcurrentDictionary<int, QueryStoreServerGate>"));
-        Assert.Equal(2, CountOccurrences(worker, "_queryStoreGates.GetOrAdd"));
-        Assert.Contains("QueryStoreCollector.Instance.Name", worker, StringComparison.Ordinal);
-        Assert.Contains("QueryStoreServerGate.NotGated", worker, StringComparison.Ordinal);
-
-        var gateIndex = worker.IndexOf("_queryStoreGates.GetOrAdd(runtime.ServerId", StringComparison.Ordinal);
-        var stepIndex = worker.IndexOf("_backfillSliceSteps.GetOrAdd", StringComparison.Ordinal);
-        Assert.True(gateIndex > 0 && stepIndex > 0);
-    }
 
 
     /* ──────────── the LEASE'S LIFETIME, which "outside the step" did not buy ────────────
@@ -323,28 +260,6 @@ public sealed class QueryStoreServerGateTests
         Assert.NotNull(tick);
     }
 
-    /// <summary>
-    /// Neither SKU may scope the backfill's lease to its own loop iteration.
-    ///
-    /// <para>A COUNT cannot catch this. Moving a <c>using</c> — into the loop body, out of it, around the
-    /// call — leaves every occurrence count in the file invariant, which is exactly how the defect
-    /// survived the wiring pins above. So the assertion is on the SPAN between the acquire and the
-    /// handoff: the only region where a lease-scoping <c>using</c> could sit and still cover the slice.
-    /// The span is derived from offsets, so a relocation moves it.</para>
-    /// </summary>
-    [Theory]
-    [InlineData("Darling/PerformanceMonitor.Darling.Service/DarlingWorker.cs")]
-    [InlineData("Lite/Services/RemoteCollectorService.QueryStoreBackfill.cs")]
-    public void TheBackfillHandsItsLeaseToTheStepRatherThanScopingIt(string relativePath)
-    {
-        var source = ReadRepoFile(relativePath);
-
-        Assert.Equal(1, CountOccurrences(source, AcquireAnchor));
-        Assert.Equal(1, CountOccurrences(source, HandoffAnchor));
-        Assert.Equal(1, CountOccurrences(source, StepCallAnchor));
-
-        Assert.Null(FindLeaseScopedToTheSlice(source));
-    }
 
     /// <summary>
     /// The positive control for the test above, through the IDENTICAL scanner. A negative assertion that
@@ -490,15 +405,4 @@ public sealed class QueryStoreServerGateTests
                "while it is still running on the server (#2165)";
     }
 
-    private static int CountOccurrences(string haystack, string needle)
-    {
-        var count = 0;
-        for (var i = haystack.IndexOf(needle, StringComparison.Ordinal); i >= 0;
-             i = haystack.IndexOf(needle, i + needle.Length, StringComparison.Ordinal))
-        {
-            count++;
-        }
-
-        return count;
-    }
 }

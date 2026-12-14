@@ -85,8 +85,8 @@ public partial class RecommendationsTab : UserControl
     /// provides the server list and connection strings (Generate now). Mirrors the FinOps/Alerts
     /// tabs' Initialize-from-MainWindow contract.
     /// </summary>
-    /// <param name="scheduleManager">#1757: lets the baseline provider warn when a source table is retained
-    /// for less than the 30-day baseline window. May be null — null just disables that warning.</param>
+    /// <param name="scheduleManager">Supplies each collector's cadence on the selected server (#3896). May be null:
+    /// null bounds every read by the shipped default cadence.</param>
     /// <param name="openTabClock">#4766: the clock of the open server tab for a server id, or null when that server
     /// has no tab open. The second place a card's clock comes from, after the server's own collected one
     /// (<see cref="LiteRecommendationsViewModel.CardClock"/>).</param>
@@ -278,21 +278,12 @@ public partial class RecommendationsTab : UserControl
             // Fresh per-run AnalysisService (IsAnalyzing is per-instance), mirroring the collector.
             // AnalyzeAsync persists findings AND returns them enriched with drill-down detail.
             var planFetcher = new SqlPlanFetcher(_serverManager);
-            /* #1757: the retention accessor reads the DEFAULT schedule — baselines are a per-server
-               statistic but retention is configured per collector, and the default is what a user changes
-               when they shrink history for disk reasons. */
             var schedules = _scheduleManager;
             var servers = _serverManager;
             var analysisService = new AnalysisService(
                 _duckDb,
                 planFetcher,
-                schedules is null
-                    ? null
-                    : (Func<string, int?>)(collector =>
-                        schedules.GetDefaultSchedule()
-                            .FirstOrDefault(x => string.Equals(x.Name, collector, StringComparison.OrdinalIgnoreCase))
-                            ?.RetentionDays),
-                /* #3896: the cadence each collector runs at on this server, for the latest-value lookbacks. */
+            /* #3896: the cadence each collector runs at on this server, for the latest-value lookbacks. */
                 schedules is null
                     ? null
                     : (id, collector) => schedules.GetFrequencyForStorageServer(servers, id, collector),

@@ -64,8 +64,31 @@ public sealed class WebModuleLoadTests
             }
             catch (OperationCanceledException) when (!TestContext.Current.CancellationToken.IsCancellationRequested)
             {
-                proc.Kill(entireProcessTree: true);
-                Assert.Fail("the module load script did not finish in 30 s");
+                // #10268: on a slow shard the exit notice can arrive after the 30 s bound although Node finished. An exited
+                // process goes on to the normal checks below. A live one is killed, and the failure names what it had
+                // printed (the harness writes one "loaded <module>" line per module) so the next hang points at a module.
+                if (!proc.HasExited)
+                {
+                    proc.Kill(entireProcessTree: true);
+                    try
+                    {
+                        // The reads end once the process is gone. The bound is only so the test can never hang here.
+                        await System.Threading.Tasks.Task.WhenAll(outputTask, errorTask).WaitAsync(TimeSpan.FromSeconds(5));
+                    }
+                    catch (TimeoutException)
+                    {
+                    }
+                    var partialOutput = outputTask.IsCompletedSuccessfully ? await outputTask : "";
+                    var partialError = errorTask.IsCompletedSuccessfully ? await errorTask : "";
+                    var loadedLines = Regex.Matches(partialOutput, @"(?m)^loaded (?!\d+ modules)(.+?)\r?$")
+                        .Select(m => m.Groups[1].Value).ToList();
+                    var stderrTail = partialError.Trim();
+                    if (stderrTail.Length > 400) stderrTail = stderrTail[..400] + "...";
+                    Assert.Fail("the module load script did not finish in 30 s. Last module loaded: "
+                        + (loadedLines.Count == 0 ? "(none)" : loadedLines[^1])
+                        + ". Loaded " + loadedLines.Count + " of " + AllModules().Length + " modules. stderr: "
+                        + (stderrTail.Length == 0 ? "(empty)" : stderrTail));
+                }
             }
 
             var output = await outputTask;

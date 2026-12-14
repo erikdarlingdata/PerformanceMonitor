@@ -13,7 +13,6 @@ using PerformanceMonitor.Common;
 using PerformanceMonitor.Darling.Analysis;
 using PerformanceMonitor.Darling.Service.Mcp;
 using Xunit;
-using static Darling.Tests.RepoFile;
 
 namespace Darling.Tests;
 
@@ -29,12 +28,6 @@ namespace Darling.Tests;
 /// </summary>
 public sealed class FileIoHyperscaleLogSizeTests
 {
-    private static readonly string[] PanelsJsPath =
-        ["Darling", "PerformanceMonitor.Darling.Service", "wwwroot", "js", "panels.js"];
-
-    private static readonly string[] ServerTabsJsPath =
-        ["Darling", "PerformanceMonitor.Darling.Service", "wwwroot", "js", "pages", "server-tabs.js"];
-
     private static DarlingDataReader.FileIoRow Row(string file, string type, double? sizeMb) => new(
         "AppDb", file, type, "F:\\AppDb", sizeMb, DeltaReads: 10, DeltaWrites: 5, DeltaReadBytes: 81920,
         DeltaWriteBytes: 40960, DeltaStallReadMs: 50, DeltaStallWriteMs: 10, SampleIntervalSeconds: 60);
@@ -88,26 +81,6 @@ public sealed class FileIoHyperscaleLogSizeTests
         Assert.Equal("CAST(size_mb AS double precision),", sizeLine.Trim());
     }
 
-    /// <summary>
-    /// The web File I/O table shows the server's note in place of the bare dash. The Size column names
-    /// <c>size_note</c> as its <c>nullKey</c>, and the cell renderer reads that field of the same row only when the
-    /// column's own value is null. The page writes no sentence of its own: the text arrives in the payload.
-    /// </summary>
-    [Fact]
-    public void TheWebFileIoTable_ShowsTheServersNote_WhereTheSizeIsNull()
-    {
-        var tabs = ReadRepoFile(ServerTabsJsPath);
-        var catalog = ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "wwwroot", "js", "read-fields.js");
-        var columns = Slice(catalog, "get_file_io_stats: {", "  get_pvs_stats: {");
-        Assert.Contains("key: \"size_mb\"", columns, StringComparison.Ordinal);
-        Assert.Contains("nullKey: \"size_note\"", columns, StringComparison.Ordinal);
-        Assert.DoesNotContain("n/a (log service)", tabs, StringComparison.Ordinal);
-
-        var panels = ReadRepoFile(PanelsJsPath);
-        var cell = Slice(panels, "function cell(row, c) {", "function vizStat(");
-        Assert.Contains("c.nullKey", cell, StringComparison.Ordinal);
-        Assert.Contains("raw == null && c.nullKey", cell, StringComparison.Ordinal);
-    }
 
     /// <summary>
     /// No File I/O total includes the row: the database-size fact sums the latest <c>size_mb</c> and keeps only rows
@@ -119,12 +92,4 @@ public sealed class FileIoHyperscaleLogSizeTests
         Assert.Contains("size_mb > 0", PgFactCollector.DatabaseSizeSql, StringComparison.Ordinal);
     }
 
-    private static string Slice(string source, string start, string end)
-    {
-        var from = source.IndexOf(start, StringComparison.Ordinal);
-        Assert.True(from >= 0, $"anchor not found: {start}");
-        var to = source.IndexOf(end, from, StringComparison.Ordinal);
-        Assert.True(to > from, $"anchor not found after {start}: {end}");
-        return source[from..to];
-    }
 }

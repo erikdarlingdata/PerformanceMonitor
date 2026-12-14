@@ -77,6 +77,24 @@ public sealed class PgSettingScrubCandidateCensusTests
     }
 
     /// <summary>
+    /// Every word the redactor looks for in a dotted setting name (<see cref="PgSettingRedactor.NameMarkerWords"/>)
+    /// masks <c>ext.&lt;word&gt;</c>, and the scrub's name filter selects that name. A value that no value term
+    /// would select ("Kept4348") isolates the name half of the filter.
+    /// </summary>
+    [Fact]
+    public void EveryRedactorNameMarker_MakesTheScrubSelectTheRowByName()
+    {
+        using var generousTimeout = GenerousRedactorTimeout.Begin();
+
+        foreach (var word in PgSettingRedactor.NameMarkerWords)
+        {
+            var name = "ext." + word;
+            Assert.Equal("********", PgSettingRedactor.Redact(name, "Kept4348"));
+            Assert.Contains(PgSettingScrub.CandidateNameTerms, term => LikePatternToRegex(term).IsMatch(name));
+        }
+    }
+
+    /// <summary>
     /// Translates a Postgres ILIKE pattern (case-insensitive, '%' = any run of characters, '_' = any single
     /// character, no ESCAPE clause needed for any entry in <see cref="PgSettingScrub.CandidateLikeTerms"/>
     /// today, since none of them contain a literal '%' or '_') into an equivalent case-insensitive .NET

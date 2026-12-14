@@ -8,8 +8,12 @@
 
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.Linq;
+using System.Text.Json;
+using System.Text.Json.Nodes;
 using PerformanceMonitor.Analysis.Baselines;
+using PerformanceMonitor.Common;
 
 namespace PerformanceMonitor.Analysis;
 
@@ -148,7 +152,7 @@ public static class ComparisonBanding
     public static object BandRulesPayload => new
     {
         baseline = $"delta_sigma is the reading's delta in robust-sigma units (MAD-based) of this server's own hour-of-day x day-of-week baseline for the comparison window's hour; stable within ±{StableWithinRobustSigmas:0.#}σ, worse/better beyond. Used only when that baseline is trustworthy (baseline_confidence > 0); beyond_anomaly_cutoff says whether the move also clears the anomaly detector's own cutoff for the metric. A fact the scorer grades and rates negligible (severity 0) in BOTH windows gets no verdict (status stable), the same negligible-move rule the absolute band applies: delta_sigma and beyond_anomaly_cutoff stay on the row so the move is still visible, and the row is not counted in worse / better or in families_worse / families_better. A context fact the scorer never grades (SESSION_STATS, PG_TPS, PG_WAL_VOLUME_SHIFT) is banded on its baseline alone. A row banded on a reading other than the baseline_value / comparison_value it shows (PG_CONNECTION_SATURATION: peak sessions; PG_WAL_VOLUME_SHIFT: peak bytes per second) carries that reading for both windows in baseline_banded_value / comparison_banded_value, with banded_metric and banded_unit, and its verdict follows those readings, not the shown values.",
-        absolute = $"no per-key dispersion is stored, so a status changes only when BOTH the value moved at least {MinimumRelativeMove:P0} of the larger side (relative_move) AND the larger side sits at least {MinimumLadderPosition:0.##} up the key's own base-severity ladder (ladder_position): a move between two values the scorer grades as negligible is not a verdict.",
+        absolute = $"no per-key dispersion is stored, so a status changes only when BOTH the value moved at least {PercentText.Of(MinimumRelativeMove)} of the larger side (relative_move) AND the larger side sits at least {MinimumLadderPosition:0.##} up the key's own base-severity ladder (ladder_position): a move between two values the scorer grades as negligible is not a verdict.",
         presence = $"a key present in one window only is a new or resolved issue only when its base severity reaches {MinimumLadderPosition:0.##}; a noise-level appearance or disappearance is stable. BAD_ACTOR_* keys never take this path: their appearance is plan-cache identity churn, reported under plan_cache_churn and excluded from new_issues / resolved_issues."
     };
 
@@ -208,22 +212,41 @@ public static class ComparisonBanding
     /// reasons the SQL Server ones do: the wait profile is per-type shares against an all-types baseline, and no
     /// bucket exists for the buffer, checkpoint, vacuum, temp or config readings.</para>
     /// </summary>
-    public static string? BaselinedMetricFor(string key) => key switch
+    public static string? BaselinedMetricFor(string key) =>
+        BaselinedKeyTable.MetricByKey.GetValueOrDefault(key);
+
+    /// <summary>#10454: one fact key that has a baseline, the baseline metric it is banded against, and the engine whose key it is.</summary>
+    public sealed record BaselinedKey(string Key, string Metric, bool PostgresTarget);
+
+    /// <summary>
+    /// #10454: every fact key that has a baseline, the one table <see cref=BaselinedMetricFor/> and
+    /// <see cref=BaselinedMetricsFor/> both read, so a key mapped to a metric is also a key whose metric an on-demand
+    /// comparison looks up.
+    /// </summary>
+    public static IReadOnlyList<BaselinedKey> BaselinedKeys => BaselinedKeyTable.Rows;
+
+    /// <summary>The table behind <see cref=BaselinedKeys/>, in its own type so it is built on first use whatever the order of this class's other static fields.</summary>
+    private static class BaselinedKeyTable
     {
-        "CPU_SQL_PERCENT" => MetricNames.Cpu,
-        "CPU_SPIKE" => MetricNames.Cpu,
-        "IO_READ_LATENCY_MS" => MetricNames.IoLatency,
-        "IO_WRITE_LATENCY_MS" => MetricNames.IoWriteLatency,
-        "SESSION_STATS" => MetricNames.SessionCount,
-        PgTargetFactKeys.Tps => MetricNames.PgTps,
-        PgTargetFactKeys.ConnectionSaturation => MetricNames.PgSessionCount,
-        PgTargetFactKeys.DeadlockRate => MetricNames.PgDeadlockRate,
-        PgTargetFactKeys.CpuPercent => MetricNames.PgCpu,
-        PgTargetFactKeys.IoReadLatencyMs => MetricNames.PgIoReadLatency,
-        PgTargetFactKeys.ReplicationLag => MetricNames.PgReplayLagBytes,
-        PgTargetFactKeys.WalVolumeShift => MetricNames.PgWalBytesPerSec,
-        _ => null
-    };
+        internal static readonly BaselinedKey[] Rows =
+        [
+            new("CPU_SQL_PERCENT", MetricNames.Cpu, PostgresTarget: false),
+            new("CPU_SPIKE", MetricNames.Cpu, PostgresTarget: false),
+            new("IO_READ_LATENCY_MS", MetricNames.IoLatency, PostgresTarget: false),
+            new("IO_WRITE_LATENCY_MS", MetricNames.IoWriteLatency, PostgresTarget: false),
+            new("SESSION_STATS", MetricNames.SessionCount, PostgresTarget: false),
+            new(PgTargetFactKeys.Tps, MetricNames.PgTps, PostgresTarget: true),
+            new(PgTargetFactKeys.ConnectionSaturation, MetricNames.PgSessionCount, PostgresTarget: true),
+            new(PgTargetFactKeys.DeadlockRate, MetricNames.PgDeadlockRate, PostgresTarget: true),
+            new(PgTargetFactKeys.CpuPercent, MetricNames.PgCpu, PostgresTarget: true),
+            new(PgTargetFactKeys.IoReadLatencyMs, MetricNames.PgIoReadLatency, PostgresTarget: true),
+            new(PgTargetFactKeys.ReplicationLag, MetricNames.PgReplayLagBytes, PostgresTarget: true),
+            new(PgTargetFactKeys.WalVolumeShift, MetricNames.PgWalBytesPerSec, PostgresTarget: true)
+        ];
+
+        internal static readonly Dictionary<string, string> MetricByKey =
+            Rows.ToDictionary(r => r.Key, r => r.Metric, StringComparer.Ordinal);
+    }
 
     /// <summary>
     /// The metadata key the PostgreSQL sessions collector (<c>PgTargetFactCollector.Sessions.cs</c>) and its
@@ -299,6 +322,43 @@ public static class ComparisonBanding
             .Distinct(StringComparer.Ordinal)
             .OrderBy(m => m, StringComparer.Ordinal)
             .ToList();
+
+    /// <summary>
+    /// #10454: every baseline metric <see cref="BaselinedKeys"/> names for one engine, distinct and in ordinal order. An
+    /// on-demand comparison starts these lookups before its facts exist, so it reads the metrics a key of the engine can be
+    /// measured in, and <see cref="DispersionMetricsFor"/> later picks the ones the facts need.
+    /// </summary>
+    public static IReadOnlyList<string> BaselinedMetricsFor(bool postgresTarget) =>
+        BaselinedKeyTable.Rows
+            .Where(r => r.PostgresTarget == postgresTarget)
+            .Select(r => r.Metric)
+            .Distinct(StringComparer.Ordinal)
+            .OrderBy(m => m, StringComparer.Ordinal)
+            .ToList();
+
+    /// <summary>
+    /// #10454: <see cref="BandRulesPayload"/> itself when every baseline the comparison needed was read in time, so such a
+    /// reply keeps its bytes. Otherwise the same rules with <c>baselines_left_out</c> appended: one entry per metric whose
+    /// baseline read had not finished when the call's time budget ended, with the reason and what the reader can do. Every
+    /// key measured in such a metric is banded by the absolute rule, and its row still names the metric in
+    /// <c>baseline_metric</c>.
+    /// </summary>
+    public static object BandRulesPayloadFor(IReadOnlyList<string> baselinesLeftOut, TimeSpan? budget, JsonSerializerOptions options)
+    {
+        if (baselinesLeftOut is null || baselinesLeftOut.Count == 0)
+            return BandRulesPayload;
+
+        var rules = JsonSerializer.SerializeToNode(BandRulesPayload, options)!.AsObject();
+        var seconds = Math.Round((budget ?? FamilyTimeBudget.OnDemand).TotalSeconds, 1);
+        rules["baselines_left_out"] = new JsonArray(baselinesLeftOut.Select(metric => (JsonNode)new JsonObject
+        {
+            ["metric"] = metric,
+            ["reason"] = FamilyTimeBudget.Reason,
+            ["budget_seconds"] = seconds,
+            ["note"] = $"this metric's baseline read had not finished {seconds.ToString("0.#", CultureInfo.InvariantCulture)} s after the call started, so every key measured in it is banded by the absolute rule (band_source absolute). The read goes on after this answer, and a call made once it has finished bands those keys by sigma."
+        }).ToArray());
+        return rules;
+    }
 
     /// <summary>
     /// <c>BAD_ACTOR_&lt;query_hash&gt;</c>: the key IS a plan-cache identity. Its appearance in one window and
@@ -461,12 +521,20 @@ public static class ComparisonBanding
                     members.Count(m => m.Status == StatusBetter),
                     members.Count(m => m.Status == StatusStable),
                     coverageCaveat,
-                    members.Count(m => m.Status == StatusNotCompared));
+                    members.Count(m => m.Status == StatusNotCompared),
+                    worst.Status == StatusStable && members.All(IsZeroSeverity));
             })
             .OrderBy(f => StatusRank(f.Status))
             .ThenByDescending(f => rows.First(r => r.Key == f.WorstKey).RelativeMove ?? 0)
             .ThenBy(f => f.Family, StringComparer.Ordinal)
             .ToList();
+
+        /* #11221: a key seen on one side only with severity 0 on that side is a presence fact with nothing to say. Presence rows
+           carry RelativeMove 1.0, so they led the stable group and filled the answer's budget ahead of real stable rows. They
+           move to the end (OrderBy is stable, so every other row keeps its place). Done after the family rollup, so a family's
+           worst_key and the family order are what they were. A not-compared reply stays in key order. */
+        if (!notCompared)
+            rows = rows.OrderBy(r => IsNegligiblePresenceRow(r) ? 1 : 0).ToList();
 
         var presentInBoth = allKeys.Count(k => IsPlanCacheIdentityKey(k) && baselineByKey.ContainsKey(k) && comparisonByKey.ContainsKey(k));
 
@@ -478,6 +546,16 @@ public static class ComparisonBanding
             notCompared,
             churnSuppressed);
     }
+
+    /// <summary>#11475: the key's graded severity, the larger of its two sides (a side that is absent counts as 0).</summary>
+    internal static double GradedSeverityOf(ComparisonRow r) => Math.Max(r.BaselineSeverity ?? 0, r.ComparisonSeverity ?? 0);
+
+    /// <summary>#11221: neither side's severity registers (a side that is absent counts as 0).</summary>
+    internal static bool IsZeroSeverity(ComparisonRow r) =>
+        r.Status == StatusStable && (r.BaselineSeverity ?? 0) == 0 && (r.ComparisonSeverity ?? 0) == 0;
+
+    /// <summary>#11221: a stable key present in one window only, with severity 0. These rank after every other fact row.</summary>
+    internal static bool IsNegligiblePresenceRow(ComparisonRow r) => r.Presence != PresenceBoth && IsZeroSeverity(r);
 
     /// <summary>
     /// Whether the compared facts came from a PostgreSQL target: any fact carrying a <see cref="PgTargetSources.Prefix"/>
@@ -798,7 +876,8 @@ public sealed record ComparisonFamily(
     int Better,
     int Stable,
     bool CoverageCaveat,
-    int NotCompared = 0)
+    int NotCompared = 0,
+    bool ZeroSeverity = false)
 {
     public object ToPayload() => new
     {
@@ -861,6 +940,87 @@ public sealed record ComparisonResult(
     public int FamiliesWorse => Families.Count(f => f.Status == ComparisonBanding.StatusWorse);
     public int FamiliesBetter => Families.Count(f => f.Status == ComparisonBanding.StatusBetter);
     public int FamiliesStable => Families.Count(f => f.Status == ComparisonBanding.StatusStable);
+
+    /// <summary>The name of the one entry that holds the folded families (#11221).</summary>
+    public const string StableNegligibleFamily = "stable_negligible";
+
+    /// <summary>
+    /// The families list the tools return (#11221). A stable family whose every key has severity 0 in every window it appears in (a key absent from one window counts as 0) says
+    /// nothing a count does not, and a busy server has about a hundred of them (one idle wait each), which took most of the
+    /// 32 KB answer and pushed the fact rows off it. They fold into one <c>stable_negligible</c> entry: <c>count</c> is the number of
+    /// families and every key name is listed, with no per-family counts. The entry's note states both the family count and the
+    /// fact-row count (<see cref="FoldedFactRows"/>, the reply's <c>facts_folded</c>), which differ when a folded family holds several keys. Every other family is listed as <see cref="ComparisonFamily.ToPayload"/>
+    /// has always built it, so a comparison with none to fold returns exactly the old list. <see cref="Families"/> and the
+    /// summary counts keep every family.
+    /// </summary>
+    public IReadOnlyList<object> FamiliesPayload()
+    {
+        var folded = Families.Where(f => f.ZeroSeverity).ToList();
+        var listed = Families.Where(f => !f.ZeroSeverity).Select(f => f.ToPayload()).ToList();
+        if (folded.Count == 0)
+            return listed;
+
+        listed.Add(new
+        {
+            family = StableNegligibleFamily,
+            status = ComparisonBanding.StatusStable,
+            count = folded.Count,
+            keys = folded.SelectMany(f => f.Members).ToList(),
+            note = $"{folded.Count} families folded ({FoldedFactRows} fact rows): count is families, facts_folded is fact rows, and a family can hold several keys. Stable families whose every key has severity 0 in every window it appears in (a key absent from one window counts as 0). summary.families_stable counts them. Their fact rows are not in facts (they carry nothing to act on): read one window's rows for a key with get_analysis_facts.",
+            coverage_caveat = CoverageCaveat
+        });
+        return listed;
+    }
+
+    /// <summary>
+    /// The rows the tools page into <c>facts</c> (#11475). <see cref="Rows"/> stays whole, because the summary counts every row. The page
+    /// leaves out the keys of the folded <c>stable_negligible</c> family, which <see cref="FamiliesPayload"/> already names and which carry
+    /// severity 0 and a large relative move between two near-zero values, so they used to fill the budget ahead of the graded rows. Worse and
+    /// better rows keep their order. The stable rows rank by graded severity (the larger of the two sides), then the rows a listed
+    /// stable family names as its worst key, then the rest, with a key present in one window only at severity 0 last (#11221). A reply that
+    /// compared nothing (<see cref="NotCompared"/>) has no verdict to order by and no folded family, so it stays in key order.
+    /// </summary>
+    public IReadOnlyList<ComparisonRow> FactPageRows
+    {
+        get
+        {
+            if (NotCompared)
+                return Rows;
+
+            var folded = Families.Where(f => f.ZeroSeverity).SelectMany(f => f.Members).ToHashSet(StringComparer.Ordinal);
+            var worstKeys = Families.Where(f => !f.ZeroSeverity && f.Status == ComparisonBanding.StatusStable)
+                .Select(f => f.WorstKey).ToHashSet(StringComparer.Ordinal);
+            var kept = Rows.Where(r => !folded.Contains(r.Key)).ToList();
+            var head = kept.Where(r => r.Status != ComparisonBanding.StatusStable);
+            var tail = kept.Where(r => r.Status == ComparisonBanding.StatusStable)
+                .OrderByDescending(ComparisonBanding.GradedSeverityOf)
+                .ThenBy(r => ComparisonBanding.GradedSeverityOf(r) > 0 ? 0 : worstKeys.Contains(r.Key) ? 0 : ComparisonBanding.IsNegligiblePresenceRow(r) ? 2 : 1)
+                .ThenByDescending(r => r.RelativeMove ?? 0)
+                .ThenBy(r => r.Key, StringComparer.Ordinal);
+            return head.Concat(tail).ToList();
+        }
+    }
+
+    /// <summary>How many rows <see cref="FactPageRows"/> leaves out because their key is in the folded <c>stable_negligible</c> entry.</summary>
+    public int FoldedFactRows => Rows.Count - FactPageRows.Count;
+
+    /// <summary>
+    /// <see cref="LeftOffNote"/> for a cut answer that kept <paramref name="returned"/> rows of <see cref="FactPageRows"/> (#11221, #11475).
+    /// It counts what the cut took: how many left-off rows have a graded severity above 0 (0 when every graded row fits) and how many have
+    /// severity 0, so a reader knows whether anything of weight was dropped.
+    /// </summary>
+    public string FactPageLeftOffNote(int returned)
+    {
+        if (NotCompared)
+            return LeftOffNote;
+
+        var leftOff = FactPageRows.Skip(returned).ToList();
+        if (leftOff.Count == 0)
+            return LeftOffNote;
+
+        var graded = leftOff.Count(r => ComparisonBanding.GradedSeverityOf(r) > 0);
+        return $"{LeftOffNote}. Of the {leftOff.Count} rows left off, {graded} have a severity above 0 on at least one side and {leftOff.Count - graded} have severity 0";
+    }
 
     /// <summary>True when the union of both windows' keys (churn included) was empty — nothing to compare.
     /// Churn that a not-compared reply withheld (#7458) still counts: those facts were collected.</summary>

@@ -639,7 +639,7 @@ WHERE tqp.query_plan IS NOT NULL;";
     {
         var claimed = new List<OversizedPlanBacklog.PendingPlan>(MaxPlansPerServerPerTick);
 
-        await using var connection = await postgres.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
+        await using var connection = await postgres.OpenConnectionAsync(StoreSessionNames.OversizedPlanIntake, cancellationToken).ConfigureAwait(false);
 
         await TrimAsync(connection, serverId, DateTime.UtcNow, tally, logger, cancellationToken).ConfigureAwait(false);
 
@@ -649,6 +649,9 @@ WHERE tqp.query_plan IS NOT NULL;";
         {
             await connection.CloseAsync().ConfigureAwait(false);
             await connection.OpenAsync(cancellationToken).ConfigureAwait(false);
+
+            /* #11529: the reopen starts from the pool's name, so the session is named again. */
+            await StoreSessionNames.NameAsync(connection, StoreSessionNames.OversizedPlanIntake, cancellationToken).ConfigureAwait(false);
         }
 
         await using var command = new NpgsqlCommand(
@@ -682,8 +685,10 @@ WHERE tqp.query_plan IS NOT NULL;";
     /// <summary>
     /// #8567: holds one server's waiting rows to what the claim can serve, before the claim reads them. Four
     /// statements, each its own transaction: remove the rows an older build dropped and held more than <see cref="DroppedRowHold"/>
-    /// ago, remove the drop counts older than that (#8691), drop every never-tried row last sighted before the newest sighting of
-    /// its query, then drop the least recently sighted never-tried rows past <see cref="PendingRowsPerServerCap"/>. A drop deletes
+    /// ago, remove the drop counts older than that (#8691), drop every never-tried row last sighted more than
+    /// <see cref="OversizedPlanBacklog.SightingRefreshWidthMinutes"/> before the newest sighting of its query (a stored
+    /// <c>last_seen_at</c> trails a plan's latest sighting by up to that width, so a smaller gap is not a supersede), then drop the
+    /// least recently sighted never-tried rows past <see cref="PendingRowsPerServerCap"/>. A drop deletes
     /// the row and adds it to the hour's count in the same statement (#8691), so the read counts the day's drops without the
     /// rows, and a later sighting of the plan inserts it again.
     ///
@@ -723,6 +728,25 @@ WHERE tqp.query_plan IS NOT NULL;";
             {
                 purgeCounts.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = now - DroppedRowHold });
                 await purgeCounts.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+            }
+
+            /* #8789: the new rows the collectors' sightings left out since the last pass, which the trim would have dropped and
+               counted here. Taken once per pass, so a plan left out on every collection cycle between two passes counts once, as
+               it did when the trim deleted it. They are over-cap drops. */
+            int leftOut;
+            await using (var take = new NpgsqlCommand(OversizedPlanBacklog.TakeLeftOutSql, connection)
+            {
+                CommandTimeout = OversizedPlanBacklog.CommandTimeoutSeconds,
+            })
+            {
+                take.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Integer, Value = serverId });
+                take.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = now });
+                leftOut = Convert.ToInt32(await take.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false), CultureInfo.InvariantCulture);
+            }
+
+            if (tally is not null)
+            {
+                tally.RowsOverCap += leftOut;
             }
 
             int superseded;
@@ -767,11 +791,11 @@ WHERE tqp.query_plan IS NOT NULL;";
                 tally.RowsOverCap += overCap;
             }
 
-            if (superseded > 0 || overCap > 0)
+            if (superseded > 0 || overCap > 0 || leftOut > 0)
             {
                 logger?.LogInformation(
                     "Oversized-plan backlog: dropped {Superseded} pending row(s) on server {ServerId} unfetched for a newer sighting of the same query and {OverCap} past the {Cap}-row pending cap (#8567)",
-                    superseded, serverId, overCap, PendingRowsPerServerCap);
+                    superseded, serverId, overCap + leftOut, PendingRowsPerServerCap);
             }
         }
         catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
@@ -961,7 +985,7 @@ WHERE tqp.query_plan IS NOT NULL;";
 
         try
         {
-            await using var connection = await postgres.OpenConnectionAsync(CancellationToken.None).ConfigureAwait(false);
+            await using var connection = await postgres.OpenConnectionAsync(StoreSessionNames.OversizedPlanIntake, CancellationToken.None).ConfigureAwait(false);
             await using var command = new NpgsqlCommand(sql, connection)
             {
                 CommandTimeout = OversizedPlanBacklog.CommandTimeoutSeconds,

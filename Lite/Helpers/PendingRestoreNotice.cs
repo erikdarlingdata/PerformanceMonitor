@@ -31,7 +31,13 @@ internal static class PendingRestoreNotice
     internal static void SaveFailed(Window? owner = null)
     {
         const string message = "The mute rule change couldn't be saved, so it wasn't applied. The log has the reason.";
-        if (owner != null) MessageBox.Show(owner, message, "Mute rule not saved", MessageBoxButton.OK, MessageBoxImage.Warning);
-        else MessageBox.Show(message, "Mute rule not saved", MessageBoxButton.OK, MessageBoxImage.Warning);
+        Show(owner, message, "Mute rule not saved");
     }
+
+    /// <summary>Where the notice goes. A test swaps it, since a MessageBox blocks the thread that opens it.</summary>
+    internal static Action<Window?, string, string> Show { get; set; } = (owner, message, title) =>
+    {
+        if (owner != null) MessageBox.Show(owner, message, title, MessageBoxButton.OK, MessageBoxImage.Warning);
+        else MessageBox.Show(message, title, MessageBoxButton.OK, MessageBoxImage.Warning);
+    };
 }

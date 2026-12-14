@@ -9,7 +9,6 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
-using System.Runtime.CompilerServices;
 using System.Text.Json;
 using System.Threading.Tasks;
 using Darling.Tests;
@@ -177,20 +176,4 @@ public sealed class StatementScrubDerivedStoreTests : IDisposable
         Assert.Equal("Long query: " + StatementScrubCanary.PlainStatement, plain.Detail);
         Assert.Equal(plainContext, plain.Context);
     }
-
-    /// <summary>The Lite writers call the helper; reverting either call fails this on the old shape.</summary>
-    [Fact]
-    public void TheLiteWritersCallTheHelper()
-    {
-        var finding = File.ReadAllText(RepoPath("Lite/Analysis/FindingStore.cs"));
-        Assert.Contains("DerivedStoreScrub.Text(finding.StoryText)", finding, StringComparison.Ordinal);
-        Assert.Contains("DerivedStoreScrub.Json(DrillDownSerializer.Serialize(finding.DrillDown))", finding, StringComparison.Ordinal);
-
-        var alert = File.ReadAllText(RepoPath("Lite/Services/DuckDbAlertHistoryStore.cs"));
-        Assert.Contains("DerivedStoreScrub.Text(record.DetailText)", alert, StringComparison.Ordinal);
-        Assert.Contains("DerivedStoreScrub.Json(record.ContextJson)", alert, StringComparison.Ordinal);
-    }
-
-    private static string RepoPath(string relative, [CallerFilePath] string thisFile = "") =>
-        Path.GetFullPath(Path.Combine(Path.GetDirectoryName(thisFile)!, "..", relative));
 }

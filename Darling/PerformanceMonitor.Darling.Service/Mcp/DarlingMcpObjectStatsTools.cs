@@ -56,6 +56,7 @@ public sealed class DarlingMcpObjectStatsTools
     /// </summary>
     private const int ObjectLockingTop = 75;
 
+    [DarlingToolAccess(ToolAccess.Read)]
     [McpServerTool(Name = "get_table_index_sizes"), Description("Gets the 100 largest tables with per-table size, growth (7d/30d/daily rate), and row counts from the latest daily snapshot. Indexes are rolled up per table. Use to find storage hot-spots and fast-growing tables for capacity planning. Growth is measured only over history the store actually holds: each baseline is the snapshot nearest 7 or 30 days ago within a day, named in the history block (baseline_7d_snapshot / baseline_30d_snapshot, null when none lies that near) with the days of snapshots held and whether each is reachable; growth_7d_mb / growth_30d_mb / growth_pct_30d are null (with the reason in growth_note) when no snapshot lies within a day of the mark or its span to the latest snapshot is not 6 to 8 or 29 to 31 days, never re-labelled from another, and growth_over_available_history_* always spans exactly growth_window_days. A table absent from a baseline snapshot (created since) reports null growth for that window, not 0. tables_returned and truncated bound the page: truncated is true when more tables follow it, and next_offset is then the offset that reads on. The page is also held to the 32,768-byte response budget, whole tables only: budget_truncated = true says tables were left off the end for the budget, and budget_note says how many of how many fit.")]
     public static Task<string> GetTableIndexSizes(
         NpgsqlDataSource postgres,
@@ -186,14 +187,14 @@ public sealed class DarlingMcpObjectStatsTools
                 database_name = databases.Describe(),
                 history = new
                 {
-                    earliest_snapshot = span.EarliestSnapshotTime.ToString("o"),
-                    latest_snapshot = span.LatestSnapshotTime.ToString("o"),
+                    earliest_snapshot = McpHelpers.FormatUtcInstant(span.EarliestSnapshotTime),
+                    latest_snapshot = McpHelpers.FormatUtcInstant(span.LatestSnapshotTime),
                     history_days_available = span.DaysOfData,
                     /* The snapshot each nominal-window baseline was read from (the snapshot nearest its cutoff within a day either
                        side), null when none lies within a day of it. Two figures that agree were measured from two snapshots or from one, and
                        a reader can see which, and how far apart the two baselines sit. */
-                    baseline_7d_snapshot = span.Snapshot7dTime?.ToString("o"),
-                    baseline_30d_snapshot = span.Snapshot30dTime?.ToString("o"),
+                    baseline_7d_snapshot = McpHelpers.FormatUtcInstant(span.Snapshot7dTime),
+                    baseline_30d_snapshot = McpHelpers.FormatUtcInstant(span.Snapshot30dTime),
                     covers_7d = covers7d,
                     covers_30d = covers30d,
                     note = HistoryNote(span),
@@ -287,6 +288,7 @@ public sealed class DarlingMcpObjectStatsTools
         return notes.Count == 0 ? null : string.Join("; ", notes) + ".";
     }
 
+    [DarlingToolAccess(ToolAccess.Read)]
     [McpServerTool(Name = "get_index_usage"), Description("Per-index usage (seeks, scans, lookups, updates) from the latest daily snapshot, classed Unused, Write-only, or Active. Unused/write-only sort first as drop candidates: on a server with many, results can be one database's unused indexes, hiding Active ones elsewhere. Counters reset at the last restart or index rebuild, so Write-only means no reads since then. last_user_access is UTC (de-skewed): compare directly with get_collection_log and list_servers. <<GUIDE>> Gets per-index usage (seeks, scans, lookups, updates) from the latest daily snapshot, classifying each index as Unused, Write-only, or Active. Unused and write-only indexes are listed FIRST because they are drop candidates - which means that on a server with many unused indexes the row limit can be filled entirely by one database's unused indexes, hiding every Active index elsewhere. Pass database_name to ask about one database, which is almost always what you want; the response carries matching_index_count and truncated so a short answer is never mistaken for an absent one. Counters are cumulative since they were last cleared, which is not always the instance restart (see the caveat below). last_user_access is UTC - the underlying sys.dm_db_index_usage_stats columns are in the monitored server's local clock and this read de-skews them - so it compares directly against get_collection_log and list_servers. Classification: Unused is zero seeks, scans and lookups AND zero updates; Write-only is zero of the first three but at least one update; everything else is Active. That is the rule for a nonclustered index; a heap or a clustered index (the table itself, never a drop candidate) with no reads is Table not read, with reads it is Active. sys.dm_db_index_usage_stats clears on an instance restart, a database restore, a detach and attach, the database going offline, and (for that index) a rebuild, so a heavily-used index that was just rebuilt can read as Unused until it accrues new activity - check the index's maintenance history before treating an Unused row as a drop candidate. Empty results are two different things here. If database_name is given and matches no rows there, but the server has index data in other databases, status is empty, not unavailable, with a note to check the name against get_database_sizes. If nothing matches anywhere on the server, whether or not database_name was given, the result is not_collected (if the engine's collection state says so) or unavailable instead - this tool never reports a truly empty server as empty. The note field says whether the answer is complete or truncated. Truncated means more indexes matched than the cap returned; every Active index that did not fit is among the omitted rows, since Active is never returned ahead of an Unused or write-only one, and if unused/write-only indexes alone outnumber the cap, none of them appear either - a truncated, all-Unused answer says nothing about how many Active indexes exist.")]
     public static Task<string> GetIndexUsage(
         NpgsqlDataSource postgres,
@@ -415,6 +417,15 @@ public sealed class DarlingMcpObjectStatsTools
     private static async Task<string?> HealthyEmptyAsync(
         NpgsqlDataSource postgres, int serverId, string serverName, string what, string? databaseName, CancellationToken cancellationToken)
     {
+        /* #10202: a newest run that recorded a named skip (the Azure grant the collector's databases lack) is a stronger answer than a
+           clean run, and it is asked first: that run is not clean, so HealthyEmptyMessageAsync would say null and the read would fall to
+           `unavailable` with no grant named. */
+        var precondition = await DarlingRuntimePrecondition.StatusAsync(postgres, serverId, serverName, "index_object_stats", cancellationToken);
+        if (precondition is not null)
+        {
+            return McpHelpers.WithDatabase(precondition, databaseName);
+        }
+
         var message = await DarlingRuntimePrecondition.HealthyEmptyMessageAsync(
             postgres, serverId, serverName, "index_object_stats", what, cancellationToken);
         return message is null ? null : McpHelpers.StatusForDatabase("empty", message, databaseName);
@@ -486,6 +497,7 @@ public sealed class DarlingMcpObjectStatsTools
     }
 
     [ReadsLatestSnapshot(LatestSnapshotShape.Stamped)]
+    [DarlingToolAccess(ToolAccess.Read)]
     [McpServerTool(Name = "get_object_locking"), Description("Gets per-index locking and latch contention (row/page lock waits in ms, lock escalations, page-latch and page-IO-latch waits) from the latest daily snapshot, top contended objects first. Use to find tables/indexes driving blocking and contention. Counters are cumulative since the last instance restart. LATEST IS A TIME: this reads the newest index/object snapshot for the server, not a window, and captured_at is the instant it was collected - these are the databases and indexes that existed AT that stamp, and because object stats are collected DAILY the stamp can be most of a day old on a healthy server and older still on one whose collector has stalled. It has no time window, so it cannot show locking during a past incident: use get_blocking_trend or get_blocking_stats for that.")]
     public static async Task<string> GetObjectLocking(
         NpgsqlDataSource postgres,
@@ -574,6 +586,11 @@ public sealed class DarlingMcpObjectStatsTools
                             : new { optimized_locking_note = optimizedLockingNote, separately_monitored_note = separatelyMonitoredNote });
                 }
 
+                /* #10202: the newest run recorded a named skip (a grant the collector's databases lack): that is the answer, not a clean run. */
+                var contentionPrecondition = await DarlingRuntimePrecondition.StatusAsync(
+                    postgres, resolved.ServerId, resolved.DisplayName, "index_object_stats", cancellationToken);
+                if (contentionPrecondition is not null) return contentionPrecondition;
+
                 /* #6453: no snapshot stored, but the index_object_stats collector's newest run completed clean: it looked and
                    the server had nothing to report, which collection health calls HEALTHY. */
                 var healthyEmpty = await DarlingRuntimePrecondition.HealthyEmptyMessageAsync(
@@ -628,7 +645,7 @@ public sealed class DarlingMcpObjectStatsTools
                    #3879 lane rostered the read as unstamped debt instead, and the ruling was to stamp it so
                    the shrink-only roster shrinks. A daily-collected read most needs this: without it an
                    agent reads a 23-hour-old contention picture as "now". */
-                captured_at = rows[0].CollectionTime.ToString("o"),
+                captured_at = McpHelpers.FormatUtcInstant(rows[0].CollectionTime),
                 objects_returned = rows.Count,
                 truncated,
                 /* #4198: no separate match-count query (unlike get_index_usage) -- BoundPage's over-fetch
@@ -681,7 +698,7 @@ public sealed class DarlingMcpObjectStatsTools
             return JsonSerializer.Serialize(new
             {
                 server = resolved.DisplayName,
-                captured_at = row.CollectionTime.ToString("o"),
+                captured_at = McpHelpers.FormatUtcInstant(row.CollectionTime),
                 detail = new
                 {
                     database_name = row.DatabaseName,
@@ -702,6 +719,7 @@ public sealed class DarlingMcpObjectStatsTools
     }
 
     [ReadsLatestSnapshot(LatestSnapshotShape.Stamped)]
+    [DarlingToolAccess(ToolAccess.Read)]
     [McpServerTool(Name = "get_database_sizes"), Description("Gets database file sizes, space usage, and volume free space. Shows each database file with total size, used space, auto-growth settings, and the underlying volume's capacity. Use for capacity planning and identifying space pressure. LATEST IS A TIME: this reads the newest size snapshot, not a window, and captured_at is the instant it was collected - a volume's free space here is what it was AT that stamp, and a file that grew since is not reflected until the next collection.")]
     public static Task<string> GetDatabaseSizes(
         NpgsqlDataSource postgres,
@@ -747,6 +765,10 @@ public sealed class DarlingMcpObjectStatsTools
                 return McpHelpers.WithDatabase(
                            await DarlingEngineCapability.NotCollectedStatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "database_size_stats", cancellationToken),
                            databases.Describe())
+                    /* #10204: the collector's newest run recorded a named skip: that is the answer. Lite's twin. */
+                    ?? McpHelpers.WithDatabase(
+                        await DarlingRuntimePrecondition.StatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "database_size_stats", cancellationToken),
+                        databases.Describe())
                     ?? McpHelpers.StatusForDatabase("unavailable", "No database size data available. The size collector may not have run yet.", databases.Describe());
             }
 
@@ -816,7 +838,7 @@ public sealed class DarlingMcpObjectStatsTools
                 database_name = databaseEcho,
                 /* #3653: captured_at, the #3637 census's one spelling for a latest read's stamp - see
                    DarlingMcpDataTools.GetServerProperties for why it is a cut-over and not an alias. */
-                captured_at = rows[0].CollectionTime.ToString("o"),
+                captured_at = McpHelpers.FormatUtcInstant(rows[0].CollectionTime),
                 file_count = rows.Count,
                 note,
                 databases
@@ -829,7 +851,7 @@ public sealed class DarlingMcpObjectStatsTools
             database_name = databaseEcho,
             /* #3653: captured_at, the #3637 census's one spelling for a latest read's stamp - see
                DarlingMcpDataTools.GetServerProperties for why it is a cut-over and not an alias. */
-            captured_at = rows[0].CollectionTime.ToString("o"),
+            captured_at = McpHelpers.FormatUtcInstant(rows[0].CollectionTime),
             file_count = rows.Count,
             databases
         }, McpHelpers.JsonOptions);

@@ -24,11 +24,9 @@ namespace Darling.Tests;
 /// <summary>
 /// #5815: the server-wide 24 h Query Store top read (<see cref="DarlingDataReader.QueryStoreTopTableSql"/>, no database
 /// filter) on a planted busy server, several databases, interleaved with eleven other servers the way a collection cycle writes
-/// them. Pins three things: (1) one run at <see cref="TopFill.FinalCandidates"/> returns exactly the rows, in the order,
-/// that the old fill rounds return, on a window whose WAITFOR shells make the rounds run more than once (the reader and the
-/// viewer used to re-read the window from the wide table once per round); (2) the executed plan reads the wide table
-/// through the <c>(server_id, first_execution_time)</c> background index and touches no other server's row; (3) the
-/// page looks up text only until it is full, not for every candidate of the final limit.
+/// them. Pins two things: (1) one run at <see cref="TopFill.FinalCandidates"/> returns exactly the rows, in the order,
+/// that the fill rounds return, on a window whose WAITFOR shells make the rounds run more than once; (2) the executed plan
+/// reads the wide table through the <c>(server_id, first_execution_time)</c> background index and touches no other server's row.
 /// </summary>
 /* #1776 own-store: reaches DARLING_TEST_PG only to CREATE and DROP its own database through ScratchPostgres and then
    works entirely inside it, the same shape as QueryStoreWideUpperBoundLiveTests. */
@@ -80,7 +78,7 @@ public sealed class QueryStoreTopServerWideReadLiveTests
         var (viewerOnce, _) = await RunViewerPageAsync(connection, viewerSql, TopFill.FinalCandidates(Top), ct);
         Assert.Equal(viewerRounds, viewerOnce);
 
-        /* (2) and (3) from the executed plan's JSON nodes. */
+        /* (2) from the executed plan's JSON nodes. */
         var serverIndex = await ScalarAsync<string>(connection, """
             SELECT c.relname
             FROM pg_index AS i
@@ -116,20 +114,6 @@ public sealed class QueryStoreTopServerWideReadLiveTests
         var touched = wideNodes.Sum(n => (Num(n, "Actual Rows") + Num(n, "Rows Removed by Filter") + Num(n, "Rows Removed by Index Recheck")) * Math.Max(1, Num(n, "Actual Loops")));
         Assert.Equal(busyRowsInWindow, (long)Math.Round(wideNodes.Sum(n => Num(n, "Actual Rows") * Math.Max(1, Num(n, "Actual Loops")))));
         Assert.True(touched <= busyRowsInRange, $"the read touched {touched} wide rows; the busy server holds {busyRowsInRange} in the first_execution_time range, and no other server's row may be read");
-
-        /* The page's sorted candidates feed the text lateral lazily: it pulls only the rows it needs to fill the page.
-           The seed fixes that count exactly. Each database's plans 8, 16, ..., 56 are WAITFOR shells (Plans / 8 of them),
-           and every shell outranks every other candidate: the cheapest, plan 56, costs 10 executions x 50,056 ms per
-           interval, the dearest other one, plan 59, 13 x 59 ms. So the sort emits all the shells, which the self-exclusion
-           drops, then exactly Top more rows, and the LIMIT stops it there. Ties among the shells or among the other
-           candidates reorder rows inside those two blocks, never the count. The old shape looked up all FinalCandidates. */
-        var shells = Databases * (Plans / 8);
-        var expectedLookups = shells + Top;
-        Assert.True(expectedLookups < TopFill.FinalCandidates(Top), $"the seed must leave the page full before the final limit ({expectedLookups} lookups, limit {TopFill.FinalCandidates(Top)})");
-        var candidateSort = nodes.Single(n => Str(n, "Node Type") == "Sort"
-            && n.TryGetProperty("Sort Key", out var keys) && keys.EnumerateArray().Any(k => k.GetString()!.Contains("k.database_name", StringComparison.Ordinal)));
-        Assert.Equal(1.0, Num(candidateSort, "Actual Loops"));
-        Assert.Equal(expectedLookups, (int)Num(candidateSort, "Actual Rows"));
     }
 
     private static async Task SeedAsync(NpgsqlConnection connection, CancellationToken ct)

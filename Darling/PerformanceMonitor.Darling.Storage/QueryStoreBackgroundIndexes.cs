@@ -38,7 +38,10 @@ namespace PerformanceMonitor.Darling.Storage;
 ///
 /// <para><b>An interrupted build leaves an INVALID index behind</b> (a <c>CREATE INDEX CONCURRENTLY</c> that is
 /// cancelled or fails mid-build). <c>IF NOT EXISTS</c> would silently keep it, so <see cref="EnsureAsync"/> reads
-/// validity first and drops an INVALID leftover before building.</para>
+/// validity first and drops an INVALID leftover before building. #11061: a build that fails (not one cut short by the
+/// service stopping) also drops its own leftover at once, under a short deadline, because an INVALID index is kept up by
+/// every insert and read by none. On a stop the drop is left to the next start, since <c>DROP INDEX CONCURRENTLY</c> waits
+/// on other transactions and would hold the stop up.</para>
 ///
 /// <para><b>Plain tables only.</b> Every index here is built <c>CREATE INDEX CONCURRENTLY</c>
 /// (<see cref="IndexSpec.PlainCreateSql"/>), which blocks no writes. TimescaleDB refuses <c>CONCURRENTLY</c> on a
@@ -75,6 +78,9 @@ public static class QueryStoreBackgroundIndexes
     /// <summary>Name of the partial btree over the wide table's non-Regular rows (#5506).</summary>
     public const string WideNonRegularFirstExecIndexName = "collect.ix_query_store_interval_wide_nonregular_first_exec";
 
+    /// <summary>Name of the partial btree over the wide table's rows with no interval start (#9276).</summary>
+    public const string WideNullStartFirstExecIndexName = "collect.ix_query_store_interval_wide_nullstart_first_exec";
+
     /// <summary>Name of the btree that lets the one-query history read seek its query on the wide table (#5807).</summary>
     public const string WideDatabaseQueryFirstExecIndexName = "collect.ix_query_store_interval_wide_db_query_first_exec";
 
@@ -83,6 +89,13 @@ public static class QueryStoreBackgroundIndexes
 
     /// <summary>Name of the btree that lets the statement-text due check seek its server's newest row (#6043).</summary>
     public const string StatementTextServerLastSeenIndexName = "collect.ix_pg_statement_text_server_last_seen";
+
+    /// <summary>Name of the covering btree over the closed-day rollup's ranking columns (#11061).</summary>
+    public const string GridDailyRankingIndexName = "collect.ix_query_store_grid_daily_ranking";
+
+    /// <summary>What follows <c>ON collect.query_store_grid_daily</c> in <see cref="GridDailyRanking"/>: the day range, and the keys statement's reads.</summary>
+    private const string GridDailyRankingDefinition =
+        "(server_id, day_utc) INCLUDE (" + QueryStoreClosedDayRollup.GridKeyColumns + ", avg_duration_us_wsum)";
 
     /// <summary>What the ensure does about one index.</summary>
     public enum IndexAction
@@ -112,6 +125,11 @@ public static class QueryStoreBackgroundIndexes
     /// <c>USING brin (collection_time) WITH (autosummarize = off)</c>). The partitioned path (#5571) builds the parent
     /// <c>ON ONLY</c> and each leaf's child from it. Empty for a spec that is never aimed at a partitioned table.
     /// </param>
+    /// <param name="Swap">
+    /// Null for an index that is built under its own name. A spec that widens an index which already exists under the name
+    /// (#11356) carries the plan of the swap instead: <see cref="PlainCreateSql"/> and <see cref="PlainDropSql"/> then name the
+    /// temporary index, and <see cref="EnsureSwappedAsync"/> runs the build, the drop of the old index and the rename.
+    /// </param>
     public sealed record IndexSpec(
         string IndexName,
         string TableName,
@@ -119,7 +137,24 @@ public static class QueryStoreBackgroundIndexes
         string PlainDropSql,
         int MinimumServerVersionNum = 0,
         string BelowMinimumReason = "",
-        string IndexDefinition = "");
+        string IndexDefinition = "",
+        IndexSwap? Swap = null);
+
+    /// <summary>
+    /// How an index that exists under <see cref="IndexSpec.IndexName"/> is replaced by a wider one with the same key (#11356).
+    /// The name is the same before and after, so a swap is finished by the index's definition and never by its name: the index under
+    /// the name is the finished one when it is valid, unique, <c>NULLS NOT DISTINCT</c> and its <c>INCLUDE</c> list is
+    /// <paramref name="IncludeColumns"/>, in order.
+    /// </summary>
+    /// <param name="TemporaryIndexName">The schema-qualified name the wider index is built under while the old one is still in use.</param>
+    /// <param name="DropOldSql">Drops the old index; <c>CONCURRENTLY</c> and <c>IF EXISTS</c>, so a step that already ran is a no-op.</param>
+    /// <param name="RenameSql">Renames the temporary index to the final name.</param>
+    /// <param name="IncludeColumns">The <c>INCLUDE</c> columns of the finished index, in the order the definition lists them.</param>
+    public sealed record IndexSwap(
+        string TemporaryIndexName,
+        string DropOldSql,
+        string RenameSql,
+        IReadOnlyList<string> IncludeColumns);
 
     /// <summary>
     /// A btree on <c>collect.query_store_interval_wide (server_id, first_execution_time)</c> (#4952), built
@@ -173,6 +208,41 @@ public static class QueryStoreBackgroundIndexes
         + "ON collect.query_store_interval_wide (server_id, first_execution_time) WHERE " + QueryStoreRegressionBaseline.NonRegularPredicate + ";",
         "DROP INDEX CONCURRENTLY IF EXISTS collect.ix_query_store_interval_wide_nonregular_first_exec;",
         IndexDefinition: "(server_id, first_execution_time) WHERE " + QueryStoreRegressionBaseline.NonRegularPredicate);
+
+    /// <summary>
+    /// A PARTIAL btree on <c>collect.query_store_interval_wide (server_id, first_execution_time) WHERE interval_start_time_utc IS
+    /// NULL</c> (#9276), built per partition by the partitioned path, the twin of <see cref="WideNonRegularFirstExec"/>.
+    ///
+    /// <para><b>Why.</b> The Query Store top read (<c>DarlingDataReader.QueryStoreTopTableSplitSql</c>) places a window by the
+    /// interval's start, and bounds <c>first_execution_time</c> below so the <c>(server_id, first_execution_time)</c> btree
+    /// narrows the range before the heap. A row WITH an interval start has a first execution no earlier than that start (an hour
+    /// of slack), so its floor is one hour under the window. A row WITHOUT one (the legacy shape, or a catalog join miss) is
+    /// placed by <c>collection_time</c> and needs the 26 hour floor (<see cref="QueryStoreIntervalWide.PurgeEdgeMarginSql"/>),
+    /// and one floor for both arms was that 26 hours: about half the heap pages a first call read were rows the window then
+    /// dropped (3286 cold blocks at 24 h where an hour's floor reads 1611). With this index the NULL-start arm is one range over
+    /// the few rows that have no start, so the other arm can take the short floor.</para>
+    ///
+    /// <para><b>HOT.</b> PostgreSQL decides heap-only updates by whether an indexed column's VALUE changes (a column named in the
+    /// index predicate counts as indexed; an equal value, and NULL to NULL, counts as unchanged), not by whether the upsert's SET
+    /// list names the column. The upsert writes <c>interval_start_time_utc = EXCLUDED.interval_start_time_utc</c>, but an
+    /// interval's start does not change between fetches of the same interval: it changes only when a NULL left by a catalog join
+    /// miss is filled, which is rare. So every ordinary update stays HOT; the rare fill is one non-HOT update. The write is
+    /// unconditional, so a later fetch that carries a NULL start would also clear a start that was filled: that update is non-HOT too,
+    /// and the row moves back to the other arm, so reads stay correct. The one place the
+    /// HOT census in <c>QueryStoreIntervalWideBrinIndexLiveTests</c> exempts a predicate-only column is this pair.
+    /// <c>QueryStoreTopSplitLiveTests.TheUpsertsSetList_StaysHot_WhenTheIntervalStartIsUnchanged_AndNotWhenANullStartIsFilled</c>
+    /// proves an unchanged start is HOT and a filled NULL start is not; <c>QueryStoreBackgroundIndexesLiveTests</c> proves the
+    /// whole set list stays HOT with the start unchanged.</para>
+    ///
+    /// <para><b>Until it is built</b> the read keeps its single 26 hour floor and the statement it had before.</para>
+    /// </summary>
+    public static readonly IndexSpec WideNullStartFirstExec = new(
+        WideNullStartFirstExecIndexName,
+        "collect.query_store_interval_wide",
+        "CREATE INDEX CONCURRENTLY IF NOT EXISTS ix_query_store_interval_wide_nullstart_first_exec "
+        + "ON collect.query_store_interval_wide (server_id, first_execution_time) WHERE interval_start_time_utc IS NULL;",
+        "DROP INDEX CONCURRENTLY IF EXISTS collect.ix_query_store_interval_wide_nullstart_first_exec;",
+        IndexDefinition: "(server_id, first_execution_time) WHERE interval_start_time_utc IS NULL");
 
     /// <summary>
     /// A btree on <c>collect.query_store_interval_latest (server_id, first_execution_time)</c> (#5507), built
@@ -291,6 +361,90 @@ public static class QueryStoreBackgroundIndexes
         "DROP INDEX CONCURRENTLY IF EXISTS collect.ix_pg_statement_text_server_last_seen;",
         IndexDefinition: "(server_id, last_seen)");
 
+    /// <summary>
+    /// A covering btree on <c>collect.query_store_grid_daily (server_id, day_utc)</c> that carries what the grid's ranking statement reads
+    /// (#11061), built <c>CONCURRENTLY</c> (the table is a plain heap).
+    ///
+    /// <para><b>Why.</b> The Query Store grid's keys statement (<c>QueryStoreTopRollupKeysSql</c>) ranks every group of the window by
+    /// <c>SUM(avg_duration_us_wsum)</c>. For the closed days it reads, from each daily row, the six group columns and that one sum, and nothing
+    /// else, but the rows are wide (33 more double precision columns and the plan-state columns), so a bitmap heap scan loaded a wide page for about each
+    /// 57 rows: on #11061's lab store 7,395 heap blocks for 420,000 rows. This index holds those seven columns for the same rows, so the planner takes an
+    /// Index Only Scan over a quarter of the width. The ranking is fixed (<c>RankByDuration</c>, not chosen per sort), so one sum is the whole
+    /// INCLUDE list. The by-keys statement reads the wide rows of its kept keys through <c>idx_query_store_grid_daily_query</c> and does not use this
+    /// index. The unique index has the six group columns too but no sum, so it cannot serve the read alone.</para>
+    ///
+    /// <para><b>HOT is not in play.</b> The tick writes the table by deleting a (server, day) and inserting it again
+    /// (<see cref="QueryStoreClosedDayRollup"/>), never by updating a row, so a column in the INCLUDE list costs no heap-only update.</para>
+    ///
+    /// <para><b>Until it is built</b> the statement is unchanged and reads the heap, as before: it names no index.</para>
+    /// </summary>
+    public static readonly IndexSpec GridDailyRanking = new(
+        GridDailyRankingIndexName,
+        "collect.query_store_grid_daily",
+        "CREATE INDEX CONCURRENTLY IF NOT EXISTS ix_query_store_grid_daily_ranking "
+        + "ON collect.query_store_grid_daily " + GridDailyRankingDefinition + ";",
+        "DROP INDEX CONCURRENTLY IF EXISTS collect.ix_query_store_grid_daily_ranking;",
+        IndexDefinition: GridDailyRankingDefinition);
+
+    /// <summary>Name of the unique index of the hourly host rollup, which V287 creates narrow and the swap below widens (#11356).</summary>
+    public const string HostHourlyUniqueIndexName = "collect.ux_query_stats_host_hourly";
+
+    /// <summary>The name the wider index is built under while the narrow one is still in use (#11356).</summary>
+    public const string HostHourlyUniqueWideIndexName = "collect.ux_query_stats_host_hourly_wide";
+
+    /// <summary>
+    /// The columns that the three analysis statements reading <c>collect.query_stats_host_hourly</c> need and the key does not hold (#11356):
+    /// <c>PgFactCollector.QueryStatsHostHourlySql</c> and <c>QuerySpillsRankedHostHourlySql</c> select <c>total_spills</c>, <c>max_dop</c>,
+    /// <c>total_executions</c> and <c>total_cpu_us</c>, and <c>BadActorHostHourlySql</c> selects those four and also <c>total_elapsed_us</c> and
+    /// <c>total_reads</c>. All three filter on <c>raw_rows</c>. <c>database_name</c> and <c>query_hash</c> are selected too, but they are key columns,
+    /// and PostgreSQL refuses an <c>INCLUDE</c> column that the key already holds. The list is the union of the three statements' columns, so a
+    /// change to one of them that reads another column of the table needs the list changed with it, and every store then swaps the index again,
+    /// because <see cref="IsFinished"/> compares the list exactly.
+    /// </summary>
+    public static readonly IReadOnlyList<string> HostHourlyUniqueIncludeColumns =
+        ["total_spills", "max_dop", "total_executions", "total_cpu_us", "total_elapsed_us", "total_reads", "raw_rows"];
+
+    /// <summary>What follows <c>ON collect.query_stats_host_hourly</c> in <see cref="HostHourlyUnique"/>: V287's key, then the <c>INCLUDE</c> list, then the null rule.</summary>
+    private const string HostHourlyUniqueDefinition =
+        "(server_id, bucket, database_name, query_hash, host_object_name) "
+        + "INCLUDE (total_spills, max_dop, total_executions, total_cpu_us, total_elapsed_us, total_reads, raw_rows) NULLS NOT DISTINCT";
+
+    /// <summary>
+    /// The unique index of the hourly host rollup, widened in place so the query facts read of the rollup's middle hours is an Index Only
+    /// Scan (#11356), built <c>CONCURRENTLY</c> (the table is a plain heap) and swapped in under the same name.
+    ///
+    /// <para><b>Why.</b> <c>QueryStatsHostHourlySql</c>, <c>QuerySpillsRankedHostHourlySql</c> and <c>BadActorHostHourlySql</c> read value columns and
+    /// the key's <c>server_id</c> and <c>bucket</c> for a window of whole hours. The key was already in the index, but the value columns were not,
+    /// so each hour's rows were read from the heap through a bitmap scan. The same key with <c>INCLUDE</c> of
+    /// <see cref="HostHourlyUniqueIncludeColumns"/> serves all three from the index alone. The index grows and the builder writes a little
+    /// more WAL, which the PR for #11356 measures. The top queries read of the MCP service (#9164) selects every column of
+    /// <see cref="QueryStatsHostHourly.ValueColumns"/>, including the text keys and digests, so it stays on the heap and the list does not try to cover it.</para>
+    ///
+    /// <para><b>The swap.</b> V287 created the narrow index under this name and a rung never changes, so the wider one is built beside it under
+    /// <see cref="HostHourlyUniqueWideIndexName"/>, checked valid, and then the narrow one is dropped (<c>DROP INDEX CONCURRENTLY</c>) and the wide one
+    /// renamed. At every point one valid unique index on the key exists, so the builder's delete and insert of an hour never run unprotected.
+    /// <see cref="EnsureSwappedAsync"/> finishes or cleans up a swap that a stop left at any step.</para>
+    ///
+    /// <para><b>No arbiter.</b> The builder deletes an hour and inserts it again with no <c>ON CONFLICT</c>
+    /// (<see cref="QueryStatsHostHourly.BuildHourSql"/>), so no statement names the index as an arbiter. The only <c>ON CONFLICT</c> in the
+    /// file is on the build ledger, a different table.</para>
+    ///
+    /// <para><b>An older build</b> runs V287's <c>CREATE UNIQUE INDEX IF NOT EXISTS ux_query_stats_host_hourly</c> only when its ladder is below V287,
+    /// and where it does run, the statement finds the wide index under the name and keeps it. The key and the uniqueness are unchanged.</para>
+    /// </summary>
+    public static readonly IndexSpec HostHourlyUnique = new(
+        HostHourlyUniqueIndexName,
+        "collect.query_stats_host_hourly",
+        "CREATE UNIQUE INDEX CONCURRENTLY IF NOT EXISTS ux_query_stats_host_hourly_wide "
+        + "ON collect.query_stats_host_hourly " + HostHourlyUniqueDefinition + ";",
+        "DROP INDEX CONCURRENTLY IF EXISTS collect.ux_query_stats_host_hourly_wide;",
+        IndexDefinition: HostHourlyUniqueDefinition,
+        Swap: new IndexSwap(
+            HostHourlyUniqueWideIndexName,
+            "DROP INDEX CONCURRENTLY IF EXISTS collect.ux_query_stats_host_hourly;",
+            "ALTER INDEX collect.ux_query_stats_host_hourly_wide RENAME TO ux_query_stats_host_hourly;",
+            HostHourlyUniqueIncludeColumns));
+
     /// <summary>Every background index, in the order the one delayed task ensures them.</summary>
     public static readonly IReadOnlyList<IndexSpec> All = new[]
     {
@@ -298,9 +452,12 @@ public static class QueryStoreBackgroundIndexes
         WideServerFirstExec,
         LatestServerFirstExec,
         WideNonRegularFirstExec,
+        WideNullStartFirstExec,
         WideDatabaseQueryFirstExec,
         LatestDatabaseQueryFirstExec,
         StatementTextServerLastSeen,
+        GridDailyRanking,
+        HostHourlyUnique,
     };
 
     /* One read of everything the decision needs. The names are bound, never interpolated. */
@@ -313,6 +470,26 @@ SELECT
      FROM pg_index AS i
      WHERE i.indexrelid = to_regclass($2)) AS index_valid,
     (SELECT c.relkind::text FROM pg_class AS c WHERE c.oid = to_regclass($1)) AS table_kind;";
+
+    /// <summary>One boolean: <paramref name="indexName"/> exists and is valid. <c>to_regclass</c> answers NULL for a name that
+    /// resolves to nothing, so a store without the index answers false and raises nothing. A day-partitioned parent index is valid
+    /// once every leaf has attached its child.</summary>
+    internal const string BuiltSql =
+        "SELECT COALESCE((SELECT i.indisvalid FROM pg_index AS i WHERE i.indexrelid = to_regclass($1)), FALSE);";
+
+    /// <summary>
+    /// Whether <paramref name="spec"/>'s index is built and valid on the store behind <paramref name="connection"/> (#9276), for a
+    /// read that chooses its statement by it. Run inside the read's own transaction when it has one. Never cached: the build
+    /// runs in the background after a start, and a read that finds the index gone takes the shape that needs none.
+    /// </summary>
+    public static async Task<bool> IsBuiltAsync(
+        NpgsqlConnection connection, NpgsqlTransaction? transaction, IndexSpec spec, int timeoutSeconds, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(spec);
+        await using var command = new NpgsqlCommand(BuiltSql, connection, transaction) { CommandTimeout = timeoutSeconds };
+        command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Text, Value = spec.IndexName });
+        return await command.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false) is true;
+    }
 
     /* Reached only when StateSql reported the view exists, so a store without TimescaleDB never parses it. $1 is the
        table's schema and $2 its name (SplitTableName), each compared as it is rather than through a concatenation, so
@@ -415,7 +592,7 @@ SELECT EXISTS
             specs,
             async (spec, token) =>
             {
-                await using var connection = await postgres.OpenConnectionAsync(token).ConfigureAwait(false);
+                await using var connection = await postgres.OpenConnectionAsync(StoreSessionNames.QueryStoreBackgroundIndexes, token).ConfigureAwait(false);
                 await EnsureAsync(connection, spec, logger, token).ConfigureAwait(false);
             },
             cancellationToken);
@@ -554,6 +731,12 @@ SELECT EXISTS
             return;
         }
 
+        if (spec.Swap is not null)
+        {
+            await EnsureSwappedAsync(connection, spec, spec.Swap, logger, LockRetryPlan.Production, cancellationToken).ConfigureAwait(false);
+            return;
+        }
+
         if (isPartitioned)
         {
             await EnsurePartitionedAsync(connection, spec, logger, cancellationToken).ConfigureAwait(false);
@@ -576,17 +759,195 @@ SELECT EXISTS
         }
 
         var started = System.Diagnostics.Stopwatch.StartNew();
-        await using (var build = new NpgsqlCommand(spec.PlainCreateSql, connection) { CommandTimeout = BuildTimeoutSeconds })
+        try
         {
+            await using var build = new NpgsqlCommand(spec.PlainCreateSql, connection) { CommandTimeout = BuildTimeoutSeconds };
             await build.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+        }
+        catch (Exception) when (!cancellationToken.IsCancellationRequested)
+        {
+            await DropInvalidLeftoverOfFailedBuildAsync(connection, spec.IndexName, spec.PlainDropSql, logger, cancellationToken).ConfigureAwait(false);
+            throw;
         }
 
         logger.LogInformation(
             "Query Store index {Index} built in {Seconds:F1}s (valid).", spec.IndexName, started.Elapsed.TotalSeconds);
     }
 
+    /* #11356: one index's shape, read by name: valid, unique, NULLS NOT DISTINCT (PostgreSQL 15 and later, which V287's key already needs),
+       and its INCLUDE columns, the ones after the first indnkeyatts, in index order. No row for a name that resolves to nothing. */
+    internal const string IndexShapeSql = @"
+SELECT i.indisvalid,
+       i.indisunique,
+       i.indnullsnotdistinct,
+       COALESCE((SELECT string_agg(a.attname, ',' ORDER BY k.ord)
+                 FROM unnest(i.indkey::int2[]) WITH ORDINALITY AS k(attnum, ord)
+                 JOIN pg_attribute AS a ON a.attrelid = i.indrelid AND a.attnum = k.attnum
+                 WHERE k.ord > i.indnkeyatts), '') AS included
+FROM pg_index AS i
+WHERE i.indexrelid = to_regclass($1);";
+
+    /// <summary>What <see cref="IndexShapeSql"/> read for one index: the fields that tell a finished widening from an unfinished one.</summary>
+    internal readonly record struct IndexShape(bool Valid, bool Unique, bool NullsNotDistinct, string IncludedColumns);
+
+    /// <summary>The shape of <paramref name="indexName"/>, or null when no index has that name.</summary>
+    internal static async Task<IndexShape?> ReadIndexShapeAsync(NpgsqlConnection connection, string indexName, CancellationToken cancellationToken)
+    {
+        await using var command = new NpgsqlCommand(IndexShapeSql, connection) { CommandTimeout = CatalogReadTimeoutSeconds };
+        command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Text, Value = indexName });
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+        if (!await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
+        {
+            return null;
+        }
+
+        return new IndexShape(reader.GetBoolean(0), reader.GetBoolean(1), reader.GetBoolean(2), reader.GetString(3));
+    }
+
+    /// <summary>True when the index is the finished one of <paramref name="swap"/>: valid, unique, <c>NULLS NOT DISTINCT</c>, with the planned <c>INCLUDE</c> list.</summary>
+    internal static bool IsFinished(IndexShape shape, IndexSwap swap) =>
+        shape.Valid && shape.Unique && shape.NullsNotDistinct
+        && string.Equals(shape.IncludedColumns, string.Join(",", swap.IncludeColumns), StringComparison.Ordinal);
+
+    /// <summary>
+    /// #11356: the swap of <see cref="IndexSwap"/>, from whatever state a stop left it in. The index under the final name is the finished one
+    /// when its definition says so (<see cref="IsFinished"/>). Otherwise, in order:
+    /// <list type="number">
+    /// <item>an index under the temporary name that is not a finished one (an INVALID leftover of an interrupted build) is dropped;</item>
+    /// <item>with none under the temporary name, the wide index is built there <c>CONCURRENTLY</c> and read back valid, else the build's own failure path drops the
+    /// leftover and the swap throws, so the next start tries again;</item>
+    /// <item>the old index under the final name is dropped, <c>IF EXISTS</c> (a drop a stop interrupted leaves it INVALID, still under the name);</item>
+    /// <item>the temporary index is renamed, under the partitioned path's short <c>lock_timeout</c> retry, so the rename never queues behind a long read of the index.</item>
+    /// </list>
+    /// A valid wide index under the temporary name is never rebuilt: both indexes valid means the stop came after the build, and the swap goes on at step 3;
+    /// no old index and a valid wide one under the temporary name means it came after the drop, and the swap goes on at step 4. Each step and the whole swap are
+    /// logged with their durations.
+    /// </summary>
+    internal static async Task EnsureSwappedAsync(
+        NpgsqlConnection connection, IndexSpec spec, IndexSwap swap, ILogger logger, LockRetryPlan retryPlan, CancellationToken cancellationToken)
+    {
+        var total = System.Diagnostics.Stopwatch.StartNew();
+        var final = await ReadIndexShapeAsync(connection, spec.IndexName, cancellationToken).ConfigureAwait(false);
+        if (final is { } done && IsFinished(done, swap))
+        {
+            logger.LogDebug("Query Store index {Index} already has its INCLUDE list ({Columns}); nothing to swap.", spec.IndexName, done.IncludedColumns);
+            return;
+        }
+
+        logger.LogInformation(
+            "Query Store index {Index} swap started: {State} under the final name.",
+            spec.IndexName, final is null ? "no index" : final.Value.Valid ? "an index without the planned INCLUDE list" : "an INVALID index");
+
+        var temporary = await ReadIndexShapeAsync(connection, swap.TemporaryIndexName, cancellationToken).ConfigureAwait(false);
+        if (temporary is { } leftover && !IsFinished(leftover, swap))
+        {
+            logger.LogWarning(
+                "Query Store index {Index} swap: {Temporary} exists but is not a finished wide index ({State}, an interrupted build); dropping it and rebuilding.",
+                spec.IndexName, swap.TemporaryIndexName, leftover.Valid ? "valid, wrong definition" : "INVALID");
+            var drop = System.Diagnostics.Stopwatch.StartNew();
+            await using (var dropLeftover = new NpgsqlCommand(spec.PlainDropSql, connection) { CommandTimeout = BuildTimeoutSeconds })
+            {
+                await dropLeftover.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+            }
+
+            logger.LogInformation("Query Store index {Index} swap: leftover dropped in {Seconds:F1}s.", spec.IndexName, drop.Elapsed.TotalSeconds);
+            temporary = null;
+        }
+
+        if (temporary is null)
+        {
+            var build = System.Diagnostics.Stopwatch.StartNew();
+            try
+            {
+                await using var create = new NpgsqlCommand(spec.PlainCreateSql, connection) { CommandTimeout = BuildTimeoutSeconds };
+                await create.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+                var built = await ReadIndexShapeAsync(connection, swap.TemporaryIndexName, cancellationToken).ConfigureAwait(false);
+                if (built is not { } shape || !IsFinished(shape, swap))
+                {
+                    throw new InvalidOperationException($"{swap.TemporaryIndexName} was built but is not a valid index with the planned definition, so {spec.IndexName} is left as it is.");
+                }
+            }
+            catch (Exception) when (!cancellationToken.IsCancellationRequested)
+            {
+                await DropInvalidLeftoverOfFailedBuildAsync(connection, swap.TemporaryIndexName, spec.PlainDropSql, logger, cancellationToken).ConfigureAwait(false);
+                throw;
+            }
+
+            logger.LogInformation("Query Store index {Index} swap: built {Temporary} in {Seconds:F1}s (valid).", spec.IndexName, swap.TemporaryIndexName, build.Elapsed.TotalSeconds);
+        }
+        else
+        {
+            logger.LogInformation(
+                "Query Store index {Index} swap: {Temporary} is already built and valid (a swap a stop interrupted); finishing it.", spec.IndexName, swap.TemporaryIndexName);
+        }
+
+        var dropOld = System.Diagnostics.Stopwatch.StartNew();
+        await using (var dropOldCommand = new NpgsqlCommand(swap.DropOldSql, connection) { CommandTimeout = BuildTimeoutSeconds })
+        {
+            await dropOldCommand.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+        }
+
+        logger.LogInformation("Query Store index {Index} swap: old index dropped in {Seconds:F1}s.", spec.IndexName, dropOld.Elapsed.TotalSeconds);
+
+        var rename = System.Diagnostics.Stopwatch.StartNew();
+        await ExecuteWithLockRetryAsync(
+            connection, swap.RenameSql, new LockAttempt("ALTER INDEX RENAME", swap.TemporaryIndexName, 1, 1), spec.IndexName, logger, retryPlan,
+            [spec.TableName, swap.TemporaryIndexName], cancellationToken).ConfigureAwait(false);
+        logger.LogInformation("Query Store index {Index} swap: renamed in {Seconds:F1}s.", spec.IndexName, rename.Elapsed.TotalSeconds);
+
+        logger.LogInformation("Query Store index {Index} swapped in {Seconds:F1}s (valid, INCLUDE {Columns}).", spec.IndexName, total.Elapsed.TotalSeconds, string.Join(", ", swap.IncludeColumns));
+    }
+
+    /// <summary>Deadline, in seconds, of the drop that cleans up after a failed build (#11061), on a command and a token of its own.</summary>
+    internal const int FailedBuildDropTimeoutSeconds = 30;
+
+    /// <summary>
+    /// #11061: a <c>CREATE INDEX CONCURRENTLY</c> that fails part way (a statement timeout, a deadlock, a full disk) leaves its index
+    /// INVALID. Inserts keep maintaining it and no read uses it, so a leftover costs write time for nothing until the next start's
+    /// state check drops it. The build's own failure path drops it now, on a fresh command under a deadline of its own, since the
+    /// caller's token may be the thing that ended the build. The deadline is linked to <paramref name="cancellationToken"/>, so a
+    /// stop that arrives while <c>DROP INDEX CONCURRENTLY</c> waits on other transactions ends the wait at once instead of holding the
+    /// stop up for the deadline. The drop is skipped when the index turned out valid (the failure came after the build committed)
+    /// and when no catalog row exists at all, which logs nothing. A drop that fails or is cancelled is a Warning and the original
+    /// failure still propagates: the next start's check covers the leftover as before. The caller does not call this when its own
+    /// token is already cancelled.
+    /// </summary>
+    private static async Task DropInvalidLeftoverOfFailedBuildAsync(
+        NpgsqlConnection connection, string indexName, string dropSql, ILogger logger, CancellationToken cancellationToken)
+    {
+        try
+        {
+            using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            deadline.CancelAfter(TimeSpan.FromSeconds(FailedBuildDropTimeoutSeconds));
+            /* NULL is no catalog row, true is a valid index, false is the INVALID leftover. BuiltSql folds a missing row into false,
+               so it cannot tell "absent" from "INVALID" and is not used here. */
+            bool? valid;
+            await using (var probe = new NpgsqlCommand(
+                "SELECT i.indisvalid FROM pg_index AS i WHERE i.indexrelid = to_regclass($1);", connection) { CommandTimeout = FailedBuildDropTimeoutSeconds })
+            {
+                probe.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Text, Value = indexName });
+                valid = await probe.ExecuteScalarAsync(deadline.Token).ConfigureAwait(false) as bool?;
+            }
+
+            if (valid != false)
+            {
+                return;
+            }
+
+            await using var drop = new NpgsqlCommand(dropSql, connection) { CommandTimeout = FailedBuildDropTimeoutSeconds };
+            await drop.ExecuteNonQueryAsync(deadline.Token).ConfigureAwait(false);
+            logger.LogInformation("Query Store index {Index}: the failed build's INVALID leftover was dropped.", indexName);
+        }
+        catch (Exception ex)
+        {
+            logger.LogWarning(
+                "Query Store index {Index}: dropping the failed build's INVALID leftover did not finish, so the next start drops it: {ExceptionType}{SqlState}: {Message}",
+                indexName, ex.GetType().Name, SqlStateSuffix(ex), ex.Message);
+        }
+    }
+
     /// <summary>Deadline for the lock wait of the short DDL the partitioned path runs, in seconds.</summary>
-    internal const int PartitionedLockTimeoutSeconds = 5;
+    internal const int PartitionedLockTimeoutSeconds = 1;
 
     /* The partitioned parent's leaf partitions ($1), each with whether it already has a child of the parent index ($2). */
     internal const string LeafStateSql = @"
@@ -611,13 +972,18 @@ ORDER BY c.relname;";
     /// attached child gets a <c>CONCURRENTLY</c> build on the leaf (an INVALID leftover of an interrupted build dropped
     /// first) and an <c>ALTER INDEX ... ATTACH PARTITION</c>. The parent turns VALID by itself when the last leaf attaches.
     /// A partition made afterwards builds its own child at ATTACH, on an empty table, so this runs to completion once.
-    /// The two short statements that take a parent-level lock run in a transaction under a 5 s <c>lock_timeout</c>; a
-    /// timeout is an error here (the delayed task logs it and the next start retries).
+    /// The two short statements that take a parent-level lock run in a transaction under a 1 s <c>lock_timeout</c> (#9313: a queued
+    /// lock request stalls every later reader and writer of that table, so each attempt is short). A
+    /// timeout is retried within the start (#9313, <see cref="LockRetryPlan"/>): a leaf whose ATTACH still times out keeps its
+    /// valid child, the later leaves go on, and one come-back pass retries it. Only a leaf still unattached after that throws
+    /// (the delayed task logs it and the next start retries). A valid unattached child is attached as it is, never rebuilt.
     /// </summary>
     internal static async Task EnsurePartitionedAsync(
         NpgsqlConnection connection, IndexSpec spec, ILogger logger, CancellationToken cancellationToken,
-        Func<string, CancellationToken, Task>? beforeLeafBuild = null)
+        Func<string, CancellationToken, Task>? beforeLeafBuild = null,
+        LockRetryPlan? retryPlan = null)
     {
+        var plan = retryPlan ?? LockRetryPlan.Production;
         if (string.IsNullOrEmpty(spec.IndexDefinition))
         {
             throw new InvalidOperationException($"Index spec {spec.IndexName} has no IndexDefinition, which the partitioned path needs.");
@@ -627,10 +993,24 @@ ORDER BY c.relname;";
         var tableShortName = SplitTableName(spec.TableName).Name;
         var started = System.Diagnostics.Stopwatch.StartNew();
 
-        await ExecuteInLockTimeoutAsync(
-            connection,
-            $"CREATE INDEX IF NOT EXISTS {indexShortName} ON ONLY {spec.TableName} {spec.IndexDefinition};",
-            cancellationToken).ConfigureAwait(false);
+        /* #9313: CREATE INDEX IF NOT EXISTS takes its SHARE lock on the parent before it notices the index exists, and a queued
+           SHARE stalls every insert into the table. When the parent index exists (valid or INVALID) the statement does nothing,
+           so it is not run. */
+        bool parentIndexExists;
+        await using (var exists = new NpgsqlCommand("SELECT to_regclass($1) IS NOT NULL;", connection) { CommandTimeout = CatalogReadTimeoutSeconds })
+        {
+            exists.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Text, Value = spec.IndexName });
+            parentIndexExists = (bool)(await exists.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false))!;
+        }
+
+        if (!parentIndexExists)
+        {
+            await ExecuteWithLockRetryAsync(
+                connection,
+                $"CREATE INDEX IF NOT EXISTS {indexShortName} ON ONLY {spec.TableName} {spec.IndexDefinition};",
+                new LockAttempt("CREATE INDEX ON ONLY", spec.TableName, 1, 1),
+                spec.IndexName, logger, plan, new[] { spec.TableName }, cancellationToken).ConfigureAwait(false);
+        }
 
         var leaves = new List<(string Leaf, string Suffix, bool Attached)>();
         await using (var state = new NpgsqlCommand(LeafStateSql, connection) { CommandTimeout = CatalogReadTimeoutSeconds })
@@ -647,6 +1027,7 @@ ORDER BY c.relname;";
         }
 
         var built = 0;
+        var unattached = new List<(string Leaf, string Child)>();
         foreach (var (leaf, suffix, attached) in leaves)
         {
             if (attached)
@@ -690,14 +1071,34 @@ ORDER BY c.relname;";
 
                 if (childValid is null)
                 {
-                    await using var build = new NpgsqlCommand(
-                        $"CREATE INDEX CONCURRENTLY IF NOT EXISTS {childName} ON {leaf} {spec.IndexDefinition};", connection) { CommandTimeout = BuildTimeoutSeconds };
-                    await build.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+                    try
+                    {
+                        await using var build = new NpgsqlCommand(
+                            $"CREATE INDEX CONCURRENTLY IF NOT EXISTS {childName} ON {leaf} {spec.IndexDefinition};", connection) { CommandTimeout = BuildTimeoutSeconds };
+                        await build.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+                    }
+                    catch (Exception) when (!cancellationToken.IsCancellationRequested)
+                    {
+                        /* #11061: the leaf's failed build leaves its child INVALID and unattached; drop it now, as the plain path does. */
+                        await DropInvalidLeftoverOfFailedBuildAsync(
+                            connection, childQualified, $"DROP INDEX CONCURRENTLY IF EXISTS {childQualified};", logger, cancellationToken).ConfigureAwait(false);
+                        throw;
+                    }
                 }
 
-                await ExecuteInLockTimeoutAsync(
-                    connection, $"ALTER INDEX {spec.IndexName} ATTACH PARTITION {childQualified};", cancellationToken).ConfigureAwait(false);
-                built++;
+                try
+                {
+                    await ExecuteWithLockRetryAsync(
+                        connection, $"ALTER INDEX {spec.IndexName} ATTACH PARTITION {childQualified};",
+                        new LockAttempt("ATTACH PARTITION", leaf, 1, 1), spec.IndexName, logger, plan, new[] { leaf, childQualified, spec.IndexName }, cancellationToken).ConfigureAwait(false);
+                    built++;
+                }
+                catch (PostgresException ex) when (ex.SqlState == PostgresErrorCodes.LockNotAvailable)
+                {
+                    /* #9313: a writer held this leaf for every attempt. Its valid child stays, and the leaves after it still get
+                       theirs. The come-back pass below tries it again once more. */
+                    unattached.Add((leaf, childQualified));
+                }
             }
             catch (PostgresException ex) when (ex.SqlState == PostgresErrorCodes.UndefinedTable)
             {
@@ -712,6 +1113,38 @@ ORDER BY c.relname;";
             }
         }
 
+        /* #9313: the come-back pass. Each leaf whose ATTACH timed out through all its attempts gets one more bounded round,
+           after every other leaf is done and the writer that held it has had the whole first pass to finish. */
+        var stillUnattached = new List<string>();
+        foreach (var (leaf, childQualified) in unattached)
+        {
+            try
+            {
+                await ExecuteWithLockRetryAsync(
+                    connection, $"ALTER INDEX {spec.IndexName} ATTACH PARTITION {childQualified};",
+                    new LockAttempt("ATTACH PARTITION", leaf, 1, 2), spec.IndexName, logger, plan, new[] { leaf, childQualified, spec.IndexName }, cancellationToken).ConfigureAwait(false);
+                built++;
+            }
+            catch (PostgresException ex) when (ex.SqlState == PostgresErrorCodes.LockNotAvailable)
+            {
+                stillUnattached.Add(leaf);
+            }
+            catch (PostgresException ex) when (ex.SqlState == PostgresErrorCodes.UndefinedTable)
+            {
+                logger.LogInformation(
+                    "Query Store index {Index}: leaf {Leaf} was dropped by retention before its index was attached; skipping it.",
+                    spec.IndexName, leaf);
+            }
+        }
+
+        if (stillUnattached.Count > 0)
+        {
+            throw new InvalidOperationException(
+                $"Query Store index {spec.IndexName} on {spec.TableName}: the ATTACH of {stillUnattached.Count} leaf index(es) "
+                + $"timed out on every attempt and is left for the next start: {string.Join(", ", stillUnattached)}. "
+                + "The other leaves are attached.");
+        }
+
         bool parentValid;
         await using (var final = new NpgsqlCommand("SELECT i.indisvalid FROM pg_index AS i WHERE i.indexrelid = to_regclass($1);", connection) { CommandTimeout = CatalogReadTimeoutSeconds })
         {
@@ -724,10 +1157,117 @@ ORDER BY c.relname;";
             spec.IndexName, spec.TableName, built, started.Elapsed.TotalSeconds, parentValid ? "valid" : "INVALID");
     }
 
-    private static async Task ExecuteInLockTimeoutAsync(NpgsqlConnection connection, string sql, CancellationToken cancellationToken)
+    /// <summary>One try of a short lock-taking statement: which statement, on what, which attempt, in which pass (1 first, 2 come-back).</summary>
+    internal readonly record struct LockAttempt(string Statement, string Leaf, int Attempt, int Pass);
+
+    /// <summary>
+    /// How the partitioned path retries a lock-timed-out short statement (#9313): how many attempts, the per-attempt
+    /// <c>lock_timeout</c>, the wait after each failed attempt, and a hook that runs before every attempt (tests only).
+    /// </summary>
+    internal sealed record LockRetryPlan(
+        int MaxAttempts,
+        TimeSpan LockTimeout,
+        Func<int, TimeSpan> BackoffAfterAttempt,
+        Func<LockAttempt, CancellationToken, Task>? BeforeAttempt = null)
+    {
+        /// <summary>Ten attempts of 1 s each, waiting 2, 4 and 8 s after the first three and 15 s after every later one.</summary>
+        internal static readonly LockRetryPlan Production = new(
+            10,
+            TimeSpan.FromSeconds(PartitionedLockTimeoutSeconds),
+            failedAttempt => TimeSpan.FromSeconds(failedAttempt switch { 1 => 2, 2 => 4, 3 => 8, _ => 15 }));
+    }
+
+    /* Runs one short statement under the plan's lock_timeout, up to MaxAttempts times. Only 55P03 is retried and any other
+       error goes out as it is. The last attempt's 55P03 goes out too, for the caller to turn into "leave this leaf for later". */
+    private static async Task ExecuteWithLockRetryAsync(
+        NpgsqlConnection connection, string sql, LockAttempt first, string indexName, ILogger logger, LockRetryPlan plan,
+        string[] lockTargets, CancellationToken cancellationToken)
+    {
+        for (var attempt = 1; ; attempt++)
+        {
+            var current = first with { Attempt = attempt };
+            if (plan.BeforeAttempt is not null)
+            {
+                await plan.BeforeAttempt(current, cancellationToken).ConfigureAwait(false);
+            }
+
+            try
+            {
+                await ExecuteInLockTimeoutAsync(connection, sql, plan.LockTimeout, cancellationToken).ConfigureAwait(false);
+                return;
+            }
+            catch (PostgresException ex) when (ex.SqlState == PostgresErrorCodes.LockNotAvailable)
+            {
+                var seconds = plan.LockTimeout.TotalSeconds.ToString("0.###", System.Globalization.CultureInfo.InvariantCulture);
+                var holders = await DescribeLockHoldersAsync(connection, lockTargets, cancellationToken).ConfigureAwait(false);
+                if (attempt >= plan.MaxAttempts)
+                {
+                    logger.LogInformation(
+                        "Query Store index {Index}: lock for {Statement} on {Leaf} not granted within {Seconds} s (attempt {Attempt} of {Max}); giving up on it for now; held by: {Holders}.",
+                        indexName, first.Statement, first.Leaf, seconds, attempt, plan.MaxAttempts, holders);
+                    throw;
+                }
+
+                var wait = plan.BackoffAfterAttempt(attempt);
+                logger.LogInformation(
+                    "Query Store index {Index}: lock for {Statement} on {Leaf} not granted within {Seconds} s (attempt {Attempt} of {Max}); retrying in {Wait}s; held by: {Holders}.",
+                    indexName, first.Statement, first.Leaf, seconds, attempt, plan.MaxAttempts,
+                    wait.TotalSeconds.ToString("0.###", System.Globalization.CultureInfo.InvariantCulture), holders);
+                if (wait > TimeSpan.Zero)
+                {
+                    await Task.Delay(wait, cancellationToken).ConfigureAwait(false);
+                }
+            }
+        }
+    }
+
+    /* The sessions that hold a granted lock on the statement's target relations (#9313), for the timed-out attempt's log line.
+       Never reads query text: pid, backend type, application name, state, the lock modes and the transaction age only. */
+    internal const string LockHoldersSql = @"
+SELECT l.pid,
+       coalesce(a.backend_type, 'unknown'),
+       coalesce(a.application_name, ''),
+       coalesce(a.state, 'unknown'),
+       string_agg(DISTINCT l.mode, '/'),
+       coalesce(floor(extract(epoch FROM (now() - coalesce(a.xact_start, a.state_change))))::bigint, 0)
+FROM pg_locks AS l
+LEFT JOIN pg_stat_activity AS a ON a.pid = l.pid
+WHERE l.granted
+AND   l.locktype = 'relation'
+AND   l.pid <> pg_backend_pid()
+AND   l.relation IN (SELECT to_regclass(t)::oid FROM unnest($1::text[]) AS t WHERE to_regclass(t) IS NOT NULL)
+GROUP BY l.pid, a.backend_type, a.application_name, a.state, a.xact_start, a.state_change
+ORDER BY min(a.xact_start), l.pid
+LIMIT 5;";
+
+    /* Runs after the timed-out attempt's transaction has rolled back. A failed read is "not seen", never an error out of the retry. */
+    private static async Task<string> DescribeLockHoldersAsync(NpgsqlConnection connection, string[] lockTargets, CancellationToken cancellationToken)
+    {
+        try
+        {
+            var holders = new List<string>();
+            await using var command = new NpgsqlCommand(LockHoldersSql, connection) { CommandTimeout = CatalogReadTimeoutSeconds };
+            command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Text, Value = lockTargets });
+            await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+            while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
+            {
+                holders.Add(string.Create(
+                    System.Globalization.CultureInfo.InvariantCulture,
+                    $"pid {reader.GetInt32(0)} {reader.GetString(1)} '{reader.GetString(2)}' {reader.GetString(3)} {reader.GetInt64(5)} s {reader.GetString(4)}"));
+            }
+
+            return holders.Count == 0 ? "not seen" : string.Join(", ", holders);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            return "not seen";
+        }
+    }
+
+    private static async Task ExecuteInLockTimeoutAsync(NpgsqlConnection connection, string sql, TimeSpan lockTimeout, CancellationToken cancellationToken)
     {
         await using var transaction = await connection.BeginTransactionAsync(cancellationToken).ConfigureAwait(false);
-        await using (var timeout = new NpgsqlCommand($"SET LOCAL lock_timeout = '{PartitionedLockTimeoutSeconds}s';", connection, transaction) { CommandTimeout = CatalogReadTimeoutSeconds })
+        await using (var timeout = new NpgsqlCommand($"SET LOCAL lock_timeout = '{(int)lockTimeout.TotalMilliseconds}ms';", connection, transaction) { CommandTimeout = CatalogReadTimeoutSeconds })
         {
             await timeout.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
         }

@@ -56,6 +56,8 @@ public sealed class McpToolGuideHeadsSpinlockTests
         foreach (var sentence in new[]
         {
             "Gets the latest spinlock-contention snapshot:",
+            /* #10489: the same words as Darling's tail. */
+            "High spinlock contention is CPU-bound internal contention that does not appear in wait stats.",
             "LATEST IS A TIME: this is the newest snapshot found within hours_back of as_of",
             "THE PAGE IS BOUNDED BY limit:",
             "sys.dm_os_spinlock_stats carries well over a hundred",

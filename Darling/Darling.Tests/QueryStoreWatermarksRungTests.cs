@@ -32,8 +32,6 @@ public sealed class QueryStoreWatermarksRungTests
 {
     public const string RungName = "query-store-watermarks";
 
-    private const int ProbeOrdinal = 153;
-
     private static string? ConnectionString => Environment.GetEnvironmentVariable("DARLING_TEST_PG");
 
     private static PgMigrations.Migration Rung => PgMigrations.Scripts.Single(m => m.Name == RungName);
@@ -49,9 +47,7 @@ public sealed class QueryStoreWatermarksRungTests
         Assert.Equal(178, QueryStoreWatermarks.RungVersion);
         Assert.Equal(QueryStoreWatermarks.RungVersion, Rung.Version);
         Assert.Single(PgMigrations.Scripts, m => m.Name == RungName);
-        Assert.Equal(versions.Distinct().OrderBy(v => v), versions);
         Assert.Equal(StorageVersion.SchemaVersion, versions[^1]);
-        /* V179 (#5640) and every later rung sit above this one with no gap, whatever the top is when a rung lands (#5825). */
         Assert.Equal(
             Enumerable.Range(QueryStoreWatermarks.RungVersion, StorageVersion.SchemaVersion - QueryStoreWatermarks.RungVersion + 1).ToArray(),
             versions.Where(v => v >= QueryStoreWatermarks.RungVersion).ToArray());

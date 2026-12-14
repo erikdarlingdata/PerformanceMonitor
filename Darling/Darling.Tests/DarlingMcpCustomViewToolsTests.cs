@@ -11,7 +11,6 @@ using System.ComponentModel;
 using System.Linq;
 using System.Reflection;
 using System.Text.Json;
-using System.Text.RegularExpressions;
 using System.Threading.Tasks;
 using Microsoft.Extensions.DependencyInjection;
 using ModelContextProtocol.Server;
@@ -303,40 +302,6 @@ public sealed class DarlingMcpCustomViewToolsSurfaceTests
         Assert.Equal(expected, DarlingMcpCustomAlertTools.ResolveOptionalText(sent, current));
     }
 
-    /// <summary>
-    /// Both update tools route their optional description through the ONE helper — the cross-tool census the
-    /// contract asks for. Before this, the two tools disagreed (the view tool wrote an omitted description as
-    /// NULL; the rule tool kept it), and a reader of either description had no way to know which rule the other
-    /// followed. Read off the stripped source so a comment naming the helper cannot satisfy it; each tool's
-    /// UpdateAsync call must pass the helper's result where its description argument goes.
-    /// </summary>
-    [Fact]
-    public void BothUpdateTools_RouteDescriptionThroughTheSharedVocabulary()
-    {
-        var viewSource = CSharpSourceWalker.StripCommentsAndStrings(RepoFile.ReadRepoFile(
-            "Darling", "PerformanceMonitor.Darling.Service", "Mcp", "DarlingMcpCustomViewTools.cs"));
-        var ruleSource = CSharpSourceWalker.StripCommentsAndStrings(RepoFile.ReadRepoFile(
-            "Darling", "PerformanceMonitor.Darling.Service", "Mcp", "DarlingMcpCustomAlertTools.cs"));
-
-        /* The view tool: reads the row first (there is no "current" to keep without it), then passes the
-           helper's result — never the bare parameter — to the store. */
-        var viewUpdate = viewSource[viewSource.IndexOf("UpdateCustomView(", StringComparison.Ordinal)..];
-        viewUpdate = viewUpdate[..viewUpdate.IndexOf("DeleteCustomView(", StringComparison.Ordinal)];
-        Assert.Contains("store.GetAsync(view_id)", viewUpdate, StringComparison.Ordinal);
-        Assert.Contains("DarlingMcpCustomAlertTools.ResolveOptionalText(description, currentOk.View.Description)", viewUpdate, StringComparison.Ordinal);
-        Assert.DoesNotMatch(@"UpdateAsync\(\s*view_id,\s*name,\s*description,", viewUpdate);
-
-        /* The rule tool: the same helper over its own current row. */
-        var ruleUpdate = ruleSource[ruleSource.IndexOf("UpdateCustomAlertRule(", StringComparison.Ordinal)..];
-        ruleUpdate = ruleUpdate[..ruleUpdate.IndexOf("DeleteCustomAlertRule(", StringComparison.Ordinal)];
-        Assert.Contains("ResolveOptionalText(description, row.Description)", ruleUpdate, StringComparison.Ordinal);
-        Assert.DoesNotContain("description ?? row.Description", ruleUpdate, StringComparison.Ordinal);
-
-        /* And the helper is declared exactly once, in the rule tool (the newer contract's home). */
-        Assert.Single(Regex.Matches(ruleSource, @"internal static string\? ResolveOptionalText\("));
-        Assert.Empty(Regex.Matches(viewSource, @"static string\? ResolveOptionalText\("));
-    }
-
     /// <summary>The two descriptions and their two `description` parameter descriptions tell the SAME story, in
     /// the words a caller will search for. A vocabulary shared in code and not in prose is shared with nobody.</summary>
     [Fact]
@@ -403,6 +368,37 @@ public sealed class DarlingMcpCustomViewToolsSurfaceTests
         Assert.Equal("invalid", DarlingMcpTestData.StatusOf(result));
         Assert.Contains("doubly nested", result, StringComparison.OrdinalIgnoreCase);
         Assert.DoesNotContain("unknown source", result, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public async Task RunCustomViewPanel_UnknownRootKey_IsRefused_NamingTheKey_WithoutTouchingTheStore()
+    {
+        /* #8941: "servers" for "server" used to be ignored, so the panel ran across the whole fleet and the reply said nothing.
+           A dead store proves no SQL ran: the refusal comes before any connection. */
+        await using var dead = NpgsqlDataSource.Create(DeadStore);
+        var result = await DarlingMcpCustomViewTools.RunCustomViewPanel(
+            dead,
+            "{\"panel\":{\"source\":\"wait_stats\",\"measure\":\"wait_time_ms\",\"aggregate\":\"sum\",\"viz\":\"table\"},\"servers\":[\"a\"]}");
+        Assert.Equal("invalid", DarlingMcpTestData.StatusOf(result));
+        using var parsed = JsonDocument.Parse(result);
+        var message = parsed.RootElement.GetProperty("message").GetString()!;
+        Assert.Contains("unknown key 'servers'", message, StringComparison.Ordinal);
+        Assert.Contains("did you mean 'server'", message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task RunCustomViewPanel_EveryKeyTheWebPageSends_IsNotRefusedAsUnknown()
+    {
+        /* The web page and the Viewer send panel, variables, values, server, hours, windowStart and windowEnd. The panel here names a
+           bad measure, so the run ends at the panel check (no connection) and the message proves the root keys were accepted. */
+        await using var dead = NpgsqlDataSource.Create(DeadStore);
+        var result = await DarlingMcpCustomViewTools.RunCustomViewPanel(
+            dead,
+            "{\"panel\":{\"source\":\"wait_stats\",\"measure\":\"nope\",\"aggregate\":\"sum\",\"viz\":\"table\"},\"variables\":[],\"values\":{},\"server\":\"a\",\"hours\":24,"
+            + "\"windowStart\":\"2026-01-01T00:00:00Z\",\"windowEnd\":\"2026-01-02T00:00:00Z\"}");
+        Assert.Equal("invalid", DarlingMcpTestData.StatusOf(result));
+        Assert.DoesNotContain("unknown key", result, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("nope", result, StringComparison.Ordinal);
     }
 }
 

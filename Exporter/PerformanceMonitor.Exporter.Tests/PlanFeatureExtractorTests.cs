@@ -73,15 +73,15 @@ public class PlanFeatureExtractorTests
     }
 
     [Fact]
-    public void FeatureVersion_is_7_and_every_row_carries_it()
+    public void FeatureVersion_is_8_and_every_row_carries_it()
     {
-        Assert.Equal(7, PlanFeatureExtractor.FeatureVersion);
+        Assert.Equal(8, PlanFeatureExtractor.FeatureVersion);
 
         var result = PlanFeatureExtractor.Extract("digest-version", ReadFixture("missing_index.sqlplan"));
 
-        Assert.All(result.Features, f => Assert.Equal(7, f.FeatureVersion));
-        Assert.All(result.Warnings, w => Assert.Equal(7, w.FeatureVersion));
-        Assert.All(result.MissingIndexes, i => Assert.Equal(7, i.FeatureVersion));
+        Assert.All(result.Features, f => Assert.Equal(8, f.FeatureVersion));
+        Assert.All(result.Warnings, w => Assert.Equal(8, w.FeatureVersion));
+        Assert.All(result.MissingIndexes, i => Assert.Equal(8, i.FeatureVersion));
     }
 
     [Fact]

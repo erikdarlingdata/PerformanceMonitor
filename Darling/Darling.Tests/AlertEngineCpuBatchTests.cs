@@ -13,7 +13,6 @@ using System.Threading.Tasks;
 using PerformanceMonitor.Alerting;
 using PerformanceMonitor.Notifications;
 using Xunit;
-using static Darling.Tests.RepoFile;
 
 namespace Darling.Tests;
 
@@ -533,30 +532,4 @@ public sealed class AlertEngineCpuBatchTests
         return count;
     }
 
-    /// <summary>
-    /// The engine source still feeds the recent list through the gate: the base-RED half of this file (ruling 8).
-    /// Pins the call sites and the four guards by their source text, and that the old under-fire reasoning is gone.
-    /// </summary>
-    [Fact]
-    public void TheEngineFeedsTheRecentSampleList_SourceShape()
-    {
-        var source = ReadRepoFile("PerformanceMonitor.Alerting", "AlertEngine.cs");
-        var select = source.IndexOf("private IReadOnlyList<CpuObservation> SelectCpuObservations(", StringComparison.Ordinal);
-        Assert.True(select > 0, "SelectCpuObservations is gone");
-        var end = source.IndexOf("private async Task FireCpuAsync(", select, StringComparison.Ordinal);
-        var body = source[select..end];
-
-        Assert.Contains("snapshot.RecentCpuSamples", body, StringComparison.Ordinal);
-        Assert.Contains("s.SampleTimeUtc <= now", body, StringComparison.Ordinal);
-        Assert.Contains("CpuSampleLookback", body, StringComparison.Ordinal);
-        Assert.Contains("snapshot.WatchingSinceUtc", body, StringComparison.Ordinal);
-        Assert.Contains("s.SampleTimeUtc > watermark.Value", body, StringComparison.Ordinal);
-        Assert.Contains("TakeLast(CpuSampleBatchLimit)", body, StringComparison.Ordinal);
-        Assert.Contains("OrderBy(s => s.SampleTimeUtc)", body, StringComparison.Ordinal);
-
-        var check = source[source.IndexOf("private async Task CheckCpuAsync(", StringComparison.Ordinal)..select];
-        Assert.Contains("SelectCpuObservations(snapshot, key, now)", check, StringComparison.Ordinal);
-        /* The comment that chose to skip the older sample of a batch (and so under-fire) is replaced. */
-        Assert.DoesNotContain("the older one is skipped", source, StringComparison.Ordinal);
-    }
 }

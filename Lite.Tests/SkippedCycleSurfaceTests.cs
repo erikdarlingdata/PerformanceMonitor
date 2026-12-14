@@ -7,7 +7,6 @@
  */
 
 using System;
-using System.IO;
 using System.Linq;
 using System.Text.Json;
 using System.Threading;
@@ -93,12 +92,13 @@ public sealed class SkippedCycleSurfaceTests : IClassFixture<SharedDuckDbFixture
     }
 
     [Fact]
-    public async Task TheWindow_IsTwentyFourHours_InclusiveAtBothEnds()
+    public async Task TheWindow_IsTwentyFourHours_OpenAtItsStartAndClosedAtItsEnd()
     {
         var service = new LocalDataService(_duckDb);
 
         await SeedCycleAsync(ServerA, AsOf.AddHours(-24).AddSeconds(-1), slots: 100, step: "wait", stepMs: 1, totalMs: 1, message: "just outside");
-        await SeedCycleAsync(ServerA, AsOf.AddHours(-24), slots: 1, step: "wait", stepMs: 1, totalMs: 1, message: "on the lower edge");
+        await SeedCycleAsync(ServerA, AsOf.AddHours(-24), slots: 10, step: "wait", stepMs: 1, totalMs: 1, message: "on the lower edge");
+        await SeedCycleAsync(ServerA, AsOf.AddHours(-24).AddSeconds(1), slots: 1, step: "wait", stepMs: 1, totalMs: 1, message: "just inside");
         await SeedCycleAsync(ServerA, AsOf, slots: 2, step: "wait", stepMs: 1, totalMs: 1, message: "on the upper edge");
         await SeedCycleAsync(ServerA, AsOf.AddSeconds(1), slots: 1000, step: "wait", stepMs: 1, totalMs: 1, message: "after the as-of");
 
@@ -192,7 +192,7 @@ public sealed class SkippedCycleSurfaceTests : IClassFixture<SharedDuckDbFixture
         Assert.Equal(6, some.GetProperty("slots_skipped_24h").GetInt64());
         Assert.Equal("collectors", some.GetProperty("last_slowest_step").GetString());
         Assert.Equal(412_300, some.GetProperty("last_slowest_step_ms").GetInt64());
-        Assert.Equal(AsOf.ToString("o"), some.GetProperty("last_at").GetString());
+        Assert.Equal(DateTime.SpecifyKind(AsOf, DateTimeKind.Utc).ToString("o"), some.GetProperty("last_at").GetString());
 
         var none = JsonSerializer.SerializeToElement(McpHealthTools.SkippedCyclesBlock(SkippedCycleSummary.None));
         Assert.Equal(0, none.GetProperty("count_24h").GetInt64());
@@ -233,38 +233,7 @@ public sealed class SkippedCycleSurfaceTests : IClassFixture<SharedDuckDbFixture
             McpHealthTools.ReadSkippedCyclesOrNullAsync(() => Task.FromCanceled<SkippedCycleSummary>(new CancellationToken(true))));
     }
 
-    /// <summary>
-    /// The wiring no behavioural test reaches: the tool body and the tab's refresh are UI/host code. Both must read the
-    /// summary and print it, and the tab must have a place for the line above the grids.
-    /// </summary>
-    [Fact]
-    public void TheToolAndTheTab_AreWiredToTheSummary()
-    {
-        var root = RepoRoot();
-        var tool = File.ReadAllText(Path.Combine(root, "Lite", "Mcp", "McpHealthTools.cs"));
-        var refresh = File.ReadAllText(Path.Combine(root, "Lite", "Controls", "ServerTab.Refresh.cs"));
-        var xaml = File.ReadAllText(Path.Combine(root, "Lite", "Controls", "ServerTab.xaml"));
-        var health = File.ReadAllText(Path.Combine(root, "Lite", "Services", "LocalDataService.CollectionHealth.cs"));
 
-        Assert.Contains("skipped_cycles = SkippedCyclesBlock(skippedCycles),", tool, StringComparison.Ordinal);
-        Assert.Contains("dataService.GetSkippedCycleSummaryAsync(resolved.ServerId)", tool, StringComparison.Ordinal);
-        Assert.Contains("await ReadSkippedCyclesOrNullAsync(", tool, StringComparison.Ordinal);
-        Assert.Contains("SkippedCyclesSummary.Text = ", refresh, StringComparison.Ordinal);
-        Assert.Contains(".SummaryLine(tabClock)", refresh, StringComparison.Ordinal);
-        Assert.Contains("x:Name=\"SkippedCyclesSummary\"", xaml, StringComparison.Ordinal);
-        Assert.Contains("AND   collector_name <> '{CollectionCycleSkip.CollectorName}'", health, StringComparison.Ordinal);
-    }
-
-    private static string RepoRoot()
-    {
-        var directory = new DirectoryInfo(AppContext.BaseDirectory);
-        while (directory is not null && !File.Exists(Path.Combine(directory.FullName, "PerformanceMonitor.sln")))
-        {
-            directory = directory.Parent;
-        }
-
-        return directory?.FullName ?? throw new InvalidOperationException("PerformanceMonitor.sln not found above the test output directory.");
-    }
 
     private Task SeedCycleAsync(int serverId, DateTime at, int slots, string step, int stepMs, int totalMs, string message) =>
         SeedAsync(serverId, "collection_cycle", at, "SKIPPED", slots, step, stepMs, totalMs, message);

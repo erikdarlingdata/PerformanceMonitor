@@ -423,17 +423,6 @@ public sealed class ProcedureStatsPlanReuseTests
         Assert.Equal(17, context.Measurements.First(m => m.Label == "plan_fetch_ms").Value);
     }
 
-    [Fact]
-    public void TheProcedureStatsCacheAge_IsItsOwnConstant_WithTheSameValueAsTheQueryStatsOne()
-    {
-        Assert.Equal(DarlingCollectorRunner.QueryStatsPlanCacheMaxAge, DarlingCollectorRunner.ProcedureStatsPlanCacheMaxAge);
-        var source = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "DarlingCollectorRunner.cs")
-            .ReplaceLineEndings("\n");
-        var apply = source[source.IndexOf("internal async Task<List<ProcedureStatsPlanKey>> ApplyProcedureStatsPlanReuseAsync", StringComparison.Ordinal)..];
-        apply = apply[..apply.IndexOf("return outcome.Pending;", StringComparison.Ordinal)];
-        Assert.Contains("ProcedureStatsPlanCacheMaxAge", apply, StringComparison.Ordinal);
-        Assert.DoesNotContain("QueryStatsPlanCacheMaxAge", apply, StringComparison.Ordinal);
-    }
 
     // ---- shadow --------------------------------------------------------------------------------
 

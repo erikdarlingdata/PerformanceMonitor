@@ -139,7 +139,9 @@ public sealed partial class ViewerDataService
         int serverId, DateTime startUtc, DateTime endUtc, CancellationToken cancellationToken = default)
     {
         var snapshots = await ReadServerConfigSnapshotsAsync(serverId, endUtc, cancellationToken);
-        return ConfigChangeDiff.DiffServerConfigChanges(snapshots, startUtc, endUtc)
+        /* #11030: the hourly checks that stored nothing start a change's gap, as the MCP tool and the analysis finding do. */
+        var noChangeRuns = await ReadEmptyServerConfigRunsAsync(serverId, startUtc, endUtc, cancellationToken);
+        return ConfigChangeDiff.DiffServerConfigChanges(snapshots, noChangeRuns, startUtc, endUtc)
             .Select(c => new ServerConfigChangeRow(c))
             .ToList();
     }
@@ -212,7 +214,7 @@ public sealed partial class ViewerDataService
         await using var command = _dataSource.CreateCommand(ServerConfigChangesSnapshotsSql);
         command.CommandTimeout = ViewerCommandDeadlines.CurrentInteractiveReadSeconds;
         AddServerIdAndWindowEnd(command, serverId, endUtc);
-        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        await using var reader = await command.ExecuteReaderAsync(ViewerReadScope.Effective(cancellationToken));
         while (await reader.ReadAsync(cancellationToken))
         {
             rows.Add(new ConfigChangeDiff.ServerConfigSnapshot(
@@ -235,7 +237,7 @@ public sealed partial class ViewerDataService
         command.CommandTimeout = ViewerCommandDeadlines.CurrentInteractiveReadSeconds;
         AddServerIdAndWindowEnd(command, serverId, endUtc);
         command.Parameters.Add(DatabaseFilterParameter(databaseNames));
-        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        await using var reader = await command.ExecuteReaderAsync(ViewerReadScope.Effective(cancellationToken));
         while (await reader.ReadAsync(cancellationToken))
         {
             var values = new string?[ConfigChangeDiff.DatabaseConfigChangeSettingNames.Count];
@@ -254,16 +256,25 @@ public sealed partial class ViewerDataService
         return rows;
     }
 
-    private async Task<List<DateTime>> ReadEmptyTraceFlagRunsAsync(
-        int serverId, DateTime startUtc, DateTime endUtc, CancellationToken cancellationToken)
+    private Task<List<DateTime>> ReadEmptyTraceFlagRunsAsync(
+        int serverId, DateTime startUtc, DateTime endUtc, CancellationToken cancellationToken) =>
+        ReadEmptyRunsAsync(DarlingRetentionHorizons.EmptyTraceFlagRunsSql, serverId, startUtc, endUtc, cancellationToken);
+
+    /// <summary>#11030: the server_config checks that stored nothing because no value changed.</summary>
+    private Task<List<DateTime>> ReadEmptyServerConfigRunsAsync(
+        int serverId, DateTime startUtc, DateTime endUtc, CancellationToken cancellationToken) =>
+        ReadEmptyRunsAsync(DarlingRetentionHorizons.EmptyServerConfigRunsSql, serverId, startUtc, endUtc, cancellationToken);
+
+    private async Task<List<DateTime>> ReadEmptyRunsAsync(
+        string sql, int serverId, DateTime startUtc, DateTime endUtc, CancellationToken cancellationToken)
     {
         var times = new List<DateTime>();
-        await using var command = _dataSource.CreateCommand(DarlingRetentionHorizons.EmptyTraceFlagRunsSql);
+        await using var command = _dataSource.CreateCommand(sql);
         command.CommandTimeout = ViewerCommandDeadlines.CurrentInteractiveReadSeconds;
         command.Parameters.Add(new NpgsqlParameter<int> { TypedValue = serverId });
         command.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = DateTime.SpecifyKind(startUtc, DateTimeKind.Unspecified) });
         command.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = DateTime.SpecifyKind(endUtc, DateTimeKind.Unspecified) });
-        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        await using var reader = await command.ExecuteReaderAsync(ViewerReadScope.Effective(cancellationToken));
         while (await reader.ReadAsync(cancellationToken))
         {
             times.Add(reader.GetDateTime(0));
@@ -279,7 +290,7 @@ public sealed partial class ViewerDataService
         await using var command = _dataSource.CreateCommand(TraceFlagChangesSnapshotsSql);
         command.CommandTimeout = ViewerCommandDeadlines.CurrentInteractiveReadSeconds;
         AddServerIdAndWindowEnd(command, serverId, endUtc);
-        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        await using var reader = await command.ExecuteReaderAsync(ViewerReadScope.Effective(cancellationToken));
         while (await reader.ReadAsync(cancellationToken))
         {
             rows.Add(new ConfigChangeDiff.TraceFlagSnapshot(
@@ -370,7 +381,8 @@ public sealed class TraceFlagChangeRow(ConfigChangeDiff.TraceFlagChange change)
     /// <summary>enabled / disabled / modified (the set-diff outcome).</summary>
     public string ChangeType => change.ChangeType;
 
-    public string ChangeTimeDisplay => ViewerTimeHelper.FormatForDisplay(change.ChangeTime, "yyyy-MM-dd HH:mm:ss");
+    /// <summary>#11187: as the server grid, the change happened between the previous capture and the first one that shows it.</summary>
+    public string ChangeTimeDisplay => ConfigChangeRowText.FirstSeen(change.ChangeTime, change.PreviousCaptureTime);
     public string PreviousStatusDisplay => change.PreviousStatusDisplay;
     public string NewStatusDisplay => change.NewStatusDisplay;
     public string GlobalDisplay => change.GlobalDisplay;

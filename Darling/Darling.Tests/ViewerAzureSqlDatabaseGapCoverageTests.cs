@@ -74,7 +74,13 @@ public sealed class ViewerAzureSqlDatabaseGapCoverageTests
     private const string AvailabilityGroupsReason =
         "Fleet-wide Availability Groups tab, hidden until rows exist; its empty state already says these collectors do not run on Azure SQL Database.";
 
-    private static readonly Dictionary<string, Coverage> Map = new(StringComparer.Ordinal)
+    private const string ResourceGovernorReason =
+        "No viewer surface reads the Resource Governor counters, so an Azure SQL Database server has no empty grid or chart to explain.";
+
+    private const string ReportServerReason =
+        "No viewer surface reads the report server execution log (the Report Failure alert is its only reader), and a report server catalog never lives on an Azure SQL Database.";
+
+    private static readonly Dictionary<string, Coverage> Map =new(StringComparer.Ordinal)
     {
         ["running_jobs"] = Says(OnServerTab("ViewerServerTab.RunningJobs.cs", "RunningJobsNoDataMessage")),
         ["server_config"] = Says(
@@ -94,6 +100,8 @@ public sealed class ViewerAzureSqlDatabaseGapCoverageTests
         ["agent_alerts"] = Needs(AgentAlertsReason),
         ["ag_replica_states"] = Needs(AvailabilityGroupsReason),
         ["ag_database_replica_states"] = Needs(AvailabilityGroupsReason),
+        ["resource_governor_stats"] = Needs(ResourceGovernorReason),
+        ["ssrs_execution_log"] = Needs(ReportServerReason),
     };
 
     private static string ViewerFile(string file) => RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Viewer", file);

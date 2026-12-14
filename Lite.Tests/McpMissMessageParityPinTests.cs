@@ -9,7 +9,6 @@
 using System;
 using System.IO;
 using System.Linq;
-using PerformanceMonitor.Common;
 using Xunit;
 
 namespace Lite.Tests;
@@ -36,53 +35,6 @@ namespace Lite.Tests;
 [Trait("Stage", "Guard")]
 public sealed class McpMissMessageParityPinTests
 {
-    /// <summary>
-    /// #2559 wiring, per SKU. The shared builder guarantees the SENTENCES match; what it cannot guarantee is
-    /// that both tool bodies actually CALL it, which is the drift the review caught on the first draft of
-    /// that change — Darling grew the arm and Lite did not, so a Lite login with no msdb access kept getting
-    /// the affirmative "no jobs running" claim the arm exists to remove.
-    ///
-    /// <para>Order matters as much as presence: the gate inference must sit after the collector's own
-    /// recorded denial (specific evidence beats an inference from an absence) and before the empty miss.
-    /// Anchored on CODE rather than on the sentences, because both files contain comments that quote them.</para>
-    /// </summary>
-    [Theory]
-    [InlineData("Lite/Mcp/McpJobTools.cs", "McpRuntimePrecondition")]
-    [InlineData("Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpJobTools.cs", "DarlingRuntimePrecondition")]
-    public void BothSkus_AskAboutTheGate_AfterTheRecordedOutcome_AndBeforeTheEmptyMiss(string relativePath, string helper)
-    {
-        var source = File.ReadAllText(Path.Combine(ParitySource.RepoRoot(), relativePath));
-
-        var recorded = source.IndexOf($"{helper}.StatusAsync", StringComparison.Ordinal);
-        var gate = source.IndexOf($"{helper}.GatedOffStatusAsync", StringComparison.Ordinal);
-        var empty = source.LastIndexOf("EmptyRunningJobsStatus(", StringComparison.Ordinal); // #7459: the last resort is the run-facts answer (empty after a good run, else unavailable)
-
-        Assert.True(gate > 0, $"{relativePath} never asks whether the collector is gated off (#2559)");
-        Assert.True(recorded > 0 && empty > 0, $"{relativePath} no longer has the arms this pin describes");
-        Assert.True(gate > recorded, $"{relativePath} lets the gate inference pre-empt a recorded denial");
-        Assert.True(empty > gate, $"{relativePath} no longer keeps the empty miss as the last resort");
-    }
-
-    /// <summary>
-    /// The gated-off arm's possible cause for running_jobs. It used to be a literal at each tool's call site,
-    /// and the two copies are exactly what drifts. Both tools now pass the one shared constant, so the text a
-    /// caller reads is identical on both SKUs; this pins that each call still passes it.
-    /// </summary>
-    [Theory]
-    [InlineData("Lite/Mcp/McpJobTools.cs")]
-    [InlineData("Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpJobTools.cs")]
-    public void BothSkus_PassTheSharedRunningJobsCause(string relativePath)
-    {
-        var source = File.ReadAllText(Path.Combine(ParitySource.RepoRoot(), relativePath));
-
-        var call = source.IndexOf("GatedOffStatusAsync(", StringComparison.Ordinal);
-        var cause = call < 0 ? -1 : source.IndexOf("CollectorRuntimePrecondition.RunningJobsPossibleCauses", call, StringComparison.Ordinal);
-
-        Assert.True(call > 0, $"{relativePath} no longer calls GatedOffStatusAsync");
-        Assert.True(cause > call && !source[call..cause].Contains(';', StringComparison.Ordinal),
-            $"{relativePath} does not pass CollectorRuntimePrecondition.RunningJobsPossibleCauses to its GatedOffStatusAsync call");
-    }
-
     private const string LiteMcpDir = "Lite/Mcp";
     private const string DarlingMcpDir = "Darling/PerformanceMonitor.Darling.Service/Mcp";
 

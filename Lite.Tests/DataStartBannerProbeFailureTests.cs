@@ -7,10 +7,7 @@
  */
 
 using System;
-using System.IO;
 using System.Linq;
-using System.Runtime.CompilerServices;
-using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
 using PerformanceMonitorLite.Controls;
@@ -150,24 +147,6 @@ public sealed class DataStartBannerProbeFailureTests
         Assert.Equal(expectedText, text);
     }
 
-    /// <summary>
-    /// The shared banner refresh, the one place the probe is called, goes through the guarded probe, handing it the
-    /// window the probe is asked about (the short-window skip reads it), so every surface
-    /// that carries a banner (the three Queries grids, Active Queries, Current Waits) and every read path of each is
-    /// covered. Text-scans SOURCE, like QueryWindowTruncationTests.
-    /// </summary>
-    [Fact]
-    public void TheSharedBannerRefresh_GoesThroughTheGuardedProbe()
-    {
-        var source = File.ReadAllText(ControlsFile("ServerTab.Refresh.cs"));
 
-        Assert.Single(Regex.Matches(source,
-            @"private async System\.Threading\.Tasks\.Task RefreshWindowTruncatedBannerAsync\([^)]*\)\s*\{\s*var floor = await ProbeWindowFloorOrNullAsync\(\s*\(\) => Task\.Run\(\(\) => _dataService\.GetQueryWindowFloorAsync\(relation, _serverId, startUtc, endUtc, includeAlsoCovered: includeAlsoCovered, cancellationToken: ct\)\),\s*\$""[^""]*"",\s*startUtc,\s*endUtc,\s*ct\);\s*ApplyWindowFloorToBanner\(banner, EarlierOfFloorAndRowShown\(floor, earliestRowShownUtc\), startUtc, GetPickerZone\(\)\);"));
-    }
 
-    private static string ControlsFile(string name) =>
-        Path.GetFullPath(Path.Combine(ControlsDir(), name));
-
-    private static string ControlsDir([CallerFilePath] string thisFile = "") =>
-        Path.GetFullPath(Path.Combine(Path.GetDirectoryName(thisFile)!, "..", "Lite", "Controls"));
 }

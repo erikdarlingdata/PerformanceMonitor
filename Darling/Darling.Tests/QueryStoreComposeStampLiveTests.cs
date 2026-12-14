@@ -299,7 +299,8 @@ WHERE ctid = (SELECT ctid FROM collect.query_store_interval_wide WHERE server_id
             await writer.OpenAsync(ct);
             Task? lateWrite = null;
 
-            /* Server 1's pair exists, and the build has already upserted it (step 4), so the writer's trigger has to bump a row the build holds: the writer waits for the commit. */
+            /* A late row makes server 1's pair stale, so the build covers it. The build has already upserted the pair (step 4), so the writer's trigger has to bump a row the build holds: the writer waits for the commit. */
+            await InsertRowAsync(connection, 1, hour.AddMinutes(10), 9_000_001, ct);
             await QueryStoreComposeStamp.BuildHourAsync(builder, hour, DateTime.UtcNow, ct, async () =>
             {
                 lateWrite = InsertRowAsync(writer, 1, hour.AddMinutes(20), 9_000_002, ct);

@@ -28,8 +28,11 @@ public class SystemTrayService : IDisposable
     private readonly Action _restoreWindow;
     private readonly CollectionBackgroundService? _backgroundService;
     private bool _disposed;
+
+    /* #9142: with no taskbar every balloon throws from the tray library. The gate turns that into one Warning and a channel
+       that stays off, and keeps the throw out of every caller (an alert's toast, a resolution toast, the plain balloons). */
+    private readonly TrayChannelGate _gate = new(message => AppLogger.Warn("Tray", message));
     private MenuItem? _pauseResumeItem;
-    private TextBlock? _tooltipText;
 
     /// <param name="restoreWindow">
     /// The window's own WPF restore (e.g. <c>MainWindow.RestoreFromTray</c>). The tray must restore
@@ -43,6 +46,9 @@ public class SystemTrayService : IDisposable
         _backgroundService = backgroundService;
         ThemeManager.ThemeChanged += OnThemeChanged;
     }
+
+    /// <summary>The tray icon this service built, for tests that read what the shell is given. Null before <see cref="Initialize"/>.</summary>
+    internal TaskbarIcon? TrayIcon => _trayIcon;
 
     /// <summary>
     /// Initializes the system tray icon with context menu. Safe to call again: it disposes the old icon and
@@ -71,6 +77,14 @@ public class SystemTrayService : IDisposable
         /* Double-click to show window */
         _trayIcon.TrayMouseDoubleClick += (s, e) => _restoreWindow();
 
+        /* #9892: a pause from anywhere (the tray menu, the Settings window) moves the icon's tip and the pause item
+           together. Unsubscribe first, so a second Initialize does not stack a duplicate handler. */
+        if (_backgroundService != null)
+        {
+            _backgroundService.PausedChanged -= OnPausedChanged;
+            _backgroundService.PausedChanged += OnPausedChanged;
+        }
+
         /* Handle minimize to tray. Unsubscribe first, so a second Initialize does not stack a duplicate
            StateChanged handler on the app-lifetime window. */
         _mainWindow.StateChanged -= MainWindow_StateChanged;
@@ -78,43 +92,24 @@ public class SystemTrayService : IDisposable
     }
 
     /// <summary>
-    /// Styles the tray icon's tooltip and context menu for the current theme, on the icon that already exists. A theme
+    /// Gives the tray icon its tip and builds its context menu for the current theme, on the icon that already exists. A theme
     /// change runs this in place of rebuilding the icon: disposing the icon leaves a toast on screen open, with its close
     /// timer stopped and no icon that can close it, and the next toast opens over it (#8475). The toast itself follows the
-    /// theme through <see cref="WindowlessThemeFollower"/>. The tooltip and the pause item say what the collection is doing now.
+    /// theme through <see cref="WindowlessThemeFollower"/>. The tip and the pause item say what the collection is doing now.
     /// </summary>
     private void ApplyTheme()
     {
         if (_trayIcon == null) return;
 
-        bool HasLightBackground = ThemeManager.HasLightBackground;
         bool paused = _backgroundService?.IsPaused == true;
 
-        /* Custom tooltip styled to match current theme.
-           Note: Hardcodet TrayToolTip can rarely trigger a race condition in Popup.CreateWindow
-           that throws "The root Visual of a VisualTarget cannot have a parent." (issue #422).
-           The DispatcherUnhandledException handler silently swallows this specific crash. */
-        _tooltipText = new TextBlock
-        {
-            Text = paused ? "Performance Monitor Lite (Paused)" : "Performance Monitor Lite",
-            Foreground = new SolidColorBrush(HasLightBackground
-                ? (Color)ColorConverter.ConvertFromString("#1A1D23")
-                : (Color)ColorConverter.ConvertFromString("#E4E6EB")),
-            FontSize = 12
-        };
-        _trayIcon.TrayToolTip = new Border
-        {
-            Background = new SolidColorBrush(HasLightBackground
-                ? (Color)ColorConverter.ConvertFromString("#FFFFFF")
-                : (Color)ColorConverter.ConvertFromString("#22252b")),
-            BorderBrush = new SolidColorBrush(HasLightBackground
-                ? (Color)ColorConverter.ConvertFromString("#DEE2E6")
-                : (Color)ColorConverter.ConvertFromString("#33363e")),
-            BorderThickness = new Thickness(1),
-            Padding = new Thickness(10, 8, 10, 8),
-            CornerRadius = new CornerRadius(4),
-            Child = _tooltipText
-        };
+        /* #9992: the icon's tip is the standard one the shell draws, and ToolTipText is all of it. The tray library registers
+           the icon as NOTIFYICON_VERSION_4, where the shell hides the standard tip unless NIF_SHOWTIP rides on every
+           Shell_NotifyIcon call, and the library sends that flag only while TrayToolTip is null. With the tip hidden,
+           Windows 11 leaves the icon's notification-area button without a name for a screen reader to announce or UI
+           Automation to find it by. With the flag on, a styled TrayToolTip popup would open beside the shell's own tip.
+           So the icon has no TrayToolTip. */
+        _trayIcon.ToolTipText = TooltipSentence(paused);
 
         /* Build context menu */
         var contextMenu = new ContextMenu();
@@ -146,25 +141,37 @@ public class SystemTrayService : IDisposable
         }
     }
 
-    private void ToggleCollection()
+    /// <summary>Flips the collection's paused state. <see cref="OnPausedChanged"/> moves the tray's text to match.</summary>
+    internal void ToggleCollection()
     {
         if (_backgroundService == null) return;
 
         _backgroundService.IsPaused = !_backgroundService.IsPaused;
+    }
+
+    /// <summary>
+    /// #9892: the one place the tray's paused wording is set after the icon is built: the pause item and the icon's tip.
+    /// <see cref="CollectionBackgroundService.IsPaused"/> is set on the UI thread by the tray menu and by the Settings
+    /// window, so the handler touches WPF directly.
+    /// </summary>
+    private void OnPausedChanged(object? sender, EventArgs e)
+    {
+        if (_trayIcon == null || _backgroundService == null) return;
+
+        bool paused = _backgroundService.IsPaused;
 
         if (_pauseResumeItem != null)
         {
-            _pauseResumeItem.Header = _backgroundService.IsPaused ? "Resume Co_llection" : "Pause Co_llection";
-            _pauseResumeItem.Icon = new TextBlock { Text = _backgroundService.IsPaused ? "▶" : "⏸", Background = Brushes.Transparent };
+            _pauseResumeItem.Header = paused ? "Resume Co_llection" : "Pause Co_llection";
+            _pauseResumeItem.Icon = new TextBlock { Text = paused ? "▶" : "⏸", Background = Brushes.Transparent };
         }
 
-        if (_tooltipText != null)
-        {
-            _tooltipText.Text = _backgroundService.IsPaused
-                ? "Performance Monitor Lite (Paused)"
-                : "Performance Monitor Lite";
-        }
+        _trayIcon.ToolTipText = TooltipSentence(paused);
     }
+
+    /// <summary>The sentence the icon's tip shows and the shell names the icon with.</summary>
+    private static string TooltipSentence(bool paused) =>
+        paused ? "Performance Monitor Lite (Paused)" : "Performance Monitor Lite";
 
     private void ExitApplication()
     {
@@ -172,12 +179,18 @@ public class SystemTrayService : IDisposable
     }
 
     /// <summary>
-    /// Shows a balloon notification from the system tray icon.
+    /// Shows a balloon notification from the system tray icon. True when it was shown; false when the tray has no icon or
+    /// is unavailable (#9142). Never throws.
     /// </summary>
-    public void ShowNotification(string title, string message, BalloonIcon icon)
-    {
-        _trayIcon?.ShowBalloonTip(title, message, icon);
-    }
+    public bool ShowNotification(string title, string message, BalloonIcon icon) =>
+        _gate.Run(() =>
+        {
+            if (_trayIcon == null)
+                return false;
+
+            _trayIcon.ShowBalloonTip(title, message, icon);
+            return true;
+        });
 
     /// <summary>
     /// Shows a themed, button-less balloon (the same card chrome as the snoozable condition cards)
@@ -185,38 +198,42 @@ public class SystemTrayService : IDisposable
     /// Windows balloon. Pass <see cref="ToastSeverity.Success"/> for a green-check "resolved" accent.
     /// No-op if the tray icon hasn't been initialized.
     /// </summary>
-    public void ShowStyledNotification(string title, string message, ToastSeverity severity)
-    {
-        if (_trayIcon == null)
-            return;
+    public bool ShowStyledNotification(string title, string message, ToastSeverity severity) =>
+        _gate.Run(() =>
+        {
+            if (_trayIcon == null)
+                return false;
 
-        var trayIcon = _trayIcon;
-        var balloon = new StyledBalloon(title, message, severity);
-        trayIcon.ShowCustomBalloon(balloon, System.Windows.Controls.Primitives.PopupAnimation.Slide, StyledToastTimeoutMs);
-        HoldWhileRead(balloon, trayIcon, StyledToastTimeoutMs);
-    }
+            var trayIcon = _trayIcon;
+            var balloon = new StyledBalloon(title, message, severity);
+            trayIcon.ShowCustomBalloon(balloon, System.Windows.Controls.Primitives.PopupAnimation.Slide, StyledToastTimeoutMs);
+            HoldWhileRead(balloon, trayIcon, StyledToastTimeoutMs);
+            return true;
+        });
 
     /// <summary>
     /// Shows a custom interactive balloon with snooze buttons that create a temporary
     /// mute rule scoped to <paramref name="serverName"/> + <paramref name="metricName"/>.
     /// Falls back to a plain balloon if the tray icon hasn't been initialized.
     /// </summary>
-    public void ShowSnoozableNotification(
+    public bool ShowSnoozableNotification(
         string title,
         string message,
         BalloonIcon icon,
         string serverName,
         string metricName,
-        MuteRuleService muteRuleService)
-    {
-        if (_trayIcon == null)
-            return;
+        MuteRuleService muteRuleService) =>
+        _gate.Run(() =>
+        {
+            if (_trayIcon == null)
+                return false;
 
-        var trayIcon = _trayIcon;
-        var balloon = new SnoozeBalloon(title, message, icon, serverName, metricName, muteRuleService, () => trayIcon.CloseBalloon());
-        trayIcon.ShowCustomBalloon(balloon, System.Windows.Controls.Primitives.PopupAnimation.Slide, SnoozeToastTimeoutMs);
-        HoldWhileRead(balloon, trayIcon, SnoozeToastTimeoutMs);
-    }
+            var trayIcon = _trayIcon;
+            var balloon = new SnoozeBalloon(title, message, icon, serverName, metricName, muteRuleService, () => trayIcon.CloseBalloon());
+            trayIcon.ShowCustomBalloon(balloon, System.Windows.Controls.Primitives.PopupAnimation.Slide, SnoozeToastTimeoutMs);
+            HoldWhileRead(balloon, trayIcon, SnoozeToastTimeoutMs);
+            return true;
+        });
 
     /// <summary>How long a plain (cleared or resolved) card stays, and how long a snoozable one stays, without a reader on it.</summary>
     private const int StyledToastTimeoutMs = 10000;
@@ -253,6 +270,10 @@ public class SystemTrayService : IDisposable
         {
             ThemeManager.ThemeChanged -= OnThemeChanged;
             _mainWindow.StateChanged -= MainWindow_StateChanged;
+            if (_backgroundService != null)
+            {
+                _backgroundService.PausedChanged -= OnPausedChanged;
+            }
             _trayIcon.Visibility = Visibility.Collapsed;
             _trayIcon.Dispose();
             _trayIcon = null;

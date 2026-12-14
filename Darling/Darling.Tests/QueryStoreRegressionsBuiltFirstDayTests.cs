@@ -16,9 +16,9 @@ namespace Darling.Tests;
 
 /// <summary>
 /// #6750 part 3: the cost baseline's first day from the daily totals (<see cref="QueryStoreRegressionBaseline.ExtendToBuiltFirstDay"/>).
-/// Latest drops whole days at 15 days, so its floor plus the 26-hour purge-edge margin is 02:00 of the baseline's first day, and
-/// <see cref="QueryStoreRegressionBaseline.Choose"/> could never take that day whole. Each case is a read at 00:30 and at 02:30 UTC:
-/// before the change the start was 02:00 at both (a 168-hour read 1.5 hours short at 00:30), and the first day was read live.
+/// Latest drops whole days at 15 days, so its floor plus the purge-edge margin (<see cref="QueryStoreIntervalWide.PurgeEdgeMargin"/>) falls
+/// inside the baseline's first day, and <see cref="QueryStoreRegressionBaseline.Choose"/> could never take that day whole. Each case
+/// is a read at 00:30 and at 02:30 UTC: before the change the start was that instant at both, and the first day was read live.
 /// </summary>
 public sealed class QueryStoreRegressionsBuiltFirstDayTests
 {
@@ -58,7 +58,9 @@ public sealed class QueryStoreRegressionsBuiltFirstDayTests
     {
         var (baselineStart, windowStart, regularStart) = Read(hour, minute);
         var day = baselineStart.Date;
-        Assert.Equal(day.AddHours(2), regularStart);
+        /* Latest's floor is the day before the first day, and the exact start is that floor plus the margin (#11207), which moves with it. */
+        Assert.Equal(day.AddDays(-1) + QueryStoreIntervalWide.PurgeEdgeMargin, regularStart);
+        Assert.True(regularStart > day && regularStart < day.AddDays(1), "the margin must leave the exact start inside the first day");
 
         var built = WholeBuilds(day, windowStart);
         var start = QueryStoreRegressionBaseline.ExtendToBuiltFirstDay(built, day, regularStart, windowStart);

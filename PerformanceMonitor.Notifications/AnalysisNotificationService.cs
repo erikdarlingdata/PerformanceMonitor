@@ -1486,6 +1486,11 @@ internal static class FindingMessageFormatter
 
     private static string Truncate(string text)
     {
-        return text.Length <= FieldValueLimit ? text : text[..FieldValueLimit] + "…";
+        if (text.Length <= FieldValueLimit)
+            return text;
+
+        /* A cut that would end on the high half of a surrogate pair ends one character earlier (#11625). */
+        var cut = char.IsHighSurrogate(text[FieldValueLimit - 1]) ? FieldValueLimit - 1 : FieldValueLimit;
+        return text[..cut] + "…";
     }
 }

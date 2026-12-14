@@ -948,6 +948,17 @@ SELECT request_id FROM investigation_requests WHERE state NOT IN ('open', 'claim
                 reports[i] = reports[i] with { Links = list };
         }
 
+        /* #10245: the submitting agent's dated corrections, one read for every report here. A report with none keeps a null list. */
+        if (reports.Count > 0)
+        {
+            var corrections = await ReadCorrectionsAsync(connection, ids, cancellationToken);
+            for (var i = 0; i < reports.Count && corrections.Count > 0; i++)
+            {
+                if (corrections.TryGetValue(reports[i].RequestId, out var list))
+                    reports[i] = reports[i] with { Corrections = list };
+            }
+        }
+
         using (var command = Command(connection, ReportsJournalSql, ids, journalLimit + 1))
         using (var reader = await command.ExecuteReaderAsync(cancellationToken))
         {
@@ -1181,6 +1192,7 @@ ON CONFLICT (once_key) DO NOTHING";
         await ExecAsync(connection, RetentionEvidenceSql, cancellationToken, cutoff);
         await ExecAsync(connection, RetentionFamilyOfSql, cancellationToken, cutoff);
         await ExecAsync(connection, RetentionFollowUpOfSql, cancellationToken, cutoff);
+        await ExecAsync(connection, RetentionCorrectionsSql, cancellationToken, cutoff);
         await ExecAsync(connection, RetentionReportsSql, cancellationToken, cutoff);
         var requests = await ExecAsync(connection, RetentionRequestsSql, cancellationToken, cutoff);
         await ExecAsync(connection, RetentionJournalSql, cancellationToken, cutoff);

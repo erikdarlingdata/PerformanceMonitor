@@ -80,6 +80,21 @@ public static class AlertRuleEditorModel
         return MeasureCatalog.Family(m.UnitFamily)?.Units.Select(u => u.Name).ToList() ?? (IReadOnlyList<string>)new[] { m.DefaultUnit };
     }
 
+    /// <summary>What a dropdown shows in place of its choices when the picked metric has none for it (a ratio has no aggregate).</summary>
+    public const string NotUsedText = "Not used for this metric";
+
+    /// <summary>The aggregate dropdown's items: the metric's aggregates, or the one line <see cref="NotUsedText"/> when it has none, never an empty list.</summary>
+    public static IReadOnlyList<string> AggregateChoicesFor(ComposeMeasure m) => OrNotUsed(AggregatesFor(m));
+
+    /// <summary>The unit dropdown's items: the metric's units for the aggregate, or the one line <see cref="NotUsedText"/> when it has none.</summary>
+    public static IReadOnlyList<string> UnitChoicesFor(ComposeMeasure m, string? aggregate) =>
+        OrNotUsed(UnitsFor(m, aggregate).Where(u => !string.IsNullOrWhiteSpace(u)).ToList());
+
+    /// <summary>True when the dropdown item is a real choice the form should send, not the <see cref="NotUsedText"/> line.</summary>
+    public static bool IsChoice(string? item) => !string.IsNullOrWhiteSpace(item) && !string.Equals(item, NotUsedText, StringComparison.Ordinal);
+
+    private static IReadOnlyList<string> OrNotUsed(IReadOnlyList<string> choices) => choices.Count > 0 ? choices : new[] { NotUsedText };
+
     public static string DefaultAggregateFor(ComposeMeasure m) =>
         m.Kind == MeasureKind.Ratio ? string.Empty : MeasureCatalog.WireName(m.DefaultTimeAgg);
 
@@ -109,6 +124,7 @@ public static class AlertRuleEditorModel
 
         var metric = root["metric"] as JsonObject ?? new JsonObject();
         metric["source"] = measure.SourceTable;
+        var previousMeasure = metric["measure"]?.ToString();
         metric.Remove("measure");
         metric.Remove("ratio");
         if (measure.Kind == MeasureKind.Ratio)
@@ -120,6 +136,17 @@ public static class AlertRuleEditorModel
         {
             metric["measure"] = measure.Key;
             metric["aggregate"] = string.IsNullOrWhiteSpace(form.Aggregate) ? DefaultAggregateFor(measure) : form.Aggregate;
+        }
+
+        /* #10165: the form has no box for 'labelBy', so an edit keeps the one the stored rule carries (it rides in 'metric'). It stays only
+           while it still means something: a different measure may lack that dimension and any aggregate but max or min refuses it, and the form
+           offers no way to clear it, so a change of either drops it rather than leaving a rule the author cannot save. */
+        if (metric["labelBy"] is not null
+            && (measure.Kind == MeasureKind.Ratio
+                || !string.Equals(previousMeasure, measure.Key, StringComparison.Ordinal)
+                || metric["aggregate"]?.ToString() is not ("max" or "min")))
+        {
+            metric.Remove("labelBy");
         }
 
         if (string.IsNullOrWhiteSpace(form.Unit))

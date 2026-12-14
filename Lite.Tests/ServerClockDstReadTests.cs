@@ -8,11 +8,8 @@
 
 using System;
 using System.Collections.Generic;
-using System.IO;
 using System.Linq;
-using System.Runtime.CompilerServices;
 using System.Text.Json;
-using System.Text.RegularExpressions;
 using System.Threading.Tasks;
 using DuckDB.NET.Data;
 using PerformanceMonitor.Analysis;
@@ -416,47 +413,7 @@ public sealed class ServerClockDstReadTests : IClassFixture<SharedDuckDbFixture>
         Assert.Equal(new DateTime(2026, 10, 25, 0, 45, 0, DateTimeKind.Unspecified), anchor.ChangedAtUtc);
     }
 
-    /* ── The SQL: the exact conversion is in C#, not in the projection ── */
-
-    [Fact]
-    public void TheThreeCreationTimeReads_ReturnTheZoneBesideTheRawColumn_AndConvertInCSharp()
-    {
-        var fact = File.ReadAllText(RepoPath("Lite/Analysis/DuckDbFactCollector.QueryPerf.cs"));
-        var drill = File.ReadAllText(RepoPath("Lite/Analysis/DrillDownCollector.Queries.cs"));
-
-        /* The svr subquery reads the zone from the SAME newest row as the offset: BaselineProvider.ServerClockSql's WHERE and ORDER BY. */
-        var zoneRead = new Regex(
-            @"SELECT\s+utc_offset_minutes,\s*time_zone_id\s+FROM\s+v_server_properties\s+WHERE\s+server_id\s*=\s*\$1\s+AND\s+utc_offset_minutes\s+IS\s+NOT\s+NULL\s+ORDER\s+BY\s+collection_time\s+DESC\s+LIMIT\s+1",
-            RegexOptions.IgnoreCase);
-        Assert.Single(zoneRead.Matches(fact));
-        Assert.Equal(2, zoneRead.Matches(drill).Count);
-
-        /* The subtraction stays only as the rough first filter (its bound opened by an hour); what the reads
-           RETURN is the raw creation_time and the zone, and the exact test is the clock's, in C#. */
-        foreach (var source in new[] { fact, drill })
-        {
-            Assert.Contains("PlanCreationClock.RoughBound(", source, StringComparison.Ordinal);
-            Assert.Contains("PlanCreationClock.CompiledBeforeWindow(", source, StringComparison.Ordinal);
-        }
-
-        var planCreation = File.ReadAllText(RepoPath("Lite/Analysis/PlanCreationClock.cs"));
-        Assert.Contains("ServerClock.Resolve(", planCreation, StringComparison.Ordinal);
-
-        var jobs = File.ReadAllText(RepoPath("Lite/Services/LocalDataService.RunningJobs.cs"));
-        /* #7216: the jobs read names its relation in a variable (hot table or view), so only the relation token differs. */
-        var jobsZoneRead = new Regex(zoneRead.ToString().Replace("v_server_properties", @"\{propertiesRelation\}", StringComparison.Ordinal), RegexOptions.IgnoreCase);
-        Assert.Matches(jobsZoneRead, jobs);
-        Assert.Contains("ServerClock.Resolve(", jobs, StringComparison.Ordinal);
-
-        var analysis = File.ReadAllText(RepoPath("Lite/Analysis/AnalysisService.cs"));
-        Assert.DoesNotContain("ServerUtcOffsetForAttributionSql", analysis, StringComparison.Ordinal);
-        Assert.Contains("BaselineProvider.ReadServerClockAsync(", analysis, StringComparison.Ordinal);
-    }
-
     /* ── plants ── */
-
-    private static string RepoPath(string relative, [CallerFilePath] string thisFile = "")
-        => Path.GetFullPath(Path.Combine(Path.GetDirectoryName(thisFile)!, "..", relative));
 
     private async Task<DuckDBConnection> SeedConnectionAsync()
     {

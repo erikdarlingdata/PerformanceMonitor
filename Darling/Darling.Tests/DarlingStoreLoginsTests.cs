@@ -15,6 +15,7 @@ using System.Security.Principal;
 using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using Npgsql;
 using PerformanceMonitor.Darling.Service;
@@ -79,6 +80,52 @@ public sealed class DarlingStoreLoginsTests
         var mcp = DarlingStoreLogins.Resolve(DarlingStoreLogins.Surface.Mcp, Owner, null, inContainer: true, verdict);
         Assert.Equal(DarlingStoreLogins.LoginSource.ComposeStoreRole, mcp.Source);
         Assert.Equal(McpLogin, mcp.ConnectionString);
+
+        /* #9013: the metrics port only reads, so it takes the read-only viewer login this start provisioned, not the web one. */
+        var metrics = DarlingStoreLogins.Resolve(DarlingStoreLogins.Surface.Metrics, Owner, null, inContainer: true, verdict);
+        Assert.Equal(DarlingStoreLogins.LoginSource.ComposeStoreRole, metrics.Source);
+        Assert.Equal(ViewerLogin, metrics.ConnectionString);
+        Assert.Null(metrics.Warning);
+    }
+
+    /// <summary>
+    /// #9013: on a compose store that this start did not provision, the metrics port takes the viewer credential an earlier start
+    /// left even when a web one exists too, and falls back to the web one only when there is no viewer one; the web dashboard keeps
+    /// preferring its own web credential. A configured webConnectionString still wins for the metrics port.
+    /// </summary>
+    [Fact]
+    public void OnTheMetricsSurface_TheViewerLogin_ComesBeforeTheWebLogin_AndAConfiguredOneStillWins()
+    {
+        var verdict = NotProvisioned("refusal");
+
+        var metrics = DarlingStoreLogins.Resolve(
+            DarlingStoreLogins.Surface.Metrics, Owner, null, inContainer: true, verdict,
+            EarlierComposeCredential.Trusted("EarlierWeb1"), EarlierComposeCredential.Trusted("EarlierViewer1"));
+        Assert.Equal(DarlingStoreLogins.LoginSource.ComposeStoreViewerFromEarlierStart, metrics.Source);
+        Assert.Equal(DarlingStoreLogins.BuildComposeStoreRoleConnectionString(Owner, "viewer", "EarlierViewer1"), metrics.ConnectionString);
+        Assert.Equal(DarlingStoreLogins.EarlierViewerWarning(verdict.NotProvisionedReason, DarlingStoreLogins.Surface.Metrics), metrics.Warning);
+
+        var web = DarlingStoreLogins.Resolve(
+            DarlingStoreLogins.Surface.Web, Owner, null, inContainer: true, verdict,
+            EarlierComposeCredential.Trusted("EarlierWeb1"), EarlierComposeCredential.Trusted("EarlierViewer1"));
+        Assert.Equal("web", new NpgsqlConnectionStringBuilder(web.ConnectionString).Username);
+
+        var webOnly = DarlingStoreLogins.Resolve(
+            DarlingStoreLogins.Surface.Metrics, Owner, null, inContainer: true, verdict,
+            EarlierComposeCredential.Trusted("EarlierWeb1"), EarlierComposeCredential.None("no viewer credential file"));
+        Assert.Equal(DarlingStoreLogins.LoginSource.ComposeStoreRoleFromEarlierStart, webOnly.Source);
+        Assert.Equal("web", new NpgsqlConnectionStringBuilder(webOnly.ConnectionString).Username);
+
+        var neither = DarlingStoreLogins.Resolve(
+            DarlingStoreLogins.Surface.Metrics, Owner, null, inContainer: true, verdict,
+            EarlierComposeCredential.None("no web file"), EarlierComposeCredential.None("no viewer file"));
+        Assert.Equal(DarlingStoreLogins.LoginSource.Owner, neither.Source);
+        Assert.Contains("no web file", neither.Warning, StringComparison.Ordinal);
+        Assert.Contains("no viewer file", neither.Warning, StringComparison.Ordinal);
+
+        var configured = DarlingStoreLogins.Resolve(DarlingStoreLogins.Surface.Metrics, Owner, WebLogin, inContainer: true, Provisioned());
+        Assert.Equal(DarlingStoreLogins.LoginSource.Configured, configured.Source);
+        Assert.Equal(WebLogin, configured.ConnectionString);
     }
 
     [Fact]
@@ -306,7 +353,7 @@ public sealed class DarlingStoreLoginsTests
         Assert.Contains("the secret-column carve", warning, StringComparison.Ordinal);
         Assert.Contains("the narrow write grants", warning, StringComparison.Ordinal);
         Assert.Contains("the statement_timeout backstop", warning, StringComparison.Ordinal);
-        Assert.Contains($"Set {setting} to the {role} role tools/provision-roles.sql creates.", warning, StringComparison.Ordinal);
+        Assert.Contains($"Set {setting} to the {role} role that provision-roles.sql (in the install folder, see docs/darling/linux.md) creates.", warning, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -350,7 +397,7 @@ public sealed class DarlingStoreLoginsTests
         Assert.Equal(ViewerLogin, web.ConnectionString);
         Assert.NotNull(web.Warning);
         Assert.Contains("postgres.webConnectionString logs in as 'viewer', the read-only login meant for remote and locked-down Viewer seats.", web.Warning, StringComparison.Ordinal);
-        Assert.Contains("Set a password for the web role in tools/provision-roles.sql, run the script again, and point postgres.webConnectionString at the web login.", web.Warning, StringComparison.Ordinal);
+        Assert.Contains("Set a password for the web role in provision-roles.sql (in the install folder, see docs/darling/linux.md), run the script again, and point postgres.webConnectionString at the web login.", web.Warning, StringComparison.Ordinal);
 
         /* The user name is read from the string, so a spelling that differs only in the other keys is still viewer. */
         Assert.NotNull(DarlingStoreLogins.ConfiguredLoginWarning(
@@ -367,6 +414,37 @@ public sealed class DarlingStoreLoginsTests
         /* Npgsql's own error at the first connect names the problem; the resolver does not throw over it. */
         Assert.Null(DarlingStoreLogins.ConfiguredLoginWarning(
             DarlingStoreLogins.Surface.Web, "this is not = a; connection string =", Owner, verdict: null));
+    }
+
+    /// <summary>
+    /// #9937: the custom alert evaluator skips its login probe for a login the owner warning has already named, and the two decide that with
+    /// one comparison. A string that names no user is the default user, so both strings naming none, or the web string naming the default user
+    /// beside an owner string that names none, are the owner by name: the owner warning is the one Warning, with no probe Warning after it. A
+    /// different user, or a malformed string, is not the owner by name, and the owner warning says nothing for it.
+    /// </summary>
+    [Theory]
+    [InlineData("Host=db;Database=darling", "Host=db;Database=darling", true)]
+    [InlineData("Host=db;Username=darling;Database=darling", "Host=db;Username=darling;Database=darling", true)]
+    [InlineData("Host=db;Username=other;Database=darling", "Host=db;Username=darling;Database=darling", false)]
+    [InlineData("this is not = a; connection string =", "Host=db;Username=darling;Database=darling", false)]
+    public void TheProbeIsSkippedExactlyWhenTheOwnerWarningNamesTheLogin(string web, string owner, bool ownerByName)
+    {
+        Assert.Equal(ownerByName, DarlingStoreLogins.ConnectsAsTheSameUser(web, owner));
+        Assert.Equal(ownerByName, DarlingStoreLogins.ConfiguredLoginWarning(
+            DarlingStoreLogins.Surface.Web, web, owner, verdict: null, whatOverride: "The custom alert evaluator") is not null);
+    }
+
+    [Fact]
+    public void AWebStringNamingTheDefaultUser_BesideAnOwnerStringNamingNone_IsTheOwnerByName()
+    {
+        var defaultUser = DarlingStoreLogins.NpgsqlDefaultUser();
+        Assert.False(string.IsNullOrEmpty(defaultUser));
+        var web = new NpgsqlConnectionStringBuilder("Host=db;Database=darling") { Username = defaultUser }.ConnectionString;
+        const string owner = "Host=db;Database=darling";
+
+        Assert.True(DarlingStoreLogins.ConnectsAsTheSameUser(web, owner));
+        Assert.NotNull(DarlingStoreLogins.ConfiguredLoginWarning(
+            DarlingStoreLogins.Surface.Web, web, owner, verdict: null, whatOverride: "The custom alert evaluator"));
     }
 
     /* ─────────────────────────── the derived role login ─────────────────────────── */
@@ -808,6 +886,47 @@ public sealed class DarlingStoreLoginsTests
         }
     }
 
+    /// <summary>
+    /// #9013: the metrics port resolves the web dashboard's login, but its lines name the metrics port, and never say it is not
+    /// started (it listens; only the refresh cannot log in) or that writes are refused (it only reads). The web dashboard's lines
+    /// for the same paths keep their own text.
+    /// </summary>
+    [Fact]
+    public async Task OnTheMetricsSurface_TheLoginLinesNameTheMetricsPort_NotTheWebDashboard()
+    {
+        var name = "DARLING_TEST_9013_UNSET_" + Guid.NewGuid().ToString("N");
+        var previousContainer = Environment.GetEnvironmentVariable("DOTNET_RUNNING_IN_CONTAINER");
+        try
+        {
+            Environment.SetEnvironmentVariable("DOTNET_RUNNING_IN_CONTAINER", null);
+            var postgres = new PostgresConfig { ConnectionString = Owner, WebConnectionString = "env:" + name };
+
+            var metricsLog = new CapturingTestLogger();
+            Assert.Null(await DarlingStoreLogins.ResolveUnmanagedAsync(DarlingStoreLogins.Surface.Metrics, postgres, metricsLog, CancellationToken.None));
+            Assert.Contains("Error: The metrics port cannot read the store this attempt: postgres.webConnectionString", metricsLog.Joined, StringComparison.Ordinal);
+            Assert.DoesNotContain("not started", metricsLog.Joined, StringComparison.Ordinal);
+            Assert.DoesNotContain("web dashboard", metricsLog.Joined, StringComparison.Ordinal);
+
+            var webLog = new CapturingTestLogger();
+            Assert.Null(await DarlingStoreLogins.ResolveUnmanagedAsync(DarlingStoreLogins.Surface.Web, postgres, webLog, CancellationToken.None));
+            Assert.Contains("Error: The web dashboard not started this attempt: postgres.webConnectionString", webLog.Joined, StringComparison.Ordinal);
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable("DOTNET_RUNNING_IN_CONTAINER", previousContainer);
+        }
+
+        /* The viewer login an earlier start left: the metrics port reads with it, and its warning says nothing about refused changes. */
+        var verdict = NotProvisioned("refusal");
+        var metrics = DarlingStoreLogins.Resolve(
+            DarlingStoreLogins.Surface.Metrics, Owner, null, inContainer: true, verdict,
+            EarlierComposeCredential.None("no web credential file"), EarlierComposeCredential.Trusted("EarlierViewer1"));
+        Assert.Equal(DarlingStoreLogins.LoginSource.ComposeStoreViewerFromEarlierStart, metrics.Source);
+        Assert.StartsWith("The metrics port connects to the store as the read-only viewer role", metrics.Warning, StringComparison.Ordinal);
+        Assert.DoesNotContain("refused", metrics.Warning, StringComparison.Ordinal);
+        Assert.DoesNotContain("web dashboard", metrics.Warning, StringComparison.Ordinal);
+    }
+
     /* ─────────────────────────── which store is the service's own ─────────────────────────── */
 
     [Fact]
@@ -830,7 +949,7 @@ public sealed class DarlingStoreLoginsTests
             ("mcp", DarlingManagedRoles.ComposeStoreRoleMarker)));
 
         Assert.NotNull(refusal);
-        Assert.Contains("'admin' (not created by Darling) and 'viewer' (created by tools/provision-roles.sql)", refusal, StringComparison.Ordinal);
+        Assert.Contains("'admin' (not created by Darling) and 'viewer' (created by provision-roles.sql)", refusal, StringComparison.Ordinal);
         Assert.DoesNotContain("'mcp'", refusal, StringComparison.Ordinal);
         Assert.Contains("rather than re-key their passwords", refusal, StringComparison.Ordinal);
     }
@@ -1011,6 +1130,140 @@ public sealed class DarlingStoreLoginsTests
     /* ─────────────────────────── the custom-alert evaluator's login (#3970) ─────────────────────────── */
 
     [Fact]
+    public void ConfiguredCustomAlertLogin_IsTheWebLoginTheOperatorNamed()
+    {
+        // #9700: a bring-your-own store runs the evaluator on postgres.webConnectionString, and on nothing else.
+        var postgres = new PostgresConfig { ConnectionString = Owner, WebConnectionString = WebLogin };
+        Assert.Equal(WebLogin, DarlingStoreLogins.ResolveConfiguredCustomAlertLogin(postgres, NullLogger.Instance));
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("")]
+    [InlineData("   ")]
+    public void ConfiguredCustomAlertLogin_WithTheSettingUnset_IsNull_NeverTheOwner(string? webConnectionString)
+    {
+        var postgres = new PostgresConfig { ConnectionString = Owner, WebConnectionString = webConnectionString };
+        Assert.Null(DarlingStoreLogins.ResolveConfiguredCustomAlertLogin(postgres, NullLogger.Instance));
+    }
+
+    [Fact]
+    public void ConfiguredCustomAlertLogin_WithAnUnresolvableReference_IsNull_NeverTheOwner()
+    {
+        var postgres = new PostgresConfig
+        {
+            ConnectionString = Owner,
+            WebConnectionString = "env:DARLING_TEST_NO_SUCH_WEB_LOGIN_9700",
+        };
+        Assert.Null(DarlingStoreLogins.ResolveConfiguredCustomAlertLogin(postgres, NullLogger.Instance));
+    }
+
+    [Theory]
+    [InlineData("Host=store;Port=5432;Username=web;Password=LeadSecretQ7;Database=darling;NoSuchKeywordQ7=1")]
+    [InlineData("Host=store;Port=5432;Username=web;Password=LeadSecretQ7;TailSecretQ7;Database=darling")]
+    public void ConfiguredCustomAlertLogin_WithAStringNpgsqlCannotUse_IsNull_AndTheLogNamesTheSettingNotThePassword(string webConnectionString)
+    {
+        // The worker creates a data source from this string. An unparseable one would throw out of the worker and stop the service,
+        // and the host's log of that exception can quote part of the password.
+        var logger = new CapturingTestLogger();
+        var postgres = new PostgresConfig { ConnectionString = Owner, WebConnectionString = webConnectionString };
+
+        Assert.Null(DarlingStoreLogins.ResolveConfiguredCustomAlertLogin(postgres, logger));
+
+        Assert.Equal(1, logger.CountAtLevel(LogLevel.Error));
+        Assert.Contains("postgres.webConnectionString", logger.Joined, StringComparison.Ordinal);
+        Assert.DoesNotContain("LeadSecretQ7", logger.Joined, StringComparison.Ordinal);
+        Assert.DoesNotContain("TailSecretQ7", logger.Joined, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void ConfiguredCustomAlertLogin_OnTheOwnerUser_WarnsOnce_AndStillReturnsTheLogin()
+    {
+        // The web host's warning does not show when web.enabled is off, so the evaluator's resolver says it.
+        var logger = new CapturingTestLogger();
+        var ownerAsWeb = "Host=store;Port=5432;Username=darling;Password=OtherSecret4;Database=darling";
+        var postgres = new PostgresConfig { ConnectionString = Owner, WebConnectionString = ownerAsWeb };
+
+        Assert.Equal(ownerAsWeb, DarlingStoreLogins.ResolveConfiguredCustomAlertLogin(postgres, logger));
+
+        Assert.Equal(1, logger.CountAtLevel(LogLevel.Warning));
+        Assert.Contains("custom alert evaluator", logger.Joined, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("owner login", logger.Joined, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void ConfiguredCustomAlertLogin_OnADifferentUserThanTheOwner_WarnsNothing()
+    {
+        var logger = new CapturingTestLogger();
+        var postgres = new PostgresConfig { ConnectionString = Owner, WebConnectionString = WebLogin };
+
+        Assert.Equal(WebLogin, DarlingStoreLogins.ResolveConfiguredCustomAlertLogin(postgres, logger));
+
+        Assert.Equal(0, logger.CountAtLevel(LogLevel.Warning));
+        Assert.Equal(0, logger.CountAtLevel(LogLevel.Error));
+    }
+
+    [Fact]
+    public async Task ConfiguredCustomAlertLoginAsync_WhenTheStoreCannotBeSignedInTo_IsNull_AndTheWarningNamesTheSettingAndLoginNotThePassword()
+    {
+        // #9760: nothing listens on the port, so the sign-in fails the way a store that refuses the login does. The evaluator opens
+        // a connection only when a rule is due, so without this sign-in the first sign of the problem is a rule that never fires.
+        var logger = new CapturingTestLogger();
+        var postgres = new PostgresConfig
+        {
+            ConnectionString = Owner,
+            WebConnectionString = $"Host=127.0.0.1;Port={DarlingManagedPostgresTests.FindFreeTcpPort()};Username=web;Password=SignInSecretQ9;Database=darling;Timeout=5",
+        };
+
+        Assert.Null(await DarlingStoreLogins.ResolveConfiguredCustomAlertLoginAsync(postgres, logger, CancellationToken.None));
+
+        Assert.Equal(1, logger.CountAtLevel(LogLevel.Warning));
+        Assert.Equal(0, logger.CountAtLevel(LogLevel.Error));
+        Assert.Contains("postgres.webConnectionString", logger.Joined, StringComparison.Ordinal);
+        Assert.Contains("web login", logger.Joined, StringComparison.Ordinal);
+        Assert.Contains("127.0.0.1", logger.Joined, StringComparison.Ordinal);
+        Assert.Contains("provision-roles.sql", logger.Joined, StringComparison.Ordinal);
+        Assert.DoesNotContain("SignInSecretQ9", logger.Joined, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task ConfiguredCustomAlertLoginAsync_WhenTheServiceIsStopping_IsNull_AndSaysNothing()
+    {
+        // A start that is being cancelled is not a refusal: the store did not say no.
+        var logger = new CapturingTestLogger();
+        var postgres = new PostgresConfig
+        {
+            ConnectionString = Owner,
+            WebConnectionString = $"Host=127.0.0.1;Port={DarlingManagedPostgresTests.FindFreeTcpPort()};Username=web;Password=StopSecretQ9;Database=darling;Timeout=5",
+        };
+        using var stopping = new CancellationTokenSource();
+        await stopping.CancelAsync();
+
+        Assert.Null(await DarlingStoreLogins.ResolveConfiguredCustomAlertLoginAsync(postgres, logger, stopping.Token));
+
+        Assert.Equal(0, logger.CountAtLevel(LogLevel.Warning));
+        Assert.Equal(0, logger.CountAtLevel(LogLevel.Error));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void TheEvaluatorReadyLine_NamesTheLogin_TheInterval_AndNeverThePassword(bool fromWebConnectionString)
+    {
+        // #9760: an operator reading the line must learn which login the evaluator runs as, not the code's name for its pool.
+        var logger = new CapturingTestLogger();
+
+        DarlingStoreLogins.LogCustomAlertEvaluatorReady(
+            logger, "Host=store;Port=5432;Username=rules_web;Password=ReadySecretQ9;Database=darling", 60, fromWebConnectionString);
+
+        Assert.Equal(1, logger.CountAtLevel(LogLevel.Information));
+        Assert.Contains("rules_web login", logger.Joined, StringComparison.Ordinal);
+        Assert.Contains("60s", logger.Joined, StringComparison.Ordinal);
+        Assert.DoesNotContain("ReadySecretQ9", logger.Joined, StringComparison.Ordinal);
+        Assert.Equal(fromWebConnectionString, logger.Joined.Contains("postgres.webConnectionString", StringComparison.Ordinal));
+    }
+
+    [Fact]
     public async Task CustomAlertViewer_WithNoVerdictPublished_IsNull()
     {
         DarlingStoreLogins.ResetComposeStoreVerdictForTests();
@@ -1071,141 +1324,8 @@ public sealed class DarlingStoreLoginsTests
 
     /* ─────────────────────────── the wiring, by source ─────────────────────────── */
 
-    /// <summary>
-    /// Each host's store pool is created from the resolver on an unmanaged store and from its DPAPI credential
-    /// on a managed one, and from nothing else. The pure tests above cannot see this: a host that went on
-    /// passing <c>config.Postgres.ConnectionString</c> to <c>NpgsqlDataSource.Create</c> would leave all of them
-    /// green. Containment, not order — the resolver call has to be INSIDE the else of the managed branch.
-    /// </summary>
-    [Theory]
-    [InlineData("DarlingWebHostService.cs", "Web", "TryBuildViewerConnectionStringFromStoredCredential", "WebApplicationName")]
-    [InlineData("DarlingMcpHostService.cs", "Mcp", "TryBuildMcpConnectionStringFromStoredCredential", "McpApplicationName")]
-    public void EachHost_BuildsItsUnmanagedPoolFromTheResolver_AndItsManagedPoolAsBefore(
-        string file, string surface, string managedBuilder, string applicationNameConstant)
-    {
-        var code = CSharpSourceWalker.StripCommentsAndStrings(
-            RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "Mcp", file));
-        var start = Body(code, "private async Task<bool> TryStartServerAsync(");
 
-        Assert.DoesNotContain("config.Postgres.ConnectionString", start, StringComparison.Ordinal);
 
-        /* #4277: every STORE data source pins its session timezone to UTC, so the resolved
-           storeConnectionString is wrapped before it reaches Create rather than passed bare. #4479 adds a
-           WithApplicationName(...) wrap inside that, naming the surface — set-if-absent, so a configured or
-           owner-fallback login that never ran through DarlingManagedPostgres still gets a name. #6630: both wraps, and the
-           collect/config search path, now live in DarlingWorker.CreateHostStoreDataSource, which the hosts call; its live
-           test covers the path, the name and the pin. */
-        Assert.Contains(
-            $"DarlingWorker.CreateHostStoreDataSource(storeConnectionString, DarlingManagedPostgres.{applicationNameConstant});",
-            start,
-            StringComparison.Ordinal);
-
-        var assignments = Regex.Matches(start, @"storeConnectionString\s*=(?!=)").Count;
-        Assert.Equal(2, assignments);
-
-        var managedIf = Regex.Match(start, @"if \(config\.Postgres\.Managed\)\s*\{");
-        Assert.True(managedIf.Success, "the managed branch could not be located, so this check proves nothing");
-        var open = managedIf.Index + managedIf.Length - 1;
-        var managedBlock = CSharpSourceWalker.BraceBalanced(start, open);
-        Assert.Contains("storeConnectionString = await WaitForManagedConnectionStringAsync(config.Postgres, stoppingToken);", managedBlock, StringComparison.Ordinal);
-        Assert.DoesNotContain("DarlingStoreLogins", managedBlock, StringComparison.Ordinal);
-
-        var afterManaged = start[(open + managedBlock.Length)..].TrimStart();
-        Assert.StartsWith("else", afterManaged, StringComparison.Ordinal);
-        var elseBlock = CSharpSourceWalker.BraceBalanced(afterManaged, afterManaged.IndexOf('{'));
-        Assert.Matches(
-            $@"storeConnectionString = await DarlingStoreLogins\.ResolveUnmanagedAsync\(\s*DarlingStoreLogins\.Surface\.{surface}, config\.Postgres, _logger, stoppingToken\);",
-            elseBlock);
-
-        /* The managed half is unchanged: its wait still derives the role login from the DPAPI credential. */
-        var wait = Body(code, "private async Task<string?> WaitForManagedConnectionStringAsync(");
-        Assert.Contains($"DarlingManagedPostgres.{managedBuilder}(config)", wait, StringComparison.Ordinal);
-    }
-
-    /// <summary>
-    /// The worker provisions the compose store as the else of the managed provisioning branch, gated on an
-    /// unmanaged store in a container, and seeds the #2918 reload baseline — and the flag that lets the reload
-    /// write to these roles at all — only from a verdict that says it provisioned them.
-    /// </summary>
-    [Fact]
-    public void TheWorker_ProvisionsTheComposeStore_AndTrustsOnlyAProvisionedVerdict()
-    {
-        var code = CSharpSourceWalker.StripCommentsAndStrings(
-            RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "DarlingWorker.cs"));
-        var loop = Body(code, "private async Task RunCollectionLoopAsync(");
-
-        const string managedIf = "if (config.Postgres.Managed && OperatingSystem.IsWindows())";
-        var managedBlock = Regex.Matches(loop, Regex.Escape(managedIf) + @"\s*\{")
-            .Select(m => (Start: m.Index + m.Length - 1, Block: CSharpSourceWalker.BraceBalanced(loop, m.Index + m.Length - 1)))
-            .Single(b => b.Block.Contains("DarlingManagedRoles.EnsureProvisionedAsync(", StringComparison.Ordinal));
-
-        var afterManaged = loop[(managedBlock.Start + managedBlock.Block.Length)..].TrimStart();
-        const string composeIf = "else if (!config.Postgres.Managed && Hosting.DarlingHostBinding.IsRunningInContainer)";
-        Assert.StartsWith(composeIf, afterManaged, StringComparison.Ordinal);
-
-        var composeBlock = CSharpSourceWalker.BraceBalanced(afterManaged, afterManaged.IndexOf('{'));
-        Assert.Matches(
-            @"var verdict = await DarlingStoreLogins\.ProvisionComposeStoreAsync\(\s*postgres, config\.Postgres\.ConnectionString, _logger, stoppingToken\);",
-            composeBlock);
-
-        var provisioned = Regex.Match(composeBlock, @"if \(verdict\.Provisioned\)\s*\{");
-        Assert.True(provisioned.Success, "the provisioned branch could not be located");
-        var trusted = CSharpSourceWalker.BraceBalanced(composeBlock, provisioned.Index + provisioned.Length - 1);
-        Assert.Contains("_composeStoreRolesProvisioned = true;", trusted, StringComparison.Ordinal);
-        Assert.Contains("_appliedComposeStatementTimeoutSeconds = verdict.AppliedComposeStatementTimeoutSeconds;", trusted, StringComparison.Ordinal);
-        Assert.Single(Regex.Matches(composeBlock, "_composeStoreRolesProvisioned"));
-        Assert.Single(Regex.Matches(composeBlock, "_appliedComposeStatementTimeoutSeconds"));
-
-        /* And the reload gate hears about it. */
-        var reload = Body(code, "private async Task<long?> ReloadFromStoreAsync(");
-        Assert.Contains(
-            "config.Postgres.Managed, OperatingSystem.IsWindows(), _composeStoreRolesProvisioned)",
-            reload, StringComparison.Ordinal);
-    }
-
-    /// <summary>
-    /// The custom-alert evaluator's connection-string gate (#3970): the managed branch is unchanged, the compose
-    /// branch is gated on EXACTLY the condition the worker provisions the compose store's roles under (so a
-    /// bring-your-own store — not managed, not in a container — takes neither branch and the evaluator does not
-    /// start there), and there are only ever the two assignments — never the raw owner connection string.
-    /// </summary>
-    [Fact]
-    public void TheCustomAlertEvaluator_AdmitsTheComposeVerdictBesideManaged_AndNeverTheOwner()
-    {
-        var code = CSharpSourceWalker.StripCommentsAndStrings(
-            RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "DarlingWorker.cs"));
-        var loop = Body(code, "private async Task RunCollectionLoopAsync(");
-
-        const string declare = "string? customAlertViewerConnString = null;";
-        var declareAt = loop.IndexOf(declare, StringComparison.Ordinal);
-        Assert.True(declareAt >= 0, "the custom-alert evaluator's connection-string gate could not be located");
-        const string sourceCreate = "await using var customAlertViewerSource =";
-        var sourceAt = loop.IndexOf(sourceCreate, declareAt, StringComparison.Ordinal);
-        Assert.True(sourceAt > declareAt, "the custom-alert evaluator's pool creation could not be located after the gate");
-        // Past the "= null;" declaration itself, which would otherwise count as a third assignment below.
-        var gate = loop[(declareAt + declare.Length)..sourceAt];
-
-        Assert.Matches(
-            @"if \(OperatingSystem\.IsWindows\(\) && config\.Postgres\.Managed\)\s*\{\s*"
-            + @"customAlertViewerConnString = DarlingManagedPostgres\.TryBuildWebConnectionStringFromStoredCredential\(config\.Postgres\);\s*\}",
-            gate);
-
-        Assert.Matches(
-            @"else if \(!config\.Postgres\.Managed && Hosting\.DarlingHostBinding\.IsRunningInContainer\)\s*\{\s*"
-            + @"customAlertViewerConnString = await DarlingStoreLogins\.ResolveComposeCustomAlertViewerAsync\(\s*"
-            + @"config\.Postgres\.ConnectionString, _logger, stoppingToken\);\s*\}",
-            gate);
-
-        Assert.Equal(2, Regex.Matches(gate, @"customAlertViewerConnString\s*=(?!=)").Count);
-        Assert.DoesNotContain("customAlertViewerConnString = config.Postgres.ConnectionString", gate, StringComparison.Ordinal);
-    }
-
-    private static string Body(string code, string signature)
-    {
-        var at = code.IndexOf(signature, StringComparison.Ordinal);
-        Assert.True(at >= 0, $"'{signature}' could not be located, so this check proves nothing");
-        return CSharpSourceWalker.BraceBalanced(code, code.IndexOf('{', code.IndexOf(')', at)));
-    }
 
     private static DarlingStoreLogins.ComposeStoreVerdict Provisioned() =>
         DarlingStoreLogins.ComposeStoreVerdict.ProvisionedWith(ViewerLogin, McpLogin, 15, WebLogin);

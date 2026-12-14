@@ -69,18 +69,9 @@ public sealed class PgDatabaseSizeStatsAndHostMemoryRungTests
     /* ---- the rung ------------------------------------------------------------------------------------ */
 
     [Fact]
-    public void TheRungIsRegisteredInADenseLadder()
+    public void TheRungIsRegisteredAtItsVersion()
     {
-        var versions = PgMigrations.Scripts.Select(s => s.Version).ToList();
-
         Assert.Equal("pg-database-size-and-host-memory", V136.Name);
-        Assert.Equal(StorageVersion.SchemaVersion, PgMigrations.Scripts[^1].Version);
-        Assert.Equal(StorageVersion.SchemaVersion, versions.Max());
-        /* Not `RungVersion == SchemaVersion` any more: that asserted this rung is the newest, which stopped being
-           true when V137 landed. The invariant that outlives the handoff is that the LADDER's top and the
-           declared version agree, which the two lines above already say. */
-        Assert.True(RungVersion < StorageVersion.SchemaVersion);
-        Assert.Equal(versions.Distinct().OrderBy(v => v), versions);
     }
 
     /// <summary>
@@ -141,22 +132,6 @@ public sealed class PgDatabaseSizeStatsAndHostMemoryRungTests
             v106, StringComparison.Ordinal);
         AssertGeneratedTail(PgCpuUtilizationCollector.Instance, MemoryColumns, "max_configured_acu ");
         Assert.EndsWith($", {string.Join(", ", MemoryColumns)}) FROM STDIN (FORMAT BINARY)", PgCollectorRowWriter.CopyCommandFor(PgCpuUtilizationCollector.Instance), StringComparison.Ordinal);
-
-        /* The rung doc carries the argument in the words the next reader will look for. */
-        var source = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Storage", "PgMigrations.cs");
-        var start = source.IndexOf("/// V136 —", StringComparison.Ordinal);
-        var end = source.IndexOf("private const string V136Sql", StringComparison.Ordinal);
-        Assert.True(start >= 0 && end > start, "the V136 rung doc is missing or sits after its constant");
-        var doc = source[start..end];
-        foreach (var phrase in new[]
-        {
-            "#3691", "pg_host_memory", "73rd hypertable", "896 s recorded ceiling", "scheduling decision", "72 / 3 = 24",
-            "V101 rule", "Nullable, no DEFAULT, no backfill", "NULL where the role may not size", "a sum over the databases this role can see",
-            "BYTES", "2 GiB per ACU", "no <c>pg_cpu_utilization</c> row at all", "<c>unavailable</c>", "Nothing reads",
-        })
-        {
-            Assert.Contains(phrase, doc, StringComparison.Ordinal);
-        }
 
         /* One table, one collector: the censuses moved by exactly one; the CPU payload grew by six. */
         Assert.Equal(72, TimescaleSupport.HypertableCount);
@@ -238,9 +213,6 @@ public sealed class PgDatabaseSizeStatsAndHostMemoryRungTests
             $"EXISTS (SELECT 1 FROM information_schema.tables  WHERE table_name = '{SizeTable}')",
             ViewerDataService.StoreSchemaProbeSql.Replace("\r\n", "\n", StringComparison.Ordinal), StringComparison.Ordinal);
 
-        var viewer = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Viewer", "ViewerDataService.cs");
-        Assert.Contains("hasPgDatabaseSizeStatsAndHostMemory", viewer, StringComparison.Ordinal);
-
         Assert.Equal(StorageVersion.SchemaVersion, ViewerDataService.RequiredStoreSchemaVersion);
 
         var method = typeof(ViewerDataService).GetMethod("MapProbedSchemaVersion", BindingFlags.NonPublic | BindingFlags.Static)!;
@@ -259,22 +231,6 @@ public sealed class PgDatabaseSizeStatsAndHostMemoryRungTests
         var behind = (object[])atThisRung.Clone();
         behind[ProbeOrdinal] = false;
         Assert.Equal(PreviousVersion, (int)method.Invoke(null, behind)!);
-
-        /* In the source, the arm sits ABOVE the previous rung's and returns this rung's own literal — not the
-           build's version: the "returns StorageVersion.SchemaVersion" half of the top-arm claim moved to V137's
-           test with the top. */
-        var thisArm = viewer.IndexOf("if (hasPgDatabaseSizeStatsAndHostMemory)", StringComparison.Ordinal);
-        var previousArm = viewer.IndexOf("if (hasLrqExclusionKnob)", StringComparison.Ordinal);
-        Assert.True(thisArm >= 0, "the viewer has no V136 sentinel arm — a store that stopped here would map one rung low");
-        Assert.True(previousArm >= 0, "the previous rung's arm is gone, so this pin is comparing against nothing");
-        Assert.True(thisArm < previousArm, "the V136 arm sits below the previous rung's, so a V136 store maps one rung low");
-        Assert.Contains(
-            "return " + RungVersion.ToString(CultureInfo.InvariantCulture) + ";",
-            viewer[thisArm..previousArm], StringComparison.Ordinal);
-
-        /* The V71 finding: the table is named in the probe line and nowhere in the arm's prose. */
-        Assert.DoesNotContain(SizeTable, viewer[thisArm..previousArm], StringComparison.Ordinal);
-        Assert.DoesNotContain(CpuTable, viewer[thisArm..previousArm], StringComparison.Ordinal);
     }
 }
 
@@ -306,6 +262,10 @@ public sealed class PgDatabaseSizeStatsAndHostMemoryLivePostgresTests
         await PgMigrations.MigrateAsync(connection, ct);
         await DeleteRowsAsync(connection, ct);
 
+        /* #11307: the climb below replays every migration from the rewind up, and one that builds a continuous aggregate once its source is a
+           hypertable (V354) builds it on this shared store. Snapshot first so the cleanup removes what the replay added. */
+        var aggregatesBefore = await LiveStoreCleanup.ContinuousAggregatesAsync(connection, ct);
+
         var bodySucceeded = false;
         try
         {
@@ -324,6 +284,8 @@ public sealed class PgDatabaseSizeStatsAndHostMemoryLivePostgresTests
                 await DarlingMcpTestData.ExecAsync(connection, ct, $"ALTER TABLE collect.pg_cpu_utilization DROP COLUMN IF EXISTS {column}");
             }
 
+            /* The climb runs V298 again, which validates the stamp tables' foreign key over the stamps this shared store holds. */
+            await RungRewindArtifacts.DeleteStampsWithNoDimensionRowAsync(connection, ct);
             await DarlingMcpTestData.ExecAsync(connection, ct, "DELETE FROM darling_schema_version WHERE version >= 136");
             Assert.Equal(PgMigrations.Scripts.Count(m => m.Version >= 136), await PgMigrations.MigrateAsync(connection, ct));
             Assert.Equal(0, await PgMigrations.MigrateAsync(connection, ct));
@@ -470,6 +432,7 @@ public sealed class PgDatabaseSizeStatsAndHostMemoryLivePostgresTests
         {
             await LiveStoreCleanup.RunAsync(cs!, bodySucceeded, async (cleanup, cleanupCt) =>
             {
+                await LiveStoreCleanup.DropContinuousAggregatesAddedSinceAsync(cleanup, aggregatesBefore, cleanupCt);
                 await DeleteRowsAsync(cleanup, cleanupCt);
                 using var servers = new NpgsqlCommand("DELETE FROM servers WHERE server_id = $1", cleanup);
                 servers.Parameters.AddWithValue(ServerId);

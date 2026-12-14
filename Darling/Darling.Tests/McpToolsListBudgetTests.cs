@@ -123,14 +123,6 @@ public sealed class McpToolsListBudgetTests
     /// reports if it ever happens again).</summary>
     private static int _measureBuildCount;
 
-    /// <summary>The managed thread that ran <see cref="Build"/>, for the "0 is not pinned" diagnostic below.</summary>
-    private static int _measureBuildThreadId;
-
-    /// <summary>The <c>IServiceProviderIsService</c> from the provider <see cref="BuildServedTools"/> built,
-    /// captured so a later assertion failure can ask it directly whether a given CLR type reads as a DI
-    /// service to that same provider (see #4075's "0 is not pinned" diagnostic below).</summary>
-    private static IServiceProviderIsService? _measureServiceProviderIsService;
-
     private static readonly Lazy<Measurement> _measured = new(Build, LazyThreadSafetyMode.ExecutionAndPublication);
 
     internal static Measurement Measure() => _measured.Value;
@@ -138,9 +130,7 @@ public sealed class McpToolsListBudgetTests
     private static Measurement Build()
     {
         Interlocked.Increment(ref _measureBuildCount);
-        _measureBuildThreadId = Environment.CurrentManagedThreadId;
-        var (tools, types, isService) = BuildServedTools();
-        _measureServiceProviderIsService = isService;
+        var (tools, types, _) = BuildServedTools();
         var protocolTools = tools.Select(t => t.ProtocolTool).OrderBy(t => t.Name, StringComparer.Ordinal).ToList();
         var json = JsonSerializer.Serialize(new ListToolsResult { Tools = protocolTools }, McpJsonUtilities.DefaultOptions);
         var totalBytes = Encoding.UTF8.GetByteCount(json);
@@ -155,10 +145,9 @@ public sealed class McpToolsListBudgetTests
                 StringComparer.Ordinal);
 
         var measuredTools = new List<MeasuredTool>();
-        var parameterTypes = new Dictionary<string, Type>(StringComparer.Ordinal);
         foreach (var tool in protocolTools)
         {
-            var (className, description, method) = toolInfo[tool.Name];
+            var (className, description, _) = toolInfo[tool.Name];
             var served = tool.Description ?? string.Empty;
             var tail = description is null ? null : McpToolGuide.Split(description).Tail;
             var parameters = new List<(string, int)>();
@@ -168,25 +157,15 @@ public sealed class McpToolsListBudgetTests
                 {
                     var length = property.Value.TryGetProperty("description", out var d) ? d.GetString()!.Length : 0;
                     parameters.Add((property.Name, length));
-                    var parameterInfo = method.GetParameters().FirstOrDefault(p => string.Equals(p.Name, property.Name, StringComparison.Ordinal));
-                    if (parameterInfo is not null)
-                    {
-                        parameterTypes[$"{tool.Name}.{property.Name}"] = parameterInfo.ParameterType;
-                    }
                 }
             }
 
             measuredTools.Add(new MeasuredTool(tool.Name, className, description, served, tail, parameters));
         }
 
-        _measureParameterTypes = parameterTypes;
         var classNames = types.Select(t => t.Name).OrderBy(n => n, StringComparer.Ordinal).ToList();
         return new Measurement(totalBytes, measuredTools, classNames);
     }
-
-    /// <summary>The CLR parameter type behind every served <c>tool.parameter</c> key measured in the most
-    /// recent <see cref="Build"/>, for the "0 is not pinned" diagnostic below.</summary>
-    private static Dictionary<string, Type>? _measureParameterTypes;
 
     /// <summary>Internal, not private (#3898 D7): <c>DarlingCoreToolProfileTests</c> reuses this to filter the
     /// REAL served tool set through <c>DarlingCoreToolProfile.FilterToolCollection</c> rather than fabricating
@@ -194,46 +173,35 @@ public sealed class McpToolsListBudgetTests
     /// registers.</summary>
     internal static (List<McpServerTool> Tools, List<Type> Types, IServiceProviderIsService IsService) BuildServedTools()
     {
-        var registered = Regex
-            .Matches(File.ReadAllText(RepoPath("Darling", "PerformanceMonitor.Darling.Service", "Mcp", "DarlingMcpHostService.cs")),
-                @"WithGeminiCompatibleTools<(\w+)>")
-            .Select(m => m.Groups[1].Value)
-            .ToHashSet(StringComparer.Ordinal);
-        var types = typeof(DarlingMcpHostService).Assembly.GetTypes()
-            .Where(t => registered.Contains(t.Name))
-            .OrderBy(t => t.FullName, StringComparer.Ordinal)
-            .ToList();
-        Assert.Equal(registered.Count, types.Count);
+        /* The host registers exactly these classes (DarlingMcpToolTypes.WithDarlingTools). */
+        var types = DarlingMcpToolTypes.All.ToList();
 
         var services = new ServiceCollection();
-        foreach (var serviceType in types
-            .SelectMany(t => t.GetMethods(BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static))
-            .Where(m => m.GetCustomAttribute<McpServerToolAttribute>() is not null)
-            .SelectMany(m => m.GetParameters())
-            .Select(p => p.ParameterType)
-            .Where(McpServedSchema.IsServiceParameter)
-            .Where(t => t != typeof(McpToolGuideCatalog))
-            .Distinct())
+        foreach (var serviceType in ToolServiceParameterTypes(types))
         {
             services.AddSingleton(serviceType, _ => null!);
         }
 
         var builder = services.AddMcpServer();
-        var register = typeof(McpSchemaCompat).GetMethod(nameof(McpSchemaCompat.WithGeminiCompatibleTools), BindingFlags.Public | BindingFlags.Static)!;
-        foreach (var type in types)
-        {
-            register.MakeGenericMethod(type).Invoke(null, new object?[] { builder });
-        }
+        builder.WithDarlingTools();
 
         var provider = services.BuildServiceProvider();
         var isService = provider.GetRequiredService<IServiceProviderIsService>();
         return (provider.GetServices<McpServerTool>().ToList(), types, isService);
     }
 
-    private static string RepoPath(params string[] segments) => Path.Combine(new[] { RepoRoot() }.Concat(segments).ToArray());
+    /// <summary>The DI service types the registered tools take as parameters, which a host registers so the served schemas leave them out.</summary>
+    internal static List<Type> ToolServiceParameterTypes() => ToolServiceParameterTypes(BuildServedTools().Types);
 
-    private static string RepoRoot([CallerFilePath] string thisFile = "")
-        => Path.GetFullPath(Path.Combine(Path.GetDirectoryName(thisFile)!, "..", ".."));
+    private static List<Type> ToolServiceParameterTypes(IEnumerable<Type> types) => types
+        .SelectMany(t => t.GetMethods(BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static))
+        .Where(m => m.GetCustomAttribute<McpServerToolAttribute>() is not null)
+        .SelectMany(m => m.GetParameters())
+        .Select(p => p.ParameterType)
+        .Where(McpServedSchema.IsServiceParameter)
+        .Where(t => t != typeof(McpToolGuideCatalog) && t != typeof(ModelContextProtocol.Server.McpServer))
+        .Distinct()
+        .ToList();
 }
 
 /// <summary>
@@ -253,6 +221,8 @@ internal static class McpServedSchema
 
         return !(underlying.IsPrimitive || underlying.IsEnum || underlying == typeof(string) || underlying == typeof(decimal)
             || underlying == typeof(DateTime) || underlying == typeof(DateTimeOffset) || underlying == typeof(Guid)
-            || underlying == typeof(TimeSpan));
+            || underlying == typeof(TimeSpan)
+            /* #9388: call_tool's arguments are a JSON value the client sends, not a DI service. */
+            || underlying == typeof(System.Text.Json.JsonElement));
     }
 }

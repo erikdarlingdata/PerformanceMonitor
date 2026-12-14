@@ -27,6 +27,7 @@ namespace Darling.Tests;
 /// <c>DARLING_TEST_SQL_USER</c> / <c>DARLING_TEST_SQL_PASSWORD</c> for a login that may create a database; skips without.
 /// </summary>
 [Collection("remediation-live-sql")]
+[Trait("LiveSql", "leg")]
 public sealed class QueryStoreReplicaReadsLiveSqlTests
 {
     private static SqlConnectionStringBuilder? Connection(string database)

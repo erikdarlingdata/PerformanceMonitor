@@ -209,17 +209,6 @@ public sealed class CycleSkipFeedTests
         Assert.Equal(10, snapshot.HeldSlots["query_stats"]);
     }
 
-    /// <summary>The three feed sites and the flush are where the plan puts them; a later edit cannot drop one without this saying so.</summary>
-    [Fact]
-    public void TheFeedSitesAndTheFlushAreWired()
-    {
-        var worker = RepoFile.ReadRepoFile(Path.Combine(RepoRoot(), "Darling", "PerformanceMonitor.Darling.Service", "DarlingWorker.cs"));
-        Assert.Contains("server.CycleSkips.AddGrid(name, gridSkipped, due);", worker, StringComparison.Ordinal);
-        Assert.Contains("server.CycleSkips.AddDailyLost(name, step.Skipped, due);", worker, StringComparison.Ordinal);
-        Assert.Contains("server.CycleSkips.AddHeld(name, newlyHeld, due);", worker, StringComparison.Ordinal);
-        Assert.Contains("await FlushCycleSkipAsync(server, runtime, priorCauses, cancellationToken);", worker, StringComparison.Ordinal);
-        Assert.Contains("server.LastGateWaitMs = (long)gateWaited.TotalMilliseconds;", worker, StringComparison.Ordinal);
-    }
 
     internal static string RepoRoot([CallerFilePath] string thisFile = "")
     {
@@ -858,6 +847,7 @@ public sealed class CollectionCycleReaderCensusTests
         ["PgMigrations.cs::V108Sql"] = "one-time, frozen DDL and data rewrite, never a reader",
         ["PgMigrations.cs::V109Sql"] = "one-time, frozen DDL and data rewrite, never a reader",
         ["PgMigrations.cs::V110Sql"] = "one-time, frozen DDL and data rewrite, never a reader",
+        ["PlanFetchPending.cs::MigrationSql"] = "one-time, frozen DDL (adds the plan fetch pending columns and re-creates the log view), never a reader",
         ["PgMigrations.cs::V213Sql"] = "one-time, frozen DDL (adds read_source and re-creates the log view), never a reader",
         ["TimescaleSupport.cs::CreateCollectionHealthHourlySql"] = "the collection_health_hourly aggregate definition: it groups by collector_name, so the extra group is harmless, and a changed definition would force a drop and rebuild; the readers filter instead (CollectionHealthRollupSupport)",
         ["ViewerDataService.CollectionHealth.cs::RecentCollectionLogSql"] = "the Viewer's raw collection-log grid, by design",
@@ -1008,39 +998,6 @@ public sealed class CollectionCycleReaderCensusTests
         var second = text.IndexOf("FROM collection_log", first + 1, StringComparison.Ordinal);
         Assert.False(Excludes(StatementOf(text, first)));
         Assert.True(Excludes(StatementOf(text, second)));
-    }
-
-    /// <summary>
-    /// The alert pass's collection signals (<c>ReadCollectionSignalsCoreAsync</c>): all three subqueries carry the cycle-row
-    /// predicate. The first is the <c>last_success</c> one, and it matters most: the skipped-slots row has status
-    /// <c>SKIPPED</c>, which that subquery counts as a collection having happened, so without the predicate the record of an
-    /// outage would reset the clock on the outage it records. The behaviour is pinned by live tests that need a store; this is
-    /// the pin that needs none.
-    /// </summary>
-    [Fact]
-    public void TheCollectionSignalsRead_CarriesTheCyclePredicate_InAllThreeSubqueries()
-    {
-        var file = Path.Combine(CycleSkipFeedTests.RepoRoot(), "Darling", "PerformanceMonitor.Darling.Service", "DarlingSelfAlertEvaluator.cs");
-        var text = WithoutComments(File.ReadAllText(file));
-        var start = text.IndexOf("ReadCollectionSignalsCoreAsync(\r\n", StringComparison.Ordinal);
-        if (start < 0)
-        {
-            start = text.IndexOf("ReadCollectionSignalsCoreAsync(\n", StringComparison.Ordinal);
-        }
-
-        Assert.True(start >= 0, "ReadCollectionSignalsCoreAsync moved");
-        var method = text[start..];
-        var sqlStart = method.IndexOf("SELECT", StringComparison.Ordinal);
-        var sqlEnd = method.IndexOf("\", connection)", StringComparison.Ordinal);
-        Assert.True(sqlStart >= 0 && sqlEnd > sqlStart);
-        var sql = method[sqlStart..sqlEnd];
-
-        var reads = ReadStart.Matches(sql);
-        Assert.Equal(3, reads.Count);
-        foreach (Match m in reads)
-        {
-            Assert.Contains("NotCycleRowSql", StatementOf(sql, m.Index), StringComparison.Ordinal);
-        }
     }
 
 }

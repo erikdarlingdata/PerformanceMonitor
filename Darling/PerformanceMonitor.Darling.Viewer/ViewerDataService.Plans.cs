@@ -128,7 +128,7 @@ public sealed partial class ViewerDataService
 
     /// <summary>
     /// The Query Store plan for ONE plan_id as it is stored since #2210: the fact rows carry no plan text (the
-    /// collector ships a NULL placeholder), and a plan lives ONCE in <c>query_plan_dim</c>, reached through
+    /// collector ships a NULL placeholder), and a plan lives ONCE in its routed content (#11516: <c>collect.plan_content</c> by the stamp's day, or <c>query_plan_dim</c> for a NULL-routed stamp), reached through
     /// <c>collect.query_store_plan_map</c> on its primary key (server_id, database_name, plan_id). Two index
     /// lookups, no fact-table scan: a plan_id belongs to exactly one query_id in its database, so the fact
     /// table adds nothing once the plan_id is known.
@@ -143,11 +143,9 @@ public sealed partial class ViewerDataService
     /// The dimension row carries text, gzip bytes or (for the oldest rows) text only, so both columns come
     /// back and the C# side resolves text-else-gz. $1 server_id, $2 database_name, $3 plan_id.
     /// </summary>
-    public const string QueryStorePlanViaMapSql = """
+    public static readonly string QueryStorePlanViaMapSql = $"""
         SELECT d.query_plan_xml, d.query_plan_gz
-        FROM collect.query_store_plan_map AS m
-        LEFT JOIN query_plan_dim AS d
-          ON d.digest = m.digest
+        FROM collect.query_store_plan_map AS m{PayloadDimensions.RoutedPlanContentLateral("ds", "m.digest", "d")}
         WHERE m.server_id = $1
         AND   m.database_name = $2
         AND   m.plan_id = $3
@@ -170,7 +168,7 @@ public sealed partial class ViewerDataService
             viaMap.Parameters.Add(new NpgsqlParameter<int> { TypedValue = serverId });
             viaMap.Parameters.Add(new NpgsqlParameter<string> { TypedValue = databaseName ?? "" });
             viaMap.Parameters.Add(new NpgsqlParameter<long> { TypedValue = planId });
-            await using var reader = await viaMap.ExecuteReaderAsync(cancellationToken);
+            await using var reader = await viaMap.ExecuteReaderAsync(ViewerReadScope.Effective(cancellationToken));
             if (await reader.ReadAsync(cancellationToken))
             {
                 /* The map knows this plan_id: whatever it holds is the answer, including nothing. */
@@ -186,7 +184,7 @@ public sealed partial class ViewerDataService
         command.Parameters.Add(new NpgsqlParameter<string> { TypedValue = databaseName ?? "" });
         command.Parameters.Add(new NpgsqlParameter<long> { TypedValue = queryId });
         command.Parameters.Add(new NpgsqlParameter<long> { TypedValue = planId });
-        var result = await command.ExecuteScalarAsync(cancellationToken);
+        var result = await command.ExecuteScalarAsync(ViewerReadScope.Effective(cancellationToken));
         return result is string s ? s : null;
     }
 
@@ -206,11 +204,9 @@ public sealed partial class ViewerDataService
     /// whose handle equals $5 sorts first and the newest of those wins. With no match the read falls back to the
     /// newest plan for the object. NULL $5 is the plain newest-first read the parent grid wants.</para>
     /// </summary>
-    public const string ProcedureStatsPlanXmlSql = """
-        SELECT COALESCE(ps.query_plan_xml, qpd.query_plan_xml), qpd.query_plan_gz, ps.plan_handle, ps.collection_time
-        FROM procedure_stats AS ps
-        LEFT JOIN query_plan_dim AS qpd
-          ON qpd.digest = ps.query_plan_digest
+    public static readonly string ProcedureStatsPlanXmlSql = $"""
+        SELECT COALESCE(ps.query_plan_xml, c.query_plan_xml), c.query_plan_gz, ps.plan_handle, ps.collection_time
+        FROM procedure_stats AS ps{PayloadDimensions.RoutedPlanContentLateral("s", "ps.query_plan_digest")}
         WHERE ps.server_id = $1
         AND   ps.database_name = $2
         AND   ps.schema_name = $3
@@ -220,7 +216,7 @@ public sealed partial class ViewerDataService
            column would discard every new row before the join could resolve it. The gz arm (#2069)
            extends the same reasoning one step: dim rows written since V54 carry gzip bytes with the
            dim TEXT column NULL too, so the coalesced text alone would discard every post-V54 plan. */
-        AND   (COALESCE(ps.query_plan_xml, qpd.query_plan_xml) IS NOT NULL OR qpd.query_plan_gz IS NOT NULL)
+        AND   (COALESCE(ps.query_plan_xml, c.query_plan_xml) IS NOT NULL OR c.query_plan_gz IS NOT NULL)
         ORDER BY COALESCE(ps.plan_handle = $5::text, false) DESC, ps.collection_time DESC
         LIMIT 1
         """;
@@ -283,7 +279,7 @@ public sealed partial class ViewerDataService
     /// </summary>
     private static async Task<string?> ReadBacklogPlanXmlAsync(NpgsqlCommand command, CancellationToken cancellationToken)
     {
-        var result = await command.ExecuteScalarAsync(cancellationToken);
+        var result = await command.ExecuteScalarAsync(ViewerReadScope.Effective(cancellationToken));
         return result is string plan ? plan : null;
     }
 
@@ -295,7 +291,7 @@ public sealed partial class ViewerDataService
     private static async Task<(string Text, string? PlanId, DateTime? CollectionTime)?> ReadPlanTextOrGzipAsync(
         NpgsqlCommand command, CancellationToken cancellationToken)
     {
-        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        await using var reader = await command.ExecuteReaderAsync(ViewerReadScope.Effective(cancellationToken));
         if (!await reader.ReadAsync(cancellationToken))
         {
             return null;

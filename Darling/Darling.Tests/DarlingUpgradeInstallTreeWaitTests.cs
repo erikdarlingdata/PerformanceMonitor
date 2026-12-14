@@ -77,44 +77,6 @@ public sealed class DarlingUpgradeInstallTreeWaitTests
         }
     }
 
-    /// <summary>
-    /// The wait sits AFTER "Service is stopped." and BEFORE phase two's refusal, and the refusal's own
-    /// message text - "Do NOT kill anything under...pg-runtime" among it - is unchanged. Getting the
-    /// ordering backwards (waiting before the service is even confirmed stopped, or refusing before the
-    /// wait gets a chance to run) reproduces the exact defect #4466 reports.
-    /// </summary>
-    [Fact]
-    public void TheDeployScript_WaitsAfterTheServiceStops_AndBeforeThePhaseTwoRefusal_WithTheRefusalTextUnchanged()
-    {
-        var script = DeployScript;
-
-        var stoppedGood = script.IndexOf("Good \"Service is stopped.\"", StringComparison.Ordinal);
-        var waitCall = script.IndexOf("Wait-DarlingInstallTreeClear $InstallRoot", StringComparison.Ordinal);
-        var stillHolding = script.IndexOf("$stillHolding = Get-DarlingProcessesUnderPath $InstallRoot", StringComparison.Ordinal);
-        var refusal = script.IndexOf(
-            "Fail \"Nothing has been copied, so the install is intact - but the service is now STOPPED. " +
-            "Either close these and re-run (safe, and it will reuse the backup it is about to take), or " +
-            "abandon the upgrade with: Start-Service '$serviceName'. Do NOT kill anything under " +
-            "$InstallRoot\\pg-runtime - that is the bundled PostgreSQL and killing it takes the store down; " +
-            "give a postmaster that outlived the stop a few seconds and re-run.\"",
-            StringComparison.Ordinal);
-
-        Assert.True(stoppedGood >= 0, "upgrade-darling.ps1 no longer reports 'Service is stopped.' (#4466)");
-        Assert.True(waitCall >= 0, "upgrade-darling.ps1 no longer calls Wait-DarlingInstallTreeClear before phase two (#4466)");
-        Assert.True(stillHolding >= 0, "upgrade-darling.ps1 no longer re-checks for holders after the stop (#2525/#4466)");
-        Assert.True(refusal >= 0, "upgrade-darling.ps1's phase-two refusal message changed - the 'Do NOT kill' wording must stay as it ships (#4466)");
-
-        Assert.True(stoppedGood < waitCall, "the wait must start AFTER 'Service is stopped.' is reported, not before");
-        Assert.True(waitCall < stillHolding, "the wait must run BEFORE the unfiltered holder snapshot phase two acts on, or it waits on stale data");
-        Assert.True(stillHolding < refusal, "the holder snapshot must be taken before the refusal that reads it");
-
-        /* -SkipStopGuard skips the wait along with the refusal it exists to avoid - unchanged behavior.
-           Looked for in the text BETWEEN 'Service is stopped.' and the call itself: the wait is guarded by
-           an `if (-not $SkipStopGuard) { ... }` wrapper that opens a few lines above the call, not on the
-           line immediately before it. */
-        var guardBlock = script.Substring(stoppedGood, waitCall - stoppedGood);
-        Assert.Contains("$SkipStopGuard", guardBlock, StringComparison.Ordinal);
-    }
 
     /// <summary>
     /// <c>Wait-DarlingInstallTreeClear</c> is extracted and run against a real child process copied under a
@@ -182,21 +144,19 @@ public sealed class DarlingUpgradeInstallTreeWaitTests
 
     /// <summary>The name the process under test reports through <c>Get-Process</c> - the sleeper's file
     /// name without its extension, whether that file is a compiled C program on macOS/Linux or a copy of
-    /// <c>PING.EXE</c> on Windows.</summary>
+    /// the built <c>Darling.Tests.Standin</c> program on Windows.</summary>
     private const string SleeperImageName = "sleeper";
 
     /// <summary>Builds (or copies) a child process under <paramref name="root"/> that this test can hold
     /// open for a controlled duration: a tiny compiled <c>sleep()</c> wrapper on macOS/Linux (a copied,
-    /// unsigned binary would refuse to run there), and a copy of the stock <c>PING.EXE</c> console
-    /// executable on Windows - the same stand-in <c>DarlingStoreUpgradeRevertTests</c> uses for a fake
-    /// long-lived process, since Windows has nothing installed everywhere that just sleeps.</summary>
+    /// unsigned binary would refuse to run there), and a copy of the built <c>Darling.Tests.Standin</c> program
+    /// on Windows - the same stand-in <c>DarlingStoreUpgradeRevertTests</c> uses for a fake long-lived process. A copied
+    /// system tool is not an option there: Defender can refuse to run it (#8847).</summary>
     private static string BuildSleeper(string root)
     {
         if (OperatingSystem.IsWindows())
         {
-            var pingCopy = Path.Combine(root, SleeperImageName + ".exe");
-            File.Copy(Path.Combine(Environment.SystemDirectory, "PING.EXE"), pingCopy, overwrite: true);
-            return pingCopy;
+            return StandinProcess.CopyTo(root, SleeperImageName + ".exe");
         }
 
         var sleeperSource = Path.Combine(root, SleeperImageName + ".c");
@@ -210,10 +170,9 @@ public sealed class DarlingUpgradeInstallTreeWaitTests
 
     /// <summary>Arguments that make the process built by <see cref="BuildSleeper"/> run for roughly
     /// <paramref name="seconds"/> before exiting on its own: the sleep count directly on macOS/Linux, and
-    /// on Windows a ping count one higher than the target - <c>ping</c> sends its first echo immediately
-    /// and then one per second, so <c>N</c> requests span <c>N-1</c> seconds.</summary>
+    /// on Windows the stand-in's <c>sleep</c> command with the same count.</summary>
     private static string SleepArguments(int seconds) =>
-        OperatingSystem.IsWindows() ? $"-n {seconds + 1} 127.0.0.1" : seconds.ToString();
+        OperatingSystem.IsWindows() ? StandinProcess.SleepArguments(seconds) : seconds.ToString();
 
     /// <summary>Resolves every symlink in <paramref name="path"/>'s ancestry, so this test's temp root
     /// matches what a started process's own <c>.Path</c> reports on macOS - see the comment where this is

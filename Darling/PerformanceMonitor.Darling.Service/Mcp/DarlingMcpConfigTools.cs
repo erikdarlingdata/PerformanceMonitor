@@ -35,7 +35,8 @@ namespace PerformanceMonitor.Darling.Service.Mcp;
 public sealed class DarlingMcpConfigTools
 {
     [ReadsLatestSnapshot(LatestSnapshotShape.Stamped)]
-    [McpServerTool(Name = "get_server_config"), Description("Gets the current SQL Server instance configuration (sys.configurations). Shows all sp_configure settings with configured and in-use values. Useful for checking CTFP, MAXDOP, max memory, and other instance-level settings right now (unlike get_server_config_changes, which shows only what changed between connect snapshots). LATEST IS A TIME: configuration is captured when the collector CONNECTS, not on a schedule, so 'current' here means 'as of the last capture' - captured_at is that instant, and a value can be days old on a server the monitor has stayed connected to.")]
+    [DarlingToolAccess(ToolAccess.Read)]
+    [McpServerTool(Name = "get_server_config"), Description("Gets the current SQL Server instance configuration (sys.configurations). Shows all sp_configure settings with configured and in-use values. Useful for checking CTFP, MAXDOP, max memory, and other instance-level settings right now (unlike get_server_config_changes, which shows only what changed between captures). LATEST IS A TIME: the configuration is checked hourly by default and written when it changes or the newest capture is a day old, and a daily or slower schedule (a run time, a frequency of a day or more, or on-load only) writes every successful run, so 'current' here means 'as of the last capture' - captured_at is that instant, and it can be up to a day old (more on a slower schedule) while nothing has changed.")]
     public static async Task<string> GetServerConfig(
         NpgsqlDataSource postgres,
         [Description("Server name or display name.")] string? server_name = null,
@@ -49,6 +50,7 @@ public sealed class DarlingMcpConfigTools
             var snapshot = await DarlingCurrentConfigReader.GetLatestServerConfigAsync(postgres, resolved.ServerId, cancellationToken);
             if (snapshot.IsEmpty)
                 return await DarlingEngineCapability.NotCollectedStatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "server_config", cancellationToken)
+                    ?? await DarlingRuntimePrecondition.StatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "server_config", cancellationToken)
                     ?? McpHelpers.Status(
                         "unavailable",
                         $"No server configuration data available for {resolved.DisplayName}. The config collector may not have run yet. Check get_collection_health for {resolved.DisplayName} to see if the collector is failing or still waiting for its first run.");
@@ -57,7 +59,7 @@ public sealed class DarlingMcpConfigTools
             {
                 server = resolved.DisplayName,
                 /* #3541 A10: the connect-time capture this "current" configuration is as of. */
-                captured_at = snapshot.CapturedAt!.Value.ToString("o"),
+                captured_at = McpHelpers.FormatUtcInstant(snapshot.CapturedAt!.Value),
                 setting_count = snapshot.Count,
                 settings = snapshot.Rows.Select(r => new
                 {
@@ -77,6 +79,7 @@ public sealed class DarlingMcpConfigTools
     }
 
     [ReadsLatestSnapshot(LatestSnapshotShape.Stamped)]
+    [DarlingToolAccess(ToolAccess.Read)]
     [McpServerTool(Name = "get_database_config"), Description("Gets database-level configuration for all databases (sys.databases). Shows recovery model, RCSI, auto-shrink, auto-close, Query Store, compatibility level, page verify, and other settings. Critical for identifying misconfigured databases. LATEST IS A TIME: captured when the collector connects, not on a schedule - captured_at is the instant these settings are as of, and a database created or altered since is not reflected until the next connect.")]
     public static Task<string> GetDatabaseConfig(
         NpgsqlDataSource postgres,
@@ -105,6 +108,8 @@ public sealed class DarlingMcpConfigTools
             var snapshot = await DarlingCurrentConfigReader.GetLatestDatabaseConfigAsync(postgres, resolved.ServerId, cancellationToken);
             if (snapshot.IsEmpty)
                 return await DarlingEngineCapability.NotCollectedStatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "database_config", cancellationToken)
+                    /* #10204: the collector's newest run recorded a named skip: that is the answer. Lite's twin. */
+                    ?? await DarlingRuntimePrecondition.StatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "database_config", cancellationToken)
                     ?? McpHelpers.Status(
                         "unavailable",
                         "No database configuration data available. The config collector may not have run yet.");
@@ -149,7 +154,7 @@ public sealed class DarlingMcpConfigTools
                 return JsonSerializer.Serialize(new
                 {
                     server = resolved.DisplayName,
-                    captured_at = snapshot.CapturedAt!.Value.ToString("o"),
+                    captured_at = McpHelpers.FormatUtcInstant(snapshot.CapturedAt!.Value),
                     database_count = result.Count,
                     databases = result,
                     note = McpHelpers.DatabaseConfigFilterMissNote
@@ -159,7 +164,7 @@ public sealed class DarlingMcpConfigTools
             return JsonSerializer.Serialize(new
             {
                 server = resolved.DisplayName,
-                captured_at = snapshot.CapturedAt!.Value.ToString("o"),
+                captured_at = McpHelpers.FormatUtcInstant(snapshot.CapturedAt!.Value),
                 database_count = result.Count,
                 databases = result
             }, McpHelpers.JsonOptions);
@@ -179,6 +184,7 @@ public sealed class DarlingMcpConfigTools
     }
 
     [ReadsLatestSnapshot(LatestSnapshotShape.Stamped)]
+    [DarlingToolAccess(ToolAccess.Read)]
     [McpServerTool(Name = "get_trace_flags"), Description("Gets active trace flags on the SQL Server instance. Shows flag number, enabled status, and whether the flag is global or session-scoped. LATEST IS A TIME: captured when the collector connects, not on a schedule - captured_at is the instant these flags are as of; a flag turned on or off since is not reflected until the next connect.")]
     public static async Task<string> GetTraceFlags(
         NpgsqlDataSource postgres,
@@ -193,12 +199,14 @@ public sealed class DarlingMcpConfigTools
             var snapshot = await DarlingCurrentConfigReader.GetLatestTraceFlagsAsync(postgres, resolved.ServerId, cancellationToken);
             if (snapshot.IsEmpty)
                 return await DarlingEngineCapability.NotCollectedStatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "trace_flags", cancellationToken)
+                    /* #10204: the collector's newest run recorded a named skip: that is the answer. Lite's twin. */
+                    ?? await DarlingRuntimePrecondition.StatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "trace_flags", cancellationToken)
                     ?? EmptyTraceFlagsStatus(await DarlingCollectorRunFactsReader.ReadAsync(postgres, resolved.ServerId, "trace_flags", null, null, cancellationToken));
 
             return JsonSerializer.Serialize(new
             {
                 server = resolved.DisplayName,
-                captured_at = snapshot.CapturedAt!.Value.ToString("o"),
+                captured_at = McpHelpers.FormatUtcInstant(snapshot.CapturedAt!.Value),
                 trace_flag_count = snapshot.Count,
                 trace_flags = snapshot.Rows.Select(r => new
                 {

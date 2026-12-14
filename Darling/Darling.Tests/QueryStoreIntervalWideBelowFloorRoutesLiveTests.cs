@@ -35,7 +35,7 @@ public sealed class QueryStoreIntervalWideBelowFloorRoutesLiveTests
     private const string PanelJson =
         "{\"source\":\"query_store_stats\",\"measure\":\"qs_executions\",\"aggregate\":\"sum\",\"timeBucket\":\"hour\",\"viz\":\"line\"}";
 
-    private static DateTime ExpectedReadStart => QueryStoreIntervalWideBelowFloorLiveTests.S.AddHours(2).AddHours(26);
+    private static DateTime ExpectedReadStart => QueryStoreIntervalWideBelowFloorLiveTests.S.AddHours(2) + QueryStoreIntervalWide.PurgeEdgeMargin;
 
     [Fact]
     public async Task ViewerGrid_TableAtReadStart_EqualsRawTakenBeforeBothPurges()

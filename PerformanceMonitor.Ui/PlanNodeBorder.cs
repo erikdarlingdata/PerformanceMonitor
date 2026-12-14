@@ -44,7 +44,9 @@ internal sealed class PlanNodeBorder : Border
     {
         var parts = new List<string>
         {
-            $"Cost {node.CostPercent}% of statement ({MetricFormatter.FormatCost(node.EstimatedOperatorCost)}), subtree cost {MetricFormatter.FormatCost(node.EstimatedTotalSubtreeCost)}.",
+            OperatorCostNote.NotRankedReason(node) is { } unknownCost
+                ? $"Cost unknown: {unknownCost}. Subtree cost {MetricFormatter.FormatCost(node.EstimatedTotalSubtreeCost)}."
+                : $"Cost {node.CostPercent}% of statement ({MetricFormatter.FormatCost(node.EstimatedOperatorCost)}), subtree cost {MetricFormatter.FormatCost(node.EstimatedTotalSubtreeCost)}.",
             node.HasActualStats
                 ? $"Estimated rows {node.EstimateRows:N1}, actual rows {node.ActualRows:N0}, actual executions {node.ActualExecutions:N0}."
                 : $"Estimated rows {node.EstimateRows:N1}."

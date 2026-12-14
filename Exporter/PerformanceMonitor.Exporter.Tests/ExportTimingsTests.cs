@@ -132,6 +132,160 @@ public class ExportTimingsTests
         Assert.True(procTimings.Snapshot(false, true).WindowCacheBuildMs >= 30);
     }
 
+    [Fact]
+    public void Phases_accumulate_by_name_and_a_snapshot_without_phases_has_none()
+    {
+        var timings = new ExportTimings();
+        Assert.Null(timings.Snapshot(includeParse: false, includeWindowCache: false).PhaseMs);
+
+        var result = timings.Phase(ExportPhases.StateFilterMs, () => { Thread.Sleep(20); return 7; });
+        timings.Phase(ExportPhases.StateFilterMs, () => { Thread.Sleep(20); return 0; });
+        timings.AddPhase(ExportPhases.KeyMergeMs, System.Diagnostics.Stopwatch.Frequency); // exactly 1 s
+
+        var phases = timings.Snapshot(includeParse: false, includeWindowCache: false).PhaseMs!;
+        Assert.Equal(7, result);
+        Assert.Equal(2, phases.Count);
+        Assert.True(phases[ExportPhases.StateFilterMs] >= 30, phases[ExportPhases.StateFilterMs].ToString());
+        Assert.Equal(1000, phases[ExportPhases.KeyMergeMs], 3);
+    }
+
+    [Fact]
+    public async Task A_phase_is_timed_when_the_work_throws_and_an_async_phase_is_awaited()
+    {
+        var timings = new ExportTimings();
+        Assert.Throws<InvalidOperationException>(() => timings.Phase<int>(ExportPhases.Sha256Ms, () => throw new InvalidOperationException()));
+        await timings.PhaseAsync(ExportPhases.ContentResolveMs, async () => await Task.Delay(30));
+
+        var phases = timings.PhaseSnapshot()!;
+        Assert.True(phases.ContainsKey(ExportPhases.Sha256Ms));
+        Assert.True(phases[ExportPhases.ContentResolveMs] >= 25, phases[ExportPhases.ContentResolveMs].ToString());
+    }
+
+    [Fact]
+    public async Task ManifestWriter_writes_each_phase_under_its_own_snake_case_name_and_upload_ms()
+    {
+        var snap = new ExportTimingSnapshot(
+            StoreReadMs: 1, StoreConnectMs: null, WindowCacheBuildMs: null, PaceSleepMs: null, ParseMs: null,
+            ContentFetchCalls: null, ContentRowsFetched: null, ContentBytesFetched: null,
+            PhaseMs: new Dictionary<string, double> { [ExportPhases.KeyMergeMs] = 12.5, [ExportPhases.RowAppendMs] = 3 });
+        var entry = Entry(snap);
+        entry.UploadMs = 42.25;
+
+        var json = await WriteEntry(entry);
+
+        Assert.Equal(12.5, json.GetProperty("key_merge_ms").GetDouble());
+        Assert.Equal(3, json.GetProperty("row_append_ms").GetDouble());
+        Assert.Equal(42.25, json.GetProperty("upload_ms").GetDouble());
+        Assert.Equal(1, json.GetProperty("store_read_ms").GetDouble()); // the older fields are unchanged
+
+        var plain = await WriteEntry(Entry(new ExportTimingSnapshot(1, null, null, null, null, null, null, null)));
+        foreach (var key in new[] { "key_merge_ms", "state_filter_ms", "row_append_ms", "content_loop_ms", "sha256_ms", "upload_ms" })
+        {
+            Assert.False(plain.TryGetProperty(key, out _), key);
+        }
+    }
+
+    [Fact]
+    public async Task The_query_store_window_phases_are_written_on_the_query_store_stats_entry()
+    {
+        var report = new QueryStoreSourceReport { Mode = QueryStoreSourceMode.Wide };
+        Assert.Null(report.ToStats().PhaseMs);
+        report.AddPhase(QueryStoreSourcePhases.WideGateMs, 10);
+        report.AddPhase(QueryStoreSourcePhases.WideGateMs, 5);
+        report.AddPhase(QueryStoreSourcePhases.WideNameMs, 2);
+        var withSource = new ManifestTableEntry
+        {
+            Table = "query_store_stats", OutputFile = "x", RowCount = 1, ByteSize = 1, Sha256 = "a", Columns = [],
+            StoreQueryElapsedMs = 1, WriteElapsedMs = 1, MissingContentCount = 0, QueryStoreSource = report.ToStats(),
+        };
+
+        var json = await WriteEntry(withSource);
+
+        Assert.Equal(15, json.GetProperty("wide_gate_ms").GetDouble());
+        Assert.Equal(2, json.GetProperty("wide_name_ms").GetDouble());
+        Assert.False(json.TryGetProperty("wide_validate_ms", out _));
+    }
+
+    [Fact]
+    public void A_manifest_move_that_fails_twice_is_retried_and_then_succeeds()
+    {
+        var calls = 0;
+        var log = new List<string>();
+
+        var replaced = ExportRunner.ReplaceManifestFile(
+            "m.tmp", "m.json", (_, _, _) => { if (++calls < 3) throw new IOException("in use"); }, log.Add, attempts: 3, delay: TimeSpan.Zero);
+
+        Assert.True(replaced);
+        Assert.Equal(3, calls);
+        Assert.Empty(log);
+    }
+
+    [Fact]
+    public void A_manifest_move_denied_access_is_retried_like_an_IO_error()
+    {
+        var calls = 0;
+        var log = new List<string>();
+
+        var replaced = ExportRunner.ReplaceManifestFile(
+            "m.tmp", "m.json", (_, _, _) => { if (++calls < 2) throw new UnauthorizedAccessException("denied"); }, log.Add, attempts: 3, delay: TimeSpan.Zero);
+
+        Assert.True(replaced);
+        Assert.Equal(2, calls);
+        Assert.Empty(log);
+    }
+
+    [Fact]
+    public void A_manifest_move_that_keeps_failing_keeps_the_first_manifest_logs_one_line_and_does_not_throw()
+    {
+        var dir = Path.Combine(Path.GetTempPath(), "manifest-move-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        try
+        {
+            var manifest = Path.Combine(dir, "m.json");
+            var temp = manifest + ".tmp";
+            File.WriteAllText(manifest, "first");
+            File.WriteAllText(temp, "second");
+            var calls = 0;
+            var log = new List<string>();
+
+            var replaced = ExportRunner.ReplaceManifestFile(
+                temp, manifest, (_, _, _) => { calls++; throw new IOException("in use"); }, log.Add, attempts: 3, delay: TimeSpan.Zero);
+
+            Assert.False(replaced);
+            Assert.Equal(3, calls);
+            Assert.Equal("first", File.ReadAllText(manifest));
+            Assert.False(File.Exists(temp));
+            Assert.Single(log);
+            Assert.Contains("without them", log[0]);
+        }
+        finally
+        {
+            Directory.Delete(dir, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void A_manifest_move_that_works_the_first_time_is_called_once()
+    {
+        var dir = Path.Combine(Path.GetTempPath(), "manifest-move-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        try
+        {
+            var manifest = Path.Combine(dir, "m.json");
+            var temp = manifest + ".tmp";
+            File.WriteAllText(manifest, "first");
+            File.WriteAllText(temp, "second");
+
+            Assert.True(ExportRunner.ReplaceManifestFile(temp, manifest, File.Move, _ => Assert.Fail("logged"), attempts: 3, delay: TimeSpan.Zero));
+
+            Assert.Equal("second", File.ReadAllText(manifest));
+        }
+        finally
+        {
+            Directory.Delete(dir, recursive: true);
+        }
+    }
+
     private static ManifestTableEntry Entry(ExportTimingSnapshot? timings) => new()
     {
         Table = "t", OutputFile = "t/x.parquet", RowCount = 1, ByteSize = 1, Sha256 = "ab", Columns = [],
@@ -194,5 +348,22 @@ public class ExportTimingsTests
         var snap = new ExportTimingSnapshot(1, 2, 3, 4, 5, 6, 7, 8);
         var kept = CoreTableMetadata.WithMetadata(Entry(snap));
         Assert.Equal(snap, kept.Timings);
+    }
+
+    [Fact]
+    public void The_preflight_line_names_every_step_with_its_time()
+    {
+        var line = ExportRunner.PreflightTimingLine(8123.4, 61.2, 12.6, 2400.5, 3);
+        Assert.Equal("Pre-flight: process start to export 8123 ms, straggler guard 61 ms, schema version 13 ms, chunk guard 2400 ms (3 table(s))", line);
+        Assert.Contains("process start to export unknown,", ExportRunner.PreflightTimingLine(null, 1, 2, 3, 0));
+    }
+
+    [Fact]
+    public async Task The_state_open_phase_is_written_on_the_table_entry_when_measured()
+    {
+        var timings = new ExportTimings();
+        using (var _ = timings.Phase(ExportPhases.StateOpenMs, () => new System.IO.MemoryStream())) { }
+        var json = await WriteEntry(Entry(timings.Snapshot(includeParse: false, includeWindowCache: false)));
+        Assert.True(json.TryGetProperty("state_open_ms", out var v) && v.GetDouble() >= 0);
     }
 }

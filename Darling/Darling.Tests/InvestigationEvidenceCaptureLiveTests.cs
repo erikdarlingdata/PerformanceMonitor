@@ -218,7 +218,7 @@ public sealed class InvestigationEvidenceCaptureLiveTests
     private static async Task<Guid> OpenWithOnlyTheHourlyCollectorMissingAsync(Setup setup, CancellationToken ct)
     {
         var requestId = (await setup.Requests.OpenOrJoinAsync(HighCpu(), ct)).RequestId!.Value;
-        foreach (var collector in InvestigationEvidenceCapture.SectionCollectors.Values.Where(c => c != "query_store_health"))
+        foreach (var collector in InvestigationEvidenceCapture.SectionCollectors.Values.SelectMany(names => names).Distinct().Where(c => c != "query_store_health"))
             await PlantRunAsync(setup.Connection, ct, collector, WindowEnd.AddSeconds(5));
         await setup.Capture.CaptureOnceAsync(ct);
 
@@ -341,7 +341,7 @@ public sealed class InvestigationEvidenceCaptureLiveTests
         await RunAsync(async (setup, ct) =>
         {
             var requestId = (await setup.Requests.OpenOrJoinAsync(HighCpu(), ct)).RequestId!.Value;
-            foreach (var collector in InvestigationEvidenceCapture.SectionCollectors.Values.Where(c => c != "query_store_health"))
+            foreach (var collector in InvestigationEvidenceCapture.SectionCollectors.Values.SelectMany(names => names).Distinct().Where(c => c != "query_store_health"))
                 await PlantRunAsync(setup.Connection, ct, collector, WindowEnd.AddSeconds(5));
             await setup.Capture.CaptureOnceAsync(ct);
             Assert.Equal("pending", Assert.Single(await setup.Requests.ReadEvidenceAsync(requestId, ct), r => r.Section == "query_store").State);
@@ -554,7 +554,7 @@ public sealed class InvestigationEvidenceCaptureLiveTests
             setup.Clock.Advance(InvestigationEvidenceCapture.PendingGrace - TimeSpan.FromSeconds(Requests + 1));
             for (var i = 0; i < 5; i++)
             {
-                foreach (var collector in InvestigationEvidenceCapture.SectionCollectors.Values.Distinct())
+                foreach (var collector in InvestigationEvidenceCapture.SectionCollectors.Values.SelectMany(names => names).Distinct())
                     await PlantRunAsync(setup.Connection, ct, collector, WindowEnd.AddSeconds(5), ServerId + 100 + i, "EvCaptureBulk" + i.ToString("00", System.Globalization.CultureInfo.InvariantCulture));
             }
 

@@ -33,6 +33,21 @@ public partial class LocalDataService
     /// call would compile and band the first as the second.</param>
     public async Task<ServerSummaryItem?> GetServerSummaryAsync(int serverId, string displayName, DateTime? registeredAtUtc)
     {
+        /* #10946: the 1-hour blocking and deadlock counts read a table's hot rows alone when its Parquet archive holds nothing in
+           that hour, and the archive view otherwise. Archival moves only rows older than its cutoff (7 days,
+           ArchiveService.HotDataDays) out of the hot table, so the last hour is hot at every normal pass. It is not at every
+           moment: the 512 MB archive-and-reset moves every hot row to Parquet, and the last hour's events stay archive-only until
+           the collectors read them again. So the hot table is not assumed to hold the hour. The archive's own span for the
+           column each count filters on is what says so (the #7256 form: cached per archive view generation, no file opened on a
+           hit), and a span that is unknown or reaches into the hour keeps the view, as does a generation that moves after it is
+           read (ArchiveReadPlan.Apply). The plan is taken with no lock held, before the connection opens. */
+        var oneHourAgo = DateTime.UtcNow.AddHours(-1);
+        var plan = await PlanArchiveReadAsync(
+            System.Threading.CancellationToken.None,
+            new ArchiveWindow("blocked_process_reports", "event_time", oneHourAgo),
+            new ArchiveWindow("dmv_blocking_snapshots", "event_time", oneHourAgo),
+            new ArchiveWindow("deadlocks", "deadlock_time", oneHourAgo));
+
         using var connection = await OpenConnectionAsync();
 
         double? cpuPercent = null;
@@ -136,7 +151,7 @@ LIMIT 1";
                #5644 W1: both sides count WAITS, not report rows (BlockingWaits.WaitsCteSql, the definition the
                alert engine, the analysis fact and Darling's fleet tile share): SQL Server writes a report for a
                still-blocked session every threshold seconds, so one one-minute wait counted about eleven times. */
-            cmd.CommandText = @"
+            cmd.CommandText = plan.Apply(@"
 WITH " + BlockingWaits.WaitsCteSql(
                 BlockingWaits.SqlDialect.DuckDb, "xe_waits",
                 @"SELECT blocked_spid, blocking_spid, event_time, wait_time_ms
@@ -146,9 +161,9 @@ WITH " + BlockingWaits.WaitsCteSql(
     FROM v_dmv_blocking_snapshots WHERE server_id = $1 AND event_time >= $2" + SeparatelyMonitoredScope.BprFilter(separate, 3)) + @"
 SELECT COALESCE(NULLIF(
     (SELECT COUNT(*) FROM xe_waits), 0),
-    (SELECT COUNT(*) FROM dmv_waits))";
+    (SELECT COUNT(*) FROM dmv_waits))");
             cmd.Parameters.Add(new DuckDBParameter { Value = serverId });
-            cmd.Parameters.Add(new DuckDBParameter { Value = DateTime.UtcNow.AddHours(-1) });
+            cmd.Parameters.Add(new DuckDBParameter { Value = oneHourAgo });
             SeparatelyMonitoredScope.AddParameters(cmd, separate);
             var result = await cmd.ExecuteScalarAsync();
             blockingCount = result != null ? Convert.ToInt32(result) : 0;
@@ -166,12 +181,12 @@ SELECT COALESCE(NULLIF(
         {
             using (var cmd = connection.CreateCommand())
             {
-                cmd.CommandText = @"
+                cmd.CommandText = plan.Apply(@"
 SELECT " + StoredEventCopies.DeadlockDistinctCount + @"
 FROM v_deadlocks AS dl
-WHERE server_id = $1 AND deadlock_time >= $2";
+WHERE server_id = $1 AND deadlock_time >= $2");
                 cmd.Parameters.Add(new DuckDBParameter { Value = serverId });
-                cmd.Parameters.Add(new DuckDBParameter { Value = DateTime.UtcNow.AddHours(-1) });
+                cmd.Parameters.Add(new DuckDBParameter { Value = oneHourAgo });
                 var result = await cmd.ExecuteScalarAsync();
                 deadlockCount = result != null ? Convert.ToInt32(result) : 0;
             }
@@ -245,10 +260,19 @@ AND   {CollectionRunSql.SuccessfulCollectorRun}";
     /// twice the interval <c>cpu_utilization</c> is scheduled at on this server, read the way the scheduler reads it
     /// (<see cref="CollectorFrequencyMinutes"/>, the per-server schedule else the global one, else the shipped
     /// default). The twin of Darling's <c>CpuReadingFreshnessSql.Cutoff</c>.
+    ///
+    /// <para>#9139: when <c>cpu_utilization</c> is switched off for the server (<see cref="CollectorEnabled"/>), no newer
+    /// reading is coming, so the bound is the floor alone and the last reading does not stay current for twice its
+    /// last interval. A collector the schedule cannot answer for is read as enabled.</para>
     /// </summary>
     internal TimeSpan CpuFreshnessBound(int serverId)
     {
         const string collector = "cpu_utilization";
+        if (CollectorEnabled?.Invoke(serverId, collector) == false)
+        {
+            return CpuFreshnessFloor;
+        }
+
         var scheduled = CollectorFrequencyMinutes?.Invoke(serverId, collector);
         var minutes = CollectorScheduleDefaults.EffectiveRecurringIntervalMinutes(
             CollectorScheduleDefaults.ResolveFrequencyMinutes(collector, scheduled, fleetOverride: null));
@@ -437,6 +461,11 @@ public enum ServerCardStatus
     /// the first check completed, not a dead server. Its word is "Connecting": the collectors run before the first check
     /// finishes, so the card's rows are already green while this state lasts, and a verdict word would contradict them.</summary>
     Unknown,
+
+    /// <summary>Data collection is turned off for this server (#9084). Lite sends it no background query, so it has no live
+    /// connection answer, and the last one it had is not shown. Its word is "Disabled", the same word the server list uses for
+    /// the setting.</summary>
+    Disabled,
 }
 
 /// <summary>
@@ -459,13 +488,15 @@ public static class ServerCardStatusRules
     /// in Lite — which is an assertion in <c>LiteOverviewCardExplainsItselfTests</c> rather than a claim in
     /// prose, because the prose version came to overstate what was true and had to be caught by review on
     /// #2451.</summary>
-    public static ServerCardStatus Classify(bool? isOnline, bool hasCollectorErrors) => isOnline switch
-    {
-        true when hasCollectorErrors => ServerCardStatus.CollectorErrors,
-        true => ServerCardStatus.Online,
-        false => ServerCardStatus.Offline,
-        _ => ServerCardStatus.Unknown
-    };
+    public static ServerCardStatus Classify(bool? isOnline, bool hasCollectorErrors, bool isEnabled = true) => !isEnabled
+        ? ServerCardStatus.Disabled
+        : isOnline switch
+        {
+            true when hasCollectorErrors => ServerCardStatus.CollectorErrors,
+            true => ServerCardStatus.Online,
+            false => ServerCardStatus.Offline,
+            _ => ServerCardStatus.Unknown
+        };
 
     /// <summary>The four words. They are also the DataTrigger values the sidebar keys its dot colour off in
     /// <c>Lite/MainWindow.xaml</c>, so a fifth word added here would silently fall through to the muted
@@ -475,6 +506,7 @@ public static class ServerCardStatusRules
         ServerCardStatus.CollectorErrors => "Warning",
         ServerCardStatus.Online => "Online",
         ServerCardStatus.Offline => "Offline",
+        ServerCardStatus.Disabled => ServerHealthClassifier.DisabledServerStatus,
         _ => "Connecting"
     };
 
@@ -486,6 +518,7 @@ public static class ServerCardStatusRules
         ServerCardStatus.CollectorErrors => "Warning: one or more collectors are failing on this server",
         ServerCardStatus.Online => "Online: the last connection check succeeded",
         ServerCardStatus.Offline => "Offline: the last connection check failed",
+        ServerCardStatus.Disabled => "Disabled: data collection is off for this server, so Lite sends it no queries",
         _ => "Connecting: the first connection check has not finished yet",
     };
 }
@@ -619,7 +652,7 @@ public class ServerSummaryItem
     {
         get
         {
-            if (IsOffline || CpuIsStale || !CpuPercent.HasValue) return "--";
+            if (ShowsNoLiveFigures || CpuIsStale || !CpuPercent.HasValue) return "--";
             return CpuFigure;
         }
     }
@@ -635,13 +668,13 @@ public class ServerSummaryItem
     /// (stale, or never measured) or the server cannot report the other-process figure (#7682). #8465: an offline card's row says
     /// when the server was last collected instead (<see cref="StaleDetail"/>), the Darling card's rule.</summary>
     public string CpuDetail =>
-        IsOffline ? StaleDetail
+        ShowsNoLiveFigures ? StaleDetail
         : CpuIsStale || !CpuPercent.HasValue || !OtherProcessCpuPercent.HasValue ? "" : $"Other: {OtherProcessCpuPercent:F0}%";
 
     /* #8465: an offline card shows no measurement at all. Its memory figure is from before the server went dark, and a calm
        "32.0 GB" under a red Offline reads as live health, so Memory reads "--" as CPU, Blocking and Deadlocks do: the Darling
        card's rule. The figure stays on the item, because the alert engine reads it. */
-    public string MemoryDisplay => MemoryMb.HasValue && !IsOffline ? $"{MemoryMb / 1024.0:F1} GB" : "--";
+    public string MemoryDisplay => MemoryMb.HasValue && !ShowsNoLiveFigures ? $"{MemoryMb / 1024.0:F1} GB" : "--";
 
     /// <summary>#8465: the detail an offline card's CPU row carries in place of a reading, in the Darling card's words: when the
     /// server was last collected ("last collected 3d ago", <see cref="MinutesAgoText"/>), or "no recent collection" when nothing
@@ -653,8 +686,8 @@ public class ServerSummaryItem
     /* #8304: an offline card has no hour counts to show. Its stored counts are from before the server went dark, and a green
        "0" under a red Offline reads as a healthy server, so Blocking and Deadlocks read "--" in the card's unknown grey, as
        CPU does for a reading it cannot show. The counts themselves stay on the item: the alert engine reads them. */
-    public string BlockingDisplay => IsOffline ? "--" : BlockingCount > 0 ? BlockingCount.ToString() : "0";
-    public string DeadlockDisplay => IsOffline ? "--" : DeadlockCount > 0 ? DeadlockCount.ToString() : "0";
+    public string BlockingDisplay => ShowsNoLiveFigures ? "--" : BlockingCount > 0 ? BlockingCount.ToString() : "0";
+    public string DeadlockDisplay => ShowsNoLiveFigures ? "--" : DeadlockCount > 0 ? DeadlockCount.ToString() : "0";
 
     /// <summary>
     /// How old the newest collection_log row for this server is, banded by the SHARED
@@ -732,9 +765,13 @@ public class ServerSummaryItem
             /* #3967, #8464: with nothing to show, "None retained" only for a server added before the archive's oldest retained
                instant: it collected before everything the archive keeps. Every other such card reads "Never", whatever its band. */
             if (!LastCollectionTime.HasValue)
-                return HistoryAgedOut ? "None retained (stopped)" : "Never";
+                return HistoryAgedOut && CardStatus != ServerCardStatus.Disabled ? "None retained (stopped)" : "Never";
 
-            var stamp = FormatLastCollect(LastCollectionTime.Value, ServerTimeHelper.CurrentDisplayMode, Clock, DateTime.UtcNow);
+            var stamp = ZoneLabelText.KeepWhole(FormatLastCollect(LastCollectionTime.Value, ServerTimeHelper.CurrentDisplayMode, Clock, DateTime.UtcNow));
+            /* #9094: a Disabled card shows the stored time bare. Collection is off on purpose, so no stale or stopped word. */
+            if (CardStatus == ServerCardStatus.Disabled)
+                return stamp;
+
             return CollectionFreshness switch
             {
                 ServerFreshness.Stale => $"{stamp} (stale)",
@@ -751,7 +788,7 @@ public class ServerSummaryItem
     /// report chasing a phantom scheduler bug on the viewer side (see
     /// <see cref="ServerFreshness.NeverCollected"/>). An unclassified band gets the card's unknown grey.
     /// </summary>
-    public SolidColorBrush LastCollectionBrush => MakeBrush(CollectionFreshness switch
+    public SolidColorBrush LastCollectionBrush => MakeBrush(CardStatus == ServerCardStatus.Disabled ? "#888888" : CollectionFreshness switch
     {
         ServerFreshness.Fresh => "#81C784",
         ServerFreshness.Stale => "#FFB74D",
@@ -772,7 +809,9 @@ public class ServerSummaryItem
     /// <para>The thresholds are read from <see cref="ServerHealthThresholds"/> rather than typed, so the
     /// sentence cannot come to disagree with the band it is explaining.</para>
     /// </summary>
-    public string? CollectionFreshnessTooltip => CollectionFreshness switch
+    public string? CollectionFreshnessTooltip => CardStatus == ServerCardStatus.Disabled
+        ? "Data collection is off for this server, so Last Collect is the last collection before it was turned off, if there was one."
+        : CollectionFreshness switch
     {
         ServerFreshness.Fresh =>
             $"Collection is current: something landed within the last {Minutes(ServerHealthThresholds.StaleThreshold)}.",
@@ -805,7 +844,11 @@ public class ServerSummaryItem
        one specific thing. Folding freshness in would make one amber word mean two unrelated failures, which
        is the conflation #2429 spent four review rounds untangling on the viewer and the reason #2422 was
        written. Freshness is a third axis: it bands its own row, and the tooltip names it there. */
-    public ServerCardStatus CardStatus => ServerCardStatusRules.Classify(IsOnline, HasCollectorErrors);
+    public ServerCardStatus CardStatus => ServerCardStatusRules.Classify(IsOnline, HasCollectorErrors, IsEnabled);
+
+    /// <summary>False when data collection is turned off for this server (#9084). Lite runs no connection check on it, so the
+    /// card says "Disabled" rather than the last live answer.</summary>
+    public bool IsEnabled { get; set; } = true;
 
     public string StatusDisplay => CardStatus.Word();
     public SolidColorBrush StatusBrush => MakeBrush(CardStatus switch
@@ -816,6 +859,12 @@ public class ServerSummaryItem
         _ => "#888888"
     });
     public bool IsOffline => CardStatus == ServerCardStatus.Offline;
+
+    /// <summary>#9094: true when nothing on the card is a current reading, so the measurement rows read "--" with the unknown grey
+    /// dot. An Offline server's figures are from before it went dark; a Disabled server (#9084) is not queried at all, so its
+    /// figures are from before collection was turned off, and a calm "0" with a green dot under the word Disabled read as live
+    /// health. Read off <see cref="CardStatus"/>, the one discriminant every rendering uses, never off the raw flags.</summary>
+    public bool ShowsNoLiveFigures => CardStatus is ServerCardStatus.Offline or ServerCardStatus.Disabled;
 
     /* ── Per-row concern gates ───────────────────────────────────────────────────────────────────────
        Each metric row's "this is not green" test, evaluated ONCE. The row's own brush reads it and so does
@@ -835,6 +884,7 @@ public class ServerSummaryItem
     /// them it is the row's OWN "not green" test, so the border, the row brush and the tooltip cannot come
     /// to disagree about whether this card's collection is in trouble.</summary>
     public bool CollectionIsNotFresh =>
+        CardStatus != ServerCardStatus.Disabled && /* #9094: collection is off on purpose, so "not fresh" is no fault to flag */
         CollectionFreshness is ServerFreshness.Stale or ServerFreshness.Offline or ServerFreshness.NeverCollected;
 
     /* Color coding. A CPU row with no shown figure (stale, #7196, or never measured) is the card's unknown grey, the one
@@ -842,11 +892,11 @@ public class ServerSummaryItem
        CPU row reads "--" too, and takes the same grey whatever its last reading was, as Blocking and Deadlocks do. The reading
        stays inside CpuFreshnessBound for at least fifteen minutes after a server goes dark, so without this arm the "--" and its
        dot were painted in the colour of a figure the card no longer shows. */
-    public SolidColorBrush CpuBrush => IsOffline ? MakeBrush("#888888") : MakeBrush(CpuIsCritical ? "#E57373" : CpuIsElevated ? "#FFB74D" : ShownCpuPercentForAlert is null ? "#888888" : "#81C784");
+    public SolidColorBrush CpuBrush => ShowsNoLiveFigures ? MakeBrush("#888888") : MakeBrush(CpuIsCritical ? "#E57373" : CpuIsElevated ? "#FFB74D" : ShownCpuPercentForAlert is null ? "#888888" : "#81C784");
     /* #8304: on a dark server the Blocking and Deadlocks rows read "--", so their dots take the same unknown grey as a CPU row
        with no shown figure; the gates below are read only for a reachable server, by the brush and the reason alike. */
-    public SolidColorBrush BlockingBrush => IsOffline ? MakeBrush("#888888") : MakeBrush(BlockingIsElevated ? "#FFB74D" : "#81C784");
-    public SolidColorBrush DeadlockBrush => IsOffline ? MakeBrush("#888888") : MakeBrush(DeadlocksAreElevated ? "#E57373" : "#81C784");
+    public SolidColorBrush BlockingBrush => ShowsNoLiveFigures ? MakeBrush("#888888") : MakeBrush(BlockingIsElevated ? "#FFB74D" : "#81C784");
+    public SolidColorBrush DeadlockBrush => ShowsNoLiveFigures ? MakeBrush("#888888") : MakeBrush(DeadlocksAreElevated ? "#E57373" : "#81C784");
     /* The border ranks the same states the status word names, so it reads the SAME discriminant rather than
        the flags behind it — see ServerCardStatus for the pair the raw reads disagreed on. The precedence is
        unchanged: a dark server first, then the metric rows worst-first, then failing collectors. */
@@ -854,7 +904,10 @@ public class ServerSummaryItem
     {
         get
         {
+            /* #9094: nothing on a Disabled card is current, so no band applies: not the metric bands (they read figures the card shows
+               as "--") and not the amber collection-silence arm (collection is off on purpose). */
             var band =
+        CardStatus == ServerCardStatus.Disabled ? null :
         CardStatus == ServerCardStatus.Offline ? "#E57373" :
         DeadlocksAreElevated ? "#E57373" :
         BlockingIsElevated ? "#FFB74D" :
@@ -948,7 +1001,7 @@ public class ServerSummaryItem
             }
 
             /* #8304: a dark server's Blocking and Deadlocks rows read "--", so the reason names neither; it quotes the rows as they read. */
-            if (!IsOffline)
+            if (!ShowsNoLiveFigures)
             {
                 if (BlockingIsElevated)
                 {
@@ -984,7 +1037,7 @@ public class ServerSummaryItem
                 lines.Add(unreachable);
             }
 
-            if (CardStatus != ServerCardStatus.Offline)
+            if (CardStatus is not (ServerCardStatus.Offline or ServerCardStatus.Disabled))
             {
                 var reason = StatusReason;
                 lines.Add(reason.Length > 0

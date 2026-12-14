@@ -34,6 +34,19 @@
         <Setter Property="Foreground" Value="{DynamicResource ForegroundBrush}"/>
     </Style>
 
+    <!-- #10512: a wrapped grid cell that holds SQL text, a script or a message. It shows at most five whole lines and ends the text
+         with an ellipsis where it is cut. A fixed line height (BlockLineHeight) at a fixed font size makes MaxHeight exactly five
+         lines, so no sixth line is ever half drawn. The font size has no setting, so 16 px stays one line of 12 px text. -->
+    <Style x:Key="WrappedCellText" TargetType="TextBlock">
+        <Setter Property="Foreground" Value="{DynamicResource ForegroundBrush}"/>
+        <Setter Property="FontSize" Value="12"/>
+        <Setter Property="TextWrapping" Value="Wrap"/>
+        <Setter Property="TextTrimming" Value="CharacterEllipsis"/>
+        <Setter Property="LineStackingStrategy" Value="BlockLineHeight"/>
+        <Setter Property="LineHeight" Value="16"/>
+        <Setter Property="MaxHeight" Value="80"/>
+    </Style>
+
     <!-- The one centered sentence a surface shows when it has nothing to draw. Collapsed until the host turns it on. -->
     <Style x:Key="EmptyHint" TargetType="TextBlock">
         <Setter Property="Foreground" Value="{DynamicResource ForegroundMutedBrush}"/>

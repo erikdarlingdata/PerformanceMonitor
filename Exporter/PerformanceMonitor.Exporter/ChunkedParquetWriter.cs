@@ -12,8 +12,9 @@ namespace PerformanceMonitor.Exporter;
 /// after every chunk, grew native memory with the total rows appended (measured: 1.3 GB for 20,000 plans of 51 KB,
 /// 3.0 GB for 60,000). A fresh instance per chunk stayed at about 0.5 GB for both.
 ///
-/// The final file is not sorted. Sorting a day of Query Store plans on a large store (hundreds of thousands of plans,
-/// tens of GB of XML) cannot be done in bounded memory, and nothing reads these tables in key order: a loader matches keys.
+/// The final file is not sorted unless the caller passes an ORDER BY to <see cref="Complete"/>. Sorting a day of Query
+/// Store plans on a large store (hundreds of thousands of plans, tens of GB of XML) cannot be done in bounded memory,
+/// and nothing reads these tables in key order: a loader matches keys.
 /// </summary>
 public sealed class ChunkedParquetWriter : IDisposable
 {
@@ -88,8 +89,13 @@ public sealed class ChunkedParquetWriter : IDisposable
         }
     }
 
-    /// <summary>Writes the last chunk and streams every part into <paramref name="outputPath"/>.</summary>
-    public void Complete(string outputPath)
+    /// <summary>
+    /// Writes the last chunk and streams every part into <paramref name="outputPath"/>. <paramref name="orderBy"/> is an
+    /// already-quoted ORDER BY list (see <see cref="TotalOrder"/>); give it only when the sort is bounded, for example a
+    /// narrow table or a unique key. <paramref name="shape"/> may rewrite the SELECT over the parts: it gets the
+    /// completion connection and the parts relation, and returns the SELECT to write.
+    /// </summary>
+    public void Complete(string outputPath, string? orderBy = null, Func<DuckDBConnection, string, string>? shape = null)
     {
         FlushChunk();
         _completed = true;
@@ -105,7 +111,14 @@ public sealed class ChunkedParquetWriter : IDisposable
         }
 
         var partList = string.Join(", ", _parts.Select(p => $"'{p.Replace("'", "''")}'"));
-        Execute(connection, $"COPY (SELECT * FROM read_parquet([{partList}])) TO '{escapedOutput}' ({WideParquetOptions})");
+        var source = $"read_parquet([{partList}])";
+        var query = shape is null ? $"SELECT * FROM {source}" : shape(connection, source);
+        if (!string.IsNullOrEmpty(orderBy))
+        {
+            query = $"SELECT * FROM ({query}) AS ordered ORDER BY {orderBy}";
+        }
+
+        Execute(connection, $"COPY ({query}) TO '{escapedOutput}' ({WideParquetOptions})");
     }
 
     private void FlushChunk()

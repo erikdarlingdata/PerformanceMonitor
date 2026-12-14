@@ -104,6 +104,14 @@ public class ScheduleManager
     private List<CollectorSchedule> _defaultSchedule;
     private Dictionary<string, ServerScheduleOverride> _serverOverrides;
 
+    /// <summary>#10999: the schedule_version of the file the schedules were read from (0 when it has none, and for a v1 file).
+    /// Only the load reads it. A save always writes <see cref="CurrentScheduleVersion"/>.</summary>
+    private int _loadedScheduleVersion;
+
+    /// <summary>#10999: version 2 is the first that moves a saved server_config of 0 to hourly. A file below it is moved once on
+    /// load and saved at this version, and a file already at it is never moved again, so an operator who sets 0 afterwards keeps it.</summary>
+    internal const int CurrentScheduleVersion = 2;
+
     /// <summary>
     /// Per-server runtime state: serverId → (collectorName → lastRunTime).
     /// Kept separate from config because runtime state is not persisted to JSON.
@@ -190,6 +198,20 @@ public class ScheduleManager
 
             _logger?.LogInformation("Updated schedule for collector '{Name}': Enabled={Enabled}, Frequency={Frequency}m, Retention={Retention}d",
                 collectorName, schedule.Enabled, schedule.FrequencyMinutes, schedule.RetentionDays);
+        }
+    }
+
+    /// <summary>
+    /// #9640: puts the default schedule back to the shipped defaults and saves it (the MCP <c>reset_collector_schedules</c> with no server).
+    /// A server's own schedule is not touched. The list is replaced under the lock, the way a load replaces it.
+    /// </summary>
+    public void ResetDefaultSchedule()
+    {
+        lock (_lock)
+        {
+            _defaultSchedule = GetDefaultSchedules();
+            SaveSchedules();
+            _logger?.LogInformation("Reset the default schedule to the shipped defaults");
         }
     }
 
@@ -627,7 +649,17 @@ public class ScheduleManager
     }
 
     /// <summary>
-    /// Gets on-load only collectors for a specific server.
+    /// #10999: server_config is scheduled hourly in Lite's default row but is still re-collected by the server tab's manual
+    /// Refresh, as it was while it was on-load only. Without this it would leave the Refresh set, and a setting someone just
+    /// changed would take up to an hour to show.
+    /// </summary>
+    private const string RefreshedWhileScheduledCollector = "server_config";
+
+    /// <summary>
+    /// Gets the collectors the server tab's manual Refresh re-runs: the enabled on-load only collectors, plus server_config
+    /// while enabled even though it is now scheduled hourly (#10999). A disabled collector stays out. The tab-open sweep reads
+    /// <see cref="GetCollectorsForTabOpen"/> instead, which already runs every enabled non-daily scheduled collector, so
+    /// server_config is not run twice there.
     /// </summary>
     public IReadOnlyList<CollectorSchedule> GetOnLoadCollectorsForServer(string serverId)
     {
@@ -637,7 +669,8 @@ public class ScheduleManager
                 ? over.Collectors
                 : _defaultSchedule;
 
-            return schedules.Where(s => s.Enabled && !s.IsScheduled).ToList();
+            return schedules.Where(s => s.Enabled
+                && (!s.IsScheduled || s.Name.Equals(RefreshedWhileScheduledCollector, StringComparison.OrdinalIgnoreCase))).ToList();
         }
     }
 
@@ -700,6 +733,101 @@ public class ScheduleManager
 
             _logger?.LogDebug("Marked collector '{Name}' as run for server {ServerId} at {Time}",
                 collectorName, serverId, runTime);
+        }
+    }
+
+    /// <summary>
+    /// #9270: a <c>database_config</c> capture that holds a database in a transitional state (RESTORING, RECOVERING or RECOVERY_PENDING)
+    /// holds that database's engine defaults, and the collector's next capture is a day away. With <paramref name="recaptureDue"/> true
+    /// (<see cref="TransitionalDatabaseRuns.RecaptureIsDue"/> over the stored captures, which hold the count of repeats, so nothing is kept here)
+    /// the collector is made due again in <see cref="CollectorScheduleDefaults.TransitionalRecaptureMinutes"/> minutes (its last run is
+    /// recorded as that much of an interval ago). A collector with a run time keeps its time of day, and one that is switched off or not
+    /// listed is left alone. Returns whether the collector was made due early.
+    /// </summary>
+    public bool ScheduleTransitionalRecaptureForServer(string serverId, string collectorName, bool recaptureDue, DateTime nowUtc)
+    {
+        if (!recaptureDue)
+        {
+            return false;
+        }
+
+        lock (_lock)
+        {
+            var schedules = _serverOverrides.TryGetValue(serverId, out var over)
+                ? over.Collectors
+                : _defaultSchedule;
+            var schedule = schedules.FirstOrDefault(s => s.Name.Equals(collectorName, StringComparison.OrdinalIgnoreCase));
+            if (schedule is null || !schedule.Enabled)
+            {
+                return false;
+            }
+
+            var intervalMinutes = CollectorScheduleDefaults.EffectiveRecurringIntervalMinutes(schedule.FrequencyMinutes);
+            if (intervalMinutes <= CollectorScheduleDefaults.TransitionalRecaptureMinutes
+                || ResolveRunAtMinute(serverId, schedule, intervalMinutes) is not null)
+            {
+                return false;
+            }
+
+            if (!_serverRunState.TryGetValue(serverId, out var runState))
+            {
+                runState = new Dictionary<string, DateTime>(StringComparer.OrdinalIgnoreCase);
+                _serverRunState[serverId] = runState;
+            }
+
+            runState[collectorName] = nowUtc.AddMinutes(CollectorScheduleDefaults.TransitionalRecaptureMinutes - intervalMinutes);
+            return true;
+        }
+    }
+
+    /// <summary>The on-load collectors whose rows describe the instance's build and settings, and so go stale across a restart (#10166).</summary>
+    private static readonly string[] s_instanceSnapshotCollectors = ["server_properties", "server_config", "trace_flags"];
+
+    /// <summary>
+    /// #10166: a restart that no collector run fails on leaves the on-load snapshots of the instance (build, CU, cores, memory, settings,
+    /// trace flags) as the last capture until their daily recapture. Called when a run saw the instance's identity move
+    /// (<see cref="ServerEpoch.IdentityChangesMeasurement"/>, never set on the first sight of a server, where the connect capture has just
+    /// run them), it makes the three due on the next sweep (each one's last run is recorded as a full interval ago). A collector whose
+    /// frequency is above 0 is on an operator's fixed schedule and keeps it, and so does one with a run time or one that is switched off
+    /// or not listed. Returns how many it made due.
+    /// </summary>
+    public int ScheduleInstanceSnapshotsAfterRestartForServer(string serverId, DateTime nowUtc)
+    {
+        lock (_lock)
+        {
+            var schedules = _serverOverrides.TryGetValue(serverId, out var over)
+                ? over.Collectors
+                : _defaultSchedule;
+
+            if (!_serverRunState.TryGetValue(serverId, out var runState))
+            {
+                runState = new Dictionary<string, DateTime>(StringComparer.OrdinalIgnoreCase);
+                _serverRunState[serverId] = runState;
+            }
+
+            var shipped = GetDefaultSchedules().ToDictionary(d => d.Name, d => d.FrequencyMinutes, StringComparer.OrdinalIgnoreCase);
+            var made = 0;
+            foreach (var name in s_instanceSnapshotCollectors)
+            {
+                var schedule = schedules.FirstOrDefault(s => s.Name.Equals(name, StringComparison.OrdinalIgnoreCase));
+                /* #10999: server_config ships hourly in Lite's own default row (Darling's shared catalog entry stays at 0), so a
+                   collector at 0 or at Lite's shipped frequency is on an unset schedule. */
+                if (schedule is null || !schedule.Enabled || (schedule.FrequencyMinutes != 0 && schedule.FrequencyMinutes != shipped[name]))
+                {
+                    continue;
+                }
+
+                var intervalMinutes = CollectorScheduleDefaults.EffectiveRecurringIntervalMinutes(schedule.FrequencyMinutes);
+                if (ResolveRunAtMinute(serverId, schedule, intervalMinutes) is not null)
+                {
+                    continue;
+                }
+
+                runState[name] = nowUtc.AddMinutes(-intervalMinutes);
+                made++;
+            }
+
+            return made;
         }
     }
 
@@ -836,6 +964,12 @@ public class ScheduleManager
     internal static string DescribePresetMatch(List<CollectorSchedule> schedules)
     {
         var matched = DetectPreset(schedules);
+        if (matched == PresetOff)
+        {
+            /* #9569: Off has no interval table, so "every interval matches the Off preset" would say nothing true. */
+            return "Every collector is off.";
+        }
+
         if (matched != "Custom")
         {
             return $"Every collector interval matches the {matched} preset.";
@@ -883,6 +1017,7 @@ public class ScheduleManager
                 var config = new ScheduleConfigV2
                 {
                     Version = 2,
+                    ScheduleVersion = CurrentScheduleVersion,
                     DefaultSchedule = _defaultSchedule,
                     ServerOverrides = _serverOverrides
                 };
@@ -921,6 +1056,13 @@ public class ScheduleManager
                 try { File.Copy(_schedulePath, _schedulePath + ".bak", overwrite: true); }
                 catch { /* best effort */ }
 
+                /* #10999: the file is backed up as it was read, then moved once and stamped with the schedule version. */
+                if (_loadedScheduleVersion < CurrentScheduleVersion)
+                {
+                    ApplyScheduleVersionMoves();
+                    SaveMovedSchedules();
+                }
+
                 _logger?.LogInformation(
                     "Loaded v2 schedule config: {DefaultCount} default collectors, {OverrideCount} server override(s)",
                     _defaultSchedule.Count, _serverOverrides.Count);
@@ -936,6 +1078,8 @@ public class ScheduleManager
                 try { File.Copy(_schedulePath, _schedulePath + ".v1.bak", overwrite: true); }
                 catch { /* best effort */ }
 
+                /* #10999: a v1 file has no schedule version, so it is moved before the save stamps it. */
+                ApplyScheduleVersionMoves();
                 SaveSchedules();
 
                 _logger?.LogInformation(
@@ -948,9 +1092,17 @@ public class ScheduleManager
         }
         catch (Exception ex)
         {
-            _logger?.LogError(ex, "Failed to load collection_schedule.json, attempting backup restore");
+            /* #9772: the file exists and could not be read as a schedule config. The user's copy is kept before anything can
+               write collection_schedule.json: the next save writes the schedules Lite is running on over it, and a fresh start
+               with no usable backup runs on the default schedules. collection_schedule.json itself is never written here (not
+               by the load, and not by the delta-cadence clamp on a restored backup), so a file the user can still fix by hand
+               is not replaced by the defaults. A successful read that upgrades a v1 file is not a rejected read and is saved
+               in the try block above. */
+            var keptCopy = RejectedConfigCopy.Keep(_schedulePath);
 
-            /* Try to restore from backup */
+            _defaultSchedule = GetDefaultSchedules();
+            _serverOverrides = new Dictionary<string, ServerScheduleOverride>();
+            var runningOn = "the default schedules (there is no collection_schedule.json.bak)";
             var bakPath = _schedulePath + ".bak";
             if (File.Exists(bakPath))
             {
@@ -959,24 +1111,32 @@ public class ScheduleManager
                     string bakJson = File.ReadAllText(bakPath);
                     if (TryLoadV2(bakJson))
                     {
-                        _logger?.LogInformation("Restored schedules from backup file");
-                        SanitizeDeltaFrequencies();
-                        return;
+                        runningOn = $"the {_defaultSchedule.Count} default collectors and {_serverOverrides.Count} server override(s) in collection_schedule.json.bak";
+                    }
+                    else
+                    {
+                        var bakConfig = JsonSerializer.Deserialize<ScheduleConfigV1>(bakJson);
+                        _defaultSchedule = bakConfig?.Collectors ?? GetDefaultSchedules();
+                        _serverOverrides = new Dictionary<string, ServerScheduleOverride>();
+                        runningOn = $"the {_defaultSchedule.Count} collectors in collection_schedule.json.bak (v1 format)";
                     }
 
-                    var bakConfig = JsonSerializer.Deserialize<ScheduleConfigV1>(bakJson);
-                    _defaultSchedule = bakConfig?.Collectors ?? GetDefaultSchedules();
-                    _serverOverrides = new Dictionary<string, ServerScheduleOverride>();
-                    _logger?.LogInformation("Restored v1 schedules from backup file");
-                    SanitizeDeltaFrequencies();
-                    return;
+                    /* #10999: the backup is moved in memory only. collection_schedule.json is not written here, and the file's own
+                       schedule version stays as it was until the next save, so a bak with no version is not stamped unmoved. */
+                    ApplyScheduleVersionMoves();
+                    SanitizeDeltaFrequencies(save: false);
                 }
-                catch { /* backup also corrupt, fall through to defaults */ }
+                catch (Exception bakEx)
+                {
+                    _defaultSchedule = GetDefaultSchedules();
+                    _serverOverrides = new Dictionary<string, ServerScheduleOverride>();
+                    runningOn = $"the default schedules (collection_schedule.json.bak could not be read either: {bakEx.GetType().Name})";
+                }
             }
 
-            _defaultSchedule = GetDefaultSchedules();
-            _serverOverrides = new Dictionary<string, ServerScheduleOverride>();
-            SaveSchedules();
+            _logger?.LogWarning(
+                "Lite could not read {File}: {Error} (JSON path {JsonPath}). Lite is running on {RunningOn}. The rejected file is kept as {KeptCopy}, and collection_schedule.json is left as it is until the next save.",
+                _schedulePath, $"{ex.GetType().Name}: {ex.Message}", (ex as JsonException)?.Path ?? "none", runningOn, keptCopy);
         }
     }
 
@@ -995,7 +1155,69 @@ public class ScheduleManager
 
         _defaultSchedule = config.DefaultSchedule ?? GetDefaultSchedules();
         _serverOverrides = config.ServerOverrides ?? new Dictionary<string, ServerScheduleOverride>();
+        _loadedScheduleVersion = config.ScheduleVersion;
         return true;
+    }
+
+    /// <summary>
+    /// #10999: moves a saved default that the shipped defaults have since changed, once, for a file below
+    /// <see cref="CurrentScheduleVersion"/>. server_config shipped on-load only (frequency 0), and an existing install kept
+    /// that 0 because nothing moves a saved default to a new one, so a setting changed outside the monitor took up to a
+    /// day to show. A server_config at exactly 0 becomes 60, in the default schedule and in every server override.
+    /// Enabled, any other frequency (an operator's 15 or 1440) and every other collector stay as they are. The caller saves.
+    /// </summary>
+    private void ApplyScheduleVersionMoves()
+    {
+        if (_loadedScheduleVersion >= CurrentScheduleVersion)
+            return;
+
+        MoveServerConfigToHourly("the default schedule", _defaultSchedule);
+        foreach (var (serverId, serverOverride) in _serverOverrides)
+            MoveServerConfigToHourly($"the override for server {serverId}", serverOverride?.Collectors);
+
+        /* The moves are done: a later save in this load, or in the bak fallback, must not run them again. */
+        _loadedScheduleVersion = CurrentScheduleVersion;
+    }
+
+    /// <summary>
+    /// #10999: saves the file after the one-time move, on its own. A read-only file or a full disk is not a rejected read: the
+    /// load keeps the moved schedule (and every per-server override) in memory instead of falling to the #9772 catch. The file is
+    /// left as it was, still below <see cref="CurrentScheduleVersion"/>, so the next load moves it and tries the save again.
+    /// </summary>
+    private void SaveMovedSchedules()
+    {
+        try
+        {
+            SaveSchedules();
+        }
+        catch (Exception ex)
+        {
+            _logger?.LogWarning(ex,
+                "Could not save collection_schedule.json after the schedule version move (#10999). The moved schedule is used for this run, and the move is tried again on the next load.");
+        }
+    }
+
+    private void MoveServerConfigToHourly(string where, List<CollectorSchedule>? collectors)
+    {
+        const string collector = "server_config";
+        const int hourly = 60;
+        const string oldStockDescription = "Server configuration (on-load only)";
+        var row = collectors?.FirstOrDefault(c => string.Equals(c.Name, collector, StringComparison.OrdinalIgnoreCase));
+        if (row == null || row.FrequencyMinutes != 0)
+            return;
+
+        /* A row at 0 with a valid run time is a daily run at that time. At 60 the run time would be ignored (an hourly interval takes
+           none) and UpdateSchedule would refuse every edit that keeps it, so such a row stays as the operator set it. */
+        if (!string.IsNullOrWhiteSpace(row.RunAt) && RunAtError(collector, row.FrequencyMinutes, row.RunAt) is null)
+            return;
+
+        row.FrequencyMinutes = hourly;
+        /* Only the old stock text moves to the new one. An operator's own description stays. */
+        if (string.Equals(row.Description, oldStockDescription, StringComparison.Ordinal))
+            row.Description = "Server configuration (at connect and hourly)";
+        _logger?.LogInformation(
+            "Moved collector '{Name}' in {Where} from {Old} to {New} minutes (schedule version {Version}, #10999)",
+            collector, where, 0, hourly, CurrentScheduleVersion);
     }
 
     /// <summary>
@@ -1075,6 +1297,18 @@ public class ScheduleManager
         return CollectorDeltaCalculator.DeltaFrequencyError(collectorName, frequencyMinutes);
     }
 
+    /// <summary>
+    /// #11263: why a Look back can't be honored, or null when it can. The editor's column is named Look back (days)
+    /// and deletes nothing, so the refusal names Look back. A Look back under a day
+    /// is refused. The editor shows this message before saving.
+    /// </summary>
+    internal static string? LookBackError(string collectorName, int lookBackDays)
+    {
+        return lookBackDays < 1
+            ? $"'{collectorName}': Look back (days) must be at least 1."
+            : null;
+    }
+
     /// <summary>The note the editor shows beside the run time: Lite collects only while it is open (#4938).</summary>
     internal const string RunAtLiteClosedNote =
         "Lite collects only while it is open. If Lite is closed at this time, that day's run is skipped.";
@@ -1112,9 +1346,10 @@ public class ScheduleManager
     /// write APIs refuse such a cadence, but a hand-edited or pre-fix collection_schedule.json can still
     /// carry one, and honoring it would fabricate permanent quiet (every cycle past the gap policy
     /// re-baselines and stores a zero delta). Load-time has no user to bounce the value back to, so it
-    /// clamps and logs instead of refusing. Saves when anything changed.
+    /// clamps and logs instead of refusing. Saves when anything changed and <paramref name="save"/> is set; the load of a
+    /// rejected file clamps the backup in memory without saving, so the user's file is not written (#9772).
     /// </summary>
-    private void SanitizeDeltaFrequencies()
+    private void SanitizeDeltaFrequencies(bool save = true)
     {
         var changed = false;
 
@@ -1141,19 +1376,33 @@ public class ScheduleManager
             }
         }
 
-        if (changed)
+        if (changed && save)
         {
             SaveSchedules();
         }
     }
 
+    /// <summary>The preset that turns every collector in scope off (#9569). Not a key of <c>s_presets</c>.</summary>
+    internal const string PresetOff = "Off";
+
+    /// <summary>True when the list has at least one row and every row is off (#9569).</summary>
+    private static bool AllCollectorsOff(List<CollectorSchedule> schedules) =>
+        schedules.Count > 0 && schedules.All(s => !s.Enabled);
+
     /// <summary>
     /// Detects which preset matches a list of collector schedules, or "Custom". This is the single
     /// source of preset logic; <see cref="ApplyPreset"/> and the collector-schedule editor window both
     /// call these static methods rather than keeping a second preset table, so the two cannot drift.
+    /// "Off" (every row off, at least one row) is checked first, so the combo can pick a named preset
+    /// again and raise SelectionChanged (#9569). An empty list is never Off.
     /// </summary>
     internal static string DetectPreset(List<CollectorSchedule> schedules)
     {
+        if (AllCollectorsOff(schedules))
+        {
+            return PresetOff;
+        }
+
         foreach (var (presetName, intervals) in s_presets)
         {
             bool matches = true;
@@ -1173,15 +1422,39 @@ public class ScheduleManager
     }
 
     /// <summary>
-    /// Applies a named preset's intervals to a schedule list in place (frequencies only; enabled and
-    /// retention are untouched). An unknown preset name is a no-op. Shared with the editor window so the
-    /// preset table lives exactly once.
+    /// Applies a preset to a schedule list in place. "Off" clears Enabled on every row and touches nothing
+    /// else (#9569). A named preset sets the intervals, and when every row was off also returns each row to its
+    /// collector's shipped default (so the opt-in long_query_completions stays off, and a collector turned off on
+    /// purpose among running ones stays off). A row with no shipped default is left as it is. Retention is never
+    /// changed. An unknown preset name is a no-op. Shared with the editor window so the preset table
+    /// lives exactly once.
     /// </summary>
     internal static void ApplyPreset(List<CollectorSchedule> schedules, string presetName)
     {
+        if (string.Equals(presetName, PresetOff, StringComparison.OrdinalIgnoreCase))
+        {
+            foreach (var schedule in schedules)
+            {
+                schedule.Enabled = false;
+            }
+            return;
+        }
+
         if (!s_presets.TryGetValue(presetName, out var intervals))
         {
             return;
+        }
+
+        if (AllCollectorsOff(schedules))
+        {
+            var shipped = GetDefaultSchedules().ToDictionary(d => d.Name, d => d.Enabled, StringComparer.OrdinalIgnoreCase);
+            foreach (var schedule in schedules)
+            {
+                if (shipped.TryGetValue(schedule.Name, out var shippedEnabled))
+                {
+                    schedule.Enabled = shippedEnabled;
+                }
+            }
         }
 
         foreach (var (collector, freq) in intervals)
@@ -1245,21 +1518,22 @@ public class ScheduleManager
             new() { Name = "tempdb_stats", Enabled = true, FrequencyMinutes = 1, RetentionDays = 30, Description = "tempdb space usage from sys.dm_db_file_space_usage" },
             new() { Name = "perfmon_stats", Enabled = true, FrequencyMinutes = 1, RetentionDays = 30, Description = "Key performance counters from sys.dm_os_performance_counters" },
             new() { Name = "deadlocks", Enabled = true, FrequencyMinutes = 5, RetentionDays = 30, Description = "Deadlocks from a dedicated PerformanceMonitor_Deadlock XE session (xml_deadlock_report)" },
-            new() { Name = "server_config", Enabled = true, FrequencyMinutes = 0, RetentionDays = 30, Description = "Server configuration (on-load only)" },
+            /* #10999: hourly in Lite only. Darling follows the shared catalog entry, which stays on-load. */
+            new() { Name = "server_config", Enabled = true, FrequencyMinutes = 60, RetentionDays = 30, Description = "Server configuration (at connect and hourly)" },
             new() { Name = "database_config", Enabled = true, FrequencyMinutes = 0, RetentionDays = 30, Description = "Database configuration (on-load only)" },
             new() { Name = "database_states", Enabled = true, FrequencyMinutes = 1, RetentionDays = 30, Description = "Per-database state (sys.databases.state_desc) time series; feeds the baseline-deviation database-state alert (not collected on Azure SQL DB)" },
             new() { Name = "memory_grant_stats", Enabled = true, FrequencyMinutes = 1, RetentionDays = 30, Description = "Memory grant statistics from sys.dm_exec_query_memory_grants" },
             new() { Name = "waiting_tasks", Enabled = true, FrequencyMinutes = 1, RetentionDays = 7, Description = "Point-in-time waiting tasks from sys.dm_os_waiting_tasks" },
             new() { Name = "dmv_blocking_snapshot", Enabled = true, FrequencyMinutes = 1, RetentionDays = 30, Description = "Always-on point-in-time blocking snapshot from DMVs (BPR-independent fallback; works when blocked process threshold is unset, e.g. AWS RDS)" },
             new() { Name = "blocked_process_report", Enabled = true, FrequencyMinutes = 1, RetentionDays = 30, Description = "Blocked process reports from XE ring buffer session (opt-out)" },
-            new() { Name = "attention", Enabled = true, FrequencyMinutes = 1, RetentionDays = 30, Description = "Client attentions (queries a client cancelled or timed out) from the PerformanceMonitor_Attention XE session; feeds the Client Timeouts alert (#5640)" },
+            new() { Name = "attention", Enabled = true, FrequencyMinutes = 1, RetentionDays = 30, Description = "Client attentions (queries a client cancelled or timed out) from this install's own XE session, PerformanceMonitor_Lite_<id>_Attention; feeds the Client Timeouts alert (#5640)" },
             new() { Name = "long_query_completions", Enabled = false, FrequencyMinutes = 1, RetentionDays = 30, Description = "Long-running query completions (rpc_completed/sql_batch_completed >= threshold, plus attention/cancels) from this install's own XE ring buffer session. OPT-IN, default OFF: enabling creates the session on monitored servers, disabling drops it unless another registration of this install keeps it (#1496). On Azure SQL Database the session is created in each monitored database." },
             new() { Name = "database_scoped_config", Enabled = true, FrequencyMinutes = 0, RetentionDays = 30, Description = "Database-scoped configurations (on-load only)" },
             new() { Name = "trace_flags", Enabled = true, FrequencyMinutes = 0, RetentionDays = 30, Description = "Active trace flags via DBCC TRACESTATUS (on-load only)" },
             new() { Name = "running_jobs", Enabled = true, FrequencyMinutes = 5, RetentionDays = 7, Description = "Currently running SQL Agent jobs with duration comparison" },
             new() { Name = "database_size_stats", Enabled = true, FrequencyMinutes = 60, RetentionDays = 90, Description = "Database file sizes for growth trending and capacity planning" },
             new() { Name = "index_object_stats", Enabled = true, FrequencyMinutes = 1440, RetentionDays = 90, Description = "Per-object table/index size, usage, and locking stats for growth, unused-index, and contention analysis (daily collection)" },
-            new() { Name = "server_properties", Enabled = true, FrequencyMinutes = 0, RetentionDays = 365, Description = "Server edition, licensing, CPU/memory hardware metadata (on-load only)" },
+            new() { Name = "server_properties", Enabled = true, FrequencyMinutes = 0, RetentionDays = 396, Description = "Server edition, licensing, CPU/memory hardware metadata (on-load only)" },
             new() { Name = "session_stats", Enabled = true, FrequencyMinutes = 5, RetentionDays = 30, Description = "Per-application session counts from sys.dm_exec_sessions" },
             new() { Name = "session_summary_stats", Enabled = true, FrequencyMinutes = 5, RetentionDays = 30, Description = "Server-wide session summary (idle/leak signal): total/running/sleeping/idle-over-30min counts, memory waits, top app/host from sys.dm_exec_sessions + sys.dm_exec_requests" },
             new() { Name = "system_health_events", Enabled = true, FrequencyMinutes = 5, RetentionDays = 30, Description = "Raw system_health Extended Events (memory broker/OOM, scheduler monitor, sp_server_diagnostics, severe errors, significant waits) captured as XML for health-parser analysis (not collected on Azure SQL DB)" },
@@ -1294,6 +1568,10 @@ public class ScheduleManager
     {
         [JsonPropertyName("version")]
         public int Version { get; set; } = 2;
+
+        /// <summary>#10999: absent in a file saved before it, which reads as 0.</summary>
+        [JsonPropertyName("schedule_version")]
+        public int ScheduleVersion { get; set; }
 
         [JsonPropertyName("default_schedule")]
         public List<CollectorSchedule> DefaultSchedule { get; set; } = new();

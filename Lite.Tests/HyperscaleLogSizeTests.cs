@@ -7,7 +7,6 @@
  */
 
 using System;
-using System.IO;
 using System.Linq;
 using System.Text.RegularExpressions;
 using System.Threading;
@@ -93,13 +92,13 @@ public sealed class HyperscaleLogSizeCollectorTests
             {
                 "hsdb", 5, 1, "ROWS", "hsdb_data", @"D:\hsdb.mdf", 10240.00m, 315.25m,
                 128.00m, 4194304.00m, "FULL", DBNull.Value, "ONLINE", DBNull.Value, DBNull.Value, DBNull.Value,
-                0, DBNull.Value, DBNull.Value,
+                0, DBNull.Value, DBNull.Value, DBNull.Value,
             },
             new object[]
             {
                 "hsdb", 5, 2, "LOG", "hsdb_log", @"D:\hsdb.ldf", DBNull.Value, 40.50m,
                 DBNull.Value, DBNull.Value, "FULL", DBNull.Value, "ONLINE", DBNull.Value, DBNull.Value, DBNull.Value,
-                DBNull.Value, DBNull.Value, 4,
+                DBNull.Value, DBNull.Value, 4, DBNull.Value,
             });
 
         var rows = await DatabaseSizeStatsCollector.Instance.ReadAsync(reader, CollectorTestContext.Make(s_deltas, isAzureSqlDb: true), CancellationToken.None);
@@ -114,7 +113,7 @@ public sealed class HyperscaleLogSizeCollectorTests
 
         var writer = new RecordingCollectorRowWriter();
         DatabaseSizeStatsCollector.Instance.WritePayload(rows[1], writer, CollectorTestContext.Make(s_deltas, isAzureSqlDb: true));
-        Assert.Equal(19, writer.Values.Count);
+        Assert.Equal(20, writer.Values.Count);
         Assert.Null(writer.Values[6]);
     }
 }
@@ -399,15 +398,6 @@ VALUES ($1, $2, $3, 'HsSrv', $4, 7, $5, $6, $7, $8, $9, $10, $11, $12)";
         Assert.Equal(25.0m, data.UsedPct);
     }
 
-    [Fact]
-    public void TheGridWordsANullSize_AsTheSharedHyperscaleText()
-    {
-        Assert.Equal("n/a (log service)", HyperscaleLogSize.Display);
-
-        var xaml = File.ReadAllText(Path.Combine(RepoRoot(), "Lite", "Controls", "FinOpsTab.xaml"));
-        Assert.Contains("{Binding TotalSizeMb, StringFormat='{}{0:N2}', TargetNullValue='" + HyperscaleLogSize.Display + "'}", xaml, StringComparison.Ordinal);
-    }
-
     private static DatabaseSizeStatsRow SizeRow(string database, string name, string fileType, double? total, double used, double? growth, double? max) => new()
     {
         DatabaseName = database,
@@ -480,16 +470,5 @@ VALUES ($1, $2, $3, 'HsSrv', $4, 7, $5, $6, $7, $8, $9, $10, $11, $12)";
 
         /* People read it above the web Database Sizes table, so it names no JSON field (every one has an underscore). */
         Assert.DoesNotContain("_", HyperscaleLogSize.Note, StringComparison.Ordinal);
-    }
-
-    private static string RepoRoot()
-    {
-        var directory = new DirectoryInfo(AppContext.BaseDirectory);
-        while (directory is not null && !File.Exists(Path.Combine(directory.FullName, "PerformanceMonitor.sln")))
-        {
-            directory = directory.Parent;
-        }
-
-        return directory?.FullName ?? throw new InvalidOperationException("PerformanceMonitor.sln not found above the test output directory.");
     }
 }

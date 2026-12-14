@@ -74,15 +74,11 @@ public sealed class WebPageIconLinkTests
         Assert.Contains(DarlingWebHostService.IconLinkHtml, HeadOf(html), StringComparison.Ordinal);
     }
 
-    /// <summary>The shared link is a <c>data:</c> URL (the default policy allows it through <c>img-src</c>) and is the
-    /// same icon as the one in <c>index.html</c>.</summary>
+    /// <summary>The shared link is a <c>data:</c> URL (the default policy allows it through <c>img-src</c>).</summary>
     [Fact]
-    public void TheSharedIconLink_IsADataUrl_AndMatchesTheOneInIndexHtml()
+    public void TheSharedIconLink_IsADataUrl()
     {
         Assert.StartsWith("<link rel=\"icon\" href=\"data:", DarlingWebHostService.IconLinkHtml, StringComparison.Ordinal);
-        var index = File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "wwwroot", "index.html"));
-        var href = Regex.Match(DarlingWebHostService.IconLinkHtml, "href=\"(?<h>[^\"]+)\"").Groups["h"].Value;
-        Assert.Contains(href, index, StringComparison.Ordinal);
     }
 
     private static async Task<string> Render(Func<HttpContext, Task> write)

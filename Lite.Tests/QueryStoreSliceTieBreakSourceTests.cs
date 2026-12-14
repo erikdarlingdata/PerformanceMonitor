@@ -35,7 +35,7 @@ namespace Lite.Tests;
 /// <c>EveryQueryStoreAggregateInTheFile_CarriesADedupCte</c> reads exactly one file,
 /// <c>LocalDataService.QueryStore.cs</c>, which is right for what it checks (the dedup CTEs, the rank
 /// filters, the trend's two arms) but leaves 2 of Lite's 7 dedup sites — the ones in
-/// <c>Analysis/DrillDownCollector.Queries.cs</c> and <c>Analysis/DuckDbFactCollector.QueryPerf.cs</c> —
+/// <c>Analysis/DrillDownCollector.Queries.cs</c> and <c>Analysis/DuckDbFactCollector.PlanRegressionCost.cs</c> —
 /// covered by no test at all. A future edit dropping <c>execution_count DESC</c> from either would have gone
 /// uncaught, which is precisely the recurrence mode #1841 / #1845 / #1853 / #1907 keep demonstrating. Caught
 /// by review on #1919; the alternative on offer was to soften the source comment to stop claiming coverage
@@ -50,9 +50,12 @@ public sealed class QueryStoreSliceTieBreakSourceTests
     /// </summary>
     private static readonly (string Path, int Sites)[] DedupSites =
     [
-        (Path.Combine("Lite", "Services", "LocalDataService.QueryStore.cs"), 6),
+        (Path.Combine("Lite", "Services", "LocalDataService.QueryStore.cs"), 5), // one site is now the arg_max pick (#9195)
         (Path.Combine("Lite", "Analysis", "DrillDownCollector.Queries.cs"), 1),
-        (Path.Combine("Lite", "Analysis", "DuckDbFactCollector.QueryPerf.cs"), 1),
+        (Path.Combine("Lite", "Analysis", "DuckDbFactCollector.PlanRegressionCost.cs"), 0), // #9195: the newest snapshot per interval is an arg_max pick now, no ROW_NUMBER site
+        /* #8784: get_object_usage sums module executions over the stored Query Store rows, newest snapshot per interval. #8784 part 2: and
+           reads each statement's text with its executions the same way, for the view usage read. */
+        (Path.Combine("Lite", "Services", "LocalDataService.ObjectUsage.cs"), 2),
     ];
 
     [Fact]
@@ -94,6 +97,9 @@ public sealed class QueryStoreSliceTieBreakSourceTests
 
         /* The count is asserted as a whole too: a file dropping to zero sites would otherwise be caught only
            by its own per-file assertion, and this states the total the fix actually swept. */
+        /* 8 -> 9 with #8784 (get_object_usage's module executions). */
+        /* 9 -> 8 with #9195: one site is now the arg_max pick. 8 -> 9 with #8784 part 2 (its statement text read). */
+        /* 9 -> 8 with #9195: the plan regression cost read's newest snapshot per interval is an arg_max pick. */
         Assert.Equal(8, total);
     }
 
@@ -134,8 +140,9 @@ public sealed class QueryStoreSliceTieBreakSourceTests
         Assert.True(declared.Success, "Darling's guard no longer declares a total dedup-site count.");
         /* 18 -> 19 with #5631, mirroring Darling's guard (the eighth plan-regression array_agg: avg_rowcount).
            19 -> 18 with #5506, mirroring Darling's guard (the viewer's two regressions dedups became one shared window in Storage).
-           18 -> 19 with #8549, mirroring Darling's guard (the viewer's raw grid read dedupes twice, narrow then wide). */
-        Assert.Equal(19, int.Parse(declared.Groups["total"].Value, System.Globalization.CultureInfo.InvariantCulture));
+           18 -> 19 with #8549, mirroring Darling's guard (the viewer's raw grid read dedupes twice, narrow then wide).
+           19 -> 20 with #10262, mirroring Darling's guard (the ninth plan-regression array_agg: query_hash). */
+        Assert.Equal(20, int.Parse(declared.Groups["total"].Value, System.Globalization.CultureInfo.InvariantCulture));
 
         /* And it must still enumerate its files rather than globbing, for the same reason this one does. */
         Assert.Contains("DedupSites", darlingSource, StringComparison.Ordinal);

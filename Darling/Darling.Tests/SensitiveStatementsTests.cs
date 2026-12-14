@@ -556,13 +556,9 @@ public sealed class SensitiveStatementsTests
     }
 
     /// <summary>The production pattern and split, with a one-minute timeout and a clock that never advances: no
-    /// load can time it out, so a verdict asserted through it cannot flake (#5369).</summary>
-    private static readonly Lazy<Func<string, SensitiveStatements.Verdict>> UnboundedJudge = new(() =>
-        SensitiveStatements.CreateJudge(
-            SensitiveStatements.Pattern,
-            TimeSpan.FromMinutes(1),
-            headAlternatives: SensitiveStatements.JudgeHeadAlternatives,
-            clock: static () => TimeSpan.Zero));
+    /// load can time it out, so a verdict asserted through it cannot flake (#5369). It is the judge the census and
+    /// session tests' held sessions use.</summary>
+    private static Lazy<Func<string, SensitiveStatements.Verdict>> UnboundedJudge => StatementScrubHeldJudge.Judge;
 
     /// <summary>Thousands of tool names in one text, none followed by a -P option, behind a word the pre-check hits
     /// (no word start is needed there). The tool-name alternative began a rescan of the rest of the text at every
@@ -979,11 +975,13 @@ public sealed class SensitiveStatementsTests
     {
         StatementFilterWarmUp.Ensure();
         var calls = 0;
+        // A clock that never moves (#8852): the test is about what the documents earn and the memo, so a starved runner
+        // must not spend the floor while it walks a megabyte and withhold a document the assertions expect back.
         var budget = new SensitiveStatements.JudgeBudget(TimeSpan.FromSeconds(1.5), _ =>
         {
             calls++;
             return SensitiveStatements.Verdict.Clean;
-        });
+        }, clock: static () => TimeSpan.Zero);
         var doc = PaddedXml(Megabyte);
 
         var first = SensitiveStatements.Xml(doc, budget);
@@ -1062,7 +1060,10 @@ public sealed class SensitiveStatementsTests
     public void AJsonResultEarnsOnceForItsWholeLength_AndTheValuesInsideEarnNothing()
     {
         StatementFilterWarmUp.Ensure();
-        var budget = new SensitiveStatements.JudgeBudget(TimeSpan.FromSeconds(1.5), _ => SensitiveStatements.Verdict.Clean);
+        // A clock that never moves (#8852): the test is about what the result earns, so a starved runner must not spend
+        // the floor while it walks two megabytes and withhold the result the assertions expect back.
+        var budget = new SensitiveStatements.JudgeBudget(
+            TimeSpan.FromSeconds(1.5), _ => SensitiveStatements.Verdict.Clean, clock: static () => TimeSpan.Zero);
         var json = "{\"plan\":\"" + new string('x', Megabyte) + "\",\"other\":\"" + new string('y', Megabyte) + "\"}";
 
         Assert.Same(json, SensitiveStatements.Json(json, budget));

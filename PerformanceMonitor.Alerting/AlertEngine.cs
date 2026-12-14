@@ -143,6 +143,8 @@ public sealed class AlertEngine
     private const string FailedJobSeedStep = "failed-job";
     private const string CpuSeedStep = "cpu";
     private const string TempDbSeedStep = "tempdb";
+    private const string TempDbLogSeedStep = "tempdb-log";
+    private const string TempDbGrowthFitSeedStep = "tempdb-growth-fit";
     private const string BlockingWaitSeedStep = "blocking-wait";
 
     /* #7295: the blocking and deadlock count watermarks are seeded apart from the rest, and a failed read leaves the key unseeded
@@ -185,6 +187,13 @@ public sealed class AlertEngine
        is delivered at once instead of waiting out the cooldown. Runnable Queue, Client Timeouts (#5640) and the four
        older two-tier alerts (#5715, below) opt in. */
     private readonly TierEscalation _runnableQueueEscalation = new();
+
+    /* #10153: the Wait Pile-up alert, one per server like Poison Wait. The cooldown stamp, the newest collector run fired on (the
+       fresh-sample guard), whether an alert stands, and the sweep time of the last evaluated reading (the stale-incident rule). */
+    private readonly ConcurrentDictionary<string, DateTime> _lastWaitPileupAlert = new();
+    private readonly ConcurrentDictionary<string, DateTime> _lastWaitPileupRunTime = new();
+    private readonly ConcurrentDictionary<string, bool> _activeWaitPileupAlert = new();
+    private readonly ConcurrentDictionary<string, DateTime> _lastWaitPileupEvaluation = new();
 
     /* #5715: the same Warning-to-Critical escalation for the four older two-tier alerts, one instance each, keyed like the
        alert's own cooldown dictionary (per server; Volume Free Space is one alert per server, for its worst volume, so its escalation
@@ -259,6 +268,14 @@ public sealed class AlertEngine
     private readonly ConcurrentDictionary<string, DateTime> _lastPoisonWaitCollectionTime = new();
     private readonly ConcurrentDictionary<string, DateTime> _lastLongRunningQueryAlert = new();
     private readonly ConcurrentDictionary<string, DateTime> _lastTempDbSpaceAlert = new();
+    private readonly ConcurrentDictionary<string, DateTime> _lastTempDbLogSpaceAlert = new();
+    private readonly ConcurrentDictionary<string, DateTime> _lastTempDbGrowthFitAlert = new();
+    /* #8882: the collection time the tempdb growth fit alert last fired on, per server. The collection is hourly and the sweep runs far
+       more often, so the gate keeps the incident open on every sweep and the cooldown alone would page the same rows again each time it
+       expires. A collection that is not newer than this one is not news; a newer one that still breaches is. Stamped on fire, muted or
+       not, put back when no channel received it, dropped when the incident resolves, and seeded on the first sweep after a restart from
+       the open fire in the history, the way _lastAlertedFileGrowthObservation is. */
+    private readonly ConcurrentDictionary<string, DateTime> _lastAlertedTempDbGrowthFitCollection = new();
     private readonly ConcurrentDictionary<string, DateTime> _lastLowDiskAlert = new();
     private readonly ConcurrentDictionary<string, DateTime> _lastFailedJobAlert = new();
 
@@ -292,6 +309,8 @@ public sealed class AlertEngine
        row sits under the alert's own metric name in the same table. */
     private readonly ConcurrentDictionary<string, AlertPersistenceRecord> _cpuPersistence = new();
     private readonly ConcurrentDictionary<string, AlertPersistenceRecord> _tempDbPersistence = new();
+    private readonly ConcurrentDictionary<string, AlertPersistenceRecord> _tempDbLogPersistence = new();
+    private readonly ConcurrentDictionary<string, AlertPersistenceRecord> _tempDbGrowthFitPersistence = new();
     private readonly ConcurrentDictionary<string, AlertPersistenceRecord> _blockingWaitPersistence = new();
     private readonly ConcurrentDictionary<string, bool> _activeBlockingAlert = new();
     private readonly ConcurrentDictionary<string, bool> _activeDeadlockAlert = new();
@@ -377,6 +396,21 @@ public sealed class AlertEngine
        re-fire once for an observation still in the window — which is exactly what the cooldown clock,
        also emptied, already did before #3579, so the guard never makes a restart noisier than it was. */
     private readonly ConcurrentDictionary<string, Dictionary<string, ForcePlanActivePlan>> _activeForcePlanAlerts = new();
+
+    /// <summary>#8884: per server, the newest restart and memory dump the Instance Restarted and Memory Dumps checks fired for, seeded once from
+    /// <see cref="IAlertStateStore"/> so a host restart cannot repeat an alert.</summary>
+    private readonly ConcurrentDictionary<string, InstanceEventFired> _instanceEventFired = new();
+
+    /// <summary>#8890: per server, the newest error time the Severe Error check fired for, seeded once from <see cref="IAlertStateStore"/> so a host restart
+    /// cannot repeat an error.</summary>
+    private readonly ConcurrentDictionary<string, SevereErrorFired> _severeErrorFired = new();
+
+    /// <summary>#8890: per server and error number, when the Severe Error alert last fired, so a burst of the same error is one message per cooldown.</summary>
+    private readonly ConcurrentDictionary<(string ServerKey, int ErrorNumber), DateTime> _lastSevereErrorAlert = new();
+
+    /// <summary>#8890: per server and error number, the errors that arrived while the number was inside its cooldown. The next message for the number carries
+    /// them, and they go out on their own when the cooldown ends with no newer error. In memory only: a host restart drops them.</summary>
+    private readonly ConcurrentDictionary<(string ServerKey, int ErrorNumber), List<SevereErrorEventInfo>> _heldSevereErrors = new();
     private readonly ConcurrentDictionary<string, DateTime> _lastForcePlanAlert = new();
 
     /// <summary>#7086: how long after a plan's FIRST failure a second failure of the same plan counts as a repeat and pages.</summary>
@@ -712,9 +746,12 @@ public sealed class AlertEngine
         await CheckDeadlocksAsync(key, serverName, snapshot.ServerId, snapshot.FingerprintServerName, now, alertCooldown, suppressed, blockingDeadlockExcluded, ct);
         await CheckPoisonWaitsAsync(key, serverName, snapshot.ServerId, now, alertCooldown, suppressed, ct);
         await CheckRunnableQueueAsync(snapshot, key, serverName, snapshot.ServerId, now, alertCooldown, suppressed, ct);
+        await CheckWaitPileupAsync(key, serverName, snapshot.ServerId, now, alertCooldown, suppressed, ct);
         await CheckAttentionAsync(key, serverName, snapshot.ServerId, now, alertCooldown, suppressed, ct);
         await CheckLongRunningQueriesAsync(key, serverName, snapshot.ServerId, snapshot.FingerprintServerName, now, alertCooldown, suppressed, ct);
         await CheckTempDbSpaceAsync(key, serverName, snapshot.ServerId, now, alertCooldown, suppressed, ct);
+        await CheckTempDbLogSpaceAsync(key, serverName, snapshot.ServerId, now, alertCooldown, suppressed, ct);
+        await CheckTempDbGrowthFitAsync(key, serverName, snapshot.ServerId, now, alertCooldown, suppressed, ct);
         bool lowDiskConditionPresent = await CheckLowDiskAsync(key, serverName, snapshot.ServerId, snapshot.FingerprintServerName, now, alertCooldown, suppressed, ct);
         await CheckPvsPressureAsync(key, serverName, snapshot.ServerId, snapshot.FingerprintServerName, now, alertCooldown, suppressed, ct);
         await CheckFileGrowthAsync(key, serverName, snapshot.ServerId, snapshot.FingerprintServerName, now, alertCooldown, suppressed, ct);
@@ -722,6 +759,8 @@ public sealed class AlertEngine
         bool failedJobConditionPresent = await CheckFailedJobsAsync(snapshot, key, serverName, snapshot.ServerId, snapshot.FingerprintServerName, now, alertCooldown, suppressed, ct);
         await CheckDatabaseStateAsync(key, serverName, snapshot.ServerId, now, alertCooldown, suppressed, ct);
         await CheckForcePlanFailuresAsync(key, serverName, snapshot.ServerId, now, alertCooldown, suppressed, ct);
+        await CheckInstanceEventsAsync(snapshot, key, serverName, snapshot.ServerId, suppressed, ct);
+        await CheckSevereErrorsAsync(snapshot, key, serverName, snapshot.ServerId, now, alertCooldown, suppressed, ct);
 
         return new AlertSweepResult(true, lowDiskConditionPresent, failedJobConditionPresent);
     }
@@ -820,6 +859,36 @@ public sealed class AlertEngine
                 if (tempDbPersistence.Value.State.Firing)
                 {
                     _lastTempDbSpaceAlert[key] = _utcNow();
+                }
+            }
+        }, ct);
+
+        /* #8881: the TempDB Log Space gate's record, seeded the same way under its own metric name: a second row in the same
+           (server, metric) table, so nothing new is stored and no rung was needed for the state. */
+        await SeedStepAsync(key, TempDbLogSeedStep, "tempdb log space persistence record", async () =>
+        {
+            var tempDbLogPersistence = await _stateStore.LoadAlertPersistenceAsync(key, TempDbLogSpacePersistenceMetric);
+            if (tempDbLogPersistence.HasValue)
+            {
+                _tempDbLogPersistence[key] = tempDbLogPersistence.Value;
+                if (tempDbLogPersistence.Value.State.Firing)
+                {
+                    _lastTempDbLogSpaceAlert[key] = _utcNow();
+                }
+            }
+        }, ct);
+
+        /* #8882: the TempDB Growth Won't Fit gate's record, seeded the same way under its own metric name: another row in the same
+           (server, metric) table, so nothing new is stored and no rung was needed for the state. */
+        await SeedStepAsync(key, TempDbGrowthFitSeedStep, "tempdb growth fit persistence record", async () =>
+        {
+            var growthFitPersistence = await _stateStore.LoadAlertPersistenceAsync(key, TempDbGrowthFitPersistenceMetric);
+            if (growthFitPersistence.HasValue)
+            {
+                _tempDbGrowthFitPersistence[key] = growthFitPersistence.Value;
+                if (growthFitPersistence.Value.State.Firing)
+                {
+                    _lastTempDbGrowthFitAlert[key] = _utcNow();
                 }
             }
         }, ct);
@@ -1045,6 +1114,19 @@ public sealed class AlertEngine
     public const int SqlCpuBreachSamples = 5;
 
     /// <summary>
+    /// Consecutive samples with capacity at or over the bar and instance CPU under it that open a "Capacity at ceiling" incident
+    /// on a serverless PostgreSQL target (#9501). Five, like <see cref="SqlCpuBreachSamples"/>: a touch of one or two minutes
+    /// is how the platform scales and is not worth an alert, a ceiling held for five is. It clears after
+    /// <see cref="CpuClearSamples"/>. The High CPU gate keeps <see cref="CpuBreachSamples"/> for the case where instance CPU is
+    /// also at the bar.
+    /// </summary>
+    public const int PgCapacityCeilingSamples = 5;
+
+    /// <summary>The (server, metric) key the "Capacity at ceiling" gate is persisted under, the same string the mute context and the
+    /// history row use (#9501).</summary>
+    public const string PgCapacityCeilingMetric = AlertFamily.CapacityAtCeilingMetric;
+
+    /// <summary>
     /// How long CPU must stay under the bar, in sample time, before an open SQL Server High CPU incident
     /// clears and CPU Resolved goes out (#7085). Time, not a sample count, so it does not depend on the
     /// collector's cadence. Measured from the first sample under the bar to the sample that completes the
@@ -1118,6 +1200,26 @@ public sealed class AlertEngine
     /// <c>(server_id, metric_name)</c> for exactly this), so the rollout needed no rung.
     /// </summary>
     public const string TempDbSpacePersistenceMetric = "tempdb Space";
+
+    /// <summary>Consecutive breaching tempdb LOG samples required before the log's used percent is an incident (#8881). The same gate
+    /// shape and count as <see cref="TempDbSpaceBreachSamples"/>: a log that crosses the bar for one collection and drops back is the
+    /// flap the data-file alert already gates against.</summary>
+    public const int TempDbLogSpaceBreachSamples = 3;
+
+    /// <summary>Consecutive clearing samples that resolve an open tempdb log incident (#8881). One, like <see cref="TempDbSpaceClearSamples"/>.</summary>
+    public const int TempDbLogSpaceClearSamples = 1;
+
+    /// <summary>The metric name the TempDB Log Space alert fires, mutes and persists under (#8881).</summary>
+    public const string TempDbLogSpacePersistenceMetric = "tempdb Log Space";
+    /// <summary>Consecutive breaching tempdb file collections required before a growth that won't fit is an incident (#8882). One: the
+    /// collection runs hourly, and the condition is a fact about the settings and the volume, not a flap.</summary>
+    public const int TempDbGrowthFitBreachSamples = 1;
+
+    /// <summary>Consecutive clearing collections that resolve an open growth-fit incident (#8882). One.</summary>
+    public const int TempDbGrowthFitClearSamples = 1;
+
+    /// <summary>The metric name the TempDB Growth Won't Fit alert fires, mutes and persists under (#8882).</summary>
+    public const string TempDbGrowthFitPersistenceMetric = "tempdb Growth Fit";
 
     /// <summary>
     /// Consecutive breaching blocking SNAPSHOTS required before a total blocked wait at or above
@@ -2936,6 +3038,185 @@ public sealed class AlertEngine
         }
     }
 
+    /* ---------------- wait pile-up (#10153) ---------------- */
+
+    /// <summary>
+    /// The Wait Pile-up alert (#10153): many active requests waiting on the same wait type in every <c>query_snapshots</c> collection over the
+    /// window, Warning at the Warning bar (10 by default) and Critical at the Critical bar (20). OFF by default. The rule and the
+    /// reason for it are on <see cref="WaitPileupEvaluator"/>.
+    ///
+    /// <para><b>Shape.</b> One alert per server, like Poison Wait: one detail item per firing wait type, the outcome's severity the worst
+    /// one's, the mute keyed on the worst wait type, and a Warning pages like a Poison Wait Warning does. The window rules are Runnable Queue's: a
+    /// window that is not an observation neither fires nor clears, a standing alert unevaluated for <see cref="WaitPileupEvaluator.StaleIncidentMinutes"/>
+    /// resolves with the reason stated, and a fire waits for a collector run newer than the one last fired on. Two of Runnable Queue's later
+    /// additions are left out on purpose, for a first version with no field data to tune them on: Warnings are not held (#7086 held Runnable
+    /// Queue's on field rows that sat inside High CPU incidents; a pile-up on one wait type has no such companion alert), and there is no
+    /// <see cref="TierEscalation"/> opt-in (#5641, #5715), so a Warning that worsens to Critical waits for the cooldown.</para>
+    ///
+    /// <para><b>Off.</b> Turning the alert off forgets whether an alert stands, the last evaluation and the run last fired on, so turning it on
+    /// again cannot announce a resolution for an incident it stopped watching. The cooldown stamp is kept, as every alert keeps it.</para>
+    /// </summary>
+    private async Task CheckWaitPileupAsync(
+        string key, string serverName, int? serverId, DateTime now, TimeSpan alertCooldown, bool suppressed, CancellationToken ct)
+    {
+        if (!_settings.WaitPileupEnabled)
+        {
+            _activeWaitPileupAlert.TryRemove(key, out _);
+            _lastWaitPileupEvaluation.TryRemove(key, out _);
+            _lastWaitPileupRunTime.TryRemove(key, out _);
+            return;
+        }
+
+        var readClock = Stopwatch.StartNew();
+        try
+        {
+            /* The read is handed this pass's time and window so its counts floor matches the runs Read judges (#10153). */
+            var windowMinutes = Threshold(AlertThresholdKey.WaitPileupWindowMinutes, key);
+            var window = await _readAdapter.GetWaitPileupWindowAsync(key, WaitPileupEvaluator.ReadLookbackMinutes, now, windowMinutes, ct);
+            readClock.Restart();
+
+            var reading = WaitPileupEvaluator.Read(window, now, windowMinutes, _settings.ExcludedDatabases);
+            if (reading is null)
+            {
+                /* Not an observation: no fire and no clear, except a standing alert that has gone unevaluated for the stale limit
+                   (the collector was disabled, slowed past the window or keeps failing), which resolves with the reason stated. */
+                if (_activeWaitPileupAlert.TryGetValue(key, out var standing) && standing
+                    && _lastWaitPileupEvaluation.TryGetValue(key, out var lastEvaluated)
+                    && now - lastEvaluated >= TimeSpan.FromMinutes(WaitPileupEvaluator.StaleIncidentMinutes))
+                {
+                    _activeWaitPileupAlert[key] = false;
+                    _lastWaitPileupEvaluation.TryRemove(key, out _);
+                    if (!suppressed)
+                    {
+                        await NotifyResolutionAsync(new AlertResolution(
+                            key, serverName, WaitPileupEvaluator.MetricName,
+                            WaitPileupEvaluator.ClearedTitle,
+                            string.Create(CultureInfo.InvariantCulture,
+                                $"{serverName}: Wait Pile-up alert resolved - no fresh active query snapshots for {WaitPileupEvaluator.StaleIncidentMinutes} minutes, so the waits could not be re-checked (the query_snapshots collector may be disabled, slow or failing)")), ct);
+                        readClock.Restart();
+                    }
+                }
+
+                _checkFailures.Succeeded((key, "wait pile-up"));
+                return;
+            }
+
+            _lastWaitPileupEvaluation[key] = now;
+
+            var findings = WaitPileupEvaluator.Evaluate(
+                reading, Threshold(AlertThresholdKey.WaitPileupWarningRequests, key), Threshold(AlertThresholdKey.WaitPileupCriticalRequests, key));
+
+            if (findings.Count > 0)
+            {
+                _activeWaitPileupAlert[key] = true;
+
+                /* A cooldown-elapsed re-ask against an unrefreshed store hands back the same newest run: a fire waits for a newer one. */
+                bool hasFreshRun = !_lastWaitPileupRunTime.TryGetValue(key, out var lastRunTime) || reading.NewestRunTime > lastRunTime;
+                var worst = findings[0];
+
+                if (!suppressed && hasFreshRun && CooldownElapsed(_lastWaitPileupAlert, key, now, alertCooldown))
+                {
+                    var muteCtx = new AlertMuteContext { ServerName = serverName, ServerId = serverId, MetricName = WaitPileupEvaluator.MetricName, WaitType = worst.WaitType };
+                    var mute = JudgeMute(muteCtx);
+                    _lastWaitPileupAlert[key] = now;
+                    _lastWaitPileupRunTime[key] = reading.NewestRunTime;
+
+                    /* Severity rides on the context override as well as the outcome, for the reason the Poison Wait site gives. */
+                    var pileupContext = new AlertContext { SeverityOverride = worst.Severity, WaitType = worst.WaitType };
+                    AlertSampleAge.Stamp(pileupContext, "active query snapshots", reading.NewestCollectionTime ?? reading.NewestRunTime, now);
+
+                    var requests = await ReadWaitPileupRequestsAsync(key, serverName, reading, findings, ct);
+                    readClock.Restart();
+                    foreach (var finding in findings)
+                    {
+                        pileupContext.Details.Add(AlertContextBuilders.BuildWaitPileupItem(
+                            finding,
+                            requests is null ? null : WaitPileupEvaluator.BuildDetail(finding.WaitType, requests, _settings.ExcludedDatabases)));
+                    }
+
+                    var detailText = AlertContextBuilders.ContextToDetailText(pileupContext);
+
+                    var delivery = await FireAsync(new AlertOutcome(
+                        key, serverName, WaitPileupEvaluator.MetricName,
+                        string.Join(", ", findings.Select(f => f.CurrentValueText)),
+                        worst.ThresholdText,
+                        pileupContext, detailText,
+                        NumericCurrentValue: worst.FewestRequests,
+                        NumericThresholdValue: worst.BarCrossed,
+                        Muted: mute.Muted, Hold: mute.Hold, Severity: worst.Severity,
+                        ShortMessage: worst.Summary), ct);
+                    AfterFire(WaitPileupEvaluator.MetricName, _lastWaitPileupAlert, key, now, alertCooldown, delivery);
+
+                    /* #4752: a fire nobody received forgets the run marker, so the retry counts the window as fresh. */
+                    if (EveryChannelFailed(delivery))
+                    {
+                        _lastWaitPileupRunTime.TryRemove(key, out _);
+                    }
+
+                    readClock.Restart();
+                }
+            }
+            else if (_activeWaitPileupAlert.TryGetValue(key, out var wasActive) && wasActive)
+            {
+                _activeWaitPileupAlert[key] = false;
+                if (!suppressed)
+                {
+                    await NotifyResolutionAsync(new AlertResolution(
+                        key, serverName, WaitPileupEvaluator.MetricName,
+                        WaitPileupEvaluator.ClearedTitle,
+                        string.Create(CultureInfo.InvariantCulture,
+                            $"{serverName}: No wait type held the Wait Pile-up bar in every one of the last {reading.RunCount} collections")), ct);
+                    readClock.Restart();
+                }
+            }
+
+            _checkFailures.Succeeded((key, "wait pile-up"));
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            LogCheckFailure(key, "wait pile-up", ex, "Failed to check wait pile-up for {Server} after {ElapsedMs} ms: {Message}", serverName, readClock.ElapsedMilliseconds, ex.Message);
+            _readFailures?.RecordReadFailure(key, "wait pile-up", readClock.ElapsedMilliseconds);
+        }
+    }
+
+    /// <summary>
+    /// The Wait Pile-up card's requests (#10153): the requests on the firing wait types in the snapshot collection matched to the newest judged run
+    /// (<see cref="WaitPileupReading.NewestCollectionTime"/>). Annotation, never suppression: the fire
+    /// is decided before this read, and a failed read costs the card its lists and nothing else (logged as a Warning and counted on the #3013 surface,
+    /// like the Runnable Queue card's top requests). Null when the read failed.
+    /// </summary>
+    private async Task<IReadOnlyList<WaitPileupRequest>?> ReadWaitPileupRequestsAsync(
+        string key, string serverName, WaitPileupReading reading, IReadOnlyList<WaitPileupEvaluator.Finding> findings, CancellationToken ct)
+    {
+        /* A finding needs requests in every judged run, the newest included, so the newest run always has its collection here. */
+        if (reading.NewestCollectionTime is not { } collectionTime)
+        {
+            return null;
+        }
+
+        var requestClock = Stopwatch.StartNew();
+        try
+        {
+            return await _readAdapter.GetWaitPileupRequestsAsync(
+                key, collectionTime, findings.Select(f => f.WaitType).ToList(), _settings.ExcludedDatabases, WaitPileupEvaluator.DetailMaxRows, ct);
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            _logger?.LogWarning("Could not read the requests for the Wait Pile-up card on {Server} after {ElapsedMs} ms - the alert fires without them: {Message}",
+                serverName, requestClock.ElapsedMilliseconds, ex.Message);
+            _readFailures?.RecordReadFailure(key, "wait pile-up requests", requestClock.ElapsedMilliseconds);
+            return null;
+        }
+    }
+
     /* ---------------- client timeouts (#5640) ---------------- */
 
     /// <summary>
@@ -2952,9 +3233,13 @@ public sealed class AlertEngine
     ///
     /// <para><b>Mute.</b> The mute check runs per sampled (database, client application) group, inside the evaluation
     /// (<see cref="AttentionEvaluator.Evaluate"/>), because the judged count depends on which groups are muted. A fire whose
-    /// exact count crossed a bar but whose unmuted share did not is recorded Muted, like any muted fire. A Muted finding is not
+    /// rate after the built-in filters crossed a bar but whose unmuted share did not is recorded Muted, like any muted fire. A Muted finding is not
     /// a delivery: it neither starts the delivery cooldown nor records an escalation tier, and it is throttled by a cooldown of
     /// its own (round 2 of #5714).</para>
+    ///
+    /// <para><b>Filtered.</b> A crossing that the built-in filters alone (SSMS IntelliSense, VS Code mssql metadata, events under 1 s,
+    /// Azure Data Studio and dbatools metadata) take under the Warning bar is a Filtered finding (#8971). It is handled as a reading under the bar:
+    /// nothing is recorded, no alert stands, and a standing alert resolves. A storm of filtered noise therefore writes no alert-log rows.</para>
     /// </summary>
     private async Task CheckAttentionAsync(
         string key, string serverName, int? serverId, DateTime now, TimeSpan alertCooldown, bool suppressed, CancellationToken ct)
@@ -3042,6 +3327,13 @@ public sealed class AlertEngine
                     return groupJudgment.Silenced;
                 },
                 new AttentionRelativeBars(baseline?.P999ThreeMinuteAverage, multiples.Warning, multiples.Critical));
+
+            /* #8971: a crossing the built-in filters alone take under the bar is not a fire and not a mute. It is handled as a reading
+               under the bar: no row and no standing alert, and a standing alert it follows resolves the usual way. */
+            if (finding is { Filtered: true })
+            {
+                finding = null;
+            }
 
             if (finding is not null)
             {
@@ -3406,7 +3698,7 @@ public sealed class AlertEngine
                     /* :382-392. ShortMessage = the toast body of :374. */
                     var delivery = await FireAsync(new AlertOutcome(
                         key, serverName, "Long-Running Query",
-                        $"{longRunning.Count} {(longRunning.Count == 1 ? "query" : "queries")}, longest {elapsedMinutes}m",
+                        AlertContextBuilders.FormatLongRunningQueryValue(longRunning.Count, elapsedMinutes),
                         $"{lrqThresholdMinutes}m",
                         lrqContext, detailText,
                         NumericCurrentValue: elapsedMinutes,
@@ -3520,6 +3812,9 @@ public sealed class AlertEngine
                        a Warning the operator configured at TempDbSpaceThresholdPercent, honestly labelled. */
                     tempDbContext ??= new AlertContext();
                     tempDbContext.SeverityOverride = AlertSeverityLevel.Warning;
+                    /* #8882: when no data file can grow, a full tempdb is the end state, not a stage. Say so here. */
+                    await AddTempDbCannotGrowItemAsync(tempDbContext, key, ct);
+                    readClock.Restart();
                     AlertSampleAge.Stamp(tempDbContext, "tempdb", tempDb.CollectionTimeUtc, now);
                     var detailText = AlertContextBuilders.ContextToDetailText(tempDbContext); /* :441 */
 
@@ -3561,6 +3856,282 @@ public sealed class AlertEngine
         {
             LogCheckFailure(key, "TempDB space", ex, "Failed to check TempDB space for {Server} after {ElapsedMs} ms: {Message}", serverName, readClock.ElapsedMilliseconds, ex.Message); /* :471 */
             _readFailures?.RecordReadFailure(key, "TempDB space", readClock.ElapsedMilliseconds);
+        }
+    }
+
+    /* ---------------- tempdb log space (#8881) ---------------- */
+
+    /// <summary>True when tempdb's Log Reuse Wait is exactly NOTHING and the collector captured no holder (#9247). An unknown wait is false.</summary>
+    private static bool IsTempDbLogReusableWithNoHolder(TempDbSpaceInfo tempDb) =>
+        string.Equals(tempDb.LogReuseWaitDesc?.Trim(), "NOTHING", StringComparison.OrdinalIgnoreCase)
+        && tempDb.HolderSessionId is null && tempDb.HolderBeginTimeUtc is null && tempDb.HolderLogBytesUsed is null;
+
+    /// <summary>
+    /// The TempDB Log Space alert (#8881): a sibling of tempdb Space for the tempdb LOG. A full tempdb log stops every session that writes
+    /// to tempdb, and until this alert the first sign was error 9002. It reads the same latest tempdb snapshot as the data-file check
+    /// through the same adapter call, judges <see cref="TempDbSpaceInfo.LogUsedPercent"/> against its own threshold, and sits behind the
+    /// same persistence gate (three consecutive collected samples to fire, one to resolve).
+    ///
+    /// <para>A NULL used percent is no measurement (an engine without the view, a row stored before the log columns existed). It freezes
+    /// the gate, exactly as a missing row does for the data-file alert: it is never a breach and never a clear.</para>
+    ///
+    /// <para>#9247: a sample whose Log Reuse Wait is NOTHING with no captured holder is not a breach at any used percent (the percent is
+    /// then only the active VLF of a small log). It counts as a clearing sample. An unknown wait is judged on the percent alone.</para>
+    ///
+    /// <para>The message names the used percent, the truncation holdup reason and, when the collector captured one, the holder: the
+    /// oldest active tempdb transaction, with its session, login, program, age and log bytes.</para>
+    /// </summary>
+    private async Task CheckTempDbLogSpaceAsync(
+        string key, string serverName, int? serverId, DateTime now, TimeSpan alertCooldown, bool suppressed, CancellationToken ct)
+    {
+        if (!_settings.TempDbLogSpaceEnabled)
+        {
+            return;
+        }
+
+        if (!IsSeeded(key, TempDbLogSeedStep))
+        {
+            return;
+        }
+
+        int logThreshold = Threshold(AlertThresholdKey.TempDbLogSpaceThresholdPercent, key);
+        var readClock = Stopwatch.StartNew();
+        try
+        {
+            var tempDb = await _readAdapter.GetTempDbSpaceAsync(key, ct);
+            readClock.Restart();
+
+            if (tempDb == null || tempDb.LogUsedPercent is not { } usedPercent)
+            {
+                /* No row, or a row with no log measurement: an absence of evidence freezes the gate, never a breach and never a
+                   clear. Resolving on it would announce a recovery nobody measured. */
+                return;
+            }
+
+            /* #9247: a high used percent with Log Reuse Wait NOTHING and no captured holder is the active VLF of a small log, not a
+               holdup: the log can be reused and tempdb writes are not stopped. Such a sample is a clearing one. An unknown reuse wait
+               (null or empty) is never read as NOTHING, so those rows keep judging on the percent alone. */
+            bool logReusable = IsTempDbLogReusableWithNoHolder(tempDb);
+            bool breaching = usedPercent >= logThreshold && !logReusable;
+            var (outcome, incidentOpen) = await ObservePersistenceAsync(
+                _tempDbLogPersistence, TempDbLogSpacePersistenceMetric, key, tempDb.CollectionTimeUtc, breaching,
+                TempDbLogSpaceBreachSamples, TempDbLogSpaceClearSamples);
+            readClock.Restart();
+
+            if (incidentOpen && breaching)
+            {
+                if (!suppressed && CooldownElapsed(_lastTempDbLogSpaceAlert, key, now, alertCooldown))
+                {
+                    var muteCtx = new AlertMuteContext { ServerName = serverName, ServerId = serverId, MetricName = TempDbLogSpacePersistenceMetric };
+                    var mute = JudgeMute(muteCtx);
+                    _lastTempDbLogSpaceAlert[key] = now;
+
+                    var logContext = AlertContextBuilders.BuildTempDbLogSpaceContext(tempDb, now) ?? new AlertContext();
+                    /* Warning only, for the reason the data-file alert states: the product has no measured "tempdb log nearly full"
+                       bar to cite for a second tier. */
+                    logContext.SeverityOverride = AlertSeverityLevel.Warning;
+                    AlertSampleAge.Stamp(logContext, "tempdb", tempDb.CollectionTimeUtc, now);
+                    var detailText = AlertContextBuilders.ContextToDetailText(logContext);
+
+                    var delivery = await FireAsync(new AlertOutcome(
+                        key, serverName, TempDbLogSpacePersistenceMetric,
+                        AlertContextBuilders.TempDbLogSpaceMessage(tempDb, now),
+                        $"{logThreshold}%",
+                        logContext, detailText,
+                        NumericCurrentValue: usedPercent,
+                        NumericThresholdValue: logThreshold,
+                        Muted: mute.Muted, Hold: mute.Hold, Severity: logContext.SeverityOverride,
+                        ShortMessage: $"tempdb log at {usedPercent:F0}% of its size"), ct);
+                    AfterFire(TempDbLogSpacePersistenceMetric, _lastTempDbLogSpaceAlert, key, now, alertCooldown, delivery);
+                    readClock.Restart();
+                }
+            }
+            else if (outcome == PersistenceOutcome.Resolve)
+            {
+                if (!suppressed)
+                {
+                    await NotifyResolutionAsync(new AlertResolution(
+                        key, serverName, TempDbLogSpacePersistenceMetric,
+                        "tempdb Log Space Resolved",
+                        logReusable && usedPercent >= logThreshold
+                            ? $"{serverName}: tempdb log can be reused again (Log Reuse Wait NOTHING, no transaction holding it, {usedPercent:F0}% of its size is the active part)"
+                            : $"{serverName}: tempdb log back to {usedPercent:F0}% of its size"), ct);
+                }
+            }
+            _checkFailures.Succeeded((key, "TempDB log space"));
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            LogCheckFailure(key, "TempDB log space", ex, "Failed to check TempDB log space for {Server} after {ElapsedMs} ms: {Message}", serverName, readClock.ElapsedMilliseconds, ex.Message);
+            _readFailures?.RecordReadFailure(key, "TempDB log space", readClock.ElapsedMilliseconds);
+        }
+    }
+
+    /* ---------------- tempdb growth fit (#8882) ---------------- */
+
+    /// <summary>
+    /// The TempDB Growth Won't Fit alert (#8882): fires when a tempdb file's next autogrowth, as configured, is larger than the free space
+    /// on its volume. Judged on the newest <c>database_size_stats</c> collection only (<see cref="TempDbGrowthFit"/> holds the arithmetic).
+    ///
+    /// <para><b>Files that cannot grow do not fire.</b> A fixed-size, pre-sized tempdb is a deliberate setup, and TempDB Space already
+    /// alerts when it fills. The count, and "no data file can grow", go into this alert's context and into TempDB Space's.</para>
+    ///
+    /// <para><b>Gate.</b> One breaching collection opens an incident and one clearing collection resolves it. The collection runs hourly,
+    /// so a longer streak would take hours to page about a condition that is already true. The row's <c>collection_time</c> is the
+    /// observation identity, so a sweep that re-reads the last collection is not a second observation.</para>
+    ///
+    /// <para>No rows, or rows with no readable volume or no growth figure, are no measurement: the gate holds, never a breach and never a
+    /// clear (Azure SQL Database, a login without the volume permission, a row stored before the growth columns were read).</para>
+    /// </summary>
+    private async Task CheckTempDbGrowthFitAsync(
+        string key, string serverName, int? serverId, DateTime now, TimeSpan alertCooldown, bool suppressed, CancellationToken ct)
+    {
+        if (!_settings.TempDbGrowthFitEnabled)
+        {
+            return;
+        }
+
+        if (!IsSeeded(key, TempDbGrowthFitSeedStep))
+        {
+            return;
+        }
+
+        var readClock = Stopwatch.StartNew();
+        try
+        {
+            var files = await _readAdapter.GetTempDbFilesAsync(key, ct);
+            readClock.Restart();
+
+            if (files == null || files.Count == 0)
+            {
+                return;
+            }
+
+            var fit = TempDbGrowthFit.Evaluate(files);
+            if (fit.JudgedFileCount == 0)
+            {
+                return;
+            }
+
+            bool breaching = fit.Shortfalls.Count > 0;
+            var (outcome, incidentOpen) = await ObservePersistenceAsync(
+                _tempDbGrowthFitPersistence, TempDbGrowthFitPersistenceMetric, key, fit.CollectionTimeUtc, breaching,
+                TempDbGrowthFitBreachSamples, TempDbGrowthFitClearSamples);
+            readClock.Restart();
+
+            if (incidentOpen && breaching)
+            {
+                /* The first sweep of this process that finds the incident open: a fire the history shows open is a standing one, and
+                   the collection it was told on counts as reported (its fire time is at or after that collection's time). */
+                var standingRead = await ReadFirstStandingAsync(key, TempDbGrowthFitPersistenceMetric, "tempdb Growth Fit Resolved", ct);
+                readClock.Restart();
+                if (standingRead?.NewestOpen() is { } standingFire)
+                {
+                    _lastAlertedTempDbGrowthFitCollection.TryAdd(key, standingFire.FireAtUtc);
+                }
+
+                /* "Not newer" rather than "equal", and a stampless collection never matches, so it keeps the cooldown repeat. */
+                bool newCollection = !(fit.CollectionTimeUtc is { } collectedAt
+                    && _lastAlertedTempDbGrowthFitCollection.TryGetValue(key, out var lastAlertedCollection)
+                    && collectedAt <= lastAlertedCollection);
+
+                if (!suppressed && newCollection && CooldownElapsed(_lastTempDbGrowthFitAlert, key, now, alertCooldown))
+                {
+                    var muteCtx = new AlertMuteContext { ServerName = serverName, ServerId = serverId, MetricName = TempDbGrowthFitPersistenceMetric };
+                    var mute = JudgeMute(muteCtx);
+                    _lastTempDbGrowthFitAlert[key] = now;
+                    DateTime? priorCollection = _lastAlertedTempDbGrowthFitCollection.TryGetValue(key, out var before) ? before : null;
+                    if (fit.CollectionTimeUtc is { } reportedCollection)
+                    {
+                        _lastAlertedTempDbGrowthFitCollection[key] = reportedCollection;
+                    }
+
+                    var worst = fit.Shortfalls[0];
+                    var fitContext = AlertContextBuilders.BuildTempDbGrowthFitContext(fit) ?? new AlertContext();
+                    /* Warning only: the growth has not failed, it is configured to fail when it is next needed. */
+                    fitContext.SeverityOverride = AlertSeverityLevel.Warning;
+                    AlertSampleAge.Stamp(fitContext, "tempdb files", fit.CollectionTimeUtc, now);
+                    var detailText = AlertContextBuilders.ContextToDetailText(fitContext);
+
+                    var delivery = await FireAsync(new AlertOutcome(
+                        key, serverName, TempDbGrowthFitPersistenceMetric,
+                        AlertContextBuilders.TempDbGrowthFitMessage(fit),
+                        $"{worst.FreeMb:F0} MB free",
+                        fitContext, detailText,
+                        NumericCurrentValue: worst.NeededMb,
+                        NumericThresholdValue: worst.FreeMb,
+                        Muted: mute.Muted, Hold: mute.Hold, Severity: fitContext.SeverityOverride,
+                        ShortMessage: $"tempdb next growth of {worst.NeededMb:F0} MB won't fit on {worst.Volume}"), ct);
+                    AfterFire(TempDbGrowthFitPersistenceMetric, _lastTempDbGrowthFitAlert, key, now, alertCooldown, delivery);
+                    /* A fire no channel received puts the memory back, so the retry sweep still reads the collection as news. */
+                    if (EveryChannelFailed(delivery))
+                    {
+                        if (priorCollection is { } told)
+                        {
+                            _lastAlertedTempDbGrowthFitCollection[key] = told;
+                        }
+                        else
+                        {
+                            _lastAlertedTempDbGrowthFitCollection.TryRemove(key, out _);
+                        }
+                    }
+                    readClock.Restart();
+                }
+            }
+            else if (outcome == PersistenceOutcome.Resolve)
+            {
+                /* The incident ended: the next breach is a new episode with no memory, as the cooldown clock's does. */
+                _lastAlertedTempDbGrowthFitCollection.TryRemove(key, out _);
+                if (!suppressed)
+                {
+                    await NotifyResolutionAsync(new AlertResolution(
+                        key, serverName, TempDbGrowthFitPersistenceMetric,
+                        "tempdb Growth Fit Resolved",
+                        $"{serverName}: the next tempdb growth fits on its volume again"), ct);
+                }
+            }
+            _checkFailures.Succeeded((key, "TempDB growth fit"));
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            LogCheckFailure(key, "TempDB growth fit", ex, "Failed to check TempDB growth fit for {Server} after {ElapsedMs} ms: {Message}", serverName, readClock.ElapsedMilliseconds, ex.Message);
+            _readFailures?.RecordReadFailure(key, "TempDB growth fit", readClock.ElapsedMilliseconds);
+        }
+    }
+
+    /// <summary>
+    /// Adds the "no data file can grow" item to a TempDB Space context (#8882). The read is best effort: it runs only when that alert is
+    /// about to fire, and a failure leaves the context as it was, because the alert is the point and this line is a footnote.
+    /// </summary>
+    private async Task AddTempDbCannotGrowItemAsync(AlertContext context, string key, CancellationToken ct)
+    {
+        try
+        {
+            var files = await _readAdapter.GetTempDbFilesAsync(key, ct);
+            if (files is { Count: > 0 })
+            {
+                var item = AlertContextBuilders.BuildTempDbCannotGrowItem(TempDbGrowthFit.Evaluate(files), onlyWhenNoDataFileCanGrow: true);
+                if (item is not null)
+                {
+                    context.Details.Add(item);
+                }
+            }
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            _logger?.LogDebug(ex, "The tempdb file read for the TempDB Space context failed for {Server}: {Message}", key, ex.Message);
         }
     }
 
@@ -4094,10 +4665,12 @@ public sealed class AlertEngine
         }
 
         int jobMultiplier = Threshold(AlertThresholdKey.LongRunningJobMultiplier, key);
+        /* #10165: the absolute limit, 0 off. */
+        int jobMaxMinutes = Threshold(AlertThresholdKey.LongRunningJobMaxMinutes, key);
         var readClock = Stopwatch.StartNew();
         try
         {
-            var jobsResult = await _readAdapter.GetAnomalousJobsAsync(key, jobMultiplier, ct); /* :562 */
+            var jobsResult = await _readAdapter.GetAnomalousJobsAsync(key, jobMultiplier, jobMaxMinutes, ct); /* :562 */
             readClock.Restart();
 
             /* #1812: a stale latest snapshot is NO evidence, in either direction. Firing on it re-alerts
@@ -4133,30 +4706,73 @@ public sealed class AlertEngine
             if (anomalousJobs.Count > 0)
             {
                 _activeLongRunningJobAlert[key] = true;                             /* :577 */
+                /* #10165: the mute is judged for each job in rank order and the first job that is not muted is the fire's worst, so muting one
+                   job no longer hides every other job on the server. When every job is muted the first job stands, which is the fire that is
+                   dropped or held as before. JudgeMute is a pure call, so judging jobs that are not chosen has no side effect. */
                 var worst = anomalousJobs[0];                                       /* :578 */
+                var mute = JudgeMute(LongRunningJobMuteContext(serverName, serverId, worst));
+                /* #11170: the detail, the incidents, the sample age and the headline count describe the jobs this fire is about. When the walk
+                   moved past muted jobs those are the unmuted jobs in rank order, so the chosen worst is first and shown, and a muted job is
+                   neither rendered nor counted nor named in an incident. With every job muted the whole list stands. */
+                var fireJobs = anomalousJobs;
+                if (mute.Muted)
+                {
+                    var unmuted = new List<AnomalousJobInfo>();
+                    foreach (var candidate in anomalousJobs.Skip(1))
+                    {
+                        var candidateMute = JudgeMute(LongRunningJobMuteContext(serverName, serverId, candidate));
+                        if (candidateMute.Muted)
+                        {
+                            continue;
+                        }
+                        if (unmuted.Count == 0)
+                        {
+                            worst = candidate;
+                            mute = candidateMute;
+                        }
+                        unmuted.Add(candidate);
+                    }
+                    if (unmuted.Count > 0)
+                    {
+                        fireJobs = unmuted;
+                    }
+                }
+
                 var jobKey = $"{key}:{worst.JobId}:{worst.StartTime:O}";            /* :579 */
 
                 if (!suppressed && CooldownElapsed(_lastLongRunningJobAlert, jobKey, now, alertCooldown)) /* :581 */
                 {
                     var currentMinutes = worst.CurrentDurationSeconds / 60;         /* :583 — feeds ShortMessage (the toast body) */
-                    var muteCtx = new AlertMuteContext { ServerName = serverName, ServerId = serverId, MetricName = "Long-Running Job", JobName = worst.JobName }; /* :585 */
-                    var mute = JudgeMute(muteCtx);                          /* :586 */
                     _lastLongRunningJobAlert[jobKey] = now;                         /* :587 */
 
-                    var jobContext = AlertContextBuilders.BuildAnomalousJobContext(fingerprintServer, anomalousJobs, jobOccurrences.Decorate); /* :600 */
-                    jobContext = AlertSampleAge.Stamp(jobContext, "running job", AlertSampleAge.Newest(anomalousJobs.Select(j => j.NewestSampleUtc)), now);
+                    var jobContext = AlertContextBuilders.BuildAnomalousJobContext(fingerprintServer, fireJobs, jobOccurrences.Decorate); /* :600 */
+                    jobContext = AlertSampleAge.Stamp(jobContext, "running job", AlertSampleAge.Newest(fireJobs.Select(j => j.NewestSampleUtc)), now);
                     var detailText = AlertContextBuilders.ContextToDetailText(jobContext);                     /* :601 */
+
+                    /* #10165: a job that crossed the absolute limit and not the multiple is stated in minutes against the limit. The ratio
+                       reads exactly as before for every other fire, and with the limit off the fire is the one the multiple always gave. */
+                    var limitOnly = jobMaxMinutes > 0
+                        && worst.CurrentDurationSeconds >= jobMaxMinutes * 60L
+                        && !(worst.AvgDurationSeconds >= 60 && worst.PercentOfAverage >= jobMultiplier * 100);
+                    var jobHeadline = jobMaxMinutes > 0
+                        ? $"{fireJobs.Count} {(fireJobs.Count == 1 ? "job" : "jobs")} exceeding {jobMultiplier}x average or {jobMaxMinutes}m"
+                        : $"{fireJobs.Count} {(fireJobs.Count == 1 ? "job" : "jobs")} exceeding {jobMultiplier}x average";
+                    var jobThresholdText = jobMaxMinutes > 0 ? $"{jobMultiplier}x historical avg or {jobMaxMinutes}m" : $"{jobMultiplier}x historical avg";
 
                     /* :603-613. ShortMessage = the toast body of :595. */
                     var delivery = await FireAsync(new AlertOutcome(
                         key, serverName, "Long-Running Job",
-                        $"{anomalousJobs.Count} {(anomalousJobs.Count == 1 ? "job" : "jobs")} exceeding {jobMultiplier}x average",
-                        $"{jobMultiplier}x historical avg",
+                        jobHeadline,
+                        jobThresholdText,
                         jobContext, detailText,
-                        NumericCurrentValue: (double)(worst.PercentOfAverage ?? 0),
-                        NumericThresholdValue: jobMultiplier * 100,
+                        NumericCurrentValue: limitOnly ? worst.CurrentDurationSeconds / 60.0 : (double)(worst.PercentOfAverage ?? 0),
+                        NumericThresholdValue: limitOnly ? jobMaxMinutes : jobMultiplier * 100,
                         Muted: mute.Muted, Hold: mute.Hold, Severity: jobContext?.SeverityOverride,
-                        ShortMessage: $"{worst.JobName} at {worst.PercentOfAverage:F0}% of avg ({currentMinutes}m)"), ct);
+                        ShortMessage: limitOnly
+                            ? (worst.PercentOfAverage.HasValue
+                                ? $"{worst.JobName} running {currentMinutes}m (limit {jobMaxMinutes}m, {worst.PercentOfAverage:F0}% of avg)"
+                                : $"{worst.JobName} running {currentMinutes}m (limit {jobMaxMinutes}m)")
+                            : $"{worst.JobName} at {worst.PercentOfAverage:F0}% of avg ({currentMinutes}m)"), ct);
 
                     /* #4752: the cooldown is per RUN and there is no second marker to put back. The back-dated
                        stamp of a fire nobody received is dropped by the stale-entry pass above once
@@ -4190,6 +4806,9 @@ public sealed class AlertEngine
             _readFailures?.RecordReadFailure(key, "anomalous jobs", readClock.ElapsedMilliseconds);
         }
     }
+
+    private static AlertMuteContext LongRunningJobMuteContext(string serverName, int? serverId, AnomalousJobInfo job) /* :585 */
+        => new() { ServerName = serverName, ServerId = serverId, MetricName = "Long-Running Job", JobName = job.JobName };
 
     /* ---------------- failed Agent jobs (Lite AlertEngine.cs:634-717) ---------------- */
 
@@ -4229,30 +4848,50 @@ public sealed class AlertEngine
                 return false;
             }
 
-            var failedJobs = await _failedJobsFetcher(key, failedJobLookbackMinutes, ct); /* :657 */
-            conditionPresent = failedJobs.Count > 0;                                /* :663 — feeds the sweep result */
+            /* #10162: a run is selected by when it FAILED (its outcome row is written at the end), not by when it started, so a
+               run longer than the lookback is still read the moment it fails. The read also covers the cooldown, plus a minute for the
+               sweep that lands just after it: a failure that ends while the cooldown is holding the alert must still be in the window
+               when the cooldown ends, or a cooldown close to the lookback ages it out unreported. */
+            int failedJobReadMinutes = Math.Max(failedJobLookbackMinutes, (int)Math.Ceiling(alertCooldown.TotalMinutes)) + 1;
+            var fetchedJobs = await _failedJobsFetcher(key, failedJobReadMinutes, ct); /* :657 */
+            var inLookback = fetchedJobs.Where(j => j.FailedWithin(now, failedJobLookbackMinutes)).ToList();
+            conditionPresent = inLookback.Count > 0;                                /* :663 — feeds the sweep result */
 
             /* #2362: observe every sweep, OUTSIDE the fire branch — the #2216 reasoning, which applies
                identically here: counting only at delivery lets an event that ages out during a cooldown mask
                an arrival. The list is UNCAPPED while the render below is capped, so a fingerprint outside the
                displayed top N keeps its total instead of restarting. */
             var failedJobOccurrences = await ObserveOccurrencesAsync(
-                key, FailedJobWatermarkMetric, AlertContextBuilders.FailedJobIncidents(fingerprintServer, failedJobs), now);
+                key, FailedJobWatermarkMetric, AlertContextBuilders.FailedJobIncidents(fingerprintServer, fetchedJobs), now);
 
             /* No ClearOccurrencesAsync counterpart, and that is not an omission: a failed job is an EVENT,
                not a condition that resolves, so this check has no else-branch to clear from. The accumulator's
                staleness horizon is the cleanup path here -- a fingerprint whose gauge stops moving for longer
                than the horizon expires itself, which is exactly the shape an event stream needs. */
+            bool hasWatermark = _lastAlertedFailedJobTime.TryGetValue(key, out var lastFailure); /* :666 */
+
+            /* #10162: the watermark is the instant the newest reported failure ENDED (the start where no duration came back), so the
+               list is the failures that ended after it, newest first, and a run that started before an already-reported failure and
+               failed after it is new. With no watermark (first run) the list is the whole lookback, as before. */
+            var failedJobs = (hasWatermark ? fetchedJobs.Where(j => j.FailureInstant > lastFailure) : inLookback)
+                .OrderByDescending(j => j.FailureInstant)
+                .ToList();
+            /* The window the alert states is the window the list covers: with a watermark the list reaches back the whole read
+               (the larger of the lookback and the cooldown, plus the minute for the sweep after it), so the title, the "last Nm" text and
+               the Failure Window heading say that. Without one the list is the lookback. */
+            int failedJobWindowMinutes = hasWatermark
+                ? failedJobReadMinutes
+                : failedJobLookbackMinutes;
+
             if (failedJobs.Count > 0)
             {
-                var newestFailure = failedJobs.Max(j => j.RunDateTime);             /* :665 */
-                bool hasWatermark = _lastAlertedFailedJobTime.TryGetValue(key, out var lastFailure); /* :666 */
-                bool hasNewFailure = !hasWatermark || newestFailure > lastFailure;  /* :667 */
+                var newestFailure = failedJobs[0].FailureInstant;                   /* :665 */
 
-                if (hasNewFailure && !suppressed &&
+                /* The list holds only failures past the watermark, so a non-empty list is the new-failure test (:667). */
+                if (!suppressed &&
                     CooldownElapsed(_lastFailedJobAlert, key, now, alertCooldown))  /* :669-670 */
                 {
-                    var mostRecent = failedJobs[0]; /* ORDER BY run_datetime DESC — :672 */
+                    var mostRecent = failedJobs[0]; /* newest failure first — :672 */
                     var jobNames = string.Join(", ", failedJobs.Select(j => j.JobName).Distinct().Take(3)); /* :673 */
 
                     var muteCtx = new AlertMuteContext { ServerName = serverName, ServerId = serverId, MetricName = "Failed Agent Job", JobName = mostRecent.JobName }; /* :675 */
@@ -4263,14 +4902,14 @@ public sealed class AlertEngine
 
                     var failedJobContext = AlertContextBuilders.BuildFailedJobContext(
                         fingerprintServer, failedJobs, failedJobOccurrences.Decorate,
-                        windowEndUtc: now, lookbackMinutes: failedJobLookbackMinutes); /* :695 */
+                        windowEndUtc: now, lookbackMinutes: failedJobWindowMinutes); /* :695 */
                     var detailText = AlertContextBuilders.ContextToDetailText(failedJobContext);               /* :696 */
 
                     /* :698-708. ShortMessage = the toast body of :690. */
                     var delivery = await FireAsync(new AlertOutcome(
                         key, serverName, "Failed Agent Job",
-                        $"{failedJobs.Count} job {(failedJobs.Count == 1 ? "failure" : "failures")} in last {failedJobLookbackMinutes}m: {jobNames}",
-                        $"last {failedJobLookbackMinutes}m",
+                        $"{failedJobs.Count} job {(failedJobs.Count == 1 ? "failure" : "failures")} in last {failedJobWindowMinutes}m: {jobNames}",
+                        $"last {failedJobWindowMinutes}m",
                         failedJobContext, detailText,
                         NumericCurrentValue: failedJobs.Count,
                         NumericThresholdValue: 0,
@@ -4397,7 +5036,7 @@ public sealed class AlertEngine
                 continue;
             }
 
-            if (excluded.Count > 0 && excluded.Any(e => string.Equals(e, db.DatabaseName, StringComparison.OrdinalIgnoreCase)))
+            if (excluded.Count > 0 && PerformanceMonitor.Common.DatabaseNamePattern.MatchesAny(excluded, db.DatabaseName))
             {
                 continue;
             }
@@ -4564,6 +5203,469 @@ public sealed class AlertEngine
         }
     }
 
+    /// <summary>The metric name of the Instance Restarted alert (#8884). A webhook automation key like every metric name.</summary>
+    public const string InstanceRestartedMetric = "Instance Restarted";
+
+    /// <summary>The metric name of the Memory Dumps alert (#8884).</summary>
+    public const string MemoryDumpsMetric = "Memory Dumps";
+
+    /// <summary>How old, in minutes, the collectors' persisted change may be and still fire (#8884). A restart or a dump the store recorded longer ago than this is
+    /// history, so turning an alert on later, or starting the host, never announces an old event.</summary>
+    public const int InstanceEventFreshMinutes = 15;
+
+    /// <summary>Dumps created inside <see cref="MemoryDumpBurstMinutes"/> that make the Memory Dumps alert Critical (#8884).</summary>
+    public const int MemoryDumpBurstCount = 3;
+
+    /// <summary>The window, in minutes, the collector counts recent dumps in (#8884). It is <c>InstanceEvents.RecentWindowMinutes</c> in the collector project, which this
+    /// project does not reference, so a test holds the two equal.</summary>
+    public const int MemoryDumpBurstMinutes = 10;
+
+    /// <summary>The edge-trigger watermark row that remembers the newest start time the Instance Restarted alert fired for (#8884), so a host restart does not repeat it.</summary>
+    public const string InstanceRestartedFiredMetric = "Instance Restarted fired start";
+
+    /// <summary>The edge-trigger watermark row that remembers the newest dump time the Memory Dumps alert fired for (#8884).</summary>
+    public const string MemoryDumpsFiredMetric = "Memory Dumps fired newest";
+
+    /* The watermark is an int, so the two instants are kept as whole seconds since this base. It reaches into 2088, where Unix seconds stop at 2038. */
+    private static readonly DateTime InstanceEventMarkBase = new(2020, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+
+    internal static int InstanceEventMark(DateTime instant) => (int)Math.Floor((instant - InstanceEventMarkBase).TotalSeconds);
+
+    /// <summary>Per-server memory of what the instance-event checks fired for (#8884), as <see cref="InstanceEventMark"/> values.</summary>
+    private sealed class InstanceEventFired
+    {
+        public bool Seeded;
+        public int? RestartMark;
+        public int? DumpMark;
+    }
+
+    /// <summary>
+    /// The Instance Restarted and Memory Dumps alerts (#8884). Both are EVENTS the collectors already recorded in <c>collector_state</c>: the instance identity
+    /// pair <c>wait_stats</c> and <c>cpu_utilization</c> keep (a start time that moved later, the name unchanged, is a restart), and the memory dump stamp
+    /// <c>cpu_utilization</c> keeps (a newest dump time that moved later is a dump). The adapter reads the rows and says what they hold. This check decides, for
+    /// both hosts alike:
+    /// <list type="bullet">
+    /// <item>the record must be no older than <see cref="InstanceEventFreshMinutes"/>, so a late switch-on or a host restart never fires an old event;</item>
+    /// <item>it fires once per new start time and once per new newest dump time. The mark of what fired is saved through <see cref="IAlertStateStore"/>, so a host
+    /// restart inside the window does not repeat it;</item>
+    /// <item>a failover or rename never reaches here (the adapter does not call it a restart), and the first observation has no previous record, so it never fires.</item>
+    /// </list>
+    /// There is no standing condition, so no resolution and no cooldown. A muted event is still recorded as muted, like every other family. Azure SQL Database is
+    /// skipped. A failed read, or a failed seed read, logs and skips the pass, and the next pass judges the same record.
+    /// </summary>
+    private async Task CheckInstanceEventsAsync(
+        AlertServerSnapshot snapshot, string key, string serverName, int? serverId, bool suppressed, CancellationToken ct)
+    {
+        bool restartOn = _settings.InstanceRestartedEnabled;
+        bool dumpsOn = _settings.MemoryDumpsEnabled;
+        if ((!restartOn && !dumpsOn) || snapshot.IsAzureSqlDb)
+        {
+            return;
+        }
+
+        InstanceEventInfo info;
+        var readClock = Stopwatch.StartNew();
+        try
+        {
+            info = await _readAdapter.GetInstanceEventsAsync(key, ct);
+            _checkFailures.Succeeded((key, "instance events"));
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            LogCheckFailure(key, "instance events", ex, "Failed to check instance restart and memory dumps for {Server} after {ElapsedMs} ms: {Message}", serverName, readClock.ElapsedMilliseconds, ex.Message);
+            _readFailures?.RecordReadFailure(key, "instance events", readClock.ElapsedMilliseconds);
+            return;
+        }
+
+        var now = _utcNow();
+        var fresh = TimeSpan.FromMinutes(InstanceEventFreshMinutes);
+        var restartDue = restartOn && !suppressed && info.Restart is { } r0 && now - r0.ObservedAtUtc <= fresh;
+        var dumpsDue = dumpsOn && !suppressed && info.MemoryDumps is { } d0 && now - d0.ObservedAtUtc <= fresh;
+        if (!restartDue && !dumpsDue)
+        {
+            return;
+        }
+
+        /* What fired is read only when a fresh record is in hand, which is rare: an ordinary sweep reads the record and nothing else. */
+        var fired = _instanceEventFired.GetOrAdd(key, _ => new InstanceEventFired());
+        if (!fired.Seeded)
+        {
+            var seedClock = Stopwatch.StartNew();
+            try
+            {
+                fired.RestartMark = await _stateStore.LoadEdgeTriggerWatermarkAsync(key, InstanceRestartedFiredMetric);
+                seedClock.Restart();
+                fired.DumpMark = await _stateStore.LoadEdgeTriggerWatermarkAsync(key, MemoryDumpsFiredMetric);
+                fired.Seeded = true;
+            }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch (Exception ex)
+            {
+                LogCheckFailure(key, "instance events seed", ex, "Failed to read what the restart and memory dump alerts fired for {Server} after {ElapsedMs} ms: {Message}", serverName, seedClock.ElapsedMilliseconds, ex.Message);
+                _readFailures?.RecordReadFailure(key, "instance events seed", seedClock.ElapsedMilliseconds);
+                return;
+            }
+        }
+
+        if (restartDue
+            && info.Restart is { } restart)
+        {
+            var mark = InstanceEventMark(restart.NewStartTime);
+            if (fired.RestartMark is not { } lastMark || mark > lastMark)
+            {
+                await FireInstanceRestartedAsync(key, serverName, serverId, restart, now, ct);
+                fired.RestartMark = mark;
+                await SaveInstanceEventMarkAsync(key, InstanceRestartedFiredMetric, mark, ct);
+            }
+        }
+
+        if (dumpsDue
+            && info.MemoryDumps is { } dumps)
+        {
+            var mark = InstanceEventMark(dumps.NewestDumpUtc);
+            if (fired.DumpMark is not { } lastMark || mark > lastMark)
+            {
+                await FireMemoryDumpsAsync(key, serverName, serverId, dumps, now, ct);
+                fired.DumpMark = mark;
+                await SaveInstanceEventMarkAsync(key, MemoryDumpsFiredMetric, mark, ct);
+            }
+        }
+    }
+
+    /// <summary>Saves what an instance-event alert fired for. A failed save is logged and does not undo the alert: the in-memory mark still stops a repeat in this process,
+    /// and a host restart inside the window is the only way the alert can then repeat.</summary>
+    private async Task<bool> SaveInstanceEventMarkAsync(string key, string metric, int mark, CancellationToken ct)
+    {
+        try
+        {
+            await _stateStore.SaveEdgeTriggerWatermarkAsync(key, metric, mark);
+            return true;
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            _logger?.LogError(ex, "Could not save what the {Metric} alert fired for on {ServerKey}: {Message}", metric, key, ex.Message);
+            return false;
+        }
+    }
+
+    private async Task FireInstanceRestartedAsync(
+        string key, string serverName, int? serverId, InstanceRestartInfo restart, DateTime now, CancellationToken ct)
+    {
+        const string format = "yyyy-MM-dd HH:mm:ss";
+        string oldStart = restart.PreviousStartTime.ToString(format, CultureInfo.InvariantCulture);
+        string newStart = restart.NewStartTime.ToString(format, CultureInfo.InvariantCulture);
+        var context = new AlertContext { SeverityOverride = AlertSeverityLevel.Warning };
+        context.Details.Add(new AlertDetailItem
+        {
+            Heading = "Instance restarted",
+            Fields = new()
+            {
+                ("Previous Start Time", oldStart + " (server clock)"),
+                ("New Start Time", newStart + " (server clock)"),
+            }
+        });
+        AlertSampleAge.Stamp(context, "instance identity", restart.ObservedAtUtc, now);
+        var mute = JudgeMute(new AlertMuteContext { ServerName = serverName, ServerId = serverId, MetricName = InstanceRestartedMetric });
+        await FireAsync(new AlertOutcome(
+            key, serverName, InstanceRestartedMetric,
+            $"Restarted at {newStart} (was up since {oldStart}), server clock",
+            "Start time later than the last collection",
+            context, AlertContextBuilders.ContextToDetailText(context),
+            /* #9583: a state, not a measurement. Null here sent "Restarted at 2026-..." to the text scan, which stored 2026. */
+            NumericCurrentValue: 0, NumericThresholdValue: 0,
+            Muted: mute.Muted, Severity: AlertSeverityLevel.Warning,
+            ShortMessage: $"Instance restarted at {newStart} (server clock), was up since {oldStart}",
+            Hold: mute.Hold), ct);
+    }
+
+    private async Task FireMemoryDumpsAsync(
+        string key, string serverName, int? serverId, MemoryDumpInfo dumps, DateTime now, CancellationToken ct)
+    {
+        const string format = "yyyy-MM-dd HH:mm:ss";
+        var severity = dumps.RecentCount >= MemoryDumpBurstCount ? AlertSeverityLevel.Critical : AlertSeverityLevel.Warning;
+        string newest = dumps.NewestDumpUtc.ToString(format, CultureInfo.InvariantCulture) + " UTC";
+        string total = dumps.TotalCount.ToString(CultureInfo.InvariantCulture);
+        string recent = dumps.RecentCount.ToString(CultureInfo.InvariantCulture);
+        var context = new AlertContext { SeverityOverride = severity };
+        context.Details.Add(new AlertDetailItem
+        {
+            Heading = "Memory dumps",
+            Fields = new()
+            {
+                ("Dump Count", total),
+                ("Newest Dump Time", newest),
+                ("Dumps In The Last 10 Minutes", recent),
+            }
+        });
+        AlertSampleAge.Stamp(context, "memory dump record", dumps.ObservedAtUtc, now);
+        var mute = JudgeMute(new AlertMuteContext { ServerName = serverName, ServerId = serverId, MetricName = MemoryDumpsMetric });
+        await FireAsync(new AlertOutcome(
+            key, serverName, MemoryDumpsMetric,
+            $"{total} dumps, newest {newest}, {recent} in the last {MemoryDumpBurstMinutes} minutes",
+            $"{MemoryDumpBurstCount} dumps in {MemoryDumpBurstMinutes} minutes is Critical",
+            context, AlertContextBuilders.ContextToDetailText(context),
+            NumericCurrentValue: dumps.RecentCount, NumericThresholdValue: MemoryDumpBurstCount,
+            Muted: mute.Muted, Severity: severity,
+            ShortMessage: $"New memory dump, {total} in total, newest {newest}, {recent} in the last {MemoryDumpBurstMinutes} minutes",
+            Hold: mute.Hold), ct);
+    }
+
+    /// <summary>The metric name of the Severe Error alert (#8890). A webhook automation key like every metric name.</summary>
+    public const string SevereErrorMetric = "Severe Error";
+
+    /// <summary>How far back, in minutes, each pass reads the errors the system_health collector STORED (#8890). The collector runs every 5 minutes by
+    /// default, so this covers several of its runs and a late one. An error stored longer ago than this is history: turning the alert on later, or starting
+    /// the host, never announces an old error.</summary>
+    public const int SevereErrorLookbackMinutes = 30;
+
+    /// <summary>The most databases one message lists in its detail (#8890). The rest are named as a count; the count line still counts every error.</summary>
+    public const int SevereErrorDetailDatabases = 10;
+
+    /// <summary>The edge-trigger watermark row that remembers the newest collection time of the errors the Severe Error alert judged (#8890), so a host
+    /// restart does not repeat an error. The value is an <see cref="InstanceEventMark"/>.</summary>
+    public const string SevereErrorFiredMetric = "Severe Error fired newest";
+
+    /// <summary>Per-server memory of the newest collection time the Severe Error check judged (#8890), as an <see cref="InstanceEventMark"/>.</summary>
+    private sealed class SevereErrorFired
+    {
+        public bool Seeded;
+        public int? Mark;
+
+        /// <summary>#10179: per error number, the mark just below the collection time of a group whose every channel failed. The group stays held and the retry
+        /// sends it. The saved mark never goes above the lowest of these, so a host restart before the retry reads the errors again.</summary>
+        public readonly Dictionary<int, int> UnsentFloor = new();
+
+        /// <summary>The value last written to (or read from) the state store, so a pass saves only when the value to save changed.</summary>
+        public int? Saved;
+    }
+
+    /// <summary>#10179: saves <c>min(Mark, floors)</c> when it differs from what the store holds. Called at the end of every pass, so a floor that appears or
+    /// clears with no new error is saved too, and a quiet pass writes nothing. A failed save leaves <see cref="SevereErrorFired.Saved"/> alone, so the next pass retries.</summary>
+    private async Task SaveSevereErrorMarkIfChangedAsync(SevereErrorFired fired, string key, CancellationToken ct)
+    {
+        if (fired.Mark is not { } mark)
+        {
+            return;
+        }
+
+        var save = fired.UnsentFloor.Count > 0 ? Math.Min(mark, fired.UnsentFloor.Values.Min()) : mark;
+        if (fired.Saved != save && await SaveInstanceEventMarkAsync(key, SevereErrorFiredMetric, save, ct))
+        {
+            fired.Saved = save;
+        }
+    }
+
+    /// <summary>
+    /// The Severe Error alert (#8890), off by default. The system_health session records every error of severity 20 or higher, which includes 823 and 824
+    /// (severity 24), and the system_health collector stores them. This check pages on them through the normal channels, so a server with no Database Mail
+    /// still hears about a corruption or a fatal error:
+    /// <list type="bullet">
+    /// <item>each pass reads the errors stored in the last <see cref="SevereErrorLookbackMinutes"/> and keeps the ones the collector stored after the newest
+    /// collection it already judged. The mark is saved through <see cref="IAlertStateStore"/>, so a host restart does not repeat an error;</item>
+    /// <item>new errors are grouped by error number: one message per number, with the count, the first and last time, the databases and the newest message
+    /// text. A number inside its alert cooldown is not sent again: its errors are held, and the next message for the number carries them, or they go out on
+    /// their own when the cooldown ends. Held errors live in memory only, so a host restart drops them;</item>
+    /// <item>823, 824 and severity 22 or higher are Critical, the rest Warning;</item>
+    /// <item>a send that reaches no channel is tried again like every other family (#10179, <see cref="AfterFire"/>): the errors stay held. Errors held for a
+    /// cooldown stay held too. For both, the saved mark stays below them until a send for the number reaches a channel, so a host restart reads them again (a
+    /// restart in a cooldown sends them at once, as the cooldown is in memory). The mark is saved whenever the value to save changes. A switched-off alert or
+    /// a suppressed server drops the held errors and the floors, and saves the mark, so they never go out late.</item>
+    /// </list>
+    /// An error is an event, not a standing condition, so there is no resolution. A muted error is still recorded as muted, like every other family. Azure SQL
+    /// Database is skipped. A failed read, or a failed seed read, logs and skips the pass, and the next pass reads the same window again.
+    /// </summary>
+    private async Task CheckSevereErrorsAsync(
+        AlertServerSnapshot snapshot, string key, string serverName, int? serverId, DateTime now, TimeSpan alertCooldown, bool suppressed, CancellationToken ct)
+    {
+        if (!_settings.SevereErrorEnabled || suppressed || snapshot.IsAzureSqlDb)
+        {
+            /* #10179: errors held for a cooldown or a failed send do not wait out a switched-off alert. They would go out, however old, on the first pass
+               after it is turned on again. Dropped, and with them the floor that kept the saved mark below them. */
+            foreach (var heldKey in _heldSevereErrors.Keys.Where(k => k.ServerKey == key).ToList())
+            {
+                _heldSevereErrors.TryRemove(heldKey, out _);
+            }
+
+            if (_severeErrorFired.TryGetValue(key, out var off))
+            {
+                off.UnsentFloor.Clear();
+                await SaveSevereErrorMarkIfChangedAsync(off, key, ct);
+            }
+
+            return;
+        }
+
+        List<SevereErrorEventInfo> errors;
+        var readClock = Stopwatch.StartNew();
+        try
+        {
+            errors = await _readAdapter.GetSevereErrorsAsync(key, now.AddMinutes(-SevereErrorLookbackMinutes), ct);
+            _checkFailures.Succeeded((key, "severe errors"));
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            LogCheckFailure(key, "severe errors", ex, "Failed to check severe errors for {Server} after {ElapsedMs} ms: {Message}", serverName, readClock.ElapsedMilliseconds, ex.Message);
+            _readFailures?.RecordReadFailure(key, "severe errors", readClock.ElapsedMilliseconds);
+            return;
+        }
+
+        var fresh = new List<SevereErrorEventInfo>();
+        int? newMark = null;
+        var fired = _severeErrorFired.GetOrAdd(key, _ => new SevereErrorFired());
+        if (errors.Count > 0)
+        {
+            /* What was judged is read only when an error is in hand, which is rare: an ordinary sweep reads the window and nothing else. */
+            if (!fired.Seeded)
+            {
+                var seedClock = Stopwatch.StartNew();
+                try
+                {
+                    fired.Mark = await _stateStore.LoadEdgeTriggerWatermarkAsync(key, SevereErrorFiredMetric);
+                    fired.Saved = fired.Mark;
+                    fired.Seeded = true;
+                }
+                catch (OperationCanceledException) when (ct.IsCancellationRequested)
+                {
+                    throw;
+                }
+                catch (Exception ex)
+                {
+                    LogCheckFailure(key, "severe errors seed", ex, "Failed to read what the severe error alert fired for {Server} after {ElapsedMs} ms: {Message}", serverName, seedClock.ElapsedMilliseconds, ex.Message);
+                    _readFailures?.RecordReadFailure(key, "severe errors seed", seedClock.ElapsedMilliseconds);
+                    return;
+                }
+            }
+
+            /* The mark is the collection time: each collector run stores its batch at one time, minutes apart, while two runs can each store errors of the
+               same second, so an error-time mark in whole seconds would pass over the second run's errors. */
+            var lastMark = fired.Mark;
+            fresh = errors.Where(e => lastMark is not { } m || InstanceEventMark(e.CollectedAtUtc) > m).ToList();
+            if (fresh.Count > 0)
+            {
+                newMark = fresh.Max(e => InstanceEventMark(e.CollectedAtUtc));
+                fired.Mark = newMark;
+            }
+        }
+
+        /* The numbers to judge: those of the new errors, and those held from an earlier cooldown, which go out once it ends even with no newer error. */
+        var numbers = fresh.Select(e => e.ErrorNumber)
+            .Concat(_heldSevereErrors.Keys.Where(k => k.ServerKey == key).Select(k => k.ErrorNumber))
+            .Distinct()
+            .ToList();
+        var groups = new List<(int Number, List<SevereErrorEventInfo> Errors)>();
+        foreach (var number in numbers)
+        {
+            var group = fresh.Where(e => e.ErrorNumber == number).ToList();
+            if (_heldSevereErrors.TryGetValue((key, number), out var held))
+            {
+                group.InsertRange(0, held);
+            }
+
+            groups.Add((number, group));
+        }
+
+        foreach (var (number, group) in groups.OrderBy(g => g.Errors.Min(e => e.EventTimeUtc)))
+        {
+            var cooldownKey = (key, number);
+            if (_lastSevereErrorAlert.TryGetValue(cooldownKey, out var lastAlert) && now - lastAlert < alertCooldown)
+            {
+                /* #10179: held in memory only, so the saved mark stays below it until it is sent. A restart in the cooldown reads it again. */
+                _heldSevereErrors[cooldownKey] = group;
+                fired.UnsentFloor[number] = group.Min(e => InstanceEventMark(e.CollectedAtUtc)) - 1;
+                continue;
+            }
+
+            var delivery = await FireSevereErrorAsync(key, serverName, serverId, number, group, now, ct);
+            _lastSevereErrorAlert[cooldownKey] = now;
+            AfterFire(SevereErrorMetric, _lastSevereErrorAlert, cooldownKey, now, alertCooldown, delivery);
+            if (EveryChannelFailed(delivery))
+            {
+                /* #10179: nothing reached an operator, so the errors stay held for the retry and the saved mark stays below them. */
+                _heldSevereErrors[cooldownKey] = group;
+                fired.UnsentFloor[number] = group.Min(e => InstanceEventMark(e.CollectedAtUtc)) - 1;
+                continue;
+            }
+
+            _heldSevereErrors.TryRemove(cooldownKey, out _);
+            fired.UnsentFloor.Remove(number);
+        }
+
+        await SaveSevereErrorMarkIfChangedAsync(fired, key, ct);
+    }
+
+    private async Task<AlertDelivery?> FireSevereErrorAsync(
+        string key, string serverName, int? serverId, int errorNumber, List<SevereErrorEventInfo> errors, DateTime now, CancellationToken ct)
+    {
+        const string format = "yyyy-MM-dd HH:mm:ss";
+        var ordered = errors.OrderBy(e => e.EventTimeUtc).ToList();
+        var newest = ordered[^1];
+        var maxSeverity = ordered.Max(e => e.Severity);
+        var severity = SevereErrorAlertRule.IsCritical(errorNumber, maxSeverity) ? AlertSeverityLevel.Critical : AlertSeverityLevel.Warning;
+        var databases = ordered.Select(e => e.DatabaseName).Where(d => !string.IsNullOrEmpty(d)).Distinct(StringComparer.Ordinal).ToList();
+        string number = errorNumber.ToString(CultureInfo.InvariantCulture);
+        string count = ordered.Count.ToString(CultureInfo.InvariantCulture);
+        string first = ordered[0].EventTimeUtc.ToString(format, CultureInfo.InvariantCulture) + " UTC";
+        string last = newest.EventTimeUtc.ToString(format, CultureInfo.InvariantCulture) + " UTC";
+        string message = string.IsNullOrWhiteSpace(newest.Message) ? "(no message)" : newest.Message.Trim();
+        string databaseText = databases.Count == 0
+            ? "(none)"
+            : string.Join(", ", databases.Take(SevereErrorDetailDatabases))
+                + (databases.Count > SevereErrorDetailDatabases
+                    ? string.Format(CultureInfo.InvariantCulture, " (+{0} more)", databases.Count - SevereErrorDetailDatabases)
+                    : "");
+
+        var context = new AlertContext { SeverityOverride = severity };
+        context.Details.Add(new AlertDetailItem
+        {
+            Heading = $"Error {number}",
+            Fields = new()
+            {
+                ("Error Number", number),
+                ("Severity", maxSeverity.ToString(CultureInfo.InvariantCulture)),
+                ("State", newest.State?.ToString(CultureInfo.InvariantCulture) ?? ""),
+                ("Count", count),
+                ("First Seen", first),
+                ("Last Seen", last),
+                ("Databases", databaseText),
+                ("Message", message),
+            }
+        });
+        AlertSampleAge.Stamp(context, "severe error", newest.CollectedAtUtc, now);
+
+        /* A database-scoped mute rule matches when every error of the number is in that one database. */
+        var mute = JudgeMute(new AlertMuteContext
+        {
+            ServerName = serverName,
+            ServerId = serverId,
+            MetricName = SevereErrorMetric,
+            DatabaseName = databases.Count == 1 && ordered.All(e => !string.IsNullOrEmpty(e.DatabaseName)) ? databases[0] : null,
+        });
+        return await FireAsync(new AlertOutcome(
+            key, serverName, SevereErrorMetric,
+            $"Error {number}, severity {maxSeverity}, {count}x, last {last}",
+            $"Severity {SevereErrorAlertRule.MinimumSeverity}+ or error 823/824",
+            context, AlertContextBuilders.ContextToDetailText(context),
+            NumericCurrentValue: ordered.Count, NumericThresholdValue: null,
+            Muted: mute.Muted, Severity: severity,
+            ShortMessage: $"Error {number} (severity {maxSeverity}) {count}x, last {last}: {AlertContextBuilders.TruncateStatement(message, 200)}",
+            Hold: mute.Hold), ct);
+    }
+
     /// <summary>
     /// Forced Query Store plans the engine is currently failing to reproduce (#2157). The adapter returns
     /// only plans whose <c>force_failure_count</c> ROSE since the previous collection, so every row here is
@@ -4639,7 +5741,7 @@ public sealed class AlertEngine
                 continue;
             }
 
-            if (excluded.Count > 0 && excluded.Any(e => string.Equals(e, failure.DatabaseName, StringComparison.OrdinalIgnoreCase)))
+            if (excluded.Count > 0 && PerformanceMonitor.Common.DatabaseNamePattern.MatchesAny(excluded, failure.DatabaseName))
             {
                 continue;
             }
@@ -4964,15 +6066,23 @@ public sealed class AlertEngine
         await SensitiveStatements.WhenWarmAsync();
         outcome = AlertStatementFilter.MarkJudged(AlertStatementFilter.Apply(outcome));
 
-        _logger?.LogWarning(
-            "{Line}",
-            AlertFiringLog.Fired(
-                outcome.ServerName,
-                outcome.MetricName,
-                outcome.Severity?.ToString() ?? "Warning",
-                outcome.ShortMessage,
-                outcome.Muted,
-                outcome.Hold is not null));
+        /* #10047: a recovery name is logged at Information as RESOLVED, every other firing at Warning as before. */
+        var entry = AlertFiringLine.For(
+            outcome.ServerName,
+            outcome.MetricName,
+            outcome.Severity?.ToString() ?? "Warning",
+            outcome.ShortMessage,
+            outcome.Muted,
+            outcome.Hold is not null,
+            recoveryMessage: outcome.ShortMessage ?? outcome.DetailText);
+        if (entry.IsRecovery)
+        {
+            _logger?.LogInformation("{Line}", entry.Line);
+        }
+        else
+        {
+            _logger?.LogWarning("{Line}", entry.Line);
+        }
 
         return await _deliverer.DeliverAndReportAsync(outcome, ct);
     }

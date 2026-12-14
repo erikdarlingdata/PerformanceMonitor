@@ -19,6 +19,7 @@ using ModelContextProtocol.Server;
 using Npgsql;
 using PerformanceMonitor.Common;
 using PerformanceMonitor.Darling.Storage;
+using PerformanceMonitor.Darling.Service.FrontDoor;
 
 #pragma warning disable CA1707 // MCP tools use snake_case naming convention
 
@@ -39,6 +40,8 @@ namespace PerformanceMonitor.Darling.Service.Mcp;
 [McpServerToolType]
 public sealed class DarlingMcpFleetTools
 {
+    [FrontDoorClass(FrontDoorToolClass.FanOut)]
+    [DarlingToolAccess(ToolAccess.Read)]
     [McpServerTool(Name = "get_fleet_overview"), Description(
         "One pre-banded card per server (CPU, memory, blocking, deadlocks, threads, collector health) plus a " +
         "fleet rollup (band counts, cross-server totals, worst-first ranking). Blocking/deadlock counts window " +
@@ -75,7 +78,8 @@ public sealed class DarlingMcpFleetTools
         "summed, banded through the same deadlock_warn_per_hour / deadlock_critical_per_hour tiers as SQL " +
         "Server's graph count; deadlock_source reads PostgresTarget for it, which means COUNTED " +
         "from that counter (deadlock_coverage.postgres_servers is a sub-count of servers_read, not a gap), " +
-        "and get_pg_deadlocks has the parsed deadlock reports themselves. A PostgreSQL card's blocking is " +
+        "and get_pg_deadlocks has the parsed deadlock reports themselves. total_deadlocks sums deadlock_count, so " +
+        "its PostgreSQL part comes from that engine counter, not from the get_pg_deadlocks log reader. A PostgreSQL card's blocking is " +
         "read from its pg_blocking captures: blocking_captures is how many ran in the window, blocking_count is how many of " +
         "those saw any blocking, and blocking_measured is false (blocking_severity Unknown, blocking_count left out of " +
         "the fleet total) when none ran. blocking_severity bands the share of the captures actually taken, scaled to " +

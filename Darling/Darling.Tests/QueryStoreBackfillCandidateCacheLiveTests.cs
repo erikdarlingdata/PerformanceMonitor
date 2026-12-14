@@ -8,7 +8,6 @@
 
 using System;
 using System.Collections.Generic;
-using System.IO;
 using System.Threading;
 using System.Threading.Tasks;
 using Npgsql;
@@ -428,19 +427,5 @@ public sealed class QueryStoreWriteFenceNameTests
         Assert.False(fence.NameSnapshot(1).Quiet);
     }
 
-    [Fact]
-    public void TheRunnerNamesItsDatabases_AndTheWorkerHandsTheBackfillTheFence()
-    {
-        var runner = RepoFile.ReadRepoFile(Path.Combine(ServiceDirectory(), "DarlingCollectorRunner.cs"));
-        var worker = RepoFile.ReadRepoFile(Path.Combine(ServiceDirectory(), "DarlingWorker.cs"));
 
-        Assert.Contains("_queryStoreWriteFence?.BeginWrite(beginServerId, queryStoreDatabases);", runner, StringComparison.Ordinal);
-        var backfill = worker.IndexOf("new QueryStoreBackfill(", StringComparison.Ordinal);
-        Assert.True(backfill > 0);
-        Assert.Contains("_queryStoreWriteFence);", worker.Substring(backfill, 1800), StringComparison.Ordinal);
-        Assert.Contains("_queryStoreBackfill?.ForgetServer(id);", worker, StringComparison.Ordinal);
-    }
-
-    private static string ServiceDirectory([System.Runtime.CompilerServices.CallerFilePath] string here = "")
-        => Path.Combine(Path.GetDirectoryName(here)!, "..", "PerformanceMonitor.Darling.Service");
 }

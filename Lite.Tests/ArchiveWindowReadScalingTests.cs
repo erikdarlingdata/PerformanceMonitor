@@ -25,6 +25,7 @@ namespace PerformanceMonitorLite.Tests;
 /// Parquet file, however short the window. Each test caches the archive span with one real read, then makes the archive file
 /// unreadable: a read that still opens it throws.
 /// </summary>
+[Collection(global::Lite.Tests.StoreLockRendezvousCollection.Name)]
 public sealed class ArchiveWindowReadScalingTests : IDisposable
 {
     private const int ServerId = 7256;

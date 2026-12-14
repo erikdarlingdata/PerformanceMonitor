@@ -9,10 +9,12 @@
 using System;
 using System.Collections.Generic;
 using System.Globalization;
+using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Extensions.Logging;
 using Npgsql;
 using PerformanceMonitor.Alerting;
+using PerformanceMonitor.Darling.Storage;
 
 namespace PerformanceMonitor.Darling.Service;
 
@@ -34,6 +36,75 @@ public sealed class PgAlertStateStore : IAlertStateStore
     /* Lite's reserved failed-job row key — DuckDbAlertHistoryStore.FailedJobWatermarkMetric. */
     private const string FailedJobWatermarkMetric = "Failed Agent Job";
 
+    /// <summary>
+    /// How far behind a stored <c>config_edge_trigger_watermarks.updated_at</c> may lag an unchanged row before the row is written again, in
+    /// seconds. A write of values the row already holds still adds a row version, WAL and a page image, so each statement below filters in the
+    /// SELECT that feeds its INSERT (a <c>WHERE</c> on <c>DO UPDATE</c> still locks and WAL-logs the row it skips) and writes only a row that is
+    /// absent, whose values differ, or whose stamp is older than this. Nothing reads the stamp: the loads read <c>watermark</c> and
+    /// <c>watermark_time</c> only. One hour is above the store's checkpoint interval.
+    /// </summary>
+    internal const int StampRefreshSeconds = 3600;
+
+    /// <summary>The edge-trigger count watermark upsert: <c>$1</c> server_id, <c>$2</c> metric, <c>$3</c> watermark, <c>$4</c> the naive-UTC stamp.
+    /// A count row carries <c>watermark_time</c> NULL, so a row whose time is set is a different row and is written.</summary>
+    internal static readonly string SaveEdgeTriggerWatermarkSql = @"
+INSERT INTO config_edge_trigger_watermarks (server_id, metric_name, watermark, watermark_time, updated_at)
+SELECT $1, $2, $3, NULL::timestamp, $4
+WHERE NOT EXISTS
+      (
+          SELECT 1
+          FROM config_edge_trigger_watermarks AS w
+          WHERE w.server_id = $1
+          AND   w.metric_name = $2
+          AND   w.watermark = $3
+          AND   w.watermark_time IS NULL
+          AND   w.updated_at >= $4 - interval '" + StampRefreshSeconds + @" seconds'
+          OFFSET 0
+      )
+ON CONFLICT (server_id, metric_name) DO UPDATE SET
+    watermark = EXCLUDED.watermark,
+    watermark_time = NULL,
+    updated_at = EXCLUDED.updated_at";
+
+    /// <summary>The unannounced-pair upsert, one statement for every pair: <c>$1</c> server_id, <c>$2</c> the metric names as <c>text[]</c>,
+    /// <c>$3</c> the naive-UTC stamp. A pair row is <c>watermark</c> 1 with <c>watermark_time</c> NULL and its conflict arm only moves the
+    /// stamp, so a pair whose row holds a stamp within <see cref="StampRefreshSeconds"/> is not written.</summary>
+    internal static readonly string UpsertUnannouncedPairsSql = @"
+INSERT INTO config_edge_trigger_watermarks (server_id, metric_name, watermark, watermark_time, updated_at)
+SELECT $1, n.metric_name, 1, NULL::timestamp, $3
+FROM unnest($2::text[]) AS n(metric_name)
+WHERE NOT EXISTS
+      (
+          SELECT 1
+          FROM config_edge_trigger_watermarks AS w
+          WHERE w.server_id = $1
+          AND   w.metric_name = n.metric_name
+          AND   w.updated_at >= $3 - interval '" + StampRefreshSeconds + @" seconds'
+          OFFSET 0
+      )
+ON CONFLICT (server_id, metric_name) DO UPDATE SET updated_at = EXCLUDED.updated_at";
+
+    /// <summary>The failed-job watermark upsert: <c>$1</c> server_id, <c>$2</c> the reserved metric, <c>$3</c> the server-local run time,
+    /// <c>$4</c> the naive-UTC stamp. The <c>watermark</c> column is the constant 0 of this row shape.</summary>
+    internal static readonly string SaveFailedJobWatermarkSql = @"
+INSERT INTO config_edge_trigger_watermarks (server_id, metric_name, watermark, watermark_time, updated_at)
+SELECT $1, $2, 0, $3, $4
+WHERE NOT EXISTS
+      (
+          SELECT 1
+          FROM config_edge_trigger_watermarks AS w
+          WHERE w.server_id = $1
+          AND   w.metric_name = $2
+          AND   w.watermark = 0
+          AND   w.watermark_time = $3
+          AND   w.updated_at >= $4 - interval '" + StampRefreshSeconds + @" seconds'
+          OFFSET 0
+      )
+ON CONFLICT (server_id, metric_name) DO UPDATE SET
+    watermark = 0,
+    watermark_time = EXCLUDED.watermark_time,
+    updated_at = EXCLUDED.updated_at";
+
     private readonly NpgsqlDataSource _postgres;
     private readonly ILogger? _logger;
 
@@ -51,7 +122,7 @@ public sealed class PgAlertStateStore : IAlertStateStore
     /// </summary>
     public async Task<int?> LoadEdgeTriggerWatermarkAsync(string serverKey, string metricName)
     {
-        await using var connection = await _postgres.OpenConnectionAsync();
+        await using var connection = await _postgres.OpenConnectionAsync(StoreSessionNames.AlertDelivery, CancellationToken.None);
         using var command = new NpgsqlCommand(@"
 SELECT watermark
 FROM config_edge_trigger_watermarks
@@ -74,16 +145,10 @@ AND   watermark_time IS NULL", connection) { CommandTimeout = DarlingAlertReadAd
     {
         try
         {
-            await using var connection = await _postgres.OpenConnectionAsync();
+            await using var connection = await _postgres.OpenConnectionAsync(StoreSessionNames.AlertDelivery, CancellationToken.None);
             /* Full-row replace semantics, matching Lite's INSERT OR REPLACE: a count row always
                carries watermark_time NULL. */
-            using var command = new NpgsqlCommand(@"
-INSERT INTO config_edge_trigger_watermarks (server_id, metric_name, watermark, watermark_time, updated_at)
-VALUES ($1, $2, $3, NULL, $4)
-ON CONFLICT (server_id, metric_name) DO UPDATE SET
-    watermark = EXCLUDED.watermark,
-    watermark_time = NULL,
-    updated_at = EXCLUDED.updated_at", connection) { CommandTimeout = DarlingAlertReadAdapter.AlertPassCommandTimeoutSeconds };
+            using var command = new NpgsqlCommand(SaveEdgeTriggerWatermarkSql, connection) { CommandTimeout = DarlingAlertReadAdapter.AlertPassCommandTimeoutSeconds };
             command.Parameters.AddWithValue(ParseServerKey(serverKey));
             command.Parameters.AddWithValue(metricName);
             command.Parameters.AddWithValue(watermark);
@@ -116,7 +181,7 @@ ON CONFLICT (server_id, metric_name) DO UPDATE SET
     {
         try
         {
-            await using var connection = await _postgres.OpenConnectionAsync();
+            await using var connection = await _postgres.OpenConnectionAsync(StoreSessionNames.AlertDelivery, CancellationToken.None);
             using var command = new NpgsqlCommand(@"
 SELECT metric_name
 FROM config_edge_trigger_watermarks
@@ -146,25 +211,38 @@ AND   watermark_time IS NULL", connection) { CommandTimeout = DarlingAlertReadAd
     /// Makes the stored set of unannounced pairs exactly <paramref name="pairs"/> (#7295, #7188): a pair that is not in it any
     /// more, because its reports left the hour, is forgotten, and an empty set clears them all. Without that, a restart would
     /// put a dropped pair back and lower the count watermark for a pair nothing can announce. The new rows are written first,
-    /// so a stop between the two statements can leave an extra pair but never lose a waiting one.
+    /// so a stop between the two statements can leave an extra pair but never lose a waiting one. A name that is in
+    /// <paramref name="pairs"/> more than once is one pair.
     /// </summary>
     public async Task ReplaceUnannouncedPairsAsync(string serverKey, IReadOnlyCollection<string> pairs)
     {
         try
         {
-            await using var connection = await _postgres.OpenConnectionAsync();
+            await using var connection = await _postgres.OpenConnectionAsync(StoreSessionNames.AlertDelivery, CancellationToken.None);
+            /* A name that is in the collection twice is one pair: one statement over both copies reaches the same primary key twice, which
+               PostgreSQL refuses ("cannot affect row a second time") for a row that is absent or whose stamp is stale, and the failure would
+               skip the forget statement below. Ordinal is the key's own comparison: the metric_name column is text with no collation of its
+               own, so the database's deterministic collation compares byte for byte and two names that differ only in case are two rows. */
+            var distinct = new HashSet<string>(StringComparer.Ordinal);
             var names = new List<string>(pairs.Count);
             foreach (var pair in pairs)
             {
                 var name = UnannouncedPairMetricPrefix + pair;
-                names.Add(name);
-                using var command = new NpgsqlCommand(@"
-INSERT INTO config_edge_trigger_watermarks (server_id, metric_name, watermark, watermark_time, updated_at)
-VALUES ($1, $2, 1, NULL, $3)
-ON CONFLICT (server_id, metric_name) DO UPDATE SET updated_at = EXCLUDED.updated_at",
-                    connection) { CommandTimeout = DarlingAlertReadAdapter.AlertPassCommandTimeoutSeconds };
+                if (distinct.Add(name))
+                {
+                    names.Add(name);
+                }
+            }
+
+            var nameArray = names.ToArray();
+
+            /* One statement for every pair, not one per pair, and a pair whose row is current is filtered out before the INSERT
+               (see UpsertUnannouncedPairsSql). */
+            if (nameArray.Length > 0)
+            {
+                using var command = new NpgsqlCommand(UpsertUnannouncedPairsSql, connection) { CommandTimeout = DarlingAlertReadAdapter.AlertPassCommandTimeoutSeconds };
                 command.Parameters.AddWithValue(ParseServerKey(serverKey));
-                command.Parameters.AddWithValue(name);
+                command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Text, Value = nameArray });
                 command.Parameters.AddWithValue(NaiveUtcNow());
                 await command.ExecuteNonQueryAsync();
             }
@@ -176,7 +254,7 @@ AND   starts_with(metric_name, $2)
 AND   metric_name <> ALL($3)", connection) { CommandTimeout = DarlingAlertReadAdapter.AlertPassCommandTimeoutSeconds };
             forget.Parameters.AddWithValue(ParseServerKey(serverKey));
             forget.Parameters.AddWithValue(UnannouncedPairMetricPrefix);
-            forget.Parameters.AddWithValue(names.ToArray());
+            forget.Parameters.AddWithValue(nameArray);
             await forget.ExecuteNonQueryAsync();
         }
         catch (Exception ex)
@@ -190,7 +268,7 @@ AND   metric_name <> ALL($3)", connection) { CommandTimeout = DarlingAlertReadAd
     {
         try
         {
-            await using var connection = await _postgres.OpenConnectionAsync();
+            await using var connection = await _postgres.OpenConnectionAsync(StoreSessionNames.AlertDelivery, CancellationToken.None);
             using var command = new NpgsqlCommand(@"
 DELETE FROM config_edge_trigger_watermarks
 WHERE server_id = $1
@@ -211,7 +289,7 @@ AND   starts_with(metric_name, $2)", connection) { CommandTimeout = DarlingAlert
     /// </summary>
     public async Task<DateTime?> LoadFailedJobWatermarkAsync(string serverKey)
     {
-        await using var connection = await _postgres.OpenConnectionAsync();
+        await using var connection = await _postgres.OpenConnectionAsync(StoreSessionNames.AlertDelivery, CancellationToken.None);
         using var command = new NpgsqlCommand(@"
 SELECT watermark_time
 FROM config_edge_trigger_watermarks
@@ -228,7 +306,7 @@ AND   watermark_time IS NOT NULL", connection) { CommandTimeout = DarlingAlertRe
         }
 
         /* Returned in its native server-local basis — NEVER coerced to UTC (the
-           IAlertStateStore contract; it compares against FailedJobInfo.RunDateTime). */
+           IAlertStateStore contract; it compares against FailedJobInfo.FailureInstant, the failure end). */
         return Convert.ToDateTime(result, CultureInfo.InvariantCulture);
     }
 
@@ -236,7 +314,7 @@ AND   watermark_time IS NOT NULL", connection) { CommandTimeout = DarlingAlertRe
     {
         try
         {
-            await using var connection = await _postgres.OpenConnectionAsync();
+            await using var connection = await _postgres.OpenConnectionAsync(StoreSessionNames.AlertDelivery, CancellationToken.None);
             /* watermark (the INTEGER count column) is unused for the time-based failed-job row;
                it is non-nullable, so write 0 — Lite's exact shape. The value is server-local;
                only the Kind flag is normalized. The Kind matters, but not the way this comment
@@ -246,13 +324,7 @@ AND   watermark_time IS NOT NULL", connection) { CommandTimeout = DarlingAlertRe
                exactly the server's UTC offset during #1969's review). The false 'it throws'
                claim here misled two reviewers in one night; the real failure mode is quiet
                zone-shift, which only a read-back value assertion catches. */
-            using var command = new NpgsqlCommand(@"
-INSERT INTO config_edge_trigger_watermarks (server_id, metric_name, watermark, watermark_time, updated_at)
-VALUES ($1, $2, 0, $3, $4)
-ON CONFLICT (server_id, metric_name) DO UPDATE SET
-    watermark = 0,
-    watermark_time = EXCLUDED.watermark_time,
-    updated_at = EXCLUDED.updated_at", connection) { CommandTimeout = DarlingAlertReadAdapter.AlertPassCommandTimeoutSeconds };
+            using var command = new NpgsqlCommand(SaveFailedJobWatermarkSql, connection) { CommandTimeout = DarlingAlertReadAdapter.AlertPassCommandTimeoutSeconds };
             command.Parameters.AddWithValue(ParseServerKey(serverKey));
             command.Parameters.AddWithValue(FailedJobWatermarkMetric);
             command.Parameters.AddWithValue(DateTime.SpecifyKind(watermark, DateTimeKind.Unspecified));
@@ -286,7 +358,7 @@ ON CONFLICT (server_id, metric_name) DO UPDATE SET
     {
         try
         {
-            await using var connection = await _postgres.OpenConnectionAsync();
+            await using var connection = await _postgres.OpenConnectionAsync(StoreSessionNames.AlertDelivery, CancellationToken.None);
             using var command = new NpgsqlCommand(@"
 UPDATE config.database_state_expected
 SET last_alerted_state = $3,
@@ -317,7 +389,7 @@ AND   database_name = $2", connection) { CommandTimeout = DarlingAlertReadAdapte
     {
         try
         {
-            await using var connection = await _postgres.OpenConnectionAsync();
+            await using var connection = await _postgres.OpenConnectionAsync(StoreSessionNames.AlertDelivery, CancellationToken.None);
             using var command = new NpgsqlCommand(@"
 UPDATE config.database_state_expected
 SET last_alerted_state = NULL,
@@ -354,7 +426,7 @@ AND   database_name = $2", connection) { CommandTimeout = DarlingAlertReadAdapte
 
         try
         {
-            await using var connection = await _postgres.OpenConnectionAsync();
+            await using var connection = await _postgres.OpenConnectionAsync(StoreSessionNames.AlertDelivery, CancellationToken.None);
             using var command = new NpgsqlCommand(@"
 SELECT dedup_key, total_occurrences, observed_window_count, incident_started_at, last_observed_at
 FROM config.incident_occurrences
@@ -426,7 +498,7 @@ AND   metric_name = $2", connection) { CommandTimeout = DarlingAlertReadAdapter.
                 n++;
             }
 
-            await using var connection = await _postgres.OpenConnectionAsync();
+            await using var connection = await _postgres.OpenConnectionAsync(StoreSessionNames.AlertDelivery, CancellationToken.None);
             await using var transaction = await connection.BeginTransactionAsync();
 
             /* `<> ALL` over an EMPTY array is true for every row, so the no-states case degenerates to
@@ -492,7 +564,7 @@ ON CONFLICT (server_id, metric_name, dedup_key) DO UPDATE SET
     /// </summary>
     public async Task<AlertPersistenceRecord?> LoadAlertPersistenceAsync(string serverKey, string metricName)
     {
-        await using var connection = await _postgres.OpenConnectionAsync();
+        await using var connection = await _postgres.OpenConnectionAsync(StoreSessionNames.AlertDelivery, CancellationToken.None);
         using var command = new NpgsqlCommand(@"
 SELECT consecutive_breaches, consecutive_clears, firing, last_observed_sample_at
 FROM config.alert_persistence_state
@@ -526,7 +598,7 @@ AND   metric_name = $2", connection) { CommandTimeout = DarlingAlertReadAdapter.
     {
         try
         {
-            await using var connection = await _postgres.OpenConnectionAsync();
+            await using var connection = await _postgres.OpenConnectionAsync(StoreSessionNames.AlertDelivery, CancellationToken.None);
             using var command = new NpgsqlCommand(@"
 INSERT INTO config.alert_persistence_state
     (server_id, metric_name, consecutive_breaches, consecutive_clears, firing, last_observed_sample_at, updated_at)

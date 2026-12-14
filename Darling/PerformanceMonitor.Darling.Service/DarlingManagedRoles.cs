@@ -464,7 +464,7 @@ public static class DarlingManagedRoles
         }
 
         ComposeStoreFacts facts;
-        await using (var connection = await dataSource.OpenConnectionAsync(cancellationToken))
+        await using (var connection = await dataSource.OpenConnectionAsync(StoreSessionNames.RoleProvisioning, cancellationToken))
         {
             facts = await ReadComposeStoreFactsAsync(connection, cancellationToken);
         }
@@ -640,6 +640,10 @@ public static class DarlingManagedRoles
                 if (connection.State != System.Data.ConnectionState.Open)
                 {
                     await connection.OpenAsync(cancellationToken);
+
+                    /* #11529: the reopen starts from the pool's name, so the session is named again. Every production caller
+                       opens its connection as RoleProvisioning; NameAsync does nothing on a connection the pool did not name. */
+                    await StoreSessionNames.NameAsync(connection, StoreSessionNames.RoleProvisioning, cancellationToken);
                 }
             }
         }
@@ -795,7 +799,7 @@ LIMIT 1", connection, transaction) { CommandTimeout = ServiceCommandDeadlines.Se
         NpgsqlDataSource dataSource, string adminPassword, string viewerPassword, string mcpPassword, string webPassword,
         ProvisioningTarget target, ILogger logger, CancellationToken cancellationToken)
     {
-        await using var connection = await dataSource.OpenConnectionAsync(cancellationToken);
+        await using var connection = await dataSource.OpenConnectionAsync(StoreSessionNames.RoleProvisioning, cancellationToken);
 
         /* #5560: the two reads, the plan and the batch all run inside the provisioning lock's transaction, so a sibling
            service's batch cannot rewrite the same catalog rows at once and what this one planned from is read after
@@ -1016,7 +1020,7 @@ ALTER ROLE {mcp}    SET log_parameter_max_length = 0;";
 
         try
         {
-            await using var connection = await dataSource.OpenConnectionAsync(cancellationToken);
+            await using var connection = await dataSource.OpenConnectionAsync(StoreSessionNames.RoleProvisioning, cancellationToken);
             /* #5560: the same lock as provisioning, so a reload cannot rewrite a role row a starting sibling is
                rewriting. The wait is the serial-loop deadline, not the full provisioning wait, because this runs at
                the top of a sweep: a key something else is holding delays the reload by that wait, then the lines run
@@ -1585,6 +1589,75 @@ GRANT INSERT, UPDATE, DELETE ON {config}.custom_alert_rules TO {mcp};
 -- read, get_database_state_expectations, already runs on mcp's SELECT on all of config. Nothing wider, and no sibling table.
 GRANT INSERT, UPDATE, DELETE ON {config}.database_state_expected TO {web};
 GRANT INSERT, UPDATE, DELETE ON {config}.database_state_expected TO {mcp};
+-- The MCP Identity Capacity exclusion tools (#10154): set_identity_capacity_exclusion upserts (INSERT, UPDATE) one row of
+-- config.identity_capacity_exclusions and remove_identity_capacity_exclusion deletes one (DELETE). The reads that apply them run on
+-- SELECT on all of config. Created by V336, so provisioning runs after migration. Nothing wider, and no grant to web (no web editor).
+GRANT INSERT, UPDATE, DELETE ON {config}.identity_capacity_exclusions TO {mcp};
+-- The MCP PerfCast mark tools (#10531): mark_perfcast_problem_resolved inserts one config.perfcast_problem_marks row and
+-- dismiss_perfcast_problem sets one's second dismissal. UPDATE is by column: only the dismissal's three, since no MCP statement sets the
+-- sighting and check columns. remove_perfcast_problem_mark deletes one mark: DELETE has no column form, so it is on
+-- this one table only. get_saved_perfcast_projections runs on SELECT on all of config. Created by V338 and guarded
+-- on the table like provision-roles.sql, so a store below V338 skips the grant and still commits the rest. Nothing wider, and no
+-- grant to web (no web editor). The retention purge runs as the owner.
+DO $$
+BEGIN
+   IF pg_catalog.to_regclass('{config}.perfcast_problem_marks') IS NOT NULL THEN
+      EXECUTE $v338m$
+GRANT INSERT, UPDATE (dismissed_again_at, dismissed_again_by, dismissed_again_reason) ON {config}.perfcast_problem_marks TO {mcp};
+GRANT DELETE ON {config}.perfcast_problem_marks TO {mcp};
+$v338m$;
+   END IF;
+END $$;
+-- The MCP PerfCast save tool (#10531): save_perfcast_projection inserts one config.perfcast_saved_projections header and its
+-- config.perfcast_projection_hours, config.perfcast_projection_consumers and config.perfcast_projection_headroom rows in one
+-- transaction. INSERT only: a saved projection is never changed or removed over MCP, and the retention purge runs as the owner.
+-- The ids are GENERATED ALWAYS AS IDENTITY, so no sequence grant, and the header's RETURNING projection_id reads on SELECT on all
+-- of config. Created by V338 and guarded on the header table, so a store below V338 skips the grant and still commits the rest.
+-- No grant to web (no web route saves one).
+DO $$
+BEGIN
+   IF pg_catalog.to_regclass('{config}.perfcast_saved_projections') IS NOT NULL THEN
+      EXECUTE $v338s$
+GRANT INSERT ON {config}.perfcast_saved_projections TO {mcp};
+GRANT INSERT ON {config}.perfcast_projection_hours TO {mcp};
+GRANT INSERT ON {config}.perfcast_projection_consumers TO {mcp};
+GRANT INSERT ON {config}.perfcast_projection_headroom TO {mcp};
+$v338s$;
+   END IF;
+END $$;
+-- The MCP PerfCast applied change tools (#10536): record_perfcast_applied_change inserts one config.perfcast_applied_changes row, and
+-- remove_perfcast_applied_change deletes one and returns the rows its record may have changed to measuring (DELETE, and UPDATE on state
+-- and measured_at only: COLUMN-level, so no other column of a record changes over MCP). The hourly applied-change pass that writes the
+-- control set and the result runs as the owner. The id is GENERATED ALWAYS AS IDENTITY, so no sequence grant, and the RETURNING rows and
+-- get_change_watches read on SELECT on all of config. Created by V346 and guarded on the table, so a store below V346 skips the grants
+-- and still commits the rest. No grant to web.
+DO $$
+BEGIN
+   IF pg_catalog.to_regclass('{config}.perfcast_applied_changes') IS NOT NULL THEN
+      EXECUTE $v346a$
+GRANT INSERT ON {config}.perfcast_applied_changes TO {mcp};
+GRANT DELETE ON {config}.perfcast_applied_changes TO {mcp};
+GRANT UPDATE (state, measured_at) ON {config}.perfcast_applied_changes TO {mcp};
+$v346a$;
+   END IF;
+END $$;
+-- The MCP PerfCast maintenance job tools (#10527): set_maintenance_job upserts (INSERT, UPDATE) one row of
+-- config.perfcast_maintenance_jobs and remove_maintenance_job deletes one (DELETE). get_maintenance_jobs and the projection that reads
+-- the tags run on SELECT on all of config. Created by V339, so provisioning runs after migration. Nothing wider, and no grant to web.
+GRANT INSERT, UPDATE, DELETE ON {config}.perfcast_maintenance_jobs TO {mcp};
+
+-- The PerfCast projection checks (#10531, V340): get_saved_perfcast_projections and get_headroom_projection's guardrail read
+-- config.perfcast_projection_checks, so mcp and the read roles get SELECT on it. The SELECT on all of config above already reaches it once
+-- the table exists, and this names it on its own. The writer is the service's hourly check pass, which runs as the owner, so no role gets a
+-- write. Guarded on the table like provision-roles.sql, so a store below V340 skips it and still commits the rest.
+DO $$
+BEGIN
+   IF pg_catalog.to_regclass('{config}.perfcast_projection_checks') IS NOT NULL THEN
+      EXECUTE $v340c$
+GRANT SELECT ON {config}.perfcast_projection_checks TO {mcp}, {admin}, {viewer}, {web};
+$v340c$;
+   END IF;
+END $$;
 
 -- 8. Alert tuning (the MCP alert-tuning write tools): the mcp role's alert-config writes, mirroring section 7's
 --    custom_views grant model (EXPLICIT single-table statements, NO ALTER DEFAULT PRIVILEGES). update_alert_settings
@@ -1601,7 +1674,7 @@ GRANT INSERT, UPDATE, DELETE ON {config}.database_state_expected TO {mcp};
 --    ROLE (the trigger function is SECURITY INVOKER). So mcp ALSO needs UPDATE on JUST the two beacon columns of
 --    config_service, or every update_alert_settings write would fail 42501 in production -- and the superuser-run
 --    gated-live tests would never catch it (they connect as the owner). A COLUMN-level grant lets mcp bump the
---    reload beacon but NOT flip paused / mcp_enabled / mcp_port (the five flags update_service_flags writes, capture_plans among them, are a separate column grant below). The targets exist here because
+--    reload beacon but NOT flip paused / mcp_enabled / mcp_port (the flags update_service_flags writes, capture_plans among them, are a separate column grant below). The targets exist here because
 --    provisioning runs AFTER migration; a recreated table re-grants on the next start (self-heal).
 --    EVERY mcp-writable beacon-triggered table rests on that one grant, not the alert-settings path alone:
 --    config_mute_rules carries trg_bump_mute_rules (V117 / #3315) and config_monitored_servers carries
@@ -1615,10 +1688,10 @@ GRANT UPDATE (config_version, updated_at) ON {config}.config_service TO {mcp};
 -- #6230: pause_collection / resume_collection queue a pause or resume command through {config}.request_mcp_command, so mcp holds no
 --     write on the paused column. An earlier build granted it; this revoke takes it back from an upgraded store.
 REVOKE UPDATE (paused) ON {config}.config_service FROM {mcp};
--- #6393: update_service_flags runs as mcp and sets exactly these five service flags (plan capture, Query Store backfill, text budget, max concurrent
---    sweeps, fetch top N): a column list, so mcp still cannot write mcp_enabled, mcp_port, web_enabled, web_port or paused (turning MCP off from MCP
+-- #6393: update_service_flags runs as mcp and sets exactly these service flags (plan capture, Query Store backfill, text budget, max concurrent
+--    sweeps, fetch top N, and #8978 the two trigram text index options): a column list, so mcp still cannot write mcp_enabled, mcp_port, web_enabled, web_port or paused (turning MCP off from MCP
 --    would lock the admin out; those stay Viewer-only). The write fires the config_service self-bump trigger (BEFORE UPDATE, it assigns NEW.config_version and NEW.updated_at), so it needs no further grant.
-GRANT UPDATE (capture_plans, query_store_backfill_enabled, query_store_text_budget_mb, max_concurrent_sweeps, query_store_fetch_top_n) ON {config}.config_service TO {mcp};
+GRANT UPDATE (capture_plans, query_store_backfill_enabled, query_store_text_budget_mb, max_concurrent_sweeps, query_store_fetch_top_n, query_text_trigram_index_enabled, query_store_text_trigram_index_enabled, plan_content_retention_days, compose_statement_timeout_seconds, plan_xml_compression) ON {config}.config_service TO {mcp};
 -- #5085: the fleet server-tag write tools (create/update/delete/assign/unassign_server_tag) run as mcp. The admin
 --    gate is these two single-table grants and nothing else: a role without them gets 42501 on a tag write.
 --    Both tables are non-secret and server_tags.id is GENERATED ALWAYS AS IDENTITY (so no sequence grant). V181 (#5750)
@@ -2159,6 +2232,22 @@ GRANT SELECT ON {config}.investigation_request_askers TO {admin};
 REVOKE ALL ON {config}.investigation_person_messages FROM PUBLIC, {admin}, {viewer}, {web}, {mcp} CASCADE;
 GRANT SELECT ON {config}.investigation_person_messages TO {admin};
 
+-- 10e8. The planned change windows (V318, #9485): when a planned change touches which servers. The service opens requests as the owner and reads the windows to
+--       hold a request that opens inside one, so nothing else needs to write. Every role reads the windows (the web dashboard and the MCP read name them).
+--       REVOKE ALL ... CASCADE takes every privilege the default privileges gave, then SELECT goes back to all four. The declare and clear writes are a later grant.
+--       provision-roles.sql step 3j8 does the same.
+REVOKE ALL ON {config}.investigation_change_windows FROM PUBLIC, {admin}, {viewer}, {web}, {mcp} CASCADE;
+GRANT SELECT ON {config}.investigation_change_windows TO {admin}, {viewer}, {web};
+GRANT SELECT ON {config}.investigation_change_windows TO {mcp};
+
+-- 10e9. The dated corrections an agent adds to its own report (V332, #10245), append-only. Every role reads them, mcp alone inserts (the correct tool runs as that
+--       login), and no role may change or remove a row: REVOKE ALL ... CASCADE takes every privilege the default privileges gave, then SELECT goes back to all four
+--       and INSERT to mcp. provision-roles.sql step 3j9 does the same.
+REVOKE ALL ON {config}.investigation_report_corrections FROM PUBLIC, {admin}, {viewer}, {web}, {mcp} CASCADE;
+GRANT SELECT ON {config}.investigation_report_corrections TO {admin}, {viewer}, {web};
+GRANT SELECT ON {config}.investigation_report_corrections TO {mcp};
+GRANT INSERT ON {config}.investigation_report_corrections TO {mcp};
+
 -- 10f. Phase C tables (V193, #5997): the evidence of a request, the daily deadlock signature counts and the signature
 --     merges. Only the store owner (the service) writes them. The default privileges would give admin INSERT/UPDATE/DELETE
 --     on a table made after them, so REVOKE ALL ... CASCADE (which also takes TRIGGER and REFERENCES) takes every privilege
@@ -2287,6 +2376,9 @@ END $do$;
 
 -- Managed web credentials have their own protected-table carve, after every blanket grant.
 {WebAccessGroupSchema.ReassertPermissionsSql}
+
+-- V275 (#8737): the personal MCP token table. No role but the store owner reads or writes it, so nothing is granted back.
+{PersonalTokenSchema.ReassertPermissionsSql(config, admin, viewer, web, mcp)}
 ";
     }
 
@@ -2307,8 +2399,10 @@ END $do$;
     /// locked <c>FOR NO KEY UPDATE</c>, so the count and the insert are atomic for one source while the service's writes to
     /// the state table, whose foreign key takes only a key share on that row, are not held up by an open transaction.
     /// The rate window, <c>submitted_at</c> and <c>expires_at</c> read <c>clock_timestamp()</c>, the time of the call. A clear without a severity is stored as 'warning'; a fire needs one;</item>
-    /// <item>carriage returns and line feeds in the title, detail and server name become spaces, so a text cannot forge
-    /// lines in the mute pre-fill that quotes it.</item>
+    /// <item>carriage returns and line feeds in the title and server name become spaces, so a text cannot forge
+    /// lines in the mute pre-fill that quotes it; the detail keeps its line breaks, a carriage return or a carriage return
+    /// and line feed stored as one line feed (#9576). A store still holding the older body turns the detail's breaks into
+    /// spaces, and the drain copes with both.</item>
     /// </list>
     /// The caller never supplies the context JSON, the source, the expiry or the status: Darling builds those.
     /// </summary>
@@ -2389,7 +2483,7 @@ BEGIN
    VALUES
       (v_source_id, p_kind, p_alert_key, v_severity,
        regexp_replace(p_title, '[\r\n]+', ' ', 'g'),
-       regexp_replace(p_detail, '[\r\n]+', ' ', 'g'),
+       regexp_replace(p_detail, '\r\n?', E'\n', 'g'),
        regexp_replace(p_server_name, '[\r\n]+', ' ', 'g'),
        p_value, clock_timestamp(), clock_timestamp() + interval '15 minutes')
    RETURNING pending_id INTO v_pending_id;
@@ -3094,7 +3188,7 @@ DECLARE
    v_row {config}.config_notification_routes%ROWTYPE;
    -- #6542 part 2: an operator-class MCP token (MCP is full admin) changes a route with an agent setting too. Every token connects as the
    -- same mcp role, so this is the label the service passes, and the service's own tool gate is what holds an agent token away.
-   v_operator boolean := COALESCE(p_actor ~ '^operator:[A-Za-z0-9._: -]{{1,64}}$', false);
+   v_operator boolean := COALESCE(p_actor ~ '^operator:([A-Za-z0-9._: -]{{1,64}}|personal token [A-Za-z0-9._:-]{{1,64}} of [^[:cntrl:]]{{1,207}})$', false);
    v_match text;
    v_enabled boolean;
    v_server integer;
@@ -3246,7 +3340,7 @@ DECLARE
    v_before jsonb;
    v_after jsonb;
 BEGIN
-   IF p_actor IS NULL OR p_actor !~ '^operator:[A-Za-z0-9._: -]{{1,64}}$' THEN
+   IF p_actor IS NULL OR p_actor !~ '^operator:([A-Za-z0-9._: -]{{1,64}}|personal token [A-Za-z0-9._:-]{{1,64}} of [^[:cntrl:]]{{1,207}})$' THEN
       RAISE EXCEPTION 'The actor is operator: and the operator token''s name, or the single token''s identity.' USING ERRCODE = 'DL400';
    END IF;
    -- No column is allowed only with p_before: a match, scope or enabled change to a route with an agent setting is journaled on its own.
@@ -3407,7 +3501,7 @@ BEGIN
    IF NOT FOUND THEN
       RAISE EXCEPTION 'No notification route has that route_id.' USING ERRCODE = 'DL404';
    END IF;
-   IF v_row.agent_level IS NOT NULL AND v_row.agent_level >= 1 AND NOT COALESCE(p_actor ~ '^operator:[A-Za-z0-9._: -]{{1,64}}$', false) THEN
+   IF v_row.agent_level IS NOT NULL AND v_row.agent_level >= 1 AND NOT COALESCE(p_actor ~ '^operator:([A-Za-z0-9._: -]{{1,64}}|personal token [A-Za-z0-9._:-]{{1,64}} of [^[:cntrl:]]{{1,207}})$', false) THEN
       RAISE EXCEPTION 'That route is an agent route: it is changed in the Viewer, not over MCP.' USING ERRCODE = 'DL403';
    END IF;
    v_teams := CASE WHEN 'teams_url' = ANY (p_columns) THEN COALESCE(p_teams_url, '') ELSE v_row.teams_url END;
@@ -4370,21 +4464,26 @@ CREATE OR REPLACE TRIGGER trg_investigation_request_alerts_owner_rows
     /// So are the three rows of an agent action (<see cref="AgentActionEvents.OwnerOnly"/>, #6569): the Agent changes list offers Undo on an
     /// <c>action_called</c> row, so only the service, which runs the action and checks the request, journals it and its result.
     /// So are the people directory's events (<see cref="PersonEvents.OwnerOnly"/>, #7107): only <see cref="PersonDirectory"/>, on the owner connection, journals
-    /// who mapped or granted a person. So are an action proposal's events (<see cref="ProposalEvents.OwnerOnly"/>, #7109): otherwise the mcp or
-    /// admin login could write a false <c>proposal_approved</c> row. So is a proposal's notice mark
+    /// who mapped or granted a person. So are the personal MCP token events (<see cref="PersonalTokenEvents.OwnerOnly"/>, #8737): only
+    /// <see cref="PersonalTokenStore"/>, on the owner connection, journals who made or revoked a token. So are an action proposal's events
+    /// (<see cref="ProposalEvents.OwnerOnly"/>, #7109): otherwise the mcp or admin login could write a false <c>proposal_approved</c> row. So is a proposal's notice mark
     /// (<see cref="InvestigationRequestStore.ProposalNoticeSent"/>, #7109): another login that wrote it first would stop the proposal's notice. So is
     /// <see cref="InvestigationRequestStore.AskerJournalEvent"/> (#7109): the approver check reads askers from it, so a row another login wrote would
-    /// block an approver.</summary>
+    /// block an approver. So is <see cref="InvestigationEvents.ChangeWindowClosed"/> (#9485): the service journals the one summary row of a closed change
+    /// window itself, with no request, so another login could otherwise write a false close summary. It is not in <see cref="InvestigationEvents.Kinds"/>:
+    /// it is audit only and no long poll or signed POST delivers it.</summary>
     internal static string JournalOwnerEventList => string.Join(", ",
         InvestigationEvents.Kinds.Append(InvestigationEvents.Delivered).Append(InvestigationEvents.FallbackSent).Append(ServerActionSwitches.JournalEvent)
             .Concat(AgentActionEvents.OwnerOnly)
             .Concat(PersonEvents.OwnerOnly)
+            .Concat(PersonalTokenEvents.OwnerOnly)
             .Concat(ProposalEvents.OwnerOnly)
             .Append(InvestigationRequestStore.ProposalNoticeSent)
             .Append(InvestigationRequestStore.SlackThreadPosted)
             .Append(InvestigationRequestStore.SlackPressed)
             .Append(InvestigationRequestStore.AskerJournalEvent)
             .Append(InvestigationRequestStore.AgentMessage)
+            .Append(InvestigationEvents.ChangeWindowClosed)
             .Select(k => "'" + k + "'"));
 
     /// <summary>
@@ -4533,7 +4632,7 @@ CREATE OR REPLACE TRIGGER trg_monitored_server_password_rules
 
         try
         {
-            await using var connection = await dataSource.OpenConnectionAsync(cancellationToken);
+            await using var connection = await dataSource.OpenConnectionAsync(StoreSessionNames.RoleProvisioning, cancellationToken);
 
             /* #5560: the check and the CREATE OR REPLACE run under the provisioning lock, like the provisioning batch.
                Two services on one self-managed store would otherwise both find the function stale and both replace
@@ -5075,7 +5174,7 @@ WHERE u.rolname = current_user";
 
     private static string DescribeForeignRoleMarker(string? marker) => marker switch
     {
-        RoleMarker => "created by tools/provision-roles.sql",
+        RoleMarker => "created by provision-roles.sql",
         null => "not created by Darling",
         _ => $"comment '{marker}'",
     };
@@ -6089,6 +6188,10 @@ internal interface IUnixDirectoryModes
     /// <summary>The user id this process runs as, for comparing with <see cref="UnixFileOwner.UserId"/>.</summary>
     uint EffectiveUserId => 0;
 
+    /// <summary>The account name for <see cref="EffectiveUserId"/> as the process sees it (#9793), or null when there is none
+    /// to give (no passwd entry for that id, a stand-in that does not model it).</summary>
+    string? EffectiveUserName => null;
+
     /// <summary>Whether this process can list <paramref name="directory"/> (#8141). When it cannot, a file in it reads as
     /// absent (<see cref="FileInfo.Exists"/> is false), which is not the same as missing. True where a stand-in does not
     /// model it.</summary>
@@ -6116,6 +6219,8 @@ internal sealed class PlatformUnixDirectoryModes : IUnixDirectoryModes
     public UnixFileOwner? OwnerOf(string path) => FileIdentity.UnixOwnerOf(path);
 
     public uint EffectiveUserId => FileIdentity.EffectiveUserId();
+
+    public string? EffectiveUserName => string.IsNullOrWhiteSpace(Environment.UserName) ? null : Environment.UserName;
 
     public bool CanList(string directory)
     {

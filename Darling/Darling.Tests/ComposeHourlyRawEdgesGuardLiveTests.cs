@@ -34,8 +34,8 @@ namespace Darling.Tests;
 ///
 /// <para>The whole class runs on ONE fixed anchor (<see cref="Anchor"/>), passed to the runner as its <c>nowUtc</c> seam. The
 /// seeds, the aggregate refresh range, h1 and h2, the window and the raw compile's context are all built from it, so no fact
-/// waits for an hour edge or races the hour turning over, and a slow migration cannot push the run past the router's one-minute
-/// end slack. Two things on the compose path still read the real clock: the rollup-probe cache lifetime and the coverage
+/// waits for an hour edge or races the hour turning over. A past-window fact ends its window hours before the anchor and rolls the
+/// aggregate up to the anchor's hour. Two things on the compose path still read the real clock: the rollup-probe cache lifetime and the coverage
 /// floor-reuse lifetime. Every fact opens a fresh data source, so a fact's probe is always a first probe and neither lifetime
 /// can change which route is taken. A pin below keeps this class from reading the wall clock or sleeping.</para>
 /// </summary>
@@ -305,6 +305,94 @@ public sealed class ComposeHourlyRawEdgesGuardLiveTests
         Assert.Equal(5000 + 7 + 4000 + 3 + 2500 + 90 + 6000 + 123456, ValueOf(raw, "MixedDb"), 6);
     }
 
+    /// <summary>
+    /// #10226: with both hourlies refreshed over the same hours the route's middle reads the io hourly and the count guard proves it, and the rows are the rows raw gives.
+    /// The same store read again after the io hourly is dropped reads the interval hourly and answers the same rows.
+    /// </summary>
+    [Fact]
+    public async Task TheMiddleReadsTheIoHourly_WhenBothHourliesHoldTheSameHours_AndTheRowsEqualTheIntervalRouteAndRaw()
+    {
+        await using var store = await StoreAsync();
+        await SeedMixedAsync(store);
+        await store.RefreshAsync(TimescaleSupport.QueryStatsIoHourlyView);
+        await store.RefreshAsync(IoHourlySampleCounts.QueryStatsView);
+
+        var (io, raw) = await RunBothAsync(store, PanelByDatabase);
+        AssertHybridTaken(io, TimescaleSupport.QueryStatsIoHourlyView + " AS mid");
+        var ioSql = (string)io["sql"]!;
+        Assert.Contains("collect." + TimescaleSupport.QueryStatsIoHourlyView, ioSql, StringComparison.Ordinal);
+        Assert.DoesNotContain(TimescaleSupport.QueryStatsIntervalHourlyView, ioSql, StringComparison.Ordinal);
+        Assert.Equal(raw.ToJsonString(), hybridRows(io));
+
+        await using (var drop = new NpgsqlCommand($"DROP MATERIALIZED VIEW collect.{TimescaleSupport.QueryStatsIoHourlyView} CASCADE", store.Connection))
+        {
+            await drop.ExecuteNonQueryAsync(store.Ct);
+        }
+
+        /* coverage is cached per data source, so the interval read goes through a fresh one */
+        await using var intervalSource = NpgsqlDataSource.Create(store.ConnectionString);
+        var interval = await RunAsync(store, PanelByDatabase, source: intervalSource);
+        Assert.True(interval.Error is null, $"compose run failed: {interval.Error}");
+        AssertHybridTaken(interval.Payload!);
+        var intervalSql = (string)interval.Payload!["sql"]!;
+        Assert.Contains("collect." + TimescaleSupport.QueryStatsIntervalHourlyView, intervalSql, StringComparison.Ordinal);
+        Assert.DoesNotContain(TimescaleSupport.QueryStatsIoHourlyView, intervalSql, StringComparison.Ordinal);
+        Assert.Equal(hybridRows(io), hybridRows(interval.Payload!));
+    }
+
+    /// <summary>
+    /// #10226: the io hourly has materialized and its sample-count child has not (the rung creates the child with no data and its policy fills only the last day), so the
+    /// guard would scan the io hourly's own rows for every hour the child lacks. The route keeps the interval hourly, whose child is warm, until the child holds the
+    /// middle, and then names the io hourly. The rows are the rows raw gives on both reads.
+    /// </summary>
+    [Fact]
+    public async Task TheMiddleReadsTheIntervalHourly_UntilTheIoHourlysChildHoldsTheMiddle_ThenTheIoHourly()
+    {
+        await using var store = await StoreAsync();
+        await SeedMixedAsync(store);
+        await store.RefreshAsync(TimescaleSupport.QueryStatsIoHourlyView);
+
+        var (cold, raw) = await RunBothAsync(store, PanelByDatabase);
+        AssertHybridTaken(cold);
+        var coldSql = (string)cold["sql"]!;
+        Assert.Contains("collect." + TimescaleSupport.QueryStatsIntervalHourlyView, coldSql, StringComparison.Ordinal);
+        Assert.DoesNotContain(TimescaleSupport.QueryStatsIoHourlyView, coldSql, StringComparison.Ordinal);
+        Assert.Equal(raw.ToJsonString(), hybridRows(cold));
+
+        await store.RefreshAsync(IoHourlySampleCounts.QueryStatsView);
+
+        /* coverage is cached per data source, so the warm read goes through a fresh one */
+        await using var warmSource = NpgsqlDataSource.Create(store.ConnectionString);
+        var warm = await RunAsync(store, PanelByDatabase, source: warmSource);
+        Assert.True(warm.Error is null, $"compose run failed: {warm.Error}");
+        AssertHybridTaken(warm.Payload!, TimescaleSupport.QueryStatsIoHourlyView + " AS mid");
+        Assert.Equal(hybridRows(cold), hybridRows(warm.Payload!));
+    }
+
+    /// <summary>
+    /// #10226: a row the ledger counts and only the interval hourly has seen. The interval hourly is current and the io hourly is one row behind, so the route
+    /// names the io hourly, the guard proves that relation and refuses, and the panel reads raw. A guard that proved the interval hourly would pass here and
+    /// serve the io hourly's stale sums.
+    /// </summary>
+    [Fact]
+    public async Task TheGuardRefuses_WhenTheIoHourlyIsOneRowBehind_AndTheIntervalHourlyIsCurrent_AndTheRowsStillMatchRaw()
+    {
+        await using var store = await StoreAsync();
+        await SeedMixedAsync(store);
+        await store.RefreshAsync(TimescaleSupport.QueryStatsIoHourlyView);
+        await store.RefreshAsync(IoHourlySampleCounts.QueryStatsView);
+
+        await QsAsync(store, ServerA, "MixedDb", "HM", "0xM", store.Layout.H2.AddHours(-1).AddMinutes(20), 123456, 300);
+        await store.RefreshAsync();
+
+        var (outcome, raw) = await RunBothAsync(store, PanelByDatabase);
+        var sql = (string)outcome["sql"]!;
+        Assert.DoesNotContain(TimescaleSupport.QueryStatsIoHourlyView, sql, StringComparison.Ordinal);
+        Assert.DoesNotContain(TimescaleSupport.QueryStatsIntervalHourlyView, sql, StringComparison.Ordinal);
+        Assert.Equal(raw.ToJsonString(), hybridRows(outcome));
+        Assert.Equal(5000 + 7 + 4000 + 3 + 2500 + 90 + 6000 + 123456, ValueOf(raw, "MixedDb"), 6);
+    }
+
     /// <summary>The premise pin for the whole route. The guard compares row COUNTS, so it can only see rows that appear
     /// or disappear. An in-place UPDATE keeps the count, passes the guard, and the hybrid serves the aggregate's stale
     /// value. This fact documents that on purpose: the route is only exact because raw query_stats is append-only.</summary>
@@ -376,23 +464,149 @@ public sealed class ComposeHourlyRawEdgesGuardLiveTests
         Assert.Equal(10 + 20, ValueOf(raw, "OnHourDb"), 6);
     }
 
+    private const string PanelByDatabaseAndQueryHash =
+        "{\"source\":\"query_stats\",\"measure\":\"query_worker_us\",\"aggregate\":\"sum\",\"topN\":50,\"groupBy\":[\"database_name\",\"query_hash\"],\"viz\":\"table\"}";
+
+    /// <summary>#11532: a fleet ranked cell over a 24-hour window that ended 6 hours before now, inside the raw route age, takes the route and
+    /// returns the raw route's rows, row for row. The rollup is current past the window's end (its ceiling is the anchor's hour), the window
+    /// ends inside its last hour, and rows sit after the end: a route that read the middle past the window's end, or the tail past it, would add them.</summary>
     [Fact]
-    public void ThisClass_ReadsNoWallClock_AndNeverWaits()
+    public async Task AWindowThatEndedHoursAgo_TakesTheRoute_AndMatchesRaw()
     {
-        var source = RepoFile.ReadRepoFile("Darling", "Darling.Tests", "ComposeHourlyRawEdgesGuardLiveTests.cs");
-        /* the needles are assembled so this pin does not match itself */
-        foreach (var needle in new[] { "Utc" + "Now", "Date" + "Time.Now", "Offset" + ".Now", "Task." + "Delay", "Thread." + "Sleep", "Time" + "Provider" })
-        {
-            Assert.DoesNotContain(needle, source, StringComparison.Ordinal);
-        }
+        await using var store = await StoreAsync(windowEndsBefore: TimeSpan.FromHours(6));
+        var (h1, h2) = (store.Layout.H1, store.Layout.H2);
+        Assert.True(store.Through >= h2.AddHours(6), "the rollup's ceiling is hours past the window's end");
+        Assert.True(store.WindowEnd > h2 && store.WindowEnd < h2.AddHours(1), "the window ends inside its last hour, so the tail edge is a partial hour");
+        Assert.True(store.WindowStart < h1, "the window starts inside an hour, so the head edge is a partial hour");
+
+        await SeedAnchorAsync(store);
+        /* head edge on two servers, and a row two hours before the window */
+        await QsAsync(store, ServerA, "PastHeadDb", "HPH", "0xPH", h1.AddSeconds(-1), 11, 300);
+        await QsAsync(store, ServerB, "PastHeadDb", "HPH", "0xPH", h1.AddMinutes(-10), 13, 300);
+        await QsAsync(store, ServerA, "PastBeforeDb", "HPB", "0xPB", h1.AddHours(-2), 7777, 300);
+        /* the middle: a group of restart rows only (NULL on both routes), a restart row carrying a delta next to measured rows, a NULL interval */
+        await QsAsync(store, ServerA, "PastRestartDb", "HPR", "0xPR", h1.AddHours(2).AddMinutes(5), 777, 0);
+        await QsAsync(store, ServerB, "PastRestartDb", "HPR", "0xPR", h1.AddHours(9).AddMinutes(5), 888, 0);
+        await QsAsync(store, ServerA, "PastMidDb", "HPM", "0xPM", h1.AddHours(4).AddMinutes(10), 4000, 300);
+        await QsAsync(store, ServerA, "PastMidDb", "HPM", "0xPM", h1.AddHours(4).AddMinutes(40), 500, 0);
+        await QsAsync(store, ServerB, "PastMidDb", "HPM", "0xPM", h1.AddHours(12).AddMinutes(20), 30, null);
+        /* the tail edge: a row on h2, one in the partial last hour, one exactly on the window's end */
+        await QsAsync(store, ServerA, "PastTailDb", "HPT", "0xPT", h2, 17, 300);
+        await QsAsync(store, ServerA, "PastTailDb", "HPT", "0xPT", h2.AddMinutes(20), 19, 300);
+        await QsAsync(store, ServerB, "PastTailDb", "HPT", "0xPT", store.WindowEnd, 23, 300);
+        /* after the window's end: one a second past it, one in a rolled-up hour past it */
+        await QsAsync(store, ServerA, "PastAfterDb", "HPA", "0xPA", store.WindowEnd.AddSeconds(1), 9000, 300);
+        await QsAsync(store, ServerA, "PastAfterDb", "HPA", "0xPA", h2.AddHours(3).AddMinutes(15), 9100, 300);
+        await store.RefreshAsync();
+
+        var (hybrid, raw) = await RunBothAsync(store, PanelByDatabaseAndQueryHash);
+        AssertHybridTaken(hybrid);
+        Assert.Equal(raw.ToJsonString(), hybridRows(hybrid));
+
+        var databases = raw.OfType<JsonObject>().Select(r => r["database_name"]?.GetValue<string>()).ToList();
+        Assert.DoesNotContain("PastBeforeDb", databases);
+        Assert.DoesNotContain("PastAfterDb", databases);
+        Assert.Null(raw.OfType<JsonObject>().Single(r => r["database_name"]?.GetValue<string>() == "PastRestartDb")["value"]);
+        Assert.Equal(24 * 1000, ValueOf(raw, "AnchorDb"), 6);
+        Assert.Equal(11 + 13, ValueOf(raw, "PastHeadDb"), 6);
+        Assert.Equal(4000 + 30, ValueOf(raw, "PastMidDb"), 6);
+        Assert.Equal(17 + 19 + 23, ValueOf(raw, "PastTailDb"), 6);
     }
+
+    /// <summary>#10279: a run on the hourly-edges snapshot resolves its scoped names once, in the snapshot's REPEATABLE READ transaction, and
+    /// the count guard and the panel statement take the same array. Without the run binding that array to the panel statement, the
+    /// statement's own read would resolve the names a second time on the shared connection, and this run would count two lookups.</summary>
+    [Fact]
+    public async Task AScopedRunOnTheSnapshot_ResolvesItsServerIdsOnce_TheGuardAndThePanelStatementShareThem()
+    {
+        await using var store = await StoreAsync();
+        await SeedMixedAsync(store);
+
+        var lookups = 0;
+        ComposePanelRunner.BeforeServerIdsLookup.Value = token =>
+        {
+            Interlocked.Increment(ref lookups);
+            return Task.CompletedTask;
+        };
+        try
+        {
+            var outcome = await RunAsync(store, PanelByDatabase, ServerA);
+            Assert.True(outcome.Error is null, $"compose run failed: {outcome.Error}");
+            AssertHybridTaken(outcome.Payload!);
+        }
+        finally
+        {
+            ComposePanelRunner.BeforeServerIdsLookup.Value = null;
+        }
+
+        Assert.Equal(1, lookups);
+    }
+
+    /// <summary>#10279: a fault in the id lookup the snapshot makes abandons the snapshot. The panel opens a fresh connection and reads raw, and
+    /// that statement resolves its own ids in its own transaction (a second lookup), so the run still answers, and with the rows the hourly route
+    /// gives on a clean run. The fault is injected before the first lookup's statement runs, so it is the same on every run.</summary>
+    [Fact]
+    public async Task AFaultedIdLookupOnTheSnapshot_AbandonsIt_AndThePanelReadsRawToTheRowsTheHourlyRouteGives()
+    {
+        await using var store = await StoreAsync();
+        await SeedMixedAsync(store);
+
+        var clean = await RunAsync(store, PanelByDatabase, ServerA);
+        Assert.True(clean.Error is null, $"compose run failed: {clean.Error}");
+        AssertHybridTaken(clean.Payload!);
+
+        var lookups = 0;
+        ComposePanelRunner.BeforeServerIdsLookup.Value = token =>
+            Interlocked.Increment(ref lookups) == 1 ? throw new InvalidOperationException("injected id lookup fault") : Task.CompletedTask;
+        ComposeRunOutcome faulted;
+        try
+        {
+            faulted = await RunAsync(store, PanelByDatabase, ServerA);
+        }
+        finally
+        {
+            ComposePanelRunner.BeforeServerIdsLookup.Value = null;
+        }
+
+        Assert.True(faulted.Error is null, $"compose run failed: {faulted.Error}");
+        Assert.DoesNotContain("_interval_hourly", (string)faulted.Payload!["sql"]!, StringComparison.Ordinal);
+        Assert.Equal(2, lookups);
+        Assert.Equal(hybridRows(clean.Payload!), hybridRows(faulted.Payload!));
+    }
+
+    /// <summary>#10279: the count guard of a scoped run on the snapshot counts the rows the panel statement reads, so it takes the resolved ids (its
+    /// <c>$3</c> is an <c>int[]</c>) and not the names (a <c>text[]</c>). The count is the guard statements Npgsql ran on the scratch database in
+    /// each form, taken with a control command first so a renamed driver tag reads as a failure and not as a silent zero.</summary>
+    [Fact]
+    public async Task AScopedRunOnTheSnapshot_RunsItsCountGuardOverTheResolvedIds_NotTheNames()
+    {
+        await using var store = await StoreAsync();
+        await SeedMixedAsync(store);
+
+        using (var control = new NpgsqlCommandCounter(store.DatabaseName, "hourly_edges_guard_control"))
+        {
+            await using var probe = new NpgsqlCommand("SELECT 1 AS hourly_edges_guard_control", store.Connection);
+            await probe.ExecuteScalarAsync(store.Ct);
+            Assert.True(control.Count == 1,
+                $"The Npgsql activity listener counted {control.Count} control commands on '{store.DatabaseName}' instead of 1, so it cannot see the database name or the command text.");
+        }
+
+        using var byIds = new NpgsqlCommandCounter(store.DatabaseName, "$3::int[] IS NULL OR");
+        using var byNames = new NpgsqlCommandCounter(store.DatabaseName, "$3::text[] IS NULL OR");
+        var outcome = await RunAsync(store, PanelByDatabase, ServerA);
+        Assert.True(outcome.Error is null, $"compose run failed: {outcome.Error}");
+        AssertHybridTaken(outcome.Payload!);
+        Assert.True(byIds.Count == 1, $"A scoped run on the snapshot ran {byIds.Count} count guards over the resolved ids; it runs one.");
+        Assert.True(byNames.Count == 0, $"A scoped run on the snapshot ran {byNames.Count} count guards over the names; it runs none.");
+    }
+
 
     /* ---- helpers ---- */
 
     private static string hybridRows(JsonObject payload) => payload["rows"]!.ToJsonString();
 
-    private static void AssertHybridTaken(JsonObject payload) =>
-        Assert.Contains(Hybrid, (string)payload["sql"]!, StringComparison.Ordinal);
+    private static void AssertHybridTaken(JsonObject payload, string hybrid = Hybrid) =>
+        Assert.Contains(hybrid, (string)payload["sql"]!, StringComparison.Ordinal);
 
     private static double ValueOf(JsonArray rows, string database)
     {
@@ -515,7 +729,7 @@ public sealed class ComposeHourlyRawEdgesGuardLiveTests
     /// <summary>Runs the panel at the store's anchor. By default the window is the explicit pair; with
     /// <paramref name="relativeWindow"/> the body carries <c>hours = 24</c> instead, and the runner computes the same window
     /// itself (end = the anchor, start = 24 h before it). A scope puts the server name in the body's <c>server</c> field.</summary>
-    private static async Task<ComposeRunOutcome> RunAsync(Store store, string panelJson, string? scope = null, bool relativeWindow = false)
+    private static async Task<ComposeRunOutcome> RunAsync(Store store, string panelJson, string? scope = null, bool relativeWindow = false, NpgsqlDataSource? source = null)
     {
         var body = new JsonObject { ["panel"] = JsonNode.Parse(panelJson) };
         if (relativeWindow)
@@ -538,14 +752,14 @@ public sealed class ComposeHourlyRawEdgesGuardLiveTests
            counted_since below them (the V164 rung sets it to the next wall-clock hour, after this fixed past anchor). A row a fact
            planted AFTER its refresh is then in the ledger and not in the rollup, as the writer would leave it, so the guard fails. */
         await store.SeedLedgerAsync();
-        return await DarlingWebEndpoints.RunComposedPanelAsync(store.DataSource, body, store.Ct, nowUtc: store.Anchor);
+        return await DarlingWebEndpoints.RunComposedPanelAsync(source ?? store.DataSource, body, store.Ct, nowUtc: store.Anchor);
     }
 
-    /// <summary>One non-restart row per hour in [h1, h2), on the anchor group, so the successor has a bucket at h1 and a
-    /// measured ceiling at h2.</summary>
+    /// <summary>One non-restart row per hour in [h1, through), on the anchor group, so the successor has a bucket at h1 and a
+    /// measured ceiling at the store's through hour: h2 for a window ending at the anchor, the anchor's hour for a window that ended earlier.</summary>
     private static async Task SeedAnchorAsync(Store store)
     {
-        for (var h = store.Layout.H1; h < store.Layout.H2; h = h.AddHours(1))
+        for (var h = store.Layout.H1; h < store.Through; h = h.AddHours(1))
         {
             await QsAsync(store, ServerA, "AnchorDb", "HA", "0xA", h.AddMinutes(30), 1000, 300);
         }
@@ -588,14 +802,17 @@ VALUES ($1, $2, $3, $4, $5, 'dbo', $6, $7, $8, $8, 1, 300)", store.Connection);
         await insert.ExecuteNonQueryAsync(store.Ct);
     }
 
-    private static async Task<Store> StoreAsync(DateTime? anchor = null)
+    /// <summary>A store anchored at <paramref name="anchor"/>, the instant the runner takes as now. The window is 24 hours and ends
+    /// <paramref name="windowEndsBefore"/> before the anchor (at the anchor by default), and the hours are laid out from the window's end.</summary>
+    private static async Task<Store> StoreAsync(DateTime? anchor = null, TimeSpan? windowEndsBefore = null)
     {
         var baseCs = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
         Assert.SkipWhen(string.IsNullOrEmpty(baseCs), "Set DARLING_TEST_PG to a Postgres connection string (with TimescaleDB installed) to run the #4605 hourly-raw-edges live test.");
         var ct = TestContext.Current.CancellationToken;
 
         var at = anchor ?? Anchor;
-        var layout = Layout.For(at);
+        var windowEnd = at - (windowEndsBefore ?? TimeSpan.Zero);
+        var layout = Layout.For(windowEnd);
 
         var scratch = await ScratchPostgres.CreateAsync(baseCs!, ct, emptyStore: true);
         NpgsqlConnection? connection = null;
@@ -614,7 +831,7 @@ VALUES ($1, $2, $3, $4, $5, 'dbo', $6, $7, $8, $8, 1, 300)", store.Connection);
 
             /* a FRESH data source per fact: the rollup and coverage probe is cached per data source */
             dataSource = NpgsqlDataSource.Create(scratch.ConnectionString);
-            return new Store(scratch, connection, dataSource, at, layout, ct);
+            return new Store(scratch, connection, dataSource, at, windowEnd, layout, ct);
         }
         catch
         {
@@ -639,21 +856,28 @@ VALUES ($1, $2, $3, $4, $5, 'dbo', $6, $7, $8, $8, 1, 300)", store.Connection);
     {
         private readonly ScratchPostgres _scratch;
 
-        public Store(ScratchPostgres scratch, NpgsqlConnection connection, NpgsqlDataSource dataSource, DateTime anchor, Layout layout, CancellationToken ct)
+        public Store(ScratchPostgres scratch, NpgsqlConnection connection, NpgsqlDataSource dataSource, DateTime anchor, DateTime windowEnd, Layout layout, CancellationToken ct)
         {
             _scratch = scratch;
             Connection = connection;
             DataSource = dataSource;
             Layout = layout;
             Ct = ct;
-            /* the window: 24 h ending at the anchor, so the test and the runner bind the same instants */
+            /* the window: 24 h ending at windowEnd (the anchor unless the fact moved it earlier), so the test and the runner bind the same instants */
             Anchor = anchor;
-            WindowEnd = anchor;
-            WindowStart = anchor.AddHours(-24);
+            WindowEnd = windowEnd;
+            WindowStart = windowEnd.AddHours(-24);
+            Through = FloorHour(anchor);
         }
+
+        /// <summary>The anchor's hour: the aggregate is refreshed up to it, so the rollup's ceiling is this hour. It equals h2 for a window that
+        /// ends at the anchor, and is hours past h2 for a window that ended earlier.</summary>
+        public DateTime Through { get; }
 
         public NpgsqlConnection Connection { get; }
         public NpgsqlDataSource DataSource { get; }
+        public string ConnectionString => _scratch.ConnectionString;
+        public string DatabaseName => _scratch.DatabaseName;
         public DateTime Anchor { get; }
         public Layout Layout { get; }
         public CancellationToken Ct { get; }
@@ -665,13 +889,13 @@ VALUES ($1, $2, $3, $4, $5, 'dbo', $6, $7, $8, $8, 1, 300)", store.Connection);
         {
             await using var refresh = new NpgsqlCommand($"CALL refresh_continuous_aggregate('collect.{view}'::regclass, $1::timestamp, $2::timestamp)", Connection);
             refresh.Parameters.AddWithValue(DateTime.SpecifyKind(Layout.H1.AddHours(-2), DateTimeKind.Unspecified));
-            refresh.Parameters.AddWithValue(DateTime.SpecifyKind(Layout.H2, DateTimeKind.Unspecified));
+            refresh.Parameters.AddWithValue(DateTime.SpecifyKind(Through, DateTimeKind.Unspecified));
             await refresh.ExecuteNonQueryAsync(Ct);
         }
 
         /// <summary>Makes the hour ledger what the collector's writer would have made it for the hours the facts plant into
         /// (<see cref="QueryStatsLedgerSeed.SeedAsync"/>). The scratch database is dropped whole, so the ledger needs no cleanup.</summary>
-        public Task SeedLedgerAsync() => QueryStatsLedgerSeed.SeedAsync(Connection, Layout.H1.AddDays(-2), Layout.H2.AddDays(2), Ct);
+        public Task SeedLedgerAsync() => QueryStatsLedgerSeed.SeedAsync(Connection, Layout.H1.AddDays(-2), Through.AddDays(2), Ct);
 
         public async ValueTask DisposeAsync()
         {

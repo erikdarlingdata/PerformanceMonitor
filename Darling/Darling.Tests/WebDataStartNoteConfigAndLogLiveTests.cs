@@ -113,6 +113,12 @@ public sealed class ConfigAndLogNoteStore : IAsyncLifetime
             var (flatId, flatName) = await AddServerAsync(connection, ServerName(read, "flat"), End.AddDays(-2));
             await SnapshotAsync(connection, read, flatId, flatName, End.AddDays(-2).AddMinutes(1), changed: false);
             await SnapshotAsync(connection, read, flatId, flatName, End.AddDays(-1), changed: false);
+            /* #10250: a collector with no run logged at all answers unavailable, so this short history has the runs that stored its two
+               snapshots, the last at End so the server is collecting now (#7167). A run that stores rows, because a successful run that
+               stores none is an empty trace flag snapshot. */
+            var collector = read switch { ServerConfigRead => "server_config", DatabaseConfigRead => "database_config", _ => "trace_flags" };
+            await RunsAsync(connection, flatId, flatName, collector, End.AddDays(-2).AddMinutes(1), End.AddDays(-2).AddMinutes(1), "1 day", rows: 1);
+            await RunsAsync(connection, flatId, flatName, collector, End, End, "1 day", rows: 1);
         }
 
         /* The same answer over a server monitored for months: its snapshots sit inside a covered week. */
@@ -122,6 +128,8 @@ public sealed class ConfigAndLogNoteStore : IAsyncLifetime
         /* #7167: a server monitored for months is collecting now. Without a SUCCESS run in the last 30 minutes the empty read is offline
            (unavailable), which is not the covered, quiet answer this server stands for. One daily run back to registration, the last at End. */
         await RunsAsync(connection, oldFlatId, oldFlatName, "wait_stats", End.AddDays(-120), End, "1 day");
+        /* #10250: and the server_config runs that stored the two snapshots, so the collector has run (never-ran answers unavailable). */
+        await RunsAsync(connection, oldFlatId, oldFlatName, "server_config", End.AddDays(-10), End.AddDays(-3), "7 day", rows: 1);
 
         var (pgFlatId, pgFlatName) = await AddServerAsync(connection, ServerName(PgConfigRead, "flat"), End.AddDays(-2));
         await PgSettingAsync(connection, pgFlatId, pgFlatName, End.AddDays(-2).AddMinutes(1), "work_mem", "4096");
@@ -159,9 +167,10 @@ public sealed class ConfigAndLogNoteStore : IAsyncLifetime
         await RunsAsync(connection, logCappedId, logCappedName, "wait_stats", End.AddHours(-CappedRunHours), End, "1 hour");
 
         /* The window-start edge: a window of 24 hours ending at End less 24 hours starts at T0 (End less 48 hours). Each
-           server holds 24 hourly runs from its first instant, and a second collector's run at that same first instant,
-           so 25 runs fall in the window and a page of 24 is cut. The first instant is T0 itself for one server, and a
-           second after it for the other. */
+           server holds 24 hourly runs from its first instant, and a second collector's run at that same first instant.
+           The first instant is T0 itself for one server, whose two runs there are outside the window (start, end], so 23
+           runs fall in it and a page of 24 is whole. It is a second after T0 for the other, so 25 runs fall in the window
+           and a page of 24 is cut. */
         var t0 = End.AddHours(-48);
         foreach (var (scenario, shift) in new[] { ("edge-equal", TimeSpan.Zero), ("edge-later", TimeSpan.FromSeconds(1)) })
         {
@@ -225,14 +234,14 @@ public sealed class ConfigAndLogNoteStore : IAsyncLifetime
             CollectionIdGenerator.Next(), DarlingMcpTestData.Naive(at), serverId, serverName, setting, value);
 
     private async Task RunsAsync(
-        NpgsqlConnection connection, int serverId, string serverName, string collector, DateTime first, DateTime last, string step)
+        NpgsqlConnection connection, int serverId, string serverName, string collector, DateTime first, DateTime last, string step, int rows = 0)
     {
         await DarlingMcpTestData.ExecAsync(
             connection, CancellationToken.None,
             "INSERT INTO collect.collection_log (log_id, server_id, server_name, collector_name, collection_time, duration_ms, status, rows_collected) "
-            + "SELECT $5 + row_number() OVER (ORDER BY t), $1, $2, $6, t, 10 + (row_number() OVER (ORDER BY t) % 50), 'SUCCESS', 0 "
+            + "SELECT $5 + row_number() OVER (ORDER BY t), $1, $2, $6, t, 10 + (row_number() OVER (ORDER BY t) % 50), 'SUCCESS', $7 "
             + $"FROM generate_series($3::timestamp, $4::timestamp, interval '{step}') AS t",
-            serverId, serverName, DarlingMcpTestData.Naive(first), DarlingMcpTestData.Naive(last), _nextLogId, collector);
+            serverId, serverName, DarlingMcpTestData.Naive(first), DarlingMcpTestData.Naive(last), _nextLogId, collector, rows);
         _nextLogId += 100_000;
     }
 }
@@ -478,11 +487,13 @@ public sealed class WebDataStartNoteConfigAndLogLiveTests : IClassFixture<Config
         AssertNoNote(whole);
     }
 
-    /// <summary>A page that fills its cap shows the note only when its oldest run is later than the window's start, with no
-    /// slack: a page whose oldest run is the window's start shows the whole range and says nothing, and one whose oldest run
-    /// is a second after it was cut there. The window is anchored (as_of) so its start is exact.</summary>
+    /// <summary>A page that fills its cap shows the note when its oldest run is later than the window's start, with no slack.
+    /// The window is (start, end], so the runs stamped on its start are outside it: the server whose first runs sit there
+    /// has 23 runs in the window, its page is not cut and says nothing. The server whose first runs sit a second after the
+    /// start has 25, its page of 24 is cut, and the note names that second. The window is anchored (as_of) so its start is
+    /// exact.</summary>
     [Fact]
-    public async Task ACappedPage_WhoseOldestRunIsTheWindowsStart_GetsNoNote_AndOneASecondLaterGetsIt_AgainstDevPostgres()
+    public async Task RunsOnTheWindowsStart_AreOutsideIt_SoThePageIsNotCutAndGetsNoNote_AndASecondLaterItIsCutAndGetsIt_AgainstDevPostgres()
     {
         RequireStore();
         const int Hours = 24;
@@ -492,8 +503,8 @@ public sealed class WebDataStartNoteConfigAndLogLiveTests : IClassFixture<Config
 
         var equal = await AskAsync(ConfigAndLogNoteStore.CollectionLogRead, "edge-equal", Hours, Limit, anchor);
         AssertRows(ConfigAndLogNoteStore.CollectionLogRead, equal);
-        Assert.True(equal["truncated"]?.GetValue<bool>(), "the page was cut at its limit");
-        Assert.Equal(windowStart.Ticks, ParseUtc(equal["oldest_returned_collection_time"]).Ticks);
+        Assert.False(equal["truncated"]?.GetValue<bool>(), "the runs on the window's start are outside it, so the page holds every run in the window");
+        Assert.Equal(windowStart.AddHours(1).Ticks, ParseUtc(equal["oldest_returned_collection_time"]).Ticks);
         AssertNoNote(equal);
 
         var later = await AskAsync(ConfigAndLogNoteStore.CollectionLogRead, "edge-later", Hours, Limit, anchor);

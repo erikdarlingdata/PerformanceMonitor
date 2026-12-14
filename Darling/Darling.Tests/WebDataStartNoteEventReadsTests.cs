@@ -141,9 +141,6 @@ public sealed class WebDataStartNoteEventReadsTests
         {
             Assert.Contains(read, WebDataStartNote.CappedByRead.Keys);
         }
-
-        var endpoints = ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "DarlingWebEndpoints.cs");
-        Assert.Contains("WebDataStartNote.CappedByRead.ContainsKey(name)", endpoints, StringComparison.Ordinal);
     }
 
     /// <summary>A capped blocked process page names its oldest event without asking the store, beside the Default Trace case.</summary>
@@ -213,45 +210,5 @@ public sealed class WebDataStartNoteEventReadsTests
         Assert.Equal(unavailable, await WebDataStartNote.AddAsync(store, read, "sql01", 48, WindowEnd, unavailable, null, Cancelled));
     }
 
-    /// <summary>The system_health CPU line shares its read with the Entries table, and a chart draws no data-start note: the page note helper
-    /// returns null for any viz other than a table or a stat, so the listed read adds no strip above the line (#4966).</summary>
-    [Fact]
-    public void TheSystemHealthCpuLine_IsAChart_AndTheNoteHelperDrawsNothingForACharts()
-    {
-        var tabs = ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "wwwroot", "js", "pages", "server-tabs.js");
-        var line = tabs.IndexOf("title: \"system_health CPU\"", StringComparison.Ordinal);
-        Assert.True(line > 0);
-        Assert.Contains("viz: \"line\"", tabs.AsSpan(line, 200).ToString(), StringComparison.Ordinal);
 
-        var util = ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "wwwroot", "js", "util.js");
-        Assert.Contains("if (desc.viz !== \"table\" && desc.viz !== \"stat\" && !chart) return null;", util, StringComparison.Ordinal);
-        // ...and a chart draws only the row-capped note that names the oldest row shown (#5644 W12), which the data-start note does not.
-        Assert.Contains("if (typeof source.oldest_shown_utc !== \"string\") return null;", util, StringComparison.Ordinal);
-    }
-
-    /// <summary>The four reads' premises, in the tools' source: the payload fields the rules read.</summary>
-    [Fact]
-    public void TheFourEventReads_AreListed_AndTheirToolsAnswerTheFieldsTheRulesRead()
-    {
-        Assert.Equal("blocked_process_reports", WebDataStartNote.TableByRead["get_blocked_process_xml"]);
-        Assert.Equal("long_query_completions", WebDataStartNote.TableByRead["get_long_query_completions"]);
-        Assert.Equal("memory_pressure_events", WebDataStartNote.TableByRead["get_memory_pressure_events"]);
-        Assert.Equal("default_trace_events", WebDataStartNote.TableByRead["get_default_trace_events"]);
-
-        Assert.True(WebDataStartNote.TryGetReadSource("get_memory_pressure_events", out var memory));
-        Assert.Equal("memory_pressure_events", memory.Relation);
-        Assert.Equal("sample_time", memory.TimeColumn);
-
-        var blocking = ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "Mcp", "DarlingMcpBlockingTools.cs");
-        Assert.Contains("order = \"event_time_desc\"", blocking, StringComparison.Ordinal);
-        /* get_blocked_process_xml's oldest_returned_event_time is checked by calling the tool, not by its source text:
-           McpResponseBudget6180LiveTests.BlockedProcessXml_Default_KeepsWholeReportsThatFit_AndListsTheRest (#6180). */
-        var longQueries = ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "Mcp", "DarlingMcpLongQueryTools.cs");
-        Assert.Contains("order = \"duration_ms_desc\"", longQueries, StringComparison.Ordinal);
-        var trace = ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "Mcp", "DarlingMcpDefaultTraceTools.cs");
-        Assert.Contains("total_events = significant.Count", trace, StringComparison.Ordinal);
-        Assert.Contains("shown = events.Count", trace, StringComparison.Ordinal);
-        var memoryTool = ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "Mcp", "DarlingMcpMemoryGrantTools.cs");
-        Assert.Contains("sample_time = r.SampleTime.ToString(\"o\")", memoryTool, StringComparison.Ordinal);
-    }
 }

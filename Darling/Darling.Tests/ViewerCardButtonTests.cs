@@ -15,6 +15,7 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
+using PerformanceMonitor.Analysis;
 using PerformanceMonitor.Darling.Storage;
 using PerformanceMonitor.Darling.Viewer;
 using PerformanceMonitor.Ui;
@@ -55,7 +56,7 @@ public sealed class ViewerCardButtonTests
         {
             var found = new List<string>();
             var template = CardTemplate();
-            var card = RecommendationsViewModel.FromFindings(new List<ViewerFindingRow> { ViewerPanelCardsTests.Row(1.8, "Plan cache bloat", "inc-A") }, "SQL2022").Sections[0].Cards[0];
+            var card = RecommendationsViewModel.FromFindings(new List<ViewerFindingRow> { FindingRow(1.8, "Plan cache bloat", "inc-A") }, "SQL2022").Sections[0].Cards[0];
             var presenter = new ContentPresenter { Content = card, ContentTemplate = template, Margin = new Thickness(10) };
             foreach (var (width, height) in Sizes)
             {
@@ -245,5 +246,35 @@ public sealed class ViewerCardButtonTests
                 app.Resources.MergedDictionaries.Remove(dictionary);
             }
         }
+    }
+
+    /// <summary>A finding row the way the read returns one, with the title the finding is named by.</summary>
+    private static ViewerFindingRow FindingRow(double severity, string title, string incidentId)
+    {
+        var finding = new AnalysisFinding
+        {
+            FindingId = 1,
+            AnalysisTime = new DateTime(2026, 7, 1, 12, 0, 0, DateTimeKind.Utc),
+            ServerId = 1,
+            ServerName = "SQL2022",
+            Severity = severity,
+            Confidence = 0.9,
+            Category = "memory",
+            StoryPath = "a -> b",
+            StoryPathHash = "hash-" + title,
+            StoryText = "",
+            RootFactKey = "FACT",
+            IncidentId = incidentId,
+            FactCount = 1,
+        };
+        return new ViewerFindingRow
+        {
+            SeverityBand = ViewerDataService.SeverityBand(severity),
+            RawSeverity = severity,
+            Title = title,
+            Category = "memory",
+            DatabaseName = "",
+            Finding = finding,
+        };
     }
 }

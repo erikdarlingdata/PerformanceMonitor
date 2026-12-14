@@ -66,6 +66,7 @@ public sealed class DarlingMcpHealthParserTools
     /// </summary>
     private const string SystemHealthCollectorName = "system_health_events";
 
+    [DarlingToolAccess(ToolAccess.Read)]
     [McpServerTool(Name = "get_health_parser_system_health"), Description("Gets parsed system_health health indicators (the sp_server_diagnostics component results) over an event_time window ending at as_of, newest first. Ungated: every parsed event is returned. An empty answer with status empty is a real result: nothing of this kind was recorded in this window. status unavailable with source_observed false is no evidence either way. <<GUIDE>> Gets parsed system_health extended event data: overall health indicators (spinlock backoffs, sick spinlocks, latch warnings, dump requests, non-yielding tasks, SQL vs system CPU, bad pages) captured by sp_server_diagnostics. On SQL Server on Linux, system_cpu_utilization is null and system_cpu_note says why, because the host figure is not reported there. " + McpHelpers.UtcStampsDescription + McpToolGuideTopics.SystemHealthEmptyWindows)]
     public static async Task<string> GetSystemHealth(
         NpgsqlDataSource postgres,
@@ -283,6 +284,7 @@ public sealed class DarlingMcpHealthParserTools
             .ToList();
     }
 
+    [DarlingToolAccess(ToolAccess.Read)]
     [McpServerTool(Name = "get_health_parser_severe_errors"), Description("Gets severe errors from system_health over an event_time window ending at as_of, newest first. Gated: severity 19 or higher only, benign connection-reset error numbers excluded, so a lower-severity error is never listed. An empty answer with status empty is a real result: nothing in this window passed the gate, and events_in_window counts what was captured and filtered out. status unavailable with source_observed false is no evidence either way. <<GUIDE>> Gets severe errors from system_health (severity >= 19, benign connection-reset numbers excluded): error number, severity, state, database, and message. These are critical SQL Server events (stack dumps, fatal errors). " + McpHelpers.UtcStampsDescription + McpToolGuideTopics.SystemHealthEmptyWindows)]
     public static Task<string> GetSevereErrors(
         NpgsqlDataSource postgres,
@@ -382,6 +384,7 @@ public sealed class DarlingMcpHealthParserTools
         catch (Exception ex) when (ex is not OperationCanceledException) { return McpHelpers.FormatError("get_health_parser_severe_errors", ex); }
     }
 
+    [DarlingToolAccess(ToolAccess.Read)]
     [McpServerTool(Name = "get_health_parser_io_issues"), Description("Gets I/O issues from system_health (IO_SUBSYSTEM component results) over an event_time window ending at as_of, newest first. Gated: WARNING-state results only. An empty answer with status empty is a real result: nothing in this window passed the gate, and events_in_window counts what was captured and filtered out. status unavailable with source_observed false is no evidence either way. <<GUIDE>> Gets I/O-related issues from system_health (IO_SUBSYSTEM component): 15-second I/O warnings, long I/O request counts, and the longest pending request duration with its file path. " + McpHelpers.UtcStampsDescription + McpToolGuideTopics.SystemHealthEmptyWindows)]
     public static async Task<string> GetIOIssues(
         NpgsqlDataSource postgres,
@@ -432,6 +435,7 @@ public sealed class DarlingMcpHealthParserTools
         catch (Exception ex) when (ex is not OperationCanceledException) { return McpHelpers.FormatError("get_health_parser_io_issues", ex); }
     }
 
+    [DarlingToolAccess(ToolAccess.Read)]
     [McpServerTool(Name = "get_health_parser_scheduler_issues"), Description("Gets scheduler-monitor utilization samples from system_health over an event_time window ending at as_of, newest first. Gated: only samples where SQL Server's own CPU is pinned, other processes are using half the box or more, or memory utilization has dropped to half or below. An empty answer with status empty is a real result: nothing in this window passed the gate, and events_in_window counts what was captured and filtered out. status unavailable with source_observed false is no evidence either way. <<GUIDE>> Gets scheduler-monitor utilization samples from system_health: SQL Server CPU percent, other-process CPU percent, idle CPU percent, memory utilization percent, page faults, and working-set change in MB. Significant when SQL CPU is pinned (>= 90), other-process CPU is high (>= 50), or memory utilization is low (<= 50). " + McpHelpers.UtcStampsDescription + McpToolGuideTopics.SystemHealthEmptyWindows)]
     public static async Task<string> GetSchedulerIssues(
         NpgsqlDataSource postgres,
@@ -482,15 +486,26 @@ public sealed class DarlingMcpHealthParserTools
         catch (Exception ex) when (ex is not OperationCanceledException) { return McpHelpers.FormatError("get_health_parser_scheduler_issues", ex); }
     }
 
-    [McpServerTool(Name = "get_health_parser_memory_conditions"), Description("Gets memory-condition snapshots from system_health over an event_time window ending at as_of, newest first. Gated: only snapshots whose last notification is RESOURCE_MEMPHYSICAL_LOW. An empty answer with status empty is a real result: nothing in this window passed the gate, and events_in_window counts what was captured and filtered out. status unavailable with source_observed false is no evidence either way. <<GUIDE>> Gets memory condition snapshots from system_health (RESOURCE_MEMPHYSICAL_LOW): low-memory notifications, out-of-memory exceptions, and the memory-manager report (available physical/virtual/paging memory, working set, VM reserved/committed, pages, and the physical/virtual memory-low flags). " + McpHelpers.UtcStampsDescription + McpToolGuideTopics.SystemHealthEmptyWindows)]
-    public static async Task<string> GetMemoryConditions(
+    [DarlingToolAccess(ToolAccess.Read)]
+    [McpServerTool(Name = "get_health_parser_memory_conditions"), Description("Gets memory-condition snapshots from system_health over an event_time window ending at as_of, newest first. Gated: only snapshots whose last notification is RESOURCE_MEMPHYSICAL_LOW. An empty answer with status empty is a real result: nothing in this window passed the gate, and events_in_window counts what was captured and filtered out. status unavailable with source_observed false is no evidence either way. <<GUIDE>> Gets memory condition snapshots from system_health (RESOURCE_MEMPHYSICAL_LOW): low-memory notifications, out-of-memory exceptions, and the memory-manager report (available physical/virtual/paging memory, working set, VM reserved/committed, pages, and the physical/virtual memory-low flags). The reply is held to the 32,768-byte response budget: when the events do not fit, the newest whole events are kept and budget_truncated is true with a budget_note saying how many of how many fit, the limit that fits, and the as_of that reads the events before the oldest one shown; event_count still counts every event in the window and shown is the number of events in the reply. " + McpHelpers.UtcStampsDescription + McpToolGuideTopics.SystemHealthEmptyWindows)]
+    public static Task<string> GetMemoryConditions(
         NpgsqlDataSource postgres,
         [Description("Server name or display name.")] string? server_name = null,
         [Description("Hours of history to retrieve. Default 24.")] int hours_back = 24,
         [Description("Maximum number of entries. Default 50.")] int limit = 50,
         [Description(McpHelpers.AsOfDescription)] string? as_of = null,
         ILogger? logger = null,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default) =>
+        GetMemoryConditions(postgres, server_name, hours_back, limit, as_of, McpResponseBudget.DefaultBytes, logger, cancellationToken);
+
+    /// <summary>
+    /// #11243: get_health_parser_memory_conditions under an explicit <paramref name="responseByteBudget"/>. The MCP tool passes
+    /// <see cref="McpResponseBudget.DefaultBytes"/> and keeps the newest whole events that fit it, still newest first. A null budget keeps every
+    /// event, as the web viewer's <c>/api/read</c> mirror reads it.
+    /// </summary>
+    internal static async Task<string> GetMemoryConditions(
+        NpgsqlDataSource postgres, string? server_name, int hours_back, int limit, string? as_of,
+        int? responseByteBudget, ILogger? logger, CancellationToken cancellationToken)
     {
         try
         {
@@ -505,7 +520,7 @@ public sealed class DarlingMcpHealthParserTools
 
             var notice = await NoticeAsync(postgres, c, hours_back, EarliestOf(c.Rows.Select(r => r.EventTime)), emptyAnswer: false, logger, cancellationToken);
 
-            return Finish(notice, JsonSerializer.Serialize(new
+            var json = JsonSerializer.Serialize(new
             {
                 server = c.DisplayName,
                 hours_back,
@@ -551,11 +566,26 @@ public sealed class DarlingMcpHealthParserTools
                     last_oom_factor = r.LastOomFactor,
                     last_os_error = r.LastOsError
                 })
-            }, McpHelpers.JsonOptions));
+            }, McpHelpers.JsonOptions);
+            var reply = Finish(notice, json);
+
+            /* #11243: a week of low-memory snapshots, each a full memory-manager report, ran past the 32,768-byte response budget with no word of
+               it. The MCP tool keeps the newest whole events that fit, still newest first, and says so (budget_truncated, budget_note with how
+               many of how many fit, and the as_of that reaches the events left off). event_count stays the count of every event in the window and
+               shown becomes the number of events the reply holds. c.Rows[kept - 1] is the oldest event kept, since the events are newest first.
+               The web mirror passes no budget and keeps every event it was asked for. Lite's twin does the same. */
+            return responseByteBudget is int byteBudget
+                ? McpResponseBudget.CapArrayInReply(
+                    reply, "events", "newest first", "events",
+                    kept => McpEventListBudget.CutRemedy(kept, "oldest", c.Rows[kept - 1].EventTime),
+                    "budget_truncated", "budget_note", byteBudget,
+                    onKept: (payload, kept) => payload["shown"] = kept)
+                : reply;
         }
         catch (Exception ex) when (ex is not OperationCanceledException) { return McpHelpers.FormatError("get_health_parser_memory_conditions", ex); }
     }
 
+    [DarlingToolAccess(ToolAccess.Read)]
     [McpServerTool(Name = "get_health_parser_cpu_tasks"), Description("Gets CPU task results from system_health (QUERY_PROCESSING component) over an event_time window ending at as_of, newest first. Gated: WARNING-state results with at least 10 pending tasks only. An empty answer with status empty is a real result: nothing in this window passed the gate, and events_in_window counts what was captured and filtered out. status unavailable with source_observed false is no evidence either way. <<GUIDE>> Gets CPU task events from system_health (QUERY_PROCESSING component): worker thread counts (max/created/idle), tasks completed within the interval, pending tasks and oldest pending task wait time, plus deadlock/blocking flags. " + McpHelpers.UtcStampsDescription + McpToolGuideTopics.SystemHealthEmptyWindows)]
     public static async Task<string> GetCPUTasks(
         NpgsqlDataSource postgres,
@@ -609,6 +639,7 @@ public sealed class DarlingMcpHealthParserTools
         catch (Exception ex) when (ex is not OperationCanceledException) { return McpHelpers.FormatError("get_health_parser_cpu_tasks", ex); }
     }
 
+    [DarlingToolAccess(ToolAccess.Read)]
     [McpServerTool(Name = "get_health_parser_memory_broker"), Description("Gets memory broker notifications from system_health over an event_time window ending at as_of, newest first. Gated: SHRINK notifications only. An empty answer with status empty is a real result: nothing in this window passed the gate, and events_in_window counts what was captured and filtered out. status unavailable with source_observed false is no evidence either way. <<GUIDE>> Gets memory broker events from system_health: broker ratio changes and target adjustments (currently predicated / allocated / previously allocated), the broker name, and the notification (SHRINK; the gate returns no other). The broker carries STABLE, GROW or SHRINK, and a shrink is not always an incident, since a broker lowers its target under ordinary workload shifts too. notification_counts splits events_in_window by notification value (for example GROW 12, SHRINK 0, STABLE 40), so a window with no SHRINK still shows what the broker did. " + McpHelpers.UtcStampsDescription + McpToolGuideTopics.SystemHealthEmptyWindows)]
     public static async Task<string> GetMemoryBroker(
         NpgsqlDataSource postgres,
@@ -621,21 +652,32 @@ public sealed class DarlingMcpHealthParserTools
     {
         try
         {
-            /* #7466: every broker event of the window is kept so the reply can count them by notification value before the
-               gate drops the STABLE and GROW ones. */
-            var all = new List<MemoryBrokerRecord>();
-            var c = await CollectAsync(postgres, server_name, hours_back, limit, as_of,
-                SystemHealthParser.MemoryBrokerEvent,
-                xml => One(SystemHealthParser.ParseMemoryBroker(xml)),
-                r => { all.Add(r); return SystemHealthSignificance.IsSignificant(r); }, cancellationToken);
-            if (c.EarlyReturn != null) return c.EarlyReturn;
-            var notificationCounts = SystemHealthSignificance.CountBrokerNotifications(all);
-            c = c with { NotificationCounts = notificationCounts };
+            /* #11244: the store counts every event in the plain broker shape by notification value, and hands back the XML only of the events a
+               full parse has to read (any other shape) and of the newest `limit` plain SHRINK events, the rows the reply shows. Before, the XML of
+               every broker event of the window came out of the store and every SHRINK among them was parsed, to show `limit` rows. The counts, the
+               rows and events_in_window are those of shredding every event (SystemHealthSignificance.FoldBrokerWindow). */
+            var (resolved, error) = await DarlingServerResolver.ResolveOrErrorAsync(postgres, server_name, cancellationToken);
+            if (error != null) return error;
+            var validation = DarlingReadWindow.Validate(hours_back, as_of, out var windowEnd) ?? McpHelpers.ValidateTop(limit);
+            if (validation != null) return validation;
+
+            var collected = System.Diagnostics.Stopwatch.StartNew();
+            var (counted, xmls) = await DarlingSystemHealthReader.ReadBrokerEventsForCountingAsync(
+                postgres, resolved.ServerId, windowEnd.AddHours(-hours_back), windowEnd, limit, cancellationToken);
+            var shredded = 0;
+            var answer = SystemHealthSignificance.FoldBrokerWindow(counted, xmls, limit, x => { shredded++; return SystemHealthParser.ParseMemoryBroker(x); });
+            var lastCapturedAt = await DarlingSystemHealthReader.GetLastCaptureAsync(postgres, resolved.ServerId, cancellationToken);
+            var c = new Collected<MemoryBrokerRecord>(null, resolved.ServerId, resolved.ServerName, resolved.DisplayName, answer.Shown, answer.RawEventCount,
+                lastCapturedAt, windowEnd, NotificationCounts: answer.NotificationCounts, AsOfNamed: !string.IsNullOrWhiteSpace(as_of));
+            logger?.LogInformation("get_health_parser_memory_broker server={Server} hours_back={HoursBack} read_and_shred_ms={Ms} rows_read={RowsRead} xml_returned={XmlReturned} shredded={Shredded} rows_returned={RowsReturned}",
+                c.ServerName, hours_back, collected.ElapsedMilliseconds, c.RawEventCount, xmls.Count, shredded, c.Rows.Count);
+            var notificationCounts = answer.NotificationCounts;
             if (c.Rows.Count == 0)
                 return await EmptyAsync(postgres, c, hours_back, SystemHealthParser.MemoryBrokerEvent,
                     "none carried a SHRINK notification (STABLE and GROW broker adjustments are routine; notification_counts shows what the window held)", logger, cancellationToken);
 
-            var notice = await NoticeAsync(postgres, c, hours_back, EarliestOf(c.Rows.Select(r => r.EventTime)), emptyAnswer: false, logger, cancellationToken);
+            /* The earliest SHRINK row of the window, not of the rows shown: the store returns the oldest plain SHRINK event for it. */
+            var notice = await NoticeAsync(postgres, c, hours_back, answer.EarliestSignificant, emptyAnswer: false, logger, cancellationToken);
 
             return Finish(notice, JsonSerializer.Serialize(new
             {
@@ -646,7 +688,7 @@ public sealed class DarlingMcpHealthParserTools
                 truncation_note = notice.TruncationNote,
                 source_observed = true,
                 last_captured_at = Stamp(c.LastCapturedAt),
-                event_count = c.Rows.Count,
+                event_count = answer.SignificantCount,
                 events_in_window = c.RawEventCount,
                 notification_counts = notificationCounts,
                 shown = Math.Min(c.Rows.Count, limit),
@@ -671,6 +713,7 @@ public sealed class DarlingMcpHealthParserTools
         catch (Exception ex) when (ex is not OperationCanceledException) { return McpHelpers.FormatError("get_health_parser_memory_broker", ex); }
     }
 
+    [DarlingToolAccess(ToolAccess.Read)]
     [McpServerTool(Name = "get_health_parser_memory_node_oom"), Description("Gets memory-node out-of-memory events from system_health over an event_time window ending at as_of, newest first. Ungated: every recorded OOM is returned. An empty answer with status empty is a real result: nothing of this kind was recorded in this window. status unavailable with source_observed false is no evidence either way. <<GUIDE>> Gets memory node OOM events from system_health: out-of-memory conditions on specific NUMA nodes, with the node's physical/virtual/page-file memory, target/reserved/committed KB, the failure type, and the memory-low flags. Never gated: every recorded OOM is returned. " + McpHelpers.UtcStampsDescription + McpToolGuideTopics.SystemHealthEmptyWindows)]
     public static async Task<string> GetMemoryNodeOOM(
         NpgsqlDataSource postgres,
@@ -743,6 +786,7 @@ public sealed class DarlingMcpHealthParserTools
         catch (Exception ex) when (ex is not OperationCanceledException) { return McpHelpers.FormatError("get_health_parser_memory_node_oom", ex); }
     }
 
+    [DarlingToolAccess(ToolAccess.Read)]
     [McpServerTool(Name = "get_health_parser_significant_waits"), Description("Gets individual waits from system_health, one row per wait_info event with the waiting statement's SQL text, over an event_time window ending at as_of, newest first. Floors: a real session, a non-BACKUP statement, at least 500 ms, and a wait type off the idle/background list; shorter waits are never listed. get_wait_stats has the instance-wide totals. An empty answer with status empty is a real result: nothing in this window passed the floors, and events_in_window counts what was captured and filtered out. status unavailable with source_observed false is no evidence either way. <<GUIDE>> Gets significant individual waits from system_health: one row per wait_info event where a real session's non-BACKUP statement waited at least 500 ms on a wait type that is not idle/background, the wait type, total and signal duration, the wait resource, the session id and the waiting statement. get_wait_stats gives the instance-wide totals and can never name the statement that paid them; this is the individual waits, with their SQL text. " + McpHelpers.UtcStampsDescription + McpToolGuideTopics.SystemHealthEmptyWindows)]
     public static async Task<string> GetSignificantWaits(
         NpgsqlDataSource postgres,
@@ -792,7 +836,7 @@ public sealed class DarlingMcpHealthParserTools
                 return await EmptyAsync(
                     postgres, new Collected<SignificantWaitRecord>(null, resolved.ServerId, resolved.ServerName, resolved.DisplayName, rows, xmls.Count, lastCapturedAt, now),
                     hours_back, SystemHealthParser.WaitInfoEvent,
-                    $"none was significant (needs a real session, a non-BACKUP statement, at least {SystemHealthSignificance.SignificantWaitMinDurationMs} ms, and a wait type off the idle list)", logger, cancellationToken);
+                    $"none was significant (needs a real session, a non-BACKUP statement, at least {SystemHealthSignificance.SignificantWaitMinDurationMs} ms, and a wait type off the idle list)", healthyWhenNoNote: true, logger, cancellationToken);
             }
 
             var collected = new Collected<SignificantWaitRecord>(null, resolved.ServerId, resolved.ServerName, resolved.DisplayName, rows, xmls.Count, lastCapturedAt, now);
@@ -920,13 +964,29 @@ public sealed class DarlingMcpHealthParserTools
     /// first checking which branch answered. The type-scoped probe runs only on the empty path, so
     /// the healthy data path costs one witness query, not two.</para>
     /// </summary>
+    private static Task<string> EmptyAsync<T>(
+        NpgsqlDataSource postgres, Collected<T> c, int hoursBack, string eventType, string noneQualifiedBecause,
+        ILogger? logger = null, CancellationToken cancellationToken = default) =>
+        EmptyAsync(postgres, c, hoursBack, eventType, noneQualifiedBecause, healthyWhenNoNote: false, logger, cancellationToken);
+
+    /// <summary>
+    /// The ladder above. <paramref name="healthyWhenNoNote"/> is get_health_parser_significant_waits' alone (#10212): a newest run that
+    /// SUCCEEDED and left no note at all answers <c>empty</c> on the last rung.
+    /// </summary>
     private static async Task<string> EmptyAsync<T>(
         NpgsqlDataSource postgres, Collected<T> c, int hoursBack, string eventType, string noneQualifiedBecause,
-        ILogger? logger = null, CancellationToken cancellationToken = default)
+        bool healthyWhenNoNote, ILogger? logger = null, CancellationToken cancellationToken = default)
     {
         /* CollectAsync resolved as_of inside its own async frame, so the anchor InTheLast reads did not come back to this one: an
            as_of read said "in the last 168 hours" about a window that ended earlier. Set it again here, from what the read used. */
         if (c.AsOfNamed) McpHelpers.AnchorAsOf(c.WindowEnd);
+
+        /* #10212: the engine gate first (permanent outranks fixable). The collector's newest run (a named skip: a stopped session, a refused
+           grant) is asked below, after the rungs that answer from what the window measured. Lite's twin does the same. */
+        if (await DarlingEngineCapability.NotCollectedStatusAsync(postgres, c.ServerId, c.DisplayName, SystemHealthCollectorName, cancellationToken) is { } notCollected)
+        {
+            return notCollected;
+        }
 
         /* The type-scoped probe runs on every rung: on rung 1 the type exists in the window so the backward
            index walk stops at its first row, and the stamp it returns is THIS type's newest capture rather
@@ -959,6 +1019,13 @@ public sealed class DarlingMcpHealthParserTools
                 sourceObserved: true, c.LastCapturedAt, lastCapturedOfTypeAt: lastOfType, eventsInWindow: c.RawEventCount, hints: notice.AsHints(), notificationCounts: c.NotificationCounts);
         }
 
+        /* #10212: the precondition answers only where the window holds no measured answer, so it comes after rung 1 and the truncation rung above
+           (events of this type captured, or a truncated run in the window, are measured) and before the rungs that say nothing was measured. */
+        if (await DarlingRuntimePrecondition.StatusAsync(postgres, c.ServerId, c.DisplayName, SystemHealthCollectorName, cancellationToken) is { } precondition)
+        {
+            return precondition;
+        }
+
         if (lastOfType is DateTime seen)
         {
             var notice = await NoticeAsync(postgres, c, hoursBack, null, emptyAnswer: true, logger, cancellationToken);
@@ -982,11 +1049,6 @@ public sealed class DarlingMcpHealthParserTools
                 hints: (await NoticeAsync(postgres, c, hoursBack, null, emptyAnswer: true, logger, cancellationToken)).AsHints()), cancellationToken, c.WindowEnd.AddHours(-hoursBack));
         }
 
-        if (await DarlingEngineCapability.NotCollectedStatusAsync(postgres, c.ServerId, c.DisplayName, SystemHealthCollectorName, cancellationToken) is { } notCollected)
-        {
-            return notCollected;
-        }
-
         /* #6453: nothing of any type ever, but the collector's newest run is SUCCESS and read the live session through its
            event_file target (no ring buffer fallback, no truncation): a running session was read to the end and held no
            events. That is a true negative. Every other newest run (a ring buffer read, a fallback, no run) keeps the
@@ -998,6 +1060,20 @@ public sealed class DarlingMcpHealthParserTools
             return await DarlingServerOfflineNote.EmptyAsync(postgres, c.ServerId, c.DisplayName, c.WindowEnd, WitnessStatus(
                 "empty",
                 $"No system_health events of ANY type have been captured for {c.DisplayName}, and that is a true negative rather than missing data: the system_health collector's newest run read the live session through its event_file target and found no events. get_collection_health shows the run history.",
+                sourceObserved: true, lastCapturedAt: null, lastCapturedOfTypeAt: null, eventsInWindow: 0,
+                hints: (await NoticeAsync(postgres, c, hoursBack, null, emptyAnswer: true, logger, cancellationToken)).AsHints()), cancellationToken, c.WindowEnd.AddHours(-hoursBack));
+        }
+
+        /* #10212: get_health_parser_significant_waits only. system_health_events can finish a run with nothing to store, so a newest run that
+           SUCCEEDED and left no note at all is a true negative: empty. A run that left a note (event_file_fallback and the other ring buffer
+           notes) is not taken for one above, because the ring buffer path also records SUCCESS for a dead session. Lite's twin. */
+        if (healthyWhenNoNote
+            && string.IsNullOrWhiteSpace(runNote)
+            && await DarlingRuntimePrecondition.HealthyEmptyMessageAsync(postgres, c.ServerId, c.DisplayName, SystemHealthCollectorName, "system_health events", cancellationToken) is { } healthyEmpty)
+        {
+            return await DarlingServerOfflineNote.EmptyAsync(postgres, c.ServerId, c.DisplayName, c.WindowEnd, WitnessStatus(
+                "empty",
+                healthyEmpty,
                 sourceObserved: true, lastCapturedAt: null, lastCapturedOfTypeAt: null, eventsInWindow: 0,
                 hints: (await NoticeAsync(postgres, c, hoursBack, null, emptyAnswer: true, logger, cancellationToken)).AsHints()), cancellationToken, c.WindowEnd.AddHours(-hoursBack));
         }
@@ -1069,8 +1145,8 @@ public sealed class DarlingMcpHealthParserTools
     /// <summary>The payload as serialized, or without the three window-floor keys when the coverage probe failed.</summary>
     private static string Finish(McpWindowNotice notice, string json) => notice.IsUnavailable ? DarlingMcpWindowNotice.WithoutKeys(json) : json;
 
-    /// <summary>The store's naive-UTC stamp in the same ISO shape the rows' <c>event_time</c> uses; null stays null.</summary>
-    private static string? Stamp(DateTime? stamp) => stamp?.ToString("o");
+    /// <summary>The store's naive-UTC collection stamp (last_captured_at, last_captured_of_type_at) as a UTC instant ending in Z (#11216); null stays null.</summary>
+    private static string? Stamp(DateTime? stamp) => McpHelpers.FormatUtcInstant(stamp);
 
     /// <summary>Wraps a single-record shred (0-or-1) as the 0..n sequence <see cref="CollectAsync"/> expects.</summary>
     private static IEnumerable<T> One<T>(T? record) where T : class =>

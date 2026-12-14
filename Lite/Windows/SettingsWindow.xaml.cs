@@ -956,6 +956,16 @@ public partial class SettingsWindow : Window
         AlertExcludedVolumesBox.Text = SettingsListText.Join(App.AlertExcludedVolumes);
         AlertTempDbSpaceCheckBox.IsChecked = App.AlertTempDbSpaceEnabled;
         AlertTempDbSpaceThresholdBox.Text = App.AlertTempDbSpaceThresholdPercent.ToString();
+        AlertTempDbLogSpaceCheckBox.IsChecked = App.AlertTempDbLogSpaceEnabled;
+        AlertTempDbLogSpaceThresholdBox.Text = App.AlertTempDbLogSpaceThresholdPercent.ToString();
+        AlertTempDbGrowthFitCheckBox.IsChecked = App.AlertTempDbGrowthFitEnabled;
+        AlertInstanceRestartedCheckBox.IsChecked = App.AlertInstanceRestartedEnabled;
+        AlertMemoryDumpsCheckBox.IsChecked = App.AlertMemoryDumpsEnabled;
+        AlertSevereErrorCheckBox.IsChecked = App.AlertSevereErrorEnabled;
+        AlertWaitPileupCheckBox.IsChecked = App.AlertWaitPileupEnabled;
+        AlertWaitPileupWarningBox.Text = App.AlertWaitPileupWarningRequests.ToString();
+        AlertWaitPileupCriticalBox.Text = App.AlertWaitPileupCriticalRequests.ToString();
+        AlertWaitPileupWindowBox.Text = App.AlertWaitPileupWindowMinutes.ToString();
         AlertLowDiskCheckBox.IsChecked = App.AlertLowDiskEnabled;
         AlertLowDiskThresholdPercentBox.Text = App.AlertLowDiskThresholdPercent.ToString();
         AlertLowDiskThresholdGbBox.Text = App.AlertLowDiskThresholdGb.ToString();
@@ -968,6 +978,7 @@ public partial class SettingsWindow : Window
         AlertFileGrowthLookbackMinutesBox.Text = App.AlertFileGrowthLookbackMinutes.ToString();
         AlertLongRunningJobCheckBox.IsChecked = App.AlertLongRunningJobEnabled;
         AlertLongRunningJobMultiplierBox.Text = App.AlertLongRunningJobMultiplier.ToString();
+        AlertLongRunningJobMaxMinutesBox.Text = App.AlertLongRunningJobMaxMinutes.ToString();
         AlertFailedJobCheckBox.IsChecked = App.AlertFailedJobEnabled;
         AlertFailedJobLookbackBox.Text = App.AlertFailedJobLookbackMinutes.ToString();
         AlertDatabaseStateCheckBox.IsChecked = App.AlertDatabaseStateEnabled;
@@ -1122,6 +1133,38 @@ public partial class SettingsWindow : Window
         App.AlertTempDbSpaceEnabled =AlertTempDbSpaceCheckBox.IsChecked == true;
         if (int.TryParse(AlertTempDbSpaceThresholdBox.Text, out var tempDb) && tempDb > 0 && tempDb <= 100)
             App.AlertTempDbSpaceThresholdPercent = tempDb;
+        App.AlertTempDbLogSpaceEnabled = AlertTempDbLogSpaceCheckBox.IsChecked == true;
+        if (int.TryParse(AlertTempDbLogSpaceThresholdBox.Text, out var tempDbLog) && tempDbLog > 0 && tempDbLog <= 100)
+            App.AlertTempDbLogSpaceThresholdPercent = tempDbLog;
+        App.AlertTempDbGrowthFitEnabled = AlertTempDbGrowthFitCheckBox.IsChecked == true;
+        App.AlertInstanceRestartedEnabled = AlertInstanceRestartedCheckBox.IsChecked == true;
+        App.AlertMemoryDumpsEnabled = AlertMemoryDumpsCheckBox.IsChecked == true;
+        App.AlertSevereErrorEnabled = AlertSevereErrorCheckBox.IsChecked == true;
+        /* #10153: the Wait Pile-up pair is checked together (WaitPileupSettingsInput), both-or-neither like the Runnable Queue pair, and the window
+           on its own; whatever the switch says. */
+        App.AlertWaitPileupEnabled = AlertWaitPileupCheckBox.IsChecked == true;
+        var pileupErrors = new List<string>();
+        var (pileupWarning, pileupCritical) = WaitPileupSettingsInput.ValidateBars(
+            AlertWaitPileupWarningBox.Text, AlertWaitPileupCriticalBox.Text, pileupErrors);
+        if (pileupErrors.Count == 0)
+        {
+            App.AlertWaitPileupWarningRequests = pileupWarning;
+            App.AlertWaitPileupCriticalRequests = pileupCritical;
+        }
+        else
+        {
+            validationErrors.AddRange(pileupErrors, AlertWaitPileupWarningBox);
+        }
+        var pileupWindowErrors = new List<string>();
+        var pileupWindow = WaitPileupSettingsInput.ValidateWindow(AlertWaitPileupWindowBox.Text, pileupWindowErrors);
+        if (pileupWindowErrors.Count == 0)
+        {
+            App.AlertWaitPileupWindowMinutes = pileupWindow;
+        }
+        else
+        {
+            validationErrors.AddRange(pileupWindowErrors, AlertWaitPileupWindowBox);
+        }
         App.AlertLowDiskEnabled = AlertLowDiskCheckBox.IsChecked == true;
         if (int.TryParse(AlertLowDiskThresholdPercentBox.Text, out var lowDiskPct) && lowDiskPct >= 0 && lowDiskPct <= 100)
             App.AlertLowDiskThresholdPercent = lowDiskPct;
@@ -1142,6 +1185,8 @@ public partial class SettingsWindow : Window
         App.AlertLongRunningJobEnabled = AlertLongRunningJobCheckBox.IsChecked == true;
         if (int.TryParse(AlertLongRunningJobMultiplierBox.Text, out var jobMult) && jobMult >= 2 && jobMult <= 20)
             App.AlertLongRunningJobMultiplier = jobMult;
+        if (int.TryParse(AlertLongRunningJobMaxMinutesBox.Text, out var jobMaxMinutes) && jobMaxMinutes >= 0 && jobMaxMinutes <= 10080)
+            App.AlertLongRunningJobMaxMinutes = jobMaxMinutes;
         App.AlertFailedJobEnabled = AlertFailedJobCheckBox.IsChecked == true;
         if (int.TryParse(AlertFailedJobLookbackBox.Text, out var failedJobLookback) && failedJobLookback >= 1 && failedJobLookback <= 1440)
             App.AlertFailedJobLookbackMinutes = failedJobLookback;
@@ -1193,6 +1238,16 @@ public partial class SettingsWindow : Window
             : FindingRoute.Page;
 
         root["minimize_to_tray"] = App.MinimizeToTray;
+        /* #9639: the keys are written by WriteAlertKeys, the method update_alert_settings calls over MCP too. */
+        WriteAlertKeys(root, alertCooldownToSave);
+    }
+
+    /// <summary>The one writer of the alert and analysis keys in settings.json (#9639). Save (through <see cref="ApplyAlertSettings"/>)
+    /// and the MCP <c>update_alert_settings</c> tool both set the <see cref="App"/> statics and then call this, so the two cannot
+    /// disagree about which keys exist. <paramref name="alertCooldownMinutes"/> is the value the caller just set, passed in rather than
+    /// re-read from the static (#5881: another thread can rewrite the static between the set and this write).</summary>
+    internal static void WriteAlertKeys(JsonNode root, int alertCooldownMinutes)
+    {
         root["alerts_enabled"] = App.AlertsEnabled;
         root["notify_connection_changes"] = App.NotifyConnectionChanges;
         root["notify_connection_down_at_startup"] = App.NotifyConnectionDownAtStartup;
@@ -1243,6 +1298,16 @@ public partial class SettingsWindow : Window
         root["alert_long_running_query_excluded_logins"] = lrqLoginArray;
         root["alert_tempdb_space_enabled"] = App.AlertTempDbSpaceEnabled;
         root["alert_tempdb_space_threshold_percent"] = App.AlertTempDbSpaceThresholdPercent;
+        root["alert_tempdb_log_space_enabled"] = App.AlertTempDbLogSpaceEnabled;
+        root["alert_tempdb_log_space_threshold_percent"] = App.AlertTempDbLogSpaceThresholdPercent;
+        root["alert_tempdb_growth_fit_enabled"] = App.AlertTempDbGrowthFitEnabled;
+        root["alert_instance_restarted_enabled"] = App.AlertInstanceRestartedEnabled;
+        root["alert_memory_dumps_enabled"] = App.AlertMemoryDumpsEnabled;
+        root["alert_severe_error_enabled"] = App.AlertSevereErrorEnabled;
+        root["alert_wait_pileup_enabled"] = App.AlertWaitPileupEnabled;
+        root["alert_wait_pileup_warning_requests"] = App.AlertWaitPileupWarningRequests;
+        root["alert_wait_pileup_critical_requests"] = App.AlertWaitPileupCriticalRequests;
+        root["alert_wait_pileup_window_minutes"] = App.AlertWaitPileupWindowMinutes;
         root["alert_low_disk_enabled"] = App.AlertLowDiskEnabled;
         root["alert_low_disk_threshold_percent"] = App.AlertLowDiskThresholdPercent;
         root["alert_low_disk_threshold_gb"] = App.AlertLowDiskThresholdGb;
@@ -1257,9 +1322,10 @@ public partial class SettingsWindow : Window
         root["alert_file_growth_lookback_minutes"] = App.AlertFileGrowthLookbackMinutes;
         root["alert_long_running_job_enabled"] = App.AlertLongRunningJobEnabled;
         root["alert_long_running_job_multiplier"] = App.AlertLongRunningJobMultiplier;
+        root["alert_long_running_job_max_minutes"] = App.AlertLongRunningJobMaxMinutes;
         root["alert_failed_job_enabled"] = App.AlertFailedJobEnabled;
         root["alert_failed_job_lookback_minutes"] = App.AlertFailedJobLookbackMinutes;
-        root["alert_cooldown_minutes"] = alertCooldownToSave;
+        root["alert_cooldown_minutes"] = alertCooldownMinutes;
         root["email_cooldown_minutes"] = App.EmailCooldownMinutes;
         root["alert_delivery_mode"] = App.AlertDeliveryMode.ToString();
         root["alert_per_event_max_per_cycle"] = App.AlertPerEventMaxPerCycle;
@@ -1289,6 +1355,9 @@ public partial class SettingsWindow : Window
         AlertDeadlockThresholdBox.Text = "1";
         AlertRunnableQueueWarningBox.Text = RunnableQueueEvaluator.DefaultWarningPerScheduler.ToString(CultureInfo.InvariantCulture);
         AlertRunnableQueueCriticalBox.Text = RunnableQueueEvaluator.DefaultCriticalPerScheduler.ToString(CultureInfo.InvariantCulture);
+        AlertWaitPileupWarningBox.Text = WaitPileupEvaluator.DefaultWarningRequests.ToString(CultureInfo.InvariantCulture);
+        AlertWaitPileupCriticalBox.Text = WaitPileupEvaluator.DefaultCriticalRequests.ToString(CultureInfo.InvariantCulture);
+        AlertWaitPileupWindowBox.Text = WaitPileupEvaluator.DefaultWindowMinutes.ToString(CultureInfo.InvariantCulture);
         AlertClientTimeoutsWarningBox.Text = AttentionEvaluator.DefaultWarningPerMinute.ToString(CultureInfo.InvariantCulture);
         AlertClientTimeoutsCriticalBox.Text = AttentionEvaluator.DefaultCriticalPerMinute.ToString(CultureInfo.InvariantCulture);
         AlertClientTimeoutsWarningMultipleBox.Text = AttentionBaselineMath.DefaultWarningMultiple.ToString(CultureInfo.InvariantCulture);
@@ -1296,6 +1365,7 @@ public partial class SettingsWindow : Window
         AlertLongRunningQueryThresholdBox.Text = "30";
         AlertLongRunningQueryMaxResultsBox.Text = "5";
         AlertTempDbSpaceThresholdBox.Text = "80";
+        AlertTempDbLogSpaceThresholdBox.Text = "80";
         AlertLowDiskThresholdPercentBox.Text = "10";
         AlertLowDiskThresholdGbBox.Text = "5";
         AlertPvsThresholdPercentBox.Text = "40";
@@ -1304,6 +1374,7 @@ public partial class SettingsWindow : Window
         AlertFileGrowthVolumePercentBox.Text = "60";
         AlertFileGrowthLookbackMinutesBox.Text = "60";
         AlertLongRunningJobMultiplierBox.Text = "3";
+        AlertLongRunningJobMaxMinutesBox.Text = "0";
         AlertFailedJobLookbackBox.Text = "60";
         AlertCooldownBox.Text = "5";
         EmailCooldownBox.Text = "15";
@@ -1379,6 +1450,18 @@ public partial class SettingsWindow : Window
             parts.Add($"queries > {AlertLongRunningQueryThresholdBox.Text}min");
         if (AlertTempDbSpaceCheckBox.IsChecked == true)
             parts.Add($"tempdb > {AlertTempDbSpaceThresholdBox.Text}%");
+        if (AlertTempDbLogSpaceCheckBox.IsChecked == true)
+            parts.Add($"tempdb log > {AlertTempDbLogSpaceThresholdBox.Text}%");
+        if (AlertTempDbGrowthFitCheckBox.IsChecked == true)
+            parts.Add("tempdb growth will not fit");
+        if (AlertInstanceRestartedCheckBox.IsChecked == true)
+            parts.Add("instance restarted");
+        if (AlertMemoryDumpsCheckBox.IsChecked == true)
+            parts.Add("memory dumps");
+        if (AlertSevereErrorCheckBox.IsChecked == true)
+            parts.Add("severe errors");
+        if (AlertWaitPileupCheckBox.IsChecked == true)
+            parts.Add($"wait pile-up >= {AlertWaitPileupWarningBox.Text}/{AlertWaitPileupCriticalBox.Text} requests for {AlertWaitPileupWindowBox.Text}min");
         if (AlertLowDiskCheckBox.IsChecked == true)
             parts.Add($"disk free < {AlertLowDiskThresholdPercentBox.Text}% or {AlertLowDiskThresholdGbBox.Text}GB");
         if (AlertPvsCheckBox.IsChecked == true)
@@ -1389,7 +1472,9 @@ public partial class SettingsWindow : Window
                "10240MB/60m", which was the per-window delta the engine then compared literally. */
             parts.Add($"file growth > {AlertFileGrowthRiseMbBox.Text} {AlertContextBuilders.FileGrowthRiseUnit} over {AlertFileGrowthLookbackMinutesBox.Text}m or volume > {AlertFileGrowthVolumePercentBox.Text}%");
         if (AlertLongRunningJobCheckBox.IsChecked == true)
-            parts.Add($"jobs > {AlertLongRunningJobMultiplierBox.Text}x avg");
+            parts.Add(int.TryParse(AlertLongRunningJobMaxMinutesBox.Text, out var summaryJobMax) && summaryJobMax > 0
+                ? $"jobs > {AlertLongRunningJobMultiplierBox.Text}x avg or > {summaryJobMax}m"
+                : $"jobs > {AlertLongRunningJobMultiplierBox.Text}x avg");
         if (AlertFailedJobCheckBox.IsChecked == true)
             parts.Add($"failed jobs (last {AlertFailedJobLookbackBox.Text}m)");
 
@@ -1427,6 +1512,16 @@ public partial class SettingsWindow : Window
         AlertLrqExcludedLoginsBox.IsEnabled = enabled;
         AlertTempDbSpaceCheckBox.IsEnabled = enabled;
         AlertTempDbSpaceThresholdBox.IsEnabled = enabled;
+        AlertTempDbLogSpaceCheckBox.IsEnabled = enabled;
+        AlertTempDbLogSpaceThresholdBox.IsEnabled = enabled;
+        AlertTempDbGrowthFitCheckBox.IsEnabled = enabled;
+        AlertInstanceRestartedCheckBox.IsEnabled = enabled;
+        AlertMemoryDumpsCheckBox.IsEnabled = enabled;
+        AlertSevereErrorCheckBox.IsEnabled = enabled;
+        AlertWaitPileupCheckBox.IsEnabled = enabled;
+        AlertWaitPileupWarningBox.IsEnabled = enabled;
+        AlertWaitPileupCriticalBox.IsEnabled = enabled;
+        AlertWaitPileupWindowBox.IsEnabled = enabled;
         AlertLowDiskCheckBox.IsEnabled = enabled;
         AlertLowDiskThresholdPercentBox.IsEnabled = enabled;
         AlertLowDiskThresholdGbBox.IsEnabled = enabled;
@@ -1439,6 +1534,7 @@ public partial class SettingsWindow : Window
         AlertFileGrowthLookbackMinutesBox.IsEnabled = enabled;
         AlertLongRunningJobCheckBox.IsEnabled = enabled;
         AlertLongRunningJobMultiplierBox.IsEnabled = enabled;
+        AlertLongRunningJobMaxMinutesBox.IsEnabled = enabled;
         AlertFailedJobCheckBox.IsEnabled = enabled;
         AlertFailedJobLookbackBox.IsEnabled = enabled;
         UpdateAlertPreviewText();

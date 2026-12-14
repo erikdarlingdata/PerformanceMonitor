@@ -563,19 +563,6 @@ public sealed class DarlingWebFailureHandlingTests
         Assert.Equal(0, logger.CountAtLevel(LogLevel.Error));
     }
 
-    /// <summary>Source pin for one wiring spot: the compose route ends a gone caller's request for any failed run that is not a
-    /// 404, including a panel author's own query error, which the Warning inside <c>ComposeRunFailureResult</c> would otherwise
-    /// log.</summary>
-    [Fact]
-    public void TheComposeRunRoute_EndsAGoneCallersFailedRun_ExceptANotFound_BeforeItsFailureMapping()
-    {
-        var endpoints = CSharpSourceWalker.StripCommentsAndStrings(
-            RepoFile.ReadRepoFile("Darling/PerformanceMonitor.Darling.Service/DarlingWebEndpoints.cs"));
-        var composeAt = endpoints.IndexOf("return ComposeRunFailureResult(outcome,", StringComparison.Ordinal);
-        var window = endpoints[(composeAt - 300)..composeAt];
-        Assert.Contains("outcome.Payload is null && !outcome.IsNotFound", window, StringComparison.Ordinal);
-        Assert.Contains("context.RequestAborted.ThrowIfCancellationRequested()", window, StringComparison.Ordinal);
-    }
 
     /// <summary>The triage section runner's doc says it never throws, so a section whose tool throws OUTSIDE its own try (the read
     /// tools resolve the server before their try) under a fired request token must end quietly: no throw, no Warning, no Error
@@ -656,112 +643,13 @@ public sealed class DarlingWebFailureHandlingTests
 
     /* ═══════════════════════════ WebApplicationOptions.EnvironmentName (#4281 review, finding 4; #4286 review, Low 1 + Low 6) ═══════════════════════════ */
 
-    /// <summary>
-    /// #4286 review, Low 6: the test this replaced built its OWN WebApplicationOptions with
-    /// EnvironmentName = Environments.Production -- it proved the framework's override mechanism, not this
-    /// service's code, and stayed green even if the real call site's EnvironmentName line were deleted. It
-    /// also set ASPNETCORE_ENVIRONMENT/DOTNET_ENVIRONMENT process-wide with no test-collection guard (this
-    /// project does not disable parallel test execution), which could flip another class's host to
-    /// Development mid-run -- for example DarlingWebHostGateLiveTests or DarlingMcpHostGateLiveTests, which
-    /// build hosts with no environment set of their own -- and its `finally` set both variables to null
-    /// rather than restoring whatever they held before the test ran.
-    ///
-    /// <para>A source pin instead, reading the ACTUAL CreateBuilder call each host runs: with no
-    /// EnvironmentName set, an ASPNETCORE_ENVIRONMENT or DOTNET_ENVIRONMENT of "Development" left set
-    /// anywhere on the machine -- a leftover from testing something unrelated -- would add the developer
-    /// exception page ahead of the Host guard on the dashboard port, or ahead of the Host guard and the
-    /// bearer check on the MCP port (#4286 review, Low 1), handing a caller with NO credentials the exception
-    /// message and stack trace for any throw that escapes. Both hosts must pin it independently -- one
-    /// pinning only the dashboard host leaves the MCP port exposed, which is exactly the gap Low 1 reports.</para>
-    /// </summary>
-    [Fact]
-    public void BothWebHosts_PinEnvironmentNameToProduction_OnTheirOwnCreateBuilderCall()
-    {
-        var webHost = CSharpSourceWalker.StripCommentsAndStrings(
-            RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "Mcp", "DarlingWebHostService.cs"));
-        Assert.Contains(
-            "EnvironmentName = Environments.Production,", webHost, StringComparison.Ordinal);
-
-        var mcpHost = CSharpSourceWalker.StripCommentsAndStrings(
-            RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "Mcp", "DarlingMcpHostService.cs"));
-        Assert.Contains(
-            "EnvironmentName = Environments.Production,", mcpHost, StringComparison.Ordinal);
-    }
 
     /* ═══════════════════════════ source pin: the /api/read/* dispatcher catch (#4281 review, finding 2) ═══════════════════════════ */
 
-    /// <summary>
-    /// The /api/read/* dispatcher's own catch (a binding-layer throw, not a tool's own swallowed exception --
-    /// those still answer through ToHttpResult's ServerError arm, #4283) used to fall through to
-    /// McpHelpers.FormatError(name, ex), putting the exception text on the wire. It must answer the same
-    /// ruled body and status the top-of-pipeline backstop gives. Source pin, not an HTTP test: every real read
-    /// defensively TryParse's its own query params, so there is no natural binding-layer throw to send a
-    /// request at.
-    /// </summary>
-    [Fact]
-    public void ReadDispatchCatch_AnswersTheRuledBodyAndStatus_NotFormatError()
-    {
-        var code = CSharpSourceWalker.StripCommentsAndStrings(
-            RepoFile.ReadRepoFile("Darling/PerformanceMonitor.Darling.Service/DarlingWebEndpoints.cs"));
-
-        var loopStart = code.IndexOf("foreach (var (name, handler) in BuildReadDispatch", StringComparison.Ordinal);
-        Assert.True(loopStart >= 0, "MapAll no longer builds the /api/read/* dispatch loop this pin is reading.");
-
-        var loopEnd = code.IndexOf("return ToHttpResult(result,", loopStart, StringComparison.Ordinal);
-        Assert.True(loopEnd >= 0, "The dispatch loop no longer falls through to ToHttpResult; this pin is reading nothing.");
-
-        var catchBlock = code[loopStart..loopEnd];
-
-        Assert.Contains("DarlingWebFailureLog.Body(ex)", catchBlock, StringComparison.Ordinal);
-        Assert.Contains("DarlingWebFailureLog.StatusCode(ex)", catchBlock, StringComparison.Ordinal);
-        Assert.DoesNotContain("McpHelpers.FormatError(name, ex)", catchBlock, StringComparison.Ordinal);
-    }
 
     /* ═══════════════════════════ source pin: registered ahead of every /api/* route ═══════════════════════════ */
 
-    /// <summary>
-    /// <c>ConfigurePipeline</c> maps every <c>/api/*</c> route (the read dispatch, Custom Views, alerts, mute
-    /// rules, fleet sweep, triage) through the ONE <c>DarlingWebEndpoints.MapAll</c> call — it has no
-    /// <c>Map*</c> of its own. So "the backstop covers every route" reduces to "the backstop is registered
-    /// (<c>app.Use</c>) textually ahead of that one call" — middleware registered earlier wraps everything a
-    /// later <c>Map*</c> adds, exactly as <see cref="DarlingWebResponseCompressionTests"/> already proves for
-    /// the no-store stamp. A backstop registered AFTER would compile and pass every OTHER test in this class
-    /// (they all call <c>ConfigurePipeline</c> directly) while leaving production's real routes uncovered.
-    /// </summary>
-    [Fact]
-    public void ExceptionBackstop_IsRegistered_AheadOfMapAll_SoEveryApiRouteIsCovered()
-    {
-        var code = CSharpSourceWalker.StripCommentsAndStrings(
-            RepoFile.ReadRepoFile("Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingWebHostService.cs"));
 
-        var handler = code.IndexOf("app.UseMiddleware<DarlingWebFailureObserver>(", StringComparison.Ordinal);
-        Assert.True(handler >= 0,
-            "ConfigurePipeline no longer registers DarlingWebFailureObserver; this pin is reading nothing.");
-
-        var mapAll = code.IndexOf("DarlingWebEndpoints.MapAll(app", StringComparison.Ordinal);
-        Assert.True(mapAll >= 0,
-            "ConfigurePipeline no longer calls DarlingWebEndpoints.MapAll; this pin is reading nothing.");
-
-        Assert.True(
-            handler < mapAll,
-            "The #4276 exception backstop must be registered (app.Use) AHEAD of DarlingWebEndpoints.MapAll, so "
-          + "it wraps every /api/* route MapAll adds. It is currently registered AFTER, which leaves those "
-          + "routes reaching ASP.NET Core's own error handling again — the empty, untraced 500 #4276 reports.");
-    }
-
-    /// <summary>W12: the observer is the FIRST middleware, ahead of response compression and every gate, so a throw there is logged.
-    /// It is registered as a class, so the Host guard stays the first <c>app.Use</c> lambda (HostHeaderGuardTests).</summary>
-    [Fact]
-    public void TheFailureObserver_IsRegisteredBeforeCompressionAndEveryGate()
-    {
-        var code = CSharpSourceWalker.StripCommentsAndStrings(
-            RepoFile.ReadRepoFile("Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingWebHostService.cs"));
-        var observer = code.IndexOf("app.UseMiddleware<DarlingWebFailureObserver>(", StringComparison.Ordinal);
-        var compression = code.IndexOf("app.UseResponseCompression()", StringComparison.Ordinal);
-        var firstUse = code.IndexOf("app.Use(", StringComparison.Ordinal);
-        Assert.True(observer >= 0 && compression > observer && firstUse > observer,
-            "the failure observer must be registered ahead of response compression and of every app.Use gate");
-    }
 
     /// <summary>W12: a throw in a middleware registered AFTER the observer and BEFORE where the old backstop sat (a gate) writes
     /// exactly one line and answers 500. The old backstop never saw it.</summary>

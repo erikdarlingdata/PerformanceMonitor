@@ -39,7 +39,13 @@ internal sealed class ViewerRefreshLanes
     /// a pass that finds the other lane's tab on screen does nothing, because that tab's own trigger already started or queued its load
     /// in its own lane.
     /// </summary>
-    public async Task RunLaneAsync(Func<bool> serverTabSelected, Func<Task> load)
+    public Task RunLaneAsync(Func<bool> serverTabSelected, Func<Task> load) => RunLaneWithReplayAsync(serverTabSelected, _ => load());
+
+    /// <summary>
+    /// <see cref="RunLaneAsync"/> for a load that is told whether its pass is a replay: false on the pass the trigger started, true on a
+    /// pass a trigger asked for while an earlier pass ran (#11075), so a tab whose load that earlier pass already answered can start none.
+    /// </summary>
+    public async Task RunLaneWithReplayAsync(Func<bool> serverTabSelected, Func<bool, Task> load)
     {
         var server = serverTabSelected();
         var lane = server ? _server : _fleet;
@@ -52,13 +58,16 @@ internal sealed class ViewerRefreshLanes
         lane._inFlight = true;
         try
         {
+            var replay = false;
             do
             {
                 lane._requested = false;
                 if (serverTabSelected() == server)
                 {
-                    await load();
+                    await load(replay);
                 }
+
+                replay = true;
             }
             while (lane._requested);
         }

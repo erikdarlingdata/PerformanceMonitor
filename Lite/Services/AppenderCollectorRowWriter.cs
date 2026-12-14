@@ -53,5 +53,7 @@ internal sealed class AppenderCollectorRowWriter : ICollectorRowWriter
 
     public ICollectorRowWriter Value(DateTime? value) { if (value.HasValue) { Row.AppendValue(value.Value); } else { Row.AppendNullValue(); } return this; }
 
+    public ICollectorRowWriter Value(Guid? value) { if (value.HasValue) { Row.AppendValue(value.Value); } else { Row.AppendNullValue(); } return this; }
+
     public ICollectorRowWriter NullValue() { Row.AppendNullValue(); return this; }
 }

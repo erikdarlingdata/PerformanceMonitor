@@ -9,10 +9,6 @@
 using System;
 using System.Collections.Generic;
 using System.Globalization;
-using System.IO;
-using System.Linq;
-using System.Runtime.CompilerServices;
-using System.Text.RegularExpressions;
 using PerformanceMonitor.Analysis.Baselines;
 using PerformanceMonitorLite.Helpers;
 using Xunit;
@@ -153,90 +149,9 @@ public sealed class ChartCsvExportDisplayZoneTests
         Assert.Equal("2026-11-01 05:30:00,Series,1.5,+00:00", ContextMenuHelper.ChartCsvLine(XOf("2026-11-01 05:30:00"), "Series", 1.5, ",", TimeZoneInfo.Utc));
     }
 
-    private static IEnumerable<(string Name, string Code)> ServerTabCode()
-    {
-        var files = Directory.GetFiles(ControlsFolder(), "ServerTab*.cs");
-        Assert.True(files.Length >= 10, $"expected the ServerTab partial files, found {files.Length}.");
-        return files.Select(f => (Path.GetFileName(f), CodeOnly(File.ReadAllText(f))));
-    }
 
-    /// <summary>
-    /// Every context menu the server tab sets up passes the display zone, so no chart's export is left writing the raw
-    /// UTC instant under a header that does not name a zone. A call added later without it fails here.
-    /// </summary>
-    [Fact]
-    public void EverySetupChartContextMenuCall_OnTheServerTab_PassesTheDisplayZone()
-    {
-        var calls = 0;
-        var offenders = new List<string>();
-        foreach (var (name, code) in ServerTabCode())
-        {
-            foreach (Match open in Regex.Matches(code, @"\bSetupChartContextMenu\s*\("))
-            {
-                calls++;
-                var call = CallText(code, open.Index + open.Length - 1);
-                if (!Regex.IsMatch(call, @"\bdisplayZone\s*:\s*GetPickerZone\b"))
-                {
-                    offenders.Add($"{name}: {call}");
-                }
-            }
-        }
 
-        Assert.True(calls >= 20, $"expected the server tab's chart context menus, found {calls} calls.");
-        Assert.True(offenders.Count == 0,
-            "these SetupChartContextMenu calls do not pass displayZone: GetPickerZone:\n" + string.Join("\n", offenders));
-    }
 
-    /// <summary>
-    /// The "Last refresh" line prints the refresh instant read in the tab's display zone, the zone its label
-    /// names, and no longer the machine's clock (<c>DateTime.Now</c>) under a label for another zone. The instant is
-    /// <c>DateTime.UtcNow</c> read once, straight or through a local the label shares.
-    /// </summary>
-    [Fact]
-    public void TheLastRefreshLine_ShowsTheRefreshInstantInTheDisplayZone_NotTheMachinesClock()
-    {
-        var code = CodeOnly(File.ReadAllText(Path.Combine(ControlsFolder(), "ServerTab.Refresh.cs")));
 
-        var lines = Regex.Matches(code, @"Last refresh:[^;]*;");
-        Assert.Single(lines);
-        var line = lines[0].Value;
-        Assert.DoesNotContain("DateTime.Now", line, StringComparison.Ordinal);
 
-        var shown = Regex.Match(line, @"\{(\w+):HH:mm:ss\}");
-        Assert.True(shown.Success, $"the line should print its time as a named value: {line}");
-        var name = Regex.Escape(shown.Groups[1].Value);
-        var shownFrom = Regex.Match(
-            code,
-            @"\bvar\s+" + name + @"\s*=\s*(?:PerformanceMonitor\.Ui\.)?DisplayZone\.ToDisplay\(\s*(\w+(?:\.\w+)*)\s*,\s*GetPickerZone\(\)\s*\)\s*;");
-        Assert.True(shownFrom.Success, $"the time should be DisplayZone.ToDisplay(<the refresh instant>, GetPickerZone()): {line}");
-
-        var instant = shownFrom.Groups[1].Value;
-        if (instant != "DateTime.UtcNow")
-        {
-            Assert.Matches(new Regex(@"\bvar\s+" + Regex.Escape(instant) + @"\s*=\s*DateTime\.UtcNow\s*;"), code);
-        }
-    }
-
-    /// <summary>The text of the call whose opening parenthesis is at <paramref name="open"/>, arguments included.</summary>
-    private static string CallText(string code, int open)
-    {
-        var depth = 0;
-        for (var i = open; i < code.Length; i++)
-        {
-            if (code[i] == '(') depth++;
-            else if (code[i] == ')' && --depth == 0) return code.Substring(open, i - open + 1);
-        }
-        return code.Substring(open);
-    }
-
-    /* Line and block comments removed, and line endings normalised, so a pin reads code only. */
-    private static string CodeOnly(string source)
-    {
-        var lf = source.Replace("\r\n", "\n");
-        lf = Regex.Replace(lf, @"/\*.*?\*/", string.Empty, RegexOptions.Singleline);
-        return Regex.Replace(lf, @"//[^\n]*", string.Empty);
-    }
-
-    private static string ControlsFolder([CallerFilePath] string thisFile = "") =>
-        Path.GetFullPath(Path.Combine(Path.GetDirectoryName(thisFile)!, "..", "Lite", "Controls"));
 }

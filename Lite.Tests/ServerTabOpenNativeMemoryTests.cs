@@ -13,6 +13,7 @@ using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Text;
+using System.Threading;
 using System.Threading.Tasks;
 using DuckDB.NET.Data;
 using PerformanceMonitor.Ui;
@@ -190,6 +191,91 @@ public sealed class ServerTabOpenNativeMemoryTests : IDisposable
 
     private static string Mb(long bytes) => (bytes / (1024.0 * 1024.0)).ToString("F1", CultureInfo.InvariantCulture);
 
+    /// <summary>
+    /// The read holds this test's own flow opens from now on: the tab's reads, the tasks they start, and the test's samples. The store
+    /// lock and its holder registry are shared by the whole process, so a hold another class opened before the count started, or opens
+    /// on its own flow while it runs, is not this test's and is not counted, whether it closes during the count or stays open.
+    /// </summary>
+    private static StoreLockHolders.ReadHoldWatch WatchTabReadHolds() => StoreLockHolders.WatchReadHoldsForTests(_ => true, thisFlowOnly: true);
+
+    /// <summary>The name the holder registry gives a hold <see cref="StartForeignReadHold"/> opens.</summary>
+    private const string ForeignHolder = nameof(ServerTabOpenNativeMemoryTests) + "." + nameof(StartForeignReadHold);
+
+    /// <summary>
+    /// A read hold on a thread of its own, started without this test's execution context, as another class's test opens one: it
+    /// opens at once, sets <paramref name="opened"/>, and closes when <paramref name="release"/> is set.
+    /// </summary>
+    private static Thread StartForeignReadHold(DuckDbInitializer initializer, ManualResetEventSlim opened, ManualResetEventSlim release)
+    {
+        var thread = new Thread(() =>
+        {
+            using (initializer.AcquireReadLock())
+            {
+                opened.Set();
+                release.Wait();
+            }
+        }) { IsBackground = true };
+        thread.UnsafeStart();
+        return thread;
+    }
+
+    private static int ForeignHolds() => StoreLockHolders.Snapshot().Count(h => h.Name == ForeignHolder);
+
+    /// <summary>
+    /// The tab's hold count is the tab's own. A read hold of another flow that is open when the count starts and closes before it is
+    /// read (the process-wide holder count's shape when it failed in CI: two open before the tab opens, none after), and one another
+    /// flow opens during the count and keeps open past it, leave the count at zero, while a hold of the test's own flow still open at
+    /// the read is counted.
+    /// </summary>
+    [Fact]
+    public async Task TheTabsHoldCount_CountsOnlyItsOwnFlowsHolds_NotAnotherFlowsOpenOrClosedDuringIt()
+    {
+        var initializer = await SeedAsync(10);
+        using var firstOpened = new ManualResetEventSlim();
+        using var releaseFirst = new ManualResetEventSlim();
+        using var secondOpened = new ManualResetEventSlim();
+        using var releaseSecond = new ManualResetEventSlim();
+
+        var first = StartForeignReadHold(initializer, firstOpened, releaseFirst);
+        Assert.True(firstOpened.Wait(TimeSpan.FromSeconds(30)), "the first foreign hold did not open");
+        Assert.Equal(1, ForeignHolds());
+
+        int leftOpen;
+        int withOwnHoldOpen;
+        int peak;
+        using (var tabHolds = WatchTabReadHolds())
+        {
+            releaseFirst.Set();
+            Assert.True(first.Join(TimeSpan.FromSeconds(30)), "the first foreign hold did not close");
+            Assert.Equal(0, ForeignHolds());
+
+            await RunTabOpenReadsAsync(new LocalDataService(initializer), 1);
+
+            var second = StartForeignReadHold(initializer, secondOpened, releaseSecond);
+            try
+            {
+                Assert.True(secondOpened.Wait(TimeSpan.FromSeconds(30)), "the second foreign hold did not open");
+                Assert.Equal(1, ForeignHolds());
+
+                leftOpen = tabHolds.Open;
+                peak = tabHolds.Peak;
+                using (initializer.AcquireReadLock())
+                {
+                    withOwnHoldOpen = tabHolds.Open;
+                }
+            }
+            finally
+            {
+                releaseSecond.Set();
+                Assert.True(second.Join(TimeSpan.FromSeconds(30)), "the second foreign hold did not close");
+            }
+        }
+
+        Assert.True(peak > 0, "the watch counted none of the tab's read holds");
+        Assert.Equal(0, leftOpen);
+        Assert.Equal(1, withOwnHoldOpen);
+    }
+
     [Fact]
     public async Task TabOpenReads_RepeatedOpens_LeaveNoLockHeld_AndDuckDbStaysInsideItsLimit()
     {
@@ -213,7 +299,7 @@ public sealed class ServerTabOpenNativeMemoryTests : IDisposable
 
         await Record("0", "seeded and archived");
 
-        var holdersBefore = StoreLockHolders.Snapshot().Count;
+        using var tabHolds = WatchTabReadHolds();
         for (var step = 1; step <= steps; step++)
         {
             var serverId = (step - 1) % ServerCount + 1;
@@ -230,7 +316,8 @@ public sealed class ServerTabOpenNativeMemoryTests : IDisposable
         }
 
         var tracked = (await SampleAsync(initializer)).Tags.Values.Sum(t => t.Memory);
-        var holdersAfter = StoreLockHolders.Snapshot().Count;
+        var tabHoldsLeftOpen = tabHolds.Open;
+        var tabHoldsPeak = tabHolds.Peak;
 
         /* What a trim would give back, read on the same store: one trim cycle with the threshold at zero, the cycle the 60 s
            timer runs once the sentinel's total is over 256 MB. */
@@ -281,7 +368,8 @@ public sealed class ServerTabOpenNativeMemoryTests : IDisposable
             File.WriteAllText(outPath, table.ToString());
 
         /* No read connection or read lock is left behind by a tab's data path. */
-        Assert.Equal(holdersBefore, holdersAfter);
+        Assert.True(tabHoldsPeak > 0, "the watch counted none of the tab's read holds");
+        Assert.Equal(0, tabHoldsLeftOpen);
 
         /* DuckDB's own account stays inside its memory_limit. */
         Assert.True(tracked <= DuckDbInitializer.ConfiguredMemoryLimitGb * 1024L * 1024 * 1024,

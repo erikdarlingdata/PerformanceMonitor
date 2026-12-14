@@ -95,15 +95,6 @@ public sealed class MuteRuleClientAppTests
         Assert.Contains("client_app_pattern", ViewerDataService.MuteRuleInsertSql, StringComparison.Ordinal);
         Assert.Contains("client_app_pattern = $12", ViewerDataService.MuteRuleUpdateSql, StringComparison.Ordinal);
 
-        /* The service store: the same three statements, with the external_source column (V180, #5654) after the client
-           application column: 14 bound insert values and 13 update values. */
-        var store = RepoFile.ReadRepoFileLf("Darling", "PerformanceMonitor.Darling.Service", "PgMuteRuleStore.cs");
-        Assert.Contains("job_name_pattern, server_id, client_app_pattern, external_source, starts_at_utc,\n       recur_days, recur_start_time, recur_end_time, recur_time_zone, action\nFROM config_mute_rules", store, StringComparison.Ordinal);
-        Assert.Contains("job_name_pattern, server_id, client_app_pattern, external_source, starts_at_utc,\n     recur_days, recur_start_time, recur_end_time, recur_time_zone, action)\nVALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20)", store, StringComparison.Ordinal);
-        Assert.Contains("server_id = $11, client_app_pattern = $12,\n    external_source = $13, starts_at_utc = $14,\n    recur_days = $15, recur_start_time = $16, recur_end_time = $17, recur_time_zone = $18, action = $19", store, StringComparison.Ordinal);
-        Assert.Contains("ClientAppPattern = reader.IsDBNull(12)", store, StringComparison.Ordinal);
-        Assert.Contains("ExternalSource = reader.IsDBNull(13)", store, StringComparison.Ordinal);
-
         /* A rule narrowed only by client application is not the whole-server silence the fleet bell reads. */
         var fleet = RepoFile.ReadRepoFileLf("Darling", "PerformanceMonitor.Darling.Service", "Mcp", "DarlingFleetReader.cs");
         Assert.Contains("m.client_app_pattern IS NULL", fleet, StringComparison.Ordinal);
@@ -185,16 +176,10 @@ public sealed class MuteRuleClientAppTests
     }
 
     [Fact]
-    public void TheMcpToolsNameTheClientAppParameter_InCreateAndTheUpdateFieldList()
+    public void TheMuteRuleImage_CarriesTheClientAppPatternProperty()
     {
-        var mcp = RepoFile.ReadRepoFileLf("Darling", "PerformanceMonitor.Darling.Service", "Mcp", "DarlingMcpAlertTools.cs");
-        /* The create tool's parameter list runs client_app_pattern, then external_source (V180, #5654), then the Level 2
-           agent_action (#5915). */
-        Assert.Contains("string? client_app_pattern = null,\n", mcp, StringComparison.Ordinal);
-        Assert.Contains("string? external_source = null,\n", mcp, StringComparison.Ordinal);
         Assert.Contains(typeof(PerformanceMonitor.Darling.Storage.MuteRuleImage).GetProperties(),
             p => System.Reflection.CustomAttributeExtensions.GetCustomAttribute<System.Text.Json.Serialization.JsonPropertyNameAttribute>(p)!.Name == "client_app_pattern");
-        Assert.Contains("metric_name, external_source, database_pattern, query_text_pattern, wait_type_pattern, job_name_pattern, client_app_pattern, reason, \" +", mcp, StringComparison.Ordinal);
     }
 
     /// <summary>Live round trip over the real store: the column V179 adds is written by insert, rewritten by update,

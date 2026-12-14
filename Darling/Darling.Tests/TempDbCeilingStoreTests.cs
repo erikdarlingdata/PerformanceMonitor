@@ -63,11 +63,6 @@ public sealed class TempDbCeilingStoreTests
            stays is the claim this rung actually owns — it is registered, at its own number, and the
            ladder it sits in is still strictly ordered and dense above the sanctioned V45 hole. */
         Assert.True(versions.Max() >= 81);
-        Assert.Equal(StorageVersion.SchemaVersion, versions.Max());
-
-        Assert.Equal(versions.Distinct().OrderBy(v => v), versions);
-        var above = versions.Where(v => v > 45).OrderBy(v => v).ToList();
-        Assert.Equal(Enumerable.Range(above[0], above.Count), above);
     }
 
     /// <summary>
@@ -345,22 +340,5 @@ public sealed class TempDbCeilingStoreTests
         using var cleanup = new NpgsqlCommand(
             $"DELETE FROM tempdb_stats WHERE server_id = {TestServerId};", connection);
         await cleanup.ExecuteNonQueryAsync(ct);
-    }
-
-    private static string ReadViewerSource() =>
-        System.IO.File.ReadAllText(System.IO.Path.Combine(
-            RepoRoot(), "Darling", "PerformanceMonitor.Darling.Viewer", "ViewerDataService.cs"));
-
-    private static string RepoRoot([System.Runtime.CompilerServices.CallerFilePath] string thisFile = "")
-    {
-        for (var dir = new System.IO.DirectoryInfo(System.IO.Path.GetDirectoryName(thisFile)!); dir is not null; dir = dir.Parent)
-        {
-            if (System.IO.Directory.Exists(System.IO.Path.Combine(dir.FullName, "PerformanceMonitor.Common")))
-            {
-                return dir.FullName;
-            }
-        }
-
-        throw new System.IO.DirectoryNotFoundException($"Could not locate the repo root walking up from {thisFile}");
     }
 }

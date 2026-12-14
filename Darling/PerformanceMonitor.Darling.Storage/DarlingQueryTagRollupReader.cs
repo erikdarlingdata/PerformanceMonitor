@@ -192,13 +192,6 @@ public static class DarlingQueryTagRollupReader
         return WithWindow(command, serverIds, startUtc, endUtc, readSeconds);
     }
 
-    private static NpgsqlCommand Command(NpgsqlConnection connection, string sql, int[] serverIds, DateTime startUtc, DateTime endUtc, int readSeconds)
-    {
-        var command = new NpgsqlCommand(sql, connection);
-        command.CommandTimeout = readSeconds;
-        return WithWindow(command, serverIds, startUtc, endUtc, readSeconds);
-    }
-
     private static NpgsqlCommand WithWindow(NpgsqlCommand command, int[] serverIds, DateTime startUtc, DateTime endUtc, int readSeconds)
     {
         command.CommandTimeout = readSeconds;

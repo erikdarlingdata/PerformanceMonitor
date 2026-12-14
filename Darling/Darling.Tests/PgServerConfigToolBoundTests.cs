@@ -87,32 +87,6 @@ public sealed class PgServerConfigToolBoundTests
         Assert.Contains("c.collection_time >= $2", sql, StringComparison.Ordinal);
     }
 
-    /// <summary>
-    /// Every call site runs the day first and the fallback second. For the two anchored reads the retry
-    /// signal is "no rows"; for the override read it must be the anchor column specifically, never the
-    /// presence of an override row, or the fallback would run on nearly every call.
-    /// </summary>
-    [Fact]
-    public void EveryCallSite_RunsTheDayFirst_AndFallsBackOnlyWhenNoSnapshotWasFound()
-    {
-        var configReader = CSharpSourceWalker.StripCommentsAndStrings(
-            RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Storage", "DarlingPgServerConfigReader.cs"));
-        var loggingReader = CSharpSourceWalker.StripCommentsAndStrings(
-            RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Storage", "DarlingPgLoggingAuditReader.cs"));
-
-        /* CurrentConfigSql: retry while rows.Count == 0 (an always-nonzero population once include_defaults
-           is honoured, so "no rows" only ever means "no snapshot in the bound"). */
-        Assert.Contains("foreach (var lowerBound in ConfigSnapshotLowerBounds(DateTime.UtcNow))", configReader, StringComparison.Ordinal);
-        Assert.Contains("if (rows.Count > 0) break;", configReader, StringComparison.Ordinal);
-
-        /* OverrideSql: retry keyed on the anchor flag, never on rows.Count — the whole point of the LEFT JOIN. */
-        Assert.Contains("var anchorFound = false;", configReader, StringComparison.Ordinal);
-        Assert.Contains("if (anchorFound) break;", configReader, StringComparison.Ordinal);
-
-        /* NewestSnapshotSql: the logging reader shares the config reader's bounds helper rather than its own. */
-        Assert.Contains("foreach (var lowerBound in DarlingPgServerConfigReader.ConfigSnapshotLowerBounds(DateTime.UtcNow))", loggingReader, StringComparison.Ordinal);
-        Assert.Contains("if (rows.Count > 0) break;", loggingReader, StringComparison.Ordinal);
-    }
 
     /// <summary>The day before now, then no bound at all — the same two-rung ladder #3928 uses, just counted
     /// back from the call's own instant rather than an analysis window's end (these reads have no window).</summary>

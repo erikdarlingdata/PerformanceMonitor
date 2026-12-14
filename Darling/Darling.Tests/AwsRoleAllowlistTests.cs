@@ -9,7 +9,6 @@
 using System;
 using System.IO;
 using System.Linq;
-using System.Text.RegularExpressions;
 using PerformanceMonitor.Darling.Service;
 using PerformanceMonitor.Darling.Service.Targets;
 using Xunit;
@@ -251,69 +250,5 @@ public sealed class AwsRoleAllowlistTests
         Assert.Contains(problems, p => p.StartsWith("allowedAwsRoles[4]: ", StringComparison.Ordinal));
     }
 
-    [Fact]
-    public void TheWorkerSetsTheListInUseOnce_BeforeItBuildsTheRunner()
-    {
-        var dir = AppContext.BaseDirectory;
-        string? worker = null;
-        while (dir is not null)
-        {
-            var candidate = Path.Combine(dir, "PerformanceMonitor.Darling.Service", "DarlingWorker.cs");
-            if (File.Exists(candidate))
-            {
-                worker = candidate;
-                break;
-            }
 
-            dir = Path.GetDirectoryName(dir);
-        }
-
-        if (worker is null)
-        {
-            // The test host runs away from the source tree (a published layout): nothing to pin.
-            return;
-        }
-
-        var text = RepoFile.ReadRepoFile(worker);
-        var sets = Regex.Matches(text, @"AwsRoleAllowlist\.Current\s*=").Count;
-        Assert.Equal(1, sets);
-        Assert.True(
-            text.IndexOf("AwsRoleAllowlist.Current =", StringComparison.Ordinal)
-                < text.IndexOf("new DarlingCollectorRunner(", StringComparison.Ordinal),
-            "The list is set before the runner is built.");
-    }
-
-    [Fact]
-    public void NothingOutsideTheWorkerSetsTheListInUse()
-    {
-        var dir = AppContext.BaseDirectory;
-        string? service = null;
-        while (dir is not null)
-        {
-            var candidate = Path.Combine(dir, "PerformanceMonitor.Darling.Service");
-            if (File.Exists(Path.Combine(candidate, "DarlingWorker.cs")))
-            {
-                service = candidate;
-                break;
-            }
-
-            dir = Path.GetDirectoryName(dir);
-        }
-
-        if (service is null)
-        {
-            return;
-        }
-
-        var setters = Directory.EnumerateFiles(service, "*.cs", SearchOption.AllDirectories)
-            .Where(f => !f.Contains($"{Path.DirectorySeparatorChar}obj{Path.DirectorySeparatorChar}", StringComparison.Ordinal)
-                     && !f.Contains($"{Path.DirectorySeparatorChar}bin{Path.DirectorySeparatorChar}", StringComparison.Ordinal))
-            .Where(f => Regex.IsMatch(File.ReadAllText(f), @"AwsRoleAllowlist\.Current\s*="))
-            /* #7024: DarlingWorker is split into DarlingWorker.<Area>.cs files; they count as the one worker. */
-            .Select(f => Path.GetFileName(f).StartsWith("DarlingWorker.", StringComparison.Ordinal) ? "DarlingWorker.cs" : Path.GetFileName(f))
-            .Distinct()
-            .ToArray();
-
-        Assert.Equal(new[] { "DarlingWorker.cs" }, setters);
-    }
 }

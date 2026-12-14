@@ -88,7 +88,7 @@ internal static class AlertSeverity
             /* #3653 (A8e): graded at the fire site — Warning, or Critical at the CPU health band's Critical
                bar (95% of a fixed host, the card's ladder). Like the deadlock arm above, this styles only
                pre-#3653 replays, all of which were amber. */
-            "High CPU" => ("#F59E0B", "WARNING", "\U0001F7E1"),
+            "High CPU" or "Capacity at ceiling" => ("#F59E0B", "WARNING", "\U0001F7E1"),
             /* #3539 A4: GRADED at both engines' fire sites now — Warning at one task/backend continuously
                stuck across the ten-minute window, Critical at ten (PoisonWaitEvaluator's shared bars; the
                PostgreSQL twin has graded since #2711, SQL Server fired presence-flat CRITICAL until #3539).
@@ -103,6 +103,8 @@ internal static class AlertSeverity
             "Runnable Queue" => ("#D97706", "WARNING", "\U0001F7E0"),
             /* #6875: graded at its fire site (Warning, or Critical at the Critical bar), so the replay arm is the Warning one like Runnable Queue. */
             "Identity Capacity" => ("#D97706", "WARNING", "\U0001F7E0"),
+            /* #10153: graded at its fire site (Warning, or Critical at the Critical bar), so the replay arm is the Warning one like Runnable Queue. */
+            "Wait Pile-up" => ("#D97706", "WARNING", "\U0001F7E0"),
             /* #5640: graded at its fire site like Runnable Queue (Warning, or Critical at the Critical bar) and every live fire
                carries the tier on Context.SeverityOverride, so this arm styles only an override-less replay. */
             AlertFamily.ClientTimeoutsMetric => ("#D97706", "WARNING", "\U0001F7E0"),
@@ -110,6 +112,8 @@ internal static class AlertSeverity
             /* #3653 (A8e): fires with an explicit WARNING override now (and only Warning — the engine's fire
                site says why no Critical tier exists), so this arm styles pre-#3653 replays, which were amber. */
             "tempdb Space" => ("#D97706", "WARNING", "\U0001F7E0"),
+            "tempdb Log Space" => ("#D97706", "WARNING", "\U0001F7E0"),
+            "tempdb Growth Fit" => ("#D97706", "WARNING", "\U0001F7E0"),
             "Long-Running Job" => ("#D97706", "WARNING", "\U0001F7E0"),
             // Emailed/webhooked and fired as a Warning toast — was falling through to INFO-blue.
             "Failed Agent Job" => ("#D97706", "WARNING", "\U0001F7E0"),
@@ -119,6 +123,13 @@ internal static class AlertSeverity
             // replay; default it to WARNING-amber rather than the INFO-blue fall-through (#1136 gap).
             "Database State" => ("#D97706", "WARNING", "\U0001F7E0"),
             "Volume Free Space" => ("#D97706", "WARNING", "\U0001F7E0"),
+            /* #8884: both fire with an explicit severity (Memory Dumps goes Critical on 3 dumps in 10 minutes); this arm styles a replay. */
+            "Instance Restarted" => ("#D97706", "WARNING", "\U0001F7E0"),
+            "Memory Dumps" => ("#D97706", "WARNING", "\U0001F7E0"),
+            /* #8890: fires with an explicit severity (Critical on 823, 824 and severity 22 or higher); this arm styles a replay. */
+            "Severe Error" => ("#DC2626", "CRITICAL", "\U0001F534"),
+            /* #1119: fires as a Warning (the Failed Agent Job grade); this arm styles a replay. */
+            "Report Failure" => ("#D97706", "WARNING", "\U0001F7E0"),
             "Server Unreachable" => ("#DC2626", "CRITICAL", "\U0001F534"),
             "Server Restored" => ("#16A34A", "RESOLVED", "\U0001F7E2"),
             // Availability Group family (#991). "AG Replica Reconnected" fires with severity null on purpose,
@@ -135,6 +146,10 @@ internal static class AlertSeverity
             "Store Disk Pressure" => ("#DC2626", "CRITICAL", "\U0001F534"),
             /* #7368: fires Warning at its one site. */
             "Store Autovacuum Behind" => ("#D97706", "WARNING", "\U0001F7E0"),
+            /* #8950: fires Warning at its one site. */
+            "Store Vacuum Stalled" => ("#D97706", "WARNING", "\U0001F7E0"),
+            /* #9000: fires Warning at its one site. */
+            "Store Growth" => ("#D97706", "WARNING", "\U0001F7E0"),
             "Store Runtime Upgrade" => ("#DC2626", "CRITICAL", "\U0001F534"),
             "Compression Job Stuck" => ("#DC2626", "CRITICAL", "\U0001F534"),
             /* #6873: the three database protection alerts fire Warning at their one site. */
@@ -188,6 +203,10 @@ internal static class AlertSeverity
                the next fall-through sweep must not promote them to WARNING. */
             "Store TOAST Slack" => ("#2eaef1", "INFO", "\U0001F535"),
             "Store Checkpointer Pressure" => ("#2eaef1", "INFO", "\U0001F535"),
+            /* #11516: plan content rows that stay in the DEFAULT partition after the create-ahead step, and an expiry the stamp GC holds
+               back, both fire Warning at their one site. The sweep of dangling stamps is a report of a repair already made: INFO. */
+            "Store Plan Content Default Rows" or "Store Plan Content Expiry Held" => ("#D97706", "WARNING", "\U0001F7E0"),
+            "Store Plan Content Dangling Stamps" => ("#2eaef1", "INFO", "\U0001F535"),
             "Version Store (PVS)" => ("#D97706", "WARNING", "\U0001F7E0"),
             "AG Failover" => ("#D97706", "WARNING", "\U0001F7E0"),
             "AG Replica Disconnected" => ("#DC2626", "CRITICAL", "\U0001F534"),

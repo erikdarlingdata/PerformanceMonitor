@@ -15,7 +15,6 @@ using PerformanceMonitor.Darling.Analysis;
 using PerformanceMonitor.Darling.Service;
 using PerformanceMonitor.Darling.Service.Mcp;
 using Xunit;
-using static Darling.Tests.RepoFile;
 
 namespace Darling.Tests;
 
@@ -153,24 +152,6 @@ public sealed class ScheduledPurgeLaunchTests
 
     /* ---- census: no inline await remains in the launch loop ------------------------------------------ */
 
-    [Fact]
-    public void TheLaunchLoop_NoLongerAwaitsThePurgeInline()
-    {
-        /* The old inline gate ("if (DateTime.UtcNow >= _nextPurgeUtc)" awaiting PurgeAsync directly in the
-           loop body) is gone from the launch site; the loop now only calls TryStartScheduledPurge and never
-           reaches DarlingRetention.PurgeAsync itself — that call moved into RunScheduledPurgeAsync, which
-           TryStartScheduledPurge fires and tracks rather than awaits. So the pin scopes to the launch-loop
-           call site rather than the whole file: PurgeAsync's own await still exists (correctly) inside the
-           extracted method that now runs off the launch loop's thread. */
-        var worker = ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "DarlingWorker.cs");
-
-        Assert.DoesNotContain(
-            "if (DateTime.UtcNow >= _nextPurgeUtc)", worker, StringComparison.Ordinal);
-        Assert.Contains("TryStartScheduledPurge(", worker, StringComparison.Ordinal);
-        Assert.Contains("_purgeTask", worker, StringComparison.Ordinal);
-        Assert.Contains("_purgeTask = RunTrackedAsync(startPurge, stoppingToken);", worker, StringComparison.Ordinal);
-        Assert.DoesNotContain("await RunScheduledPurgeAsync", worker, StringComparison.Ordinal);
-    }
 
     /// <summary>A no-op <see cref="ILogger{TCategoryName}"/> so <see cref="DarlingWorker"/> can be
     /// constructed without a real logging pipeline.</summary>

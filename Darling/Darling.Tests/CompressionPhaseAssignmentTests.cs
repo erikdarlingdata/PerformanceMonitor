@@ -246,8 +246,11 @@ public sealed class CompressionPhaseAssignmentTests
         /* #5329: 19 now that the two io hourlies joined the phase grid as light members (14 light members, the
            window re-derives 21 -> 19; TimescaleSupportTests pins the derivation). The band, its 24 minutes and
            the 3-per-minute cap below are unchanged, so the assignment is still a permutation of the same minutes. */
-        Assert.Equal(19, TimescaleSupport.HeaviestRefreshWindowMinutes);
-        /* #8053: the heaviest refresh starts at :16, so the last minute of its window is :34. */
+        /* #10226: 21 now that the freeze takes the query and procedure interval hourlies off the grid (11 light members, the window
+           re-derives 19 -> 21; TimescaleSupportTests pins the derivation). The heaviest refresh starts 2 minutes earlier, so its window
+           still ends at :34 and the band, its 24 minutes and the cap are unchanged. */
+        Assert.Equal(21, TimescaleSupport.HeaviestRefreshWindowMinutes);
+        /* #8053: the heaviest refresh starts at :14 (#10226), so the last minute of its window is :34. */
         Assert.Equal(34, TimescaleSupport.AggregateCompressionBandMinute);
         Assert.Equal(3, TimescaleSupport.CompressionPhaseMaxPerMinute);
 

@@ -42,8 +42,8 @@ public sealed record CollectorRunHistory(
     /// <summary>
     /// True when the server has collected something, this collector has no log row and no data row in all retained
     /// history, and its first-run grace is over (<see cref="CollectorRuntimePrecondition.IsInsideFirstRunGrace"/>). There is
-    /// no time window. The server_config and trace_flags collectors run once at load, so a window would call them never-run
-    /// once that load-time row ages out.
+    /// no time window. The trace_flags collector runs once at load (and daily), so a window would call it never-run
+    /// once that load-time row ages out. server_config runs hourly since #10999 and stays on this rule.
     /// </summary>
     public bool NeverRan(string collectorName) =>
         HasNoRun(collectorName)

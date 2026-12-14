@@ -31,6 +31,7 @@ namespace Darling.Tests;
 /// number of plans the host rendered on the target.</para>
 /// </summary>
 [Collection("live-postgres")]
+[Trait("LiveSql", "leg")]
 public sealed class QueryStatsDeferredPlanFetchLiveTests
 {
     private const string SkipReason = "Set DARLING_TEST_PG and DARLING_TEST_SQL to run the deferred plan fetch end-to-end tests.";
@@ -218,7 +219,7 @@ CREATE PROCEDURE dbo.pm_c AS BEGIN SELECT COUNT_BIG(*) AS c1 FROM sys.types; END
         await using var connection = await rig.Store.OpenConnectionAsync(ct);
         using var command = new NpgsqlCommand(
             "SELECT host_object_name, query_plan_digest IS NOT NULL, "
-            + "(COALESCE(query_plan_xml, '') <> '' OR query_plan_gz IS NOT NULL), query_plan_xml_bytes, collection_time "
+            + "(COALESCE(query_plan_xml, '') <> '' OR query_plan_gz IS NOT NULL), query_plan_xml_bytes, collection_time, query_plan_digest::text "
             + "FROM v_query_stats WHERE server_id = $1 AND database_name = $2 AND host_object_name LIKE '%.pm\\_%' ORDER BY collection_time, host_object_name", connection);
         command.Parameters.AddWithValue(rig.Server.ServerId);
         command.Parameters.AddWithValue(rig.Database);
@@ -228,13 +229,55 @@ CREATE PROCEDURE dbo.pm_c AS BEGIN SELECT COUNT_BIG(*) AS c1 FROM sys.types; END
         {
             rows.Add(new StoredRow(
                 reader.IsDBNull(0) ? null : reader.GetString(0), reader.GetBoolean(1), reader.GetBoolean(2),
-                reader.IsDBNull(3) ? null : reader.GetInt64(3), reader.GetDateTime(4)));
+                reader.IsDBNull(3) ? null : reader.GetInt64(3), reader.GetDateTime(4), reader.IsDBNull(5) ? null : reader.GetString(5)));
         }
 
         return rows;
     }
 
-    private sealed record StoredRow(string? Object, bool HasDigest, bool PlanResolves, long? Bytes, DateTime CollectedAt);
+    private sealed record StoredRow(string? Object, bool HasDigest, bool PlanResolves, long? Bytes, DateTime CollectedAt, string? Digest);
+
+    /// <summary>The digests one run stored for a procedure's statements, in a fixed order.</summary>
+    private static List<string?> DigestsOf(IEnumerable<StoredRow> run, string procedure) =>
+        run.Where(r => r.Object is not null && r.Object.EndsWith(procedure, StringComparison.Ordinal)).Select(r => r.Digest).OrderBy(d => d, StringComparer.Ordinal).ToList();
+
+    /// <summary>
+    /// One cached statement plan of a procedure as the server reports it: the identity the collector keys a plan by (plan handle, both statement offsets, creation time
+    /// and plan generation number) and the shape it is stored under (the two hashes, at the statement's offset).
+    /// </summary>
+    private sealed record ServerStatementPlan(string PlanHandle, int StartOffset, int EndOffset, DateTime CreationTime, long PlanGenerationNum, string QueryHash, string QueryPlanHash)
+    {
+        public (string, int, int, DateTime, long) Identity => (PlanHandle, StartOffset, EndOffset, CreationTime, PlanGenerationNum);
+
+        public (int, string, string) Shape => (StartOffset, QueryHash, QueryPlanHash);
+    }
+
+    /// <summary>
+    /// The cached statement plans of one procedure of the scratch database. The read runs in master: the collector reads the statements cached under
+    /// the scratch database's context, and a probe cached there would be one more new statement for it to fetch.
+    /// </summary>
+    private static async Task<List<ServerStatementPlan>> ProcedurePlansAsync(string database, string procedure, CancellationToken ct)
+    {
+        var (_, sqlHost, user, password) = Env();
+        await using var probe = new SqlConnection(Connect(sqlHost, user, password, "master"));
+        await probe.OpenAsync(ct);
+        using var command = new SqlCommand(
+            "SELECT CONVERT(varchar(130), qs.plan_handle, 1), qs.statement_start_offset, qs.statement_end_offset, qs.creation_time, qs.plan_generation_num, "
+            + "CONVERT(varchar(34), qs.query_hash, 1), CONVERT(varchar(34), qs.query_plan_hash, 1) "
+            + "FROM sys.dm_exec_query_stats AS qs CROSS APPLY sys.dm_exec_sql_text(qs.sql_handle) AS st "
+            + "WHERE st.dbid = DB_ID(@database) AND st.objectid = OBJECT_ID(QUOTENAME(@database) + N'.' + @procedure) ORDER BY qs.statement_start_offset", probe);
+        command.Parameters.AddWithValue("@database", database);
+        command.Parameters.AddWithValue("@procedure", procedure);
+        await using var reader = await command.ExecuteReaderAsync(ct);
+        var plans = new List<ServerStatementPlan>();
+        while (await reader.ReadAsync(ct))
+        {
+            plans.Add(new ServerStatementPlan(
+                reader.GetString(0), reader.GetInt32(1), reader.GetInt32(2), reader.GetDateTime(3), reader.GetInt64(4), reader.GetString(5), reader.GetString(6)));
+        }
+
+        return plans;
+    }
 
     [Fact]
     public async Task RunTwo_RendersNothing_AndItsRowsStillResolveTheirPlans()
@@ -308,8 +351,14 @@ CREATE PROCEDURE dbo.pm_c AS BEGIN SELECT COUNT_BIG(*) AS c1 FROM sys.types; END
         }
     }
 
+    /// <summary>
+    /// A recompile gives each statement of the procedure a new plan identity (a new creation time and plan generation number, with the plan handle kept or
+    /// replaced), and a statement whose plan operators do not change keeps its shape (query_hash and query_plan_hash). One plan is stored per shape (#8994): the new identity links to the plan the host
+    /// already stored and nothing is rendered, and every row of the run still resolves its plan, the stored one. A changed shape is fetched, which
+    /// QueryStatsPlanShapeReuseTests.ANewPlanShape_ForAStatementAlreadyStored_IsStillFetchedAndStored pins.
+    /// </summary>
     [Fact]
-    public async Task SpRecompile_GivesANewIdentity_ThatIsFetched()
+    public async Task SpRecompile_GivesANewIdentityOfTheSameShape_WhichLinksTheStoredPlan_AndRendersNothing()
     {
         var ct = TestContext.Current.CancellationToken;
         var (_, sqlHost, user, password) = Env();
@@ -320,24 +369,37 @@ CREATE PROCEDURE dbo.pm_c AS BEGIN SELECT COUNT_BIG(*) AS c1 FROM sys.types; END
             var runner = NewRunner(rig.Store, deferred: true);
             var first = await runner.RunAsync(QueryStatsCollector.Instance, rig.Server, ct);
             var second = await runner.RunAsync(QueryStatsCollector.Instance, rig.Server, ct);
+            Assert.True(first.Rows >= 4);
             Assert.Equal(0, Rendered(second));
 
+            List<ServerStatementPlan> planned, recompiled;
             await using (var target = new SqlConnection(Connect(sqlHost, user, password, rig.Database)))
             {
                 await target.OpenAsync(ct);
+                planned = await ProcedurePlansAsync(rig.Database, "dbo.pm_a", ct);
                 await Exec(target, "EXEC sys.sp_recompile N'dbo.pm_a';", ct);
                 await ExecuteProceduresAsync(target, includeWide: false, ct, only: "pm_a");
+                recompiled = await ProcedurePlansAsync(rig.Database, "dbo.pm_a", ct);
             }
+
+            /* The premise: pm_a has two statements, and the recompile gave each a new identity (the plan handle may stay; the creation time and the
+               generation number move) of the shape it had. */
+            Assert.Equal(2, planned.Count);
+            Assert.Equal(2, recompiled.Count);
+            Assert.Empty(planned.Select(p => p.Identity).Intersect(recompiled.Select(p => p.Identity)));
+            Assert.Equal(planned.Select(p => p.Shape), recompiled.Select(p => p.Shape));
 
             var third = await runner.RunAsync(QueryStatsCollector.Instance, rig.Server, ct);
 
-            /* pm_a has two statements, each a new plan identity; pm_b and pm_c are unchanged and rendered nothing. */
-            Assert.Equal(2, Rendered(third));
-            Assert.True(first.Rows >= 4);
+            /* pm_a's two identities are new and their shapes are stored, so they link to the stored plans; pm_b and pm_c are unchanged. */
+            Assert.Equal(0, Rendered(third));
+            Assert.Equal(0, Rendered(third, "plans_rendered_bytes"));
 
             var stored = await StoredAsync(rig, ct);
-            var latest = stored.Where(r => r.CollectedAt == stored.Max(x => x.CollectedAt)).ToList();
-            Assert.All(latest, row => Assert.True(row.HasDigest && row.PlanResolves));
+            var runs = stored.GroupBy(r => r.CollectedAt).OrderBy(g => g.Key).Select(g => g.ToList()).ToList();
+            Assert.Equal(3, runs.Count);
+            Assert.All(runs[2], row => Assert.True(row.HasDigest && row.PlanResolves));
+            Assert.Equal(DigestsOf(runs[1], "pm_a"), DigestsOf(runs[2], "pm_a"));
             ok = true;
         }
         finally

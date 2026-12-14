@@ -43,11 +43,12 @@ public partial class PlanViewerControl
     }
 
     /// <summary>
-    /// #8185: how often the optimizer expects <paramref name="node"/> to run: once, plus once per rebind and once per rewind. The
+    /// #8185: how often the optimizer expects <paramref name="node"/> to run, as <see cref="RowEstimateHelper.GetEstimatedExecutions"/>
+    /// counts it: the plan's EstimateExecutions when it carries one, else once plus once per rebind and once per rewind. The
     /// Properties panel's Est. Executions and Est. Rows All Execs and the arrow tooltip's Estimated Number of Rows for All Executions
     /// all count it here, so an inner-side spool with 10 rebinds and 990 rewinds reads 1,001 runs on every surface.
     /// </summary>
-    internal static double EstimatedExecutions(PlanNode node) => 1 + node.EstimateRebinds + node.EstimateRewinds;
+    internal static double EstimatedExecutions(PlanNode node) => RowEstimateHelper.GetEstimatedExecutions(node);
 
     private void ShowPropertiesPanel(PlanNode node)
     {
@@ -325,8 +326,9 @@ public partial class PlanViewerControl
 
         // === Estimated Costs Section ===
         AddPropertySection("Estimated Costs");
-        AddPropertyRow("Operator Cost", $"{MetricFormatter.FormatCost(node.EstimatedOperatorCost)} ({node.CostPercent}%)");
-        AddPropertyRow("Subtree Cost", MetricFormatter.FormatCost(node.EstimatedTotalSubtreeCost));
+        AddPropertyRow("Operator Cost", OperatorCostNote.CostRowValue(node)
+            ?? $"{MetricFormatter.FormatCost(node.EstimatedOperatorCost)} ({node.CostPercent}%)");
+        AddPropertyRow("Subtree Cost", OperatorCostNote.WithSubtreeNote(MetricFormatter.FormatCost(node.EstimatedTotalSubtreeCost), node));
         AddPropertyRow("I/O Cost", MetricFormatter.FormatCost(node.EstimateIO));
         AddPropertyRow("CPU Cost", MetricFormatter.FormatCost(node.EstimateCPU));
 
@@ -1776,19 +1778,6 @@ public partial class PlanViewerControl
         }
 
         ServerContextContent.Children.Add(grid);
-    }
-
-    /// <summary>
-    /// Formats a memory value given in KB to a human-readable string.
-    /// Under 1,024 KB: show KB. 1,024-1,048,576 KB: show MB (1 decimal). Over 1,048,576 KB: show GB (2 decimals).
-    /// </summary>
-    private static string FormatMemoryGrantKB(long kb)
-    {
-        if (kb < 1024)
-            return $"{kb:N0} KB";
-        if (kb < 1024 * 1024)
-            return $"{kb / 1024.0:N1} MB";
-        return $"{kb / (1024.0 * 1024.0):N2} GB";
     }
 
     private void UpdateInsightsHeader()

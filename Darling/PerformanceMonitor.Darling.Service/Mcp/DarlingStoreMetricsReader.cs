@@ -190,6 +190,220 @@ WHERE metric_time >= $1
 ORDER BY object_kind, object_name, date_trunc('day', metric_time), (size_estimated IS TRUE), metric_time DESC";
 
     /// <summary>
+    /// <see cref="StoreMetricsDailySql"/> for ONE object kind, <c>$2</c> (#9429). The growth forecast needs only the store's own
+    /// total, and reading every table and index row of the window made each <c>get_store_host</c> call pay for rows it then threw away.
+    /// Same selection and order per object, so the rows it returns for that kind are the rows the full read returns.
+    /// </summary>
+    public const string StoreMetricsDailyForKindSql = @"
+SELECT DISTINCT ON (object_kind, object_name, date_trunc('day', metric_time))
+    object_kind,
+    object_name,
+    date_trunc('day', metric_time) AS day,
+    total_bytes,
+    compressed_before_bytes,
+    compressed_after_bytes,
+    chunk_count,
+    row_count,
+    enabled_server_count,
+    last_run_duration_ms,
+    schedule_interval_ms,
+    total_runs,
+    total_failures,
+    toast_bytes,
+    toast_live_bytes,
+    metric_time,
+    size_estimated
+FROM collect.store_metrics
+WHERE metric_time >= $1
+AND   object_kind = $2
+ORDER BY object_kind, object_name, date_trunc('day', metric_time), (size_estimated IS TRUE), metric_time DESC";
+
+    /// <summary><see cref="StoreMetricsDailyEstimatesSql"/> for ONE object kind, <c>$2</c>, beside <see cref="StoreMetricsDailyForKindSql"/> (#9429).</summary>
+    public const string StoreMetricsDailyEstimatesForKindSql = @"
+SELECT DISTINCT ON (object_kind, object_name, date_trunc('day', metric_time))
+    object_kind,
+    object_name,
+    date_trunc('day', metric_time) AS day,
+    total_bytes,
+    metric_time
+FROM collect.store_metrics
+WHERE metric_time >= $1
+AND   object_kind = $2
+AND   size_estimated IS TRUE
+ORDER BY object_kind, object_name, date_trunc('day', metric_time), metric_time DESC";
+
+    /// <summary>
+    /// The names of the kind <c>$2</c> and its days (#10086), as the two CTEs the by-day kind reads share. <c>names</c> is the skip-scan
+    /// of <see cref="StoreMetricsLatestSql"/> confined to one kind. <c>days</c> runs from the window start <c>$1</c> (or the oldest
+    /// row of the table, whichever is later) to the kind's newest row, so a window start far in the past costs no more than the
+    /// retained rows do, and a kind with no row has no days.
+    /// </summary>
+    private const string KindNamesAndDaysCte = @"
+WITH RECURSIVE names AS (
+    (
+        SELECT object_name
+        FROM collect.store_metrics
+        WHERE object_kind = $2
+        ORDER BY object_name
+        LIMIT 1
+    )
+    UNION ALL
+    SELECT next_name.object_name
+    FROM names
+    CROSS JOIN LATERAL
+    (
+        SELECT object_name
+        FROM collect.store_metrics
+        WHERE object_kind = $2
+        AND   object_name > names.object_name
+        ORDER BY object_name
+        LIMIT 1
+    ) AS next_name
+),
+days AS (
+    SELECT series.day
+    FROM generate_series(
+        greatest(date_trunc('day', $1::timestamp), date_trunc('day', (SELECT min(metric_time) FROM collect.store_metrics))),
+        date_trunc('day', (SELECT max(metric_time) FROM collect.store_metrics WHERE object_kind = $2)),
+        interval '1 day') AS series(day)
+)";
+
+    /// <summary>
+    /// <see cref="StoreMetricsDailyForKindSql"/> as one probe a day (#10086), for a store that has <see cref="StoreMetricsLatestIndexName"/>:
+    /// each (name, day) of the kind asks for the day's newest row that is not an estimate, and only when the day has none, for its newest
+    /// estimate, which is the order <see cref="StoreMetricsDailyForKindSql"/> sorts by. The exact probe writes the literal
+    /// <c>size_estimated IS NOT TRUE</c> so the planner can prove <see cref="PgTableTuning.StoreMetricsNotEstimatedIndexName"/> applies,
+    /// and the probe is one index descent whichever form the day's newest row has. The window start <c>$1</c> bounds the first day, so
+    /// that day holds only the rows the whole-window read sees. Same columns, the same row for each (name, day), the same order. The kind
+    /// read touched one heap page for each hourly row of the kind, which a cold store paid in disk reads. $1 window start (naive UTC),
+    /// $2 object kind.
+    /// </summary>
+    public const string StoreMetricsDailyForKindByDaySql = KindNamesAndDaysCte + @"
+SELECT
+    pick.object_kind,
+    pick.object_name,
+    pick.day,
+    pick.total_bytes,
+    pick.compressed_before_bytes,
+    pick.compressed_after_bytes,
+    pick.chunk_count,
+    pick.row_count,
+    pick.enabled_server_count,
+    pick.last_run_duration_ms,
+    pick.schedule_interval_ms,
+    pick.total_runs,
+    pick.total_failures,
+    pick.toast_bytes,
+    pick.toast_live_bytes,
+    pick.metric_time,
+    pick.size_estimated
+FROM names
+CROSS JOIN days
+CROSS JOIN LATERAL
+(
+    SELECT first_row.*
+    FROM
+    (
+        (
+            SELECT
+                object_kind,
+                object_name,
+                days.day AS day,
+                total_bytes,
+                compressed_before_bytes,
+                compressed_after_bytes,
+                chunk_count,
+                row_count,
+                enabled_server_count,
+                last_run_duration_ms,
+                schedule_interval_ms,
+                total_runs,
+                total_failures,
+                toast_bytes,
+                toast_live_bytes,
+                metric_time,
+                size_estimated
+            FROM collect.store_metrics
+            WHERE object_kind = $2
+            AND   object_name = names.object_name
+            AND   metric_time >= $1
+            AND   metric_time >= days.day
+            AND   metric_time <  days.day + interval '1 day'
+            AND   size_estimated IS NOT TRUE
+            ORDER BY metric_time DESC
+            LIMIT 1
+        )
+        UNION ALL
+        (
+            SELECT
+                object_kind,
+                object_name,
+                days.day AS day,
+                total_bytes,
+                compressed_before_bytes,
+                compressed_after_bytes,
+                chunk_count,
+                row_count,
+                enabled_server_count,
+                last_run_duration_ms,
+                schedule_interval_ms,
+                total_runs,
+                total_failures,
+                toast_bytes,
+                toast_live_bytes,
+                metric_time,
+                size_estimated
+            FROM collect.store_metrics
+            WHERE object_kind = $2
+            AND   object_name = names.object_name
+            AND   metric_time >= $1
+            AND   metric_time >= days.day
+            AND   metric_time <  days.day + interval '1 day'
+            AND   size_estimated IS TRUE
+            ORDER BY metric_time DESC
+            LIMIT 1
+        )
+    ) AS first_row
+    LIMIT 1
+) AS pick
+ORDER BY pick.object_name, pick.day";
+
+    /// <summary>
+    /// <see cref="StoreMetricsDailyEstimatesForKindSql"/> as one probe a day (#10086), beside <see cref="StoreMetricsDailyForKindByDaySql"/>:
+    /// each (name, day) asks <see cref="StoreMetricsLatestIndexName"/> for the day's newest row that is an estimate. A day's newest row is
+    /// an estimate on all but the day the exact sweep is its last hour, so the probe is one descent and about one heap page a day.
+    /// $1 window start (naive UTC), $2 object kind.
+    /// </summary>
+    public const string StoreMetricsDailyEstimatesForKindByDaySql = KindNamesAndDaysCte + @"
+SELECT
+    pick.object_kind,
+    pick.object_name,
+    pick.day,
+    pick.total_bytes,
+    pick.metric_time
+FROM names
+CROSS JOIN days
+CROSS JOIN LATERAL
+(
+    SELECT
+        object_kind,
+        object_name,
+        days.day AS day,
+        total_bytes,
+        metric_time
+    FROM collect.store_metrics
+    WHERE object_kind = $2
+    AND   object_name = names.object_name
+    AND   metric_time >= $1
+    AND   metric_time >= days.day
+    AND   metric_time <  days.day + interval '1 day'
+    AND   size_estimated IS TRUE
+    ORDER BY metric_time DESC
+    LIMIT 1
+) AS pick
+ORDER BY pick.object_name, pick.day";
+
+    /// <summary>
     /// The newest ESTIMATE row of each object per day (#5857), beside <see cref="StoreMetricsDailySql"/>, which keeps
     /// the day's exact row when it has one. A growth must subtract like from like (an estimate reads a little low), and
     /// the window's end is the NEWEST row, so a day whose kept point is exact can still need its estimate row to be
@@ -207,6 +421,190 @@ FROM collect.store_metrics
 WHERE metric_time >= $1
 AND   size_estimated IS TRUE
 ORDER BY object_kind, object_name, date_trunc('day', metric_time), metric_time DESC";
+
+    /// <summary>
+    /// <see cref="StoreMetricsDailySql"/> for ONE object, kind <c>$2</c> and name <c>$3</c> (#10086): the series an exact
+    /// <c>object_name</c> returns. The three predicates are the three columns of <see cref="StoreMetricsLatestIndexName"/>, so the read
+    /// is one range of that index and touches the one object's rows of the window, not every object's. Same selection and order per
+    /// object, so the rows it returns are the rows the full read returns for that object.
+    /// </summary>
+    public const string StoreMetricsDailyForObjectSql = @"
+SELECT DISTINCT ON (object_kind, object_name, date_trunc('day', metric_time))
+    object_kind,
+    object_name,
+    date_trunc('day', metric_time) AS day,
+    total_bytes,
+    compressed_before_bytes,
+    compressed_after_bytes,
+    chunk_count,
+    row_count,
+    enabled_server_count,
+    last_run_duration_ms,
+    schedule_interval_ms,
+    total_runs,
+    total_failures,
+    toast_bytes,
+    toast_live_bytes,
+    metric_time,
+    size_estimated
+FROM collect.store_metrics
+WHERE metric_time >= $1
+AND   object_kind = $2
+AND   object_name = $3
+ORDER BY object_kind, object_name, date_trunc('day', metric_time), (size_estimated IS TRUE), metric_time DESC";
+
+    /// <summary><see cref="StoreMetricsDailyEstimatesSql"/> for ONE object, beside <see cref="StoreMetricsDailyForObjectSql"/> (#10086).</summary>
+    public const string StoreMetricsDailyEstimatesForObjectSql = @"
+SELECT DISTINCT ON (object_kind, object_name, date_trunc('day', metric_time))
+    object_kind,
+    object_name,
+    date_trunc('day', metric_time) AS day,
+    total_bytes,
+    metric_time
+FROM collect.store_metrics
+WHERE metric_time >= $1
+AND   object_kind = $2
+AND   object_name = $3
+AND   size_estimated IS TRUE
+ORDER BY object_kind, object_name, date_trunc('day', metric_time), metric_time DESC";
+
+    /// <summary>
+    /// The first and the last day each object has a row on inside the window that starts at <c>$1</c> (#10086), as the two CTEs the edge
+    /// reads share. <c>objects</c> is the skip-scan of <see cref="StoreMetricsLatestSql"/>: the distinct (kind, name) pairs, one index
+    /// descent each. <c>edge_days</c> asks the same index for each object's oldest and newest row of the window and keeps their days,
+    /// one row when both fall on one day. An object with no row in the window has no edge day.
+    /// </summary>
+    private const string DailyEdgeDaysCte = @"
+WITH RECURSIVE objects AS (
+    (
+        SELECT object_kind, object_name
+        FROM collect.store_metrics
+        ORDER BY object_kind, object_name
+        LIMIT 1
+    )
+    UNION ALL
+    SELECT next_object.object_kind, next_object.object_name
+    FROM objects
+    CROSS JOIN LATERAL
+    (
+        SELECT object_kind, object_name
+        FROM collect.store_metrics
+        WHERE (object_kind, object_name) > (objects.object_kind, objects.object_name)
+        ORDER BY object_kind, object_name
+        LIMIT 1
+    ) AS next_object
+),
+edge_days AS (
+    SELECT objects.object_kind, objects.object_name, edge.day
+    FROM objects
+    CROSS JOIN LATERAL
+    (
+        (
+            SELECT date_trunc('day', metric_time) AS day
+            FROM collect.store_metrics
+            WHERE object_kind = objects.object_kind
+            AND   object_name = objects.object_name
+            AND   metric_time >= $1
+            ORDER BY metric_time
+            LIMIT 1
+        )
+        UNION
+        (
+            SELECT date_trunc('day', metric_time) AS day
+            FROM collect.store_metrics
+            WHERE object_kind = objects.object_kind
+            AND   object_name = objects.object_name
+            AND   metric_time >= $1
+            ORDER BY metric_time DESC
+            LIMIT 1
+        )
+    ) AS edge
+)";
+
+    /// <summary>
+    /// The rows of <see cref="StoreMetricsDailySql"/> on each object's FIRST and LAST day of the window (#10086), which are the only two
+    /// points <see cref="ComputeWindowDeltas"/> reads. The full read sorts every row of the window to keep one a day, and the lists then
+    /// use two of those days per object, so its cost grows with <c>days_back</c> while the answer does not. This reads the two days'
+    /// rows through <see cref="StoreMetricsLatestIndexName"/>: a day of one object is at most a day of sweeps. Same selection and
+    /// order inside a day as the full read, so each row it returns is a row the full read returns. The lateral subquery keeps
+    /// <c>OFFSET 0</c> so the planner runs it once per edge day through the index and cannot turn it into a join over the whole table.
+    /// $1 window start (naive UTC).
+    /// </summary>
+    public const string StoreMetricsDailyEdgesSql = DailyEdgeDaysCte + @"
+SELECT DISTINCT ON (edge_row.object_kind, edge_row.object_name, edge_row.day)
+    edge_row.object_kind,
+    edge_row.object_name,
+    edge_row.day,
+    edge_row.total_bytes,
+    edge_row.compressed_before_bytes,
+    edge_row.compressed_after_bytes,
+    edge_row.chunk_count,
+    edge_row.row_count,
+    edge_row.enabled_server_count,
+    edge_row.last_run_duration_ms,
+    edge_row.schedule_interval_ms,
+    edge_row.total_runs,
+    edge_row.total_failures,
+    edge_row.toast_bytes,
+    edge_row.toast_live_bytes,
+    edge_row.metric_time,
+    edge_row.size_estimated
+FROM edge_days
+CROSS JOIN LATERAL
+(
+    SELECT
+        object_kind,
+        object_name,
+        date_trunc('day', metric_time) AS day,
+        total_bytes,
+        compressed_before_bytes,
+        compressed_after_bytes,
+        chunk_count,
+        row_count,
+        enabled_server_count,
+        last_run_duration_ms,
+        schedule_interval_ms,
+        total_runs,
+        total_failures,
+        toast_bytes,
+        toast_live_bytes,
+        metric_time,
+        size_estimated
+    FROM collect.store_metrics
+    WHERE object_kind = edge_days.object_kind
+    AND   object_name = edge_days.object_name
+    AND   metric_time >= GREATEST(edge_days.day, $1)
+    AND   metric_time < edge_days.day + INTERVAL '1 day'
+    OFFSET 0
+) AS edge_row
+ORDER BY edge_row.object_kind, edge_row.object_name, edge_row.day, (edge_row.size_estimated IS TRUE), edge_row.metric_time DESC";
+
+    /// <summary><see cref="StoreMetricsDailyEstimatesSql"/> on the same two days per object, beside <see cref="StoreMetricsDailyEdgesSql"/> (#10086).</summary>
+    public const string StoreMetricsDailyEdgeEstimatesSql = DailyEdgeDaysCte + @"
+SELECT DISTINCT ON (edge_row.object_kind, edge_row.object_name, edge_row.day)
+    edge_row.object_kind,
+    edge_row.object_name,
+    edge_row.day,
+    edge_row.total_bytes,
+    edge_row.metric_time
+FROM edge_days
+CROSS JOIN LATERAL
+(
+    SELECT
+        object_kind,
+        object_name,
+        date_trunc('day', metric_time) AS day,
+        total_bytes,
+        metric_time
+    FROM collect.store_metrics
+    WHERE object_kind = edge_days.object_kind
+    AND   object_name = edge_days.object_name
+    AND   metric_time >= GREATEST(edge_days.day, $1)
+    AND   metric_time < edge_days.day + INTERVAL '1 day'
+    AND   size_estimated IS TRUE
+    OFFSET 0
+) AS edge_row
+ORDER BY edge_row.object_kind, edge_row.object_name, edge_row.day, edge_row.metric_time DESC";
 
     /// <summary>
     /// #8570: how far back from the newest store row the exact-sweep read looks first. The service sizes the store exactly once a day,
@@ -1246,7 +1644,8 @@ FROM unnest($1::text[], $2::text[]) AS s (object_kind, object_name)";
             SELECT 1 FROM pg_roles r WHERE r.rolname = s.object_name)
         WHEN '{StoreSelfMetrics.OtherObjectKind}' THEN true
         WHEN '{StoreSelfMetrics.SystemObjectKind}' THEN true
-        WHEN '{StoreSelfMetrics.CheckpointerObjectKind}' THEN true";
+        WHEN '{StoreSelfMetrics.CheckpointerObjectKind}' THEN true
+        WHEN '{StoreWalFigures.WalObjectKind}' THEN true";
 
     /// <summary>
     /// Reads <see cref="ObjectExistenceSql"/> (or its plain variant, by the same
@@ -1438,6 +1837,101 @@ AND   NOT {StoreSelfMetrics.SystemSchemaPredicateSql}
 AND   NOT {StoreSelfMetrics.NamedRelationPredicateSql}
 ORDER BY pg_total_relation_size(c.oid) DESC, 1
 LIMIT $1";
+
+    /// <summary>
+    /// The un-enumerated relations whose name matches <c>$1</c> (#8817), over the SAME census predicate as
+    /// <see cref="LargestUnenumeratedSql"/>, so every relation that list names can be asked for by the name it gives.
+    /// The match is on <c>relname</c> or on <c>schema.relation</c>, case-insensitive: an exact one wins and is the only
+    /// answer, otherwise every relation whose qualified name contains it is returned, the same order the store rows use
+    /// (<see cref="SelectObjects"/>). <c>strpos</c> and not <c>LIKE</c>, so a name with an underscore or a percent sign
+    /// matches itself and not a pattern. Columns: relation, relkind, total_bytes, matched (the count before the limit).
+    /// TimescaleDB variant. $1 the name, $2 the limit.
+    /// </summary>
+    public const string UnenumeratedByNameSql = $@"
+WITH m AS (
+    SELECT
+        n.nspname || '.' || c.relname AS relation,
+        c.relkind::text AS relkind,
+        pg_total_relation_size(c.oid) AS total_bytes,
+        (lower(c.relname) = lower($1) OR lower(n.nspname || '.' || c.relname) = lower($1)) AS is_exact
+    FROM pg_class c
+    JOIN pg_namespace n ON n.oid = c.relnamespace
+    WHERE {StoreSelfMetrics.CensusRelationPredicateSql}
+    AND   NOT {StoreSelfMetrics.SystemSchemaPredicateSql}
+    AND   NOT {StoreSelfMetrics.NamedRelationPredicateSql}
+    AND   {StoreSelfMetrics.TimescaleInventoriedPredicateSql}
+    AND   strpos(lower(n.nspname || '.' || c.relname), lower($1)) > 0
+)
+SELECT relation, relkind, total_bytes, count(*) OVER ()::integer AS matched
+FROM m
+WHERE is_exact OR NOT EXISTS (SELECT 1 FROM m WHERE is_exact)
+ORDER BY total_bytes DESC, relation
+LIMIT $2";
+
+    /// <summary>The plain-PostgreSQL variant of <see cref="UnenumeratedByNameSql"/>, minus the TimescaleDB catalogs it cannot name.</summary>
+    public const string UnenumeratedByNamePlainSql = $@"
+WITH m AS (
+    SELECT
+        n.nspname || '.' || c.relname AS relation,
+        c.relkind::text AS relkind,
+        pg_total_relation_size(c.oid) AS total_bytes,
+        (lower(c.relname) = lower($1) OR lower(n.nspname || '.' || c.relname) = lower($1)) AS is_exact
+    FROM pg_class c
+    JOIN pg_namespace n ON n.oid = c.relnamespace
+    WHERE {StoreSelfMetrics.CensusRelationPredicateSql}
+    AND   NOT {StoreSelfMetrics.SystemSchemaPredicateSql}
+    AND   NOT {StoreSelfMetrics.NamedRelationPredicateSql}
+    AND   strpos(lower(n.nspname || '.' || c.relname), lower($1)) > 0
+)
+SELECT relation, relkind, total_bytes, count(*) OVER ()::integer AS matched
+FROM m
+WHERE is_exact OR NOT EXISTS (SELECT 1 FROM m WHERE is_exact)
+ORDER BY total_bytes DESC, relation
+LIMIT $2";
+
+    /// <summary>Un-enumerated relations matching a name: the page (largest first) and how many matched before the limit.</summary>
+    public sealed record UnenumeratedMatches(IReadOnlyList<UnenumeratedRelation> Relations, int Matched);
+
+    /// <summary>
+    /// Looks <paramref name="name"/> up among the un-enumerated relations (#8817), live. A name the self-metrics rows do not
+    /// carry may still be a relation the inventory names in <c>largest_unenumerated</c>, which the series never has a row for.
+    /// Failure-isolated to NULL, never to "no match", for the reason <see cref="GetLargestUnenumeratedAsync"/> gives.
+    /// </summary>
+    public static async Task<UnenumeratedMatches?> GetUnenumeratedByNameAsync(
+        NpgsqlDataSource postgres,
+        JobExecutionLoggingReading logging,
+        string name,
+        int limit,
+        CancellationToken cancellationToken = default)
+    {
+        if (logging is null)
+        {
+            throw new ArgumentNullException(nameof(logging));
+        }
+
+        try
+        {
+            var rows = new List<UnenumeratedRelation>();
+            var matched = 0;
+            await using var command = postgres.CreateCommand(
+                logging.Status == JobExecutionLoggingStatus.NotRegistered ? UnenumeratedByNamePlainSql : UnenumeratedByNameSql);
+            command.CommandTimeout = McpCommandDeadlines.ReadSeconds;
+            command.Parameters.AddWithValue(name);
+            command.Parameters.AddWithValue(limit);
+            await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+            while (await reader.ReadAsync(cancellationToken))
+            {
+                rows.Add(new UnenumeratedRelation(reader.GetString(0), reader.GetString(1), reader.GetInt64(2)));
+                matched = reader.GetInt32(3);
+            }
+
+            return new UnenumeratedMatches(rows, matched);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            return null;
+        }
+    }
 
     /// <summary>One un-enumerated relation, sized live.</summary>
     public sealed record UnenumeratedRelation(string Relation, string RelKind, long TotalBytes);
@@ -1786,16 +2280,22 @@ LIMIT $1";
     /// <param name="PostmasterStartTime">When the postmaster that produced the newest row started, UTC; null when the
     /// newest row predates V139 or there is no row.</param>
     /// <param name="Timed">(V140, #4037) TIMED checkpoints inside the interval. Null when either sample predates
-    /// the rung — <see cref="IsPressure"/> then has no denominator for the average arm and states no pressure
-    /// from sync alone, never falling back to the old summed-sync rule.</param>
+    /// the rung — <see cref="AverageSyncMsPerCheckpoint"/> then has no denominator and is null, never a figure
+    /// guessed from the requested count alone.</param>
     /// <param name="CumulativeTimed">The newest row's raw timed-checkpoint counter. Null when Absent or the row predates V140.</param>
     /// <param name="LongestSyncMs">(V156, #4834) The longest single checkpoint sync inside the interval, in milliseconds,
     /// as the worker's once-a-minute sample found it and the sweep stored it on the NEWER row. Null unless
     /// <see cref="CheckpointerDeltaStatus.Observed"/> (a restart-spanning interval's sync includes the shutdown
     /// checkpoint), and null on a row from before the rung or in an hour the sampler took no difference in - no
-    /// evidence, never zero. <see cref="IsPressure"/> judges it against the same per-checkpoint bar.</param>
+    /// evidence, never zero. Attribution (#9549): it says why a read or a write suffered, and
+    /// <see cref="IsPressure"/> does not judge it.</param>
     /// <param name="LongestSyncAtUtc">(V156, #4834) The time of the minute sample that saw it, UTC; null with
     /// <paramref name="LongestSyncMs"/>.</param>
+    /// <param name="HarmInsideSync">(#9549) How many store operations suffered while a checkpoint sync of the interval
+    /// ran: alert-pass reads that failed or were retried, served reads cut off at their deadline, and collector store
+    /// writes that stalled. Set by <see cref="WithHarm"/> from the running service's own record of the window, so it is
+    /// null when the service holds no judgment for this interval (it started after the interval began, or the read is
+    /// not an Observed one) and zero when it watched the interval and nothing suffered inside a sync.</param>
     public sealed record CheckpointerReading(
         CheckpointerDeltaStatus Status,
         DateTime? ObservedAt,
@@ -1812,7 +2312,8 @@ LIMIT $1";
         long? Timed = null,
         long? CumulativeTimed = null,
         long? LongestSyncMs = null,
-        DateTime? LongestSyncAtUtc = null)
+        DateTime? LongestSyncAtUtc = null,
+        int? HarmInsideSync = null)
     {
         /// <summary>The reading when the series holds no checkpointer row — every field null.</summary>
         public static CheckpointerReading Absent { get; } =
@@ -1910,37 +2411,45 @@ LIMIT $1";
         /// denominator. Null when <see cref="Timed"/> is null (a pre-rung sample on either side of the pair).</summary>
         public long? CheckpointCount => Timed is long timed ? timed + (Requested ?? 0) : null;
 
-        /// <summary>(V140, #4037) <see cref="SyncMs"/> divided by <see cref="CheckpointCount"/> — the figure the
-        /// self-alert and the MCP block judge against <see cref="DarlingSelfAlertEvaluator.CheckpointSyncBarMs"/>,
-        /// in place of the interval's summed sync milliseconds. Null when there is no checkpoint count to divide
-        /// by, or the interval held zero checkpoints (nothing to average).</summary>
+        /// <summary>(V140, #4037) <see cref="SyncMs"/> divided by <see cref="CheckpointCount"/> — the average the
+        /// self-alert's text and the MCP block state as attribution (#9549), set beside
+        /// <see cref="DarlingSelfAlertEvaluator.CheckpointSyncBarMs"/>. Null when there is no checkpoint count to
+        /// divide by, or the interval held zero checkpoints (nothing to average).</summary>
         public double? AverageSyncMsPerCheckpoint =>
             CheckpointCount is long count && count > 0 && SyncMs is long sync ? (double)sync / count : null;
 
         /// <summary>
-        /// The self-alert's condition (#3783, judged per-checkpoint average since #4037), on an Observed
-        /// interval only: the AVERAGE sync milliseconds per checkpoint in the interval
-        /// (<see cref="AverageSyncMsPerCheckpoint"/> = SyncMs / (timed + requested)) held more than
-        /// <see cref="DarlingSelfAlertEvaluator.CheckpointSyncBarMs"/>, OR at least one checkpoint was requested.
-        /// The old rule judged the interval's SUMMED sync milliseconds against the same bar, which is a
-        /// PER-CHECKPOINT bar (the MCP read deadline) — an hourly interval covers about twelve timed checkpoints
-        /// on the default five-minute checkpoint_timeout, so a healthy store whose checkpoints synced five to
-        /// eight seconds each summed past the bar every interval and never recovered. A pre-V140 row leaves
-        /// <see cref="Timed"/> null; the average arm then states no pressure from sync alone rather than falling
-        /// back to the old sum, and the requested arm still fires on any requested checkpoint. Zero checkpoints
-        /// in the interval judges neither arm. False on every other status — an unmeasured interval is not a
-        /// finding, and that includes one that spans a postmaster restart (#3955). Since V156 (#4834) a third arm:
-        /// the interval's LONGEST single sync, stored on the newer row, held more than the same bar - an average
-        /// spreads one long sync over the interval's short ones, so a store whose one 23.5 s sync averaged 5.9 s
-        /// read as clean while the alert fired on it. A NULL longest sync (a row from before the rung, or an hour
-        /// the sampler took no difference in) is no evidence and leaves the other two arms to decide exactly as
-        /// they did.
+        /// The self-alert's condition (#3783), on an Observed interval only, and it is harm rather than sync length
+        /// (#9549): at least one store operation suffered while a checkpoint sync of at least the read deadline ran
+        /// (<see cref="HarmInsideSync"/> above zero), OR at least one checkpoint was requested. How long the syncs
+        /// took does not decide it. On a store where PostgreSQL cannot flush early (every <c>*_flush_after</c>
+        /// setting is 0 and has no effect, as on Windows) a checkpoint's whole write lands on its fsync, so a sync
+        /// past ten seconds is normal there and, with nothing suffering inside it, is not a finding. The average
+        /// sync, the longest sync and its minute are the attribution: they say why the read or the write suffered.
+        /// A null <see cref="HarmInsideSync"/> (the running service holds no judgment for this interval) is no
+        /// evidence and leaves the requested arm to decide alone. False on every other status — an unmeasured
+        /// interval is not a finding, and that includes one that spans a postmaster restart (#3955).
         /// </summary>
         public bool IsPressure =>
             Status == CheckpointerDeltaStatus.Observed
             && ((Requested is long requested && requested > 0)
-                || (AverageSyncMsPerCheckpoint is double average && average > DarlingSelfAlertEvaluator.CheckpointSyncBarMs)
-                || (LongestSyncMs is long longest && longest > DarlingSelfAlertEvaluator.CheckpointSyncBarMs));
+                || (HarmInsideSync is int harm && harm > 0));
+
+        /// <summary>
+        /// This reading with <see cref="HarmInsideSync"/> taken from <paramref name="verdict"/> (#9549), the one place
+        /// the service's in-process judgment of a window meets the stored interval: the self-alert and
+        /// <c>get_store_metrics</c> both pass the reading through here, so they judge one number. The reading is
+        /// returned as it is unless it is Observed and the verdict describes its interval
+        /// (<see cref="CheckpointHarmVerdict.Describes"/> against <see cref="ObservedAt"/>): a verdict for another
+        /// hour says nothing about this one.
+        /// </summary>
+        internal CheckpointerReading WithHarm(CheckpointHarmVerdict? verdict) =>
+            Status == CheckpointerDeltaStatus.Observed
+            && verdict is not null
+            && ObservedAt is DateTime observedAt
+            && verdict.Describes(observedAt)
+                ? this with { HarmInsideSync = verdict.Findings.Count }
+                : this;
     }
 
     /// <summary>
@@ -2120,13 +2629,78 @@ ORDER BY object_kind, object_name, metric_time DESC";
             .ToList();
     }
 
-    public static async Task<List<StoreMetricDailyPoint>> GetDailyAsync(
+    public static Task<List<StoreMetricDailyPoint>> GetDailyAsync(
+        NpgsqlDataSource postgres, DateTime sinceUtc, CancellationToken cancellationToken = default) =>
+        ReadDailyAsync(postgres, sinceUtc, StoreMetricsDailySql, StoreMetricsDailyEstimatesSql, null, null, cancellationToken);
+
+    /// <summary>
+    /// <see cref="GetDailyAsync"/> for only the rows of <paramref name="objectKind"/> (#9429). A store that has
+    /// <see cref="StoreMetricsLatestIndexName"/> reads one probe a day per name (#10086, <see cref="StoreMetricsDailyForKindByDaySql"/>),
+    /// and a store without it reads the whole window of the kind (<see cref="StoreMetricsDailyForKindSql"/>), because a probe with no
+    /// index re-reads the table each time. The rows are the same either way.
+    /// </summary>
+    public static async Task<List<StoreMetricDailyPoint>> GetDailyForKindAsync(
+        NpgsqlDataSource postgres, DateTime sinceUtc, string objectKind, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(objectKind);
+        bool indexed;
+        await using (var probe = postgres.CreateCommand(StoreMetricsLatestIndexProbeSql))
+        {
+            probe.CommandTimeout = McpCommandDeadlines.ReadSeconds;
+            indexed = await probe.ExecuteScalarAsync(cancellationToken) is true;
+        }
+
+        return indexed
+            ? await ReadDailyAsync(postgres, sinceUtc, StoreMetricsDailyForKindByDaySql, StoreMetricsDailyEstimatesForKindByDaySql, objectKind, null, cancellationToken)
+            : await ReadDailyAsync(postgres, sinceUtc, StoreMetricsDailyForKindSql, StoreMetricsDailyEstimatesForKindSql, objectKind, null, cancellationToken);
+    }
+
+    /// <summary><see cref="GetDailyAsync"/> for the one object of that kind and name (#10086), through <see cref="StoreMetricsDailyForObjectSql"/>.</summary>
+    public static Task<List<StoreMetricDailyPoint>> GetDailyForObjectAsync(
+        NpgsqlDataSource postgres, DateTime sinceUtc, string objectKind, string objectName, CancellationToken cancellationToken = default) =>
+        ReadDailyAsync(
+            postgres, sinceUtc, StoreMetricsDailyForObjectSql, StoreMetricsDailyEstimatesForObjectSql,
+            objectKind ?? throw new ArgumentNullException(nameof(objectKind)),
+            objectName ?? throw new ArgumentNullException(nameof(objectName)), cancellationToken);
+
+    /// <summary>
+    /// Each object's daily points on its first and last day of the window (#10086), through <see cref="StoreMetricsDailyEdgesSql"/>:
+    /// what <see cref="ComputeWindowDeltas"/> needs and no more. A store without <see cref="StoreMetricsLatestIndexName"/> reads the
+    /// whole window through <see cref="GetDailyAsync"/>, because the edge read walks that index once per object and a walk with no
+    /// index re-reads the table each time. The deltas are the same either way.
+    /// </summary>
+    public static async Task<List<StoreMetricDailyPoint>> GetDailyEdgesAsync(
         NpgsqlDataSource postgres, DateTime sinceUtc, CancellationToken cancellationToken = default)
     {
+        bool indexed;
+        await using (var probe = postgres.CreateCommand(StoreMetricsLatestIndexProbeSql))
+        {
+            probe.CommandTimeout = McpCommandDeadlines.ReadSeconds;
+            indexed = await probe.ExecuteScalarAsync(cancellationToken) is true;
+        }
+
+        return indexed
+            ? await ReadDailyAsync(postgres, sinceUtc, StoreMetricsDailyEdgesSql, StoreMetricsDailyEdgeEstimatesSql, null, null, cancellationToken)
+            : await GetDailyAsync(postgres, sinceUtc, cancellationToken);
+    }
+
+    private static async Task<List<StoreMetricDailyPoint>> ReadDailyAsync(
+        NpgsqlDataSource postgres, DateTime sinceUtc, string pointsSql, string estimatesSql, string? objectKind, string? objectName,
+        CancellationToken cancellationToken)
+    {
         var rows = new List<StoreMetricDailyPoint>();
-        await using var command = postgres.CreateCommand(StoreMetricsDailySql);
+        await using var command = postgres.CreateCommand(pointsSql);
         command.CommandTimeout = McpCommandDeadlines.ReadSeconds;
         command.Parameters.AddWithValue(DateTime.SpecifyKind(sinceUtc, DateTimeKind.Unspecified));
+        if (objectKind is not null)
+        {
+            command.Parameters.AddWithValue(objectKind);
+        }
+
+        if (objectName is not null)
+        {
+            command.Parameters.AddWithValue(objectName);
+        }
 
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
         while (await reader.ReadAsync(cancellationToken))
@@ -2154,10 +2728,20 @@ ORDER BY object_kind, object_name, metric_time DESC";
         /* #5857: the day's newest estimate row, attached to the points that kept an EXACT row. A point that is itself an
            estimate (a day with no exact row) is its own newest estimate. */
         var estimates = new Dictionary<(string Kind, string Name, DateTime Day), (long? Bytes, DateTime Time)>();
-        await using (var estimateCommand = postgres.CreateCommand(StoreMetricsDailyEstimatesSql))
+        await using (var estimateCommand = postgres.CreateCommand(estimatesSql))
         {
             estimateCommand.CommandTimeout = McpCommandDeadlines.ReadSeconds;
             estimateCommand.Parameters.AddWithValue(DateTime.SpecifyKind(sinceUtc, DateTimeKind.Unspecified));
+            if (objectKind is not null)
+            {
+                estimateCommand.Parameters.AddWithValue(objectKind);
+            }
+
+            if (objectName is not null)
+            {
+                estimateCommand.Parameters.AddWithValue(objectName);
+            }
+
             await using var estimateReader = await estimateCommand.ExecuteReaderAsync(cancellationToken);
             while (await estimateReader.ReadAsync(cancellationToken))
             {
@@ -2461,6 +3045,31 @@ ORDER BY object_kind, object_name, metric_time DESC";
             exact.Count > 1
                 ? exact
                 : candidates.Where(r => r.ObjectName.Contains(objectName, StringComparison.OrdinalIgnoreCase)).ToList());
+    }
+
+    /// <summary>
+    /// The rows without the objects the inventory names as retired (#9588). Pure. <see cref="InventoryReconciliation.DroppedObjects"/>
+    /// is the one verdict on what no longer exists, so the summary's three ranked lists leave out exactly the objects the same answer's
+    /// <c>dropped_objects</c> lists and its note says are excluded from the sums. A retired object's last row is append-only history,
+    /// not a live measurement: a job's run telemetry on it is frozen and its crash counters read null, and a retired object's bytes are
+    /// the size it had when it was dropped. The match is on kind AND name, the key the inventory uses. A null inventory (no exact sweep
+    /// to reconcile against) has no verdict to apply and leaves every row in. A filter or an exact name does not call this, so a retired
+    /// object stays reachable by name.
+    /// </summary>
+    public static IEnumerable<StoreMetricRow> WithoutDropped(IEnumerable<StoreMetricRow> rows, InventoryReconciliation? inventory)
+    {
+        if (rows is null)
+        {
+            throw new ArgumentNullException(nameof(rows));
+        }
+
+        if (inventory is null || inventory.DroppedObjects.Count == 0)
+        {
+            return rows;
+        }
+
+        var dropped = inventory.DroppedObjects.Select(d => (d.ObjectKind, d.ObjectName)).ToHashSet();
+        return rows.Where(r => !dropped.Contains((r.ObjectKind, r.ObjectName)));
     }
 
     /// <summary>

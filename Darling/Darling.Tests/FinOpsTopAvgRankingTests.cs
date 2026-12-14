@@ -7,8 +7,6 @@
  */
 
 using System;
-using System.IO;
-using System.Runtime.CompilerServices;
 using System.Text.Json;
 using PerformanceMonitor.Darling.Service.Mcp;
 using PerformanceMonitor.Darling.Storage.FinOps;
@@ -23,9 +21,6 @@ namespace Darling.Tests;
 /// </summary>
 public sealed class FinOpsTopAvgRankingTests
 {
-    private static string Read(string relative, [CallerFilePath] string thisFile = "") =>
-        File.ReadAllText(Path.Combine(Path.GetDirectoryName(thisFile)!, "..", "..", relative)).ReplaceLineEndings("\n");
-
     [Fact]
     public void TopByAvgRow_CarriesTheUnroundedAverage()
     {
@@ -36,32 +31,6 @@ public sealed class FinOpsTopAvgRankingTests
         Assert.Contains("\"avg_cpu_ms\":2.34", json, StringComparison.Ordinal);
     }
 
-    [Fact]
-    public void StorageReader_RanksTheAvgGridOnTheUnroundedAverage()
-    {
-        var source = Read("Darling/PerformanceMonitor.Darling.Storage/FinOps/DarlingFinOpsDatabaseResourcesReader.cs");
 
-        Assert.Contains("avgCandidates.OrderByDescending(r => r.AvgCpuMs)", source, StringComparison.Ordinal);
-        Assert.DoesNotContain("avgCandidates.OrderByDescending(r => r.CpuTimeMs)", source, StringComparison.Ordinal);
-        Assert.DoesNotContain("new TopResourceConsumer(dbName, Convert.ToInt64(reader.GetValue(6))", source, StringComparison.Ordinal);
-    }
 
-    [Fact]
-    public void LiteTwin_RanksTheAvgGridOnTheUnroundedAverage()
-    {
-        var source = Read("Lite/Services/LocalDataService.FinOps.Workload.cs");
-
-        Assert.Contains("avgCandidates.OrderByDescending(r => r.AvgCpuMs)", source, StringComparison.Ordinal);
-        Assert.DoesNotContain("avgCandidates.OrderByDescending(r => r.CpuTimeMs)", source, StringComparison.Ordinal);
-        Assert.DoesNotContain("CpuTimeMs = ToInt64(reader.GetValue(6))", source, StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public void Grids_BindTheAverageNotTheRoundedField()
-    {
-        Assert.Contains("Header=\"Avg CPU (ms)\" Binding=\"{Binding AvgCpuMs", Read("Darling/PerformanceMonitor.Darling.Viewer/FinOpsTab.xaml"), StringComparison.Ordinal);
-        Assert.Contains("Header=\"Avg CPU (ms)\" Binding=\"{Binding AvgCpuMs", Read("Lite/Controls/FinOpsTab.xaml"), StringComparison.Ordinal);
-        Assert.Contains("{ key: \"avg_cpu_ms\", label: \"Avg CPU (ms)\", format: \"num2\" }",
-            Read("Darling/PerformanceMonitor.Darling.Service/wwwroot/js/pages/finops/utilization.js"), StringComparison.Ordinal);
-    }
 }

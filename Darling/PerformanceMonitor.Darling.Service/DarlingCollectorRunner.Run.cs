@@ -539,8 +539,13 @@ public sealed partial class DarlingCollectorRunner
            Gated on the SAME AppliesTo that decides whether database_states is collected at all, rather than
            leaning on the statement's own empty-snapshot guard to no-op: on Azure SQL DB there is no snapshot
            by design, so this would otherwise run three guaranteed-no-op deletes on every cycle forever and
-           #2191's boundary would be emergent rather than stated. */
-        if (string.Equals(definition.Name, QueryStoreCollector.Instance.Name, StringComparison.Ordinal)
+           #2191's boundary would be emergent rather than stated.
+
+           #8865: also from the database_protection cycle, because its checkdb:<database> keys orphan the
+           same way and a server with query_store collection off never runs the cycle above. Same per-server
+           hourly throttle, so a server running both collectors prunes once an hour, not twice. */
+        if ((string.Equals(definition.Name, QueryStoreCollector.Instance.Name, StringComparison.Ordinal)
+             || string.Equals(definition.Name, DatabaseProtectionCollector.Instance.Name, StringComparison.Ordinal))
             && DatabaseStateCollector.Instance.AppliesTo(server.Target))
         {
             await PruneOrphanedQueryStoreDatabaseStateIfDueAsync(server.ServerId, cancellationToken);
@@ -571,6 +576,9 @@ public sealed partial class DarlingCollectorRunner
            which is the conservative behavior. */
         if (string.Equals(definition.Name, "query_store", StringComparison.Ordinal))
         {
+            /* #9359: the clamp memory a previous process stored, before any clamp decision of this server. */
+            await SeedQueryStoreClampReportsAsync(server.ServerId, cancellationToken);
+
             var openIntervalState = await GetCollectorStateAsync(
                 server.ServerId, QueryStoreOpenIntervalState.StateCollectorName, cancellationToken);
 
@@ -626,6 +634,12 @@ public sealed partial class DarlingCollectorRunner
             DatabaseScope = databaseScope,
             PerfmonCounterOverride = null,
             LongQuerySessionName = LongQuerySessionName(),
+            /* #9895: the client-timeout read names this install's own session on every engine; the Azure per-database loop sets it again, to the same name. */
+            AlwaysOnSessionName = definition is AttentionCollector ? AlwaysOnOwnSessionName(AlwaysOnXeSessionKind.Attention) : null,
+            /* #9529: only query_snapshots reads it. Only this path holds plans: FetchRowsAsync, the on-demand live
+               read, passes none, so it reuses nothing and fetches under the cap. */
+            SnapshotPlanCache = _snapshotPlanCache,
+            PgBufferUsagePoolCapBuffers = PgBufferUsagePoolCapBuffersForTests,
             /* #2862: plan capture is additionally cadence-gated for procedure_stats — see
                ShouldCapturePlanForCollector. Every other collector reads exactly CapturePlansFor(server.CapturePlans) (#6771).
                Only this path is gated: FetchRowsAsync below is the on-demand live fetch, which an
@@ -786,6 +800,10 @@ public sealed partial class DarlingCollectorRunner
                that matters is in the collected set or the skipped one. */
             var failedDatabases = new List<string>();
 
+            /* #10202: the grant probe's accounting. master's missing grant is not a failed database, and the run is all-failed
+               when every user database lacks it. Mirrors Lite. */
+            var grantFanout = new AzureGrantFanout();
+
             /* #1875: this path reads the trailing probe-failure set once PER DATABASE, so the note and the
                log cap are decided for the cycle after the loop rather than inside it — see
                CycleProbeFailures for why neither generalizes from the single-read plain path. */
@@ -793,7 +811,7 @@ public sealed partial class DarlingCollectorRunner
 
             /* One pooled store connection for the whole body; one binary COPY per database on it
                (completing an importer commits that database — commit-1..N-1 semantics on abort). */
-            await using var pgConnection = await _postgres.OpenConnectionAsync(cancellationToken);
+            await using var pgConnection = await _postgres.OpenConnectionAsync(StoreSessionNames.ForCollector(definition.Name), cancellationToken);
 
             /* #6875: the same pass budget and rotation as the enumerated driver, for the per-database connection loop. */
             var (azurePassBudget, azureOrder) = BeginPass(definition, server.ServerId, databases);
@@ -804,6 +822,9 @@ public sealed partial class DarlingCollectorRunner
 
             string? azureLastStarted = null;
             string? azureStoppedAfter = null;
+
+            /* #9359: the stored clamp entry changes the landed databases call for, written once after the loop. */
+            var azureLandedChanges = new List<QueryStoreLandedChange>();
 
             foreach (var databaseName in databases)
             {
@@ -817,6 +838,7 @@ public sealed partial class DarlingCollectorRunner
 
                 azureLastStarted = databaseName;
                 attempted++;
+                grantFanout.Attempted(databaseName);
 
                 /* #2150: THE path the field report is on — Azure SQL DB collects query_store per database
                    here, not through the enumerated driver, so the wall-clock ceiling has to be applied on
@@ -830,6 +852,10 @@ public sealed partial class DarlingCollectorRunner
                    after its read and flush succeed — per iteration, so a fault cannot leak a stamp
                    into a sibling database's landing. */
                 string? stagedOpenIntervalStamp = null;
+
+                /* #9088: the raw watermark this database's cycle clamped, landed in _queryStoreClampReports only
+                   once its read and flush succeed. Mirrors Lite. */
+                DateTime? stagedClampRaw = null;
 
                 /* #5514: this database's contribution to the per-database Query Store watermark cache, staged
                    after the read and landed only once the flush returned — per iteration, like the stamp above,
@@ -1006,7 +1032,19 @@ public sealed partial class DarlingCollectorRunner
                            enumeration path emits, so the bounded history hole stays LOGGED and does
                            not become the one silent hole in a policy whose whole premise is that it
                            is visible. Mirrors Lite. */
-                        if (context.CatchupClampApplied)
+                        /* #9088: a database whose Query Store has nothing new never advances its stored watermark, so
+                           the same clamp repeats every cycle. Once an earlier successful cycle reported this raw
+                           watermark and read everything the new floor skips, the warning and the hole stay quiet. */
+                        if (context.CatchupClampApplied
+                            && context.Watermark is DateTime clampedRaw)
+                        {
+                            stagedClampRaw = clampedRaw;
+                        }
+
+                        if (context.CatchupClampApplied
+                            && !(context.Watermark is DateTime seenRaw
+                                 && WatermarkPolicy.ClampCatchup(seenRaw, collectionTime) is DateTime seenFloor
+                                 && _queryStoreClampReports.AlreadyReported(server.ServerId, databaseName, seenRaw, seenFloor)))
                         {
                             _logger?.LogWarning(
                                 "{Collector} on '{Server}' database [{Database}] catch-up clamped to {Hours}h (stored watermark {Raw:o} is older) — a bounded, logged history hole.",
@@ -1023,7 +1061,7 @@ public sealed partial class DarlingCollectorRunner
                                 && WatermarkPolicy.ClampCatchup(context.Watermark, collectionTime) is DateTime azureClampedFloor)
                             {
                                 await RecordQueryStoreBackfillHoleAsync(
-                                    server.ServerId, databaseName, context.Watermark.Value, azureClampedFloor, dbToken);
+                                    server.ServerId, databaseName, _queryStoreClampReports.HoleFloor(server.ServerId, databaseName, context.Watermark.Value), azureClampedFloor, dbToken);
                             }
                         }
                     }
@@ -1218,7 +1256,25 @@ public sealed partial class DarlingCollectorRunner
                     {
                         var storageSlice = Stopwatch.StartNew();
                         PerDatabaseWriteFaultForTests?.Invoke(databaseName);
-                        rowsWritten += await WriteBatchAsync(pgConnection, definition, batch, server, collectionTime, context, cancellationToken);
+
+                        /* #8994: query_stats on Azure SQL Database always captures inline. This database's rows link to their
+                           shapes' stored plans, and the shapes it stores count only once its batch committed. */
+                        var inlineShapes = LinkInlineQueryStatsPlansByShape(server, context, batch);
+                        var batchCommitted = false;
+                        try
+                        {
+                            rowsWritten += await WriteBatchAsync(pgConnection, definition, batch, server, collectionTime, context, cancellationToken);
+                            batchCommitted = true;
+                        }
+                        finally
+                        {
+                            if (inlineShapes is not null
+                                && _queryStatsShapeCaches.TryGetValue(server.ServerId, out var inlineShapeCache))
+                            {
+                                inlineShapeCache.Settle(inlineShapes, batchCommitted, DateTime.UtcNow);
+                            }
+                        }
+
                         dbStorageMs = storageSlice.ElapsedMilliseconds;
                         storageMs += dbStorageMs;
                     }
@@ -1321,6 +1377,10 @@ public sealed partial class DarlingCollectorRunner
                     if (string.Equals(definition.Name, QueryStoreCollector.Instance.Name, StringComparison.Ordinal))
                     {
                         OnQueryStoreItemSucceeded(server.ServerId, databaseName);
+                        if (_queryStoreClampReports.Land(server.ServerId, databaseName, stagedClampRaw, collectionTime) is { } azureLandedChange)
+                        {
+                            azureLandedChanges.Add(azureLandedChange);
+                        }
 
                         /* #5514: the flush returned, so the staged batch is in the store and the cache may
                            advance past it. Never earlier: a watermark ahead of committed rows skips them. */
@@ -1409,12 +1469,20 @@ public sealed partial class DarlingCollectorRunner
                        last database, rethrow it as an ERROR run. The same arm the shared driver has. */
                     throw new OperationCanceledException(ex.Message, ex, cancellationToken);
                 }
+                catch (Exception ex) when (AzureGrantFanout.IsMastersMissingGrant(databaseName, ex))
+                {
+                    /* #10202: master holds no user objects there, so its missing grant hides nothing and is no failure: not counted
+                       as a failed database, not as an attempt, and not in the note. Mirrors Lite. */
+                    attempted--;
+                    FoldFailedSlice(sqlSlice, sliceFolded, ref sqlMs);
+                }
                 catch (Exception ex) when (ex is not OperationCanceledException and not OutOfMemoryException)
                 {
                     /* OOM is filtered OUT of this per-database skip and propagates: it is fatal, not a
                        routine one-database miss. */
                     failed++;
                     failedDatabases.Add(databaseName);
+                    grantFanout.Failed(databaseName, ex);
                     /* #2997: which database this was, carried ON the exception. When every database fails
                        the loop rethrows firstFailure bare, and the fault handlers upstream have only
                        ServerRuntime.ConnectedDatabase to fall back on - an init-only field stamped once at
@@ -1486,6 +1554,8 @@ public sealed partial class DarlingCollectorRunner
 
             context.CurrentDatabaseName = null;
 
+            await PersistQueryStoreLandedAsync(server.ServerId, azureLandedChanges, cancellationToken);
+
             /* #3153: retire per-database state for databases this sweep did not enumerate, using the list
                it just swept. AFTER the loop on purpose - the enumeration is what makes the list
                authoritative, and a database that merely failed to READ is still enumerated, so its cursor
@@ -1512,14 +1582,16 @@ public sealed partial class DarlingCollectorRunner
                classification (RunXeTolerantAsync → the Capture Down self-alert) unreachable on Azure.
                Rethrow the first failure so RunOneAsync classifies it (SESSION_MISSING / PERMISSIONS /
                ERROR) instead. Mirrors Lite's definition runner. */
-            if (attempted > 0 && failed == attempted && firstFailure is not null)
+            /* #10202: or every USER database lacks the grant while master's empty answer counted as a success. */
+            var allFailed = attempted > 0 && failed == attempted ? firstFailure : grantFanout.EveryUserDatabaseLacksGrant;
+            if (allFailed is not null)
             {
-                LogFailedInAllDatabases(server, definition.Name, attempted, firstFailure);
+                LogFailedInAllDatabases(server, definition.Name, attempted, allFailed);
 
                 /* #5813: the fan-out rides on the rethrown failure, so the worker's ERROR row names a database whose
                    Query Store read timed out. On a one-database server that is the only row the timeout ever writes. */
-                CollectorFaultFanout.Stamp(firstFailure, fanout.Result);
-                System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(firstFailure).Throw();
+                CollectorFaultFanout.Stamp(allFailed, fanout.Result);
+                System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(allFailed).Throw();
             }
         }
         else
@@ -1644,7 +1716,7 @@ public sealed partial class DarlingCollectorRunner
                    they now borrow this one. Safe precisely because of the flushing order named above: the
                    driver reads an item and then awaits its write, so this connection is idle for the whole
                    read, which is when those fetches run. */
-                await using var pgConnection = await _postgres.OpenConnectionAsync(cancellationToken);
+                await using var pgConnection = await _postgres.OpenConnectionAsync(StoreSessionNames.ForCollector(definition.Name), cancellationToken);
 
                 /* #2312: open-interval stamps STAGED at decision time (perItemWatermark, below), landed
                    into PendingState only from onItemComplete — which the driver invokes solely after the
@@ -1657,6 +1729,13 @@ public sealed partial class DarlingCollectorRunner
                 /* Query Store per-database watermark contributions: staged at read, landed ONLY from
                    onItemComplete, i.e. after the item's COPY transaction committed. */
                 var stagedDatabaseWatermarks = new Dictionary<string, StagedDatabaseWatermark>(StringComparer.Ordinal);
+
+                /* #9088: the raw watermark each database's cycle clamped, staged at decision time and landed in
+                   _queryStoreClampReports from onItemComplete, after the read and flush succeeded. */
+                var stagedClampRaws = new Dictionary<string, DateTime>(StringComparer.Ordinal);
+
+                /* #9359: the stored clamp entry changes the landed items call for, written after the driver returns. */
+                var landedClampChanges = new List<QueryStoreLandedChange>();
 
                 /* #6254: per-item state of this run: the raw stored watermark (a fallback recomputes its cutoff from it), what the read
                    saw before the ship guard filtered it, and the holes a read cut by the row cap or byte budget leaves. */
@@ -1675,7 +1754,19 @@ public sealed partial class DarlingCollectorRunner
             var cut = QueryStoreReplicaRouting.ComputeCutoff(
                 raw, collectionTime, decision?.LookBack ?? TimeSpan.Zero, decision is not null && qsRun!.State.Guard.WasCut(item));
             var clamped = cut.Cutoff;
-            if (cut.ClampFired)
+            stagedClampRaws.Remove(item);
+            if (cut.ClampFired && raw is DateTime clampedRaw)
+            {
+                stagedClampRaws[item] = clampedRaw;
+            }
+
+            /* #9088: a database with nothing new in its Query Store keeps the same stale raw watermark, so the clamp
+               repeats every cycle. Once an earlier successful cycle reported this raw watermark and read everything
+               the new floor skips, the warning and the hole stay quiet. */
+            if (cut.ClampFired
+                && !(raw is DateTime seenRaw
+                     && clamped is DateTime seenFloor
+                     && _queryStoreClampReports.AlreadyReported(server.ServerId, item, seenRaw, seenFloor)))
             {
                 _logger?.LogWarning(
                     "{Collector} on '{Server}' database [{Database}] catch-up clamped to {Hours}h (stored watermark {Raw:o} is older) — a bounded, logged history hole.",
@@ -1684,13 +1775,14 @@ public sealed partial class DarlingCollectorRunner
                 /* #2022: the clamp opens a hole (raw, clamped) the live path will never
                    revisit — its next cutoff IS the clamped floor. Record it for the
                    backfill worker, merged wider with any hole already pending for this
-                   database. Only query_store reaches this lambda today; the name guard
-                   keeps a future enumeration collector from inheriting backfill state
-                   it has no worker for. */
-                if (cut.HoleFrom is DateTime holeFrom && cut.HoleTo is DateTime holeTo
+                   database. Only query_store reaches this method (the per-item watermark
+                   step calls it under a name guard); this guard keeps any later caller
+                   from inheriting backfill state it has no worker for. */
+                if (cut.HoleFrom is DateTime && cut.HoleTo is DateTime holeTo
                     && string.Equals(definition.Name, QueryStoreCollector.Instance.Name, StringComparison.Ordinal))
                 {
-                    await RecordQueryStoreBackfillHoleAsync(server.ServerId, item, holeFrom, holeTo, ct);
+                    await RecordQueryStoreBackfillHoleAsync(
+                        server.ServerId, item, _queryStoreClampReports.HoleFrom(server.ServerId, item, raw!.Value, cut), holeTo, ct);
                 }
             }
 
@@ -1765,12 +1857,44 @@ public sealed partial class DarlingCollectorRunner
 
                 /* #6254: one database's Query Store read from the given connection: the replica's, or the server's own. The body the
                    readItem step always ran, moved here so a replica read that fails can run again on the primary in the same run. */
+                /* #10800: a divide by zero raised inside a Query Store view fails the normal read for the whole database. The read runs
+                   once more in the shape where that average reads as NULL (BuildDivideByZeroTolerantPerItemQuery), so the database ships
+                   its rows. A second failure, or any other one, fails the database as before. The normal read's text is unchanged. */
                 async Task<List<TRow>> ReadQueryStoreItemAsync(
                     string item, DbConnection readConnection, QueryStoreRouteDecision? decision, CancellationToken ct)
                 {
+                    try
+                    {
+                        return await ReadQueryStoreItemInShapeAsync(item, readConnection, decision, ct, divideByZeroTolerant: false);
+                    }
+                    catch (Exception ex) when (!ct.IsCancellationRequested
+                        && string.Equals(definition.Name, QueryStoreCollector.Instance.Name, StringComparison.Ordinal)
+                        && QueryStoreReadFault.IsDivideByZero(ex)
+                        && QueryStoreReadFault.Stage(ex) is not null)
+                    {
+                        /* Only a fault the open and drain stamped with its stage is read again, as Lite reads again only a fault of
+                           its open and drain: the plan and text fetches and the watermark after them gain nothing from the retry. */
+                        _logger?.LogWarning(
+                            "query_store on '{Server}' database [{Database}]: the {Stage} stage raised a divide by zero inside a Query Store view; reading once more with each average taken over the slices Query Store can compute.",
+                            server.Config.DisplayName, item, QueryStoreReadFault.Stage(ex));
+                    }
+
+                    var rows = await ReadQueryStoreItemInShapeAsync(item, readConnection, decision, ct, divideByZeroTolerant: true);
+                    _logger?.LogWarning(
+                        "query_store on '{Server}' database [{Database}]: read {Rows} row(s) on the retry, before the store write; each average is the mean of the slices Query Store could compute, and 0 where it could compute none.",
+                        server.Config.DisplayName, item, rows.Count);
+                    return rows;
+                }
+
+                async Task<List<TRow>> ReadQueryStoreItemInShapeAsync(
+                    string item, DbConnection readConnection, QueryStoreRouteDecision? decision, CancellationToken ct, bool divideByZeroTolerant)
+                {
     var batch = new List<TRow>();
     context.DropStagedItemState();
-    using var itemCommand = CreateCollectorCommand(targetProvider, definition.BuildPerItemQuery(item, context), readConnection, itemTimeout);
+    var itemQuery = divideByZeroTolerant
+        ? QueryStoreCollector.Instance.BuildDivideByZeroTolerantPerItemQuery(item, context)
+        : definition.BuildPerItemQuery(item, context);
+    using var itemCommand = CreateCollectorCommand(targetProvider, itemQuery, readConnection, itemTimeout);
     /* #2164: time the OPEN separately from the drain. ExecuteReaderAsync returns only
        when the first rowset is available, so for query_store's staged batch this is the
        #pm_qs_slice aggregate plus time-to-first-row — the part no client-side budget can
@@ -1820,11 +1944,18 @@ public sealed partial class DarlingCollectorRunner
         openedReader?.Dispose();
         throw new QueryStoreReadTimeoutException(item, QueryStoreReadBudgetSpan, ex);
     }
-    catch
+    catch (Exception ex)
     {
         /* The reader keeps the scope it always had on success (the fetches below run with it
            still open); on any other fault it is closed here, as its `using` used to close it. */
         openedReader?.Dispose();
+        /* #10800: the stage the server's error line falls in, for the failure line. Only query_store's batch has stages, so
+           the other enumerated collectors that read through here keep their failure line as it was. */
+        if (string.Equals(definition.Name, QueryStoreCollector.Instance.Name, StringComparison.Ordinal))
+        {
+            QueryStoreReadFault.StampStage(ex, itemQuery);
+        }
+
         throw;
     }
     using var itemReader = openedReader;
@@ -1884,8 +2015,8 @@ public sealed partial class DarlingCollectorRunner
                     items,
                     /* Per-database watermark refresh + the catch-up clamp, computed INSIDE the loop —
                        this is the per-item cutoff site the plan's LOUD FLAG requires the clamp to live at.
-                       Only query_store (the sole enumeration collector with a per-database timestamp
-                       watermark) reaches this; the two snapshot collectors are watermark-less. */
+                       Two enumeration collectors declare a per-database timestamp watermark: query_store,
+                       which is clamped, and ssrs_execution_log (#1119), which takes its raw value. */
                     perItemWatermark: definition.PerDatabaseWatermarkColumn is null || definition.WatermarkColumn is null
                         ? null
                         : async (item, ct) =>
@@ -1920,13 +2051,38 @@ public sealed partial class DarlingCollectorRunner
                             var readFloor = string.Equals(definition.Name, QueryStoreCollector.Instance.Name, StringComparison.Ordinal)
                                 ? WatermarkPolicy.ReadFloor(collectionTime)
                                 : null;
-                            var raw = readFloor is DateTime cacheFloor
-                                ? await ResolveQueryStoreDatabaseWatermarkAsync(
+                            DateTime? raw;
+                            if (readFloor is DateTime cacheFloor)
+                            {
+                                raw = await ResolveQueryStoreDatabaseWatermarkAsync(
                                     server, definition.TargetTable, definition.WatermarkColumn!,
-                                    definition.PerDatabaseWatermarkColumn!, item, cacheFloor, collectionTime, ct)
-                                : await GetLastCollectedTimeForDatabaseAsync(
+                                    definition.PerDatabaseWatermarkColumn!, item, cacheFloor, collectionTime, ct);
+                            }
+                            else if (string.Equals(definition.Name, SsrsExecutionLogCollector.Instance.Name, StringComparison.Ordinal))
+                            {
+                                /* #1119: a failed read of a catalog's watermark skips that catalog for this pass. The null it
+                                   would return reads as a first run, and the first run re-reads a full day of the report
+                                   server's log: every row stored again, and the alert paged a second time for an execution it
+                                   already paged for. The throw is the driver's per-item failure (counted, logged, no read), and
+                                   the next pass reads the watermark again. */
+                                var (catalogWatermark, catalogReadSucceeded) = await ReadLastCollectedTimeForDatabaseAsync(
+                                    server.ServerId, definition.TargetTable, definition.WatermarkColumn!,
+                                    definition.PerDatabaseWatermarkColumn!, item, ct, readFloor, failureSkipsThePass: true);
+                                if (!catalogReadSucceeded)
+                                {
+                                    throw new InvalidOperationException(
+                                        $"The stored watermark of catalog '{item}' could not be read, so it is not read this pass.");
+                                }
+
+                                raw = catalogWatermark;
+                            }
+                            else
+                            {
+                                raw = await GetLastCollectedTimeForDatabaseAsync(
                                     server.ServerId, definition.TargetTable, definition.WatermarkColumn!,
                                     definition.PerDatabaseWatermarkColumn!, item, ct, readFloor);
+                            }
+
                             /* #6254: the routing decision for this database (null for every other collector), then the cutoff, hole
                                records, adaptive shrink and open-interval choice it implies, which a mid-run fallback to the primary
                                repeats with its own decision (ApplyQueryStoreCutoffAsync). */
@@ -1937,7 +2093,18 @@ public sealed partial class DarlingCollectorRunner
                                 qsRawWatermarks[item] = raw;
                             }
 
-                            await ApplyQueryStoreCutoffAsync(item, raw, decision, ct);
+                            /* #1119: name-guarded like the read floor above and the hole record inside. The catch-up clamp is
+                               query_store's cost policy, compared against the UTC collection time; ssrs_execution_log's
+                               watermark is the report server's local time and its catch-up is bounded by its own read, so
+                               any other enumerating definition takes its database's raw watermark. */
+                            if (string.Equals(definition.Name, QueryStoreCollector.Instance.Name, StringComparison.Ordinal))
+                            {
+                                await ApplyQueryStoreCutoffAsync(item, raw, decision, ct);
+                            }
+                            else
+                            {
+                                context.Watermark = raw;
+                            }
                             }
                             finally
                             {
@@ -1994,6 +2161,13 @@ public sealed partial class DarlingCollectorRunner
                             if (qsRun?.CurrentDecision(item) is not { FailureCountsTowardShrink: false })
                             {
                                 OnQueryStoreItemSucceeded(server.ServerId, item);
+                            }
+
+                            if (_queryStoreClampReports.Land(
+                                    server.ServerId, item, stagedClampRaws.Remove(item, out var landedClampRaw) ? landedClampRaw : null, collectionTime)
+                                is { } landedClampChange)
+                            {
+                                landedClampChanges.Add(landedClampChange);
                             }
 
                             if (stagedDatabaseWatermarks.Remove(item, out var stagedWatermark))
@@ -2118,6 +2292,14 @@ public sealed partial class DarlingCollectorRunner
                             return;
                         }
 
+                        /* #10800: a query_store read names the stage of its batch that threw. */
+                        if (QueryStoreReadFault.Stage(ex) is string stage)
+                        {
+                            _logger?.LogWarning("Failed to collect {Collector} from [{Database}] on '{Server}' in the {Stage} stage: {Message}",
+                                definition.Name, item, server.Config.DisplayName, stage, ex.Message);
+                            return;
+                        }
+
                         _logger?.LogWarning("Failed to collect {Collector} from [{Database}] on '{Server}': {Message}",
                             definition.Name, item, server.Config.DisplayName, ex.Message);
                     },
@@ -2129,6 +2311,10 @@ public sealed partial class DarlingCollectorRunner
                        non-null too. */
                     perItemBudget: definition.PerItemWallClockBudget,
                     passBudget: passBudget);
+
+                /* #9359: the stored clamp entry changes the landed items call for. onItemComplete cannot await, so they are written once
+                   the driver returns, in one write for the server. */
+                await PersistQueryStoreLandedAsync(server.ServerId, landedClampChanges, cancellationToken);
 
                 /* #3754: the enumerated fan-out's failure account, treated exactly as the Azure per-database
                    loop above treats its own (#2623) - and for the first time. Until this the driver handed
@@ -2208,6 +2394,7 @@ public sealed partial class DarlingCollectorRunner
                 var plan = definition.BuildQuery(context);
                 List<TRow> rows;
                 List<QueryStatsPlanKey>? pendingPlanKeys = null;
+                List<QueryStatsPlanShapeKey>? pendingShapeKeys = null;
                 List<QueryStatsPlanKey>? pendingTextKeys = null;
                 /* #7419: query_stats' read advanced every candidate's delta baselines. Until the rows reach the store, a run that
                    ends rolls them back, so the next run's delta covers both intervals. */
@@ -2268,6 +2455,10 @@ public sealed partial class DarlingCollectorRunner
                 {
                     using var command = CreateCollectorCommand(targetProvider, plan, targetConnection, definition.CommandTimeoutSecondsOverride ?? CommandTimeoutSeconds);
 
+                    /* #9062: a read of a function that returns one row per entry (pg_stat_statements) runs behind a local work_mem
+                       statement in the same command, so its tuplestore stays in memory. The first result set is that statement's. */
+                    var workMemApplied = PgReadWorkMem.ApplyTo(command, definition.ReadWorkMemBytesPerEntry);
+
                     /* Both phases stamp from finally rather than after the await (#2816). A throwing open or
                        a drain cut short by the budget must still report the time it burned; the alternative
                        is that its milliseconds land in the residual, and the residual is the one term whose
@@ -2278,6 +2469,10 @@ public sealed partial class DarlingCollectorRunner
                     try
                     {
                         opened = await command.ExecuteReaderAsync(itemToken);
+                        if (workMemApplied)
+                        {
+                            await PgReadWorkMem.SkipSettingResultAsync(opened, itemToken);
+                        }
                     }
                     finally
                     {
@@ -2389,7 +2584,7 @@ public sealed partial class DarlingCollectorRunner
                     if (context.DeferPlanXmlFetch && (object)rows is List<QueryStatsCollector.Row> deferredRows)
                     {
                         await reader.CloseAsync();
-                        pendingPlanKeys = await FetchDeferredQueryStatsPlansAsync(
+                        (pendingPlanKeys, pendingShapeKeys) = await FetchDeferredQueryStatsPlansAsync(
                             targetProvider, targetConnection, server, context, deferredRows, itemToken);
                     }
                     else if (context.PlanIdentityColumns && (object)rows is List<ProcedureStatsCollector.Row> identityRows)
@@ -2493,7 +2688,7 @@ public sealed partial class DarlingCollectorRunner
                 NpgsqlConnection openedConnection;
                 try
                 {
-                    openedConnection = await _postgres.OpenConnectionAsync(cancellationToken);
+                    openedConnection = await _postgres.OpenConnectionAsync(StoreSessionNames.ForCollector(definition.Name), cancellationToken);
                 }
                 catch
                 {
@@ -2505,6 +2700,9 @@ public sealed partial class DarlingCollectorRunner
                 var committed = false;
                 try
                 {
+                    /* #8994: the inline capture's rows link to their shapes' stored plans. Those shapes settle below with the
+                       deferred fetch's. */
+                    pendingShapeKeys ??= LinkInlineQueryStatsPlansByShape(server, context, rows);
                     rowsWritten = await WriteBatchAsync(pgConnection, definition, rows, server, collectionTime, context, cancellationToken);
                     committed = true;
                 }
@@ -2517,6 +2715,13 @@ public sealed partial class DarlingCollectorRunner
                         && _queryStatsPlanCaches.TryGetValue(server.ServerId, out var planCache))
                     {
                         planCache.Settle(pendingPlanKeys, committed, DateTime.UtcNow);
+                    }
+
+                    /* #8994: the shapes this run stored settle with the identities. */
+                    if (pendingShapeKeys is not null
+                        && _queryStatsShapeCaches.TryGetValue(server.ServerId, out var shapeCache))
+                    {
+                        shapeCache.Settle(pendingShapeKeys, committed, DateTime.UtcNow);
                     }
 
                     /* #7419: the same rule for the texts this run read. */
@@ -2579,16 +2784,18 @@ public sealed partial class DarlingCollectorRunner
 
             if (openIntervalKeys.Count > 0)
             {
-                await SaveCollectorStateAsync(
-                    server.ServerId, QueryStoreOpenIntervalState.StateCollectorName, openIntervalKeys, cancellationToken);
-
-                var others = context.PendingState
-                    .Where(entry => !openIntervalKeys.ContainsKey(entry.Key))
-                    .ToDictionary(entry => entry.Key, entry => entry.Value, StringComparer.Ordinal);
-                if (others.Count > 0)
+                /* #8795: both owners' keys land in ONE statement, so a run that carries the open-interval stamps and
+                   another key pays one commit rather than one per owner. */
+                var rows = new List<(string CollectorName, string Key, string Value)>(context.PendingState.Count);
+                foreach (var entry in context.PendingState)
                 {
-                    await SaveCollectorStateAsync(server.ServerId, definition.Name, others, cancellationToken);
+                    rows.Add((
+                        openIntervalKeys.ContainsKey(entry.Key) ? QueryStoreOpenIntervalState.StateCollectorName : definition.Name,
+                        entry.Key,
+                        entry.Value));
                 }
+
+                await SaveCollectorStateRowsAsync(server.ServerId, rows, cancellationToken);
             }
             else
             {

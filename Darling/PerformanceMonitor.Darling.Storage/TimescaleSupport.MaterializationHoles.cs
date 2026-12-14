@@ -172,7 +172,8 @@ public static partial class TimescaleSupport
         RollupBackfill.Targets
             .Select(t => new MaterializationHoleTarget(
                 t.View, t.Source, t.SourceTimeColumn, t.BucketWidth,
-                HourlyAggregates.Concat(DailyAggregates).Single(a => string.Equals(a.View, t.View, StringComparison.Ordinal)).CreateSql))
+                HourlyAggregates.Concat(DailyAggregates).Concat(OffGridAggregates.Select(a => (a.CreateSql, a.View)))
+                    .Single(a => string.Equals(a.View, t.View, StringComparison.Ordinal)).CreateSql))
             .Concat(BaselineAggregates.Select(a => new MaterializationHoleTarget(
                 a.View, SourceTableFor(a.View), "collection_time", HourlyBucket, a.CreateSql)))
             .ToArray();
@@ -288,16 +289,29 @@ public static partial class TimescaleSupport
     /// and <c>EXISTS</c>, PostgreSQL pulls both up into joins, and neither join can push the per-bucket bound into
     /// its scan. The planner made the materialization side a merge anti-join that read the WHOLE materialization
     /// hypertable (every server, its whole retention, decompressing every compressed chunk to sort it by bucket),
-    /// and the source side a semi-join over a <c>Materialize</c> of the WHOLE source table. On a healthy store
-    /// the second never runs, because no bucket survives the first. After an outage, which is the case this pass
-    /// exists for, every outage bucket survives, holds no source row, and reads the entire materialized source
-    /// through once; the first one builds it, spilling past <c>work_mem</c>. That is the #3905 defect in
+    /// and the source side a semi-join over a <c>Materialize</c> of the WHOLE source table. In that unfenced form
+    /// the source join sees only the buckets the materialization lacks, so a healthy store never reaches it. After
+    /// an outage, which is the case this pass exists for, every outage bucket reaches it, holds no source row, and
+    /// reads the entire materialized source through once, and the first one builds it, spilling past
+    /// <c>work_mem</c>. That is the #3905 defect in
     /// <see cref="DailySummarySql"/>'s not-carried probes without the <c>server_id</c> that bounded it there to
     /// one server's rows. So each probe carries <c>OFFSET 0</c>, which PostgreSQL will not pull up into a join
     /// (<c>simplify_EXISTS_query</c>: "OFFSET 0 ... traditionally is used as an optimization fence"), and runs as
     /// a SubPlan once per bucket with the chunk it needs picked at run time. The candidate buckets are fenced the
-    /// same way, so the source is probed only for the buckets the materialization probe found empty. Measured
-    /// with the old text as the oracle: the same buckets, in the same order, on every target.</para>
+    /// same way. Measured with the unfenced text as the oracle: the same buckets, in the same order, on every
+    /// target.</para>
+    ///
+    /// <para><b>The source is probed first, and the materialization only for buckets the source holds rows for
+    /// (#10415).</b> The fenced candidate subquery keeps the buckets whose source window holds a row the
+    /// aggregate's filter admits, and the outer <c>NOT EXISTS</c> probes the materialization for those buckets
+    /// alone. A bucket is a hole only when both hold, so the set and the order are the same in either order. The
+    /// order decides which probe runs for a bucket whose source window is empty: every bucket past the source's
+    /// retention, and the outage hours this scan exists for. There the source probe is one index seek that finds
+    /// nothing, and the materialization probe, which on a compressed chunk scans the compressed heap with the
+    /// min/max filter, never runs. A bucket whose source holds rows runs both probes, the healthy case included: a
+    /// bucket the materialization already holds costs one source index seek more than a materialization-first
+    /// order spends on it, which is small next to the compressed-heap scans this order skips for every empty
+    /// source window.</para>
     ///
     /// <para><b>The materialization probe is a range pair, not an equality (#5521).</b> Every materialization has
     /// the default <c>bucket_idx</c> (<c>bucket DESC</c>), and the probe with <c>m.bucket = b.bucket</c> still did a
@@ -333,7 +347,88 @@ public static partial class TimescaleSupport
     public static string MaterializationHoleScanSql(MaterializationHoleTarget target, (string Schema, string Name) materialization)
     {
         var filter = MaterializationHoleSourceFilterFor(target.CreateSql);
+        var sourceFilter = filter.Length == 0 ? string.Empty : $"\n        AND   {filter}";
+
+        return $@"
+SELECT c.bucket
+FROM (
+    SELECT b.bucket
+    FROM generate_series($1::timestamp, $2::timestamp, $3::interval) AS b(bucket)
+    WHERE EXISTS (
+        SELECT 1 FROM collect.{target.Source} AS s
+        WHERE s.{target.SourceTimeColumn} >= b.bucket
+        AND   s.{target.SourceTimeColumn} < b.bucket + $3::interval{sourceFilter}
+        OFFSET 0)
+    OFFSET 0
+) AS c
+WHERE NOT EXISTS (SELECT 1 FROM {QuoteIdentifier(materialization.Schema)}.{QuoteIdentifier(materialization.Name)} AS m WHERE m.bucket >= c.bucket AND m.bucket <= c.bucket OFFSET 0)
+ORDER BY c.bucket";
+    }
+
+    /// <summary>
+    /// #10563: <see cref="MaterializationHoleScanSql"/> for one server, the check a read of one server's rows makes before it trusts the
+    /// rollup over <c>[$1, $2]</c> at <c>$3</c> width. A bucket is a hole for that read when the source holds a row of server <c>$4</c>
+    /// that the aggregate's filter admits and the rollup holds no row of that server for the bucket. Another server's rows never enter
+    /// the read, so they do not decide whether the rollup can serve it, and a bucket the rollup lost for this server alone is still a hole.
+    ///
+    /// <para><b>Why the read does not use the store-wide scan.</b> Both probes there carry no server, and the raw tables index the time
+    /// only after the server (<c>(server_id, collection_time)</c>). The planner reads each hour's source probe as a bitmap over that
+    /// index for every server's rows in the hour, so one probe costs the hour's index pages for the whole fleet, though the statement
+    /// needs one row per hour. With the server bound, the rollup probe is a range on the rollup's own <c>(server_id, bucket)</c> index
+    /// and the source probe is one range of the source's index that stops at its first admitted row.</para>
+    ///
+    /// <para><b>The rollup is probed first, and the source only for a bucket the rollup lacks.</b> The store-wide scan probes the source
+    /// first because it runs past the source's retention and over outage hours, where the source window is empty. This read's buckets lie
+    /// inside raw retention, and the server collects through nearly every one of them, so a source-first order pays the source probe for
+    /// nearly every bucket. Rollup first, a bucket the rollup holds for this server costs one range on the rollup and the source is not
+    /// read. A bucket is a hole only when both hold, so the set and the order are the same in either order. The fences and the bucket
+    /// range pair are kept for the reasons <see cref="MaterializationHoleScanSql"/> gives. The repair pass and the retention gate keep
+    /// the store-wide scan: a hole there is a hole for every server.</para>
+    /// </summary>
+    public static string ServerMaterializationHoleScanSql(MaterializationHoleTarget target, (string Schema, string Name) materialization)
+    {
+        var filter = MaterializationHoleSourceFilterFor(target.CreateSql);
         var sourceFilter = filter.Length == 0 ? string.Empty : $"\n    AND   {filter}";
+
+        return $@"
+SELECT c.bucket
+FROM (
+    SELECT b.bucket
+    FROM generate_series($1::timestamp, $2::timestamp, $3::interval) AS b(bucket)
+    WHERE NOT EXISTS (SELECT 1 FROM {QuoteIdentifier(materialization.Schema)}.{QuoteIdentifier(materialization.Name)} AS m WHERE m.server_id = $4 AND m.bucket >= b.bucket AND m.bucket <= b.bucket OFFSET 0)
+    OFFSET 0
+) AS c
+WHERE EXISTS (
+    SELECT 1 FROM collect.{target.Source} AS s
+    WHERE s.server_id = $4
+    AND   s.{target.SourceTimeColumn} >= c.bucket
+    AND   s.{target.SourceTimeColumn} < c.bucket + $3::interval{sourceFilter}
+    OFFSET 0)
+ORDER BY c.bucket";
+    }
+
+    /// <summary>
+    /// #11213: <see cref="MaterializationHoleScanSql"/> for a read, not the repair: the same buckets in the same order, probed in the
+    /// order and with the bounds that keep a fleet-wide check cheap. A bucket is a hole when the rollup holds no row for it and the source
+    /// holds an admitted row of some server for it. The repair pass keeps <see cref="MaterializationHoleScanSql"/> (source first, no
+    /// server), and this is the statement <see cref="RollupHoleFreeAsync"/> runs.
+    ///
+    /// <para><b>Why the repair's text is dear for a read.</b> Its source probe carries no server and the raw tables index the time only
+    /// after the server (<c>(server_id, collection_time)</c>), so the planner reads one hour as a bitmap over the index entries of every
+    /// server in the chunk to prove that one row exists. On an uncompressed recent chunk that is most of an hour's rows, once per bucket,
+    /// and it runs first, for every bucket, healthy ones included.</para>
+    ///
+    /// <para><b>The rollup is probed first, and the source only for a bucket the rollup lacks.</b> A healthy store has every bucket in the
+    /// rollup, so the source is never read. For a bucket the rollup lacks the source probe is driven from the registered servers
+    /// (<c>servers</c> and <c>config.config_monitored_servers</c>): each probe is <c>server_id = sv.server_id</c> and the time range, one
+    /// range of the source's own index that stops at its first admitted row, and the probe over the servers stops at the first server that
+    /// has one. A set and an order identical to the repair's scan hold for every server id the registries name. A source row of a
+    /// server id neither registry names is not seen: it is no server a read can rank, and no fleet read returns its rows.</para>
+    /// </summary>
+    public static string FleetMaterializationHoleScanSql(MaterializationHoleTarget target, (string Schema, string Name) materialization)
+    {
+        var filter = MaterializationHoleSourceFilterFor(target.CreateSql);
+        var sourceFilter = filter.Length == 0 ? string.Empty : $"\n        AND   {filter}";
 
         return $@"
 SELECT c.bucket
@@ -344,9 +439,14 @@ FROM (
     OFFSET 0
 ) AS c
 WHERE EXISTS (
-    SELECT 1 FROM collect.{target.Source} AS s
-    WHERE s.{target.SourceTimeColumn} >= c.bucket
-    AND   s.{target.SourceTimeColumn} < c.bucket + $3::interval{sourceFilter}
+    SELECT 1
+    FROM (SELECT server_id FROM servers UNION SELECT server_id FROM config.config_monitored_servers) AS sv
+    WHERE EXISTS (
+        SELECT 1 FROM collect.{target.Source} AS s
+        WHERE s.server_id = sv.server_id
+        AND   s.{target.SourceTimeColumn} >= c.bucket
+        AND   s.{target.SourceTimeColumn} < c.bucket + $3::interval{sourceFilter}
+        OFFSET 0)
     OFFSET 0)
 ORDER BY c.bucket";
     }
@@ -416,10 +516,46 @@ ORDER BY c.bucket";
     }
 
     /// <summary>The materialized span of one aggregate — its oldest and newest bucket — read off the
-    /// materialization hypertable, both index-endpoint lookups. NULLs for an aggregate that has never
-    /// materialized, which is the backfill's case and not this pass's.</summary>
-    public static string MaterializationSpanSql((string Schema, string Name) materialization)
-        => $"SELECT min(bucket), max(bucket) FROM {QuoteIdentifier(materialization.Schema)}.{QuoteIdentifier(materialization.Name)}";
+    /// materialization hypertable. NULLs for an aggregate that has never materialized, which is the backfill's case and
+    /// not this pass's. With <paramref name="batchMetadata"/> (<see cref="BatchMetadataCatalogSql"/>, #11494) the oldest
+    /// is <see cref="OldestRowSql"/>'s chunk walk and the newest is the newest chunk's own
+    /// <c>ORDER BY bucket DESC LIMIT 1</c> (<see cref="MaterializationNewestRowSql"/>), so a chunk whose compression order
+    /// does not lead with <c>bucket</c> is not decompressed to find an endpoint. Without it, the plain
+    /// <c>min</c> and <c>max</c>. Either way the two values are those of <c>SELECT min(bucket), max(bucket)</c> over the
+    /// hypertable.</summary>
+    public static string MaterializationSpanSql((string Schema, string Name) materialization, bool batchMetadata)
+        => batchMetadata
+            ? $"SELECT {MaterializationOldestRowSql(materialization, batchMetadata: true)}, {MaterializationNewestRowSql(materialization, batchMetadata: true)}"
+            : $"SELECT min(bucket), max(bucket) FROM {MaterializationQualifiedName(materialization)}";
+
+    /// <summary>The oldest bucket of one aggregate's materialization hypertable, for the passes that read only the floor (#11494):
+    /// the walk with <paramref name="batchMetadata"/>, the plain <c>min</c> without it. NULL when it holds no row.</summary>
+    public static string MaterializationFloorSql((string Schema, string Name) materialization, bool batchMetadata)
+        => batchMetadata
+            ? $"SELECT {MaterializationOldestRowSql(materialization, batchMetadata: true)}"
+            : $"SELECT min(bucket) FROM {MaterializationQualifiedName(materialization)}";
+
+    /// <summary>The materialized span of one aggregate (<see cref="MaterializationSpanSql"/>), the oldest and the newest bucket,
+    /// each null when the materialization holds no row.</summary>
+    internal static async Task<(DateTime? Oldest, DateTime? Newest)> ReadMaterializationSpanAsync(
+        NpgsqlConnection connection, (string Schema, string Name) materialization, CancellationToken cancellationToken)
+    {
+        var batchMetadata = await BatchMetadataAvailableAsync(connection, cancellationToken);
+        using var span = new NpgsqlCommand(MaterializationSpanSql(materialization, batchMetadata), connection) { CommandTimeout = SetupTimeoutSeconds };
+        await using var reader = await span.ExecuteReaderAsync(cancellationToken);
+        await reader.ReadAsync(cancellationToken);
+        return (reader.IsDBNull(0) ? null : reader.GetDateTime(0), reader.IsDBNull(1) ? null : reader.GetDateTime(1));
+    }
+
+    /// <summary>The oldest bucket of one aggregate's materialization hypertable (<see cref="MaterializationFloorSql"/>), null when it
+    /// holds no row.</summary>
+    internal static async Task<DateTime?> ReadMaterializationFloorAsync(
+        NpgsqlConnection connection, (string Schema, string Name) materialization, CancellationToken cancellationToken)
+    {
+        var batchMetadata = await BatchMetadataAvailableAsync(connection, cancellationToken);
+        using var floor = new NpgsqlCommand(MaterializationFloorSql(materialization, batchMetadata), connection) { CommandTimeout = SetupTimeoutSeconds };
+        return await floor.ExecuteScalarAsync(cancellationToken) is DateTime oldest ? oldest : null;
+    }
 
     /// <summary>
     /// Runs of consecutive hole buckets folded into half-open ranges <c>[Start, End)</c>, oldest first — one
@@ -586,7 +722,8 @@ ORDER BY c.bucket";
     /// hole as the scan saw it, two lines as the repair reported it). Buckets are the unambiguous currency;
     /// the range counts are how the per-hole lines are numbered. <see cref="HolesRemaining"/> is buckets still
     /// reading as holes after both refresh paths; <see cref="Failures"/> the aggregates whose scan or repair
-    /// threw and was isolated; <see cref="HolesForced"/> the holes the plain refresh left standing and the
+    /// threw and was isolated, and (#10663) the off-grid aggregates with holes whose chunk width could not be set
+    /// before the repair; <see cref="HolesForced"/> the holes the plain refresh left standing and the
     /// forced one had to close. <see cref="Elapsed"/> is the pass's own wall clock from entry to return —
     /// the detect, every probe, every refresh — and not the caller's connection open. <see
     /// cref="DailyBucketsChained"/> (#4300, #4716) is the DAYS of a dependent daily that a closed repair
@@ -617,8 +754,9 @@ ORDER BY c.bucket";
     /// view, is skipped with a Debug line. See the type summary for the design.
     /// </summary>
     public static Task<MaterializationHoleRepairSummary> RepairMaterializationHolesAsync(
-        NpgsqlConnection connection, ILogger? logger, DateTime utcNow, CancellationToken cancellationToken = default)
-        => RepairMaterializationTargetsAsync(connection, logger, utcNow, MaterializationHoleTargets, seamOnly: false, cancellationToken);
+        NpgsqlConnection connection, ILogger? logger, DateTime utcNow, CancellationToken cancellationToken,
+        NpgsqlDataSource? dataSource = null)
+        => RepairMaterializationTargetsAsync(connection, logger, utcNow, MaterializationHoleTargets, seamOnly: false, cancellationToken, dataSource);
 
     /// <summary>
     /// #4300: the SEAM-ONLY repair the hourly Periodic pass runs (<c>DarlingWorker.ReevaluateRetentionPoliciesAsync</c>),
@@ -633,10 +771,11 @@ ORDER BY c.bucket";
     /// AFTER it, while the successor's own first refresh has run but nothing else has re-launched the full repair.
     /// </summary>
     public static Task<MaterializationHoleRepairSummary> RepairMaterializationSeamsAsync(
-        NpgsqlConnection connection, ILogger? logger, DateTime utcNow, CancellationToken cancellationToken = default)
+        NpgsqlConnection connection, ILogger? logger, DateTime utcNow, CancellationToken cancellationToken,
+        NpgsqlDataSource? dataSource = null)
     {
         var legacyPaired = MaterializationHoleTargets.Where(t => LegacyOf(t.View) is not null).ToList();
-        return RepairMaterializationTargetsAsync(connection, logger, utcNow, legacyPaired, seamOnly: true, cancellationToken);
+        return RepairMaterializationTargetsAsync(connection, logger, utcNow, legacyPaired, seamOnly: true, cancellationToken, dataSource);
     }
 
     /// <summary>
@@ -648,7 +787,8 @@ ORDER BY c.bucket";
     /// method existed.
     /// </summary>
     private static async Task<MaterializationHoleRepairSummary> RepairMaterializationTargetsAsync(
-        NpgsqlConnection connection, ILogger? logger, DateTime utcNow, IReadOnlyList<MaterializationHoleTarget> targets, bool seamOnly, CancellationToken cancellationToken)
+        NpgsqlConnection connection, ILogger? logger, DateTime utcNow, IReadOnlyList<MaterializationHoleTarget> targets, bool seamOnly, CancellationToken cancellationToken,
+        NpgsqlDataSource? dataSource = null)
     {
         if (connection is null)
         {
@@ -679,6 +819,14 @@ ORDER BY c.bucket";
             return new MaterializationHoleRepairSummary(0, targets.Count, 0, 0, 0, 0, 0, 0, 0, 0, 0, passClock.Elapsed);
         }
 
+        /* #10227: a store at the legacy Query Store hourly's freeze point does not repair it. Refreshing a frozen rollup is the one
+           thing its freeze forbids, and the buckets it never took after the freeze are not holes anyone waits on. A store that could
+           not be measured does not repair it either: the next pass reads the store again. */
+        if (targets.Any(t => IsLegacyQueryStoreHourly(t.View)))
+        {
+            targets = HoleWalkTargetsFor(await ReadLegacyQueryStoreHourlyFreezeAsync(connection, utcNow, cancellationToken), targets);
+        }
+
         var disclosure = new RefreshDisclosure(message => logger?.LogWarning(
             "Materialization-hole repair (#3653): {Message}", message));
 
@@ -694,15 +842,7 @@ ORDER BY c.bucket";
                     continue;
                 }
 
-                DateTime? floor;
-                DateTime? ceiling;
-                using (var span = new NpgsqlCommand(MaterializationSpanSql(materialization.Value), connection) { CommandTimeout = SetupTimeoutSeconds })
-                {
-                    await using var reader = await span.ExecuteReaderAsync(cancellationToken);
-                    await reader.ReadAsync(cancellationToken);
-                    floor = reader.IsDBNull(0) ? null : reader.GetDateTime(0);
-                    ceiling = reader.IsDBNull(1) ? null : reader.GetDateTime(1);
-                }
+                var (floor, ceiling) = await ReadMaterializationSpanAsync(connection, materialization.Value, cancellationToken);
 
                 if (floor is null || ceiling is null)
                 {
@@ -713,7 +853,8 @@ ORDER BY c.bucket";
 
                 /* #4186 seam fix, lowered by #4301's ruling ("fill the successor CONTIGUOUSLY DOWNWARD"):
                    a successor whose legacy is frozen (LegacyOf, non-null only for the three
-                   SupersededHourlyRollups successors) can hold an un-materialized span BELOW its own floor —
+                   SupersededHourlyRollups successors and the two io hourlies, whose legacy is their frozen
+                   interval hourly, #10226) can hold an un-materialized span BELOW its own floor —
                    not only the seam an outage opens between the legacy's last bucket and the successor's
                    first refresh, but any hole INSIDE the legacy's own frozen span from an outage that predates
                    this store's freeze (see this class's doc, and RetentionArmSafetySql's, for the full shape).
@@ -833,6 +974,18 @@ ORDER BY c.bucket";
                     continue;
                 }
 
+                /* #10634, #10663: a repair's refresh can create chunks of an off-grid aggregate (the CPU hourly rollups) at TimescaleDB's
+                   default width when the ensure sweep's width step failed for it, so the width is set first. It runs only for a target with
+                   holes to repair, and nothing happens when the width is set or the view is not off the grid. A width that cannot be set
+                   repairs nothing for this target and counts as a failure: the pass then leaves the repair epoch unstamped, so the Periodic
+                   pass relaunches the repair while the hole stands (a stamped epoch would leave it to the next start). Its holes are not
+                   counted as found, like a target whose scan threw, so found stays repaired plus deferred. */
+                if (!await TryEnsureOffGridWidthBeforeFirstWriteAsync(connection, logger, target.View, "the hole repair", "the next repair retries", cancellationToken))
+                {
+                    failures++;
+                    continue;
+                }
+
                 var seamRanges = MergeContiguousBuckets(seamHoles, target.BucketWidth);
                 var ordinaryRanges = MergeContiguousBuckets(ordinaryHoles, target.BucketWidth);
 
@@ -869,6 +1022,21 @@ ORDER BY c.bucket";
                    which the seam walk hands to the older successor-daily chase so it skips them. */
                 async Task<(int Remaining, IReadOnlyList<(string Daily, DateTime Day)> Refreshed)> RepairRangeAsync(DateTime start, DateTime end)
                 {
+                    /* #10692: the Query Store corrected daily's refresh floor moved the range's start to or past its end, so nothing was
+                       refreshed. The range is not repaired and not remaining: it is deferred, the way a range the cap leaves is, and the
+                       next pass judges it again. It is not escalated to a forced refresh, which the same floor would skip, so a pass
+                       makes one attempt and stops. The hole stands, so a seam walk reads it as remaining and goes no further down. */
+                    (int Remaining, IReadOnlyList<(string Daily, DateTime Day)> Refreshed) DeferFloorSkippedRange(string skipReason)
+                    {
+                        var skippedBuckets = (int)((end - start).Ticks / target.BucketWidth.Ticks);
+                        holesDeferred++;
+                        bucketsDeferred += skippedBuckets;
+                        logger?.LogInformation(
+                            "Materialization-hole repair (#10692): {View} has {Buckets} bucket(s) of hole in [{Start}, {End}) that cannot be refreshed because {Reason}, so nothing was refreshed and the range is not counted as repaired.",
+                            target.View, skippedBuckets, start.ToString("O", CultureInfo.InvariantCulture), end.ToString("O", CultureInfo.InvariantCulture), skipReason);
+                        return (skippedBuckets, Array.Empty<(string Daily, DateTime Day)>());
+                    }
+
                     var buckets = (int)((end - start).Ticks / target.BucketWidth.Ticks);
                     var lastBucket = end - target.BucketWidth;
                     var stopwatch = Stopwatch.StartNew();
@@ -876,7 +1044,12 @@ ORDER BY c.bucket";
 
                     /* Plain first: on the outage shape this IS the repair (measured on 2.28.1 — see the type
                        summary), and it runs on every TimescaleDB version. */
-                    await RollupBackfill.RunSliceAsync(connection, target.View, start, end, disclosure, cancellationToken);
+                    var plain = await RollupBackfill.RunSliceResultAsync(connection, target.View, start, end, disclosure, cancellationToken, dataSource: dataSource);
+                    if (plain.Skipped)
+                    {
+                        return DeferFloorSkippedRange(plain.SkipReason);
+                    }
+
                     var remaining = (await ScanHolesAsync(connection, target, materialization.Value, start, lastBucket, cancellationToken)).Count;
                     var forced = false;
 
@@ -886,8 +1059,14 @@ ORDER BY c.bucket";
                            re-batches every bucket in the range regardless. Escalation on a MEASURED remainder,
                            the backfill's rule, never speculative. */
                         forced = true;
+                        var repair = await RollupBackfill.RepairResultAsync(connection, target.View, start, end, disclosure, cancellationToken, dataSource);
+                        if (repair.Skipped)
+                        {
+                            return DeferFloorSkippedRange(repair.SkipReason);
+                        }
+
+                        /* #10692: counted once the forced refresh ran, so a forced repair the floor skipped is not counted as forced. */
                         holesForced++;
-                        await RollupBackfill.RepairAsync(connection, target.View, start, end, disclosure, cancellationToken);
                         remaining = (await ScanHolesAsync(connection, target, materialization.Value, start, lastBucket, cancellationToken)).Count;
                     }
 
@@ -909,7 +1088,7 @@ ORDER BY c.bucket";
                            only once the range is whole (a range with holes standing is not ready to back a day), and
                            is failure-isolated inside: it never fails the hourly repair. */
                         refreshed = await RefreshDependentDailiesAsync(
-                            connection, logger, disclosure, target.View, CompleteDaysTouched(start, end, utcNow), cancellationToken);
+                            connection, logger, disclosure, target.View, CompleteDaysTouched(start, end, utcNow), cancellationToken, dataSource);
                         dailyBucketsChained += refreshed.Count;
                     }
                     else
@@ -957,7 +1136,7 @@ ORDER BY c.bucket";
                         return 0;
                     }
 
-                    await RollupBackfill.RunSliceAsync(connection, successorDaily, chainStart, chainEnd, disclosure, cancellationToken);
+                    var chase = await RollupBackfill.RunSliceResultAsync(connection, successorDaily, chainStart, chainEnd, disclosure, cancellationToken, dataSource: dataSource);
 
                     var dailyMaterialization = await ResolveMaterializationAsync(connection, successorDaily, cancellationToken);
                     if (dailyMaterialization is not null)
@@ -968,11 +1147,27 @@ ORDER BY c.bucket";
                             : (await ScanHolesAsync(connection, dailyTarget, dailyMaterialization.Value, chainStart, chainEnd - DailyBucket, cancellationToken)).Count;
                         if (dailyRemaining > 0)
                         {
-                            await RollupBackfill.RepairAsync(connection, successorDaily, chainStart, chainEnd, disclosure, cancellationToken);
+                            chase = await RollupBackfill.RepairResultAsync(connection, successorDaily, chainStart, chainEnd, disclosure, cancellationToken, dataSource);
                         }
                     }
 
-                    var days = (int)((chainEnd - chainStart).Ticks / DailyBucket.Ticks);
+                    if (chase.Skipped)
+                    {
+                        /* #10720: the daily's refresh floor left the range out, so the chase ran nothing: it is not logged as chained, it adds
+                           no day to the pass's count, and the hourly's retention stays held until a refresh that can run reaches those days. */
+                        logger?.LogInformation(
+                            "Materialization-hole repair (#4300): the successor daily {Daily} was not refreshed over [{Start}, {End}) from {View}'s {Reason} because {Skip}.",
+                            successorDaily, logStart.ToString("O", CultureInfo.InvariantCulture), logEnd.ToString("O", CultureInfo.InvariantCulture), target.View, reason,
+                            chase.SkipReason);
+                        return 0;
+                    }
+
+                    /* #10720: a floor that moved the start up (the part below it was left as it is) leaves fewer days than the range holds. */
+                    var chasedFrom = chase.RefreshedFrom is DateTime ranFrom && ranFrom > chainStart ? ranFrom : chainStart;
+                    /* #10804 review: a day the refresh left alone (the day-grain daily's partial days, #10720, #10775) is not a day it refreshed,
+                       including one in the middle that the older part ran around. */
+                    var days = (int)((chainEnd - chasedFrom).Ticks / DailyBucket.Ticks)
+                        - chase.LeftAloneDays.Count(day => day >= chasedFrom && day < chainEnd);
                     logger?.LogInformation(
                         "Materialization-hole repair (#4300): {View}'s {Reason} chained its successor daily {Daily} over {Days} day(s) in [{Start}, {End}), keeping the hourly's own 90-day retention from being held on days its daily would not otherwise reach yet.",
                         target.View, reason, successorDaily, days, logStart.ToString("O", CultureInfo.InvariantCulture), logEnd.ToString("O", CultureInfo.InvariantCulture));
@@ -1044,13 +1239,7 @@ ORDER BY c.bucket";
                             return 0;
                         }
 
-                        DateTime? dailyFloor;
-                        using (var span = new NpgsqlCommand(MaterializationSpanSql(dailyMaterialization.Value), connection) { CommandTimeout = SetupTimeoutSeconds })
-                        {
-                            await using var reader = await span.ExecuteReaderAsync(cancellationToken);
-                            await reader.ReadAsync(cancellationToken);
-                            dailyFloor = reader.IsDBNull(0) ? null : reader.GetDateTime(0);
-                        }
+                        var dailyFloor = await ReadMaterializationFloorAsync(connection, dailyMaterialization.Value, cancellationToken);
 
                         /* A daily that has materialized nothing yet is the plain backfill's case (its own
                            first refresh has not landed), not this catch-up's business — the ordinary daily
@@ -1227,6 +1416,105 @@ ORDER BY c.bucket";
         return holes.Count == 0;
     }
 
+    /// <summary>
+    /// #10563: true when no bucket in <c>[from, to)</c> is a hole for server <paramref name="serverId"/>
+    /// (<see cref="ServerMaterializationHoleScanSql"/>): every bucket where the source holds an admitted row of that server has a row of
+    /// that server in the rollup. The check a read of one server's rows makes before it trusts the rollup for those buckets.
+    /// </summary>
+    public static async Task<bool> ServerHoleFreeThroughAsync(
+        NpgsqlConnection connection, MaterializationHoleTarget target, (string Schema, string Name) materialization, int serverId,
+        DateTime from, DateTime to, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(connection);
+        if (to <= from)
+        {
+            return true;
+        }
+
+        using var scan = new NpgsqlCommand(ServerMaterializationHoleScanSql(target, materialization), connection) { CommandTimeout = SetupTimeoutSeconds };
+        scan.Parameters.AddWithValue(DateTime.SpecifyKind(from, DateTimeKind.Unspecified));
+        scan.Parameters.AddWithValue(DateTime.SpecifyKind(to - target.BucketWidth, DateTimeKind.Unspecified));
+        scan.Parameters.AddWithValue(target.BucketWidth);
+        scan.Parameters.Add(new NpgsqlParameter<int> { TypedValue = serverId });
+        await using var reader = await scan.ExecuteReaderAsync(cancellationToken);
+        return !await reader.ReadAsync(cancellationToken);
+    }
+
+    /// <summary>
+    /// The hole check a read makes before it trusts the hourly or daily rollup <paramref name="view"/> over <c>[from, to)</c>: the rollup's
+    /// registered target (<see cref="RollupCoverageProbeTargets"/>) through <see cref="HoleFreeThroughAsync"/>, on one connection from
+    /// <paramref name="dataSource"/>. True when every bucket of the range has a row in the rollup, or the raw source holds nothing for it.
+    /// A measured ceiling says the rollup was refreshed up to a bucket, not that every bucket below it was built.
+    /// With <paramref name="fromRawFloor"/> the range starts no earlier than the bucket that holds the oldest raw row: the buckets before it
+    /// have no raw rows to fall back to, so the rollup is the only answer for them whatever its state, and they are not probed.
+    /// </summary>
+    public static async Task<bool> RollupHoleFreeAsync(
+        NpgsqlDataSource dataSource, string view, DateTime from, DateTime to, bool fromRawFloor, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(dataSource);
+        var target = RollupCoverageProbeTargets.Single(t => string.Equals(t.View, view, StringComparison.Ordinal));
+        await using var connection = await dataSource.OpenConnectionAsync(cancellationToken);
+        if (fromRawFloor)
+        {
+            var rawFloor = await RawFloorHorizonAsync(connection, target, DateTime.UtcNow, cancellationToken);
+            if (rawFloor > from)
+            {
+                from = rawFloor;
+            }
+        }
+
+        return await FleetHoleFreeThroughAsync(connection, target, ("collect", view), from, to, cancellationToken);
+    }
+
+    /// <summary>
+    /// #11213: true when no bucket in <c>[from, to)</c> is a hole (<see cref="FleetMaterializationHoleScanSql"/>). <see cref="HoleFreeThroughAsync"/>
+    /// without the purge gate's deferred ranges, on the read's own statement: the answer is that scan's, the cost is the rollup probe per
+    /// bucket and the source only for a bucket the rollup lacks.
+    /// </summary>
+    public static async Task<bool> FleetHoleFreeThroughAsync(
+        NpgsqlConnection connection, MaterializationHoleTarget target, (string Schema, string Name) materialization,
+        DateTime from, DateTime to, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(connection);
+        if (to <= from)
+        {
+            return true;
+        }
+
+        using var scan = new NpgsqlCommand(FleetMaterializationHoleScanSql(target, materialization), connection) { CommandTimeout = SetupTimeoutSeconds };
+        scan.Parameters.AddWithValue(DateTime.SpecifyKind(from, DateTimeKind.Unspecified));
+        scan.Parameters.AddWithValue(DateTime.SpecifyKind(to - target.BucketWidth, DateTimeKind.Unspecified));
+        scan.Parameters.AddWithValue(target.BucketWidth);
+        await using var reader = await scan.ExecuteReaderAsync(cancellationToken);
+        return !await reader.ReadAsync(cancellationToken);
+    }
+
+    /// <summary>
+    /// #11213: <see cref="RollupHoleFreeAsync"/> bound to server <paramref name="serverId"/> (<see cref="ServerHoleFreeThroughAsync"/>), the
+    /// check a read that ranks one server's rows makes. The store-wide scan probes the raw source for every server's rows of each hour, which
+    /// is the fleet's index pages for the whole range, for a read of one server (the cost #10563 removed from top procedures). A bucket the
+    /// rollup lacks for another server does not decide whether the rollup can serve this one, and a bucket it lost for this server alone is
+    /// still a hole. <paramref name="fromRawFloor"/> keeps its meaning: the floor is the oldest raw row of the whole table, which is at or
+    /// before this server's own, so a bucket between the two has no row of this server for the probe to find and is not a hole.
+    /// </summary>
+    public static async Task<bool> RollupServerHoleFreeAsync(
+        NpgsqlDataSource dataSource, string view, int serverId, DateTime from, DateTime to, bool fromRawFloor, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(dataSource);
+        var target = RollupCoverageProbeTargets.Single(t => string.Equals(t.View, view, StringComparison.Ordinal));
+        await using var connection = await dataSource.OpenConnectionAsync(cancellationToken);
+        if (fromRawFloor)
+        {
+            var rawFloor = await RawFloorHorizonAsync(connection, target, DateTime.UtcNow, cancellationToken);
+            if (rawFloor > from)
+            {
+                from = rawFloor;
+            }
+        }
+
+        return await ServerHoleFreeThroughAsync(connection, target, ("collect", view), serverId, from, to, cancellationToken);
+    }
+
     /// <summary>The hole buckets of one aggregate over <c>[from, to]</c> inclusive, oldest first.</summary>
     private static async Task<List<DateTime>> ScanHolesAsync(
         NpgsqlConnection connection, MaterializationHoleTarget target, (string Schema, string Name) materialization,
@@ -1386,6 +1674,7 @@ ORDER BY c.bucket";
     /// <c>query_store_stats_interval_hourly</c> has two (corrected and interval); a daily's own dependents chain
     /// on (<c>query_store_stats_interval_daily</c> feeds <c>query_store_stats_daygrain_daily</c>); an hourly
     /// that reads another hourly (<c>query_store_stats_corrected_hourly</c>) is excluded by its width.
+    /// #10226: the io dailies are <see cref="DailyAggregates"/> members, so each one is its io hourly's dependent.
     /// </summary>
     public static IReadOnlyList<string> DependentDailiesOf(string view) =>
         RollupViews
@@ -1451,9 +1740,9 @@ ORDER BY c.bucket";
     /// chase (<see cref="ChaseRangesAfterRefresh"/>) so a day refreshed here is not refreshed or counted again
     /// there.
     /// </summary>
-    private static async Task<IReadOnlyList<(string Daily, DateTime Day)>> RefreshDependentDailiesAsync(
+    internal static async Task<IReadOnlyList<(string Daily, DateTime Day)>> RefreshDependentDailiesAsync(
         NpgsqlConnection connection, ILogger? logger, RefreshDisclosure disclosure, string closedView,
-        IReadOnlyList<DateTime> touchedDays, CancellationToken cancellationToken)
+        IReadOnlyList<DateTime> touchedDays, CancellationToken cancellationToken, NpgsqlDataSource? dataSource = null)
     {
         var refreshed = new List<(string Daily, DateTime Day)>();
         if (touchedDays.Count == 0)
@@ -1491,19 +1780,32 @@ ORDER BY c.bucket";
                     continue;
                 }
 
+                /* #10692: only the days this daily's refresh ran on are logged and chained on to its own dependents. */
+                var refreshedDays = new List<DateTime>();
                 foreach (var day in kept)
                 {
                     var stopwatch = Stopwatch.StartNew();
+                    RefreshResult result;
                     try
                     {
-                        await RollupBackfill.RepairAsync(connection, daily, day, day + DailyBucket, disclosure, cancellationToken);
+                        result = await RollupBackfill.RepairResultAsync(connection, daily, day, day + DailyBucket, disclosure, cancellationToken, dataSource);
                     }
                     catch (PostgresException ex) when (ex.SqlState == RollupBackfill.UndefinedFunctionSqlState)
                     {
-                        await RollupBackfill.RunSliceAsync(connection, daily, day, day + DailyBucket, disclosure, cancellationToken);
+                        result = await RollupBackfill.RunSliceResultAsync(connection, daily, day, day + DailyBucket, disclosure, cancellationToken, dataSource: dataSource);
+                    }
+
+                    if (result.Skipped)
+                    {
+                        /* #10692: the day is below the daily's refresh floor and nothing ran, so it is neither refreshed nor chained on. */
+                        logger?.LogInformation(
+                            "Materialization-hole repair (#10692): {Daily} for {Day} was not refreshed because {Reason}.",
+                            daily, day.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture), result.SkipReason);
+                        continue;
                     }
 
                     refreshed.Add((daily, day));
+                    refreshedDays.Add(day);
 
                     /* One line per forced refresh, the shape of the heal's per-day line (the daily, the day, the
                        seconds), so a slow day shows in the log as it happens rather than only in the per-daily
@@ -1513,11 +1815,16 @@ ORDER BY c.bucket";
                         daily, day.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture), stopwatch.Elapsed.TotalSeconds, closedView);
                 }
 
+                if (refreshedDays.Count == 0)
+                {
+                    continue;
+                }
+
                 logger?.LogInformation(
                     "Materialization-hole repair (#4716): {Hourly}'s repaired range invalidated {Days} day(s) of {Daily} that it already held a bucket for ({FirstDay} to {LastDay}) — refreshed them so a partial day does not stand until the source ages out.",
-                    closedView, kept.Count, daily, kept[0].ToString("yyyy-MM-dd", CultureInfo.InvariantCulture), kept[^1].ToString("yyyy-MM-dd", CultureInfo.InvariantCulture));
+                    closedView, refreshedDays.Count, daily, refreshedDays[0].ToString("yyyy-MM-dd", CultureInfo.InvariantCulture), refreshedDays[^1].ToString("yyyy-MM-dd", CultureInfo.InvariantCulture));
 
-                refreshed.AddRange(await RefreshDependentDailiesAsync(connection, logger, disclosure, daily, kept, cancellationToken));
+                refreshed.AddRange(await RefreshDependentDailiesAsync(connection, logger, disclosure, daily, refreshedDays, cancellationToken, dataSource));
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {
@@ -1646,7 +1953,7 @@ FROM d";
     /// </summary>
     public static async Task<PartialDailyHealOutcome> HealPartialDailyAsync(
         NpgsqlConnection connection, ILogger? logger, RefreshDisclosure disclosure, string daily, string source,
-        DateTime utcNow, CancellationToken cancellationToken)
+        DateTime utcNow, CancellationToken cancellationToken, NpgsqlDataSource? dataSource = null)
     {
         ArgumentNullException.ThrowIfNull(connection);
         ArgumentNullException.ThrowIfNull(disclosure);
@@ -1666,12 +1973,7 @@ FROM d";
                 return new PartialDailyHealOutcome(false, false, 0, 0, 0, 0);
             }
 
-            DateTime? sourceOldest;
-            using (var span = new NpgsqlCommand(MaterializationSpanSql(sourceMaterialization.Value), connection) { CommandTimeout = SetupTimeoutSeconds })
-            await using (var reader = await span.ExecuteReaderAsync(cancellationToken))
-            {
-                sourceOldest = await reader.ReadAsync(cancellationToken) && !reader.IsDBNull(0) ? reader.GetDateTime(0) : null;
-            }
+            var sourceOldest = await ReadMaterializationFloorAsync(connection, sourceMaterialization.Value, cancellationToken);
 
             var sql = PartialDailyDaySamplesSql(sourceMaterialization.Value, dailyMaterialization.Value);
             var healed = new List<DateTime>();
@@ -1702,13 +2004,24 @@ FROM d";
 
                 partial++;
                 var stopwatch = Stopwatch.StartNew();
+                RefreshResult healResult;
                 try
                 {
-                    await RollupBackfill.RepairAsync(connection, daily, day, day + DailyBucket, disclosure, cancellationToken);
+                    healResult = await RollupBackfill.RepairResultAsync(connection, daily, day, day + DailyBucket, disclosure, cancellationToken, dataSource);
                 }
                 catch (PostgresException ex) when (ex.SqlState == RollupBackfill.UndefinedFunctionSqlState)
                 {
-                    await RollupBackfill.RunSliceAsync(connection, daily, day, day + DailyBucket, disclosure, cancellationToken);
+                    healResult = await RollupBackfill.RunSliceResultAsync(connection, daily, day, day + DailyBucket, disclosure, cancellationToken, dataSource: dataSource);
+                }
+
+                if (healResult.Skipped)
+                {
+                    /* #10692: below the daily's refresh floor (or inside the day-grain daily's skipped partial day, #10720) and nothing ran,
+                       so the day is not counted as refreshed or chained on. */
+                    logger?.LogInformation(
+                        "Partial-daily heal (#4716): {Daily} for {Day} was not refreshed because {Reason}, so it is not counted or chained on.",
+                        daily, day.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture), healResult.SkipReason);
+                    continue;
                 }
 
                 refreshed++;
@@ -1721,7 +2034,7 @@ FROM d";
             currentDay = null;
             if (healed.Count > 0)
             {
-                chained = (await RefreshDependentDailiesAsync(connection, logger, disclosure, daily, healed, cancellationToken)).Count;
+                chained = (await RefreshDependentDailiesAsync(connection, logger, disclosure, daily, healed, cancellationToken, dataSource)).Count;
             }
 
             return new PartialDailyHealOutcome(true, true, compared, partial, refreshed, chained);
@@ -1807,7 +2120,7 @@ LIMIT $3";
     /// A store without TimescaleDB, or where the pair is not a continuous aggregate, scans nothing.</para>
     /// </summary>
     public static async Task<DailyChildHoleRepairSummary> RepairDailyChildHolesAsync(
-        NpgsqlConnection connection, ILogger? logger, DateTime utcNow, CancellationToken cancellationToken)
+        NpgsqlConnection connection, ILogger? logger, DateTime utcNow, CancellationToken cancellationToken, NpgsqlDataSource? dataSource = null)
     {
         ArgumentNullException.ThrowIfNull(connection);
 
@@ -1841,12 +2154,7 @@ LIMIT $3";
                 }
 
                 scanned++;
-                DateTime? parentOldest;
-                using (var span = new NpgsqlCommand(MaterializationSpanSql(parentMaterialization.Value), connection) { CommandTimeout = SetupTimeoutSeconds })
-                await using (var reader = await span.ExecuteReaderAsync(cancellationToken))
-                {
-                    parentOldest = await reader.ReadAsync(cancellationToken) && !reader.IsDBNull(0) ? reader.GetDateTime(0) : null;
-                }
+                var parentOldest = await ReadMaterializationFloorAsync(connection, parentMaterialization.Value, cancellationToken);
 
                 if (parentOldest is null)
                 {
@@ -1872,13 +2180,21 @@ LIMIT $3";
                 foreach (var day in days)
                 {
                     currentDay = day;
+                    RefreshResult childResult;
                     try
                     {
-                        await RollupBackfill.RepairAsync(connection, daily, day, day + DailyBucket, disclosure, cancellationToken);
+                        childResult = await RollupBackfill.RepairResultAsync(connection, daily, day, day + DailyBucket, disclosure, cancellationToken, dataSource);
                     }
                     catch (PostgresException ex) when (ex.SqlState == RollupBackfill.UndefinedFunctionSqlState)
                     {
-                        await RollupBackfill.RunSliceAsync(connection, daily, day, day + DailyBucket, disclosure, cancellationToken);
+                        childResult = await RollupBackfill.RunSliceResultAsync(connection, daily, day, day + DailyBucket, disclosure, cancellationToken, dataSource: dataSource);
+                    }
+
+                    if (childResult.Skipped)
+                    {
+                        /* #10692: below the daily's refresh floor (or inside the day-grain daily's skipped partial day, #10720) and nothing
+                           ran, so the day is not counted as refreshed. */
+                        continue;
                     }
 
                     refreshedDays++;
@@ -1930,13 +2246,7 @@ LIMIT $3";
                 continue;
             }
 
-            DateTime? floor;
-            using (var span = new NpgsqlCommand(MaterializationSpanSql(materialization.Value), connection) { CommandTimeout = SetupTimeoutSeconds })
-            {
-                await using var reader = await span.ExecuteReaderAsync(cancellationToken);
-                await reader.ReadAsync(cancellationToken);
-                floor = reader.IsDBNull(0) ? null : reader.GetDateTime(0);
-            }
+            var floor = await ReadMaterializationFloorAsync(connection, materialization.Value, cancellationToken);
 
             if (floor is null)
             {

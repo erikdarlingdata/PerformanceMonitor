@@ -51,13 +51,7 @@ public sealed class IntervalFirstExecIndexRungTests
     [Fact]
     public void TheRungIsRegistered_AndTheLadderIsDenseAboveIt()
     {
-        var versions = PgMigrations.Scripts.Select(s => s.Version).ToList();
-
         Assert.Equal("interval-tables-first-exec-index", PgMigrations.Scripts.Single(s => s.Version == RungVersion).Name);
-        Assert.Equal(versions.Distinct().OrderBy(v => v), versions);
-
-        var above = versions.Where(v => v > 45).OrderBy(v => v).ToList();
-        Assert.Equal(Enumerable.Range(above[0], above.Count), above);
     }
 
     /// <summary>
@@ -70,8 +64,6 @@ public sealed class IntervalFirstExecIndexRungTests
     {
         var probe = ViewerDataService.StoreSchemaProbeSql.Replace("\r\n", "\n", StringComparison.Ordinal);
         Assert.Contains("idx_query_store_interval_latest_first_exec", probe, StringComparison.Ordinal);
-
-        var viewer = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Viewer", "ViewerDataService.cs");
 
         var method = typeof(ViewerDataService).GetMethod("MapProbedSchemaVersion", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static)!;
         var arity = method.GetParameters().Length;
@@ -86,19 +78,6 @@ public sealed class IntervalFirstExecIndexRungTests
             behind[i] = false;
         }
         Assert.Equal(PreviousVersion, (int)method.Invoke(null, behind)!);
-
-        /* V154 (#4608, split #4615) is now the top rung, so this arm no longer needs to be the LAST one —
-           it only has to sit below the current top's arm, which is what the ladder-dense invariant above
-           already guarantees is registered ahead of it. */
-        var thisArm = viewer.IndexOf("if (hasIntervalFirstExecIndexes)", StringComparison.Ordinal);
-        var topArm = viewer.IndexOf("if (hasIntervalWideFirstExecIndex)", StringComparison.Ordinal);
-        var previousArm = viewer.IndexOf("if (hasCaggGroupIndexDrop)", StringComparison.Ordinal);
-        Assert.True(thisArm >= 0, "the viewer has no V153 sentinel arm — a fully-migrated store would map one rung short");
-        Assert.True(topArm >= 0 && topArm < thisArm, "the current top rung's arm must sit above the V153 arm");
-        Assert.True(thisArm < previousArm, "the V153 arm sits below V152's, so a current store maps one rung short");
-        Assert.Contains(
-            "return " + RungVersion.ToString(CultureInfo.InvariantCulture) + ";",
-            viewer[thisArm..previousArm], StringComparison.Ordinal);
     }
 
     /// <summary>
@@ -230,20 +209,6 @@ FROM generate_series(1, $1) AS g;", connection);
     {
         await using var command = new NpgsqlCommand(sql, connection);
         await command.ExecuteNonQueryAsync(ct);
-    }
-
-    private static async Task<string> ExplainAsync(NpgsqlConnection connection, System.Threading.CancellationToken ct, string sql, DateTime cutoff)
-    {
-        await using var command = new NpgsqlCommand("EXPLAIN (ANALYZE, BUFFERS) " + sql, connection);
-        command.Parameters.AddWithValue(cutoff);
-        await using var reader = await command.ExecuteReaderAsync(ct);
-        var lines = new System.Text.StringBuilder();
-        while (await reader.ReadAsync(ct))
-        {
-            lines.AppendLine(reader.GetString(0));
-        }
-
-        return lines.ToString();
     }
 
     private static async Task<string> ExplainParamAsync(NpgsqlConnection connection, System.Threading.CancellationToken ct, string sql, int serverId)

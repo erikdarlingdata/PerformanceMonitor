@@ -76,8 +76,8 @@ public sealed class ObjectSizeGrowthBaselineSnapshotTests : IClassFixture<Shared
         var history = doc.RootElement.GetProperty("history");
         Assert.True(history.GetProperty("covers_7d").GetBoolean());
         Assert.True(history.GetProperty("covers_30d").GetBoolean());
-        Assert.Equal(latest.AddDays(-7).ToString("o"), BaselineSnapshot(history, "baseline_7d_snapshot"));
-        Assert.Equal(latest.AddDays(-30).ToString("o"), BaselineSnapshot(history, "baseline_30d_snapshot"));
+        Assert.Equal(Utc(latest.AddDays(-7)), BaselineSnapshot(history, "baseline_7d_snapshot"));
+        Assert.Equal(Utc(latest.AddDays(-30)), BaselineSnapshot(history, "baseline_30d_snapshot"));
 
         var a = Assert.Single(doc.RootElement.GetProperty("tables").EnumerateArray());
         Assert.Equal(21, a.GetProperty("growth_7d_mb").GetDecimal());
@@ -99,7 +99,7 @@ public sealed class ObjectSizeGrowthBaselineSnapshotTests : IClassFixture<Shared
         Assert.False(history.GetProperty("covers_7d").GetBoolean());
         Assert.True(history.GetProperty("covers_30d").GetBoolean());
         Assert.Null(BaselineSnapshot(history, "baseline_7d_snapshot"));
-        Assert.Equal(latest.AddDays(-30).ToString("o"), BaselineSnapshot(history, "baseline_30d_snapshot"));
+        Assert.Equal(Utc(latest.AddDays(-30)), BaselineSnapshot(history, "baseline_30d_snapshot"));
         Assert.Contains("no snapshot lies within a day of 7 days ago", history.GetProperty("note").GetString(), StringComparison.Ordinal);
 
         var a = Assert.Single(doc.RootElement.GetProperty("tables").EnumerateArray());
@@ -120,8 +120,8 @@ public sealed class ObjectSizeGrowthBaselineSnapshotTests : IClassFixture<Shared
         var history = doc.RootElement.GetProperty("history");
         Assert.True(history.GetProperty("covers_7d").GetBoolean());
         Assert.True(history.GetProperty("covers_30d").GetBoolean());
-        Assert.Equal(latest.AddDays(-6).ToString("o"), BaselineSnapshot(history, "baseline_7d_snapshot"));
-        Assert.Equal(latest.AddDays(-29).ToString("o"), BaselineSnapshot(history, "baseline_30d_snapshot"));
+        Assert.Equal(Utc(latest.AddDays(-6)), BaselineSnapshot(history, "baseline_7d_snapshot"));
+        Assert.Equal(Utc(latest.AddDays(-29)), BaselineSnapshot(history, "baseline_30d_snapshot"));
         Assert.Equal(JsonValueKind.Null, history.GetProperty("note").ValueKind);
 
         var a = Assert.Single(doc.RootElement.GetProperty("tables").EnumerateArray());
@@ -144,8 +144,8 @@ public sealed class ObjectSizeGrowthBaselineSnapshotTests : IClassFixture<Shared
         using var doc = JsonDocument.Parse(await McpObjectStatsTools.GetTableIndexSizes(_dataService, _serverManager, ServerName));
         var history = doc.RootElement.GetProperty("history");
         Assert.True(history.GetProperty("covers_7d").GetBoolean());
-        Assert.Equal(atTheMark.ToString("o"), BaselineSnapshot(history, "baseline_7d_snapshot"));
-        Assert.Equal(latest.AddDays(-30).ToString("o"), BaselineSnapshot(history, "baseline_30d_snapshot"));
+        Assert.Equal(Utc(atTheMark), BaselineSnapshot(history, "baseline_7d_snapshot"));
+        Assert.Equal(Utc(latest.AddDays(-30)), BaselineSnapshot(history, "baseline_30d_snapshot"));
 
         var a = Assert.Single(doc.RootElement.GetProperty("tables").EnumerateArray());
         Assert.Equal(21, a.GetProperty("growth_7d_mb").GetDecimal());
@@ -164,7 +164,7 @@ public sealed class ObjectSizeGrowthBaselineSnapshotTests : IClassFixture<Shared
         Assert.False(history.GetProperty("covers_7d").GetBoolean());
         Assert.True(history.GetProperty("covers_30d").GetBoolean());
         Assert.Null(BaselineSnapshot(history, "baseline_7d_snapshot"));
-        Assert.Equal(latest.AddDays(-30).ToString("o"), BaselineSnapshot(history, "baseline_30d_snapshot"));
+        Assert.Equal(Utc(latest.AddDays(-30)), BaselineSnapshot(history, "baseline_30d_snapshot"));
         var note = history.GetProperty("note").GetString()!;
         Assert.Contains("40 days of index snapshots", note, StringComparison.Ordinal);
         Assert.Contains("no snapshot lies within a day of 7 days ago", note, StringComparison.Ordinal);
@@ -189,6 +189,10 @@ public sealed class ObjectSizeGrowthBaselineSnapshotTests : IClassFixture<Shared
         Assert.Null(BaselineSnapshot(history, "baseline_7d_snapshot"));
         Assert.Null(BaselineSnapshot(history, "baseline_30d_snapshot"));
     }
+
+    /// <summary>#11216: a stored snapshot time is written as a UTC instant ending in Z.</summary>
+    private static string Utc(DateTime stored) =>
+        DateTime.SpecifyKind(stored, DateTimeKind.Utc).ToString("o", System.Globalization.CultureInfo.InvariantCulture);
 
     /// <summary>The named baseline snapshot stamp from the history block, which must carry the key even when its value is null.</summary>
     private static string? BaselineSnapshot(JsonElement history, string key)

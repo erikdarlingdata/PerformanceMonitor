@@ -248,6 +248,16 @@ public sealed class WebReadReachTests
     }
 
     /// <summary>
+    /// #10007: the aggregate recompress covers exactly what the rollup trend reads reach (90 days): a chunk older than the oldest window any
+    /// read asks for is never read, and a window that reaches past the drain would read chunks still in the old order.
+    /// </summary>
+    [Fact]
+    public void TheAggregateRecompressReach_IsTheRollupTrendsReachInDays()
+    {
+        Assert.Equal(PerformanceMonitor.Darling.Storage.TimescaleSupport.AggregateRecompressReachDays, WebReadReach.RollupTrendHours / 24);
+    }
+
+    /// <summary>
     /// The validator of each opted-in read takes its ceiling from the table, and no other tool does: a row that says
     /// 2,160 with a validator still on the 168-hour overload would advertise a window the read then refuses, and a
     /// validator that opts in with no row would reach further than the picker was told.

@@ -44,12 +44,15 @@ internal sealed class ReadScope
     internal const string SourceRaw = ComposeReadSources.Raw;
     internal const string SourceIntervalTable = ComposeReadSources.IntervalTable;
     internal const string SourceHourlyEdges = ComposeReadSources.HourlyEdges;
+    internal const string SourceHourlySummary = ComposeReadSources.HourlySummary;
 
     /* #6795: a min-heap on (duration, then the later arrival), so the root is the statement to evict: the fastest kept, and the
        latest-arriving of any tie. Guarded by _statementGate; a statement arrives on whatever thread closed its reader. */
     private readonly PriorityQueue<StatementTiming, (double DurationMs, int NegatedOrdinal)> _statements = new();
     private readonly object _statementGate = new();
     private int _statementCount;
+    private int _connectionOpens;
+    private double _connectionOpenMs;
     private string? _source;
     private string? _sourceReason;
     private long _rows = -1;
@@ -75,6 +78,32 @@ internal sealed class ReadScope
     }
 
     private readonly ReadScope? _parent;
+
+    /// <summary>True for a scope opened outside every other scope (#9882): it shares no connection wait and no in-flight count
+    /// with another read.</summary>
+    internal bool IsOutermost => _parent is null;
+
+    /* #9882: where this scope's recorder offers a slow read, on which surface and for which caller. Set once by the recorder
+       before the read runs, and copied to the scope of a read this one starts and leaves running (OpenStartedBy). */
+    private SlowReadLog? _slowReads;
+    private ReadSurface _surface;
+    private string? _caller;
+
+    /// <summary>Names the slow-read log this scope's recorder offers to, with its surface and the finished caller string (#9882), so a
+    /// read this one starts and leaves running can offer its own row to the same log (<see cref="OpenStartedBy"/>). A scope whose
+    /// recorder names none starts reads that record nothing.</summary>
+    internal void RecordsTo(SlowReadLog? slowReads, ReadSurface surface, string? caller)
+    {
+        _slowReads = slowReads;
+        _surface = surface;
+        _caller = caller;
+    }
+
+    /// <summary>Offers this scope's read to the slow-read log named in <see cref="RecordsTo"/> under <paramref name="route"/> (#9882),
+    /// the way a recorder offers a tool read: the log decides by the outcome and the time whether it is worth a row, and the row
+    /// carries this scope's statements, connection wait and window. Never throws; with no log named it does nothing.</summary>
+    internal void OfferSlow(string route, ReadOutcome outcome, long totalMs, System.Text.Json.Nodes.JsonObject? arguments, string? errorClass) =>
+        _slowReads?.Offer(this, _surface, route, outcome, totalMs, arguments, errorClass, Logger, _caller);
 
     /* 1 while this outermost scope is counted in s_inFlight; 0 for a nested scope, and while the read waits for an
        admission slot (#5506 part 3). Exchanged, so a scope is uncounted exactly once. */
@@ -195,7 +224,7 @@ internal sealed class ReadScope
         }
     }
 
-    /// <summary>The source a reader noted (<c>raw</c>, <c>interval_table</c>, <c>hourly_edges</c>), or null.</summary>
+    /// <summary>The source a reader noted (<c>raw</c>, <c>interval_table</c>, <c>hourly_edges</c>, <c>hourly_summary</c>), or null.</summary>
     internal string? Source { get { lock (_gate) { return _source; } } }
 
     /// <summary>The short reason noted with <see cref="Source"/>, or null.</summary>
@@ -213,6 +242,26 @@ internal sealed class ReadScope
         if (s_current.Value is { } scope)
         {
             Interlocked.CompareExchange(ref scope._serverId, serverId, NoServer);
+        }
+    }
+
+    private int _leftOutForTime;
+
+    /// <summary>True when the read noted that its answer left something out for time (#9879); see <see cref="NoteLeftOutForTime"/>.</summary>
+    internal bool LeftOutForTime => Volatile.Read(ref _leftOutForTime) == 1;
+
+    /// <summary>
+    /// Notes that the read answered with something left out for time (#9879): an on-demand analysis pass whose family, detector,
+    /// drill-down, compare or pass-end budget stopped a stage. The read is a normal answer, so its outcome stays ok, and it can be
+    /// quick (each stage ends at its budget, a few seconds), so the slow-read record keeps a marked read whatever its length
+    /// (<see cref="SlowReadLog.ShouldRecord(ReadOutcome, long, ReadScope?)"/>), with its statements, to show what the pass spent its time on.
+    /// Reaches the scope of the calling async flow, the way <see cref="NoteServer"/> does, and is ignored outside a scope.
+    /// </summary>
+    internal static void NoteLeftOutForTime()
+    {
+        if (s_current.Value is { } scope)
+        {
+            Volatile.Write(ref scope._leftOutForTime, 1);
         }
     }
 
@@ -281,20 +330,66 @@ internal sealed class ReadScope
         }
     }
 
-    /// <summary>Notes which source answered. Ignored outside a scope or for a name outside the fixed vocabulary.</summary>
+    /// <summary>Notes which source answered. Ignored outside a scope or for a name outside the fixed vocabulary. Inside a
+    /// <see cref="CaptureSources"/> capture for this scope the note goes to the capture, not the scope; otherwise the later
+    /// note replaces the earlier one.</summary>
     internal static void NoteSource(string source, string? reason = null)
     {
         var scope = s_current.Value;
-        if (scope is null || (source != SourceRaw && source != SourceIntervalTable && source != SourceHourlyEdges))
+        if (scope is null || (source != SourceRaw && source != SourceIntervalTable && source != SourceHourlyEdges && source != SourceHourlySummary))
         {
+            return;
+        }
+
+        var kept = reason is { Length: > 64 } ? reason[..64] : reason;
+        if (s_sourceCapture.Value is { } capture && ReferenceEquals(capture.Scope, scope))
+        {
+            lock (capture)
+            {
+                capture.Source = source;
+                capture.Reason = kept;
+            }
+
             return;
         }
 
         lock (scope._gate)
         {
             scope._source = source;
-            scope._sourceReason = reason is { Length: > 64 } ? reason[..64] : reason;
+            scope._sourceReason = kept;
         }
+    }
+
+    /* #11137: a part of one read that runs beside other parts of it (get_headroom_projection's sections) notes its source here, so
+       the read keeps one part's source by a rule of its own instead of whichever part noted last. */
+    private static readonly AsyncLocal<SourceCapture?> s_sourceCapture = new();
+
+    /// <summary>The source and reason one part of a read noted (#11137), held apart from the scope's own.</summary>
+    internal sealed class SourceCapture
+    {
+        internal SourceCapture(ReadScope? scope) => Scope = scope;
+
+        /// <summary>The scope the capture takes notes for: a note made inside another scope goes to that scope as usual.</summary>
+        internal ReadScope? Scope { get; }
+
+        /// <summary>The source the part noted last, or null.</summary>
+        internal string? Source { get; set; }
+
+        /// <summary>The reason noted with <see cref="Source"/>, cut to 64 characters, or null.</summary>
+        internal string? Reason { get; set; }
+    }
+
+    /// <summary>
+    /// Starts taking this flow's source notes apart from the current scope (#11137) and returns the capture they go to. Called first
+    /// inside an async method that runs one part of a read beside others: the assignment stays in that method's flow and the work it
+    /// starts, and never reaches its caller. The caller then notes the one source it keeps with <see cref="NoteSource"/>. Outside a
+    /// scope the capture takes nothing, as <see cref="NoteSource"/> notes nothing there.
+    /// </summary>
+    internal static SourceCapture CaptureSources()
+    {
+        var capture = new SourceCapture(s_current.Value);
+        s_sourceCapture.Value = capture;
+        return capture;
     }
 
     /// <summary>Notes the row count the read returned. Ignored outside a scope.</summary>
@@ -313,9 +408,11 @@ internal sealed class ReadScope
     /// text is never labelled or hashed. A statement that stays takes the lock twice: once to take its ordinal and see whether
     /// it beats the fastest kept one, and once, after its text is labelled and hashed outside the lock, to join the kept set,
     /// where the bound is enforced again because other statements may have arrived between the two. A tie keeps the earlier
-    /// statement.
+    /// statement. The statement's start is kept as an offset from <see cref="StartedUtc"/> (#10446): from
+    /// <paramref name="startedUtc"/> when the caller has the statement's own start, else one duration before now, since a
+    /// statement is noted as it ends.
     /// </summary>
-    internal void AddStatement(string? sql, double durationMs, long? rows)
+    internal void AddStatement(string? sql, double durationMs, long? rows, DateTime? startedUtc = null)
     {
         int ordinal;
         lock (_statementGate)
@@ -327,7 +424,9 @@ internal sealed class ReadScope
             }
         }
 
-        var timing = new StatementTiming(ordinal, StatementLabel.Label(sql), StatementLabel.Hash(sql), durationMs, rows);
+        /* #10446: a clock step between the scope's start and the statement's can make the difference negative; an offset is never before the scope. */
+        var startMs = Math.Max(0, ((startedUtc ?? DateTime.UtcNow.AddMilliseconds(-durationMs)) - StartedUtc).TotalMilliseconds);
+        var timing = new StatementTiming(ordinal, StatementLabel.Label(sql), StatementLabel.Hash(sql), durationMs, rows, startMs);
         lock (_statementGate)
         {
             _statements.Enqueue(timing, (durationMs, -ordinal));
@@ -338,7 +437,46 @@ internal sealed class ReadScope
         }
     }
 
-    /// <summary>Every statement the scope saw, including the ones it counted but did not keep.</summary>
+    /// <summary>
+    /// Notes one physical connection open the read caused (#9923). An open is not a statement: it takes no slot among the kept
+    /// statements and does not move <see cref="StatementTotal"/>, so two reads that run the same statements count the same
+    /// whether the pool had an idle connection or not. The count and the total time are kept on their own.
+    /// </summary>
+    internal void AddConnectionOpen(double durationMs)
+    {
+        lock (_statementGate)
+        {
+            _connectionOpens++;
+            _connectionOpenMs += Math.Max(0, durationMs);
+        }
+    }
+
+    /// <summary>How many physical connection opens the scope saw while it captured (#9923).</summary>
+    internal int ConnectionOpens
+    {
+        get
+        {
+            lock (_statementGate)
+            {
+                return _connectionOpens;
+            }
+        }
+    }
+
+    /// <summary>The time those opens took together, in milliseconds (#9923).</summary>
+    internal double ConnectionOpenMs
+    {
+        get
+        {
+            lock (_statementGate)
+            {
+                return _connectionOpenMs;
+            }
+        }
+    }
+
+    /// <summary>Every statement the scope saw, including the ones it counted but did not keep. A physical connection open is
+    /// not a statement (#9923); see <see cref="ConnectionOpens"/>.</summary>
     internal int StatementTotal
     {
         get
@@ -368,6 +506,29 @@ internal sealed class ReadScope
 
     /// <summary>The scope the calling async flow runs inside, or null outside any recorder.</summary>
     internal static ReadScope? Current => s_current.Value;
+
+    /// <summary>Takes the calling async flow out of every scope (#9882). For work started with <c>Task.Run</c> that goes on after
+    /// the read that started it has answered: called first inside the started task, it keeps that work's statements, connection
+    /// waits and notes out of a scope whose record may already be written. The started task then opens a scope of its own
+    /// (<see cref="OpenStartedBy"/>). The assignment stays in the started task's flow and never reaches the caller.</summary>
+    internal static void Detach() => s_current.Value = null;
+
+    /// <summary>Opens the scope of a read that the read in <paramref name="starter"/> started with <c>Task.Run</c> and that goes on
+    /// after it has answered (#9882). Called in the started task after <see cref="Detach"/>, it is an outermost scope: it counts in
+    /// <see cref="InFlight"/> and keeps its own statements, connection waits and notes, so the read stays visible on its own. It
+    /// takes the starter's logger, statement capture, slow-read log, surface and caller, so <see cref="OfferSlow"/> writes where the
+    /// starter's recorder writes. With no starter it uses <paramref name="logger"/> and records no row.</summary>
+    internal static Opened OpenStartedBy(ReadScope? starter, ILogger? logger)
+    {
+        var opened = Open(starter?.Logger ?? logger);
+        if (starter is not null)
+        {
+            opened.Scope.CaptureStatements = starter.CaptureStatements;
+            opened.Scope.RecordsTo(starter._slowReads, starter._surface, starter._caller);
+        }
+
+        return opened;
+    }
 
     /* #6390 S2c: the composed-panel run lives in Storage and cannot name this class; it notes through ComposeReadNotes, which is
        pointed at this scope here, before any service type is used. */
@@ -456,6 +617,7 @@ internal sealed class ReadScope
         ReadFallback.GateFailed => 3,
         ReadFallback.FallbackRaw => 2,
         ReadFallback.LedgerUncovered => 1,
+        ReadFallback.LedgerMismatch => 1,
         _ => 0,
     };
 

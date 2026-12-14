@@ -233,7 +233,8 @@ public partial class InvestigationsWindow : Window
         var row = item.Row;
         FeedbackReportHeader.Text = row.ServerName + ", " + row.Family + " (" + row.FirstMetric + "): the agent said " + row.ReportVerdict;
         FeedbackReportBox.Text = "By " + row.AgentId + ".\r\nRoot cause: " + row.RootCause
-            + (string.IsNullOrWhiteSpace(row.Summary) ? "" : "\r\nSummary: " + row.Summary);
+            + (string.IsNullOrWhiteSpace(row.Summary) ? "" : "\r\nSummary: " + row.Summary)
+            + (row.Corrections is { Count: > 0 } ? "\r\n" + CorrectionsText(row.Corrections).TrimEnd() : "");
         FeedbackGivenGrid.ItemsSource = row.Feedback.Select(f => new FeedbackGivenItem(f)).ToList();
     }
 
@@ -355,7 +356,21 @@ public partial class InvestigationsWindow : Window
             text.Append("Summary: ").AppendLine(report.Summary);
         }
 
+        text.Append(CorrectionsText(report.Corrections));
         text.Append("Evidence: ").Append(EvidenceText(report.EvidenceJson));
+        return text.ToString();
+    }
+
+    /// <summary>The agent's dated corrections (#10245), one line each, oldest first as the read gave them; empty when there are none.</summary>
+    internal static string CorrectionsText(IReadOnlyList<InvestigationReportCorrection>? corrections)
+    {
+        var text = new StringBuilder();
+        foreach (var c in corrections ?? [])
+        {
+            text.Append("Correction (").Append(ViewerTimeHelper.FormatFleetWide(c.CorrectedAtUtc, "yyyy-MM-dd HH:mm")).Append("): ")
+                .AppendLine(c.Text);
+        }
+
         return text.ToString();
     }
 

@@ -112,7 +112,12 @@ public partial class ColumnFilterPopup : UserControl
     {
         OperatorComboBox.Items.Clear();
 
-        foreach (FilterOperator op in Enum.GetValues<FilterOperator>())
+        /* DoesNotContain is the last enum value (#11288: a stored filter names its operator, so values are never renumbered),
+           but it reads beside Contains, so the list puts it there. Contains stays first, the default selection. */
+        var operators = Enum.GetValues<FilterOperator>().Where(o => o != FilterOperator.DoesNotContain).ToList();
+        operators.Insert(operators.IndexOf(FilterOperator.Contains) + 1, FilterOperator.DoesNotContain);
+
+        foreach (var op in operators)
         {
             OperatorComboBox.Items.Add(new ComboBoxItem
             {

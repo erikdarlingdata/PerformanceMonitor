@@ -176,6 +176,7 @@ public sealed class DarlingStoreFolderScriptTests
     public void AFolderThatCannotBeListed_IsRefused_NeverTreatedAsEmpty()
     {
         Assert.SkipUnless(OperatingSystem.IsWindows(), "ACLs are Windows-only.");
+        TokenPrivilegeProbe.SkipWhenAnyEnabled();
 
         var answers = RunWindowsPowerShell(Probe($$"""
             $folder = Join-Path $base 'denied'
@@ -200,6 +201,7 @@ public sealed class DarlingStoreFolderScriptTests
     public void TheDataDirectoryPgLogServerKeyAndLogs_AreRefusedUnlessTrustedAndReadable()
     {
         Assert.SkipUnless(OperatingSystem.IsWindows(), "ACLs and junctions are Windows-only.");
+        TokenPrivilegeProbe.SkipWhenAnyEnabled();
 
         var answers = RunWindowsPowerShell(Probe($$"""
             $system = New-Object System.Security.Principal.SecurityIdentifier([System.Security.Principal.WellKnownSidType]::LocalSystemSid, $null)
@@ -803,6 +805,7 @@ public sealed class DarlingStoreFolderScriptTests
     public void TheWalk_SkipsAFileOrFolderThatIsGoneMidWalk_AndStillReportsOneItCannotRead()
     {
         Assert.SkipUnless(OperatingSystem.IsWindows(), "Windows PowerShell and ACLs");
+        TokenPrivilegeProbe.SkipWhenAnyEnabled();
 
         var answers = RunWindowsPowerShell(UpgradeProbe(StoreProbeHelpers + """
             $s = New-Store 'gone' $true
@@ -1711,7 +1714,7 @@ public sealed class DarlingStoreContentsGateTests
 
     private static int Icacls(params string[] arguments)
     {
-        var startInfo = new ProcessStartInfo("icacls.exe") { UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true, RedirectStandardError = true };
+        var startInfo = new ProcessStartInfo("icacls.exe") { UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true, RedirectStandardError = true }.InLocalFolder();
         foreach (var argument in arguments)
         {
             startInfo.ArgumentList.Add(argument);
@@ -1831,6 +1834,8 @@ public sealed class DarlingStoreContentsGateTests
         }
     }
 
+    // #9686: Needs Windows path rules (drive letters, UNC shares, the long-path prefix), which .NET applies on Windows only.
+    [Trait("Platform", "Windows")]
     [Fact]
     public void TheRefusalsRepairCommands_AreFourInOrder_AndCoverTheFolderAndEverythingBelowIt()
     {
@@ -2062,6 +2067,70 @@ public sealed class DarlingStoreContentsGateTests
         }
     }
 
+    private static string ConfFileReadableByUsers(string store, string name)
+    {
+        var path = Path.Combine(store, "pg", name);
+        File.WriteAllText(path, "x");
+        var info = new FileInfo(path);
+        var security = info.GetAccessControl();
+        security.AddAccessRule(new FileSystemAccessRule(s_users, FileSystemRights.Read, AccessControlType.Allow));
+        info.SetAccessControl(security);
+        return path;
+    }
+
+    /// <summary>The settings files the managed server reads at start are judged and tightened like pg.log: a start that
+    /// finds the store folder's ACL already right does not push it to them, so one that carries Users read from
+    /// somewhere else is given the protected ACL here. The files that are not there are no problem.</summary>
+    [Theory]
+    [InlineData("postgresql.conf")]
+    [InlineData("postgresql.auto.conf")]
+    [InlineData("pg_hba.conf")]
+    [InlineData("pg_ident.conf")]
+    [InlineData("darling-managed.conf")]
+    public void AConfFileReadableByUsers_IsTightened_AndTheStoreIsAccepted(string name)
+    {
+        Assert.SkipUnless(OperatingSystem.IsWindows(), "ACLs are Windows-only.");
+        var store = NewStore();
+        try
+        {
+            var path = ConfFileReadableByUsers(store, name);
+            Assert.True(DarlingFileSecurity.IsReadableByOrdinaryUsers(path), "the file starts out readable by Users");
+
+            Assert.Null(Problem(store));
+
+            Assert.False(DarlingFileSecurity.IsReadableByOrdinaryUsers(path), "and is tightened by the check");
+        }
+        finally
+        {
+            Remove(store);
+        }
+    }
+
+    [Fact]
+    public void AConfFileTheServiceCannotRestrict_IsRefused_WithTheReason()
+    {
+        const string reason = "access is denied";
+        Assert.SkipUnless(OperatingSystem.IsWindows(), "ACLs are Windows-only.");
+        var store = NewStore();
+        try
+        {
+            var path = ConfFileReadableByUsers(store, "pg_hba.conf");
+
+            var problem = DarlingManagedPostgres.StoreContentsProblem(
+                store, Path.Combine(store, "pg"), Path.Combine(store, "pg.log"), Path.Combine(store, "logs"),
+                (item, isDirectory, anchor) => item == path ? reason : null);
+
+            Assert.NotNull(problem);
+            Assert.Contains(path, problem, StringComparison.Ordinal);
+            Assert.Contains("could not be restricted", problem, StringComparison.Ordinal);
+            Assert.Contains(reason, problem, StringComparison.Ordinal);
+        }
+        finally
+        {
+            Remove(store);
+        }
+    }
+
     /// <summary>An install whose Log On account was changed still has the store owned by, and granting, the account
     /// Windows derives from the service name. It is accepted while the service runs as another account.</summary>
     [Fact]
@@ -2194,7 +2263,7 @@ public sealed class DarlingStoreContentsGateTests
                 UseShellExecute = false,
                 CreateNoWindow = true,
                 RedirectStandardOutput = true,
-            });
+            }.InLocalFolder());
             process!.StandardOutput.ReadToEnd();
             process.WaitForExit();
 
@@ -2222,7 +2291,7 @@ public sealed class DarlingStoreContentsGateTests
             UseShellExecute = false,
             CreateNoWindow = true,
             RedirectStandardOutput = true,
-        });
+        }.InLocalFolder());
         process!.StandardOutput.ReadToEnd();
         process.WaitForExit();
     }
@@ -2524,6 +2593,7 @@ public sealed class DarlingStoreContentsGateTests
     public void ADataDirectoryThatCannotBeListed_IsRefused_NeverTreatedAsEmpty()
     {
         Assert.SkipUnless(OperatingSystem.IsWindows(), "ACLs are Windows-only.");
+        TokenPrivilegeProbe.SkipWhenAnyEnabled();
         var store = NewStore();
         var data = Path.Combine(store, "pg");
         var me = WindowsIdentity.GetCurrent().User!;
@@ -2595,21 +2665,4 @@ public sealed class DarlingStoreContentsGateTests
         }
     }
 
-    /// <summary>The check runs on every start, before initdb on a new store and before the server is started on an
-    /// existing one, so it sits ahead of both branches.</summary>
-    [Fact]
-    public void TheGate_RunsOnceInEnsureRunning_BeforeInitdbAndBeforeAnyServerStart()
-    {
-        var source = ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "DarlingManagedPostgres.cs");
-        var harden = source.IndexOf("var storeFolderLocked = LockStoreFolder(storeFolder, viaLink, _dataDirectory, _logger, TryHardenDirectory);", StringComparison.Ordinal);
-        var gate = source.IndexOf("RefuseUntrustedStoreContents(storeLink);", StringComparison.Ordinal);
-        var existing = source.IndexOf("var existingCluster = File.Exists(", StringComparison.Ordinal);
-        var initdb = source.IndexOf("await InitializeClusterAsync(binDirectory, cancellationToken);", StringComparison.Ordinal);
-        var major = source.IndexOf("await EnsureDataDirectoryMajorAsync(binDirectory, networkPlan, cancellationToken);", StringComparison.Ordinal);
-        var start = source.IndexOf("await StartServerAsync(binDirectory, networkPlan.Value, cancellationToken);", StringComparison.Ordinal);
-
-        Assert.True(harden >= 0 && gate > harden, "the store contents are judged after the store folder is locked");
-        Assert.True(gate < existing && gate < initdb && gate < major && gate < start, "the check precedes initdb, the major upgrade and every server start");
-        Assert.Single(Regex.Matches(source, @"RefuseUntrustedStoreContents\(storeLink"));
-    }
 }

@@ -27,6 +27,11 @@ namespace PerformanceMonitor.Alerting;
 /// <param name="WindowPeakMultiXactAge">The same for MultiXact age.</param>
 /// <param name="NewestSampleUtc">#5642: the collection time (UTC) of the row this reading came from, so the alert
 /// can say how old its evidence was when it fired. Null when the reader did not supply one.</param>
+/// <param name="XidOverLineSinceUtc">When the XID counter's current run at or over its setting began: the
+/// collection time of the first sample over the line after the last sample under it, or the window's first sample
+/// when every sample in the window is over the line. Null means no run (the counter is under the line, or the
+/// reader supplied none), which never counts as sustained.</param>
+/// <param name="MultiXactOverLineSinceUtc">The same for the MultiXact counter.</param>
 public sealed record PostgresWraparoundAlertInfo(
     string DatabaseName,
     long XidAge,
@@ -35,7 +40,9 @@ public sealed record PostgresWraparoundAlertInfo(
     long AutovacuumMultixactFreezeMaxAge,
     long WindowPeakXidAge = 0,
     long WindowPeakMultiXactAge = 0,
-    DateTime? NewestSampleUtc = null)
+    DateTime? NewestSampleUtc = null,
+    DateTime? XidOverLineSinceUtc = null,
+    DateTime? MultiXactOverLineSinceUtc = null)
 {
     /* WorstAge/WorstCounter used to pick by raw age and the evaluator graded the winner against
        autovacuum_freeze_max_age whichever counter it was. That is wrong: the two counters have DIFFERENT
@@ -80,6 +87,31 @@ public sealed record PostgresWraparoundAlertInfo(
 
     /// <summary>The same for MultiXact age.</summary>
     public bool MultiXactFreezingIsKeepingUp => MultiXactAge < WindowPeakMultiXactAge;
+
+    /* #10136: the routine forced vacuum starts when the age reaches the setting, so the first sample over the
+       line is normal work. The relative Warning waits for the counter to stay over the line for the shared
+       sustained time, measured on the collector's own clock from the first sample of the current run to the
+       newest sample. No run start or no newest sample reads as not sustained, the quiet direction. */
+
+    /// <summary>How long the XID counter has been at or over its setting, or null when it is not in a run.</summary>
+    public TimeSpan? XidOverLineFor => OverLineFor(XidOverLineSinceUtc);
+
+    /// <summary>The same for the MultiXact counter.</summary>
+    public TimeSpan? MultiXactOverLineFor => OverLineFor(MultiXactOverLineSinceUtc);
+
+    /// <summary>Whether the XID counter has stayed over its setting for the shared sustained time.</summary>
+    public bool XidOverLineIsSustained => IsSustained(XidOverLineFor);
+
+    /// <summary>The same for the MultiXact counter.</summary>
+    public bool MultiXactOverLineIsSustained => IsSustained(MultiXactOverLineFor);
+
+    /// <summary>Whether a run of this length is long enough for the relative Warning.</summary>
+    public static bool IsSustained(TimeSpan? overLineFor) =>
+        overLineFor is { } run
+        && run >= TimeSpan.FromMinutes(PostgresAlertEvaluator.WraparoundWarningSustainedMinutes);
+
+    private TimeSpan? OverLineFor(DateTime? since) =>
+        since is { } start && NewestSampleUtc is { } newest && newest >= start ? newest - start : null;
 }
 
 /// <summary>

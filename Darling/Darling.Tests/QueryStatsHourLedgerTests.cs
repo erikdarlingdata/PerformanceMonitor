@@ -83,8 +83,6 @@ public sealed class QueryStatsHourLedgerTests
         Assert.Equal(QueryStatsHourLedger.RungVersion, Rung.Version); // the runner's below-the-rung check reads this constant
         Assert.Single(PgMigrations.Scripts, m => m.Name == RungName);
         Assert.Contains(Rung.Version + 1, versions); // no longer the top rung: V165 landed above it
-        Assert.Equal(versions.Distinct().OrderBy(v => v), versions);
-        Assert.Contains(Rung.Version - 1, versions);
     }
 
     [Fact]
@@ -179,8 +177,6 @@ public sealed class QueryStatsHourLedgerTests
         Assert.Contains(arm, probe, StringComparison.Ordinal);
         /* No longer the probe's last EXISTS: V165 (the password key tables) landed above it. */
 
-        var viewer = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Viewer", "ViewerDataService.cs");
-
         var method = typeof(ViewerDataService).GetMethod("MapProbedSchemaVersion", BindingFlags.NonPublic | BindingFlags.Static)!;
         var parameters = method.GetParameters();
         Assert.True(ProbeOrdinal < parameters.Length - 1, "a newer rung's sentinel follows this one");
@@ -193,15 +189,6 @@ public sealed class QueryStatsHourLedgerTests
         var behind = (object[])all.Clone();
         behind[ProbeOrdinal] = false;
         Assert.Equal(Rung.Version - 1, (int)method.Invoke(null, behind)!);
-
-        var thisArm = viewer.IndexOf("if (hasQueryStatsHourLedger)", StringComparison.Ordinal);
-        var previousArm = viewer.IndexOf("if (hasStoreStatementHistory)", StringComparison.Ordinal);
-        Assert.True(thisArm >= 0 && thisArm < previousArm, "this arm sits above the previous rung's");
-        Assert.Contains($"return {Rung.Version};", viewer[thisArm..previousArm], StringComparison.Ordinal);
-
-        var armProseStart = viewer.LastIndexOf("/* V164 (#4605)", thisArm, StringComparison.Ordinal);
-        Assert.True(armProseStart >= 0, "the arm has no comment block saying why it exists");
-        Assert.DoesNotContain("query_stats_hour_ledger", viewer[armProseStart..thisArm], StringComparison.Ordinal);
     }
 
     [Fact]

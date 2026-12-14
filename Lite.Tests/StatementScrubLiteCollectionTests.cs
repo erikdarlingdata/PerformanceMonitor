@@ -99,9 +99,11 @@ public sealed class StatementScrubLiteCollectionTests : IClassFixture<SharedDuck
 
         await _collector.RunCollectorDefinitionAsync(QueryStatsCollector.Instance, _server, CancellationToken.None);
 
-        var rows = await QueryAsync("SELECT query_hash || '|' || COALESCE(query_text, '<null>') FROM query_stats WHERE server_id = " + _serverId + " ORDER BY query_hash");
+        var rows = await QueryAsync("SELECT query_hash || '|' || COALESCE(query_text, '<null>') FROM v_query_stats WHERE server_id = " + _serverId + " ORDER BY query_hash");
         Assert.Equal(new[] { "0xC0|" + SensitiveStatements.PlaceholderText, "0xP0|" + StatementScrubCanary.PlainStatement }, rows);
         AssertNoSecret(await WholeTableTextAsync("query_stats"));
+        /* #9241: the text itself is stored once in the dimension, so the leak check reads that table too. */
+        AssertNoSecret(string.Concat(await QueryAsync("SELECT CAST(t AS VARCHAR) FROM query_text_dim t")));
     }
 
     [Fact]
@@ -378,7 +380,7 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, 'SsfDb', 10, 1000, 1000, 0, 0, 0, 10, 1000, 
     private static DbDataReader SnapshotsReader()
     {
         var table = new DataTable();
-        var types = new Type[35];
+        var types = new Type[36];
         for (var i = 0; i < types.Length; i++) types[i] = typeof(string);
         foreach (int i in new[] { 0, 7, 18, 19, 23, 34 }) types[i] = typeof(int);
         foreach (int i in new[] { 9, 11, 12, 13, 14, 15 }) types[i] = typeof(long);

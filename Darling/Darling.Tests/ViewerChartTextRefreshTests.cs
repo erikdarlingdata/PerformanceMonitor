@@ -287,8 +287,9 @@ public sealed class ViewerChartTextRefreshTests
         {
             var control = new CorrelatedTimelineLanesControl();
             control.Initialize(null!, 1);
-            var window = new Window { Content = control, Width = width, Height = height, Left = 0, Top = 0 };
-            StaTestThread.ShowOffScreen(window);
+            var window = new Window { Content = control };
+            /* #10515: the lanes get the content area of a window this size whatever the desktop: Windows clamps a shown window to the desktop. */
+            StaTestThread.ShowAt(window, new Size(width, height));
             try
             {
                 var to = DateTime.UtcNow;

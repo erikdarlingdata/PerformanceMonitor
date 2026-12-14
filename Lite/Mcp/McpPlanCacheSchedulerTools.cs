@@ -43,6 +43,8 @@ public sealed class McpPlanCacheSchedulerTools
                 /* #7005: the window notice, so an empty answer says whether the store holds the window. */
                 return await McpQueryTools.WithEmptyWindowNoticeAsync(
                     await McpEngineCapability.NotCollectedStatusAsync(dataService, resolved.ServerId, resolved.DisplayName, "plan_cache_stats", awsRdsKind: AwsRdsKind.None)
+                        /* #10204: the collector's newest run recorded a named skip: that is the answer. Darling's twin. */
+                        ?? await McpRuntimePrecondition.StatusAsync(dataService, resolved.ServerId, resolved.DisplayName, "plan_cache_stats")
                         ?? McpHelpers.Status("unavailable", "No plan cache statistics available in the requested time range."),
                     dataService, QueryWindowRelation.PlanCacheStats, resolved.ServerId, windowEnd.AddHours(-hours_back), windowEnd, "plan_cache_stats");
 
@@ -54,7 +56,7 @@ public sealed class McpPlanCacheSchedulerTools
             return await McpQueryTools.WithDataWindowNoticeAsync(JsonSerializer.Serialize(new
             {
                 server = resolved.DisplayName,
-                captured_at = capturedAt.ToString("o"),
+                captured_at = McpHelpers.FormatUtcInstant(capturedAt),
                 age_seconds = McpLatestSnapshotStamp.AgeSeconds(capturedAt, windowEnd),
                 summary = new
                 {
@@ -98,7 +100,7 @@ public sealed class McpPlanCacheSchedulerTools
     /// equal instead. Change one, change both.
     /// </summary>
     internal const string CpuSchedulerPressureDescription =
-        "Gets CPU scheduler pressure from the latest snapshot: runnable task queue depth, worker thread utilization, queued/blocked requests, the collector's pressure warning flags, and the banded pressure_level verdict with its recommendation. Shows whether the server has enough worker threads and if tasks are queuing for CPU time. LATEST IS A TIME: this is the newest scheduler snapshot found within hours_back of as_of, not an aggregate over those hours - captured_at is the instant it was collected and age_seconds its distance from the window's end; the verdict is that instant's, so read age_seconds before reading pressure_level as current. Every stamp here is UTC, not the monitored server's clock (get_server_properties has its utc_offset_minutes).";
+        "Gets CPU scheduler pressure from the latest snapshot: runnable task queue depth, worker thread utilization, queued/blocked requests, the collector's pressure warning flags, and the banded pressure_level verdict with its recommendation. Shows whether the server has enough worker threads and if tasks are queuing for CPU time. Worker thread exhaustion is a task waiting for a worker: tasks_waiting_for_worker above 0. workers counts idle pooled workers and the workers of system tasks too, so workers can pass max_workers and worker_utilization_percent can pass 100 on an idle server. LATEST IS A TIME: this is the newest scheduler snapshot found within hours_back of as_of, not an aggregate over those hours - captured_at is the instant it was collected and age_seconds its distance from the window's end; the verdict is that instant's, so read age_seconds before reading pressure_level as current. Every stamp here is UTC, not the monitored server's clock (get_server_properties has its utc_offset_minutes).";
 
     [ReadsLatestSnapshot(LatestSnapshotShape.SearchBound)]
     [McpServerTool(Name = "get_cpu_scheduler_pressure"), Description(CpuSchedulerPressureDescription)]
@@ -122,6 +124,8 @@ public sealed class McpPlanCacheSchedulerTools
                 /* #7005: the window notice, so an empty answer says whether the store holds the window. */
                 return await McpQueryTools.WithEmptyWindowNoticeAsync(
                     await McpEngineCapability.NotCollectedStatusAsync(dataService, resolved.ServerId, resolved.DisplayName, "cpu_scheduler_stats", awsRdsKind: AwsRdsKind.None)
+                    /* #10212: the collector's newest run recorded a named precondition: say what to fix (the notice leaves a precondition bare). */
+                    ?? await McpRuntimePrecondition.StatusAsync(dataService, resolved.ServerId, resolved.DisplayName, "cpu_scheduler_stats")
                     ?? McpHelpers.Status("unavailable", "No CPU scheduler snapshot in the requested time range. The scheduler collector may not have run yet, or its newest snapshot is older than hours_back."),
                     dataService, QueryWindowRelation.CpuScheduler, resolved.ServerId, windowEnd.AddHours(-hours_back), windowEnd, "cpu_scheduler_stats");
 
@@ -137,7 +141,7 @@ public sealed class McpPlanCacheSchedulerTools
             return await McpQueryTools.WithDataWindowNoticeAsync(JsonSerializer.Serialize(new
             {
                 server = resolved.DisplayName,
-                captured_at = item.CollectionTime.ToString("o"),
+                captured_at = McpHelpers.FormatUtcInstant(item.CollectionTime),
                 age_seconds = McpLatestSnapshotStamp.AgeSeconds(item.CollectionTime, windowEnd),
                 schedulers = item.SchedulerCount,
                 cpu_count = item.CpuCount,
@@ -146,6 +150,7 @@ public sealed class McpPlanCacheSchedulerTools
                 workers = item.TotalCurrentWorkersCount,
                 max_workers = item.MaxWorkersCount,
                 worker_utilization_percent = workerUtilizationPercent,
+                tasks_waiting_for_worker = item.TotalWorkQueueCount,
                 runnable_percent = item.RunnablePercent.HasValue ? Math.Round(item.RunnablePercent.Value, 2) : (double?)null,
                 active_requests = item.TotalActiveRequestCount,
                 queued_requests = item.TotalQueuedRequestCount,

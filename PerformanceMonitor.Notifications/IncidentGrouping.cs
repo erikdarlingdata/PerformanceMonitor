@@ -403,7 +403,9 @@ public static class BlockingIncidentGrouper
         return f;
     }
 
-    private static string Truncate(string s) => s.Length <= 300 ? s : s.Substring(0, 300) + "…";
+    /* A cut that would end on the high half of a surrogate pair ends one character earlier (#11625). */
+    private static string Truncate(string s) =>
+        s.Length <= 300 ? s : s.Substring(0, char.IsHighSurrogate(s[299]) ? 299 : 300) + "…";
 }
 
 internal static class IncidentDatabaseHelpers

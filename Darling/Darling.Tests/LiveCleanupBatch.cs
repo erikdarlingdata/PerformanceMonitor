@@ -200,6 +200,7 @@ internal sealed class LiveCleanupBatch
     public async Task DropContinuousAggregatesAsync(IEnumerable<string> views, CancellationToken ct)
     {
         var remaining = views.ToList();
+        var requested = remaining.ToList();
         var lastFailure = new Dictionary<string, Exception?>(StringComparer.Ordinal);
 
         for (var round = 1; round <= _maxAttempts && remaining.Count > 0; round++)
@@ -242,6 +243,34 @@ internal sealed class LiveCleanupBatch
             Record($"continuous aggregate collect.{view}",
                 $"DROP MATERIALIZED VIEW IF EXISTS collect.{view} CASCADE",
                 lastFailure.GetValueOrDefault(view));
+        }
+
+        await RestoreBaselinePlainViewsAsync(requested.Except(remaining, StringComparer.Ordinal), ct);
+    }
+
+    /// <summary>
+    /// Puts back the plain view the store held under a dropped aggregate's name when the live run began (#10593).
+    ///
+    /// <para>A store migrated before TimescaleDB holds the rollups the migrations create (<c>wait_stats_hourly</c>, <c>wait_stats_daily</c>,
+    /// <c>job_history_oldest_daily</c>, <c>cpu_utilization_hourly</c>, <c>pg_cpu_utilization_hourly</c>, <c>wait_stats_cadence_baseline</c>)
+    /// as plain fallback views. A test that converts the raw table and runs the ensure sweep gets an aggregate of the same name in its
+    /// place, because the sweep drops the plain view for it. A caller's snapshot of the aggregates that stood before the test cannot name the
+    /// view, which was not an aggregate, so dropping "every aggregate the test added" removed a relation the store had at the start, and every
+    /// later class on the shared store began without it. The definitions are the ones <see cref="LiveStoreBaselineViews"/> read when the
+    /// fixture established the store, so a rollup that is an aggregate on a long-lived store is not turned into a view.</para>
+    /// </summary>
+    private async Task RestoreBaselinePlainViewsAsync(IEnumerable<string> dropped, CancellationToken ct)
+    {
+        try
+        {
+            foreach (var (view, sql, error) in await LiveStoreBaselineViews.RestoreMissingAsync(_connection, dropped, ct))
+            {
+                Record($"plain view collect.{view}", sql, error);
+            }
+        }
+        catch (Exception ex)
+        {
+            Record("plain baseline views", "CREATE VIEW collect.<name> AS <baseline definition>", ex);
         }
     }
 

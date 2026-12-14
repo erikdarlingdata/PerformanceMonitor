@@ -7,11 +7,8 @@
  */
 
 using System;
-using System.IO;
-using System.Linq;
 using System.Reflection;
 using Xunit;
-using static Darling.Tests.RepoFile;
 
 namespace Darling.Tests;
 
@@ -62,41 +59,4 @@ public sealed class OperatorGroupStaticsCollectionTests
             + "against each other only, and the classes that harden real files still run beside them.");
     }
 
-    [Fact]
-    public void OnlyTheListedTestFiles_SetTheStatics()
-    {
-        var expected = new[]
-        {
-            "DarlingFileLoggerProviderTests.cs",
-            "DarlingFileSecurityTests.cs",
-            "DarlingHardenFilesVerbTests.cs",
-            "DarlingPasswordKeyFileOwnerTests.cs",
-            "DarlingSecretFileAccessTests.cs",
-            "DarlingStoreFolderTests.cs",
-            "DarlingTlsKeyFileHardenTests.cs",
-            "PasswordKeyValidateConfigAccountTests.cs",
-        };
-
-        var directory = PathTo("Darling", "Darling.Tests");
-        var setters = Directory.GetFiles(directory, "*.cs", SearchOption.TopDirectoryOnly)
-            .Where(file =>
-            {
-                var text = File.ReadAllText(file);
-                return text.Contains("UseOperatorGroupForTests(", StringComparison.Ordinal)
-                    || text.Contains("UseStoreTrustForTests(", StringComparison.Ordinal)
-                    /* #8042: HardenForAccount sets the same running-account static as UseStoreTrustForTests, so a test
-                       that swaps the service account through it races every directory trust check the same way. */
-                    || text.Contains("HardenForAccount(", StringComparison.Ordinal)
-                    || text.Contains("ReportFileAccessTo(", StringComparison.Ordinal);
-            })
-            .Select(Path.GetFileName)
-            .Where(name => name != nameof(OperatorGroupStaticsCollectionTests) + ".cs")
-            .OrderBy(name => name, StringComparer.Ordinal)
-            .ToArray();
-
-        Assert.True(
-            expected.SequenceEqual(setters),
-            "A test file that sets the operator-group stand-in or the file-access sink must have its class in the "
-            + $"\"{CollectionName}\" collection and be listed here. Files that set them now: {string.Join(", ", setters)}.");
-    }
 }

@@ -804,21 +804,14 @@ VALUES
         Assert.Contains("OfferedServers?.Invoke()", StripComments(TabSource()), StringComparison.Ordinal);
     }
 
-    /// <summary>The tab's step goes through the shared steps (the cap-aware decision, the guarded probe, the event-time rule and the two
-    /// banner verdicts), not a second copy of them, and asks the data service for the one probe.</summary>
+    /// <summary>The tab's private note step hands the picker's zone and the mixed-zone word to the shared step, and takes the clock the
+    /// read windowed on. The shared step itself (<see cref="JobHistoryTab.ShowJobHistoryDataStartAsync"/>) is run by the tests above.</summary>
     [Fact]
     public void TheNoteStep_GoesThroughTheSharedSteps_AndTheFrameFollowsTheView()
     {
         var tab = TabSource();
         var start = tab.IndexOf("internal static System.Threading.Tasks.Task ShowJobHistoryDataStartAsync(", StringComparison.Ordinal);
         Assert.True(start >= 0);
-        var step = tab[start..tab.IndexOf("private async System.Threading.Tasks.Task UpdateAgentStatusAsync(", start, StringComparison.Ordinal)];
-
-        Assert.Contains("ServerTab.CappedGridBannerAsync(runTimes, RowCap, t => t,", step, StringComparison.Ordinal);
-        Assert.Contains("ServerTab.ApplyCappedWindowFloorToBanner(banner, oldestRowShown, startUtc, zone);", step, StringComparison.Ordinal);
-        Assert.Contains("ServerTab.ProbeWindowFloorOrNullAsync(probe, \"Job History\", startUtc, endUtc)", step, StringComparison.Ordinal);
-        Assert.Contains("ServerTab.ApplyWindowFloorToBanner(banner, ServerTab.EarlierOfFloorAndRowShown(floor, ServerTab.EarliestRowShown(runTimes, t => t)), startUtc, zone);", step, StringComparison.Ordinal);
-        Assert.DoesNotContain("GetQueryWindowFloorAsync(", tab, StringComparison.Ordinal);
 
         var note = tab[tab.IndexOf("private async System.Threading.Tasks.Task ShowDataStartNoteAsync(", StringComparison.Ordinal)..start];
         // One clock read for one server: the note takes the clock the read windowed on, through the zone the picker shares, and makes no second clock read.

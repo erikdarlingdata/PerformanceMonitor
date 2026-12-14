@@ -54,10 +54,10 @@ public static class DarlingXeSessions
     /// login lacks ALTER ANY EVENT SESSION (CREATE ANY DATABASE EVENT SESSION on Azure SQL Database): a least-privilege choice an
     /// operator is entitled to make (#1823), so the run records PERMISSIONS (#5378) and no Capture Down fires for it.
     /// </summary>
-    internal static AttentionEnsureFault? AttentionFaultFor(Exception ex) =>
+    internal static AttentionEnsureFault? AttentionFaultFor(Exception ex, string? sessionName = null) =>
         ErrorNumbersOf(ex).Any(SqlServerPermissionErrors.IsPermissionDenied)
             ? new AttentionEnsureFault(
-                $"XE session {AlwaysOnXeSessions.AttentionXeSessionName} could not be created because the monitoring login lacks the permission to create Extended Events sessions (ALTER ANY EVENT SESSION on-premises, CREATE ANY DATABASE EVENT SESSION on Azure SQL Database), so no client timeouts can be captured until it is granted: {AlwaysOnXeSessions.DescribeFailure(ex)}")
+                $"XE session {sessionName ?? "for client timeouts"} could not be created because the monitoring login lacks the permission to create Extended Events sessions (ALTER ANY EVENT SESSION on-premises, CREATE ANY DATABASE EVENT SESSION on Azure SQL Database), so no client timeouts can be captured until it is granted: {AlwaysOnXeSessions.DescribeFailure(ex)}")
             : null;
 
     /// <summary>
@@ -175,6 +175,12 @@ public static class DarlingXeSessions
 
     /// <summary>How long after a transient ensure failure the next sweep ensures again (#7164), instead of the hourly interval.</summary>
     public static readonly TimeSpan TransientRetryInterval = TimeSpan.FromMinutes(5);
+
+    /// <summary>
+    /// #11261: the failure to open one database's connection, in a row, at which the Azure SQL Database ensure stops treating it as
+    /// transient and records it as unreached. The failures before it retry in <see cref="TransientRetryInterval"/>.
+    /// </summary>
+    public const int MaxTransientOpenFailures = 3;
 
     /// <summary>
     /// Whether a failed on-premises ensure is a blip that says nothing about the session (#7164): a command timeout (-2) or a dropped
@@ -349,7 +355,7 @@ public static class DarlingXeSessions
     /// </summary>
     public static async Task<AttentionEnsureFault?> EnsureAllAsync(
         ServerRuntime server, DarlingCollectorRunner runner, ILogger? logger, CancellationToken cancellationToken, bool attentionEnabled = true,
-        CaptureEnsureOutcome? outcome = null)
+        CaptureEnsureOutcome? outcome = null, Dictionary<string, int>? openFailures = null)
     {
         /* Same self-gate as ReconcileLongQueryCompletionsAsync, same reason: this method constructs a
            SqlConnection from the engine-ambiguous connection string, so it enforces its own precondition
@@ -376,7 +382,8 @@ public static class DarlingXeSessions
 
         if (server.Target.IsAzureSqlDb)
         {
-            return await EnsureDatabaseScopedAsync(server, runner, logger, attentionEnabled, outcome, cancellationToken);
+            return await EnsureDatabaseScopedAsync(
+                server, runner, logger, attentionEnabled, outcome, openFailures ?? new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase), cancellationToken);
         }
 
         AttentionEnsureFault? attentionFault = null;
@@ -419,7 +426,7 @@ public static class DarlingXeSessions
 
             try
             {
-                var blockedProcessStarted = await EnsureBlockedProcessOnPremAsync(connection, server, runner.RingBufferMaxEvents, logger, cancellationToken);
+                var blockedProcessStarted = await EnsureBlockedProcessOnPremAsync(connection, server, runner, runner.RingBufferMaxEvents, logger, cancellationToken);
                 if (blockedProcessStarted)
                 {
                     outcome?.Started.Add(BlockedProcessReportCollector.Instance.Name);
@@ -449,7 +456,10 @@ public static class DarlingXeSessions
             {
                 try
                 {
-                    var attentionStarted = await EnsureAttentionOnPremAsync(connection, server, logger, cancellationToken);
+                    /* #9895: this install's own session, never the shared one an older install may read. An install with no id has none to make. */
+                    var attentionName = runner.AlwaysOnOwnSessionName(AlwaysOnXeSessionKind.Attention)
+                        ?? throw new InvalidOperationException(AlwaysOnXeSessions.NoOwnAttentionSessionMessage);
+                    var attentionStarted = await EnsureAttentionOnPremAsync(connection, server, attentionName, logger, cancellationToken);
                     if (attentionStarted)
                     {
                         outcome?.Started.Add(AttentionCollector.Instance.Name);
@@ -463,7 +473,7 @@ public static class DarlingXeSessions
                 {
                     /* #5640 (H2): a denied create is a permission state, recorded as PERMISSIONS by the run, so it is a Warning and not
                        the error of a capture that broke. Any other failure leaves the session absent and the read records SESSION_MISSING. */
-                    attentionFault = AttentionFaultFor(ex);
+                    attentionFault = AttentionFaultFor(ex, runner.AlwaysOnOwnSessionName(AlwaysOnXeSessionKind.Attention));
                     var attentionTransient = RecordOnPremAttentionFailure(outcome, attentionFault, ex);
 
                     if (attentionTransient)
@@ -529,7 +539,8 @@ public static class DarlingXeSessions
     /// one broken session) never blocks the rest.
     /// </summary>
     private static async Task<AttentionEnsureFault?> EnsureDatabaseScopedAsync(
-        ServerRuntime server, DarlingCollectorRunner runner, ILogger? logger, bool attentionEnabled, CaptureEnsureOutcome? outcome, CancellationToken cancellationToken)
+        ServerRuntime server, DarlingCollectorRunner runner, ILogger? logger, bool attentionEnabled, CaptureEnsureOutcome? outcome,
+        Dictionary<string, int> openFailures, CancellationToken cancellationToken)
     {
         /* #6893: how each of the deadlock and blocked-process creates went, per database. */
         var deadlockTally = new CaptureTally();
@@ -585,6 +596,7 @@ public static class DarlingXeSessions
 
             SqlConnection? connection = null;
             IAlwaysOnXeDatabase? database = null;
+            var opened = false;
             try
             {
                 if (runner.AlwaysOnXeDatabaseForTests is { } open)
@@ -603,6 +615,9 @@ public static class DarlingXeSessions
                     database = DarlingAlwaysOnXeSessions.WithReadOnlyIntent(
                         runner, server, databaseName, new DarlingAlwaysOnXeSessions.Database(connection));
                 }
+
+                opened = true;
+                openFailures.Remove(databaseName);
 
                 /* #4961: the shared session when it is usable, this install's own when it is not, and back again. */
                 deadlockTally.Record(databaseName, await DarlingAlwaysOnXeSessions.EnsureAsync(
@@ -624,10 +639,45 @@ public static class DarlingXeSessions
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {
-                logger?.LogWarning("[{Server}] [{Database}] Failed to open a connection for XE session ensure: {Message}",
-                    server.Config.DisplayName, databaseName, ex.Message);
+                /* #11261: the open failures of this database in a row, this one included. */
+                var openFailuresInARow = 0;
+                if (!opened)
+                {
+                    openFailures.TryGetValue(databaseName, out openFailuresInARow);
+                    openFailures[databaseName] = ++openFailuresInARow;
+                }
 
-                /* #6893: a database that could not be reached has neither session ensured. */
+                var pastTheLimit = openFailuresInARow >= MaxTransientOpenFailures;
+                logger?.LogWarning("[{Server}] [{Database}] Failed to open a connection for XE session ensure: {Message}{Cadence}",
+                    server.Config.DisplayName, databaseName, ex.Message,
+                    pastTheLimit
+                        ? $" (failed to open {openFailuresInARow} times in a row, so its sessions are recorded as not ensured and it is asked again at the hourly ensure)"
+                        : string.Empty);
+
+                /* #11242: a connection that would not open says nothing about the sessions (a firewall that was down for a minute, a
+                   database that was paused), so the database records no fault and the outcome is transient: the runs read the sessions
+                   as they did before the ensure and the worker asks again in TransientRetryInterval, not at the hourly ensure. The
+                   databases that did open keep their results. Error 40615 is deliberately not in SqlErrorClassification's transient
+                   list, so the open's own failure is what marks this, whatever the error number. A failure after the open (a create
+                   refused, a probe that failed) is recorded below as before.
+                   #11261: that holds for the first MaxTransientOpenFailures - 1 failures in a row. A database the login can never open
+                   (error 4060 or 916) fails the same way for as long as the service runs, and the error number cannot tell it from a
+                   failover or a serverless resume (4060 is both), so the count does. From the limit on, the database is recorded as
+                   unreached below, the way it was before #11242, and it no longer holds the worker to the five-minute retry. A
+                   successful open resets the count. */
+                if (!opened && !pastTheLimit)
+                {
+                    if (outcome is not null)
+                    {
+                        outcome.DeadlockTransient = true;
+                        outcome.BlockedProcessTransient = true;
+                        outcome.AttentionTransient |= attentionEnabled;
+                    }
+
+                    continue;
+                }
+
+                /* #6893: a database that failed after it opened has neither session ensured. */
                 var unreached = new XeEnsureFailure($"The database could not be reached to create its XE sessions: {ex.Message}", IsPermission: false);
                 deadlockTally.Record(databaseName, unreached);
                 blockedTally.Record(databaseName, unreached);
@@ -781,11 +831,14 @@ ALTER EVENT SESSION [{BlockedProcessReportCollector.XeSessionName}] ON SERVER ST
 
     /// <summary>Ensures the blocked-process session. Returns true when it started a stopped session or created a missing one (#8528), false when the session was running.</summary>
     private static async Task<bool> EnsureBlockedProcessOnPremAsync(
-        SqlConnection connection, ServerRuntime server, int ringBufferMaxEvents, ILogger? logger, CancellationToken cancellationToken)
+        SqlConnection connection, ServerRuntime server, DarlingCollectorRunner runner, int ringBufferMaxEvents, ILogger? logger, CancellationToken cancellationToken)
     {
-        /* Blocked process threshold bootstrap — sp_configure is unavailable on AWS RDS
-           (parameter groups there), hence the tolerant catch (mirrors Lite). */
-        try
+        /* Blocked process threshold bootstrap. A server that answers is read on every ensure, so one that fails over to a replica
+           with a threshold of 0 behind the same connection string is configured on the next ensure (#9743). A server that refuses it
+           is asked once per process and once more after its connection settings change: sp_configure is unavailable on AWS RDS
+           (parameter groups there), and a login without ALTER SETTINGS is refused too. The refusal is tolerated, logged once with
+           the platform's remedy, and not repeated (mirrors Lite). */
+        var bootstrap = await runner.BlockedProcessThresholdBootstrap.RunAsync(server.ServerId, server.ConnectionString, async () =>
         {
             using var thresholdCmd = new SqlCommand(@"
 DECLARE
@@ -814,17 +867,16 @@ END;
 SELECT @threshold;", connection);
             thresholdCmd.CommandTimeout = 60;
             var result = await thresholdCmd.ExecuteScalarAsync(cancellationToken);
-            if ((result as int? ?? 0) == 0)
-            {
-                logger?.LogInformation("[{Server}] Configured blocked process threshold to 5 seconds", server.Config.DisplayName);
-            }
-        }
-        catch (SqlException ex)
+            return result as int? ?? 0;
+        }, ErrorNumbersOf);
+
+        if (bootstrap.Outcome == BlockedProcessThresholdOutcome.Configured)
         {
-            /* Threshold could not be set: the login lacks ALTER SETTINGS, or sp_configure
-               is unavailable on the platform (AWS RDS / Azure SQL DB). Tolerated either way. */
-            logger?.LogInformation("[{Server}] Could not auto-configure 'blocked process threshold (s)' to 5 seconds. This is expected when the monitoring login lacks ALTER SETTINGS, or on AWS RDS / Azure SQL DB where it is set via platform config. It is benign: blocking is still captured by the always-on DMV blocking snapshot; only the richer blocked-process-report XE stays off until the threshold is set. Detail: {Message}",
-                server.Config.DisplayName, ex.Message);
+            logger?.LogInformation("[{Server}] Configured blocked process threshold to 5 seconds", server.Config.DisplayName);
+        }
+        else if (bootstrap.Refusal is { } refusal)
+        {
+            logger?.LogInformation("[{Server}] {Message}", server.Config.DisplayName, BlockedProcessThresholdBootstrap.RefusalMessage(server.Target, ErrorMessagesOf(refusal)));
         }
 
         ServerSessionState state;
@@ -870,14 +922,25 @@ WHERE ses.name = @session_name;", connection))
     /// read it. Turning the collector on again ensures it at the next sweep.
     /// </summary>
     /// <returns>True when it started a stopped session or created one (#8528); false when the session was running, or was left with another definition.</returns>
-    private static async Task<bool> EnsureAttentionOnPremAsync(SqlConnection connection, ServerRuntime server, ILogger? logger, CancellationToken cancellationToken)
+    private static async Task<bool> EnsureAttentionOnPremAsync(SqlConnection connection, ServerRuntime server, string sessionName, ILogger? logger, CancellationToken cancellationToken)
     {
         ServerSessionState state;
-        using (var cmd = new SqlCommand(AlwaysOnXeSessions.BuildAttentionServerProbeSql("PerformanceMonitorDarling"), connection))
+        async Task<object?> ProbeAsync(bool committedRead, CancellationToken token)
         {
+            using var cmd = new SqlCommand(AlwaysOnXeSessions.BuildAttentionServerProbeSql("PerformanceMonitorDarling", committedRead), connection);
             cmd.CommandTimeout = 60;
-            cmd.Parameters.Add(new SqlParameter("@session_name", SqlDbType.NVarChar, 128) { Value = AlwaysOnXeSessions.AttentionXeSessionName });
-            var result = await cmd.ExecuteScalarAsync(cancellationToken);
+            cmd.Parameters.Add(new SqlParameter("@session_name", SqlDbType.NVarChar, 128) { Value = sessionName });
+            return await cmd.ExecuteScalarAsync(token);
+        }
+
+        {
+            /* #9675: the first probe is a dirty read, so it can read another entry's session, still being created on the same instance,
+               as another definition. A mismatch is read again, committed, before anything is dropped. */
+            var result = await AlwaysOnXeSessions.ConfirmAttentionMismatchAsync(
+                await ProbeAsync(committedRead: false, cancellationToken),
+                token => ProbeAsync(committedRead: true, token),
+                AlwaysOnXeSessions.AttentionMismatchConfirmPause,
+                cancellationToken);
             state = ServerSessionStateOf(result);
 
             /* #5640 (L4): the name is ours, so a session of it with other events, actions or targets is an older definition of our
@@ -893,10 +956,16 @@ WHERE ses.name = @session_name;", connection))
                 }
 
                 server.AttentionXeDefinitionReplaced = true;
-                logger?.LogWarning("[{Server}] The attention XE session {Session} has a definition other than this version's (events, actions or targets): dropping it and creating it again", server.Config.DisplayName, AlwaysOnXeSessions.AttentionXeSessionName);
-                using var dropCmd = new SqlCommand(AlwaysOnXeSessions.BuildAttentionServerDropSql(), connection);
-                dropCmd.CommandTimeout = 60;
-                await dropCmd.ExecuteNonQueryAsync(cancellationToken);
+                logger?.LogWarning("[{Server}] The attention XE session {Session} has a definition other than this version's (events, actions or targets): dropping it and creating it again", server.Config.DisplayName, sessionName);
+                await AlwaysOnXeSessions.DropAttentionMismatchAsync(
+                    async token =>
+                    {
+                        using var dropCmd = new SqlCommand(AlwaysOnXeSessions.BuildAttentionServerDropSql(sessionName), connection);
+                        dropCmd.CommandTimeout = 60;
+                        await dropCmd.ExecuteNonQueryAsync(token);
+                    },
+                    token => ProbeAsync(committedRead: true, token),
+                    cancellationToken);
 
                 /* The dropped session is created again below. */
                 state = ServerSessionState.Absent;
@@ -907,14 +976,14 @@ WHERE ses.name = @session_name;", connection))
             state,
             start: async () =>
             {
-                using var startCmd = new SqlCommand(AlwaysOnXeSessions.BuildAttentionServerStartSql(), connection);
+                using var startCmd = new SqlCommand(AlwaysOnXeSessions.BuildAttentionServerStartSql(sessionName), connection);
                 startCmd.CommandTimeout = 60;
                 await startCmd.ExecuteNonQueryAsync(cancellationToken);
                 logger?.LogInformation("[{Server}] Started attention XE session", server.Config.DisplayName);
             },
             create: async () =>
             {
-                using var createCmd = new SqlCommand(AlwaysOnXeSessions.BuildAttentionServerCreateSql(), connection);
+                using var createCmd = new SqlCommand(AlwaysOnXeSessions.BuildAttentionServerCreateSql(sessionName), connection);
                 createCmd.CommandTimeout = 60;
                 await createCmd.ExecuteNonQueryAsync(cancellationToken);
                 logger?.LogInformation("[{Server}] Created and started attention XE session", server.Config.DisplayName);
@@ -1121,6 +1190,25 @@ WHERE ses.name = @session_name;", connection))
         }
 
         return numbers;
+    }
+
+    /// <summary>
+    /// The messages of the SQL errors a failure carries, in the order the server sent them: its own and those of the exceptions it
+    /// wraps. A SqlException's Message joins them with line breaks, so the blocked process threshold refusal line names each one
+    /// from here (#9818). The shared project has no SqlClient, so each app reads them off its own exception.
+    /// </summary>
+    internal static List<string> ErrorMessagesOf(Exception? ex)
+    {
+        var messages = new List<string>();
+        for (var current = ex; current is not null; current = current.InnerException)
+        {
+            if (current is SqlException sql)
+            {
+                messages.AddRange(sql.Errors.Cast<SqlError>().Select(e => e.Message));
+            }
+        }
+
+        return messages;
     }
 
     /// <summary>

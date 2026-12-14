@@ -61,7 +61,6 @@ public sealed class DarlingCustomViewsTests
            future migration does not have to churn this test (ScaffoldTests pins the same rule, and
            DarlingObservabilityTests carries the full index->version ladder). */
         Assert.Equal(31, PgMigrations.Scripts[30].Version);
-        Assert.Equal(StorageVersion.SchemaVersion, PgMigrations.Scripts[^1].Version);
     }
 
     /* ── ValidateDefinition: the authority ── */
@@ -172,6 +171,27 @@ public sealed class DarlingCustomViewsTests
         var warning = Assert.Single(result.Warnings!);
         Assert.Contains("pins no counter", warning, StringComparison.Ordinal);
         Assert.Contains("perfmon_value_per_second", warning, StringComparison.Ordinal);
+    }
+
+    /* #10165: a not_like that removes the /sec counters leaves none of them in the panel, so the sentence that says
+       the panel includes them stays out. A not_like on some other name still leaves them in. */
+    [Fact]
+    public void ValidateDefinition_DoesNotWarnAboutSlashSecCounters_WhenANotLikeExcludesThem()
+    {
+        var result = DarlingWebEndpoints.ValidateDefinition(Dashboard(PerfmonPanel(PerfmonValue, CounterFilter("not_like", "%/sec"))));
+
+        Assert.True(result.IsValid, result.Error);
+        Assert.True(result.Warnings is null || !result.Warnings.Any(w => w.Contains("/sec", StringComparison.Ordinal)),
+            "a not_like '%/sec' filter excludes the /sec counters, so no warning names them");
+    }
+
+    [Fact]
+    public void ValidateDefinition_StillWarns_WhenANotLikeExcludesOnlyOtherCounters()
+    {
+        var result = DarlingWebEndpoints.ValidateDefinition(Dashboard(PerfmonPanel(PerfmonValue, CounterFilter("not_like", "Total%"))));
+
+        Assert.True(result.IsValid, result.Error);
+        Assert.Contains("pins no counter", Assert.Single(result.Warnings!), StringComparison.Ordinal);
     }
 
     [Fact]

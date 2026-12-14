@@ -18,8 +18,8 @@ namespace Lite.Tests;
 
 /// <summary>
 /// Pins the parity contract of the extracted server_properties definition: the vCore parse rules,
-/// the Azure-only vCore application, the supplemental WS5 health probe (skipped on Azure,
-/// merge-by-replacement, failure leaves NULLs), and the 23-column payload incl. the
+/// the Azure-only vCore application, the supplemental query (the WS5 health probe off Azure and the
+/// database guid read on Azure SQL Database, #10935; merge-by-replacement, failure leaves NULLs), and the 23-column payload incl. the
 /// enterprise_features placeholder Lite never collects, the utc_offset_minutes the viewer's
 /// Server-time display mode reads, and — since Darling V134 / Lite v63 (#3653 item 13, Q8) — the
 /// time_zone_id beside it: CURRENT_TIMEZONE_ID() read in its own version/edition-gated sp_executesql batch
@@ -44,10 +44,8 @@ public sealed class ServerPropertiesCollectorDefinitionTests
     }
 
     [Fact]
-    public void SupplementalQuery_SkippedOnAzure_PresentOnPrem()
+    public void SupplementalQuery_OnPrem_IsTheHealthProbe()
     {
-        Assert.Null(ServerPropertiesCollector.Instance.BuildSupplementalQuery(CollectorTestContext.Make(s_deltas, isAzureSqlDb: true)));
-
         var plan = ServerPropertiesCollector.Instance.BuildSupplementalQuery(CollectorTestContext.Make(s_deltas));
         Assert.NotNull(plan);
         Assert.Contains("sys.dm_server_services", plan!.Text, StringComparison.Ordinal);
@@ -107,10 +105,11 @@ public sealed class ServerPropertiesCollectorDefinitionTests
         var catchLeavesNull = code.IndexOf("SET @time_zone_id = NULL;", StringComparison.Ordinal);
         Assert.True(gate < tryOpen && tryOpen < exec && exec < catchLeavesNull, "the dynamic batch must sit inside the gate AND inside TRY/CATCH that leaves NULL");
 
-        /* Declared NULL, bound last in the projection right after the offset it disambiguates. */
+        /* Declared NULL, bound last among the payload columns right after the offset it disambiguates. Only the two
+           Darling-read outputs of #10573 follow it. */
         Assert.Contains("DECLARE @time_zone_id nvarchar(128) = NULL;", text, StringComparison.Ordinal);
         Assert.Contains("DATEDIFF(MINUTE, GETUTCDATE(), GETDATE()),", text, StringComparison.Ordinal);
-        Assert.Contains("    time_zone_id =\n        @time_zone_id\nOPTION(RECOMPILE);", text, StringComparison.Ordinal);
+        Assert.Contains("    time_zone_id =\n        @time_zone_id,\n", text, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -159,6 +158,43 @@ public sealed class ServerPropertiesCollectorDefinitionTests
         await ServerPropertiesCollector.Instance.ApplySupplementalAsync(new System.Collections.Generic.List<ServerPropertiesCollector.Row>(), emptyReader, context, CancellationToken.None);
     }
 
+    /// <summary>
+    /// #10935: on Azure SQL Database the supplemental is the database guid read. A read guid lands on the row; a refused read (the column
+    /// NULL) or a failed query (no row) leaves only the guid NULL, and every column the main statement read is kept.
+    /// </summary>
+    [Fact]
+    public async Task ApplySupplemental_OnAzure_SetsOnlyTheDatabaseGuid_AndARefusedOrFailedReadLeavesItNull()
+    {
+        var context = CollectorTestContext.Make(s_deltas, isAzureSqlDb: true);
+        var guid = new Guid("3c9d2e71-5a84-4b0f-a6c2-8e1f47b9d033");
+        using var mainReader = new FakeCollectorDataReader(AzureRow("GP_Gen5_6"));
+        var rows = await ServerPropertiesCollector.Instance.ReadAsync(mainReader, context, CancellationToken.None);
+        var read = rows[0];
+        Assert.Null(read.DatabaseGuid);
+
+        using var guidReader = new FakeCollectorDataReader(new object[] { guid });
+        await ServerPropertiesCollector.Instance.ApplySupplementalAsync(rows, guidReader, context, CancellationToken.None);
+        Assert.Equal(read with { DatabaseGuid = guid }, rows[0]);
+
+        var refusedRows = new System.Collections.Generic.List<ServerPropertiesCollector.Row> { read };
+        using var refusedReader = new FakeCollectorDataReader(new object[] { DBNull.Value });
+        await ServerPropertiesCollector.Instance.ApplySupplementalAsync(refusedRows, refusedReader, context, CancellationToken.None);
+        Assert.Equal(read, refusedRows[0]);
+
+        var failedRows = new System.Collections.Generic.List<ServerPropertiesCollector.Row> { read };
+        using var failedReader = new FakeCollectorDataReader();
+        await ServerPropertiesCollector.Instance.ApplySupplementalAsync(failedRows, failedReader, context, CancellationToken.None);
+        Assert.Equal(read, failedRows[0]);
+
+        var writer = new RecordingCollectorRowWriter();
+        ServerPropertiesCollector.Instance.WritePayload(refusedRows[0], writer, context);
+        Assert.Equal(23, writer.Values.Count);
+        Assert.Equal("Azure SQL Database (General Purpose)", writer.Values[0]);
+        Assert.Equal("GP_Gen5_6", writer.Values[13]);
+        Assert.Equal(6, writer.Values[14]);
+        Assert.Equal("Eastern Standard Time", writer.Values[22]);
+    }
+
     [Fact]
     public async Task WritePayload_Emits23Columns_WithNullEnterpriseFeatures()
     {
@@ -203,6 +239,60 @@ public sealed class ServerPropertiesCollectorDefinitionTests
         Assert.Null(writer.Values[22]);
         Assert.Equal(-300, writer.Values[21]);
     }
+
+    /// <summary>
+    /// #10566: a Managed Instance's vCores are the mi_vcore_count output (21), sys.server_resource_stats.virtual_core_count, and its
+    /// edition text carries the tier the query read. The row goes to the payload's vcore_count slot.
+    /// </summary>
+    [Fact]
+    public async Task ReadAsync_ManagedInstance_TakesVcoresFromServerResourceStats()
+    {
+        using var reader = new FakeCollectorDataReader(ManagedInstanceRow("Azure SQL Managed Instance (Business Critical)", 16));
+        var rows = await ServerPropertiesCollector.Instance.ReadAsync(reader, CollectorTestContext.Make(s_deltas), CancellationToken.None);
+
+        var row = Assert.Single(rows);
+        Assert.Equal(8, row.EngineEdition);
+        Assert.Equal("Azure SQL Managed Instance (Business Critical)", row.Edition);
+        Assert.Equal(16, row.VcoreCount);
+        Assert.Equal(64, row.CpuCount);
+
+        var writer = new RecordingCollectorRowWriter();
+        ServerPropertiesCollector.Instance.WritePayload(row, writer, CollectorTestContext.Make(s_deltas));
+        Assert.Equal(23, writer.Values.Count);
+        Assert.Equal("Azure SQL Managed Instance (Business Critical)", writer.Values[0]);
+        Assert.Equal(16, writer.Values[14]);
+    }
+
+    /// <summary>
+    /// #10566: a Managed Instance whose sys.server_resource_stats read was refused (or a row from a query without the output) keeps
+    /// SERVERPROPERTY('Edition') and no vCores, and a SQL Server row never takes vCores from the output.
+    /// </summary>
+    [Fact]
+    public async Task ReadAsync_ManagedInstanceWithoutTheRead_HasNoVcores_AndSqlServerNeverTakesThem()
+    {
+        using var refused = new FakeCollectorDataReader(ManagedInstanceRow("SQL Azure", null));
+        var refusedRow = Assert.Single(await ServerPropertiesCollector.Instance.ReadAsync(refused, CollectorTestContext.Make(s_deltas), CancellationToken.None));
+        Assert.Equal("SQL Azure", refusedRow.Edition);
+        Assert.Null(refusedRow.VcoreCount);
+
+        using var older = new FakeCollectorDataReader(ManagedInstanceRow("SQL Azure", 16)[..21]);
+        Assert.Null(Assert.Single(await ServerPropertiesCollector.Instance.ReadAsync(older, CollectorTestContext.Make(s_deltas), CancellationToken.None)).VcoreCount);
+
+        var box = ManagedInstanceRow("Enterprise Edition: Core-based Licensing (64-bit)", 16);
+        box[5] = 3;
+        using var sqlServer = new FakeCollectorDataReader(box);
+        Assert.Null(Assert.Single(await ServerPropertiesCollector.Instance.ReadAsync(sqlServer, CollectorTestContext.Make(s_deltas), CancellationToken.None)).VcoreCount);
+    }
+
+    /// <summary>A 22-column main-query row of a Managed Instance: virtual_machine_type (19), database_name (20), mi_vcore_count (21).</summary>
+    private static object[] ManagedInstanceRow(string edition, int? vcores) => new object[]
+    {
+        "myinstance", edition, "12.0.2000.8", "RTM", DBNull.Value,
+        8, 64, 1, 415800L, 1, 64, true, false,
+        DBNull.Value,
+        new DateTime(2026, 6, 1), "Windows Server 2022", "Primary", 0, "UTC",
+        "HYPERVISOR", "master", vcores is { } v ? v : DBNull.Value,
+    };
 
     /// <summary>19-column main-query row; index 0 (server_name) is read past by the definition.</summary>
     private static object[] AzureRow(string? serviceObjective) => new object[]

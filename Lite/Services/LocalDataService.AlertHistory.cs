@@ -46,7 +46,7 @@ public partial class LocalDataService
            after the read would spend the whole LIMIT on rows newer than an as_of anchor and hand back an
            empty window that looks exactly like a quiet one. */
         var (cutoff, until) = GetTimeRange(hoursBack, null, null, asOfUtc);
-        return await ReadAlertHistoryAsync(cutoff, until, "<=", limit, serverId, includeDismissed, metricName, family);
+        return await ReadAlertHistoryAsync(cutoff, ">", until, "<=", limit, serverId, includeDismissed, metricName, family);
     }
 
     /// <summary>The metric and family predicate of an alert history read (#6074), with its parameter appended when one is needed.
@@ -80,11 +80,11 @@ public partial class LocalDataService
     /// </summary>
     public Task<List<AlertHistoryRow>> GetAlertHistoryWindowAsync(DateTime sinceUtc, DateTime? untilUtc, int? serverId = null, int limit = 500)
         => untilUtc is { } end
-            ? ReadAlertHistoryAsync(sinceUtc, end, "<", limit, serverId, includeDismissed: false)
-            : ReadAlertHistoryAsync(sinceUtc, DateTime.UtcNow, "<=", limit, serverId, includeDismissed: false);
+            ? ReadAlertHistoryAsync(sinceUtc, ">=", end, "<", limit, serverId, includeDismissed: false)
+            : ReadAlertHistoryAsync(sinceUtc, ">=", DateTime.UtcNow, "<=", limit, serverId, includeDismissed: false);
 
     private async Task<List<AlertHistoryRow>> ReadAlertHistoryAsync(
-        DateTime cutoff, DateTime until, string untilOperator, int limit, int? serverId, bool includeDismissed,
+        DateTime cutoff, string sinceOperator, DateTime until, string untilOperator, int limit, int? serverId, bool includeDismissed,
         string? metricName = null, string? family = null)
     {
         using var connection = await OpenConnectionAsync();
@@ -109,7 +109,7 @@ SELECT
     context_json,
     dismissed
 FROM v_config_alert_log
-WHERE alert_time >= $1
+WHERE alert_time {sinceOperator} $1
 AND   alert_time {untilOperator} $2
 AND   server_id = $3
 AND   (dismissed = FALSE OR $5)" + "{FILTER}" + @"
@@ -141,7 +141,7 @@ SELECT
     context_json,
     dismissed
 FROM v_config_alert_log
-WHERE alert_time >= $1
+WHERE alert_time {sinceOperator} $1
 AND   alert_time {untilOperator} $2
 AND   (dismissed = FALSE OR $4)" + "{FILTER}" + @"
 ORDER BY alert_time DESC
@@ -329,7 +329,7 @@ AND   metric_name IN ({string.Join(", ", metrics.Select((_, i) => "$" + (i + 3 +
         command.CommandText = @"
 SELECT CAST(COUNT(*) AS BIGINT)
 FROM v_config_alert_log
-WHERE alert_time >= $1
+WHERE alert_time > $1
 AND   alert_time <= $2" + serverClause + @"
 AND   dismissed = TRUE";
         command.Parameters.Add(new DuckDBParameter { Value = cutoff });
@@ -774,6 +774,16 @@ public class AlertHistoryRow
        Viewer's, the web page and get_alert_history — and its summary is where the fallback's reasons are. */
     public bool IsCritical => AlertHistoryRowSeverity.IsCritical(MetricName, ContextJson);
     public bool IsWarning => AlertHistoryRowSeverity.IsWarning(MetricName, ContextJson);
+
+    /// <summary>#10092: the row's severity in words, so the tint is not the only thing that says it. An archived row says so too,
+    /// as the gray text and its hover tooltip did: "Warning, archived".</summary>
+    public string SeverityDisplay => SeverityWord + (IsArchived ? ", archived" : "");
+
+    /* The word comes off the context JSON, and the Severity column is sortable and filterable, so the grid reads it about n log n
+       times per sort and again after every refresh. Parse once per row, like RoutingReason below. Source has a public setter, so
+       the archived suffix stays out of the cache and is appended on each read. */
+    private string? _severityWord;
+    private string SeverityWord => _severityWord ??= AlertHistoryRowSeverity.Word(MetricName, ContextJson);
 
     /* #7124: why the alert was held for the digest or paged, the status text's tooltip (Lite's Alert Detail window shows the same text).
        The tooltip binding is read when the grid realizes the row, not on hover, so the parse is cached: a row parses its

@@ -54,6 +54,11 @@ public sealed class DarlingSelfAlertTests
         public bool RunnableQueueEnabled { get; set; }
         public int RunnableQueueWarningPerScheduler { get; set; } = 8;
         public int RunnableQueueCriticalPerScheduler { get; set; } = 16;
+        /* #10153: off, the shipped default; bars and window at their shipped defaults. */
+        public bool WaitPileupEnabled { get; set; }
+        public int WaitPileupWarningRequests { get; set; } = WaitPileupEvaluator.DefaultWarningRequests;
+        public int WaitPileupCriticalRequests { get; set; } = WaitPileupEvaluator.DefaultCriticalRequests;
+        public int WaitPileupWindowMinutes { get; set; } = WaitPileupEvaluator.DefaultWindowMinutes;
         public bool ClientTimeoutsEnabled { get; set; }
         public int ClientTimeoutsWarningPerMinute { get; set; } = 10;
         public int ClientTimeoutsCriticalPerMinute { get; set; } = 60;
@@ -61,6 +66,7 @@ public sealed class DarlingSelfAlertTests
         public int ClientTimeoutsCriticalMultiple { get; set; } = 10;
         public bool LongRunningQueryEnabled { get; set; }
         public bool TempDbSpaceEnabled { get; set; }
+        public bool TempDbGrowthFitEnabled { get; set; } = true;
         public bool LowDiskEnabled { get; set; }
         public bool LongRunningJobEnabled { get; set; }
         public bool FailedJobEnabled { get; set; }
@@ -102,6 +108,7 @@ public sealed class DarlingSelfAlertTests
         public int FileGrowthVolumePercent { get; set; } = 60;
         public int FileGrowthLookbackMinutes { get; set; } = 60;
         public int LongRunningJobMultiplier { get; set; } = 3;
+        public int LongRunningJobMaxMinutes { get; set; }
         public int FailedJobLookbackMinutes { get; set; } = 60;
         public int CooldownMinutes { get; set; } = 5;
         public List<string> ExcludedDatabasesList { get; } = new();
@@ -367,6 +374,15 @@ public sealed class DarlingSelfAlertTests
         /// resolver (wire, server key, database, global) replaces them for a scope.</summary>
         public bool IdentityCapacityEnabled { get; set; }
         public Func<string, string, string?, int, int>? ResolveThreshold { get; set; }
+        /// <summary>#1119: the Report Failure switch and lookback, read live. Default off with the shipped lookback.</summary>
+        public bool ReportFailureEnabled { get; set; }
+        public int ReportFailureLookbackMinutes { get; set; } = ReportFailureAlert.DefaultLookbackMinutes;
+
+        /// <summary>#1119: when set, the mute check answers per context (a rule that covers one report); otherwise <see cref="Muted"/> answers for all.</summary>
+        public Func<AlertMuteContext, bool>? MuteWhen { get; set; }
+
+        /// <summary>#1119: the digest rules' open window, per context (the reason it holds the fire, or null). Unset: no digest rule.</summary>
+        public Func<AlertMuteContext, string?>? DigestWhen { get; set; }
 
         public DateTime Now { get; set; } = new(2026, 7, 1, 12, 0, 0, DateTimeKind.Utc);
 
@@ -385,9 +401,12 @@ public sealed class DarlingSelfAlertTests
         /// in this file assume. The hold tests set it true.</summary>
         public bool HoldSelfHealth { get; set; }
 
+        /// <summary>#9000: the Store Growth switch and floors the evaluator reads, at the shipped defaults.</summary>
+        public StoreGrowthSettings StoreGrowth { get; set; } = new(true, 5, 2);
+
         private DarlingSelfAlertEvaluator BuildCore() => new(
             Settings, Deliverer, History,
-            _ => MuteThrows ? throw new InvalidOperationException("mute check boom") : Muted,
+            c => MuteThrows ? throw new InvalidOperationException("mute check boom") : MuteWhen?.Invoke(c) ?? Muted,
             logger: Log, utcNow: () => Now,
             notifyConnectionChanges: () => NotifyConnectionChanges,
             notifyConnectionDownAtStartup: () => NotifyConnectionDownAtStartup,
@@ -407,7 +426,11 @@ public sealed class DarlingSelfAlertTests
             checkDbOverdueEnabled: () => CheckDbOverdueEnabled,
             protectionThresholds: ProtectionThresholds,
             identityCapacityEnabled: () => IdentityCapacityEnabled,
-            resolveThreshold: ResolveThreshold);
+            resolveThreshold: ResolveThreshold,
+            reportFailureEnabled: () => ReportFailureEnabled,
+            reportFailureLookbackMinutes: () => ReportFailureLookbackMinutes,
+            digestWindowReason: DigestWhen,
+            storeGrowthSettings: () => StoreGrowth);
     }
 
     /* ---------------- #991 Availability Group fixtures ---------------- */
@@ -6163,9 +6186,20 @@ public sealed class DarlingSelfAlertTests
             Task.FromResult(new List<DatabaseFileGrowthInfo>());
         public Task<TempDbSpaceInfo?> GetTempDbSpaceAsync(string serverKey, CancellationToken cancellationToken = default) =>
             Task.FromResult<TempDbSpaceInfo?>(null);
+        public Task<List<TempDbFileInfo>> GetTempDbFilesAsync(string serverKey, CancellationToken cancellationToken = default) =>
+            Task.FromResult(new List<TempDbFileInfo>());
+        public Task<InstanceEventInfo> GetInstanceEventsAsync(string serverKey, CancellationToken cancellationToken = default) =>
+            Task.FromResult(new InstanceEventInfo(null, null));
+        public Task<List<SevereErrorEventInfo>> GetSevereErrorsAsync(string serverKey, DateTime collectedSinceUtc, CancellationToken cancellationToken = default) =>
+            Task.FromResult(new List<SevereErrorEventInfo>());
+        public Task<WaitPileupWindow> GetWaitPileupWindowAsync(string serverKey, int lookbackMinutes, DateTime now, int windowMinutes, CancellationToken cancellationToken = default) =>
+            Task.FromResult(WaitPileupWindow.Empty);
+        public Task<IReadOnlyList<WaitPileupRequest>> GetWaitPileupRequestsAsync(
+            string serverKey, DateTime collectionTimeUtc, IReadOnlyList<string> waitTypes, IReadOnlyList<string> excludedDatabases, int maxRows, CancellationToken cancellationToken = default) =>
+            Task.FromResult<IReadOnlyList<WaitPileupRequest>>(Array.Empty<WaitPileupRequest>());
         public Task<List<PvsPressureInfo>> GetPvsPressureAsync(string serverKey, CancellationToken cancellationToken = default) =>
             Task.FromResult(new List<PvsPressureInfo>());
-        public Task<AnomalousJobsResult> GetAnomalousJobsAsync(string serverKey, int multiplier, CancellationToken cancellationToken = default) =>
+        public Task<AnomalousJobsResult> GetAnomalousJobsAsync(string serverKey, int multiplier, int maxMinutes = 0, CancellationToken cancellationToken = default) =>
             Task.FromResult(new AnomalousJobsResult(SnapshotIsFresh: true, new List<AnomalousJobInfo>()));
         public Task<List<DatabaseStateInfo>?> GetDatabaseStatesAsync(string serverKey, CancellationToken cancellationToken = default) =>
             Task.FromResult<List<DatabaseStateInfo>?>(new List<DatabaseStateInfo>());
@@ -6667,6 +6701,49 @@ VALUES ($1, $2, $3, $4, $5, 0, $6, NULL, 0, 0, 0)", connection);
             .ToList();
 
         Assert.Contains(warnings, x => x.Message.Contains("[muted]", StringComparison.Ordinal));
+    }
+
+    /// <summary>
+    /// #10047: "Server Restored" is a recovery, fired with no severity. It was logged as
+    /// "ALERT TRIGGERED [Warning]" at Warning level, so a first start whose login began to work wrote a Warning
+    /// (and a Windows event log entry, and a count in the start's warning total) for a clear.
+    /// </summary>
+    [Fact]
+    public async Task ServerRestored_Firing_IsLoggedAsResolvedAtInformation_NotAsAWarning()
+    {
+        var h = new Harness();
+        var e = h.Build();
+
+        await e.ApplyConnectionOutcomeAsync(ServerId, Name, online: true, error: null, Ct);   /* baseline */
+        await e.ApplyConnectionOutcomeAsync(ServerId, Name, online: false, error: "boom", Ct); /* lost */
+        h.Log.Entries.Clear();
+
+        await e.ApplyConnectionOutcomeAsync(ServerId, Name, online: true, error: null, Ct);   /* restored */
+
+        var line = Assert.Single(h.Log.Entries);
+        Assert.Equal(Microsoft.Extensions.Logging.LogLevel.Information, line.Level);
+        Assert.StartsWith("ALERT RESOLVED Server Restored on " + Name, line.Message, StringComparison.Ordinal);
+        Assert.DoesNotContain(h.Log.Entries, x => x.Level == Microsoft.Extensions.Logging.LogLevel.Warning);
+
+        /* Delivery is untouched: the recovery still reaches the channels once. */
+        Assert.Equal("Server Restored", h.Deliverer.Outcomes[^1].MetricName);
+    }
+
+    /// <summary>
+    /// #10047: the recovery rule must not soften a real fault. "Server Unreachable" is still a TRIGGERED line at Warning.
+    /// </summary>
+    [Fact]
+    public async Task ServerUnreachable_Firing_IsStillLoggedAsTriggeredAtWarning()
+    {
+        var h = new Harness();
+        var e = h.Build();
+
+        await e.ApplyConnectionOutcomeAsync(ServerId, Name, online: true, error: null, Ct);   /* baseline */
+        await e.ApplyConnectionOutcomeAsync(ServerId, Name, online: false, error: "boom", Ct); /* lost */
+
+        var line = Assert.Single(h.Log.Entries);
+        Assert.Equal(Microsoft.Extensions.Logging.LogLevel.Warning, line.Level);
+        Assert.StartsWith("ALERT TRIGGERED [Critical] Server Unreachable on " + Name, line.Message, StringComparison.Ordinal);
     }
 
     /* ---------------- #2813 Retention Held ---------------- */
@@ -7487,7 +7564,7 @@ VALUES ($1, $2, $3, $4, $5, 0, $6, NULL, 0, 0, 0)", connection);
     [Fact]
     public void RefreshPolicies_PassTheScheduleIntervalAsTheEndOffsetToo_WhichThePredicateReports()
     {
-        foreach (var view in TimescaleSupport.HourlyRefreshPhaseOrder)
+        foreach (var view in TimescaleSupport.HourlyRefreshPhaseOrder.Where(v => !TimescaleSupport.HasOwnRefreshEndOffset(v)))
         {
             AssertEndOffsetEqualsScheduleInterval(TimescaleSupport.AddHourlyRefreshPolicySql(view));
         }
@@ -7515,6 +7592,85 @@ VALUES ($1, $2, $3, $4, $5, 0, $6, NULL, 0, 0, 0)", connection);
         /* Prefix, not substring: a hypertable named after the policy must not borrow its answer. */
         Assert.False(TimescaleSupport.ScheduleIntervalDoublesAsEndOffset(
             "policy_compression " + TimescaleSupport.RefreshPolicyProcName));
+    }
+
+    /// <summary>
+    /// #11477: the query_stats io hourly's end offset (and its sample-count child's) is its own, so its job's advice names that end offset and does not tell
+    /// the operator that the schedule interval is the end offset. Asserted as a difference against another hourly refresh in the same run, which keeps the
+    /// original advice, so the test fails both if the io hourly's text is still the interval-doubles text and if every refresh's text changed.
+    /// </summary>
+    [Fact]
+    public async Task JobOverCadence_TheIoHourlysRemedyNamesItsOwnEndOffset_AndAnotherRefreshKeepsTheIntervalAdvice()
+    {
+        var ioLabel = TimescaleSupport.RefreshPolicyProcName + " " + TimescaleSupport.QueryStatsIoHourlyView;
+        var childLabel = TimescaleSupport.RefreshPolicyProcName + " " + IoHourlySampleCounts.QueryStatsView;
+        var otherLabel = TimescaleSupport.RefreshPolicyProcName + " " + TimescaleSupport.ProcedureStatsIoHourlyView;
+
+        var ownEndOffset = TimescaleSupport.HourlyRefreshEndOffsetFor(TimescaleSupport.QueryStatsIoHourlyView);
+        Assert.NotEqual(TimescaleSupport.HourlyRefreshScheduleInterval, ownEndOffset);
+        Assert.Equal(ownEndOffset, TimescaleSupport.OwnRefreshEndOffsetOfLabel(ioLabel));
+        Assert.Equal(ownEndOffset, TimescaleSupport.OwnRefreshEndOffsetOfLabel(childLabel + " [1060]"));
+        Assert.Null(TimescaleSupport.OwnRefreshEndOffsetOfLabel(otherLabel));
+        Assert.Null(TimescaleSupport.OwnRefreshEndOffsetOfLabel(TimescaleSupport.RefreshPolicyProcName));
+        Assert.Null(TimescaleSupport.OwnRefreshEndOffsetOfLabel("policy_compression " + TimescaleSupport.QueryStatsIoHourlyView));
+
+        /* The interval doubles as the end offset for every refresh policy but the two with their own. */
+        Assert.False(TimescaleSupport.ScheduleIntervalDoublesAsEndOffset(ioLabel));
+        Assert.False(TimescaleSupport.ScheduleIntervalDoublesAsEndOffset(childLabel + " [1060]"));
+        Assert.True(TimescaleSupport.ScheduleIntervalDoublesAsEndOffset(otherLabel));
+
+        var h = new Harness();
+        var e = h.Build();
+        await e.ApplyStoreJobCadenceAsync(new[] { CadenceJob(id: 1061, name: ioLabel) }, Ct);
+        var io = Assert.Single(h.Deliverer.Outcomes);
+
+        var h2 = new Harness();
+        var e2 = h2.Build();
+        await e2.ApplyStoreJobCadenceAsync(new[] { CadenceJob(id: 1062, name: otherLabel) }, Ct);
+        var other = Assert.Single(h2.Deliverer.Outcomes);
+
+        Assert.Contains(ownEndOffset, io.DetailText, StringComparison.Ordinal);
+        Assert.DoesNotContain(ownEndOffset, other.DetailText, StringComparison.Ordinal);
+        Assert.DoesNotContain("extend the job's schedule_interval", io.DetailText, StringComparison.Ordinal);
+        Assert.DoesNotContain("extend the job's schedule_interval", other.DetailText, StringComparison.Ordinal);
+        Assert.Contains("Do NOT widen this job's schedule_interval", io.DetailText, StringComparison.Ordinal);
+        Assert.Contains("Do NOT widen this job's schedule_interval", other.DetailText, StringComparison.Ordinal);
+        Assert.NotEqual(io.DetailText, other.DetailText);
+    }
+
+    /// <summary>
+    /// #11477: the end offset a window reads is the view's own: the io hourly's is shorter than the cadence and every other hourly's is the cadence. The
+    /// text a policy statement carries and the span a window is computed from are twins, so the two answers agree for every view on the grid.
+    /// </summary>
+    [Fact]
+    public void TheEndOffsetOfAHourlyRefreshIsTheViewsOwn_InTextAndInSpan()
+    {
+        foreach (var view in TimescaleSupport.HourlyRefreshPhaseOrder.Append(IoHourlySampleCounts.QueryStatsView).Append(IoHourlySampleCounts.ProcedureStatsView))
+        {
+            var span = TimescaleSupport.HourlyRefreshEndSpanFor(view);
+            var text = TimescaleSupport.HourlyRefreshEndOffsetFor(view);
+
+            if (TimescaleSupport.HasOwnRefreshEndOffset(view))
+            {
+                Assert.True(span < TimescaleSupport.HourlyRefreshScheduleSpan, view);
+                Assert.NotEqual(TimescaleSupport.HourlyRefreshScheduleInterval, text);
+                var parts = text.Split(' ');
+                Assert.Equal(2, parts.Length);
+                Assert.Equal(span, TimeSpan.FromMinutes(int.Parse(parts[0], CultureInfo.InvariantCulture)));
+                Assert.StartsWith("minute", parts[1], StringComparison.Ordinal);
+            }
+            else
+            {
+                Assert.Equal(TimescaleSupport.HourlyRefreshScheduleSpan, span);
+                Assert.Equal(TimescaleSupport.HourlyRefreshScheduleInterval, text);
+            }
+        }
+
+        Assert.True(TimescaleSupport.HasOwnRefreshEndOffset(TimescaleSupport.QueryStatsIoHourlyView));
+        Assert.True(TimescaleSupport.HasOwnRefreshEndOffset(IoHourlySampleCounts.QueryStatsView));
+        Assert.False(TimescaleSupport.HasOwnRefreshEndOffset(TimescaleSupport.ProcedureStatsIoHourlyView));
+        Assert.False(TimescaleSupport.HasOwnRefreshEndOffset(IoHourlySampleCounts.ProcedureStatsView));
+        Assert.False(TimescaleSupport.HasOwnRefreshEndOffset(null));
     }
 
     private static void AssertEndOffsetEqualsScheduleInterval(string policySql)

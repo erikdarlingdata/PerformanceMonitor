@@ -42,9 +42,14 @@ internal sealed record InvestigationPanelRequest(InvestigationRequestRow Row)
 }
 
 /// <summary>One report under a request, as the data-detail masker left it. The fields are text for a read-only box: a
-/// masked field is its JSON.</summary>
+/// masked field is its JSON. <see cref="Corrections"/> (#10245) is the agent's dated corrections, each with its local time, oldest first;
+/// empty when there are none.</summary>
 internal sealed record InvestigationPanelReport(
-    string AgentId, string Submitted, string Verdict, bool RootCauseFound, string Summary, string RootCause, string Evidence);
+    string AgentId, string Submitted, string Verdict, bool RootCauseFound, string Summary, string RootCause, string Evidence, string Corrections = "")
+{
+    /// <summary>Whether the report carries a correction, which the view shows beside the report.</summary>
+    public bool HasCorrections => Corrections.Length > 0;
+}
 
 /// <summary>One journal row under a request (claims, releases, lapses, limits, refusals), newest first.</summary>
 internal sealed record InvestigationPanelJournalRow(string Time, string Event, string Actor, string Reason, string Detail, DateTime TimeUtc);
@@ -115,7 +120,7 @@ internal sealed class InvestigationPanelReader
             var node = reportNodes[i]!.AsObject();
             reports.Add(new InvestigationPanelReport(
                 r.AgentId, LocalText(r.SubmittedAtUtc), Text(node["verdict"]), r.RootCauseFound,
-                Withheld(node, Text(node["summary"])), Text(node["root_cause"]), EvidenceText(node)));
+                Withheld(node, Text(node["summary"])), Text(node["root_cause"]), EvidenceText(node), CorrectionsText(r, node)));
         }
 
         var journal = new List<InvestigationPanelJournalRow>();
@@ -131,6 +136,19 @@ internal sealed class InvestigationPanelReader
         var brief = answer["brief"];
         return new InvestigationPanelDetail(
             read.Requests[0], LocalText(claimed), reports, journal, brief is null ? null : Text(brief), read.JournalTruncated);
+    }
+
+    /// <summary>#10245: a report's corrections as the panel shows them, one block each: the time from the read, then the text the answer masked
+    /// (the answer lists them oldest first, as the read does). Empty when the report has none.</summary>
+    internal static string CorrectionsText(InvestigationReportRow report, JsonObject node)
+    {
+        if (report.Corrections is not { Count: > 0 } corrections || node["corrections"] is not JsonArray masked)
+            return "";
+        var blocks = new List<string>();
+        var ordered = corrections.OrderBy(c => c.CorrectedAtUtc).ToList();
+        for (var i = 0; i < ordered.Count && i < masked.Count; i++)
+            blocks.Add(LocalText(ordered[i].CorrectedAtUtc) + "\n" + Withheld(masked[i]!.AsObject(), Text(masked[i]!["text"])));
+        return string.Join("\n\n", blocks);
     }
 
     /// <summary>#6011: a report's evidence as the panel shows it. The answer serves it as <c>evidence_verified</c>,

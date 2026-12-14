@@ -146,12 +146,17 @@ SELECT i, TIMESTAMP '2026-09-01 00:00:00' + INTERVAL (i) MINUTE, 1, 'S1', 'W' ||
     /* Signalled, not slept: the hold stays open until the initializer counts its own queued writer as parked, so the writer is
        known to be parked on the lock before the export releases it. The count is this initializer's, not the process's: the lock
        is the whole process's, and another class's writer parked on it must not stand in for this one (#8490). A fixed delay let a
-       slow runner start the writer after the hold ended, and it then queued behind the next one. */
+       slow runner start the writer after the hold ended, and it then queued behind the next one.
+       #10541: the parked count rises before the writer calls TryEnterWriteLock, so it alone does not say the writer holds a
+       place in the lock's queue. A runner with three test processes on four cores descheduled the writer in that gap, the
+       export released and took the next table's hold first, and the writer saw that table's release instead. The lock's own
+       waiting-writer count rises only once the writer waits on the lock, which is also when the lock stops admitting new
+       readers, so the next table's hold cannot start before it. */
     private static void WaitUntilWriterQueued(DuckDbInitializer initializer)
     {
         /* Up to 30 s, a hang guard only. */
         TestWait.WaitUntil(
-            () => initializer.ParkedWriterCountForTests > 0,
+            () => initializer.ParkedWriterCountForTests > 0 && DuckDbInitializer.WaitingWriteCountForTests > 0,
             TimeSpan.FromSeconds(30),
             TimeSpan.FromMilliseconds(5),
             "the writer reached the lock wait");

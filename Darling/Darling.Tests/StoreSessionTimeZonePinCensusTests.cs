@@ -66,6 +66,11 @@ public sealed class StoreSessionTimeZonePinCensusTests
            PostgreSQL collector's connection) and CreatePinnedConnection (DarlingWorker's statement-text fetch and
            hypothetical-index experiment, both on runtime.ConnectionString): always a MONITORED target. */
         "PostgresTargetProvider.cs:BuildDataSource",
+
+        /* #10242: the connection PostgresRemediationExecutor signs in with on a MONITORED target to end a backend. The entry point of
+           PostgresConnectionOpen that takes a connection string makes it, so the second open of a sign-in that lost its reply is built
+           from the string the executor built. Never the store. */
+        "PostgresConnectionOpen.cs:OpenAsync",
     };
 
     [Fact]
@@ -126,9 +131,17 @@ public sealed class StoreSessionTimeZonePinCensusTests
 
     private readonly record struct CensusScan(int FilesScanned, IReadOnlyList<CallSite> Sites);
 
+    /// <summary>The four raw ways an Npgsql connection is constructed, and the three calls of <c>PostgresTlsChainPolicy</c>
+    /// (#10270), the one place the raw constructions live. A factory call is held to the same pin and the same two target keys
+    /// as a raw construction.</summary>
     private static readonly Regex CallSiteRegex = new(
-        @"NpgsqlDataSource\.Create\(|new\s+NpgsqlDataSourceBuilder\(|new\s+NpgsqlConnection\(|new\s+Npgsql\.NpgsqlConnection\(",
+        @"NpgsqlDataSource\.Create\(|new\s+NpgsqlDataSourceBuilder\(|new\s+NpgsqlConnection\(|new\s+Npgsql\.NpgsqlConnection\("
+        + @"|PostgresTlsChainPolicy\.Create(?:Connection|DataSource|DataSourceBuilder)\(",
         RegexOptions.Compiled);
+
+    /// <summary>The file that holds the raw constructions: its factory methods pass the caller's already pinned string through,
+    /// so the pin rule is judged at each caller, not here.</summary>
+    private const string SharedPolicyFile = "PostgresTlsChainPolicy.cs";
 
     private static CensusScan Scan([CallerFilePath] string thisFile = "")
     {
@@ -229,7 +242,8 @@ public sealed class StoreSessionTimeZonePinCensusTests
             foreach (var path in Directory.EnumerateFiles(root, "*.cs", SearchOption.AllDirectories))
             {
                 if (path.Contains($"{Path.DirectorySeparatorChar}obj{Path.DirectorySeparatorChar}", StringComparison.Ordinal)
-                    || path.Contains($"{Path.DirectorySeparatorChar}bin{Path.DirectorySeparatorChar}", StringComparison.Ordinal))
+                    || path.Contains($"{Path.DirectorySeparatorChar}bin{Path.DirectorySeparatorChar}", StringComparison.Ordinal)
+                    || Path.GetFileName(path) == SharedPolicyFile)
                 {
                     continue;
                 }

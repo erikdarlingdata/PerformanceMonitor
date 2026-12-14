@@ -85,18 +85,26 @@ internal static class ComposeHybridColumns
         ["delta_elapsed_time"] = "elapsed_time",
         ["delta_execution_count"] = "execution_count",
     };
+
+    /// <summary>The sources whose hourly-raw-edges FROM item carries the raw restart-rows arm. <c>procedure_stats</c> does not (#9357):
+    /// see <c>ComposeCompiler.HourlyRawEdgesRelation</c> for why a restart row can add no value there.</summary>
+    private static readonly HashSet<string> s_restartRowArmSources = new HashSet<string>(StringComparer.Ordinal) { "query_stats" };
+
+    public static bool ReadsRestartRows(string source) => s_restartRowArmSources.Contains(source);
 }
 
-/// <summary>A window the hourly-raw-edges route could serve: the source, its interval-honest hourly successor,
-/// and the whole-hour middle <c>[HourStartUtc, HourEndUtc)</c> the successor would answer.</summary>
+/// <summary>A window the hourly-raw-edges route could serve: the source, the rollup its whole-hour middle reads (its interval-honest
+/// hourly successor, or that view's io hourly sibling when the io hourly reaches as far back and is as current, #10226),
+/// and the whole-hour middle <c>[HourStartUtc, HourEndUtc)</c> that relation would answer.</summary>
 public sealed record ComposeHourlyEdgesCandidate(string SourceTable, string SuccessorView, DateTime HourStartUtc, DateTime HourEndUtc);
 
-/// <summary>A count guard's proof for one candidate: the successor's per-(server, hour) row counts matched raw's
+/// <summary>A count guard's proof for one candidate: the rollup's per-(server, hour) row counts matched raw's
 /// over <c>[HourStartUtc, HourEndUtc)</c>. The route is taken only when the verdict matches the candidate.
 /// <c>Servers</c> is the server scope the guard proved: a proof for one scope says nothing about another, so the
 /// compiler also requires it to equal the run's scope (see <see cref="ComposeSourceRouter.NormalizeServerScope"/>).
-/// Null means the whole fleet.</summary>
-public sealed record ComposeHourlyEdgesVerdict(string SourceTable, DateTime HourStartUtc, DateTime HourEndUtc, IReadOnlyList<string>? Servers);
+/// Null means the whole fleet. <c>RollupView</c> is the relation the guard proved (#10226), and the compiler requires it to be the
+/// candidate's: a count proven over the interval hourly never licenses a read of the io hourly. Null means the source's interval hourly.</summary>
+public sealed record ComposeHourlyEdgesVerdict(string SourceTable, DateTime HourStartUtc, DateTime HourEndUtc, IReadOnlyList<string>? Servers, string? RollupView = null);
 
 /// <summary>One raw table's continuous-aggregate coverage: its hourly (and optional daily) rollup view names and
 /// the dimensions those rollups are grouped by — the set a panel's group-by/filter dimensions must be a subset of
@@ -201,12 +209,17 @@ public static class ComposeSourceRouter
     /// viewer's built-in tabs route off the same value.</summary>
     public static readonly TimeSpan RawRouteMaxAge = RetentionTierRouter.RawMaxAge;
 
-    /// <summary>The sources the hourly-raw-edges route is enabled for. Only <c>query_stats</c> has been measured
-    /// against its raw read, so <c>procedure_stats</c> (mapped in <see cref="ComposeHybridColumns"/>) stays out.</summary>
+    /// <summary>The sources the hourly-raw-edges route is enabled for: <c>query_stats</c> (#4605) and <c>procedure_stats</c> (#9357).
+    /// Each has an hour ledger that <see cref="IntervalRollupCountGuard"/> reads, and a mapping in <see cref="ComposeHybridColumns"/>.</summary>
     internal static readonly IReadOnlySet<string> HourlyRawEdgesEnabledSources =
-        new HashSet<string>(StringComparer.Ordinal) { "query_stats" };
+        new HashSet<string>(StringComparer.Ordinal) { "query_stats", "procedure_stats" };
 
-    private static readonly TimeSpan HourlyRawEdgesMinWindow = TimeSpan.FromHours(12);
+    /// <summary>The shortest window the hourly-raw-edges route serves. An Auto bucket on a fleet read of this length or more
+    /// resolves to hour (#9883, <see cref="MeasureCatalog.ResolveBucket(ComposeTimeBucket, double, bool)"/>).</summary>
+    internal static readonly TimeSpan HourlyRawEdgesMinWindow = TimeSpan.FromHours(12);
+
+    /// <summary>How far past <c>nowUtc</c> a window's end may sit and still be served: the clock a caller reads can run a little ahead of the one the router is given.
+    /// A window that ended in the past passes this gate, and one that ends later than now plus this is refused (<c>hourly_edges_window_end</c>).</summary>
     private static readonly TimeSpan HourlyRawEdgesEndSlack = TimeSpan.FromMinutes(1);
 
     /// <summary>The hourly CAGG is chosen up to this age — a day inside the 90-day (#1937) hourly retention; older windows
@@ -394,6 +407,7 @@ public static class ComposeSourceRouter
             coverage: coverage.For(hourlyView, dailyView));
 
         var tierCoverage = coverage.For(hourlyView, dailyView);
+        var servedHourly = coverage.IoServedHourlyFor(hourlyView, windowStartUtc);
 
         /* #3653 (Q12): the tier is decided over the LEGACY hourly's floor above — it is the deeper of the pair on
            any upgraded store — and only then is the hourly RELATION chosen: the interval-honest successor
@@ -415,32 +429,38 @@ public static class ComposeSourceRouter
                compiler appended " AS f" itself. The route also carries the stitch boundary as a value
                (RollupCoverage.StitchFloor, the F the clause splits at, null when the clause names one relation),
                so the data-start probe reads the successor from that boundary up, as the panel does. */
+            /* #10226: where the interval hourly alone would serve the window, the io hourly is the relation named. Its FROM item is its own where
+               it reaches as far back into the window, and otherwise reads the frozen interval hourly below the io floor and the io hourly from it,
+               with that floor as the stitch boundary. It holds the interval hourly's buckets and columns, so the compiled SQL and
+               ComposeCaggValueMapper are unchanged, and the tier and its floor are still the legacy pair's. */
             RetentionTier.Hourly => (new ComposeRoute(
                 ComposeSourceTier.Hourly,
-                coverage.HourlyRelationNameFor(hourlyView, windowStartUtc),
-                coverage.StitchedRelationSql(hourlyView, ComposeRoute.FactAlias, windowStartUtc, RollupCoverage.StitchTier.Hourly),
-                coverage.StitchFloor(hourlyView, RollupCoverage.StitchTier.Hourly, windowStartUtc)),
+                string.Equals(servedHourly, hourlyView, StringComparison.Ordinal) ? coverage.HourlyRelationNameFor(hourlyView, windowStartUtc) : servedHourly,
+                coverage.StitchedRelationSql(servedHourly, ComposeRoute.FactAlias, windowStartUtc, RollupCoverage.StitchTier.Hourly),
+                coverage.StitchFloor(servedHourly, RollupCoverage.StitchTier.Hourly, windowStartUtc)),
                 tierCoverage.HourlyFloorUtc),
             /* #3653 A6: same shape as the hourly arm above, but StitchTier.Daily — the successor daily's own
                floor and its successor hourly's ceiling-of-day decide F_d (RollupCoverage.StitchedRelationSql).
-               With no successor daily this is byte-identical to "collect.<dailyView> AS f", same as today. */
+               With no successor daily this is byte-identical to "collect.<dailyView> AS f", same as today.
+               #10226: where the interval daily alone would serve the window, the io daily is the relation named, its FROM item and stitch boundary
+               built as the hourly arm builds the io hourly's. It holds the interval daily's days and columns. */
             _ => (new ComposeRoute(
                 ComposeSourceTier.Daily,
-                dailyView!,
-                coverage.StitchedRelationSql(dailyView!, ComposeRoute.FactAlias, windowStartUtc, RollupCoverage.StitchTier.Daily),
-                coverage.StitchFloor(dailyView!, RollupCoverage.StitchTier.Daily, windowStartUtc)),
+                coverage.IoServedDailyFor(dailyView!, windowStartUtc),
+                coverage.StitchedRelationSql(coverage.IoServedDailyFor(dailyView!, windowStartUtc), ComposeRoute.FactAlias, windowStartUtc, RollupCoverage.StitchTier.Daily),
+                coverage.StitchFloor(coverage.IoServedDailyFor(dailyView!, windowStartUtc), RollupCoverage.StitchTier.Daily, windowStartUtc)),
                 tierCoverage.DailyFloorUtc),
         };
     }
 
     /// <summary>
-    /// The hourly-raw-edges candidate for a panel whose window ends now, or null. Null unless every gate holds:
+    /// The hourly-raw-edges candidate for a panel, or null. The window may end now or in the past. Null unless every gate holds:
     /// <see cref="Resolve"/> chose raw; the source is enabled; every measure is a cumulative delta column the
     /// successor holds; the aggregate is Sum, Max or Min (an overlay must match source and aggregate); the mode is
     /// Ranked or Scalar, or a time series bucketed by hour or day; every grouped or filtered dimension is a
     /// successor column or a module-join dimension whose fallback column the successor holds; the successor
     /// exists, reaches back to the first whole hour, and has a measured ceiling; the whole-hour middle is at
-    /// least an hour; the window ends within a minute of now; and it spans at least 12 hours.
+    /// least an hour; the window does not end after now plus a minute; and it spans at least 12 hours.
     ///
     /// <para>The <c>statement</c> dimension qualifies: its group expression is
     /// <c>COALESCE(m.object_name, f.query_hash)</c> (the module join plus the <c>query_hash</c> fallback), and
@@ -448,10 +468,31 @@ public static class ComposeSourceRouter
     /// </summary>
     public static ComposeHourlyEdgesCandidate? HourlyRawEdgesCandidate(
         PanelPlan plan, DateTime nowUtc, DateTime windowStartUtc, DateTime windowEndUtc,
-        RollupAvailability rollups, RollupCoverage coverage)
+        RollupAvailability rollups, RollupCoverage coverage) =>
+        HourlyRawEdgesCandidate(plan, nowUtc, windowStartUtc, windowEndUtc, rollups, coverage, out _);
+
+    /// <summary><see cref="HourlyRawEdgesCandidate(PanelPlan, DateTime, DateTime, DateTime, RollupAvailability, RollupCoverage)"/>,
+    /// and when it answers null for a panel on an enabled source that the router sent to raw, <paramref name="refusal"/> names
+    /// the first gate that failed (a <c>hourly_edges_*</c> word of at most 40 characters, noted with the read so a slow
+    /// fleet cell shows why it read raw, #9883). It is null when a candidate is returned, when the source is not enabled and
+    /// when the router did not choose raw (a rollup tier answers, so no hourly-edges decision applies).</summary>
+    public static ComposeHourlyEdgesCandidate? HourlyRawEdgesCandidate(
+        PanelPlan plan, DateTime nowUtc, DateTime windowStartUtc, DateTime windowEndUtc,
+        RollupAvailability rollups, RollupCoverage coverage, out string? refusal) =>
+        HourlyRawEdgesCandidate(plan, nowUtc, windowStartUtc, windowEndUtc, rollups, coverage, fleetScope: false, out refusal);
+
+    /// <summary><see cref="HourlyRawEdgesCandidate(PanelPlan, DateTime, DateTime, DateTime, RollupAvailability, RollupCoverage, out string?)"/>
+    /// for a caller that knows the run's server scope (#9883). <paramref name="fleetScope"/> is <see cref="IsFleetScope"/> of the
+    /// run's servers, and it decides only what an Auto bucket resolves to (<see cref="ResolvePanelBucket"/>): hour for a fleet
+    /// read of 12 hours or more, which this route serves. The runner and the compiler both pass the run's scope, so they
+    /// resolve the same bucket and reach the same candidate. The overloads without it resolve Auto from the window alone.</summary>
+    public static ComposeHourlyEdgesCandidate? HourlyRawEdgesCandidate(
+        PanelPlan plan, DateTime nowUtc, DateTime windowStartUtc, DateTime windowEndUtc,
+        RollupAvailability rollups, RollupCoverage coverage, bool fleetScope, out string? refusal)
     {
         ArgumentNullException.ThrowIfNull(plan);
         ArgumentNullException.ThrowIfNull(coverage);
+        refusal = null;
 
         if (Resolve(plan, nowUtc, windowStartUtc, rollups, coverage).Tier != ComposeSourceTier.Raw)
         {
@@ -464,22 +505,33 @@ public static class ComposeSourceRouter
             return null;
         }
 
-        if (!IsHourlyEdgesMeasure(plan.Measure) || plan.Aggregate is not (ComposeAggregate.Sum or ComposeAggregate.Max or ComposeAggregate.Min))
+        if (!IsHourlyEdgesMeasure(plan.Measure))
         {
+            refusal = "hourly_edges_measure";
+            return null;
+        }
+
+        if (plan.Aggregate is not (ComposeAggregate.Sum or ComposeAggregate.Max or ComposeAggregate.Min))
+        {
+            refusal = "hourly_edges_aggregate";
             return null;
         }
 
         if (plan.Overlay is ComposeOverlay overlay
             && (overlay.Measure.SourceTable != source || overlay.Aggregate != plan.Aggregate || !IsHourlyEdgesMeasure(overlay.Measure)))
         {
+            refusal = "hourly_edges_overlay";
             return null;
         }
 
         if (plan.Mode is not (PanelMode.Ranked or PanelMode.Scalar))
         {
-            var bucket = MeasureCatalog.ResolveBucket(plan.TimeBucket, (windowEndUtc - windowStartUtc).TotalSeconds);
+            var bucket = ResolvePanelBucket(plan, (windowEndUtc - windowStartUtc).TotalSeconds, fleetScope);
             if (bucket is not (ComposeTimeBucket.Hour or ComposeTimeBucket.Day))
             {
+                /* A minute series needs minute rows the hourly rollup cannot give. An explicit minute bucket lands here, and so
+                   does an Auto bucket up to 2 days on a run scoped to named servers (#9883). */
+                refusal = "hourly_edges_bucket";
                 return null;
             }
         }
@@ -491,6 +543,7 @@ public static class ComposeSourceRouter
                 : Array.IndexOf(groupColumns, dimension.Column) >= 0;
             if (!readsMapped)
             {
+                refusal = "hourly_edges_dimension";
                 return null;
             }
         }
@@ -498,43 +551,146 @@ public static class ComposeSourceRouter
         var cagg = ComposeCaggCatalog.For(source);
         if (cagg is null)
         {
+            refusal = "hourly_edges_no_rollup";
             return null;
         }
 
         var successor = TimescaleSupport.SuccessorOf(cagg.HourlyView);
         if (successor is null || !rollups.Has(successor))
         {
+            refusal = "hourly_edges_no_rollup";
             return null;
         }
 
+        /* The whole-hour middle reads the interval hourly, or its io hourly sibling where that holds as much of the window and is as current
+           (RelationForMiddle, #10226). The count guard proves the relation named here: the runner compiles IntervalRollupCountGuard.SqlFor over
+           the candidate's relation and the verdict carries it, so a count proven for one relation never licenses a read of the other. */
         var hStart = CeilHour(windowStartUtc);
-        if (coverage.FloorOf(successor) is not DateTime floor || floor > hStart)
+        var relation = RelationForMiddle(successor, hStart, coverage);
+        if (coverage.FloorOf(relation) is not DateTime floor || floor > hStart)
         {
+            refusal = "hourly_edges_rollup_floor";
             return null;
         }
 
-        if (coverage.CeilingOf(successor) is not DateTime ceiling)
+        if (coverage.CeilingOf(relation) is not DateTime ceiling)
         {
+            refusal = "hourly_edges_rollup_ceiling";
+            return null;
+        }
+
+        /* #10226: a middle on the frozen interval hourly ends at the freeze, so the raw edge would read every hour from the freeze to the window's
+           end, hours raw may no longer hold. When the io hourly's ceiling is in a later hour, the hourly route reads the frozen hourly stitched to
+           the io hourly (RollupCoverage.StitchedRelationSql), so this route is refused for it. */
+        if (coverage.FrozenBehindIo(relation))
+        {
+            refusal = "hourly_edges_frozen_middle";
             return null;
         }
 
         var hEnd = Min(FloorHour(windowEndUtc), FloorHour(ceiling));
         if (hEnd - hStart < TimeSpan.FromHours(1))
         {
+            refusal = "hourly_edges_middle_short";
             return null;
         }
 
-        if (nowUtc - windowEndUtc > HourlyRawEdgesEndSlack)
+        /* The route never reads the clock: the count guard proves [hStart, hEnd), and the middle and the raw edges are bound to the window and
+           the rollup's ceiling, so a window that ended in the past reads its hours the same way a window ending now does. Only an end after
+           now (past the slack) is refused: the future holds no rows. */
+        if (windowEndUtc - nowUtc > HourlyRawEdgesEndSlack)
         {
+            refusal = "hourly_edges_window_end";
             return null;
         }
 
         if (windowEndUtc - windowStartUtc < HourlyRawEdgesMinWindow)
         {
+            refusal = "hourly_edges_window_short";
             return null;
         }
 
-        return new ComposeHourlyEdgesCandidate(source, successor, hStart, hEnd);
+        return new ComposeHourlyEdgesCandidate(source, relation, hStart, hEnd);
+    }
+
+    /// <summary>
+    /// The relation the hourly-raw-edges route reads its whole-hour middle from (#10226): <paramref name="intervalHourly"/>, or its io hourly
+    /// sibling when <see cref="RollupCoverage.IoHourlyFor"/> prefers it for a middle starting at <paramref name="middleStartUtc"/> (it exists, it has
+    /// materialized, it reaches as far back as the interval hourly does and its measured ceiling is not in an earlier hour than the interval
+    /// hourly's, so the raw edges are never longer than the interval hourly would leave) and its sample-count child covers the middle
+    /// (<see cref="RollupCoverage.IoChildCovers"/>). The count guard reads the child for the hours it holds and scans the io hourly's own rows for the rest, so a
+    /// child that starts after the middle (a store just past the V331 rung, whose child holds the last day) would put that scan under the guard's statement cap,
+    /// and the interval hourly, whose child is warm, keeps the middle. The interval hourly is frozen, so its ceiling is the freeze: the middle ends there and
+    /// the raw edge reads the hours from the freeze to the window's end. An io hourly whose ceiling is not measured is never named.
+    /// The io hourly holds the interval hourly's buckets and measure columns, so the route's SQL differs by the relation name only.
+    /// </summary>
+    private static string RelationForMiddle(string intervalHourly, DateTime middleStartUtc, RollupCoverage coverage)
+    {
+        var served = coverage.IoHourlyFor(intervalHourly, middleStartUtc);
+        if (string.Equals(served, intervalHourly, StringComparison.Ordinal)
+            || coverage.CeilingOf(served) is null
+            || !coverage.IoChildCovers(served, middleStartUtc))
+        {
+            return intervalHourly;
+        }
+
+        return served;
+    }
+
+    /// <summary>Whether <paramref name="servers"/> is the whole fleet (#9883): no server scope, which is how a run with no
+    /// server, an empty list or "All" arrives. A list of names is a server scope, whatever it names.</summary>
+    public static bool IsFleetScope(IReadOnlyList<string>? servers) => NormalizeServerScope(servers) is null;
+
+    /// <summary>Whether an Auto bucket on this panel takes the fleet rule (#9883): the run is fleet scope
+    /// (<see cref="IsFleetScope"/>) and the panel reads a source the hourly rollup can serve
+    /// (<see cref="HourlyRawEdgesEnabledSources"/>). Scope and source only: no rollup, coverage or guard state.</summary>
+    public static bool IsFleetHourlySource(PanelPlan plan, bool fleetScope)
+    {
+        ArgumentNullException.ThrowIfNull(plan);
+        return fleetScope && HourlyRawEdgesEnabledSources.Contains(plan.Measure.SourceTable);
+    }
+
+    /// <summary>The concrete bucket a panel's series is drawn at (#9883): <see cref="MeasureCatalog.ResolveBucket(ComposeTimeBucket, double, bool)"/>
+    /// over the panel's bucket, the window and <see cref="IsFleetHourlySource"/>. The compiler, the hourly-raw-edges candidate and
+    /// the runner's notes all resolve through here, so they agree on the grain.</summary>
+    public static ComposeTimeBucket ResolvePanelBucket(PanelPlan plan, double windowSeconds, bool fleetScope)
+    {
+        ArgumentNullException.ThrowIfNull(plan);
+        return MeasureCatalog.ResolveBucket(plan.TimeBucket, windowSeconds, IsFleetHourlySource(plan, fleetScope));
+    }
+
+    /// <summary>The note a run carries when its Auto bucket resolved to hour by the fleet rule (#9883).</summary>
+    public const string FleetAutoHourNote =
+        "Auto chose hour buckets for a fleet read of 12 hours or more. Set the bucket to minute for minute detail.";
+
+    /// <summary><see cref="FleetAutoHourNote"/> when the fleet rule is what gave this time series its hour bucket (#9883), else
+    /// null: the panel is a time series on Auto, and the scope changes what Auto resolves to (hour with it, minute from the
+    /// window alone). An explicit bucket, a window over 2 days (hour or day from the window alone), a window under 12 hours, a
+    /// run scoped to named servers and a source the hourly rollup cannot serve all answer null, because the rule chose nothing.</summary>
+    public static string? FleetAutoHourNoteFor(PanelPlan plan, double windowSeconds, bool fleetScope)
+    {
+        ArgumentNullException.ThrowIfNull(plan);
+        return plan.Mode is PanelMode.TimeSeries or PanelMode.RankedTimeSeries
+            && plan.TimeBucket == ComposeTimeBucket.Auto
+            && ResolvePanelBucket(plan, windowSeconds, fleetScope) != MeasureCatalog.ResolveBucket(plan.TimeBucket, windowSeconds)
+            ? FleetAutoHourNote
+            : null;
+    }
+
+    /// <summary>Whether a minute time series that reads raw would be served by the hourly-raw-edges route at an hour bucket
+    /// (#9883): the panel is a time series whose bucket resolves to minute, and the same panel with an hour bucket is a
+    /// candidate (every gate of <see cref="HourlyRawEdgesCandidate(PanelPlan, DateTime, DateTime, DateTime, RollupAvailability, RollupCoverage, bool, out string?)"/>
+    /// holds). The raw-read refusal adds its hour-bucket advice only then, so it never sends a reader to a bucket that
+    /// would read raw as well.</summary>
+    public static bool HourBucketWouldReadRollup(
+        PanelPlan plan, DateTime nowUtc, DateTime windowStartUtc, DateTime windowEndUtc,
+        RollupAvailability rollups, RollupCoverage coverage, bool fleetScope)
+    {
+        ArgumentNullException.ThrowIfNull(plan);
+        return plan.Mode is PanelMode.TimeSeries or PanelMode.RankedTimeSeries
+            && ResolvePanelBucket(plan, (windowEndUtc - windowStartUtc).TotalSeconds, fleetScope) == ComposeTimeBucket.Minute
+            && HourlyRawEdgesCandidate(
+                plan with { TimeBucket = ComposeTimeBucket.Hour }, nowUtc, windowStartUtc, windowEndUtc, rollups, coverage, fleetScope, out _) is not null;
     }
 
     /// <summary>The one reading of a server scope for the hourly-raw-edges proof: null or empty is the whole fleet

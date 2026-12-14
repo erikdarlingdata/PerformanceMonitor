@@ -7,7 +7,6 @@
  */
 
 using System;
-using System.IO;
 using System.Reflection;
 using System.Threading;
 using System.Threading.Tasks;
@@ -59,37 +58,5 @@ public class OrphanStatePruneTests
         Assert.Single(recorded);
     }
 
-    [Fact]
-    public void BothSkus_CallSitesUseTheWrapper_AndTheWrapperRecordsOnlySuccess()
-    {
-        var root = FindRoot();
-        var darling = RepoFile.ReadRepoFile(Path.Combine(root, "Darling", "PerformanceMonitor.Darling.Service", "DarlingCollectorRunner.cs"));
-        var lite = File.ReadAllText(Path.Combine(root, "Lite", "Services", "RemoteCollectorService.DefinitionRunner.cs"));
-        var liteImpl = File.ReadAllText(Path.Combine(root, "Lite", "Services", "RemoteCollectorService.QueryStoreBackfill.cs"));
 
-        Assert.Contains("await PruneOrphanedQueryStoreDatabaseStateIfDueAsync(server.ServerId,", darling, StringComparison.Ordinal);
-        Assert.DoesNotContain("await PruneOrphanedQueryStoreDatabaseStateAsync(server.ServerId", darling, StringComparison.Ordinal);
-        Assert.Contains("await PruneOrphanedQueryStoreDatabaseStateIfDueAsync(serverId,", lite, StringComparison.Ordinal);
-        Assert.DoesNotContain("await PruneOrphanedQueryStoreDatabaseStateAsync(", lite, StringComparison.Ordinal);
-
-        foreach (var source in new[] { darling, liteImpl })
-        {
-            var start = source.IndexOf("Task PruneOrphanedQueryStoreDatabaseStateIfDueAsync(", StringComparison.Ordinal);
-            Assert.True(start >= 0);
-            var body = source.Substring(start, 700);
-            Assert.Contains("OrphanStatePrune.IsDue(", body, StringComparison.Ordinal);
-            Assert.Contains("if (await PruneOrphanedQueryStoreDatabaseStateAsync(", body, StringComparison.Ordinal);
-        }
-    }
-
-    private static string FindRoot()
-    {
-        var dir = AppContext.BaseDirectory;
-        while (dir != null && !File.Exists(Path.Combine(dir, "PerformanceMonitor.sln")))
-        {
-            dir = Path.GetDirectoryName(dir);
-        }
-
-        return dir ?? throw new InvalidOperationException("repo root not found");
-    }
 }

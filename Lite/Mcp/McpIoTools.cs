@@ -42,7 +42,9 @@ public sealed class McpIoTools
                 }
 
                 return McpHelpers.WithDatabase(
-                           await McpEngineCapability.NotCollectedStatusAsync(dataService, resolved.ServerId, resolved.DisplayName, "file_io_stats", awsRdsKind: AwsRdsKind.None),
+                           await McpEngineCapability.NotCollectedStatusAsync(dataService, serverManager, resolved.ServerId, resolved.DisplayName, "file_io_stats")
+                           /* #10204: the collector's newest run recorded a named precondition: say what to fix instead of "unavailable". */
+                           ?? await McpRuntimePrecondition.StatusAsync(dataService, resolved.ServerId, resolved.DisplayName, "file_io_stats"),
                            echo)
                     ?? McpHelpers.StatusForDatabase("unavailable", "No file I/O stats available.", echo);
             }
@@ -78,7 +80,7 @@ public sealed class McpIoTools
                 server = resolved.DisplayName,
                 database_name = echo,
                 /* #3541 A10: every file row shares this stamp (the read is every file at MAX(collection_time)). */
-                captured_at = rows[0].CollectionTime.ToString("o"),
+                captured_at = McpHelpers.FormatUtcInstant(rows[0].CollectionTime),
                 files = result
             }, McpHelpers.JsonOptions);
         }
@@ -129,10 +131,18 @@ public sealed class McpIoTools
                    server whose file_io_stats collector ran every cycle. */
                 /* #5244: every answer shape says which database it was limited to (null for every database), as Darling's twin does. */
                 var gated = McpHelpers.WithDatabase(
-                    await McpEngineCapability.NotCollectedStatusAsync(dataService, resolved.ServerId, resolved.DisplayName, "file_io_stats", awsRdsKind: AwsRdsKind.None), scope);
+                    await McpEngineCapability.NotCollectedStatusAsync(dataService, serverManager, resolved.ServerId, resolved.DisplayName, "file_io_stats"), scope);
                 if (gated != null)
                 {
                     return gated;
+                }
+
+                /* #10212: the collector's newest run recorded a named precondition: say what to fix, before any window notice or empty message. */
+                var precondition = McpHelpers.WithDatabase(
+                    await McpRuntimePrecondition.StatusAsync(dataService, resolved.ServerId, resolved.DisplayName, "file_io_stats"), scope);
+                if (precondition != null)
+                {
+                    return precondition;
                 }
 
                 var everCollected = await dataService.HasAnyFileIoStatAsync(resolved.ServerId);

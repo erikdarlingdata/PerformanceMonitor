@@ -205,7 +205,7 @@ public sealed class QueryTrendOnePointLiveTests
             /* Four whole hours: H0 and H1 below the boundary F (legacy only), H2 = F and H3 above it (successor only).
                Each hour gets several handles, one row each, so a stitched read that counted an hour from both relations
                would show up as a doubled sum. */
-            var h0 = DateTime.SpecifyKind(DateTime.UtcNow.Date.AddDays(-10), DateTimeKind.Unspecified);
+            var h0 = DateTime.SpecifyKind(LiveClock.Now().Date.AddDays(-10), DateTimeKind.Unspecified);
             DateTime Hour(int n) => h0.AddHours(n);
             var f = Hour(2);
 

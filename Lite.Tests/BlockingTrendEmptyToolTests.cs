@@ -193,6 +193,7 @@ public sealed class BlockingTrendEmptyToolTests : IClassFixture<SharedDuckDbFixt
     /// A run that FAILED is not a run that looked. Counting a PERMISSIONS row would manufacture an all-clear
     /// out of a collector that never saw the window — the failure this whole change exists to prevent, arrived
     /// at from the other direction.
+    /// Since #10204 the named skip itself is the answer (precondition), which is still not an all-clear.
     /// </summary>
     [Fact]
     public async Task AFailedRunDoesNotCountAsHavingLooked()
@@ -203,8 +204,8 @@ public sealed class BlockingTrendEmptyToolTests : IClassFixture<SharedDuckDbFixt
         var root = JsonDocument.Parse(
             await McpBlockingTools.GetBlockingTrend(service, _serverManager, ServerName, 4)).RootElement;
 
-        Assert.Equal("unavailable", root.GetProperty("status").GetString());
-        Assert.Contains("EVER", root.GetProperty("message").GetString()!, StringComparison.Ordinal);
+        Assert.Equal("precondition", root.GetProperty("status").GetString());
+        Assert.NotEqual("empty", root.GetProperty("status").GetString());
     }
 
     [Fact]

@@ -126,6 +126,12 @@
                 <ScrollViewer Grid.Row="1" x:Name="DetailItemsScroll" Visibility="Collapsed"
                               VerticalScrollBarVisibility="Auto">
                     <ItemsControl x:Name="DetailItems">
+                        <!-- #11229: a detail section reads as its heading, not the view type's name. -->
+                        <ItemsControl.ItemContainerStyle>
+                            <Style TargetType="ContentPresenter">
+                                <Setter Property="AutomationProperties.Name" Value="{Binding Heading, Mode=OneTime}"/>
+                            </Style>
+                        </ItemsControl.ItemContainerStyle>
                         <ItemsControl.ItemTemplate>
                             <DataTemplate>
                                 <StackPanel Margin="0,0,0,10">
@@ -155,6 +161,19 @@
                                     <!-- Label/value field rows. -->
                                     <ItemsControl ItemsSource="{Binding Fields}"
                                                   Visibility="{Binding HasFields, Converter={StaticResource BoolToVis}}">
+                                        <!-- #11229: a field row reads as its label and value. -->
+                                        <ItemsControl.ItemContainerStyle>
+                                            <Style TargetType="ContentPresenter">
+                                                <Setter Property="AutomationProperties.Name">
+                                                    <Setter.Value>
+                                                        <MultiBinding StringFormat="{}{0}: {1}" Mode="OneTime">
+                                                            <Binding Path="Label"/>
+                                                            <Binding Path="Value"/>
+                                                        </MultiBinding>
+                                                    </Setter.Value>
+                                                </Setter>
+                                            </Style>
+                                        </ItemsControl.ItemContainerStyle>
                                         <ItemsControl.ItemTemplate>
                                             <DataTemplate>
                                                 <Grid Margin="0,1">

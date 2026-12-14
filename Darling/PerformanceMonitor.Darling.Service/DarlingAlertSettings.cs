@@ -141,6 +141,8 @@ public sealed class DarlingAlertSettings : IAlertEngineSettings, IAlertSettings
     public bool ClientTimeoutsEnabled => _config.Alerts.ClientTimeoutsEnabled;
     public bool LongRunningQueryEnabled => _config.Alerts.LongRunningQueryEnabled;
     public bool TempDbSpaceEnabled => _config.Alerts.TempDbSpaceEnabled;
+    public bool TempDbLogSpaceEnabled => _config.Alerts.TempDbLogSpaceEnabled;
+    public bool TempDbGrowthFitEnabled => _config.Alerts.TempDbGrowthFitEnabled;
     public bool LowDiskEnabled => _config.Alerts.LowDiskEnabled;
     public bool LongRunningJobEnabled => _config.Alerts.LongRunningJobEnabled;
     public bool FailedJobEnabled => _config.Alerts.FailedJobEnabled;
@@ -150,6 +152,22 @@ public sealed class DarlingAlertSettings : IAlertEngineSettings, IAlertSettings
     /* #2157: ON with no store column yet — see AppAlertEngineSettings for the reasoning, including why a
        darling.json-only flag would not survive a store reload (ApplyToConfig swaps Alerts wholesale). */
     public bool ForcePlanFailureEnabled => true;
+
+    /* #8884: on by default, switched off in the store (V271 columns) or in darling.json, which seeds a fresh store. */
+    public bool InstanceRestartedEnabled => _config.Alerts.InstanceRestartedEnabled;
+    public bool MemoryDumpsEnabled => _config.Alerts.MemoryDumpsEnabled;
+
+    /* #8890: off by default, switched on in the store (V328 column) or in darling.json, which seeds a fresh store. */
+    public bool SevereErrorEnabled => _config.Alerts.SevereErrorEnabled;
+
+    /* #10153: off by default, switched on in the store (V342 columns) or in darling.json, which seeds a fresh store. The bars are read as the
+       engine uses them (Warning at least 1, Critical never below Warning) and the window clamped to its bounds. */
+    public bool WaitPileupEnabled => _config.Alerts.WaitPileupEnabled;
+    public int WaitPileupWarningRequests =>
+        WaitPileupEvaluator.ClampBars(_config.Alerts.WaitPileupWarningRequests, _config.Alerts.WaitPileupCriticalRequests).Warning;
+    public int WaitPileupCriticalRequests =>
+        WaitPileupEvaluator.ClampBars(_config.Alerts.WaitPileupWarningRequests, _config.Alerts.WaitPileupCriticalRequests).Critical;
+    public int WaitPileupWindowMinutes => WaitPileupEvaluator.ClampWindow(_config.Alerts.WaitPileupWindowMinutes);
 
     public int CpuThresholdPercent => _config.Alerts.CpuThresholdPercent;
 
@@ -195,6 +213,10 @@ public sealed class DarlingAlertSettings : IAlertEngineSettings, IAlertSettings
     /// <summary>#6875: the warning bar, 1 to 100 percent used. The critical bar below never falls under it.</summary>
     public int IdentityCapacityWarningPercent => Math.Clamp(_config.Alerts.IdentityCapacityWarningPercent, 1, 100);
     public int IdentityCapacityCriticalPercent => Math.Clamp(_config.Alerts.IdentityCapacityCriticalPercent, IdentityCapacityWarningPercent, 100);
+    /// <summary>#1119: the Report Failure alert's switch. Off by default; not on <see cref="IAlertEngineSettings"/> because Lite has no such alert.</summary>
+    public bool ReportFailureEnabled => _config.Alerts.ReportFailureEnabled;
+    /// <summary>#1119: the lookback, 1 to 1440 minutes.</summary>
+    public int ReportFailureLookbackMinutes => ReportFailureAlert.ClampLookback(_config.Alerts.ReportFailureLookbackMinutes);
     /// <summary>#7041: the Daily Health Report's switch. Off by default; not on <see cref="IAlertEngineSettings"/> because Lite has no such report.</summary>
     public bool DailyReportEnabled => _config.Alerts.DailyReportEnabled;
     /// <summary>#7041: the local time of day the report goes out, in <see cref="DailyReportTimeZone"/>. An unparseable stored value reads as the shipped 07:00.</summary>
@@ -216,6 +238,7 @@ public sealed class DarlingAlertSettings : IAlertEngineSettings, IAlertSettings
     public int CheckDbOverdueThresholdHours => DatabaseProtectionThresholdSettings.Clamp(_config.Alerts.CheckDbOverdueThresholdHours, DatabaseProtectionThresholdSettings.CheckDbHoursKey);
     public int LongRunningQueryThresholdMinutes => _config.Alerts.LongRunningQueryThresholdMinutes;
     public int TempDbSpaceThresholdPercent => _config.Alerts.TempDbSpaceThresholdPercent;
+    public int TempDbLogSpaceThresholdPercent => Math.Clamp(_config.Alerts.TempDbLogSpaceThresholdPercent, 1, 100);
     public int LowDiskThresholdPercent => Math.Clamp(_config.Alerts.LowDiskThresholdPercent, 0, 100);
     public int LowDiskThresholdGb => Math.Max(0, _config.Alerts.LowDiskThresholdGb);
 
@@ -232,6 +255,12 @@ public sealed class DarlingAlertSettings : IAlertEngineSettings, IAlertSettings
     /// a 4 TB store) stops paging CRITICAL. Zero removes the floor (the percent-only pre-#3528 condition);
     /// the 0-floor GB shape is <see cref="PvsFloorGb"/>'s, whose AND-qualifier composition this mirrors.</summary>
     public int SelfDiskFreeWarnGb => Math.Max(0, _config.Alerts.SelfDiskFreeWarnGb);
+
+    /// <summary>#9000: the Store Growth alert's switch and its two daily growth floors in GB, clamped on read like Store Disk Pressure's floor
+    /// (0 removes a floor).</summary>
+    public bool SelfStoreGrowthEnabled => _config.Alerts.SelfStoreGrowthEnabled;
+    public int SelfStoreGrowthFloorGb => Math.Max(0, _config.Alerts.SelfStoreGrowthFloorGb);
+    public int SelfStoreGrowthObjectFloorGb => Math.Max(0, _config.Alerts.SelfStoreGrowthObjectFloorGb);
     public int CollectionStaleMinutes => Math.Clamp(_config.Alerts.CollectionStaleMinutes, 5, 1440);
 
     /// <summary>#2136: the Store Job Over Cadence warning percent. Clamped [5, 100].
@@ -326,6 +355,8 @@ public sealed class DarlingAlertSettings : IAlertEngineSettings, IAlertSettings
     public int FileGrowthVolumePercent => Math.Clamp(_config.Alerts.FileGrowthVolumePercent, 0, 100);
     public int FileGrowthLookbackMinutes => Math.Clamp(_config.Alerts.FileGrowthLookbackMinutes, 5, 1440);
     public int LongRunningJobMultiplier => _config.Alerts.LongRunningJobMultiplier;
+    /* #10165: clamped like Lite, because the read multiplies this by 60 as an int4 and a value past 35,791,394 would fail it on every sweep. */
+    public int LongRunningJobMaxMinutes => Math.Clamp(_config.Alerts.LongRunningJobMaxMinutes, 0, 10080);
     public int FailedJobLookbackMinutes => Math.Clamp(_config.Alerts.FailedJobLookbackMinutes, 1, 1440);
     public int CooldownMinutes => Math.Clamp(_config.Alerts.CooldownMinutes, 1, 120);
 

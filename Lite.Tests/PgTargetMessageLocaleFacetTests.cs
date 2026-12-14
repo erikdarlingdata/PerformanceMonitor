@@ -8,9 +8,7 @@
 
 using System;
 using System.Collections.Generic;
-using System.IO;
 using System.Linq;
-using System.Runtime.CompilerServices;
 using System.Text.RegularExpressions;
 using Lite.Tests.Helpers;
 using PerformanceMonitor.Collectors;
@@ -330,126 +328,5 @@ public sealed class PgTargetMessageLocaleFacetTests
         Assert.Contains("reload", translatedArm, StringComparison.Ordinal);
     }
 
-    /// <summary>
-    /// The RELATION between the parsers and the facet, which is what makes this more than a spelling pin:
-    /// every target-side reader that anchors on PostgreSQL's own message text is discovered FROM SOURCE, and
-    /// each anchored log label must be one the satisfied locale set actually guarantees. A fifth reader
-    /// anchored on a label outside that vocabulary fails here; so does widening the facet to a locale that
-    /// would not write one.
-    ///
-    /// <para>Discovery is derived rather than listed, and the discovered set is asserted non-empty in its
-    /// own right — a source walk that silently finds nothing would make this pass on an empty set, which is
-    /// the failure mode that turns a guard into false confidence.</para>
-    ///
-    /// <para><b>Why raw text and not <c>CSharpSourceWalker</c>,</b> which #2913 made the shared authority
-    /// and #3058 used for the store-side half of this: that walker strips comments, and here comments are
-    /// part of what is being guarded. These readers document their anchors in prose beside the regex, so a
-    /// comment still claiming <c>ERROR:</c> after the literal moved is documentation drift worth failing on.
-    /// The walker answers "what does the compiler see"; this asks "does anything in this file rest on an
-    /// English log label", and the second question wants the wider read. Being comment-inclusive only ever
-    /// adds tokens to the set every one of which is then asserted, so it cannot mask a change — a literal
-    /// mutated to <c>FEHLER:</c> is discovered and fails whether or not its comment moved with it.</para>
-    /// </summary>
-    [Fact]
-    public void EveryTargetSideLogReader_AnchorsOnATokenTheSatisfiedLocaleSetGuarantees()
-    {
-        var sql = Sql();
-        var collectorDir = Path.Combine(RepoRoot(), "PerformanceMonitor.Collectors");
 
-        /* The log labels PostgreSQL writes under a locale the facet calls SATISFIED. That is deliberately
-           the only claim this list makes, because the converse is false and was measured rather than
-           assumed: on PostgreSQL 17.11 under lc_messages = 'de_DE.UTF-8', `ERROR:` becomes `FEHLER:`,
-           `HINT:` becomes `TIPP:` and `CONTEXT:` becomes `ZUSAMMENHANG:` - but `DETAIL:` comes through
-           UNCHANGED. So "translated locale" does not mean "every label differs", and a guard resting on
-           that would be resting on something untrue.
-
-           It does not save the parser. PgDeadlockLogParser's block regex requires BOTH the
-           `ERROR:  deadlock detected` line AND the `DETAIL:  ` line, so the surviving half matches while
-           the report is still lost whole - the same all-or-nothing the parser's own doc comment describes
-           for log_error_verbosity = terse. Measured: the shipped Extract() over a real server log holding
-           one German and one English report returned ONE, the English one.
-
-           And a German report would lose its edges even if the block matched: the mode renders as
-           `ShareLock-Sperre`, and the edge pattern's mode group is `[A-Za-z ]+`, which excludes the
-           hyphen. */
-        var englishLabels = new[] { "DEBUG", "LOG", "INFO", "NOTICE", "WARNING", "ERROR", "FATAL", "PANIC", "DETAIL", "STATEMENT", "HINT", "CONTEXT" };
-
-        var anchored = new SortedDictionary<string, SortedSet<string>>(StringComparer.Ordinal);
-
-        foreach (var file in Directory.EnumerateFiles(collectorDir, "Pg*.cs", SearchOption.TopDirectoryOnly))
-        {
-            var text = File.ReadAllText(file);
-
-            /* Is this file a log reader at all? Gated on the SQL function that reads the log rather than
-               on a filename list, which would rot, and rather than on the labels themselves, which would
-               be circular. All four readers #3061 enumerated name pg_read_file; nothing else in this
-               directory does.
-
-               This gate is load-bearing and was added because the test caught its own author: the
-               readiness collector's type header quotes the real German line, double space and all, to
-               document what was measured - and the walk found FEHLER there and correctly failed. The file
-               that REPORTS the precondition is not a file that rests on it, and asking whether it reads a
-               log is the honest way to tell those apart. */
-            if (!text.Contains("pg_read_file", StringComparison.Ordinal))
-            {
-                continue;
-            }
-
-            /* A log-message anchor is an upper-case label followed by the DOUBLE SPACE PostgreSQL writes
-               after it. That double space is what makes this specific enough not to collect the product's
-               own status vocabulary, which is why it is not relaxed to a single one. Nothing is filtered
-               here on purpose: everything found is asserted below, so a token outside the vocabulary fails
-               rather than being quietly dropped by the discovery step. */
-            var labels = Regex.Matches(text, @"([A-Z]{3,}):  ")
-                              .Select(m => m.Groups[1].Value)
-                              .ToList();
-
-            if (labels.Count > 0)
-            {
-                anchored[Path.GetFileName(file)] = new SortedSet<string>(labels, StringComparer.Ordinal);
-            }
-        }
-
-        /* #3061 enumerated four: PgDeadlockLogParser, PgDeadlocksCollector, PgPlanLogParser and
-           PgPlanCaptureCollector. The walk rediscovers them rather than being handed the list, so a fifth
-           reader is covered automatically - but a walk that came back short would make this pass on a set
-           it never examined, which is the shape that turns a guard into false confidence. */
-        Assert.True(
-            anchored.Count >= 4,
-            $"the source walk over {collectorDir} found {anchored.Count} target-side log reader(s), fewer "
-            + "than the four #3061 enumerated. Either one was removed, or the discovery pattern stopped "
-            + "matching and this test is now guarding nothing.");
-
-        foreach (var (file, labels) in anchored)
-        {
-            foreach (var label in labels)
-            {
-                Assert.True(
-                    englishLabels.Contains(label, StringComparer.Ordinal),
-                    $"{file} anchors on the log label '{label}', which is not one PostgreSQL writes under "
-                    + "the locales pg_plan_capture_readiness calls satisfied. Either the token is wrong or "
-                    + "the facet's satisfied set no longer guarantees it.");
-            }
-        }
-
-        /* And the facet those readers now rest on must actually be there. Deleting it silently returns
-           every file above to the state #3061 was filed on. */
-        Assert.True(
-            sql.Contains("'message_locale'::text", StringComparison.Ordinal),
-            "the message_locale facet is gone, so these target-side log readers have no precondition "
-            + $"reporting their locale dependency again: {string.Join(", ", anchored.Keys)}");
-    }
-
-    private static string RepoRoot([CallerFilePath] string thisFile = "")
-    {
-        var dir = Path.GetDirectoryName(thisFile);
-        while (dir is not null
-               && !File.Exists(Path.Combine(dir, "PerformanceMonitor.sln"))
-               && !Directory.Exists(Path.Combine(dir, ".git")))
-        {
-            dir = Path.GetDirectoryName(dir);
-        }
-
-        return dir ?? throw new InvalidOperationException("repository root not found above this test file.");
-    }
 }

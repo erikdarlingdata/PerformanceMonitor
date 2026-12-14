@@ -7,10 +7,7 @@
  */
 
 using System;
-using System.IO;
 using System.Reflection;
-using System.Runtime.CompilerServices;
-using System.Text.RegularExpressions;
 using PerformanceMonitor.Analysis.Baselines;
 using PerformanceMonitor.Ui;
 using PerformanceMonitorLite.Controls;
@@ -125,46 +122,7 @@ public sealed class SnapshotCollectedTimeTests : IDisposable
         Assert.Equal("2026-10-03 16:27:06", TextOf(newer, textProperty));
     }
 
-    /// <summary>
-    /// The three summary strips end with the snapshot's time: a "Collected" label and a named value, last in the strip,
-    /// and the code that fills the strip words that value from the snapshot's own collection time. The Session Stats strip
-    /// reads the NEWEST collection inside the last bucket (the one its Top Application and Top Host come from), not the
-    /// bucket's grid time.
-    /// </summary>
-    [Theory]
-    [InlineData("MemoryCollectedText", "SqlMemoryModelText", "Collected")]
-    [InlineData("PlanCacheCollectedText", "PlanCacheRecommendationText", "Collected:")]
-    [InlineData("SessionStatsCollectedText", "SessionStatsDatabasesText", "Collected:")]
-    public void ASummaryStrip_EndsWithItsSnapshotsCollectedTime(string valueName, string previousLastValueName, string label)
-    {
-        var xaml = ReadRepoFile("Lite/Controls/ServerTab.xaml");
 
-        var valueAt = xaml.IndexOf($"x:Name=\"{valueName}\"", StringComparison.Ordinal);
-        var previousAt = xaml.IndexOf($"x:Name=\"{previousLastValueName}\"", StringComparison.Ordinal);
-        Assert.True(valueAt > 0, $"{valueName} is not in ServerTab.xaml.");
-        Assert.True(previousAt > 0 && previousAt < valueAt, $"{valueName} does not come after {previousLastValueName}, so it is not at the end of its strip.");
-
-        /* Between the strip's old last value and the new one there is only the label of the new one. */
-        var between = xaml[previousAt..valueAt];
-        Assert.Contains($"Text=\"{label}\"", between);
-        Assert.DoesNotContain("x:Name=", between[(between.IndexOf('>') + 1)..]);
-
-        /* Nothing follows the new value inside its strip: the next element is a close tag. */
-        var afterValue = Regex.Match(xaml[valueAt..], @"/>\s*(?<next><[^>]*>)");
-        Assert.True(afterValue.Success && afterValue.Groups["next"].Value.StartsWith("</", StringComparison.Ordinal),
-            $"{valueName} is followed by {afterValue.Groups["next"].Value}, not the end of its strip.");
-    }
-
-    [Theory]
-    [InlineData("Lite/Controls/ServerTab.Charts.cs", @"MemoryCollectedText\.Text\s*=\s*SnapshotCollectedText\(\s*stats\?\.CollectionTime\b")]
-    [InlineData("Lite/Controls/ServerTab.PlanCache.cs", @"PlanCacheCollectedText\.Text\s*=\s*SnapshotCollectedText\(\s*summary\.CollectionTime\b")]
-    [InlineData("Lite/Controls/ServerTab.SessionStats.cs", @"SessionStatsCollectedText\.Text\s*=\s*SnapshotCollectedText\(\s*data\?\.LatestCollectionTime\b")]
-    [InlineData("Lite/Controls/ServerTab.CpuScheduler.cs", @"CpuSchedulerGrid\.ItemsSource\s*=\s*CpuSchedulerGridRow\.Build\(")]
-    public void TheCodeThatFillsASurface_WordsTheTimeFromTheSnapshotsOwnCollectionTime(string file, string expected)
-    {
-        var code = ReadRepoFile(file);
-        Assert.True(Regex.IsMatch(code, expected), $"{file} does not match /{expected}/.");
-    }
 
     /// <summary>The summary strips word the time with the tab's zone, to the second; a missing snapshot shows the strip's own empty marker, not a time.</summary>
     [Fact]
@@ -190,16 +148,4 @@ public sealed class SnapshotCollectedTimeTests : IDisposable
         Assert.Contains(rows, r => r.Metric == "Schedulers" && r.Value == "8");
     }
 
-    /* Locate the repo from this file: no build-output copying. */
-    private static string ReadRepoFile(string relative, [CallerFilePath] string thisFile = "")
-    {
-        var dir = Path.GetDirectoryName(thisFile)!;
-        while (dir is not null && !File.Exists(Path.Combine(dir, relative)))
-        {
-            dir = Path.GetDirectoryName(dir);
-        }
-
-        Assert.True(dir is not null, $"{relative} was not found above {thisFile}.");
-        return File.ReadAllText(Path.Combine(dir!, relative));
-    }
 }

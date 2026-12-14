@@ -23,6 +23,7 @@ namespace Darling.Tests;
 /// <c>DARLING_TEST_SQL_PASSWORD</c> for SQL auth), so it skips where the runner has no SQL Server, and on <c>DARLING_TEST_SQL_READONLY=1</c>.
 /// It creates and drops one scratch table in tempdb.
 /// </summary>
+[Trait("LiveSql", "leg")]
 public sealed class DmvBlockingSnapshotSelfBlockerLiveSqlTests
 {
     private static string? ConnectionString()

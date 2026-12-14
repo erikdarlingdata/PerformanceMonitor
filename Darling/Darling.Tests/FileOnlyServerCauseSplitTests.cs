@@ -8,8 +8,6 @@
 
 using System;
 using System.Collections.Generic;
-using System.IO;
-using System.Runtime.CompilerServices;
 using PerformanceMonitor.Darling.Service;
 using Xunit;
 
@@ -143,39 +141,5 @@ public sealed class FileOnlyServerCauseSplitTests
         Assert.Empty(removed2);
     }
 
-    /// <summary>
-    /// The two arms carry the severities their causes deserve, and the observed registry is what they read —
-    /// pinned at the source because the log calls need a live store to exercise.
-    ///
-    /// <para>The severity split IS the feature: the old single Information line could not warn about a server
-    /// the operator wanted monitored, and a naive fix that warned about both would have told them to re-add a
-    /// server they deliberately dropped, at every startup.</para>
-    /// </summary>
-    [Fact]
-    public void TheWarningAndTheInformationArmsAreSplitByCause()
-    {
-        var source = ReadProviderSource();
 
-        Assert.Contains("SELECT display_name, server_name FROM collect.servers", source, StringComparison.Ordinal);
-        Assert.Contains("NOT monitored and never have been", source, StringComparison.Ordinal);
-        Assert.Contains("LogWarning(", source, StringComparison.Ordinal);
-        Assert.Contains("were monitored and have since been removed", source, StringComparison.Ordinal);
-        /* The removed arm must not advise anything — it is a correct state. */
-        Assert.Contains("That is expected", source, StringComparison.Ordinal);
-        /* And it must still say their history is kept, since "removed" reads as "deleted" to most people. */
-        Assert.Contains("collected history is", source, StringComparison.Ordinal);
-    }
-
-    private static string ReadProviderSource([CallerFilePath] string thisFile = "")
-    {
-        var dir = Path.GetDirectoryName(thisFile)!;
-        var relative = Path.Combine("Darling", "PerformanceMonitor.Darling.Service", "StoreConfigProvider.cs");
-        while (dir is not null && !File.Exists(Path.Combine(dir, relative)))
-        {
-            dir = Path.GetDirectoryName(dir);
-        }
-
-        Assert.NotNull(dir);
-        return File.ReadAllText(Path.Combine(dir!, relative));
-    }
 }

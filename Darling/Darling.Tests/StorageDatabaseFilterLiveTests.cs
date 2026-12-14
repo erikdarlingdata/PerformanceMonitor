@@ -32,7 +32,7 @@ public sealed class StorageDatabaseFilterLiveTests
 {
     internal const string Cleanup =
         "DELETE FROM index_object_stats WHERE server_id = {0}; DELETE FROM database_size_stats WHERE server_id = {0}; " +
-        "DELETE FROM pvs_stats WHERE server_id = {0}";
+        "DELETE FROM pvs_stats WHERE server_id = {0}; DELETE FROM collection_log WHERE server_id = {0}";
 
     internal const string A = "StorageFilterA";
     internal const string B = "StorageFilterB";
@@ -290,15 +290,15 @@ VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)",
     /// <summary>
     /// The empty path. A filter that matches no database, on a server with a PVS snapshot, is <c>empty</c> for the database
     /// (one name) or the chosen databases (two or more) and does not say the server has no PVS data. A server with no PVS rows
-    /// keeps its own sentence under a filter and without one, and a server whose engine cannot collect stays
-    /// <c>not_collected</c>.
+    /// keeps its own sentence under a filter and without one (#10204: as <c>unavailable</c> while its collector has no logged run, and
+    /// <c>empty</c> once it has one), and a server whose engine cannot collect stays <c>not_collected</c>.
     /// </summary>
     [Fact]
     public Task PvsStats_EmptyPaths_SayWhichKindOfNothing() =>
         DurationTrendDatabaseFilterLiveTests.WithSharedStoreAsync("a5244p5r1-pvs-empty", async (connection, postgres, serverId, serverName, now, ct) =>
         {
             var noData = await DarlingMcpPvsTools.GetPvsStats(postgres, serverName, 0, Of("Nope1", "Nope2"), ct);
-            Assert.Equal("empty", DarlingMcpTestData.StatusOf(noData));
+            Assert.Equal("unavailable", DarlingMcpTestData.StatusOf(noData));
             Assert.Contains("No PVS data collected for this server", Message(noData), StringComparison.Ordinal);
             Assert.Equal(Message(noData), Message(await DarlingMcpPvsTools.GetPvsStats(postgres, serverName, 0, DatabaseFilter.All, ct)));
 
@@ -316,6 +316,16 @@ VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)",
             Assert.Contains("2 other databases", Message(many), StringComparison.Ordinal);
 
             await DarlingMcpTestData.ExecAsync(connection, ct, "DELETE FROM pvs_stats WHERE server_id = $1", serverId);
+
+            /* The true-negative twin: the collector has a logged run and no row, so nothing found is empty, with the same sentence. */
+            await DarlingMcpTestData.ExecAsync(connection, ct,
+                @"INSERT INTO collection_log (log_id, server_id, server_name, collector_name, collection_time, duration_ms, status, rows_collected)
+                  VALUES ($1, $2, $3, 'pvs_stats', $4, 12, 'SUCCESS', 0)",
+                CollectionIdGenerator.Next(), serverId, serverName, now.AddMinutes(-2));
+            var ran = await DarlingMcpPvsTools.GetPvsStats(postgres, serverName, 0, Of("Nope1", "Nope2"), ct);
+            Assert.Equal("empty", DarlingMcpTestData.StatusOf(ran));
+            Assert.Contains("No PVS data collected for this server", Message(ran), StringComparison.Ordinal);
+
             await DarlingMcpTestData.ExecAsync(connection, ct, "UPDATE servers SET engine_kind = $2 WHERE server_id = $1", serverId, MonitoredEngineKind.Postgres);
             Assert.Equal("not_collected", DarlingMcpTestData.StatusOf(
                 await DarlingMcpPvsTools.GetPvsStats(postgres, serverName, 0, DatabaseFilter.One("Nope1"), ct)));

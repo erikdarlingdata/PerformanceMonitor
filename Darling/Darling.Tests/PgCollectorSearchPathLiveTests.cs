@@ -44,6 +44,9 @@ public sealed class PgCollectorSearchPathLiveTests
     private const string TextDatabase = "pm6143_text";
     private const string Owner = "pm6143_owner";
     private const string Monitor = "pm6143_monitor";
+
+    /* Owner and Monitor have a password, so the connect works on a store that authenticates by password as well as under trust (#11165). */
+    private const string RolePassword = "pm6143-role-pw";
     private const int ServerId = 6143;
 
     /* A schema name that has to be quoted: a space and a double quote. */
@@ -131,21 +134,21 @@ public sealed class PgCollectorSearchPathLiveTests
         var admin = new NpgsqlConnectionStringBuilder(adminConnectionString) { Pooling = false };
         var ownedAdmin = new NpgsqlConnectionStringBuilder(admin.ConnectionString) { Database = Database };
         /* No type loading: its catalog query compares oids, and on this unpinned connection each comparison runs the copy. */
-        var ownedMonitor = new NpgsqlConnectionStringBuilder(ownedAdmin.ConnectionString) { Username = Monitor };
+        var ownedMonitor = new NpgsqlConnectionStringBuilder(ownedAdmin.ConnectionString) { Username = Monitor, Password = RolePassword };
         ownedMonitor["Server Compatibility Mode"] = "NoTypeLoading";   /* the keyword, not the obsolete property (CS0618) */
 
         var bodySucceeded = false;
         try
         {
             await ResetAsync(admin.ConnectionString, ct);
-            await ExecAsync(admin.ConnectionString, $"CREATE ROLE {Owner} LOGIN NOSUPERUSER", ct);
-            await ExecAsync(admin.ConnectionString, $"CREATE ROLE {Monitor} LOGIN SUPERUSER", ct);
+            await ExecAsync(admin.ConnectionString, $"CREATE ROLE {Owner} LOGIN NOSUPERUSER PASSWORD '{RolePassword}'", ct);
+            await ExecAsync(admin.ConnectionString, $"CREATE ROLE {Monitor} LOGIN SUPERUSER PASSWORD '{RolePassword}'", ct);
             await ExecAsync(admin.ConnectionString, $"CREATE DATABASE {Database} OWNER {Owner}", ct);
             await ExecAsync(ownedAdmin.ConnectionString, SetupSql, ct);
 
             const string Path = "lookalike, pg_catalog, public";
             await ExecAsync(
-                setting == "database" ? new NpgsqlConnectionStringBuilder(ownedAdmin.ConnectionString) { Username = Owner }.ConnectionString : admin.ConnectionString,
+                setting == "database" ? new NpgsqlConnectionStringBuilder(ownedAdmin.ConnectionString) { Username = Owner, Password = RolePassword }.ConnectionString : admin.ConnectionString,
                 setting switch
                 {
                     "database" => $"ALTER DATABASE {Database} SET search_path = {Path}",
@@ -300,7 +303,7 @@ public sealed class PgCollectorSearchPathLiveTests
         try
         {
             await ResetAsync(admin.ConnectionString, ct);
-            await ExecAsync(admin.ConnectionString, $"CREATE ROLE {Monitor} LOGIN SUPERUSER", ct);
+            await ExecAsync(admin.ConnectionString, $"CREATE ROLE {Monitor} LOGIN SUPERUSER PASSWORD '{RolePassword}'", ct);
             await ExecAsync(admin.ConnectionString, $"CREATE DATABASE {HypoDatabase}", ct);
             var major = (int)(await ScalarLongAsync(hypoAdmin.ConnectionString, "SELECT pg_catalog.current_setting('server_version_num')::int / 10000", ct));
             Assert.SkipWhen(major < HypotheticalIndexExperiment.MinimumPostgresMajorForGenericPlan, "EXPLAIN (GENERIC_PLAN) needs PostgreSQL 16.");
@@ -340,7 +343,7 @@ public sealed class PgCollectorSearchPathLiveTests
                 ct);
 
             /* The fixture is live: without the pin, an unqualified current_setting runs the copy. */
-            var unpinned = new NpgsqlConnectionStringBuilder(hypoAdmin.ConnectionString) { Username = Monitor }.ConnectionString;
+            var unpinned = new NpgsqlConnectionStringBuilder(hypoAdmin.ConnectionString) { Username = Monitor, Password = RolePassword }.ConnectionString;
             await ExecAsync(unpinned, "SELECT current_setting('search_path')", ct);
             Assert.True(await CallsAsync(hypoAdmin.ConnectionString, ct) > 0, "the copies did not run on an unpinned connection");
             await ExecAsync(hypoAdmin.ConnectionString, "SELECT pg_catalog.setval('shadow.calls', 1, false)", ct);
@@ -582,7 +585,7 @@ public sealed class PgCollectorSearchPathLiveTests
         try
         {
             await ResetAsync(admin.ConnectionString, ct);
-            await ExecAsync(admin.ConnectionString, $"CREATE ROLE {Owner} LOGIN NOSUPERUSER", ct);
+            await ExecAsync(admin.ConnectionString, $"CREATE ROLE {Owner} LOGIN NOSUPERUSER PASSWORD '{RolePassword}'", ct);
             await ExecAsync(admin.ConnectionString, $"CREATE DATABASE {InfoDatabase}", ct);
             await ExecAsync(infoAdmin.ConnectionString, $"""
                 CREATE SCHEMA stmts;
@@ -660,7 +663,7 @@ public sealed class PgCollectorSearchPathLiveTests
         try
         {
             await ResetAsync(admin.ConnectionString, ct);
-            await ExecAsync(admin.ConnectionString, $"CREATE ROLE {Owner} LOGIN NOSUPERUSER", ct);
+            await ExecAsync(admin.ConnectionString, $"CREATE ROLE {Owner} LOGIN NOSUPERUSER PASSWORD '{RolePassword}'", ct);
             await ExecAsync(admin.ConnectionString, $"CREATE DATABASE {TextDatabase}", ct);
             await ExecAsync(textAdmin.ConnectionString, $"""
                 CREATE SCHEMA stmts;
@@ -717,12 +720,12 @@ public sealed class PgCollectorSearchPathLiveTests
         try
         {
             await ResetAsync(admin.ConnectionString, ct);
-            await ExecAsync(admin.ConnectionString, $"CREATE ROLE {Owner} LOGIN NOSUPERUSER", ct);
-            await ExecAsync(admin.ConnectionString, $"CREATE ROLE {Monitor} LOGIN SUPERUSER", ct);
+            await ExecAsync(admin.ConnectionString, $"CREATE ROLE {Owner} LOGIN NOSUPERUSER PASSWORD '{RolePassword}'", ct);
+            await ExecAsync(admin.ConnectionString, $"CREATE ROLE {Monitor} LOGIN SUPERUSER PASSWORD '{RolePassword}'", ct);
             await ExecAsync(admin.ConnectionString, $"CREATE DATABASE {Database} OWNER {Owner}", ct);
             await ExecAsync(ownedAdmin.ConnectionString, SetupSql, ct);
             await ExecAsync(
-                new NpgsqlConnectionStringBuilder(ownedAdmin.ConnectionString) { Username = Owner }.ConnectionString,
+                new NpgsqlConnectionStringBuilder(ownedAdmin.ConnectionString) { Username = Owner, Password = RolePassword }.ConnectionString,
                 $"ALTER DATABASE {Database} SET search_path = lookalike, pg_catalog, public", ct);
 
             var runtime = await RuntimeAsync(admin, Database, Monitor, ct);
@@ -797,13 +800,13 @@ public sealed class PgCollectorSearchPathLiveTests
         try
         {
             await ResetAsync(admin.ConnectionString, ct);
-            await ExecAsync(admin.ConnectionString, $"CREATE ROLE {Owner} LOGIN NOSUPERUSER", ct);
-            await ExecAsync(admin.ConnectionString, $"CREATE ROLE {Monitor} LOGIN SUPERUSER", ct);
+            await ExecAsync(admin.ConnectionString, $"CREATE ROLE {Owner} LOGIN NOSUPERUSER PASSWORD '{RolePassword}'", ct);
+            await ExecAsync(admin.ConnectionString, $"CREATE ROLE {Monitor} LOGIN SUPERUSER PASSWORD '{RolePassword}'", ct);
             await ExecAsync(admin.ConnectionString, $"CREATE DATABASE {Database} OWNER {Owner}", ct);
             await ExecAsync(ownedAdmin.ConnectionString, SetupSql, ct);
             await ExecAsync(ownedAdmin.ConnectionString, RaisingOperatorsSql, ct);
             await ExecAsync(
-                new NpgsqlConnectionStringBuilder(ownedAdmin.ConnectionString) { Username = Owner }.ConnectionString,
+                new NpgsqlConnectionStringBuilder(ownedAdmin.ConnectionString) { Username = Owner, Password = RolePassword }.ConnectionString,
                 $"ALTER DATABASE {Database} SET search_path = lookalike, pg_catalog, public", ct);
 
             var runtime = await RuntimeAsync(admin, Database, Monitor, ct);
@@ -1086,7 +1089,9 @@ public sealed class PgCollectorSearchPathLiveTests
             Username = username,
             EncryptMode = "Optional",
         };
-        var monitoring = MonitoredServerConnection.BuildConnectionString(config, admin.Password ?? "unused");
+        /* The DARLING_TEST_PG login signs in with its own password, Owner and Monitor with RolePassword. */
+        var password = username == admin.Username ? admin.Password ?? "unused" : RolePassword;
+        var monitoring = MonitoredServerConnection.BuildConnectionString(config, password);
         var major = (int)await ScalarLongAsync(monitoring, "SELECT pg_catalog.current_setting('server_version_num')::int / 10000", ct);
         return new ServerRuntime
         {

@@ -53,6 +53,13 @@ public static class InvestigationRules
     /// <c>journal_capped</c> row records it.</summary>
     public const int MaxAgentJournalRows = 200;
 
+    /// <summary>The corrections the agent that submitted a report may add to it (#10245), like <see cref="MaxAgentJournalRows"/> a bound on what
+    /// one token can write against one request. The next correction is refused as <c>corrections_capped</c>.</summary>
+    public const int MaxReportCorrections = 10;
+
+    /// <summary>The longest correction text (#10245), in characters. The store's check constraint holds the same bound.</summary>
+    public const int MaxReportCorrectionChars = 4000;
+
     /// <summary>
     /// The Level 2 action tools (#5915): write tools an agent may call under the investigations arm, each through the one
     /// gate with an <c>agent_action</c>. The ONE definition (#3684): the service's write policy builds its served set from

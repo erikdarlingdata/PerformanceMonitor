@@ -8,6 +8,8 @@ using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Threading;
+using System.Threading.Tasks;
+using PerformanceMonitor.Common;
 
 namespace PerformanceMonitor.Analysis;
 
@@ -35,6 +37,30 @@ public class AnalysisContext
     /// null or empty, so the filter fails open.
     /// </summary>
     public IReadOnlySet<string>? SecondaryReplicaDatabases { get; set; }
+
+    /// <summary>
+    /// True for an on-demand read a person or an agent is waiting on (Lite's <c>get_analysis_facts</c> and
+    /// <c>compare_analysis</c>, #9195). The plan regression inputs check then answers from the outcomes an earlier
+    /// background pass cached, and for a pair with no cached answer makes at most the live plan fetches
+    /// <see cref="InteractiveFetches"/> allows the whole call (3 fetches, 3 s). A candidate the allowance does not reach
+    /// stays in the fact and is counted unverified, as one the background pass's fetch budget never reached is. Fetched
+    /// answers are cached as the background pass's are. Default false, the background pass, which has its own budget.
+    /// Darling does not read it.
+    /// </summary>
+    public bool InteractiveRead { get; set; }
+
+    /// <summary>
+    /// #9994: true only on the context of the app's scheduled analysis pass. Lite's plan regression family builds the compare's buckets
+    /// after such a pass has read its own window, and for no other context: not the windows of a compare, not an on-demand read, not
+    /// the Recommendations tab. Darling does not read it.
+    /// </summary>
+    public bool ScheduledPass { get; set; }
+
+    /// <summary>
+    /// The live plan fetches an interactive read may make, shared by every context of one call so that
+    /// <c>compare_analysis</c>'s two windows together stay inside one allowance (#9195). Created on first use when the caller set none.
+    /// </summary>
+    public InteractivePlanFetchAllowance? InteractiveFetches { get; set; }
     public string ServerName { get; set; } = string.Empty;
     public DateTime TimeRangeStart { get; set; }
     public DateTime TimeRangeEnd { get; set; }
@@ -50,8 +76,147 @@ public class AnalysisContext
     /// per-pass budget — so it now fires on an ordinary timeout against a perfectly healthy service,
     /// not only at shutdown. That is why <see cref="ShutdownToken"/> exists: something has to still know
     /// which of the two happened, and this token can no longer answer it.</para>
+    ///
+    /// <para>#9879: a family read that runs under the on-demand time budget sees a token that also ends at
+    /// <see cref="FamilyDeadline"/> (<see cref="UseTokenForThisFlow"/>), for its own async flow only. Every other
+    /// reader gets the pass's token.</para>
     /// </summary>
-    public CancellationToken CancellationToken { get; set; }
+    public CancellationToken CancellationToken
+    {
+        get => _flowToken.Value ?? _passToken;
+        set => _passToken = value;
+    }
+
+    private CancellationToken _passToken;
+    private readonly AsyncLocal<CancellationToken?> _flowToken = new();
+
+    /// <summary>The pass's own token, whatever the current flow reads through (#9879).</summary>
+    public CancellationToken PassToken => _passToken;
+
+    /// <summary>
+    /// Makes <see cref="CancellationToken"/> return <paramref name="token"/> on the current async flow, or the pass's
+    /// token again when null (#9879). The family stage sets it around one family read that runs under
+    /// <see cref="FamilyDeadline"/>, so the read's own statements stop at the deadline without a second token
+    /// on every family signature.
+    /// </summary>
+    public void UseTokenForThisFlow(CancellationToken? token) => _flowToken.Value = token;
+
+    /// <summary>
+    /// When the time the pass gives its family reads is over (#9879). Default
+    /// <see cref="CancellationToken.None"/>: no budget, which is the scheduled pass and every read that does not set
+    /// one. An on-demand <c>analyze_server</c> pass arms it for <see cref="FamilyBudget"/>. A family read under the
+    /// deadline that has not finished when it fires is stopped and named in <see cref="FamiliesLeftOutForTime"/>.
+    /// The other families and the anomaly detector do not observe it.
+    /// </summary>
+    public CancellationToken FamilyDeadline { get; set; }
+
+    /// <summary>The length of the budget behind <see cref="FamilyDeadline"/>, for the reply's note (#9879). Null with no budget.</summary>
+    public TimeSpan? FamilyBudget { get; set; }
+
+    /// <summary>
+    /// The families the pass left out because <see cref="FamilyDeadline"/> fired before their read finished (#9879), in
+    /// family order. Not a collection failure: the read was working and was stopped on purpose, so it is reported under
+    /// its own name and never counted as a family that could not be read.
+    /// </summary>
+    public List<string> FamiliesLeftOutForTime { get; } = [];
+
+    /// <summary>
+    /// #11356: the record of when each family and each anomaly detector of an on-demand pass started and how long it took,
+    /// counted from the start of the call. Null for a pass that keeps none (the scheduled pass, a comparison), and then the
+    /// stages record nothing.
+    /// </summary>
+    public ReadTimeline? ReadTimeline { get; set; }
+
+    /// <summary>
+    /// The facts each family that read under <see cref="FamilyDeadline"/> and finished added, by family name (#10096).
+    /// Null, the default, keeps none. A comparison of two windows sets it on both, so a family one window left out for
+    /// time can be taken out of the other window too, by the facts that family added there.
+    /// </summary>
+    public Dictionary<string, List<Fact>>? FactsByFamilyUnderDeadline { get; set; }
+
+    /// <summary>
+    /// When the time the pass gives its anomaly detectors is over (#9879). Default <see cref="CancellationToken.None"/>:
+    /// no budget, which is the scheduled pass and every read that does not set one. An on-demand <c>analyze_server</c>
+    /// pass arms it for <see cref="DetectorBudget"/>. A detector that has not finished when it fires is stopped, adds no
+    /// fact, and is named in <see cref="DetectorsLeftOutForTime"/>.
+    /// </summary>
+    public CancellationToken DetectorDeadline { get; set; }
+
+    /// <summary>The length of the budget behind <see cref="DetectorDeadline"/>, for the reply's note (#9879). Null with no budget.</summary>
+    public TimeSpan? DetectorBudget { get; set; }
+
+    /// <summary>
+    /// The anomaly detectors the pass left out because <see cref="DetectorDeadline"/> fired before they finished (#9879),
+    /// in detector order. Not a failure: the detector was reading and was stopped on purpose.
+    /// </summary>
+    public List<string> DetectorsLeftOutForTime { get; } = [];
+
+    /// <summary>
+    /// When the pass stops drilling into its findings (#9879). Default <see cref="CancellationToken.None"/>: no budget,
+    /// which is the scheduled pass and every read that does not set one. An on-demand <c>analyze_server</c> pass arms it
+    /// for <see cref="DrillDownBudget"/>. A finding whose drill-down has not finished when it fires keeps no drill-down
+    /// and is named in <see cref="DrillDownsLeftOutForTime"/>. The finding itself stays.
+    /// </summary>
+    public CancellationToken DrillDownDeadline { get; set; }
+
+    /// <summary>The length of the budget behind <see cref="DrillDownDeadline"/>, for the reply's note (#9879). Null with no budget.</summary>
+    public TimeSpan? DrillDownBudget { get; set; }
+
+    /// <summary>
+    /// The root fact key of each finding the pass left without a drill-down because <see cref="DrillDownDeadline"/> fired
+    /// (#9879), once per finding, in finding order.
+    /// </summary>
+    public List<string> DrillDownsLeftOutForTime { get; } = [];
+
+    /// <summary>
+    /// When the time the pass gives the before and after compare of a configuration change is over (#9879). Default
+    /// <see cref="CancellationToken.None"/>: no budget, which is the scheduled pass. An on-demand <c>analyze_server</c>
+    /// pass arms it for <see cref="ConfigCompareBudget"/>. A compare that has not finished when it fires is stopped, the
+    /// <c>CONFIG_CHANGED</c> finding keeps the change without a verdict, and it is named in
+    /// <see cref="ComparesLeftOutForTime"/>.
+    /// </summary>
+    public CancellationToken ConfigCompareDeadline { get; set; }
+
+    /// <summary>The length of the budget behind <see cref="ConfigCompareDeadline"/>, for the reply's note (#9879). Null with no budget.</summary>
+    public TimeSpan? ConfigCompareBudget { get; set; }
+
+    /// <summary>
+    /// The root fact key of each finding whose before and after compare the pass left out because
+    /// <see cref="ConfigCompareDeadline"/> fired before it finished (#9879).
+    /// </summary>
+    public List<string> ComparesLeftOutForTime { get; } = [];
+
+    /// <summary>
+    /// The last instant of the pass (#9879): when every read no stage owns stops. Default
+    /// <see cref="CancellationToken.None"/>: none, which is the scheduled pass. An on-demand <c>analyze_server</c> pass
+    /// sets it after every stage's instant. Such a read (the pass's opening reads, the configuration snapshots, the prior
+    /// weeks' findings, the mute rules) that has not finished when it fires is stopped and named in
+    /// <see cref="ReadsLeftOutForTime"/>.
+    /// </summary>
+    public CancellationToken PassEndDeadline { get; set; }
+
+    /// <summary>The length of the time behind <see cref="PassEndDeadline"/>, for the reply's note (#9879). Null with none.</summary>
+    public TimeSpan? PassEndBudget { get; set; }
+
+    /// <summary>
+    /// The reads no stage owns that the pass left out because <see cref="PassEndDeadline"/> fired before they finished
+    /// (#9879), by the names <see cref="StageTimeBudget"/> gives them, each once, in the order the pass runs them.
+    /// </summary>
+    public List<string> ReadsLeftOutForTime { get; } = [];
+
+    /// <summary>
+    /// Whether the pass left anything out because a time budget ended (#9879): a family
+    /// (<see cref="FamiliesLeftOutForTime"/>), an anomaly detector (<see cref="DetectorsLeftOutForTime"/>), a
+    /// configuration change's compare (<see cref="ComparesLeftOutForTime"/>), a finding's
+    /// drill-down (<see cref="DrillDownsLeftOutForTime"/>) or a read no stage owns
+    /// (<see cref="ReadsLeftOutForTime"/>). Such a pass stores no findings
+    /// (<see cref="StoresFindings"/>): its batch would be the newest one, and the reads that serve the newest batch as the
+    /// server's current state would show findings missing or without their drill-down and remediation. Read it once the
+    /// stages have run, since they fill the lists. Always false with no budget, which is the scheduled pass.
+    /// </summary>
+    public bool LeftOutForTime =>
+        FamiliesLeftOutForTime.Count > 0 || DetectorsLeftOutForTime.Count > 0 || ComparesLeftOutForTime.Count > 0
+        || DrillDownsLeftOutForTime.Count > 0 || ReadsLeftOutForTime.Count > 0;
 
     /// <summary>
     /// The host's stopping token, and ONLY that (#2430). Default <see cref="CancellationToken.None"/>,
@@ -90,6 +255,13 @@ public class AnalysisContext
     public DateTime? AsOfUtc { get; set; }
 
     /// <summary>
+    /// #9957: true when the window's end is the clock at the read (no <c>as_of</c>), false when it is an instant the caller chose. Lite's plan
+    /// regression cost read ends such a window at the newest row the store holds, so the reads between two collections share one scan.
+    /// Darling ignores it. A separate flag from <see cref="AsOfUtc"/>, which also decides persistence and the anomaly baselines.
+    /// </summary>
+    public bool WindowEndsAtClock { get; set; }
+
+    /// <summary>
     /// Whether this pass's findings are WRITTEN to the store. False for exactly one reason: the window was
     /// anchored at a past instant, which makes the pass exploratory by definition.
     ///
@@ -109,6 +281,13 @@ public class AnalysisContext
     /// caller, who will not have read this comment.</para></para>
     /// </summary>
     public bool PersistFindings => AsOfUtc is null;
+
+    /// <summary>
+    /// Whether this pass writes its findings and notifies listeners of them: a current pass
+    /// (<see cref="PersistFindings"/>) that left nothing out for time (<see cref="LeftOutForTime"/>). The stored latest
+    /// batch is therefore always a whole pass. Read it after the drill-down stage, the last one that can leave something out.
+    /// </summary>
+    public bool StoresFindings => PersistFindings && !LeftOutForTime;
 
     /// <summary>
     /// The NOMINAL length of the examined window in milliseconds — <see cref="TimeRangeEnd"/> minus
@@ -208,6 +387,18 @@ public class AnalysisContext
     public WindowCoverage? Coverage { get; set; }
 
     /// <summary>
+    /// The first instant of the window that each family reading a raw table covers, keyed by family name
+    /// (<see cref="RawDataClips.Families"/>), stamped by the family itself after it has chosen its route (#11406): the first raw row
+    /// where it reads raw, the earlier of the first raw row of its leading edge and the start of its rollup middle where it reads the
+    /// rollup. The families of one table choose their routes apart, so each has its own stamp. A family with no stamp makes no claim.
+    /// Raw tables are kept for fewer days than the wait series <see cref="Coverage"/> reads, so <see cref="RawDataClips.For"/> reads
+    /// this to say which families start after the window does. Families run side by side (6 at a time in Darling, 4 in Lite), so the
+    /// writes are concurrent: a concurrent dictionary, and <see cref="RawDataClips.For"/> walks the fixed family list, so the reply's
+    /// order does not depend on who wrote first.
+    /// </summary>
+    public System.Collections.Concurrent.ConcurrentDictionary<string, DateTime> RawFirstRows { get; } = new(StringComparer.Ordinal);
+
+    /// <summary>
     /// The denominator for every rate and fraction fact: wall-clock milliseconds inside the window over
     /// which collected deltas actually accrued (<see cref="WindowCoverage.ObservedMs"/>), or 0 when the
     /// coverage has not been stamped or the window was not observed at all. A site dividing by this must
@@ -256,6 +447,29 @@ public class AnalysisContext
     public IReadOnlyList<PlanRegressionOffender>? PlanRegressionOffenders { get; set; }
 
     /// <summary>
+    /// Darling only (#8570): the plan XML the MISSING_INDEX / PLAN_WARNING fact read summarized this pass, as the store
+    /// returned it (text, or gzip bytes decoded), before any statement is withheld. Stamped by the fact collector once
+    /// that read finishes. Null until then, when the read failed, and on a drill-down run without a fact pass. Empty when
+    /// the read found no plan.
+    ///
+    /// <para>The plan-advisory drill-down renders the specific indexes and warnings from the same top plans the fact
+    /// counted. It reads them from here when this is set, and withholds each statement as it always has, so the
+    /// drill-down analyzes the rows the fact analyzed without a second read of the window. It runs its own read when this
+    /// is null.</para>
+    /// </summary>
+    public IReadOnlyList<string>? PlanAdvisoryPlanXmls { get; set; }
+
+    /// <summary>
+    /// Darling only (#8570): the fact sources the caller shows, set by <c>get_analysis_facts</c> when it is asked for one
+    /// source. The SQL Server collector then reads only the families whose facts carry those sources or feed their scoring,
+    /// and sets <see cref="FactSourcesNarrowed"/>. Null, the default, reads every family.
+    /// </summary>
+    public IReadOnlySet<string>? RequestedFactSources { get; set; }
+
+    /// <summary>True when the collector skipped families for <see cref="RequestedFactSources"/> (#8570).</summary>
+    public bool FactSourcesNarrowed { get; set; }
+
+    /// <summary>
     /// The queries whose timeouts (Aborted runs) or errors (Exception runs) rose, as the PLAN_REGRESSION fact read them
     /// this pass (#6267), stamped by the fact collector after that read. Null until then, and null when the read failed.
     /// The regressed-queries drill-down lists them next to the cost offenders. A pass with failures and no cost offender
@@ -263,6 +477,13 @@ public class AnalysisContext
     /// this list first, so a fact raised by failures alone does not list cost rows it never reported.
     /// </summary>
     public IReadOnlyList<PlanRegressionFailureRule.Failure>? PlanRegressionFailures { get; set; }
+
+    /// <summary>
+    /// #9888: Lite's note that the plan regression cost read found no candidate and what its scan cost. The pass raises no fact then, so the
+    /// reply has nothing else to carry the time. Null when the read priced a candidate, was answered from an earlier read, or did not run, and
+    /// always null on Darling, which has no such scan.
+    /// </summary>
+    public string? PlanRegressionCostNote { get; set; }
 
     /// <summary>
     /// Which source the PLAN_REGRESSION fact read this pass on Darling (#3953): true for the latest-snapshot interval
@@ -317,11 +538,122 @@ public class AnalysisContext
     /// into a record this project serves to MCP clients. There is no string parameter left to do that with.</para>
     /// </summary>
     public void RecordCollectionFailure(string family, string read, CollectionFailureOutcome outcome, Exception exception) =>
-        CollectionFailures.Add(new CollectionFailure(family, read, outcome, CollectionFailure.Describe(exception, outcome)));
+        (_failureBuffer.Value ?? CollectionFailures).Add(new CollectionFailure(family, read, outcome, CollectionFailure.Describe(exception, outcome)));
+
+    /// <summary>
+    /// #11347: records a read that answered, with a caveat on what it counted, as a collection caveat. <paramref name="message"/> is
+    /// fixed text the caller owns, never an exception's. The family answered, so the entry has the <see cref="CollectionFailureOutcome.Caveat"/>
+    /// outcome: the renderers carry its message as it is, and nothing that counts unread families counts it.
+    /// </summary>
+    public void RecordCollectionCaveat(string family, string read, string message) =>
+        (_failureBuffer.Value ?? CollectionFailures).Add(new CollectionFailure(family, read, CollectionFailureOutcome.Caveat, message));
+
+    /// <summary>
+    /// How many family reads a collector may run at the same time on this pass (#9149). 1, the default, is the serial
+    /// pass every caller had before: the scheduled worker keeps it, because its sweeps already share the store's
+    /// connection pool. An on-demand read (<c>analyze_server</c>, <c>get_analysis_facts</c>) sets it above 1 so a
+    /// store that is a network away answers in the longest chain of reads rather than the sum of them. A collector
+    /// clamps the figure to its own ceiling.
+    /// </summary>
+    public int FamilyParallelism { get; set; } = 1;
+
+    /// <summary>
+    /// How many of the anomaly detector's detectors a pass may run at once (#9879). 1, the default, runs them one after
+    /// another: the scheduled pass and every read that does not set it. An on-demand pass sets it above 1, so the
+    /// detectors' store reads overlap. The detector caps it at its own ceiling.
+    /// </summary>
+    public int DetectorParallelism { get; set; } = 1;
+
+    private readonly AsyncLocal<List<CollectionFailure>?> _failureBuffer = new();
+
+    /// <summary>
+    /// Starts collecting the failures that the current async flow records into its own list instead of
+    /// <see cref="CollectionFailures"/> (#9149). Families that run at the same time use it so the list reads in family
+    /// order, as the serial pass wrote it, and not in the order the failures happened to land. The caller appends the
+    /// returned list to <see cref="CollectionFailures"/> itself, in the order it wants.
+    /// </summary>
+    public List<CollectionFailure> BufferCollectionFailuresForThisFlow()
+    {
+        var buffer = new List<CollectionFailure>();
+        _failureBuffer.Value = buffer;
+        return buffer;
+    }
+
+    /// <summary>Sends the current flow's failures to <see cref="CollectionFailures"/> again (#9879), for a caller that
+    /// buffered one family on the pass's own flow and goes on to run the next on it.</summary>
+    public void StopBufferingCollectionFailuresForThisFlow() => _failureBuffer.Value = null;
+
+    /// <summary>
+    /// The anomaly read a collector may start beside its family reads (#9879). Null, the default, is every pass that
+    /// runs the anomaly detector after collection ends: the scheduled pass and every read that does not set one. An
+    /// on-demand <c>analyze_server</c> pass sets it, so the detector's store reads overlap the family reads and do not
+    /// add their whole length to the reply's wait. A collector that never starts it leaves
+    /// <see cref="AnomalyReadBesideFamilies.Run"/> null, and the pass then runs the detector after collection.
+    /// </summary>
+    public AnomalyReadBesideFamilies? AnomalyReadBesideFamilies { get; set; }
 }
 
-/// <summary>One query the PLAN_REGRESSION fact reported (#3902) — see <see cref="AnalysisContext.PlanRegressionOffenders"/>.</summary>
-public readonly record struct PlanRegressionOffender(string DatabaseName, long QueryId);
+/// <summary>
+/// The anomaly detector's read of one pass, for a collector to start beside its family reads (#9879). The detector reads
+/// the server id, the window and the pass's token from the context and no family's facts, so it does not need the
+/// families to finish first. The pass still places what it produced: the facts go after the family facts and the
+/// failures after the family failures, where both land when the detector runs after collection.
+/// </summary>
+public sealed class AnomalyReadBesideFamilies(Func<AnalysisContext, Task<List<Fact>>> read)
+{
+    /// <summary>The detector's read.</summary>
+    public Func<AnalysisContext, Task<List<Fact>>> Read { get; } = read ?? throw new ArgumentNullException(nameof(read));
+
+    /// <summary>
+    /// The read once a collector has started it, and null until then. A collector that starts it waits for it to settle
+    /// before its own stage ends and does not rethrow its failure: the pass awaits this task where it runs the detector.
+    /// </summary>
+    public Task<List<Fact>>? Run { get; set; }
+
+    /// <summary>
+    /// The collection failures the read recorded, kept out of <see cref="AnalysisContext.CollectionFailures"/> while the
+    /// families run. The pass appends them itself, after it has counted the families that were not read.
+    /// </summary>
+    public List<CollectionFailure> Failures { get; set; } = [];
+
+    /// <summary>
+    /// The gate the collector's family reads run under, for as long as the collector runs this read beside them, and
+    /// null at every other time. The read holds one of its slots. A detector that runs more than one of its own reads at
+    /// once takes each further slot from this gate, so the family reads and the detector's reads together never hold
+    /// more slots than the gate has.
+    /// </summary>
+    public SemaphoreSlim? FamilyGate { get; set; }
+}
+
+/// <summary>
+/// One statement the PLAN_REGRESSION fact reported (#3902) — see <see cref="AnalysisContext.PlanRegressionOffenders"/>. #10262: a
+/// renumbered query_id can hold two statements, so the offender carries its statement's <see cref="QueryHash"/>. A NULL hash is a
+/// statement the read could not tell apart, and it names every statement of the query.
+/// </summary>
+public readonly record struct PlanRegressionOffender(string DatabaseName, long QueryId, string? QueryHash = null)
+{
+    /// <summary>The key separator in <see cref="StatementFilter"/>'s keys: chr(1), which neither a database name nor a hash holds.</summary>
+    private const char KeySeparator = '\u0001';
+
+    /// <summary>
+    /// #10262: the drill-down's statement filter, as two key lists. <c>Queries</c> holds <c>database chr(1) query_id</c> for each
+    /// query every offender of which has a known hash, and <c>Statements</c> holds <c>database chr(1) query_id chr(1) query_hash</c>
+    /// for those offenders. A drill-down row of such a query is kept only when its own statement is listed, so a statement the
+    /// fact left out never reaches the drill-down or a force. That holds for its NULL-hash rows too: the fact named no NULL-hash
+    /// statement of the query, so the input check never judged one with it. Every row of a query one of whose offenders has a
+    /// NULL hash is kept as before: the check judged that query whole, and the statement cannot be told apart there.
+    /// </summary>
+    public static (string[] Queries, string[] Statements) StatementFilter(IEnumerable<PlanRegressionOffender> offenders)
+    {
+        var byQuery = offenders.GroupBy(o => (o.DatabaseName, o.QueryId)).Where(g => g.All(o => o.QueryHash is not null)).ToList();
+        return (
+            byQuery.Select(g => QueryKey(g.Key.DatabaseName, g.Key.QueryId)).ToArray(),
+            byQuery.SelectMany(g => g.Select(o => QueryKey(o.DatabaseName, o.QueryId) + KeySeparator + o.QueryHash)).Distinct(StringComparer.Ordinal).ToArray());
+    }
+
+    private static string QueryKey(string database, long queryId) =>
+        database + KeySeparator + queryId.ToString(System.Globalization.CultureInfo.InvariantCulture);
+}
 
 /// <summary>
 /// How a family read failed (#3691) — the three-outcome degrade the collectors already classify for their log
@@ -344,13 +676,22 @@ public enum CollectionFailureOutcome
     MissingSchema,
 
     /// <summary>Anything else. A fault until someone says otherwise.</summary>
-    Error
+    Error,
+
+    /// <summary>#11347: not a failure. The family answered, and the entry says what the answer counted
+    /// (<see cref="AnalysisContext.RecordCollectionCaveat"/>). It is never an unread family: <see cref="CollectionCaveats.Describe"/>
+    /// and <see cref="CollectionCaveats.ToPayload"/> keep it out of the unread count, and the unread-family writes skip it
+    /// (<see cref="CollectionFailure.IsUnread"/>).</summary>
+    Caveat
 }
 
 /// <summary>One failed read: which family, which read of it, how it failed, and <see cref="Describe"/>'s
 /// non-message text for it — never the exception's own message (#4316).</summary>
 public sealed record CollectionFailure(string Family, string Read, CollectionFailureOutcome Outcome, string Message)
 {
+    /// <summary>True for a read that did not complete (every outcome but <see cref="CollectionFailureOutcome.Caveat"/>, #11347).</summary>
+    public bool IsUnread => Outcome != CollectionFailureOutcome.Caveat;
+
     /// <summary>#4316: the only text a collection-failure record carries: the exception's type, plus its SQLSTATE
     /// when it is a database error, and where the full error is. Never the message: a PostgreSQL or DuckDB message
     /// can name roles, hosts and relations, and this record is served to MCP clients.</summary>
@@ -425,6 +766,7 @@ public sealed record CollectionFailure(string Family, string Read, CollectionFai
         CollectionFailureOutcome.Timeout => "timeout",
         CollectionFailureOutcome.Cancelled => "cancelled",
         CollectionFailureOutcome.MissingSchema => "missing_schema",
+        CollectionFailureOutcome.Caveat => "caveat",
         _ => "error"
     };
 }
@@ -437,16 +779,70 @@ public sealed record CollectionFailure(string Family, string Read, CollectionFai
 /// rather than parked on a service property for the reason <c>CollectAndScoreFactsAsync</c>'s coverage is:
 /// that path has no <c>IsAnalyzing</c> guard, two on-demand callers can overlap, and a shared property would
 /// let one read the other's failures.
+///
+/// <para>#9888: <c>PlanRegressionCostNote</c> is Lite's note on a plan regression cost read that found no candidate (null on Darling and when owed nothing).</para>
+///
+/// <para>#8570: <c>SourcesNarrowed</c> is true when the collector read only the families the requested sources need
+/// (<see cref="AnalysisContext.RequestedFactSources"/>), so the facts read are not the server's whole fact set.</para>
 /// </summary>
 public sealed record CollectionCaveatState(
-    IReadOnlyList<CollectionFailure> Failures, int FamiliesTotal, IReadOnlySet<string>? SecondaryReplicaDatabases = null)
+    IReadOnlyList<CollectionFailure> Failures, int FamiliesTotal, IReadOnlySet<string>? SecondaryReplicaDatabases = null, bool SourcesNarrowed = false,
+    string? PlanRegressionCostNote = null)
 {
     /// <summary>The state the context carries after its collector ran (or threw before recording anything).</summary>
     public static CollectionCaveatState From(AnalysisContext context)
     {
         ArgumentNullException.ThrowIfNull(context);
-        return new(context.CollectionFailures, context.CollectionFamilyCount, context.SecondaryReplicaDatabases);
+        return new(context.CollectionFailures, context.CollectionFamilyCount, context.SecondaryReplicaDatabases, context.FactSourcesNarrowed, context.PlanRegressionCostNote)
+        {
+            RawClips = RawDataClips.For(context),
+            FamiliesLeftOutForTime = context.FamiliesLeftOutForTime,
+            FamilyBudget = context.FamilyBudget,
+            ReadTimeline = context.ReadTimeline,
+            StageCuts = context.DetectorsLeftOutForTime.Count == 0
+                ? StageTimeCuts.None
+                : new StageTimeCuts(context.DetectorsLeftOutForTime, context.DetectorBudget, [], null) { Timeline = context.ReadTimeline }
+        };
     }
+
+    /// <summary>
+    /// The families the read left out because its time budget ended before their read did (#10096), in family order.
+    /// Empty for a read with no budget and for one whose family reads all finished.
+    /// </summary>
+    public IReadOnlyList<string> FamiliesLeftOutForTime { get; init; } = [];
+
+    /// <summary>The budget the read gave its family reads (#10096), null when it had none.</summary>
+    public TimeSpan? FamilyBudget { get; init; }
+
+    /// <summary>#11356: the read's record of each family's start, so a <c>families_left_out</c> entry says whether it started. Null when none was kept.</summary>
+    public ReadTimeline? ReadTimeline { get; init; }
+
+    /// <summary>The anomaly detectors the read left out because their time budget ended (#10096). No cut for a read with
+    /// no budget and for one whose detectors all finished.</summary>
+    public StageTimeCuts StageCuts { get; init; } = StageTimeCuts.None;
+
+    /// <summary>Whether the read left a family or an anomaly detector out for time (#10096).</summary>
+    public bool LeftOutForTime => FamiliesLeftOutForTime.Count > 0 || StageCuts.Any;
+
+    /// <summary>
+    /// The sentences that name what the read left out for time, in the words <c>analyze_server</c> uses
+    /// (<see cref="FamilyTimeBudget.Describe"/>, <see cref="StageTimeBudget.Describe"/>), or null when it left nothing out.
+    /// </summary>
+    public string? DescribeTimeBudget() =>
+        CollectionCaveats.Compose(FamilyTimeBudget.Describe(FamiliesLeftOutForTime, FamilyBudget), StageTimeBudget.Describe(StageCuts));
+
+    /// <summary>
+    /// <see cref="Describe"/> followed by <see cref="DescribeTimeBudget"/> (#10096): the families that could not be read,
+    /// then what the read left out for time. Null when neither has anything to say.
+    /// </summary>
+    public string? DescribeWithTimeBudget() => CollectionCaveats.Compose(CollectionCaveats.Compose(Describe(), RawDataClips.Describe(RawClips)), DescribeTimeBudget());
+
+    /// <summary>
+    /// Adds <c>families_left_out</c> and <c>detectors_left_out</c> only when owed (<see cref="FamilyTimeBudget.Attach"/>,
+    /// <see cref="StageTimeBudget.Attach"/>). A read that left nothing out gets its payload back untouched.
+    /// </summary>
+    public object AttachTimeBudget(object payload, JsonSerializerOptions options) =>
+        StageTimeBudget.Attach(FamilyTimeBudget.Attach(payload, FamiliesLeftOutForTime, FamilyBudget, options, ReadTimeline), StageCuts, options);
 
     /// <summary>True when at least one family failed — the only case in which anything is emitted.</summary>
     public bool Any => Failures.Count > 0;
@@ -455,7 +851,14 @@ public sealed record CollectionCaveatState(
     public string? Describe() => CollectionCaveats.Describe(Failures, FamiliesTotal);
 
     /// <summary>Adds <c>collection_caveats</c> only when owed (<see cref="CollectionCaveats.Attach"/>).</summary>
-    public object Attach(object payload, JsonSerializerOptions options) => CollectionCaveats.Attach(payload, Failures, FamiliesTotal, options);
+    public object Attach(object payload, JsonSerializerOptions options)
+    {
+        var attached = CollectionCaveats.Attach(payload, Failures, FamiliesTotal, options);
+        return RawDataClips.Attach(attached, RawClips, options);
+    }
+
+    /// <summary>The raw tables whose rows start after the window (#11406), named in the reply's raw_data_coverage block. Empty adds nothing.</summary>
+    public IReadOnlyList<RawDataClip> RawClips { get; init; } = [];
 }
 
 /// <summary>
@@ -497,13 +900,21 @@ public static class CollectionCaveats
     public static string? Describe(IReadOnlyList<CollectionFailure> failures, int familiesTotal)
     {
         if (failures is null || failures.Count == 0) return null;
+
+        /* #11347: a caveat is a family that answered, so its message goes after the unread sentence as it is, and it
+           is not in the unread count. A pass with only caveats has no unread sentence. */
+        var caveats = string.Join(" ", failures.Where(f => !f.IsUnread).Select(f => f.Message).Distinct(StringComparer.Ordinal));
         var byFamily = failures
+            .Where(f => f.IsUnread)
             .GroupBy(f => f.Family, StringComparer.Ordinal)
             .Select(g => $"{g.Key} ({string.Join("/", g.Select(f => CollectionFailure.Label(f.Outcome)).Distinct())})")
             .ToList();
+        if (byFamily.Count == 0) return caveats;
+
         var list = string.Join(", ", byFamily);
         var total = familiesTotal > 0 ? familiesTotal.ToString(System.Globalization.CultureInfo.InvariantCulture) : "an unknown number of";
-        return $"{byFamily.Count} of {total} fact families could not be read ({list}), the absence of findings is not evidence: nothing from those families was scored this pass, and a finding they would have rooted or corroborated is simply missing. The service log carries each failure; check get_collection_health for the store.";
+        var unread = $"{byFamily.Count} of {total} fact families could not be read ({list}), the absence of findings is not evidence: nothing from those families was scored this pass, and a finding they would have rooted or corroborated is simply missing. The service log carries each failure; check get_collection_health for the store.";
+        return caveats.Length == 0 ? unread : unread + " " + caveats;
     }
 
     /// <summary>The structured block: <c>families_failed</c> (DISTINCT families — a family whose two reads both
@@ -514,7 +925,7 @@ public static class CollectionCaveats
         if (failures is null || failures.Count == 0) return null;
         return new
         {
-            families_failed = failures.Select(f => f.Family).Distinct(StringComparer.Ordinal).Count(),
+            families_failed = failures.Where(f => f.IsUnread).Select(f => f.Family).Distinct(StringComparer.Ordinal).Count(),
             families_total = familiesTotal,
             entries = failures.Select(f => new
             {
@@ -722,7 +1133,7 @@ public sealed class WindowCoverage
         var gapHours = LargestGapMs / 3_600_000.0;
         return !IsObserved
             ? $"the collector observed NONE of this {nominalHours:0.#}h window: no collection interval landed inside it"
-            : $"the collector observed {Fraction:P0} of this {nominalHours:0.#}h window ({observedHours:0.##}h of collected time; " +
+            : $"the collector observed {PercentText.Of(Fraction)} of this {nominalHours:0.#}h window ({observedHours:0.##}h of collected time; " +
               $"largest unobserved stretch {gapHours:0.##}h)";
     }
 }

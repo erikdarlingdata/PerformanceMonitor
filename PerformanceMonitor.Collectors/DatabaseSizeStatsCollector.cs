@@ -53,6 +53,17 @@ public sealed class DatabaseSizeStatsCollector : CollectorDefinitionBase<Databas
     /// <para><c>TotalSizeMb</c> is nullable for one row: the LOG file of an Azure SQL Database Hyperscale
     /// database, whose size is not allocated storage (the log lives in the log service). See
     /// <see cref="PerformanceMonitor.Common.HyperscaleLogSize"/>.</para>
+    ///
+    /// <para><c>IsAutogrowAllFiles</c> (#8882) is tempdb's DATA-file rows only: whether the file's filegroup grows all
+    /// its files together (<c>sys.filegroups.is_autogrow_all_files</c>). NULL on the log file, on every other
+    /// database, and where the column does not exist (before SQL Server 2016).</para>
+    ///
+    /// <para><c>ServiceObjective</c> and <c>MaxSizeBytes</c> (#10597) are the Azure SQL Database arm's
+    /// <c>DATABASEPROPERTYEX(DB_NAME(), 'ServiceObjective')</c> and <c>'MaxSizeInBytes'</c>, read in the same statement as the file rows so
+    /// the objective, the max size and the files are one snapshot. Every other engine, and a result set from an older query shape, leaves
+    /// both NULL. Neither is a payload column: <see cref="PayloadColumns"/> is shared with Lite's DuckDB schema and its positional
+    /// appender, which have neither, so <see cref="WritePayload"/> leaves them out and Darling stamps them onto the stored rows after its
+    /// COPY (<c>DatabaseSizeStatsObjective</c>, the way #10573 stamps <c>server_properties</c>).</para>
     /// </summary>
     public readonly record struct Row(
         string DatabaseName,
@@ -73,7 +84,14 @@ public sealed class DatabaseSizeStatsCollector : CollectorDefinitionBase<Databas
         decimal? VolumeFreeMb,
         bool? IsPercentGrowth,
         int? GrowthPct,
-        int? VlfCount);
+        int? VlfCount,
+        bool? IsAutogrowAllFiles = null,
+        string? ServiceObjective = null,
+        long? MaxSizeBytes = null,
+        /* #10935: the Azure SQL Database arm's sys.dm_user_db_resource_governance.logical_database_guid, the same for the database's life
+           (a rename or a service objective change keeps it). NULL on every other engine and where the read was refused. Not a payload
+           column, for the reason above: Darling stamps it after its COPY (DatabaseGuidFacts). */
+        Guid? DatabaseGuid = null);
 
     private const string OnPremQueryText = @"
 SET TRANSACTION ISOLATION LEVEL READ UNCOMMITTED;
@@ -91,6 +109,15 @@ CREATE TABLE #file_space
     current_size_mb decimal(19,2) NULL
 );
 
+/* #8882: tempdb's filegroup flag for 'autogrow all files', joined to tempdb's data files in the payload below.
+   sys.filegroups has the column from SQL Server 2016 on, so the read is dynamic and only runs where the column
+   exists: older servers keep the table empty and every row's flag NULL. */
+CREATE TABLE #tempdb_filegroups
+(
+    data_space_id integer NOT NULL,
+    is_autogrow_all_files bit NULL
+);
+
 /* #1851: every failure below used to die in an empty CATCH, so a database that was mid-restore or
    inaccessible to the login contributed no used_size_mb and the cycle reported SUCCESS with that
    database's file space silently absent. These rows come back AFTER the payload as the payload path's
@@ -99,9 +126,21 @@ CREATE TABLE #file_space
 DECLARE
     @probe_failures TABLE (name sysname, error_text nvarchar(4000));
 
+/* #11294: the per-database statement is a pure SELECT that names no temp table, and the INSERT into #file_space sits in THIS batch
+   (INSERT ... EXECUTE, the shape the Query Store probe uses). A dynamic statement that names a temp table its caller created is
+   cached with the session id in its cache key, so no later session reuses it and every collection on a new connection compiled and
+   cached a fresh single-use plan per database. This text is constant, so each database's plan is cached once and every session
+   reuses it. */
 DECLARE
     @db_name sysname,
-    @sql nvarchar(max);
+    @exec_sp nvarchar(400),
+    @sql nvarchar(max) = N'
+SELECT /* PerformanceMonitorLite */
+    DB_ID(),
+    PerformanceMonitorLite.file_id,
+    CONVERT(decimal(19,2), FILEPROPERTY(PerformanceMonitorLite.name, N''SpaceUsed'') * 8.0 / 1024.0),
+    CONVERT(decimal(19,2), PerformanceMonitorLite.size * 8.0 / 1024.0)
+FROM sys.database_files AS PerformanceMonitorLite;';
 
 DECLARE db_cursor CURSOR LOCAL FAST_FORWARD FOR
     SELECT
@@ -119,16 +158,10 @@ FETCH NEXT FROM db_cursor INTO @db_name;
 WHILE @@FETCH_STATUS = 0
 BEGIN" + NoDatabaseAccessNote.LoopGuardDbCursor + @"
     BEGIN TRY
-        SET @sql = N'EXECUTE ' + QUOTENAME(@db_name) + N'.sys.sp_executesql N''
-INSERT #file_space (database_id, file_id, used_size_mb, current_size_mb)
-SELECT /* PerformanceMonitorLite */
-    DB_ID(),
-    PerformanceMonitorLite.file_id,
-    CONVERT(decimal(19,2), FILEPROPERTY(PerformanceMonitorLite.name, N''''SpaceUsed'''') * 8.0 / 1024.0),
-    CONVERT(decimal(19,2), PerformanceMonitorLite.size * 8.0 / 1024.0)
-FROM sys.database_files AS PerformanceMonitorLite;'';';
+        SET @exec_sp = QUOTENAME(@db_name) + N'.sys.sp_executesql';
 
-        EXECUTE sys.sp_executesql @sql;
+        INSERT #file_space (database_id, file_id, used_size_mb, current_size_mb)
+        EXECUTE @exec_sp @sql;
     END TRY
     BEGIN CATCH
         /* The failure modes this catches are ordinary and per-database (mid-restore, a database that
@@ -144,6 +177,25 @@ END;
 
 CLOSE db_cursor;
 DEALLOCATE db_cursor;
+
+IF COL_LENGTH(N'sys.filegroups', N'is_autogrow_all_files') IS NOT NULL
+BEGIN
+    BEGIN TRY
+        /* #11294: INSERT ... EXECUTE of a pure SELECT, for the same plan-reuse reason as the per-database read above. */
+        INSERT #tempdb_filegroups (data_space_id, is_autogrow_all_files)
+        EXECUTE tempdb.sys.sp_executesql N'
+SELECT /* PerformanceMonitorLite */
+    fg.data_space_id,
+    fg.is_autogrow_all_files
+FROM sys.filegroups AS fg;';
+    END TRY
+    BEGIN CATCH
+        /* Same contract as the file-space probe above: a failure is reported, the cycle carries on, and tempdb's
+           rows then carry a NULL flag. */
+        INSERT @probe_failures (name, error_text)
+        VALUES (N'tempdb', ERROR_MESSAGE());
+    END CATCH;
+END;
 
 SELECT /* PerformanceMonitorLite */
     database_name = d.name,
@@ -191,7 +243,14 @@ SELECT /* PerformanceMonitorLite */
     growth_pct =
         CASE WHEN mf.is_percent_growth = 1 THEN mf.growth ELSE NULL END,
     vlf_count =
-        CASE WHEN mf.type = 1 /*LOG*/ THEN (SELECT CONVERT(integer, COUNT_BIG(*)) FROM sys.dm_db_log_info(mf.database_id) AS li WHERE li.file_id = mf.file_id) ELSE NULL END
+        CASE WHEN mf.type = 1 /*LOG*/ THEN (SELECT CONVERT(integer, COUNT_BIG(*)) FROM sys.dm_db_log_info(mf.database_id) AS li WHERE li.file_id = mf.file_id) ELSE NULL END,
+    is_autogrow_all_files =
+        CASE
+            WHEN mf.database_id = 2
+            AND  mf.type = 0 /*ROWS*/
+            THEN tfg.is_autogrow_all_files
+            ELSE CONVERT(bit, NULL)
+        END
 FROM sys.master_files AS mf
 JOIN sys.databases AS d
   ON d.database_id = mf.database_id
@@ -199,6 +258,9 @@ CROSS APPLY sys.dm_os_volume_stats(mf.database_id, mf.file_id) AS vs
 LEFT JOIN #file_space AS fs
   ON  fs.database_id = mf.database_id
   AND fs.file_id = mf.file_id
+LEFT JOIN #tempdb_filegroups AS tfg
+  ON  tfg.data_space_id = mf.data_space_id
+  AND mf.database_id = 2
 WHERE d.state_desc = N'ONLINE'
 /*EXCLUSION_FILTER_OUTER*/
 ORDER BY
@@ -267,8 +329,28 @@ DECLARE
     volume_free_mb decimal(19,2) NULL,
     is_percent_growth bit NULL,
     growth_pct integer NULL,
-    vlf_count integer NULL
+    vlf_count integer NULL,
+    is_autogrow_all_files bit NULL,
+    service_objective nvarchar(128) NULL,
+    max_size_bytes bigint NULL,
+    database_guid uniqueidentifier NULL
 );
+
+/* #10935: this database's logical_database_guid, which Microsoft documents as unchanged for the life of a user database, a rename and a
+   service objective change included. Filtered to the current database because the view can hold an elastic pool's other databases. The
+   view needs VIEW DATABASE STATE (on Basic, S0, S1 and elastic pool databases the server admin or ##MS_ServerStateReader##), so it is
+   read into a variable in its own sp_executesql batch inside its own TRY/CATCH before the file rows: a refused read leaves NULL, which
+   the limits read as unknown, and the file rows are still collected. Read inline in the INSERT, a refusal would fail the statement. */
+DECLARE @database_guid uniqueidentifier = NULL;
+
+BEGIN TRY
+    EXEC sys.sp_executesql
+        N'SELECT TOP (1) /* PerformanceMonitorLite */ @g = rg.logical_database_guid FROM sys.dm_user_db_resource_governance AS rg WHERE rg.database_id = DB_ID();',
+        N'@g uniqueidentifier OUTPUT', @g = @database_guid OUTPUT;
+END TRY
+BEGIN CATCH
+    SET @database_guid = NULL;
+END CATCH;
 
 INSERT
     @database_sizes
@@ -331,7 +413,19 @@ SELECT /* PerformanceMonitorLite */
             ELSE NULL
         END,
     vlf_count =
-        CASE WHEN df.type = 1 /*LOG*/ THEN (SELECT CONVERT(integer, COUNT_BIG(*)) FROM sys.dm_db_log_info(DB_ID()) AS li WHERE li.file_id = df.file_id) ELSE NULL END
+        CASE WHEN df.type = 1 /*LOG*/ THEN (SELECT CONVERT(integer, COUNT_BIG(*)) FROM sys.dm_db_log_info(DB_ID()) AS li WHERE li.file_id = df.file_id) ELSE NULL END,
+    is_autogrow_all_files =
+        CONVERT(bit, NULL),
+    /* #10597: this database's own service objective and max size, in the SAME statement as its file rows, so the objective, the max
+       size and the files are one snapshot (a resize between two statements could pair the old objective with the new files).
+       DATABASEPROPERTYEX needs only the current database, so no permission is added. Both are sql_variant, hence the CONVERTs. A
+       value the engine does not return reads NULL, which the limits read as unknown, never as no limit. */
+    service_objective =
+        CONVERT(nvarchar(128), DATABASEPROPERTYEX(DB_NAME(), N'ServiceObjective')),
+    max_size_bytes =
+        CONVERT(bigint, DATABASEPROPERTYEX(DB_NAME(), N'MaxSizeInBytes')),
+    database_guid =
+        @database_guid
 FROM sys.database_files AS df
 CROSS APPLY
 (
@@ -373,12 +467,24 @@ SELECT /* PerformanceMonitorLite */
     ds.volume_free_mb,
     ds.is_percent_growth,
     ds.growth_pct,
-    ds.vlf_count
+    ds.vlf_count,
+    ds.is_autogrow_all_files,
+    ds.service_objective,
+    ds.max_size_bytes,
+    ds.database_guid
 FROM @database_sizes AS ds
 ORDER BY
     ds.database_name,
     ds.file_id
 OPTION(RECOMPILE);";
+
+    /// <summary>
+    /// Whole-collector version floor (#9099): the SQL below reads columns or objects that SQL Server 2014 and older do not have
+    /// (sys.dm_db_log_info), so on a target below the supported floor the collector does not run and reads as not collected, instead of failing
+    /// every cycle. Unknown version (0) assumes newest, and Azure SQL Database and Managed Instance are never version-gated.
+    /// </summary>
+    public override bool AppliesTo(CollectorTargetInfo target) =>
+        target.MeetsMinimumVersion(CollectorTargetInfo.SupportedFloorMajorVersion, unknownIsNewest: true);
 
     public override string Name => "database_size_stats";
 
@@ -455,6 +561,7 @@ OPTION(RECOMPILE);";
         new CollectorColumn("is_percent_growth", CollectorColumnType.Boolean),
         new CollectorColumn("growth_pct", CollectorColumnType.Integer),
         new CollectorColumn("vlf_count", CollectorColumnType.Integer),
+        new CollectorColumn("is_autogrow_all_files", CollectorColumnType.Boolean),
     };
 
     public override async ValueTask<List<Row>> ReadAsync(DbDataReader reader, CollectorContext context, CancellationToken cancellationToken)
@@ -488,7 +595,13 @@ OPTION(RECOMPILE);";
                 reader.IsDBNull(15) ? null : reader.GetDecimal(15),
                 reader.IsDBNull(16) ? null : (bool?)(Convert.ToInt32(reader.GetValue(16), CultureInfo.InvariantCulture) == 1),
                 reader.IsDBNull(17) ? null : Convert.ToInt32(reader.GetValue(17), CultureInfo.InvariantCulture),
-                reader.IsDBNull(18) ? null : Convert.ToInt32(reader.GetValue(18), CultureInfo.InvariantCulture)));
+                reader.IsDBNull(18) ? null : Convert.ToInt32(reader.GetValue(18), CultureInfo.InvariantCulture),
+                reader.IsDBNull(19) ? null : (bool?)(Convert.ToInt32(reader.GetValue(19), CultureInfo.InvariantCulture) == 1),
+                /* Ordinals 20 and 21 exist only in the Azure SQL Database query (#10597): the on-premises result has 20 columns. */
+                reader.FieldCount > 20 && !reader.IsDBNull(20) ? reader.GetString(20) : null,
+                reader.FieldCount > 21 && !reader.IsDBNull(21) ? Convert.ToInt64(reader.GetValue(21), CultureInfo.InvariantCulture) : null,
+                /* Ordinal 22, the Azure SQL Database query's database guid (#10935), NULL where the read was refused. */
+                reader.FieldCount > 22 && !reader.IsDBNull(22) ? reader.GetGuid(22) : null));
         }
 
         return rows;
@@ -515,6 +628,7 @@ OPTION(RECOMPILE);";
             .Value(row.VolumeFreeMb)
             .Value(row.IsPercentGrowth)
             .Value(row.GrowthPct)
-            .Value(row.VlfCount);
+            .Value(row.VlfCount)
+            .Value(row.IsAutogrowAllFiles);
     }
 }

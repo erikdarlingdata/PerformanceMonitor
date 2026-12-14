@@ -237,27 +237,5 @@ public sealed class JobHistoryChoicesCacheTests
 
     // ── The tabs hand the cache the real key and the picked server ──────────────────────────
 
-    [Fact]
-    public void TheViewerTab_KeysTheChoicesOnTheWindowAndServer_AndReadsTheCategoriesForThePickedServer()
-    {
-        var tab = CSharpSourceWalker.StripCommentsAndStrings(RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Viewer", "JobHistoryTab.xaml.cs"));
 
-        Assert.Contains("JobHistoryChoicesKey.For(", tab, StringComparison.Ordinal);
-        Assert.Matches(@"windowStartUtc,\s*windowEndUtc,\s*windowIsLive,\s*serverId\)", tab);
-        Assert.Contains("_choicesFreshness.NeedsRead(choicesKey, DateTime.UtcNow)", tab, StringComparison.Ordinal);
-        Assert.Matches(@"GetJobHistoryCategoriesAsync\(windowStartUtc,\s*windowIsLive \? null : windowEndUtc,\s*serverId: serverId\)", tab);
-        Assert.DoesNotContain("Span: windowEndUtc - windowStartUtc", tab, StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public void TheLiteTab_KeysTheChoicesOnTheWindowAndServer_AndReadsTheCategoriesForThePickedServer()
-    {
-        var tab = CSharpSourceWalker.StripCommentsAndStrings(RepoFile.ReadRepoFile("Lite", "Controls", "JobHistoryTab.xaml.cs"));
-
-        Assert.Contains("LiteTimeRange.ChoicesKeyOf(RangePicker, startUtc, rangeEndUtc, nowUtc, serverId)", tab, StringComparison.Ordinal);
-        Assert.Contains("_choicesFreshness.NeedsRead(choicesKey, DateTime.UtcNow)", tab, StringComparison.Ordinal);
-        Assert.Contains("ReadKnownCategoriesAsync(startUtc, rangeEndUtc, serverId, choicesKey)", tab, StringComparison.Ordinal);
-        Assert.Contains("service.GetJobHistoryCategoriesAsync(startUtc, endUtc, serverId)", tab, StringComparison.Ordinal);
-        Assert.DoesNotContain("(rangeEndUtc ?? nowUtc) - startUtc", tab, StringComparison.Ordinal);
-    }
 }

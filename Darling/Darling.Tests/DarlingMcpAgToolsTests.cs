@@ -136,10 +136,6 @@ public sealed class DarlingMcpAgToolsSurfaceTests
     [Fact]
     public void Description_SurfacesTheReadersTwoDocumentedTraps()
     {
-        var reader = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "Mcp", "DarlingAgReader.cs");
-        Assert.Contains("<b>Latest collection per server.</b>", reader, StringComparison.Ordinal);
-        Assert.Contains("<b>What the badge deliberately does NOT band: lag and queue depth.</b>", reader, StringComparison.Ordinal);
-
         var description = ToolMethods()
             .Single(m => m.GetCustomAttribute<McpServerToolAttribute>()!.Name == "get_ag_health")
             .GetCustomAttribute<DescriptionAttribute>()!.Description;

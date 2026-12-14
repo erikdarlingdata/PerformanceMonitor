@@ -40,11 +40,29 @@ public static class PlanRegressionDaily
     /// <summary>The per-day totals table, as its siblings spell theirs (<c>QueryStoreTextStore.TableName</c>).</summary>
     public const string TableName = "collect.plan_regression_daily";
 
+    /// <summary>The builder's per-day stamps: one row per server and built day, with the sequences that say whether the day's
+    /// build is valid and <c>rehash_due</c> (V330).</summary>
+    public const string BuiltTableName = "collect.plan_regression_daily_built";
+
     /// <summary>The window PLAN_REGRESSION describes, in days; also how far back the builder fills closed days.</summary>
     public const int WindowDays = 14;
 
     /// <summary>Days of clock skew between a monitored server and the collector that the closing of a day tolerates.</summary>
     public const int PlanRegressionSkewMarginDays = 1;
+
+    /// <summary>
+    /// #11358, #11416: how far before an as-of end a built day must close for its totals to be what the store held at that end: the skew margin
+    /// the analysis reads use (<see cref="PlanRegressionSkewMarginDays"/>), widened to <see cref="QueryStoreIntervalWide.PurgeEdgeMargin"/>,
+    /// which is that margin plus the collector's catch-up, replica look-back and cadence slack. The wider term is the one that holds for a
+    /// server whose Query Store interval is a full day, where one skew day alone is a few hours short (see
+    /// <see cref="QueryStoreRegressionBaseline.ChooseRecentAsOf"/>, which gives the argument). The get_query_store_regressions as_of read,
+    /// the PLAN_REGRESSION fact and its drill-down take a built day from its totals by
+    /// <see cref="QueryStoreRegressionBaseline.WholeMarginFor"/>: the read's own measured edge margin, never more than this one.
+    /// </summary>
+    public static readonly TimeSpan AsOfWholeMargin =
+        TimeSpan.FromDays(PlanRegressionSkewMarginDays) > QueryStoreIntervalWide.PurgeEdgeMargin
+            ? TimeSpan.FromDays(PlanRegressionSkewMarginDays)
+            : QueryStoreIntervalWide.PurgeEdgeMargin;
 
     /// <summary>How many days back the hourly cleanup keeps built days: a day older than this can never be read, because
     /// the read's window is <see cref="WindowDays"/> and a row's day can be a day after the day of its first execution.
@@ -107,9 +125,15 @@ WITH built AS
     INSERT INTO collect.plan_regression_daily
     (
         server_id, day, database_name, query_id, plan_id, replica_role, query_plan_hash,
-        execs, cpu_us_sum, dur_us_sum, last_exec, is_forced_plan, force_failure_count, rowcount_sum
+        execs, cpu_us_sum, dur_us_sum, last_exec, is_forced_plan, force_failure_count, rowcount_sum, query_hash
     )
-    SELECT
+" + DayAggregateHead + DayAggregateTail + @"    RETURNING 1
+)
+SELECT count(*)::bigint FROM built;";
+
+    /// <summary>The SELECT of <see cref="BuildDaySql"/> and <see cref="BuildSliceSql"/> up to the watermark bound, shared so the
+    /// slice can never aggregate differently from the whole build (#9458). Parameters as <see cref="BuildDaySql"/>.</summary>
+    private const string DayAggregateHead = @"    SELECT
         $1::integer, $2::date, l.database_name, l.query_id, l.plan_id, l.replica_role, l.query_plan_hash,
         SUM(l.execution_count),
         SUM(l.avg_cpu_time_us::numeric * l.execution_count),
@@ -118,19 +142,82 @@ WITH built AS
         bool_or(l.is_forced_plan),
         MAX(l.force_failure_count),
         -- #5631: NULL when any interval of the day has no avg_rowcount, so a missing count never reads as a small one. COALESCE: a day whose execution counts are all NULL is 0, not NULL, so the daily read's COUNT(rowcount_sum) guard does not blank the whole plan.
-        CASE WHEN COUNT(*) = COUNT(l.avg_rowcount) THEN COALESCE(SUM(l.avg_rowcount::numeric * l.execution_count), 0) END
+        CASE WHEN COUNT(*) = COUNT(l.avg_rowcount) THEN COALESCE(SUM(l.avg_rowcount::numeric * l.execution_count), 0) END,
+        -- #10262: the statement hash of the row's (query_id, plan_id, plan hash), the daily read's compare key (PlanRegressionDailyQueryHash). The unique
+        -- key holds no statement hash, so a key that holds two (or a NULL beside one) is one row whose statement is unknown: NULL, never one of the two.
+        CASE WHEN COUNT(l.query_hash) = COUNT(*) AND MIN(l.query_hash) = MAX(l.query_hash) THEN MIN(l.query_hash) END
     FROM collect.query_store_interval_latest AS l
     WHERE l.server_id = $1::integer
     AND   l.first_execution_time >= $4::timestamp
     AND   l.first_execution_time < $3::timestamp
     AND   l.first_execution_time < $5::timestamp
-    AND   l.last_execution_time >= $2::date
+";
+
+    /// <summary>The rest of the shared SELECT: the day's own bounds on <c>last_execution_time</c>, the collection bound and the
+    /// grouping.</summary>
+    private const string DayAggregateTail = @"    AND   l.last_execution_time >= $2::date
     AND   l.last_execution_time < $3::timestamp
     AND   l.collection_time >= $4::timestamp
     GROUP BY l.database_name, l.query_id, l.plan_id, l.replica_role, l.query_plan_hash
+";
+
+    /// <summary>
+    /// Adds the interval rows of an advancing partial day to its stored totals (#9458), where <see cref="BuildDaySql"/> would
+    /// delete the day and aggregate it from midnight again. The same SELECT as <see cref="BuildDaySql"/>
+    /// (<see cref="DayAggregateHead"/> and <see cref="DayAggregateTail"/>) with one more bound, <c>first_execution_time &gt;= $6</c>,
+    /// the <c>built_through</c> the stored totals cover; $1 to $5 as <see cref="BuildDaySql"/> ($5 is the new watermark), $6 the
+    /// stored <c>built_through</c> (timestamp). Returns the rows it wrote (the caller reads the day's row count after it, <see cref="DayRowCountSql"/>).
+    ///
+    /// <para><b>Why the stored totals need no re-reading.</b> While <c>partial_seq = late_seq</c> no interval row below
+    /// <c>built_through</c> has been written since the stored build: V185's trigger fires on every INSERT or UPDATE whose
+    /// <c>first_execution_time</c> is below the store's hour less <see cref="LateTriggerLagHours"/> hours, which is above any stored
+    /// watermark (<see cref="PartialWatermarkLagHours"/> hours), and it moves <c>late_seq</c>. The caller checks that equality in
+    /// the transaction that runs this, so a day invalidated after it was planned is rebuilt whole instead.</para>
+    ///
+    /// <para><b>Each column merges as the SELECT would over the union of the old and new rows.</b> The sums add and stay NULL only
+    /// when both sides are NULL (SUM ignores NULLs). <c>last_exec</c> and <c>force_failure_count</c> take GREATEST, which also
+    /// ignores NULL, as MAX does. <c>is_forced_plan</c> is the boolean or: true if either side is true, NULL if both are NULL,
+    /// otherwise false (as <c>bool_or</c>). <c>rowcount_sum</c> is NULL when either side is NULL (one interval with no
+    /// <c>avg_rowcount</c> makes the day's figure NULL, #5631), otherwise the sum. The key columns never change, so a row
+    /// whose plan has no new interval is not touched at all, and one that is touched changes no indexed column.</para>
+    /// </summary>
+    public const string BuildSliceSql = @"
+WITH merged AS
+(
+    INSERT INTO collect.plan_regression_daily AS t
+    (
+        server_id, day, database_name, query_id, plan_id, replica_role, query_plan_hash,
+        execs, cpu_us_sum, dur_us_sum, last_exec, is_forced_plan, force_failure_count, rowcount_sum, query_hash
+    )
+" + DayAggregateHead + @"
+    AND   l.first_execution_time >= $6::timestamp
+" + DayAggregateTail + @"    ON CONFLICT (server_id, day, database_name, query_id, plan_id, replica_role, query_plan_hash)
+    DO UPDATE SET
+        execs = CASE WHEN t.execs IS NULL AND EXCLUDED.execs IS NULL THEN NULL ELSE COALESCE(t.execs, 0) + COALESCE(EXCLUDED.execs, 0) END,
+        cpu_us_sum = CASE WHEN t.cpu_us_sum IS NULL AND EXCLUDED.cpu_us_sum IS NULL THEN NULL ELSE COALESCE(t.cpu_us_sum, 0) + COALESCE(EXCLUDED.cpu_us_sum, 0) END,
+        dur_us_sum = CASE WHEN t.dur_us_sum IS NULL AND EXCLUDED.dur_us_sum IS NULL THEN NULL ELSE COALESCE(t.dur_us_sum, 0) + COALESCE(EXCLUDED.dur_us_sum, 0) END,
+        last_exec = GREATEST(t.last_exec, EXCLUDED.last_exec),
+        is_forced_plan = CASE WHEN t.is_forced_plan IS TRUE OR EXCLUDED.is_forced_plan IS TRUE THEN true
+                              WHEN t.is_forced_plan IS NULL AND EXCLUDED.is_forced_plan IS NULL THEN NULL
+                              ELSE false END,
+        force_failure_count = GREATEST(t.force_failure_count, EXCLUDED.force_failure_count),
+        rowcount_sum = t.rowcount_sum + EXCLUDED.rowcount_sum,
+        -- #10262: the statement hash only when both sides hold the same one, as the whole build's pick over the union of their rows.
+        query_hash = CASE WHEN t.query_hash = EXCLUDED.query_hash THEN t.query_hash END
+    -- #11220: the table is partitioned by day, and RETURNING a system column (the old (t.xmax = 0)) is refused on a partitioned table. The new
+    -- plans are counted by the caller as the day's row count after the upsert (DayRowCountSql), which needs no join of the written rows to the table.
     RETURNING 1
 )
-SELECT count(*)::bigint FROM built;";
+SELECT count(*)::bigint FROM merged;";
+
+    /// <summary>The rows of one (server, day) in the totals, read in the transaction after a slice (#11220): the day's <c>source_rows</c>.
+    /// A whole build records the rows it inserted into a day it had just emptied, and a slice only updates rows or inserts new plans, so
+    /// this equals the stored count plus the new plans. $1 server_id, $2 day. An index scan on (server_id, day).</summary>
+    public const string DayRowCountSql = @"
+SELECT count(*)::bigint
+FROM collect.plan_regression_daily
+WHERE server_id = $1::integer
+AND   day = $2::date;";
 
     /// <summary>The most builds of the plan's first queue (days never built, or whose <c>late_seq</c> moved) one tick runs. The
     /// first fill of a store is 15 builds per server (T-14 through today), so a store with many servers takes several ticks;
@@ -163,26 +250,46 @@ ON CONFLICT (server_id, day) DO NOTHING;";
     /// <summary>The day's <c>late_seq</c> as the builder sees it before it aggregates: the value the build is stamped with
     /// (<c>built_seq</c>), so a late apply that lands during the build leaves the day invalid and it is rebuilt, and the build's
     /// watermark (#5812): D + 1 day, or <see cref="PartialWatermarkLagHours"/> before the current hour by the store's own
-    /// clock when that is earlier, so the trigger's bound and this one read one clock. $1 server_id, $2 day.</summary>
+    /// clock when that is earlier, so the trigger's bound and this one read one clock. $1 server_id, $2 day. The third to fifth
+    /// columns are what the build needs to take the slice path (#9458), read in the same statement as <c>late_seq</c>: whether the
+    /// day holds a valid partial build (the rule <see cref="PlanSql"/>'s second queue and <see cref="BuiltDaysSql"/> use), its
+    /// stored <c>built_through</c>, and its <c>source_rows</c>.
+    ///
+    /// <para><b>A day marked by V330 (<c>rehash_due</c>, #10262).</b> It is read without a lock, as any day is, so a late apply never waits
+    /// on its build: <see cref="MarkBuiltSql"/> moves its <c>late_seq</c> at the stamp. A marked day never takes the slice path, since its
+    /// stored totals carry no statement hash to add to.</para></summary>
     public static readonly string SeqSql = $@"
-SELECT late_seq,
-       LEAST(($2::date + 1)::timestamp, date_trunc('hour', now() AT TIME ZONE 'UTC') - interval '{PartialWatermarkLagHours} hours')
-FROM collect.plan_regression_daily_built
-WHERE server_id = $1::integer
-AND   day = $2::date;";
+SELECT b.late_seq,
+       LEAST(($2::date + 1)::timestamp, date_trunc('hour', now() AT TIME ZONE 'UTC') - interval '{PartialWatermarkLagHours} hours'),
+       COALESCE(b.partial_seq = b.late_seq AND b.built_through IS NOT NULL AND b.built_seq IS DISTINCT FROM b.late_seq AND NOT b.rehash_due, false),
+       b.built_through,
+       COALESCE(b.source_rows, 0)
+FROM collect.plan_regression_daily_built AS b
+WHERE b.server_id = $1::integer
+AND   b.day = $2::date;";
 
     /// <summary>Stamps a finished build. $1 server_id, $2 day, $3 the <c>late_seq</c> read before the build, $4 built_at, $5 the
     /// rows inserted (<c>source_rows</c>), $6 the watermark the build covered. A whole build (its watermark at the next
     /// midnight) stamps <c>built_seq</c> and clears <c>partial_seq</c> and <c>built_through</c>; a partial one stamps
     /// <c>partial_seq</c> and <c>built_through</c> and clears <c>built_seq</c> (#5812), so code from before V185, which takes
-    /// a day as built whenever <c>built_seq = late_seq</c>, reads a partial day live instead of as a whole day.</summary>
+    /// a day as built whenever <c>built_seq = late_seq</c>, reads a partial day live instead of as a whole day.
+    ///
+    /// <para><b>A day marked by V330 (<c>rehash_due</c>, #10262).</b> When no late apply moved <c>late_seq</c> past $3 during the build,
+    /// the stamp moves <c>late_seq</c> and stamps the moved value, so the new <c>built_seq</c> stales the blocks over the day and the block
+    /// step sums them again with the statement hash. Readers keep the old build until the build commits. When a late apply moved it, the
+    /// day is stamped $3 as any build is, so it is invalid and its next build (queue 1) stamps a new value. The row is locked here only,
+    /// as a build of an unmarked day locks it.</para></summary>
     public const string MarkBuiltSql = @"
 UPDATE collect.plan_regression_daily_built
-SET built_seq = CASE WHEN $6::timestamp >= ($2::date + 1)::timestamp THEN $3::bigint END,
-    partial_seq = CASE WHEN $6::timestamp >= ($2::date + 1)::timestamp THEN NULL ELSE $3::bigint END,
+SET late_seq = CASE WHEN rehash_due AND late_seq = $3::bigint THEN late_seq + 1 ELSE late_seq END,
+    built_seq = CASE WHEN $6::timestamp >= ($2::date + 1)::timestamp
+                     THEN $3::bigint + CASE WHEN rehash_due AND late_seq = $3::bigint THEN 1 ELSE 0 END END,
+    partial_seq = CASE WHEN $6::timestamp >= ($2::date + 1)::timestamp THEN NULL
+                       ELSE $3::bigint + CASE WHEN rehash_due AND late_seq = $3::bigint THEN 1 ELSE 0 END END,
     built_through = CASE WHEN $6::timestamp >= ($2::date + 1)::timestamp THEN NULL ELSE $6::timestamp END,
     built_at = $4::timestamp,
-    source_rows = $5::bigint
+    source_rows = $5::bigint,
+    rehash_due = false
 WHERE server_id = $1::integer
 AND   day = $2::date;";
 
@@ -263,6 +370,15 @@ ORDER BY b.day;";
     /// yesterday, today and tomorrow here, and the oldest-build order brings any it skipped first next tick). The open days
     /// never use up queue 1's cap, and a fleet larger than the cap
     /// still gets every server's today advanced each tick, under <see cref="MaxTickDuration"/>.</para>
+    ///
+    /// <para><b>Queue 3, the valid days V330 marked for a rebuild with the statement hash</b> (<c>rehash_due</c>, #10262), in turns
+    /// across the servers: every server's newest marked day, then every server's second newest, and so on, in what queue 1 leaves of
+    /// $2, and last, so the tick's time budget cuts them before any other build. A server whose rebuilds keep failing takes one slot a
+    /// turn, so it cannot fill the slots queue 1 leaves and hold the other servers' marked days back. They stay valid while
+    /// they wait, so a read takes them as built. A marked partial day (an open day) is here too and not in queue 2: it is built from its
+    /// midnight again (<see cref="SeqSql"/>), not topped up, since its stored totals carry no statement hash. The third column says a
+    /// day is of this queue: a server one of whose marked days fails to build is passed over for the rest of the tick
+    /// (the tick's loop), so it cannot hold the queue's head.</para>
     /// </summary>
     public static readonly string PlanSql = $@"
 WITH s AS
@@ -274,6 +390,7 @@ days AS
     SELECT s.server_id, d.day, b.built_at, b.built_through,
            COALESCE(b.built_seq = b.late_seq, false) AS is_whole,
            COALESCE(b.partial_seq = b.late_seq AND b.built_through IS NOT NULL, false) AS is_partial,
+           COALESCE(b.rehash_due, false) AS rehash_due,
            LEAST((d.day + 1)::timestamp, date_trunc('hour', $1::timestamp) - interval '{PartialWatermarkLagHours} hours') AS through_now
     FROM s
     CROSS JOIN LATERAL
@@ -300,12 +417,26 @@ due AS
     FROM days AS x
     WHERE NOT x.is_whole
     AND   x.is_partial
+    AND   NOT x.rehash_due
     AND   x.built_through < x.through_now
     AND   {RowsInSpan("x.server_id", "x.day", "x.built_through", "x.through_now")}
+
+    UNION ALL
+
+    SELECT r.server_id, r.day, 3 AS queue, row_number() OVER (ORDER BY r.server_rank, r.server_id) AS slot
+    FROM
+    (
+        SELECT x.server_id, x.day, row_number() OVER (PARTITION BY x.server_id ORDER BY x.day DESC) AS server_rank
+        FROM days AS x
+        WHERE x.rehash_due
+        AND   (x.is_whole OR x.is_partial)
+    ) AS r
 )
-SELECT due.server_id, due.day
+SELECT due.server_id, due.day, due.queue = 3
 FROM due
-WHERE due.slot <= CASE WHEN due.queue = 1 THEN $2::integer ELSE (SELECT count(*) FROM s) END
+WHERE due.slot <= CASE WHEN due.queue = 1 THEN $2::integer
+                       WHEN due.queue = 3 THEN $2::integer - (SELECT count(*) FROM due AS q1 WHERE q1.queue = 1)
+                       ELSE (SELECT count(*) FROM s) END
 ORDER BY due.queue, due.slot;";
 
     /// <summary>
@@ -424,13 +555,16 @@ AND   day = $2::date;";
             DateTime.SpecifyKind(Through ?? Day.AddDays(1).ToDateTime(TimeOnly.MinValue), DateTimeKind.Unspecified);
     }
 
-    /// <summary>One planned build.</summary>
-    public readonly record struct Build(int ServerId, DateOnly Day);
+    /// <summary>One planned build. <paramref name="Rehash"/> is true for a day of <see cref="PlanSql"/>'s third queue, a valid day V330
+    /// marked for a rebuild with the statement hash (#10262).</summary>
+    public readonly record struct Build(int ServerId, DateOnly Day, bool Rehash = false);
 
     /// <summary>What one tick did. <paramref name="Skipped"/> counts items another builder held the server's lock for.
     /// <paramref name="Advanced"/> counts the partial days whose watermark moved without a build (<see cref="AdvanceIdleSql"/>),
-    /// <paramref name="Stamped"/> the tomorrows stamped with no totals (<see cref="StampTomorrowSql"/>).</summary>
-    public readonly record struct TickResult(int Built, int Failed, int Skipped, long DaysRemoved, int Deferred = 0, int Advanced = 0, int Stamped = 0);
+    /// <paramref name="Stamped"/> the tomorrows stamped with no totals (<see cref="StampTomorrowSql"/>), <paramref name="BlocksBuilt"/> the
+    /// blocks of days summed after the day builds (<see cref="PlanRegressionBlock"/>, #9225), with <paramref name="BlocksSkipped"/>, <paramref name="BlocksFailed"/>
+    /// and <paramref name="BlocksRemoved"/> as the block step counted them. None of them changes the other counts.</summary>
+    public readonly record struct TickResult(int Built, int Failed, int Skipped, long DaysRemoved, int Deferred = 0, int Advanced = 0, int Stamped = 0, int BlocksBuilt = 0, int BlocksSkipped = 0, int BlocksFailed = 0, int BlocksRemoved = 0);
 
     private static DateTime Unspecified(DateTime value) => DateTime.SpecifyKind(value, DateTimeKind.Unspecified);
 
@@ -448,7 +582,7 @@ AND   day = $2::date;";
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
         while (await reader.ReadAsync(cancellationToken))
         {
-            builds.Add(new Build(reader.GetInt32(0), reader.GetFieldValue<DateOnly>(1)));
+            builds.Add(new Build(reader.GetInt32(0), reader.GetFieldValue<DateOnly>(1), reader.GetBoolean(2)));
         }
 
         return builds;
@@ -505,10 +639,11 @@ AND   day = $2::date;";
 
     /// <summary>
     /// Builds one (server, day): makes sure the built row exists, then in ONE transaction takes the server's advisory lock
-    /// (false: another builder has it, nothing is written and the result is null), reads <c>late_seq</c> as s0, deletes the
-    /// day's totals, inserts them, and stamps <c>built_seq = s0</c>. A late apply that bumps <c>late_seq</c> after s0 was read
+    /// (false: another builder has it, nothing is written and the result is null), reads <c>late_seq</c> as s0, and either adds
+    /// the new hours to the day's totals (<see cref="BuildSliceSql"/>, #9458: only for a valid partial day whose watermark
+    /// advances and is still inside the day) or deletes the day's totals and inserts them again, then stamps <c>built_seq = s0</c>. A late apply that bumps <c>late_seq</c> after s0 was read
     /// leaves the day invalid for a reader (<c>built_seq &lt;&gt; late_seq</c>) and due again, so a race costs one more build,
-    /// never a wrong total. Returns the rows inserted, or null when the lock was not free.
+    /// never a wrong total. Returns the rows in the day's totals (for a slice, counted after the upsert, #11220), or null when the lock was not free.
     /// </summary>
     /// <param name="afterSeqRead">A test seam, called between reading s0 and aggregating, so a pin can land a late apply at
     /// the point the race matters. Null in the service.</param>
@@ -543,6 +678,8 @@ AND   day = $2::date;";
 
         long seq;
         DateTime builtThrough;
+        bool validPartial;
+        DateTime? storedThrough;
         await using (var read = new NpgsqlCommand(SeqSql, connection, transaction) { CommandTimeout = CommandTimeoutSeconds })
         {
             AddServerDay(read, serverId, day);
@@ -555,6 +692,8 @@ AND   day = $2::date;";
 
             seq = seqReader.GetInt64(0);
             builtThrough = seqReader.GetDateTime(1);
+            validPartial = seqReader.GetBoolean(2);
+            storedThrough = seqReader.IsDBNull(3) ? null : seqReader.GetDateTime(3);
         }
 
         if (afterSeqRead is not null)
@@ -562,21 +701,39 @@ AND   day = $2::date;";
             await afterSeqRead(cancellationToken);
         }
 
-        await using (var delete = new NpgsqlCommand(DeleteDaySql, connection, transaction) { CommandTimeout = CommandTimeoutSeconds })
-        {
-            AddServerDay(delete, serverId, day);
-            await delete.ExecuteNonQueryAsync(cancellationToken);
-        }
-
         long sourceRows;
         var dayStart = day.ToDateTime(TimeOnly.MinValue);
-        await using (var insert = new NpgsqlCommand(BuildDaySql, connection, transaction) { CommandTimeout = CommandTimeoutSeconds })
+
+        /* #9458: a valid partial day that advances adds the rows from its stored watermark up to the new one. The stored
+           totals cover every row below that watermark and no write to such a row can have landed without moving late_seq
+           (BuildSliceSql), which is the equality SeqSql just read in this transaction, so a day invalidated after it was
+           planned takes the whole build below. Every other day, the first build, a late-marked or closing day, is deleted and
+           built from scratch. The closing tick (the watermark reaches the next midnight) is whole on purpose (#9458): the
+           day's permanent totals are built from the source once, so drift from a write the trigger does not see (a DELETE)
+           cannot outlive the open day. */
+        if (validPartial && storedThrough is { } sliceFrom && sliceFrom < builtThrough && builtThrough < dayStart.AddDays(1))
         {
-            insert.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Integer, Value = serverId });
-            insert.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Date, Value = day });
-            insert.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = Unspecified(dayStart.AddDays(1)) });
-            insert.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = Unspecified(dayStart.AddDays(-1)) });
-            insert.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = Unspecified(builtThrough) });
+            await using var slice = new NpgsqlCommand(BuildSliceSql, connection, transaction) { CommandTimeout = CommandTimeoutSeconds };
+            AddBuildBounds(slice, serverId, day, dayStart, builtThrough);
+            slice.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = Unspecified(sliceFrom) });
+            await slice.ExecuteNonQueryAsync(cancellationToken);
+
+            /* #11220: the day's rows after the upsert, which is what the stored count plus the new plans was. The partitioned table cannot
+               return the insert-or-update flag, and joining the written rows back to the day on its nullable key is rows times rows. */
+            await using var count = new NpgsqlCommand(DayRowCountSql, connection, transaction) { CommandTimeout = CommandTimeoutSeconds };
+            AddServerDay(count, serverId, day);
+            sourceRows = Convert.ToInt64(await count.ExecuteScalarAsync(cancellationToken));
+        }
+        else
+        {
+            await using (var delete = new NpgsqlCommand(DeleteDaySql, connection, transaction) { CommandTimeout = CommandTimeoutSeconds })
+            {
+                AddServerDay(delete, serverId, day);
+                await delete.ExecuteNonQueryAsync(cancellationToken);
+            }
+
+            await using var insert = new NpgsqlCommand(BuildDaySql, connection, transaction) { CommandTimeout = CommandTimeoutSeconds };
+            AddBuildBounds(insert, serverId, day, dayStart, builtThrough);
             sourceRows = Convert.ToInt64(await insert.ExecuteScalarAsync(cancellationToken));
         }
 
@@ -601,6 +758,16 @@ AND   day = $2::date;";
 
         await transaction.CommitAsync(cancellationToken);
         return sourceRows;
+    }
+
+    /// <summary>Binds $1 to $5 of <see cref="BuildDaySql"/> and <see cref="BuildSliceSql"/>.</summary>
+    private static void AddBuildBounds(NpgsqlCommand command, int serverId, DateOnly day, DateTime dayStart, DateTime watermark)
+    {
+        command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Integer, Value = serverId });
+        command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Date, Value = day });
+        command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = Unspecified(dayStart.AddDays(1)) });
+        command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = Unspecified(dayStart.AddDays(-1)) });
+        command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = Unspecified(watermark) });
     }
 
     private static void AddServerDay(NpgsqlCommand command, int serverId, DateOnly day)
@@ -633,13 +800,22 @@ AND   day = $2::date;";
 
         int built = 0, failed = 0, skipped = 0, started = 0;
 
-        await using var connection = await dataSource.OpenConnectionAsync(cancellationToken);
+        await using var connection = await dataSource.OpenConnectionAsync(StoreSessionNames.PlanRegression, cancellationToken);
         var removed = await GcAsync(connection, nowUtc, cancellationToken);
         var (advanced, stamped) = await StampWithoutBuildAsync(connection, nowUtc, cancellationToken);
         var plan = await PlanBuildsAsync(connection, nowUtc, cancellationToken);
 
+        /* #10262: the servers one of whose marked days (queue 3) failed to build this tick. A server whose rebuilds keep failing would
+           spend the time budget on a failure each turn of queue 3, every tick. Its other marked days wait for the next tick, as deferred,
+           and the other servers' marked days are built. */
+        var failedRehash = new HashSet<int>();
         foreach (var item in plan)
         {
+            if (item.Rehash && failedRehash.Contains(item.ServerId))
+            {
+                continue;
+            }
+
             if (elapsed() >= MaxTickDuration)
             {
                 break;
@@ -660,15 +836,33 @@ AND   day = $2::date;";
             catch (Exception ex) when (ex is not OperationCanceledException)
             {
                 failed++;
+                if (item.Rehash)
+                {
+                    failedRehash.Add(item.ServerId);
+                }
+
                 logger.LogWarning(ex, "PLAN_REGRESSION daily totals: building server {ServerId} day {Day:yyyy-MM-dd} failed and is retried next tick (the day stays live for readers): {Message}",
                     item.ServerId, item.Day, ex.Message);
             }
         }
 
         var deferred = plan.Count - started;
-        var result = new TickResult(built, failed, skipped, removed, deferred, advanced, stamped);
-        logger.LogInformation("PLAN_REGRESSION daily totals: built {Built}, failed {Failed}, skipped {Skipped}, deferred {Deferred}, advanced {Advanced} and stamped {Stamped} without a build, removed {Removed} day(s), {ElapsedMs} ms",
-            built, failed, skipped, deferred, advanced, stamped, removed, (long)elapsed().TotalMilliseconds);
+
+        // The block pre-aggregate is a copy of the daily rows the builder just kept (#9225): a failure here costs the read its gain and nothing else,
+        // so it is logged and never fails the tick or changes the day counts.
+        var blockStep = new PlanRegressionBlock.BlockStepResult(0, 0, 0, 0);
+        try
+        {
+            blockStep = await PlanRegressionBlock.RunStepAsync(connection, nowUtc, logger, elapsed, cancellationToken);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            logger.LogWarning(ex, "PLAN_REGRESSION blocks: the block step failed and is retried next tick (the read uses the daily rows): {Message}", ex.Message);
+        }
+
+        var result = new TickResult(built, failed, skipped, removed, deferred, advanced, stamped, blockStep.Built, blockStep.Skipped, blockStep.Failed, blockStep.Removed);
+        logger.LogInformation("PLAN_REGRESSION daily totals: built {Built}, failed {Failed}, skipped {Skipped}, deferred {Deferred}, advanced {Advanced} and stamped {Stamped} without a build, removed {Removed} day(s); blocks built {BlocksBuilt}, skipped {BlocksSkipped}, failed {BlocksFailed}, removed {BlocksRemoved}, {ElapsedMs} ms",
+            built, failed, skipped, deferred, advanced, stamped, removed, blockStep.Built, blockStep.Skipped, blockStep.Failed, blockStep.Removed, (long)elapsed().TotalMilliseconds);
         return result;
     }
 }

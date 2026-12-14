@@ -293,6 +293,7 @@ public partial class ViewerServerTab
         }
 
         chart.Refresh();
+        _chartHelper.ResetUserView(chart); // #10090: the reset view is the one a refresh keeps
     }
 
     private static void ExportChartDataToCsv(WpfPlot chart, string chartName)

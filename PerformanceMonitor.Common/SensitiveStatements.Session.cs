@@ -140,6 +140,10 @@ public static partial class SensitiveStatements
             _timedOut = timedOut ?? TimedOutMemo.Shared;
         }
 
+        /// <summary>The timed-out memo this session consults: <see cref="TimedOutMemo.Shared"/> for a session the collectors
+        /// start, a private one for a test seam.</summary>
+        internal TimedOutMemo TimedOutVerdicts => _timedOut;
+
         /// <summary>Non-empty values presented to this session.</summary>
         public long Values { get; private set; }
 
@@ -158,6 +162,18 @@ public static partial class SensitiveStatements
 
         /// <summary>Values taken from the process-wide timed-out memo without running the regex.</summary>
         public long TimedOutMemoHits { get; private set; }
+
+        /// <summary>Characters this session handed to the judge: the work it did, not the time it took (see
+        /// <see cref="JudgeBudget.CharsHandedToJudge"/>). A value answered from the session memo, the timed-out memo or
+        /// left unjudged by a spent budget adds nothing.</summary>
+        internal long CharsHandedToJudge => _budget.CharsHandedToJudge;
+
+        /// <summary>Times the document walk asked this session whether its budget is spent: once per node either pass
+        /// reads (nested plans included) and once more when a document does not parse. The walk asks between nodes, so
+        /// this is its node count and, with <see cref="CharsHandedToJudge"/>, the work a test reads in place of a clock.
+        /// It counts polls, not reads, so the tests that pin one poll per node (SensitiveStatementSessionTests) are what
+        /// keep it a node count.</summary>
+        internal long BudgetPolls { get; private set; }
 
         /// <summary>Milliseconds charged to the budget so far.</summary>
         public long ElapsedMs => (long)_budget.Elapsed.TotalMilliseconds;
@@ -237,6 +253,7 @@ public static partial class SensitiveStatements
                     value => JudgeText(value, memoizeAnyLength: false) != Outcome.Clean,
                     () =>
                     {
+                        BudgetPolls++;
                         if (_budget.Spent)
                         {
                             sawSpent = true;

@@ -32,9 +32,9 @@ public sealed class DarlingBlockingReaderServerClockTests
        time and last request end time at 20 and 21 (both server-local), its open transaction count at 22 and its log bytes at 23. */
     private static readonly int[] DmvStamps = [18, 19, 20, 21];
 
-    private static DataTable XeTable() => Table(38, [0, .. XeStamps]);
+    private static DataTable XeTable() => Table(39, [0, .. XeStamps]);
 
-    private static DataTable DmvTable() => Table(24, [0, .. DmvStamps]);
+    private static DataTable DmvTable() => Table(25, [0, .. DmvStamps]);
 
     private static DarlingBlockingReader.BlockedProcessReadRow ReadXe(DataTable table, ServerClock clock)
     {
@@ -149,6 +149,7 @@ public sealed class DarlingBlockingReaderServerClockTests
             table.Columns.Add("c35", typeof(DateTime));
             table.Columns.Add("c36", typeof(long));
             table.Columns.Add("c37", typeof(int));
+            table.Columns.Add("c38", typeof(bool));
             AddRow(table, [(0, Naive(2026, 11, 2, 15)), .. values]);
             return table;
         }
@@ -184,6 +185,7 @@ public sealed class DarlingBlockingReaderServerClockTests
         {
             var table = Table(37, [0, .. XeStamps]);
             table.Columns.Add("c37", typeof(int));
+            table.Columns.Add("c38", typeof(bool));
             AddRow(table, [(0, Naive(2026, 11, 2, 15)), .. values]);
             return table;
         }

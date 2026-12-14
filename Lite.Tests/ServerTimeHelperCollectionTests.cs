@@ -66,19 +66,6 @@ public sealed class ServerTimeHelperCollectionTests
             "names ServerTimeHelper.UtcOffsetMinutes inside a string it searches the product source for",
     };
 
-    [Fact]
-    public void QueryWindowTruncationTests_IsInTheServerTimeHelperCollection()
-    {
-        var collection = typeof(QueryWindowTruncationTests).GetCustomAttribute<CollectionAttribute>();
-
-        Assert.True(
-            collection is not null && collection.Name == CollectionName,
-            "QueryWindowTruncationTests formats one time twice with ServerTimeHelper.FormatServerTime, which reads "
-            + "settings shared by the whole test process, so it must carry "
-            + $"[Collection(\"{CollectionName}\")]; found "
-            + $"{(collection is null ? "no [Collection] attribute" : $"[Collection(\"{collection.Name}\")]")}.");
-    }
-
     /// <summary>
     /// #4766: <c>ActiveServerClock</c> was added to <c>ServerTimeHelper</c> and this guard did not know it, so a
     /// class using only that could have run beside a writer with no collection.

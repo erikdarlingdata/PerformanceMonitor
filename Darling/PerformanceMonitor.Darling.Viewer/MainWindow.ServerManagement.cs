@@ -373,7 +373,7 @@ public partial class MainWindow
         if (_dataService is null)
         {
             CollectorHealthText.Text = "";
-            CollectorHealthText.ToolTip = null;
+            CollectorHealthText.ClearValue(FrameworkElement.ToolTipProperty);
             return;
         }
 
@@ -425,7 +425,7 @@ public partial class MainWindow
         if (health.Count == 0)
         {
             CollectorHealthText.Text = "";
-            CollectorHealthText.ToolTip = null;
+            CollectorHealthText.ClearValue(FrameworkElement.ToolTipProperty);
             return;
         }
 
@@ -450,7 +450,8 @@ public partial class MainWindow
 
             CollectorHealthText.Text = CollectorCountText.StatusBar(tally);
             CollectorHealthText.SetResourceReference(System.Windows.Controls.TextBlock.ForegroundProperty, "ForegroundMutedBrush");
-            CollectorHealthText.ToolTip = null;
+            /* #10317: no tooltip of its own, so the status bar part's style shows the whole count while the bar trims it. */
+            CollectorHealthText.ClearValue(FrameworkElement.ToolTipProperty);
         }
     }
 
@@ -1053,7 +1054,7 @@ public partial class MainWindow
             }
             if (refusedHostsInStore > 0)
             {
-                message += $"\n{refusedHostsInStore} not added to the monitored store: the host is a named pipe, admin or path-style one, which is not accepted (see the viewer log).";
+                message += $"\n{refusedHostsInStore} not added to the monitored store: the host is a named pipe, admin or path-style one, or a name, host, database or login holds a control character, which is not accepted (see the viewer log).";
             }
             if (copied > 0)
             {

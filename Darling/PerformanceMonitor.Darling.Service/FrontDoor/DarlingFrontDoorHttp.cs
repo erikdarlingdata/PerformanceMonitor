@@ -9,6 +9,7 @@
 using System;
 using System.Net.Http;
 using System.Security.Cryptography;
+using System.Security.Cryptography.X509Certificates;
 
 namespace PerformanceMonitor.Darling.Service.FrontDoor;
 
@@ -42,6 +43,16 @@ internal static class DarlingFrontDoorHttp
             handler.SslOptions.RemoteCertificateValidationCallback = (_, certificate, _, _) =>
                 certificate is not null
                 && CryptographicOperations.FixedTimeEquals(SHA256.HashData(certificate.GetRawCertData()), expected);
+
+            /* SslStream still builds this machine's chain before it calls the callback above, and nothing reads that chain. On Windows,
+               a chain to an untrusted self-signed root can try an online fetch (the automatic root list or an AIA URL), which stalls
+               the handshake until the connect timeout on a machine with no outbound route. The pin decides trust, so the build fetches
+               nothing and checks no revocation (#10943). */
+            handler.SslOptions.CertificateChainPolicy = new X509ChainPolicy
+            {
+                DisableCertificateDownloads = true,
+                RevocationMode = X509RevocationMode.NoCheck,
+            };
         }
 
         return handler;

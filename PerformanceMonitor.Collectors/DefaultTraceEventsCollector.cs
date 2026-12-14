@@ -19,7 +19,8 @@ namespace PerformanceMonitor.Collectors;
 
 /// <summary>
 /// Always-on server events read from the built-in Default Trace via <c>sys.traces</c> +
-/// <c>sys.fn_trace_gettable</c> — the events no DMV captures: data/log file auto-grow/shrink stalls,
+/// <c>sys.fn_trace_gettable</c> — the events no DMV captures: data/log file auto-grow/shrink stalls
+/// (plus sub-second <c>tempdb</c> auto-grows, capped per cycle to prevent storms from flooding the store),
 /// severe ErrorLog writes, schema DDL (Object:Created/Altered/Deleted), security audits (audit-change /
 /// DBCC / alter-trace), and Server Memory Change. Ported from the full Dashboard's
 /// <c>install/29_collect_default_trace.sql</c> curated event set into the shared collector library, so
@@ -197,6 +198,33 @@ public sealed class DefaultTraceEventsCollector : CollectorDefinitionBase<Defaul
     /// </summary>
     public const string TraceSequenceStateKey = "trace_event_sequence";
 
+    /* #9107: the measurement label for a switched-off default trace. A literal on purpose (the measurement-label scan reads a
+       const string declared in this file); it must equal PerformanceMonitor.Common.DefaultTraceOffNote.Label, which the readers parse,
+       and the off-setting behaviour test runs this label through DefaultTraceOffNote.TryParse so a drift fails. */
+    private const string DefaultTraceOffMeasurementLabel = "default_trace_off";
+
+    /// <summary>
+    /// #10351: maximum number of sub-1-second <c>tempdb</c> (<c>DatabaseID = 2</c>) Data/Log File Auto Grow
+    /// rows kept per collection cycle. Bounded at 50/cycle so a normal tempdb auto-grow storm (for example,
+    /// 8 data files growing several times in one cycle) is captured without loss, while a runaway 1 MB
+    /// autogrowth storm cannot flood <c>default_trace_events</c> (excess rows are counted in
+    /// <see cref="SubSecondTempDbAutoGrowsDroppedMeasurement"/>).
+    /// </summary>
+    public const int MaxSubSecondTempDbAutoGrowRowsPerCycle = 50;
+
+    /// <summary>
+    /// #10351: duration ceiling (microseconds) for the sub-1-second <c>tempdb</c> auto-grow burst cap — the
+    /// exact complement of the SQL stall predicate (<c>ISNULL(ft.Duration, 0) &gt; 1000000</c>), so stalls over
+    /// one second are never subject to the cap.
+    /// </summary>
+    public const long SubSecondDurationThresholdUs = 1_000_000;
+
+    /// <summary>
+    /// #10351: measurement label recorded in <c>collection_log</c> when a cycle caps excess sub-1-second
+    /// <c>tempdb</c> auto-grow rows. Written only when at least one row was dropped.
+    /// </summary>
+    public const string SubSecondTempDbAutoGrowsDroppedMeasurement = "tempdb_autogrows_dropped";
+
     public sealed class Row
     {
         public DateTime? EventTime { get; set; }
@@ -280,14 +308,34 @@ SET TRANSACTION ISOLATION LEVEL READ UNCOMMITTED;
 DECLARE
     @current_trace_path nvarchar(260),
     @current_trace_start datetime,
-    @trace_continues bit;
+    @trace_continues bit,
+    @default_trace_enabled int;
 
+/*#9107: the server setting, read BEFORE sys.traces. sys.configurations needs no special permission, so it answers on a
+  login that sys.traces refuses. NULL (no such row) is unknown and never reads as off.*/
 SELECT /* PerformanceMonitorLite */
-    @current_trace_path = t.path,
-    @current_trace_start = t.start_time
-FROM sys.traces AS t
-WHERE t.is_default = 1
-AND   t.status = 1;
+    @default_trace_enabled = CONVERT(int, c.value_in_use)
+FROM sys.configurations AS c
+WHERE c.name = N'default trace enabled';
+
+BEGIN TRY
+    SELECT /* PerformanceMonitorLite */
+        @current_trace_path = t.path,
+        @current_trace_start = t.start_time
+    FROM sys.traces AS t
+    WHERE t.is_default = 1
+    AND   t.status = 1;
+END TRY
+BEGIN CATCH
+    /*#9107: sys.traces refuses a login without ALTER TRACE (Msg 8189). With the default trace turned off there is
+      nothing to read, so the refusal is not the story and the run goes on to report the setting. With the trace on
+      the refusal is a real denial and is re-thrown unchanged (the PERMISSIONS answer).*/
+    IF ERROR_NUMBER() <> 8189
+    OR ISNULL(@default_trace_enabled, 1) <> 0
+    BEGIN
+        THROW;
+    END;
+END CATCH;
 
 /*#5644 W6: is the running trace the one the stored EventSequence came from? NULL = no stored identity (the
   sequence rule stays off, and the whole rollover set is read); 1 = the same trace; 0 = a new trace, whose
@@ -339,7 +387,10 @@ DECLARE
         end_time datetime NULL
     );
 
+/*#9107: no running default trace (off, or sys.traces refused a login while the trace is off) leaves nothing to read, and the read
+  below would hit the same refusal again. Skipping the loop returns the same empty answer a trace-off server with the grant returned.*/
 WHILE @read_attempt <= 6
+AND   @current_trace_path IS NOT NULL
 BEGIN
     BEGIN TRY
         DELETE @default_trace_events;
@@ -426,7 +477,7 @@ AND
             /*Server Memory Change events*/
             (te.name LIKE N'%Server Memory Change%')
             OR
-            /*Data/Log file auto grow/shrink STALLS (duration over one second only)*/
+            /*Data/Log file auto grow/shrink STALLS (duration over one second only for user databases and shrinks)*/
             (
                 ISNULL(ft.Duration, 0) > 1000000
                 AND
@@ -435,6 +486,17 @@ AND
                     OR te.name LIKE N'%Log File Auto Grow%'
                     OR te.name LIKE N'%Data File Auto Shrink%'
                     OR te.name LIKE N'%Log File Auto Shrink%'
+                )
+            )
+            OR
+            /*#10351: tempdb (DatabaseID = 2) Data/Log file auto-grows at ANY duration (including sub-1-second);
+              capped per cycle in ReadAsync so a 1 MB autogrowth storm cannot flood default_trace_events.*/
+            (
+                ft.DatabaseID = 2
+                AND
+                (
+                    te.name LIKE N'%Data File Auto Grow%'
+                    OR te.name LIKE N'%Log File Auto Grow%'
                 )
             )
             OR
@@ -481,7 +543,8 @@ FROM @default_trace_events;
 
 SELECT /* PerformanceMonitorLite */
     current_trace_path = @current_trace_path,
-    current_trace_start = @current_trace_start;";
+    current_trace_start = @current_trace_start,
+    default_trace_enabled = @default_trace_enabled;";
 
     public override string Name => "default_trace_events";
 
@@ -579,27 +642,23 @@ SELECT /* PerformanceMonitorLite */
     /// Server-level curated events carry a NULL DatabaseName; a bare <c>NOT IN (...)</c> evaluates NULL to
     /// UNKNOWN and would silently drop the WHOLE category whenever any database is excluded, so this keeps
     /// NULL rows (<c>ft.DatabaseName IS NULL OR ...</c>) — matching the Dashboard's id-based, NULL-safe
-    /// exclusion. The shared <see cref="DatabaseExclusionFilter"/> is deliberately NOT reused here: its
-    /// other callers filter a non-nullable name column and must keep emitting the bare form.
+    /// exclusion. The shared <see cref="DatabaseExclusionFilter"/> clause is deliberately NOT used as is: its
+    /// other callers filter a non-nullable name column and must keep emitting the bare form. Only its terms are
+    /// reused, so a name and a #9050 pattern mean the same here as in every other collector.
     /// </summary>
-    private static (string Clause, List<CollectorParameter> Parameters) BuildNullSafeDatabaseExclusion(
+    internal static (string Clause, List<CollectorParameter> Parameters) BuildNullSafeDatabaseExclusion(
         IReadOnlyList<string> excludedDatabaseNames)
     {
-        if (excludedDatabaseNames.Count == 0)
+        /* The shared builder's terms (exact names and #9050 patterns), wrapped in the NULL arm. A list with no
+           pattern is one term, so its text is what it was before patterns existed. */
+        var (terms, parameters) = DatabaseExclusionFilter.BuildTerms(excludedDatabaseNames, "ft.DatabaseName");
+        if (terms.Count == 0)
         {
-            return (string.Empty, new List<CollectorParameter>());
+            return (string.Empty, parameters);
         }
 
-        var paramNames = new List<string>(excludedDatabaseNames.Count);
-        var parameters = new List<CollectorParameter>(excludedDatabaseNames.Count);
-        for (int i = 0; i < excludedDatabaseNames.Count; i++)
-        {
-            var p = $"@excl_db_{i}";
-            paramNames.Add(p);
-            parameters.Add(new CollectorParameter(p, excludedDatabaseNames[i], CollectorParameterType.NVarChar128));
-        }
-
-        return ($"AND (ft.DatabaseName IS NULL OR ft.DatabaseName NOT IN ({string.Join(", ", paramNames)}))", parameters);
+        var kept = terms.Count == 1 ? terms[0] : "(" + string.Join(" AND ", terms) + ")";
+        return ($"AND (ft.DatabaseName IS NULL OR {kept})", parameters);
     }
 
     public override IReadOnlyList<CollectorColumn> PayloadColumns { get; } = new[]
@@ -667,9 +726,21 @@ SELECT /* PerformanceMonitorLite */
            notice its trace rolled. A missing/NULL path (no running default trace) records nothing, which
            leaves the next cycle on the safe fallback. */
         DateTime? traceStart = null;
-        if (await reader.NextResultAsync(cancellationToken)
-            && await reader.ReadAsync(cancellationToken)
-            && !reader.IsDBNull(0))
+        var haveTail = await reader.NextResultAsync(cancellationToken)
+            && await reader.ReadAsync(cancellationToken);
+
+        /* #9107: no running default trace, and the server's own setting says it is turned off (a third column; a tail without it, or a
+           NULL, is unknown and says nothing). A count, not a verdict: the readers derive "needs setup" from it on every call. */
+        if (haveTail
+            && reader.IsDBNull(0)
+            && reader.FieldCount > 2
+            && !reader.IsDBNull(2)
+            && Convert.ToInt32(reader.GetValue(2), CultureInfo.InvariantCulture) == 0)
+        {
+            context.Measure(DefaultTraceOffMeasurementLabel, 1);
+        }
+
+        if (haveTail && !reader.IsDBNull(0))
         {
             context.PendingState[LastTraceFilePathStateKey] = reader.GetString(0);
 
@@ -687,7 +758,87 @@ SELECT /* PerformanceMonitorLite */
         rows = rows.OrderByDescending(static row => row.EventTime).ToList();
 
         RecordTraceSequence(rows, traceStart, context);
-        return DropStoredWatermarkTickRows(rows, context);
+        rows = DropStoredWatermarkTickRows(rows, context);
+        return CapSubSecondTempDbAutoGrows(rows, context);
+    }
+
+    /// <summary>
+    /// #10351: identifies a sub-1-second <c>tempdb</c> (<c>DatabaseID = 2</c>) Data/Log File Auto Grow row — the
+    /// exact complement of the SQL stall predicate (<c>ISNULL(ft.Duration, 0) &gt; 1000000</c>), so rows with
+    /// duration &gt; 1,000,000 us are never subject to the sub-second burst cap.
+    /// </summary>
+    internal static bool IsSubSecondTempDbAutoGrow(Row row)
+    {
+        if (row.DatabaseId != 2)
+        {
+            return false;
+        }
+
+        if ((row.DurationUs ?? 0) > SubSecondDurationThresholdUs)
+        {
+            return false;
+        }
+
+        if (row.EventClass is 92 or 93)
+        {
+            return true;
+        }
+
+        return row.EventName is not null
+            && (row.EventName.Contains("Data File Auto Grow", StringComparison.OrdinalIgnoreCase)
+                || row.EventName.Contains("Log File Auto Grow", StringComparison.OrdinalIgnoreCase));
+    }
+
+    /// <summary>
+    /// #10351: caps sub-1-second <c>tempdb</c> auto-grow rows per cycle (keeping the newest
+    /// <see cref="MaxSubSecondTempDbAutoGrowRowsPerCycle"/> rows and dropping the oldest excess) so an
+    /// autogrowth storm cannot flood <c>default_trace_events</c>. Runs AFTER <see cref="RecordTraceSequence"/>
+    /// and <see cref="DropStoredWatermarkTickRows"/> on the newest-first list, so keeping the first
+    /// <see cref="MaxSubSecondTempDbAutoGrowRowsPerCycle"/> sub-1s <c>tempdb</c> auto-grows guarantees:
+    /// (1) <see cref="TraceSequenceStateKey"/> already advanced past all dropped rows,
+    /// (2) <see cref="WatermarkTickSequencesStateKey"/> already recorded all sequences at the newest tick, and
+    /// (3) the stored <c>MAX(event_time)</c> watermark equals the newest read <c>EventTime</c>, so dropped
+    /// rows are never re-read on the next cycle. Non-autogrow events, user-DB events, and &gt; 1 s <c>tempdb</c>
+    /// stalls are never dropped.
+    /// </summary>
+    private static List<Row> CapSubSecondTempDbAutoGrows(List<Row> rows, CollectorContext context)
+    {
+        int subSecondTempDbKept = 0;
+        int dropped = 0;
+        List<Row>? kept = null;
+
+        for (int i = 0; i < rows.Count; i++)
+        {
+            var row = rows[i];
+            if (IsSubSecondTempDbAutoGrow(row))
+            {
+                if (subSecondTempDbKept >= MaxSubSecondTempDbAutoGrowRowsPerCycle)
+                {
+                    if (kept is null)
+                    {
+                        kept = new List<Row>(rows.Count);
+                        for (int j = 0; j < i; j++)
+                        {
+                            kept.Add(rows[j]);
+                        }
+                    }
+
+                    dropped++;
+                    continue;
+                }
+
+                subSecondTempDbKept++;
+            }
+
+            kept?.Add(row);
+        }
+
+        if (dropped > 0)
+        {
+            context.Measure(SubSecondTempDbAutoGrowsDroppedMeasurement, dropped);
+        }
+
+        return kept ?? rows;
     }
 
     /// <summary>

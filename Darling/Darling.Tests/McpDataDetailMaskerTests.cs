@@ -174,8 +174,20 @@ public sealed class McpDataDetailMaskerTests
     public void MaskProse_KeepsAnApostropheInsideAWord_AndStillMasksAQuotedValueInTheSameText()
     {
         Assert.Equal(
-            "The session's blocker doesn't release '?' after ? minutes, said O'Brien",
+            "The session's blocker doesn't release '?' after ? minutes, said O'?'",
             McpDataDetailMasker.MaskProse("The session's blocker doesn't release 'alice' after 10 minutes, said O'Brien"));
+    }
+
+    /* #11269: FreeProse is FreeText with the prose rule at maskLiterals, and the same everywhere else. */
+    [Fact]
+    public void FreeProse_MasksAsProseAtMaskLiterals_AndAsFreeTextInTheOtherModes()
+    {
+        const string Text = "the session's lock on the orders table, 'abc' held for 42 seconds";
+        Assert.Equal("the session's lock on the orders table, '?' held for ? seconds",
+            McpDataDetailMasker.ForAnswer(McpDataDetail.MaskLiterals).FreeProse(Text));
+        Assert.Equal(Text, McpDataDetailMasker.ForAnswer(McpDataDetail.Full).FreeProse(Text));
+        Assert.Equal(McpDataDetailMasker.WithheldText, McpDataDetailMasker.ForAnswer(McpDataDetail.MetadataOnly).FreeProse(Text));
+        Assert.Null(McpDataDetailMasker.ForAnswer(McpDataDetail.MaskLiterals).FreeProse(null));
     }
 
     [Fact]
@@ -198,13 +210,40 @@ public sealed class McpDataDetailMaskerTests
     }
 
     [Fact]
-    public void MaskProse_DoesNotTreatADashOrASlashStarAsAComment()
+    public void MaskProse_DoesNotTreatADashAsAComment_ButBlanksASlashStarComment()
     {
         Assert.Equal(
             "the blocker -- session ? -- held ? locks",
             McpDataDetailMasker.MaskProse("the blocker -- session 87 -- held 3 locks"));
-        Assert.Equal("the blocker /* session ? */ held", McpDataDetailMasker.MaskProse("the blocker /* session 87 */ held"));
+        Assert.Equal("the blocker /**/ held", McpDataDetailMasker.MaskProse("the blocker /* session 87 */ held"));
         Assert.Equal("the blocker -- '?' held it", McpDataDetailMasker.MaskProse("the blocker -- 'alice' held it"));
+    }
+
+    // #11269: a slash-star comment can carry a name and a number, and prose is served through FreeProse, so it is blanked as in SQL text.
+    [Fact]
+    public void FreeProse_MaskLiterals_BlanksASlashStarComment()
+    {
+        Assert.Equal(
+            "AccountNo = '?' /**/",
+            McpDataDetailMasker.ForAnswer(McpDataDetail.MaskLiterals).FreeProse("AccountNo = 'X' /* transfer for J. Smith, ref 88213 */"));
+    }
+
+    /* #11269: a quote after a non-ASCII letter, or before a word that is no contraction, opens a literal. */
+    [Fact]
+    public void MaskProse_MasksAQuoteAfterANonAsciiLetter_AndAQuoteGluedToAKeyword()
+    {
+        Assert.Equal("值为'?'的行", McpDataDetailMasker.MaskProse("值为'Smith'的行"));
+        Assert.Equal(
+            "CASE WHEN x='?'THEN'?'ELSE'?'END",
+            McpDataDetailMasker.MaskProse("CASE WHEN x='a'THEN'secret'ELSE'other'END"));
+    }
+
+    [Fact]
+    public void MaskProse_KeepsContractionsAndPossessivesWhole()
+    {
+        Assert.Equal(
+            "the session's lock, it doesn't wait, we'll retry, I'm sure, they've gone, you're late, he'd stop, sessions' locks",
+            McpDataDetailMasker.MaskProse("the session's lock, it doesn't wait, we'll retry, I'm sure, they've gone, you're late, he'd stop, sessions' locks"));
     }
 
     [Fact]
@@ -347,6 +386,17 @@ public sealed class McpDataDetailMaskerTests
         Assert.Equal("host#1", rows[1]!["host_name"]!.GetValue<string>());
         Assert.Equal("login#1", rows[2]!["login_name"]!.GetValue<string>());
         Assert.Equal("host#2", rows[2]!["client_addr"]!.GetValue<string>());
+    }
+
+    /// <summary>#9485: who declared a change window is a login like an actor, so a metadataOnly reply carries the keyed pseudonym.</summary>
+    [Fact]
+    public void ADeclaredBy_UnderMetadataOnly_IsAKeyedLoginPseudonym_LikeAnActor()
+    {
+        const string json = "{\"windows\":[{\"declared_by\":\"operator:alice\",\"actor\":\"operator:alice\"},{\"declared_by\":\"agent:agent-a\"}]}";
+        var windows = JsonNode.Parse(McpDataDetailMasker.MaskJson(json, McpDataDetail.MetadataOnly, key: PseudonymTestKey.Key))!["windows"]!.AsArray();
+        Assert.Equal(PseudonymTestKey.Login("operator:alice"), windows[0]!["declared_by"]!.GetValue<string>());
+        Assert.Equal(windows[0]!["actor"]!.GetValue<string>(), windows[0]!["declared_by"]!.GetValue<string>());
+        Assert.Equal(PseudonymTestKey.Login("agent:agent-a"), windows[1]!["declared_by"]!.GetValue<string>());
     }
 
     /// <summary>#6066: with the store's key the same rows carry a keyed pseudonym, the same name the same text in every row.</summary>
@@ -512,6 +562,7 @@ public sealed class McpDataDetailMaskerTests
         var notText = new Dictionary<string, string>(StringComparer.Ordinal)
         {
             ["last_os_error"] = "the ring buffer's OS error number (a long), not a message",
+            ["severe_error"] = "#8890: the Severe Error alert's settings block ({ enabled }), not a message",
         };
         var folders = new[] { RepoFile.PathTo("Darling", "PerformanceMonitor.Darling.Service", "Mcp"), RepoFile.PathTo("Lite", "Mcp") };
         var keys = folders

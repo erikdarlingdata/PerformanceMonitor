@@ -1,23 +1,26 @@
-# The CI quarantine (#5942). A test that dev's own latest push broke is left out of an UNRELATED pull request while
-# its fix lands. It is not a place to park a flaky test. Our wrong test is a bug we introduced: it gets an issue and a
-# fix, and the entry names that issue (.github/REVIEW-TRAPS.md, "Workflows and CI").
+# The CI quarantine (#5942, #10400). A test that breaks CI for reasons unrelated to a change (dev's own push broke it, or it
+# fails intermittently) is set aside for at most 72 hours while its fix lands. It is the short-term cover and not a place to
+# forget a test: the test is still a bug, it has an open issue and a fix the same day, and the line is deleted when the fix
+# merges (.github/REVIEW-TRAPS.md, "Workflows and CI").
 #
 # One test per line:
 #
-#   <Namespace.Class.Method> | <dev push run id> | <UTC time, ISO 8601> | #<issue>
+#   <Namespace.Class.Method> | <run id> | <UTC time, ISO 8601> | #<issue>
 #
 # - The test is spelled as the runner prints it in a failed job's log (`Darling.Tests.SomeTests.TheMethod [FAIL]`); the
 #   arguments of a theory case are left off, and the entry leaves out every case of the method. It must start with
 #   Darling.Tests. or Lite.Tests.
-# - The run is the dev push run of build.yml that failed it. The time is when the line was added.
-# - The issue is the bug filed for the test and its fix.
+# - The run is a CI run that failed it (informational). The time is when the line was added.
+# - The issue is the OPEN bug filed for the test and its fix. A line with no issue, a malformed line, a name that is not a
+#   Darling.Tests. or Lite.Tests. test, and a line older than 72 hours are not honored: the test runs and counts as usual.
 #
-# A pull request honors an entry only while ALL of these hold; otherwise the test runs as usual:
-# - the latest completed dev push run of build.yml failed this exact test (read through the Actions API);
-# - the entry is under 72 hours old, whatever else is true (it never renews: add a new line to extend it);
-# - the pull request's test map selection is usable and does not reach the test (it changes neither the test's own file
-#   nor a file the map says the test runs, reads or names).
-# Only pull requests honor it: a push to dev runs everything, which is how dev learns the test is fixed. The Guard job
-# and both shard runners read it. A line that is not in this format is ignored.
+# While an entry is live (under 72 hours old, it never renews: add a new line to extend it) the plan job honors it:
+# - A pull request leaves the test out, whether or not dev's latest push failed it. When the pull request's own test map
+#   selection reaches the test (it changes the test's own file or a file the map says the test runs, reads or names), or the
+#   selection is unusable (the run is the full suite), the test runs and counts.
+# - A push to dev, and the hourly full run on dev, still run the test. A failure of honored quarantined tests ALONE does not
+#   fail the run, and each such failure is printed in the job summary. Any other failure in the shard fails it as usual.
+# - A pull request reads this file from its base branch, so a line a pull request adds takes effect only once it merges.
+# Every honored entry is printed in the job summary of every run that honors it: nothing is skipped silently.
 #
 # Delete the line when the fix merges. This file ships empty.

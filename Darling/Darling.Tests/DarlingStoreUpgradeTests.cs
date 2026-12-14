@@ -328,8 +328,226 @@ public sealed class DarlingStoreUpgradeTests
         Assert.False(complete);
     }
 
+    /// <summary>A walk an error ends says which error and where (#11675): a folder the walk cannot list names
+    /// its own path, and the bytes already added up stay a floor. The same walk with its deadline spent has
+    /// no error at all, so a caller can tell the budget from a failure.</summary>
+    [Fact]
+    public void MeasureDirectory_SaysWhyAWalkStopped_ErrorOrBudget()
+    {
+        var root = Directory.CreateTempSubdirectory("pm-measure-why-");
+        try
+        {
+            var missing = Path.Combine(root.FullName, "not-there");
+            var gone = DarlingStoreUpgrade.MeasureDirectory(missing, deadline: null);
+            Assert.True(gone.EndedOnError);
+            Assert.Equal(nameof(DirectoryNotFoundException), gone.ErrorType);
+            Assert.Equal(missing, gone.ErrorDirectory);
+
+            /* More than the 512 files between deadline checks, so the spent deadline is consulted. */
+            var many = Path.Combine(root.FullName, "many");
+            Directory.CreateDirectory(many);
+            for (var i = 0; i < 600; i++)
+            {
+                File.WriteAllText(Path.Combine(many, $"f{i}.bin"), "x");
+            }
+
+            var cut = DarlingStoreUpgrade.MeasureDirectory(many, deadline: new DateTime(2000, 1, 1, 0, 0, 0, DateTimeKind.Utc));
+            Assert.False(cut.Complete);
+            Assert.False(cut.EndedOnError);
+            Assert.Null(cut.ErrorType);
+            Assert.Null(cut.ErrorDirectory);
+
+            var whole = DarlingStoreUpgrade.MeasureDirectory(many, deadline: null);
+            Assert.True(whole.Complete);
+            Assert.Equal(600L, whole.Bytes);
+        }
+        finally
+        {
+            TryDeleteTree(root.FullName);
+        }
+    }
+
+    /// <summary>A folder the walk cannot list ends it with an access error, and the measurement names that
+    /// folder (#11675). Skips on a token that opens folders past a deny ACE.</summary>
+    [Fact]
+    public void MeasureDirectory_AFolderTheWalkCannotList_NamesItAndTheAccessError()
+    {
+        Assert.SkipUnless(OperatingSystem.IsWindows(), "ACLs are Windows-only.");
+        var root = Directory.CreateTempSubdirectory("pm-measure-denied-");
+        try
+        {
+            File.WriteAllText(Path.Combine(root.FullName, "readable.bin"), new string('x', 100));
+            var locked = Path.Combine(root.FullName, "private");
+            Directory.CreateDirectory(locked);
+
+            DarlingStoreUpgrade.DirectoryMeasurement failed;
+            using (var held = UnreadableFolder.TryCreate(locked))
+            {
+                Assert.SkipUnless(held is not null, "A deny-read ACE does not stop this token from listing a folder.");
+                failed = DarlingStoreUpgrade.MeasureDirectory(root.FullName, deadline: null);
+            }
+
+            Assert.False(failed.Complete);
+            Assert.True(failed.EndedOnError);
+            Assert.Equal(nameof(UnauthorizedAccessException), failed.ErrorType);
+            Assert.Equal(locked, failed.ErrorDirectory);
+            /* The enumeration may reach the folder before the file, so the bytes are a floor of at most the file. */
+            Assert.InRange(failed.Bytes, 0L, 100L);
+        }
+        finally
+        {
+            TryDeleteTree(root.FullName);
+        }
+    }
+
+    /// <summary>The error-location probe shares the walk's budget (#11679): when the deadline has already
+    /// passed, a folder the walk cannot list still ends the walk on an error, but the probe stops before it
+    /// opens a directory and names none, so the error reads as "under" the measured directory. Skips on a
+    /// token that opens folders past a deny ACE.</summary>
+    [Fact]
+    public void MeasureDirectory_APassedDeadline_StopsTheProbe_AndTheErrorReadsUnderTheRoot()
+    {
+        Assert.SkipUnless(OperatingSystem.IsWindows(), "ACLs are Windows-only.");
+        var root = Directory.CreateTempSubdirectory("pm-measure-probe-deadline-");
+        try
+        {
+            File.WriteAllText(Path.Combine(root.FullName, "readable.bin"), new string('x', 100));
+            var locked = Path.Combine(root.FullName, "private");
+            Directory.CreateDirectory(locked);
+
+            DarlingStoreUpgrade.DirectoryMeasurement failed;
+            using (var held = UnreadableFolder.TryCreate(locked))
+            {
+                Assert.SkipUnless(held is not null, "A deny-read ACE does not stop this token from listing a folder.");
+                failed = DarlingStoreUpgrade.MeasureDirectory(root.FullName, deadline: DateTime.UnixEpoch);
+            }
+
+            Assert.False(failed.Complete);
+            Assert.True(failed.EndedOnError);
+            Assert.Equal(nameof(UnauthorizedAccessException), failed.ErrorType);
+            Assert.Null(failed.ErrorDirectory);
+            Assert.Equal(
+                $"{nameof(UnauthorizedAccessException)} under {root.FullName}",
+                DarlingStoreUpgrade.DescribeWalkError(failed, root.FullName));
+        }
+        finally
+        {
+            TryDeleteTree(root.FullName);
+        }
+    }
+
+    /// <summary>The same rule with a directory that is not there, which needs no permissions and so runs
+    /// wherever the ACL test skips (#11679): a passed deadline names no directory, and a walk with no deadline
+    /// still names the missing directory itself.</summary>
+    [Fact]
+    public void MeasureDirectory_APassedDeadline_NamesNoDirectoryForAMissingRoot()
+    {
+        var missing = Path.Combine(Path.GetTempPath(), "pm-measure-probe-missing-" + Guid.NewGuid().ToString("N"));
+
+        var spent = DarlingStoreUpgrade.MeasureDirectory(missing, deadline: DateTime.UnixEpoch);
+        Assert.True(spent.EndedOnError);
+        Assert.Equal(nameof(DirectoryNotFoundException), spent.ErrorType);
+        Assert.Null(spent.ErrorDirectory);
+        Assert.Equal(
+            $"{nameof(DirectoryNotFoundException)} under {missing}",
+            DarlingStoreUpgrade.DescribeWalkError(spent, missing));
+
+        var open = DarlingStoreUpgrade.MeasureDirectory(missing, deadline: null);
+        Assert.Equal(missing, open.ErrorDirectory);
+        Assert.Equal(
+            $"{nameof(DirectoryNotFoundException)} at {missing}",
+            DarlingStoreUpgrade.DescribeWalkError(open, missing));
+    }
+
+    /// <summary>One helper words the total for both summary lines (#11679): the install-directory report and
+    /// the store-copy report print the same phrase for a set the budget did not cut, a set it cut short, a set
+    /// with an unreadable walk that still counted bytes, and a set where every walk failed and nothing counted.</summary>
+    [Fact]
+    public void DescribeTotalSize_WordsEveryCase_OfTheSharedSummaryPhrase()
+    {
+        const long mb = 1024L * 1024;
+        const string denied = nameof(UnauthorizedAccessException);
+
+        var whole = new[]
+        {
+            ("a", new DarlingStoreUpgrade.DirectoryMeasurement(2 * mb, true, null, null)),
+            ("b", new DarlingStoreUpgrade.DirectoryMeasurement(1 * mb, true, null, null)),
+        };
+        Assert.Equal("3 MB", DarlingStoreUpgrade.DescribeTotalSize(whole));
+
+        var budgetCut = new[]
+        {
+            ("a", new DarlingStoreUpgrade.DirectoryMeasurement(2 * mb, false, null, null)),
+            ("b", new DarlingStoreUpgrade.DirectoryMeasurement(1 * mb, true, null, null)),
+        };
+        Assert.Equal("at least 3 MB", DarlingStoreUpgrade.DescribeTotalSize(budgetCut));
+
+        var someUnreadable = new[]
+        {
+            ("a", new DarlingStoreUpgrade.DirectoryMeasurement(2 * mb, true, null, null)),
+            ("b", new DarlingStoreUpgrade.DirectoryMeasurement(1 * mb, false, denied, @"C:\x\locked")),
+        };
+        Assert.Equal(
+            "at least 3 MB (counting only what could be read: the size of 1 of them could not be read, " + denied + @" at C:\x\locked)",
+            DarlingStoreUpgrade.DescribeTotalSize(someUnreadable));
+
+        var allUnreadable = new[]
+        {
+            ("first", new DarlingStoreUpgrade.DirectoryMeasurement(0, false, denied, null)),
+            ("second", new DarlingStoreUpgrade.DirectoryMeasurement(0, false, nameof(DirectoryNotFoundException), "second")),
+        };
+        Assert.Equal(
+            "an unknown amount (counting only what could be read: the size of 2 of them could not be read, " + denied + " under first)",
+            DarlingStoreUpgrade.DescribeTotalSize(allUnreadable));
+    }
+
+    /// <summary>The store-copy report reads a walk the same way (#11675): a hand-made copy whose walk an
+    /// error ended is named with the error and its size is called unread, not described as a probe that ran
+    /// out of time.</summary>
+    [Fact]
+    public void Sweep_AStoreCopyWhoseWalkEndsOnAnError_SaysItsSizeCouldNotBeRead()
+    {
+        Assert.SkipUnless(OperatingSystem.IsWindows(), "ACLs are Windows-only.");
+        var root = Directory.CreateTempSubdirectory("darling-sweep-unreadable-");
+        try
+        {
+            var dataDirectory = PlantLiveDataDirectory(root.FullName);
+            var manual = dataDirectory + "_rollback_manual_20260720";
+            Directory.CreateDirectory(manual);
+            File.WriteAllText(Path.Combine(manual, "PG_VERSION"), "17\n");
+            var locked = Path.Combine(manual, "base");
+            Directory.CreateDirectory(locked);
+
+            var log = new CapturingLogger();
+            using (var held = UnreadableFolder.TryCreate(locked))
+            {
+                Assert.SkipUnless(held is not null, "A deny-read ACE does not stop this token from listing a folder.");
+                new DarlingStoreUpgrade(log).SweepRetainedDataDirectories(dataDirectory);
+            }
+
+            var lines = log.ToString();
+            var copyLine = lines.Split('\n').Single(line => line.Contains("not part of the running store: " + manual, StringComparison.Ordinal));
+            Assert.Contains("could not be read", copyLine, StringComparison.Ordinal);
+            Assert.Contains(nameof(UnauthorizedAccessException), copyLine, StringComparison.Ordinal);
+            Assert.Contains(locked, copyLine, StringComparison.Ordinal);
+            Assert.DoesNotContain("size probe did not finish", copyLine, StringComparison.Ordinal);
+
+            /* The summary line above the per-copy lines words its total through DescribeTotalSize (#11679): one copy
+               whose walk an error ended is counted as unread, with the error type, whatever bytes were read first. */
+            var summaryLine = lines.Split('\n').Single(line => line.Contains("are not part of the running store, and are holding ", StringComparison.Ordinal));
+            Assert.Contains("the size of 1 of them could not be read, " + nameof(UnauthorizedAccessException), summaryLine, StringComparison.Ordinal);
+            Assert.True(Directory.Exists(manual));
+        }
+        finally
+        {
+            TryDeleteTree(root.FullName);
+        }
+    }
+
     /// <summary>The free space is read for the path itself: a directory that is not there gets no answer,
     /// where a read from its drive letter reports the letter's free space for any path under it.</summary>
+    // #9686: Reaches kernel32.dll through the code under test, and only Windows has it.
+    [Trait("Platform", "Windows")]
     [Fact]
     public void ReadAvailableFreeBytes_AnswersForThePath_NotItsDriveLetter()
     {
@@ -342,6 +560,8 @@ public sealed class DarlingStoreUpgradeTests
     /// <summary>The volume's size comes from the same call as its free space, so a report that shows both
     /// describes one volume: free never exceeds the total, and a directory that is not there gets no answer
     /// for either figure.</summary>
+    // #9686: Reaches kernel32.dll through the code under test, and only Windows has it.
+    [Trait("Platform", "Windows")]
     [Fact]
     public void ReadVolumeSpace_AnswersFreeAndTotalForThePath()
     {
@@ -454,6 +674,8 @@ public sealed class DarlingStoreUpgradeTests
     /// <summary>A folder on the system drive is on that drive's own volume, so its mount point is the drive
     /// root: finding the mount point changes nothing for the ordinary case, where the drive-root read was
     /// already right.</summary>
+    // #9686: Exercises the managed PostgreSQL store, which the product runs on Windows only.
+    [Trait("Platform", "Windows")]
     [Fact]
     public void ResolveVolumeMountPoint_FolderOnTheSystemDrive_IsTheDriveRoot()
     {
@@ -608,6 +830,8 @@ public sealed class DarlingStoreUpgradeTests
     /// (a probe timeout, a cancellation at service stop, a failed reset), so the operator-lines carry never
     /// runs: the file has to be saved beside the new data directory BEFORE either carry, or those lines are
     /// lost with no copy.</summary>
+    // #9686: Exercises the managed PostgreSQL store, which the product runs on Windows only.
+    [Trait("Platform", "Windows")]
     [Fact]
     public async Task CarryConfAfterSwapAsync_LinkMode_AutoConfCarryThrows_OperatorLinesSurviveBesideTheNewDataDirectory()
     {
@@ -666,6 +890,8 @@ public sealed class DarlingStoreUpgradeTests
 
     /// <summary>Copy mode: the old postgresql.conf is saved beside the new data directory too, and the
     /// retained directory is kept as today (it is the rollback copy).</summary>
+    // #9686: Exercises the managed PostgreSQL store, which the product runs on Windows only.
+    [Trait("Platform", "Windows")]
     [Fact]
     public async Task CarryConfAfterSwapAsync_CopyMode_SavesTheOldConfBesideTheNewDataDirectory_RetainedDirectoryIsKept()
     {
@@ -1036,13 +1262,19 @@ public sealed class DarlingStoreUpgradeTests
 
     [Theory]
     [InlineData("timescaledb-2.28.1.dll", "2.28.1")]
-    [InlineData(@"C:\pg\lib\timescaledb-2.24.0.dll", "2.24.0")]
     /* The TSL sibling and the unversioned loader must NOT answer, or the comparison could read a version
        off the wrong file and call two different runtimes identical. */
     [InlineData("timescaledb-tsl-2.28.1.dll", null)]
     [InlineData("timescaledb.dll", null)]
     [InlineData("libpq.dll", null)]
     public void ParseTimescaleLibraryVersion_ReadsOnlyTheVersionedLoaderName(string fileName, string? expected)
+        => Assert.Equal(expected, DarlingStoreUpgrade.ParseTimescaleLibraryVersion(fileName));
+
+    // #9686: The full path has a drive letter and backslashes, which Path.GetFileName splits into folder and file name on Windows only.
+    [Trait("Platform", "Windows")]
+    [Theory]
+    [InlineData(@"C:\pg\lib\timescaledb-2.24.0.dll", "2.24.0")]
+    public void ParseTimescaleLibraryVersion_ReadsTheVersionedLoaderName_FromAFullWindowsPath(string fileName, string? expected)
         => Assert.Equal(expected, DarlingStoreUpgrade.ParseTimescaleLibraryVersion(fileName));
 
     /// <summary>
@@ -1460,6 +1692,8 @@ public sealed class DarlingStoreUpgradeTests
     /// <see cref="CarryAutoConfAsync_CarriesAGoodSetting_LeavesOutOneTheNewBinariesReject_AndTheStoreStarts"/>
     /// above already covers the real-binaries path.
     /// </summary>
+    // #9686: Needs the Windows identity and file ACL APIs, which .NET offers on Windows only.
+    [Trait("Platform", "Windows")]
     [Fact]
     public async Task CarryAutoConfAsync_ProbeThrowsTimeout_ResetsToHeaderAndRethrows()
     {
@@ -1500,6 +1734,8 @@ public sealed class DarlingStoreUpgradeTests
     /// safety write that resets the file must not itself be blocked by the very token whose cancellation
     /// caused the reset to be needed.
     /// </summary>
+    // #9686: Needs the Windows identity and file ACL APIs, which .NET offers on Windows only.
+    [Trait("Platform", "Windows")]
     [Fact]
     public async Task CarryAutoConfAsync_ProbeThrowsAfterCancellation_ResetsToHeaderAndRethrows()
     {
@@ -1752,6 +1988,8 @@ public sealed class DarlingStoreUpgradeTests
     /// <summary>Medium 1: a rejected setting whose name looks like it may hold a credential gets no reason
     /// logged, and never its value — PostgreSQL's own reject reason for an out-of-range value often repeats
     /// the offending value verbatim.</summary>
+    // #9686: Needs the Windows identity and file ACL APIs, which .NET offers on Windows only.
+    [Trait("Platform", "Windows")]
     [Fact]
     public async Task CarryAutoConfAsync_RejectedSecretNamedSetting_NeverLogsItsValueOrReason()
     {
@@ -1793,6 +2031,8 @@ public sealed class DarlingStoreUpgradeTests
     /// matches one of the new secret fragments ("auth", "token") — PostgreSQL's own reject reason for an
     /// out-of-range value often repeats the offending value verbatim, and an unrecognized extension's own
     /// wording is not something this class can vouch for either way.</summary>
+    // #9686: Needs the Windows identity and file ACL APIs, which .NET offers on Windows only.
+    [Trait("Platform", "Windows")]
     [Fact]
     public async Task CarryAutoConfAsync_RejectedDotQualifiedSecretNamedSetting_NeverLogsItsValueOrReason()
     {
@@ -1834,6 +2074,8 @@ public sealed class DarlingStoreUpgradeTests
     /// item 3's retry (also on "unused-bin-dir") fails too — unrelated to the settings, which is exactly what
     /// the new throw says. This test cares that the throw, the log, and the file all stay clean of the value
     /// either way.</summary>
+    // #9686: Needs the Windows identity and file ACL APIs, which .NET offers on Windows only.
+    [Trait("Platform", "Windows")]
     [Fact]
     public async Task CarryAutoConfAsync_CarriedSecretNamedSetting_NeverLogsItsValue()
     {
@@ -1878,6 +2120,8 @@ public sealed class DarlingStoreUpgradeTests
     /// <summary>Medium 1 (the ":2831" finding): a skipped invalid-name line logs a line number, never its
     /// text — with the '=' optional, the text before this parser's name/value boundary can actually be part
     /// of the value.</summary>
+    // #9686: Needs the Windows identity and file ACL APIs, which .NET offers on Windows only.
+    [Trait("Platform", "Windows")]
     [Fact]
     public async Task CarryAutoConfAsync_SkippedInvalidNameLine_LogsALineNumberNotTheText()
     {
@@ -1919,6 +2163,8 @@ public sealed class DarlingStoreUpgradeTests
     /// original's own message into its text — so a caller or a log that only shows the top-level message still
     /// sees why the carry itself did not finish, not just why the two cleanup attempts after it also failed.
     /// Here a read-only postgresql.auto.conf blocks both the reset write and the delete deterministically.</summary>
+    // #9686: Needs the Windows identity and file ACL APIs, which .NET offers on Windows only.
+    [Trait("Platform", "Windows")]
     [Fact]
     public async Task CarryAutoConfAsync_ResetAndDeleteBothFail_ThrowsNamingTheFile_WithTheOriginalAsInnerException()
     {
@@ -2651,12 +2897,16 @@ public sealed class DarlingStoreUpgradeTests
         }
     }
 
+    // #9686: Exercises the managed PostgreSQL store, which the product runs on Windows only.
+    [Trait("Platform", "Windows")]
     [Fact]
     public void RetainedDataDirectory_IsNamedForTheMajorItCameFrom()
         => Assert.Equal(
             @"C:\ProgramData\PerformanceMonitorDarling\pg-old-17",
             DarlingStoreUpgrade.RetainedDataDirectoryFor(@"C:\ProgramData\PerformanceMonitorDarling\pg", 17));
 
+    // #9686: Exercises the managed PostgreSQL store, which the product runs on Windows only.
+    [Trait("Platform", "Windows")]
     [Fact]
     public void PreviousRuntimeRoot_SitsBesideTheRuntimeItRescued()
         => Assert.Equal(
@@ -2674,6 +2924,8 @@ public sealed class DarlingStoreUpgradeTests
     /// <para>No PostgreSQL is needed and nothing is executed; see <see cref="PlantHostAwaitingARuntimeSwap"/>
     /// for how the fixture reaches the rescue without one.</para>
     /// </summary>
+    // #9686: Exercises the managed PostgreSQL store, which the product runs on Windows only.
+    [Trait("Platform", "Windows")]
     [Fact]
     public async Task RuntimeAdvance_APreviousRuntimeItCannotDelete_DefersTheSwapInsteadOfFailingTheStart()
     {
@@ -3618,31 +3870,78 @@ public sealed class DarlingStoreUpgradeTests
     }
 
     /// <summary>
-    /// A live process whose image is named postgres (a copy of a harmless system tool that idles for a
-    /// minute), which is all the liveness check can see of a real postmaster. Killed on dispose.
+    /// A live process whose image is named postgres, idling for up to a minute, which is all the liveness check can see of a real
+    /// postmaster: the stand-in program on Windows, a copy of /bin/sleep on macOS, and a copy of /bin/bash on Linux that waits in a
+    /// builtin read on a pipe nothing writes to. Not /bin/sleep on Linux: on Ubuntu 26.04 it is the uutils multicall binary, which
+    /// picks its tool by its own file name, so a copy named postgres exits at once with "unknown program". The read is a builtin, so
+    /// the shell starts no child, and killing it leaves nothing behind. A stand-in that has already exited throws here, naming the
+    /// stand-in, so a fixture that cannot run on the machine never reads as a product result. Killed on dispose.
     /// </summary>
     private static ProcessHandle StartProcessNamedPostgres(string directory)
     {
         Directory.CreateDirectory(directory);
         var windows = OperatingSystem.IsWindows();
-        var source = windows ? Path.Combine(Environment.SystemDirectory, "PING.EXE") : "/bin/sleep";
+        var linux = OperatingSystem.IsLinux();
         var image = Path.Combine(directory, windows ? "postgres.exe" : "postgres");
-        File.Copy(source, image, overwrite: true);
+        string standin;
+        if (windows)
+        {
+            StandinProcess.CopyTo(directory, "postgres.exe");
+            standin = "a copy of Darling.Tests.Standin";
+        }
+        else
+        {
+            var source = linux ? "/bin/bash" : "/bin/sleep";
+            File.Copy(source, image, overwrite: true);
+            standin = "a copy of " + source;
+        }
+
         if (OperatingSystem.IsMacOS())
         {
             using var sign = System.Diagnostics.Process.Start("codesign", ["-f", "-s", "-", image]);
             sign!.WaitForExit();
         }
 
-        var process = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(image, windows ? "-n 60 127.0.0.1" : "60")
+        var start = new System.Diagnostics.ProcessStartInfo(image)
         {
             UseShellExecute = false,
             CreateNoWindow = true,
             RedirectStandardOutput = true,
             RedirectStandardError = true,
-        }) ?? throw new InvalidOperationException("Could not start " + image);
+        };
+        if (linux)
+        {
+            /* The pipe on stdin stays open, unwritten, until the process is disposed, so the read waits out its 60 s. BASH_ENV
+               is dropped so no startup file runs before it. */
+            start.ArgumentList.Add("-c");
+            start.ArgumentList.Add("read -t 60");
+            start.RedirectStandardInput = true;
+            start.Environment.Remove("BASH_ENV");
+        }
+        else
+        {
+            start.Arguments = windows ? StandinProcess.SleepArguments(60) : "60";
+        }
+
+        var process = System.Diagnostics.Process.Start(start) ?? throw new InvalidOperationException("Could not start " + image);
+
+        /* A stand-in that cannot run exits within milliseconds of its start, and one that works idles for a minute, so this
+           wait never fails a working stand-in. */
+        if (process.WaitForExit(StandinSettleMilliseconds))
+        {
+            var error = process.StandardError.ReadToEnd().Trim();
+            var code = process.ExitCode;
+            process.Dispose();
+            throw new InvalidOperationException(
+                $"The stand-in postmaster ({standin}, started as {image}) exited at once with code {code} and stderr '{error}'. "
+                + "A test that needs a live process named postgres cannot run on this machine with that stand-in.");
+        }
+
         return new ProcessHandle(process);
     }
+
+    /// <summary>How long <see cref="StartProcessNamedPostgres"/> watches its stand-in for an exit before handing it to the test.</summary>
+    private const int StandinSettleMilliseconds = 500;
 
     private sealed class ProcessHandle(System.Diagnostics.Process process) : IDisposable
     {
@@ -4071,6 +4370,8 @@ public sealed class DarlingStoreUpgradeTests
     /// proves the folder surviving the rescue (same folder, not a new one) by comparing its creation time
     /// before and after.
     /// </summary>
+    // #9686: Exercises the managed PostgreSQL store, which the product runs on Windows only.
+    [Trait("Platform", "Windows")]
     [Fact]
     public async Task RuntimeAdvance_LeavesPgRuntimePrevInPlace_RatherThanDeletingAndRecreatingIt()
     {
@@ -6435,6 +6736,8 @@ public sealed class DarlingStoreUpgradeTests
     /// handler to the outer scope and this goes red on the healthy copy, which is the one assertion that
     /// distinguishes the fix from the bug.</para>
     /// </summary>
+    // #9686: Exercises the managed PostgreSQL store, which the product runs on Windows only.
+    [Trait("Platform", "Windows")]
     [Fact]
     public void Sweep_ARetainedCopyItCannotDelete_DoesNotStopTheOthers()
     {

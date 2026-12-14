@@ -80,11 +80,37 @@ public class ColumnPolicyTests
         var policy = ColumnPolicies.For("job_history");
 
         Assert.NotNull(policy);
-        Assert.Equal(1, policy!.Version);
-        var rule = Assert.Single(policy.Rules);
+        Assert.Equal(2, policy!.Version);
+        var rule = Assert.Single(policy.Rules, r => r.Action == ColumnAction.KeepWhen);
         Assert.Equal("message", rule.Column);
-        Assert.Equal(ColumnAction.KeepWhen, rule.Action);
         Assert.Equal(2000, rule.TruncateChars);
+    }
+
+    [Theory]
+    [InlineData("job_history", 2, new[] { "job_history_id" })]
+    [InlineData("query_snapshots", 2, new[] { "query_plan", "live_query_plan", "login_name", "host_name" })]
+    [InlineData("default_trace_events", 1, new[] { "default_trace_event_id", "login_name", "session_login_name", "host_name" })]
+    [InlineData("attention_events", 1, new[] { "attention_event_id" })]
+    [InlineData("long_query_completions", 1, new[] { "long_query_completion_id", "nt_username", "server_principal_name" })]
+    [InlineData("schema_objects", 1, new[] { "change_login", "change_host" })]
+    [InlineData("pg_server_config", 1, new[] { "role_name" })]
+    public void People_secret_and_surrogate_id_columns_are_dropped_with_the_policy_version_that_says_so(string table, int version, string[] dropped)
+    {
+        var policy = ColumnPolicies.For(table);
+
+        Assert.NotNull(policy);
+        Assert.Equal(version, policy!.Version);
+        Assert.Equal(dropped.OrderBy(c => c), ColumnPolicies.DroppedColumns(table).OrderBy(c => c));
+    }
+
+    [Theory]
+    [InlineData("servers")]
+    [InlineData("collection_log")]
+    public void The_error_text_tables_keep_their_columns_by_owner_decision(string table)
+    {
+        // servers.last_connect_error and collection_log.error_message are exported on purpose (2026-11-29).
+        Assert.Null(ColumnPolicies.For(table));
+        Assert.Empty(ColumnPolicies.DroppedColumns(table));
     }
 
     [Fact]
@@ -129,6 +155,53 @@ public class ColumnPolicyTests
         Assert.DoesNotContain("user_name", policy.KeepOnly);
         Assert.DoesNotContain("application_name", policy.KeepOnly);
         Assert.DoesNotContain("raw_line_hash", policy.KeepOnly);
+    }
+
+    [Fact]
+    public void Query_snapshots_policy_drops_the_plan_columns_and_the_people_columns_and_nothing_else()
+    {
+        var policy = ColumnPolicies.For("query_snapshots");
+
+        Assert.NotNull(policy);
+        Assert.Equal(2, policy!.Version);
+        Assert.Null(policy.KeepOnly);
+        Assert.All(policy.Rules, r => Assert.Equal(ColumnAction.Drop, r.Action));
+        string[] expected = ["host_name", "live_query_plan", "login_name", "query_plan"];
+        Assert.Equal(expected, policy.Rules.Select(r => r.Column).OrderBy(c => c, StringComparer.Ordinal));
+        Assert.Equal(expected, ColumnPolicies.DroppedColumns("query_snapshots").OrderBy(c => c, StringComparer.Ordinal));
+    }
+
+    [Fact]
+    public void Query_tag_sightings_policy_drops_text_sample_and_nothing_else()
+    {
+        var policy = ColumnPolicies.For("query_tag_sightings");
+
+        Assert.NotNull(policy);
+        Assert.Equal(1, policy!.Version);
+        Assert.Null(policy.KeepOnly);
+        var rule = Assert.Single(policy.Rules);
+        Assert.Equal("text_sample", rule.Column);
+        Assert.Equal(ColumnAction.Drop, rule.Action);
+    }
+
+    [Fact]
+    public void DroppedColumns_is_empty_for_a_table_without_a_drop_rule()
+    {
+        Assert.Empty(ColumnPolicies.DroppedColumns("perfmon_stats"));
+        Assert.Empty(ColumnPolicies.DroppedColumns("pg_log_events"));
+        Assert.Equal(["job_history_id"], ColumnPolicies.DroppedColumns("job_history"));
+    }
+
+    [Theory]
+    [InlineData("id", "name", "parent_id", "sort_order", "colour", "created_at")]
+    [InlineData("id", "tag_id", "kind", "query_hash", "database_name", "schema_name", "object_name", "query_id", "created_at", "created_by")]
+    [InlineData("id", "tag_id", "priority", "enabled", "match_field", "pattern", "created_at", "created_by")]
+    [InlineData("key_kind", "key", "tag_id", "source", "rule_id", "matched_field", "matched_value", "built_at", "server_name")]
+    public void The_query_tag_config_tables_have_no_column_the_secret_tripwire_would_fail_them_on(params string[] columns)
+    {
+        // A config-schema table with a secret-like column is failed whole and never read, so a tag table's own column
+        // names must stay clear of the tripwire.
+        Assert.All(columns, c => Assert.False(ColumnPolicies.IsSecretLikeColumn(c), c));
     }
 
     [Fact]

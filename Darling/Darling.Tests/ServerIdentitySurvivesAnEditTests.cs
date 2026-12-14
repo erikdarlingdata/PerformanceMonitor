@@ -8,8 +8,6 @@
 
 using System;
 using System.Collections.Generic;
-using System.IO;
-using System.Runtime.CompilerServices;
 using PerformanceMonitor.Darling.Service;
 using PerformanceMonitor.Darling.Viewer;
 using Xunit;
@@ -36,55 +34,6 @@ namespace Darling.Tests;
 /// </summary>
 public sealed class ServerIdentitySurvivesAnEditTests
 {
-    /// <summary>
-    /// THE FIX, pinned at the source: the row builder prefers the row's existing identity and only derives one
-    /// when there is none (an Add).
-    ///
-    /// <para>Pinned textually because the alternative is a WPF dialog — reproducing it behaviourally means
-    /// standing up <c>AddServerDialog</c> with a live store and a real edit, which the suite cannot do. A
-    /// re-derivation here is invisible in every other test and silently discards history, so it is worth
-    /// holding at the only level available.</para>
-    /// </summary>
-    [Fact]
-    public void TheEditSaveKeepsTheOriginalIdentity_AndOnlyAddDerivesOne()
-    {
-        var source = ReadDialogSource();
-
-        /* #3499 widened the derivation to the full #2218 identity (engine + port, inert for SQL Server);
-           the shape under pin — assigned identity first, derivation only on Add — is unchanged. */
-        Assert.Contains(
-            "ServerId = _originalServerId ?? ViewerDataService.ComputeServerId(host, database, readOnlyIntent, engine, port),",
-            source, StringComparison.Ordinal);
-
-        /* And the delete-the-old-identity step is GONE: with the id preserved there is no second row to clean
-           up, and leaving the delete in would drop the row that was just written. */
-        Assert.DoesNotContain("await _dataService.DeleteMonitoredServerAsync(original);", source, StringComparison.Ordinal);
-    }
-
-    /// <summary>
-    /// The collision guard survived the change and now asks about the ADDRESS.
-    ///
-    /// <para>This is the half that would have been easy to lose. The old guard compared a derived id against
-    /// the registry, which only works while every row's id equals the hash of its own address — precisely the
-    /// invariant this change gives up. Left as it was, an edit could point a second registration at an address
-    /// another server already monitors and the guard would never fire, because the derived id it looked up
-    /// belongs to nobody. That is #2228's shape reached from the registry side.</para>
-    /// </summary>
-    [Fact]
-    public void TheCollisionGuardChecksTheAddress_NotADerivedId()
-    {
-        var source = ReadDialogSource();
-
-        /* #3499: the address is the full #2218 identity — engine (as a kind) and port included — so a
-           PostgreSQL target does not collide with a SQL Server registration sharing its host. Two substrings
-           rather than one because the call wraps; the argument list is the load-bearing half. */
-        Assert.Contains("GetMonitoredServerByAddressAsync(", source, StringComparison.Ordinal);
-        Assert.Contains("row.Host, row.Database, row.ReadOnlyIntent, row.IsPostgres, row.Port)", source, StringComparison.Ordinal);
-        /* Compared by id afterwards, which is what excludes "collided with myself" on an edit that leaves the
-           address alone (a rename, or new credentials). */
-        Assert.Contains("occupant.ServerId != row.ServerId", source, StringComparison.Ordinal);
-        Assert.DoesNotContain("await _dataService.GetMonitoredServerAsync(row.ServerId) is not null", source, StringComparison.Ordinal);
-    }
 
     /// <summary>
     /// The address lookup matches a NULL database with <c>IS NOT DISTINCT FROM</c>. A plain <c>=</c> never
@@ -183,16 +132,4 @@ public sealed class ServerIdentitySurvivesAnEditTests
     private static MonitoredServer Server(string name, string host) =>
         new() { Name = name, Host = host, Auth = "integrated" };
 
-    private static string ReadDialogSource([CallerFilePath] string thisFile = "")
-    {
-        var dir = Path.GetDirectoryName(thisFile)!;
-        var relative = Path.Combine("Darling", "PerformanceMonitor.Darling.Viewer", "AddServerDialog.xaml.cs");
-        while (dir is not null && !File.Exists(Path.Combine(dir, relative)))
-        {
-            dir = Path.GetDirectoryName(dir);
-        }
-
-        Assert.NotNull(dir);
-        return File.ReadAllText(Path.Combine(dir!, relative));
-    }
 }

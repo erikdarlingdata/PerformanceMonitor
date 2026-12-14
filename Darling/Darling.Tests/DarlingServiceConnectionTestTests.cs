@@ -417,6 +417,197 @@ public sealed class DarlingServiceConnectionTestTests
         Assert.NotNull(error);
     }
 
+    /* #9750: --port reaches the add core as the entry's "port", the same field and the same check the JSON form uses. */
+    [Theory]
+    [InlineData("--port", "5433", 5433)]
+    [InlineData("--PORT", "1", 1)]
+    [InlineData("--port=65535", null, 65535)]
+    public void APort_IsTakenInBothSpellings_AndRidesInTheEntryAsThePortTheJsonFormTakes(string flag, string? value, int expected)
+    {
+        var args = value is null ? new[] { "--host", "pg01", "--engine", "postgres", flag } : new[] { "--host", "pg01", "--engine", "postgres", flag, value };
+
+        Assert.True(DarlingCliCommands.TryParseAddServerArgs(args, out _, out var flags, out var error));
+        Assert.Null(error);
+        Assert.Equal(expected, flags.Port);
+
+        var (json, problem) = DarlingCliCommands.BuildAddServerJson(flags with { Auth = "windows" }, _ => "pw");
+        Assert.Null(problem);
+        var entry = Assert.IsType<System.Text.Json.Nodes.JsonObject>(System.Text.Json.Nodes.JsonNode.Parse(json!)!.AsArray()[0]);
+        var (port, portError) = DarlingMcpServerAdminTools.ResolvePort(entry);
+        Assert.Null(portError);
+        Assert.Equal(expected, port);
+    }
+
+    /* #9893: the flags form reaches the same trust_server_certificate the JSON form sets. The entry goes through the add core's own parse,
+       so the setting asserted is the one a registered server would carry. */
+    [Theory]
+    [InlineData(true, "--trust-server-certificate")]
+    [InlineData(true, "--trust-server-certificate=true")]
+    [InlineData(true, "--trust-server-certificate", "true")]
+    [InlineData(false, "--trust-server-certificate=false")]
+    [InlineData(false, "--trust-server-certificate", "false")]
+    [InlineData(false)]
+    public void TheTrustFlag_RegistersTheServerWithTheTrustSettingTheFlagGave(bool expected, params string[] trustArgs)
+    {
+        string[] args = ["--host", "sql01", "--auth", "windows", .. trustArgs];
+
+        Assert.True(DarlingCliCommands.TryParseAddServerArgs(args, out _, out var flags, out var error));
+        Assert.Null(error);
+
+        var (json, problem) = DarlingCliCommands.BuildAddServerJson(flags, _ => "pw");
+        Assert.Null(problem);
+        var (entries, invalid, whole) = DarlingMcpServerAdminTools.ParseRequest(json!);
+        Assert.Null(whole);
+        Assert.Empty(invalid);
+        Assert.Equal(expected, Assert.Single(entries).ProbeConfig.TrustServerCertificate);
+    }
+
+    [Fact]
+    public void TheTrustFlag_DoesNotSwallowTheNextFlag_AndAloneCountsAsFlags()
+    {
+        Assert.True(DarlingCliCommands.TryParseAddServerArgs(
+            new[] { "--trust-server-certificate", "--host", "sql01", "--auth", "sql", "--username", "u" }, out _, out var flags, out var error));
+        Assert.Null(error);
+        Assert.Equal(new DarlingCliCommands.AddServerFlags("sql01", null, "sql", "u", TrustServerCertificate: true), flags);
+
+        Assert.True(new DarlingCliCommands.AddServerFlags(TrustServerCertificate: false).Any);
+    }
+
+    [Fact]
+    public void TheTrustFlagWithAValueThatIsNotTrueOrFalse_IsRefusedWithAPlainMessage()
+    {
+        Assert.False(DarlingCliCommands.TryParseAddServerArgs(new[] { "--host", "sql01", "--trust-server-certificate=yes" }, out _, out _, out var error));
+        Assert.Contains("--trust-server-certificate takes true or false", error, StringComparison.Ordinal);
+    }
+
+    /* #9893: the three connection flags Lite's add takes reach the entry the add core parses, as the JSON form's own keys. */
+    [Theory]
+    [InlineData("Optional", "--encrypt-mode", "optional")]
+    [InlineData("Mandatory", "--encrypt-mode=MANDATORY")]
+    [InlineData("Strict", "--encrypt-mode", "Strict")]
+    [InlineData("Mandatory")]
+    public void TheEncryptModeFlag_RegistersTheServerWithTheModeTheFlagGave(string expected, params string[] encryptArgs)
+    {
+        string[] args = ["--host", "sql01", "--auth", "windows", .. encryptArgs];
+
+        Assert.True(DarlingCliCommands.TryParseAddServerArgs(args, out _, out var flags, out var error));
+        Assert.Null(error);
+
+        var (json, problem) = DarlingCliCommands.BuildAddServerJson(flags, _ => "pw");
+        Assert.Null(problem);
+        var (entries, invalid, whole) = DarlingMcpServerAdminTools.ParseRequest(json!);
+        Assert.Null(whole);
+        Assert.Empty(invalid);
+        Assert.Equal(expected, Assert.Single(entries).ProbeConfig.EncryptMode);
+    }
+
+    [Theory]
+    [InlineData(true, "--read-only-intent")]
+    [InlineData(true, "--read-only-intent=true")]
+    [InlineData(false, "--read-only-intent", "false")]
+    [InlineData(false)]
+    public void TheReadOnlyIntentFlag_RegistersTheServerWithTheSettingTheFlagGave(bool expected, params string[] intentArgs)
+    {
+        string[] args = ["--host", "sql01", "--auth", "windows", .. intentArgs];
+
+        Assert.True(DarlingCliCommands.TryParseAddServerArgs(args, out _, out var flags, out var error));
+        Assert.Null(error);
+
+        var (json, problem) = DarlingCliCommands.BuildAddServerJson(flags, _ => "pw");
+        Assert.Null(problem);
+        var (entries, invalid, whole) = DarlingMcpServerAdminTools.ParseRequest(json!);
+        Assert.Null(whole);
+        Assert.Empty(invalid);
+        Assert.Equal(expected, Assert.Single(entries).ProbeConfig.ReadOnlyIntent);
+    }
+
+    [Theory]
+    [InlineData(true, "--multi-subnet-failover")]
+    [InlineData(true, "--multi-subnet-failover=true")]
+    [InlineData(false, "--multi-subnet-failover", "false")]
+    [InlineData(false)]
+    public void TheMultiSubnetFailoverFlag_RegistersTheServerWithTheSettingTheFlagGave(bool expected, params string[] failoverArgs)
+    {
+        string[] args = ["--host", "sql01", "--auth", "windows", .. failoverArgs];
+
+        Assert.True(DarlingCliCommands.TryParseAddServerArgs(args, out _, out var flags, out var error));
+        Assert.Null(error);
+
+        var (json, problem) = DarlingCliCommands.BuildAddServerJson(flags, _ => "pw");
+        Assert.Null(problem);
+        var (entries, invalid, whole) = DarlingMcpServerAdminTools.ParseRequest(json!);
+        Assert.Null(whole);
+        Assert.Empty(invalid);
+        Assert.Equal(expected, Assert.Single(entries).ProbeConfig.MultiSubnetFailover);
+    }
+
+    [Fact]
+    public void TheConnectionFlags_DoNotSwallowTheNextFlag_AndAnyOneCountsAsFlags()
+    {
+        Assert.True(DarlingCliCommands.TryParseAddServerArgs(
+            new[] { "--read-only-intent", "--multi-subnet-failover", "--encrypt-mode", "strict", "--host", "sql01", "--auth", "sql", "--username", "u" },
+            out _, out var flags, out var error));
+        Assert.Null(error);
+        Assert.Equal(
+            new DarlingCliCommands.AddServerFlags("sql01", null, "sql", "u", EncryptMode: "Strict", ReadOnlyIntent: true, MultiSubnetFailover: true), flags);
+
+        Assert.True(new DarlingCliCommands.AddServerFlags(EncryptMode: "Optional").Any);
+        Assert.True(new DarlingCliCommands.AddServerFlags(ReadOnlyIntent: false).Any);
+        Assert.True(new DarlingCliCommands.AddServerFlags(MultiSubnetFailover: false).Any);
+    }
+
+    [Theory]
+    [InlineData("--read-only-intent=yes")]
+    [InlineData("--multi-subnet-failover=1")]
+    [InlineData("--encrypt-mode=required")]
+    [InlineData("--encrypt-mode=")]
+    public void AConnectionFlagWithAValueItDoesNotTake_IsRefusedAndNoServerIsAdded(string badArg)
+    {
+        Assert.False(DarlingCliCommands.TryParseAddServerArgs(new[] { "--host", "sql01", badArg }, out _, out _, out var error));
+        Assert.False(string.IsNullOrWhiteSpace(error));
+    }
+
+    [Fact]
+    public void TheEncryptModeFlagWithNoValue_IsRefusedAsNeedingOne()
+    {
+        Assert.False(DarlingCliCommands.TryParseAddServerArgs(new[] { "--host", "sql01", "--encrypt-mode", "--auth", "sql" }, out _, out _, out var error));
+        Assert.False(string.IsNullOrWhiteSpace(error));
+    }
+
+    [Fact]
+    public void NoPort_LeavesThePortOutOfTheEntry_AndAPortAloneCountsAsFlags()
+    {
+        Assert.True(DarlingCliCommands.TryParseAddServerArgs(new[] { "--host", "pg01" }, out _, out var flags, out _));
+        Assert.Null(flags.Port);
+        var (json, _) = DarlingCliCommands.BuildAddServerJson(flags with { Auth = "windows" }, _ => "pw");
+        Assert.DoesNotContain("port", json, StringComparison.Ordinal);
+
+        Assert.True(new DarlingCliCommands.AddServerFlags(Port: 5432).Any);
+    }
+
+    [Theory]
+    [InlineData("0")]
+    [InlineData("65536")]
+    [InlineData("99999999999")]
+    [InlineData("-5")]
+    [InlineData("abc")]
+    [InlineData("54.32")]
+    [InlineData("5,432")]
+    [InlineData("0x1538")]
+    [InlineData("")]
+    public void APortOutsideOneTo65535_OrNotAWholeNumber_IsRefusedWithAPlainMessage(string value)
+    {
+        Assert.False(DarlingCliCommands.TryParseAddServerArgs(new[] { "--host", "pg01", "--port=" + value }, out _, out _, out var error));
+        Assert.Contains("--port needs a whole number from 1 to 65535", error, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void APortFlagWithNoValue_IsRefusedLikeEveryOtherFlag()
+    {
+        Assert.False(DarlingCliCommands.TryParseAddServerArgs(new[] { "--host", "pg01", "--port" }, out _, out _, out var error));
+        Assert.Contains("--port needs a value", error, StringComparison.Ordinal);
+    }
+
     [Fact]
     public async Task FlagsWithNoHost_FailOnTheErrorStream_WithoutReadingStdinOrTouchingTheStore()
     {

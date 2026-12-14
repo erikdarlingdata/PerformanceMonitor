@@ -95,6 +95,18 @@ public static class AlertHistoryRowSeverity
             : AlertMetricClassifier.IsWarning(metricName);
     }
 
+    /// <summary>
+    /// The row's severity as a word for a grid cell (#10092), so the tint is not the only thing that says it: <c>Critical</c>,
+    /// <c>Warning</c>, <c>Info</c> or <c>Resolved</c>, decided by <see cref="Describe"/> like the tint.
+    /// </summary>
+    public static string Word(string? metricName, string? contextJson) => Describe(metricName, contextJson).Severity switch
+    {
+        "critical" => "Critical",
+        "warning" => "Warning",
+        "resolution" => "Resolved",
+        _ => "Info",
+    };
+
     /// <summary>The <see cref="Describe"/> source word for a tier read off the row itself.</summary>
     public const string SourceFired = "fired";
 

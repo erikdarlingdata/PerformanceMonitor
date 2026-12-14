@@ -114,6 +114,8 @@ public static class ChangeOnlyExporter
             }
         }
 
+        // Key-only columns are in the key hash but not in the output: left out of the Parquet COPY and of the manifest key list.
+        var keyOnly = (spec.KeyOnly ?? []).Where(discoveredNameSet.Contains).ToList();
         var keySet = new HashSet<string>(spec.Key, StringComparer.Ordinal);
         var ignoreSet = new HashSet<string>(spec.Ignore, StringComparer.Ordinal);
         var timeColumn = table.TimeColumn;
@@ -265,7 +267,11 @@ public static class ChangeOnlyExporter
             }
         }
 
-        var orderBy = timeColumn is not null ? $"server_name, {QuoteIdentifier(timeColumn)}" : "server_name";
+        // The documented sort first, then every other exported column and change_kind, so rows that tie on the documented
+        // columns come out in the same order on every export.
+        var orderBy = TotalOrder.Columns(
+            timeColumn is not null ? ["server_name", timeColumn] : ["server_name"],
+            duckColumns.Select(c => c.Name).Append("change_kind"));
         var parts = new List<ChangeOnlyPart>();
         try
         {
@@ -312,7 +318,7 @@ public static class ChangeOnlyExporter
                 }
 
                 Execute(chunkConnection,
-                    "COPY (SELECT c.* EXCLUDE (_ord, _key_hash, _value_hash), e.change_kind " +
+                    $"COPY (SELECT c.* EXCLUDE (_ord, _key_hash, _value_hash{string.Concat(keyOnly.Select(c => ", " + QuoteIdentifier(c)))}), e.change_kind " +
                     "FROM chunk c JOIN emit_here e USING (_ord) " +
                     $"ORDER BY {orderBy}) TO '{absolutePath.Replace("'", "''")}' ({PartParquetOptions})");
 
@@ -331,7 +337,7 @@ public static class ChangeOnlyExporter
                 var absolutePath = Path.Combine(outDir, store, relativePath.Replace('/', Path.DirectorySeparatorChar));
                 Directory.CreateDirectory(Path.GetDirectoryName(absolutePath)!);
 
-                var emptyColumnDefs = string.Join(", ", duckColumns.Select(c => $"{QuoteIdentifier(c.Name)} {c.DuckDbType}") .Append("change_kind VARCHAR"));
+                var emptyColumnDefs = string.Join(", ", duckColumns.Where(c => !keyOnly.Contains(c.Name)).Select(c => $"{QuoteIdentifier(c.Name)} {c.DuckDbType}").Append("change_kind VARCHAR"));
                 using var emptyConnection = DuckDbSession.OpenInMemory(Path.Combine(Path.GetTempPath(), $"darling-export-change-empty-{Guid.NewGuid():N}"));
                 Execute(emptyConnection, $"CREATE TABLE empty_out ({emptyColumnDefs})");
                 Execute(emptyConnection, $"COPY (SELECT * FROM empty_out) TO '{absolutePath.Replace("'", "''")}' ({PartParquetOptions})");
@@ -362,7 +368,9 @@ public static class ChangeOnlyExporter
         var rowsSuppressed = rowsRead - emittedRowCount;
 
         // The state write: one (key_hash, value_hash) row per key, from that key's LAST row in the window, but only
-        // when it differs from prev or this is a baseline window.
+        // when it differs from the recorded state (p.value_hash; a key with no recorded state counts as different)
+        // or this is a baseline window. Not from the previous row in the window: that would skip recording a window
+        // that ends on a changed value after repeated samples, and the next window would emit it again.
         if (changeStateStore is not null)
         {
             changeStateStore.DeleteWindow(store, table.Name, toUtc);
@@ -372,7 +380,7 @@ public static class ChangeOnlyExporter
             {
                 command.CommandText =
                     "SELECT s.key_hash, s.value_hash FROM seq s LEFT JOIN " + prevTempTable + " p ON p.key_hash = s.key_hash " +
-                    "WHERE s._rn_last = 1 AND (coalesce(s._prev_in_win, p.value_hash) IS DISTINCT FROM s.value_hash" +
+                    "WHERE s._rn_last = 1 AND (p.value_hash IS DISTINCT FROM s.value_hash" +
                     (baseline ? " OR TRUE" : string.Empty) + ")";
                 using var stateReader = command.ExecuteReader();
                 while (stateReader.Read())
@@ -407,7 +415,7 @@ public static class ChangeOnlyExporter
             WriteElapsedMs = writeStopwatch.Elapsed.TotalMilliseconds,
             Baseline = baseline,
             RowsSuppressed = Math.Max(0, rowsSuppressed),
-            ResolvedKeyColumns = resolvedKey,
+            ResolvedKeyColumns = resolvedKey.Where(c => !keyOnly.Contains(c)).ToList(),
             RollupPart = rollupPart,
             RollupRowCount = rollupRowCount,
         };
@@ -447,7 +455,7 @@ public static class ChangeOnlyExporter
         var absolutePath = Path.Combine(outDir, store, relativePath.Replace('/', Path.DirectorySeparatorChar));
         Directory.CreateDirectory(Path.GetDirectoryName(absolutePath)!);
 
-        Execute(connection, $"COPY (SELECT * FROM rolled ORDER BY server_name, hour) TO '{absolutePath.Replace("'", "''")}' ({PartParquetOptions})");
+        Execute(connection, $"COPY (SELECT * FROM rolled ORDER BY {TotalOrder.ForTable(connection, "rolled", "server_name", "hour")}) TO '{absolutePath.Replace("'", "''")}' ({PartParquetOptions})");
 
         var rolledRowCount = Convert.ToInt64(ExecuteScalar(connection, "SELECT count(*) FROM rolled"), CultureInfo.InvariantCulture);
         var byteSize = new FileInfo(absolutePath).Length;
@@ -608,7 +616,6 @@ public static class ChangeOnlyExporter
     /// </summary>
     private sealed class ChunkedRawWriter : IDisposable
     {
-        private readonly List<ColumnShape> _columns;
         private readonly string _spillRoot;
         private readonly string _createTableSql;
         private readonly List<ChunkInfo> _chunks = [];
@@ -622,7 +629,6 @@ public static class ChangeOnlyExporter
 
         public ChunkedRawWriter(List<ColumnShape> columns, string spillRoot)
         {
-            _columns = columns;
             _spillRoot = spillRoot;
             Directory.CreateDirectory(_spillRoot);
             var columnDefs = string.Join(", ", columns.Select(c => $"{QuoteIdentifier(c.Name)} {c.DuckDbType}"));

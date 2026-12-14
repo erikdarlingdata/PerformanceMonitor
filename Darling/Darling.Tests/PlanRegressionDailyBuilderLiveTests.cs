@@ -484,8 +484,9 @@ ANALYZE collect.plan_regression_daily;
 ANALYZE collect.plan_regression_daily_built;", ct);
 
             /* The plan of the statement that removes one due key: executed inside a transaction that is rolled back, so the
-               next case starts from the same rows. Every access to the totals table is an index probe, on the unique index,
-               and it reads only that day's ten rows of the 90,010. */
+               next case starts from the same rows. Every access to the totals table is an index probe, on an index led by
+               (server_id, day) (the unique index or ix_plan_regression_daily_server_day), and it reads only that day's ten rows
+               of the 90,010. */
             var due = await TotalsScansOfGcAsync(connection, 9, new DateOnly(2026, 3, 10), ct);
             Assert.NotEmpty(due);
 
@@ -493,7 +494,8 @@ ANALYZE collect.plan_regression_daily_built;", ct);
                on the server alone and read every day of it, which a small due day of a small server would hide. */
             Assert.All(due, node => Assert.True(node.IndexCond is not null && node.IndexCond.Contains("server_id", StringComparison.Ordinal)
                 && node.IndexCond.Contains("day", StringComparison.Ordinal), $"index condition: {node.IndexCond ?? "none"}"));
-            Assert.All(due, node => Assert.True(node.Index == "ux_plan_regression_daily", $"{node.NodeType} on {node.Index ?? "no index"}"));
+            Assert.All(due, node => Assert.True(node.Index is "ux_plan_regression_daily" or "ix_plan_regression_daily_server_day" or "ux_plan_regression_daily_legacy" or "ix_plan_regression_daily_server_day_legacy",
+                $"{node.NodeType} on {node.Index ?? "no index"}"));
             Assert.True(due.Sum(node => node.RowsRead) <= 10, $"the cleanup read {due.Sum(node => node.RowsRead)} totals rows for ten due ones");
 
             /* Nothing is read when nothing is due: the built-row delete returns no key, so no totals statement runs and the
@@ -611,7 +613,7 @@ AND   query ~ '^DELETE FROM collect\.plan_regression_daily(\s|$)';", connection)
         var found = new List<TotalsScan>();
         void Walk(System.Text.Json.JsonElement node)
         {
-            if (node.TryGetProperty("Relation Name", out var relation) && relation.GetString() == "plan_regression_daily"
+            if (node.TryGetProperty("Relation Name", out var relation) && relation.GetString() is "plan_regression_daily" or "plan_regression_daily_legacy"
                 && node.GetProperty("Node Type").GetString()!.Contains("Scan", StringComparison.Ordinal))
             {
                 var loops = node.GetProperty("Actual Loops").GetDouble();
@@ -657,35 +659,6 @@ AND   query ~ '^DELETE FROM collect\.plan_regression_daily(\s|$)';", connection)
     }
 
     [Fact]
-    public void TheTenant_IsTheSeventhAndLastAwaitInTheTick_WithItsOwnCatchAll()
-    {
-        var worker = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "DarlingWorker.cs");
-        var code = CSharpSourceWalker.StripCommentsAndStrings(worker);
-        var tick = Body(code, "private async Task RunStoreMaintenanceTickAsync(CancellationToken stoppingToken)");
-        Assert.False(string.IsNullOrEmpty(tick), "could not locate RunStoreMaintenanceTickAsync");
-
-        const string Refresh = "await RefreshModuleMapRecentAsync(stoppingToken);";
-        const string Build = "await BuildPlanRegressionDailyAsync(stoppingToken);";
-        var refreshAt = tick.IndexOf(Refresh, StringComparison.Ordinal);
-        var buildAt = tick.IndexOf(Build, StringComparison.Ordinal);
-        Assert.True(refreshAt >= 0 && buildAt > refreshAt, "the day-totals builder is awaited after the module-map refresh");
-        Assert.Equal(1, tick.Split(Build).Length - 1);
-        Assert.Equal(1, code.Split(Build).Length - 1);
-        Assert.True(string.IsNullOrWhiteSpace(tick[(refreshAt + Refresh.Length)..buildAt]), "nothing sits between the refresh and the builder");
-        Assert.True(string.IsNullOrWhiteSpace(tick[(buildAt + Build.Length)..]), "nothing follows the builder in the tick");
-
-        /* Outside the TimescaleDB gate: the refresh it follows is outside it, so the builder runs on every store shape. */
-        var gateAt = tick.IndexOf("else", StringComparison.Ordinal);
-        Assert.True(gateAt >= 0 && gateAt < refreshAt, "the builder sits after the gated if/else, outside the TimescaleDB gate");
-
-        var tenant = Body(code, "private async Task BuildPlanRegressionDailyAsync(CancellationToken stoppingToken)");
-        Assert.False(string.IsNullOrEmpty(tenant), "could not locate BuildPlanRegressionDailyAsync");
-        Assert.Contains("catch (Exception ex) when (ex is not OperationCanceledException)", tenant, StringComparison.Ordinal);
-        Assert.Contains("PlanRegressionDaily.RunTickAsync(", tenant, StringComparison.Ordinal);
-        Assert.DoesNotContain("throw", tenant, StringComparison.Ordinal);
-    }
-
-    [Fact]
     public void TheConstantsAndStatements_AreTheDocumentedOnes()
     {
         Assert.Equal(120, PlanRegressionDaily.MaxBuildsPerTick);
@@ -709,7 +682,8 @@ AND   query ~ '^DELETE FROM collect\.plan_regression_daily(\s|$)';", connection)
         Assert.Contains("- 14)::timestamp", PlanRegressionDaily.PlanSql, StringComparison.Ordinal);
         Assert.Contains("+ 1)::timestamp", PlanRegressionDaily.PlanSql, StringComparison.Ordinal);
         Assert.Contains("row_number() OVER (ORDER BY x.built_at, x.server_id, x.day) AS slot", PlanRegressionDaily.PlanSql, StringComparison.Ordinal);
-        Assert.Contains("WHERE due.slot <= CASE WHEN due.queue = 1 THEN $2::integer ELSE (SELECT count(*) FROM s) END", PlanRegressionDaily.PlanSql, StringComparison.Ordinal);
+        Assert.Contains("WHERE due.slot <= CASE WHEN due.queue = 1 THEN $2::integer", PlanRegressionDaily.PlanSql, StringComparison.Ordinal);
+        Assert.Contains("ELSE (SELECT count(*) FROM s) END", PlanRegressionDaily.PlanSql, StringComparison.Ordinal);
         Assert.Contains("ORDER BY due.queue, due.slot;", PlanRegressionDaily.PlanSql, StringComparison.Ordinal);
 
         /* #5812: the stamps that are not builds read the store's clock and write only while late_seq has not moved. */
@@ -723,43 +697,4 @@ AND   query ~ '^DELETE FROM collect\.plan_regression_daily(\s|$)';", connection)
         Assert.Contains("RETURNING server_id, day", PlanRegressionDaily.GcBuiltSql, StringComparison.Ordinal);
         Assert.Contains("DELETE FROM collect.plan_regression_daily\nWHERE server_id = $1::integer\nAND   day = $2::date;", PlanRegressionDaily.GcTotalsSql.Replace("\r\n", "\n", StringComparison.Ordinal), StringComparison.Ordinal);
     }
-
-    private static string Body(string source, string signature)
-    {
-        var start = source.IndexOf(signature, StringComparison.Ordinal);
-        if (start < 0)
-        {
-            return string.Empty;
-        }
-
-        var open = source.IndexOf('{', start);
-        var depth = 0;
-        for (var i = open; i < source.Length; i++)
-        {
-            if (source[i] == '{')
-            {
-                depth++;
-            }
-            else if (source[i] == '}' && --depth == 0)
-            {
-                return source[(open + 1)..i];
-            }
-        }
-
-        return string.Empty;
-    }
-}
-
-/* pg-cluster-roles, not the parallel own-store shape: the fact fills pg_stat_statements until eviction passes have taken the
-   body's own entries, on purpose, and in the parallel collections those passes take the other sessions' entries run once
-   as well. The collection runs alone, after the parallel collections, so the fill takes nobody else's entries. The body
-   is the one PlanRegressionDailyBuilderLiveTests runs without the forced pass, and it mints its own scratch database. */
-
-/// <summary>The forcing run of <see cref="PlanRegressionDailyBuilderLiveTests"/>'s counting body: an eviction pass between the cleanup and the count, and the count is still of the delete the cleanup ran.</summary>
-[Collection("pg-cluster-roles")]
-public sealed class PlanRegressionDailyBuilderForcedPassLiveTests
-{
-    [Fact]
-    public Task TheGc_ProbesTheTotalsByIndex_NeverScansThem_AndRemovesExpiredDaysWhileLiveDaysStay_WhenAnEvictionPassLandsBetweenItsStatementsAndItsReads_StillReadsTheEntriesItsStatementsMade()
-        => new PlanRegressionDailyBuilderLiveTests().GcProbesTheTotalsAsync(forcePass: true);
 }

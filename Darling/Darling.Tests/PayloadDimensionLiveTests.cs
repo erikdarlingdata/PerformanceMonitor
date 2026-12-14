@@ -71,6 +71,52 @@ public sealed class PayloadDimensionLiveTests
         return (-Random.Shared.Next(1_000_000, int.MaxValue), "pm1767-" + suffix);
     }
 
+    /// <summary>How far an orphan is planted below the older of the live clock and the fact floor the dimension GC measures.</summary>
+    private const int OrphanDaysBelowTheFloor = 400;
+
+    /// <summary>
+    /// The sighting time of an orphan the dimension GC must reclaim: <see cref="OrphanDaysBelowTheFloor"/> days older than both the live clock and
+    /// the oldest surviving digest-carrying fact, measured the way the GC measures it (the oldest chunk of a hypertable, emptied chunks included,
+    /// else the oldest row of a plain table). The GC prunes only content older than that floor minus a day, and a class that ran earlier on the
+    /// same store can leave chunks anywhere (#9809), so a distance from the clock alone can land above the floor and the orphan is kept.
+    /// </summary>
+    private static async Task<DateTime> OrphanSeenAsync(NpgsqlConnection connection, CancellationToken cancellationToken)
+    {
+        var oldest = DateTime.UtcNow;
+        bool hasChunks;
+        await using (var probe = new NpgsqlCommand("SELECT to_regclass('timescaledb_information.chunks') IS NOT NULL", connection))
+        {
+            hasChunks = (bool)(await probe.ExecuteScalarAsync(cancellationToken))!;
+        }
+
+        foreach (var (factTable, digestPredicate) in PayloadDimensions.DigestPredicateByTable)
+        {
+            object? floor = null;
+            if (hasChunks)
+            {
+                await using var chunk = new NpgsqlCommand(
+                    "SELECT range_start AT TIME ZONE 'UTC' FROM timescaledb_information.chunks " +
+                    "WHERE hypertable_schema = 'collect' AND hypertable_name = $1 ORDER BY range_start LIMIT 1", connection);
+                chunk.Parameters.AddWithValue(factTable);
+                floor = await chunk.ExecuteScalarAsync(cancellationToken);
+            }
+
+            if (floor is not DateTime)
+            {
+                var timeColumn = CollectorCatalog.All.First(c => string.Equals(c.TargetTable, factTable, StringComparison.Ordinal)).PrefixTimeColumnName;
+                await using var rows = new NpgsqlCommand($"SELECT min({timeColumn}) FROM {factTable} WHERE {digestPredicate}", connection);
+                floor = await rows.ExecuteScalarAsync(cancellationToken);
+            }
+
+            if (floor is DateTime measured && measured < oldest)
+            {
+                oldest = measured;
+            }
+        }
+
+        return DateTime.SpecifyKind(oldest.AddDays(-OrphanDaysBelowTheFloor), DateTimeKind.Unspecified);
+    }
+
     private static async Task<NpgsqlConnection> OpenMigratedStoreAsync(string connectionString, CancellationToken cancellationToken)
     {
         var connection = new NpgsqlConnection(connectionString);
@@ -179,7 +225,7 @@ public sealed class PayloadDimensionLiveTests
                 new[] { NewRow("0x2171A", queryText, planXml) }, ct, compressPlanContent: false);
 
             await using (var check = new NpgsqlCommand(
-                "SELECT query_plan_xml, query_plan_gz FROM query_plan_dim WHERE digest = $1", connection))
+                "SELECT query_plan_xml, query_plan_gz FROM collect.plan_content WHERE digest = $1", connection))
             {
                 check.Parameters.AddWithValue(planDigest);
                 await using var reader = await check.ExecuteReaderAsync(ct);
@@ -196,7 +242,7 @@ public sealed class PayloadDimensionLiveTests
                 new[] { NewRow("0x2171B", queryText, planXml) }, ct, compressPlanContent: true);
 
             await using (var still = new NpgsqlCommand(
-                "SELECT query_plan_xml IS NOT NULL, query_plan_gz IS NULL FROM query_plan_dim WHERE digest = $1", connection))
+                "SELECT query_plan_xml IS NOT NULL, query_plan_gz IS NULL FROM collect.plan_content WHERE digest = $1", connection))
             {
                 still.Parameters.AddWithValue(planDigest);
                 await using var reader = await still.ExecuteReaderAsync(ct);
@@ -217,8 +263,14 @@ public sealed class PayloadDimensionLiveTests
         }
         finally
         {
+            /* #11583: this test's plan is routed content (a stamp in query_plan_dim_seen with a content_day and a row in plan_content, and no
+               query_plan_dim row). The server rows alone left that stamp on the shared store, and V298's foreign key refuses it when a later class
+               replays the ladder (DarlingPlanCorrectionLiveMigrationTests, FleetReadsAreBoundedLivePostgresTests: 23503 on query_plan_dim_seen_dim_fkey). */
             await LiveStoreCleanup.RunAsync(connectionString!, bodySucceeded, async (cleanup, cleanupCt) =>
-                await DeleteServerRowsAsync(cleanup, serverId, cleanupCt));
+            {
+                await DeleteServerRowsAsync(cleanup, serverId, cleanupCt);
+                await DeleteDimRowAsync(cleanup, PayloadDimensions.QueryPlanDimTable, planDigest, cleanupCt);
+            });
         }
     }
 
@@ -317,7 +369,11 @@ public sealed class PayloadDimensionLiveTests
     private static async Task DeleteDimRowAsync(
         NpgsqlConnection connection, string dimTable, byte[] digest, CancellationToken cancellationToken)
     {
-        using var cleanup = new NpgsqlCommand($"DELETE FROM {dimTable} WHERE digest = $1", connection);
+        var routedContent = string.Equals(dimTable, PayloadDimensions.QueryPlanDimTable, StringComparison.Ordinal)
+            ? $"routed AS (DELETE FROM {PlanContentPartitions.ParentTable} WHERE digest = $1), "
+            : string.Empty;
+        using var cleanup = new NpgsqlCommand(
+            $"WITH {routedContent}stamps AS (DELETE FROM {PayloadDimensionSeen.SeenName(dimTable)} WHERE digest = $1) DELETE FROM {dimTable} WHERE digest = $1", connection);
         cleanup.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Bytea, Value = digest });
         await cleanup.ExecuteNonQueryAsync(cancellationToken);
     }
@@ -488,12 +544,12 @@ public sealed class PayloadDimensionLiveTests
             Assert.Equal(queryText, await ScalarAsync(
                 connection, "SELECT query_text FROM query_text_dim WHERE digest = $1", ct, textDigest));
             using (var read = new NpgsqlCommand(
-                "SELECT query_plan_xml, query_plan_gz FROM query_plan_dim WHERE digest = $1", connection))
+                "SELECT query_plan_xml, query_plan_gz FROM collect.plan_content WHERE digest = $1", connection))
             {
                 read.Parameters.AddWithValue(planDigest);
                 await using var reader = await read.ExecuteReaderAsync(ct);
                 Assert.True(await reader.ReadAsync(ct));
-                Assert.True(reader.IsDBNull(0), "query_plan_dim.query_plan_xml must be NULL on a row written since #2069");
+                Assert.True(reader.IsDBNull(0), "plan_content.query_plan_xml must be NULL on a row written since #2069");
                 Assert.Equal(planXml, PayloadDimensions.DecompressContent(reader.GetFieldValue<byte[]>(1)));
             }
 
@@ -558,7 +614,7 @@ public sealed class PayloadDimensionLiveTests
             Assert.Equal(5L, await ScalarAsync(
                 connection, "SELECT COUNT(*) FROM query_stats WHERE server_id = $1", ct, serverId));
             Assert.Equal(1L, await ScalarAsync(
-                connection, "SELECT COUNT(*) FROM query_plan_dim WHERE digest = $1", ct, planDigest));
+                connection, "SELECT COUNT(*) FROM collect.plan_content WHERE digest = $1", ct, planDigest));
 
             /* A SECOND collection of the same cached plan — the every-cycle repetition that made the inline
                payload 94% of the store — adds nothing. This is the ON CONFLICT path, across batches. */
@@ -567,7 +623,7 @@ public sealed class PayloadDimensionLiveTests
             Assert.Equal(10L, await ScalarAsync(
                 connection, "SELECT COUNT(*) FROM query_stats WHERE server_id = $1", ct, serverId));
             Assert.Equal(1L, await ScalarAsync(
-                connection, "SELECT COUNT(*) FROM query_plan_dim WHERE digest = $1", ct, planDigest));
+                connection, "SELECT COUNT(*) FROM collect.plan_content WHERE digest = $1", ct, planDigest));
 
             bodySucceeded = true;
         }
@@ -675,7 +731,7 @@ public sealed class PayloadDimensionLiveTests
 
             async Task<DateTime> LastSeenAsync()
                 => (DateTime)(await ScalarAsync(
-                    connection, "SELECT last_seen FROM query_plan_dim WHERE digest = $1", ct, digest))!;
+                    connection, "SELECT last_seen FROM collect.query_plan_dim_seen WHERE digest = $1", ct, digest))!;
 
             await FlushAtAsync(t0);
             Assert.Equal(t0, await LastSeenAsync());
@@ -788,19 +844,22 @@ public sealed class PayloadDimensionLiveTests
                a byte[][] argument there is covariantly assignable to object[], so C# spreads it
                across the params array (one digest per parameter) instead of binding it as ONE
                bytea[] array parameter. Explicit typing sidesteps that entirely. */
-            async Task<long> LockedRowCountAsync(byte[][] digests)
+            /* The wide rows' xmax values, one string. A row's xmax is not 0 once its stamp row was inserted (the stamp row's
+               foreign key takes a key-share lock on it, #9304), so "no lock taken" is read as "no xmax changed since the
+               rows landed", not as "xmax is 0". */
+            async Task<string> XmaxesAsync(byte[][] digests)
             {
                 await using var command = new NpgsqlCommand(
-                    "SELECT count(*) FROM query_plan_dim WHERE digest = ANY($1) AND xmax <> 0", connection);
+                    "SELECT coalesce(string_agg(xmin::text || '/' || xmax::text, ',' ORDER BY digest), '') FROM collect.query_plan_dim_seen WHERE digest = ANY($1)", connection);
                 command.Parameters.Add(new NpgsqlParameter
                 { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Bytea, Value = digests });
-                return (long)(await command.ExecuteScalarAsync(ct))!;
+                return (string)(await command.ExecuteScalarAsync(ct))!;
             }
 
             async Task<long> ChangedLastSeenCountAsync(byte[][] digests, DateTime expected)
             {
                 await using var command = new NpgsqlCommand(
-                    "SELECT count(*) FROM query_plan_dim WHERE digest = ANY($1) AND last_seen <> $2", connection);
+                    "SELECT count(*) FROM collect.query_plan_dim_seen WHERE digest = ANY($1) AND last_seen <> $2", connection);
                 command.Parameters.Add(new NpgsqlParameter
                 { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Bytea, Value = digests });
                 command.Parameters.Add(new NpgsqlParameter
@@ -810,14 +869,14 @@ public sealed class PayloadDimensionLiveTests
 
             // The initial collection cycle: 50 "hot" plans plus one that will go stale.
             await FlushAsync(freshPairs.Append((staleDigest, stalePayload)), t0);
-            Assert.Equal(0, await LockedRowCountAsync(freshDigests));
+            var xmaxesAtLanding = await XmaxesAsync(freshDigests);
 
             // (1) Same batch, same digests, 3 hours later -- still inside the guard's freshness
             // window (#4503: 6 hours). The pre-filter excludes every one of them before the statement
             // ever reaches INSERT/ON CONFLICT: no lock taken, no last_seen change.
             await FlushAsync(freshPairs, t0.AddHours(3));
 
-            Assert.Equal(0, await LockedRowCountAsync(freshDigests));
+            Assert.Equal(xmaxesAtLanding, await XmaxesAsync(freshDigests));
             Assert.Equal(0, await ChangedLastSeenCountAsync(freshDigests, t0));
 
             // (2) and (3): 7 hours after t0 (past the guard window), the stale row is refreshed and a
@@ -825,11 +884,11 @@ public sealed class PayloadDimensionLiveTests
             await FlushAsync([(staleDigest, stalePayload), (newDigest, newPayload)], t0.AddHours(7));
 
             var refreshedStale = (DateTime)(await ScalarAsync(
-                connection, "SELECT last_seen FROM query_plan_dim WHERE digest = $1", ct, staleDigest))!;
+                connection, "SELECT last_seen FROM collect.query_plan_dim_seen WHERE digest = $1", ct, staleDigest))!;
             Assert.Equal(t0.AddHours(7), refreshedStale);
 
             var insertedNew = (DateTime)(await ScalarAsync(
-                connection, "SELECT last_seen FROM query_plan_dim WHERE digest = $1", ct, newDigest))!;
+                connection, "SELECT last_seen FROM collect.query_plan_dim_seen WHERE digest = $1", ct, newDigest))!;
             Assert.Equal(t0.AddHours(7), insertedNew);
 
             bodySucceeded = true;
@@ -1391,9 +1450,15 @@ public sealed class PayloadDimensionLiveTests
             => (long)(await ScalarAsync(
                 observer, "SELECT COUNT(*) FROM query_stats WHERE server_id = $1", ct, serverId))!;
 
+        /* The plan dimension's content is in the day-partitioned collect.plan_content. */
+        static string ContentTable(string dimTable)
+            => string.Equals(dimTable, PayloadDimensions.QueryPlanDimTable, StringComparison.Ordinal)
+                ? PlanContentPartitions.ParentTable
+                : dimTable;
+
         async Task<long> ObservedDimRowsAsync(string dimTable, byte[] digest)
             => (long)(await ScalarAsync(
-                observer, $"SELECT COUNT(*) FROM {dimTable} WHERE digest = $1", ct, digest))!;
+                observer, $"SELECT COUNT(*) FROM {ContentTable(dimTable)} WHERE digest = $1", ct, digest))!;
 
         /* The property as a reader would state it: fact rows carrying a digest that resolves to nothing.
            Zero is the only acceptable answer at EVERY instant, which is why it is asked from the
@@ -1407,7 +1472,7 @@ public sealed class PayloadDimensionLiveTests
                  FROM query_stats AS f
                  WHERE f.server_id = $1
                  AND   f.{digestColumn} IS NOT NULL
-                 AND   NOT EXISTS (SELECT 1 FROM {dimTable} AS d WHERE d.digest = f.{digestColumn})
+                 AND   NOT EXISTS (SELECT 1 FROM {ContentTable(dimTable)} AS d WHERE d.digest = f.{digestColumn})
                  """,
                 ct, serverId))!;
 
@@ -1470,9 +1535,9 @@ public sealed class PayloadDimensionLiveTests
         var ct = TestContext.Current.CancellationToken;
         await using var connection = await OpenMigratedStoreAsync(connectionString!, ct);
 
-        /* Far past the ~32-day cutoff, so an unguarded GC would certainly take it. */
+        /* Far past both the ~32-day cutoff and the floor the GC measures, so an unguarded GC would certainly take it. */
         var digest = PayloadDimensions.Digest("pm1782-" + Guid.NewGuid().ToString("N"));
-        var ancient = DateTime.SpecifyKind(DateTime.UtcNow.AddDays(-400), DateTimeKind.Unspecified);
+        var ancient = await OrphanSeenAsync(connection, ct);
 
         await using var postgres = NpgsqlDataSource.Create(connectionString!);
         var renamed = false;
@@ -1716,7 +1781,7 @@ public sealed class PayloadDimensionLiveTests
         var heldFactTime = DateTime.SpecifyKind(DateTime.UtcNow.AddDays(-45), DateTimeKind.Unspecified);
         var referencedDigest = PayloadDimensions.Digest("pm1795-referenced-" + Guid.NewGuid().ToString("N"));
         var orphanDigest = PayloadDimensions.Digest("pm1795-orphan-" + Guid.NewGuid().ToString("N"));
-        var orphanSeen = DateTime.SpecifyKind(DateTime.UtcNow.AddDays(-400), DateTimeKind.Unspecified);
+        var orphanSeen = await OrphanSeenAsync(connection, ct);
 
         await using var postgres = NpgsqlDataSource.Create(connectionString!);
 
@@ -1898,8 +1963,8 @@ public sealed class PayloadDimensionLiveTests
             /* THE property, half one: the ancient row survives while coverage lags. */
             Assert.Equal(1L, await AncientRowCountAsync(connection, serverId, ct));
 
-            /* Now let coverage reach back over the ancient row for BOTH successor hourlies (force to recompute). */
-            foreach (var coverView in new[] { TimescaleSupport.QueryStatsIntervalHourlyView, TimescaleSupport.QueryStatsDbIntervalHourlyView })
+            /* Now let coverage reach back over the ancient row for every query_stats coverage hourly (force to recompute). */
+            foreach (var coverView in new[] { TimescaleSupport.QueryStatsIntervalHourlyView, TimescaleSupport.QueryStatsDbIntervalHourlyView, TimescaleSupport.QueryStatsIoHourlyView })
             {
                 using var refresh = new NpgsqlCommand(TimescaleSupport.RefreshContinuousAggregateSql(coverView, force: true), connection);
                 refresh.Parameters.AddWithValue(DateTime.SpecifyKind(ancient.AddDays(-1), DateTimeKind.Unspecified));

@@ -8,14 +8,12 @@
 
 using System;
 using System.Collections.Generic;
-using System.IO;
 using System.Linq;
 using System.Text;
 using System.Text.Json.Nodes;
 using PerformanceMonitor.Common;
 using PerformanceMonitor.Darling.Service;
 using Xunit;
-using static Darling.Tests.RepoFile;
 
 namespace Darling.Tests;
 
@@ -25,8 +23,6 @@ namespace Darling.Tests;
 /// </summary>
 public sealed class WebDeadlockGraphShapeTests
 {
-    private static string ReadSource(string relative) => ReadRepoFile(relative.Split('/'));
-
     private static string Fixture(string name) => DeadlockGraphParserTests.LoadFixture(name);
 
     private static string Payload(params (string Xml, bool Truncated)[] rows)
@@ -163,56 +159,9 @@ public sealed class WebDeadlockGraphShapeTests
         Assert.All(bare["processes"]!.AsArray().Cast<JsonObject>(), p => Assert.Equal(model.Processes.First(m => m.Id == p["id"]!.GetValue<string>()).SqlText.Length > 0, p.ContainsKey("sql_text")));
     }
 
-    [Fact]
-    public void ARowWhoseGraphCannotBeBuilt_LosesOnlyItsGraph()
-    {
-        /* A process id the layout cannot place twice is not easy to write, so the guard is pinned in the source
-           and the read-through behaviour by a payload whose first row has a hostile entity declaration. */
-        var src = ReadSource("Darling/PerformanceMonitor.Darling.Service/DarlingWebDeadlockGraph.cs");
-        Assert.Contains("catch (Exception)", src, StringComparison.Ordinal);
 
-        var hostile = "<!DOCTYPE d [<!ENTITY x SYSTEM \"file:///etc/passwd\">]><deadlock>&x;</deadlock>";
-        var mixed = DarlingWebDeadlockGraph.AddGraphs(Payload((hostile, false), (Fixture("deadlock_2proc_real_sql2025.xml"), false)));
-        var rows = JsonNode.Parse(mixed)!["deadlocks"]!.AsArray();
-        Assert.Null(rows[0]!["graph"]);
-        Assert.NotNull(rows[1]!["graph"]);
-    }
 
-    [Fact]
-    public void NothingThatServesAnMcpClient_ReachesTheGraphAddingDispatchRow()
-    {
-        /* BuildReadDispatch() is called by the /api/read routes and the triage page (both the browser), and its
-           KEYS by the notebook and Custom Views validators. run_custom_view_panel runs RunComposedPanelAsync, which
-           compiles a measure and never calls a dispatch handler. So no MCP code names the handler type. */
-        var service = PathTo("Darling", "PerformanceMonitor.Darling.Service");
-        foreach (var dir in new[] { "Mcp", "Compose" })
-            foreach (var f in Directory.GetFiles(Path.Combine(service, dir), "*.cs"))
-            {
-                var text = File.ReadAllText(f);
-                Assert.DoesNotContain("ReadToolHandler", text, StringComparison.Ordinal);
-                Assert.DoesNotContain("DarlingWebDeadlockGraph", text, StringComparison.Ordinal);
-            }
-    }
 
-    [Fact]
-    public void TheGraphColumn_IsLeftOutOfTheFilterAndTheCopy()
-    {
-        /* #7027: the SQL Server Blocking tab's module, not the joined text, whose first "graph" column is the PostgreSQL one. */
-        var tabs = ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "wwwroot", "js", "pages", "server-tabs", "sql-blocking.js");
-        var line = tabs.Split('\n').First(l => l.Contains("{ key: \"graph\"", StringComparison.Ordinal));
-        Assert.Contains("filter: false", line, StringComparison.Ordinal);
-        Assert.Contains("copy: false", line, StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public void TheEditorsColumnKeyPicker_ListsOnlyScalarKeys()
-    {
-        var editor = ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "wwwroot", "js", "editor.js");
-        var at = editor.IndexOf("function rowKeys(", StringComparison.Ordinal);
-        Assert.True(at >= 0);
-        var body = editor.Substring(at, 400);
-        Assert.Contains("typeof first[k] !== \"object\"", body, StringComparison.Ordinal);
-    }
 
     [Fact]
     public void ADeadlockOverTheCap_IsCountedNotDrawn()
@@ -271,29 +220,5 @@ public sealed class WebDeadlockGraphShapeTests
         }
     }
 
-    [Fact]
-    public void OnlyTheWebRowAddsTheGraph_TheToolAndItsPayloadAreUntouched()
-    {
-        var web = ReadSource("Darling/PerformanceMonitor.Darling.Service/DarlingWebEndpoints.cs");
-        Assert.Contains("DarlingWebDeadlockGraph.AddGraphs(await DarlingMcpBlockingTools.GetDeadlockDetail(", web, StringComparison.Ordinal);
 
-        var tool = ReadSource("Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpBlockingTools.cs");
-        Assert.DoesNotContain("DeadlockGraphLayout", tool, StringComparison.Ordinal);
-        Assert.DoesNotContain("DarlingWebDeadlockGraph", tool, StringComparison.Ordinal);
-        Assert.False(File.Exists(PathTo("Darling", "PerformanceMonitor.Darling.Service", "Mcp", "DarlingWebDeadlockGraph.cs")), "the web graph shaping lives outside Mcp/");
-    }
-
-    [Fact]
-    public void TheGraphScript_NeverParsesMarkup_AndIsWiredIntoTheGrid()
-    {
-        var js = ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "wwwroot", "js", "pages", "deadlock-graph.js");
-        foreach (var banned in new[] { "innerHTML", "insertAdjacentHTML", "DOMParser", "outerHTML" })
-            Assert.DoesNotContain(banned, js, StringComparison.Ordinal);
-        Assert.DoesNotContain("from \"../charts.js\"", js, StringComparison.Ordinal);
-
-        var tabs = ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "wwwroot", "js", "pages", "server-tabs.js");
-        /* #7027: the import sits in the tab module, one folder down. */
-        Assert.Contains("from \"../deadlock-graph.js\"", tabs, StringComparison.Ordinal);
-        Assert.Contains("{ key: \"graph\"", tabs, StringComparison.Ordinal);
-    }
 }

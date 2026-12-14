@@ -13,6 +13,7 @@ using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Extensions.Logging;
+using PerformanceMonitor.Common;
 using PerformanceMonitor.Darling.Service;
 using PerformanceMonitor.Darling.Storage;
 using Xunit;
@@ -466,6 +467,96 @@ public sealed class ManagedConfFileTests
         Assert.DoesNotContain("timescaledb.telemetry_level", pinnedBody, StringComparison.Ordinal);
     }
 
+    /// <summary>#9267: lock-wait logging is rendered exactly once, as on, in the managed body and in the full file text a
+    /// start writes. A line the operator already assigns above the include is left out, and a store that migrates off the
+    /// legacy blocks gets it through the managed-only keys.</summary>
+    [Fact]
+    public void RenderBody_ContainsLogLockWaitsOn_ExactlyOnce_AndLeavesAnOperatorsLineAlone()
+    {
+        var inputs = SampleInputs();
+        foreach (var text in new[] { ManagedConfFile.RenderBody(inputs), ManagedConfFile.Render(inputs) })
+        {
+            var lines = text.Split('\n').Where(l => l.StartsWith("log_lock_waits", StringComparison.Ordinal)).ToList();
+            Assert.Single(lines);
+            Assert.Equal("log_lock_waits = 'on'", lines[0]);
+        }
+
+        Assert.True(ManagedConfFile.ManagedOnlyKeys.ContainsKey("log_lock_waits"), "a store that migrates off the legacy blocks must get the line");
+
+        var pinned = new Dictionary<string, ManagedConfFile.OperatorPinnedLine>
+        {
+            ["log_lock_waits"] = new(5, "off"),
+        };
+        var pinnedBody = ManagedConfFile.RenderBody(inputs with { OperatorPinned = pinned });
+        Assert.DoesNotContain("log_lock_waits", pinnedBody, StringComparison.Ordinal);
+    }
+
+    /// <summary>#11520: a store on Windows gets the autovacuum cost delay and limit at the constants' values, once each, in the managed
+    /// body and in the full file text, and a store off Windows gets neither. A line the operator already assigns above the include is
+    /// left out for that key alone. Both keys are managed-only, so a store that migrates off the legacy blocks gets them.</summary>
+    [Fact]
+    public void RenderBody_OnWindows_ContainsTheAutovacuumThrottlePair_AndOffWindowsNeither()
+    {
+        var windows = SampleInputs() with { IsWindowsHost = true };
+        foreach (var text in new[] { ManagedConfFile.RenderBody(windows), ManagedConfFile.Render(windows) })
+        {
+            var lines = text.Split('\n').Where(l => l.StartsWith("autovacuum_vacuum_cost_", StringComparison.Ordinal)).ToList();
+            Assert.Equal(
+                new[]
+                {
+                    $"{WindowsVacuumTick.CostDelaySetting} = '{WindowsVacuumTick.CostDelayValue}'",
+                    $"{WindowsVacuumTick.CostLimitSetting} = '{WindowsVacuumTick.CostLimitValue}'",
+                },
+                lines);
+        }
+
+        var elsewhere = SampleInputs() with { IsWindowsHost = false };
+        foreach (var text in new[] { ManagedConfFile.RenderBody(elsewhere), ManagedConfFile.Render(elsewhere) })
+        {
+            Assert.DoesNotContain("autovacuum_vacuum_cost_", text, StringComparison.Ordinal);
+        }
+
+        Assert.Equal(WindowsVacuumTick.CostDelayValue, ManagedConfFile.ManagedOnlyKeys[WindowsVacuumTick.CostDelaySetting]);
+        Assert.Equal(WindowsVacuumTick.CostLimitValue, ManagedConfFile.ManagedOnlyKeys[WindowsVacuumTick.CostLimitSetting]);
+
+        var pinned = new Dictionary<string, ManagedConfFile.OperatorPinnedLine>
+        {
+            [WindowsVacuumTick.CostDelaySetting] = new(5, "2ms"),
+        };
+        var pinnedBody = ManagedConfFile.RenderBody(windows with { OperatorPinned = pinned });
+        Assert.DoesNotContain(WindowsVacuumTick.CostDelaySetting, pinnedBody, StringComparison.Ordinal);
+        Assert.Contains($"{WindowsVacuumTick.CostLimitSetting} = '{WindowsVacuumTick.CostLimitValue}'", pinnedBody, StringComparison.Ordinal);
+    }
+
+    /// <summary>#11520: the file an older build wrote for a Windows store (the body without the pair, a header hash that matches it) is
+    /// not a hand edit, and a start replaces it. A hand-edited copy is left in force, never overwritten, and the changed-keys report
+    /// names both keys as the ones a fresh render would add.</summary>
+    [Fact]
+    public void WindowsFileWithoutTheThrottlePair_IsReplacedWhenUntouched_AndReportedWhenHandEdited()
+    {
+        var inputs = SampleInputs() with { IsWindowsHost = true };
+        var newFile = ManagedConfFile.Render(inputs);
+        var previousBody = ManagedConfFile.RenderBody(inputs with { IsWindowsHost = false });
+        Assert.NotEqual(ManagedConfFile.RenderBody(inputs), previousBody);
+        var previousFile = ManagedConfFile.RenderHeader(inputs, ManagedConfFile.ComputeBodyHash(previousBody)) + previousBody;
+
+        Assert.False(ManagedConfFile.IsHandEdited(previousFile));
+        Assert.True(ManagedConfFile.ShouldReplaceManagedConf(previousFile, newFile));
+        var diffs = ManagedConfFile.DiffBodyKeys(ManagedConfFile.ParseExisting(previousFile).Body, ManagedConfFile.ParseExisting(newFile).Body);
+        Assert.Equal(
+            new[] { WindowsVacuumTick.CostDelaySetting, WindowsVacuumTick.CostLimitSetting },
+            diffs.Select(d => d.Key).ToArray());
+        Assert.All(diffs, d => Assert.Null(d.FileValue));
+
+        var edited = previousFile.Replace("checkpoint_timeout = '15min'", "checkpoint_timeout = '30min'", StringComparison.Ordinal);
+        Assert.NotEqual(previousFile, edited);
+        Assert.True(ManagedConfFile.IsHandEdited(edited));
+        Assert.False(ManagedConfFile.ShouldReplaceManagedConf(edited, newFile));
+        var editedDiffs = ManagedConfFile.DiffBodyKeys(ManagedConfFile.ParseExisting(edited).Body, ManagedConfFile.ParseExisting(newFile).Body);
+        Assert.Contains(editedDiffs, d => d.Key == WindowsVacuumTick.CostDelaySetting && d.FileValue is null && d.RenderedValue == WindowsVacuumTick.CostDelayValue);
+        Assert.Contains(editedDiffs, d => d.Key == WindowsVacuumTick.CostLimitSetting && d.FileValue is null && d.RenderedValue == WindowsVacuumTick.CostLimitValue);
+    }
+
     /// <summary>A file the previous version wrote (the same body without the page-cost line, with a header hash
     /// that matches it) is not a hand edit, and a start replaces it with the new render.</summary>
     [Fact]
@@ -877,6 +968,8 @@ public sealed class ManagedConfFileTests
         }
     }
 
+    // #9686: Reaches kernel32.dll through the code under test, and only Windows has it.
+    [Trait("Platform", "Windows")]
     [Fact]
     public void WriteManagedConfFile_FreshDirectory_WritesFileAndAppendsIncludeLine()
     {
@@ -926,6 +1019,8 @@ public sealed class ManagedConfFileTests
     /// The file is first written with the key, as the build before this change did, so the heal of an existing
     /// managed file is covered too.
     /// </summary>
+    // #9686: Reaches kernel32.dll through the code under test, and only Windows has it.
+    [Trait("Platform", "Windows")]
     [Fact]
     public void WriteManagedConfFile_OperatorLineAboveTheInclude_StaysInForce_AndTheKeyIsLeftOut()
     {
@@ -978,6 +1073,8 @@ public sealed class ManagedConfFileTests
     /// <summary>The post-start Legacy Step A gathers its inputs through the same method as the start path's write and
     /// never calls <c>WriteManagedConfFile</c>, so the log line comes from the gather: once per call, with the key, the
     /// value and the line.</summary>
+    // #9686: Reaches kernel32.dll through the code under test, and only Windows has it.
+    [Trait("Platform", "Windows")]
     [Fact]
     public void GatherManagedConfRenderInputs_OperatorLineAboveTheInclude_LogsOnceAndPinsTheKey()
     {
@@ -1006,6 +1103,8 @@ public sealed class ManagedConfFileTests
         }
     }
 
+    // #9686: Reaches kernel32.dll through the code under test, and only Windows has it.
+    [Trait("Platform", "Windows")]
     [Fact]
     public void WriteManagedConfFile_NoOperatorLine_StillGetsTheManagedValues()
     {
@@ -1099,6 +1198,8 @@ public sealed class ManagedConfFileTests
         Assert.Equal(1, outside["random_page_cost"].Line);
     }
 
+    // #9686: Reaches kernel32.dll through the code under test, and only Windows has it.
+    [Trait("Platform", "Windows")]
     [Fact]
     public void WriteManagedConfFile_HandEditedFile_IsNeverOverwritten()
     {

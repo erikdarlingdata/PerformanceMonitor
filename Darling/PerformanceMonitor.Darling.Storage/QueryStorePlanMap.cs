@@ -136,7 +136,11 @@ WHERE EXCLUDED.last_seen >= query_store_plan_map.last_seen";
     /// <c>hash_stale</c> is the in-place-rewrite signal: a stored hash that differs from the batch's live
     /// one means the plan kept its id and changed its content, and the caller refetches it. A stored hash
     /// of NULL is never stale — it is adopted from the batch in the same statement (legacy rows from before
-    /// the fetch carried hashes), so the fleet's hash coverage backfills organically with zero refetches.</para>
+    /// the fetch carried hashes), so the fleet's hash coverage backfills organically with zero refetches.
+    /// <c>stamped_at</c> is the map row's <c>last_seen</c> as the statement leaves it: the batch time for a row the
+    /// <c>touched</c> step wrote and the stored stamp for a row the guard left alone. The probe cache counts a
+    /// confirmation from it (<see cref="FetchProbeVerdict.ConfirmedAtUtc"/>), so a cached row is probed again at the
+    /// moment the guard lets the touch write it and not a cache lifetime after the process happened to look.</para>
     ///
     /// <para>What this deliberately does NOT do is detect Query Store resets, because nothing needs to any
     /// more: a reset renumbers plans, the new ids come back unresolved, and the fetch list picks them up
@@ -160,6 +164,20 @@ WHERE EXCLUDED.last_seen >= query_store_plan_map.last_seen";
     /// live row's stamp can be. Hash adoption rides the same guard: it is a backfill, not a correctness
     /// deadline, and un-guarding it would re-write every legacy row on every cycle until the first touch
     /// landed.</para>
+    ///
+    /// <para><b>The dimension steps never wait on a row lock (#9304).</b> <c>dim_touch</c> (the stamp row of
+    /// <c>query_plan_dim_seen</c>, routed or not, and never its <c>content_day</c>) chooses its rows with <c>FOR UPDATE SKIP LOCKED</c>,
+    /// as <see cref="PayloadDimensions.TouchSql"/> does. The legacy dimension row's own <c>last_seen</c> is not refreshed: liveness lives on the stamp. The
+    /// dimension GC locks the dimension row first and its stamp row after it, and this statement reaches the stamp
+    /// row first, so a plan seen again while a GC batch held its dimension row would otherwise wait on it while the GC
+    /// waited on the stamp row, a deadlock (40P01) that rolls back the whole cycle. A skipped row is one the GC already
+    /// holds, so the plan is at the GC's cutoff and the touch could not keep it. <c>dim_adopt</c> gives a plan whose
+    /// dimension row has no stamp row (a legacy row in <c>query_plan_dim</c>, stamped with a NULL <c>content_day</c>) one, as
+    /// <see cref="PayloadDimensions.TouchSql"/>'s adopt step does, so the GC's judgement of it starts from this touch.
+    /// <c>dim_adopt</c> tests the row with <c>FOR KEY SHARE SKIP LOCKED</c> and leaves a row a GC batch holds: a stamp written for a
+    /// row that batch then deletes would outlive it (#10025), and on a store that holds the stamp table's foreign key again the stamp
+    /// insert would wait on that row through the key and deadlock (#9304).
+    /// The GC adopts the stamp of a row it kept on its next pass. The stamp test sits behind <c>OFFSET 0</c>, so the planner cannot push the locking test below it and lock the dimension row of every touched plan: only a digest with no stamp row is locked (#9304).</para>
     ///
     /// <para>The CTE is ordered by the map's primary key for the #1801 reason on <see cref="UpsertSql"/> —
     /// this is the one statement in the design that touches many rows across two tables on every cycle of
@@ -192,11 +210,27 @@ map_touch AS (
     RETURNING t.digest
 ),
 dim_touch AS (
-    UPDATE collect.query_plan_dim AS d
+    UPDATE collect.query_plan_dim_seen AS d
     SET last_seen = $5::timestamp
-    WHERE d.digest IN (SELECT digest FROM map_touch WHERE digest IS NOT NULL)
-      AND d.last_seen < $5::timestamp - " + QueryStoreLivenessTouchGuard.GuardInterval + @"
+    WHERE d.digest IN (
+        SELECT s.digest FROM collect.query_plan_dim_seen AS s
+        WHERE s.digest IN (SELECT digest FROM map_touch WHERE digest IS NOT NULL)
+          AND s.last_seen < $5::timestamp - " + QueryStoreLivenessTouchGuard.GuardInterval + @"
+        ORDER BY s.digest
+        FOR UPDATE SKIP LOCKED)
     RETURNING d.digest
+),
+dim_adopt AS (
+    INSERT INTO collect.query_plan_dim_seen (digest, last_seen)
+    SELECT m.digest, $5::timestamp
+    FROM (SELECT w.digest
+          FROM (SELECT DISTINCT digest FROM map_touch WHERE digest IS NOT NULL) AS w
+          WHERE NOT EXISTS (SELECT 1 FROM collect.query_plan_dim_seen AS s WHERE s.digest = w.digest)
+          OFFSET 0) AS m
+    WHERE EXISTS (SELECT 1 FROM collect.query_plan_dim AS d WHERE d.digest = m.digest FOR KEY SHARE SKIP LOCKED)
+    ORDER BY m.digest
+    ON CONFLICT (digest) DO NOTHING
+    RETURNING digest
 )
 SELECT
     batch.server_id,
@@ -204,13 +238,18 @@ SELECT
     batch.plan_id,
     (m.plan_id IS NOT NULL) AS resolved,
     (m.plan_id IS NOT NULL AND m.plan_hash IS NOT NULL AND batch.plan_hash IS NOT NULL
-        AND m.plan_hash <> batch.plan_hash) AS hash_stale
+        AND m.plan_hash <> batch.plan_hash) AS hash_stale,
+    CASE WHEN t.plan_id IS NOT NULL THEN $5::timestamp ELSE m.last_seen END AS stamped_at
 FROM unnest($1::integer[], $2::text[], $3::bigint[], $4::text[])
      AS batch(server_id, database_name, plan_id, plan_hash)
 LEFT JOIN collect.query_store_plan_map AS m
        ON  m.server_id = batch.server_id
        AND m.database_name = batch.database_name
        AND m.plan_id = batch.plan_id
+LEFT JOIN (SELECT DISTINCT server_id, database_name, plan_id FROM touched) AS t
+       ON  t.server_id = batch.server_id
+       AND t.database_name = batch.database_name
+       AND t.plan_id = batch.plan_id
 ORDER BY batch.server_id, batch.database_name, batch.plan_id";
 
     /// <summary>

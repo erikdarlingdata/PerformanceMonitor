@@ -97,7 +97,7 @@ SELECT edition = @edition, granted = @granted, cached = @cached;";
 
     /// <summary>
     /// The one kill batch (#5632, step 12), for a dry run and a write alike (<c>@dry</c>). It reads the session's facts, then decides in this order
-    /// and stops at the first that applies: the engine is an Azure SQL Database (<c>azure_sql_database</c>: its kill is <see cref="AzureKillSql"/>, in the session's own database), the session is this connection's
+    /// and stops at the first that applies: the engine is an Azure SQL Database (<c>azure_sql_database</c>: its kill is <see cref="AzureKillSql"/>, in the session's own database), the login lacks the server view permission the session and transaction views need (<c>kill_view_permission_denied</c>, #9786: <c>VIEW SERVER PERFORMANCE STATE</c> on SQL Server 2022 and later, <c>VIEW SERVER STATE</c> before, checked before any view is read, because without it the transaction view raises an engine error and the session view shows the login only its own session), the session is this connection's
     /// own (<c>own_session</c>), no such session (<c>session_gone</c>), a different <c>login_time</c> (<c>session_reused</c>: the id was reused),
     /// not a user session (<c>not_user_session</c>), a session of Darling itself (a program name that starts with <c>PerformanceMonitorDarling</c> AND the monitoring
     /// or the remediation login, or the remediation login with any program name: <c>tool_login_session</c>; with no monitoring login known, the program name alone), the login lacks <c>ALTER ANY CONNECTION</c> (<c>kill_permission_denied</c>). A write whose <c>@expected_last_end</c> is not the session's <c>last_request_end_time</c>, when <c>@check_activity</c> is 1, stops at <c>session_changed</c> (#7109), and one whose <c>@expected_database_id</c> is not the session's <c>database_id</c> stops at <c>database_changed</c>: a running request can move its session to another database without ending, so the database is compared here too. Then it runs the
@@ -126,8 +126,12 @@ DECLARE @database_name nvarchar(128) = NULL;
 DECLARE @command nvarchar(32) = NULL;
 DECLARE @percent real = NULL;
 DECLARE @rollback_read bit = 1;
+DECLARE @major int = CONVERT(int, ISNULL(SERVERPROPERTY('ProductMajorVersion'), 0));
+DECLARE @view_grant varchar(40) = CASE WHEN @major >= 16 THEN 'VIEW SERVER PERFORMANCE STATE' ELSE 'VIEW SERVER STATE' END;
 IF @edition = 5
     SET @outcome = 'azure_sql_database';
+ELSE IF ISNULL(HAS_PERMS_BY_NAME(NULL, NULL, @view_grant), 0) <> 1
+    SET @outcome = 'kill_view_permission_denied';
 ELSE
 BEGIN
     SELECT
@@ -200,19 +204,23 @@ END;
 SELECT outcome = @outcome, found = @found, login_time_actual = @login_time_actual, login_name = @login_name, host_name = @host_name,
        program_name = @program_name, status = @status, open_transaction_count = @open_tran, last_request_end_time = @last_end,
        log_bytes_used = @log_bytes, rollback_command = @command, percent_complete = @percent, rollback_read = @rollback_read,
-       database_id = @database_id, database_name = @database_name;";
+       database_id = @database_id, database_name = @database_name, view_grant = @view_grant;";
 
     /// <summary>
     /// Query Store plan rows: the plan asked about, and any plan of the query that is forced now, each with the query's <c>query_hash</c> as <c>0x</c> text
-    /// (the form the store keeps it in), so a caller can tell whether the query behind this query_id is the one whose rows it collected.
+    /// (the form the store keeps it in), so a caller can tell whether the query behind this query_id is the one whose rows it collected, and the plan's own
+    /// <c>query_plan_hash</c> in the collectors' form (<c>CONVERT(varchar(64), ..., 1)</c>, <c>0x</c> and uppercase hex), so a caller can tell whether the plan
+    /// behind this plan_id is one whose rows it collected. Query Store reuses a plan_id after its ids restart, so the same id can name another plan.
     /// </summary>
     internal const string PlanFactsSql =
-        "SELECT p.plan_id, is_forced_plan = CONVERT(bit, p.is_forced_plan), p.force_failure_count, p.last_force_failure_reason_desc, query_hash = CONVERT(varchar(18), q.query_hash, 1) " +
+        "SELECT p.plan_id, is_forced_plan = CONVERT(bit, p.is_forced_plan), p.force_failure_count, p.last_force_failure_reason_desc, query_hash = CONVERT(varchar(18), q.query_hash, 1), " +
+        "query_plan_hash = CONVERT(varchar(64), p.query_plan_hash, 1) " +
         "FROM sys.query_store_plan AS p JOIN sys.query_store_query AS q ON q.query_id = p.query_id WHERE p.query_id = @query_id AND (p.plan_id = @plan_id OR p.is_forced_plan = 1) OPTION(RECOMPILE);";
 
     /// <summary><see cref="PlanFactsSql"/> with the forcing type, for SQL Server 2022 and later.</summary>
     internal const string PlanFactsWithTypeSql =
-        "SELECT p.plan_id, is_forced_plan = CONVERT(bit, p.is_forced_plan), p.force_failure_count, p.last_force_failure_reason_desc, p.plan_forcing_type_desc, query_hash = CONVERT(varchar(18), q.query_hash, 1) " +
+        "SELECT p.plan_id, is_forced_plan = CONVERT(bit, p.is_forced_plan), p.force_failure_count, p.last_force_failure_reason_desc, p.plan_forcing_type_desc, query_hash = CONVERT(varchar(18), q.query_hash, 1), " +
+        "query_plan_hash = CONVERT(varchar(64), p.query_plan_hash, 1) " +
         "FROM sys.query_store_plan AS p JOIN sys.query_store_query AS q ON q.query_id = p.query_id WHERE p.query_id = @query_id AND (p.plan_id = @plan_id OR p.is_forced_plan = 1) OPTION(RECOMPILE);";
 
     /// <summary>SQL Server 2022 and later say how a plan was forced (<c>plan_forcing_type_desc</c>: MANUAL or AUTO); earlier versions have no such column.</summary>
@@ -250,12 +258,14 @@ SELECT outcome = @outcome, found = @found, login_time_actual = @login_time_actua
                 read.Parameters.Add(new SqlParameter("@plan_id", SqlDbType.BigInt) { Value = planId });
                 read.Parameters.Add(new SqlParameter("@query_id", SqlDbType.BigInt) { Value = queryId });
                 var hashOrdinal = hasType ? 5 : 4;
+                var planHashOrdinal = hashOrdinal + 1;
                 await using var reader = await read.ExecuteReaderAsync(ct);
                 while (await reader.ReadAsync(ct))
                 {
                     var row = new PlanRow(reader.GetInt64(0), reader.GetBoolean(1),
                         reader.IsDBNull(2) ? null : reader.GetInt64(2), reader.IsDBNull(3) ? null : reader.GetString(3),
-                        hasType ? (reader.IsDBNull(4) ? "unknown" : reader.GetString(4)) : "unknown");
+                        hasType ? (reader.IsDBNull(4) ? "unknown" : reader.GetString(4)) : "unknown",
+                        reader.IsDBNull(planHashOrdinal) ? null : reader.GetString(planHashOrdinal));
                     if (row.PlanId == planId)
                         requested = row;
                     if (row.IsForced)
@@ -266,15 +276,15 @@ SELECT outcome = @outcome, found = @found, login_time_actual = @login_time_actua
             }
 
             state = new PlanForceState(database, queryId, planId,
-                requested is null ? null : new RequestedPlanState(requested.PlanId, requested.IsForced, requested.FailureCount, requested.FailureReason),
-                forced is null ? null : new ForcedPlanState(forced.PlanId, forced.ForcingType, forced.FailureCount, forced.FailureReason),
+                requested is null ? null : new RequestedPlanState(requested.PlanId, requested.IsForced, requested.FailureCount, requested.FailureReason, requested.QueryPlanHash),
+                forced is null ? null : new ForcedPlanState(forced.PlanId, forced.ForcingType, forced.FailureCount, forced.FailureReason, forced.QueryPlanHash),
                 queryHash);
             return RemediationResult.Done(name, true, wrote: false, "Read the Query Store state of the query. Nothing was written.");
         }, ct);
         return PlanStateRead.From(result, state);
     }
 
-    private sealed record PlanRow(long PlanId, bool IsForced, long? FailureCount, string? FailureReason, string ForcingType);
+    private sealed record PlanRow(long PlanId, bool IsForced, long? FailureCount, string? FailureReason, string ForcingType, string? QueryPlanHash);
 
     public Task<RemediationResult> ForcePlanAsync(ServerActionPermit permit, long queryId, long planId, bool dryRun, CancellationToken ct) =>
         ForceOrUnforceAsync(permit, ServerActionNames.ForcePlan, "force_plan", queryId, planId, dryRun, force: true, ct);
@@ -519,7 +529,9 @@ SELECT outcome = @outcome, found = @found, login_time_actual = @login_time_actua
             var rollbackCommand = reader.IsDBNull(10) ? null : reader.GetString(10);
             double? percent = reader.IsDBNull(11) ? null : Convert.ToDouble(reader.GetValue(11), CultureInfo.InvariantCulture);
             var rollbackRead = reader.IsDBNull(12) || Convert.ToInt64(reader.GetValue(12), CultureInfo.InvariantCulture) == 1;
-            return KillAnswer(name, dryRun, sessionId, outcome, facts, rollbackCommand, percent, rollbackRead, database);
+            /* The Azure batch answers 15 columns, the SQL Server batch a 16th: the view grant it checked. */
+            var viewGrant = reader.FieldCount > 15 && !reader.IsDBNull(15) ? reader.GetString(15) : null;
+            return KillAnswer(name, dryRun, sessionId, outcome, facts, rollbackCommand, percent, rollbackRead, database, viewGrant);
         }
     }
 
@@ -530,7 +542,7 @@ SELECT outcome = @outcome, found = @found, login_time_actual = @login_time_actua
     /// <paramref name="database"/> is set for the Azure SQL Database kill (<see cref="AzureKillSql"/>): its outcomes and grants are worded for it.
     /// </summary>
     internal static RemediationResult KillAnswer(string name, bool dryRun, int sessionId, string? outcome, KillSessionFacts? facts, string? rollbackCommand, double? percent,
-        bool rollbackRead = true, string? database = null)
+        bool rollbackRead = true, string? database = null, string? viewGrant = null)
     {
         var azure = database is not null;
         var result = outcome switch
@@ -553,6 +565,8 @@ SELECT outcome = @outcome, found = @found, login_time_actual = @login_time_actua
                 $"Session {sessionId} was not found on the primary of database {database}. It is gone, or it is on a named replica or a read-only secondary, which this tool does not reach. Nothing was run."),
             KillOutcomes.PermissionDenied when azure => RemediationResult.Refused(name, dryRun, RemediationResult.Reasons.KillPermissionDenied,
                 $"The remediation login's user in database {database} does not hold KILL DATABASE CONNECTION, which killing a session there needs. A person can run GRANT KILL DATABASE CONNECTION TO <user> in {database}. Nothing was run."),
+            KillOutcomes.ViewPermissionDenied => RemediationResult.Refused(name, dryRun, RemediationResult.Reasons.KillViewPermissionDenied,
+                $"The remediation login does not hold {viewGrant ?? "VIEW SERVER STATE (VIEW SERVER PERFORMANCE STATE on SQL Server 2022 and later)"} on this server, which reading another session and its open transaction needs. A person can run GRANT {viewGrant ?? "VIEW SERVER STATE"} TO <login> on the server. Nothing was run."),
             KillOutcomes.OwnSession => RemediationResult.Refused(name, dryRun, RemediationResult.Reasons.OwnSession,
                 $"Session {sessionId} is the remediation connection's own session. Nothing was run."),
             KillOutcomes.SessionGone => RemediationResult.Refused(name, dryRun, RemediationResult.Reasons.SessionGone,
@@ -568,8 +582,8 @@ SELECT outcome = @outcome, found = @found, login_time_actual = @login_time_actua
             KillOutcomes.PermissionDenied => RemediationResult.Refused(name, dryRun, RemediationResult.Reasons.KillPermissionDenied,
                 "The remediation login does not hold ALTER ANY CONNECTION on this server, which killing a session needs. A person can grant it. Nothing was run."),
             KillOutcomes.DryOk => RemediationResult.Done(name, dryRun, wrote: false,
-                $"Dry run: session {sessionId} is still the session that was named and would be killed. Nothing was run."),
-            KillOutcomes.Killed => RemediationResult.Done(name, dryRun, wrote: true, $"Session {sessionId} was killed."),
+                $"Dry run: session {sessionId} is still the session that was named and would be killed. Nothing was run.") with { Statement = KillStatement.For(sessionId) },
+            KillOutcomes.Killed => RemediationResult.Done(name, dryRun, wrote: true, $"Session {sessionId} was killed.") with { Statement = KillStatement.For(sessionId) },
             _ => RemediationResult.Failed(name, dryRun, "The server returned an answer to the session check that this code does not know. Nothing is known to have run."),
         };
 
@@ -712,6 +726,7 @@ internal static class KillOutcomes
     internal const string SessionChanged = "session_changed";
     internal const string DatabaseChanged = "database_changed";
     internal const string NotUserSession = "not_user_session";
+    internal const string ViewPermissionDenied = "kill_view_permission_denied";
     internal const string PermissionDenied = "kill_permission_denied";
     internal const string DryOk = "dry_ok";
     internal const string Killed = "killed";
@@ -785,19 +800,27 @@ public static class PlanEvictStatement
     }
 }
 
-/// <summary>The plan asked about, as the server's Query Store holds it now.</summary>
+/// <summary>
+/// The plan asked about, as the server's Query Store holds it now. <see cref="QueryPlanHash"/> is the plan's <c>query_plan_hash</c> as <c>0x</c> text in the
+/// collectors' form, so a caller can tell which of the plans the store collected under this plan_id the server holds behind it now.
+/// </summary>
 public sealed record RequestedPlanState(
     [property: JsonPropertyName("plan_id")] long PlanId,
     [property: JsonPropertyName("is_forced")] bool IsForced,
     [property: JsonPropertyName("force_failure_count")] long? ForceFailureCount,
-    [property: JsonPropertyName("last_force_failure_reason")] string? LastForceFailureReason);
+    [property: JsonPropertyName("last_force_failure_reason")] string? LastForceFailureReason,
+    [property: JsonPropertyName("query_plan_hash")] string? QueryPlanHash = null);
 
-/// <summary>The plan of the query that is forced now. <c>forcing_type</c> is MANUAL or AUTO on SQL Server 2022 and later, else "unknown".</summary>
+/// <summary>
+/// The plan of the query that is forced now. <c>forcing_type</c> is MANUAL or AUTO on SQL Server 2022 and later, else "unknown". <see cref="QueryPlanHash"/> is
+/// that plan's <c>query_plan_hash</c> as <c>0x</c> text, so the undo of a force that replaced it can tell whether the plan_id still names the same plan.
+/// </summary>
 public sealed record ForcedPlanState(
     [property: JsonPropertyName("plan_id")] long PlanId,
     [property: JsonPropertyName("forcing_type")] string ForcingType,
     [property: JsonPropertyName("force_failure_count")] long? ForceFailureCount,
-    [property: JsonPropertyName("last_force_failure_reason")] string? LastForceFailureReason);
+    [property: JsonPropertyName("last_force_failure_reason")] string? LastForceFailureReason,
+    [property: JsonPropertyName("query_plan_hash")] string? QueryPlanHash = null);
 
 /// <summary>
 /// The server's own Query Store state for one query (#5632, step 7), the before and after image a force or an unforce journals. A null
@@ -818,6 +841,16 @@ public sealed record PlanStateRead(RemediationOutcome Outcome, string? Reason, s
 {
     internal static PlanStateRead From(RemediationResult result, PlanForceState? state) =>
         new(result.Outcome, result.Reason, result.Message, result.Outcome == RemediationOutcome.Done ? state : null);
+}
+
+/// <summary>
+/// The statement a session kill runs, or would run on a dry run (#9786): the <c>KILL</c> both kill batches build, the SQL Server one on the server and the
+/// Azure SQL Database one in the session's own database. The id is a plain number, so the text holds nothing a caller typed.
+/// </summary>
+public static class KillStatement
+{
+    /// <summary>The kill of one session id, as the kill batches build it.</summary>
+    public static string For(int sessionId) => string.Create(CultureInfo.InvariantCulture, $"KILL {sessionId};");
 }
 
 /// <summary>The exact statement a force or an unforce runs, for a dry run to show (#5632, step 7).</summary>

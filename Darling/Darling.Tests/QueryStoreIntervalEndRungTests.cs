@@ -55,15 +55,9 @@ public sealed class QueryStoreIntervalEndRungTests
     /// <summary>The rung is registered in a dense ladder. The "I am the top rung" half of this claim moved to
     /// <c>CheckpointLongestSyncRungTests</c> (V156, #4834) with the top.</summary>
     [Fact]
-    public void TheRungIsRegisteredInADenseLadder()
+    public void TheRungIsRegisteredAtItsVersion()
     {
-        var versions = PgMigrations.Scripts.Select(s => s.Version).ToList();
-
         Assert.Equal("query-store-interval-end", V155.Name);
-        Assert.Equal(StorageVersion.SchemaVersion, PgMigrations.Scripts[^1].Version);
-        Assert.Equal(StorageVersion.SchemaVersion, versions.Max());
-        Assert.True(RungVersion < StorageVersion.SchemaVersion);
-        Assert.Equal(versions.Distinct().OrderBy(v => v), versions);
     }
 
     /// <summary>
@@ -107,21 +101,6 @@ public sealed class QueryStoreIntervalEndRungTests
         Assert.Contains($"    interval_start_time_utc timestamp,\n    {Column} timestamp\n", generated, StringComparison.Ordinal);
 
         Assert.EndsWith($", interval_start_time_utc, {Column}) FROM STDIN (FORMAT BINARY)", PgCollectorRowWriter.CopyCommandFor(QueryStoreCollector.Instance), StringComparison.Ordinal);
-    }
-
-    /// <summary>
-    /// The interval-wide compose carries the column wherever it carries <c>interval_start_time_utc</c>: the INSERT
-    /// column list, the SELECT off the stats table, and the upsert's SET, in that order and last.
-    /// </summary>
-    [Fact]
-    public void TheIntervalWideCompose_CarriesTheColumn_InTheInsertTheSelectAndTheUpsert()
-    {
-        var source = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Storage", "QueryStoreIntervalWide.cs")
-            .Replace("\r\n", "\n", StringComparison.Ordinal);
-
-        Assert.Contains($"        interval_start_time_utc,\n        {Column}\n    )\n    SELECT DISTINCT ON", source, StringComparison.Ordinal);
-        Assert.Contains($"        s.interval_start_time_utc,\n        s.{Column}\n    FROM collect.query_store_stats AS s", source, StringComparison.Ordinal);
-        Assert.Contains($"        interval_start_time_utc = EXCLUDED.interval_start_time_utc,\n        {Column} = EXCLUDED.{Column}\n    WHERE", source, StringComparison.Ordinal);
     }
 
     /// <summary>

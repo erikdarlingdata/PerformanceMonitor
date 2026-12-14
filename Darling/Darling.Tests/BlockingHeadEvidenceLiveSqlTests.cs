@@ -28,6 +28,7 @@ namespace Darling.Tests;
 /// where the runner has no SQL Server. It creates and drops its own scratch database; <c>DARLING_TEST_SQL_READONLY=1</c> skips it, because it
 /// creates objects and a server that holds real monitoring data must not get them.</para>
 /// </summary>
+[Trait("LiveSql", "leg")]
 public sealed class BlockingHeadEvidenceLiveSqlTests
 {
     private const string SkipMessage =
@@ -73,6 +74,43 @@ public sealed class BlockingHeadEvidenceLiveSqlTests
         await using var command = new SqlCommand(sql, connection) { CommandTimeout = 60 };
         return await command.ExecuteScalarAsync(ct);
     }
+
+    /// <summary>
+    /// What the server itself says one session's open transaction has used, one entry per database it touched (the resource database has no name, so its entry carries its id): the rows the capture sums
+    /// into <see cref="DmvBlockingSnapshotCollector.Row.BlockingTranLogBytesUsed"/>. The record count is what separates "wrote nothing" from
+    /// "wrote": a transaction that changed no data has logged at most its own begin record, and whether that record is there (0 bytes when it
+    /// is not, 120 when it is) is the engine's business, so the byte figure alone cannot say it.
+    /// </summary>
+    private static async Task<List<(string Database, long Bytes, long Records)>> LogRowsAsync(string connectionString, int spid, CancellationToken ct)
+    {
+        await using var connection = new SqlConnection(connectionString);
+        await connection.OpenAsync(ct);
+        await using var command = new SqlCommand(@"
+SELECT ISNULL(DB_NAME(ddt.database_id), N'database id ' + CONVERT(nvarchar(11), ddt.database_id)), ddt.database_transaction_log_bytes_used, ddt.database_transaction_log_record_count
+FROM sys.dm_tran_session_transactions AS stx
+JOIN sys.dm_tran_database_transactions AS ddt
+  ON ddt.transaction_id = stx.transaction_id
+WHERE stx.session_id = @spid
+ORDER BY ddt.database_id;", connection)
+        { CommandTimeout = 60 };
+        command.Parameters.AddWithValue("@spid", spid);
+        var rows = new List<(string, long, long)>();
+        await using var reader = await command.ExecuteReaderAsync(ct);
+        while (await reader.ReadAsync(ct))
+        {
+            rows.Add((
+                reader.GetString(0),
+                Convert.ToInt64(reader.GetValue(1), System.Globalization.CultureInfo.InvariantCulture),
+                Convert.ToInt64(reader.GetValue(2), System.Globalization.CultureInfo.InvariantCulture)));
+        }
+
+        return rows;
+    }
+
+    private static string Describe(List<(string Database, long Bytes, long Records)> rows) =>
+        rows.Count == 0
+            ? "no transaction row"
+            : string.Join("; ", rows.Select(r => $"{r.Database}: {r.Bytes} bytes in {r.Records} records"));
 
     private static async Task<List<DmvBlockingSnapshotCollector.Row>> CollectAsync(string connectionString, CancellationToken ct)
     {
@@ -124,8 +162,8 @@ CREATE TABLE dbo.head_b (id integer NOT NULL PRIMARY KEY, v integer NOT NULL);
 INSERT dbo.head_a (id, v) VALUES (1, 0);
 INSERT dbo.head_b (id, v) VALUES (1, 0);", ct);
 
-                /* The first transaction to touch a new database records 120 bytes of log even for a read (measured on SQL Server 2025), so a
-                   throwaway transaction here keeps head A's transaction a clean "wrote nothing" case. */
+                /* The first transaction to touch a new database can log 120 bytes (its begin record) even for a read (measured on SQL Server 2025), so a
+                   throwaway transaction here usually leaves head A's transaction with no log. Some servers still log head A's begin record, so the asserts below allow it. */
                 await RunAsync(setup, "BEGIN TRANSACTION; SELECT v FROM dbo.head_a WITH (HOLDLOCK, ROWLOCK) WHERE id = 1; ROLLBACK;", ct);
             }
 
@@ -138,7 +176,7 @@ INSERT dbo.head_b (id, v) VALUES (1, 0);", ct);
                 await connection.OpenAsync(ct);
             }
 
-            /* Head A: a shared lock held to the end of the transaction, and no log written. Head B: an update, so log is used. Both then sit idle. */
+            /* Head A: a shared lock held to the end of the transaction, and no data changed. Head B: an update, so log is used. Both then sit idle. */
             await RunAsync(headA, "BEGIN TRANSACTION; SELECT v FROM dbo.head_a WITH (HOLDLOCK, ROWLOCK) WHERE id = 1;", ct);
             await RunAsync(headB, "BEGIN TRANSACTION; UPDATE dbo.head_b SET v = 1 WHERE id = 1;", ct);
             var spidA = Convert.ToInt32(await ScalarAsync(headA, "SELECT @@SPID;", ct), System.Globalization.CultureInfo.InvariantCulture);
@@ -181,9 +219,23 @@ INSERT dbo.head_b (id, v) VALUES (1, 0);", ct);
                 Assert.True(row.BlockingLastRequestEndTime >= row.BlockingLoginTime);
             }
 
-            /* A wrote no log (0, or no row for it); B's update used some, in exact bytes (an MB figure would round this to 0). */
-            Assert.True(rowA.BlockingTranLogBytesUsed is null or 0, $"head A (no write) reported {rowA.BlockingTranLogBytesUsed} log bytes");
-            Assert.True(rowB.BlockingTranLogBytesUsed > 0, $"head B (an update) reported {rowB.BlockingTranLogBytesUsed} log bytes");
+            /* The figure is the server's own, in exact bytes: the idle heads' transactions no longer change, so what the capture read a moment
+               ago is what the server holds now. */
+            var logA = await LogRowsAsync(master!, spidA, ct);
+            var logB = await LogRowsAsync(master!, spidB, ct);
+            Assert.True(logA.Sum(r => r.Bytes) == (rowA.BlockingTranLogBytesUsed ?? 0),
+                $"head A: the capture reported {rowA.BlockingTranLogBytesUsed} log bytes, the server holds {Describe(logA)}");
+            Assert.True(logB.Sum(r => r.Bytes) == rowB.BlockingTranLogBytesUsed,
+                $"head B: the capture reported {rowB.BlockingTranLogBytesUsed} log bytes, the server holds {Describe(logB)}");
+
+            /* A changed no data, so it has logged at most its own begin record in the scratch database: one server shows that record as 0
+               bytes and another as 120, so an exact zero holds on one and fails on the other. A transaction that wrote a row has that record
+               plus the row's change, so two. B's update used some log, in exact bytes (an MB figure would round this to 0), and more than A's. */
+            var recordsA = logA.Where(r => r.Database == database).Sum(r => r.Records);
+            var recordsB = logB.Where(r => r.Database == database).Sum(r => r.Records);
+            Assert.True(recordsA <= 1, $"head A (no write) logged {recordsA} records in {database}: {Describe(logA)}");
+            Assert.True(recordsB >= 2, $"head B (an update) logged {recordsB} records in {database}: {Describe(logB)}");
+            Assert.True(rowB.BlockingTranLogBytesUsed > (rowA.BlockingTranLogBytesUsed ?? 0), $"head B (an update) reported {rowB.BlockingTranLogBytesUsed} log bytes against head A's {rowA.BlockingTranLogBytesUsed}");
             Assert.True(rowB.BlockingTranLogBytesUsed < 1048576, "the value is bytes, not megabytes");
         }
         finally

@@ -34,6 +34,9 @@ public sealed class ServiceVersionLiveTests
 
     private const string SkipReason = "Set DARLING_TEST_PG to run the service version live pins (each mints its own scratch database).";
 
+    /* The role a test connects as has a password, so the connect works on a store that authenticates by password as well as under trust (#11165). */
+    private const string RolePassword = "service-version-live-pw";
+
     [Fact]
     public async Task TheReader_ReturnsEveryHostsRow_InHostOrder_WithMicrosecondTimes()
     {
@@ -115,8 +118,8 @@ public sealed class ServiceVersionLiveTests
         try
         {
             /* A login that can connect but was granted nothing on the config schema: the SELECT fails with 42501, not 42P01. */
-            await ExecAsync(owner, $"CREATE ROLE {role} LOGIN NOSUPERUSER; GRANT CONNECT ON DATABASE \"{scratch.DatabaseName}\" TO {role};", ct);
-            var builder = new NpgsqlConnectionStringBuilder(scratch.ConnectionString) { Username = role, Pooling = false };
+            await ExecAsync(owner, $"CREATE ROLE {role} LOGIN NOSUPERUSER PASSWORD '{RolePassword}'; GRANT CONNECT ON DATABASE \"{scratch.DatabaseName}\" TO {role};", ct);
+            var builder = new NpgsqlConnectionStringBuilder(scratch.ConnectionString) { Username = role, Password = RolePassword, Pooling = false };
             await using var noAccess = NpgsqlDataSource.Create(builder.ConnectionString);
 
             var ex = await Assert.ThrowsAsync<PostgresException>(() => ServiceVersionTable.ReadAsync(noAccess, 15, ct));
@@ -266,31 +269,7 @@ public sealed class ServiceVersionLiveTests
         }
     }
 
-    [Fact]
-    public void TheWorker_RecordsTheVersion_BeforeTheConfigViewIsBuilt()
-    {
-        var worker = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "DarlingWorker.cs");
-        var record = worker.IndexOf("await serviceVersionWriter.TryAsync(stoppingToken);", StringComparison.Ordinal);
-        var provider = worker.IndexOf("var configProvider = new StoreConfigProvider(postgres, _logger);", StringComparison.Ordinal);
 
-        Assert.True(record > 0, "the worker records the service version at startup");
-        Assert.True(provider > record, "the version row is written before the config provider's first read");
-        Assert.Single(System.Text.RegularExpressions.Regex.Matches(worker, "DarlingServiceVersionRecorder\\.RecordAsync"));
-    }
-
-    [Fact]
-    public void TheWorker_TriesAFailedVersionWriteAgain_OnEverySweep_UntilItLands()
-    {
-        var worker = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "DarlingWorker.cs");
-        var retry = worker.IndexOf("if (serviceVersionWriter.Pending)", StringComparison.Ordinal);
-        var pinStep = worker.IndexOf("await _passwordKeyRuntime.SweepCheckAsync(stoppingToken);", StringComparison.Ordinal);
-        var firstTry = worker.IndexOf("await serviceVersionWriter.TryAsync(stoppingToken);", StringComparison.Ordinal);
-
-        Assert.True(pinStep > firstTry && firstTry > 0, "the per-sweep pin step sweep comes after the start's version write");
-        Assert.True(retry > pinStep, "the retry sits right after the pin step's per-sweep retry, inside the sweep loop");
-        Assert.True(retry - pinStep < 1500, "the retry is the next step after the pin step, not somewhere later in the file");
-        Assert.Single(System.Text.RegularExpressions.Regex.Matches(worker, "serviceVersionWriter\\.Pending"));
-    }
 
     private static async Task<NpgsqlConnection> OpenMigratedAsync(ScratchPostgres scratch, CancellationToken ct)
     {

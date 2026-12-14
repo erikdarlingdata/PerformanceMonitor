@@ -26,13 +26,13 @@ namespace Darling.Tests;
 /// <c>timeout</c>), then the service's caveat store (<c>collect.analysis_collection_caveats</c>, read by
 /// <c>get_collection_health</c>'s <c>stored_caveats</c> and the viewer's grid) and the live tools' own
 /// <c>collection_caveats</c> block. These pins hold the ends of that path for this family without a store: every command
-/// the fact runs carries the 60 s deadline and the fact's catch reports, and a timeout recorded under the fact's method
+/// the fact runs carries the 60 s deadline (the catch's reporting is run by <c>PlanRegressionBuiltDaysFallbackLiveTests</c>), and a timeout recorded under the fact's method
 /// name describes and serializes as <c>plan_regression (timeout)</c> and maps to the stored reason <c>timeout</c>.
 /// </summary>
 public sealed class PlanRegressionTimeoutCaveatTests
 {
     [Fact]
-    public void EveryCommandThePlanRegressionFactRuns_CarriesTheFactDeadline_AndOnlyTheReadThatLeavesTheFactEmptyRecords()
+    public void EveryCommandThePlanRegressionFactRuns_CarriesTheFactDeadline_AndTheBuiltDaysReadLogsAndNeverSwallowsACancelledPass()
     {
         var source = File.ReadAllText(Path.Combine(
             RepoRoot(), "Darling", "PerformanceMonitor.Darling.Analysis", "PgFactCollector.QueryPerf.cs"));
@@ -44,23 +44,18 @@ public sealed class PlanRegressionTimeoutCaveatTests
 
         /* The fact's own read carries the deadline, and the built-days read is handed it (it builds its command in the
            storage helper, from the storage tenant's own SQL constant). */
-        /* Four commands: the snapshot transaction's SET TRANSACTION READ ONLY, its SET LOCAL work_mem (#5812, bound 2: the daily
-           read's sort went to disk at the default), the read, and (#5630) the input check's plan read, one per candidate.
-           All carry the deadline. The plan read's catch records the failure under the fact's family
-           and keeps the candidate as the fact always had it. */
-        Assert.Equal(4, Regex.Matches(fact, @"new NpgsqlCommand\(").Count);
-        Assert.Equal(4, Regex.Matches(fact, @"CommandTimeout = FactCommandTimeoutSeconds").Count);
+        /* Six commands: the snapshot transaction's SET TRANSACTION READ ONLY, its SET LOCAL work_mem (#5812, bound 2: the daily
+           read's sort went to disk at the default), the daily read's planner setting (#10260), the interval table read's planner
+           settings (#10200), the read, and (#5630) the input check's plan read, one per candidate. All carry the deadline. The plan
+           read's catch records the failure under the fact's family and keeps the candidate as the fact always had it. */
+        Assert.Equal(6, Regex.Matches(fact, @"new NpgsqlCommand\(").Count);
+        Assert.Equal(6, Regex.Matches(fact, @"CommandTimeout = FactCommandTimeoutSeconds").Count);
         Assert.Contains("snapshot, context.ServerId, windowFloor, FactCommandTimeoutSeconds", fact, StringComparison.Ordinal);
         Assert.Contains("new NpgsqlCommand(PlanRegressionDaily.BuiltDaysSql, connection, transaction)", builtDays, StringComparison.Ordinal);
         Assert.Single(Regex.Matches(builtDays, @"new NpgsqlCommand\("));
         Assert.Single(Regex.Matches(builtDays, @"CommandTimeout = commandTimeoutSeconds"));
 
-        /* #5448: the fact's swallowing catch reports, so a timeout of the exact read is a plan_regression caveat. The
-           built-days read does NOT: it falls back to that exact read, which is whole, so a stored caveat would say data is
-           missing when none is. It still does not swallow a cancelled pass, and it still logs the failure. */
-        Assert.Contains("ReportCollectionFailure(ex, context);", fact, StringComparison.Ordinal);
-        Assert.DoesNotContain("ReportCollectionFailure", builtDays, StringComparison.Ordinal);
-        Assert.DoesNotContain("ReadPlanRegressionBuiltDaysAsync", source, StringComparison.Ordinal);
+        /* #5448: the built-days read does not swallow a cancelled pass, and it still logs the failure. */
         Assert.Contains("when (!isExpectedAbandon(ex))", builtDays, StringComparison.Ordinal);
         Assert.Contains("logger?.LogWarning(", builtDays, StringComparison.Ordinal);
     }

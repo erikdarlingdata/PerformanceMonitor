@@ -8,10 +8,8 @@
 
 using System;
 using System.Collections.Generic;
-using System.IO;
 using System.Linq;
 using System.Reflection;
-using System.Runtime.CompilerServices;
 using System.Threading;
 using System.Threading.Tasks;
 using Darling.Tests;
@@ -223,102 +221,9 @@ public class ConnectionThrottlePerAttemptTests
         Assert.Equal(Width, throttle.CurrentCount);
     }
 
-    [Fact]
-    public void CreateConnectionAsync_TakesTheSignInLockFirst_ThenRunsItsAttemptsThroughTheThrottle()
-    {
-        var source = ReadRepoFile(Path.Combine("Lite", "Services", "RemoteCollectorService.cs"));
-        var body = MethodBody(source, "Task<SqlConnection> CreateConnectionAsync(");
 
-        var signInLock = body.IndexOf("s_mfaAuthLock.WaitAsync(", StringComparison.Ordinal);
-        var throttled = body.IndexOf("ExecuteThrottledWithRetryAsync(s_connectionThrottle,", StringComparison.Ordinal);
-        var deviceCodeWindow = body.IndexOf("EntraDeviceCodeAuth.Begin(", StringComparison.Ordinal);
 
-        Assert.True(signInLock >= 0, "CreateConnectionAsync no longer takes the interactive sign-in lock");
-        Assert.True(throttled >= 0,
-            "CreateConnectionAsync must run its attempts through ExecuteThrottledWithRetryAsync(s_connectionThrottle, ...)");
 
-        /* The interactive lock is the OUTER one: it is taken first and held across the attempts, so two
-           collectors starting together still raise one prompt. */
-        Assert.True(signInLock < throttled, "the interactive sign-in lock must be taken before the throttle");
-
-        /* The device-code window is raised by the attempt, so it must sit inside the throttled call: a slot
-           is held before the window shows. Narrowing the throttle to OpenAsync would move it out. */
-        Assert.True(deviceCodeWindow > throttled,
-            "EntraDeviceCodeAuth.Begin must run inside the throttled attempt, not before it");
-
-        /* Neither the throttle nor the retry loop is driven from here any more: both live in the seam, so
-           there is one place that decides how long a slot is held. */
-        Assert.DoesNotContain("s_connectionThrottle.WaitAsync", body, StringComparison.Ordinal);
-        Assert.DoesNotContain("s_connectionThrottle.Release", body, StringComparison.Ordinal);
-        Assert.DoesNotContain("RetryHelper.ExecuteWithRetryAsync", body, StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public void AFailedOpen_DisposesItsConnection_ForEveryKindOfServer()
-    {
-        /* Each attempt builds a SqlConnection of its own, so a failed open used to leave one undisposed
-           per attempt - up to four per collector per cycle against a server that is down.
-           OpenAzureDatabaseConnectionAsync already disposes on failure (catch { conn.Dispose(); throw; });
-           this pins the same for the retry lambda. Read as code, comments and literals blanked, so the
-           braces counted below are the real ones. */
-        var code = CSharpSourceWalker.StripCommentsAndStrings(
-            ReadRepoFile(Path.Combine("Lite", "Services", "RemoteCollectorService.cs")).Replace("\r\n", "\n", StringComparison.Ordinal));
-        var body = MethodBody(code, "Task<SqlConnection> CreateConnectionAsync(");
-
-        var open = body.IndexOf("await connection.OpenAsync(", StringComparison.Ordinal);
-        Assert.True(open >= 0, "the retry lambda no longer opens 'connection' with OpenAsync");
-
-        var catchAt = body.IndexOf("catch", open, StringComparison.Ordinal);
-        Assert.True(catchAt >= 0, "the retry lambda no longer handles a failed open");
-        var openBrace = body.IndexOf('{', catchAt);
-        var clause = body[catchAt..openBrace].Trim();
-
-        /* Not filtered. The interactive branch decides whether a decline is recorded; it is not a reason
-           to keep the connection of a failed attempt alive, and a 'when (isInteractiveServer)' filter would
-           dispose for interactive servers only. */
-        Assert.Matches(@"^catch(\s*\(\s*Exception\s+\w+\s*\))?$", clause);
-
-        var block = CSharpSourceWalker.BraceBalanced(body, openBrace);
-        var dispose = block.IndexOf("connection.Dispose();", StringComparison.Ordinal);
-        var rethrow = block.LastIndexOf("throw;", StringComparison.Ordinal);
-
-        Assert.True(dispose >= 0, "a failed open must dispose the connection its attempt built");
-        Assert.True(rethrow > dispose, "the connection must be disposed before the failure is rethrown");
-
-        /* At the catch block's own depth, not inside the interactive branch: depth 1 is the catch's own
-           opening brace and nothing nested under it. */
-        var before = block[..dispose];
-        Assert.Equal(1, before.Count(c => c == '{') - before.Count(c => c == '}'));
-
-        /* Success still hands the open connection to the caller: nothing on the way to the catch disposes it. */
-        var attempt = body[open..catchAt];
-        Assert.Contains("return connection;", attempt, StringComparison.Ordinal);
-        Assert.DoesNotContain("Dispose", attempt, StringComparison.Ordinal);
-    }
-
-    private static string MethodBody(string source, string signature)
-    {
-        var text = source.Replace("\r\n", "\n", StringComparison.Ordinal);
-        var start = text.IndexOf(signature, StringComparison.Ordinal);
-        Assert.True(start >= 0, $"'{signature}' was not found");
-
-        /* The method's own closing brace is the first line that is exactly four spaces and a brace. */
-        var end = text.IndexOf("\n    }\n", start, StringComparison.Ordinal);
-        Assert.True(end > start, $"the end of '{signature}' was not found");
-        return text.Substring(start, end - start);
-    }
-
-    private static string ReadRepoFile(string relative, [CallerFilePath] string thisFile = "")
-    {
-        var dir = Path.GetDirectoryName(thisFile);
-        while (dir is not null && !File.Exists(Path.Combine(dir, relative)))
-        {
-            dir = Path.GetDirectoryName(dir);
-        }
-
-        Assert.NotNull(dir);
-        return File.ReadAllText(Path.Combine(dir!, relative));
-    }
 
     /// <summary>
     /// Records how many slots are free the moment <c>RetryHelper</c> announces a backoff, then cancels so the

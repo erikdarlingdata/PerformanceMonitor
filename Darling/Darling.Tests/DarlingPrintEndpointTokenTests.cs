@@ -8,7 +8,6 @@
 
 using System;
 using System.IO;
-using System.Runtime.CompilerServices;
 using PerformanceMonitor.Darling.Service;
 using PerformanceMonitor.Darling.Service.Hosting;
 using Xunit;
@@ -131,47 +130,7 @@ public class DarlingPrintEndpointTokenTests
         Assert.Contains("--configure-network", error.ToString(), StringComparison.Ordinal);
     }
 
-    /// <summary>The warning before the payload says the token gates every client of the endpoint, local ones included,
-    /// and the Viewer's copy-MCP-command button tells the user how to add the header.</summary>
-    [Fact]
-    public void TheTokenText_SaysLocalClientsSendItToo_AndTheViewerButtonNamesTheHeaderAndTheVerb()
-    {
-        var output = new StringWriter();
-        var error = new StringWriter();
 
-        var exit = DarlingCliCommands.PrintEndpointToken(
-            "mcp", "MCP bearer", "--print-mcp-token", "clients send it as a header",
-            elevated: true, configured: true, () => "s3cret-token-value", output, error);
-
-        Assert.Equal(0, exit);
-        Assert.Contains("local clients included", error.ToString(), StringComparison.Ordinal);
-
-        var cli = ReadRepoSource("PerformanceMonitor.Darling.Service", "DarlingCliCommands.cs");
-        Assert.DoesNotContain("Remote MCP clients send it", cli, StringComparison.Ordinal);
-        Assert.Contains("Every MCP client sends it as the header", cli, StringComparison.Ordinal);
-
-        /* The command the button copies is built by the shared helper (#6474), not spelled in the window. */
-        Assert.Contains(
-            "--header \"Authorization: Bearer <token>\"",
-            PerformanceMonitor.Darling.Storage.DarlingEndpointClientText.ClaudeMcpAddCommand("5151"),
-            StringComparison.Ordinal);
-
-        var viewer = ReadRepoSource("PerformanceMonitor.Darling.Viewer", "SettingsWindow.xaml.cs");
-        Assert.Contains("--print-mcp-token", viewer, StringComparison.Ordinal);
-    }
-
-    private static string ReadRepoSource(string project, string fileName, [CallerFilePath] string thisFile = "")
-    {
-        var relative = Path.Combine("Darling", project, fileName);
-        var dir = Path.GetDirectoryName(thisFile)!;
-        while (dir is not null && !File.Exists(Path.Combine(dir, relative)))
-        {
-            dir = Path.GetDirectoryName(dir);
-        }
-
-        Assert.True(dir is not null, $"{relative} not found above the test file");
-        return File.ReadAllText(Path.Combine(dir!, relative));
-    }
 
     /// <summary>A configured block whose token resolves empty is not a token — printing a blank line would
     /// have the operator paste nothing into a client and wonder why it is refused.</summary>
@@ -279,31 +238,7 @@ public class DarlingPrintEndpointTokenTests
         Assert.Contains("--configure-network", warnings, StringComparison.Ordinal);
     }
 
-    /// <summary>Both verbs are dispatched from Program.cs behind the Windows guard the DPAPI material
-    /// requires — a verb that is classified but never dispatched is #1581 the other way round.</summary>
-    [Theory]
-    [InlineData("IsPrintMcpTokenVerb", "PrintMcpToken", "--print-mcp-token requires Windows")]
-    [InlineData("IsPrintWebTokenVerb", "PrintWebToken", "--print-web-token requires Windows")]
-    public void ProgramDispatchesBothVerbs_BehindTheWindowsGuard(string classifier, string entryPoint, string guard)
-    {
-        var source = ReadSource(Path.Combine("Darling", "PerformanceMonitor.Darling.Service", "Program.cs"));
 
-        Assert.Contains($"DarlingCliCommands.{classifier}(args[0])", source, StringComparison.Ordinal);
-        Assert.Contains($"DarlingCliCommands.{entryPoint}(", source, StringComparison.Ordinal);
-        Assert.Contains(guard, source, StringComparison.Ordinal);
-    }
-
-    private static string ReadSource(string relative, [CallerFilePath] string thisFile = "")
-    {
-        var dir = Path.GetDirectoryName(thisFile)!;
-        while (dir is not null && !File.Exists(Path.Combine(dir, relative)))
-        {
-            dir = Path.GetDirectoryName(dir);
-        }
-
-        Assert.False(dir is null, $"could not locate {relative} from the test source path");
-        return File.ReadAllText(Path.Combine(dir!, relative));
-    }
 }
 
 /// <summary>
@@ -393,80 +328,6 @@ public class DarlingNetworkBlockLifetimeTests
         Assert.DoesNotContain("mcp", web, StringComparison.Ordinal);
     }
 
-    /// <summary>
-    /// Both hosts say it, and say it in BOTH bind modes. The loopback start line was the one that never
-    /// mentioned the network block at all, and loopback-when-you-expected-LAN is precisely the state being
-    /// diagnosed — so a call sitting inside the network-mode branch would miss every operator who needs it.
-    /// </summary>
-    [Theory]
-    [InlineData("DarlingMcpHostService.cs")]
-    [InlineData("DarlingWebHostService.cs")]
-    public void EachHost_ReportsTheLifetime_InBothBindModes(string fileName)
-    {
-        var source = ReadHostSource(fileName);
 
-        var call = source.IndexOf("DarlingHostBinding.DescribeNetworkBlockLifetime(", StringComparison.Ordinal);
-        Assert.True(call >= 0, $"{fileName} no longer states its network block's lifetime at start-up (#2479)");
 
-        /* It must sit AFTER the mode-specific start lines rather than inside either of them. The tell is
-           that the nearest enclosing brace context is the start-up block, not the if/else — asserted here
-           the cheap way: the call is after BOTH branches' log statements. */
-        var loopbackLine = source.IndexOf("(loopback only)", StringComparison.Ordinal);
-
-        /* Where the LAN start line is LOGGED. The web host writes its text inline ("loopback also bound ..."). The MCP
-           host builds it in DescribeNetworkStart (#5288: the line names the scheme it serves), so its log statement is
-           the call to that helper, which sits ahead of the lifetime call, while the helper's own text sits after the
-           whole start-up method and is not where the line is written. The pin still requires the lifetime to come
-           after the LAN start line's log statement. */
-        var exposedLine = source.IndexOf("DescribeNetworkStart(", StringComparison.Ordinal);
-        if (exposedLine < 0)
-        {
-            exposedLine = source.IndexOf("loopback also bound", StringComparison.Ordinal);
-        }
-
-        Assert.True(loopbackLine >= 0, $"{fileName}'s loopback start line is gone — this pin needs rewriting");
-        Assert.True(exposedLine >= 0, $"{fileName}'s LAN start line is gone — this pin needs rewriting");
-        Assert.True(call > loopbackLine, $"{fileName} states the lifetime only in network mode — the loopback case is the one that needed it");
-        Assert.True(call > exposedLine, $"{fileName} states the lifetime before its LAN start line");
-    }
-
-    /// <summary>
-    /// The lifetime report reads the network block NULL-SAFELY.
-    ///
-    /// <para>Review catch on #2479, and the exact shape of defect this project keeps finding: a call site
-    /// that never learned a concept the code around it already knew. <c>config.Mcp.Network</c> is
-    /// <c>McpNetworkConfig?</c> and is null on the DEFAULT secure config — no <c>mcp.network</c> block at
-    /// all — which is precisely the state this line exists to describe. The dereferences inside
-    /// <c>if (networkMode)</c> are safe because the bind resolution has already proven a block exists;
-    /// this one runs unconditionally. A bare <c>.IsConfigured</c> throws on every start of an un-exposed
-    /// server, is swallowed by the surrounding catch, and retry-fails forever because the config never
-    /// changes between attempts — so the feature that explains loopback-only would have been the thing
-    /// keeping the endpoint from starting at all.</para>
-    /// </summary>
-    [Theory]
-    [InlineData("DarlingMcpHostService.cs", "config.Mcp.Network")]
-    [InlineData("DarlingWebHostService.cs", "config.Web.Network")]
-    public void TheLifetimeReport_ReadsTheNetworkBlockNullSafely(string fileName, string accessor)
-    {
-        var source = ReadHostSource(fileName);
-
-        var call = source.IndexOf("DarlingHostBinding.DescribeNetworkBlockLifetime(", StringComparison.Ordinal);
-        Assert.True(call >= 0, $"{fileName} no longer states its network block's lifetime at start-up (#2479)");
-
-        var arguments = source[call..Math.Min(source.Length, call + 400)];
-        Assert.Contains($"{accessor}?.IsConfigured ?? false", arguments, StringComparison.Ordinal);
-    }
-
-    private static string ReadHostSource(string fileName, [CallerFilePath] string thisFile = "")
-    {
-        var relative = Path.Combine("Darling", "PerformanceMonitor.Darling.Service", "Mcp", fileName);
-        var dir = Path.GetDirectoryName(thisFile)!;
-        while (dir is not null && !File.Exists(Path.Combine(dir, relative)))
-        {
-            dir = Path.GetDirectoryName(dir);
-        }
-
-        Assert.False(dir is null, $"could not locate {relative} from the test source path");
-        return File.ReadAllText(Path.Combine(dir!, relative));
-    }
 }

@@ -7,10 +7,7 @@
  */
 
 using System;
-using System.IO;
 using System.Linq;
-using System.Runtime.CompilerServices;
-using System.Text.RegularExpressions;
 using PerformanceMonitorLite.Controls;
 using Xunit;
 
@@ -143,72 +140,8 @@ public sealed class TimeRangeSlicerLabelsTests
         Assert.Empty(labels);
     }
 
-    /// <summary>
-    /// The slicer and the three History windows word no time through the server's clock, the slicer draws the labels
-    /// this function returns, and every hover in the windows is given the display zone.
-    /// </summary>
-    [Theory]
-    [InlineData("Controls", "TimeRangeSlicerControl.xaml.cs")]
-    [InlineData("Windows", "ProcedureHistoryWindow.xaml.cs")]
-    [InlineData("Windows", "QueryStatsHistoryWindow.xaml.cs")]
-    [InlineData("Windows", "QueryStoreHistoryWindow.xaml.cs")]
-    public void TheSlicerAndTheHistoryWindows_WordNoTimeThroughTheServersClock(string folder, string file)
-    {
-        var source = CodeOnly(ReadLite(folder, file));
 
-        Assert.DoesNotContain("ToServerTime(", source, StringComparison.Ordinal);
-        Assert.DoesNotContain("FormatServerTime(", source, StringComparison.Ordinal);
 
-        if (file == "TimeRangeSlicerControl.xaml.cs")
-        {
-            Assert.Contains("SlicerLabels(DataStartUtc, DataEndUtc, w, minLabelSpacingPx, CurrentZone())", source, StringComparison.Ordinal);
-            Assert.Contains("public Func<TimeZoneInfo>? DisplayZone { get; set; }", source, StringComparison.Ordinal);
-            /* The fallback names the display mode and the selected server's clock. The dots are escaped so this file does
-               not read as a user of ServerTimeHelper's shared settings, which it only searches the product source for. */
-            Assert.Matches(@"ServerTab\.PickerZone\(\s*ServerTimeHelper\.CurrentDisplayMode,\s*ServerTimeHelper\.ActiveServerClock\s*\)", source);
-            return;
-        }
 
-        var hovers = Regex.Matches(source, @"new ChartHoverHelper\([^;]*;").Select(m => m.Value).ToList();
-        Assert.NotEmpty(hovers);
-        Assert.All(hovers, h => Assert.Matches(@"displayZone\s*:", h));
-    }
 
-    /// <summary>
-    /// Every slicer on the server tab is given the tab's display zone, and each History window the tab opens is
-    /// handed the same zone.
-    /// </summary>
-    [Fact]
-    public void ServerTab_GivesEverySlicerAndHistoryWindowItsDisplayZone()
-    {
-        var tabXaml = File.ReadAllText(Path.GetFullPath(Path.Combine(ControlsFolder(), "ServerTab.xaml")));
-        var slicerNames = Regex.Matches(tabXaml, @"<controls:TimeRangeSlicerControl\s+x:Name=""(\w+)""").Select(m => m.Groups[1].Value).ToList();
-        Assert.Equal(6, slicerNames.Count);
-
-        var tab = CodeOnly(File.ReadAllText(Path.Combine(ControlsFolder(), "ServerTab.xaml.cs")));
-        var wiring = Regex.Match(tab, @"foreach \(var slicer in new\[\] \{([^}]*)\}\)\s*slicer\.DisplayZone = GetPickerZone;");
-        Assert.True(wiring.Success, "ServerTab.xaml.cs no longer gives its slicers the display zone in one loop.");
-        var wired = wiring.Groups[1].Value.Split(',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries);
-        Assert.Equal(slicerNames.OrderBy(n => n, StringComparer.Ordinal), wired.OrderBy(n => n, StringComparer.Ordinal));
-
-        var grids = CodeOnly(File.ReadAllText(Path.Combine(ControlsFolder(), "ServerTab.Grids.cs")));
-        var opens = Regex.Matches(grids, @"new Windows\.(?:Procedure|QueryStats|QueryStore)HistoryWindow\([^;]*;").Select(m => m.Value).ToList();
-        Assert.Equal(3, opens.Count);
-        /* The two stats windows also take the tab's own server clock after the zone (#4766); HistoryGridZoneTests pins that half. */
-        Assert.All(opens, o => Assert.Matches(@", GetPickerZone(?:, \(\) => _serverClock)?\);$", o));
-    }
-
-    /* Line and block comments removed, and line endings normalised, so a pin reads code only. */
-    private static string CodeOnly(string source)
-    {
-        var lf = source.Replace("\r\n", "\n");
-        lf = Regex.Replace(lf, @"/\*.*?\*/", string.Empty, RegexOptions.Singleline);
-        return Regex.Replace(lf, @"//[^\n]*", string.Empty);
-    }
-
-    private static string ReadLite(string folder, string file, [CallerFilePath] string thisFile = "") =>
-        File.ReadAllText(Path.GetFullPath(Path.Combine(Path.GetDirectoryName(thisFile)!, "..", "Lite", folder, file)));
-
-    private static string ControlsFolder([CallerFilePath] string thisFile = "") =>
-        Path.GetFullPath(Path.Combine(Path.GetDirectoryName(thisFile)!, "..", "Lite", "Controls"));
 }

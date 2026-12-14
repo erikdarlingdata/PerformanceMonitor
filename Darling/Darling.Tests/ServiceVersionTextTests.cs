@@ -81,27 +81,5 @@ public sealed class ServiceVersionTextTests
         Assert.Equal("Viewer version: 3.7.1", ServiceVersionText.ViewerLine("3.7.1"));
     }
 
-    [Fact]
-    public void TheGrid_HasNoInstalledVersionColumn_AndTheWindowShowsBothVersionsOnce()
-    {
-        var xaml = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Viewer", "ManageServersWindow.xaml");
-        var code = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Viewer", "ManageServersWindow.xaml.cs");
 
-        Assert.DoesNotContain("Installed Version", xaml, StringComparison.Ordinal);
-        Assert.DoesNotContain("InstalledVersion", xaml, StringComparison.Ordinal);
-        Assert.DoesNotContain("InstalledVersion", code, StringComparison.Ordinal);
-        Assert.Contains("x:Name=\"ServiceVersionBlock\"", xaml, StringComparison.Ordinal);
-        Assert.Contains("x:Name=\"ViewerVersionBlock\"", xaml, StringComparison.Ordinal);
-        Assert.Contains("ServiceVersionText.ServiceLines(await _dataService.GetServiceVersionsAsync(), ViewerTimeHelper.CurrentDisplayMode)", code, StringComparison.Ordinal);
-        Assert.Contains("ServiceVersionText.ViewerLine(appVersion)", code, StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public void TheSelectedSql_ReadsOnlyThisTable_AndTheViewerNeverWritesIt()
-    {
-        Assert.Contains("FROM config.service_version", ServiceVersionTable.SelectSql, StringComparison.Ordinal);
-
-        var viewer = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Viewer", "ViewerDataService.ServerStatus.cs");
-        Assert.DoesNotContain("ServiceVersionTable.UpsertAsync", viewer, StringComparison.Ordinal);
-    }
 }

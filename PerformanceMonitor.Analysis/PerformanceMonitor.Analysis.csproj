@@ -8,13 +8,18 @@
     <Company>Darling Data, LLC</Company>
     <Copyright>Copyright © 2026 Darling Data, LLC</Copyright>
     <EnableNETAnalyzers>true</EnableNETAnalyzers>
-    <AnalysisLevel>latest-recommended</AnalysisLevel>
+    <AnalysisLevel>$(PinnedAnalysisLevel)-recommended</AnalysisLevel>
   </PropertyGroup>
 
   <ItemGroup>
     <!-- #5758: the statement-identity rule for an unknown query hash (QueryHashIdentity) has one definition, in Common.
          Common references no project, so this edge cannot make a cycle. -->
     <ProjectReference Include="..\PerformanceMonitor.Common\PerformanceMonitor.Common.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- #8784: the view usage read parses Query Store statement text to find the tables and views each statement names. -->
+    <PackageReference Include="Microsoft.SqlServer.TransactSql.ScriptDom" />
   </ItemGroup>
 
   <ItemGroup>

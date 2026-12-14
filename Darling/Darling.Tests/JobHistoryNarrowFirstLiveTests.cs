@@ -35,7 +35,6 @@ public sealed class JobHistoryNarrowFirstLiveTests
     private const int ServerQuiet = -854_904;
     private const int ServerLate = -854_905;
     private const int ServerStopped = -854_906;
-    private static readonly int[] AllServerIds = [ServerDense, ServerFarEast, ServerNoOffset, ServerQuiet, ServerLate, ServerStopped];
 
     private static string? ConnectionString => Environment.GetEnvironmentVariable("DARLING_TEST_PG");
 
@@ -50,6 +49,17 @@ public sealed class JobHistoryNarrowFirstLiveTests
         Assert.True(DarlingJobHistoryReader.UsesNarrowFirstRead(now.AddDays(-30), null));
         Assert.True(DarlingJobHistoryReader.UsesNarrowFirstRead(now.AddDays(-30), new JobHistoryFilter(RunStatus: 0)));
         Assert.False(DarlingJobHistoryReader.UsesNarrowFirstRead(now.AddDays(-30), new JobHistoryFilter(UntilUtc: now.AddDays(-2))));
+    }
+
+    /// <summary>A window just under the pair-probe maximum probes each pair, one just over keeps the aggregate (#10112).</summary>
+    [Fact]
+    public void UsesPairProbes_OnlyForAWindowUnderTheMaximum()
+    {
+        var now = DateTime.UtcNow;
+        var margin = TimeSpan.FromMinutes(5);
+
+        Assert.True(DarlingJobHistoryReader.UsesPairProbes(now - DarlingJobHistoryReader.PairProbesMaxWindow + margin));
+        Assert.False(DarlingJobHistoryReader.UsesPairProbes(now - DarlingJobHistoryReader.PairProbesMaxWindow - margin));
     }
 
     /// <summary>The default shape is byte for byte what shipped before; only the narrow-first shape adds the narrow read.</summary>

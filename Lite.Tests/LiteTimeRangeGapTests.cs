@@ -313,7 +313,10 @@ VALUES ($1, 702, 'S702', $2, 1, 1, TRUE, 'tray')";
         Assert.Equal(TimeSpan.FromMinutes(5), LiteTimeRange.SampleIntervalForCollector("query_store", null)); /* shipped default */
         Assert.Equal(TimeSpan.FromMinutes(15), LiteTimeRange.SampleIntervalForCollector("query_store", new CollectorSchedule { Name = "query_store", Enabled = true, FrequencyMinutes = 15 }));
         Assert.Null(LiteTimeRange.SampleIntervalForCollector("query_store", new CollectorSchedule { Name = "query_store", Enabled = false, FrequencyMinutes = 5 }));
-        Assert.Null(LiteTimeRange.SampleIntervalForCollector("server_config", null)); /* on load: no cadence */
+        Assert.Null(LiteTimeRange.SampleIntervalForCollector("database_config", null)); /* on load: no cadence */
+        /* #11009: server_config left the on-load tier, so its shipped default reads as an hourly cadence, not as none. */
+        Assert.Equal(TimeSpan.FromMinutes(CollectorScheduleDefaults.All["server_config"].FrequencyMinutes), LiteTimeRange.SampleIntervalForCollector("server_config", null));
+        Assert.True(CollectorScheduleDefaults.All["server_config"].FrequencyMinutes > 0);
     }
 
     [Fact]

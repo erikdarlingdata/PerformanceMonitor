@@ -96,7 +96,7 @@ public sealed class PlanRegressionDrillDownReuseTests : IClassFixture<SharedDuck
             .Select(q => new PlanRegressionOffender(DatabaseFor(q), q))
             .ToHashSet();
         Assert.NotNull(pass.PlanRegressionOffenders);
-        Assert.Equal(expectedOffenders, pass.PlanRegressionOffenders!.ToHashSet());
+        Assert.Equal(expectedOffenders, pass.PlanRegressionOffenders!.Select(o => o with { QueryHash = null }).ToHashSet());
         Assert.Equal(expectedOffenders.Count, pass.PlanRegressionOffenders!.Count);
 
         var followed = await DrillDownRowsAsync(pass);

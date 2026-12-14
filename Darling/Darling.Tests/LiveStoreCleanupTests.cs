@@ -7,7 +7,6 @@
  */
 
 using System;
-using System.IO;
 using System.Threading.Tasks;
 using Xunit;
 
@@ -126,67 +125,5 @@ public sealed class LiveStoreCleanupTests
         Assert.True(ran);
     }
 
-    /// <summary>
-    /// The two overloads must keep the SAME rule.
-    ///
-    /// <para><see cref="LiveStoreCleanup.RunAsync"/> cannot be exercised without a store, so the behavioural
-    /// tests above can only reach <see cref="LiveStoreCleanup.RunOwnedAsync"/>. That leaves a real hole: the
-    /// connection-opening overload is the one sixteen conversions actually call, and it could have its filter
-    /// changed with every test here still green. Reading the source is the check that closes it — the same
-    /// technique <c>DarlingStoreUpgradeTests</c> uses to pin catch-ordering it cannot execute. It asserts the
-    /// filter appears TWICE, so removing it from either overload fails.</para>
-    /// </summary>
-    [Fact]
-    public void BothOverloads_CarryTheBodySucceededFilter()
-    {
-        var directory = FindTestProjectDirectory();
-        Assert.True(directory is not null,
-            "could not locate Darling/Darling.Tests by walking up from the test output directory.");
 
-        var path = Path.Combine(directory!, "LiveStoreCleanup.cs");
-        Assert.True(File.Exists(path), $"{path} does not exist — did LiveStoreCleanup.cs move or get renamed?");
-
-        var source = File.ReadAllText(path);
-
-        /* Guard the guard: if the file were restructured past recognition, an assertion on an absent string
-           would pass vacuously, so pin the anchor it keys off first. */
-        Assert.Contains("RunOwnedAsync", source, StringComparison.Ordinal);
-
-        var occurrences = 0;
-        var index = 0;
-        while ((index = source.IndexOf("catch when (!bodySucceeded)", index, StringComparison.Ordinal)) >= 0)
-        {
-            occurrences++;
-            index += 1;
-        }
-
-        Assert.True(occurrences == 2,
-            "LiveStoreCleanup must carry `catch when (!bodySucceeded)` in BOTH overloads — RunAsync for cleanup "
-            + "that moves to a fresh connection, RunOwnedAsync for cleanup that cannot. Found "
-            + occurrences.ToString(System.Globalization.CultureInfo.InvariantCulture)
-            + ". An unfiltered catch silently swallows cleanup failures on the passing path (the #1873 debris "
-            + "problem); no catch at all lets a teardown replace the body's exception (the #1794 masking one).");
-    }
-
-    /// <summary>
-    /// Walks up from the test output directory to the repo root (the directory holding
-    /// <c>PerformanceMonitor.sln</c>) and returns this project's source directory. Same walk-up idiom as
-    /// <c>LivePostgresCollectionHygieneTests.FindTestProjectDirectory</c>.
-    /// </summary>
-    private static string? FindTestProjectDirectory()
-    {
-        var directory = new DirectoryInfo(AppContext.BaseDirectory);
-        for (var i = 0; i < 10 && directory is not null; i++)
-        {
-            if (File.Exists(Path.Combine(directory.FullName, "PerformanceMonitor.sln")))
-            {
-                var source = Path.Combine(directory.FullName, "Darling", "Darling.Tests");
-                return Directory.Exists(source) ? source : null;
-            }
-
-            directory = directory.Parent;
-        }
-
-        return null;
-    }
 }

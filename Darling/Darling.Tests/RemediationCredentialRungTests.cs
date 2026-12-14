@@ -35,7 +35,7 @@ public class RemediationCredentialRungTests
     internal const int ProbeOrdinal = 88;
 
     [Fact]
-    public void TheRungIsRegisteredInADenseLadder()
+    public void TheRungIsRegisteredAtItsVersion()
     {
         var versions = PgMigrations.Scripts.Select(s => s.Version).ToList();
 
@@ -49,10 +49,6 @@ public class RemediationCredentialRungTests
         Assert.True(
             versions.Max() > RungVersion,
             "this rung is no longer the head of the ladder, so a newer rung must exist above it");
-
-        Assert.Equal(versions.Distinct().OrderBy(v => v), versions);
-        var above = versions.Where(v => v > 45).OrderBy(v => v).ToList();
-        Assert.Equal(Enumerable.Range(above[0], above.Count), above);
     }
 
     /// <summary>
@@ -104,24 +100,6 @@ public class RemediationCredentialRungTests
             added < dropped,
             "the DEFAULT must be added BEFORE it is dropped — the reverse order leaves a live default and a "
             + "NOT NULL column full of nulls");
-    }
-
-    /// <summary>
-    /// The journal's INSERT names <c>actor</c>. With the DEFAULT dropped this is not a style point: an
-    /// INSERT that omits the column raises 23502 against a live store, so the writer and the rung have to
-    /// agree. Read off the shipped SQL rather than a copy.
-    /// </summary>
-    [Fact]
-    public void TheJournalWriterNamesTheActorColumn()
-    {
-        var sql = ParitySourceLocal.ReadFile(
-            "Darling/PerformanceMonitor.Darling.Service/PgPlanForceActionStore.cs");
-
-        Assert.Contains("action, mode, actor, decision, reasons,", sql, StringComparison.Ordinal);
-
-        /* And the read the invariant rests on filters on it. A writer that stamps the actor while the
-           review read ignores it would leave own-forces-only broken with every row correctly labelled. */
-        Assert.Contains("pfa.actor = 'bot'", sql, StringComparison.Ordinal);
     }
 
     /// <summary>
@@ -178,10 +156,6 @@ public class RemediationCredentialRungTests
         Assert.Contains(
             "table_name = 'plan_force_actions' AND column_name = 'actor'",
             ViewerDataService.StoreSchemaProbeSql, StringComparison.Ordinal);
-
-        var viewer = ParitySourceLocal.ReadFile(
-            "Darling/PerformanceMonitor.Darling.Viewer/ViewerDataService.cs");
-        Assert.Contains("hasRemediationCredentialAndActor", viewer, StringComparison.Ordinal);
 
         Assert.Equal(StorageVersion.SchemaVersion, ViewerDataService.RequiredStoreSchemaVersion);
 

@@ -7,6 +7,7 @@
  */
 
 using System;
+using System.Collections.Generic;
 using System.Linq;
 using System.Globalization;
 using System.Reflection;
@@ -132,6 +133,113 @@ public sealed class InvestigationReportFieldsTests
         var answer = await DarlingMcpInvestigationTools.SubmitAsync(
             null!, "not-a-guid", "", 1, "real", "cause", ValidEvidence, "s", null, null, default, queries_run: queriesRun);
         return JsonDocument.Parse(answer).RootElement.Clone();
+    }
+
+    /// <summary>The submit with a request id that does not parse, so only the validation answers and no store is reached.</summary>
+    private static async Task<JsonElement> SubmitFields(string evidence = ValidEvidence, string? links = null)
+    {
+        var answer = await DarlingMcpInvestigationTools.SubmitAsync(
+            null!, "not-a-guid", "", 1, "real", "cause", evidence, "s", null, null, default, links: links);
+        return JsonDocument.Parse(answer).RootElement.Clone();
+    }
+
+    [Theory]
+    [MemberData(nameof(InvestigationReportLinksTests.UnreadableLinkObjects), MemberType = typeof(InvestigationReportLinksTests))]
+    public async Task Submit_ALinkObjectWithARepeatedKeyOrALoneSurrogate_AnswersInvalid_NotAToolError(string name, string linkObject)
+    {
+        var answer = await SubmitFields(links: "[" + linkObject + "]");
+
+        Assert.True(answer.GetProperty("status").GetString() == "invalid", name + ": " + answer);
+        Assert.Contains("links: item 0 is not valid JSON: ", answer.GetProperty("message").GetString(), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task QueriesRun_AStringWithALoneSurrogateEscape_IsInvalidText_NotAToolError()
+    {
+        var json = "[\"select 1\",\"" + InvestigationReportLinksTests.LoneSurrogate + "\"]";
+
+        Assert.Equal("item 1 is not valid text.", InvestigationReportFields.Validate(json, out var normalized));
+        Assert.Null(normalized);
+        /* CapProblems leaves an array Validate refuses to Validate. */
+        Assert.Empty(InvestigationReportFields.CapProblems(json));
+        Assert.Throws<ArgumentException>(() => InvestigationReportFields.ThrowIfInvalid(json, "report"));
+
+        var answer = await SubmitWith(json);
+        Assert.Equal("invalid", answer.GetProperty("status").GetString());
+        Assert.Contains("queries_run: item 1 is not valid text.", answer.GetProperty("message").GetString(), StringComparison.Ordinal);
+    }
+
+    private static string EvidenceItem(string tool = "\"t\"", string arguments = "{}", string keyNumbers = "\"1\"", string basis = "\"verified\"") =>
+        "{\"tool\":" + tool + ",\"arguments\":" + arguments + ",\"key_numbers\":" + keyNumbers + ",\"basis\":" + basis + "}";
+
+    /// <summary>#11338: evidence that parses and throws on the first read of an object or a string: the name, the evidence and
+    /// what the refusal says.</summary>
+    public static IEnumerable<object[]> UnreadableEvidence()
+    {
+        var lone = "\"" + InvestigationReportLinksTests.LoneSurrogate + "\"";
+        const string Repeats = "item 0 is not valid JSON: an object repeats a key";
+        const string LoneText = "item 0 is not valid JSON: a string holds a lone surrogate escape";
+        yield return new object[] { "repeated key in an item", "[{\"tool\":\"t\",\"tool\":\"u\",\"arguments\":{},\"key_numbers\":\"1\",\"basis\":\"verified\"}]", Repeats };
+        yield return new object[] { "repeated key in arguments", "[" + EvidenceItem(arguments: "{\"a\":1,\"a\":2}") + "]", Repeats };
+        yield return new object[] { "repeated key in a nested array", "[" + EvidenceItem(keyNumbers: "[{\"a\":1,\"a\":2}]") + "]", Repeats };
+        yield return new object[] { "lone surrogate in key_numbers", "[" + EvidenceItem(keyNumbers: lone) + "]", LoneText };
+        yield return new object[] { "lone surrogate in tool", "[" + EvidenceItem(tool: lone) + "]", LoneText };
+        yield return new object[] { "lone surrogate in basis", "[" + EvidenceItem(basis: lone) + "]", LoneText };
+        yield return new object[] { "lone surrogate in a nested value", "[" + EvidenceItem(arguments: "{\"a\":[" + lone + "]}") + "]", LoneText };
+        yield return new object[] { "lone surrogate in a property name", "[" + EvidenceItem(arguments: "{" + lone + ":1}") + "]", "item 0 is not valid JSON: " };
+        yield return new object[] { "lone surrogate in an item that is not an object", "[" + lone + "]", "item 0 is not an object" };
+    }
+
+    [Theory]
+    [MemberData(nameof(UnreadableEvidence))]
+    public async Task Evidence_ARepeatedKeyOrALoneSurrogate_IsAProblemNamingTheItem_AndTheCapsLeaveItToTheValidation(
+        string name, string evidence, string expected)
+    {
+        var problem = InvestigationToolCore.ValidateEvidence(evidence, out var json, requireBasis: true);
+        Assert.True(problem is not null && problem.Contains(expected, StringComparison.Ordinal), name + ": got '" + problem + "'.");
+        Assert.Null(json);
+
+        /* The submit runs the caps beside the validation, so they meet the same evidence. */
+        Assert.Empty(InvestigationToolCore.CapProblems("r", evidence));
+
+        var answer = await SubmitFields(evidence);
+        Assert.Equal("invalid", answer.GetProperty("status").GetString());
+        Assert.Contains("evidence: ", answer.GetProperty("message").GetString(), StringComparison.Ordinal);
+    }
+
+    private const string RequestId = "6f1d3b52-0c7a-4e0e-9d59-2f3b2c9a1d10";
+    private const string ClaimId = "0b8d7a41-5e2c-4f6a-8c3d-9a1e7b6c5d20";
+
+    private static string ActionJson(string leading = "", string reason = "\"why\"", string evidence = "[" + Old + "]") =>
+        "{" + leading + "\"request_id\":\"" + RequestId + "\",\"claim_id\":\"" + ClaimId + "\",\"agent_id\":\"agent-a\",\"reason\":" + reason
+        + ",\"evidence\":" + evidence + "}";
+
+    public static IEnumerable<object[]> UnreadableAgentActions()
+    {
+        var lone = "\"" + InvestigationReportLinksTests.LoneSurrogate + "\"";
+        yield return new object[] { "repeated request_id", ActionJson(leading: "\"request_id\":\"" + RequestId + "\",") };
+        yield return new object[] { "lone surrogate in reason", ActionJson(reason: lone) };
+        yield return new object[] { "repeated key in the evidence", ActionJson(evidence: "[" + EvidenceItem(arguments: "{\"a\":1,\"a\":2}") + "]") };
+        yield return new object[] { "lone surrogate in the evidence", ActionJson(evidence: "[" + EvidenceItem(keyNumbers: lone) + "]") };
+    }
+
+    [Fact]
+    public void AgentAction_AWellFormedArgument_StillParses()
+    {
+        Assert.Null(InvestigationToolCore.ParseAgentAction(ActionJson(), out var action));
+        Assert.Equal(Guid.Parse(RequestId), action!.RequestId);
+    }
+
+    [Theory]
+    [MemberData(nameof(UnreadableAgentActions))]
+    public void AgentAction_ARepeatedKeyOrALoneSurrogate_IsRefusedAsInvalid_NotAnException(string name, string argument)
+    {
+        var refusal = InvestigationToolCore.ParseAgentAction(argument, out var action);
+
+        Assert.True(refusal is not null, name + ": expected a refusal.");
+        Assert.Null(action);
+        Assert.Equal(AgentActionCodes.Invalid, refusal!.Reason);
+        Assert.StartsWith("agent_action: not valid JSON: ", refusal.Message, StringComparison.Ordinal);
     }
 
     [Fact]

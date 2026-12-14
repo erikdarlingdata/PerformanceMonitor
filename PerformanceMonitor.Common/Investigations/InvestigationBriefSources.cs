@@ -81,6 +81,9 @@ public sealed record InvestigationBriefFinding(
 /// <param name="SameRootCause">#6565: the earlier request was reported within <see cref="InvestigationBriefComposer.SameRootCauseHours"/> hours
 /// and its analysis story has the same root fact (key and database) as this request's story, whatever its story hash. The reader puts
 /// these first; the brief marks them and tells the agent to read the verdict before it starts. False for every other earlier report.</param>
+/// <param name="Corrections">#10245: the dated corrections the agent that submitted this report added to it after its request closed, oldest first.
+/// The brief carries them beside the report, so the next agent reads the correction and not only the claim it corrects. Null or empty when there are
+/// none. Lite fills this from its own store the same way Darling does, as a list of <see cref="InvestigationReportCorrection"/>.</param>
 public sealed record InvestigationEarlierReport(
     Guid RequestId,
     DateTime SubmittedAtUtc,
@@ -89,7 +92,8 @@ public sealed record InvestigationEarlierReport(
     string RootCause,
     bool RootCauseFound,
     string? Summary,
-    bool SameRootCause = false);
+    bool SameRootCause = false,
+    IReadOnlyList<InvestigationReportCorrection>? Corrections = null);
 
 /// <summary>A recent change on the monitoring side: a mute rule, an analysis mute, a plan-force action.</summary>
 /// <param name="Pattern">A mute rule's query text pattern, masked as statement text; null for other kinds.</param>

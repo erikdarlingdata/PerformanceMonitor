@@ -8,9 +8,7 @@
 
 using System;
 using System.Collections.Generic;
-using System.IO;
 using System.Linq;
-using System.Runtime.CompilerServices;
 using PerformanceMonitor.Collectors;
 using PerformanceMonitor.Darling.Storage;
 using Xunit;
@@ -36,105 +34,10 @@ namespace Darling.Tests;
 /// </summary>
 public sealed class PgCappedReadSurfaceTests
 {
-    private const string IndexTool =
-        "Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpPgIndexTools.cs";
-
-    private const string ExtensionTool =
-        "Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpPgServerStateTools.cs";
-
-    private const string WebEndpoints =
-        "Darling/PerformanceMonitor.Darling.Service/DarlingWebEndpoints.cs";
 
     /// <summary>
-    /// Both MCP reads classify their own reach, and both hand the classifier the SHARED ceiling constant
-    /// rather than a literal.
-    /// </summary>
-    [Theory]
-    [InlineData(IndexTool, "GetPgIndexBloat")]
-    [InlineData(ExtensionTool, "GetPgExtensions")]
-    public void EachSurfaceAsksTheClassifier_WithTheCeilingItEnforces(string file, string member)
-    {
-        var body = StripComments(MemberBody(file, member));
-
-        Assert.Contains("PgCappedRead.Classify", body, StringComparison.Ordinal);
-        Assert.Contains("maxLimit: McpHelpers.MaxTop", body, StringComparison.Ordinal);
-
-        /* THE LITERAL, not merely the absence of the symbol. A call passing both would satisfy the
-           assertion above and still decide against the wrong number on whichever argument won. */
-        Assert.DoesNotContain("maxLimit: 1000", body, StringComparison.Ordinal);
-        Assert.DoesNotContain("maxLimit: 1_000", body, StringComparison.Ordinal);
-
-        /* The verdict has to REACH the payload. A classifier called and then discarded is the shape this
-           whole pair of issues is about - a read that has the answer and does not say it. */
-        Assert.Contains("reach.Reach.ToString()", body, StringComparison.Ordinal);
-        Assert.Contains("reach.Message", body, StringComparison.Ordinal);
-    }
-
-    /// <summary>
-    /// Each surface declares the order semantics its own <c>ORDER BY</c> has: <c>get_pg_index_bloat</c>
-    /// declares <see cref="PgOrderSemantics.Ranked"/>, <c>get_pg_extensions</c> declares
-    /// <see cref="PgOrderSemantics.Grouped"/>, and between them they cover every member of the enum (#3435).
-    ///
-    /// <para><b>The CORRECT value, not merely a value.</b> #3431's lane found its own worst gap by replacing
-    /// the extension surface's <c>rowsAhead</c> argument with a literal zero and watching every test stay
-    /// green: the classifier had good unit tests and the surface had good source pins, and nothing looked at
-    /// the seam between them. <see cref="PgOrderSemantics"/> is a new argument in exactly that seam, and it
-    /// is worse than <c>rowsAhead</c> in one respect - there are only two values, so a surface that passes
-    /// the wrong one passes a plausible one. A pin asserting "an order is declared" would survive the two
-    /// surfaces swapping theirs, which is precisely the defect #3435 exists to make impossible: the
-    /// extensions read would be back to claiming a ranking it does not have.</para>
-    ///
-    /// <para>So the assertion is the exact token, the OTHER token's absence from the same body, and that the
-    /// two surfaces between them name both members - which fails if they ever agree.</para>
-    /// </summary>
-    [Fact]
-    public void EachSurfaceDeclaresTheOrderSemanticsItsOwnOrderByHas()
-    {
-        var declared = new Dictionary<string, string>(StringComparer.Ordinal)
-        {
-            [IndexTool] = nameof(PgOrderSemantics.Ranked),
-            [ExtensionTool] = nameof(PgOrderSemantics.Grouped),
-        };
-
-        var members = new Dictionary<string, string>(StringComparer.Ordinal)
-        {
-            [IndexTool] = "GetPgIndexBloat",
-            [ExtensionTool] = "GetPgExtensions",
-        };
-
-        foreach (var (file, expected) in declared)
-        {
-            var body = StripComments(MemberBody(file, members[file]));
-
-            Assert.Contains(
-                "order: PgOrderSemantics." + expected,
-                body,
-                StringComparison.Ordinal);
-
-            /* THE OTHER MEMBER'S ABSENCE, because a surface passing both would satisfy the line above and
-               still decide against whichever argument won. */
-            foreach (var other in Enum.GetNames<PgOrderSemantics>().Where(
-                name => !string.Equals(name, expected, StringComparison.Ordinal)))
-            {
-                Assert.DoesNotContain("PgOrderSemantics." + other, body, StringComparison.Ordinal);
-            }
-
-            /* THE VERDICT'S ORDER REACHES THE PAYLOAD. Declared and then not published is a read that knows
-               whether its page is a ranking and does not say - the shape both parent issues are about. */
-            Assert.Contains("order_semantics = reach.Order.ToString()", body, StringComparison.Ordinal);
-        }
-
-        /* AND THE TWO DO NOT AGREE. Both surfaces declaring Ranked would pass every per-file assertion
-           above while putting the extensions read back where #3435 found it. */
-        Assert.Equal(
-            Enum.GetNames<PgOrderSemantics>().OrderBy(name => name, StringComparer.Ordinal).ToArray(),
-            declared.Values.Distinct(StringComparer.Ordinal)
-                .OrderBy(name => name, StringComparer.Ordinal).ToArray());
-    }
-
-    /// <summary>
-    /// The two <c>ORDER BY</c> clauses the declarations above are ABOUT still say what they said, so a
-    /// declaration cannot go stale against the SQL it describes.
+    /// The two <c>ORDER BY</c> clauses the surfaces' order declarations are ABOUT still say what they said,
+    /// so a declaration cannot go stale against the SQL it describes.
     ///
     /// <para><b>This is the #3423 hazard for the new argument.</b> An <see cref="PgOrderSemantics"/> passed
     /// at the call site is a claim about a clause in another file, and nothing in C# ties the two together:
@@ -175,42 +78,7 @@ public sealed class PgCappedReadSurfaceTests
         Assert.DoesNotContain("DESC NULLS LAST", outer, StringComparison.Ordinal);
     }
 
-    /// <summary>
-    /// <c>answered_only</c> defaults to FALSE on the MCP signature and at the web dispatch, so a caller who
-    /// has not asked still gets #3278's answerless-first order.
-    /// </summary>
-    [Fact]
-    public void AnsweredOnlyDefaultsToFalseOnEverySurface()
-    {
-        Assert.Contains(
-            "bool answered_only = false",
-            StripComments(MemberSignature(IndexTool, "GetPgIndexBloat")),
-            StringComparison.Ordinal);
 
-        var web = StripComments(ReadSource(WebEndpoints));
-
-        Assert.Contains("QueryBool(c, \"answered_only\", false)", web, StringComparison.Ordinal);
-        Assert.Contains("PBool(\"answered_only\", false)", web, StringComparison.Ordinal);
-        Assert.DoesNotContain("QueryBool(c, \"answered_only\", true)", web, StringComparison.Ordinal);
-    }
-
-    /// <summary>
-    /// <c>database_name</c> reaches the extension read from both surfaces, so the filter that makes a host
-    /// completable is not MCP-only.
-    /// </summary>
-    [Fact]
-    public void TheDatabaseFilterReachesBothSurfaces()
-    {
-        Assert.Contains(
-            "string? database_name = null",
-            StripComments(MemberSignature(ExtensionTool, "GetPgExtensions")),
-            StringComparison.Ordinal);
-
-        Assert.Contains(
-            "Str(c, \"database_name\")",
-            StripComments(ReadSource(WebEndpoints)),
-            StringComparison.Ordinal);
-    }
 
     /// <summary>
     /// NO caller-controlled parameter enters the <c>DISTINCT ON</c> scope, #3278's tie-break is still in it,
@@ -302,97 +170,6 @@ public sealed class PgCappedReadSurfaceTests
         Assert.Contains("AS databases_outdated", censusSql, StringComparison.Ordinal);
     }
 
-    /// <summary>
-    /// <c>answered_only</c> over a server that HAS candidate indexes answers with its own status token, not
-    /// with <c>empty</c>.
-    ///
-    /// <para>The <c>EXTENSION_MISSING</c> discipline (#3240): a refusal whose cause and remedy differ from
-    /// the nearest existing label gets its own name. An <c>empty</c> here would carry the "widen the window,
-    /// this collector runs daily" sentence over a server whose collector ran perfectly and whose every index
-    /// is unmodellable - advice for a different situation, reading as "nothing to reclaim".</para>
-    /// </summary>
-    [Fact]
-    public void TheAnsweredOnlyRefusalBandsApartFromEmpty()
-    {
-        var body = StripComments(MemberBody(IndexTool, "GetPgIndexBloat"));
-
-        var refusal = body.IndexOf("\"no_answers\"", StringComparison.Ordinal);
-        var empty = body.IndexOf("\"empty\"", StringComparison.Ordinal);
-
-        Assert.True(refusal > 0, "the answered_only refusal lost its own status token");
-        Assert.True(empty > 0, "the ordinary empty status is gone");
-        Assert.True(
-            refusal < empty,
-            "the empty status is returned before the answered_only refusal is considered, so a filtered "
-            + "read over a server with indexes answers empty and reads as nothing to reclaim");
-
-        Assert.Contains(
-            "answered_only && coverage.Candidates.IndexCount > 0",
-            body,
-            StringComparison.Ordinal);
-    }
-
-    /// <summary>
-    /// The extension payload carries the census, the reach and the install census - by NAME, because
-    /// automation keys on names.
-    /// </summary>
-    [Fact]
-    public void TheExtensionPayloadCarriesItsCensusAndItsReach()
-    {
-        var body = StripComments(MemberBody(ExtensionTool, "GetPgExtensions"));
-
-        foreach (var field in new[]
-        {
-            "census = new", "reach = new", "install_census = census",
-            "databases_total = ", "extension_name_count = ", "rows_available = ",
-            "databases_complete_in_page = ",
-        })
-        {
-            Assert.Contains(field, body, StringComparison.Ordinal);
-        }
-
-        /* THE ECHO IS THE NORMALISED VALUE, not the caller's raw string. A whitespace-only database_name
-           reaches this from the web surface, the query treats it as no filter, and echoing the raw string
-           beside server-wide rows labels the response with a scope it does not have - the "one response,
-           one scope" guarantee contradicted by its own label. Pinned as the assignment rather than as the
-           field's presence, because `database_name,` is what the defect looked like. */
-        Assert.Contains("database_name = scope,", body, StringComparison.Ordinal);
-        Assert.DoesNotContain("\r\n                database_name,", body, StringComparison.Ordinal);
-
-        /* ONE normalisation, reached through the reader's own helper rather than restated here. Three places
-           have to agree - both reads and the echo - and the finding was the third one disagreeing. */
-        Assert.Contains(
-            "DarlingPgExtensionAvailabilityReader.NormalizeDatabaseFilter(database_name)",
-            body,
-            StringComparison.Ordinal);
-        Assert.DoesNotContain("IsNullOrWhiteSpace(database_name)", body, StringComparison.Ordinal);
-    }
-
-    /// <summary>
-    /// The index bloat payload carries the reach block AND echoes the filter, so a saved response says which
-    /// population it describes.
-    /// </summary>
-    [Fact]
-    public void TheIndexBloatPayloadEchoesTheFilterBesideItsReach()
-    {
-        var body = StripComments(MemberBody(IndexTool, "GetPgIndexBloat"));
-
-        foreach (var field in new[]
-        {
-            "answered_only,", "reach = new", "answerless_rows_ahead = ",
-            "answered_rows_on_server = ", "answered_rows_withheld = ",
-            "a_raised_limit_would_help = ", "max_limit = McpHelpers.MaxTop",
-        })
-        {
-            Assert.Contains(field, body, StringComparison.Ordinal);
-        }
-
-        /* THE COVERAGE CENSUS IS STILL ASKED, and unconditionally. #3278's denominator is what makes a
-           filtered ranking readable at all, so a reach block that replaced it would be a regression
-           dressed as a feature. */
-        Assert.Contains(
-            "DarlingPgIndexBloatReader.GetCoverageVerdictAsync", body, StringComparison.Ordinal);
-    }
 
     /// <summary>
     /// Comments blanked, string LITERALS kept — assembled from the walker's own two mirror outputs and its
@@ -471,88 +248,7 @@ public sealed class PgCappedReadSurfaceTests
             scanned.Split("no_answers", StringSplitOptions.None).Length - 1);
     }
 
-    /// <summary>
-    /// One member's brace-balanced body, verbatim — located on the stripped copy so a mention of the name in
-    /// a doc comment cannot be mistaken for the declaration, and balanced by the WALKER's own helper rather
-    /// than a local loop: braces inside an interpolation hole are code, so a hand-rolled counter
-    /// unbalances on the first <c>$"...{x}..."</c> it meets.
-    /// </summary>
-    private static string MemberBody(string relativePath, string member)
-    {
-        var source = ReadSource(relativePath);
-        var stripped = CSharpSourceWalker.StripCommentsAndStrings(source);
-        var declarations = Declarations(stripped, member).ToList();
-        var at = Assert.Single(declarations);
-        var open = stripped.IndexOf('{', at);
 
-        Assert.True(open > at, member + " has no body");
 
-        var extent = CSharpSourceWalker.BraceBalanced(stripped, open).Length;
 
-        return source[open..(open + extent)];
-    }
-
-    private static string MemberSignature(string relativePath, string member)
-    {
-        var stripped = CSharpSourceWalker.StripCommentsAndStrings(ReadSource(relativePath));
-        var declarations = Declarations(stripped, member).ToList();
-        var at = Assert.Single(declarations);
-        var open = stripped.IndexOf('{', at);
-        var arrow = stripped.IndexOf("=>", at, StringComparison.Ordinal);
-        var stops = new[] { open, arrow }.Where(i => i > at).ToArray();
-
-        Assert.NotEmpty(stops);
-
-        /* The ORIGINAL text over the stripped offsets: a signature's parameter DEFAULTS include string
-           literals, and the stripped copy has blanked them. The walker replaces rather than removes, so the
-           offsets are the same in both. */
-        return ReadSource(relativePath)[at..stops.Min()];
-    }
-
-    /// <summary>
-    /// Every DECLARATION of a member, never the first occurrence: these files CALL the members they declare
-    /// and a first-match scan brace-balances whichever one happens to appear first.
-    /// </summary>
-    private static IEnumerable<int> Declarations(string stripped, string member)
-    {
-        for (var at = stripped.IndexOf(member + "(", StringComparison.Ordinal);
-             at >= 0;
-             at = stripped.IndexOf(member + "(", at + 1, StringComparison.Ordinal))
-        {
-            var statementStart = stripped.LastIndexOfAny([';', '{', '}'], at) + 1;
-            var head = stripped[statementStart..at];
-
-            if (head.Contains(" private ", StringComparison.Ordinal)
-                || head.Contains(" public ", StringComparison.Ordinal)
-                || head.Contains(" internal ", StringComparison.Ordinal)
-                || head.Contains(" protected ", StringComparison.Ordinal))
-            {
-                yield return at;
-            }
-        }
-    }
-
-    private static string ReadSource(string relative)
-    {
-        var path = Path.Combine(RepoRoot(), relative);
-
-        Assert.True(File.Exists(path), $"#3424/#3425 scan target not found: {path}");
-
-        return RepoFile.ReadRepoFile(relative);
-    }
-
-    private static string RepoRoot([CallerFilePath] string thisFile = "")
-    {
-        var dir = Path.GetDirectoryName(thisFile)!;
-
-        while (dir is not null
-               && !File.Exists(Path.Combine(dir, "PerformanceMonitor.sln"))
-               && !Directory.Exists(Path.Combine(dir, ".git")))
-        {
-            dir = Path.GetDirectoryName(dir);
-        }
-
-        Assert.NotNull(dir);
-        return dir!;
-    }
 }

@@ -77,8 +77,22 @@ public sealed class GridFilterBehaviourTests
     {
         var r = Run("listAndFormatted");
         Assert.Equal(new[] { "Alpha", "ALPHA two" }, Arr(r, "list"));
-        Assert.Equal(new[] { "ALPHA two" }, Arr(r, "listExact"));
+        // A comma separates alternatives in Contains (#11288): "blue, hot" matches a cell holding either.
+        Assert.Equal(new[] { "Alpha", "beta", "ALPHA two" }, Arr(r, "listExact"));
         Assert.Equal(new[] { "n" }, Arr(r, "formatted"));
+    }
+
+    [Fact]
+    public void ANumberTypedWithItsSeparators_IsOneTerm_NotAList()
+    {
+        var r = Run("thousandsTerm");
+        // 1,000 keeps the cell that renders 1,000. It does not split into 1 and 000, which would also keep 100 (a 1),
+        // 2,000 (a 000) and 10,000 (both) (#11288).
+        Assert.Equal(new[] { "k" }, Arr(r, "contains"));
+        Assert.Equal(new[] { "h", "t", "w", "d" }, Arr(r, "notContains"));
+        Assert.Equal(new[] { "k", "d" }, Arr(r, "containsList"));
+        // 1,0 is not a thousands number: it still splits into 1 and 0.
+        Assert.Equal(new[] { "k", "h", "t", "w" }, Arr(r, "containsSplit"));
     }
 
     [Fact]
@@ -171,9 +185,9 @@ public sealed class GridFilterBehaviourTests
     public void TheOperatorList_FollowsTheColumnKind()
     {
         var r = Run("operators");
-        Assert.Equal(new[] { "Contains", "Equals", "Not equals", ">", ">=", "<", "<=", "Is empty", "Is not empty" }, Arr(r, "cpuOps"));
-        Assert.Equal(new[] { "Contains", "Equals", "Not equals", "Starts with", "Ends with", "Is empty", "Is not empty" }, Arr(r, "nameOps"));
-        Assert.Equal(new[] { "Contains", "Is empty", "Is not empty" }, Arr(r, "timeOps"));
+        Assert.Equal(new[] { "Contains", "Does not contain", "Equals", "Not equals", ">", ">=", "<", "<=", "Is empty", "Is not empty" }, Arr(r, "cpuOps"));
+        Assert.Equal(new[] { "Contains", "Does not contain", "Equals", "Not equals", "Starts with", "Ends with", "Is empty", "Is not empty" }, Arr(r, "nameOps"));
+        Assert.Equal(new[] { "Contains", "Does not contain", "Is empty", "Is not empty" }, Arr(r, "timeOps"));
     }
 
     [Fact]
@@ -208,6 +222,28 @@ public sealed class GridFilterBehaviourTests
         Assert.Equal(new[] { "gamma", "\u2014", "-" }, Arr(r, "neList"));
         Assert.Equal(new[] { "alpha" }, Arr(r, "starts"));
         Assert.Equal(new[] { "beta" }, Arr(r, "ends"));
+    }
+
+    [Fact]
+    public void Contains_TakesCommaAlternatives_LikeTheDesktop()
+    {
+        var r = Run("operators");
+        Assert.Equal(new[] { "alpha", "gamma" }, Arr(r, "containsList"));
+    }
+
+    [Fact]
+    public void DoesNotContain_ExcludesEveryTerm_IgnoresCase_AndPassesABlankOrNullCell()
+    {
+        var r = Run("operators");
+        // One term: "alp" drops alpha only. The blank name (drawn as a dash) and "-" hold nothing of it, so they pass.
+        Assert.Equal(new[] { "beta", "gamma", "\u2014", "-" }, Arr(r, "ncOne"));
+        Assert.Equal(new[] { "beta", "gamma", "\u2014", "-" }, Arr(r, "ncCase"));
+        // A comma list drops a cell holding any of the terms.
+        Assert.Equal(new[] { "beta", "\u2014", "-" }, Arr(r, "ncList"));
+        // The null CPU cell holds no "0", so it is the only row left; every other value holds a zero.
+        Assert.Equal(Dash, Arr(r, "ncNullCell"));
+        Assert.Equal(new[] { "alpha", "beta", "gamma", "\u2014", "-" }, Arr(r, "ncBlankCell"));
+        Assert.Equal(new[] { "Name: Does not contain alp×" }, Arr(r, "ncChip"));
     }
 
     [Fact]

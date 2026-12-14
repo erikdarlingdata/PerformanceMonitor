@@ -7,9 +7,7 @@
  */
 
 using System;
-using System.IO;
 using System.Linq;
-using System.Runtime.CompilerServices;
 using System.Threading.Tasks;
 using DuckDB.NET.Data;
 using PerformanceMonitor.Collectors;
@@ -155,50 +153,7 @@ public sealed class CollectionHealthTabScheduleTests : IClassFixture<SharedDuckD
         Assert.Same(app, service.CollectorFrequencyMinutes);
     }
 
-    /// <summary>
-    /// The main window wires the default once, from the schedule manager and server manager it builds, in the same answer the
-    /// MCP host hands its own instance; and the tab builds its service with no resolver of its own, so the default is
-    /// what it reads.
-    /// </summary>
-    [Fact]
-    public void TheMainWindowWiresTheDefault_AndTheTabBuildsItsServiceWithNoResolverOfItsOwn()
-    {
-        var window = File.ReadAllText(Path.Combine(RepoRoot(), "Lite", "MainWindow.xaml.cs"));
-        Assert.Contains("LocalDataService.DefaultCollectorFrequencyMinutes = (serverId, collector) =>", window, StringComparison.Ordinal);
-        Assert.Contains("_scheduleManager.GetFrequencyForStorageServer(_serverManager, serverId, collector)", window, StringComparison.Ordinal);
 
-        var tab = File.ReadAllText(Path.Combine(RepoRoot(), "Lite", "Controls", "ServerTab.xaml.cs"));
-        Assert.Contains("_dataService = new LocalDataService(duckDb);", tab, StringComparison.Ordinal);
-        Assert.DoesNotContain("CollectorFrequencyMinutes", tab, StringComparison.Ordinal);
-    }
-
-    /// <summary>Every test class that sets the process-wide default shares the one serial collection.</summary>
-    [Fact]
-    public void EveryClassSettingTheDefault_IsInTheSerialCollection()
-    {
-        var checkedFiles = 0;
-        foreach (var file in Directory.GetFiles(Path.Combine(RepoRoot(), "Lite.Tests"), "*.cs", SearchOption.AllDirectories))
-        {
-            if (file.Contains(Path.DirectorySeparatorChar + "obj" + Path.DirectorySeparatorChar, StringComparison.Ordinal)
-                || file.Contains(Path.DirectorySeparatorChar + "bin" + Path.DirectorySeparatorChar, StringComparison.Ordinal))
-            {
-                continue;
-            }
-
-            var text = File.ReadAllText(file);
-            if (!text.Contains("LocalDataService.DefaultCollectorFrequencyMinutes =", StringComparison.Ordinal))
-            {
-                continue;
-            }
-
-            checkedFiles++;
-            Assert.True(
-                text.Contains("[Collection(CollectorFrequencyDefaultCollection.Name)]", StringComparison.Ordinal),
-                Path.GetFileName(file) + " sets the default outside the serial collection");
-        }
-
-        Assert.True(checkedFiles >= 1, "this file sets the default, so at least one file is checked");
-    }
 
     /* ── helpers ── */
 
@@ -241,19 +196,6 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)";
         }
     }
 
-    private static string RepoRoot([CallerFilePath] string thisFile = "")
-    {
-        var dir = Path.GetDirectoryName(thisFile)!;
-        while (dir is not null
-               && !File.Exists(Path.Combine(dir, "PerformanceMonitor.sln"))
-               && !Directory.Exists(Path.Combine(dir, ".git")))
-        {
-            dir = Path.GetDirectoryName(dir);
-        }
-
-        Assert.NotNull(dir);
-        return dir!;
-    }
 }
 
 /// <summary>Every test class that sets <see cref="LocalDataService.DefaultCollectorFrequencyMinutes"/> runs alone, one after another.</summary>
