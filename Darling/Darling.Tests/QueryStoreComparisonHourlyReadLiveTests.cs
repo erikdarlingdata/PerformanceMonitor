@@ -100,26 +100,19 @@ public sealed class QueryStoreComparisonHourlyReadLiveTests
             Assert.Equal(0, await CountAsync(connection, "SELECT count(*) FROM collect.query_store_compose_stamp_built WHERE cmp_built_seq IS DISTINCT FROM late_seq", ct));
             Assert.True(await CountAsync(connection, "SELECT count(*) FROM collect.query_store_comparison_hourly", ct) > 1000);
 
+            /* #11493: the seed and the hour builds leave these tables with no planner statistics, and the store's own autovacuum analyzes them at a time of its own, in the middle of a test.
+               A read planned before it ran 3.7 to 10.7 seconds on the CPU (no lock wait, no blocker in pg_stat_activity) where the same read planned after it takes 0.1 to 0.6, and the command's 30
+               second default is what a loaded batch of 4 collection threads then crosses. Analyzing here fixes the plan every read of the test is made on. */
+            await ExecAsync(connection, "SELECT _timescaledb_functions.stop_background_workers()", ct);
+            await ExecAsync(connection, "ANALYZE collect.query_store_stats", ct);
+            await ExecAsync(connection, "ANALYZE collect.query_store_interval_wide", ct);
+            await ExecAsync(connection, "ANALYZE collect.query_store_comparison_hourly", ct);
+
             return new Store(scratch, connection, postgres, new ViewerDataService(scratch.ConnectionString));
         }
 
         public async ValueTask DisposeAsync()
         {
-            try
-            {
-                await using var jc = new NpgsqlCommand("SELECT j.job_id || ' ' || j.proc_name || ' ' || coalesce(js.last_run_started_at::text,'-') || ' ' || coalesce(js.last_run_duration::text,'-') || ' ' || coalesce(js.total_runs::text,'0') FROM timescaledb_information.jobs j LEFT JOIN timescaledb_information.job_stats js USING (job_id) WHERE js.total_runs > 0", Connection);
-                await using var jr = await jc.ExecuteReaderAsync();
-                while (await jr.ReadAsync()) { System.IO.File.AppendAllText("C:/runner/labout/timing.txt", "JOB " + jr.GetString(0) + "\n"); }
-            }
-            catch (Exception ex) { System.IO.File.AppendAllText("C:/runner/labout/timing.txt", "JOBERR " + ex.Message + "\n"); }
-            try
-            {
-                await using var ac = new NpgsqlCommand("SELECT relname || ' autoanalyze=' || coalesce(last_autoanalyze::text,'-') || ' analyze=' || coalesce(last_analyze::text,'-') || ' autovac=' || coalesce(last_autovacuum::text,'-') || ' live=' || n_live_tup FROM pg_stat_user_tables WHERE schemaname = 'collect' AND relname IN ('query_store_stats','query_store_interval_wide','query_store_comparison_hourly')", Connection);
-                await using var ar = await ac.ExecuteReaderAsync();
-                while (await ar.ReadAsync()) { System.IO.File.AppendAllText("C:/runner/labout/timing.txt", "STATS " + ar.GetString(0) + "\n"); }
-            }
-            catch (Exception ex) { System.IO.File.AppendAllText("C:/runner/labout/timing.txt", "STATSERR " + ex.Message + "\n"); }
-            System.IO.File.AppendAllText("C:/runner/labout/timing.txt", "DISPOSE\n");
             await Viewer.DisposeAsync();
             await Postgres.DisposeAsync();
             await Connection.DisposeAsync();
@@ -157,31 +150,7 @@ public sealed class QueryStoreComparisonHourlyReadLiveTests
             command.Parameters.Add(parameter);
         }
 
-        var samples = new List<string>();
-        using var stopSampler = new CancellationTokenSource();
-        var sampler = Task.Run(async () =>
-        {
-            try
-            {
-                await using var sc = new NpgsqlConnection(connection.ConnectionString);
-                await sc.OpenAsync();
-                while (!stopSampler.IsCancellationRequested)
-                {
-                    await using var q = new NpgsqlCommand("SELECT pid || ' ' || state || ' ' || coalesce(wait_event_type,'-') || '/' || coalesce(wait_event,'-') || ' blockers=' || coalesce(pg_blocking_pids(pid)::text,'') || ' age=' || coalesce((now()-query_start)::text,'') || ' ' || left(regexp_replace(query, '\\s+', ' ', 'g'), 50) FROM pg_stat_activity WHERE datname = current_database() AND pid <> pg_backend_pid() AND state <> 'idle'", sc);
-                    await using var qr = await q.ExecuteReaderAsync();
-                    while (await qr.ReadAsync()) { samples.Add(DateTime.UtcNow.ToString("HH:mm:ss.fff") + " " + qr.GetString(0)); }
-                    await Task.Delay(300);
-                }
-            }
-            catch (Exception) { /* diagnostic only */ }
-        });
-        var sw = System.Diagnostics.Stopwatch.StartNew();
-        var res = Canonical(await ViewerDataService.ReadComparisonRowsAsync(command, ct));
-        stopSampler.Cancel();
-        await sampler;
-        System.IO.File.AppendAllText("C:/runner/labout/timing.txt", $"READ {sql.Length} {sw.ElapsedMilliseconds}ms\n");
-        if (sw.ElapsedMilliseconds > 2000) { System.IO.File.AppendAllText("C:/runner/labout/plans.txt", $"SLOW {sql.Length} {sw.ElapsedMilliseconds}ms\n" + string.Join("\n", samples) + "\n"); }
-        return res;
+        return Canonical(await ViewerDataService.ReadComparisonRowsAsync(command, ct));
     }
 
     /// <summary>The read maps a NULL database and a NULL hash to the empty string, so a NULL-hash group and an empty-hash group of one database share (Db, Hash), and the statement
