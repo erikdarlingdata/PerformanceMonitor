@@ -27,6 +27,34 @@ public sealed class LiteSpeedBudgetStoreTimingTests
 
     public LiteSpeedBudgetStoreTimingTests(ITestOutputHelper output) => _output = output;
 
+    /// <summary>Every base table of the store with no row in it, so a table the collectors write but the seed missed shows.</summary>
+    private static List<string> EmptyTables(string storePath)
+    {
+        using var duckDb = new PerformanceMonitorLite.Database.DuckDbInitializer(storePath);
+        duckDb.InitializeAsync().GetAwaiter().GetResult();
+        /* Synchronous on purpose: the database lock is thread-affine (#2463). */
+        using var readLock = duckDb.AcquireReadLock();
+        using var connection = duckDb.CreateConnection();
+        connection.Open();
+        var tables = new List<string>();
+        using (var cmd = connection.CreateCommand())
+        {
+            cmd.CommandText = "SELECT table_name FROM information_schema.tables WHERE table_schema = 'main' AND table_type = 'BASE TABLE' ORDER BY 1";
+            using var reader = cmd.ExecuteReader();
+            while (reader.Read()) tables.Add(reader.GetString(0));
+        }
+
+        var empty = new List<string>();
+        foreach (var table in tables)
+        {
+            using var count = connection.CreateCommand();
+            count.CommandText = "SELECT count(*) FROM \"" + table + "\"";
+            if (Convert.ToInt64(count.ExecuteScalar(), CultureInfo.InvariantCulture) == 0) empty.Add(table);
+        }
+
+        return empty;
+    }
+
     [Fact]
     public async Task FullSizeSeedTimesAndSizes()
     {
@@ -46,10 +74,11 @@ public sealed class LiteSpeedBudgetStoreTimingTests
                 $"store size MB {bytes / 1048576.0:F0} (store file MB {new FileInfo(seeded.StorePath).Length / 1048576.0:F0})",
                 $"archive pass seconds {string.Join(" ", seeded.ArchivePassSeconds.Select(x => x.ToString("F1", CultureInfo.InvariantCulture)))}, newest-row build {seeded.NewestRowSeconds:F1}",
                 $"archive files {seeded.ArchiveFileCount} in {seeded.ArchivePasses} passes, stamp days {string.Join(",", seeded.ArchiveStampDays)}",
-                "archive files by table " + string.Join(" ", seeded.ArchiveFilesByTable.OrderBy(p => p.Key).Select(p => $"{p.Key}={p.Value}")),
+                "archive files per table: " + string.Join("; ", seeded.ArchiveFilesByTable.GroupBy(p => p.Value).OrderBy(g => g.Key).Select(g => $"{g.Key} file(s) in {g.Count()} tables" + (g.Key > 1 ? " (" + string.Join(",", g.Select(p => p.Key)) + ")" : ""))),
                 "zero-row tables: " + string.Join(", ", seeded.RowsByTable.Where(p => p.Value == 0).Select(p => p.Key)),
                 $"tables {seeded.RowsByTable.Count} rows {seeded.RowsByTable.Values.Sum()}",
             };
+            lines.Add("empty tables in the store: " + string.Join(", ", EmptyTables(seeded.StorePath)));
             lines.AddRange(seeded.RowsByTable.OrderByDescending(p => p.Value).Select(p => $"  {p.Key} {p.Value}"));
             foreach (var line in lines) _output.WriteLine(line);
             var outFile = Environment.GetEnvironmentVariable("PM_TIMING_OUT");
