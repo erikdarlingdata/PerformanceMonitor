@@ -1,0 +1,261 @@
+// Copyright (c) 2026 Erik Darling, Darling Data LLC
+//
+// This file is part of the SQL Server Performance Monitor.
+//
+// Licensed under the MIT License. See LICENSE file in the project root for full license information.
+
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Globalization;
+using System.IO;
+using System.Linq;
+using System.Threading;
+using System.Threading.Tasks;
+using Microsoft.Extensions.Logging;
+using PerformanceMonitor.Darling.Service;
+using Xunit;
+
+namespace Darling.Tests;
+
+/// <summary>
+/// #11691: crash recovery after an unclean shutdown outlasted <c>pg_ctl start -w -t 60</c>, the start was reported as a
+/// terminal failure, collection never began, and the postmaster that finished recovering minutes later belonged to no
+/// one. The start now waits for a postmaster that is still alive and starting, and owns it. The stand-in program is the
+/// pg_ctl (it fails every command and records the arguments it was given, as the 60 s wait ending without a ready
+/// server) and the live postgres process, and <c>postmaster.pid</c> is written by the test the way PostgreSQL writes it.
+/// </summary>
+public sealed class ManagedStartRecoveryTests
+{
+    // #9686: Exercises the managed PostgreSQL store, which the product runs on Windows only.
+    [Trait("Platform", "Windows")]
+    [Fact]
+    public async Task Start_WhoseWaitEndsWhileThePostmasterIsStillRecovering_WaitsOwnsItAndSucceedsWhenItIsReady()
+    {
+        using var host = new Host();
+        host.StartPostmaster("starting");
+        host.WriteLog("LOG:  database system was interrupted; last known up at 2026-12-10 03:00:00");
+
+        var start = host.StartAsync(CancellationToken.None);
+        await host.WaitForLogAsync("still starting");
+
+        Assert.False(start.IsCompleted, "the start gave up while the postmaster was still recovering");
+        Assert.True(host.Pg.StartedByThisProcess, "the postmaster the start is waiting on is not owned");
+        Assert.Contains(host.Log.Messages(), message => message.Contains("last known up at", StringComparison.Ordinal));
+
+        host.WritePostmasterPid("ready");
+        await start.WaitAsync(TimeSpan.FromSeconds(30));
+
+        Assert.True(host.Pg.StartedByThisProcess);
+        await host.Pg.StopIfStartedByThisProcessAsync();
+        Assert.False(host.Pg.StartedByThisProcess);
+        Assert.Contains(host.PgCtlCalls(), call => call.StartsWith("stop ", StringComparison.Ordinal) && call.Contains("-m fast", StringComparison.Ordinal));
+    }
+
+    // #9686: Exercises the managed PostgreSQL store, which the product runs on Windows only.
+    [Trait("Platform", "Windows")]
+    [Fact]
+    public async Task Start_WhosePostmasterExitsWhileItIsWaited_FailsAsItAlwaysHasAndOwnsNothing()
+    {
+        using var host = new Host();
+        host.StartPostmaster("starting");
+
+        var start = host.StartAsync(CancellationToken.None);
+        await host.WaitForLogAsync("Waiting for it");
+        Assert.True(host.Pg.StartedByThisProcess);
+
+        host.KillPostmaster();
+
+        var failure = await Assert.ThrowsAsync<InvalidOperationException>(() => start.WaitAsync(TimeSpan.FromSeconds(30)));
+        Assert.StartsWith("pg_ctl start failed", failure.Message, StringComparison.Ordinal);
+        Assert.False(host.Pg.StartedByThisProcess);
+
+        await host.Pg.StopIfStartedByThisProcessAsync();
+        Assert.DoesNotContain(host.PgCtlCalls(), call => call.StartsWith("stop ", StringComparison.Ordinal));
+    }
+
+    // #9686: Exercises the managed PostgreSQL store, which the product runs on Windows only.
+    [Trait("Platform", "Windows")]
+    [Fact]
+    public async Task Start_StoppedWhileItWaits_EndsTheWaitAndTheServiceStopStopsThePostmaster()
+    {
+        using var host = new Host();
+        host.StartPostmaster("starting");
+        using var stopping = new CancellationTokenSource();
+
+        var start = host.StartAsync(stopping.Token);
+        await host.WaitForLogAsync("Waiting for it");
+
+        stopping.Cancel();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => start.WaitAsync(TimeSpan.FromSeconds(30)));
+
+        Assert.True(host.Pg.StartedByThisProcess, "the postmaster was disowned, so the service stop would leave it running");
+        await host.Pg.StopIfStartedByThisProcessAsync();
+        Assert.Contains(host.PgCtlCalls(), call => call.StartsWith("stop ", StringComparison.Ordinal) && call.Contains("-m fast", StringComparison.Ordinal));
+    }
+
+    // #9686: Exercises the managed PostgreSQL store, which the product runs on Windows only.
+    [Trait("Platform", "Windows")]
+    [Fact]
+    public async Task Start_ThatFailsWithNoPostmasterAlive_FailsAtOnceAndOwnsNothing()
+    {
+        using var host = new Host();
+
+        var failure = await Assert.ThrowsAsync<InvalidOperationException>(() => host.StartAsync(CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(30)));
+
+        Assert.StartsWith("pg_ctl start failed", failure.Message, StringComparison.Ordinal);
+        Assert.False(host.Pg.StartedByThisProcess);
+    }
+
+    // #9686: Exercises the managed PostgreSQL store, which the product runs on Windows only.
+    [Trait("Platform", "Windows")]
+    [Fact]
+    public async Task Start_WhosePostmasterFinishedRecoveringAfterTheLastPoll_OwnsItAndSucceeds()
+    {
+        /* Recovery ended after pg_ctl's last poll at the wait's end and before the first look at the pid file: the
+           postmaster is ready, and nothing else could have started it. */
+        using var host = new Host();
+        host.StartPostmaster("ready");
+
+        await host.StartAsync(CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(30));
+
+        Assert.True(host.Pg.StartedByThisProcess, "a ready postmaster nobody owns is the stall #11691 reported");
+        await host.Pg.StopIfStartedByThisProcessAsync();
+        Assert.Contains(host.PgCtlCalls(), call => call.StartsWith("stop ", StringComparison.Ordinal) && call.Contains("-m fast", StringComparison.Ordinal));
+    }
+
+    /// <summary>One store folder with a stand-in pg_ctl, an optional live stand-in postmaster, and a log that can be read while it is written.</summary>
+    private sealed class Host : IDisposable
+    {
+        private readonly DirectoryInfo _root = Directory.CreateTempSubdirectory("darling-11691-");
+        private readonly string _binDirectory;
+        private Process? _postmaster;
+
+        public Host()
+        {
+            _binDirectory = Path.Combine(_root.FullName, "pgsql", "bin");
+            StandinProcess.CopyTo(_binDirectory, "pg_ctl.exe");
+            DataDirectory = Path.Combine(_root.FullName, "pg");
+            Directory.CreateDirectory(DataDirectory);
+
+            Pg = new DarlingManagedPostgres(
+                new PostgresConfig { Managed = true, Port = 5996, DataDirectory = DataDirectory }, Log, _root.FullName)
+            {
+                TestOnlyRecoveryPollInterval = TimeSpan.FromMilliseconds(20),
+                TestOnlyRecoveryLogInterval = TimeSpan.FromMilliseconds(50),
+            };
+        }
+
+        public string DataDirectory { get; }
+
+        public DarlingManagedPostgres Pg { get; }
+
+        public RecordingLogger Log { get; } = new();
+
+        public Task StartAsync(CancellationToken cancellationToken)
+            => Task.Run(() => Pg.StartServerAsync(_binDirectory, DarlingManagedPostgres.NetworkPlan.Loopback(), cancellationToken));
+
+        public void StartPostmaster(string status)
+        {
+            var image = StandinProcess.CopyTo(Path.Combine(_root.FullName, "postmaster"), "postgres.exe");
+            _postmaster = Process.Start(new ProcessStartInfo(image, StandinProcess.SleepArguments(120))
+            {
+                UseShellExecute = false,
+                CreateNoWindow = true,
+            }) ?? throw new InvalidOperationException("Could not start " + image);
+            WritePostmasterPid(status);
+        }
+
+        /// <summary>A postmaster.pid in PostgreSQL's layout: PID, data directory, start time, port, socket directory, listen address, shared memory key, status.</summary>
+        public void WritePostmasterPid(string status)
+            => File.WriteAllText(
+                Path.Combine(DataDirectory, "postmaster.pid"),
+                string.Join("\n",
+                    _postmaster!.Id.ToString(CultureInfo.InvariantCulture), DataDirectory, "1758585600", "5996", "", "127.0.0.1", "0", status) + "\n");
+
+        public void KillPostmaster()
+        {
+            _postmaster!.Kill();
+            _postmaster.WaitForExit(10_000);
+
+            /* Released, so the process table no longer lists the exited process under its PID. */
+            _postmaster.Dispose();
+            _postmaster = null;
+        }
+
+        public void WriteLog(string line)
+            => File.WriteAllText(Path.Combine(_root.FullName, DarlingManagedPostgres.ServerLogFileName), line + "\n");
+
+        public IEnumerable<string> PgCtlCalls()
+        {
+            var record = Path.Combine(_binDirectory, "pg_ctl.exe.args");
+            return File.Exists(record) ? File.ReadAllLines(record) : Array.Empty<string>();
+        }
+
+        public async Task WaitForLogAsync(string fragment)
+        {
+            var deadline = DateTime.UtcNow.AddSeconds(30);
+            while (!Log.Messages().Any(message => message.Contains(fragment, StringComparison.Ordinal)))
+            {
+                Assert.True(DateTime.UtcNow < deadline, "the log never said '" + fragment + "'");
+                await Task.Delay(10);
+            }
+        }
+
+        public void Dispose()
+        {
+            try
+            {
+                if (_postmaster is { HasExited: false })
+                {
+                    _postmaster.Kill();
+                    _postmaster.WaitForExit(10_000);
+                }
+
+                _postmaster?.Dispose();
+            }
+            catch (InvalidOperationException)
+            {
+                /* It exited on its own between the check and the kill. */
+            }
+
+            try
+            {
+                _root.Delete(recursive: true);
+            }
+            catch (IOException)
+            {
+                /* The temp folder is left for the machine's own cleanup. */
+            }
+            catch (UnauthorizedAccessException)
+            {
+            }
+        }
+    }
+
+    /// <summary>A logger that can be read while another thread writes to it.</summary>
+    internal sealed class RecordingLogger : ILogger
+    {
+        private readonly List<string> _messages = new();
+
+        public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+
+        public bool IsEnabled(LogLevel logLevel) => true;
+
+        public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter)
+        {
+            lock (_messages)
+            {
+                _messages.Add(formatter(state, exception));
+            }
+        }
+
+        public string[] Messages()
+        {
+            lock (_messages)
+            {
+                return _messages.ToArray();
+            }
+        }
+    }
+}
