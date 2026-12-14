@@ -188,38 +188,23 @@ FROM slots, range(10) b(c) ORDER BY t;
         public long WindowRows { get; set; }
     }
 
-    private static void CollectParquetScans(JsonElement node, string statement, ProfiledRead profiled)
+    private static void CollectParquetScans(JsonElement profile, string statement, ProfiledRead profiled)
     {
-        var scans = profiled.Scans;
-        /* DuckDB 2.0 renamed the profile keys (operator_type -> type, operator_cardinality -> intermediate_rows,
-           operator_rows_scanned -> rows_scanned) and moved the plan under a root "operator" array. Read both shapes. */
-        if ((node.TryGetProperty("operator_type", out var type) || node.TryGetProperty("type", out type))
-            && type.ValueKind == JsonValueKind.String
-            && (type.GetString() ?? "").Contains("WINDOW", StringComparison.OrdinalIgnoreCase)
-            && (node.TryGetProperty("operator_cardinality", out var windowRows) || node.TryGetProperty("intermediate_rows", out windowRows)))
-            profiled.WindowRows += windowRows.GetInt64();
-
-        if (node.TryGetProperty("extra_info", out var extra)
-            && extra.ValueKind == JsonValueKind.Object
-            && extra.TryGetProperty("Function", out var function)
-            && string.Equals(function.GetString(), "READ_PARQUET", StringComparison.OrdinalIgnoreCase))
+        /* #6523: DuckDbProfileJson reads the 1.x and the 2.0 profile shapes. */
+        foreach (var node in DuckDbProfileJson.Operators(profile))
         {
-            var columns = extra.TryGetProperty("Projections", out var projections) && projections.ValueKind == JsonValueKind.Array
-                ? string.Join(",", projections.EnumerateArray().Take(3).Select(p => p.GetString()))
-                : "";
-            scans.Add(new ParquetScan(
-                statement,
-                (node.TryGetProperty("operator_rows_scanned", out var scanned) || node.TryGetProperty("rows_scanned", out scanned)) ? scanned.GetInt64() : 0,
-                (node.TryGetProperty("operator_cardinality", out var rowsOut) || node.TryGetProperty("intermediate_rows", out rowsOut)) ? rowsOut.GetInt64() : 0,
-                columns));
-        }
+            if (DuckDbProfileJson.Type(node).Contains("WINDOW", StringComparison.OrdinalIgnoreCase)
+                && DuckDbProfileJson.RowsOut(node) is { } windowRows)
+                profiled.WindowRows += windowRows;
 
-        if (node.TryGetProperty("children", out var children))
-            foreach (var child in children.EnumerateArray())
-                CollectParquetScans(child, statement, profiled);
-        if (node.TryGetProperty("operator", out var roots) && roots.ValueKind == JsonValueKind.Array)
-            foreach (var root in roots.EnumerateArray())
-                CollectParquetScans(root, statement, profiled);
+            if (DuckDbProfileJson.IsParquetScan(node))
+            {
+                var columns = node.GetProperty("extra_info").TryGetProperty("Projections", out var projections) && projections.ValueKind == JsonValueKind.Array
+                    ? string.Join(",", projections.EnumerateArray().Take(3).Select(p => p.GetString()))
+                    : "";
+                profiled.Scans.Add(new ParquetScan(statement, DuckDbProfileJson.RowsScanned(node) ?? 0, DuckDbProfileJson.RowsOut(node) ?? 0, columns));
+            }
+        }
     }
 
     /// <summary>

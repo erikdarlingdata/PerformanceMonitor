@@ -633,22 +633,8 @@ FROM range(2000) AS r(i)");
         Assert.Equal(mayStraddle, bounds.MayStraddle(new QueryStoreReducedSource.Window(start, end)));
     }
 
-    private static long ParquetRowsRead(System.Text.Json.JsonElement node)
-    {
-        long rows = 0;
-        if (node.TryGetProperty("operator_name", out var name) && name.GetString() == "READ_PARQUET"
-            && node.TryGetProperty("operator_cardinality", out var cardinality))
-        {
-            rows += cardinality.GetInt64();
-        }
-
-        if (node.TryGetProperty("children", out var children))
-        {
-            foreach (var child in children.EnumerateArray()) rows += ParquetRowsRead(child);
-        }
-
-        return rows;
-    }
+    private static long ParquetRowsRead(System.Text.Json.JsonElement profile) =>
+        DuckDbProfileJson.Operators(profile).Where(DuckDbProfileJson.IsParquetScan).Sum(n => DuckDbProfileJson.RowsOut(n) ?? 0);
 
     [Fact]
     public async Task AnIntervalAcrossTheWindowStart_ReadsTheSame()
@@ -901,22 +887,10 @@ FROM range(4000) AS r(i)";
             var profile = Assert.Single(Directory.GetFiles(profiles, "plan-regression-cost-*.json"));
             using var document = System.Text.Json.JsonDocument.Parse(File.ReadAllText(profile), new System.Text.Json.JsonDocumentOptions { MaxDepth = 4096 });
             File.Delete(profile);
-            var scans = new List<(string Name, long Rows)>();
-            void Walk(System.Text.Json.JsonElement node)
-            {
-                var name = node.TryGetProperty("operator_name", out var n) ? n.GetString()?.Trim() ?? "" : "";
-                if ((name is "READ_PARQUET" or "SEQ_SCAN" or "TABLE_SCAN") && node.TryGetProperty("operator_cardinality", out var cardinality))
-                {
-                    scans.Add((name, cardinality.GetInt64()));
-                }
-
-                if (node.TryGetProperty("children", out var children))
-                {
-                    foreach (var child in children.EnumerateArray()) Walk(child);
-                }
-            }
-
-            Walk(document.RootElement);
+            var scans = DuckDbProfileJson.Operators(document.RootElement)
+                .Where(DuckDbProfileJson.IsScan)
+                .Select(n => (Name: DuckDbProfileJson.Label(n), Rows: DuckDbProfileJson.RowsOut(n) ?? 0))
+                .ToList();
             return (read, scans.Sum(s => s.Rows), string.Join(", ", scans.Select(s => $"{s.Name} {s.Rows}")));
         }
 
