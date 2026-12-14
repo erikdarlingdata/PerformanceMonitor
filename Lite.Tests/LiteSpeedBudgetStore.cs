@@ -239,6 +239,27 @@ internal static class LiteSpeedBudgetStore
                                   " AS t FROM (SELECT x AS q FROM range(0, " + QueryPool + ") AS r(x)) AS p) AS texts";
                 rows[LiteTextDimensions.QueryTextDimTable] = dim.ExecuteNonQuery();
             }
+
+            /* The tables Lite writes about the server and its collectors beside the fact rows (#11715): the server's row, the schedule, each
+               collector's state, the usage builder's output and the analysis findings. */
+            var names = DuckDbSchemaGenerator.StoredCollectors.Select(c => c.Name).ToList();
+            var endLiteral = "TIMESTAMP '" + end.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture) + "'";
+            rows["servers"] = Run(connection, "INSERT INTO servers (server_id, server_name, display_name, use_windows_auth, is_enabled) VALUES (" +
+                serverId.ToString(CultureInfo.InvariantCulture) + ", '" + storageName + "', '" + storageName + "', true, true)");
+            rows["collection_schedule"] = Run(connection, "INSERT INTO collection_schedule (schedule_id, collector_name, enabled, frequency_minutes, last_run_time, next_run_time) " +
+                "SELECT row_number() OVER (), n, true, 5, " + endLiteral + ", " + endLiteral + " FROM (VALUES " +
+                string.Join(", ", names.Select(n => "('" + n + "')")) + ") AS t(n)");
+            rows["collector_state"] = Run(connection, "INSERT INTO collector_state (server_id, collector_name, state_key, state_value, updated_at) SELECT " +
+                serverId.ToString(CultureInfo.InvariantCulture) + ", n, 'last_collected', '2026-01-01 00:00:00', " + endLiteral + " FROM (VALUES " +
+                string.Join(", ", names.Select(n => "('" + n + "')")) + ") AS t(n)");
+            rows["object_usage_snapshots"] = Insert(connection, "object_usage_snapshots", "collection_time", null,
+                null, 1440, 30, end, serverId, storageName, plans);
+            rows["object_usage_deltas"] = Insert(connection, "object_usage_deltas", "collection_time", null,
+                null, 1440, 200, end, serverId, storageName, plans);
+            rows["object_usage_runs"] = Insert(connection, "object_usage_runs", "", null,
+                null, 1440, 20, end, serverId, storageName, plans);
+            rows["analysis_findings"] = Insert(connection, "analysis_findings", "analysis_time", "finding_id",
+                null, 360, 2, end, serverId, storageName, plans);
         }
 
         var insertSeconds = (DateTime.UtcNow - insertOpened).TotalSeconds;
@@ -330,6 +351,13 @@ internal static class LiteSpeedBudgetStore
         cmd.CommandText = "SELECT count(*) FROM collection_log WHERE collection_time < TIMESTAMP '" +
                           cutoff.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture) + "'";
         return Convert.ToInt64(cmd.ExecuteScalar(), CultureInfo.InvariantCulture) > 0;
+    }
+
+    private static long Run(DuckDBConnection connection, string sql)
+    {
+        using var cmd = connection.CreateCommand();
+        cmd.CommandText = sql;
+        return cmd.ExecuteNonQuery();
     }
 
     private static int Scaled(int rows, double scale) => (int)Math.Max(1, Math.Round(rows * scale));
