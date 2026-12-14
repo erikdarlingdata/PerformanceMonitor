@@ -242,7 +242,7 @@ LIMIT 1";
         var src = source(start);
         var hashes = BadActorBatchSql.HashList(findings.Select(f => f.Hash));
         var rows = new BadActorBatchRows();
-        await ReadFoldAsync(c, BadActorBatchSql.DetailWithHandles(hashes).Replace(BadActorBatchSql.TableView, src, StringComparison.Ordinal), start, rows);
+        await ReadFoldAsync(c, BadActorTwoPassTests.ReferenceStatement(hashes).Replace(BadActorBatchSql.TableView, src, StringComparison.Ordinal), start, rows);
         await MissingHandlesAsync(c, src, findings, rows, start);
         return Answers(findings, rows);
     };

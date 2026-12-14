@@ -111,7 +111,7 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, 4, 10, $12, 1000000, 1000,
     };
 
     /// <summary>The statement the batched read was before #11246, as it stood: one scan of every column, the detail and each pair's newest handle row. The reference.</summary>
-    private static string ReferenceStatement(string hashList)
+    internal static string ReferenceStatement(string hashList)
     {
         const string handleOk = "plan_handle IS NOT NULL AND plan_handle != ''";
         const string handleOrder = "collection_time DESC, plan_handle, statement_start_offset NULLS LAST";

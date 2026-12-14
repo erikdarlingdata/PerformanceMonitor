@@ -210,7 +210,7 @@ internal sealed class BadActorBatchRows
         return best;
     }
 
-    /// <summary>The 14 detail columns of a row of <see cref="BadActorBatchSql.DetailWithHandles"/> or <see cref="BadActorBatchSql.Detail"/>, as the reader gave them.</summary>
+    /// <summary>The 14 detail columns of a row of <see cref="BadActorBatchSql.Detail"/>, as the reader gave them.</summary>
     internal static object?[] DetailColumns(System.Data.Common.DbDataReader reader)
     {
         var row = new object?[14];
