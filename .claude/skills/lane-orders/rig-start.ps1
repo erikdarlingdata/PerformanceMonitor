@@ -60,7 +60,7 @@ try {
         "max_worker_processes = 85",
         "fsync = off",
         "full_page_writes = off",
-        "log_line_prefix = '%m [%p] %c '",
+        "log_line_prefix = '%m [%p] %c %d '",
         "timezone = 'UTC'",
         "log_timezone = 'UTC'"
     )
