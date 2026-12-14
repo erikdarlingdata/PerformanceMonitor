@@ -198,7 +198,8 @@ public sealed class QueryStoreClockAheadTests : IDisposable
         using (var connection = _duckDb.CreateConnection())
         {
             await connection.OpenAsync(TestContext.Current.CancellationToken);
-            var parquetPath = Path.Combine(_duckDb.ArchivePath, "20260101_0000_query_store_stats.parquet").Replace("\\", "/");
+            /* The file is named for the day of its newest row, as the archive writer names it: a read over the archive files keeps a file by that day (#11695). */
+            var parquetPath = Path.Combine(_duckDb.ArchivePath, string.Create(System.Globalization.CultureInfo.InvariantCulture, $"{_now.AddHours(-3):yyyyMMdd}_0000_query_store_stats.parquet")).Replace("\\", "/");
             foreach (var sql in new[] { $"COPY query_store_stats TO '{parquetPath}' (FORMAT PARQUET)", "DELETE FROM query_store_stats" })
             {
                 using var command = connection.CreateCommand();

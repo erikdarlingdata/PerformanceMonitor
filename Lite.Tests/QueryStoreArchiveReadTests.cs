@@ -303,28 +303,18 @@ VALUES
         using var profile = JsonDocument.Parse(File.ReadAllText(profilePath));
         long rows = 0;
         var scans = 0;
-        Walk(profile.RootElement);
-        Assert.True(scans > 0, "the statement must scan the archive");
-        return rows;
-
-        void Walk(JsonElement node)
+        /* #6523: DuckDbProfileJson reads the 1.x and the 2.0 profile shapes. */
+        foreach (var node in DuckDbProfileJson.Operators(profile.RootElement))
         {
-            if (node.TryGetProperty("extra_info", out var info) && info.ValueKind == JsonValueKind.Object
-                && info.TryGetProperty("Function", out var function) && function.ToString() == "READ_PARQUET"
-                && node.TryGetProperty("operator_cardinality", out var cardinality))
+            if (DuckDbProfileJson.IsParquetScan(node) && DuckDbProfileJson.RowsOut(node) is { } scanned)
             {
                 scans++;
-                rows += cardinality.GetInt64();
-            }
-
-            if (node.TryGetProperty("children", out var children))
-            {
-                foreach (var child in children.EnumerateArray())
-                {
-                    Walk(child);
-                }
+                rows += scanned;
             }
         }
+
+        Assert.True(scans > 0, "the statement must scan the archive");
+        return rows;
     }
 
     private static async Task ExecuteAsync(LockedConnection connection, string sql)

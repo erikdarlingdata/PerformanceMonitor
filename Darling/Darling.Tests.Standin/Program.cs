@@ -1,5 +1,6 @@
 using System;
 using System.Globalization;
+using System.IO;
 using System.Threading;
 
 namespace Darling.Tests.Standin;
@@ -19,6 +20,23 @@ internal static class Program
         {
             Thread.Sleep(TimeSpan.FromSeconds(seconds));
             return 0;
+        }
+
+        /* #11691: the arguments of every command it fails are appended to "<this file>.args", one line per call, so a
+           test can say which pg_ctl commands were run. Best effort: a failure to write never changes the exit code. */
+        try
+        {
+            var path = Environment.ProcessPath;
+            if (path is not null)
+            {
+                File.AppendAllText(path + ".args", string.Join(' ', args) + Environment.NewLine);
+            }
+        }
+        catch (IOException)
+        {
+        }
+        catch (UnauthorizedAccessException)
+        {
         }
 
         Console.Error.WriteLine("Darling.Tests.Standin: only 'sleep <seconds>' is understood.");

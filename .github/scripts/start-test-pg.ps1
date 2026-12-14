@@ -228,8 +228,8 @@ Add-Content -Path "$dataDir\postgresql.conf" -Value "max_worker_processes = 85"
 Add-Content -Path "$dataDir\postgresql.conf" -Value "fsync = off"
 # synchronous_commit stays on (#7012): a commit that returns before its WAL is flushed leaves the committed hint bits unset, so VACUUM cannot mark pages all-visible and an index scan cannot mark dead entries. With fsync off the flush never waits on disk.
 Add-Content -Path "$dataDir\postgresql.conf" -Value "full_page_writes = off"
-# #5549: the session id (%c) on every line, so a pooled connection reused by the next test can be told from two sessions.
-Add-Content -Path "$dataDir\postgresql.conf" -Value "log_line_prefix = '%m [%p] %c '"
+# #5549: the session id (%c) on every line, so a pooled connection reused by the next test can be told from two sessions. The database (%d) too (#11697): PgOwnErrorsNotInTargetLogLiveTests keeps only the ERROR lines of its own scratch database in this shared log.
+Add-Content -Path "$dataDir\postgresql.conf" -Value "log_line_prefix = '%m [%p] %c %d '"
 & "$bin\pg_ctl.exe" -D $dataDir -l $logFile -w start
 if ($LASTEXITCODE -ne 0) { if (Test-Path $logFile) { Get-Content $logFile -Tail 50 }; throw "pg_ctl start failed ($LASTEXITCODE)" }
 & "$PSScriptRoot\wait-pg-ready.ps1" -Bin $bin -Port $storePort -LogFile $logFile

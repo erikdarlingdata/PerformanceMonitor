@@ -51,7 +51,7 @@ public sealed class PgOwnErrorsNotInTargetLogLiveTests
         {
             await ResetAsync(admin.ConnectionString, ct);
             await ExecAsync(admin.ConnectionString, $"CREATE DATABASE {Database}", ct);
-            var log = await ServerLog.OpenAsync(admin.ConnectionString, ct);
+            var log = await ServerLog.OpenAsync(admin.ConnectionString, Database, ct);
 
             await using var connection = new NpgsqlConnection(target.ConnectionString);
             await connection.OpenAsync(ct);
@@ -77,7 +77,10 @@ public sealed class PgOwnErrorsNotInTargetLogLiveTests
             var (status, explanation) = DarlingWorker.PostgresFaultOutcome(fault, PgPredicateStatsCollector.Instance.Name, Database);
             Assert.Equal(CollectorRuntimePrecondition.ExtensionMissingStatus, status);
             Assert.Contains("the pg_qualstats extension this collector reads is not installed on this target", explanation, StringComparison.Ordinal);
-            Assert.Contains($"CREATE EXTENSION pg_qualstats in database '{Database}'", explanation, StringComparison.Ordinal);
+            /* The advice names the statement and the database the fault came from. How it words the scope depends on whether the
+               collector runs per database (#8913), so the statement and the database are checked apart. */
+            Assert.Contains("CREATE EXTENSION pg_qualstats", explanation, StringComparison.Ordinal);
+            Assert.Contains($"'{Database}'", explanation, StringComparison.Ordinal);
             Assert.Contains("shared_preload_libraries", explanation, StringComparison.Ordinal);
 
             /* pg_buffercache: a CREATE EXTENSION-only dependency, a different advice. */
@@ -85,7 +88,8 @@ public sealed class PgOwnErrorsNotInTargetLogLiveTests
                 await DarlingCollectorRunner.ResolvePgExtensionSchemasAsync(context, PgBufferUsageCollector.Instance, connection, null, ct));
             var (bufferStatus, bufferExplanation) = DarlingWorker.PostgresFaultOutcome(buffers, PgBufferUsageCollector.Instance.Name, Database);
             Assert.Equal(CollectorRuntimePrecondition.ExtensionMissingStatus, bufferStatus);
-            Assert.Contains($"CREATE EXTENSION pg_buffercache in database '{Database}'", bufferExplanation, StringComparison.Ordinal);
+            Assert.Contains("CREATE EXTENSION pg_buffercache", bufferExplanation, StringComparison.Ordinal);
+            Assert.Contains($"'{Database}'", bufferExplanation, StringComparison.Ordinal);
             Assert.DoesNotContain("shared_preload_libraries", bufferExplanation, StringComparison.Ordinal);
             Assert.Empty(log.ErrorLinesSince(mark, "pg_buffercache"));
 
@@ -112,7 +116,7 @@ public sealed class PgOwnErrorsNotInTargetLogLiveTests
         {
             await ResetAsync(admin.ConnectionString, ct);
             await ExecAsync(admin.ConnectionString, $"CREATE DATABASE {Database}", ct);
-            var log = await ServerLog.OpenAsync(admin.ConnectionString, ct);
+            var log = await ServerLog.OpenAsync(admin.ConnectionString, Database, ct);
 
             await using var connection = new NpgsqlConnection(target.ConnectionString);
             await connection.OpenAsync(ct);
@@ -180,7 +184,7 @@ public sealed class PgOwnErrorsNotInTargetLogLiveTests
             await ResetAsync(admin.ConnectionString, ct);
             await ExecAsync(admin.ConnectionString, $"CREATE ROLE {Monitor} LOGIN PASSWORD '{RolePassword}'; GRANT pg_monitor TO {Monitor}", ct);
             await ExecAsync(admin.ConnectionString, $"CREATE DATABASE {Database}", ct);
-            var log = await ServerLog.OpenAsync(admin.ConnectionString, ct);
+            var log = await ServerLog.OpenAsync(admin.ConnectionString, Database, ct);
 
             /* A monitoring login that owns nothing and is no superuser, as the service signs in. */
             await using var connection = new NpgsqlConnection(monitor.ConnectionString);
@@ -236,7 +240,7 @@ public sealed class PgOwnErrorsNotInTargetLogLiveTests
             await ResetAsync(admin.ConnectionString, ct);
             await ExecAsync(admin.ConnectionString, $"CREATE ROLE {Monitor} LOGIN PASSWORD '{RolePassword}'; GRANT pg_monitor TO {Monitor}", ct);
             await ExecAsync(admin.ConnectionString, $"CREATE DATABASE {Database}", ct);
-            var log = await ServerLog.OpenAsync(admin.ConnectionString, ct);
+            var log = await ServerLog.OpenAsync(admin.ConnectionString, Database, ct);
 
             /* A hardened or managed server that revokes the function. The grant lives in the target database's own catalog,
                which the database drop takes away. */
@@ -326,35 +330,51 @@ public sealed class PgOwnErrorsNotInTargetLogLiveTests
         await command.ExecuteNonQueryAsync(ct);
     }
 
-    /// <summary>The throwaway cluster's stderr log: <c>pg.log</c> beside the data directory. Skips the test when it is not there.</summary>
+    /// <summary>
+    /// The throwaway cluster's stderr log: <c>pg.log</c> (a lane's own cluster) or <c>darling-pg.log</c> (CI's store
+    /// cluster) beside the data directory. Skips the test when neither is there, or when the cluster's
+    /// <c>log_line_prefix</c> has no <c>%d</c>. CI's log is shared by every class in the shard, so a line counts only when
+    /// the prefix names this test's own scratch database (#11697: the class used to skip in CI for want of <c>pg.log</c>).
+    /// </summary>
     internal sealed class ServerLog
     {
         private readonly string _path;
+        private readonly string _database;
 
-        private ServerLog(string path) => _path = path;
+        private ServerLog(string path, string database)
+        {
+            _path = path;
+            _database = database;
+        }
 
-        public static async Task<ServerLog> OpenAsync(string adminConnectionString, CancellationToken ct)
+        public static async Task<ServerLog> OpenAsync(string adminConnectionString, string database, CancellationToken ct)
         {
             await using var connection = new NpgsqlConnection(adminConnectionString);
             await connection.OpenAsync(ct);
-            await using var command = new NpgsqlCommand("SELECT pg_catalog.current_setting('data_directory')", connection);
-            var dataDirectory = (string)(await command.ExecuteScalarAsync(ct))!;
-            var path = Path.Combine(Path.GetDirectoryName(dataDirectory.TrimEnd('/', '\\')) ?? string.Empty, "pg.log");
-            Assert.SkipUnless(File.Exists(path), $"No server log at {path}.");
-            return new ServerLog(path);
+            await using var command = new NpgsqlCommand("SELECT pg_catalog.current_setting('data_directory'), pg_catalog.current_setting('log_line_prefix')", connection);
+            await using var reader = await command.ExecuteReaderAsync(ct);
+            await reader.ReadAsync(ct);
+            var dataDirectory = reader.GetString(0);
+            var prefix = reader.GetString(1);
+            var folder = Path.GetDirectoryName(dataDirectory.TrimEnd('/', '\\')) ?? string.Empty;
+            var path = new[] { "pg.log", "darling-pg.log" }.Select(name => Path.Combine(folder, name)).FirstOrDefault(File.Exists);
+            Assert.SkipUnless(path is not null, $"No server log (pg.log or darling-pg.log) in {folder}.");
+            Assert.SkipUnless(prefix.Contains("%d", StringComparison.Ordinal), $"log_line_prefix '{prefix}' has no %d, so a line cannot be tied to this test's database.");
+            return new ServerLog(path!, database);
         }
 
         public long Mark() => new FileInfo(_path).Length;
 
-        /// <summary>ERROR lines written after <paramref name="mark"/>, optionally only those that mention <paramref name="containing"/>.</summary>
+        /// <summary>ERROR lines from this test's database written after <paramref name="mark"/>, optionally only those that mention <paramref name="containing"/>.</summary>
         public IReadOnlyList<string> ErrorLinesSince(long mark, string? containing = null)
         {
             using var stream = new FileStream(_path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
             stream.Seek(mark, SeekOrigin.Begin);
             using var reader = new StreamReader(stream);
+            var own = $" {_database} ERROR:  ";
             return reader.ReadToEnd()
                 .Split('\n')
-                .Where(line => line.Contains(" ERROR:  ", StringComparison.Ordinal)
+                .Where(line => line.Contains(own, StringComparison.Ordinal)
                     && (containing is null || line.Contains(containing, StringComparison.Ordinal)))
                 .ToList();
         }

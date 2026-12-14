@@ -186,13 +186,17 @@ public partial class ServerTab : UserControl
     private string _queryStoreSlicerMetric = "TotalCpu";
     private List<TimeSliceBucket>? _queryStoreSlicerData;
 
+    /// <summary>#11695: the one Query Store by Duration read in flight on this tab. The grid read of a refresh pass, the strip read
+    /// (loaded without waiting for it) and the grid read of a slicer range pick each go through it, so a second read starts only when the first ends.</summary>
+    internal QueryStoreReadGate QueryStoreReads { get; } = new();
+
     private async System.Threading.Tasks.Task LoadQueryStoreSlicerAsync()
     {
         try
         {
             var (hoursBack, fromDate, toDate) = GetCurrentWindowUtc();
 
-            var data = await Task.Run(() => _dataService.GetQueryStoreSlicerDataAsync(_serverId, hoursBack, fromDate, toDate, SelectedDatabaseFilter));
+            var data = await Task.Run(() => QueryStoreReads.RunAsync(() => _dataService.GetQueryStoreSlicerDataAsync(_serverId, hoursBack, fromDate, toDate, SelectedDatabaseFilter)));
             _queryStoreSlicerData = data;
             _queryStoreSlicerMetric = "TotalCpu";
             var (slicerStart, slicerEnd) = PerformanceMonitor.Ui.TimeWindows.ChartAxis(hoursBack, fromDate, toDate, DateTime.UtcNow);
@@ -278,7 +282,7 @@ public partial class ServerTab : UserControl
     {
         try
         {
-            var qsData = await Task.Run(() => QueryTagGrid.ReadAsync(_dataService, _serverId, _queryTagChoice, tags => _dataService.GetQueryStoreTopQueriesAsync(_serverId, 0, 50, e.StartUtc, e.EndUtc, SelectedDatabaseFilter, tags: tags)));
+            var qsData = await Task.Run(() => QueryStoreReads.RunAsync(() => QueryTagGrid.ReadAsync(_dataService, _serverId, _queryTagChoice, tags => _dataService.GetQueryStoreTopQueriesAsync(_serverId, 0, 50, e.StartUtc, e.EndUtc, SelectedDatabaseFilter, tags: tags))));
             _queryStoreFilterMgr!.UpdateData(qsData);
             /* #4284: UTC comparison and banner bounds -- see the twin comment in OnQueryStatsSlicerChanged above. */
             await RefreshQueryStoreComparisonAsync(e.StartUtc, e.EndUtc);

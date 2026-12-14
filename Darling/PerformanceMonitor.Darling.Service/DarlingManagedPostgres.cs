@@ -792,6 +792,13 @@ public sealed class DarlingManagedPostgres
 
     private bool _startedByThisProcess;
 
+    /// <summary>Test-only seam (#11691): how often a start that outlasted pg_ctl's wait looks at the postmaster it left
+    /// running. Two seconds in production.</summary>
+    internal TimeSpan TestOnlyRecoveryPollInterval { get; set; } = TimeSpan.FromSeconds(2);
+
+    /// <summary>Test-only seam (#11691): how often that wait logs its progress. One minute in production.</summary>
+    internal TimeSpan TestOnlyRecoveryLogInterval { get; set; } = TimeSpan.FromMinutes(1);
+
     /// <summary>What the runtime probe did with the shipped zip this start (#1706) — non-null only when a
     /// newer runtime was extracted, and its PreviousBinDirectory is pg_upgrade's --old-bindir.</summary>
     private DarlingStoreUpgrade.RuntimeAdvance? _runtimeAdvance;
@@ -5476,7 +5483,8 @@ FROM (
     /// new postmaster validates and replaces it); when start still fails, the server log tail is surfaced
     /// in the error because that is where Postgres explains itself.
     /// </summary>
-    private async Task StartServerAsync(string binDirectory, NetworkPlan networkPlan, CancellationToken cancellationToken)
+    [SupportedOSPlatform("windows")]
+    internal async Task StartServerAsync(string binDirectory, NetworkPlan networkPlan, CancellationToken cancellationToken)
     {
         var exposed = networkPlan.Mode == NetworkMode.Exposed;
         var runtimeOptions = BuildServerRuntimeOptions(
@@ -5506,6 +5514,19 @@ FROM (
 
         if (exitCode != 0)
         {
+            /* #11691: pg_ctl's -w wait ending is not the postmaster ending. After an unclean shutdown the store's crash
+               recovery (a data-directory fsync, then redo) can outlast the 60 s wait by half an hour, and the postmaster
+               pg_ctl left behind is still working toward ready. Giving up here stopped collection for good and left that
+               postmaster running with nothing to stop it. While the postmaster named by postmaster.pid is alive and
+               still starting, this process owns it and waits for it. No live starting postmaster: the failure below, as before. */
+            if (await WaitForRecoveringPostmasterAsync(
+                    _dataDirectory, _serverLogPath, _logger, PgCtlWaitSeconds, TestOnlyRecoveryPollInterval, TestOnlyRecoveryLogInterval,
+                    owned => _startedByThisProcess = owned, cancellationToken))
+            {
+                _logger.LogInformation("Managed Postgres started");
+                return;
+            }
+
             var message = BuildStartFailureMessage(exitCode, pgCtl, _dataDirectory, ReadServerLogTail());
             var interrupted = InterruptedRuntimeUpdateHint(_runtimeRoot);
             if (interrupted is not null)
@@ -5518,6 +5539,156 @@ FROM (
         }
 
         _logger.LogInformation("Managed Postgres started");
+    }
+
+    /// <summary>What <c>postmaster.pid</c> says about the server on a data directory (#11691).</summary>
+    internal enum PostmasterState
+    {
+        /// <summary>No live postgres process on the pid file, or it says the server is stopping.</summary>
+        Gone,
+
+        /// <summary>A live postmaster that is not accepting connections yet: starting, or in crash recovery.</summary>
+        Starting,
+
+        /// <summary>A live postmaster that accepts connections.</summary>
+        Ready,
+    }
+
+    /// <summary>
+    /// The state of the postmaster on <paramref name="dataDirectory"/> (#11691). Liveness is
+    /// <see cref="DarlingStoreUpgrade.FindLivePostmaster"/>, the check the store upgrade already uses to refuse work
+    /// under a running server: the pid file's process must be alive and a <c>postgres</c> process. The status is the pid
+    /// file's eighth line, which PostgreSQL writes as <c>starting</c>, then <c>ready</c> once it accepts connections
+    /// (<c>stopping</c> on the way down). A pid file with no status line yet is a postmaster that has only just begun.
+    /// </summary>
+    [SupportedOSPlatform("windows")]
+    internal static PostmasterState ReadPostmasterState(string dataDirectory)
+    {
+        if (DarlingStoreUpgrade.FindLivePostmaster(dataDirectory) is null)
+        {
+            return PostmasterState.Gone;
+        }
+
+        string[] lines;
+        try
+        {
+            using var stream = new FileStream(
+                Path.Combine(dataDirectory, "postmaster.pid"), FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            using var reader = new StreamReader(stream);
+            lines = reader.ReadToEnd().Split('\n');
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            /* Deleted between the liveness check and this read: the postmaster is going away. */
+            return PostmasterState.Gone;
+        }
+
+        var status = lines.Length > 7 ? lines[7].Trim() : string.Empty;
+        return status switch
+        {
+            "ready" or "standby" => PostmasterState.Ready,
+            "stopping" => PostmasterState.Gone,
+            _ => PostmasterState.Starting,
+        };
+    }
+
+    /// <summary>
+    /// #11691: called when <c>pg_ctl start -w</c> ended without a ready server, by this class's start and by the store
+    /// upgrade's quiesced start. When the postmaster on <paramref name="dataDirectory"/> is still alive and starting
+    /// (crash recovery after an unclean shutdown outlasts the pg_ctl wait), the caller takes ownership of it
+    /// (<paramref name="setOwned"/>(true), before the first wait, so a cancelled wait keeps it) and this waits with no
+    /// fixed cap for as long as it lives, logging the elapsed time and the newest server log line every
+    /// <paramref name="logInterval"/>. A postmaster that is already ready at the first look finished recovering after
+    /// pg_ctl's last poll and before this one: the callers reach here only when nothing was running before pg_ctl started,
+    /// so it is the one pg_ctl just started, and it is taken, not failed. True when it is ready. False when there was no
+    /// live postmaster to wait for, or it exited while waited on (<paramref name="setOwned"/>(false) then): the caller
+    /// reports the start failure as it always has. A cancelled wait (the service stopping) throws, ownership kept, and
+    /// the caller's stop path stops the postmaster.
+    /// </summary>
+    [SupportedOSPlatform("windows")]
+    internal static async Task<bool> WaitForRecoveringPostmasterAsync(
+        string dataDirectory,
+        string serverLogPath,
+        ILogger logger,
+        int pgCtlWaitSeconds,
+        TimeSpan pollInterval,
+        TimeSpan logInterval,
+        Action<bool>? setOwned,
+        CancellationToken cancellationToken)
+    {
+        var first = ReadPostmasterState(dataDirectory);
+        if (first == PostmasterState.Gone)
+        {
+            return false;
+        }
+
+        setOwned?.Invoke(true);
+        if (first == PostmasterState.Ready)
+        {
+            logger.LogWarning(
+                "pg_ctl start gave up after {Seconds} s, but its postmaster finished starting before it was looked at again. Taking it.",
+                pgCtlWaitSeconds);
+            return true;
+        }
+
+        logger.LogWarning(
+            "pg_ctl start gave up after {Seconds} s, but its postmaster is still running and has not finished starting (crash recovery after an unclean shutdown can take a long while). Waiting for it, with no fixed limit, for as long as it lives. Newest server log line: {LogLine}",
+            pgCtlWaitSeconds, ReadNewestServerLogLine(serverLogPath, dataDirectory));
+
+        var elapsed = Stopwatch.StartNew();
+        var lastLogged = TimeSpan.Zero;
+        while (true)
+        {
+            await Task.Delay(pollInterval, cancellationToken);
+
+            switch (ReadPostmasterState(dataDirectory))
+            {
+                case PostmasterState.Ready:
+                    logger.LogInformation(
+                        "The managed Postgres that was still starting is ready after {Elapsed:hh\\:mm\\:ss}",
+                        elapsed.Elapsed);
+                    return true;
+
+                case PostmasterState.Gone:
+                    setOwned?.Invoke(false);
+                    logger.LogError(
+                        "The managed Postgres that was still starting exited after {Elapsed:hh\\:mm\\:ss}; the start failed.",
+                        elapsed.Elapsed);
+                    return false;
+            }
+
+            if (elapsed.Elapsed - lastLogged >= logInterval)
+            {
+                lastLogged = elapsed.Elapsed;
+                logger.LogInformation(
+                    "Managed Postgres is still starting, {Elapsed:hh\\:mm\\:ss} so far. Newest server log line: {LogLine}",
+                    elapsed.Elapsed, ReadNewestServerLogLine(serverLogPath, dataDirectory));
+            }
+        }
+    }
+
+    /// <summary>The last non-empty line of the newest server log (#11691), where PostgreSQL reports fsync and redo
+    /// progress. Reads only the end of the file, which the server still has open.</summary>
+    private static string ReadNewestServerLogLine(string serverLogPath, string dataDirectory)
+    {
+        var newest = PickNewestServerLog(serverLogPath, dataDirectory);
+        if (newest is null)
+        {
+            return "(no server log written)";
+        }
+
+        try
+        {
+            using var stream = new FileStream(newest, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            stream.Seek(Math.Max(0, stream.Length - 8192), SeekOrigin.Begin);
+            using var reader = new StreamReader(stream);
+            var last = reader.ReadToEnd().Split('\n').LastOrDefault(line => line.Trim().Length > 0);
+            return last?.TrimEnd() ?? "(the server log is empty)";
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return $"(could not read server log {newest}: {ex.Message})";
+        }
     }
 
     /// <summary>
@@ -6479,7 +6650,7 @@ FROM (
     /* ================= Opt-in network exposure (darling-network-endpoints) ================= */
 
     /// <summary>The store's effective bind: loopback-only (the default / a fail-closed degrade) or network-exposed.</summary>
-    private enum NetworkMode
+    internal enum NetworkMode
     {
         Loopback,
         Exposed,
@@ -6492,7 +6663,7 @@ FROM (
     /// when the store is simply loopback-by-default). Resolved before start so listen/ssl ride the -o
     /// override and the reconcile can run the disable path for a degrade.
     /// </summary>
-    private sealed record NetworkPlan(
+    internal sealed record NetworkPlan(
         NetworkMode Mode,
         string? ListenIp,
         string? Cidr,
