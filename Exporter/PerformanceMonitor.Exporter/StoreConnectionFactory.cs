@@ -167,7 +167,11 @@ public static class StoreConnectionFactory
     /// answers with "SSL connection requested. No SSL enabled connection ..." in place of the real error (wrong
     /// password, unknown database, no pg_hba line). When the open throws an NpgsqlException that is not a
     /// PostgresException or a connect timeout, the open is repeated once with SslMode.Disable: it succeeds, or it
-    /// throws the server's real error.
+    /// throws the server's real error. A refused TCP connect also gets that one Disable retry; it fails the same
+    /// way (a few ms, same error). When the Disable open throws a PostgresException with SQLSTATE 28000, the
+    /// first exception is rethrown (stack preserved) instead: the server only accepts this host over TLS (a
+    /// hostssl-only pg_hba line), so the failed TLS handshake is the real error and 28000 is just the plain
+    /// attempt being refused.
     /// </summary>
     internal static async Task<NpgsqlConnection> OpenWithConnectRetryAsync(
         NpgsqlConnectionStringBuilder builder,
@@ -194,6 +198,12 @@ public static class StoreConnectionFactory
             {
                 await open(plainConnection, ct).ConfigureAwait(false);
                 return plainConnection;
+            }
+            catch (PostgresException pg) when (pg.SqlState == PostgresErrorCodes.InvalidAuthorizationSpecification)
+            {
+                await plainConnection.DisposeAsync().ConfigureAwait(false);
+                System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(ex).Throw();
+                throw;
             }
             catch
             {

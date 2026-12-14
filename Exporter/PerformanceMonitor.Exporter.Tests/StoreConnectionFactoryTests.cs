@@ -220,6 +220,54 @@ public class StoreConnectionFactoryTests
     }
 
     [Fact]
+    public async Task OpenWithConnectRetry_Allow_failure_then_Disable_28000_rethrows_the_first_error()
+    {
+        var modes = new List<SslMode>();
+        var first = new NpgsqlException("Exception while performing SSL handshake");
+        var refused = new PostgresException("no pg_hba.conf entry", "FATAL", "FATAL", "28000");
+        var thrown = await Assert.ThrowsAsync<NpgsqlException>(() => StoreConnectionFactory.OpenWithConnectRetryAsync(
+            AllowBuilder(SslMode.Allow), (c, t) =>
+            {
+                modes.Add(ModeOf(c));
+                return Task.FromException(modes.Count == 1 ? first : refused);
+            }, CancellationToken.None));
+
+        Assert.Same(first, thrown);
+        Assert.Equal(new[] { SslMode.Allow, SslMode.Disable }, modes);
+    }
+
+    [Fact]
+    public async Task OpenWithConnectRetry_Allow_connect_timeout_retries_with_Allow_not_Disable()
+    {
+        var modes = new List<SslMode>();
+        var connection = await StoreConnectionFactory.OpenWithConnectRetryAsync(
+            AllowBuilder(SslMode.Allow), (c, t) =>
+            {
+                modes.Add(ModeOf(c));
+                return modes.Count == 1 ? Task.FromException(ConnectTimeout()) : Task.CompletedTask;
+            }, CancellationToken.None);
+
+        Assert.Equal(new[] { SslMode.Allow, SslMode.Allow }, modes);
+        await connection.DisposeAsync();
+    }
+
+    [Fact]
+    public async Task OpenWithConnectRetry_Allow_cancelled_gets_no_Disable_retry()
+    {
+        var calls = 0;
+        using var cts = new CancellationTokenSource();
+        cts.Cancel();
+        await Assert.ThrowsAsync<NpgsqlException>(() => StoreConnectionFactory.OpenWithConnectRetryAsync(
+            AllowBuilder(SslMode.Allow), (c, t) =>
+            {
+                calls++;
+                return Task.FromException(NotPostgres());
+            }, cts.Token));
+
+        Assert.Equal(1, calls);
+    }
+
+    [Fact]
     public async Task OpenWithConnectRetry_Prefer_failure_gets_no_Disable_retry()
     {
         var calls = 0;
