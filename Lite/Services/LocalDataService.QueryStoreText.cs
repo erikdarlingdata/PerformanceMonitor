@@ -278,6 +278,62 @@ LIMIT 1", "query_store_stats", relation);
     }
 
     /// <summary>
+    /// <see cref="ReadQueryStoreWindowTextAsync"/> for many keys in one statement per <see cref="QueryStoreLatestRowKeyChunk"/> keys (#11659):
+    /// the regressions read used to call the single-key form once per row whose latest row carried no text. The pick is the same:
+    /// inside (<paramref name="windowStart"/>, <paramref name="windowEnd"/>] only rows with a text count, the newest UTC day that has one
+    /// wins, and the greatest text of that day is the answer (an empty text is a text). A day is the date of collection_time, which is
+    /// what the single-key form's day ranges cut the window into. A key with no text in the window is absent. Keys travel as parameters.
+    /// </summary>
+    internal static async Task<Dictionary<(string DatabaseName, long QueryId), string>> ReadQueryStoreWindowTextsAsync(
+        LockedConnection connection, int serverId, IEnumerable<(string DatabaseName, long QueryId)> keys, DateTime windowStart, DateTime windowEnd)
+    {
+        var result = new Dictionary<(string, long), string>();
+        var distinct = keys.Distinct().ToList();
+        for (var i = 0; i < distinct.Count; i += QueryStoreLatestRowKeyChunk)
+        {
+            var slice = distinct.Skip(i).Take(QueryStoreLatestRowKeyChunk).ToList();
+            using var command = connection.CreateCommand();
+            /* $1 server, $2 and $3 the window; key n is ($4 + 2n, $5 + 2n). */
+            command.CommandText = @"
+SELECT x.database_name, x.query_id, x.query_text
+FROM
+(
+    SELECT
+        v.database_name,
+        v.query_id,
+        CAST(v.collection_time AS DATE) AS day,
+        MAX(v.query_text) AS query_text
+    FROM v_query_store_stats v
+    INNER JOIN (VALUES " + string.Join(", ", slice.Select((_, n) => $"(CAST(${4 + 2 * n} AS VARCHAR), CAST(${5 + 2 * n} AS BIGINT))")) + @") k(database_name, query_id)
+      ON  k.database_name = v.database_name
+      AND k.query_id = v.query_id
+    WHERE v.server_id = $1
+    AND   v.collection_time > $2
+    AND   v.collection_time <= $3
+    AND   v.query_text IS NOT NULL
+    GROUP BY v.database_name, v.query_id, CAST(v.collection_time AS DATE)
+) x
+QUALIFY ROW_NUMBER() OVER (PARTITION BY x.database_name, x.query_id ORDER BY x.day DESC) = 1";
+            command.Parameters.Add(new DuckDBParameter { Value = serverId });
+            command.Parameters.Add(new DuckDBParameter { Value = windowStart });
+            command.Parameters.Add(new DuckDBParameter { Value = windowEnd });
+            foreach (var (databaseName, queryId) in slice)
+            {
+                command.Parameters.Add(new DuckDBParameter { Value = databaseName });
+                command.Parameters.Add(new DuckDBParameter { Value = queryId });
+            }
+
+            using var reader = await command.ExecuteReaderAsync();
+            while (await reader.ReadAsync())
+            {
+                result[(reader.GetString(0), reader.GetInt64(1))] = reader.GetString(2);
+            }
+        }
+
+        return result;
+    }
+
+    /// <summary>
     /// The KEPT rows (the latest snapshot of each interval, with executions) one period has for the named
     /// (database_name, query_id) keys, on narrow columns only, as <c>(database_name, query_hash, query_id,
     /// collection_id, collection_time)</c>. The dedupe is the comparison's own, so a row an older snapshot of the same

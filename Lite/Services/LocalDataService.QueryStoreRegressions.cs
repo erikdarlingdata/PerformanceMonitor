@@ -231,15 +231,29 @@ public partial class LocalDataService
         var texts = await ReadQueryStoreTextByRowAsync(
             connection, serverId,
             textKeys.Where(k => k.Id.HasValue && k.Time.HasValue).Select(k => (k.Id!.Value, k.Time!.Value)), relation, _duckDb);
+        var sampleTexts = new string?[rows.Count];
+        var needWindowText = new List<(string DatabaseName, long QueryId)>();
         for (var i = 0; i < rows.Count; i++)
         {
-            string? text = null;
             if (textKeys[i].Id.HasValue && textKeys[i].Time.HasValue)
             {
-                texts.TryGetValue((textKeys[i].Id!.Value, textKeys[i].Time!.Value), out text);
-                /* The latest row carried no text: the old MAX skipped NULLs, so take any text the query has in the window. */
-                text ??= await ReadQueryStoreWindowTextAsync(connection, serverId, rows[i].DatabaseName, rows[i].QueryId, startTime, endTime);
+                texts.TryGetValue((textKeys[i].Id!.Value, textKeys[i].Time!.Value), out var text);
+                sampleTexts[i] = text;
+                if (text is null)
+                    needWindowText.Add((rows[i].DatabaseName, rows[i].QueryId));
             }
+        }
+
+        /* The latest row carried no text: the old MAX skipped NULLs, so take any text the query has in the window. #11659: one read for
+           all such rows, not one per row. */
+        Dictionary<(string DatabaseName, long QueryId), string> windowTexts = needWindowText.Count == 0
+            ? new()
+            : await ReadQueryStoreWindowTextsAsync(connection, serverId, needWindowText, startTime, endTime);
+        for (var i = 0; i < rows.Count; i++)
+        {
+            var text = sampleTexts[i];
+            if (text is null && textKeys[i].Id.HasValue && textKeys[i].Time.HasValue)
+                windowTexts.TryGetValue((rows[i].DatabaseName, rows[i].QueryId), out text);
 
             rows[i].QueryTextSample = text ?? "";
         }

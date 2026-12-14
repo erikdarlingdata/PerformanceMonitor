@@ -27,7 +27,7 @@ public partial class DuckDbFactCollector
                the hot table and only the archive files that can hold the window, because the read filters collection_time at or after that start.
                An archive rebuild that lands before the read lock is taken moves the generation, and the plan then leaves the view in place. The
                facts fill a local list and are added once, after the read has succeeded. */
-            var plan = await _duckDb.PlanArchiveReadAsync(context.CancellationToken, QueryStatsWindow(context));
+            var plan = await PlanQueryStatsReadAsync(context, RawDataClips.BadActorFamily);
             var found = new List<Fact>();
             using var readLock = _duckDb.AcquireReadLock(context.CancellationToken);
             using var connection = _duckDb.CreateConnection();
