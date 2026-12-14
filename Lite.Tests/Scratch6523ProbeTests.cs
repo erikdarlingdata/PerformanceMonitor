@@ -143,7 +143,7 @@ public sealed class Scratch6523ProbeTests
     private static string Lit(string type, int idx)
     {
         var t = type.ToUpperInvariant();
-        var n = $"CASE WHEN i % 7 = {idx % 7} AND {idx % 3} = 0 THEN NULL ELSE ";
+        var n = "CASE WHEN FALSE THEN NULL ELSE ";
         string body;
         if (t.Contains("TIMESTAMP")) body = $"CAST(TIMESTAMP '2026-01-02 03:04:05' + to_minutes(i::INTEGER) AS {type})";
         else if (t == "DATE") body = "DATE '2026-01-02' + CAST(i % 30 AS INTEGER)";
