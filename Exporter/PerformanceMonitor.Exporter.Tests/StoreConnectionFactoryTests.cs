@@ -30,13 +30,13 @@ public class StoreConnectionFactoryTests
         Assert.Equal(expectedKb, InvokeToKb(value, unit));
     }
 
-    private static ExportOptions BuildOptions(int statementTimeoutSeconds) => ExportOptions.Validate(
+    private static ExportOptions BuildOptions(int statementTimeoutSeconds, string pgHost = "127.0.0.1") => ExportOptions.Validate(
         store: "store_a",
         from: "2026-09-01T00:00:00Z",
         to: "2026-09-01T01:00:00Z",
         outDir: "/tmp/out",
         tablesCsv: "perfmon_stats",
-        pgHost: "127.0.0.1",
+        pgHost: pgHost,
         pgPort: 5641,
         pgDatabase: "darling",
         pgUser: "darling",
@@ -159,5 +159,68 @@ public class StoreConnectionFactoryTests
             }, cts.Token));
 
         Assert.Equal(1, calls);
+    }
+
+    [Theory]
+    [InlineData("127.0.0.1")]
+    [InlineData("127.1.2.3")]
+    [InlineData("localhost")]
+    [InlineData("LocalHost")]
+    [InlineData("::1")]
+    public void A_loopback_host_from_parts_reads_with_SslMode_Allow(string host)
+    {
+        var builder = StoreConnectionFactory.BuildConnectionStringBuilder(BuildOptions(120, host), "password");
+
+        Assert.Equal(SslMode.Allow, builder.SslMode);
+    }
+
+    [Fact]
+    public void A_remote_host_from_parts_keeps_the_Npgsql_default_SslMode()
+    {
+        var builder = StoreConnectionFactory.BuildConnectionStringBuilder(BuildOptions(120, "db.example.test"), "password");
+
+        Assert.Equal(new NpgsqlConnectionStringBuilder().SslMode, builder.SslMode);
+    }
+
+    [Theory]
+    [InlineData("Host=127.0.0.1")]
+    [InlineData("Host=localhost:5432")]
+    [InlineData("Host=[::1]")]
+    [InlineData("Host=[::1]:5432")]
+    [InlineData("Host=127.0.0.1,localhost,::1")]
+    public void A_loopback_connection_string_without_an_SSL_key_gets_SslMode_Allow(string hostPart)
+    {
+        var builder = StoreConnectionFactory.BuildFromConnectionString(
+            BuildOptions(120), hostPart + ";Username=u;Password=p;Database=d");
+
+        Assert.Equal(SslMode.Allow, builder.SslMode);
+    }
+
+    [Theory]
+    [InlineData("SSL Mode=Require", SslMode.Require)]
+    [InlineData("SslMode=VerifyFull", SslMode.VerifyFull)]
+    [InlineData("sslmode=verify-full", SslMode.VerifyFull)]
+    [InlineData("SslMode=Prefer", SslMode.Prefer)]
+    [InlineData("SSL Mode=Disable", SslMode.Disable)]
+    public void A_connection_string_that_names_an_SSL_mode_keeps_it_on_loopback(string sslPart, SslMode expected)
+    {
+        var builder = StoreConnectionFactory.BuildFromConnectionString(
+            BuildOptions(120), "Host=127.0.0.1;Username=u;Password=p;Database=d;" + sslPart);
+
+        Assert.Equal(expected, builder.SslMode);
+    }
+
+    [Theory]
+    [InlineData("Host=127.0.0.1,db.example.test")]
+    [InlineData("Host=db.example.test")]
+    [InlineData("Host=db.example.test:5432,127.0.0.1")]
+    [InlineData("Host=127.0.0.1.example.test")]
+    [InlineData("Host=")]
+    public void A_connection_string_with_a_non_loopback_host_keeps_the_Npgsql_default_SslMode(string hostPart)
+    {
+        var builder = StoreConnectionFactory.BuildFromConnectionString(
+            BuildOptions(120), hostPart + ";Username=u;Password=p;Database=d");
+
+        Assert.Equal(new NpgsqlConnectionStringBuilder().SslMode, builder.SslMode);
     }
 }

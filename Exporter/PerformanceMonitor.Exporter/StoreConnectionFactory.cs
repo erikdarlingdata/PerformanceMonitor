@@ -7,6 +7,9 @@ namespace PerformanceMonitor.Exporter;
 /// <summary>
 /// Builds the Npgsql connection used to read a store. Always read-only, always bounded by a
 /// statement timeout, and the connection string is never logged (it embeds the password).
+/// SSL: when every host is a loopback address and the caller named no SSL mode, the session uses
+/// <see cref="SslMode.Allow"/> (plain first, TLS only if the server refuses plain) instead of Npgsql's
+/// default Prefer. Any other host, or an SSL mode the caller set, is left as it was.
 /// </summary>
 public static class StoreConnectionFactory
 {
@@ -14,7 +17,8 @@ public static class StoreConnectionFactory
     /// Builds the read-only connection string for a store. `Options` sets
     /// default_transaction_read_only so a bug can never write to the store, plus a
     /// statement_timeout and a short lock_timeout so the exporter can't sit behind a lock
-    /// Darling's collector needs.
+    /// Darling's collector needs. The parts never name an SSL mode, so a loopback host gets
+    /// <see cref="SslMode.Allow"/> and any other host keeps Npgsql's default.
     /// </summary>
     public static NpgsqlConnectionStringBuilder BuildConnectionStringBuilder(
         ExportOptions options, string password)
@@ -26,13 +30,15 @@ public static class StoreConnectionFactory
             Database = options.PgDatabase,
             Username = options.PgUser,
             Password = password,
-        }, options);
+        }, options, sslModeSetByCaller: false);
     }
 
     /// <summary>
     /// Builds the connection from a full connection string (config `store.connection_string_env`). The string supplies the
     /// host, login and anything else, but the read-only, statement_timeout and lock_timeout `Options`, the application
     /// name and both timeouts are overwritten, so a connection string can never turn a session guard off.
+    /// The SSL mode is the one thing kept as written: a string that names one (`SSL Mode`, `SslMode`, `sslmode`) keeps it,
+    /// and only a string with no SSL key and an all-loopback host gets <see cref="SslMode.Allow"/>.
     /// </summary>
     public static NpgsqlConnectionStringBuilder BuildFromConnectionString(ExportOptions options, string connectionString)
     {
@@ -47,7 +53,7 @@ public static class StoreConnectionFactory
             throw new CredentialException("store.connection_string_env: the connection string is not a valid Npgsql connection string");
         }
 
-        return ApplyGuards(builder, options);
+        return ApplyGuards(builder, options, ConnectionStringNamesSslMode(connectionString));
     }
 
     /// <summary>
@@ -67,8 +73,18 @@ public static class StoreConnectionFactory
             : BuildConnectionStringBuilder(options, secret);
     }
 
-    private static NpgsqlConnectionStringBuilder ApplyGuards(NpgsqlConnectionStringBuilder builder, ExportOptions options)
+    private static NpgsqlConnectionStringBuilder ApplyGuards(NpgsqlConnectionStringBuilder builder, ExportOptions options, bool sslModeSetByCaller)
     {
+        // The store is on the same machine in a normal install, and TLS on loopback protects nothing that local access
+        // does not already give. It costs real time on Windows (a 1M-row read: 7.5 s with TLS, 2.2 s without).
+        // Allow, not Disable: Npgsql connects without TLS first and, if that attempt fails, retries once with Require
+        // (NpgsqlConnector.OpenCore: "If Allow was specified and we failed (without SSL), retry with SSL"), so a store
+        // whose pg_hba.conf accepts only hostssl still connects. PostgresTlsChainPolicy covers that retry.
+        if (!sslModeSetByCaller && AllHostsAreLoopback(builder.Host))
+        {
+            builder.SslMode = SslMode.Allow;
+        }
+
         var statementTimeoutMs = options.StatementTimeoutSeconds * 1000;
         builder.ApplicationName = options.ApplicationName;
         builder.Options = $"-c default_transaction_read_only=on -c statement_timeout={statementTimeoutMs} -c lock_timeout=5000";
@@ -82,6 +98,48 @@ public static class StoreConnectionFactory
         // and a host without it prints a load error that reads like a failure.
         builder.GssEncryptionMode = GssEncryptionMode.Disable;
         return builder;
+    }
+
+    // Npgsql's ContainsKey is true for every known keyword, so read the string's own keys. A synonym differs only in
+    // spacing and case (`SSL Mode`, `SslMode`, `sslmode`), so compare with spaces, underscores and hyphens removed.
+    private static bool ConnectionStringNamesSslMode(string connectionString)
+    {
+        var keys = new System.Data.Common.DbConnectionStringBuilder { ConnectionString = connectionString };
+        foreach (string key in keys.Keys)
+        {
+            var normalized = key.Replace(" ", "", StringComparison.Ordinal).Replace("_", "", StringComparison.Ordinal)
+                .Replace("-", "", StringComparison.Ordinal);
+            if (normalized.Equals("sslmode", StringComparison.OrdinalIgnoreCase)) return true;
+        }
+        return false;
+    }
+
+    /// <summary>
+    /// True when <paramref name="host"/> is a non-empty comma-separated list in which every entry (optionally with a
+    /// `:port`, or in `[..]` brackets) is localhost, 127.x.x.x or ::1.
+    /// </summary>
+    internal static bool AllHostsAreLoopback(string? host)
+    {
+        if (string.IsNullOrWhiteSpace(host)) return false;
+        foreach (var raw in host.Split(','))
+        {
+            var entry = raw.Trim();
+            if (entry.StartsWith('['))
+            {
+                var close = entry.IndexOf(']', StringComparison.Ordinal);
+                if (close < 0) return false;
+                entry = entry.Substring(1, close - 1);
+            }
+            else if (entry.IndexOf(':', StringComparison.Ordinal) == entry.LastIndexOf(':') && entry.Contains(':', StringComparison.Ordinal))
+            {
+                entry = entry.Substring(0, entry.IndexOf(':', StringComparison.Ordinal)); // host:port
+            }
+
+            if (entry.Equals("localhost", StringComparison.OrdinalIgnoreCase)) continue;
+            if (System.Net.IPAddress.TryParse(entry, out var ip) && System.Net.IPAddress.IsLoopback(ip)) continue;
+            return false;
+        }
+        return true;
     }
 
     /// <summary>
