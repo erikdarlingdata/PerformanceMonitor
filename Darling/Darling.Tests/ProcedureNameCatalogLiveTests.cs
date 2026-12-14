@@ -48,13 +48,13 @@ public sealed class ProcedureNameCatalogLiveTests
     private static string Ts(DateTime value) => value.ToString("yyyy-MM-dd HH:mm:ss.ffffff", CultureInfo.InvariantCulture);
 
     /// <summary>The catalog rows of a server as "database|schema|name|first_seen|last_seen", ordered.</summary>
+    /* Ordered by the three names in byte order (#11651): the Windows store sorted '|' ahead of letters and the Linux store sorted it after, so ORDER BY on the joined text disagreed between them. */
     private static async Task<List<string>> CatalogAsync(NpgsqlConnection connection, int serverId, CancellationToken ct)
     {
-        /* Byte order, not the store's collation (#11651): the Linux store's glibc en_US skips the '|' separators, so Db1|dbo|Orders sorted ahead of Db1||Billing there. */
         var rows = new List<string>();
         await using var command = new NpgsqlCommand(
-            "SELECT entry FROM (SELECT database_name || '|' || schema_name || '|' || object_name || '|' || to_char(first_seen, 'YYYY-MM-DD HH24:MI:SS.US') || '|' || to_char(last_seen, 'YYYY-MM-DD HH24:MI:SS.US') AS entry, server_id " +
-            "FROM collect.procedure_name_catalog) c WHERE server_id = " + serverId.ToString(CultureInfo.InvariantCulture) + " ORDER BY entry COLLATE \"C\"", connection);
+            "SELECT database_name || '|' || schema_name || '|' || object_name || '|' || to_char(first_seen, 'YYYY-MM-DD HH24:MI:SS.US') || '|' || to_char(last_seen, 'YYYY-MM-DD HH24:MI:SS.US') " +
+            "FROM collect.procedure_name_catalog WHERE server_id = " + serverId.ToString(CultureInfo.InvariantCulture) + " ORDER BY database_name COLLATE \"C\", schema_name COLLATE \"C\", object_name COLLATE \"C\"", connection);
         await using var reader = await command.ExecuteReaderAsync(ct);
         while (await reader.ReadAsync(ct))
         {
