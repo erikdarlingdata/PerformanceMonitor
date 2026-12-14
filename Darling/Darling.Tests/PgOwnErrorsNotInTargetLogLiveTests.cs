@@ -77,7 +77,10 @@ public sealed class PgOwnErrorsNotInTargetLogLiveTests
             var (status, explanation) = DarlingWorker.PostgresFaultOutcome(fault, PgPredicateStatsCollector.Instance.Name, Database);
             Assert.Equal(CollectorRuntimePrecondition.ExtensionMissingStatus, status);
             Assert.Contains("the pg_qualstats extension this collector reads is not installed on this target", explanation, StringComparison.Ordinal);
-            Assert.Contains($"CREATE EXTENSION pg_qualstats in database '{Database}'", explanation, StringComparison.Ordinal);
+            /* The advice names the statement and the database the fault came from. How it words the scope depends on whether the
+               collector runs per database (#8913), so the statement and the database are checked apart. */
+            Assert.Contains("CREATE EXTENSION pg_qualstats", explanation, StringComparison.Ordinal);
+            Assert.Contains($"'{Database}'", explanation, StringComparison.Ordinal);
             Assert.Contains("shared_preload_libraries", explanation, StringComparison.Ordinal);
 
             /* pg_buffercache: a CREATE EXTENSION-only dependency, a different advice. */
@@ -85,7 +88,8 @@ public sealed class PgOwnErrorsNotInTargetLogLiveTests
                 await DarlingCollectorRunner.ResolvePgExtensionSchemasAsync(context, PgBufferUsageCollector.Instance, connection, null, ct));
             var (bufferStatus, bufferExplanation) = DarlingWorker.PostgresFaultOutcome(buffers, PgBufferUsageCollector.Instance.Name, Database);
             Assert.Equal(CollectorRuntimePrecondition.ExtensionMissingStatus, bufferStatus);
-            Assert.Contains($"CREATE EXTENSION pg_buffercache in database '{Database}'", bufferExplanation, StringComparison.Ordinal);
+            Assert.Contains("CREATE EXTENSION pg_buffercache", bufferExplanation, StringComparison.Ordinal);
+            Assert.Contains($"'{Database}'", bufferExplanation, StringComparison.Ordinal);
             Assert.DoesNotContain("shared_preload_libraries", bufferExplanation, StringComparison.Ordinal);
             Assert.Empty(log.ErrorLinesSince(mark, "pg_buffercache"));
 
