@@ -110,15 +110,18 @@ public sealed class ManagedStartRecoveryTests
     // #9686: Exercises the managed PostgreSQL store, which the product runs on Windows only.
     [Trait("Platform", "Windows")]
     [Fact]
-    public async Task Start_WhosePidFileNamesAServerAlreadyReady_IsNotTreatedAsRecovering()
+    public async Task Start_WhosePostmasterFinishedRecoveringAfterTheLastPoll_OwnsItAndSucceeds()
     {
+        /* Recovery ended after pg_ctl's last poll at the wait's end and before the first look at the pid file: the
+           postmaster is ready, and nothing else could have started it. */
         using var host = new Host();
         host.StartPostmaster("ready");
 
-        var failure = await Assert.ThrowsAsync<InvalidOperationException>(() => host.StartAsync(CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(30)));
+        await host.StartAsync(CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(30));
 
-        Assert.StartsWith("pg_ctl start failed", failure.Message, StringComparison.Ordinal);
-        Assert.False(host.Pg.StartedByThisProcess);
+        Assert.True(host.Pg.StartedByThisProcess, "a ready postmaster nobody owns is the stall #11691 reported");
+        await host.Pg.StopIfStartedByThisProcessAsync();
+        Assert.Contains(host.PgCtlCalls(), call => call.StartsWith("stop ", StringComparison.Ordinal) && call.Contains("-m fast", StringComparison.Ordinal));
     }
 
     /// <summary>One store folder with a stand-in pg_ctl, an optional live stand-in postmaster, and a log that can be read while it is written.</summary>

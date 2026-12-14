@@ -5519,7 +5519,9 @@ FROM (
                pg_ctl left behind is still working toward ready. Giving up here stopped collection for good and left that
                postmaster running with nothing to stop it. While the postmaster named by postmaster.pid is alive and
                still starting, this process owns it and waits for it. No live starting postmaster: the failure below, as before. */
-            if (await WaitForRecoveringPostmasterAsync(cancellationToken))
+            if (await WaitForRecoveringPostmasterAsync(
+                    _dataDirectory, _serverLogPath, _logger, PgCtlWaitSeconds, TestOnlyRecoveryPollInterval, TestOnlyRecoveryLogInterval,
+                    owned => _startedByThisProcess = owned, cancellationToken))
             {
                 _logger.LogInformation("Managed Postgres started");
                 return;
@@ -5591,64 +5593,85 @@ FROM (
     }
 
     /// <summary>
-    /// #11691: called when <c>pg_ctl start -w</c> ended without a ready server. When the postmaster it started is still
-    /// alive and starting (crash recovery after an unclean shutdown outlasts the 60 s wait), this process takes ownership
-    /// of it, so a service stop shuts it down, and waits with no fixed cap for as long as it lives, logging the elapsed
-    /// time and the newest server log line about once a minute. True when it became ready. False when there was no live
-    /// starting postmaster to wait for, or it exited while waited on (ownership is given back then): the caller reports
-    /// the start failure as it always has. A cancelled wait (the service stopping) throws, ownership kept, and the
-    /// worker's final <see cref="StopIfStartedByThisProcessAsync"/> stops the postmaster.
+    /// #11691: called when <c>pg_ctl start -w</c> ended without a ready server, by this class's start and by the store
+    /// upgrade's quiesced start. When the postmaster on <paramref name="dataDirectory"/> is still alive and starting
+    /// (crash recovery after an unclean shutdown outlasts the pg_ctl wait), the caller takes ownership of it
+    /// (<paramref name="setOwned"/>(true), before the first wait, so a cancelled wait keeps it) and this waits with no
+    /// fixed cap for as long as it lives, logging the elapsed time and the newest server log line every
+    /// <paramref name="logInterval"/>. A postmaster that is already ready at the first look finished recovering after
+    /// pg_ctl's last poll and before this one: the callers reach here only when nothing was running before pg_ctl started,
+    /// so it is the one pg_ctl just started, and it is taken, not failed. True when it is ready. False when there was no
+    /// live postmaster to wait for, or it exited while waited on (<paramref name="setOwned"/>(false) then): the caller
+    /// reports the start failure as it always has. A cancelled wait (the service stopping) throws, ownership kept, and
+    /// the caller's stop path stops the postmaster.
     /// </summary>
     [SupportedOSPlatform("windows")]
-    private async Task<bool> WaitForRecoveringPostmasterAsync(CancellationToken cancellationToken)
+    internal static async Task<bool> WaitForRecoveringPostmasterAsync(
+        string dataDirectory,
+        string serverLogPath,
+        ILogger logger,
+        int pgCtlWaitSeconds,
+        TimeSpan pollInterval,
+        TimeSpan logInterval,
+        Action<bool>? setOwned,
+        CancellationToken cancellationToken)
     {
-        if (ReadPostmasterState(_dataDirectory) != PostmasterState.Starting)
+        var first = ReadPostmasterState(dataDirectory);
+        if (first == PostmasterState.Gone)
         {
             return false;
         }
 
-        _startedByThisProcess = true;
-        _logger.LogWarning(
+        setOwned?.Invoke(true);
+        if (first == PostmasterState.Ready)
+        {
+            logger.LogWarning(
+                "pg_ctl start gave up after {Seconds} s, but its postmaster finished starting before it was looked at again. Taking it.",
+                pgCtlWaitSeconds);
+            return true;
+        }
+
+        logger.LogWarning(
             "pg_ctl start gave up after {Seconds} s, but its postmaster is still running and has not finished starting (crash recovery after an unclean shutdown can take a long while). Waiting for it, with no fixed limit, for as long as it lives. Newest server log line: {LogLine}",
-            PgCtlWaitSeconds, ReadNewestServerLogLine());
+            pgCtlWaitSeconds, ReadNewestServerLogLine(serverLogPath, dataDirectory));
 
         var elapsed = Stopwatch.StartNew();
         var lastLogged = TimeSpan.Zero;
         while (true)
         {
-            await Task.Delay(TestOnlyRecoveryPollInterval, cancellationToken);
+            await Task.Delay(pollInterval, cancellationToken);
 
-            switch (ReadPostmasterState(_dataDirectory))
+            switch (ReadPostmasterState(dataDirectory))
             {
                 case PostmasterState.Ready:
-                    _logger.LogInformation(
+                    logger.LogInformation(
                         "The managed Postgres that was still starting is ready after {Elapsed:hh\\:mm\\:ss}",
                         elapsed.Elapsed);
                     return true;
 
                 case PostmasterState.Gone:
-                    _startedByThisProcess = false;
-                    _logger.LogError(
+                    setOwned?.Invoke(false);
+                    logger.LogError(
                         "The managed Postgres that was still starting exited after {Elapsed:hh\\:mm\\:ss}; the start failed.",
                         elapsed.Elapsed);
                     return false;
             }
 
-            if (elapsed.Elapsed - lastLogged >= TestOnlyRecoveryLogInterval)
+            if (elapsed.Elapsed - lastLogged >= logInterval)
             {
                 lastLogged = elapsed.Elapsed;
-                _logger.LogInformation(
+                logger.LogInformation(
                     "Managed Postgres is still starting, {Elapsed:hh\\:mm\\:ss} so far. Newest server log line: {LogLine}",
-                    elapsed.Elapsed, ReadNewestServerLogLine());
+                    elapsed.Elapsed, ReadNewestServerLogLine(serverLogPath, dataDirectory));
             }
         }
     }
 
     /// <summary>The last non-empty line of the newest server log (#11691), where PostgreSQL reports fsync and redo
     /// progress. Reads only the end of the file, which the server still has open.</summary>
-    private string ReadNewestServerLogLine()
+    private static string ReadNewestServerLogLine(string serverLogPath, string dataDirectory)
     {
-        var newest = PickNewestServerLog(_serverLogPath, _dataDirectory);
+        var newest = PickNewestServerLog(serverLogPath, dataDirectory);
         if (newest is null)
         {
             return "(no server log written)";

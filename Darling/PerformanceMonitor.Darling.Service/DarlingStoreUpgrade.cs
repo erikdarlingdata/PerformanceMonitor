@@ -205,6 +205,12 @@ internal sealed class DarlingStoreUpgrade
     public DarlingStoreUpgrade(ILogger logger)
         => _logger = logger ?? throw new ArgumentNullException(nameof(logger));
 
+    /// <summary>Test-only seam (#11691): how often a start that outlasted pg_ctl's wait looks at the postmaster it left running.</summary>
+    internal TimeSpan TestOnlyRecoveryPollInterval { get; set; } = TimeSpan.FromSeconds(2);
+
+    /// <summary>Test-only seam (#11691): how often that wait logs its progress.</summary>
+    internal TimeSpan TestOnlyRecoveryLogInterval { get; set; } = TimeSpan.FromMinutes(1);
+
     /// <summary>The wait between attempts of a runtime-rescue step. Tests replace it so a retry does not sleep.</summary>
     internal Func<TimeSpan, CancellationToken, Task> RetryDelay { get; set; } = Task.Delay;
 
@@ -4548,7 +4554,19 @@ internal sealed class DarlingStoreUpgrade
             step = "start-old-cluster";
             /* Quiesced, like the TimescaleDB update (#3908): nothing here needs the scheduler or autovacuum, and a
                bridge ALTER must not race a job that loaded the old library. */
-            await StartClusterAsync(context.OldBinDirectory, context.DataDirectory, context.Port, cancellationToken, QuiescedUpdateServerOptions);
+            try
+            {
+                await StartClusterAsync(context.OldBinDirectory, context.DataDirectory, context.Port, cancellationToken, QuiescedUpdateServerOptions);
+            }
+            catch
+            {
+                /* #11691: a start that threw can leave its postmaster running (the wait for crash recovery ended by the
+                   service stopping, or pg_ctl's own wait timing out). oldStarted stayed false there, so the stop below
+                   skipped it and the postmaster ran on. A postmaster that is alive on the data directory is stopped. */
+                oldStarted = FindLivePostmaster(context.DataDirectory) is not null;
+                throw;
+            }
+
             oldStarted = true;
 
             step = "read-cluster-identity";
@@ -5248,7 +5266,7 @@ internal sealed class DarlingStoreUpgrade
     /// upgrade window is not the time to reconcile exposure. Uses the detaching runner because pg_ctl's
     /// spawned postmaster outlives it and inherits redirected handles (the redirect-on-start hang).
     /// </summary>
-    private async Task StartClusterAsync(
+    internal async Task StartClusterAsync(
         string binDirectory,
         string dataDirectory,
         int port,
@@ -5269,6 +5287,17 @@ internal sealed class DarlingStoreUpgrade
 
         if (exitCode != 0)
         {
+            /* #11691: pg_ctl's -w wait ending is not the postmaster ending. Crash recovery after an unclean shutdown can
+               outlast any fixed wait, and the postmaster pg_ctl left behind then ran on with nothing to stop it while the
+               upgrade failed. Wait for it, the way the managed start does. The callers stop the cluster on every exit,
+               a throw from this wait (the service stopping) included. */
+            if (await DarlingManagedPostgres.WaitForRecoveringPostmasterAsync(
+                    dataDirectory, serverLog, _logger, waitSeconds, TestOnlyRecoveryPollInterval, TestOnlyRecoveryLogInterval,
+                    setOwned: null, cancellationToken))
+            {
+                return;
+            }
+
             throw new InvalidOperationException(
                 $"could not start the cluster in {dataDirectory} with the runtime at {binDirectory} (pg_ctl exit {DarlingToolExitCode.Describe(exitCode)})" +
                 DarlingToolExitCode.Diagnose(exitCode, pgCtl) +
