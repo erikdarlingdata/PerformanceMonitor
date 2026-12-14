@@ -8,6 +8,7 @@
 
 using System;
 using System.Globalization;
+using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -195,6 +196,125 @@ public sealed class StoreIndexRebuildLiveTests
             await LiveStoreCleanup.RunAsync(scratch.ConnectionString, bodySucceeded, static (_, _) => Task.CompletedTask);
         }
     }
+
+    /// <summary>
+    /// #11499 field check: the clutter plan rollup, the slicer rollup and the plan map were bloated by their writers and no list named them. Each one,
+    /// bloated the way its writes bloat it (rows inserted, most deleted, vacuumed), is rebuilt in place by a pass that is given no target list.
+    /// </summary>
+    [Theory]
+    [InlineData("query_store_clutter_plan_hourly", "ux_query_store_clutter_plan_hourly")]
+    [InlineData("query_store_slicer_hourly", "ux_query_store_slicer_hourly")]
+    [InlineData("query_store_plan_map", "query_store_plan_map_pkey")]
+    public async Task ABloatedIndexOfTheQueryStoreRollupsAndThePlanMap_IsRebuiltByTheDefaultList(string table, string index)
+    {
+        Assert.SkipWhen(string.IsNullOrEmpty(ConnectionString), "Set DARLING_TEST_PG to run the index rebuild live tests (they mint their own scratch database).");
+        var ct = TestContext.Current.CancellationToken;
+
+        await using var scratch = await ScratchPostgres.CreateAsync(ConnectionString!, ct, emptyStore: true);
+        await using var connection = new NpgsqlConnection(scratch.ConnectionString);
+        await connection.OpenAsync(ct);
+        await using var dataSource = NpgsqlDataSource.Create(scratch.ConnectionString);
+
+        var bodySucceeded = false;
+        try
+        {
+            await PgMigrations.MigrateAsync(connection, ct);
+            var qualifiedTable = "collect." + table;
+            var qualifiedIndex = "collect." + index;
+            await ExecAsync(connection, SeedSql(table), ct);
+            await ExecAsync(connection, $"DELETE FROM {qualifiedTable} WHERE substr(md5(" + (table == "query_store_plan_map" ? "plan_id" : "query_id") + "::text), 1, 1) <> '0'", ct);
+            await ExecAsync(connection, $"VACUUM {qualifiedTable}", ct);
+            await ExecAsync(connection, $"ANALYZE {qualifiedTable}", ct);
+
+            var sizeBefore = Convert.ToInt64(await ScalarAsync(connection, $"SELECT pg_relation_size('{qualifiedIndex}'::regclass)", ct), CultureInfo.InvariantCulture);
+            var definitionBefore = await ScalarAsync(connection, $"SELECT pg_get_indexdef('{qualifiedIndex}'::regclass)", ct);
+            Assert.True(sizeBefore > 4 * TestThresholdBytes, $"the loop should leave a bloated index, it holds {sizeBefore} bytes");
+
+            var result = await StoreIndexRebuild.RunAsync(dataSource, NullLogger.Instance, TestThresholdBytes, ct);
+
+            Assert.Equal(1, result.Rebuilt);
+            Assert.Equal(0, result.Failed);
+            var sizeAfter = Convert.ToInt64(await ScalarAsync(connection, $"SELECT pg_relation_size('{qualifiedIndex}'::regclass)", ct), CultureInfo.InvariantCulture);
+            Assert.True(sizeAfter < sizeBefore / 2, $"the rebuild should return the dead space: {sizeBefore} bytes before, {sizeAfter} after");
+            Assert.Equal(definitionBefore, await ScalarAsync(connection, $"SELECT pg_get_indexdef('{qualifiedIndex}'::regclass)", ct));
+            Assert.Equal("0", await ScalarAsync(connection, $"SELECT count(*) FROM pg_index WHERE indrelid = '{qualifiedTable}'::regclass AND NOT indisvalid", ct));
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(scratch.ConnectionString, bodySucceeded, static (_, _) => Task.CompletedTask);
+        }
+    }
+
+    /// <summary>
+    /// #11499 field check: the step row's detail names the rebuilt index with its bytes before and after, the leftover the pass dropped, and a failure,
+    /// and stays under the length the step row keeps.
+    /// </summary>
+    [Fact]
+    public async Task ThePassResult_NamesTheRebuiltIndexWithItsBytes_TheDroppedLeftover_AndTheFailure()
+    {
+        Assert.SkipWhen(string.IsNullOrEmpty(ConnectionString), "Set DARLING_TEST_PG to run the index rebuild live tests (they mint their own scratch database).");
+        var ct = TestContext.Current.CancellationToken;
+
+        await using var scratch = await ScratchPostgres.CreateAsync(ConnectionString!, ct, emptyStore: true);
+        await using var connection = new NpgsqlConnection(scratch.ConnectionString);
+        await connection.OpenAsync(ct);
+        await using var dataSource = NpgsqlDataSource.Create(scratch.ConnectionString);
+
+        var bodySucceeded = false;
+        try
+        {
+            await PgMigrations.MigrateAsync(connection, ct);
+            await BloatTheIndexAsync(connection, ct);
+            await LeaveAnInvalidIndexAsync(connection, "ux_query_stats_host_hourly_ccnew", ct);
+            var sizeBefore = await SizeAsync(connection, ct);
+
+            var result = await StoreIndexRebuild.RunAsync(dataSource, NullLogger.Instance, TestThresholdBytes, ct);
+            var sizeAfter = await SizeAsync(connection, ct);
+
+            Assert.Equal(1, result.Rebuilt);
+            Assert.Equal(1, result.Dropped);
+            Assert.NotNull(result.Detail);
+            Assert.Contains($"rebuilt ux_query_stats_host_hourly {sizeBefore}->{sizeAfter}", result.Detail, StringComparison.Ordinal);
+            Assert.Contains("dropped ux_query_stats_host_hourly_ccnew", result.Detail, StringComparison.Ordinal);
+            Assert.DoesNotContain("failed", result.Detail, StringComparison.Ordinal);
+            Assert.True(result.Detail.Length <= StorePassSteps.MaxDetailLength, $"the detail is {result.Detail.Length} characters");
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(scratch.ConnectionString, bodySucceeded, static (_, _) => Task.CompletedTask);
+        }
+    }
+
+    /// <summary>The detail is cut to its budget with the count of what it left out, and is null when the pass did nothing.</summary>
+    [Fact]
+    public void TheDetail_IsNullWhenThePassDidNothing_AndIsBoundedWithAMoreCountWhenThereAreManyItems()
+    {
+        Assert.Null(StoreIndexRebuild.FormatDetail([], [], []));
+
+        var many = Enumerable.Range(0, 40).Select(i => $"ux_query_store_clutter_plan_hourly_{i:D3} 1234567890->1234567").ToArray();
+        var detail = StoreIndexRebuild.FormatDetail(["ix_failed"], ["ux_dropped_ccnew"], many);
+
+        Assert.NotNull(detail);
+        Assert.True(detail.Length <= StorePassSteps.MaxDetailLength, $"the detail is {detail.Length} characters");
+        Assert.StartsWith("failed ix_failed; dropped ux_dropped_ccnew; rebuilt ux_query_store_clutter_plan_hourly_000 1234567890->1234567", detail, StringComparison.Ordinal);
+        Assert.Matches(@"\(\+\d+ more\)$", detail);
+    }
+
+    private static string SeedSql(string table) => table switch
+    {
+        "query_store_clutter_plan_hourly" =>
+            "INSERT INTO collect.query_store_clutter_plan_hourly (server_id, hour_utc, database_name, query_id, plan_id, first_seen, last_seen) "
+            + "SELECT 1, timestamp '2026-01-01' + (g % 500) * interval '1 hour', 'Sales', g, g, timestamp '2026-01-01', timestamp '2026-01-01' FROM generate_series(1, 200000) AS g",
+        "query_store_slicer_hourly" =>
+            "INSERT INTO collect.query_store_slicer_hourly (server_id, hour_utc, database_name, query_id) "
+            + "SELECT 1, timestamp '2026-01-01' + (g % 500) * interval '1 hour', 'Sales', g FROM generate_series(1, 200000) AS g",
+        "query_store_plan_map" =>
+            "INSERT INTO collect.query_store_plan_map (server_id, database_name, plan_id, digest, plan_hash, last_seen) "
+            + "SELECT 1, 'Sales', g, decode(md5(g::text), 'hex'), NULL, timestamp '2026-01-01' FROM generate_series(1, 200000) AS g",
+        _ => throw new ArgumentOutOfRangeException(nameof(table), table, null),
+    };
 
     /* Inserts rows spread over many hours, deletes fifteen sixteenths of them by hash (the hash is random, so every leaf page keeps a few), vacuums so the
        dead entries are reusable, and analyzes so the estimate sees the new row count. The index file keeps its size: that is the bloat. */
