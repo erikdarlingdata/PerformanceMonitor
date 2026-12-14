@@ -1231,9 +1231,12 @@ OPTION(RECOMPILE);',
     /// </summary>
     internal static async Task<PerformanceMonitorLite.Mcp.LiveQueryStorePlans> FetchQueryStorePlansAsync(
         string connectionString, IReadOnlyDictionary<string, IReadOnlyList<long>> planIdsByDatabase, TimeSpan budget,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken, SqlConnection? openedFirst = null)
     {
-        /* #11245: the databases were read one after another on one connection, two round trips each (the name check and the plan query), so
+        /* #11245: openedFirst is a first connection the caller opened while the store reads ran, so the cold open is not on this
+           call's path. It is already open, and the caller owns it and disposes it.
+
+           #11245: the databases were read one after another on one connection, two round trips each (the name check and the plan query), so
            the fetch took as long as the databases the page's rows span, one by one. Up to LivePlanFetchConnections workers each read their
            own database at once, each on its own connection. The first connection decides whether the server can be reached, as the single
            connection did, and its worker starts reading the moment it is open. Every other worker opens its own connection and joins the
@@ -1241,11 +1244,12 @@ OPTION(RECOMPILE);',
            worker nothing. An extra whose open fails or is cancelled ends its worker and nothing else, so the fetch never fails for the sake of
            speed. */
         var width = Math.Max(1, Math.Min(LivePlanFetchConnections, planIdsByDatabase.Count));
-        var first = new SqlConnection(connectionString);
+        var first = openedFirst ?? new SqlConnection(connectionString);
         var extras = Enumerable.Range(1, width - 1).Select(_ => new SqlConnection(connectionString)).ToList();
         try
         {
-            await first.OpenAsync(cancellationToken);
+            if (openedFirst is null)
+                await first.OpenAsync(cancellationToken);
 
             static QueryStoreDatabasePlanRead ReadOn(SqlConnection connection) =>
                 (databaseName, planIds, seconds, token) => ReadDatabasePlansAsync(connection, databaseName, planIds, seconds, token);
@@ -1265,7 +1269,8 @@ OPTION(RECOMPILE);',
         }
         finally
         {
-            first.Dispose();
+            if (openedFirst is null)
+                first.Dispose();
             foreach (var extra in extras)
                 extra.Dispose();
         }

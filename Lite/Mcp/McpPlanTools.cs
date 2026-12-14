@@ -60,12 +60,16 @@ public sealed class McpPlanTools
     internal static Task<LiveQueryStorePlans> FetchLiveQueryStorePlansAsync(
         ServerManager serverManager, string storageName, IReadOnlyDictionary<string, IReadOnlyList<long>> planIdsByDatabase,
         TimeSpan budget, CancellationToken cancellationToken)
+        => LocalDataService.FetchQueryStorePlansAsync(
+            LiveQueryStoreConnectionString(serverManager, storageName), planIdsByDatabase, budget, cancellationToken);
+
+    /// <summary>#11245: the connection string of the live Query Store fetch for the server whose storage name is given. Throws when the server is not enabled.</summary>
+    internal static string LiveQueryStoreConnectionString(ServerManager serverManager, string storageName)
     {
         var server = serverManager.GetEnabledServers().Find(s =>
             string.Equals(RemoteCollectorService.GetServerNameForStorage(s), storageName, StringComparison.OrdinalIgnoreCase))
             ?? throw new InvalidOperationException("no connection details for this server");
-        var connectionString = serverManager.CredentialResolver.GetConnectionString(server);
-        return LocalDataService.FetchQueryStorePlansAsync(connectionString, planIdsByDatabase, budget, cancellationToken);
+        return serverManager.CredentialResolver.GetConnectionString(server);
     }
 
     /// <summary>
