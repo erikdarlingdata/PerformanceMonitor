@@ -372,7 +372,7 @@ public partial class DuckDbInitializer
                 var listed = listing(group.Key);
                 var kept = ArchiveFilesThatCanHoldAfter(listed, group.Key, start);
                 sources[group.Key] = (start, HotWithArchiveFilesSql(group.Key, kept));
-                optedIn[group.Key] = new ArchiveTableFiles(group.Key, ArchiveFilesOutcome.Cut, listed.Count, kept.Count);
+                optedIn[group.Key] = new ArchiveTableFiles(group.Key, ArchiveFilesOutcome.Cut, listed.Count, kept.Count, kept);
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {
@@ -511,6 +511,19 @@ internal sealed class ArchiveReadPlan
 
     /// <summary>What the plan decided for <paramref name="table"/>, or null when the table did not opt in to the files cut (#11657).</summary>
     internal ArchiveTableFiles? ArchiveFilesOf(string table) => _optedIn.GetValueOrDefault(table);
+
+    /// <summary>
+    /// The archive files <see cref="Apply"/> reads beside the hot table of <paramref name="table"/> for a statement that passes
+    /// <paramref name="readsFrom"/> (#11672), or null when it reads no file list: the table is read as the hot table, the archive view
+    /// generation has moved, the statement starts before the files were listed for, or the table did not opt in to the files cut. Call it
+    /// with the read lock held, as <see cref="Apply"/> is, so the generation cannot change between the two.
+    /// </summary>
+    internal IReadOnlyList<ArchiveFileStamp>? CutFilesFor(string table, DateTime readsFrom) =>
+        _duckDb.ArchiveViewGeneration == _generation && !_hot.Contains(table)
+        && _fileSources.TryGetValue(table, out var source) && readsFrom >= source.Start
+        && _optedIn.TryGetValue(table, out var files) && files.Outcome == ArchiveFilesOutcome.Cut
+            ? files.KeptFiles
+            : null;
 }
 
 /// <summary>How a plan reads one table that opted in to the files cut (#11657).</summary>
@@ -535,7 +548,7 @@ internal enum ArchiveFilesOutcome
 /// start the files were listed for). The counters are written by <see cref="ArchiveReadPlan.Apply"/>, which statements of one plan may call
 /// from more than one thread.
 /// </summary>
-internal sealed class ArchiveTableFiles(string table, ArchiveFilesOutcome outcome, int listed = 0, int kept = 0)
+internal sealed class ArchiveTableFiles(string table, ArchiveFilesOutcome outcome, int listed = 0, int kept = 0, IReadOnlyList<ArchiveFileStamp>? keptFiles = null)
 {
     private int _movedGenerationViews;
     private int _unboundedViews;
@@ -549,6 +562,9 @@ internal sealed class ArchiveTableFiles(string table, ArchiveFilesOutcome outcom
 
     /// <summary>The listed files the cut kept: 0 unless the table is cut.</summary>
     internal int Kept { get; } = kept;
+
+    /// <summary>The listed files the cut kept, as the plan read them (#11672): empty unless the table is cut.</summary>
+    internal IReadOnlyList<ArchiveFileStamp> KeptFiles { get; } = keptFiles ?? [];
 
     /// <summary>The statements that read the view because the archive view generation moved after the plan was taken: one for each statement, however many times it names the view.</summary>
     internal int MovedGenerationViews => Volatile.Read(ref _movedGenerationViews);

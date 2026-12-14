@@ -63,6 +63,22 @@ public partial class DuckDbFactCollector
     private const string KeysMarker = "/*KEYS*/";
 
     /// <summary>
+    /// Where the statement's <c>candidates</c> step ends and its <c>texts</c> step begins (#11672): the text of a compare's candidates can be
+    /// read by id in a second statement over a temp table of the candidates (<see cref="SplitAtTexts"/>), and a marker found before any
+    /// database name or file path is written into the text cannot be a part of one.
+    /// </summary>
+    private const string TextsMarker = "/*TEXTS*/";
+
+    /// <summary>The relation the <c>texts</c> step reads, which the archive plan rewrites and a text read by id replaces.</summary>
+    private const string TextsSource = "/*TEXTSRC*/v_query_store_stats";
+
+    /// <summary>The <c>texts</c> step's filter on the candidates' ids, which a text read by id replaces with the ids as literals.</summary>
+    private const string TextsIdFilter = "s.collection_id IN (SELECT text_collection_id FROM candidates)";
+
+    /// <summary>The archive table <c>texts</c> reads.</summary>
+    private const string TextsTable = "query_store_stats";
+
+    /// <summary>
     /// The cost statement's text. <paramref name="pair"/> false is the one-window statement. True adds what the two-window statement
     /// needs and nothing else, so the two cannot drift apart: the per-window tests in the first two steps and <c>win</c> in every key after.
     /// <para>
@@ -401,7 +417,7 @@ candidates AS
     -- #7417: and a CPU-path regression must have LOST that much of it (PlanRegressionRanking). A duration-path row keeps the
     -- bar above: it got slower through waits more than CPU, so its CPU loss is small by construction.
     AND   " + PerformanceMonitor.Analysis.PlanRegressionRanking.LostCpuFloorSql + @"
-),
+)" + TextsMarker + @",
 texts AS
 (
     /* #9195: the statement text of the candidates only, one row each: the newest deduplicated row of the plan group the
@@ -412,9 +428,9 @@ texts AS
        archive both hold a row, as they can between an archival's copy and its delete. That row passed the window, Regular and
        replica filters in `deduped`, so they are not repeated here. */
     SELECT s.collection_id, any_value(s.query_text) AS query_text
-    FROM v_query_store_stats AS s
+    FROM " + TextsSource + @" AS s
     WHERE s.server_id = $1
-    AND   s.collection_id IN (SELECT text_collection_id FROM candidates)
+    AND   " + TextsIdFilter + @"
     GROUP BY s.collection_id
 )
 SELECT
@@ -556,11 +572,21 @@ WHERE NOT regexp_matches(lower(COALESCE(t.query_text, '')), '" + PerformanceMoni
     /// key pass read for <paramref name="databases"/>, and null databases are the key pass's databases. A key pass with no database
     /// runs no statement.
     /// </para>
+    /// <para>
+    /// With <paramref name="textLookup"/> (#11672), and a plan that reads the hot table and a list of archive files for the statement,
+    /// the statement runs in two steps on this connection. The first writes its <c>candidates</c> into a temp table of a name of its own
+    /// (<see cref="TempCandidatesPrefix"/>), and the ids of their texts are read from it. The second is the statement's own <c>texts</c>
+    /// step and final select over that table, with <c>texts</c> reading the hot table and the listed files whose Parquet footer range of
+    /// <c>collection_id</c> can hold one of the ids (<see cref="ArchiveIdBounds"/>), and the ids written as literals. The rows are the
+    /// statement's own: a row holding an id lies in a file whose range holds it, and the ordering, the window cut and the limit are
+    /// the final select's. The temp table is dropped before the call returns, on every exit.
+    /// </para>
     /// </summary>
     internal static async Task<List<WindowedPlanRegression>> ReadRankedPlanRegressionPairAsync(
         DuckDBConnection connection, AnalysisContext context, ArchiveReadPlan plan, IReadOnlyList<string>? databases,
         PlanRegressionCostWindow both, PlanRegressionCostWindow first, PlanRegressionCostWindow second,
-        QueryStoreReducedSource? source = null, string? sql = null, PlanRegressionKeyPass? keys = null)
+        QueryStoreReducedSource? source = null, string? sql = null, PlanRegressionKeyPass? keys = null,
+        PlanRegressionTextLookup? textLookup = null)
     {
         var rows = new List<WindowedPlanRegression>();
         string? keysSql = null;
@@ -584,16 +610,130 @@ WHERE NOT regexp_matches(lower(COALESCE(t.query_text, '')), '" + PerformanceMoni
         cmd.Parameters.Add(new DuckDBParameter { Value = first.ScanEnd });
         cmd.Parameters.Add(new DuckDBParameter { Value = second.ScanStart });
         cmd.Parameters.Add(new DuckDBParameter { Value = second.ScanEnd });
+        /* #11672: the files the statement reads beside the hot table. The plan lists them for the whole read, and this hold's read lock
+           keeps the archive view generation the plan was taken at, so the list is the one Apply writes into the statement. */
+        if (textLookup is not null && plan.CutFilesFor(TextsTable, both.ScanStart) is { Count: > 0 } textFiles)
+        {
+            return await ReadPairTextsByIdAsync(connection, context, plan, cmd, both, source, filter, keysSql, textFiles, textLookup);
+        }
+
         cmd.CommandText = SecondaryReplicaScope.Apply(cmd.CommandText, cmd, context, "PLAN_REGRESSION", "database_name", 8);
         if (source is not null) cmd.CommandText = source.Apply(cmd, cmd.CommandText);
         cmd.CommandText = WriteDatabasesAndKeys(plan.Apply(cmd.CommandText, both.ScanStart), filter, keysSql);
         using var reader = await cmd.ExecuteProfiledReaderAsync("plan-regression-cost", context.CancellationToken);
+        await ReadWindowedRows(reader, rows, context.CancellationToken);
+        return rows;
+    }
+
+    private static async Task ReadWindowedRows(System.Data.Common.DbDataReader reader, List<WindowedPlanRegression> rows, CancellationToken cancellationToken)
+    {
         var windowColumn = reader.FieldCount - 1;
-        while (await reader.ReadAsync(context.CancellationToken))
+        while (await reader.ReadAsync(cancellationToken))
         {
             rows.Add(new WindowedPlanRegression(Convert.ToInt32(reader.GetValue(windowColumn)), ReadRankedRow(reader)));
         }
-        return rows;
+    }
+
+    /// <summary>The start of the name of the temp table <see cref="ReadPairTextsByIdAsync"/> writes the candidates into, followed by a GUID, so no other read on the connection can name it.</summary>
+    private const string TempCandidatesPrefix = "plan_regression_candidates_";
+
+    /// <summary>
+    /// The two-step form of <see cref="ReadRankedPlanRegressionPairAsync"/> (#11672): <paramref name="cmd"/> holds the statement and the
+    /// seven parameters of its two windows. The first step's rewrites are those of the one statement's, applied to the text before the
+    /// <c>texts</c> step, which holds none of the markers they write.
+    /// </summary>
+    private static async Task<List<WindowedPlanRegression>> ReadPairTextsByIdAsync(
+        DuckDBConnection connection, AnalysisContext context, ArchiveReadPlan plan, DuckDBCommand cmd, PlanRegressionCostWindow both,
+        QueryStoreReducedSource? source, string filter, string? keysSql, IReadOnlyList<ArchiveFileStamp> keptFiles, PlanRegressionTextLookup lookup)
+    {
+        var token = context.CancellationToken;
+        var (head, tail) = SplitAtTexts(cmd.CommandText);
+        head = SecondaryReplicaScope.Apply(head, cmd, context, "PLAN_REGRESSION", "database_name", 8);
+        if (source is not null) head = source.Apply(cmd, head);
+        head = WriteDatabasesAndKeys(plan.Apply(head, both.ScanStart), filter, keysSql);
+
+        var candidates = TempCandidatesPrefix + Guid.NewGuid().ToString("N");
+        try
+        {
+            cmd.CommandText = $"CREATE TEMP TABLE {candidates} AS\n{head}\nSELECT * FROM candidates";
+            await cmd.ExecuteNonQueryAsync(token);
+            lookup.AfterCandidatesForTests?.Invoke(connection);
+
+            var ids = new List<long>();
+            using (var idsCmd = connection.CreateCommand())
+            {
+                idsCmd.CommandText = $"SELECT DISTINCT text_collection_id FROM {candidates} WHERE text_collection_id IS NOT NULL ORDER BY 1";
+                using var idsReader = await idsCmd.ExecuteReaderAsync(token);
+                while (await idsReader.ReadAsync(token))
+                {
+                    ids.Add(Convert.ToInt64(idsReader.GetValue(0), System.Globalization.CultureInfo.InvariantCulture));
+                }
+            }
+
+            var files = ArchiveIdBounds.FilesHoldingAny(keptFiles, ids);
+            lookup.Note(ids.Count, files.Count, keptFiles.Count);
+            /* No id: the filter is false and the step reads no file. The ids are numbers the store holds, written in the invariant culture. */
+            var idFilter = ids.Count == 0
+                ? "false"
+                : "s.collection_id IN (" + string.Join(", ", ids.Select(id => id.ToString(System.Globalization.CultureInfo.InvariantCulture))) + ")";
+            var texts = ReplaceOnce(ReplaceOnce(tail, TextsIdFilter, idFilter), TextsSource, DuckDbInitializer.HotWithArchiveFilesSql(TextsTable, files));
+
+            using var tailCmd = connection.CreateCommand();
+            tailCmd.CommandText = $"WITH candidates AS (SELECT * FROM {candidates}){texts}";
+            tailCmd.Parameters.Add(new DuckDBParameter { Value = context.ServerId });
+            var rows = new List<WindowedPlanRegression>();
+            using var reader = await tailCmd.ExecuteProfiledReaderAsync("plan-regression-cost", token);
+            await ReadWindowedRows(reader, rows, token);
+            return rows;
+        }
+        finally
+        {
+            await DropTempTableAsync(connection, candidates);
+        }
+    }
+
+    /// <summary>
+    /// Drops <paramref name="table"/> on <paramref name="connection"/>, whatever the read ended with and with no token, so a cancelled read
+    /// drops it too. A drop that fails is logged: the table is the connection's own and goes with it.
+    /// </summary>
+    private static async Task DropTempTableAsync(DuckDBConnection connection, string table)
+    {
+        try
+        {
+            using var drop = connection.CreateCommand();
+            drop.CommandText = $"DROP TABLE IF EXISTS {table}";
+            await drop.ExecuteNonQueryAsync(CancellationToken.None);
+        }
+        catch (Exception ex)
+        {
+            AppLogger.Warn("DuckDbFactCollector", $"Could not drop the temp table {table} ({ex.GetType().Name}: {ex.Message}); it goes with its connection");
+        }
+    }
+
+    /// <summary>
+    /// The cost statement as the text before its <c>texts</c> step (through <c>candidates</c>) and the text from there on, which opens with
+    /// the comma that joins the two. The cut is of the code-owned cost statement at its marker, not of a collected query's text.
+    /// </summary>
+    internal static (string Head, string Tail) SplitAtTexts(string costText)
+    {
+        var at = costText.IndexOf(TextsMarker, StringComparison.Ordinal);
+        if (at < 0 || costText.IndexOf(TextsMarker, at + TextsMarker.Length, StringComparison.Ordinal) >= 0)
+        {
+            throw new InvalidOperationException("The cost statement does not hold its texts marker exactly once");
+        }
+
+        return (costText[..at], costText[(at + TextsMarker.Length)..]);
+    }
+
+    private static string ReplaceOnce(string text, string find, string with)
+    {
+        var at = text.IndexOf(find, StringComparison.Ordinal);
+        if (at < 0 || text.IndexOf(find, at + find.Length, StringComparison.Ordinal) >= 0)
+        {
+            throw new InvalidOperationException("The cost statement's texts step does not hold " + find + " exactly once");
+        }
+
+        return string.Concat(text.AsSpan(0, at), with, text.AsSpan(at + find.Length));
     }
 
     /// <summary>A cost statement row with the two things its order needs besides the candidate's own fields.</summary>
@@ -2391,6 +2531,14 @@ HAVING bool_or(two_plans)";
                 firstScan.ScanEnd > secondScan.ScanEnd ? firstScan.ScanEnd : secondScan.ScanEnd);
             ComparePairReadStepReachedForTests?.Invoke(ComparePairReadStep.ArchiveReadStarted);
             var plan = await _duckDb.PlanArchiveReadAsync(first.CancellationToken, new ArchiveWindow("query_store_stats", "last_execution_time", both.ScanStart, PruneFiles: true));
+            /* #11672: the footer ranges of the files the plan kept, read once for each file stamp before any hold opens, so the holds
+               choose the files their text read opens from ranges already kept. */
+            var textLookup = new PlanRegressionTextLookup();
+            if (plan.CutFilesFor(TextsTable, both.ScanStart) is { Count: > 0 } textFiles)
+            {
+                await ArchiveIdBounds.ReadMissingAsync(_duckDb, textFiles, first.CancellationToken);
+            }
+
             ComparePairReadStepReachedForTests?.Invoke(ComparePairReadStep.ArchiveReadEnded);
 
             /* One compare's read at a time on the store, with no store lock held while it waits; the call's token ends the wait. */
@@ -2453,7 +2601,7 @@ HAVING bool_or(two_plans)";
                     (connection, databases, source) =>
                     {
                         InPlanRegressionComparePairHoldForTests?.Invoke();
-                        return ReadRankedPlanRegressionPairAsync(connection, first, plan, databases, both, firstScan, secondScan, source, keys: keyPass);
+                        return ReadRankedPlanRegressionPairAsync(connection, first, plan, databases, both, firstScan, secondScan, source, keys: keyPass, textLookup: textLookup);
                     },
                     AfterPlanRegressionDatabaseReadForTests, null, PlanRegressionHoldTargetForTests ?? PlanRegressionComparePairHoldTarget, both,
                     [new QueryStoreReducedSource.Window(firstScan.ScanStart, firstScan.ScanEnd), new QueryStoreReducedSource.Window(secondScan.ScanStart, secondScan.ScanEnd)],
@@ -2478,7 +2626,7 @@ HAVING bool_or(two_plans)";
                         $"Plan regression cost read for two windows took {Ms(total)} ms for {first.ServerName} (server {first.ServerId}): one scan" +
                         $"{(archiveFiles.Length == 0 ? "" : $" (archive files kept: {archiveFiles})")}, " +
                         $"{(overlap is null ? "" : "failures read for both windows " + Ms(failuresTime) + " ms, ")}statement {Ms(time.Statement)} ms for {firstRows.Count} and {secondRows.Count} rows (read lock wait {Ms(time.Wait)} ms), " +
-                        $"longest single read lock hold {Ms(time.Held)} ms{DescribeFirstBatch(time.FirstBatch)}"));
+                        $"longest single read lock hold {Ms(time.Held)} ms{DescribeFirstBatch(time.FirstBatch)}{textLookup.Describe()}"));
             }
 
             if (!answeredFromBuckets) StartPlanRegressionBucketBuildAfterAnswer(first, second);
