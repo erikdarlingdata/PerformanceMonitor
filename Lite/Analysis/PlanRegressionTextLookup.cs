@@ -9,7 +9,9 @@
 using System;
 using System.Globalization;
 using System.Threading;
+using System.Threading.Tasks;
 using DuckDB.NET.Data;
+using PerformanceMonitorLite.Services;
 
 namespace PerformanceMonitorLite.Analysis;
 
@@ -47,6 +49,27 @@ internal sealed class PlanRegressionTextLookup
         Interlocked.Add(ref _ids, ids);
         Interlocked.Add(ref _filesRead, filesRead);
         Volatile.Write(ref _filesKept, filesKept);
+    }
+
+    /// <summary>
+    /// Drops the two-step form's candidates table <paramref name="table"/> on <paramref name="connection"/>, whatever the read ended with
+    /// and with no token, so a cancelled read drops it too. It is cleanup after the read, not a fact read, so it lives here and not in the
+    /// fact collector: a drop that fails is logged and is never a collection failure, since the facts were read and the table is the
+    /// connection's own and goes with it. The catch still classifies against the pass's <paramref name="passToken"/>, so an abandonment
+    /// is never swallowed here (#11672).
+    /// </summary>
+    internal static async Task DropTempTableAsync(DuckDBConnection connection, string table, CancellationToken passToken)
+    {
+        try
+        {
+            using var drop = connection.CreateCommand();
+            drop.CommandText = $"DROP TABLE IF EXISTS {table}";
+            await drop.ExecuteNonQueryAsync(CancellationToken.None);
+        }
+        catch (Exception ex) when (!AnalysisAbandon.IsExpected(ex, passToken))
+        {
+            AppLogger.Warn("DuckDbFactCollector", $"Could not drop the temp table {table} ({ex.GetType().Name}: {ex.Message}); it goes with its connection");
+        }
     }
 
     /// <summary>The slow line's account of the lookup, empty when no hold read its texts by id.</summary>

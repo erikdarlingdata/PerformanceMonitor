@@ -700,26 +700,7 @@ WHERE NOT regexp_matches(lower(COALESCE(t.query_text, '')), '" + PerformanceMoni
         }
         finally
         {
-            await DropTempTableAsync(connection, candidates, token);
-        }
-    }
-
-    /// <summary>
-    /// Drops <paramref name="table"/> on <paramref name="connection"/>, whatever the read ended with and with no token, so a cancelled read
-    /// drops it too. A drop that fails is logged: the table is the connection's own and goes with it. The catch classifies against the
-    /// pass's <paramref name="passToken"/> like every fact-collector catch, so an abandonment is never swallowed here.
-    /// </summary>
-    private static async Task DropTempTableAsync(DuckDBConnection connection, string table, CancellationToken passToken)
-    {
-        try
-        {
-            using var drop = connection.CreateCommand();
-            drop.CommandText = $"DROP TABLE IF EXISTS {table}";
-            await drop.ExecuteNonQueryAsync(CancellationToken.None);
-        }
-        catch (Exception ex) when (!AnalysisAbandon.IsExpected(ex, passToken))
-        {
-            AppLogger.Warn("DuckDbFactCollector", $"Could not drop the temp table {table} ({ex.GetType().Name}: {ex.Message}); it goes with its connection");
+            await PlanRegressionTextLookup.DropTempTableAsync(connection, candidates, token);
         }
     }
 
