@@ -5,6 +5,7 @@ using System.Threading.Tasks;
 using DuckDB.NET.Data;
 using PerformanceMonitor.Analysis;
 using PerformanceMonitor.Common;
+using PerformanceMonitorLite.Database;
 using PerformanceMonitorLite.Services;
 
 namespace PerformanceMonitorLite.Analysis;
