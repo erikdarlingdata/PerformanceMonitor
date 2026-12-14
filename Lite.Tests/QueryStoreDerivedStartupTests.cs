@@ -137,6 +137,24 @@ public sealed class QueryStoreDerivedStartupTests : IDisposable
         Assert.Empty(log.Messages(LogLevel.Error));
     }
 
+    /// <summary>#11245: a start finds the derived files current and the process has kept no bounds for them, so the step reads the bounds, and the first read runs no bounds aggregate.</summary>
+    [Fact]
+    public async Task AStoreWithCurrentFiles_HasTheirBoundsKept_ByTheStartupStep()
+    {
+        await _duckDb.InitializeFromTemplateAsync();
+        var source = WriteQueryStoreSource();
+        await QueryStoreDerivedFiles.ReconcileAsync(_archiveDir, logger: null, TestContext.Current.CancellationToken);
+        var current = Path.Combine(QueryStoreDerivedFiles.FolderFor(_archiveDir), QueryStoreDerivedFiles.DerivedNameFor(source)!);
+        /* A write time the process has not kept bounds for, as a file built by an earlier process has. */
+        File.SetLastWriteTimeUtc(current, File.GetLastWriteTimeUtc(current).AddSeconds(2));
+        Assert.False(QueryStoreReducedSource.BoundsAreKept(current));
+        var (step, _) = NewStep();
+
+        await step.Run(TestContext.Current.CancellationToken);
+
+        Assert.True(QueryStoreReducedSource.BoundsAreKept(current));
+    }
+
     [Fact]
     public async Task TheStartupStep_RunsOncePerStart()
     {
