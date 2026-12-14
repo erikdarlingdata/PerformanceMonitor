@@ -55,11 +55,6 @@ public class ArchivableTableBareReadSweepTests
            sample still counts. */
         [("LocalDataService.FinOps.Recommendations.cs", "query_stats")] = 1,
 
-        /* #11246: the newest collection time of a server's query statistics in the hot table, the bound of the plan handle lookup's first
-           tier. The archive's newest time comes from its cached span, and the larger of the two is the bound. A hash with no handle
-           at or after it falls to the window and the whole history, so this read never decides an answer. */
-        [("DrillDownCollector.Plans.cs", "query_stats")] = 1,
-
         /* #7216: the probe that picks the relation for the "newest server_properties row with an offset" reads. A hot row with a
            non-NULL utc_offset_minutes proves the newest such row is hot (archival moves only older rows), so the read skips the
            archive; no such row sends the read to v_server_properties. The probe itself must be on the hot table. */

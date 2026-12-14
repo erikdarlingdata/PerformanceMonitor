@@ -237,18 +237,30 @@ public partial class DrillDownCollector
         return await ReadPlanHandleTierAsync(context, queryHash, databaseName, null);
     }
 
-    /// <summary>The newest collection time of the server's query statistics, hot table or archive; null when it has none.</summary>
+    /// <summary>
+    /// The newest collection time of the server's query statistics, hot table or archive; null when it has none. Read through
+    /// <c>v_query_stats</c> cut to the newest archive file, so the answer is the newer of the hot table and that one file and no
+    /// older file opens. A store with no archive reads the view with no bound, which is then the hot table (#11246).
+    /// </summary>
     private async Task<DateTime?> ReadNewestCollectionTimeAsync(AnalysisContext context, DateTime? archiveNewest)
     {
+        ArchiveReadPlan? plan = archiveNewest is { } start
+            ? await _duckDb.PlanArchiveReadAsync(context.CancellationToken, new ArchiveWindow("query_stats", "collection_time", start, PruneFiles: true))
+            : null;
         using var readLock = _duckDb.AcquireReadLock(context.CancellationToken);
         using var connection = _duckDb.CreateConnection();
         await connection.OpenAsync(context.CancellationToken);
         using var cmd = connection.CreateCommand();
-        cmd.CommandText = "SELECT max(collection_time) FROM query_stats WHERE server_id = $1";
+        cmd.CommandText = $"SELECT max(collection_time) FROM v_query_stats WHERE server_id = $1{(archiveNewest is null ? string.Empty : " AND collection_time >= $2")}";
         cmd.Parameters.Add(new DuckDBParameter { Value = context.ServerId });
-        var hot = await cmd.ExecuteScalarAsync(context.CancellationToken);
-        var hotNewest = hot is null or DBNull ? (DateTime?)null : Convert.ToDateTime(hot, System.Globalization.CultureInfo.InvariantCulture);
-        return hotNewest is { } h && (archiveNewest is not { } a || h > a) ? h : archiveNewest;
+        if (archiveNewest is { } bound)
+        {
+            cmd.Parameters.Add(new DuckDBParameter { Value = bound });
+            cmd.CommandText = plan!.Apply(cmd.CommandText, bound);
+        }
+
+        var newest = await cmd.ExecuteScalarAsync(context.CancellationToken);
+        return newest is null or DBNull ? archiveNewest : Convert.ToDateTime(newest, System.Globalization.CultureInfo.InvariantCulture);
     }
 
     /// <summary>One read of the lookup from <paramref name="from"/> (the whole history when null), on a plan that opens only the archive files that can hold a row at or after it.</summary>
