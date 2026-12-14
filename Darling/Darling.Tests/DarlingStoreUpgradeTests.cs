@@ -531,6 +531,11 @@ public sealed class DarlingStoreUpgradeTests
             Assert.Contains(nameof(UnauthorizedAccessException), copyLine, StringComparison.Ordinal);
             Assert.Contains(locked, copyLine, StringComparison.Ordinal);
             Assert.DoesNotContain("size probe did not finish", copyLine, StringComparison.Ordinal);
+
+            /* The summary line above the per-copy lines words its total through DescribeTotalSize (#11679): one copy
+               whose walk an error ended is counted as unread, with the error type, whatever bytes were read first. */
+            var summaryLine = lines.Split('\n').Single(line => line.Contains("are not part of the running store, and are holding ", StringComparison.Ordinal));
+            Assert.Contains("the size of 1 of them could not be read, " + nameof(UnauthorizedAccessException), summaryLine, StringComparison.Ordinal);
             Assert.True(Directory.Exists(manual));
         }
         finally
