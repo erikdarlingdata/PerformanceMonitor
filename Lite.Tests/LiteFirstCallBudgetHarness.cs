@@ -286,7 +286,9 @@ public sealed class LiteFirstCallBudgetHarness
         var text = string.Concat(result.Content.OfType<TextContentBlock>().Select(b => b.Text));
         var live = ms > LiveFloorMs && NamesFailedLiveFetch(text);
         if (live) note = (note is null ? "" : note + ". ") + "waited on a live call to the monitored server, which the seeded server does not have";
-        return new Row(tool, ms, StatusOf(text, result.IsError == true), Encoding.UTF8.GetByteCount(text), null, note, live);
+        var status = StatusOf(text, result.IsError == true);
+        if (MessageOf(text) is { } message) note = (note is null ? "" : note + ". ") + Truncate(message, 160);
+        return new Row(tool, ms, status, Encoding.UTF8.GetByteCount(text), null, note, live);
     }
 
     /// <summary>A call that spent more than this on a failed live fetch is shown as live, not held to the budget: the seeded server has no SQL Server behind it, so that wait is not the store's.</summary>
@@ -301,6 +303,22 @@ public sealed class LiteFirstCallBudgetHarness
         text.Contains("network-related or instance-specific", StringComparison.OrdinalIgnoreCase)
         || text.Contains("live fetch", StringComparison.OrdinalIgnoreCase)
         || text.Contains("live plan fetch", StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>The answer's own <c>message</c> when it carries one (an empty, unavailable or error answer says why), so the table shows what a status stands for.</summary>
+    private static string? MessageOf(string text)
+    {
+        try
+        {
+            using var doc = JsonDocument.Parse(text);
+            return doc.RootElement.ValueKind == JsonValueKind.Object && doc.RootElement.TryGetProperty("message", out var m) && m.ValueKind == JsonValueKind.String
+                ? m.GetString()
+                : null;
+        }
+        catch (JsonException)
+        {
+            return null;
+        }
+    }
 
     private static string StatusOf(string text, bool isError)
     {
