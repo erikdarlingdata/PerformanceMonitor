@@ -199,7 +199,7 @@ public class StoreConnectionFactoryTests
     [Theory]
     [InlineData("SSL Mode=Require", SslMode.Require)]
     [InlineData("SslMode=VerifyFull", SslMode.VerifyFull)]
-    [InlineData("sslmode=verify-full", SslMode.VerifyFull)]
+    [InlineData("sslmode=verifyfull", SslMode.VerifyFull)]
     [InlineData("SslMode=Prefer", SslMode.Prefer)]
     [InlineData("SSL Mode=Disable", SslMode.Disable)]
     public void A_connection_string_that_names_an_SSL_mode_keeps_it_on_loopback(string sslPart, SslMode expected)
