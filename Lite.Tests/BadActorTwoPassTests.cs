@@ -348,6 +348,22 @@ WHERE t <= TIMESTAMP '{At(End)}'");
             Assert.Equal(DescribeAll(expected), DescribeAll(actual));
         }
 
+        var passOneMs = new List<double>();
+        for (var run = 0; run < runs; run++)
+        {
+            var plan = await _duckDb.PlanArchiveReadAsync(TestContext.Current.CancellationToken, new ArchiveWindow("query_stats", "collection_time", start, PruneFiles: true));
+            using var readLock = _duckDb.AcquireReadLock();
+            using var connection = _duckDb.CreateConnection();
+            await connection.OpenAsync(TestContext.Current.CancellationToken);
+            using var cmd = connection.CreateCommand();
+            cmd.CommandText = plan.Apply(BadActorBatchSql.DetailAndHandleTimes(BadActorBatchSql.HashList(pairs.Select(p => p.Hash))), start);
+            cmd.Parameters.Add(P(ServerId)); cmd.Parameters.Add(P(start)); cmd.Parameters.Add(P(End));
+            var t0 = System.Diagnostics.Stopwatch.GetTimestamp();
+            using (var reader = await cmd.ExecuteReaderAsync(TestContext.Current.CancellationToken))
+                while (await reader.ReadAsync(TestContext.Current.CancellationToken)) { }
+            passOneMs.Add(System.Diagnostics.Stopwatch.GetElapsedTime(t0).TotalMilliseconds);
+        }
+
         var files = _duckDb.ArchiveFilesFrom("query_stats", start);
         var times = passTwo.Count == 0 ? [] : Regex.Matches(passTwo[0], @"TIMESTAMP '([^']+)'").Select(m => DateTime.Parse(m.Groups[1].Value, CultureInfo.InvariantCulture)).ToList();
         long oldBytes = 0, passOneBytes = 0, passTwoBytes = 0;
@@ -385,6 +401,7 @@ WHERE t <= TIMESTAMP '{At(End)}'");
         report.AppendLine($"seeded {days} days, {perCollection} hashes per 15 minute collection, {files.Count} archive files kept, {groups} row groups, {groupsHit} hold a pass 2 time ({times.Count} times)");
         report.AppendLine(string.Create(CultureInfo.InvariantCulture, $"old single statement: median {Median(oldMs):F0} ms, range {oldMs.Min():F0}-{oldMs.Max():F0}, first {oldMs[0]:F0}"));
         report.AppendLine(string.Create(CultureInfo.InvariantCulture, $"two passes:           median {Median(newMs):F0} ms, range {newMs.Min():F0}-{newMs.Max():F0}, first {newMs[0]:F0}"));
+        report.AppendLine(string.Create(CultureInfo.InvariantCulture, $"pass 1 alone:         median {Median(passOneMs):F0} ms, range {passOneMs.Min():F0}-{passOneMs.Max():F0}"));
         report.AppendLine(string.Create(CultureInfo.InvariantCulture, $"column bytes the footers say each read can touch (compressed, MiB): old {oldBytes / 1048576.0:F1}, pass 1 {passOneBytes / 1048576.0:F1}, pass 2 {passTwoBytes / 1048576.0:F1}"));
         Console.WriteLine(report.ToString());
         await File.WriteAllTextAsync(Path.Combine(Path.GetTempPath(), "bad_actor_two_pass_timing.txt"), report.ToString(), TestContext.Current.CancellationToken);

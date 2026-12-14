@@ -95,9 +95,11 @@ public partial class DrillDownCollector
         await connection.OpenAsync(context.CancellationToken);
 
         /* #11246 pass 1: the figures and the times of the rows whose strings are wanted, from the numeric columns. Pass 2 reads the text and the
-           handle at those times alone, so the string columns of every other row of the kept files are never decoded. */
+           handle at those times alone, so the string columns of every other row of the kept files are never decoded. A handle read to find
+           the newest row with one reaches the string column only for a pair whose newest rows have none. */
         var textAt = new List<(string? Database, string Hash, DateTime At, object?[] Row)>();
         var handleAt = new List<(string? Database, string Hash, DateTime At)>();
+        var unresolved = new HashSet<(string? Database, string Hash)>();
         using (var cmd = connection.CreateCommand())
         {
             cmd.CommandText = plan.Apply(BadActorBatchSql.DetailAndHandleTimes(hashList), context.TimeRangeStart);
@@ -154,20 +156,41 @@ public partial class DrillDownCollector
                 row[2] = best;
             }
 
-            /* The handle row is the first of the pair's rows at its newest handle time in the order the single statement ranks them: the smaller
-               handle, then the smaller start offset, a NULL last. A pair whose row is gone by now has no handle here and is looked up below. */
+            /* The handle row is the first of the pair's rows at its newest time in the order the single statement ranks them: the smaller handle,
+               then the smaller start offset, a NULL last. When none of those rows has a handle, the pair's newest handle row is an older one, which
+               the next read finds for those pairs alone. */
             foreach (var (database, hash, at) in handleAt)
             {
-                if (!atRows.TryGetValue((database, hash, at), out var list)) continue;
                 (string? Handle, int? Start, int? End, string? Text)? best = null;
-                foreach (var candidate in list)
+                if (atRows.TryGetValue((database, hash, at), out var list))
                 {
-                    if (!BadActorBatchSql.HasHandle(candidate.Handle)) continue;
-                    if (best is null || BadActorBatchSql.CompareHandleRows(candidate.Handle!, candidate.Start, best.Value.Handle!, best.Value.Start) < 0) best = candidate;
+                    foreach (var candidate in list)
+                    {
+                        if (!BadActorBatchSql.HasHandle(candidate.Handle)) continue;
+                        if (best is null || BadActorBatchSql.CompareHandleRows(candidate.Handle!, candidate.Start, best.Value.Handle!, best.Value.Start) < 0) best = candidate;
+                    }
                 }
 
                 if (best is { } pick)
                     rows.Handles.Add(new BatchHandle(database, hash, pick.Handle!, pick.Start, pick.End, at));
+                else
+                    unresolved.Add((database, hash));
+            }
+        }
+
+        if (unresolved.Count > 0)
+        {
+            /* #11246: the pairs whose newest rows carry no handle read the older rows' handles, the one statement that decodes the handle column. */
+            using var older = connection.CreateCommand();
+            older.CommandText = plan.Apply(BadActorBatchSql.Handles(BadActorBatchSql.HashList(unresolved.Select(u => u.Hash)), windowed: true), context.TimeRangeStart);
+            older.Parameters.Add(new DuckDBParameter { Value = context.ServerId });
+            older.Parameters.Add(new DuckDBParameter { Value = context.TimeRangeStart });
+            StatementObserver?.Invoke("bad_actor_handles", older.CommandText);
+            using var olderReader = await older.ExecuteReaderAsync(context.CancellationToken);
+            while (await olderReader.ReadAsync(context.CancellationToken))
+            {
+                var handle = BadActorBatchRows.ReadHandle(olderReader, 0);
+                if (unresolved.Contains((handle.Database, handle.Hash))) rows.Handles.Add(handle);
             }
         }
 

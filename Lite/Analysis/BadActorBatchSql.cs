@@ -65,10 +65,10 @@ internal static class BadActorBatchSql
 
     /// <summary>
     /// Pass 1 of the batched read (#11246): the detail aggregates of <see cref="Detail"/> without the text, and for each (database, hash) the
-    /// newest in-window collection_time (the rows whose text pass 2 reads) and the newest collection_time at or after the window start, with no
-    /// upper bound, of a row that has a plan handle (the row whose handle pass 2 reads). It decodes no string column except through the handle
-    /// filter, which the scan can answer from its statistics. Columns 0 to 13 are the detail's (text NULL, null when the pair has no row
-    /// inside the window), 14 the newest in-window time, 15 the newest handle time, 16 whether the pair has a detail row.
+    /// newest in-window collection_time (the rows whose text pass 2 reads) and the newest collection_time at or after the window start with no
+    /// upper bound (the rows whose handle pass 2 reads first). It reads numeric columns only, so no string column is decoded for the rows of the
+    /// kept files. Columns 0 to 13 are the detail's (text NULL, null when the pair has no row inside the window), 14 the newest in-window time,
+    /// 15 the newest time at or after the start, 16 whether the pair has a detail row.
     /// </summary>
     internal static string DetailAndHandleTimes(string hashList)
     {
@@ -99,25 +99,21 @@ detail AS
 (
 {aggregate}
 ),
-handles AS
+newest AS
 (
-    SELECT database_name, query_hash, MAX(collection_time) AS handle_time
-    FROM {TableView}
-    WHERE server_id = $1
-    AND   collection_time >= $2
-    AND   query_hash IN ({hashList})
-    AND   {HandleOk}
+    SELECT database_name, query_hash, MAX(collection_time) AS newest_any
+    FROM base
     GROUP BY database_name, query_hash
 )
-SELECT COALESCE(d.database_name, h.database_name) AS database_name, COALESCE(d.query_hash, h.query_hash) AS query_hash,
+SELECT n.database_name, n.query_hash,
        d.query_text, d.exec_count, d.avg_cpu_ms, d.avg_elapsed_ms, d.avg_reads, d.total_cpu_us, d.total_reads, d.total_spills,
        d.max_dop, d.plan_count, d.max_dop_any_plan, d.max_dop_any_plan_last_seen,
-       d.newest_time, h.handle_time,
+       d.newest_time, n.newest_any,
        d.query_hash IS NOT NULL AS has_detail
-FROM detail AS d
-FULL OUTER JOIN handles AS h
-    ON  h.database_name IS NOT DISTINCT FROM d.database_name
-    AND h.query_hash = d.query_hash";
+FROM newest AS n
+LEFT JOIN detail AS d
+    ON  d.database_name IS NOT DISTINCT FROM n.database_name
+    AND d.query_hash = n.query_hash";
     }
 
     /// <summary>
