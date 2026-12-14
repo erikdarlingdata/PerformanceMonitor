@@ -333,18 +333,33 @@ WHERE t <= TIMESTAMP '{At(End)}'");
         };
         var report = new StringBuilder();
         var passTwo = new List<string>();
-        var collector = new DrillDownCollector(_duckDb) { StatementObserver = (key, sql) => { if (key == "bad_actor_text") passTwo.Add(sql); } };
+        var marks = new List<(string Key, long At)>();
+        var collector = new DrillDownCollector(_duckDb)
+        {
+            StatementObserver = (key, sql) =>
+            {
+                marks.Add((key, System.Diagnostics.Stopwatch.GetTimestamp()));
+                if (key == "bad_actor_text") passTwo.Add(sql);
+            },
+        };
         var runs = Env("PM_BA_RUNS", 7);
         var oldMs = new List<double>();
         var newMs = new List<double>();
+        var stepMs = new Dictionary<string, List<double>>();
         for (var run = 0; run < runs; run++)
         {
             var t0 = System.Diagnostics.Stopwatch.GetTimestamp();
             var expected = await ReadReferenceAsync(pairs, start);
             oldMs.Add(System.Diagnostics.Stopwatch.GetElapsedTime(t0).TotalMilliseconds);
             t0 = System.Diagnostics.Stopwatch.GetTimestamp();
+            marks.Clear();
             var actual = await collector.ReadBadActorBatchAsync(Context(start), pairs);
+            var finished = System.Diagnostics.Stopwatch.GetTimestamp();
             newMs.Add(System.Diagnostics.Stopwatch.GetElapsedTime(t0).TotalMilliseconds);
+            for (var i = 0; i < marks.Count; i++)
+                stepMs.TryAdd(marks[i].Key, []);
+            for (var i = 0; i < marks.Count; i++)
+                stepMs[marks[i].Key].Add(System.Diagnostics.Stopwatch.GetElapsedTime(marks[i].At, i + 1 < marks.Count ? marks[i + 1].At : finished).TotalMilliseconds);
             Assert.Equal(DescribeAll(expected), DescribeAll(actual));
         }
 
@@ -401,6 +416,8 @@ WHERE t <= TIMESTAMP '{At(End)}'");
         report.AppendLine($"seeded {days} days, {perCollection} hashes per 15 minute collection, {files.Count} archive files kept, {groups} row groups, {groupsHit} hold a pass 2 time ({times.Count} times)");
         report.AppendLine(string.Create(CultureInfo.InvariantCulture, $"old single statement: median {Median(oldMs):F0} ms, range {oldMs.Min():F0}-{oldMs.Max():F0}, first {oldMs[0]:F0}"));
         report.AppendLine(string.Create(CultureInfo.InvariantCulture, $"two passes:           median {Median(newMs):F0} ms, range {newMs.Min():F0}-{newMs.Max():F0}, first {newMs[0]:F0}"));
+        foreach (var (key, ms) in stepMs)
+            report.AppendLine(string.Create(CultureInfo.InvariantCulture, $"  step {key}: median {Median(ms):F0} ms over {ms.Count} runs (from its start to the next step's start, the last to the end of the read)"));
         report.AppendLine(string.Create(CultureInfo.InvariantCulture, $"pass 1 alone:         median {Median(passOneMs):F0} ms, range {passOneMs.Min():F0}-{passOneMs.Max():F0}"));
         report.AppendLine(string.Create(CultureInfo.InvariantCulture, $"column bytes the footers say each read can touch (compressed, MiB): old {oldBytes / 1048576.0:F1}, pass 1 {passOneBytes / 1048576.0:F1}, pass 2 {passTwoBytes / 1048576.0:F1}"));
         Console.WriteLine(report.ToString());
