@@ -83,11 +83,16 @@ public sealed class Scratch11650RoutedPlanReadLiveTests
                 VALUES (1650, timestamp '{now:yyyy-MM-dd HH:mm:ss}', {ServerId}, 's11650', 'app', 1, 1, 'q')", ct);
         }
 
+        var failures = new System.Collections.Generic.List<string>();
         var runner = typeof(DarlingCollectorRunnerTests);
-        Assert.Equal(1L, await Static<Task<long>>(runner, "CountReachablePlansAsync", store, ServerId, ct));
-        Assert.Equal(xml, await Static<Task<string?>>(runner, "MarkerPlanXmlAsync", store, ServerId, ct));
-        Assert.Equal(1L, await Static<Task<long>>(runner, "CountPlansViaMapAsync", store, ServerId, ct));
-        Assert.Equal(xml, await Static<Task<string?>>(runner, "FirstPlanViaMapAsync", store, ServerId, ct));
+        var count = await Static<Task<long>>(runner, "CountReachablePlansAsync", store, ServerId, ct);
+        if (count != 1L) failures.Add("CountReachablePlansAsync=" + count);
+        var marker = await Static<Task<string?>>(runner, "MarkerPlanXmlAsync", store, ServerId, ct);
+        if (marker != xml) failures.Add("MarkerPlanXmlAsync=" + (marker ?? "null"));
+        var viaMapCount = await Static<Task<long>>(runner, "CountPlansViaMapAsync", store, ServerId, ct);
+        if (viaMapCount != 1L) failures.Add("CountPlansViaMapAsync=" + viaMapCount);
+        var viaMap = await Static<Task<string?>>(runner, "FirstPlanViaMapAsync", store, ServerId, ct);
+        if (viaMap != xml) failures.Add("FirstPlanViaMapAsync=" + (viaMap ?? "null"));
 
         var procTests = typeof(ProcedureStatsDeferredPlanFetchLiveTests);
         var rigType = procTests.GetNestedType("Rig", BindingFlags.NonPublic)!;
@@ -100,10 +105,15 @@ public sealed class Scratch11650RoutedPlanReadLiveTests
         var task = (Task)procTests.GetMethod("StoredAsync", BindingFlags.NonPublic | BindingFlags.Static)!.Invoke(null, new object?[] { rig, ct })!;
         await task;
         var rows = (System.Collections.IList)task.GetType().GetProperty("Result")!.GetValue(task)!;
-        Assert.Single(rows);
-        var row = rows[0]!;
-        Assert.True((bool)row.GetType().GetProperty("HasDigest")!.GetValue(row)!);
-        Assert.True((bool)row.GetType().GetProperty("PlanResolves")!.GetValue(row)!, "the procedure_stats read resolves the routed plan");
+        if (rows.Count != 1) failures.Add("StoredAsync rows=" + rows.Count);
+        else
+        {
+            var row = rows[0]!;
+            if (!(bool)row.GetType().GetProperty("HasDigest")!.GetValue(row)!) failures.Add("StoredAsync HasDigest=false");
+            if (!(bool)row.GetType().GetProperty("PlanResolves")!.GetValue(row)!) failures.Add("StoredAsync PlanResolves=false");
+        }
+
+        Assert.True(failures.Count == 0, "REVERTPROOF " + string.Join("; ", failures));
     }
 
     private static async Task Exec(NpgsqlConnection connection, string sql, CancellationToken ct)

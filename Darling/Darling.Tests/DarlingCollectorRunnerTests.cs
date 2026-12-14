@@ -659,12 +659,11 @@ AND COALESCE(qs.query_text, td.query_text) LIKE '%' || $2 || '%'", connection);
     {
         await using var connection = await dataSource.OpenConnectionAsync(ct);
         /* #2069: plans written since V54 land as gzip bytes in the dim (text NULL), so "reachable"
-           means EITHER form — the same text-else-gz rule every product reader applies.
-           #11650: since V362 a new plan's content is in collect.plan_content, named by its stamp's content_day, and has no
-           query_plan_dim row, so the content is read through the product's routed plan read, not query_plan_dim alone. */
-        using var command = new NpgsqlCommand($@"
+           means EITHER form — the same text-else-gz rule every product reader applies. */
+        using var command = new NpgsqlCommand(@"
 SELECT COUNT(*)
-FROM query_stats AS qs{PayloadDimensions.RoutedPlanContentLateral("pds", "qs.query_plan_digest", "pd")}
+FROM query_stats AS qs
+LEFT JOIN query_plan_dim AS pd ON pd.digest = qs.query_plan_digest
 WHERE qs.server_id = $1
 AND ((COALESCE(qs.query_plan_xml, pd.query_plan_xml) IS NOT NULL
       AND COALESCE(qs.query_plan_xml, pd.query_plan_xml) <> '')
@@ -677,10 +676,11 @@ AND ((COALESCE(qs.query_plan_xml, pd.query_plan_xml) IS NOT NULL
     private static async Task<string?> MarkerPlanXmlAsync(NpgsqlDataSource dataSource, int serverId, CancellationToken ct)
     {
         await using var connection = await dataSource.OpenConnectionAsync(ct);
-        using var command = new NpgsqlCommand($@"
+        using var command = new NpgsqlCommand(@"
 SELECT COALESCE(qs.query_plan_xml, pd.query_plan_xml), pd.query_plan_gz
 FROM query_stats AS qs
-LEFT JOIN query_text_dim AS td ON td.digest = qs.query_text_digest{PayloadDimensions.RoutedPlanContentLateral("pds", "qs.query_plan_digest", "pd")}
+LEFT JOIN query_text_dim AS td ON td.digest = qs.query_text_digest
+LEFT JOIN query_plan_dim AS pd ON pd.digest = qs.query_plan_digest
 WHERE qs.server_id = $1
 AND COALESCE(qs.query_text, td.query_text) LIKE '%' || $2 || '%'
 AND ((COALESCE(qs.query_plan_xml, pd.query_plan_xml) IS NOT NULL
@@ -765,13 +765,12 @@ LIMIT 1", connection);
     }
 
     /* A Query Store fact row reaches its plan through (server_id, database_name, plan_id) in the plan map, whose digest keys
-       the plan's content. The content is text or gzip bytes, the rule every product reader applies (#2069). Since V362 a new
-       plan's content is in collect.plan_content (named by its stamp's content_day) with no query_plan_dim row, so the content is
-       read through the product's routed plan read, the one the stored plan reader and the Viewer use (#11650). */
-    private static readonly string QueryStorePlanViaMapFrom = $@"
+       query_plan_dim. The content is text or gzip bytes, the rule every product reader applies (#2069). */
+    private const string QueryStorePlanViaMapFrom = @"
 FROM query_store_stats AS qs
 JOIN collect.query_store_plan_map AS m
-  ON m.server_id = qs.server_id AND m.database_name = qs.database_name AND m.plan_id = qs.plan_id{PayloadDimensions.RoutedPlanContentLateral("pds", "m.digest", "pd")}
+  ON m.server_id = qs.server_id AND m.database_name = qs.database_name AND m.plan_id = qs.plan_id
+JOIN query_plan_dim AS pd ON pd.digest = m.digest
 WHERE qs.server_id = $1
 AND ((pd.query_plan_xml IS NOT NULL AND pd.query_plan_xml <> '') OR pd.query_plan_gz IS NOT NULL)";
 
