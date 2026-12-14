@@ -2675,15 +2675,30 @@ COPY (
     internal async Task<bool> ReconcileQueryStoreDerivedFilesAtStartupAsync(CancellationToken cancellationToken)
     {
         var missing = QueryStoreDerivedFiles.SourcesWithoutCurrentFile(_archivePath);
+        var ran = false;
         if (missing == 0)
         {
             _logger?.LogDebug("Query Store derived files are current for every source; no startup pass");
-            return false;
+        }
+        else
+        {
+            _logger?.LogDebug("{Missing} Query Store source(s) have no derived file in format {Format}; running the startup pass", missing, QueryStoreDerivedFiles.FormatVersion);
+            await ReconcileQueryStoreDerivedFilesAsync(cancellationToken).ConfigureAwait(false);
+            ran = true;
         }
 
-        _logger?.LogDebug("{Missing} Query Store source(s) have no derived file in format {Format}; running the startup pass", missing, QueryStoreDerivedFiles.FormatVersion);
-        await ReconcileQueryStoreDerivedFilesAsync(cancellationToken).ConfigureAwait(false);
-        return true;
+        /* #11245: the files the pass did not build have no kept bounds after a start, and the first read would read them (0.6 s over 39 files). */
+        try
+        {
+            var warmed = await QueryStoreDerivedFiles.WarmBoundsAsync(_archivePath, _logger, cancellationToken).ConfigureAwait(false);
+            _logger?.LogDebug("Query Store derived file bounds read for {Files} file(s) at startup", warmed);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            /* Shutting down: a read reads the bounds it needs. */
+        }
+
+        return ran;
     }
 
     private string ResetMarkerPath => Path.Combine(_archivePath, ResetMarkerFileName);

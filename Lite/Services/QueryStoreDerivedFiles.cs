@@ -253,6 +253,11 @@ internal static class QueryStoreDerivedFiles
             using var cmd = con.CreateCommand();
             cmd.CommandText = BuildCopySql(sourcePath, tempPath, ColumnsOf(con, sourcePath));
             cmd.ExecuteNonQuery();
+
+            /* #11245: the file's bounds, kept under the final name with the length and write time a move to it keeps, so the first read of
+               the file runs no bounds aggregate. Kept before the move: an entry for a file that never reaches its name is never looked up,
+               and one whose length or write time differs from the file there is read again. */
+            QueryStoreReducedSource.KeepBoundsOf(con, finalPath, tempPath);
         }
         catch (Exception ex) when (ex is not ArchiveService.SimulatedKillException)
         {
@@ -270,6 +275,62 @@ internal static class QueryStoreDerivedFiles
             TryDelete(tempPath);
             throw;
         }
+    }
+
+    /// <summary>
+    /// #11245: reads the bounds of every derived file that has no kept bounds, one file at a time on one private connection, so the first
+    /// read after a start runs no bounds aggregate (those cost 0.6 s over 39 files). It holds no store lock, takes a slot of
+    /// <paramref name="limiter"/> for each file so a read waits at most one file's aggregate, and yields between files. A file the
+    /// archive pass removes or replaces under it is skipped: the read that needs it reads its bounds itself. Returns the files read.
+    /// </summary>
+    internal static async Task<int> WarmBoundsAsync(
+        string archivePath, ILogger? logger, CancellationToken cancellationToken, ArchiveReadLimiter? limiter = null)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(archivePath);
+        var folder = FolderFor(archivePath);
+        var files = new List<string>();
+        foreach (var source in SourceFiles(archivePath))
+        {
+            var name = DerivedNameFor(source);
+            var derived = name is null ? null : Path.Combine(folder, name);
+            if (derived is not null && File.Exists(derived))
+            {
+                files.Add(derived);
+            }
+        }
+
+        var read = 0;
+        using var con = new DuckDBConnection("DataSource=:memory:");
+        con.Open();
+        using (var pragma = con.CreateCommand())
+        {
+            pragma.CommandText = "SET threads = 1";
+            pragma.ExecuteNonQuery();
+        }
+
+        foreach (var file in files)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            try
+            {
+                if (QueryStoreReducedSource.BoundsAreKept(file))
+                {
+                    continue;
+                }
+
+                using var slot = await (limiter ?? ArchiveReadLimiter.Shared).EnterAsync(cancellationToken).ConfigureAwait(false);
+                await Task.Run(() => QueryStoreReducedSource.KeepBoundsOf(con, file), cancellationToken).ConfigureAwait(false);
+                read++;
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or DuckDBException)
+            {
+                logger?.LogDebug(ex, "Could not read the bounds of the derived file {File}; the read that needs it reads them", file);
+            }
+
+            await Task.Yield();
+        }
+
+        return read;
     }
 
     private static void TryDelete(string path)

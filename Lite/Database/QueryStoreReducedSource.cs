@@ -140,6 +140,9 @@ internal sealed class QueryStoreReducedSource
         internal int KeyReads;
         internal int DerivedFileReads;
         internal int OutsideFilesSkipped;
+
+        /// <summary>The bounds aggregates run over a derived file (#11245): one for each file and kind whose bounds were not kept.</summary>
+        internal int BoundsReads;
     }
 
     private static readonly AsyncLocal<ReadTally?> s_tally = new();
@@ -417,25 +420,76 @@ internal sealed class QueryStoreReducedSource
 
     /* The cost read's bounds are over the file's Regular rows, the rows its source holds (#11245: a file holds every type). The regressions
        read's are over every row, so the two are kept apart by path. */
-    private static async Task<DerivedBounds> BoundsAsync(DuckDBConnection connection, string path, Kind kind, CancellationToken cancellationToken)
+    private static string BoundsKey(string path, Kind kind) => kind != Kind.PlanRegressionCost ? path + "|all" : path;
+
+    internal static async Task<DerivedBounds> BoundsAsync(DuckDBConnection connection, string path, Kind kind, CancellationToken cancellationToken)
     {
         var info = new FileInfo(path);
         var length = info.Length;
         var written = info.LastWriteTimeUtc;
-        var cacheKey = kind != Kind.PlanRegressionCost ? path + "|all" : path;
+        var cacheKey = BoundsKey(path, kind);
         if (s_bounds.TryGetValue(cacheKey, out var kept) && kept.Length == length && kept.Written == written) return kept.Bounds;
 
+        var tally = s_tally.Value;
+        if (tally is not null) Interlocked.Increment(ref tally.BoundsReads);
         using var cmd = connection.CreateCommand();
         cmd.CommandText = $@"SELECT min(first_ct), max(collection_time), min(min_let), coalesce(bool_or(min_let IS NULL), false),
     max(max_let), coalesce(bool_or(max_let IS NULL), false)
 FROM read_parquet('{DuckDbInitializer.EscapeSqlPath(path)}'){(kind != Kind.PlanRegressionCost ? "" : " WHERE " + Regular)}";
         using var reader = await cmd.ExecuteReaderAsync(cancellationToken);
         await reader.ReadAsync(cancellationToken);
-        DateTime? At(int i) => reader.IsDBNull(i) ? null : Convert.ToDateTime(reader.GetValue(i));
-        var bounds = new DerivedBounds(At(0), At(1), At(2), reader.GetBoolean(3), At(4), reader.GetBoolean(5));
+        var bounds = ReadBoundsRow(reader, 0);
+        KeepBounds(cacheKey, length, written, bounds);
+        return bounds;
+    }
+
+    private static DerivedBounds ReadBoundsRow(System.Data.Common.DbDataReader reader, int first)
+    {
+        DateTime? At(int i) => reader.IsDBNull(first + i) ? null : Convert.ToDateTime(reader.GetValue(first + i));
+        return new DerivedBounds(At(0), At(1), At(2), reader.GetBoolean(first + 3), At(4), reader.GetBoolean(first + 5));
+    }
+
+    private static void KeepBounds(string cacheKey, long length, DateTime written, DerivedBounds bounds)
+    {
         if (s_bounds.Count >= MaxKeptBounds) s_bounds.Clear();
         s_bounds[cacheKey] = (length, written, bounds);
-        return bounds;
+    }
+
+    /// <summary>
+    /// #11245: reads the bounds of the derived file at <paramref name="path"/> for both kinds, the Regular rows (the cost read) and every
+    /// row (the regressions and recent-plan reads), in one aggregate, and keeps them under the file's current length and write time, so
+    /// the first read after a build or after a start finds them and runs no aggregate.
+    /// The values are the ones <see cref="BoundsAsync"/> reads. <paramref name="readPath"/> is the file to read when it is not yet at
+    /// <paramref name="path"/> (a build reads its temp file before it moves it into place, and a move keeps the length and write time).
+    /// </summary>
+    internal static void KeepBoundsOf(DuckDBConnection connection, string path, string? readPath = null)
+    {
+        var info = new FileInfo(readPath ?? path);
+        var length = info.Length;
+        var written = info.LastWriteTimeUtc;
+        using var cmd = connection.CreateCommand();
+        static string Cols(string filter) => $@"min(first_ct){filter}, max(collection_time){filter}, min(min_let){filter}, coalesce(bool_or(min_let IS NULL){filter}, false),
+    max(max_let){filter}, coalesce(bool_or(max_let IS NULL){filter}, false)";
+        cmd.CommandText = $"SELECT {Cols("")}, {Cols($" FILTER (WHERE {Regular})")} FROM read_parquet('{DuckDbInitializer.EscapeSqlPath(Slashed(readPath ?? path))}')";
+        using var reader = cmd.ExecuteReader();
+        reader.Read();
+        var all = ReadBoundsRow(reader, 0);
+        var regular = ReadBoundsRow(reader, 6);
+        KeepBounds(BoundsKey(Slashed(path), Kind.Regressions), length, written, all);
+        KeepBounds(BoundsKey(Slashed(path), Kind.PlanRegressionCost), length, written, regular);
+    }
+
+    /// <summary>The bounds kept for <paramref name="path"/> and <paramref name="kind"/>, whatever the file's length and write time (a test seam).</summary>
+    internal static DerivedBounds? KeptBoundsForTests(string path, Kind kind) =>
+        s_bounds.TryGetValue(BoundsKey(Slashed(path), kind), out var kept) ? kept.Bounds : null;
+
+    /// <summary>Whether the bounds of <paramref name="path"/> for both kinds are kept for its current length and write time.</summary>
+    internal static bool BoundsAreKept(string path)
+    {
+        var info = new FileInfo(path);
+        return Kept(BoundsKey(Slashed(path), Kind.Regressions)) && Kept(BoundsKey(Slashed(path), Kind.PlanRegressionCost));
+
+        bool Kept(string key) => s_bounds.TryGetValue(key, out var kept) && kept.Length == info.Length && kept.Written == info.LastWriteTimeUtc;
     }
 
     /// <summary>True when the state row says the newest table plus the pending rows hold the newest row of every hot interval.</summary>
