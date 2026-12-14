@@ -94,10 +94,10 @@ public partial class DrillDownCollector
         int? statementEndOffset = null;
         try
         {
-            /* #11246: the newest row with a plan handle is the newest of the window and everything after it when any such row
-               exists, because every older row is older than all of those. So the lookup reads from the window start first, where
-               the archive plan prunes to the files that overlap it, and reads the whole history only for a hash with no handle
-               in that span. Unbounded, each bad actor's lookup scanned every archived file of the largest table. */
+            /* #11246: the newest row with a plan handle at or after any lower bound is the newest row with one overall, when any exists, because
+               every older row is older than all of those. LookUpPlanHandleAsync reads from the newest hour of collected data first, then from
+               the window start, then the whole history, each only when the one before found nothing, and each reads only the archive files
+               that can hold a row at or after its bound. Unbounded, each bad actor's lookup scanned every archived file of the largest table. */
             /* #11246: the pass's one bad actor read (the detail's scan also keeps each hash's newest handle row) answers the lookup. A hash
                it did not read, or a read that failed, reads for itself as before. */
             var batch = await BadActorBatchOncePerPassAsync(context);
@@ -110,14 +110,7 @@ public partial class DrillDownCollector
             }
             else
             {
-                var lookupPlan = await _duckDb.PlanArchiveReadAsync("query_stats", "collection_time", context.TimeRangeStart, context.CancellationToken);
-                using var readLock = _duckDb.AcquireReadLock(context.CancellationToken);
-                using var connection = _duckDb.CreateConnection();
-                await connection.OpenAsync(context.CancellationToken);
-
-                var found = await ReadPlanHandleAsync(connection, context, queryHash, finding.DatabaseName ?? "", lookupPlan, windowed: true);
-                if (found.PlanHandle is null)
-                    found = await ReadPlanHandleAsync(connection, context, queryHash, finding.DatabaseName ?? "", lookupPlan, windowed: false);
+                var found = await LookUpPlanHandleAsync(context, queryHash, finding.DatabaseName ?? "");
 
                 planHandle = found.PlanHandle;
                 statementStartOffset = found.StartOffset;
@@ -208,14 +201,74 @@ public partial class DrillDownCollector
     }
 
     /// <summary>The plan handle of the newest row of a query hash, with the statement's offsets from that same row. Null handle when no row has one.</summary>
-    private readonly record struct PlanHandleRow(string? PlanHandle, int? StartOffset, int? EndOffset);
+    internal readonly record struct PlanHandleRow(string? PlanHandle, int? StartOffset, int? EndOffset);
+
+    /// <summary>How far back from the newest collected data the lookup's first read reaches (#11246).</summary>
+    internal static readonly TimeSpan RecentHandleTier = TimeSpan.FromHours(1);
+
+    /// <summary>
+    /// The newest row with a plan handle of a hash, in three reads that each run only when the one before found nothing (#11246). For any lower
+    /// bound, a hash that has a row with a handle at or after it has its newest such row there, so the first read starts at the newest hour of
+    /// what the store collected and opens the hot table and the archive files of that hour alone. The second starts at the window start, the third
+    /// has no bound. The bound is read from the stored times, so it is on the same clock as the window and a window anchored in the past
+    /// (as_of) still finds the newest row overall, which the plan fetch wants.
+    /// </summary>
+    internal async Task<PlanHandleRow> LookUpPlanHandleAsync(AnalysisContext context, string queryHash, string databaseName)
+    {
+        var token = context.CancellationToken;
+        var span = await _duckDb.GetArchiveSpanAsync("query_stats", "collection_time", token);
+        var recent = await ReadNewestCollectionTimeAsync(context, span?.Newest);
+
+        /* A tier that starts at or after the one before it reads only rows that one already read, so it is skipped. */
+        var floor = DateTime.MaxValue;
+        if (recent is { } newest)
+        {
+            floor = newest - RecentHandleTier;
+            var first = await ReadPlanHandleTierAsync(context, queryHash, databaseName, floor);
+            if (first.PlanHandle is not null) return first;
+        }
+
+        if (context.TimeRangeStart < floor)
+        {
+            var windowed = await ReadPlanHandleTierAsync(context, queryHash, databaseName, context.TimeRangeStart);
+            if (windowed.PlanHandle is not null) return windowed;
+        }
+
+        return await ReadPlanHandleTierAsync(context, queryHash, databaseName, null);
+    }
+
+    /// <summary>The newest collection time of the server's query statistics, hot table or archive; null when it has none.</summary>
+    private async Task<DateTime?> ReadNewestCollectionTimeAsync(AnalysisContext context, DateTime? archiveNewest)
+    {
+        using var readLock = _duckDb.AcquireReadLock(context.CancellationToken);
+        using var connection = _duckDb.CreateConnection();
+        await connection.OpenAsync(context.CancellationToken);
+        using var cmd = connection.CreateCommand();
+        cmd.CommandText = "SELECT max(collection_time) FROM query_stats WHERE server_id = $1";
+        cmd.Parameters.Add(new DuckDBParameter { Value = context.ServerId });
+        var hot = await cmd.ExecuteScalarAsync(context.CancellationToken);
+        var hotNewest = hot is null or DBNull ? (DateTime?)null : Convert.ToDateTime(hot, System.Globalization.CultureInfo.InvariantCulture);
+        return hotNewest is { } h && (archiveNewest is not { } a || h > a) ? h : archiveNewest;
+    }
+
+    /// <summary>One read of the lookup from <paramref name="from"/> (the whole history when null), on a plan that opens only the archive files that can hold a row at or after it.</summary>
+    private async Task<PlanHandleRow> ReadPlanHandleTierAsync(AnalysisContext context, string queryHash, string databaseName, DateTime? from)
+    {
+        ArchiveReadPlan? plan = from is { } start
+            ? await _duckDb.PlanArchiveReadAsync(context.CancellationToken, new ArchiveWindow("query_stats", "collection_time", start, PruneFiles: true))
+            : null;
+        using var readLock = _duckDb.AcquireReadLock(context.CancellationToken);
+        using var connection = _duckDb.CreateConnection();
+        await connection.OpenAsync(context.CancellationToken);
+        return await ReadPlanHandleAsync(connection, context, queryHash, databaseName, plan, from);
+    }
 
     /// <summary>
     /// The plan handle lookup of <see cref="CollectPlanAnalysis"/> (#8317, #9195): the newest row of the hash, in the finding's
-    /// database when it names one. <paramref name="windowed"/> reads only rows at or after the window start (#11246).
+    /// database when it names one. A <paramref name="from"/> reads only rows at or after it, and only the archive files that can hold one (#11246).
     /// </summary>
     private async Task<PlanHandleRow> ReadPlanHandleAsync(
-        DuckDBConnection connection, AnalysisContext context, string queryHash, string databaseName, ArchiveReadPlan plan, bool windowed)
+        DuckDBConnection connection, AnalysisContext context, string queryHash, string databaseName, ArchiveReadPlan? plan, DateTime? from)
     {
         using var cmd = connection.CreateCommand();
         cmd.CommandText = $@"
@@ -225,17 +278,17 @@ WHERE server_id = $1
 AND   query_hash = $2
 AND   ($3 = '' OR database_name = $3)
 AND   plan_handle IS NOT NULL AND plan_handle != ''
-{(windowed ? "AND   collection_time >= $4" : string.Empty)}
+{(from is null ? string.Empty : "AND   collection_time >= $4")}
 ORDER BY collection_time DESC, database_name NULLS FIRST, plan_handle, statement_start_offset NULLS LAST
 LIMIT 1";
 
         cmd.Parameters.Add(new DuckDBParameter { Value = context.ServerId });
         cmd.Parameters.Add(new DuckDBParameter { Value = queryHash });
         cmd.Parameters.Add(new DuckDBParameter { Value = databaseName });
-        if (windowed)
+        if (from is { } bound)
         {
-            cmd.Parameters.Add(new DuckDBParameter { Value = context.TimeRangeStart });
-            cmd.CommandText = plan.Apply(cmd.CommandText);
+            cmd.Parameters.Add(new DuckDBParameter { Value = bound });
+            cmd.CommandText = plan!.Apply(cmd.CommandText, bound);
         }
 
         StatementObserver?.Invoke("plan_handle_lookup", cmd.CommandText);

@@ -87,14 +87,15 @@ public partial class DrillDownCollector
         foreach (var hash in hashes) rows.Requested.Add(hash);
         var hashList = BadActorBatchSql.HashList(hashes);
 
-        var plan = await _duckDb.PlanArchiveReadAsync("query_stats", "collection_time", context.TimeRangeStart, context.CancellationToken);
+        /* #11246: every row the read keeps is at or after the window start, so it opens only the archive files that can hold one. */
+        var plan = await _duckDb.PlanArchiveReadAsync(context.CancellationToken, new ArchiveWindow("query_stats", "collection_time", context.TimeRangeStart, PruneFiles: true));
         using var readLock = _duckDb.AcquireReadLock(context.CancellationToken);
         using var connection = _duckDb.CreateConnection();
         await connection.OpenAsync(context.CancellationToken);
 
         using (var cmd = connection.CreateCommand())
         {
-            cmd.CommandText = plan.Apply(BadActorBatchSql.DetailWithHandles(hashList));
+            cmd.CommandText = plan.Apply(BadActorBatchSql.DetailWithHandles(hashList), context.TimeRangeStart);
             cmd.Parameters.Add(new DuckDBParameter { Value = context.ServerId });
             cmd.Parameters.Add(new DuckDBParameter { Value = context.TimeRangeStart });
             cmd.Parameters.Add(new DuckDBParameter { Value = context.TimeRangeEnd });

@@ -6,6 +6,7 @@ using System.Linq;
 using System.Text;
 using System.Threading.Tasks;
 using DuckDB.NET.Data;
+using PerformanceMonitor.Analysis;
 using PerformanceMonitor.Common;
 using PerformanceMonitorLite.Analysis;
 using PerformanceMonitorLite.Database;
@@ -16,7 +17,7 @@ namespace PerformanceMonitorLite.Tests;
 
 /// <summary>
 /// #11246: times the shapes of the two per-bad-actor reads of the drill-down (the detail read and the plan handle lookup) over a seeded
-/// store: ten daily archive files, then a hot table, many hashes. Every shape must answer each finding exactly what the per-hash reads do.
+/// store: PM_BA_DAYS (ten) daily archive files, then a hot table, many hashes. Every shape must answer each finding exactly what the per-hash reads do.
 /// It asserts no time, and runs only when PM_TIMING_HARNESS=1.
 /// </summary>
 [Collection("timing")]
@@ -62,7 +63,7 @@ public sealed class BadActorReadsTimingTests : IDisposable
     private async Task SeedAsync(int rowsPerCollection)
     {
         await _duckDb.InitializeFromTemplateAsync();
-        var days = 10;
+        var days = Env("PM_BA_DAYS", 10);
         var start = End.Date.AddDays(-(days - 1));
         var t0 = start.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture);
         var windowStart = End.AddHours(-168).ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture);
@@ -152,7 +153,7 @@ FROM {source}
 WHERE server_id = $1 AND query_hash = $2 AND ($3 = '' OR database_name = $3)
 AND   plan_handle IS NOT NULL AND plan_handle != ''
 {(windowed ? "AND   collection_time >= $4" : "")}
-ORDER BY collection_time DESC
+ORDER BY collection_time DESC, database_name NULLS FIRST, plan_handle, statement_start_offset NULLS LAST
 LIMIT 1";
         cmd.Parameters.Add(P(ServerId)); cmd.Parameters.Add(P(f.Hash)); cmd.Parameters.Add(P(f.Database));
         if (windowed) cmd.Parameters.Add(P(start));
@@ -349,6 +350,72 @@ LIMIT 1";
         var path = Environment.GetEnvironmentVariable("PM_PHASE_OUT");
         if (!string.IsNullOrEmpty(path)) File.AppendAllText(path, report.ToString());
         TestContext.Current.SendDiagnosticMessage(report.ToString());
+        Console.WriteLine(string.Join("\n", report.ToString().Split('\n').Select(l => "KEEP: " + l.TrimEnd())));
+    }
+    private static int ParquetFilesIn(string sql) => System.Text.RegularExpressions.Regex.Matches(sql, @"\.parquet'").Count;
+
+    /// <summary>The handle lookup of one bad actor (#11246): the two reads it made before (the window over the view, then the whole history) against the tiered lookup, per call and three at once.</summary>
+    [Fact]
+    public async Task PlanHandleLookup_TierTimings()
+    {
+        Assert.SkipUnless(Environment.GetEnvironmentVariable("PM_TIMING_HARNESS") == "1", "Timing harness for #11246: set PM_TIMING_HARNESS=1 to run it.");
+        await SeedAsync(Env("PM_BA_ROWS", 3000));
+        var start = DateTime.SpecifyKind(End.AddHours(-168), DateTimeKind.Unspecified);
+        var report = new StringBuilder();
+        var files = _duckDb.ArchiveParquetFiles("query_stats").Count;
+        report.AppendLine($"lookup seeded: archive files {files}, window start {start:u}");
+        var statements = new List<(string Key, string Sql)>();
+        var collector = new DrillDownCollector(_duckDb, null) { StatementObserver = (k, sql) => { lock (statements) statements.Add((k, sql)); } };
+        var context = new AnalysisContext { ServerId = ServerId, ServerName = ServerName, TimeRangeStart = start, TimeRangeEnd = End, FamilyParallelism = 4 };
+        var runs = Env("PM_BA_RUNS", 7);
+
+        async Task<string> Old(Finding f) => await WithConnectionAsync(async c =>
+        {
+            var h = await OneHandleAsync(c, "v_query_stats", f, start, windowed: true);
+            return h == "none" ? await OneHandleAsync(c, "v_query_stats", f, start, windowed: false) : h;
+        });
+        async Task<string> New(Finding f)
+        {
+            var r = await collector.LookUpPlanHandleAsync(context, f.Hash, f.Database);
+            return r.PlanHandle is null ? "none" : $"{r.PlanHandle} {(r.StartOffset?.ToString() ?? "~")} {(r.EndOffset?.ToString() ?? "~")}";
+        }
+
+        var hashes = new[] { new Finding("h7", ""), new Finding("h57", "Db2"), new Finding("h1", "Db1"), new Finding("h106", "Db1"), new Finding("h4", "Db4") };
+        foreach (var f in hashes)
+        {
+            var oldT = new List<double>(); var newT = new List<double>();
+            for (var run = 0; run < runs; run++)
+            {
+                var s1 = System.Diagnostics.Stopwatch.GetTimestamp();
+                var o = await Old(f);
+                oldT.Add(System.Diagnostics.Stopwatch.GetElapsedTime(s1).TotalMilliseconds);
+                lock (statements) statements.Clear();
+                var s2 = System.Diagnostics.Stopwatch.GetTimestamp();
+                var n = await New(f);
+                newT.Add(System.Diagnostics.Stopwatch.GetElapsedTime(s2).TotalMilliseconds);
+                Assert.Equal(o, n);
+            }
+
+            string tiers;
+            lock (statements) tiers = string.Join(", ", statements.Where(s => s.Key == "plan_handle_lookup").Select(s => ParquetFilesIn(s.Sql) + " files"));
+            report.AppendLine(string.Create(CultureInfo.InvariantCulture, $"lookup {f.Hash,-5} {f.Database,-4} old median {Median(oldT),6:F0} ({oldT.Min():F0}-{oldT.Max():F0})  new median {Median(newT),6:F0} ({newT.Min():F0}-{newT.Max():F0})  new tiers read [{tiers}] (old reads the view: all {files})"));
+        }
+
+        var three = hashes.Take(3).ToList();
+        var oldP = new List<double>(); var newP = new List<double>();
+        for (var run = 0; run < runs; run++)
+        {
+            var s1 = System.Diagnostics.Stopwatch.GetTimestamp();
+            await Task.WhenAll(three.Select(f => Task.Run(() => Old(f))));
+            oldP.Add(System.Diagnostics.Stopwatch.GetElapsedTime(s1).TotalMilliseconds);
+            var s2 = System.Diagnostics.Stopwatch.GetTimestamp();
+            await Task.WhenAll(three.Select(f => Task.Run(() => New(f))));
+            newP.Add(System.Diagnostics.Stopwatch.GetElapsedTime(s2).TotalMilliseconds);
+        }
+
+        report.AppendLine(string.Create(CultureInfo.InvariantCulture, $"lookup 3 in parallel: old median {Median(oldP):F0} ({oldP.Min():F0}-{oldP.Max():F0})  new median {Median(newP):F0} ({newP.Min():F0}-{newP.Max():F0})"));
+        var path = Environment.GetEnvironmentVariable("PM_PHASE_OUT");
+        if (!string.IsNullOrEmpty(path)) File.AppendAllText(path, report.ToString());
         Console.WriteLine(string.Join("\n", report.ToString().Split('\n').Select(l => "KEEP: " + l.TrimEnd())));
     }
 }
