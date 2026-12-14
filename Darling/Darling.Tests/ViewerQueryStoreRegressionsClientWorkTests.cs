@@ -19,8 +19,8 @@ using Xunit;
 namespace Darling.Tests;
 
 /// <summary>
-/// #11683: the client work around the Viewer's Query Store Regressions read. The grid has 37 fixed-width columns, so a row that builds every
-/// cell lays out 50 x 37 cells for a window that shows about a third of them: the grid virtualizes its columns. A first open builds the
+/// #11683: the client work around the Viewer's Query Store Regressions read. The grid has 35 fixed-width columns, so a row that builds every
+/// cell lays out 50 x 35 cells for a window that shows about a third of them: the grid virtualizes its columns. A first open builds the
 /// grid's template and headers, which the load's line names as a step of its own and does while the store reads are in flight. Both tests
 /// read the rendered grid or the load's clock, not the XAML.
 /// </summary>

@@ -680,8 +680,8 @@ public partial class ViewerServerTab
             regressions => regressions.Rows.Count);
         try
         {
-            /* #11683: a first open builds the grid's template, its 37 columns and their headers, which is seconds of UI-thread work when it runs
-               unnamed behind the bind. Both reads are in flight, so the build runs beside the store's share, and the line names it. */
+            /* #11683: a first open builds the grid's template, its 35 columns and their headers, which is UI-thread work that
+               would otherwise run unnamed behind the bind. Both reads are in flight, so the build runs beside the store's share, and the line names it. */
             if (!_queryStoreRegressionsGridBuilt)
             {
                 ClientStep(timer, "build regressions grid", BuildQueryStoreRegressionsGrid);
