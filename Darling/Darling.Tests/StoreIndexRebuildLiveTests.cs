@@ -11,6 +11,7 @@ using System.Globalization;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using Npgsql;
 using PerformanceMonitor.Darling.Storage;
@@ -287,6 +288,112 @@ public sealed class StoreIndexRebuildLiveTests
         }
     }
 
+    /// <summary>
+    /// #11499: a partitioned listed index (plan_regression_daily's unique index) is rebuilt leaf by leaf. Two day partitions with a bloated leaf index
+    /// each are rebuilt one at a time, the detail names each leaf, and the parent index (which REINDEX CONCURRENTLY refuses) never fails the pass.
+    /// </summary>
+    [Fact]
+    public async Task ABloatedLeafIndexOfThePartitionedDailyTable_IsRebuiltLeafByLeaf_AndTheParentIsNotSentToReindex()
+    {
+        Assert.SkipWhen(string.IsNullOrEmpty(ConnectionString), "Set DARLING_TEST_PG to run the index rebuild live tests (they mint their own scratch database).");
+        var ct = TestContext.Current.CancellationToken;
+
+        await using var scratch = await ScratchPostgres.CreateAsync(ConnectionString!, ct, emptyStore: true);
+        await using var connection = new NpgsqlConnection(scratch.ConnectionString);
+        await connection.OpenAsync(ct);
+        await using var dataSource = NpgsqlDataSource.Create(scratch.ConnectionString);
+
+        var bodySucceeded = false;
+        try
+        {
+            await PgMigrations.MigrateAsync(connection, ct);
+            await MakeTwoBloatedDayLeavesAsync(connection, 200000, 200000, ct);
+            var leaves = await LeafIndexesAsync(connection, ct);
+            Assert.Equal(2, leaves.Count);
+            var sizesBefore = new System.Collections.Generic.Dictionary<string, long>();
+            foreach (var leaf in leaves)
+            {
+                sizesBefore[leaf] = await LeafSizeAsync(connection, leaf, ct);
+                Assert.True(sizesBefore[leaf] > 4 * TestThresholdBytes, $"the loop should leave a bloated leaf index, {leaf} holds {sizesBefore[leaf]} bytes");
+            }
+
+            var result = await StoreIndexRebuild.RunAsync(dataSource, NullLogger.Instance, TestThresholdBytes, ct);
+
+            Assert.Equal(2, result.Rebuilt);
+            Assert.Equal(0, result.Failed);
+            Assert.NotNull(result.Detail);
+            foreach (var leaf in leaves)
+            {
+                var after = await LeafSizeAsync(connection, leaf, ct);
+                Assert.True(after < sizesBefore[leaf] / 2, $"{leaf} should give the dead space back: {sizesBefore[leaf]} bytes before, {after} after");
+                Assert.Contains($"{leaf} {sizesBefore[leaf]}->{after}", result.Detail, StringComparison.Ordinal);
+            }
+
+            /* The rebuilt leaves are still the parent index's leaves, valid. */
+            Assert.Equal(leaves, await LeafIndexesAsync(connection, ct));
+            Assert.Equal("0", await ScalarAsync(connection, "SELECT count(*) FROM pg_index WHERE indrelid IN (SELECT relid FROM pg_partition_tree('collect.plan_regression_daily'::regclass)) AND NOT indisvalid", ct));
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(scratch.ConnectionString, bodySucceeded, static (_, _) => Task.CompletedTask);
+        }
+    }
+
+    /// <summary>
+    /// #11499: retention drops an expired day partition on its own clock. A leaf dropped after the pass resolved its leaves is logged and skipped,
+    /// the other leaf is still rebuilt and the pass counts no failure. The drop lands while the pass waits on an older transaction in the first leaf's
+    /// rebuild, so the second leaf is gone by the time its turn comes.
+    /// </summary>
+    [Fact]
+    public async Task ALeafDroppedAfterTheResolve_IsLoggedAndSkipped_AndThePassRebuildsTheOtherLeaf()
+    {
+        Assert.SkipWhen(string.IsNullOrEmpty(ConnectionString), "Set DARLING_TEST_PG to run the index rebuild live tests (they mint their own scratch database).");
+        var ct = TestContext.Current.CancellationToken;
+
+        await using var scratch = await ScratchPostgres.CreateAsync(ConnectionString!, ct, emptyStore: true);
+        await using var connection = new NpgsqlConnection(scratch.ConnectionString);
+        await connection.OpenAsync(ct);
+        await using var holder = new NpgsqlConnection(scratch.ConnectionString);
+        await holder.OpenAsync(ct);
+        await using var dataSource = NpgsqlDataSource.Create(scratch.ConnectionString);
+        var logger = new CapturingTestLogger();
+
+        var bodySucceeded = false;
+        try
+        {
+            await PgMigrations.MigrateAsync(connection, ct);
+            /* The first day holds more rows, so its leaf has the larger estimate and is rebuilt first. */
+            await MakeTwoBloatedDayLeavesAsync(connection, 200000, 100000, ct);
+            Assert.Equal(2, (await LeafIndexesAsync(connection, ct)).Count);
+
+            await using var older = await holder.BeginTransactionAsync(System.Data.IsolationLevel.RepeatableRead, ct);
+            await ExecAsync(holder, "LOCK TABLE collect.plan_regression_daily_d1 IN ROW EXCLUSIVE MODE", ct);
+            await ExecAsync(holder, "SELECT count(*) FROM collect.plan_regression_daily_d1", ct);
+
+            var rebuild = Task.Run(() => StoreIndexRebuild.RunAsync(dataSource, logger, TestThresholdBytes, ct), ct);
+            while (await ScalarAsync(connection, "SELECT count(*) FROM pg_stat_activity WHERE query LIKE 'REINDEX INDEX CONCURRENTLY%' AND wait_event_type = 'Lock'", ct) == "0")
+            {
+                Assert.False(rebuild.IsCompleted, "the rebuild should be waiting on the older transaction in the first leaf");
+                await Task.Delay(100, ct);
+            }
+
+            await ExecAsync(connection, "DROP TABLE collect.plan_regression_daily_d2", ct);
+            await older.CommitAsync(ct);
+            var result = await rebuild;
+
+            Assert.Equal(1, result.Rebuilt);
+            Assert.Equal(0, result.Failed);
+            Assert.Contains("no longer exists", logger.Joined, StringComparison.Ordinal);
+            Assert.DoesNotContain("could not be rebuilt", logger.Joined, StringComparison.Ordinal);
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(scratch.ConnectionString, bodySucceeded, static (_, _) => Task.CompletedTask);
+        }
+    }
+
     /// <summary>The detail is cut to its budget with the count of what it left out, and is null when the pass did nothing.</summary>
     [Fact]
     public void TheDetail_IsNullWhenThePassDidNothing_AndIsBoundedWithAMoreCountWhenThereAreManyItems()
@@ -327,6 +434,42 @@ public sealed class StoreIndexRebuildLiveTests
         await ExecAsync(connection, $"VACUUM {Table}", ct);
         await ExecAsync(connection, $"ANALYZE {Table}", ct);
     }
+
+    /* Detaches the legacy partition the migration attached, makes two day partitions (their leaf indexes are cloned from the parent's) and bloats each
+       leaf index the way the builder's delete and insert of a day does: rows inserted, fifteen sixteenths deleted by hash, vacuumed, analyzed. */
+    private static async Task MakeTwoBloatedDayLeavesAsync(NpgsqlConnection connection, int firstRows, int secondRows, CancellationToken ct)
+    {
+        await ExecAsync(connection, "ALTER TABLE collect.plan_regression_daily DETACH PARTITION collect.plan_regression_daily_legacy", ct);
+        var days = new[] { ("d1", "2026-01-01", firstRows), ("d2", "2026-01-02", secondRows) };
+        foreach (var (name, day, rows) in days)
+        {
+            var leaf = "collect.plan_regression_daily_" + name;
+            await ExecAsync(connection, $"CREATE TABLE {leaf} PARTITION OF collect.plan_regression_daily FOR VALUES FROM ('{day}') TO (date '{day}' + 1)", ct);
+            await ExecAsync(connection,
+                $"INSERT INTO {leaf} (server_id, day, database_name, query_id, plan_id, replica_role, query_plan_hash) "
+                + $"SELECT 1, date '{day}', 'Sales', g, g, 'primary', md5(g::text) FROM generate_series(1, {rows}) AS g", ct);
+            await ExecAsync(connection, $"DELETE FROM {leaf} WHERE substr(query_plan_hash, 1, 1) <> '0'", ct);
+            await ExecAsync(connection, $"VACUUM {leaf}", ct);
+            await ExecAsync(connection, $"ANALYZE {leaf}", ct);
+        }
+    }
+
+    private static async Task<System.Collections.Generic.List<string>> LeafIndexesAsync(NpgsqlConnection connection, CancellationToken ct)
+    {
+        var leaves = new System.Collections.Generic.List<string>();
+        await using var command = new NpgsqlCommand(
+            "SELECT c.relname FROM pg_partition_tree('collect.ux_plan_regression_daily'::regclass) AS t JOIN pg_class AS c ON c.oid = t.relid WHERE t.isleaf ORDER BY c.relname", connection);
+        await using var reader = await command.ExecuteReaderAsync(ct);
+        while (await reader.ReadAsync(ct))
+        {
+            leaves.Add(reader.GetString(0));
+        }
+
+        return leaves;
+    }
+
+    private static async Task<long> LeafSizeAsync(NpgsqlConnection connection, string leaf, CancellationToken ct) =>
+        Convert.ToInt64(await ScalarAsync(connection, $"SELECT pg_relation_size('collect.{leaf}'::regclass)", ct), CultureInfo.InvariantCulture);
 
     private static async Task LeaveAnInvalidIndexAsync(NpgsqlConnection connection, string name, CancellationToken ct)
     {
