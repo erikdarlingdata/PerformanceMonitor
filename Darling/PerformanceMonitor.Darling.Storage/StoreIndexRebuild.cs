@@ -25,10 +25,15 @@ namespace PerformanceMonitor.Darling.Storage;
 /// maintenance never rebuilt an index, and an index on such a table grows to several times its fresh size because vacuum only makes the dead
 /// space reusable, so reads through it pay for pages that hold little.
 ///
-/// <para><b>The list is the builders' tables, named here.</b> <see cref="Targets"/> is every index of the three tables whose builder clears an
-/// hour and inserts it again (<c>QueryStatsHostHourly.DeleteHourSql</c>, <c>QueryHeatmapHourly.DeleteHourSql</c>,
-/// <c>PgIoStatsHourlyBuilder.DeleteHourSql</c>). It is not discovered at run time, so a table nobody listed is never rebuilt by this pass.
-/// The hourly host rollup's hash index is not on it: V322 drops it.</para>
+/// <para><b>The list is the plain tables whose writes churn an index, named here.</b> <see cref="Targets"/> holds the indexes of two kinds of
+/// table. The first kind is a table whose builder clears an hour and inserts it again: <c>QueryStatsHostHourly.DeleteHourSql</c>,
+/// <c>QueryHeatmapHourly.DeleteHourSql</c>, <c>PgIoStatsHourlyBuilder.DeleteHourSql</c>, and (#11499, field check) the Query Store clutter plan
+/// and slicer rollups that <c>QueryStoreClosedDayRollup</c> fills an hour at a time. The second kind is <c>query_store_plan_map</c>, which the plan
+/// fetch upserts into and the liveness touch updates, so its primary key takes a stream of non-HOT updates and the prune's deletes. Only an index
+/// the writes churn is listed: a table's other indexes are on it only when the same writes bloat them. The list is not discovered at run time, so a
+/// table nobody listed is never rebuilt by this pass. The hourly host rollup's hash index is not on it: V322 drops it. <c>plan_regression_daily</c>
+/// is not on it: it is partitioned by day since V360, the estimate reads plain indexes only, <c>REINDEX CONCURRENTLY</c> refuses a partitioned
+/// index, and a leaf's index has a name made per partition, so it would need a path that walks the partitions.</para>
 ///
 /// <para><b>The size test is the store's own estimate.</b> The same extension-free statement the store table health read splices
 /// (<see cref="PgIndexBloatCollector.BuildQueryText"/>), cut to the listed indexes. An index is rebuilt when the estimate says at least
@@ -43,6 +48,15 @@ namespace PerformanceMonitor.Darling.Storage;
 ///
 /// <para><b>A hypertable is skipped.</b> TimescaleDB does not take <c>CONCURRENTLY</c> on a hypertable's own index. None of the listed tables is a
 /// hypertable (the host rollup's is asserted by its live test), so there is no chunk path: a listed table that became one is left alone and logged.</para>
+///
+/// <para><b>What else writes a listed table.</b> The INSERT, UPDATE and DELETE of the builders, the plan fetch and the prunes do not conflict with
+/// <c>REINDEX CONCURRENTLY</c>. VACUUM, ANALYZE, <c>CREATE INDEX CONCURRENTLY</c> and another rebuild of the table do. The closed-day rollup's VACUUM of
+/// the slicer table and every builder run inside the same hourly store-maintenance tick, ahead of this pass, and no <c>CREATE INDEX CONCURRENTLY</c>
+/// or ANALYZE of a listed table exists, so nothing the service runs overlaps a rebuild. Autovacuum gives way to the lock request, as it does to any
+/// conflicting one.</para>
+///
+/// <para><b>The step's detail</b> is <see cref="Result.Detail"/>: each rebuilt index with its bytes before and after, each leftover dropped and each
+/// failure, cut to a length the step row keeps whole (<see cref="DetailBudget"/>).</para>
 /// </summary>
 public static class StoreIndexRebuild
 {
@@ -68,10 +82,16 @@ public static class StoreIndexRebuild
         new("query_heatmap_hourly", "idx_query_heatmap_hourly_hour"),
         new("pg_io_stats_hourly", "ux_pg_io_stats_hourly"),
         new("pg_io_stats_hourly", "ix_pg_io_stats_hourly_combo"),
+        new("query_store_clutter_plan_hourly", "ux_query_store_clutter_plan_hourly"),
+        new("query_store_slicer_hourly", "ux_query_store_slicer_hourly"),
+        new("query_store_plan_map", "query_store_plan_map_pkey"),
     ];
 
-    /// <summary>What a pass did.</summary>
-    public readonly record struct Result(int Rebuilt, int Dropped, int Failed, long BytesBefore, long BytesAfter);
+    /// <summary>The longest detail text a pass builds: under <see cref="StorePassSteps.MaxDetailLength"/>, so the step row keeps it whole.</summary>
+    public const int DetailBudget = 280;
+
+    /// <summary>What a pass did. <paramref name="Detail"/> names each rebuilt index with its bytes before and after, each dropped leftover and each failure, or is null when the pass did none of them.</summary>
+    public readonly record struct Result(int Rebuilt, int Dropped, int Failed, long BytesBefore, long BytesAfter, string? Detail = null);
 
     /* An invalid index a failed concurrent build left behind: REINDEX CONCURRENTLY names its new copy <index>_ccnew, and a failure after the swap
        leaves the original as <index>_ccold, each with a number on a collision. */
@@ -114,7 +134,7 @@ ORDER BY e.est_reclaimable_bytes DESC, e.index_name;";
         var tables = targets.Select(t => t.Table).Distinct(StringComparer.Ordinal).ToArray();
         var names = targets.Select(t => t.Index).ToArray();
 
-        var dropped = await DropLeftoversAsync(connection, tables, logger, cancellationToken).ConfigureAwait(false);
+        var droppedNames = await DropLeftoversAsync(connection, tables, logger, cancellationToken).ConfigureAwait(false);
 
         var candidates = new List<(string Table, string Index, long Bytes, long Reclaimable)>();
         await using (var read = new NpgsqlCommand(CandidatesSql, connection) { CommandTimeout = CatalogCommandTimeoutSeconds })
@@ -130,6 +150,8 @@ ORDER BY e.est_reclaimable_bytes DESC, e.index_name;";
 
         var rebuilt = 0;
         var failed = 0;
+        var rebuiltItems = new List<string>();
+        var failedNames = new List<string>();
         long bytesBefore = 0;
         long bytesAfter = 0;
         foreach (var (table, index, _, reclaimable) in candidates)
@@ -153,6 +175,7 @@ ORDER BY e.est_reclaimable_bytes DESC, e.index_name;";
 
                 var after = await ReadSizeAsync(connection, index, cancellationToken).ConfigureAwait(false);
                 rebuilt++;
+                rebuiltItems.Add($"{index} {before.ToString(CultureInfo.InvariantCulture)}->{after.ToString(CultureInfo.InvariantCulture)}");
                 bytesBefore += before;
                 bytesAfter += after;
                 logger.LogInformation(
@@ -162,14 +185,62 @@ ORDER BY e.est_reclaimable_bytes DESC, e.index_name;";
             catch (Exception ex) when (ex is not OperationCanceledException)
             {
                 failed++;
+                failedNames.Add(index);
                 logger.LogWarning("Store index rebuild: {Index} could not be rebuilt and the old index stays in use, the next pass drops what the build left and retries: {Message}", index, ex.Message);
             }
         }
 
-        return new Result(rebuilt, dropped, failed, bytesBefore, bytesAfter);
+        return new Result(rebuilt, droppedNames.Count, failed, bytesBefore, bytesAfter, FormatDetail(failedNames, droppedNames, rebuiltItems));
     }
 
-    private static async Task<int> DropLeftoversAsync(NpgsqlConnection connection, string[] tables, ILogger logger, CancellationToken cancellationToken)
+    /// <summary>
+    /// The step's detail: failures first, then the leftovers dropped, then the rebuilt indexes with bytes before and after, as
+    /// <c>failed a, b; dropped c; rebuilt d 100-&gt;40</c>. An item that would pass <see cref="DetailBudget"/> is left out and the
+    /// section ends with how many were. Null when the pass did nothing.
+    /// </summary>
+    internal static string? FormatDetail(IReadOnlyList<string> failed, IReadOnlyList<string> dropped, IReadOnlyList<string> rebuilt)
+    {
+        var sections = new List<string>(3);
+        var used = 0;
+        AddSection("failed", failed);
+        AddSection("dropped", dropped);
+        AddSection("rebuilt", rebuilt);
+        return sections.Count == 0 ? null : string.Join("; ", sections);
+
+        void AddSection(string label, IReadOnlyList<string> items)
+        {
+            if (items.Count == 0)
+            {
+                return;
+            }
+
+            var text = label;
+            var shown = 0;
+            foreach (var item in items)
+            {
+                var more = items.Count - shown - 1;
+                var tail = more > 0 ? $" (+{more} more)" : string.Empty;
+                var candidate = text + (shown == 0 ? " " : ", ") + item;
+                if (used + candidate.Length + (sections.Count > 0 ? 2 : 0) + tail.Length > DetailBudget && shown > 0)
+                {
+                    break;
+                }
+
+                text = candidate;
+                shown++;
+            }
+
+            if (shown < items.Count)
+            {
+                text += $" (+{items.Count - shown} more)";
+            }
+
+            used += text.Length + (sections.Count > 0 ? 2 : 0);
+            sections.Add(text);
+        }
+    }
+
+    private static async Task<List<string>> DropLeftoversAsync(NpgsqlConnection connection, string[] tables, ILogger logger, CancellationToken cancellationToken)
     {
         var leftovers = new List<string>();
         await using (var read = new NpgsqlCommand(InvalidLeftoversSql, connection) { CommandTimeout = CatalogCommandTimeoutSeconds })
@@ -183,13 +254,13 @@ ORDER BY e.est_reclaimable_bytes DESC, e.index_name;";
             }
         }
 
-        var dropped = 0;
+        var dropped = new List<string>();
         foreach (var name in leftovers)
         {
             try
             {
                 await ExecuteAsync(connection, "DROP INDEX CONCURRENTLY IF EXISTS " + PgIdentifier.Qualify(Schema, name), RebuildCommandTimeoutSeconds, cancellationToken).ConfigureAwait(false);
-                dropped++;
+                dropped.Add(name);
                 logger.LogInformation("Store index rebuild: dropped {Index}, the invalid copy a failed concurrent rebuild left behind", name);
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
