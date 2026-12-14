@@ -999,8 +999,12 @@ public sealed partial class DarlingWorker : BackgroundService
     /* The shutdown drain budget for the in-flight per-server bodies (#1553 fire-and-track): wait at most this
        long for launched bodies to finish before falling through to the serial command-loop drain. Budgeted
        INSIDE the host's default 30s ShutdownTimeout with headroom for that command-loop drain — a future bump
-       MUST respect that ceiling or shutdown starts being force-killed mid-drain. */
+       MUST respect that ceiling or shutdown starts being force-killed mid-drain. As a Windows service the host's ShutdownTimeout is
+       DarlingWindowsServiceLifetime.ServiceShutdownTimeout instead (#11703), which adds this budget up, so a bump there follows. */
     private static readonly TimeSpan s_shutdownDrainBudget = TimeSpan.FromSeconds(15);
+
+    /// <summary>#11703: the drain budget the Windows service's shutdown timeout has to cover (the sweeps and the daily purge each get one).</summary>
+    internal static TimeSpan ShutdownDrainBudget => s_shutdownDrainBudget;
 
     /// <summary>Test hook: the hardcoded per-run analysis budget, pinned against Lite's default.</summary>
     internal static TimeSpan AnalysisTimeout => s_analysisTimeout;

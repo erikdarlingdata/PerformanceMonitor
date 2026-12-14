@@ -566,10 +566,16 @@ var builder = DarlingProcessServices.CreateHostBuilder(args);
 
 /* Windows-service lifetime is a no-op when run from a console, so the same exe
    serves interactive debugging and `sc create` installation (plan HP7/Phase 8). */
-builder.Services.AddWindowsService(options =>
+/* #11703: the lifetime that also stops on SERVICE_CONTROL_PRESHUTDOWN, so the managed store is stopped before Windows
+   sends its console the shutdown event (DarlingWindowsServiceLifetime). Windows only: AddWindowsService does nothing
+   elsewhere, and a console run keeps the host's console lifetime. */
+if (OperatingSystem.IsWindows())
 {
-    options.ServiceName = "PerformanceMonitor Darling";
-});
+    DarlingWindowsServiceLifetime.AddDarlingWindowsService(
+        builder.Services,
+        options => options.ServiceName = "PerformanceMonitor Darling",
+        Microsoft.Extensions.Hosting.WindowsServices.WindowsServiceHelpers.IsWindowsService());
+}
 
 /* #9702: under systemd (a Type=notify unit) this sends READY=1 and STOPPING=1, and replaces the console lifetime's
    "Application started. Press Ctrl+C" lines with systemd's own. It registers nothing when the process is not a systemd

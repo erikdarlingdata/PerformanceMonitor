@@ -45,7 +45,7 @@ internal sealed class ServiceStartRecorder : IMigrationRungObserver, IDisposable
     internal static readonly TimeSpan SecondSnapshotAfter = TimeSpan.FromMinutes(30);
 
     /// <summary>The longest the final flush at shutdown may take.</summary>
-    private static readonly TimeSpan FinalFlushBudget = TimeSpan.FromSeconds(5);
+    internal static readonly TimeSpan FinalFlushBudget = TimeSpan.FromSeconds(5);
 
     private readonly object _gate = new();
     private readonly SemaphoreSlim _flushGate = new(1, 1);
