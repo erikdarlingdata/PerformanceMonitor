@@ -224,7 +224,9 @@ public sealed class AnalyzeServerBesideEachOtherTests : IClassFixture<SharedDuck
 
             if (Volatile.Read(ref heldDetectors) + Volatile.Read(ref heldCollectors) >= DuckDbFactCollector.MaxFamilyParallelism)
                 atTheLimit.Set();
-            release.Wait(TimeSpan.FromSeconds(30));
+            /* No timeout of its own: the test lets every held part go in its finally, and a held part that let itself go early would
+               end the hold the limit is measured through on a pass that is slow to reach it (#11246). */
+            release.Wait();
         }
 
         var context = Window(DuckDbFactCollector.MaxFamilyParallelism, AnomalyDetector.MaxDetectorParallelism);
@@ -237,14 +239,9 @@ public sealed class AnalyzeServerBesideEachOtherTests : IClassFixture<SharedDuck
         /* The read's detectors start once enough collectors are held, so the free slots cannot all go to detectors (#11370). */
         context.AnomalyReadBesideFamilies = new AnomalyReadBesideFamilies(async readContext =>
         {
-            try
-            {
-                await enoughCollectorsHeld.Task.WaitAsync(TimeSpan.FromSeconds(30), TestContext.Current.CancellationToken);
-            }
-            catch (TimeoutException)
-            {
-                /* The limit assertion below reports a pass whose collectors never held. */
-            }
+            /* Waits for the collectors, however long they take to be held: the test's finally ends the wait, and its one deadline (the
+               limit assertion below) reports a pass whose collectors never held. */
+            await enoughCollectorsHeld.Task;
 
             return await detector.DetectAnomaliesAsync(readContext);
         });
@@ -267,7 +264,8 @@ public sealed class AnalyzeServerBesideEachOtherTests : IClassFixture<SharedDuck
         try
         {
             var pass = Task.Run(() => collector.CollectFactsAsync(context));
-            Assert.True(atTheLimit.Wait(TimeSpan.FromSeconds(30)), "the pass never had its limit of parts held at once");
+            Assert.True(atTheLimit.Wait(TimeSpan.FromSeconds(30)),
+                $"the pass never had its limit of parts held at once: {Volatile.Read(ref heldDetectors)} detectors and {Volatile.Read(ref heldCollectors)} collectors held, {Volatile.Read(ref detectorsEntered)} detectors entered");
 
             /* Beside each other, measured while every held part is still held. The read holds a slot from the start of the pass and
                its first detector is held, so a pass that runs the read beside the collectors reaches its limit with a detector and a
@@ -292,6 +290,7 @@ public sealed class AnalyzeServerBesideEachOtherTests : IClassFixture<SharedDuck
         }
         finally
         {
+            enoughCollectorsHeld.TrySetResult();
             release.Set();
         }
     }
