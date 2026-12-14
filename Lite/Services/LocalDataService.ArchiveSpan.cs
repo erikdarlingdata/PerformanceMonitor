@@ -94,6 +94,35 @@ public sealed partial class LocalDataService
         return await read(table => "v_" + table);
     }
 
+    /// <summary>
+    /// <see cref="ReadWindowSkippingEmptyArchiveAsync{T}"/> for a read that opens the archive files its window can reach and no others (#11695).
+    /// <paramref name="read"/> gets the hot table when the archive holds nothing at or after <paramref name="floorUtc"/>, the hot table
+    /// UNION ALL BY NAME the archive files that can hold a row at or after it (<see cref="DuckDbInitializer.ArchiveFilesRelationFrom"/>)
+    /// when the files can be cut, and the <c>v_</c> view otherwise. It is called with no lock held. The files are listed after the archive
+    /// view generation is sampled, and a generation that moved by the end of the read (an archive pass wrote a new file the list lacks)
+    /// reads again over the view, so the answer is the view's. The read can run twice and must not add to state outside its return value.
+    /// </summary>
+    internal async Task<T> ReadWindowOverArchiveFilesAsync<T>(
+        string table, string timeColumn, DateTime floorUtc, Func<string, Task<T>> read, CancellationToken cancellationToken)
+    {
+        var generation = _duckDb.ArchiveViewGeneration;
+        var hot = await _duckDb.GetHotOnlyArchiveTablesAsync(
+            [new ArchiveWindow(table, timeColumn, floorUtc)], cancellationToken,
+            _archiveReadLimiter, (timer, token) => OpenConnectionAsync(timer, token));
+
+        var relation = hot.Contains(table) ? LiteTextDimensions.HotSource(table) : _duckDb.ArchiveFilesRelationFrom(table, floorUtc);
+        if (relation is not null)
+        {
+            var result = await read(relation);
+            if (_duckDb.ArchiveViewGeneration == generation)
+            {
+                return result;
+            }
+        }
+
+        return await read("v_" + table);
+    }
+
     /// <summary>The plan for a reader that opens its own connection (#7256): which archived tables of <paramref name="windows"/>
     /// it can read as the hot table, taken with no lock held and on this service's limiter and connection seams. Pass each
     /// statement through <see cref="ArchiveReadPlan.Apply"/> once the connection is open.</summary>

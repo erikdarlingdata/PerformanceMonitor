@@ -384,6 +384,32 @@ public partial class DuckDbInitializer
         return sources;
     }
 
+    /// <summary>
+    /// The relation that reads the hot table of <paramref name="table"/> and only the archive files that can hold a row at or after
+    /// <paramref name="floorUtc"/> (#11695), for a windowed read the UI makes over the archive. Null when the files cannot be cut: the
+    /// table's view removes copies, so no file can be left out, or the folder could not be listed. The caller reads the view then.
+    /// A window whose archive holds no file the rule keeps gets the hot table alone. The caller samples
+    /// <see cref="ArchiveViewGeneration"/> before this call and reads again over the view when it has moved by the end of the read.
+    /// </summary>
+    internal string? ArchiveFilesRelationFrom(string table, DateTime floorUtc)
+    {
+        if (ArchiveViewDedups(table))
+        {
+            return null;
+        }
+
+        try
+        {
+            var listing = ArchiveListingForTests ?? ArchiveParquetFiles;
+            return HotWithArchiveFilesSql(table, ArchiveFilesThatCanHoldAfter(listing(table), table, floorUtc));
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            AppLogger.Warn("ArchiveSpan", $"Could not list the {table} archive ({ex.GetType().Name}: {ex.Message}); reading the archive view instead");
+            return null;
+        }
+    }
+
     /// <summary>A test seam: the folder listing a plan takes for a table that opts in to the files cut, so a test makes the listing throw
     /// (#11657). Null in production, which lists with <see cref="ArchiveParquetFiles"/>.</summary>
     internal Func<string, List<ArchiveFileStamp>>? ArchiveListingForTests { get; set; }
