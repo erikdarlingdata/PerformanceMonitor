@@ -25,15 +25,20 @@ namespace PerformanceMonitor.Darling.Storage;
 /// maintenance never rebuilt an index, and an index on such a table grows to several times its fresh size because vacuum only makes the dead
 /// space reusable, so reads through it pay for pages that hold little.
 ///
-/// <para><b>The list is the plain tables whose writes churn an index, named here.</b> <see cref="Targets"/> holds the indexes of two kinds of
+/// <para><b>The list is the tables whose writes churn an index, named here.</b> <see cref="Targets"/> holds the indexes of three kinds of
 /// table. The first kind is a table whose builder clears an hour and inserts it again: <c>QueryStatsHostHourly.DeleteHourSql</c>,
 /// <c>QueryHeatmapHourly.DeleteHourSql</c>, <c>PgIoStatsHourlyBuilder.DeleteHourSql</c>, and (#11499, field check) the Query Store clutter plan
 /// and slicer rollups that <c>QueryStoreClosedDayRollup</c> fills an hour at a time. The second kind is <c>query_store_plan_map</c>, which the plan
-/// fetch upserts into and the liveness touch updates, so its primary key takes a stream of non-HOT updates and the prune's deletes. Only an index
-/// the writes churn is listed: a table's other indexes are on it only when the same writes bloat them. The list is not discovered at run time, so a
-/// table nobody listed is never rebuilt by this pass. The hourly host rollup's hash index is not on it: V322 drops it. <c>plan_regression_daily</c>
-/// is not on it: it is partitioned by day since V360, the estimate reads plain indexes only, <c>REINDEX CONCURRENTLY</c> refuses a partitioned
-/// index, and a leaf's index has a name made per partition, so it would need a path that walks the partitions.</para>
+/// fetch upserts into and the liveness touch updates: its primary key takes the non-HOT updates a full page forces, and the prune's deletes. The
+/// third kind is <c>plan_regression_daily</c>, partitioned by day since V360, whose builder deletes and inserts whole days. Only an index the writes
+/// churn is listed: a table's other indexes are on it only when the same writes bloat them. The list is not discovered at run time, so a table
+/// nobody listed is never rebuilt by this pass. The hourly host rollup's hash index is not on it: V322 drops it.</para>
+///
+/// <para><b>A partitioned target</b> names the parent index (<c>ux_plan_regression_daily</c>). <c>REINDEX CONCURRENTLY</c> refuses a partitioned
+/// index and the estimate reads plain indexes only, so each pass resolves the parent's leaf indexes (<c>pg_partition_tree</c>, leaves only: the
+/// day partitions, the DEFAULT partition and the legacy table while it is attached) and treats each as a listed index of its own, with a name
+/// made per partition. The parent is never sent to <c>REINDEX</c>. A leaf the hourly retention drops between the resolve and its rebuild is logged
+/// and skipped, and is not a failure. Retention's drop waits at most its own lock timeout behind a rebuild of that leaf and retries on its next pass.</para>
 ///
 /// <para><b>The size test is the store's own estimate.</b> The same extension-free statement the store table health read splices
 /// (<see cref="PgIndexBloatCollector.BuildQueryText"/>), cut to the listed indexes. An index is rebuilt when the estimate says at least
@@ -85,6 +90,7 @@ public static class StoreIndexRebuild
         new("query_store_clutter_plan_hourly", "ux_query_store_clutter_plan_hourly"),
         new("query_store_slicer_hourly", "ux_query_store_slicer_hourly"),
         new("query_store_plan_map", "query_store_plan_map_pkey"),
+        new("plan_regression_daily", "ux_plan_regression_daily"),
     ];
 
     /// <summary>The longest detail text a pass builds: under <see cref="StorePassSteps.MaxDetailLength"/>, so the step row keeps it whole.</summary>
@@ -106,6 +112,21 @@ WHERE NOT x.indisvalid
   AND t.relname = ANY($2::text[])
   AND ic.relname ~ '_cc(new|old)[0-9]*$'
 ORDER BY ic.relname;";
+
+    /* #11499: the leaf indexes of each listed partitioned index. $1 the schema, $2 the listed index names; a plain index is not a partitioned one, so it adds no row. */
+    private const string PartitionLeavesSql = @"
+SELECT lt.relname, li.relname
+FROM pg_catalog.pg_class AS p
+JOIN pg_catalog.pg_namespace AS n ON n.oid = p.relnamespace
+CROSS JOIN LATERAL pg_catalog.pg_partition_tree(p.oid) AS pt
+JOIN pg_catalog.pg_class AS li ON li.oid = pt.relid AND li.relnamespace = p.relnamespace
+JOIN pg_catalog.pg_index AS x ON x.indexrelid = li.oid
+JOIN pg_catalog.pg_class AS lt ON lt.oid = x.indrelid
+WHERE p.relkind = 'I'
+  AND n.nspname = $1
+  AND p.relname = ANY($2::text[])
+  AND pt.isleaf
+ORDER BY li.relname;";
 
     /* The store's estimate, cut to the listed indexes and to the ones that clear the threshold. $1 index names, $2 the threshold. */
     private const string ListedIndexFilterSql = "\n    AND n.nspname = 'collect'\n    AND c.relname = ANY($1::text[])";
@@ -131,6 +152,7 @@ ORDER BY e.est_reclaimable_bytes DESC, e.index_name;";
         targets ??= Targets;
 
         await using var connection = await dataSource.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
+        targets = targets.Concat(await ReadPartitionLeavesAsync(connection, targets, cancellationToken).ConfigureAwait(false)).ToList();
         var tables = targets.Select(t => t.Table).Distinct(StringComparer.Ordinal).ToArray();
         var names = targets.Select(t => t.Index).ToArray();
 
@@ -167,10 +189,11 @@ ORDER BY e.est_reclaimable_bytes DESC, e.index_name;";
                 continue;
             }
 
-            var before = await ReadSizeAsync(connection, index, cancellationToken).ConfigureAwait(false);
+            long before = 0;
             var clock = Stopwatch.StartNew();
             try
             {
+                before = await ReadSizeAsync(connection, index, cancellationToken).ConfigureAwait(false);
                 await ExecuteAsync(connection, "REINDEX INDEX CONCURRENTLY " + PgIdentifier.Qualify(Schema, index), RebuildCommandTimeoutSeconds, cancellationToken).ConfigureAwait(false);
 
                 var after = await ReadSizeAsync(connection, index, cancellationToken).ConfigureAwait(false);
@@ -181,6 +204,11 @@ ORDER BY e.est_reclaimable_bytes DESC, e.index_name;";
                 logger.LogInformation(
                     "Store index rebuild: {Index} rebuilt from {Before} to {After} bytes (estimate said {Reclaimable} would come back) in {Seconds:F1} s",
                     index, before, after, reclaimable, clock.Elapsed.TotalSeconds);
+            }
+            catch (PostgresException ex) when (ex.SqlState == PostgresErrorCodes.UndefinedTable)
+            {
+                /* A partition the retention dropped after the resolve: nothing to rebuild and nothing failed. */
+                logger.LogInformation("Store index rebuild: {Index} skipped, it no longer exists (a dropped partition)", index);
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {
@@ -238,6 +266,21 @@ ORDER BY e.est_reclaimable_bytes DESC, e.index_name;";
             used += text.Length + (sections.Count > 0 ? 2 : 0);
             sections.Add(text);
         }
+    }
+
+    private static async Task<List<Target>> ReadPartitionLeavesAsync(NpgsqlConnection connection, IReadOnlyList<Target> targets, CancellationToken cancellationToken)
+    {
+        var leaves = new List<Target>();
+        await using var read = new NpgsqlCommand(PartitionLeavesSql, connection) { CommandTimeout = CatalogCommandTimeoutSeconds };
+        read.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Text, Value = Schema });
+        read.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, Value = targets.Select(t => t.Index).ToArray() });
+        await using var reader = await read.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+        while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
+        {
+            leaves.Add(new Target(reader.GetString(0), reader.GetString(1)));
+        }
+
+        return leaves;
     }
 
     private static async Task<List<string>> DropLeftoversAsync(NpgsqlConnection connection, string[] tables, ILogger logger, CancellationToken cancellationToken)
