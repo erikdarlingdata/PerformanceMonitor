@@ -119,4 +119,32 @@ public sealed partial class PlanRegressionReducedSourceTests
 
         Assert.Equal(0, await QueryStoreDerivedFiles.WarmBoundsAsync(store.ArchivePath, null, token));
     }
+
+    /// <summary>
+    /// A bounds read that fails does not fail the build whose copy worked: the derived file is at its final name, no temp file is left, and no
+    /// bounds are kept, so the first read of the file reads its own.
+    /// </summary>
+    [Fact]
+    public async Task ABoundsReadThatFails_LeavesTheBuildDone_AndTheBoundsNotKept()
+    {
+        var scope = Path.GetFullPath(_tempDir);
+        QueryStoreDerivedFiles.BeforeKeepBoundsForTests = path =>
+        {
+            if (Path.GetFullPath(path).StartsWith(scope, StringComparison.OrdinalIgnoreCase)) throw new IOException("bounds read failed");
+        };
+        try
+        {
+            var (store, files) = await StoreWithDerivedFilesAsync();
+
+            Assert.Empty(Directory.GetFiles(QueryStoreDerivedFiles.FolderFor(store.ArchivePath), "*.tmp"));
+            foreach (var file in files)
+            {
+                Assert.False(QueryStoreReducedSource.BoundsAreKept(file));
+            }
+        }
+        finally
+        {
+            QueryStoreDerivedFiles.BeforeKeepBoundsForTests = null;
+        }
+    }
 }

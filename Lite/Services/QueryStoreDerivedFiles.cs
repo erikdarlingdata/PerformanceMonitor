@@ -233,6 +233,9 @@ internal static class QueryStoreDerivedFiles
 
     /* Writes the source's derived rows to "<final>.tmp", then moves the temp to the final name. A reader lists the final
        names only, so it never sees a half-written file, and a crash leaves a temp the next pass deletes. */
+    /// <summary>A test seam: called with the final path before a build reads its bounds, null in production.</summary>
+    internal static Action<string>? BeforeKeepBoundsForTests;
+
     private static void Build(string sourcePath, string finalPath, Action<string>? beforeMoveForTests)
     {
         Directory.CreateDirectory(Path.GetDirectoryName(finalPath)!);
@@ -257,7 +260,15 @@ internal static class QueryStoreDerivedFiles
             /* #11245: the file's bounds, kept under the final name with the length and write time a move to it keeps, so the first read of
                the file runs no bounds aggregate. Kept before the move: an entry for a file that never reaches its name is never looked up,
                and one whose length or write time differs from the file there is read again. */
-            QueryStoreReducedSource.KeepBoundsOf(con, finalPath, tempPath);
+            try
+            {
+                BeforeKeepBoundsForTests?.Invoke(finalPath);
+                QueryStoreReducedSource.KeepBoundsOf(con, finalPath, tempPath);
+            }
+            catch (Exception ex) when (ex is DuckDBException or IOException or UnauthorizedAccessException)
+            {
+                /* #11245: a failed bounds read keeps no bounds and fails no build, the COPY worked. The first read of the file reads its own. */
+            }
         }
         catch (Exception ex) when (ex is not ArchiveService.SimulatedKillException)
         {
