@@ -2837,7 +2837,7 @@ HAVING bool_or(two_plans)";
         {
             await QueryStoreDerivedFiles.WarmBoundsAsync(_duckDb.ArchivePath, logger: null, cancellationToken);
         }
-        catch (Exception ex) when (ex is not OperationCanceledException)
+        catch (Exception ex) when (!AnalysisAbandon.IsExpected(ex, cancellationToken))
         {
             AppLogger.Warn("DuckDbFactCollector", $"Could not read the derived files' bounds before the holds ({ex.GetType().Name}: {ex.Message}); each hold reads the bounds it needs");
         }
