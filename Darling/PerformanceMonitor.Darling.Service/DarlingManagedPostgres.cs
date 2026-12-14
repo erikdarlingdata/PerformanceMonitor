@@ -6105,10 +6105,23 @@ FROM (
                $"{newLine}icacls \"{folder}\\*\" /reset /T /C /L";
     }
 
+    /// <summary>The settings files in the data directory the managed server reads at start: <c>postgresql.conf</c>, the
+    /// <c>postgresql.auto.conf</c> read after it, <c>pg_hba.conf</c>, <c>pg_ident.conf</c> and the one file the service's
+    /// own <c>include</c> line names (<see cref="ManagedConfFile.FileName"/>).</summary>
+    private static readonly string[] StoreConfFileNames =
+    [
+        "postgresql.conf",
+        "postgresql.auto.conf",
+        "pg_hba.conf",
+        "pg_ident.conf",
+        ManagedConfFile.FileName,
+    ];
+
     /// <summary>
     /// Why the managed store must not be initialized or started under <paramref name="storeFolder"/>, or null when it
     /// may. Judges what the service writes into the store folder and opens again on every start: the data directory,
-    /// <c>pg.log</c>, <c>server.key</c>, <c>server.crt</c> and the service log folder. Each one that exists must not be
+    /// its settings files (<see cref="StoreConfFileNames"/>), <c>pg.log</c>, <c>server.key</c>, <c>server.crt</c> and the
+    /// service log folder. Each one that exists must not be
     /// a junction or link and must be owned by SYSTEM, Administrators, TrustedInstaller, the service account or this
     /// service's own account (<c>NT SERVICE\&lt;service name&gt;</c>, which still owns the files after the Log On account
     /// was changed); the data directory's own entries (<c>postgresql.conf</c>, <c>postgresql.auto.conf</c>,
@@ -6148,6 +6161,20 @@ FROM (
             (Path.Combine(storeFolder, ServerKeyFileName), false),
             (Path.Combine(storeFolder, ServerCertFileName), false),
         };
+
+        /* The settings files the server reads at start are judged like the items above: exposure, then the same tighten.
+           The folder-level lock does not push its ACL to the files below on a start that finds it already hardened, so a
+           conf file that carries stale inherited access (a restored or moved-in data directory) is repaired here. A file
+           that is missing is no problem (a new store before initdb). A link among them is the operator's own relocation,
+           judged by its owner in the listing below and never followed. */
+        foreach (var name in StoreConfFileNames)
+        {
+            var confPath = Path.Combine(dataDirectory, name);
+            if (!IsLink(confPath))
+            {
+                items.Add((confPath, false));
+            }
+        }
 
         /* The service log folder is judged where it sits in the store folder, which is where the default layout puts it. */
         var logFolderFull = Path.TrimEndingDirectorySeparator(Path.GetFullPath(logFolder));

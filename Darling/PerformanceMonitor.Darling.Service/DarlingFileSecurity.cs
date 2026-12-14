@@ -291,23 +291,24 @@ public static class DarlingFileSecurity
     /// <see cref="HardenDirectory"/> that reads the folder's ACL first (Access section only) and writes only when it is not
     /// already the hardened one (#11674). A write to a folder pushes its inheritable rules to every file and folder below
     /// it, which costs as long as the tree is big on every call, so an ACL that is already right is left alone. Equal means
-    /// the DACL is protected and its rules, as a set of (SID, rights, inheritance flags, propagation flags, type), are the
-    /// hardened rules and nothing else; an inherited rule, an extra rule or a missing one is different. A read or compare that
-    /// fails is different: the write happens as <see cref="HardenDirectory"/> does it, so a failed read never skips it.
+    /// the DACL is protected and its ACEs, as a multiset of their binary forms, are the hardened ACEs and nothing else: an
+    /// inherited ACE, an extra one, a missing one, a duplicate, a deny, a conditional (callback) or object ACE, a NULL DACL
+    /// and an empty one are all different. A read or compare that fails is different: the write happens as
+    /// <see cref="HardenDirectory"/> does it, so a failed read never skips it.
     /// A file or folder below whose own ACL changed while this folder's stayed hardened is not re-pushed by a call that
     /// does not write; the per-file checks on the store's own files do not depend on this call.
     /// </summary>
     /// <returns>Whether the ACL was written.</returns>
     public static bool HardenDirectoryIfDifferent(string path, bool allowInteractiveTraverse) =>
-        HardenDirectoryIfDifferent(path, allowInteractiveTraverse, ReadDirectoryAccess);
+        HardenDirectoryIfDifferent(path, allowInteractiveTraverse, ReadDirectoryDescriptor);
 
-    /// <summary><see cref="HardenDirectoryIfDifferent(string, bool)"/> with the ACL read by <paramref name="readAccess"/>, so a
-    /// test can make the read fail or return what it likes.</summary>
-    internal static bool HardenDirectoryIfDifferent(
-        string path, bool allowInteractiveTraverse, Func<string, (bool Protected, DirectorySecurity Rules)> readAccess)
+    /// <summary><see cref="HardenDirectoryIfDifferent(string, bool)"/> with the descriptor's bytes read by
+    /// <paramref name="readDescriptor"/>, so a test can make the read fail or hand back any descriptor, a callback ACE
+    /// included.</summary>
+    internal static bool HardenDirectoryIfDifferent(string path, bool allowInteractiveTraverse, Func<string, byte[]> readDescriptor)
     {
         var wanted = HardenedDirectorySecurity(allowInteractiveTraverse);
-        if (IsAlreadyHardened(() => readAccess(path), wanted))
+        if (IsAlreadyHardened(() => readDescriptor(path), wanted))
         {
             return false;
         }
@@ -316,20 +317,28 @@ public static class DarlingFileSecurity
         return true;
     }
 
-    private static (bool Protected, DirectorySecurity Rules) ReadDirectoryAccess(string path)
+    /// <summary>The DACL bytes of the folder at <paramref name="path"/>. The folder is opened by name for
+    /// <c>ReadControl</c>, following a link the way the by-name write does, and the descriptor is read from that handle with
+    /// <c>GetSecurityInfo</c>. A <see cref="DirectorySecurity"/> from <c>GetAccessControl</c> is not used: it builds a
+    /// <c>CommonSecurityDescriptor</c> from the bytes, and that round trip can drop or rewrite an ACE the compare has to
+    /// see.</summary>
+    internal static byte[] ReadDirectoryDescriptor(string path)
     {
-        var current = new DirectoryInfo(path).GetAccessControl(AccessControlSections.Access);
-        return (current.AreAccessRulesProtected, current);
+        using var handle = OpenForSecurity(path, followLink: true, access: ReadControl | FileReadAttributes);
+        return ReadDirectoryDescriptor(handle);
     }
 
-    /// <summary>True only when the ACL <paramref name="read"/> returns is the one <paramref name="wanted"/> holds. A read
-    /// or compare that throws is not equal.</summary>
-    private static bool IsAlreadyHardened(Func<(bool Protected, DirectorySecurity Rules)> read, DirectorySecurity wanted)
+    /// <summary>True only when the descriptor <paramref name="readDescriptor"/> returns holds the DACL
+    /// <paramref name="wanted"/> holds. A read or compare that throws is not equal.</summary>
+    private static bool IsAlreadyHardened(Func<byte[]> readDescriptor, DirectorySecurity wanted)
     {
         try
         {
-            var (isProtected, rules) = read();
-            return isProtected == wanted.AreAccessRulesProtected && AccessKeys(rules).SequenceEqual(AccessKeys(wanted));
+            var current = DaclShape(readDescriptor());
+            var hardened = DaclShape(wanted.GetSecurityDescriptorBinaryForm());
+            return current is { } have && hardened is { } want
+                && have.Protected == want.Protected
+                && have.Aces.SequenceEqual(want.Aces);
         }
         catch (Exception)
         {
@@ -337,21 +346,28 @@ public static class DarlingFileSecurity
         }
     }
 
-    /// <summary>A folder's explicit and inherited rules in a canonical order, each as SID, rights, inheritance flags,
-    /// propagation flags, type and whether it is inherited.</summary>
-    private static List<string> AccessKeys(DirectorySecurity security) =>
-        security.GetAccessRules(includeExplicit: true, includeInherited: true, typeof(SecurityIdentifier))
-            .Cast<FileSystemAccessRule>()
-            .Select(rule => string.Join(
-                '|',
-                rule.IdentityReference.Value,
-                ((int)rule.FileSystemRights).ToString(System.Globalization.CultureInfo.InvariantCulture),
-                ((int)rule.InheritanceFlags).ToString(System.Globalization.CultureInfo.InvariantCulture),
-                ((int)rule.PropagationFlags).ToString(System.Globalization.CultureInfo.InvariantCulture),
-                ((int)rule.AccessControlType).ToString(System.Globalization.CultureInfo.InvariantCulture),
-                rule.IsInherited ? "inherited" : "explicit"))
-            .Order(StringComparer.Ordinal)
-            .ToList();
+    /// <summary>Whether a descriptor's DACL is protected from inheritance, and every ACE in it as the hex of its binary form
+    /// (type, flags, mask and SID, or the whole of a callback, object or custom ACE) in ordinal order. Null for a NULL
+    /// DACL. A <c>RawAcl</c> keeps each ACE as stored.</summary>
+    private static (bool Protected, List<string> Aces)? DaclShape(byte[] descriptor)
+    {
+        var raw = new RawSecurityDescriptor(descriptor, 0);
+        if (raw.DiscretionaryAcl is not { } dacl)
+        {
+            return null;
+        }
+
+        var aces = new List<string>(dacl.Count);
+        foreach (GenericAce ace in dacl)
+        {
+            var binary = new byte[ace.BinaryLength];
+            ace.GetBinaryForm(binary, 0);
+            aces.Add(Convert.ToHexString(binary));
+        }
+
+        aces.Sort(StringComparer.Ordinal);
+        return ((raw.ControlFlags & ControlFlags.DiscretionaryAclProtected) != 0, aces);
+    }
 
     /// <summary>Creates the directory at <paramref name="path"/> with the <see cref="HardenDirectory"/> ACL already on it, so
     /// there is no moment it is readable by anyone else (#9644). Fails when the directory exists.</summary>
@@ -778,7 +794,7 @@ public static class DarlingFileSecurity
         {
             /* Compare first (#11674): the ACL is read through the handle that was just checked, never by name. A folder
                that already holds the hardened ACL is not written; a read that fails is a difference. */
-            if (security is DirectorySecurity wanted && IsAlreadyHardened(() => ReadDirectoryAccess(handle), wanted))
+            if (security is DirectorySecurity wanted && IsAlreadyHardened(() => ReadDirectoryDescriptor(handle), wanted))
             {
                 wroteOutcome.Value = false;
                 return null;
@@ -1278,9 +1294,10 @@ public static class DarlingFileSecurity
 
     private const uint OwnerSecurityInformation = 0x00000001;
 
-    /// <summary>The DACL of the object behind <paramref name="handle"/> (<c>GetSecurityInfo</c>, Access section only), with
-    /// whether it is protected from inheritance, read through the handle and never by name (#11674).</summary>
-    private static (bool Protected, DirectorySecurity Rules) ReadDirectoryAccess(Microsoft.Win32.SafeHandles.SafeFileHandle handle)
+    /// <summary>The security descriptor bytes of the object behind <paramref name="handle"/> (<c>GetSecurityInfo</c>, DACL
+    /// only), as the system stores them, read through the handle and never by name (#11674). The handle needs
+    /// <c>ReadControl</c>.</summary>
+    private static byte[] ReadDirectoryDescriptor(Microsoft.Win32.SafeHandles.SafeFileHandle handle)
     {
         var result = GetSecurityInfo(handle, FileObject, DaclSecurityInformation, out _, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, out var descriptor);
         if (result != 0)
@@ -1293,10 +1310,7 @@ public static class DarlingFileSecurity
             var length = (int)GetSecurityDescriptorLength(descriptor);
             var binary = new byte[length];
             System.Runtime.InteropServices.Marshal.Copy(descriptor, binary, 0, length);
-            var raw = new RawSecurityDescriptor(binary, 0);
-            var rules = new DirectorySecurity();
-            rules.SetSecurityDescriptorBinaryForm(binary, AccessControlSections.Access);
-            return ((raw.ControlFlags & ControlFlags.DiscretionaryAclProtected) != 0, rules);
+            return binary;
         }
         finally
         {

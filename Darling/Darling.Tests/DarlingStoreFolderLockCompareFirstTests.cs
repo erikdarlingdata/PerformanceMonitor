@@ -66,6 +66,117 @@ public sealed class DarlingStoreFolderLockCompareFirstTests
             .Select(rule => rule.IdentityReference.Value)
             .ToArray();
 
+    /// <summary>Whether the lock writes when the folder's descriptor bytes come back as the real hardened ones after
+    /// <paramref name="change"/>. The unchanged bytes are checked first, so a write is down to the change.</summary>
+    private static bool WritesWhenTheDescriptorHolds(string folder, Action<RawSecurityDescriptor> change)
+    {
+        var original = DarlingFileSecurity.ReadDirectoryDescriptor(folder);
+        Assert.False(
+            DarlingFileSecurity.HardenDirectoryIfDifferent(folder, allowInteractiveTraverse: false, _ => original),
+            "the descriptor as read is left alone");
+
+        var raw = new RawSecurityDescriptor(original, 0);
+        change(raw);
+        return DarlingFileSecurity.HardenDirectoryIfDifferent(folder, allowInteractiveTraverse: false, _ => Bytes(raw));
+    }
+
+    private static byte[] Bytes(RawSecurityDescriptor raw)
+    {
+        var bytes = new byte[raw.BinaryLength];
+        raw.GetBinaryForm(bytes, 0);
+        return bytes;
+    }
+
+    private static void AssertWritesWhenTheDescriptorHolds(Action<RawSecurityDescriptor> change)
+    {
+        Assert.SkipUnless(OperatingSystem.IsWindows(), "ACLs are Windows-only.");
+        var folder = NewFolder();
+        try
+        {
+            DarlingFileSecurity.HardenDirectory(folder, allowInteractiveTraverse: false);
+            Assert.True(WritesWhenTheDescriptorHolds(folder, change));
+        }
+        finally
+        {
+            Remove(folder);
+        }
+    }
+
+    [Fact]
+    public void ACallbackAce_InPlaceOfAHardenedRule_IsWritten()
+    {
+        /* Same SID, rights and flags as a hardened rule, but conditional: the rules view returns it as that plain rule. */
+        AssertWritesWhenTheDescriptorHolds(raw =>
+        {
+            var dacl = raw.DiscretionaryAcl!;
+            var first = (CommonAce)dacl[0];
+            dacl.RemoveAce(0);
+            dacl.InsertAce(0, new CommonAce(first.AceFlags, AceQualifier.AccessAllowed, first.AccessMask, first.SecurityIdentifier, isCallback: true, opaque: new byte[4]));
+        });
+    }
+
+    [Fact]
+    public void ACallbackAce_BesideTheHardenedRules_IsWritten()
+    {
+        AssertWritesWhenTheDescriptorHolds(raw =>
+            raw.DiscretionaryAcl!.InsertAce(
+                raw.DiscretionaryAcl.Count,
+                new CommonAce(AceFlags.None, AceQualifier.AccessAllowed, (int)FileSystemRights.ReadData, s_everyone, isCallback: true, opaque: new byte[4])));
+    }
+
+    [Fact]
+    public void AnObjectAce_BesideTheHardenedRules_IsWritten()
+    {
+        /* The rules view skips an object ACE, so it sees exactly the hardened rules. */
+        AssertWritesWhenTheDescriptorHolds(raw =>
+            raw.DiscretionaryAcl!.InsertAce(
+                raw.DiscretionaryAcl.Count,
+                new ObjectAce(
+                    AceFlags.None, AceQualifier.AccessAllowed, (int)FileSystemRights.ReadData, s_everyone,
+                    ObjectAceFlags.ObjectAceTypePresent, Guid.NewGuid(), Guid.Empty, isCallback: false, opaque: null)));
+    }
+
+    [Fact]
+    public void ADenyEntry_BesideTheHardenedRules_IsWritten()
+    {
+        AssertWritesWhenTheDescriptorHolds(raw =>
+            raw.DiscretionaryAcl!.InsertAce(
+                0, new CommonAce(AceFlags.None, AceQualifier.AccessDenied, (int)FileSystemRights.WriteData, s_everyone, isCallback: false, opaque: null)));
+    }
+
+    [Fact]
+    public void AnUnprotectedDacl_WithExactlyTheHardenedRules_IsWritten()
+    {
+        AssertWritesWhenTheDescriptorHolds(raw => raw.SetFlags(raw.ControlFlags & ~ControlFlags.DiscretionaryAclProtected));
+    }
+
+    [Fact]
+    public void ADuplicatedRule_IsWritten()
+    {
+        AssertWritesWhenTheDescriptorHolds(raw => raw.DiscretionaryAcl!.InsertAce(raw.DiscretionaryAcl.Count, raw.DiscretionaryAcl[0].Copy()));
+    }
+
+    [Fact]
+    public void ANullDacl_AndAnEmptyDacl_AreWritten()
+    {
+        Assert.SkipUnless(OperatingSystem.IsWindows(), "ACLs are Windows-only.");
+        var folder = NewFolder();
+        try
+        {
+            DarlingFileSecurity.HardenDirectory(folder, allowInteractiveTraverse: false);
+            var nullDacl = Bytes(new RawSecurityDescriptor(ControlFlags.None, null, null, null, null));
+            Assert.True(DarlingFileSecurity.HardenDirectoryIfDifferent(folder, allowInteractiveTraverse: false, _ => nullDacl), "a NULL DACL is written");
+
+            var emptyDacl = Bytes(new RawSecurityDescriptor(
+                ControlFlags.DiscretionaryAclPresent | ControlFlags.DiscretionaryAclProtected, null, null, null, new RawAcl(GenericAcl.AclRevision, 0)));
+            Assert.True(DarlingFileSecurity.HardenDirectoryIfDifferent(folder, allowInteractiveTraverse: false, _ => emptyDacl), "an empty DACL is written");
+        }
+        finally
+        {
+            Remove(folder);
+        }
+    }
+
     [Fact]
     public void AnAlreadyHardenedFolder_IsNotWrittenAgain()
     {
