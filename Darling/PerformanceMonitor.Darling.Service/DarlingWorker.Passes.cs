@@ -1641,7 +1641,7 @@ public sealed partial class DarlingWorker
                     return new StorePassSteps.StepCounts(Skipped: true, Detail: IndexRebuildBusyDetail);
                 }
 
-                return new StorePassSteps.StepCounts(Built: result.Rebuilt, Removed: result.Dropped, Failed: result.Failed);
+                return new StorePassSteps.StepCounts(Built: result.Rebuilt, Removed: result.Dropped, Failed: result.Failed, Detail: result.Detail);
             });
         }
         catch (Exception ex) when (ex is not OperationCanceledException)

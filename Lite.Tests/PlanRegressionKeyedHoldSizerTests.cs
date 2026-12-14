@@ -101,6 +101,101 @@ public sealed class PlanRegressionKeyedHoldSizerTests
         Assert.Equal((5, 21, false), (second.FirstKey, second.KeyCount, second.Whole));
     }
 
+    /// <summary>The next hold of <paramref name="sizer"/> as the one database at its head, whole, whatever the fit prices it at.</summary>
+    private static PlanRegressionKeyedHoldSizer.Batch TakeTheHeadWhole(PlanRegressionKeyedHoldSizer sizer)
+    {
+        var batch = sizer.TakeNext(rowsCap: 1);
+        var piece = Assert.Single(batch.Pieces);
+        Assert.True(piece.Whole);
+        return batch;
+    }
+
+    /// <summary>
+    /// The fit follows the newest two holds measured and the priors, so a hold that ran slow leaves it two holds later (#11484): after
+    /// each of four holds the rates are the fit of the newest two (the one hold alone after the first), where a fit over every hold
+    /// keeps the slow first hold in the rates of the third and the fourth.
+    /// </summary>
+    [Fact]
+    public void TheFit_IsTheNewestTwoHoldsAndThePriors_AfterEveryHold()
+    {
+        /* Whole databases of different rows and keys, each fed back at its own time: the first runs 5 times its price at the priors. */
+        (string Name, long Rows, int Keys, double Micros)[] databases =
+        [
+            ("Alpha", 4_000_000, 2_000, 25_000_000),
+            ("Bravo", 3_000_000, 5_000, 2.0 * 3_000_000 + 500.0 * 5_000),
+            ("Charlie", 800_000, 25_000, 3.0 * 800_000 + 100.0 * 25_000),
+            ("Delta", 500_000, 40_000, 1.5 * 500_000 + 300.0 * 40_000),
+        ];
+        var sizer = Sizer(TimeSpan.FromSeconds(60), TimeSpan.Zero,
+            databases.Select(d => new PlanRegressionKeyedHoldSizer.Database(d.Name, d.Rows, d.Keys)).ToArray());
+        var measured = new List<(double Rows, double Keys, double Micros)>();
+        foreach (var database in databases)
+        {
+            var batch = TakeTheHeadWhole(sizer);
+            Assert.Equal((database.Rows, database.Keys), (batch.DatabaseRows, batch.Keys));
+            measured.Add((batch.DatabaseRows, batch.Keys, database.Micros));
+            sizer.Measured(TimeSpan.FromMicroseconds(database.Micros), TimeSpan.Zero);
+
+            var newest = PlanRegressionKeyedHoldSizer.Fit(measured.TakeLast(PlanRegressionKeyedHoldSizer.FitHolds).ToList());
+            Assert.Equal(newest.A, sizer.A, 6);
+            Assert.Equal(newest.C, sizer.C, 6);
+            if (measured.Count > PlanRegressionKeyedHoldSizer.FitHolds)
+            {
+                /* The slow hold is in the fit over every hold and out of the sizer's. */
+                var every = PlanRegressionKeyedHoldSizer.Fit(measured);
+                Assert.True(Math.Abs(every.A - sizer.A) > 0.001, $"the fit over every hold is {every.A} and the sizer's is {sizer.A}");
+            }
+        }
+    }
+
+    /// <summary>
+    /// A hold that ran slow does not price the holds after the next two (#11484): after one slow hold and two holds at the rates of
+    /// the other databases, the rates are the fit of those two holds and the priors alone, and the piece the next hold cuts from a
+    /// database too big for it has the keys it has for a sizer that never saw the slow hold. A fit over the slow hold as well prices the
+    /// database under the room and reads it whole.
+    /// </summary>
+    [Fact]
+    public void AfterOneSlowHoldAndTwoNormalOnes_TheNextPieceIsTheOneASizerThatNeverSawTheSlowHoldCuts()
+    {
+        var alpha = new PlanRegressionKeyedHoldSizer.Database("Alpha", 4_000_000, 20_000);
+        var bravo = new PlanRegressionKeyedHoldSizer.Database("Bravo", 3_000_000, 16_000);
+        var charlie = new PlanRegressionKeyedHoldSizer.Database("Charlie", 2_000_000, 12_000);
+        /* Delta is priced at about 91 s at the priors, past the 40 s a new database's first piece may take of a 60 s room. */
+        var delta = new PlanRegressionKeyedHoldSizer.Database("Delta", 1_000_000, 300_000);
+        var target = TimeSpan.FromSeconds(60);
+        Func<PlanRegressionKeyedHoldSizer.Database, TimeSpan> normal = d => TimeSpan.FromMicroseconds(2.0 * d.Rows + 500.0 * d.Keys);
+        var slow = TimeSpan.FromSeconds(30);
+
+        var steady = Sizer(target, TimeSpan.Zero, bravo, charlie, delta);
+        foreach (var database in new[] { bravo, charlie })
+        {
+            TakeTheHeadWhole(steady);
+            steady.Measured(normal(database), TimeSpan.Zero);
+        }
+
+        var slowThenNormal = Sizer(target, TimeSpan.Zero, alpha, bravo, charlie, delta);
+        TakeTheHeadWhole(slowThenNormal);
+        slowThenNormal.Measured(slow, TimeSpan.Zero);
+        foreach (var database in new[] { bravo, charlie })
+        {
+            TakeTheHeadWhole(slowThenNormal);
+            slowThenNormal.Measured(normal(database), TimeSpan.Zero);
+        }
+
+        var expected = PlanRegressionKeyedHoldSizer.Fit(
+            [(bravo.Rows, bravo.Keys, normal(bravo).TotalMicroseconds), (charlie.Rows, charlie.Keys, normal(charlie).TotalMicroseconds)]);
+        Assert.Equal(expected.A, slowThenNormal.A, 6);
+        Assert.Equal(expected.C, slowThenNormal.C, 6);
+        Assert.Equal(steady.A, slowThenNormal.A, 6);
+        Assert.Equal(steady.C, slowThenNormal.C, 6);
+
+        var piece = Assert.Single(slowThenNormal.TakeNext().Pieces);
+        var steadyPiece = Assert.Single(steady.TakeNext().Pieces);
+        Assert.Equal(("Delta", false), (piece.Database, piece.Whole));
+        Assert.Equal((steadyPiece.Database, steadyPiece.FirstKey, steadyPiece.KeyCount, steadyPiece.Whole), (piece.Database, piece.FirstKey, piece.KeyCount, piece.Whole));
+        Assert.InRange(piece.KeyCount, 1, delta.Keys - 1);
+    }
+
     /// <summary>
     /// The two rates follow the holds measured: holds that cost 2 us a database row and 500 us a key fit those rates, a hold that took
     /// no time cannot take a rate under a tenth of its prior, and the hold the sizer is fed back is priced at the time of its
