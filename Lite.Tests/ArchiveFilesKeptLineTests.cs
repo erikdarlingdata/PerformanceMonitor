@@ -60,6 +60,7 @@ public sealed class ArchiveFilesKeptLineTests : IDisposable
     public void Dispose()
     {
         ReadLockWaitTally.SlowReadThreshold = TimeSpan.FromSeconds(2);
+        DuckDbFactCollector.FactPassSlowThreshold = DuckDbFactCollector.DefaultFactPassSlowThreshold;
         _duckDb.Dispose();
         try
         {
@@ -360,6 +361,22 @@ VALUES ({id}, {Ts(collected)}, {ServerId}, '{ServerName}', 'Sales', '0xA1', '0xA
         await timer.RunAsync("CollectQueryStatsFactsAsync", () => Task.CompletedTask);
         AppLogger.DrainBufferedLines();
         timer.Finish(ArchiveFileReadNotes.Describe(context));
+
+        var line = Assert.Single(AppLogger.DrainBufferedLines(),
+            l => l.Contains("Fact collection took", StringComparison.Ordinal) && l.Contains(ServerName, StringComparison.Ordinal));
+        Assert.Equal((ExpectedKept(StatsTable), ExpectedListed(StatsTable)), CountsAfter(line, StatsTable));
+    }
+
+    /// <summary>#11664: the slow line the real fact pass logs when it ends carries the files its opted-in reads kept, so a pass that ends
+    /// without them fails here and not only the timer's own line.</summary>
+    [Fact]
+    public async Task TheSlowLineOfARealFactPass_CarriesTheFilesTheOptedInReadsKept()
+    {
+        await SeedAndArchiveAsync();
+        DuckDbFactCollector.FactPassSlowThreshold = TimeSpan.Zero;
+        AppLogger.DrainBufferedLines();
+
+        await new DuckDbFactCollector(_duckDb).CollectFactsAsync(Window());
 
         var line = Assert.Single(AppLogger.DrainBufferedLines(),
             l => l.Contains("Fact collection took", StringComparison.Ordinal) && l.Contains(ServerName, StringComparison.Ordinal));

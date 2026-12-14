@@ -130,6 +130,14 @@ public partial class DuckDbFactCollector : IFactCollector
     /// </summary>
     private static readonly int s_familyCount = CollectionCaveats.CountFamilies(typeof(DuckDbFactCollector));
 
+    /// <summary>The slow-pass threshold a host that sets none keeps: the collector pass timer's own, so a test that changes
+    /// <see cref="FactPassSlowThreshold"/> restores this and writes no second copy of the figure.</summary>
+    internal static readonly TimeSpan DefaultFactPassSlowThreshold = CollectorPassTimer.SlowPassThreshold;
+
+    /// <summary>A fact pass that takes longer than this logs its slow-pass line (#9195, #11657). The setter is a test seam, so a test
+    /// can make a pass slow without depending on the clock. It does not reach the anomaly detector's timer.</summary>
+    internal static TimeSpan FactPassSlowThreshold { get; set; } = DefaultFactPassSlowThreshold;
+
     public async Task<List<Fact>> CollectFactsAsync(AnalysisContext context)
     {
         /* #9994: set when this pass is one window of a compare whose steps overlap (CollectFactsForBothAsync). */
@@ -162,7 +170,7 @@ public partial class DuckDbFactCollector : IFactCollector
            than reading the store, so they stay inline where their ordering matters. */
         /* #9195: each collector's own elapsed time is logged (Debug), and a slow pass names its three slowest (Info), so a field log says
            which collectors a long get_analysis_facts went to. The name is the method group the caller wrote. */
-        var timer = new CollectorPassTimer(context.ServerName, context.ServerId);
+        var timer = new CollectorPassTimer(context.ServerName, context.ServerId, FactPassSlowThreshold);
         async Task RunCollectorAsync(Func<AnalysisContext, List<Fact>, Task> collect, [CallerArgumentExpression(nameof(collect))] string collectorName = "")
         {
             context.CancellationToken.ThrowIfCancellationRequested();
