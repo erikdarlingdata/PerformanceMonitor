@@ -252,8 +252,9 @@ DELETE FROM collect.collection_log_daily WHERE day < $1::timestamp;";
     internal const string ReadRunSql = @"
 WITH st AS MATERIALIZED
 (
+    /* #11682: s.day < $3 is the end bound the index and chunk exclusion can use. The interval form beside it keeps the whole-day rule. */
     SELECT s.day FROM collect.collection_log_daily AS s
-    WHERE s.server_id = $1 AND s.day >= $2 AND s.day + INTERVAL '1 day' <= $3
+    WHERE s.server_id = $1 AND s.day >= $2 AND s.day < $3 AND s.day + INTERVAL '1 day' <= $3
 ),
 l AS (SELECT MIN(st.day) AS lo FROM st)
 SELECT COALESCE(l.lo, $2) AS lo,
