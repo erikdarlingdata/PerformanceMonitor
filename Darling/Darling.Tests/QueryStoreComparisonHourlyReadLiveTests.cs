@@ -157,19 +157,30 @@ public sealed class QueryStoreComparisonHourlyReadLiveTests
             command.Parameters.Add(parameter);
         }
 
+        var samples = new List<string>();
+        using var stopSampler = new CancellationTokenSource();
+        var sampler = Task.Run(async () =>
         {
-            await using var ex = new NpgsqlCommand("EXPLAIN (ANALYZE, BUFFERS) " + command.CommandText, connection, transaction);
-            foreach (NpgsqlParameter prm in command.Parameters) { ex.Parameters.Add(prm.Clone()); }
-            var lines = new List<string>();
-            var esw = System.Diagnostics.Stopwatch.StartNew();
-            await using (var er = await ex.ExecuteReaderAsync(ct)) { while (await er.ReadAsync(ct)) { lines.Add(er.GetString(0)); } }
-            var keep = lines.Where(l => l.Contains("Execution Time") || l.Contains("Planning Time") || l.Contains("JIT") || l.Contains("Timing:")).ToList();
-            System.IO.File.AppendAllText("C:/runner/labout/timing.txt", $"EXPLAIN {command.CommandText.Length} {esw.ElapsedMilliseconds}ms {string.Join(" | ", keep.Select(k => k.Trim()))}\n");
-            if (esw.ElapsedMilliseconds > 2000) { System.IO.File.AppendAllText("C:/runner/labout/plans.txt", $"PLAN {command.CommandText.Length} {esw.ElapsedMilliseconds}ms\n" + string.Join("\n", lines) + "\n"); }
-        }
+            try
+            {
+                await using var sc = new NpgsqlConnection(connection.ConnectionString);
+                await sc.OpenAsync();
+                while (!stopSampler.IsCancellationRequested)
+                {
+                    await using var q = new NpgsqlCommand("SELECT pid || ' ' || state || ' ' || coalesce(wait_event_type,'-') || '/' || coalesce(wait_event,'-') || ' blockers=' || coalesce(pg_blocking_pids(pid)::text,'') || ' age=' || coalesce((now()-query_start)::text,'') || ' ' || left(regexp_replace(query, '\\s+', ' ', 'g'), 50) FROM pg_stat_activity WHERE datname = current_database() AND pid <> pg_backend_pid() AND state <> 'idle'", sc);
+                    await using var qr = await q.ExecuteReaderAsync();
+                    while (await qr.ReadAsync()) { samples.Add(DateTime.UtcNow.ToString("HH:mm:ss.fff") + " " + qr.GetString(0)); }
+                    await Task.Delay(300);
+                }
+            }
+            catch (Exception) { /* diagnostic only */ }
+        });
         var sw = System.Diagnostics.Stopwatch.StartNew();
         var res = Canonical(await ViewerDataService.ReadComparisonRowsAsync(command, ct));
+        stopSampler.Cancel();
+        await sampler;
         System.IO.File.AppendAllText("C:/runner/labout/timing.txt", $"READ {sql.Length} {sw.ElapsedMilliseconds}ms\n");
+        if (sw.ElapsedMilliseconds > 2000) { System.IO.File.AppendAllText("C:/runner/labout/plans.txt", $"SLOW {sql.Length} {sw.ElapsedMilliseconds}ms\n" + string.Join("\n", samples) + "\n"); }
         return res;
     }
 
