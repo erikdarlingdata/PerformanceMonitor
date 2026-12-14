@@ -2689,8 +2689,8 @@ HAVING bool_or(two_plans)";
             }
 
             /* #11484: the derived files' bounds, which every hold's source build reads once for each file stamp, are read here too, on a
-               connection of their own and under no store lock, so no hold pays a cold bounds read. A file whose bounds cannot be read is
-               read by the hold that needs it. */
+               connection of their own and under no store lock, so no hold pays a cold bounds read. A file the archive pass removes or
+               replaces meanwhile is read by the hold that needs it. */
             await WarmDerivedBoundsBeforeHoldsAsync(plan, first.CancellationToken);
 
             ComparePairReadStepReachedForTests?.Invoke(ComparePairReadStep.ArchiveReadEnded);
@@ -2828,19 +2828,14 @@ HAVING bool_or(two_plans)";
     /// <summary>
     /// Keeps the bounds of every derived file the plan's source build will read (#11484), before the compare's first hold opens. The
     /// bounds are kept for each file's path, length and write time, so a build whose files are unchanged reads none. A hot-only plan
-    /// reads no derived file. A failure other than the call's cancellation is logged and leaves the bounds to the hold.
+    /// reads no derived file. A file the archive pass removes or replaces under the read is skipped, and the hold that needs it reads its
+    /// bounds. Any other fault ends the compare's read as a fault of the id bounds read beside it does: the compare's catch reports it,
+    /// and each window's own read runs.
     /// </summary>
     private async Task WarmDerivedBoundsBeforeHoldsAsync(ArchiveReadPlan plan, CancellationToken cancellationToken)
     {
         if (plan.IsHot("query_store_stats") || string.IsNullOrEmpty(_duckDb.ArchivePath)) return;
-        try
-        {
-            await QueryStoreDerivedFiles.WarmBoundsAsync(_duckDb.ArchivePath, logger: null, cancellationToken);
-        }
-        catch (Exception ex) when (!AnalysisAbandon.IsExpected(ex, cancellationToken))
-        {
-            AppLogger.Warn("DuckDbFactCollector", $"Could not read the derived files' bounds before the holds ({ex.GetType().Name}: {ex.Message}); each hold reads the bounds it needs");
-        }
+        await QueryStoreDerivedFiles.WarmBoundsAsync(_duckDb.ArchivePath, logger: null, cancellationToken);
     }
 
     /// <summary>
