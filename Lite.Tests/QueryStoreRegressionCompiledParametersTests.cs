@@ -48,6 +48,7 @@ public sealed class QueryStoreRegressionCompiledParametersTests : IClassFixture<
     private long _nextId = 1;
     private long _nextInterval = 1;
     private string _db = Db;
+    private string? _planHash = "0xAAAA";
 
     public QueryStoreRegressionCompiledParametersTests(SharedDuckDbFixture fixture)
     {
@@ -345,30 +346,100 @@ public sealed class QueryStoreRegressionCompiledParametersTests : IClassFixture<
         Assert.Equal(JsonValueKind.Null, JsonDocument.Parse(json).RootElement.GetProperty("compiled_parameters_note").ValueKind);
     }
 
+    /// <summary>#11245: a plan the statement filter withheld whole (it could not finish in its time, or named the plan) gives this call no
+    /// values, as before, and is not cached: the next call fetches it again instead of losing its values for the life of the process.
+    /// A plan that does not parse and holds a named statement is withheld whole.</summary>
+    [Fact]
+    public async Task APlanTheFilterWithheldWhole_IsNotCached_TheNextCallFetchesItAgain()
+    {
+        await SeedRegressedAsync(14, (51, 1, null));
+        var cache = new LivePlanValueCache(LivePlanValueCache.MaxBytes);
+        var asked = new List<long>();
+        LiveQueryStorePlanFetch withheld = (ids, _, _) =>
+        {
+            asked.AddRange(ids.Values.SelectMany(i => i));
+            var plans = ids.SelectMany(kv => kv.Value.Select(id => (kv.Key, id)))
+                .ToDictionary(p => p, _ => "<ShowPlanXML><StmtSimple StatementText=\"CREATE LOGIN [canary_ssf] WITH PASSWORD = N'x'\" ");
+            return Task.FromResult(new LiveQueryStorePlans(plans, new Dictionary<string, string>()));
+        };
+
+        var first = await ReadAsync(McpDataDetail.Full, withheld, cache: cache);
+
+        Assert.True(SensitiveStatements.IsWithheldPlan(McpPlanTools.FilterStoredPlan(
+            "<ShowPlanXML><StmtSimple StatementText=\"CREATE LOGIN [canary_ssf] WITH PASSWORD = N'x'\" ")));
+        Assert.Equal(JsonValueKind.Null, Row(Rows(first), 14).GetProperty("compiled_parameters").ValueKind);
+        Assert.Equal(0, cache.Count);
+
+        var json = await ReadAsync(McpDataDetail.Full, Serving(asked), cache: cache);
+
+        Assert.Equal(new long[] { 51, 51 }, asked);
+        Assert.Equal("(51)", Row(Rows(json), 14).GetProperty("compiled_parameters").GetProperty("@p1").GetString());
+        Assert.Equal(1, cache.Count);
+    }
+
+    /// <summary>#11245: a database restored over under the same name brings its own plan_id sequence, so the same (server, database,
+    /// plan_id) with another query_plan_hash is another plan and is fetched, while the unchanged plan keeps coming from memory.</summary>
+    [Fact]
+    public async Task TheSamePlanIdWithAnotherPlanHash_IsAnotherPlan_AndIsFetched()
+    {
+        await SeedRegressedAsync(14, (51, 1, null));
+        var asked = new List<long>();
+        var cache = new LivePlanValueCache(LivePlanValueCache.MaxBytes);
+        await ReadAsync(McpDataDetail.Full, Serving(asked), cache: cache);
+        asked.Clear();
+
+        await ReadAsync(McpDataDetail.Full, Serving(asked), cache: cache);
+        Assert.Empty(asked);
+
+        _planHash = "0xBBBB";
+        await SeedRegressedAsync(17, (51, 1, null));
+        var json = await ReadAsync(McpDataDetail.Full, Serving(asked), cache: cache);
+
+        Assert.Equal(new long[] { 51 }, asked);
+        Assert.Equal("(51)", Row(Rows(json), 17).GetProperty("compiled_parameters").GetProperty("@p1").GetString());
+        Assert.Equal(2, cache.Count);
+    }
+
+    [Fact]
+    public async Task ARowWithNoPlanHash_HasNoIdentity_AndIsNeitherReadFromNorKeptInTheCache()
+    {
+        _planHash = null;
+        await SeedRegressedAsync(14, (51, 1, null));
+        var asked = new List<long>();
+        var cache = new LivePlanValueCache(LivePlanValueCache.MaxBytes);
+
+        await ReadAsync(McpDataDetail.Full, Serving(asked), cache: cache);
+        var json = await ReadAsync(McpDataDetail.Full, Serving(asked), cache: cache);
+
+        Assert.Equal(new long[] { 51, 51 }, asked);
+        Assert.Equal("(51)", Row(Rows(json), 14).GetProperty("compiled_parameters").GetProperty("@p1").GetString());
+        Assert.Equal(0, cache.Count);
+    }
+
     [Fact]
     public void TheCacheBound_DropsTheOldestEntries_AndKeepsTheNewest()
     {
         var values = new[] { new KeyValuePair<string, string?>("@p1", new string('v', 100)) };
         var probe = new LivePlanValueCache(long.MaxValue);
-        probe.Add("S", "D", 1, values);
+        probe.Add("S", "D", 1, "H", values);
         var one = probe.Bytes;
 
         /* Room for three entries of this size: the fourth pushes the first out, and so on, oldest first. */
         var cache = new LivePlanValueCache(one * 3);
         for (long planId = 1; planId <= 5; planId++)
-            cache.Add("S", "D", planId, values);
+            cache.Add("S", "D", planId, "H", values);
 
         Assert.Equal(3, cache.Count);
         Assert.True(cache.Bytes <= one * 3);
-        Assert.False(cache.TryGet("S", "D", 1, out _));
-        Assert.False(cache.TryGet("S", "D", 2, out _));
-        Assert.True(cache.TryGet("S", "D", 3, out _));
-        Assert.True(cache.TryGet("S", "D", 5, out var kept));
+        Assert.False(cache.TryGet("S", "D", 1, "H", out _));
+        Assert.False(cache.TryGet("S", "D", 2, "H", out _));
+        Assert.True(cache.TryGet("S", "D", 3, "H", out _));
+        Assert.True(cache.TryGet("S", "D", 5, "H", out var kept));
         Assert.Equal("@p1", Assert.Single(kept).Key);
 
         /* One entry bigger than the whole bound is not kept, and does not push the others out. */
-        cache.Add("S", "D", 9, new[] { new KeyValuePair<string, string?>("@p1", new string('v', 10_000)) });
-        Assert.False(cache.TryGet("S", "D", 9, out _));
+        cache.Add("S", "D", 9, "H", new[] { new KeyValuePair<string, string?>("@p1", new string('v', 10_000)) });
+        Assert.False(cache.TryGet("S", "D", 9, "H", out _));
         Assert.Equal(3, cache.Count);
     }
 
@@ -401,8 +472,8 @@ public sealed class QueryStoreRegressionCompiledParametersTests : IClassFixture<
 INSERT INTO query_store_stats
     (collection_id, collection_time, server_id, server_name, database_name, query_id, plan_id,
      execution_type_desc, execution_count, avg_duration_us, avg_cpu_time_us, avg_logical_io_reads,
-     runtime_stats_interval_id, query_text, query_plan_text, last_execution_time)
-VALUES ($1, $2, $3, $4, $5, $6, $7, 'Regular', $8, $9, $10, 100, $11, $12, $13, $14)";
+     runtime_stats_interval_id, query_text, query_plan_text, last_execution_time, query_plan_hash)
+VALUES ($1, $2, $3, $4, $5, $6, $7, 'Regular', $8, $9, $10, 100, $11, $12, $13, $14, $15)";
         cmd.Parameters.Add(new DuckDBParameter { Value = _nextId++ });
         cmd.Parameters.Add(new DuckDBParameter { Value = collectionTime });
         cmd.Parameters.Add(new DuckDBParameter { Value = _serverId });
@@ -417,6 +488,7 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, 'Regular', $8, $9, $10, 100, $11, $12, $13, 
         cmd.Parameters.Add(new DuckDBParameter { Value = "(@p1 int)SELECT * FROM dbo.Widgets WHERE Id = @p1" });
         cmd.Parameters.Add(new DuckDBParameter { Value = (object?)planText ?? DBNull.Value });
         cmd.Parameters.Add(new DuckDBParameter { Value = collectionTime });
+        cmd.Parameters.Add(new DuckDBParameter { Value = (object?)_planHash ?? DBNull.Value });
         await cmd.ExecuteNonQueryAsync();
     }
 

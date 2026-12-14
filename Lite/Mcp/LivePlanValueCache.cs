@@ -10,8 +10,11 @@ namespace PerformanceMonitorLite.Mcp;
 
 /// <summary>
 /// #11245: the compiled parameter values of the Query Store plans <c>get_query_store_regressions</c> fetched live, by (server storage name,
-/// database, plan_id), so a later call fills those rows from memory and asks the monitored instance only for plan ids it has not seen. A
-/// Query Store plan_id's plan does not change, so an entry has no expiry. It holds the values the response reads, never the plan XML, and
+/// database, plan_id, query_plan_hash), so a later call fills those rows from memory and asks the monitored instance only for plans it has
+/// not seen. A Query Store plan_id's plan does not change, so an entry has no expiry, but a database restored over under the same name
+/// brings its own plan_id sequence: plan_id 51 there is another plan. The plan hash of the stored row the call already read is part of the
+/// key, so that other plan misses and is fetched. A row with no plan hash has no identity and is neither read from nor kept in the
+/// cache. An entry holds the values the response reads, never the plan XML, and
 /// is bounded by an estimate of its bytes: past <see cref="MaxBytes"/> the oldest entries are dropped (Lite trims its DuckDB memory,
 /// #8535, so this must not grow with the number of plans seen). An empty list is an entry too: a fetched plan with no parameter list.
 /// </summary>
@@ -28,8 +31,8 @@ internal sealed class LivePlanValueCache
 
     private readonly object _gate = new();
     private readonly long _maxBytes;
-    private readonly Dictionary<(string Server, string Database, long PlanId), (IReadOnlyList<KeyValuePair<string, string?>> Values, long Bytes)> _entries = new();
-    private readonly Queue<(string Server, string Database, long PlanId)> _order = new();
+    private readonly Dictionary<(string Server, string Database, long PlanId, string PlanHash), (IReadOnlyList<KeyValuePair<string, string?>> Values, long Bytes)> _entries = new();
+    private readonly Queue<(string Server, string Database, long PlanId, string PlanHash)> _order = new();
     private long _bytes;
 
     internal LivePlanValueCache(long maxBytes) => _maxBytes = maxBytes;
@@ -40,11 +43,11 @@ internal sealed class LivePlanValueCache
     /// <summary>The estimated bytes held.</summary>
     internal long Bytes { get { lock (_gate) return _bytes; } }
 
-    internal bool TryGet(string server, string database, long planId, out IReadOnlyList<KeyValuePair<string, string?>> values)
+    internal bool TryGet(string server, string database, long planId, string planHash, out IReadOnlyList<KeyValuePair<string, string?>> values)
     {
         lock (_gate)
         {
-            if (_entries.TryGetValue((server, database, planId), out var entry))
+            if (_entries.TryGetValue((server, database, planId, planHash), out var entry))
             {
                 values = entry.Values;
                 return true;
@@ -57,15 +60,15 @@ internal sealed class LivePlanValueCache
 
     /// <summary>Keeps the values of one fetched plan, then drops the oldest entries while the estimate is over the bound. An entry that
     /// alone is over the bound is not kept.</summary>
-    internal void Add(string server, string database, long planId, IReadOnlyList<KeyValuePair<string, string?>> values)
+    internal void Add(string server, string database, long planId, string planHash, IReadOnlyList<KeyValuePair<string, string?>> values)
     {
-        var bytes = EntryOverheadBytes + 2L * (server.Length + database.Length);
+        var bytes = EntryOverheadBytes + 2L * (server.Length + database.Length + planHash.Length);
         foreach (var (name, value) in values)
             bytes += PairOverheadBytes + 2L * (name.Length + (value?.Length ?? 0));
         if (bytes > _maxBytes)
             return;
 
-        var key = (server, database, planId);
+        var key = (server, database, planId, planHash);
         lock (_gate)
         {
             if (_entries.ContainsKey(key))
