@@ -678,7 +678,7 @@ public static class ShowPlanParser
                 MaxUsedMemoryKB = ParseLong(memEl.Attribute("MaxUsedMemory")?.Value),
                 HasMaxUsedMemory = long.TryParse(memEl.Attribute("MaxUsedMemory")?.Value,
                     System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out _),
-                GrantWaitTimeMs = ParseLong(memEl.Attribute("GrantWaitTime")?.Value) * 1000, // #7882: showplan GrantWaitTime is in SECONDS; stored as milliseconds
+                GrantWaitTimeMs = ParseLong(memEl.Attribute("GrantWaitTime")?.Value), // #11670: MemoryGrantInfo/@GrantWaitTime is already milliseconds (Warnings/Wait/@WaitTime is the one in seconds)
                 LastRequestedMemoryKB = ParseLong(memEl.Attribute("LastRequestedMemory")?.Value),
                 IsMemoryGrantFeedbackAdjusted = memEl.Attribute("IsMemoryGrantFeedbackAdjusted")?.Value
             };
