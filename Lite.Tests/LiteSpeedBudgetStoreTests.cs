@@ -24,6 +24,7 @@ namespace PerformanceMonitorLite.Tests;
 /// it back the way Lite does: the hot tables for the newest hour, and the <c>v_</c> views, which are the table plus the archive files,
 /// for the oldest day.
 /// </summary>
+[Collection(LiteSpeedBudgetStoreCollection.Name)]
 public sealed class LiteSpeedBudgetStoreTests : IClassFixture<LiteSpeedBudgetStoreTests.SeedFixture>
 {
     private readonly SeedFixture _fixture;
@@ -102,6 +103,30 @@ public sealed class LiteSpeedBudgetStoreTests : IClassFixture<LiteSpeedBudgetSto
             + Count(connection, "SELECT count(*) FROM query_store_stats f LEFT JOIN query_text_dim d ON d.digest = f.query_text_digest WHERE d.digest IS NULL"),
             Count(connection, "SELECT count(*) FROM (SELECT query_hash FROM query_stats GROUP BY query_hash HAVING count(DISTINCT query_plan_hash) > 1)"),
             Count(connection, "SELECT count(*) FROM (SELECT query_id FROM query_store_stats GROUP BY query_id HAVING count(DISTINCT query_plan_hash) > 1)")));
+        /* Every numeric delta column has positive rows, and zero rows too (an idle query), so a read that filters on a delta does real work. */
+        var deltaProblems = Read(connection =>
+        {
+            var found = new List<string>();
+            using var columns = connection.CreateCommand();
+            columns.CommandText = "SELECT table_name, column_name FROM information_schema.columns WHERE table_schema = 'main' " +
+                                  "AND column_name LIKE 'delta\\_%' ESCAPE '\\' AND data_type IN ('BIGINT', 'INTEGER', 'SMALLINT', 'DOUBLE', 'FLOAT', 'REAL') " +
+                                  "AND table_name NOT LIKE 'v\\_%' ESCAPE '\\'";
+            var list = new List<(string Table, string Column)>();
+            using (var reader = columns.ExecuteReader())
+            {
+                while (reader.Read()) list.Add((reader.GetString(0), reader.GetString(1)));
+            }
+
+            foreach (var (table, column) in list)
+            {
+                if (Count(connection, $"SELECT count(*) FROM {table} WHERE {column} > 0") == 0) found.Add($"{table}.{column}: no positive delta");
+                if (Count(connection, $"SELECT count(*) FROM {table} WHERE {column} = 0") == 0) found.Add($"{table}.{column}: no idle row");
+            }
+
+            if (list.Count == 0) found.Add("no delta column found");
+            return found;
+        });
+        Assert.Empty(deltaProblems);
         Assert.Equal(0, unjoined);
         Assert.True(changedQueries > 0, "no query in query_stats changed plan");
         Assert.True(changedStoreQueries > 0, "no query in query_store_stats changed plan");
@@ -140,4 +165,15 @@ public sealed class LiteSpeedBudgetStoreTests : IClassFixture<LiteSpeedBudgetSto
 
         Assert.Empty(problems);
     }
+}
+
+/// <summary>
+/// #11715: the seed's archive passes take <see cref="ArchiveService"/>'s one process-wide lock, and a pass that finds it taken returns at once
+/// having written nothing. Every other archive test class has no collection, so they run side by side and take the lock from each other. This
+/// collection runs alone, after the parallel ones, so neither the seed nor an archive test finds the lock taken by the other.
+/// </summary>
+[CollectionDefinition(LiteSpeedBudgetStoreCollection.Name, DisableParallelization = true)]
+public sealed class LiteSpeedBudgetStoreCollection
+{
+    internal const string Name = "speed-budget-seed";
 }

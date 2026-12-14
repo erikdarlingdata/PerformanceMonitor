@@ -451,7 +451,18 @@ internal static class LiteSpeedBudgetStore
             && (type.StartsWith("BIGINT", StringComparison.OrdinalIgnoreCase) || type.StartsWith("INTEGER", StringComparison.OrdinalIgnoreCase)
                 || type.StartsWith("DOUBLE", StringComparison.OrdinalIgnoreCase) || type.StartsWith("DECIMAL", StringComparison.OrdinalIgnoreCase)))
         {
-            return "(" + expression + ") * (CASE WHEN q % 40 = 0 AND pv >= 1 THEN 4 ELSE 1 END)";
+            expression = "(" + expression + ") * (CASE WHEN q % 40 = 0 AND pv >= 1 THEN 4 ELSE 1 END)";
+        }
+
+        /* #11715: a delta column is what the collector computes between two snapshots of a cumulative counter: positive on most rows and
+           zero on an idle one (about a fifth of the rows, all the delta columns of a row together). */
+        var numeric = type.StartsWith("BIGINT", StringComparison.OrdinalIgnoreCase) || type.StartsWith("INTEGER", StringComparison.OrdinalIgnoreCase)
+            || type.StartsWith("SMALLINT", StringComparison.OrdinalIgnoreCase) || type.StartsWith("DOUBLE", StringComparison.OrdinalIgnoreCase)
+            || type.StartsWith("DECIMAL", StringComparison.OrdinalIgnoreCase) || type.StartsWith("FLOAT", StringComparison.OrdinalIgnoreCase)
+            || type.StartsWith("REAL", StringComparison.OrdinalIgnoreCase);
+        if (numeric && (name.StartsWith("delta_", StringComparison.Ordinal) || name.Contains("_delta", StringComparison.Ordinal)))
+        {
+            return "(CASE WHEN hash(i * 977) % 5 = 0 THEN 0 ELSE 1 END) * (1 + (" + expression + "))";
         }
 
         return expression;
