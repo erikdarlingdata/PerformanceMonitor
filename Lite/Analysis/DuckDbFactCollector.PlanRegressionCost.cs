@@ -2427,9 +2427,12 @@ HAVING bool_or(two_plans)";
             if (total > ReadLockWaitTally.SlowReadThreshold)
             {
                 static long Ms(TimeSpan t) => (long)t.TotalMilliseconds;
+                /* #11664: the archive files the scan's plan kept, as the one-window line carries them (#11657). */
+                var archiveFiles = plan.DescribeArchiveFiles();
                 AppLogger.Info("DuckDbFactCollector",
                     string.Create(System.Globalization.CultureInfo.InvariantCulture,
-                        $"Plan regression cost read for two windows took {Ms(total)} ms for {first.ServerName} (server {first.ServerId}): one scan, " +
+                        $"Plan regression cost read for two windows took {Ms(total)} ms for {first.ServerName} (server {first.ServerId}): one scan" +
+                        $"{(archiveFiles.Length == 0 ? "" : $" (archive files kept: {archiveFiles})")}, " +
                         $"{(overlap is null ? "" : "failures read for both windows " + Ms(failuresTime) + " ms, ")}statement {Ms(time.Statement)} ms for {firstRows.Count} and {secondRows.Count} rows (read lock wait {Ms(time.Wait)} ms), " +
                         $"longest single read lock hold {Ms(time.Held)} ms{DescribeFirstBatch(time.FirstBatch)}"));
             }

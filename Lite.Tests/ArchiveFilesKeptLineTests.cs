@@ -60,6 +60,7 @@ public sealed class ArchiveFilesKeptLineTests : IDisposable
     public void Dispose()
     {
         ReadLockWaitTally.SlowReadThreshold = TimeSpan.FromSeconds(2);
+        DuckDbFactCollector.FactPassSlowThreshold = DuckDbFactCollector.DefaultFactPassSlowThreshold;
         _duckDb.Dispose();
         try
         {
@@ -257,6 +258,61 @@ VALUES ({id}, {Ts(collected)}, {ServerId}, '{ServerName}', 'Sales', '0xA1', '0xA
         Assert.Equal(0, files.MovedGenerationViews);
     }
 
+    /// <summary>#11664: a statement that names one table's view twice is one statement, so it adds one view read to the table.</summary>
+    [Fact]
+    public async Task AStatementNamingOneViewTwice_PassingNoStart_CountsOneViewRead_AndTwoStatementsCountTwo()
+    {
+        await SeedAndArchiveAsync();
+        var plan = await PlanAsync(StoreTable, "last_execution_time", Now.AddDays(-15));
+        const string twice = "SELECT count(*) FROM v_query_store_stats a JOIN v_query_store_stats b ON a.query_id = b.query_id";
+        const string once = "SELECT count(*) FROM v_query_store_stats";
+        var files = Assert.IsType<ArchiveTableFiles>(plan.ArchiveFilesOf(StoreTable));
+
+        Assert.Equal(twice, plan.Apply(twice));
+        Assert.Equal(1, files.UnboundedViews);
+
+        Assert.Equal(once, plan.Apply(once));
+        Assert.Equal(2, files.UnboundedViews);
+        Assert.Equal(0, files.MovedGenerationViews);
+    }
+
+    /// <summary>#11664: the same count when the archive view generation moved after the plan was taken.</summary>
+    [Fact]
+    public async Task AStatementNamingOneViewTwice_AfterTheGenerationMoved_CountsOneViewRead_AndTwoStatementsCountTwo()
+    {
+        await SeedAndArchiveAsync();
+        var start = Now.AddDays(-15);
+        var plan = await PlanAsync(StoreTable, "last_execution_time", start);
+        const string twice = "SELECT count(*) FROM v_query_store_stats a JOIN v_query_store_stats b ON a.query_id = b.query_id";
+        const string once = "SELECT count(*) FROM v_query_store_stats";
+        var files = Assert.IsType<ArchiveTableFiles>(plan.ArchiveFilesOf(StoreTable));
+
+        _duckDb.BumpArchiveViewGeneration();
+        Assert.Equal(twice, plan.Apply(twice, start));
+        Assert.Equal(1, files.MovedGenerationViews);
+
+        Assert.Equal(once, plan.Apply(once, start));
+        Assert.Equal(2, files.MovedGenerationViews);
+        Assert.Equal(0, files.UnboundedViews);
+    }
+
+    /// <summary>#11664: the two-window cost read of a compare plans its archive read for the earlier scan, and its slow line says what the plan kept.</summary>
+    [Fact]
+    public async Task ASlowTwoWindowCostReadLine_CarriesTheFilesTheReadKept()
+    {
+        await SeedAndArchiveAsync();
+        ReadLockWaitTally.SlowReadThreshold = TimeSpan.Zero;
+        AppLogger.DrainBufferedLines();
+
+        var earlier = new AnalysisContext { ServerId = ServerId, ServerName = ServerName, TimeRangeStart = Now.AddDays(-15), TimeRangeEnd = Now.AddDays(-7) };
+        var collector = new DuckDbFactCollector(_duckDb) { CostKeep = new PlanRegressionCostKeep() };
+        Assert.True(await collector.ReadPlanRegressionCostForBothAsync(earlier, Window()));
+
+        var line = Assert.Single(AppLogger.DrainBufferedLines(),
+            l => l.Contains("Plan regression cost read for two windows", StringComparison.Ordinal) && l.Contains(ServerName, StringComparison.Ordinal));
+        Assert.Equal((ExpectedKept(StoreTable), ExpectedListed(StoreTable)), CountsAfter(line, StoreTable));
+    }
+
     [Fact]
     public async Task TheQueryStatsReadsOfTheFactPass_NoteTheFilesEachKept()
     {
@@ -305,6 +361,22 @@ VALUES ({id}, {Ts(collected)}, {ServerId}, '{ServerName}', 'Sales', '0xA1', '0xA
         await timer.RunAsync("CollectQueryStatsFactsAsync", () => Task.CompletedTask);
         AppLogger.DrainBufferedLines();
         timer.Finish(ArchiveFileReadNotes.Describe(context));
+
+        var line = Assert.Single(AppLogger.DrainBufferedLines(),
+            l => l.Contains("Fact collection took", StringComparison.Ordinal) && l.Contains(ServerName, StringComparison.Ordinal));
+        Assert.Equal((ExpectedKept(StatsTable), ExpectedListed(StatsTable)), CountsAfter(line, StatsTable));
+    }
+
+    /// <summary>#11664: the slow line the real fact pass logs when it ends carries the files its opted-in reads kept, so a pass that ends
+    /// without them fails here and not only the timer's own line.</summary>
+    [Fact]
+    public async Task TheSlowLineOfARealFactPass_CarriesTheFilesTheOptedInReadsKept()
+    {
+        await SeedAndArchiveAsync();
+        DuckDbFactCollector.FactPassSlowThreshold = TimeSpan.Zero;
+        AppLogger.DrainBufferedLines();
+
+        await new DuckDbFactCollector(_duckDb).CollectFactsAsync(Window());
 
         var line = Assert.Single(AppLogger.DrainBufferedLines(),
             l => l.Contains("Fact collection took", StringComparison.Ordinal) && l.Contains(ServerName, StringComparison.Ordinal));

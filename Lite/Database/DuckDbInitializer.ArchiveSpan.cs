@@ -458,10 +458,13 @@ internal sealed class ArchiveReadPlan
 
         if (_duckDb.ArchiveViewGeneration != _generation)
         {
-            /* #11657: the statement reads the view of every opted-in table the plan cut or read as hot, and the plan's description says so. */
+            /* #11657: the statement reads the view of every opted-in table the plan cut or read as hot, and the plan's description says so.
+               #11664: a statement counts once for a table however many times it names the table's view. */
+            HashSet<string>? movedTables = null;
             foreach (System.Text.RegularExpressions.Match view in _views.Matches(sql))
             {
-                if (_optedIn.TryGetValue(view.Value[2..], out var moved))
+                var table = view.Value[2..];
+                if (_optedIn.TryGetValue(table, out var moved) && (movedTables ??= new HashSet<string>(StringComparer.Ordinal)).Add(table))
                 {
                     moved.NoteViewForMovedGeneration();
                 }
@@ -471,6 +474,7 @@ internal sealed class ArchiveReadPlan
         }
 
         /* One pass, so the paths a file relation carries are never read as a view name. The longest table name is tried first. */
+        HashSet<string>? unboundedTables = null;
         return _views.Replace(sql, m =>
         {
             var table = m.Value[2..];
@@ -485,7 +489,7 @@ internal sealed class ArchiveReadPlan
             }
 
             /* #11657: a statement that passes no start, or one before the start the files were listed for, keeps the view. */
-            if (_optedIn.TryGetValue(table, out var unbounded))
+            if (_optedIn.TryGetValue(table, out var unbounded) && (unboundedTables ??= new HashSet<string>(StringComparer.Ordinal)).Add(table))
             {
                 unbounded.NoteViewForUnboundedStatement();
             }
@@ -499,7 +503,8 @@ internal sealed class ArchiveReadPlan
     /// the archive files kept of those listed for a cut table, <c>hot only</c> for a table whose archive holds nothing in the window, and
     /// <c>view</c> with its reason for a table that fell back to the archive view (a view that removes copies, a listing that threw).
     /// A statement that read the view anyway, because the archive view generation moved after the plan was taken or because it passed no
-    /// start the files were listed for, is counted as a view read on its table. Empty when no table opted in.
+    /// start the files were listed for, is counted as one view read on each table whose view it names, however many times it names it.
+    /// Empty when no table opted in.
     /// </summary>
     internal string DescribeArchiveFiles() =>
         string.Join(", ", _optedIn.OrderBy(t => t.Key, StringComparer.Ordinal).Select(t => t.Value.Describe()));
@@ -545,10 +550,10 @@ internal sealed class ArchiveTableFiles(string table, ArchiveFilesOutcome outcom
     /// <summary>The listed files the cut kept: 0 unless the table is cut.</summary>
     internal int Kept { get; } = kept;
 
-    /// <summary>The statements that read the view because the archive view generation moved after the plan was taken.</summary>
+    /// <summary>The statements that read the view because the archive view generation moved after the plan was taken: one for each statement, however many times it names the view.</summary>
     internal int MovedGenerationViews => Volatile.Read(ref _movedGenerationViews);
 
-    /// <summary>The statements that read the view because they passed no start, or one before the start the files were listed for.</summary>
+    /// <summary>The statements that read the view because they passed no start, or one before the start the files were listed for: one for each statement, however many times it names the view.</summary>
     internal int UnboundedViews => Volatile.Read(ref _unboundedViews);
 
     internal void NoteViewForMovedGeneration() => Interlocked.Increment(ref _movedGenerationViews);
