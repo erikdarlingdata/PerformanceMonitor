@@ -132,6 +132,48 @@ public sealed class LiteSpeedBudgetStoreTests : IClassFixture<LiteSpeedBudgetSto
         Assert.True(changedStoreQueries > 0, "no query in query_store_stats changed plan");
     }
 
+    /// <summary>The delta columns of query_stats and procedure_stats agree with their cumulative twins: for a plan's consecutive snapshots,
+    /// cumulative = previous cumulative + delta. A read on the delta (get_top_queries_by_cpu) and a read on the cumulative columns
+    /// (the plan cache reads) then say the same thing about a query.</summary>
+    [Fact]
+    public void TheDeltaColumnsAgreeWithTheCumulativeColumnsOfThePlansConsecutiveSnapshots()
+    {
+        var problems = Read(connection =>
+        {
+            var found = new List<string>();
+            var checkedPairs = 0;
+            foreach (var table in new[] { "query_stats", "procedure_stats" })
+            {
+                var names = new List<string>();
+                using (var cmd = connection.CreateCommand())
+                {
+                    cmd.CommandText = $"SELECT column_name FROM information_schema.columns WHERE table_schema = 'main' AND table_name = '{table}'";
+                    using var reader = cmd.ExecuteReader();
+                    while (reader.Read()) names.Add(reader.GetString(0));
+                }
+
+                Assert.Contains("plan_handle", names);
+                foreach (var delta in names.Where(n => n.StartsWith("delta_", StringComparison.Ordinal)))
+                {
+                    var core = delta["delta_".Length..];
+                    var cumulative = names.FirstOrDefault(n => n == core || n == "total_" + core);
+                    if (cumulative is null) continue;
+                    checkedPairs++;
+                    var rows = Count(connection,
+                        $"SELECT count(*) FROM (SELECT {delta} AS d, {cumulative} - lag({cumulative}) OVER (PARTITION BY plan_handle ORDER BY collection_time, collection_id) AS step FROM {table}) WHERE step IS NOT NULL");
+                    var disagree = Count(connection,
+                        $"SELECT count(*) FROM (SELECT {delta} AS d, {cumulative} - lag({cumulative}) OVER (PARTITION BY plan_handle ORDER BY collection_time, collection_id) AS step FROM {table}) WHERE step IS NOT NULL AND step <> d");
+                    if (rows == 0) found.Add($"{table}.{cumulative}: no plan has two snapshots");
+                    if (disagree > 0) found.Add($"{table}.{cumulative}: {disagree} of {rows} steps differ from {delta}");
+                }
+            }
+
+            if (checkedPairs == 0) found.Add("no delta column has a cumulative twin");
+            return found;
+        });
+        Assert.Empty(problems);
+    }
+
     [Fact]
     public void TheOldestDayIsReadBackThroughTheArchiveFiles()
     {

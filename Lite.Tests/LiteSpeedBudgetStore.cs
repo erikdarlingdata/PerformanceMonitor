@@ -404,18 +404,55 @@ internal static class LiteSpeedBudgetStore
         var logBase = log is { } l ? (long)l.Number * 100_000_000L : 0L;
         var sb = new StringBuilder();
         sb.Append("INSERT INTO ").Append(table).Append(" (").AppendJoin(", ", columns.Select(c => c.Name)).Append(")\nSELECT ");
+        /* #11715: in a table with a delta column and its cumulative twin (query_stats, procedure_stats), the cumulative value of a snapshot is
+           the query's base plus the running sum of its deltas up to that snapshot, so cumulative = previous cumulative + delta for every
+           query and plan, and a read that uses either column agrees with a read that uses the other. */
+        var pairs = new Dictionary<string, (string Delta, int Ordinal, string Type)>(StringComparer.Ordinal);
+        if (table is "query_stats" or "procedure_stats")
+        {
+            for (var n = 0; n < columns.Count; n++)
+            {
+                var d = columns[n];
+                if (!d.Name.StartsWith("delta_", StringComparison.Ordinal) || !IsNumeric(d.Type)) continue;
+                var core = d.Name["delta_".Length..];
+                var twin = columns.FindIndex(x => x.Name == core || x.Name == "total_" + core);
+                if (twin >= 0 && IsNumeric(columns[twin].Type)) pairs[columns[twin].Name] = (d.Name, twin + 1, columns[twin].Type);
+            }
+        }
+
+        var deltaValues = new List<string>();
+        var runningSums = new List<string>();
         var index = 0;
         foreach (var c in columns)
         {
             if (index++ > 0) sb.Append(",\n       ");
-            sb.Append(Expression(c.Name, c.Type, c.Precision, c.Scale, table, timeColumn, idColumn, index, serverId, storageName, log?.Name, logBase));
+            if (pairs.TryGetValue(c.Name, out var pair))
+            {
+                var deltaColumn = columns.First(x => x.Name == pair.Delta);
+                deltaValues.Add(Expression(deltaColumn.Name, deltaColumn.Type, deltaColumn.Precision, deltaColumn.Scale, table, timeColumn, idColumn,
+                    columns.IndexOf(deltaColumn) + 1, serverId, storageName, log?.Name, logBase) + " AS dv_" + pair.Delta);
+                runningSums.Add("sum(dv_" + pair.Delta + ") OVER w AS cv_" + c.Name);
+                sb.Append("((hash(q * 7 + ").Append(index).Append(") % 1000000) + cv_").Append(c.Name).Append(")::").Append(c.Type);
+            }
+            else if (pairs.Values.Any(p => p.Delta == c.Name))
+            {
+                sb.Append("dv_").Append(c.Name);
+            }
+            else
+            {
+                sb.Append(Expression(c.Name, c.Type, c.Precision, c.Scale, table, timeColumn, idColumn, index, serverId, storageName, log?.Name, logBase));
+            }
         }
 
         var midWeek = end.AddHours(-Days * 12).ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture);
         var lateWeek = end.AddHours(-Days * 6).ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture);
         /* #11715: about 5% of the queries (q % 20 = 0) change plan mid-week, and a third of those change again late in the week, so a
            query has 1, 2 or 3 plans over the week. pv is the plan version of the row: 0, 1 or 2. */
-        sb.Append("\nFROM (SELECT *, CASE WHEN q % 20 <> 0 THEN 0 ELSE (CASE WHEN ts > TIMESTAMP '").Append(midWeek)
+        if (pairs.Count > 0)
+            sb.Append("\nFROM (SELECT t.*, ").AppendJoin(", ", runningSums).Append(" FROM (SELECT s.*, ").AppendJoin(", ", deltaValues).Append(" FROM ");
+        else
+            sb.Append("\nFROM ");
+        sb.Append("(SELECT *, CASE WHEN q % 20 <> 0 THEN 0 ELSE (CASE WHEN ts > TIMESTAMP '").Append(midWeek)
           .Append("' THEN 1 ELSE 0 END) + (CASE WHEN q % 60 = 0 AND ts > TIMESTAMP '").Append(lateWeek)
           .Append("' THEN 1 ELSE 0 END) END AS pv FROM (SELECT k, j, k::BIGINT * ").Append(perCollection.ToString(CultureInfo.InvariantCulture)).Append(" + j AS i, ")
           .Append("((j + k * 37) % ").Append(pool.ToString(CultureInfo.InvariantCulture)).Append(") AS q, ")
@@ -423,6 +460,8 @@ internal static class LiteSpeedBudgetStore
           .Append((cadenceMinutes * 60L).ToString(CultureInfo.InvariantCulture)).Append(" + 20)::BIGINT) AS ts\n")
           .Append("      FROM range(0, ").Append(collections.ToString(CultureInfo.InvariantCulture)).Append(") AS c(k), range(0, ")
           .Append(perCollection.ToString(CultureInfo.InvariantCulture)).Append(") AS r(j)) AS s0) AS s");
+        if (pairs.Count > 0)
+            sb.Append(") AS t WINDOW w AS (PARTITION BY t.q, t.pv ORDER BY t.ts, t.i ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW)) AS s");
         sb.Replace("@PLANS@", plans);
 
         using var insert = connection.CreateCommand();
@@ -456,17 +495,19 @@ internal static class LiteSpeedBudgetStore
 
         /* #11715: a delta column is what the collector computes between two snapshots of a cumulative counter: positive on most rows and
            zero on an idle one (about a fifth of the rows, all the delta columns of a row together). */
-        var numeric = type.StartsWith("BIGINT", StringComparison.OrdinalIgnoreCase) || type.StartsWith("INTEGER", StringComparison.OrdinalIgnoreCase)
-            || type.StartsWith("SMALLINT", StringComparison.OrdinalIgnoreCase) || type.StartsWith("DOUBLE", StringComparison.OrdinalIgnoreCase)
-            || type.StartsWith("DECIMAL", StringComparison.OrdinalIgnoreCase) || type.StartsWith("FLOAT", StringComparison.OrdinalIgnoreCase)
-            || type.StartsWith("REAL", StringComparison.OrdinalIgnoreCase);
-        if (numeric && (name.StartsWith("delta_", StringComparison.Ordinal) || name.Contains("_delta", StringComparison.Ordinal)))
+        if (IsNumeric(type) && (name.StartsWith("delta_", StringComparison.Ordinal) || name.Contains("_delta", StringComparison.Ordinal)))
         {
             return "(CASE WHEN hash(i * 977) % 5 = 0 THEN 0 ELSE 1 END) * (1 + (" + expression + "))";
         }
 
         return expression;
     }
+
+    private static bool IsNumeric(string type) =>
+        type.StartsWith("BIGINT", StringComparison.OrdinalIgnoreCase) || type.StartsWith("INTEGER", StringComparison.OrdinalIgnoreCase)
+        || type.StartsWith("SMALLINT", StringComparison.OrdinalIgnoreCase) || type.StartsWith("DOUBLE", StringComparison.OrdinalIgnoreCase)
+        || type.StartsWith("DECIMAL", StringComparison.OrdinalIgnoreCase) || type.StartsWith("FLOAT", StringComparison.OrdinalIgnoreCase)
+        || type.StartsWith("REAL", StringComparison.OrdinalIgnoreCase);
 
     private static string BaseExpression(string name, string type, int precision, int scale, string table, string timeColumn, string? idColumn,
         int ordinal, int serverId, string storageName, string? logCollector, long logBase)
