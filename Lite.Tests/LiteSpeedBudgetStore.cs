@@ -57,7 +57,23 @@ internal static class LiteSpeedBudgetStore
         internal double InsertSeconds { get; init; }
 
         internal double ArchiveSeconds { get; init; }
+
+        /// <summary>Archive passes run, one per <see cref="ArchiveStepHours"/> of the archived span.</summary>
+        internal int ArchivePasses { get; init; }
+
+        /// <summary>The distinct <c>yyyyMMdd</c> days the passes' file stamps fall on. Lite's compaction keeps one file (or a few parts) per
+        /// table for each stamp month, and for query_stats, query_store_stats and query_snapshots for each stamp day.</summary>
+        internal IReadOnlyList<string> ArchiveStampDays { get; init; } = [];
+
+        /// <summary>Parquet files in the archive folder, by table.</summary>
+        internal IReadOnlyDictionary<string, int> ArchiveFilesByTable { get; init; } = new Dictionary<string, int>();
     }
+
+    /// <summary>Hours of data each archive pass moves. A Lite archives every hour, so each pass takes the next hour of the archived span.</summary>
+    internal const int ArchiveStepHours = 1;
+
+    /// <summary>Days kept in the hot tables. The rest of the 7 days is the archived span (the oldest day).</summary>
+    private const int HotDays = Days - 1;
 
     /// <summary>The name the seeded server is stored under (the key every collector row and every read uses).</summary>
     internal const string SeedStorageName = "SpeedBudgetSeed";
@@ -209,24 +225,74 @@ internal static class LiteSpeedBudgetStore
             }
 
             rows["collection_log"] = logRows;
+
+            /* The text dimension, keyed by the digest the diverted tables' rows carry (#11715). */
+            using (var dim = connection.CreateCommand())
+            {
+                dim.CommandText = "INSERT INTO " + LiteTextDimensions.QueryTextDimTable + " (digest, query_text) SELECT " +
+                                  LiteTextDimensions.DigestSql("t") + ", t FROM (SELECT " + QueryTextExpression +
+                                  " AS t FROM (SELECT x AS q FROM range(0, " + QueryPool + ") AS r(x)) AS p) AS texts";
+                rows[LiteTextDimensions.QueryTextDimTable] = dim.ExecuteNonQuery();
+            }
         }
 
         var insertSeconds = (DateTime.UtcNow - insertOpened).TotalSeconds;
         var archiveOpened = DateTime.UtcNow;
 
         var archiveService = new ArchiveService(duckDb, duckDb.ArchivePath);
-        var hotHours = (int)Math.Max(1, Math.Floor((DateTime.UtcNow - end.AddDays(-(Days - 1))).TotalHours));
-        /* ArchiveService takes one process-wide lock and a pass that finds it taken returns at once having written nothing (a test class
-           archiving in the same process holds it for its own pass). A pass that wrote files is done, so another one runs until it has. */
-        for (var attempt = 0; attempt < 120; attempt++)
+        /* Hours from now back to the start of the hot window (the newest 6 days). The archived span is the 24 hours before that. */
+        var hotHours = (int)Math.Max(1, Math.Floor((DateTime.UtcNow - end.AddDays(-HotDays)).TotalHours));
+        var passes = 0;
+        var stampDays = new List<string>();
+        /* A Lite archives every hour: each pass takes the hours older than its cutoff, so the archived span arrives one hour at a time
+           (#11715). The pass stamps its files with the minute it ran, so each pass's stamp is the simulated time of the pass, the newest
+           pass at the end of the window. Lite's own compaction runs at the end of every pass, as it does in a running Lite. */
+        for (var step = (Days - HotDays) * 24 - ArchiveStepHours; step >= 0; step -= ArchiveStepHours)
         {
-            await archiveService.ArchiveOldDataAsync(hotDataHours: hotHours, cancellationToken: cancellationToken);
-            if (Directory.Exists(duckDb.ArchivePath) && Directory.GetFiles(duckDb.ArchivePath, "*.parquet").Length > 0) break;
-            await Task.Delay(TimeSpan.FromSeconds(1), cancellationToken);
+            var passHours = hotHours + step;
+            var passTime = end.AddHours(-step);
+            var stamp = passTime.ToString("yyyyMMdd_HHmm", CultureInfo.InvariantCulture);
+            if (!stampDays.Contains(stamp[..8])) stampDays.Add(stamp[..8]);
+            archiveService.TimestampForTests = stamp;
+
+            /* ArchiveService takes one process-wide lock and a pass that finds it taken returns at once having written nothing (a test
+               class archiving in the same process holds it for its own pass). A pass is done when no row older than its cutoff is left. */
+            for (var attempt = 0; attempt < 120; attempt++)
+            {
+                var cutoff = DateTime.UtcNow.AddHours(-passHours);
+                await archiveService.ArchiveOldDataAsync(hotDataHours: passHours, cancellationToken: cancellationToken);
+                if (!HasRowsBefore(duckDb, cutoff)) break;
+                await Task.Delay(TimeSpan.FromSeconds(1), cancellationToken);
+            }
+
+            passes++;
         }
+
+        /* The newest-row side tables of Query Store (#9994): built from the hot rows, plus the newest collection as the tail not yet folded in. */
+        using (duckDb.AcquireWriteLock(TimeSpan.FromMinutes(5)))
+        using (var connection = duckDb.CreateConnection())
+        {
+            connection.Open();
+            rows[QueryStoreIntervalNewestSql.NewestTable] = QueryStoreIntervalNewest.Rebuild(connection);
+            var columns = string.Join(", ", QueryStoreIntervalNewestSql.KeyColumns.Concat(["execution_type_desc"]).Concat(QueryStoreIntervalNewestSql.PayloadColumns));
+            using var pending = connection.CreateCommand();
+            pending.CommandText = $"INSERT INTO {QueryStoreIntervalNewestSql.PendingTable} ({columns}) SELECT {columns} FROM query_store_stats " +
+                                  "WHERE execution_type_desc = 'Regular' AND collection_time = (SELECT max(collection_time) FROM query_store_stats)";
+            rows[QueryStoreIntervalNewestSql.PendingTable] = pending.ExecuteNonQuery();
+            rows[QueryStoreIntervalNewestSql.StateTable] = 1;
+        }
+
         var archiveSeconds = (DateTime.UtcNow - archiveOpened).TotalSeconds;
 
-        var archiveFiles = Directory.Exists(duckDb.ArchivePath) ? Directory.GetFiles(duckDb.ArchivePath, "*.parquet").Length : 0;
+        var files = Directory.Exists(duckDb.ArchivePath) ? Directory.GetFiles(duckDb.ArchivePath, "*.parquet") : [];
+        var byTable = new Dictionary<string, int>(StringComparer.Ordinal);
+        foreach (var file in files)
+        {
+            var m = System.Text.RegularExpressions.Regex.Match(Path.GetFileName(file), @"^\d{6,8}_(?:\d{4}_)?(?<table>[a-z][a-z0-9_]*?)(?:_pt\d{3})?\.parquet$");
+            if (m.Success) byTable[m.Groups["table"].Value] = byTable.GetValueOrDefault(m.Groups["table"].Value) + 1;
+        }
+
+        var archiveFiles = files.Length;
         return new Seeded(storageName, serverId, storePath, start, end)
         {
             ArchivePath = duckDb.ArchivePath,
@@ -234,7 +300,23 @@ internal static class LiteSpeedBudgetStore
             RowsByTable = rows,
             InsertSeconds = insertSeconds,
             ArchiveSeconds = archiveSeconds,
+            ArchivePasses = passes,
+            ArchiveStampDays = stampDays,
+            ArchiveFilesByTable = byTable,
         };
+    }
+
+    /// <summary>True when a collection_log row older than <paramref name="cutoff"/> is still in the hot table: the pass for that cutoff has not run.</summary>
+    private static bool HasRowsBefore(DuckDbInitializer duckDb, DateTime cutoff)
+    {
+        /* Synchronous on purpose: the database lock is thread-affine (#2463). */
+        using var readLock = duckDb.AcquireReadLock();
+        using var connection = duckDb.CreateConnection();
+        connection.Open();
+        using var cmd = connection.CreateCommand();
+        cmd.CommandText = "SELECT count(*) FROM collection_log WHERE collection_time < TIMESTAMP '" +
+                          cutoff.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture) + "'";
+        return Convert.ToInt64(cmd.ExecuteScalar(), CultureInfo.InvariantCulture) > 0;
     }
 
     private static int Scaled(int rows, double scale) => (int)Math.Max(1, Math.Round(rows * scale));
@@ -288,12 +370,18 @@ internal static class LiteSpeedBudgetStore
             sb.Append(Expression(c.Name, c.Type, c.Precision, c.Scale, table, timeColumn, idColumn, index, serverId, storageName, log?.Name, logBase));
         }
 
-        sb.Append("\nFROM (SELECT k, j, k::BIGINT * ").Append(perCollection.ToString(CultureInfo.InvariantCulture)).Append(" + j AS i, ")
+        var midWeek = end.AddHours(-Days * 12).ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture);
+        var lateWeek = end.AddHours(-Days * 6).ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture);
+        /* #11715: about 5% of the queries (q % 20 = 0) change plan mid-week, and a third of those change again late in the week, so a
+           query has 1, 2 or 3 plans over the week. pv is the plan version of the row: 0, 1 or 2. */
+        sb.Append("\nFROM (SELECT *, CASE WHEN q % 20 <> 0 THEN 0 ELSE (CASE WHEN ts > TIMESTAMP '").Append(midWeek)
+          .Append("' THEN 1 ELSE 0 END) + (CASE WHEN q % 60 = 0 AND ts > TIMESTAMP '").Append(lateWeek)
+          .Append("' THEN 1 ELSE 0 END) END AS pv FROM (SELECT k, j, k::BIGINT * ").Append(perCollection.ToString(CultureInfo.InvariantCulture)).Append(" + j AS i, ")
           .Append("((j + k * 37) % ").Append(pool.ToString(CultureInfo.InvariantCulture)).Append(") AS q, ")
           .Append("TIMESTAMP '").Append(end.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture)).Append("' - to_seconds((k::BIGINT * ")
           .Append((cadenceMinutes * 60L).ToString(CultureInfo.InvariantCulture)).Append(" + 20)::BIGINT) AS ts\n")
           .Append("      FROM range(0, ").Append(collections.ToString(CultureInfo.InvariantCulture)).Append(") AS c(k), range(0, ")
-          .Append(perCollection.ToString(CultureInfo.InvariantCulture)).Append(") AS r(j)) AS s");
+          .Append(perCollection.ToString(CultureInfo.InvariantCulture)).Append(") AS r(j)) AS s0) AS s");
         sb.Replace("@PLANS@", plans);
 
         using var insert = connection.CreateCommand();
@@ -311,6 +399,24 @@ internal static class LiteSpeedBudgetStore
     /// <summary>The expression for one column. <c>i</c> is the row number, <c>q</c> the query it belongs to (a rotating slice of the
     /// pool), <c>j</c> its place in the collection and <c>ts</c> the collection time.</summary>
     private static string Expression(string name, string type, int precision, int scale, string table, string timeColumn, string? idColumn,
+        int ordinal, int serverId, string storageName, string? logCollector, long logBase)
+    {
+        var expression = BaseExpression(name, type, precision, scale, table, timeColumn, idColumn, ordinal, serverId, storageName, logCollector, logBase);
+        /* The slower plan after a change: a quarter of the changed queries (q % 40 = 0) run 4 times as long on their later plan. */
+        if ((table == "query_stats" || table == "query_store_stats")
+            && (name.Contains("elapsed", StringComparison.Ordinal) || name.Contains("duration", StringComparison.Ordinal)
+                || name.Contains("cpu", StringComparison.Ordinal) || name.Contains("worker", StringComparison.Ordinal))
+            && !name.Contains("count", StringComparison.Ordinal)
+            && (type.StartsWith("BIGINT", StringComparison.OrdinalIgnoreCase) || type.StartsWith("INTEGER", StringComparison.OrdinalIgnoreCase)
+                || type.StartsWith("DOUBLE", StringComparison.OrdinalIgnoreCase) || type.StartsWith("DECIMAL", StringComparison.OrdinalIgnoreCase)))
+        {
+            return "(" + expression + ") * (CASE WHEN q % 40 = 0 AND pv >= 1 THEN 4 ELSE 1 END)";
+        }
+
+        return expression;
+    }
+
+    private static string BaseExpression(string name, string type, int precision, int scale, string table, string timeColumn, string? idColumn,
         int ordinal, int serverId, string storageName, string? logCollector, long logBase)
     {
         var h = $"hash(i * 131 + {ordinal})";
@@ -336,8 +442,15 @@ internal static class LiteSpeedBudgetStore
         if (table == "config_alert_log" && name == "metric_name")
             return "list_extract(['High CPU', 'Blocking', 'Deadlocks', 'Long-Running Query', 'TempDB Space'], 1 + (" + h + " % 5)::INTEGER)";
 
+        /* The text dimension (#11715): a diverted table's rows carry the content digest and no inline text, as Lite writes them. */
+        if (LiteTextDimensions.For(table).Any(d => d.TextColumn == name)) return "CAST(NULL AS VARCHAR)";
+        if (name == LiteTextDimensions.QueryTextDigestColumn && LiteTextDimensions.IsDiverted(table))
+            return LiteTextDimensions.DigestSql(QueryTextExpression);
+
         if (upper.StartsWith("VARCHAR", StringComparison.Ordinal))
         {
+            if (name == "execution_type_desc") return "CASE WHEN " + h + " % 20 = 0 THEN 'Aborted' ELSE 'Regular' END";
+            if (name == "replica_role") return "'PRIMARY'";
             if (name == "database_name") return "'SeedDb' || lpad((q % " + DatabaseCount + ")::VARCHAR, 3, '0')";
             if (name == "deadlock_graph_xml") return "'" + DeadlockXml + "'";
             if (name == "blocked_process_report_xml") return "'" + BlockedProcessXml + "'";
@@ -348,13 +461,13 @@ internal static class LiteSpeedBudgetStore
             if (name == "event_type") return table == "system_health_events" ? "'wait_info'" : "'event_' || (i % 12)";
             if (name.EndsWith("_xml", StringComparison.Ordinal) || name.Contains("plan_xml", StringComparison.Ordinal)
                 || name == "query_plan" || name == "query_plan_text" || name == "live_query_plan")
-                return "list_extract(@PLANS@, 1 + (q % 40)::INTEGER)";
+                return "list_extract(@PLANS@, 1 + ((q + pv * 13) % 40)::INTEGER)";
             if (name == "query_text" || name == "sql_text" || name == "statement_text" || name.EndsWith("_query_text", StringComparison.Ordinal))
-                return "'SELECT o.col_' || (q % 20) || ', c.name FROM dbo.Orders' || (q % 400) || ' AS o JOIN dbo.Customers AS c ON c.id = o.customer_id WHERE o.k = ' || q";
+                return QueryTextExpression;
             if (name == "wait_type" || name == "wait_type_desc" || name.EndsWith("_wait_type", StringComparison.Ordinal))
                 return "list_extract(" + WaitList + ", 1 + (j % " + WaitTypes.Length + ")::INTEGER)";
             if (name.EndsWith("_hash", StringComparison.Ordinal) || name.EndsWith("_handle", StringComparison.Ordinal) || name == "query_hash")
-                return "'0x' || upper(substr(md5(q::VARCHAR || '" + name + "'), 1, 16))";
+                return "'0x' || upper(substr(md5(q::VARCHAR || '" + name + "'" + (name.Contains("plan", StringComparison.Ordinal) ? " || pv::VARCHAR" : "") + "), 1, 16))";
             if (name == "login_name") return "'app_login_' || (q % 20)";
             if (name == "host_name") return "'APPHOST' || lpad((q % 40)::VARCHAR, 2, '0')";
             if (name == "program_name") return "'App.Service' || (q % 15)";
@@ -368,6 +481,7 @@ internal static class LiteSpeedBudgetStore
         if (upper.StartsWith("TIMESTAMP", StringComparison.Ordinal) || upper == "DATE")
         {
             if (name == "interval_start_time_utc") return "date_trunc('hour', ts) - INTERVAL 1 HOUR";
+            if (name == "first_execution_time") return "date_trunc('hour', ts)";
             return "ts - to_seconds((" + h + " % 3600)::BIGINT)";
         }
 
@@ -380,13 +494,18 @@ internal static class LiteSpeedBudgetStore
         }
 
         if (upper == "DOUBLE" || upper == "FLOAT" || upper == "REAL") return "(" + h + " % 10000) / 100.0";
-        if (name == "query_id" || name == "plan_id") return "q + 1";
+        if (name == "query_id") return "q + 1";
+        if (name == "plan_id") return "q + 1 + pv * " + QueryPool;
         if (name == "database_id") return "5 + q % " + DatabaseCount;
         if (name == "runtime_stats_interval_id") return "epoch(date_trunc('hour', ts))::BIGINT / 3600";
         if (upper == "SMALLINT") return "(" + h + " % 100)::SMALLINT";
         if (upper == "INTEGER") return "(" + h + " % 100000)::INTEGER";
         return "(" + h + " % 1000000)::BIGINT";
     }
+
+    /// <summary>The query text of query <c>q</c>. The text dimension holds the same text, so a row's digest joins to it.</summary>
+    private const string QueryTextExpression =
+        "'SELECT o.col_' || (q % 20) || ', c.name FROM dbo.Orders' || (q % 400) || ' AS o JOIN dbo.Customers AS c ON c.id = o.customer_id WHERE o.k = ' || q";
 
     private static string WaitList { get; } = "[" + string.Join(", ", WaitTypes.Select(w => "'" + w + "'")) + "]";
 

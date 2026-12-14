@@ -35,16 +35,18 @@ public sealed class LiteSpeedBudgetStoreTimingTests
         var root = Path.Combine(Path.GetTempPath(), "LiteSeed_" + Guid.NewGuid().ToString("N")[..8]);
         try
         {
-            var total = System.Diagnostics.Stopwatch.StartNew();
+            var started = DateTime.UtcNow;
             var seeded = await LiteSpeedBudgetStore.SeedAsync(root, DateTime.UtcNow, TestContext.Current.CancellationToken);
-            total.Stop();
+            var elapsed = DateTime.UtcNow - started;
 
             var bytes = Directory.GetFiles(root, "*", SearchOption.AllDirectories).Sum(f => new FileInfo(f).Length);
             var lines = new System.Collections.Generic.List<string>
             {
-                $"seed seconds {total.Elapsed.TotalSeconds:F1} (insert {seeded.InsertSeconds:F1}, archive {seeded.ArchiveSeconds:F1})",
+                $"seed seconds {elapsed.TotalSeconds:F1} (insert {seeded.InsertSeconds:F1}, archive {seeded.ArchiveSeconds:F1})",
                 $"store size MB {bytes / 1048576.0:F0} (store file MB {new FileInfo(seeded.StorePath).Length / 1048576.0:F0})",
-                $"archive files {seeded.ArchiveFileCount}",
+                $"archive files {seeded.ArchiveFileCount} in {seeded.ArchivePasses} passes, stamp days {string.Join(",", seeded.ArchiveStampDays)}",
+                "archive files by table " + string.Join(" ", seeded.ArchiveFilesByTable.OrderBy(p => p.Key).Select(p => $"{p.Key}={p.Value}")),
+                "zero-row tables: " + string.Join(", ", seeded.RowsByTable.Where(p => p.Value == 0).Select(p => p.Key)),
                 $"tables {seeded.RowsByTable.Count} rows {seeded.RowsByTable.Values.Sum()}",
             };
             lines.AddRange(seeded.RowsByTable.OrderByDescending(p => p.Value).Select(p => $"  {p.Key} {p.Value}"));
@@ -52,7 +54,7 @@ public sealed class LiteSpeedBudgetStoreTimingTests
             var outFile = Environment.GetEnvironmentVariable("PM_TIMING_OUT");
             if (!string.IsNullOrEmpty(outFile)) File.WriteAllLines(outFile, lines);
 
-            Assert.True(total.Elapsed < TimeSpan.FromMinutes(3), $"the seed took {total.Elapsed.TotalSeconds:F0} seconds");
+            Assert.True(elapsed < TimeSpan.FromMinutes(3), $"the seed took {elapsed.TotalSeconds:F0} seconds");
         }
         finally
         {

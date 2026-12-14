@@ -90,6 +90,21 @@ public sealed class LiteSpeedBudgetStoreTests : IClassFixture<LiteSpeedBudgetSto
 
         Assert.Empty(empty);
         Assert.True(seeded.RowsByTable.Count >= ArchiveService.ArchivableTables.Length);
+
+        /* No table the collectors write is left empty: the text dimension and the Query Store newest-row tables are filled too. */
+        Assert.Empty(seeded.RowsByTable.Where(p => p.Value == 0).Select(p => p.Key));
+        Assert.True(seeded.RowsByTable.ContainsKey("query_text_dim"));
+        Assert.True(seeded.RowsByTable.ContainsKey("qs_interval_newest"));
+        Assert.True(seeded.RowsByTable.ContainsKey("qs_interval_pending"));
+
+        var (unjoined, changedQueries, changedStoreQueries) = Read(connection => (
+            Count(connection, "SELECT count(*) FROM query_stats f LEFT JOIN query_text_dim d ON d.digest = f.query_text_digest WHERE d.digest IS NULL")
+            + Count(connection, "SELECT count(*) FROM query_store_stats f LEFT JOIN query_text_dim d ON d.digest = f.query_text_digest WHERE d.digest IS NULL"),
+            Count(connection, "SELECT count(*) FROM (SELECT query_hash FROM query_stats GROUP BY query_hash HAVING count(DISTINCT query_plan_hash) > 1)"),
+            Count(connection, "SELECT count(*) FROM (SELECT query_id FROM query_store_stats GROUP BY query_id HAVING count(DISTINCT query_plan_hash) > 1)")));
+        Assert.Equal(0, unjoined);
+        Assert.True(changedQueries > 0, "no query in query_stats changed plan");
+        Assert.True(changedStoreQueries > 0, "no query in query_store_stats changed plan");
     }
 
     [Fact]
@@ -98,6 +113,14 @@ public sealed class LiteSpeedBudgetStoreTests : IClassFixture<LiteSpeedBudgetSto
         var seeded = _fixture.Seeded;
         var firstDayEnd = seeded.WindowStartUtc.AddDays(1);
         Assert.True(seeded.ArchiveFileCount >= ArchiveService.ArchivableTables.Length);
+
+        /* A Lite archives every hour (one pass per hour of the archived span) and its compaction folds each pass's files into the
+           stamp period's file: one per month for most tables, one per day for query_stats, query_store_stats and query_snapshots. The
+           oldest day is read back through every file of its table, and a table has a file for each period the passes' stamps fall in. */
+        Assert.Equal(24 / LiteSpeedBudgetStore.ArchiveStepHours, seeded.ArchivePasses);
+        var stampMonths = seeded.ArchiveStampDays.Select(d => d[..6]).Distinct().Count();
+        var filesPerTable = ArchiveService.ArchivableTables.ToDictionary(t => t.Table, t => seeded.ArchiveFilesByTable.GetValueOrDefault(t.Table));
+        Assert.Empty(filesPerTable.Where(p => p.Value < (ParquetCompaction.IsDailyTable(p.Key) ? seeded.ArchiveStampDays.Count : stampMonths)).Select(p => p.Key));
 
         var problems = Read(connection =>
         {
