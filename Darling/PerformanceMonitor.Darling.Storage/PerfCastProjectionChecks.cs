@@ -259,6 +259,7 @@ JOIN config.perfcast_projection_hours AS h
 WHERE p.server_id = $1
 AND   c.metric = 'cpu_p95'
 AND   c.checked_at <= $3
+AND   c.period_start < $3
 AND   c.period_start + interval '1 hour' <= $3
 AND
 """ + BandMeasuredSql + """

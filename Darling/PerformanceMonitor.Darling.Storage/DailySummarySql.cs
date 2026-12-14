@@ -1050,10 +1050,12 @@ public static class DailySummarySql
     /// </summary>
     private static string ClosedHoursMember(string rawFrom, string heldProbe, params (string Relation, string Predicate)[] hourlyReads)
     {
+        /* #11682: s.bucket < $3 is the end bound the index and chunk exclusion can use. The interval form beside it keeps the whole-bucket rule,
+           and the rows are the same because s.bucket + 1 hour <= $3 implies s.bucket < $3. */
         var hourly = string.Concat(hourlyReads.Select(read => $"""
                 SELECT date_trunc('day', s.bucket) AS d, s.query_hash
                 FROM collect.{read.Relation} AS s
-                WHERE s.server_id = $1 AND s.bucket >= $2 AND s.bucket + INTERVAL '1 hour' <= $3
+                WHERE s.server_id = $1 AND s.bucket >= $2 AND s.bucket < $3 AND s.bucket + INTERVAL '1 hour' <= $3
                   AND s.bucket >= {rawFrom}{read.Predicate}
                 UNION
 
@@ -1621,9 +1623,10 @@ public static class DailySummarySql
     /// </summary>
     internal const string WaitPerSpellingFromRollup = """
         WITH wait_daily AS MATERIALIZED (
+            /* #11682: bucket < $3 is the end bound the index and chunk exclusion can use. The interval form beside it keeps the whole-day rule. */
             SELECT bucket AS d, wait_type, delta_wait_time_ms AS ms
             FROM collect.wait_stats_daily
-            WHERE server_id = $1 AND bucket >= $2 AND bucket + INTERVAL '1 day' <= $3
+            WHERE server_id = $1 AND bucket >= $2 AND bucket < $3 AND bucket + INTERVAL '1 day' <= $3
         ),
         wait_covered AS (
             SELECT d FROM wait_daily GROUP BY d
@@ -1664,9 +1667,11 @@ public static class DailySummarySql
     /// </summary>
     internal const string WaitPerSpellingFromRollupWithHourly = """
         WITH wait_daily AS MATERIALIZED (
+            /* #11682: bucket < $3 and h.bucket < $3 (wait_hourly below) are the end bounds the index and chunk exclusion can use. The interval
+               forms beside them keep the whole-bucket rule. */
             SELECT bucket AS d, wait_type, delta_wait_time_ms AS ms
             FROM collect.wait_stats_daily
-            WHERE server_id = $1 AND bucket >= $2 AND bucket + INTERVAL '1 day' <= $3
+            WHERE server_id = $1 AND bucket >= $2 AND bucket < $3 AND bucket + INTERVAL '1 day' <= $3
         ),
         wait_covered AS (
             SELECT d FROM wait_daily GROUP BY d
@@ -1680,7 +1685,7 @@ public static class DailySummarySql
         wait_hourly AS (
             SELECT h.bucket AS hr, h.wait_type, h.delta_wait_time_ms AS ms
             FROM collect.wait_stats_hourly AS h
-            WHERE h.server_id = $1 AND h.bucket >= $2 AND h.bucket + INTERVAL '1 hour' <= $3
+            WHERE h.server_id = $1 AND h.bucket >= $2 AND h.bucket < $3 AND h.bucket + INTERVAL '1 hour' <= $3
             AND   date_trunc('day', h.bucket) IN (SELECT o.d FROM wait_open_days AS o)
         ),
         wait_hour_held AS (

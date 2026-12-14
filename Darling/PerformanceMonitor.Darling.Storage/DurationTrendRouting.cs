@@ -326,7 +326,10 @@ public static class DurationTrendRouting
            the rollup stamps it. Only WHOLE hours are read from it (the hour starts at or after $2 and has ended by $3), so the newest partial hour is never
            a low-reading bucket, which is also what the rollup does while that hour is not yet materialized. The covering test is the raw trend's
            (RawCollectionsCte), taken at the first whole hour: the summary's oldest row and the server's floor are at or before it, and no raw collection
-           lies after the summary's newest row. A window the summary does not cover, or a server with no summary row, reads the rollup as before. */
+           lies after the summary's newest row. A window the summary does not cover, or a server with no summary row, reads the rollup as before.
+           #11682: collection_time < $3 in the summary read is the end bound the index and chunk exclusion can use, because the hour-end test is on
+           date_trunc of the column. The interval form beside it keeps the whole-hour rule, and the rows are the same because the whole-hour test implies
+           collection_time < $3. */
         return $"""
             WITH summary_cover AS
             (
@@ -360,6 +363,7 @@ public static class DurationTrendRouting
                     FROM {QueryStatsCollectionSummary.Table}
                     WHERE server_id = $1
                     AND   collection_time >= $2
+                    AND   collection_time < $3
                     AND   date_trunc('hour', collection_time) >= $2
                     AND   date_trunc('hour', collection_time) + INTERVAL '1 hour' <= $3
                     AND   max_interval IS DISTINCT FROM 0
