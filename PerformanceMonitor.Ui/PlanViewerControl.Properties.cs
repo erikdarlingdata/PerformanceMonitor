@@ -63,13 +63,19 @@ public partial class PlanViewerControl
             && !node.PhysicalOp.Contains(node.LogicalOp, StringComparison.OrdinalIgnoreCase))
             headerText += $" ({node.LogicalOp})";
         PropertiesHeader.Text = headerText;
-        PropertiesSubHeader.Text = $"Node ID: {node.NodeId}";
+        // #11707: the statement node (SELECT, INSERT, ...) that wraps the operators has no id in the plan XML, and the
+        // parser gives it -1 as a placeholder. Its sub-header reads "Statement" and General has no Node ID row, so the
+        // placeholder is never shown as an id. An operator (id 0 or above) shows both. The copy-all text takes the
+        // sub-header from PropertiesSubHeader, so it reads the same.
+        var hasPlanNodeId = node.NodeId >= 0;
+        PropertiesSubHeader.Text = hasPlanNodeId ? $"Node ID: {node.NodeId}" : "Statement";
 
         // === General Section ===
         AddPropertySection("General");
         AddPropertyRow("Physical Operation", node.PhysicalOp);
         AddPropertyRow("Logical Operation", node.LogicalOp);
-        AddPropertyRow("Node ID", $"{node.NodeId}");
+        if (hasPlanNodeId)
+            AddPropertyRow("Node ID", $"{node.NodeId}");
         if (!string.IsNullOrEmpty(node.ExecutionMode))
             AddPropertyRow("Execution Mode", node.ExecutionMode);
         if (!string.IsNullOrEmpty(node.ActualExecutionMode) && node.ActualExecutionMode != node.ExecutionMode)
