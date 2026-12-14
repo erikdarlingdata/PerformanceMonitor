@@ -64,7 +64,7 @@ public sealed class LiteFirstCallBudgetHarness
     private static readonly TimeSpan ChildLimit = TimeSpan.FromMinutes(3);
 
     /// <summary>One tool's first call.</summary>
-    internal sealed record Row(string Tool, double Ms, string Status, long Bytes, string? Error, string? Note);
+    internal sealed record Row(string Tool, double Ms, string Status, long Bytes, string? Error, string? Note, bool Live = false);
 
     /* ═══════════════════════════ the parent ═══════════════════════════ */
 
@@ -81,14 +81,18 @@ public sealed class LiteFirstCallBudgetHarness
         var noRecipe = new List<string>();
         try
         {
+            /* The pass's own start is the end of the seeded window: the archive cut follows the real clock, so a far-off end would misplace the archived day. A seed that throws fails the pass. */
             var end = DateTime.UtcNow;
-            var seeded = await SeedAsync(dataRoot, end, ct);
+            var seeded = await LiteSpeedBudgetStore.SeedAsync(dataRoot, end, ct);
 
             var tools = await ListServedToolsAsync(root, ct);
             Assert.True(tools.Count > 60, $"only {tools.Count} tools are served with the writes off: the listing is wrong");
 
+            /* PM_FIRSTCALL_ONLY (a comma list of tool names) narrows a run to those tools, for re-timing one read. Unset, the pass covers every served tool. */
+            var only = Environment.GetEnvironmentVariable("PM_FIRSTCALL_ONLY")?.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
             foreach (var (tool, required) in tools.OrderBy(t => t.Key, StringComparer.Ordinal))
             {
+                if (only is { Length: > 0 } && !only.Contains(tool, StringComparer.Ordinal)) continue;
                 var missing = required.Where(p => !Recipes.ContainsKey(p.Name)).Select(p => p.Name).ToArray();
                 if (missing.Length > 0)
                 {
@@ -109,61 +113,6 @@ public sealed class LiteFirstCallBudgetHarness
             try { Directory.Delete(root, recursive: true); }
             catch (IOException) { /* best-effort cleanup of the temp store */ }
             catch (UnauthorizedAccessException) { /* best-effort cleanup */ }
-        }
-    }
-
-    /// <summary>
-    /// The 7-day seeder (<see cref="LiteSpeedBudgetStore"/>). While it is still the stub that throws <see cref="NotImplementedException"/>, the pass
-    /// runs on a store built from the analysis tests' own scenarios instead (<see cref="TestDataSeeder"/>, rekeyed to the server's storage hash,
-    /// as tools/ui-smoke-wpf/LiteSeed.cs does), so the harness is proven before the seed lands. That store holds hours, not 7 days, so its
-    /// times are no verdict on the budget.
-    /// </summary>
-    private static async Task<LiteSpeedBudgetStore.Seeded> SeedAsync(string dataRoot, DateTime end, CancellationToken ct)
-    {
-        try
-        {
-            return await LiteSpeedBudgetStore.SeedAsync(dataRoot, end, ct);
-        }
-        catch (NotImplementedException)
-        {
-            Console.WriteLine("LiteSpeedBudgetStore is still the stub: the pass runs on the analysis scenarios' store, a few hours of data.");
-        }
-
-        var storagePath = Path.Combine(dataRoot, "monitor.duckdb");
-        var storageName = ServerIdHelper.BuildStorageName(TestDataSeeder.TestServerName, null, false);
-        var serverId = ServerIdHelper.GetDeterministicHashCode(storageName);
-        using (var duck = new DuckDbInitializer(storagePath))
-        {
-            await duck.InitializeAsync();
-            using var seeder = new TestDataSeeder(duck);
-            await seeder.SeedEverythingOnFireServerAsync();
-            await RekeyAsync(duck, serverId);
-            await seeder.SeedParameterSensitiveServerAsync();
-            await RekeyAsync(duck, serverId);
-        }
-
-        return new LiteSpeedBudgetStore.Seeded(TestDataSeeder.TestServerName, serverId, storagePath, end.AddDays(-1), end);
-    }
-
-    private static async Task RekeyAsync(DuckDbInitializer duck, int serverId)
-    {
-        using var conn = duck.CreateConnection();
-        await conn.OpenAsync();
-        var tables = new List<string>();
-        using (var cmd = conn.CreateCommand())
-        {
-            cmd.CommandText = "SELECT c.table_name FROM information_schema.columns c JOIN information_schema.tables t "
-                + "ON t.table_name = c.table_name AND t.table_schema = c.table_schema "
-                + "WHERE c.column_name = 'server_id' AND c.table_schema = 'main' AND t.table_type = 'BASE TABLE'";
-            using var r = await cmd.ExecuteReaderAsync();
-            while (await r.ReadAsync()) tables.Add(r.GetString(0));
-        }
-
-        foreach (var t in tables)
-        {
-            using var cmd = conn.CreateCommand();
-            cmd.CommandText = $"UPDATE \"{t}\" SET server_id = {serverId} WHERE server_id = {TestDataSeeder.TestServerId}";
-            await cmd.ExecuteNonQueryAsync();
         }
     }
 
@@ -238,19 +187,20 @@ public sealed class LiteFirstCallBudgetHarness
     private static void Report(List<Row> rows, List<string> noRecipe)
     {
         var sorted = rows.OrderByDescending(r => r.Ms).ToList();
-        bool Miss(Row r) => r.Ms > BudgetMs || r.Status is "timeout" or "crashed" || r.Error is not null;
+        bool Miss(Row r) => !r.Live && (r.Ms > BudgetMs || r.Status is "timeout" or "crashed" || r.Error is not null);
         var misses = sorted.Count(Miss);
+        var live = sorted.Count(r => r.Live);
         var table = new StringBuilder();
         table.AppendLine($"First call of each served Lite MCP read tool, fresh process, seeded 7-day store. Budget {BudgetMs:0} ms.");
         table.AppendLine();
-        table.AppendLine($"Tools called: {rows.Count}. Misses: {misses}. Tools with no recipe: {noRecipe.Count}.");
+        table.AppendLine($"Tools called: {rows.Count}. Misses: {misses}. Live, not held to the budget: {live}. Tools with no recipe: {noRecipe.Count}.");
         table.AppendLine();
         table.AppendLine("| Tool | ms | Budget | Status | Bytes | Note |");
         table.AppendLine("|---|---:|---|---|---:|---|");
         foreach (var r in sorted)
         {
             var note = r.Error is not null ? r.Error : r.Note ?? "";
-            table.AppendLine(string.Create(CultureInfo.InvariantCulture, $"| {r.Tool} | {r.Ms:0} | {(Miss(r) ? "MISS" : "ok")} | {r.Status} | {r.Bytes} | {note.Replace('|', '/').Replace('\n', ' ')} |"));
+            table.AppendLine(string.Create(CultureInfo.InvariantCulture, $"| {r.Tool} | {r.Ms:0} | {(r.Live ? "live, not held to the budget" : Miss(r) ? "MISS" : "ok")} | {r.Status} | {r.Bytes} | {note.Replace('|', '/').Replace('\n', ' ')} |"));
         }
 
         foreach (var n in noRecipe) table.AppendLine($"| {n} | | NO RECIPE | | | |");
@@ -261,7 +211,7 @@ public sealed class LiteFirstCallBudgetHarness
             Directory.CreateDirectory(outDir);
             File.WriteAllText(Path.Combine(outDir, "first-call-budget.md"), text);
             File.WriteAllText(Path.Combine(outDir, "first-call-budget.json"),
-                JsonSerializer.Serialize(new { budget_ms = BudgetMs, tools = rows.Count, misses, no_recipe = noRecipe, rows = sorted }, JsonOptions));
+                JsonSerializer.Serialize(new { budget_ms = BudgetMs, tools = rows.Count, misses, live, no_recipe = noRecipe, rows = sorted }, JsonOptions));
         }
     }
 
@@ -334,7 +284,40 @@ public sealed class LiteFirstCallBudgetHarness
             return new Row(tool, ms, "exception", 0, error, note);
 
         var text = string.Concat(result.Content.OfType<TextContentBlock>().Select(b => b.Text));
-        return new Row(tool, ms, StatusOf(text, result.IsError == true), Encoding.UTF8.GetByteCount(text), null, note);
+        var live = ms > LiveFloorMs && NamesFailedLiveFetch(text);
+        if (live) note = (note is null ? "" : note + ". ") + "waited on a live call to the monitored server, which the seeded server does not have";
+        var status = StatusOf(text, result.IsError == true);
+        if (MessageOf(text) is { } message) note = (note is null ? "" : note + ". ") + Truncate(message, 160);
+        return new Row(tool, ms, status, Encoding.UTF8.GetByteCount(text), null, note, live);
+    }
+
+    /// <summary>A call that spent more than this on a failed live fetch is shown as live, not held to the budget: the seeded server has no SQL Server behind it, so that wait is not the store's.</summary>
+    private const double LiveFloorMs = 1000;
+
+    /// <summary>
+    /// Whether the answer says the live fetch from the monitored server failed. The two reads that go live are analyze_query_store_plan (its
+    /// error carries the SqlClient connect failure) and get_query_store_regressions (its note names the live plan fetch). The wording is theirs,
+    /// so a read that rewords it falls back to a plain miss, which is the safe way to be wrong.
+    /// </summary>
+    private static bool NamesFailedLiveFetch(string text) =>
+        text.Contains("network-related or instance-specific", StringComparison.OrdinalIgnoreCase)
+        || text.Contains("live fetch", StringComparison.OrdinalIgnoreCase)
+        || text.Contains("live plan fetch", StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>The answer's own <c>message</c> when it carries one (an empty, unavailable or error answer says why), so the table shows what a status stands for.</summary>
+    private static string? MessageOf(string text)
+    {
+        try
+        {
+            using var doc = JsonDocument.Parse(text);
+            return doc.RootElement.ValueKind == JsonValueKind.Object && doc.RootElement.TryGetProperty("message", out var m) && m.ValueKind == JsonValueKind.String
+                ? m.GetString()
+                : null;
+        }
+        catch (JsonException)
+        {
+            return null;
+        }
     }
 
     private static string StatusOf(string text, bool isError)
@@ -489,7 +472,18 @@ public sealed class LiteFirstCallBudgetHarness
         {
             var servers = new ServerManager(configDir);
             if (serverName is not null)
+            {
                 servers.AddServer(new ServerConnection { ServerName = serverName, DisplayName = serverName });
+
+                /* The seeded server has no SQL Server behind it, and a live read (analyze_query_store_plan, the plan fill of
+                   get_query_store_regressions) must fail fast, not wait out a connect. Its host is the seed's storage name, which keys every
+                   row, so it cannot be repointed at a loopback port. Measured on the test machine: an unresolvable name waits 15.8 s, and a
+                   loopback port with nothing listening waits 2.0 s in a raw TCP connect and 14.6 s in SqlClient (Windows retries a refused
+                   connect). So the host is left unconfirmed instead: a second manager over the same servers.json, with no record of confirmed
+                   hosts, makes the resolver refuse the connection string before any network call, as it does for a user who has not confirmed
+                   a host. */
+                servers = new ServerManager(configDir, hostBindingsPath: Path.Combine(configDir, "no-confirmed-hosts", ServerHostBindings.FileName));
+            }
 
             int port;
             var listener = new TcpListener(IPAddress.Loopback, 0);
