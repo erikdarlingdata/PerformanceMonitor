@@ -70,12 +70,12 @@ public sealed class QueryStoreServerCoveringIndexLiveTests
         }
     }
 
-    private static async Task<string> MaterializationAsync(NpgsqlConnection c, CancellationToken ct)
+    private static async Task<string> MaterializationAsync(NpgsqlConnection c, CancellationToken ct, string view = TimescaleSupport.QueryStoreStatsCorrectedHourlyView)
     {
         await using var command = new NpgsqlCommand(
             @"SELECT format('%I.%I', materialization_hypertable_schema, materialization_hypertable_name)
               FROM timescaledb_information.continuous_aggregates WHERE view_schema = 'collect' AND view_name = $1", c);
-        command.Parameters.AddWithValue(TimescaleSupport.QueryStoreStatsCorrectedHourlyView);
+        command.Parameters.AddWithValue(view);
         return (string)(await command.ExecuteScalarAsync(ct))!;
     }
 
@@ -299,16 +299,38 @@ public sealed class QueryStoreServerCoveringIndexLiveTests
         return (string)(await command.ExecuteScalarAsync(ct))!;
     }
 
+    private const string AutovacuumOff = "autovacuum_enabled = false, toast.autovacuum_enabled = false";
+
+    /// <summary>
+    /// #11701: <c>ALTER TABLE ... SET (autovacuum_enabled = false, toast.autovacuum_enabled = false)</c> on the raw Query Store table and on the two
+    /// materialization hypertables the refresh writes, before the seed, so no autovacuum worker starts over them (the shape of
+    /// <c>CatchAllEstimateChecks.DisableAutovacuumOnCatchAllRelationsAsync</c>, #9707). A worker's snapshot takes the cluster's oldest running
+    /// transaction id, which a test running beside this one in another database can hold back, so a worker alive when the VACUUM computes its horizon
+    /// keeps the pages of the seed from being marked all-visible.
+    /// </summary>
+    private static async Task DisableAutovacuumOnTheSeededTablesAsync(NpgsqlConnection c, CancellationToken ct)
+    {
+        var tables = new[]
+        {
+            "collect.query_store_stats",
+            await MaterializationAsync(c, ct, TimescaleSupport.QueryStoreStatsIntervalHourlyView),
+            await MaterializationAsync(c, ct),
+        };
+        foreach (var table in tables)
+        {
+            await Exec(c, $"ALTER TABLE {table} SET ({AutovacuumOff})", ct);
+        }
+    }
+
     /// <summary>
     /// #11701: VACUUM marks a page all-visible only when no session of the database holds a snapshot older than the page's rows and every row carries its
-    /// inserter's committed hint bit. Two things the test can remove withhold it: an autovacuum worker that started over the tables the seed grew
-    /// (its snapshot takes the cluster's oldest running transaction id, which a test running beside this one in another database can hold back), and a
-    /// commit in the inserter's commit-log group (32 consecutive transaction ids) that returned before its WAL was flushed, which PostgreSQL treats as not
-    /// committed for hint bits until the WAL writer flushes it. With the pages not all-visible the planner prices the covering index's index-only scan at one
-    /// heap fetch per row, and at the default <c>random_page_cost</c> a bitmap scan of that same index costs less. So the workers of the database other than
-    /// client sessions are cancelled (one started later takes a snapshot after the seed's commits), the WAL is flushed past the commit-log group by the
-    /// product's own <see cref="QueryStoreIntervalFloorWarmUp.FlushWalAsync"/>, and only then the VACUUM runs. The plan assertion below then reads the
-    /// indexes alone, and the caller checks the visibility map as its own precondition.
+    /// inserter's committed hint bit. Autovacuum is off on the seeded tables (<see cref="DisableAutovacuumOnTheSeededTablesAsync"/>), so no worker starts,
+    /// and the cancel below ends a non-client backend of the database that started before that setting. The second thing the test can remove is a commit in
+    /// the inserter's commit-log group (32 consecutive transaction ids) that returned before its WAL was flushed, which PostgreSQL treats as not committed
+    /// for hint bits until the WAL writer flushes it: the product's own <see cref="QueryStoreIntervalFloorWarmUp.FlushWalAsync"/> flushes the WAL past
+    /// the group, and then one VACUUM runs. With the pages not all-visible the planner prices the covering index's index-only scan at one heap fetch per
+    /// row, so the caller checks the visibility map as its own precondition before the plan assertion, and plans the read at the store's
+    /// <c>random_page_cost</c> (<see cref="DarlingManagedPostgres.RandomPageCostValue"/>, where CI's test cluster runs at the stock 4).
     /// </summary>
     private static async Task VacuumTheMaterializationAsync(ScratchPostgres scratch, NpgsqlConnection c, string materialization, CancellationToken ct)
     {
@@ -323,8 +345,9 @@ public sealed class QueryStoreServerCoveringIndexLiveTests
 
     /// <summary>The 7-day duration trend's rollup arm, on a seeded store with the covering index, reads one server's rows from that index and answers from it
     /// alone (an Index Only Scan). On the plain index it went to the heap once per row, or read the whole hash index and filtered by server. The test sets the
-    /// two inputs the plan depends on besides the index: the seed's commits are flushed and its commit-log group is closed before the VACUUM (#11701), and the
-    /// visibility map of every chunk is checked as a precondition, apart from the plan assertion.</summary>
+    /// inputs the plan depends on besides the index (#11701): autovacuum is off on the seeded tables, the seed's commits are flushed and its commit-log group
+    /// is closed before the VACUUM, the visibility map of every chunk is checked as a precondition apart from the plan assertion, and the session plans at
+    /// the store's <c>random_page_cost</c>.</summary>
     [Fact]
     public async Task TheSevenDayTrendRollupArm_ReadsFromTheCoveringServerIndex()
     {
@@ -339,10 +362,10 @@ public sealed class QueryStoreServerCoveringIndexLiveTests
             var now = LiveClock.Now();
             var end = new DateTime(now.Year, now.Month, now.Day, now.Hour, 0, 0, DateTimeKind.Unspecified);
             var start = end.AddDays(-7);
+            await DisableAutovacuumOnTheSeededTablesAsync(c, ct);
             await SeedAsync(c, start, end.AddHours(-1), ct);
             await RefreshAsync(c, start.Date.AddDays(-1), end, ct);
             var materialization = await MaterializationAsync(c, ct);
-            await Exec(c, $"ALTER TABLE {materialization} SET (autovacuum_enabled = false)", ct);
             await VacuumTheMaterializationAsync(scratch, c, materialization, ct);
 
             /* The precondition, reported on its own: every page of every chunk is all-visible, so the plan below says only whether the covering index can answer
@@ -353,6 +376,9 @@ public sealed class QueryStoreServerCoveringIndexLiveTests
                 chunks.All(ch => ch.AllVisible == ch.Pages),
                 $"precondition (visibility map): every materialization page must be all-visible after the VACUUM, chunks are {string.Join(", ", chunks.Select(ch => ch.Name + " " + ch.AllVisible + " of " + ch.Pages))}, sessions holding a snapshot: {await SnapshotHoldersAsync(c, ct)}");
 
+            /* The store this read serves runs at DarlingManagedPostgres.RandomPageCostValue (the managed conf renders it), CI's test cluster at the stock 4:
+               the session plans the read as the product's store does. */
+            await Exec(c, $"SET random_page_cost = {DarlingManagedPostgres.RandomPageCostValue}", ct);
             await using var command = new NpgsqlCommand(
                 "EXPLAIN (FORMAT JSON) " + QueryStoreTrendRouting.BuildRollupTrendSql(withDatabaseFilter: true), c);
             command.Parameters.AddWithValue(NpgsqlDbType.Integer, (int)FirstServerId - 1);
