@@ -1719,6 +1719,9 @@ HAVING bool_or(two_plans)";
         var firstPriceFactor = 1.0;
         var firstPriced = false;
         var firstNoRoom = false;
+        /* #11484: whether the loop's next hold is the first statement hold of a keyed read whose key pass held alone, the hold priced
+           from the list (FirstBatchRows), which is reported as the call's first hold. */
+        var keyedFirstPriced = false;
         var holds = 0;
         var holdPrice = firstBatchInListHold ? PlanRegressionHoldPrice.For(duckDb) : null;
         var overrunLines = new List<string>();
@@ -2044,7 +2047,8 @@ HAVING bool_or(two_plans)";
            target times the tolerance (an overrun) that ran slower than its price raises the factor when the first hold before it overran
            too, and any other first hold priced from the list moves it back toward 1. A first hold sized from the read's stored fit is
            planned longer than the price would plan it, so it only ages the price (#11314). A first hold with no room for any database
-           (noRoom) reads the smallest alone, so its time says nothing of the read's rows and it only ages the price. A later hold of the
+           (noRoom) reads the smallest alone, so its time says nothing of the read's rows and it only ages the price. A keyed read of more
+           than one database holds its key pass alone, so its first hold is the statement hold after the key pass (#11484). A later hold of the
            call is sized from the first hold's measured rate and teaches the price nothing: the price counts only first holds priced from
            the list. A hold takes at least one database, so a
            later hold whose largest database alone is past what that rate allows runs past its target, as the hold after a first hold
@@ -2151,9 +2155,11 @@ HAVING bool_or(two_plans)";
                             firstSetupTime = s_firstHoldSetup.Value
                                 ?? (s_holdTime.Value is null ? Stopwatch.GetElapsedTime(heldFrom) - firstKeyPassTime : TimeSpan.Zero);
                             /* #11484: a read of batches ends its first hold with the key pass, which is a hold of its own, so the key pass
-                               and the statement's first batch never stack in one hold. The statement's first hold is the loop's. Its batch
-                               is priced from the list (FirstBatchRows) from the time the key pass hold has spent, and a server that holds a
-                               fit of this read (#9994) bounds it further: never more rows than the key pass's time per row times the
+                               and the statement's first batch never stack in one hold. The statement's first hold is the loop's, a fresh
+                               hold with its own lock and connection. Its batch is priced from the list (FirstBatchRows) from what that hold
+                               spends before its statement: the path's fixed cost, or the setup this hold measured when that is more (#9994),
+                               never the key pass's time. A server that holds a fit of this read (#9994) bounds it further: never more rows
+                               than the key pass's time per row times the
                                statement's reads of a row (about two, and the join) fits inside the one-hold ceiling after what a hold
                                spends before its statement, and never more than the stored fit says fit the ceiling (FitCeilingRows),
                                because a statement can cost more a row than the key pass's rate says. The stored fit's hold is checked
@@ -2163,8 +2169,8 @@ HAVING bool_or(two_plans)";
                                 holdFixedCost = HoldFixedCost(source);
                                 lowestHoldFixedCost = LowestHoldFixedCost(source);
                                 firstPriceFactor = holdPrice!.Factor;
-                                var spentAtKeyPassEnd = s_firstHeldBefore.Value ?? Stopwatch.GetElapsedTime(heldFrom);
-                                budget = FirstBatchRows(listedRows, spentAtKeyPassEnd, target, firstPriceFactor);
+                                firstHeldBefore = s_firstHeldBefore.Value ?? (firstSetupTime > holdFixedCost ? firstSetupTime : holdFixedCost);
+                                budget = FirstBatchRows(listedRows, firstHeldBefore, target, firstPriceFactor);
                                 if (StoredFit() is { } storedFit)
                                 {
                                     var fitCeilingRows = FitCeilingRows(storedFit);
@@ -2176,10 +2182,12 @@ HAVING bool_or(two_plans)";
                                     budget = Math.Min(budget, Math.Min(keyPassRows, fitCeilingRows));
                                 }
 
+                                firstNoRoom = NoDatabaseFits(pending, budget);
                                 sizer = new PlanRegressionKeyedHoldSizer(
                                     pending.Select(d => new PlanRegressionKeyedHoldSizer.Database(d.Name, d.Rows, keyPass.KeyCount(d.Name))),
                                     target, holdFixedCost, s_remainderCeiling.Value ?? RemainderCeiling(duckDb));
                                 keyPassOnly = true;
+                                keyedFirstPriced = true;
                                 return new List<T>();
                             }
                         }
@@ -2309,7 +2317,17 @@ HAVING bool_or(two_plans)";
                 time.Statement += Stopwatch.GetElapsedTime(statementFrom);
                 var held = Stopwatch.GetElapsedTime(heldFrom);
                 if (held > time.Held) time.Held = held;
-                ReportHold(batchRows, heldBefore, held, 1.0, firstHold: false, noRoom: false);
+                if (keyedFirstPriced)
+                {
+                    /* #11484: the first statement hold after a key pass that held alone is the call's first priced hold (#9994): it is
+                       reported with the factor and the estimate it was sized at, and teaches the price as a first hold does. A first hold
+                       the stored fit sized teaches it nothing (#11314). */
+                    keyedFirstPriced = false;
+                    firstEstimatedHold = firstHeldBefore + EstimatedStatement(batchRows, firstPriceFactor);
+                    time.FirstBatch = new FirstBatchPricing(listedRows, firstEstimatedHold, held, firstPriceFactor);
+                    ReportHold(batchRows, heldBefore, held, firstPriceFactor, firstHold: firstHoldSizedBy is null, noRoom: firstNoRoom);
+                }
+                else ReportHold(batchRows, heldBefore, held, 1.0, firstHold: false, noRoom: false);
                 /* #11345: the compare's first statement hold, sized from the server's fit of this read, past the time that fit gives it:
                    the host is slower than the fit says, as a cost read's first hold that overruns says of its fit. The hold's whole time
                    is compared with the floor and the rows at the rate times the margin, as the fit's own points are made. */

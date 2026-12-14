@@ -515,6 +515,49 @@ VALUES ({_nextId++}, {Ts(collected)}, {_seedServerId}, '{ServerName}', {Constant
     }
 
     /// <summary>
+    /// #11484: a keyed read of more than one database holds its key pass alone, and its first statement hold, priced from the list,
+    /// is the call's first hold, so it teaches the store's price (#9994). Three databases on a server with no stored fit, a row price
+    /// that fits them in one statement hold, and a host whose every hold runs 10 s, past the target times the tolerance and slower
+    /// than its price: two such compares in a row raise the factor the next compare's first hold is priced with.
+    /// </summary>
+    [Fact]
+    public async Task TwoCompares_WhoseFirstStatementHoldOverruns_RaiseTheHoldPrice_WhenTheKeyPassHoldsAlone()
+    {
+        var statements = new List<string>();
+        for (var q = 1; q <= 3; q++)
+            statements.AddRange(Query("Db" + q, q, Shape.InBoth, 300_000));
+        Execute(statements);
+        var price = PlanRegressionHoldPrice.ReplaceForTests(_duckDb, new global::Lite.Tests.PlanRegressionHoldPriceTests.ManualTime());
+        DuckDbFactCollector.SetRowPriceForTests(_ => 1.0);
+        DuckDbFactCollector.SetHoldFixedCostForTests(TimeSpan.Zero);
+        DuckDbFactCollector.SetRemainderCeilingForTests(TimeSpan.Zero);
+        DuckDbFactCollector.SetHoldTimeForTests((_, _) => TimeSpan.FromSeconds(10));
+
+        var keyPassReads = new List<int>();
+        try
+        {
+            for (var compare = 0; compare < 2; compare++)
+            {
+                var paired = Counted(_duckDb, DuckDbFactCollector.PlanRegressionComparePairHoldTarget, () => { });
+                Assert.True(await paired.ReadPlanRegressionCostForBothAsync(Baseline(), Comparison()));
+                keyPassReads.Add(paired.KeyPassReadsForTests);
+            }
+        }
+        finally
+        {
+            DuckDbFactCollector.SetRowPriceForTests(null);
+            DuckDbFactCollector.SetHoldFixedCostForTests(null);
+            DuckDbFactCollector.SetRemainderCeilingForTests(null);
+            DuckDbFactCollector.SetHoldTimeForTests(null);
+            PlanRegressionHoldPrice.ReplaceForTests(_duckDb);
+        }
+
+        /* Each compare ran its key pass, so each read was keyed and in batches, with the key pass in a hold of its own. */
+        Assert.Equal(new[] { 1, 1 }, keyPassReads);
+        Assert.True(price.Factor > 1.0, $"the factor is {price.Factor}");
+    }
+
+    /// <summary>
     /// On a host whose rows cost more than the row price, the holds after the first take the databases the measured rate fits inside
     /// the one-hold ceiling, not the row price's count: seven databases of eight rows, a row price of 1 us that fits every database
     /// in one hold at the compare's target, and a host whose every row costs 200 ms with no fixed cost a hold. The first hold has spent
