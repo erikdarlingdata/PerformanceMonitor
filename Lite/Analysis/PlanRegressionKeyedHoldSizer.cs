@@ -11,8 +11,8 @@ namespace PerformanceMonitorLite.Analysis;
 /// <para>
 /// A hold's statement time past its setup is priced as <c>a x database rows + c x keys</c>. A cut piece of a database still reads every
 /// row of that database (the scan cannot skip a key's rows), so a piece counts its whole database's rows and only its own keys. The
-/// two rates are refitted after every hold by least squares over every hold so far plus two prior pseudo-holds, so one hold is enough
-/// to price the next. The room of a hold is its target less the path's fixed cost a hold, and nothing raises it after the first hold:
+/// two rates are refitted after every hold by least squares over the newest <see cref="FitHolds"/> holds plus two prior pseudo-holds, so
+/// one hold is enough to price the next and a hold that ran slow leaves the fit two holds later. The room of a hold is its target less the path's fixed cost a hold, and nothing raises it after the first hold:
 /// a database priced over the room is cut.
 /// </para>
 /// <para>
@@ -40,6 +40,11 @@ internal sealed class PlanRegressionKeyedHoldSizer
 
     /// <summary>A fitted rate is never below this share of its prior, so a hold that ran fast cannot price the next one at nothing.</summary>
     internal const double FitFloorShare = 0.1;
+
+    /// <summary>
+    /// The fit uses the newest this many measured holds and the two priors, so a slow early hold leaves the fit two holds later (#11484).
+    /// </summary>
+    internal const int FitHolds = 2;
 
     /// <summary>A cut piece takes at least one of this many parts of its database's keys, so a database is held at most this many times.</summary>
     internal const int CutFloorDivisor = 6;
@@ -273,7 +278,7 @@ internal sealed class PlanRegressionKeyedHoldSizer
     /// <summary>
     /// Feeds back the hold the last batch ran in: <paramref name="held"/> is its time from the lock to the end of its statement and
     /// <paramref name="setup"/> what it spent before the statement (the connection and the source build). Its statement's time is the
-    /// hold less the setup. The two rates are refitted over every hold so far, and what is left is set against the park tail:
+    /// hold less the setup. The two rates are refitted over the newest <see cref="FitHolds"/> holds, and what is left is set against the park tail:
     /// <see cref="Folds"/> when the fixed cost and its price at the new fit, times the remainder margin, are inside it and
     /// <paramref name="rowsCap"/>, when set, holds the database rows that are left and <paramref name="allowFold"/> is not false: the
     /// caller's own estimate of the rest, made from the rate the hold measured, is a second rule the rest must be inside. With
@@ -291,7 +296,7 @@ internal sealed class PlanRegressionKeyedHoldSizer
         var heldMicros = Math.Max(0, held.TotalMicroseconds);
         var statementMicros = heldMicros - Math.Min(Math.Max(0, setup.TotalMicroseconds), heldMicros);
         if (_lastRows > 0 || _lastKeys > 0) _holds.Add((_lastRows, _lastKeys, statementMicros));
-        (A, C) = Fit(_holds);
+        (A, C) = Fit(_holds.TakeLast(FitHolds).ToList());
         _folds = false;
         RemainderEstimate = TimeSpan.Zero;
         if (_pending.Count == 0) return;
