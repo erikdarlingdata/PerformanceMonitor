@@ -105,6 +105,14 @@ public sealed class QueryStoreComparisonHourlyReadLiveTests
 
         public async ValueTask DisposeAsync()
         {
+            try
+            {
+                await using var jc = new NpgsqlCommand("SELECT j.job_id || ' ' || j.proc_name || ' ' || coalesce(js.last_run_started_at::text,'-') || ' ' || coalesce(js.last_run_duration::text,'-') || ' ' || coalesce(js.total_runs::text,'0') FROM timescaledb_information.jobs j LEFT JOIN timescaledb_information.job_stats js USING (job_id) WHERE js.total_runs > 0", Connection);
+                await using var jr = await jc.ExecuteReaderAsync();
+                while (await jr.ReadAsync()) { System.IO.File.AppendAllText("C:/runner/labout/timing.txt", "JOB " + jr.GetString(0) + "\n"); }
+            }
+            catch (Exception ex) { System.IO.File.AppendAllText("C:/runner/labout/timing.txt", "JOBERR " + ex.Message + "\n"); }
+            System.IO.File.AppendAllText("C:/runner/labout/timing.txt", "DISPOSE\n");
             await Viewer.DisposeAsync();
             await Postgres.DisposeAsync();
             await Connection.DisposeAsync();
@@ -142,7 +150,10 @@ public sealed class QueryStoreComparisonHourlyReadLiveTests
             command.Parameters.Add(parameter);
         }
 
-        return Canonical(await ViewerDataService.ReadComparisonRowsAsync(command, ct));
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+        var res = Canonical(await ViewerDataService.ReadComparisonRowsAsync(command, ct));
+        System.IO.File.AppendAllText("C:/runner/labout/timing.txt", $"READ {sql.Length} {sw.ElapsedMilliseconds}ms\n");
+        return res;
     }
 
     /// <summary>The read maps a NULL database and a NULL hash to the empty string, so a NULL-hash group and an empty-hash group of one database share (Db, Hash), and the statement
