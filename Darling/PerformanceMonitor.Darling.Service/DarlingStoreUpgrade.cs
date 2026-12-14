@@ -1006,8 +1006,45 @@ internal sealed class DarlingStoreUpgrade
     /// </summary>
     internal static long MeasureDirectoryBytes(string directory, DateTime? deadline, out bool complete)
     {
+        var measurement = MeasureWalk(directory, deadline, diagnose: false);
+        complete = measurement.Complete;
+        return measurement.Bytes;
+    }
+
+    /// <summary>
+    /// What a size walk established: the bytes it added up, whether it reached the end, and, when an error
+    /// ended it, which error and where. A walk that stopped on the deadline has <see cref="Complete"/> false
+    /// and no error, so a report can tell "at least this much" (the budget) from "could not be read" (an
+    /// error), which an operator cannot size a cleanup against (#11675).
+    /// </summary>
+    /// <param name="Bytes">What was added up before the walk ended. A floor unless <paramref name="Complete"/>.</param>
+    /// <param name="Complete">True when the walk reached the end of the directory.</param>
+    /// <param name="ErrorType">The exception type name that ended the walk, or null when none did.</param>
+    /// <param name="ErrorDirectory">The directory being enumerated when the error stopped the walk, or null when it is not known.</param>
+    internal sealed record DirectoryMeasurement(long Bytes, bool Complete, string? ErrorType, string? ErrorDirectory)
+    {
+        /// <summary>True when an error, not the deadline, ended the walk.</summary>
+        internal bool EndedOnError => ErrorType is not null;
+    }
+
+    /// <summary>
+    /// <see cref="MeasureDirectoryBytes(string, DateTime?, out bool)"/> that also says why an incomplete walk
+    /// stopped. On an error it walks the tree a second time, top level first, to find the directory the
+    /// error belongs to; the byte total and <see cref="DirectoryMeasurement.Complete"/> are the ones the
+    /// first walk produced.
+    /// </summary>
+    internal static DirectoryMeasurement MeasureDirectory(string directory, DateTime? deadline)
+        => MeasureWalk(directory, deadline, diagnose: true);
+
+    /// <summary>The most directories the error-location probe opens before it gives up and names none.</summary>
+    private const int MaxProbedDirectories = 10_000;
+
+    private static DirectoryMeasurement MeasureWalk(string directory, DateTime? deadline, bool diagnose)
+    {
         long total = 0;
-        complete = true;
+        var complete = true;
+        string? errorType = null;
+        string? errorDirectory = null;
         var checkedFiles = 0;
         try
         {
@@ -1038,10 +1075,59 @@ internal sealed class DarlingStoreUpgrade
                magnitude can still use the total; the upgrade's headroom check must not, because a floor
                that passes its slack is how a copy fills the disk. */
             complete = false;
+            errorType = ex.GetType().Name;
+            errorDirectory = diagnose ? FindUnreadableDirectory(directory) : null;
         }
 
-        return total;
+        return new DirectoryMeasurement(total, complete, errorType, errorDirectory);
     }
+
+    /// <summary>
+    /// The first directory under <paramref name="root"/> (itself included) that cannot be enumerated, found
+    /// breadth first, or null when none is found within <see cref="MaxProbedDirectories"/>. A directory that
+    /// is a reparse point is opened but not descended into, so a junction loop cannot hold the probe.
+    /// </summary>
+    private static string? FindUnreadableDirectory(string root)
+    {
+        var pending = new Queue<(string Path, bool Descend)>();
+        pending.Enqueue((root, true));
+        var opened = 0;
+
+        while (pending.Count > 0 && opened++ < MaxProbedDirectories)
+        {
+            var (current, descend) = pending.Dequeue();
+            try
+            {
+                var info = new DirectoryInfo(current);
+                if (!descend)
+                {
+                    _ = info.EnumerateFileSystemInfos().FirstOrDefault();
+                    continue;
+                }
+
+                foreach (var sub in info.EnumerateDirectories())
+                {
+                    pending.Enqueue((sub.FullName, (sub.Attributes & FileAttributes.ReparsePoint) == 0));
+                }
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                return current;
+            }
+        }
+
+        return null;
+    }
+
+    /// <summary>
+    /// The sentence fragment naming an error-ended walk, such as <c>UnauthorizedAccessException at C:\x</c>.
+    /// When the probe did not find the directory the error belongs to, the walk's own root stands in with
+    /// "under", which is true of any directory below it.
+    /// </summary>
+    internal static string DescribeWalkError(DirectoryMeasurement measurement, string measuredDirectory)
+        => measurement.ErrorDirectory is { } place
+            ? $"{measurement.ErrorType} at {place}"
+            : $"{measurement.ErrorType} under {measuredDirectory}";
 
     /* ============================ runtime advance (called from EnsureRuntimeAsync) ============================ */
 
@@ -3290,7 +3376,7 @@ internal sealed class DarlingStoreUpgrade
                with a wrong one. */
             var deadline = DateTime.UtcNow + s_sizeProbeBudget;
 
-            var found = new List<(string Path, long Bytes, bool Measured, bool Ours)>();
+            var found = new List<(string Path, DirectoryMeasurement Walk, bool Ours)>();
             foreach (var candidate in Directory.GetDirectories(parent))
             {
                 if (string.Equals(candidate, liveDataDirectory, StringComparison.OrdinalIgnoreCase)
@@ -3301,8 +3387,7 @@ internal sealed class DarlingStoreUpgrade
                 }
 
                 var ours = Path.GetFileName(candidate).StartsWith(upgradePrefix, StringComparison.OrdinalIgnoreCase);
-                var bytes = MeasureDirectoryBytes(candidate, deadline, out var measured);
-                found.Add((candidate, bytes, measured, ours));
+                found.Add((candidate, MeasureDirectory(candidate, deadline), ours));
             }
 
             if (found.Count == 0)
@@ -3312,21 +3397,48 @@ internal sealed class DarlingStoreUpgrade
 
             long total = 0;
             var allMeasured = true;
-            foreach (var (_, bytes, measured, _) in found)
+            var unreadable = 0;
+            string? firstError = null;
+            foreach (var (path, walk, _) in found)
             {
-                total += bytes;
-                allMeasured &= measured;
+                total += walk.Bytes;
+                allMeasured &= walk.Complete;
+                if (walk.EndedOnError)
+                {
+                    unreadable++;
+                    firstError ??= DescribeWalkError(walk, path);
+                }
             }
 
-            found.Sort(static (left, right) => right.Bytes.CompareTo(left.Bytes));
+            found.Sort(static (left, right) => right.Walk.Bytes.CompareTo(left.Walk.Bytes));
+
+            /* A walk an error ended has no size to state, and its bytes are only what was readable before it
+               stopped. The total says so rather than presenting that floor as the size (#11675). */
+            var unreadableNote = unreadable == 0
+                ? string.Empty
+                : $" (counting only what could be read: the size of {unreadable} of them could not be read, {firstError})";
+            var sizeText = unreadable > 0 && total == 0
+                ? "an unknown amount"
+                : (allMeasured ? string.Empty : "at least ") + FormatBytes(total);
 
             _logger.LogWarning(
-                "{Count} store data director(ies) beside {Live} are not part of the running store, and are holding {Approximately}{Size}. NONE of them is deleted automatically. Remove the ones you no longer need: a major store upgrade in copy mode needs roughly twice the data directory in free space.",
-                found.Count, liveDataDirectory, allMeasured ? string.Empty : "at least ", FormatBytes(total));
+                "{Count} store data director(ies) beside {Live} are not part of the running store, and are holding {Size}{Unreadable}. NONE of them is deleted automatically. Remove the ones you no longer need: a major store upgrade in copy mode needs roughly twice the data directory in free space.",
+                found.Count, liveDataDirectory, sizeText, unreadableNote);
 
-            foreach (var (path, bytes, measured, ours) in found)
+            foreach (var (path, walk, ours) in found)
             {
-                if (!measured)
+                var bytes = walk.Bytes;
+                if (walk.EndedOnError)
+                {
+                    /* An error ended the walk, which the budget did not, so saying the probe ran out of time
+                       would send an operator after the wrong cause. */
+                    _logger.LogWarning(
+                        "Store data directory not part of the running store: {Path} (its size could not be read: {Error}; {Size} was counted before the walk stopped).",
+                        path, DescribeWalkError(walk, path), FormatBytes(bytes));
+                    continue;
+                }
+
+                if (!walk.Complete)
                 {
                     /* Say what was actually established. A size probe that ran out of budget knows a lower
                        bound and nothing more, and rounding that up to a stated total is how a diagnostic
