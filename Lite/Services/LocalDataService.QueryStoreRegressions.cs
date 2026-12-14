@@ -687,8 +687,9 @@ WHERE rn = 1";
         }
 
     /// <summary>#10842: the plan a (database, query_id) group ran under last in a window: its plan_id and its stored, statement-filtered text
-    /// (null when none is stored).</summary>
-    public sealed record RecentQueryStorePlan(long PlanId, string? PlanXml);
+    /// (null when none is stored). <paramref name="CompiledValues"/> is set instead of the text for a plan the live fetch brought back or
+    /// the live plan cache held (#11245): the parameter compiled values the response reads, so the XML is not kept.</summary>
+    public sealed record RecentQueryStorePlan(long PlanId, string? PlanXml, IReadOnlyList<KeyValuePair<string, string?>>? CompiledValues = null);
 
     /// <summary>
     /// #10842: the recent plan of each (database, query_id) group, in ONE statement for the whole page (get_query_store_regressions reads it

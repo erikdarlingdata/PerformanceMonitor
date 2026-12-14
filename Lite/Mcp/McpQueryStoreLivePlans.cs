@@ -7,6 +7,7 @@
  */
 
 using System.Globalization;
+using PerformanceMonitor.Analysis;
 using PerformanceMonitor.Common;
 using PerformanceMonitorLite.Services;
 
@@ -47,15 +48,29 @@ internal static class McpQueryStoreLivePlans
             McpPlanTools.FetchLiveQueryStorePlansAsync(serverManager, storageName, planIds, budget, cancellationToken));
 
     /// <summary>
-    /// Fills in the plan text of every entry that has none, from one live fetch inside <paramref name="budget"/>, passed through the
-    /// statement filter as every plan read is. An entry the fetch does not return keeps null text. Returns the note that says why
+    /// Fills in the compiled values of every entry that has no plan text, first from <paramref name="cache"/> (#11245, keyed by
+    /// <paramref name="serverKey"/>, database and plan_id), then from one live fetch of the rest inside <paramref name="budget"/>, the plan
+    /// passed through the statement filter as every plan read is. A plan the fetch returns is cached, any other is not. An entry the
+    /// fetch does not return keeps null text. Returns the note that says why
     /// some rows have no values (null when every plan was fetched or none needed it). A failed or late fetch never throws.
     /// </summary>
     internal static async Task<string?> FillMissingAsync(
         Dictionary<(string DatabaseName, long QueryId), LocalDataService.RecentQueryStorePlan> recentPlans,
-        LiveQueryStorePlanFetch fetch, TimeSpan budget)
+        LiveQueryStorePlanFetch fetch, TimeSpan budget, LivePlanValueCache cache, string serverKey)
     {
         var missing = recentPlans.Where(kv => string.IsNullOrEmpty(kv.Value.PlanXml)).ToList();
+
+        /* #11245: a plan_id's plan never changes, so a plan this process fetched before is filled from memory and only the ids it has
+           not seen go to the monitored instance. */
+        for (var i = missing.Count - 1; i >= 0; i--)
+        {
+            var (key, plan) = (missing[i].Key, missing[i].Value);
+            if (!cache.TryGet(serverKey, key.DatabaseName, plan.PlanId, out var cached))
+                continue;
+            recentPlans[key] = plan with { CompiledValues = cached };
+            missing.RemoveAt(i);
+        }
+
         if (missing.Count == 0)
             return null;
 
@@ -81,11 +96,20 @@ internal static class McpQueryStoreLivePlans
 
         var unfetched = new SortedDictionary<string, string>(StringComparer.Ordinal);
         var rowsWithout = 0;
+        var valuesByPlan = new Dictionary<(string DatabaseName, long PlanId), IReadOnlyList<KeyValuePair<string, string?>>>();
         foreach (var (key, plan) in missing)
         {
             if (fetched is not null && fetched.Plans.TryGetValue((key.DatabaseName, plan.PlanId), out var xml) && !string.IsNullOrEmpty(xml))
             {
-                recentPlans[key] = plan with { PlanXml = McpPlanTools.FilterStoredPlan(xml) };
+                /* The values the response reads, from the statement-filtered plan, as before. Only a plan the fetch returned is kept: a
+                   database it could not read, a purged plan and a failed or late fetch cache nothing, so the next call asks again. */
+                if (!valuesByPlan.TryGetValue((key.DatabaseName, plan.PlanId), out var values))
+                {
+                    values = PlanInputComparison.CompiledValues(McpPlanTools.FilterStoredPlan(xml)) ?? Array.Empty<KeyValuePair<string, string?>>();
+                    valuesByPlan[(key.DatabaseName, plan.PlanId)] = values;
+                    cache.Add(serverKey, key.DatabaseName, plan.PlanId, values);
+                }
+                recentPlans[key] = plan with { CompiledValues = values };
                 continue;
             }
 

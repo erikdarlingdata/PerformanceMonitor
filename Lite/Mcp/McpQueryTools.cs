@@ -777,12 +777,15 @@ public sealed class McpQueryTools
 
     /// <summary>
     /// The body of <c>get_query_store_regressions</c>. <paramref name="fetch"/> is the live Query Store plan fetch (null: the one for the
-    /// resolved server) and <paramref name="liveBudget"/> its one budget for the whole call (#10842).
+    /// resolved server) and <paramref name="liveBudget"/> its one budget for the whole call (#10842). <paramref name="livePlanCache"/> is
+    /// the cache of fetched plans' values (#11245): null means the process-wide one when the call fetches from its own server, and a
+    /// private empty one when a caller passes its own <paramref name="fetch"/>, so a test's fetch never reads another test's values.
     /// </summary>
     internal static async Task<string> GetQueryStoreRegressionsAsync(
         LocalDataService dataService, ServerManager serverManager, string? server_name, int hours_back, string? database_name, int limit,
         bool full_text, string? as_of, McpDataDetail dataDetail, LiveQueryStorePlanFetch? fetch, TimeSpan liveBudget,
-        Func<Task<Dictionary<(string DatabaseName, long QueryId), LocalDataService.RecentQueryStorePlan>>>? readRecentPlans = null)
+        Func<Task<Dictionary<(string DatabaseName, long QueryId), LocalDataService.RecentQueryStorePlan>>>? readRecentPlans = null,
+        LivePlanValueCache? livePlanCache = null)
     {
         var (resolved, error) = ServerResolver.ResolveOrError(serverManager, server_name);
         if (error != null) return error;
@@ -866,7 +869,8 @@ public sealed class McpQueryTools
                 else
                 {
                     compiledParametersNote = await phases.TimeAsync("live plan fetch", () => McpQueryStoreLivePlans.FillMissingAsync(
-                        recentPlans, fetch ?? McpQueryStoreLivePlans.ForServer(serverManager, resolved.ServerName), liveBudget));
+                        recentPlans, fetch ?? McpQueryStoreLivePlans.ForServer(serverManager, resolved.ServerName), liveBudget,
+                        livePlanCache ?? (fetch is null ? LivePlanValueCache.Shared : new LivePlanValueCache(LivePlanValueCache.MaxBytes)), resolved.ServerName));
                 }
             }
 
@@ -1000,7 +1004,7 @@ public sealed class McpQueryTools
     /// </summary>
     internal static (Dictionary<string, string?> Values, long PlanId)? CompiledParameters(LocalDataService.RecentQueryStorePlan plan)
     {
-        var values = PerformanceMonitor.Analysis.PlanInputComparison.CompiledValues(plan.PlanXml);
+        var values = plan.CompiledValues ?? PerformanceMonitor.Analysis.PlanInputComparison.CompiledValues(plan.PlanXml);
         if (values is not { Count: > 0 })
             return null;
         return (values.ToDictionary(kv => kv.Key, kv => kv.Value, StringComparer.Ordinal), plan.PlanId);
