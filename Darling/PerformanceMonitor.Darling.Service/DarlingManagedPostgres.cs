@@ -5483,6 +5483,7 @@ FROM (
     /// new postmaster validates and replaces it); when start still fails, the server log tail is surfaced
     /// in the error because that is where Postgres explains itself.
     /// </summary>
+    [SupportedOSPlatform("windows")]
     internal async Task StartServerAsync(string binDirectory, NetworkPlan networkPlan, CancellationToken cancellationToken)
     {
         var exposed = networkPlan.Mode == NetworkMode.Exposed;
@@ -5558,6 +5559,7 @@ FROM (
     /// file's eighth line, which PostgreSQL writes as <c>starting</c>, then <c>ready</c> once it accepts connections
     /// (<c>stopping</c> on the way down). A pid file with no status line yet is a postmaster that has only just begun.
     /// </summary>
+    [SupportedOSPlatform("windows")]
     internal static PostmasterState ReadPostmasterState(string dataDirectory)
     {
         if (DarlingStoreUpgrade.FindLivePostmaster(dataDirectory) is null)
@@ -5597,6 +5599,7 @@ FROM (
     /// the start failure as it always has. A cancelled wait (the service stopping) throws, ownership kept, and the
     /// worker's final <see cref="StopIfStartedByThisProcessAsync"/> stops the postmaster.
     /// </summary>
+    [SupportedOSPlatform("windows")]
     private async Task<bool> WaitForRecoveringPostmasterAsync(CancellationToken cancellationToken)
     {
         if (ReadPostmasterState(_dataDirectory) != PostmasterState.Starting)
