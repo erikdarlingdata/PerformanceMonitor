@@ -58,9 +58,10 @@ public partial class DrillDownCollector
         var lookedUp = started;
         var fetched = started;
         var planBytes = 0;
+        var lookup = "no lookup";
         try
         {
-            return await ReadPlanAnalysisCoreAsync(finding, context, queryHash, t => lookedUp = t, t => fetched = t, bytes => planBytes = bytes);
+            return await ReadPlanAnalysisCoreAsync(finding, context, queryHash, t => lookedUp = t, t => fetched = t, bytes => planBytes = bytes, tiers => lookup = tiers);
         }
         finally
         {
@@ -72,7 +73,7 @@ public partial class DrillDownCollector
                 static long Ms(long from, long to) => (long)System.Diagnostics.Stopwatch.GetElapsedTime(from, to).TotalMilliseconds;
                 AppLogger.Info("DrillDownCollector",
                     $"Plan analysis for {queryHash} on {context.ServerName} (server {context.ServerId}) took {Ms(started, ended)} ms: " +
-                    $"handle lookup {Ms(started, lookedUp)} ms, live fetch {Ms(lookedUp, fetched)} ms ({planBytes / 1024} KB), filter, parse and analysis {Ms(fetched, ended)} ms");
+                    $"handle lookup {Ms(started, lookedUp)} ms ({lookup}), live fetch {Ms(lookedUp, fetched)} ms ({planBytes / 1024} KB), filter, parse and analysis {Ms(fetched, ended)} ms");
             }
         }
     }
@@ -81,7 +82,7 @@ public partial class DrillDownCollector
     internal TimeSpan SlowPlanReadThreshold { get; init; } = TimeSpan.FromSeconds(1);
 
     private async Task<object?> ReadPlanAnalysisCoreAsync(
-        AnalysisFinding finding, AnalysisContext context, string queryHash, Action<long> lookedUp, Action<long> fetched, Action<int> planBytes)
+        AnalysisFinding finding, AnalysisContext context, string queryHash, Action<long> lookedUp, Action<long> fetched, Action<int> planBytes, Action<string> lookupTiers)
     {
         if (_planFetcher is not { } planFetcher) return null;
 
@@ -105,12 +106,13 @@ public partial class DrillDownCollector
             {
                 var handle = batch.HandleFor(queryHash, finding.DatabaseName ?? "");
                 planHandle = handle?.PlanHandle;
+                lookupTiers("answered by the pass's one bad actor read");
                 statementStartOffset = handle?.StartOffset;
                 statementEndOffset = handle?.EndOffset;
             }
             else
             {
-                var found = await LookUpPlanHandleAsync(context, queryHash, finding.DatabaseName ?? "");
+                var found = await LookUpPlanHandleAsync(context, queryHash, finding.DatabaseName ?? "", lookupTiers);
 
                 planHandle = found.PlanHandle;
                 statementStartOffset = found.StartOffset;
@@ -208,33 +210,49 @@ public partial class DrillDownCollector
 
     /// <summary>
     /// The newest row with a plan handle of a hash, in three reads that each run only when the one before found nothing (#11246). For any lower
-    /// bound, a hash that has a row with a handle at or after it has its newest such row there, so the first read starts at the newest hour of
-    /// what the store collected and opens the hot table and the archive files of that hour alone. The second starts at the window start, the third
-    /// has no bound. The bound is read from the stored times, so it is on the same clock as the window and a window anchored in the past
-    /// (as_of) still finds the newest row overall, which the plan fetch wants.
+    /// bound, a hash that has a row with a handle at or after it has its newest such row there, so the first read starts one hour before the
+    /// earlier of the window end and the newest time the store collected, and opens only the hot table and the archive files from there on. The
+    /// second starts at the window start, the third has no bound. None has an upper bound, so a window anchored in the past (as_of) still finds
+    /// the newest row overall, which the plan fetch wants. The first read starts at the window end for such a window because a query that ran
+    /// in the window and not since has no row in the newest hour, and the second read would then scan the whole window of archive. The bound is
+    /// read from the stored times, and the window end is compared with the same stored collection_time everywhere else in the analysis, so both
+    /// are on one clock. <paramref name="tiers"/> receives which read answered and what each took in milliseconds.
     /// </summary>
-    internal async Task<PlanHandleRow> LookUpPlanHandleAsync(AnalysisContext context, string queryHash, string databaseName)
+    internal async Task<PlanHandleRow> LookUpPlanHandleAsync(AnalysisContext context, string queryHash, string databaseName, Action<string>? tiers = null)
     {
         var token = context.CancellationToken;
+        var started = System.Diagnostics.Stopwatch.GetTimestamp();
         var span = await _duckDb.GetArchiveSpanAsync("query_stats", "collection_time", token);
         var recent = await ReadNewestCollectionTimeAsync(context, span?.Newest);
+        var timings = new List<string> { $"newest time {System.Diagnostics.Stopwatch.GetElapsedTime(started).TotalMilliseconds:F0} ms" };
+
+        async Task<PlanHandleRow> Tier(int number, DateTime? from)
+        {
+            var at = System.Diagnostics.Stopwatch.GetTimestamp();
+            var row = await ReadPlanHandleTierAsync(context, queryHash, databaseName, from);
+            timings.Add($"tier {number} {System.Diagnostics.Stopwatch.GetElapsedTime(at).TotalMilliseconds:F0} ms");
+            if (row.PlanHandle is not null) tiers?.Invoke($"answered by tier {number} ({string.Join(", ", timings)})");
+            return row;
+        }
 
         /* A tier that starts at or after the one before it reads only rows that one already read, so it is skipped. */
         var floor = DateTime.MaxValue;
         if (recent is { } newest)
         {
-            floor = newest - RecentHandleTier;
-            var first = await ReadPlanHandleTierAsync(context, queryHash, databaseName, floor);
+            floor = (context.TimeRangeEnd < newest ? context.TimeRangeEnd : newest) - RecentHandleTier;
+            var first = await Tier(1, floor);
             if (first.PlanHandle is not null) return first;
         }
 
         if (context.TimeRangeStart < floor)
         {
-            var windowed = await ReadPlanHandleTierAsync(context, queryHash, databaseName, context.TimeRangeStart);
+            var windowed = await Tier(2, context.TimeRangeStart);
             if (windowed.PlanHandle is not null) return windowed;
         }
 
-        return await ReadPlanHandleTierAsync(context, queryHash, databaseName, null);
+        var all = await Tier(3, null);
+        if (all.PlanHandle is null) tiers?.Invoke($"answered by none ({string.Join(", ", timings)})");
+        return all;
     }
 
     /// <summary>

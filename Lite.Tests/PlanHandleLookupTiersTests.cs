@@ -79,6 +79,9 @@ VALUES ($1, $2, $3, $4, 'Db', $5, $6, $7, $8, $9, $10, 4, 10, 500000, 1000000, 1
         await RowAsync("0xB", null, null, null, Newest.AddMinutes(-10));
         await RowAsync("0xC", null, null, null, Newest.AddMinutes(-5));
 
+        /* D: a handle only 2 h 30 min before the newest row, which is in the last hour of a window that ends 2 h before it (#11246). */
+        await RowAsync("0xD", "D_WIN", 7, 8, Newest.AddHours(-2).AddMinutes(-30));
+
         /* Each of the three days before the newest row becomes a day file, then leaves the hot table. */
         using (var readLock = _duckDb.AcquireReadLock())
         using (var connection = _duckDb.CreateConnection())
@@ -193,5 +196,34 @@ VALUES ($1, $2, $3, $4, 'Db', $5, $6, $7, $8, $9, $10, 4, 10, 500000, 1000000, 1
         var a = await LookUpAsync("0xA", Newest.AddDays(-4), Newest.AddDays(-3).AddHours(1));
         Assert.Equal("statement A_NEW 9 10", a.Fetch);
         Assert.Single(a.FilesPerRead);
+    }
+
+    /// <summary>
+    /// #11246: a window that ends 2 h before the store's newest row, and a hash with a handle only in the window's last hour. The first read starts an
+    /// hour before the window end, so it answers. Starting an hour before the store's newest time, it found nothing and the window read ran next.
+    /// </summary>
+    [Fact]
+    public async Task AWindowEndingBeforeTheNewestData_IsAnsweredByTheFirstRead()
+    {
+        await SeedAsync();
+
+        var d = await LookUpAsync("0xD", Newest.AddHours(-60), Newest.AddHours(-2));
+        Assert.Equal("statement D_WIN 7 8", d.Fetch);
+        Assert.Single(d.FilesPerRead);
+    }
+
+    /// <summary>#11246: a window that ends at the newest data, or after it, reads as before: the first read misses the older handle and the window read finds it.</summary>
+    [Fact]
+    public async Task AWindowEndingAtTheNewestData_ReadsTheNewestHourFirst_ThenTheWindow()
+    {
+        await SeedAsync();
+
+        var atNewest = await LookUpAsync("0xD", Newest.AddHours(-60), Newest);
+        Assert.Equal("statement D_WIN 7 8", atNewest.Fetch);
+        Assert.Equal(2, atNewest.FilesPerRead.Count);
+
+        var afterNewest = await LookUpAsync("0xD", Newest.AddHours(-60), Newest.AddHours(1));
+        Assert.Equal("statement D_WIN 7 8", afterNewest.Fetch);
+        Assert.Equal(2, afterNewest.FilesPerRead.Count);
     }
 }
