@@ -1819,7 +1819,8 @@
                                        Background="#22FFAA00"/>
                             <DataGrid Grid.Row="4" x:Name="QueryStoreRegressionsGrid" Style="{StaticResource DarkGrid}"
                                       RowStyle="{StaticResource QueryStorePlanGridRowStyle}"
-                                      HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Auto">
+                                      HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Auto"
+                                      EnableColumnVirtualization="True"><!-- #11683: 35 fixed-width columns, so a row builds the cells in view and not all of them. -->
                                 <DataGrid.Columns>
                                     <DataGridTextColumn Binding="{Binding LastExecutionTimeLocal}" Width="150" MinWidth="150" SortMemberPath="LastExecutionTime">
                                         <DataGridTextColumn.Header><DockPanel><Button Style="{DynamicResource ColumnFilterButtonStyle}" Tag="LastExecutionTimeLocal" Click="FilterButton_Click" Margin="0,0,4,0"/><TextBlock Text="Last Execution" FontWeight="Bold" VerticalAlignment="Center" TextWrapping="Wrap"/></DockPanel></DataGridTextColumn.Header>
