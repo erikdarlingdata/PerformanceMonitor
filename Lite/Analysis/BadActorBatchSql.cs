@@ -146,8 +146,8 @@ AND   collection_time IN ({string.Join(", ", distinct.Select(Literal))})";
         var byHandle = string.CompareOrdinal(handleA, handleB);
         if (byHandle != 0) return byHandle;
         if (startA == startB) return 0;
-        if (startA is null) return 1;
-        if (startB is null) return -1;
+        if (startA is null) return -1;
+        if (startB is null) return 1;
         return startA.Value.CompareTo(startB.Value);
     }
 
