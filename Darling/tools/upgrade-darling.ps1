@@ -3129,6 +3129,17 @@ function Get-DarlingOrdinaryPath([string]$path) {
     return Convert-ExtendedLengthPath ($path -replace '^\\\\\.\\(?=[A-Za-z]:)', '')
 }
 
+# A path the operator typed on the command line (-Source, -InstallRoot), as a full path (#11690). A relative one is
+# resolved against PowerShell's current location, which is what 'cd <folder>' then '-Source .' means. [IO.Path]::GetFullPath
+# alone resolves against the PROCESS working folder instead, and that does not follow Set-Location: an elevated PowerShell
+# starts in C:\Windows\system32, so '-Source .' from the extracted folder became system32. The provider call also takes
+# '~', a PSDrive path and a path that does not exist yet. The extended-length and device spellings are put in their
+# ordinary form first, as before.
+function Resolve-DarlingUserPath([string]$path) {
+    if ([string]::IsNullOrEmpty($path)) { return $path }
+    return $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath((Get-DarlingOrdinaryPath $path))
+}
+
 # True when two existing folders are the same folder on disk, however each is spelled: a junction or link in the path, a
 # subst or mapped drive letter and a short name all lead to the same volume serial number and file index (#5673). False
 # when either folder cannot be opened, so the caller keeps the answer of the text comparison.
@@ -4370,7 +4381,7 @@ if ([string]::IsNullOrWhiteSpace($InstallRoot)) {
     }
 }
 
-try { $InstallRoot = [IO.Path]::GetFullPath((Get-DarlingOrdinaryPath $InstallRoot)).TrimEnd('\') }
+try { $InstallRoot = [IO.Path]::GetFullPath((Resolve-DarlingUserPath $InstallRoot)).TrimEnd('\') }
 catch { Fail "'$InstallRoot' is not a path this script can resolve." }
 
 if (-not (Test-Path -LiteralPath $InstallRoot -PathType Container)) {
@@ -4541,7 +4552,7 @@ if ([string]::IsNullOrWhiteSpace($Source)) {
     Fail "No -Source given and this script is not running from a file, so there is nothing to install from."
 }
 
-try { $Source = [IO.Path]::GetFullPath((Get-DarlingOrdinaryPath $Source)).TrimEnd('\') }
+try { $Source = [IO.Path]::GetFullPath((Resolve-DarlingUserPath $Source)).TrimEnd('\') }
 catch { Fail "'$Source' is not a path this script can resolve." }
 
 if (-not (Test-Path -LiteralPath $Source)) {
