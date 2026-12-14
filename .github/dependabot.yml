@@ -92,6 +92,10 @@ updates:
     ignore:
       - dependency-name: "WixToolset.*"
         update-types: ["version-update:semver-major"]
+      # Lite and the Exporter stay on the DuckDB 1.5 line (decided 2026-12-14, #11709): on 2.0.1 Lite's compare cost
+      # statement ran 1.21 to 1.24 times slower, and 2.0 brings nothing the products need. Patch bumps inside 1.5 still come.
+      - dependency-name: "DuckDB.NET.*"
+        update-types: ["version-update:semver-major"]
       # The projects target net10.0, whose shared framework carries the 10.x set, and #9871 showed an 11.0 bump
       # changing the service's exit code on a hosted-service failure and failing ViewerSettingsMemberRecoveryTests.
       # Lift both entries when the projects move target framework. Microsoft.Extensions.Logging.Abstractions is
