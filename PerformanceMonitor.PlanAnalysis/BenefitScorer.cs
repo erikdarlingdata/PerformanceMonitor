@@ -148,10 +148,13 @@ public static class BenefitScorer
                 // #7899: keyed on the analyzer's wait warning. The parser's separate "Memory Grant" warning
                 // (the engine's own grant note) says nothing about time waited, so it gets no benefit.
                 case "Memory Grant Wait": // Rule 9
-                    // Grant wait is the only part that affects this query's elapsed time
-                    if (elapsedMs > 0 && stmt.MemoryGrant?.GrantWaitTimeMs > 0)
+                    // The grant wait happens before the time QueryTimeStats/@ElapsedTime counts, so it is
+                    // not part of elapsedMs. Score it against the statement's whole duration, wait plus
+                    // elapsed. Wait over elapsed alone overstated it and clamped to 100 (#11673).
+                    if (stmt.MemoryGrant?.GrantWaitTimeMs > 0 && elapsedMs + stmt.MemoryGrant.GrantWaitTimeMs > 0)
                     {
-                        var benefit = (double)stmt.MemoryGrant.GrantWaitTimeMs / elapsedMs * 100;
+                        var waitMs = (double)stmt.MemoryGrant.GrantWaitTimeMs;
+                        var benefit = waitMs / (elapsedMs + waitMs) * 100;
                         warning.MaxBenefitPercent = Math.Round(Math.Min(100, benefit), 1);
                     }
                     break;
