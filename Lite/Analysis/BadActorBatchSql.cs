@@ -122,12 +122,20 @@ LEFT JOIN detail AS d
     /// the newest rows alone. Parameter <c>$1</c> is the server. Columns: 0 database_name, 1 query_hash, 2 collection_time, 3 plan_handle,
     /// 4 statement_start_offset, 5 statement_end_offset, 6 query_text.
     /// </summary>
-    internal static string TextAndHandlesAt(string hashList, IEnumerable<DateTime> times) => $@"
+    internal static string TextAndHandlesAt(string hashList, IEnumerable<DateTime> times)
+    {
+        var distinct = times.Distinct().OrderBy(t => t).ToList();
+        string Literal(DateTime t) => "TIMESTAMP '" + t.ToString("yyyy-MM-dd HH:mm:ss.ffffff", System.Globalization.CultureInfo.InvariantCulture) + "'";
+        /* The range is what the scan prunes row groups on by their statistics, the list is what keeps the rows between the times out. */
+        return $@"
 SELECT database_name, query_hash, collection_time, plan_handle, statement_start_offset, statement_end_offset, query_text
 FROM {TableView}
 WHERE server_id = $1
 AND   query_hash IN ({hashList})
-AND   collection_time IN ({string.Join(", ", times.Distinct().Select(t => "TIMESTAMP '" + t.ToString("yyyy-MM-dd HH:mm:ss.ffffff", System.Globalization.CultureInfo.InvariantCulture) + "'"))})";
+AND   collection_time >= {Literal(distinct[0])}
+AND   collection_time <= {Literal(distinct[^1])}
+AND   collection_time IN ({string.Join(", ", distinct.Select(Literal))})";
+    }
 
     /// <summary>Whether a row has a usable plan handle, the test of <c>HandleOk</c>.</summary>
     internal static bool HasHandle(string? planHandle) => !string.IsNullOrEmpty(planHandle);

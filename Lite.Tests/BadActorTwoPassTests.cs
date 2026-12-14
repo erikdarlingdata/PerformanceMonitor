@@ -297,7 +297,7 @@ FULL OUTER JOIN handles AS h
         Assert.Contains("BBB newest variant", batch, StringComparison.Ordinal);
     }
 
-    /* ---- Timing: PM_TIMING_HARNESS=1, a seeded week with daily archive files, the old statement against the two passes. ---- */
+    /* ---- Timing: PM_TIMING_HARNESS=1, a seeded week with daily archive files, the old statement against the two passes. A collection's hashes are in a scrambled order, as a plan cache lists them, so every row group holds a spread of hashes. ---- */
 
     private static int Env(string name, int fallback) => int.TryParse(Environment.GetEnvironmentVariable(name), out var v) ? v : fallback;
 
@@ -317,7 +317,7 @@ FULL OUTER JOIN handles AS h
         await ExecAsync($@"INSERT INTO query_stats (collection_id, collection_time, server_id, server_name, database_name, query_hash, query_plan_hash, plan_handle,
     statement_start_offset, statement_end_offset, creation_time, max_dop, delta_execution_count, delta_worker_time, delta_elapsed_time, delta_logical_reads,
     delta_spills, query_text)
-SELECT -2000000000 - (c * 100000 + q * 2 + k), t + to_seconds(k), {ServerId}, '{ServerName}', 'Db' || ((q + k) % 5), 'h' || q, 'p' || q || '_' || (c / 40),
+SELECT -2000000000 - (c * 100000 + q * 2 + k), t + to_seconds(k), {ServerId}, '{ServerName}', 'Db' || ((q + k) % 5), 'h' || ((q * 7919) % {perCollection}), 'p' || q || '_' || (c / 40),
        CASE WHEN q % 101 = 5 AND t >= TIMESTAMP '{At(start)}' THEN NULL ELSE '0xH' || q || '_' || (c / 7) END, 10 + q % 7, 200 + q % 9, t - to_days(30), 1 + (c % 3),
        10 + (q % 5), (1000 + ((c * 31 + q * 17) % 90000)) * (1 + k), 2000 + ((c * 7 + q) % 5000), 100 + ((c + q) % 10000), 0,
        'SELECT * FROM dbo.Table' || q || ' WHERE Id = @p AND Name LIKE ''%x%'' /* ' || repeat('padding text ', 12) || ' */'
