@@ -859,6 +859,19 @@ jobs:
           retention-days: 7
           if-no-files-found: ignore
 
+      # #11647: the per-test timings the shard script writes, so `darling-shard-pack.py refresh` can rebuild the weights from
+      # the nightly's own shard runs. Without them a refresh has only full dev push runs to read.
+      - name: Upload Darling timing
+        if: always()
+        continue-on-error: true
+        timeout-minutes: 5
+        uses: actions/upload-artifact@v6
+        with:
+          name: darling-timing-nightly-${{ matrix.shard }}
+          path: TestResults/darling-timing-*.xml
+          retention-days: 7
+          if-no-files-found: ignore
+
       - name: Upload PG log and test results on failure
         if: failure() || cancelled() || steps.stop_pg.outcome == 'failure'
         continue-on-error: true
