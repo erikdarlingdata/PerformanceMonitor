@@ -164,7 +164,7 @@ public static class DarlingSecrets
         /* #11725: a reference only the store holds is resolved only when the host approved it (the list kept beside the service's keys),
            so whoever can write a row cannot make the service read a variable or a file it never named. The sentence names the command
            that approves it, and no path, variable or value. */
-        if (false && requireApproval && !declaredByFile && !declaredForOtherSettings
+        if (requireApproval && !declaredByFile && !declaredForOtherSettings
             && DarlingSecretReferenceAllowList.Current is { } approved && !approved.IsAllowed(reference))
         {
             throw new InvalidOperationException($"{settingName}: {approved.RefusalText()}");
