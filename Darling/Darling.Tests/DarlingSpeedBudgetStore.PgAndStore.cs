@@ -11,9 +11,12 @@ using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
+using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 using Npgsql;
+using PerformanceMonitor.Collectors;
+using PerformanceMonitor.Darling.Service;
 using PerformanceMonitor.Darling.Storage;
 
 namespace Darling.Tests;
@@ -28,6 +31,10 @@ internal static partial class DarlingSpeedBudgetStore
 {
     /// <summary>The hours the hourly tick writes for: the whole 7-day window.</summary>
     private const int TickHours = Days * 24;
+
+    /* A plain string, not inside the interpolated SQL: the build without the Viewer (-p:DarlingTestsWithoutViewer=true, the Linux build) leaves out any file
+       whose code, an interpolated string included, holds this name, and with it every file that uses the partial type. */
+    private const string ViewerApplicationName = "PerformanceMonitor.Darling.Viewer";
 
     private static async Task WriteStoreAndServiceFamiliesAsync(
         NpgsqlDataSource dataSource, IReadOnlyList<DarlingSeededServer> servers, DateTime start, DateTime end, ConcurrentDictionary<string, long> rows, CancellationToken ct)
@@ -94,24 +101,111 @@ FROM {hours} AS t CROSS JOIN generate_series(0, 19) AS q(n)", "store_statement_h
     }
 
     /// <summary>
-    /// Fleet sweeps (<see cref="FleetSweepStore.RecordSweepAsync"/>, the engine's own writer): one a day for the week, each with a verdict per server and
-    /// the would-have-paged ledger entry the muted sweeps keep. The blocking server is the one that bands Critical.
+    /// Fleet sweeps (<see cref="FleetSweepStore.RecordSweepAsync"/>, the engine's own writer): one a day for the week, each with a verdict per server, the
+    /// report document and liveness block in the shape <see cref="FleetSweepEngine"/> composes, and the would-have-paged ledger entry the muted sweeps keep.
+    /// The blocking server bands Warning on the first sweep and Critical after it, so the second sweep carries a band transition. The band words are the
+    /// ones <c>DailyHealthBandCalculator.Label</c> gives.
     /// </summary>
     private static async Task WriteFleetSweepsAsync(NpgsqlDataSource dataSource, IReadOnlyList<DarlingSeededServer> servers, DateTime end, ConcurrentDictionary<string, long> rows, CancellationToken ct)
     {
-        long previous = 0;
+        var blocking = servers.First(s => s.Kind == DarlingSeededServerKind.Blocking);
+        long? previous = null;
+        var previousBlockingBand = (string?)null;
         for (var day = Days - 1; day >= 0; day--)
         {
             var sweptAt = end.AddDays(-day);
-            var sweepId = 1000 + (Days - day);
-            var run = new FleetSweepRun(sweepId, sweptAt, sweptAt.AddDays(-1), sweptAt, previous == 0 ? null : previous, AlertsEnabled: false, servers.Count, servers.Count,
-                InstrumentsAlive: true, "[]", "{}");
-            var verdicts = servers.Select(s => new FleetSweepServerVerdict(s.ServerId, s.ServerName,
-                s.Kind == DarlingSeededServerKind.Blocking ? "Critical" : "Healthy", previous == 0 ? null : (s.Kind == DarlingSeededServerKind.Blocking ? "Critical" : "Healthy"),
-                s.Kind == DarlingSeededServerKind.Blocking ? "blocked process reports above the band" : null, "{}")).ToList();
-            var blocking = servers.First(s => s.Kind == DarlingSeededServerKind.Blocking);
-            await FleetSweepStore.RecordSweepAsync(dataSource, run, verdicts, [new FleetSweepWouldHavePagedEntry(blocking.ServerId, "blocking", "{}")], [], ct);
+            var spanStart = sweptAt.AddDays(-1);
+            var sweepId = 1000L + (Days - day);
+            var first = previous is null;
+            var blockingBand = first ? "Warning" : "Critical";
+            var blockingReason = first ? "3 blocking events (0.1 waits/hr, peak block 8.2 s)" : "36 blocking events (1.5 waits/hr, peak block 45 s)";
+
+            var verdicts = servers.Select(s =>
+            {
+                var isBlocking = s.ServerId == blocking.ServerId;
+                var signals = JsonSerializer.Serialize(new
+                {
+                    deadlocks = 0,
+                    deadlock_rate_per_hour = 0.0,
+                    window_minutes = 1440.0,
+                    collection_errors = 1,
+                    collection_runs = 400,
+                    high_cpu_events = 0,
+                    blocking_events = isBlocking ? (first ? 3 : 36) : 0,
+                    blocking_rate_per_hour = isBlocking ? (first ? 0.13 : 1.5) : 0.0,
+                    memory_pressure_events = 0,
+                    memory_critical_events = 0,
+                    alert_count = 0,
+                    peak_block_wait_ms = isBlocking ? (first ? 8200 : 45000) : 0,
+                    has_data = true,
+                });
+                return new FleetSweepServerVerdict(s.ServerId, s.ServerName, isBlocking ? blockingBand : "Healthy", first ? null : (isBlocking ? previousBlockingBand : "Healthy"),
+                    isBlocking ? blockingReason : null, signals);
+            }).ToList();
+
+            var critical = blockingBand == "Critical";
+            var ledger = new List<FleetSweepWouldHavePagedEntry>();
+            if (critical)
+            {
+                var evidence = JsonSerializer.Serialize(new
+                {
+                    derivation = "summary-scoring critical trigger under alerts_enabled: false. Not an alert-engine replay",
+                    trigger = "longest single block in the sweep span, seconds",
+                    value = 45.0,
+                    threshold = 30.0,
+                    blocking_count = 36,
+                });
+                ledger.Add(new FleetSweepWouldHavePagedEntry(blocking.ServerId, FleetSweepEngine.FamilyBlocking, evidence));
+            }
+
+            var liveness = JsonSerializer.Serialize(new
+            {
+                alive = true,
+                service_started_at = end.AddDays(-2).AddHours(-2).ToString("o", CultureInfo.InvariantCulture),
+                post_restart_window = false,
+                baseline_reset = false,
+                alert_passes_total = 300 + (Days - day) * 288,
+                alert_passes_previous = first ? (long?)null : 300 + (Days - day - 1) * 288,
+                alert_passes_advancing = !first,
+                alert_read_failures_total = 0,
+                servers_expected = servers.Count,
+                servers_reported = servers.Count,
+                server_read_faults = Array.Empty<object>(),
+                notes = Array.Empty<string>(),
+            });
+
+            var report = new Dictionary<string, object?>
+            {
+                ["sweep_id"] = sweepId,
+                ["swept_at"] = sweptAt.ToString("o", CultureInfo.InvariantCulture),
+                ["span_start"] = spanStart.ToString("o", CultureInfo.InvariantCulture),
+                ["span_end"] = sweptAt.ToString("o", CultureInfo.InvariantCulture),
+                ["alerts_enabled"] = false,
+                ["previous_sweep_id"] = previous,
+                ["no_previous_sweep"] = first,
+                ["post_restart_window"] = false,
+                ["instruments_alive"] = true,
+                ["fleet"] = new
+                {
+                    servers_expected = servers.Count,
+                    servers_reported = servers.Count,
+                    bands = verdicts.GroupBy(v => v.Band, StringComparer.Ordinal).OrderBy(g => g.Key, StringComparer.Ordinal).ToDictionary(g => g.Key, g => g.Count(), StringComparer.Ordinal),
+                },
+                ["changes"] = new
+                {
+                    band_transitions = verdicts.Where(v => v.PreviousBand is not null && v.PreviousBand != v.Band).Select(v => new { server = v.ServerName, from = v.PreviousBand, to = v.Band, reason = v.BandReason }),
+                    new_servers = Array.Empty<string>(),
+                    departed_servers = Array.Empty<string>(),
+                },
+                ["watch"] = new { opened = Array.Empty<object>(), closed = Array.Empty<object>(), carried = Array.Empty<object>() },
+                ["would_have_paged"] = ledger.Select(w => new { server_id = w.ServerId, family = w.AlertFamily, evidence = w.EvidenceJson }),
+                ["critical_servers"] = verdicts.Where(v => v.Band == "Critical").Select(v => new { server = v.ServerName, reason = v.BandReason }),
+            };
+
+            var run = new FleetSweepRun(sweepId, sweptAt, spanStart, sweptAt, previous, AlertsEnabled: false, servers.Count, servers.Count, InstrumentsAlive: true, liveness, JsonSerializer.Serialize(report));
+            await FleetSweepStore.RecordSweepAsync(dataSource, run, verdicts, ledger, [], ct);
             previous = sweepId;
+            previousBlockingBand = blockingBand;
         }
 
         rows.AddOrUpdate("fleet_sweep_runs", Days, (_, before) => before + Days);
@@ -286,7 +380,7 @@ FROM {minutes} AS t
 CROSS JOIN (VALUES
     ('darling_owner', 'PerformanceMonitor.Darling.Service', 'idle', 'Client', 25),
     ('darling_owner', 'PerformanceMonitor.Darling.Service', 'active', NULL, 3),
-    ('darling_reader', 'PerformanceMonitor.Darling.Viewer', 'idle', 'Client', 4)) AS r(role_name, app, state, wait, n)", "store_connection_samples", rows, ct);
+    ('darling_reader', '{ViewerApplicationName}', 'idle', 'Client', 4)) AS r(role_name, app, state, wait, n)", "store_connection_samples", rows, ct);
     }
 
     /// <summary>The collector cost flush (<c>collect.collector_cost</c>): one row an hour per server and collector, six collectors, so the 7-day baseline has its days.</summary>
@@ -323,7 +417,10 @@ SELECT md5('seed-start-' || g)::uuid, 300 + r, 1, 'rung_' || (300 + r), {StampSq
 FROM generate_series(0, 3) AS g CROSS JOIN generate_series(1, 3) AS r", "service_start_rungs", rows, ct);
     }
 
-    /// <summary>The collector stall probes: a few a day per SQL Server, each an outcome the probe records.</summary>
+    /// <summary>
+    /// The collector stall probes (<c>StallWaitProbeRunner</c>'s insert): eight a day per SQL Server, most SAMPLED with the server-wide wait picture and every
+    /// fourth CONNECT_FAILED with no sample columns and the error text, the outcome words <see cref="StallWaitProbePolicy"/> names.
+    /// </summary>
     private static Task WriteStallProbesAsync(NpgsqlDataSource dataSource, IReadOnlyList<DarlingSeededServer> servers, DateTime end, ConcurrentDictionary<string, long> rows, CancellationToken ct)
     {
         var values = string.Join(", ", servers.Where(s => s.Kind != DarlingSeededServerKind.PostgreSql)
@@ -332,8 +429,12 @@ FROM generate_series(0, 3) AS g CROSS JOIN generate_series(1, 3) AS r", "service
 INSERT INTO collect.collector_stall_probes (probe_time, server_id, server_name, collector_name, outcome, budget_ms, trigger_elapsed_ms, trigger_rows_read, trigger_bytes_read,
     trigger_last_read_ms, connect_ms, query_ms, waiting_task_count, distinct_wait_types, top_wait_type, top_wait_total_ms, top_wait_max_ms, wait_summary, scheduler_count,
     runnable_tasks, work_queue_length, pending_disk_io, max_runnable_tasks, error_message)
-SELECT {StampSql(end)} - (t.g * 3 + 1) * INTERVAL '1 hour', s.server_id, s.name, 'wait_stats', CASE WHEN t.g % 4 = 0 THEN 'connect_failed' ELSE 'responsive' END, 30000, 45000 + t.g,
-       0, 0, 40000, 20 + t.g, 15, 12, 4, 'PAGEIOLATCH_SH', 800, 300, 'PAGEIOLATCH_SH 800 ms', 8, 2, 0, 1, 2, CASE WHEN t.g % 4 = 0 THEN 'seeded connect failure' END
+SELECT {StampSql(end)} - (t.g * 3 + 1) * INTERVAL '1 hour', s.server_id, s.name, 'wait_stats', CASE WHEN t.g % 4 = 0 THEN '{StallWaitProbePolicy.OutcomeConnectFailed}' ELSE '{StallWaitProbePolicy.OutcomeSampled}' END,
+       30000, 45000 + t.g, 0, 0, 40000, CASE WHEN t.g % 4 = 0 THEN NULL ELSE 20 + t.g END, CASE WHEN t.g % 4 = 0 THEN NULL ELSE 15 END,
+       CASE WHEN t.g % 4 = 0 THEN NULL ELSE 12 END, CASE WHEN t.g % 4 = 0 THEN NULL ELSE 4 END, CASE WHEN t.g % 4 = 0 THEN NULL ELSE 'PAGEIOLATCH_SH' END,
+       CASE WHEN t.g % 4 = 0 THEN NULL ELSE 800 END, CASE WHEN t.g % 4 = 0 THEN NULL ELSE 300 END, CASE WHEN t.g % 4 = 0 THEN NULL ELSE 'PAGEIOLATCH_SH 800 ms' END,
+       CASE WHEN t.g % 4 = 0 THEN NULL ELSE 8 END, CASE WHEN t.g % 4 = 0 THEN NULL ELSE 2 END, CASE WHEN t.g % 4 = 0 THEN NULL ELSE 0 END,
+       CASE WHEN t.g % 4 = 0 THEN NULL ELSE 1 END, CASE WHEN t.g % 4 = 0 THEN NULL ELSE 2 END, CASE WHEN t.g % 4 = 0 THEN 'seeded connect failure' END
 FROM generate_series(0, {Days * 8 - 1}) AS t(g)
 CROSS JOIN (VALUES {values}) AS s(server_id, name)", "collector_stall_probes", rows, ct);
     }

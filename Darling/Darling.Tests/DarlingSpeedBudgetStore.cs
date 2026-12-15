@@ -175,6 +175,9 @@ internal static partial class DarlingSpeedBudgetStore
 
     private const int FirstServerId = 9001;
 
+    /// <summary>The seeded server's UTC offset in minutes: 0 for every server but the first quiet one, which sits five hours behind UTC.</summary>
+    internal static int UtcOffsetMinutes(DarlingSeededServer server) => server.ServerName == "SeedQuiet01" ? -300 : 0;
+
     /// <summary>
     /// Creates a database on the cluster <paramref name="adminConnectionString"/> names, builds the product's store in it, registers the five
     /// servers and writes the 7 days ending at <paramref name="endUtc"/>, oldest day first. <paramref name="scale"/> multiplies every server's
@@ -560,6 +563,10 @@ internal static partial class DarlingSpeedBudgetStore
         if (name == table.TimeColumn) return "ts";
         if (name == "server_id") return server.ServerId.ToString(CultureInfo.InvariantCulture);
         if (name == "server_name") return "'" + server.ServerName + "'";
+
+        /* The server's clock offset in whole minutes (#11715 phase 2): the reads that turn a server-local event time into UTC subtract it, and a hashed value
+           up to 99999 minutes put every such event outside any window. */
+        if (table.Name == "server_properties" && name == "utc_offset_minutes") return "(" + UtcOffsetMinutes(server).ToString(CultureInfo.InvariantCulture) + ")::" + column.Type;
 
         if (table.Name == "collection_log")
         {

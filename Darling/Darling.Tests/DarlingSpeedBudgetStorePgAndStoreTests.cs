@@ -11,6 +11,7 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Threading.Tasks;
 using Npgsql;
+using PerformanceMonitor.Collectors;
 using Xunit;
 
 namespace Darling.Tests;
@@ -97,7 +98,7 @@ public sealed class DarlingSpeedBudgetStorePgAndStoreTests : IClassFixture<Darli
     {
         Assert.True(await CountAsync("SELECT count(*) FROM collect.service_starts") > 1, "no service start history");
         Assert.True(await CountAsync("SELECT count(*) FROM collect.fleet_sweep_runs") > 0, "no fleet sweep");
-        Assert.True(await CountAsync("SELECT count(*) FROM collect.collector_stall_probes WHERE probe_time > now() AT TIME ZONE 'UTC' - interval '7 days'") > 0, "no stall probe");
+        Assert.True(await CountAsync($"SELECT count(*) FROM collect.collector_stall_probes WHERE probe_time > now() AT TIME ZONE 'UTC' - interval '7 days' AND outcome = '{StallWaitProbePolicy.OutcomeSampled}'") > 0, "no sampled stall probe");
         Assert.True(await CountAsync("SELECT count(*) FROM collect.oversized_plan_backlog WHERE captured_at IS NULL AND expired_at IS NULL") > 0, "no waiting oversized plan");
         Assert.True(await CountAsync("SELECT count(*) FROM config.config_collector_schedules") > 0, "no schedule override");
     }
