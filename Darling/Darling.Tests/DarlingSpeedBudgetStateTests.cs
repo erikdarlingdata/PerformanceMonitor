@@ -64,6 +64,7 @@ public sealed partial class DarlingSpeedBudgetStateTests
             await AssertChunksAreCompressedExactlyByPolicyAsync(connection, fixture, ct);
             await AssertDefaultPartitionsAreEmptyAsync(connection, ct);
             await AssertEveryClosedDayIsBuiltAsync(connection, fixture, ct);
+            await AssertHourlyRollupsCoverEveryClosedHourAsync(connection, fixture, ct);
             await AssertPolicyJobsRanAndNoJobIsDueAsync(connection, fixture, ct);
             await AssertQueryStoreReadIndexesAreValidAsync(fixture, ct);
             await AssertEveryPolicyJobHasASchedulerRunInItsHistoryAsync(connection, ct);
@@ -475,6 +476,83 @@ public sealed partial class DarlingSpeedBudgetStateTests
         }
 
         Assert.True(fixture.State.BuilderTicks.Count >= 10, $"Only {fixture.State.BuilderTicks.Count} builders ran.");
+    }
+
+    /// <summary>
+    /// #11715 (F11): the host hourly rollup and the heatmap table, which the 24 hour top-queries read and the heatmap read take their closed hours from. A
+    /// store that collected for the whole window has a ledger from the window's start, so both builders build every closed hour of it: from the later of the
+    /// window's first whole hour and the first whole hour inside raw's retention, to the last hour the grace has passed. The V164 rung puts the ledger's
+    /// <c>counted_since</c> after the store's creation, so a seed that left it there had both tables empty and every budget call read raw.
+    /// </summary>
+    private static async Task AssertHourlyRollupsCoverEveryClosedHourAsync(NpgsqlConnection connection, Fixture fixture, CancellationToken ct)
+    {
+        var none = Array.Empty<ScheduleOverride>();
+        var statsDays = DarlingRetention.EffectivePurgeRetentionDays("query_stats", StoreConfigProvider.ResolveFleetRetentionDays("query_stats", none));
+        var first = fixture.Start;
+        var insideRetention = new DateTime(fixture.End.Year, fixture.End.Month, fixture.End.Day, fixture.End.Hour, 0, 0).AddDays(-statsDays).AddHours(1);
+        if (insideRetention > first)
+        {
+            first = insideRetention;
+        }
+
+        var expected = new List<DateTime>();
+        for (var hour = first; hour.AddHours(1) + QueryStatsHostHourly.Grace <= fixture.End; hour = hour.AddHours(1))
+        {
+            expected.Add(hour);
+        }
+
+        Assert.True(expected.Count >= 24, $"Only {expected.Count} closed hours expected from {first:yyyy-MM-dd HH:mm} to {fixture.End:yyyy-MM-dd HH:mm}, so the check proves little.");
+
+        await using var ledger = new NpgsqlCommand($"SELECT count(*), coalesce(sum(n), 0) FROM {QueryStatsHourLedger.LedgerTable}", connection);
+        await using (var ledgerReader = await ledger.ExecuteReaderAsync(ct))
+        {
+            await ledgerReader.ReadAsync(ct);
+            Assert.True(ledgerReader.GetInt64(0) >= expected.Count, $"The query_stats hour ledger holds {ledgerReader.GetInt64(0)} rows ({ledgerReader.GetInt64(1)} counted) for {expected.Count} closed hours.");
+        }
+
+        foreach (var (table, built) in new[] { ("query_stats_host_hourly", QueryStatsHostHourly.BuiltTable), ("query_heatmap_hourly", QueryHeatmapHourly.BuiltTable) })
+        {
+            /* Every enabled server has a built row for every closed hour (a server with no raw rows in one gets a row of zero), and each build counted what the ledger holds. */
+            var builtHours = new Dictionary<int, HashSet<DateTime>>();
+            var mismatched = 0L;
+            await using (var read = new NpgsqlCommand($"SELECT server_id, bucket, raw_rows <> ledger_rows FROM {built}", connection))
+            await using (var reader = await read.ExecuteReaderAsync(ct))
+            {
+                while (await reader.ReadAsync(ct))
+                {
+                    if (!builtHours.TryGetValue(reader.GetInt32(0), out var hours))
+                    {
+                        builtHours[reader.GetInt32(0)] = hours = [];
+                    }
+
+                    hours.Add(reader.GetDateTime(1));
+                    mismatched += reader.GetBoolean(2) ? 1 : 0;
+                }
+            }
+
+            await using var servers = new NpgsqlCommand("SELECT server_id FROM collect.servers WHERE is_enabled ORDER BY server_id", connection);
+            var enabled = new List<int>();
+            await using (var serverReader = await servers.ExecuteReaderAsync(ct))
+            {
+                while (await serverReader.ReadAsync(ct))
+                {
+                    enabled.Add(serverReader.GetInt32(0));
+                }
+            }
+
+            Assert.True(enabled.Count > 0, "The fixture has no enabled server.");
+            foreach (var server in enabled)
+            {
+                var have = builtHours.TryGetValue(server, out var hours) ? hours : new HashSet<DateTime>();
+                var missing = expected.Where(h => !have.Contains(h)).ToList();
+                if (missing.Count > 0)
+                {
+                    Assert.Fail($"{table} has no built row for server {server} in {missing.Count} of {expected.Count} closed hours (first {missing[0]:yyyy-MM-dd HH:mm}), {have.Count} hours built: the ledger did not cover the window.");
+                }
+            }
+
+            Assert.True(mismatched == 0, $"{mismatched} built hours of {table} counted a different number of raw rows than the ledger holds.");
+        }
     }
 
     /// <summary>
