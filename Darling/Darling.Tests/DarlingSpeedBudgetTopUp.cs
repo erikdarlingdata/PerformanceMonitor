@@ -91,6 +91,8 @@ internal sealed class DarlingSpeedBudgetTopUp
             RowsWritten[source.Table] = (RowsWritten.TryGetValue(source.Table, out var before) ? before : 0) + written;
         }
 
+        await WriteStoreConnectionSampleAsync(connection, now, ct);
+        await WriteFleetSweepAsync(connectionString, connection, now, ct);
         Runs++;
     }
 
@@ -204,6 +206,19 @@ internal sealed class DarlingSpeedBudgetTopUp
             _ => "s.\"" + c.Name + "\"",
         }));
 
+        /* Two runs a minute apart: the attention read (get_client_timeouts) needs two runs in its window before it answers, and the service logs a run
+           every minute for a collector on that cadence. */
+        var total = 0L;
+        foreach (var at in new[] { now.AddMinutes(-1), now })
+        {
+            total += await CopyCollectionLogAtAsync(connection, source, select, since, at, ct);
+        }
+
+        return total;
+    }
+
+    private static async Task<long> CopyCollectionLogAtAsync(NpgsqlConnection connection, Source source, string select, DateTime since, DateTime now, CancellationToken ct)
+    {
         await using var command = new NpgsqlCommand(
             $@"INSERT INTO collect.collection_log ({ColumnList(source)})
                SELECT {select}
@@ -215,5 +230,55 @@ internal sealed class DarlingSpeedBudgetTopUp
         command.Parameters.AddWithValue(now);
         command.Parameters.AddWithValue(DateTime.SpecifyKind(since, DateTimeKind.Unspecified));
         return await command.ExecuteNonQueryAsync(ct);
+    }
+
+    /// <summary>
+    /// A store connection sample at <paramref name="now"/>, as the service writes one a minute from pg_stat_activity (get_store_connections reads the last hour of
+    /// them, and none of the per-server tables holds them). The numbers are our own round ones.
+    /// </summary>
+    private static async Task WriteStoreConnectionSampleAsync(NpgsqlConnection connection, DateTime now, CancellationToken ct)
+    {
+        await using var slots = new NpgsqlCommand(
+            @"INSERT INTO collect.store_connection_slots
+                  (sample_time, max_connections, superuser_reserved_connections, reserved_connections, backends_total, slots_available)
+              VALUES ($1, 200, 3, 0, 12, 185) ON CONFLICT DO NOTHING",
+            connection);
+        slots.Parameters.AddWithValue(NpgsqlTypes.NpgsqlDbType.Timestamp, now);
+        await slots.ExecuteNonQueryAsync(ct);
+
+        await using var command = new NpgsqlCommand(
+            @"INSERT INTO collect.store_connection_samples (sample_time, role_name, application_name, state, wait_event_type, backends)
+              VALUES ($1, 'darling', 'PerformanceMonitor.Darling', 'idle', NULL, 9), ($1, 'darling', 'PerformanceMonitor.Darling', 'active', NULL, 3) ON CONFLICT DO NOTHING",
+            connection);
+        command.Parameters.AddWithValue(NpgsqlTypes.NpgsqlDbType.Timestamp, now);
+        await command.ExecuteNonQueryAsync(ct);
+    }
+
+    /// <summary>
+    /// A fleet sweep at <paramref name="now"/> with a Healthy verdict for each server the collection log holds (get_sweep_reports reads the sweep runs, which the
+    /// service writes once per cadence tick and the seed does not). The document is written through the store's own <see cref="FleetSweepStore.RecordSweepAsync"/>.
+    /// </summary>
+    private static async Task WriteFleetSweepAsync(string connectionString, NpgsqlConnection connection, DateTime now, CancellationToken ct)
+    {
+        long? previous = null;
+        await using (var last = new NpgsqlCommand("SELECT max(sweep_id) FROM collect.fleet_sweep_runs", connection))
+        {
+            previous = await last.ExecuteScalarAsync(ct) as long?;
+        }
+
+        var servers = new List<FleetSweepServerVerdict>();
+        await using (var read = new NpgsqlCommand("SELECT DISTINCT server_id, server_name FROM collect.collection_log WHERE server_name IS NOT NULL ORDER BY server_id", connection))
+        await using (var reader = await read.ExecuteReaderAsync(ct))
+        {
+            while (await reader.ReadAsync(ct))
+            {
+                servers.Add(new FleetSweepServerVerdict(reader.GetInt32(0), reader.GetString(1), "Healthy", previous is null ? null : "Healthy", null, null));
+            }
+        }
+
+        var at = DateTime.SpecifyKind(now, DateTimeKind.Utc);
+        var run = new FleetSweepRun((previous ?? 0) + 1, at, at.AddHours(-1), at, previous, false, servers.Count, servers.Count, true, "{}", "{}");
+        await using var source = NpgsqlDataSource.Create(connectionString);
+        await FleetSweepStore.RecordSweepAsync(source, run, servers, [], [], ct);
     }
 }
