@@ -56,13 +56,15 @@ public sealed class DarlingMcpWhoDroveItTools
         CancellationToken cancellationToken = default) =>
         GetCpuByDatabaseCore(postgres, server_name, hours_back, top, as_of, cancellationToken);
 
-    /// <summary>#7010: the window-floor notice of the raw query_stats table for get_cpu_by_database; the hourly tier answers <see cref="McpWindowNotice.Unavailable"/> (no raw verdict, see the call).</summary>
+    /// <summary>#7010: the window-floor notice of the raw query_stats table for get_cpu_by_database; the hourly tier answers <see cref="McpWindowNotice.Unavailable"/> (no raw verdict, see the call).
+    /// #11808: <paramref name="midFrom"/> is the first hour the statement read took from the io hourly rollup, which counts hours whose raw rows are gone, so the
+    /// floor is the earlier of the raw floor and that hour and the notice never names a start later than a row the reply counts.</summary>
     private static Task<McpWindowNotice> CpuNoticeAsync(
-        NpgsqlDataSource postgres, string serverName, bool hourly, DateTime start, DateTime end, bool emptyAnswer, CancellationToken cancellationToken) =>
+        NpgsqlDataSource postgres, string serverName, bool hourly, DateTime start, DateTime end, bool emptyAnswer, DateTime? midFrom, CancellationToken cancellationToken) =>
         hourly
             ? Task.FromResult(McpWindowNotice.Unavailable)
             : DarlingMcpWindowNotice.ReadAsync(
-                () => DarlingMcpWindowNotice.Probe(postgres, "query_stats", serverName, start, end, cancellationToken),
+                async () => DarlingMcpWindowNotice.Earlier(await DarlingMcpWindowNotice.Probe(postgres, "query_stats", serverName, start, end, cancellationToken), midFrom),
                 start, end, "query_stats", emptyAnswer: emptyAnswer, cancellationToken: cancellationToken);
 
     internal static async Task<string> GetCpuByDatabaseCore(
@@ -89,7 +91,7 @@ public sealed class DarlingMcpWhoDroveItTools
                 ? null
                 : (await ComposeStoreAvailability.GetRollupsAsync(postgres, cancellationToken)).Coverage;
 
-            var fetched = await DarlingWhoDroveItReader.ReadStatementCpuAsync(
+            var (fetched, statementMid) = await DarlingWhoDroveItReader.ReadStatementCpuAsync(
                 postgres, resolved.ServerId, start, windowEnd, top + 1, planRoute.Hourly, planRoute.Ceiling, midCoverage, cancellationToken);
             var (page, cut) = McpHelpers.BoundPage(fetched, top);
 
@@ -108,7 +110,7 @@ public sealed class DarlingMcpWhoDroveItTools
                     return precondition;
                 }
 
-                var emptyNotice = await CpuNoticeAsync(postgres, resolved.ServerName, planRoute.Hourly, start, windowEnd, emptyAnswer: true, cancellationToken);
+                var emptyNotice = await CpuNoticeAsync(postgres, resolved.ServerName, planRoute.Hourly, start, windowEnd, emptyAnswer: true, midFrom: null, cancellationToken);
                 /* #7167: an offline server's empty window answers unavailable, as the get_pg_* reads do. */
                 /* #10250: a collector with no run ever logged looked at nothing, so the empty answer is unavailable. Lite's twin. */
                 return await DarlingRuntimePrecondition.NeverRanAsync(postgres, resolved.ServerId, resolved.DisplayName, "query_stats",
@@ -129,7 +131,7 @@ public sealed class DarlingMcpWhoDroveItTools
             /* #8570: the window notice, the procedure CPU and the statement texts each need only the page, so they run together, each its own
                command on its own pooled connection, and the call waits on the slowest of the three rather than their sum. All three are
                awaited before any is used, so a failed read never leaves another running past the call. */
-            var noticeRead = CpuNoticeAsync(postgres, resolved.ServerName, planRoute.Hourly, start, windowEnd, emptyAnswer: false, cancellationToken);
+            var noticeRead = CpuNoticeAsync(postgres, resolved.ServerName, planRoute.Hourly, start, windowEnd, emptyAnswer: false, midFrom: statementMid?.From, cancellationToken);
             var proceduresRead = DarlingWhoDroveItReader.ReadProcedureCpuAsync(
                 postgres, resolved.ServerId, start, windowEnd, page.Select(r => r.DatabaseName).ToArray(), procRoute.Hourly, procRoute.Ceiling, midCoverage, cancellationToken);
             var textsRead = DarlingWhoDroveItReader.ReadStatementTextAsync(

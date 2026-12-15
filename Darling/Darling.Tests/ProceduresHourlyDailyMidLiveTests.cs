@@ -220,6 +220,75 @@ public sealed class ProceduresHourlyDailyMidLiveTests
         }
     }
 
+    /// <summary>
+    /// #11808: an io hourly with a floor and no ceiling (its watermark reads as nothing materialized, and the ceiling cached beside its floor is unknown)
+    /// still plans a daily mid, because <see cref="DarlingDataReader.PlanProceduresDailyMid"/> needs the io hourly's floor and not its ceiling. The read
+    /// then binds no ceiling parameter, so the daily mid's From and To sit one ordinal earlier than they do with a ceiling, and the rows must still equal
+    /// the io hourly alone's. Every other case in this class has a ceiling, so only the later ordinals ran in a test.
+    /// </summary>
+    [Fact]
+    public async Task AnIoHourlyWithAFloorAndNoCeiling_StillTakesTheMid_AndTheRowsEqualTheIoHourlyAlones()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var store = await SeededStore.CreateAsync(dailyRanges: [(0, 9)], ct);
+        if (store is null)
+        {
+            return;
+        }
+
+        await using var hookSource = NpgsqlDataSource.Create(store.ConnectionString);
+        var bodySucceeded = false;
+        try
+        {
+            await store.ForgetIoHourlyWatermarkAsync(ct);
+            TimescaleSupport.UseRollupFloorCeilingHook(hookSource, (view, _) =>
+                string.Equals(view, TimescaleSupport.ProcedureStatsIoHourlyView, StringComparison.Ordinal)
+                    ? Task.FromException(new InvalidOperationException("the io hourly's ceiling is not readable in this test"))
+                    : Task.CompletedTask);
+
+            /* The premise: a floor, no ceiling, and the io daily whole. */
+            await using (var probeSource = NpgsqlDataSource.Create(store.ConnectionString))
+            {
+                var (_, coverage) = await ComposeStoreAvailability.GetRollupsAsync(probeSource, ct);
+                Assert.NotNull(coverage.FloorOf(TimescaleSupport.ProcedureStatsIoHourlyView));
+                Assert.Null(coverage.CeilingOf(TimescaleSupport.ProcedureStatsIoHourlyView));
+                Assert.NotNull(coverage.FloorOf(TimescaleSupport.ProcedureStatsIoDailyView));
+                Assert.NotNull(coverage.CeilingOf(TimescaleSupport.ProcedureStatsIoDailyView));
+            }
+
+            var cases = new (string Label, DateTime Start, DateTime End)[]
+            {
+                ("ends off the day and off the hour", D0.AddDays(1).AddHours(5).AddMinutes(40), D0.AddDays(8).AddHours(17).AddMinutes(25)),
+                ("ends on a day boundary", D0.AddDays(1), D0.AddDays(8)),
+            };
+
+            foreach (var (label, start, end) in cases)
+            {
+                foreach (var ranking in Rankings)
+                {
+                    var name = $"{label}, {TopRankings.WireName(ranking)}";
+                    var actual = await ReadAsync(store, start, end, ranking, dailyMidOff: false, ct);
+                    var reference = await ReadAsync(store, start, end, ranking, dailyMidOff: true, ct);
+
+                    Assert.True(reference.Rows.Count >= 4, $"{name}: the window should rank every procedure");
+                    Assert.Null(actual.HourlyCeiling);
+                    Assert.Null(reference.HourlyCeiling);
+                    Assert.False(reference.ServedByDailyMid, $"{name}: the reference reads the io hourly alone");
+                    Assert.True(actual.ServedByDailyMid, $"{name}: the mid is planned from the io hourly's floor");
+                    Assert.Equal(Shape(reference.Rows), Shape(actual.Rows));
+                    Assert.Equal(reference.HourlyFirstBucket, actual.HourlyFirstBucket);
+                }
+            }
+
+            bodySucceeded = true;
+        }
+        finally
+        {
+            TimescaleSupport.UseRollupFloorCeilingHook(hookSource, null);
+            await store.CleanupAsync(bodySucceeded);
+        }
+    }
+
     private static (string Database, string Schema, string Name, long Executions, long CpuUs, long ElapsedUs, long LogicalReads, long PhysicalReads, long LogicalWrites)[] Shape(
         IEnumerable<DarlingDataReader.TopProcedureRow> rows) =>
         rows.Select(r => (r.DatabaseName, r.SchemaName, r.ObjectName, r.TotalExecutions, r.TotalCpuUs, r.TotalElapsedUs, r.TotalLogicalReads, r.TotalPhysicalReads, r.TotalLogicalWrites)).ToArray();
@@ -341,6 +410,18 @@ public sealed class ProceduresHourlyDailyMidLiveTests
             command.Parameters.AddWithValue(D0.AddDays(fromDay));
             command.Parameters.AddWithValue(D0.AddDays(toDay));
             await command.ExecuteNonQueryAsync(ct);
+        }
+
+        /// <summary>Sets the io hourly's watermark back to before 2000, which the store's watermark reads (<see cref="RollupMaterializationWatermark.WatermarkSql"/>) as nothing materialized,
+        /// while the buckets and so the floor stay.</summary>
+        public async Task ForgetIoHourlyWatermarkAsync(CancellationToken ct)
+        {
+            await DarlingMcpTestData.ExecAsync(Connection, ct,
+                @"UPDATE _timescaledb_catalog.continuous_aggs_watermark
+                  SET watermark = -86400000000
+                  WHERE mat_hypertable_id = (SELECT mat_hypertable_id FROM _timescaledb_catalog.continuous_agg
+                                             WHERE user_view_schema = 'collect' AND user_view_name = $1)",
+                TimescaleSupport.ProcedureStatsIoHourlyView);
         }
 
         /// <summary>Deletes the io hourly's materialized buckets in <c>[from, to)</c>, the way its retention drops old chunks while the io daily keeps their days.</summary>
