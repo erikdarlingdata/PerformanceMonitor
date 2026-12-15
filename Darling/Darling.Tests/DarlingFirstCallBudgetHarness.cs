@@ -665,7 +665,10 @@ public sealed class DarlingFirstCallBudgetHarness
 
     /// <summary>
     /// Runs the shell command in <c>PM_FIRSTCALL_PG_RESTART</c> and waits until the store accepts connections. Does nothing when it is unset
-    /// (the report then says WARM). The command runs in <c>bash</c> (Git Bash on Windows) or <c>sh</c>.
+    /// (the report then says WARM). The command runs in <c>bash</c> (Git Bash on Windows) or <c>sh</c>. A restart that leaves a server running
+    /// must not hand it this process's output pipes: on Windows a child inherits every inheritable handle, and a server that holds the pipe of
+    /// the process that started this run keeps that run's output from ever ending. Start it through <c>Start-Process</c> in a hidden window
+    /// (the way the test rig does).
     /// </summary>
     private static async Task RunColdStepAsync(string? command, string connectionString, CancellationToken ct)
     {
