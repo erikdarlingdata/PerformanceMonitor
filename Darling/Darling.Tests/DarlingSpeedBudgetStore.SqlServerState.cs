@@ -38,6 +38,11 @@ internal static partial class DarlingSpeedBudgetStore
             case ("memory_grant_stats", "granted_memory_mb"): return "(1000 + " + Base(6) + " % 1000)::bigint";
             case ("memory_grant_stats", "used_memory_mb"): return "((1000 + " + Base(6) + " % 1000) * (50 + " + Base(7) + " % 40) / 100)::bigint";
             case ("memory_grant_stats", "target_memory_mb"): return "4000::bigint";
+            /* get_query_trend reads one (hash, database) of query_stats, and the pass takes the busiest hash and the busiest database as two separate facts.
+               With a database per hash (k % 20) the busiest hash lived in one database and the busiest database held a different hash, so the read found
+               nothing. Half the rows go to the first database, whatever their hash: that database is the busiest, and every busy hash has rows in it. */
+            case ("query_stats", "database_name"):
+                return "CASE WHEN " + Hash("i * 977") + " % 2 = 0 THEN 'SeedDb000' ELSE 'SeedDb' || lpad((" + key + " % " + QueryDatabases + ")::text, 3, '0') END";
             default: return null;
         }
     }
