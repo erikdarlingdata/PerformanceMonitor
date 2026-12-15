@@ -46,11 +46,13 @@ If the previous version's changelog entry is missing, add that too.
 `CHANGELOG.md` is an **index**: from 3.0.0 on, each released entry is reduced to its bold title and the issues it references, and the prose lives in `docs/changelog/<major>.<minor>.md`. The single file had reached 2,160,009 bytes, which GitHub refuses to render. `[Unreleased]` keeps its full prose because that is where entries are written, so once the heading is renamed to the new version its prose has to move:
 
 ```
-python3 tools/changelog/changelog_archive.py split     # rewrites the index and the archives
-python3 tools/changelog/changelog_archive.py census    # the counts and hashes the CI pin reads
-python3 tools/changelog/changelog_archive.py verify    # counts, reference resolution, size ceilings
-python3 tools/changelog/changelog_archive.py roundtrip # byte identity against the pre-split revision
+python tools/changelog/changelog_archive.py split     # rewrites the index and the archives
+python tools/changelog/changelog_archive.py census    # the counts and hashes the CI pin reads
+python tools/changelog/changelog_archive.py verify    # counts, reference resolution, size ceilings
+python tools/changelog/changelog_archive.py roundtrip # byte identity against the pre-split revision
 ```
+
+On Linux or macOS, run them with `python3`.
 
 `split` is idempotent — run it on an already-split tree and only the newly-released version moves. **Regenerating the census is the step to remember**: `ChangelogIndexAndArchiveTests` reads `tools/changelog/archive-census.txt`, so a new archive with no row there fails CI, and so does a row that no longer matches its archive.
 
@@ -212,7 +214,7 @@ Do the whole procedure twice: once from the last release, and once from the olde
 
 #### (c) A fresh `install-darling.ps1` run
 
-Use a machine with no prior install and no `C:\ProgramData\PerformanceMonitorDarling` folder. Extract the release zip to `C:\Program Files\PerformanceMonitorDarling` and copy `darling.sample.json` to `darling.json`. Point it at the test instance, and run `install-darling.ps1` from an elevated PowerShell.
+Use a machine with no prior install and no `C:\ProgramData\PerformanceMonitorDarling` folder. Extract the release zip to `C:\Program Files\PerformanceMonitorDarling` and copy the zip's own `darling.sample.json` to `darling.json`. Point it at the test instance, and run `install-darling.ps1` from an elevated PowerShell.
 
 Pass means three things. The pre-flight `--test-connection` shows PASS for each server. The service is created on its virtual account and reaches Running. The same five store checks from (b) hold after 10 to 15 minutes. The install script does not print them, so run them from psql as (b) describes.
 

@@ -27,22 +27,25 @@ public partial class LocalDataService
     /// picks for the window: a minute over a short window, an hour over a day. Each bar is keyed on the interval's start.
     /// </summary>
     public async Task<List<TimeSliceBucket>> GetQueryStoreSlicerDataAsync(
-        int serverId, int hoursBack, DateTime? fromDate = null, DateTime? toDate = null, IReadOnlyList<string>? databaseNames = null)
+        int serverId, int hoursBack, DateTime? fromDate = null, DateTime? toDate = null, IReadOnlyList<string>? databaseNames = null, CancellationToken ct = default)
     {
+        /* #11757: a pass a newer request superseded stops its strip read. The token reaches the read lock wait, the connection open and the
+           statement, and a token that fires mid-statement interrupts it (DuckDBCommand.Cancel); a token already fired starts nothing. */
+        ct.ThrowIfCancellationRequested();
         var (startTime, endTime) = GetTimeRange(hoursBack, fromDate, toDate, asOfUtc: null);
         var bucketMinutes = SlicerBuckets.MinutesFor(startTime, endTime);
 
         /* #10959: the slicer places a bar by the interval's start, as the top read does, so a server whose clock runs ahead of ours has rows below
            the one-day collection floor. The floor moves down by the skew the probe measures, and is a parameter after the database list. */
-        var collectionFloor = await QueryStoreCollectionFloorAsync(serverId, startTime);
+        var collectionFloor = await QueryStoreCollectionFloorAsync(serverId, startTime, ct);
 
         /* #7256: a window that starts after the newest archived row reads the hot table alone.
            #11695: otherwise the read opens the archive files that can hold a row at or after the collection floor, not every file. */
-        return await ReadWindowOverArchiveFilesAsync("query_store_stats", "collection_time", collectionFloor, ReadAsync, CancellationToken.None);
+        return await ReadWindowOverArchiveFilesAsync("query_store_stats", "collection_time", collectionFloor, ReadAsync, ct);
 
         async Task<List<TimeSliceBucket>> ReadAsync(string relation)
         {
-        using var connection = await OpenConnectionAsync();
+        using var connection = await OpenConnectionAsync(timer: null, ct);
         using var command = connection.CreateCommand();
         var dbClause = BuildDbInClause(databaseNames, "database_name", 5, out var dbValues);
         var floorIndex = 5 + dbValues.Count;
@@ -172,8 +175,8 @@ ORDER BY bucket";
         command.Parameters.Add(new DuckDBParameter { Value = collectionFloor });
 
         var items = new List<TimeSliceBucket>();
-        using var reader = await command.ExecuteReaderAsync();
-        while (await reader.ReadAsync())
+        using var reader = await command.ExecuteReaderAsync(ct);
+        while (await reader.ReadAsync(ct))
         {
             items.Add(new TimeSliceBucket
             {
@@ -196,8 +199,12 @@ ORDER BY bucket";
     }
         }
 
-    public async Task<List<QueryStoreRow>> GetQueryStoreTopQueriesAsync(int serverId, int hoursBack = 24, int top = 50, DateTime? fromDate = null, DateTime? toDate = null, IReadOnlyList<string>? databaseNames = null, DateTime? asOfUtc = null, string? executionType = null, string? moduleName = null, QueryTagReadScope? tags = null, bool untilExhausted = false, Action<TimeSpan>? onClockAhead = null)
+    public async Task<List<QueryStoreRow>> GetQueryStoreTopQueriesAsync(int serverId, int hoursBack = 24, int top = 50, DateTime? fromDate = null, DateTime? toDate = null, IReadOnlyList<string>? databaseNames = null, DateTime? asOfUtc = null, string? executionType = null, string? moduleName = null, QueryTagReadScope? tags = null, bool untilExhausted = false, Action<TimeSpan>? onClockAhead = null, CancellationToken ct = default)
     {
+        /* #11757: the grid read of a pass a newer request superseded stops. The token reaches the read lock wait, the connection open and each
+           statement, and a token that fires mid-statement interrupts it (DuckDBCommand.Cancel), so the read throws OperationCanceledException.
+           A token already fired reads nothing. */
+        ct.ThrowIfCancellationRequested();
         using var _q = TimeQuery("GetQueryStoreTopQueriesAsync", "v_query_store_stats top N");
         var (startTime, endTime) = GetTimeRange(hoursBack, fromDate, toDate, asOfUtc);
 
@@ -209,11 +216,11 @@ ORDER BY bucket";
            keeps a lower collection-time bound (DuckDB skips every Parquet row group collected before it) and a server whose skew stays steady keeps
            its rows. One floor serves the archive check, both statements (as a parameter, so the statement's text is the same for every server) and
            the latest-row lookup. onClockAhead hands the caller how far ahead the clock runs. */
-        var clockAhead = await ReadQueryStoreClockAheadAsync(serverId);
+        var clockAhead = await ReadQueryStoreClockAheadAsync(serverId, ct);
         if (clockAhead is { } ahead) onClockAhead?.Invoke(ahead);
         var collectionFloorTime = startTime.AddDays(-1) - (clockAhead ?? TimeSpan.Zero);
         /* #11695: a window that reaches into the archive reads the hot table and the archive files that can hold a row at or after the floor. */
-        return await ReadWindowOverArchiveFilesAsync("query_store_stats", "collection_time", collectionFloorTime, ReadAsync, CancellationToken.None);
+        return await ReadWindowOverArchiveFilesAsync("query_store_stats", "collection_time", collectionFloorTime, ReadAsync, ct);
 
         async Task<List<QueryStoreRow>> ReadAsync(string relation)
         {
@@ -221,9 +228,9 @@ ORDER BY bucket";
            for the page's keys. The archive's newest time is read here, before the connection (a span miss takes the read lock itself). The
            hot source is the one relation that reaches no file. */
         var archiveNewest = relation != PerformanceMonitorLite.Database.LiteTextDimensions.HotSource("query_store_stats")
-            ? (await GetArchiveSpanAsync("query_store_stats", "collection_time", CancellationToken.None))?.Newest
+            ? (await GetArchiveSpanAsync("query_store_stats", "collection_time", ct))?.Newest
             : null;
-        using var connection = await OpenConnectionAsync();
+        using var connection = await OpenConnectionAsync(timer: null, ct);
 
         /* #5381: $4 used to be the page limit; the limit is applied after the text lookup now, so the filter parameters start at $4. */
         var dbClause = BuildDbInClause(databaseNames, "database_name", 4, out var dbValues);
@@ -475,9 +482,9 @@ ORDER BY p.page_ord";
         command.Parameters.Add(new DuckDBParameter { Value = collectionFloorTime });
 
         var candidateRows = new List<QueryStoreRow>();
-        using (var reader = await command.ExecuteProfiledReaderAsync("query-store-top-rank"))
+        using (var reader = await command.ExecuteProfiledReaderAsync("query-store-top-rank", ct))
         {
-        while (await reader.ReadAsync())
+        while (await reader.ReadAsync(ct))
         {
             var candidate = new QueryStoreRow
             {
@@ -555,21 +562,21 @@ ORDER BY p.page_ord";
                never open the archive's files, for the row or for its text. A key with no such row (its hot rows are all older than the archive's
                newest: a backfilled slice stays in the hot table until the next archive pass) takes the view, as before. */
             var hotRelation = PerformanceMonitorLite.Database.LiteTextDimensions.HotSource("query_store_stats");
-            var hotLatest = await ReadQueryStoreLatestRowsAsync(connection, serverId, candidateKeys, hotRelation, latestFloor);
+            var hotLatest = await ReadQueryStoreLatestRowsAsync(connection, serverId, candidateKeys, hotRelation, latestFloor, ct);
             var fromHot = hotLatest.Where(kv => kv.Value.CollectionTime > newestArchived).ToDictionary(kv => kv.Key, kv => kv.Value);
             if (fromHot.Count > 0)
             {
                 foreach (var kv in fromHot) latestRows[kv.Key] = kv.Value;
-                texts = await ReadQueryStoreTextByRowAsync(connection, serverId, fromHot.Values, hotRelation);
+                texts = await ReadQueryStoreTextByRowAsync(connection, serverId, fromHot.Values, hotRelation, cancellationToken: ct);
                 remainingKeys = candidateKeys.Where(k => !fromHot.ContainsKey(k)).ToList();
             }
         }
 
         if (remainingKeys.Count > 0)
         {
-            var viewLatest = await ReadQueryStoreLatestRowsAsync(connection, serverId, remainingKeys, relation, latestFloor);
+            var viewLatest = await ReadQueryStoreLatestRowsAsync(connection, serverId, remainingKeys, relation, latestFloor, ct);
             foreach (var kv in viewLatest) latestRows[kv.Key] = kv.Value;
-            foreach (var kv in await ReadQueryStoreTextByRowAsync(connection, serverId, viewLatest.Values, relation, _duckDb)) texts[kv.Key] = kv.Value;
+            foreach (var kv in await ReadQueryStoreTextByRowAsync(connection, serverId, viewLatest.Values, relation, _duckDb, ct)) texts[kv.Key] = kv.Value;
         }
 
         var items = new List<QueryStoreRow>();
@@ -580,11 +587,11 @@ ORDER BY p.page_ord";
             {
                 texts.TryGetValue(textRow, out text);
                 /* The old lateral skipped NULL texts: a latest row with no text resolves to the latest row WITH one. */
-                text ??= await ReadQueryStoreLatestNonNullTextAsync(connection, serverId, row.DatabaseName, row.QueryId, relation);
+                text ??= await ReadQueryStoreLatestNonNullTextAsync(connection, serverId, row.DatabaseName, row.QueryId, relation, ct);
                 /* #7256: only a candidate with no text anywhere in the hot table goes to the archive for it. */
                 if (text is null && relation != "v_query_store_stats")
                 {
-                    text = await ReadQueryStoreLatestNonNullTextAsync(connection, serverId, row.DatabaseName, row.QueryId);
+                    text = await ReadQueryStoreLatestNonNullTextAsync(connection, serverId, row.DatabaseName, row.QueryId, cancellationToken: ct);
                 }
             }
 

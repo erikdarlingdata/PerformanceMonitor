@@ -80,9 +80,19 @@ public static class DarlingPgWaitSamplingReader
     /// </summary>
     public sealed record PgWaitSamplingPage(List<PgWaitSamplingRow> Rows, long WindowTotalSamples);
 
-    /* Newest and oldest per key in one pass each, then differenced. Two DISTINCT ON scans rather than a
-       window function because the key is compound and the hypertable is ordered by time - the same idiom
-       every other reader here uses.
+    /* #11776: newest and oldest per key come out of ONE grouped pass over the window, each an ordered array_agg: the
+       newest over the samples after the start edge, the oldest over the samples at or after it. A join of two per-key
+       results on the compound key has to be written IS NOT DISTINCT FROM so a NULL query id still pairs, and PostgreSQL
+       can only run that as a nested loop, whose work grows with the square of the key count. One pass has no join to
+       cost: its work is one sort of the window's rows and one aggregate over them, on the table's own time index.
+       The newest and oldest values are projected through the one-row lateral subqueries n and o, so the differencing
+       CASE below reads n.sample_count and o.sample_count and the two copies of it stay textually identical.
+
+       The table has no unique key, so two rows can share a key and a collection_time. The three newest-edge aggregates
+       (sample_count, profile_period_ms, backend_count) carry the same total ORDER BY (collection_time, sample_count,
+       profile_period_ms, backend_count, descending, NULLs as the descending default places them), so they read one row,
+       never a count from one row and a backend count from another. The oldest-edge aggregate breaks its ties on the same
+       columns ascending.
 
        The key does NOT include database_name: the profile is cluster-wide and the table carries no such
        column, deliberately (#2599 is about not inventing that attribution).
@@ -101,48 +111,43 @@ public static class DarlingPgWaitSamplingReader
        multiply a row: one text per id by construction. Query id 0 and NULL find nothing and read as null. The
        outer ORDER BY repeats the inner keys plus query_id, so a tie between two statements is stable, and the outer LIMIT repeats the cap (a no-op, the page is already that size) so the cap stays the last word of the statement. */
     public const string PgWaitSamplingSql = """
-        WITH newest AS (
-            SELECT DISTINCT ON (event_type, event, query_id)
-                   event_type, event, query_id, sample_count, profile_period_ms, backend_count, collection_time
-            FROM pg_wait_sampling
-            WHERE server_id = $1
-            AND   collection_time > $2
-            AND   collection_time <= $3
-            ORDER BY event_type, event, query_id, collection_time DESC
-        ),
-        oldest AS (
-            SELECT DISTINCT ON (event_type, event, query_id)
-                   event_type, event, query_id, sample_count
+        WITH edges AS (
+            SELECT event_type, event, query_id,
+                   (array_agg(sample_count ORDER BY collection_time DESC, sample_count DESC, profile_period_ms DESC, backend_count DESC) FILTER (WHERE collection_time > $2))[1] AS newest_sample_count,
+                   (array_agg(profile_period_ms ORDER BY collection_time DESC, sample_count DESC, profile_period_ms DESC, backend_count DESC) FILTER (WHERE collection_time > $2))[1] AS profile_period_ms,
+                   (array_agg(backend_count ORDER BY collection_time DESC, sample_count DESC, profile_period_ms DESC, backend_count DESC) FILTER (WHERE collection_time > $2))[1] AS backend_count,
+                   max(collection_time) FILTER (WHERE collection_time > $2) AS collection_time,
+                   (array_agg(sample_count ORDER BY collection_time ASC, sample_count ASC, profile_period_ms ASC, backend_count ASC))[1] AS oldest_sample_count
             FROM pg_wait_sampling
             WHERE server_id = $1
             AND   collection_time >= $2
             AND   collection_time <= $3
-            ORDER BY event_type, event, query_id, collection_time ASC
+            GROUP BY event_type, event, query_id
         ),
         ranked AS (
         SELECT *
         FROM (
         SELECT
-            n.event_type,
-            n.event,
-            n.query_id,
+            e.event_type,
+            e.event,
+            e.query_id,
             CASE WHEN n.sample_count < o.sample_count
                  THEN n.sample_count
                  ELSE n.sample_count - coalesce(o.sample_count, 0)
             END AS sample_count,
-            n.profile_period_ms,
-            n.backend_count,
+            e.profile_period_ms,
+            e.backend_count,
             (n.sample_count < o.sample_count) AS counter_reset,
-            n.collection_time,
+            e.collection_time,
             SUM(CASE WHEN n.sample_count < o.sample_count
                      THEN n.sample_count
                      ELSE n.sample_count - coalesce(o.sample_count, 0)
                 END) OVER () AS window_total_samples
-        FROM newest AS n
-        LEFT JOIN oldest AS o
-          ON  o.event_type IS NOT DISTINCT FROM n.event_type
-          AND o.event      IS NOT DISTINCT FROM n.event
-          AND o.query_id   IS NOT DISTINCT FROM n.query_id
+        FROM edges AS e
+        CROSS JOIN LATERAL (SELECT e.newest_sample_count AS sample_count) AS n
+        CROSS JOIN LATERAL (SELECT e.oldest_sample_count AS sample_count) AS o
+        /* A key with no sample after the start edge has no newest reading and is not a wait that happened in the window. */
+        WHERE e.collection_time IS NOT NULL
         ) AS moved
         /* #7409: a series whose samples did not move across the window is not a wait that happened in it, and listed
            with 0 samples, 0 ms and 0.0% it read as one. The total above is unchanged by the filter (a zero adds

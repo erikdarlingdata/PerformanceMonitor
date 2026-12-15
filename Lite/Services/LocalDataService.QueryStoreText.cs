@@ -10,6 +10,7 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
+using System.Threading;
 using System.Threading.Tasks;
 using DuckDB.NET.Data;
 using PerformanceMonitorLite.Database;
@@ -40,7 +41,7 @@ public partial class LocalDataService
     /// </summary>
     internal static async Task<Dictionary<(long CollectionId, DateTime CollectionTime), string?>> ReadQueryStoreTextByRowAsync(
         LockedConnection connection, int serverId, IEnumerable<(long CollectionId, DateTime CollectionTime)> rows,
-        string relation = "v_query_store_stats", DuckDbInitializer? store = null)
+        string relation = "v_query_store_stats", DuckDbInitializer? store = null, CancellationToken cancellationToken = default)
     {
         /* #11245: the rows a read asks for are usually in the hot table (the newest row of each query), and a statement over the archive view
            opens every archive file's footer for it, ~0.2 s of a 5 s call on a store with a week of files, to find nothing. The hot table is
@@ -49,13 +50,13 @@ public partial class LocalDataService
         var wanted = rows.Distinct().ToList();
         var hotRelation = LiteTextDimensions.HotSource("query_store_stats");
         if (relation == hotRelation || wanted.Count == 0)
-            return await ReadQueryStoreTextByRowFromAsync(connection, serverId, wanted, relation, store);
+            return await ReadQueryStoreTextByRowFromAsync(connection, serverId, wanted, relation, store, cancellationToken);
 
-        var result = await ReadQueryStoreTextByRowFromAsync(connection, serverId, wanted, hotRelation, null);
+        var result = await ReadQueryStoreTextByRowFromAsync(connection, serverId, wanted, hotRelation, null, cancellationToken);
         var rest = wanted.Where(r => !result.TryGetValue(r, out var text) || text is null).ToList();
         if (rest.Count > 0)
         {
-            foreach (var (key, text) in await ReadQueryStoreTextByRowFromAsync(connection, serverId, rest, relation, store))
+            foreach (var (key, text) in await ReadQueryStoreTextByRowFromAsync(connection, serverId, rest, relation, store, cancellationToken))
                 result[key] = text;
         }
 
@@ -63,7 +64,8 @@ public partial class LocalDataService
     }
 
     private static async Task<Dictionary<(long CollectionId, DateTime CollectionTime), string?>> ReadQueryStoreTextByRowFromAsync(
-        LockedConnection connection, int serverId, IEnumerable<(long CollectionId, DateTime CollectionTime)> rows, string relation, DuckDbInitializer? store)
+        LockedConnection connection, int serverId, IEnumerable<(long CollectionId, DateTime CollectionTime)> rows, string relation, DuckDbInitializer? store,
+        CancellationToken cancellationToken)
     {
         var result = new Dictionary<(long, DateTime), string?>();
         /* One slice per UTC day and per key chunk, each its own statement: a single day's text is in memory at a time. */
@@ -90,8 +92,8 @@ public partial class LocalDataService
             command.Parameters.Add(new DuckDBParameter { Value = serverId });
             command.Parameters.Add(new DuckDBParameter { Value = slice.Min });
             command.Parameters.Add(new DuckDBParameter { Value = slice.Max });
-            using var reader = await command.ExecuteProfiledReaderAsync("query-store-top-text-by-row");
-            while (await reader.ReadAsync())
+            using var reader = await command.ExecuteProfiledReaderAsync("query-store-top-text-by-row", cancellationToken);
+            while (await reader.ReadAsync(cancellationToken))
             {
                 /* A row held twice (a hot row with no text and the same row archived with its text) keeps the text. */
                 var key = (reader.GetInt64(0), reader.GetDateTime(1));
@@ -171,7 +173,7 @@ AND   collection_time <= $5";
     /// </summary>
     internal static async Task<Dictionary<(string DatabaseName, long QueryId), (long CollectionId, DateTime CollectionTime)>> ReadQueryStoreLatestRowsAsync(
         LockedConnection connection, int serverId, IEnumerable<(string DatabaseName, long QueryId)> keys,
-        string relation = "v_query_store_stats", DateTime? notBefore = null)
+        string relation = "v_query_store_stats", DateTime? notBefore = null, CancellationToken cancellationToken = default)
     {
         var result = new Dictionary<(string, long), (long, DateTime)>();
         var distinct = keys.Distinct().ToList();
@@ -206,8 +208,8 @@ GROUP BY v.database_name, v.query_id", "query_store_stats", relation);
                 command.Parameters.Add(new DuckDBParameter { Value = notBefore.Value });
             }
 
-            using var reader = await command.ExecuteProfiledReaderAsync("query-store-top-latest-rows");
-            while (await reader.ReadAsync())
+            using var reader = await command.ExecuteProfiledReaderAsync("query-store-top-latest-rows", cancellationToken);
+            while (await reader.ReadAsync(cancellationToken))
             {
                 result[(reader.GetString(0), reader.GetInt64(1))] = (reader.GetInt64(2), reader.GetDateTime(3));
             }
@@ -221,7 +223,8 @@ GROUP BY v.database_name, v.query_id", "query_store_stats", relation);
     /// for ONE key. Only the rare candidate whose latest row carries no text gets here.
     /// </summary>
     internal static async Task<string?> ReadQueryStoreLatestNonNullTextAsync(
-        LockedConnection connection, int serverId, string databaseName, long queryId, string relation = "v_query_store_stats")
+        LockedConnection connection, int serverId, string databaseName, long queryId, string relation = "v_query_store_stats",
+        CancellationToken cancellationToken = default)
     {
         using var command = connection.CreateCommand();
         command.CommandText = SwapArchiveView(@"
@@ -237,7 +240,7 @@ LIMIT 1", "query_store_stats", relation);
         command.Parameters.Add(new DuckDBParameter { Value = serverId });
         command.Parameters.Add(new DuckDBParameter { Value = queryId });
         command.Parameters.Add(new DuckDBParameter { Value = databaseName });
-        var value = await command.ExecuteScalarAsync();
+        var value = await command.ExecuteScalarAsync(cancellationToken);
         return value is null or DBNull ? null : (string)value;
     }
 

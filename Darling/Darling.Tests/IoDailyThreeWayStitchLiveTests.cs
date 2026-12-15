@@ -13,6 +13,7 @@ using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using Npgsql;
+using PerformanceMonitor.Collectors;
 using PerformanceMonitor.Darling.Storage;
 using PerformanceMonitor.Darling.Tests;
 using Xunit;
@@ -92,6 +93,104 @@ public sealed class IoDailyThreeWayStitchLiveTests
         {
             await LiveStoreCleanup.RunAsync(scratch.ConnectionString, bodySucceeded, static (_, _) => Task.CompletedTask);
         }
+    }
+
+    /// <summary>
+    /// #11787: a store whose legacy and interval query rollups are empty (frozen since #10226, so only the io rollups fill) and whose raw keeps three days. The
+    /// tier floors are the io floors, so a 120-day window routes to the daily tier and the Daily Summary range read counts each day below the raw cut from the
+    /// io daily, with the unique-query count the io daily holds for the day. Without the io floors the router answers raw and those days are not read at all.
+    /// </summary>
+    [Fact]
+    public async Task AStoreWithEmptyLegacyAndIntervalRollups_ReadsTheIoDailyCounts_ForTheDaysBelowTheRawCut()
+    {
+        Assert.SkipWhen(string.IsNullOrEmpty(ConnectionString), "Set DARLING_TEST_PG to a Postgres connection string (with TimescaleDB installed) to run the #11787 io tier floor test.");
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(ConnectionString!, ct, emptyStore: true);
+        await using var connection = new NpgsqlConnection(scratch.ConnectionString);
+        await connection.OpenAsync(ct);
+
+        var bodySucceeded = false;
+        try
+        {
+            await PgMigrations.MigrateAsync(connection, ct);
+            Assert.True(await TimescaleSupport.TryEnableAsync(connection, null, ct), "The #11787 io tier floor test needs TimescaleDB on DARLING_TEST_PG.");
+            await TimescaleSupport.ConvertToHypertablesAsync(connection, null, ct);
+            Assert.True(await TimescaleSupport.EnsureCollectionLogHypertableAsync(connection, null, ct));
+            await ExecuteAsync(connection, "SELECT _timescaledb_functions.stop_background_workers()", ct);
+            await DarlingMcpTestData.RegisterServerAsync(connection, ServerId, ServerName, ct);
+            await TimescaleSupport.EnsureContinuousAggregatesAsync(connection, null, ct);
+
+            /* The io daily and io hourly hold days 130 to 1 ago, one hash a day except day 50 (two) and day 7 (three). The legacy and interval rollups
+               hold nothing. Raw holds days 3 to 1 ago. */
+            var today = LiveClock.Now().Date;
+            await SeedAsync(connection, TimescaleSupport.QueryStatsIoDailyView, today, firstDaysAgo: 1, lastDaysAgo: 130, hourOffset: 0, ct);
+            await SeedAsync(connection, TimescaleSupport.QueryStatsIoDailyView, today, firstDaysAgo: 50, lastDaysAgo: 50, hourOffset: 0, ct, hash: HashTwo);
+            await SeedAsync(connection, TimescaleSupport.QueryStatsIoDailyView, today, firstDaysAgo: 7, lastDaysAgo: 7, hourOffset: 0, ct, hash: HashTwo);
+            await SeedAsync(connection, TimescaleSupport.QueryStatsIoDailyView, today, firstDaysAgo: 7, lastDaysAgo: 7, hourOffset: 0, ct, hash: HashThree);
+            await SeedAsync(connection, TimescaleSupport.QueryStatsIoHourlyView, today, firstDaysAgo: 1, lastDaysAgo: 130, hourOffset: 1, ct);
+            for (var daysAgo = 1; daysAgo <= 3; daysAgo++)
+            {
+                await PlantRawAsync(connection, today.AddDays(-daysAgo).AddHours(2), ct);
+            }
+
+            await using var dataSource = NpgsqlDataSource.Create(scratch.ConnectionString);
+            var rollups = await TimescaleSupport.DetectRollupsAsync(dataSource, ct);
+            Assert.True(rollups.QueryGrainHourly && rollups.QueryGrainDaily, "the legacy query rollups exist on the store, though they hold no row");
+            var coverage = await TimescaleSupport.DetectRollupCoverageAsync(dataSource, rollups, ct);
+            Assert.Null(coverage.FloorOf(TimescaleSupport.QueryStatsHourlyView));
+            Assert.Null(coverage.FloorOf(TimescaleSupport.QueryStatsIntervalHourlyView));
+            Assert.NotNull(coverage.FloorOf(TimescaleSupport.QueryStatsIoDailyView));
+
+            var start = today.AddDays(-120);
+            var tier = RetentionTierRouter.Resolve(
+                LiveClock.Now(), start, rollups.QueryGrainHourly, rollups.QueryGrainDaily,
+                coverage.For(TimescaleSupport.QueryStatsHourlyView, TimescaleSupport.QueryStatsDailyView));
+            Assert.True(tier == RetentionTier.Daily, $"the 120-day window of a store whose io daily holds it routes to the daily tier, not {tier}");
+
+            var rawCut = today.AddDays(-3);
+            var expected = new List<(DateTime Day, long? UniqueQueries)>();
+            await using (var counts = new NpgsqlCommand(
+                $"SELECT bucket, count(DISTINCT query_hash) FROM collect.{TimescaleSupport.QueryStatsIoDailyView} WHERE server_id = {ServerId} AND bucket >= {Literal(start)} AND bucket < {Literal(rawCut)} GROUP BY bucket ORDER BY bucket",
+                connection))
+            await using (var reader = await counts.ExecuteReaderAsync(ct))
+            {
+                while (await reader.ReadAsync(ct))
+                {
+                    expected.Add((reader.GetDateTime(0), reader.GetInt64(1)));
+                }
+            }
+
+            Assert.Equal(117, expected.Count);
+            Assert.Contains(expected, e => e.UniqueQueries == 2);
+            Assert.Contains(expected, e => e.UniqueQueries == 3);
+
+            var calendar = await ReadCalendarAsync(connection, DailySummarySql.RangeSqlFor(tier, coverage, start), start, today, ct);
+            var read = calendar.Where(r => r.Day < rawCut).Select(r => (r.Day, r.UniqueQueries)).ToList();
+            Assert.True(expected.SequenceEqual(read), $"the days below the raw cut must carry the io daily's counts ({expected.Count} days), the read returned {read.Count} days");
+
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(scratch.ConnectionString, bodySucceeded, static (_, _) => Task.CompletedTask);
+        }
+    }
+
+    /// <summary>One raw query_stats row for the seeded server at <paramref name="at"/>, so raw holds a day the rollups also hold.</summary>
+    private static async Task PlantRawAsync(NpgsqlConnection connection, DateTime at, CancellationToken ct)
+    {
+        await using var insert = new NpgsqlCommand(@"
+INSERT INTO collect.query_stats
+    (collection_id, collection_time, server_id, server_name, database_name, query_hash, sql_handle,
+     delta_worker_time, delta_elapsed_time, delta_execution_count, sample_interval_seconds)
+VALUES ($1, $2, $3, $4, 'db', $5, $6, 1000, 1000, 10, 3600)", connection);
+        insert.Parameters.AddWithValue(CollectionIdGenerator.Next());
+        insert.Parameters.AddWithValue(DarlingMcpTestData.TruncateToSeconds(at));
+        insert.Parameters.AddWithValue(ServerId);
+        insert.Parameters.AddWithValue(ServerName);
+        insert.Parameters.AddWithValue("A11787Q1");
+        insert.Parameters.AddWithValue("0xA11787Q1");
+        await insert.ExecuteNonQueryAsync(ct);
     }
 
     /// <summary>
