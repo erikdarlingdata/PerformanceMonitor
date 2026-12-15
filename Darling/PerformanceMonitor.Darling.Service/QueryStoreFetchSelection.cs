@@ -282,7 +282,7 @@ internal static class QueryStoreFetchSelection
             /* #11365: a qualifying plan the batch does not hold is still offered when the store is known to lack it (the seed's read, or an earlier probe). The batch is the
                rows of the plans that ran since the last run, so a plan idle since before a restart is in no batch, and offering only the batch's plans left it counted pending
                while nothing could take it. */
-            persistentIds = qualifying.Where(id => !plans.Contains(id) && (considered.Contains(id) || knownMissing.Contains(id))).ToList();
+            persistentIds = qualifying.Where(id => considered.Contains(id) && !plans.Contains(id)).ToList();
             idle = persistentIds.Where(id => !considered.Contains(id)).ToHashSet();
             persistentQueries = queryOf;
         }
