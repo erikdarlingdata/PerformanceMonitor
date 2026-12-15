@@ -438,14 +438,20 @@ public sealed partial class DarlingSpeedBudgetStateTests
     /// </summary>
     private static async Task AssertEveryClosedDayIsBuiltAsync(NpgsqlConnection connection, Fixture fixture, CancellationToken ct)
     {
-        /* #11715: the stamp a day gets here is the clutter day fold's (QueryStoreClutterDayFold.PlanSql), which takes a day once its 24 hours are built and
-           QueryStoreClutterHourly.Grace has passed the day's end, on the clock the seed hands every builder (fixture.End): the days through
-           ((end - grace).Date - 1). The newest of them is the day before the end's date, except in the grace after midnight (the seed ends at 00:00
-           when the run starts at 00:30 UTC), when that day is not closed yet and the newest is the day before it. */
+        /* #11715: the stamp a day gets here is the clutter day fold's (QueryStoreClutterDayFold.PlanSql). It takes a day once its 24 hours are built:
+           the hours run from the first whole hour inside raw's retention (QueryStoreClutterHourly.PlanSql: the hour after the end less the retention)
+           through the last hour QueryStoreClutterHourly.Grace has passed, on the clock the seed hands every builder (fixture.End). So the newest day
+           is the one before the end less the grace (the day before the end's date, except when the seed ends at 00:00, as a run pinned to 00:30 UTC
+           does, and that day is still in its grace), and the oldest is the first whole day after the retention edge. The edge is a fixed expectation
+           of the clock only for the days next to the end: three days back from the newest, fewer when the edge cuts them. */
+        var none = Array.Empty<ScheduleOverride>();
         var newestClosed = (fixture.End - QueryStoreClutterHourly.Grace).Date.AddDays(-1);
+        var oldestWhole = QueryStoreClosedDayRollup.FirstWholeDay(fixture.End.AddHours(1), DarlingRetention.QueryStoreStatsPurgeRetentionDays(none)).ToDateTime(TimeOnly.MinValue);
         var missing = new List<string>();
-        for (var back = 0; back < 3; back++)
+        var expected = 0;
+        for (var back = 0; back < 3 && newestClosed.AddDays(-back) >= oldestWhole; back++)
         {
+            expected++;
             var day = newestClosed.AddDays(-back);
             await using var read = new NpgsqlCommand("SELECT count(*) FROM collect.query_store_clutter_day_built WHERE day_utc = $1", connection);
             read.Parameters.AddWithValue(NpgsqlTypes.NpgsqlDbType.Date, day);
@@ -455,6 +461,7 @@ public sealed partial class DarlingSpeedBudgetStateTests
             }
         }
 
+        Assert.True(expected >= 2, $"Only {expected} closed days inside the retention at {fixture.End:yyyy-MM-dd HH:mm}, so the check proves little.");
         Assert.True(missing.Count == 0, "Closed days the Query Store closed-day rollup did not stamp: " + string.Join(", ", missing));
 
         await using var compose = new NpgsqlCommand("SELECT count(*) FROM collect.query_store_compose_stamp_built", connection);
