@@ -208,6 +208,29 @@ public static class PgLogTextRedactor
     /// read, and each is read once (<see cref="RedactDetail"/>).</summary>
     internal const int MaxBoundaryTests = 32;
 
+    /// <summary>A failed login's <c>Connection matched file "..." line N: "..."</c> line with the quoted
+    /// <c>pg_hba.conf</c> line masked and the file and line number kept (#11728): the quoted line holds the options
+    /// of the matched rule, <c>ldapbindpasswd=</c> and <c>radiussecrets=</c> among them. A line that opens like the
+    /// form in any catalogue and matches none whole is withheld with the rest of the field.</summary>
+    private static string MaskHbaLines(string detail, string[] lines)
+    {
+        var changed = false;
+        for (var i = 0; i < lines.Length; i++)
+        {
+            if (MaskValues(lines[i], s_hbaForms) is { } masked)
+            {
+                lines[i] = masked;
+                changed = true;
+            }
+            else if (OpensValueForm(lines[i], s_hbaForms, message: false))
+            {
+                return WithheldValues;
+            }
+        }
+
+        return changed ? string.Join('\n', lines) : detail;
+    }
+
     /// <summary>
     /// A DETAIL field (#3920, #3944): the SQL PostgreSQL writes into it normalized as a stored statement is
     /// (<see cref="RedactStoredStatement"/>), and withheld when it cannot be read to its end, which is common: the
@@ -290,10 +313,11 @@ public static class PgLogTextRedactor
             waits++;
         }
 
-        /* Prose, or a deadlock report cut before its first query: nothing here is SQL. */
+        /* Prose, or a deadlock report cut before its first query: nothing here is SQL. The one thing prose can carry
+           is the pg_hba.conf line a failed login's DETAIL quotes (#11728). */
         if (waits == 0 || waits == lines.Length)
         {
-            return detail;
+            return MaskHbaLines(detail, lines);
         }
 
         var output = new List<string>(lines.Length - waits + 1) { string.Join('\n', lines, 0, waits) };
@@ -880,6 +904,119 @@ public static class PgLogTextRedactor
         "%s 복사, %llu번째 줄", // ko
     ];
 
+    /// <summary>Every catalogue's <c>Connection matched file "%s" line %d: "%s"</c> (PostgreSQL 17 and later): the line a failed login's DETAIL adds, its last slot the <c>pg_hba.conf</c> line as written (#11728), which holds an <c>ldapbindpasswd=</c> or <c>radiussecrets=</c> option.</summary>
+    public static readonly IReadOnlyList<string> HbaMatchDetailFormats =
+    [
+        "Connection matched file \"%s\" line %d: \"%s\"",
+        "Verbindung stimmte mit Datei »%s« Zeile %d überein: »%s«", // de
+        "La conexión coincidió con el archivo «%s» línea %d: «%s»", // es
+        "接続はファイル%sの行%dに一致しました: \"%s\"", // ja
+        "მიერთება დაემთხვა ფაილ %s-ს ხაზზე %d: \"%s\"", // ka
+        "\"%s\" 파일의 %d번째 줄에 지정한 인증 설정이 사용됨: \"%s\"", // ko
+        "A conexão correspondeu ao arquivo \"%s\" linha %d: \"%s\"", // pt_BR
+        "Подключение соответствует строке %2$d в \"%1$s\": \"%3$s\"", // ru
+        "Anslutning matchade filen \"%s\", rad %d: \"%s\"", // sv
+        "З'єднання відповідає файлу \"%s\" рядок %d: \"%s\"", // uk
+    ];
+
+    /// <summary>Every catalogue's <c>Connection matched pg_hba.conf line %d: "%s"</c> (PostgreSQL 16 and earlier), the same line without the file name (#11728).</summary>
+    public static readonly IReadOnlyList<string> HbaMatchOlderDetailFormats =
+    [
+        "Connection matched pg_hba.conf line %d: \"%s\"",
+        "koneksi telah cocok  %d denga baris pg_hba.conf : « %s »", // id
+        "La connessione si abbina con la riga %d di pg_hba.log: \"%s\"", // it
+        "Połączenie dopasowane do linii %d pg_hba.conf: \"%s\"", // pl
+        "Bağlantı pg_hba.conf %d satırıyla eşleşti: \"%s\"", // tr
+        "与Connection相匹配的文件行位于 pg_hba.conf %d: \"%s\"", // zh_CN
+    ];
+
+    /// <summary>Every catalogue's <c>The failed archive command was: %s</c> (#11728): the DETAIL of a failed <c>archive_command</c>, its one slot the command as configured, which can carry a storage key.</summary>
+    public static readonly IReadOnlyList<string> ArchiveCommandDetailFormats =
+    [
+        "The failed archive command was: %s",
+        "Der fehlgeschlagene Archivbefehl war: %s", // de
+        "La orden fallida era: «%s»", // es
+        "La commande d'archivage qui a échoué était : %s", // fr
+        "Perintah arsip yang gagal adalah : %s", // id
+        "Il comando di archiviazione fallito era: %s", // it
+        "失敗したアーカイブコマンドは次のとおりです: %s", // ja
+        "არქივირების წარუმატებლად გაშვებული ბრძანება იყო: %s", // ka
+        "실패한 아카이브 명령: %s", // ko
+        "Nieudane polecenie archiwizacji było: %s", // pl
+        "O comando de arquivamento que falhou foi: %s", // pt_BR
+        "Команда архивации с ошибкой: %s", // ru
+        "Det misslyckade arkiveringskommandot var: %s", // sv
+        "Başarısız arşiv komuyu: %s", // tr
+        "Команда архівації з помилкою: %s", // uk
+        "执行失败的归档命令是: %s", // zh_CN
+    ];
+
+    /// <summary>Every catalogue's <c>program "%s" failed</c> (#11728): a <c>COPY ... PROGRAM</c> that exited non-zero, its one slot the command line.</summary>
+    public static readonly IReadOnlyList<string> ProgramFailedMessageFormats =
+    [
+        "program \"%s\" failed",
+        "Programm »%s« fehlgeschlagen", // de
+        "el programa «%s» falló", // es
+        "le programme « %s » a échoué", // fr
+        "program « %s » gagal", // id
+        "programma \"%s\" fallito", // it
+        "プログラム\"%s\"の実行に失敗しました", // ja
+        "პროგრამის (\"%s\") შეცდომა", // ka
+        "\"%s\" 프로그램 실패", // ko
+        "program \"%s\" nie wykonał się", // pl
+        "programa \"%s\" falhou", // pt_BR
+        "сбой программы \"%s\"", // ru
+        "program \"%s\" misslyckades", // sv
+        "\"%s\" programı başarısız oldu", // tr
+        "збій програми \"%s\"", // uk
+        "程序\"%s\"失败", // zh_CN
+    ];
+
+    /// <summary>Every catalogue's <c>could not execute command "%s": %m</c> (#11728): a <c>COPY ... PROGRAM</c> the server could not start, its first slot the command line.</summary>
+    public static readonly IReadOnlyList<string> CommandNotExecutedMessageFormats =
+    [
+        "could not execute command \"%s\": %m",
+        "konnte Befehl »%s« nicht ausführen: %m", // de
+        "no se pudo ejecutar la orden «%s»: %m", // es
+        "n'a pas pu exécuter la commande « %s » : %m", // fr
+        "tidak dapat menajakan perintah « %s » : %m", // id
+        "esecuzione del comando \"%s\" fallita: %m", // it
+        "コマンド\"%s\"を実行できませんでした: %m", // ja
+        "ბრძანების (\"%s\") შესრულების შეცდომა: %m", // ka
+        "\"%s\" 명령을 실행할 수 없음: %m", // ko
+        "nie udało się wykonać polecenia \"%s\": %m", // pl
+        "não foi possível executar comando \"%s\": %m", // pt_BR
+        "не удалось выполнить команду \"%s\": %m", // ru
+        "kunde inte köra kommandot \"%s\": %m", // sv
+        "\"%s\" komutu yürütülemedi: %m", // tr
+        "не вдалося виконати команду \"%s\": %m", // uk
+        "无法执行命令 \"%s\": %m", // zh_CN
+    ];
+
+    /// <summary>Every catalogue's <c>%s "%s": %s</c> (#11728): the first slot is the name of a configuration parameter, the second its value, the third how it failed. Read only after <c>archive_cleanup_command</c> or <c>recovery_end_command</c> (<see cref="RecoveryCommandNames"/>), the two parameters whose value is a command and whose failure the server logs this way.</summary>
+    public static readonly IReadOnlyList<string> RecoveryCommandMessageFormats =
+    [
+        "%s \"%s\": %s",
+        "%s »%s«: %s", // de
+        "%s «%s»: %s", // es
+        "%s « %s »: %s", // fr
+        "%s \"%s\": %s", // it
+        "%s \"%s\": %s", // ja
+        "%s \"%s\": %s", // ka
+        "%s \"%s\": %s", // ko
+        "%s \"%s\": %s", // pl
+        "%s \"%s\": %s", // pt_BR
+        "%s \"%s\": %s", // ru
+        "%s \"%s\": %s", // sv
+        "%s \"%s\": %s", // tr
+        "%s \"%s\": %s", // uk
+        "%s \"%s\": %s", // zh_CN
+    ];
+
+    /// <summary>The configuration parameters whose value is a command and whose failure the server logs as
+    /// <c>name "command": how it failed</c> (<see cref="RecoveryCommandMessageFormats"/>, #11728).</summary>
+    public static readonly IReadOnlyList<string> RecoveryCommandNames = ["archive_cleanup_command", "recovery_end_command"];
+
     /// <summary>Every catalogue's <c>JSON data, line %d: %s%s%s</c>: the JSON parser's frame, everything after the line number the input around the error.</summary>
     public static readonly IReadOnlyList<string> JsonContextFormats =
     [
@@ -1379,7 +1516,7 @@ public static class PgLogTextRedactor
 
     /* A placeholder in one of the value forms: %s, %d or %llu in order, or %n$s where a catalogue reorders them. */
     private static readonly Regex s_valuePlaceholder = new(
-        @"%(?:(?<position>[0-9])\$)?(?<spec>llu|d|s)",
+        @"%(?:(?<position>[0-9])\$)?(?<spec>llu|d|s|m)",
         RegexOptions.Compiled | RegexOptions.CultureInvariant,
         s_matchTimeout);
 
@@ -1413,6 +1550,10 @@ public static class PgLogTextRedactor
 
         /// <summary>The first slot is the value; a later slot, when there is one, is a name (a type's).</summary>
         Literal,
+
+        /// <summary>The last text slot is the value (#11728): the quoted <c>pg_hba.conf</c> line, or a command, whatever
+        /// the slots before it hold and in whatever order the catalogue writes them.</summary>
+        LastText,
 
         /// <summary>No slot carries a value: the form is recognized so that it is kept, not withheld.</summary>
         None,
@@ -1495,6 +1636,15 @@ public static class PgLogTextRedactor
             var keys = 0;
             var valueOpened = false;
             var tail = string.Empty;
+            var lastText = -1;
+            for (var k = 0; k < placeholders.Count; k++)
+            {
+                if (placeholders[k].Groups["spec"].Value == "s")
+                {
+                    lastText = k;
+                }
+            }
+
             for (var at = 0; at < placeholders.Count; at++)
             {
                 var placeholder = placeholders[at];
@@ -1509,7 +1659,8 @@ public static class PgLogTextRedactor
                 var next = Regex.Escape(literals[at + 1]);
                 var position = placeholder.Groups["position"];
                 argument = position.Success ? position.Value[0] - '0' : argument + 1;
-                if (placeholder.Groups["spec"].Value != "s")
+                /* %m is the operating system's error text: a name slot, like a %s that carries no value. */
+                if (placeholder.Groups["spec"].Value is not ("s" or "m"))
                 {
                     pattern.Append("(?<name>[0-9]+)");
                 }
@@ -1533,6 +1684,7 @@ public static class PgLogTextRedactor
                             pattern.Append(last ? Rest("value") : Greedy("value", next));
                             break;
                         case ValueSlot.Literal when argument == 1:
+                        case ValueSlot.LastText when at == lastText:
                             pattern.Append(last ? Rest("value") : Greedy("value", next));
                             break;
                         case ValueSlot.Row:
@@ -1959,6 +2111,15 @@ public static class PgLogTextRedactor
         .. KeyReferenceUnreadableDetailFormats.Select(f => ValueForm.Compile(f, ValueSlot.None, message: false)),
         .. FailingRowDetailFormats.Select(f => ValueForm.Compile(f, ValueSlot.Row, message: false)),
         .. PartitionKeyDetailFormats.Select(f => ValueForm.Compile(f, ValueSlot.PartitionKey, message: false)),
+        .. ArchiveCommandDetailFormats.Select(f => ValueForm.Compile(f, ValueSlot.Literal, message: false)),
+    ];
+
+    /* The line a failed login's DETAIL adds after any prose of its own (auth_failed joins them with a line break), so
+       it is read line by line (#11728). */
+    private static readonly ValueForm[] s_hbaForms =
+    [
+        .. HbaMatchDetailFormats.Select(f => ValueForm.Compile(f, ValueSlot.LastText, message: false)),
+        .. HbaMatchOlderDetailFormats.Select(f => ValueForm.Compile(f, ValueSlot.LastText, message: false)),
     ];
 
     private static readonly ValueForm[] s_contextForms =
@@ -1975,7 +2136,18 @@ public static class PgLogTextRedactor
         .. EnumInputMessageFormats.Select(f => ValueForm.Compile(f, ValueSlot.Input, message: true)),
         .. InputSyntaxMessageFormats.Select(f => ValueForm.Compile(f, ValueSlot.Input, message: true)),
         .. InputSyntaxBareMessageFormats.Select(f => ValueForm.Compile(f, ValueSlot.None, message: true)),
+        .. ProgramFailedMessageFormats.Select(f => ValueForm.Compile(f, ValueSlot.Literal, message: true)),
+        .. CommandNotExecutedMessageFormats.Select(f => ValueForm.Compile(f, ValueSlot.Literal, message: true)),
+        .. RecoveryCommandNames.SelectMany(name => RecoveryCommandMessageFormats.Select(f =>
+            ValueForm.Compile(WithParameterName(f, name), ValueSlot.Literal, message: true))),
     ];
+
+    /// <summary>The generic <c>%s "%s": %s</c> form with its first slot, the parameter's name, filled in.</summary>
+    private static string WithParameterName(string format, string name)
+    {
+        var at = format.IndexOf("%s", StringComparison.Ordinal);
+        return format[..at] + name + format[(at + 2)..];
+    }
 
     /// <summary>One catalogue form, compiled (#4006): the pattern of a whole message in it, and the literal text on
     /// either side of its token, which is all a message cut short, or ending in a way no form knows, is recognized
