@@ -51,6 +51,6 @@ WHERE c.relkind IN ('r','p','v') AND c.relname !~ '^_' ORDER BY c.relkind, c.rel
                 sb.Append('\n');
             }
         }
-        File.WriteAllText("catalog-dump.txt", sb.ToString());
+        Directory.CreateDirectory("C:/runner/dump"); File.WriteAllText("C:/runner/dump/catalog-dump.txt", sb.ToString());
     }
 }
