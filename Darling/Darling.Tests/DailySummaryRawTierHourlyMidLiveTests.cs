@@ -46,6 +46,9 @@ public sealed class DailySummaryRawTierHourlyMidLiveTests
     /* The wait hourly's oldest bucket for the floor tests, in hours from H. */
     private const int WaitFloorHours = -48;
 
+    /* The io hourly's oldest bucket for the queries floor tests, in hours from midnight: the restart cases sit below it, the hole above it. */
+    private const int IoFloorInsideWindowFromMidnightHours = -36;
+
     /* The hole the floor tests leave in both rollups, in hours from H. */
     private static readonly (int From, int To) FloorHole = (-30, -26);
 
@@ -384,14 +387,184 @@ public sealed class DailySummaryRawTierHourlyMidLiveTests
     }
 
     /// <summary>
-    /// The hours the lateral probe over raw <c>wait_stats</c> ran for, from <c>EXPLAIN (ANALYZE, FORMAT JSON)</c>: the hour list's actual rows across loops
-    /// at the join that reads <c>wait_stats</c>, as <see cref="ExplainJoinProbe"/> counts, so the join method does not move it.
+    /// A raw tier window that reaches below the io hourly's oldest bucket reads those hours raw in one pass, and each day's unique-query count equals the plain raw
+    /// count for the same window (#11820). The restart cases sit below the floor: hashes whose rows on a day are all restart rows, a restart row and a credited row
+    /// in one hour, in two hours of a day or on two days, a NULL interval, and a NULL hash credited and restart. The windows start and end below, in and on the
+    /// floor hour, and cross a hole above it with an open last hour.
     /// </summary>
-    private static async Task<double> LateralProbesAsync(SeededStore store, string sql, DateTime start, DateTime end, CancellationToken ct)
+    [Fact]
+    public async Task AWindowStartingBelowTheIoHourlysFloor_ReadsTheHoursBelowItRaw_AndEachDaysQueryCountEqualsThePlainRawCount()
     {
-        var waitRelations = new HashSet<string>(StringComparer.Ordinal) { "wait_stats" };
+        var ct = TestContext.Current.CancellationToken;
+        await using var store = await SeededStore.CreateAsync(FloorHole, ct, ioFloorInsideWindow: true);
+        if (store is null)
+        {
+            return;
+        }
+
+        var bodySucceeded = false;
+        try
+        {
+            var (h, d) = (store.H, store.Day);
+            var floor = d.AddHours(IoFloorInsideWindowFromMidnightHours);
+            var windows = new (string Label, DateTime Start, DateTime End)[]
+            {
+                ("below the floor, a hole and a partial last hour", d.AddDays(-3).AddMinutes(20), h.AddHours(-1).AddMinutes(30)),
+                ("whole days from below the floor", d.AddDays(-3), d.AddDays(1)),
+                ("ending below the floor, before a credited row of the next day", d.AddDays(-3), d.AddDays(-2).AddHours(3)),
+                ("ending on the floor", d.AddDays(-3), floor),
+                ("starting in the floor hour", floor.AddMinutes(20), h.AddHours(-1).AddMinutes(30)),
+                ("starting on the floor", floor, h.AddHours(-1)),
+                ("starting between a restart row and its credited row", d.AddDays(-3).AddHours(6).AddMinutes(15), h.AddHours(-1).AddMinutes(30)),
+            };
+
+            foreach (var (label, start, end) in windows)
+            {
+                var (reference, halves, taken) = await store.StatementsAsync(start, ct);
+                Assert.Equal(new[] { "queries", "waits" }, halves.ToArray());
+                var values = await DailySummaryRunBinder.ValuesAsync(store.Connection, ServerId, start, end, cancellationToken: ct);
+                var rows = await StoreQueryDifferential.AssertSameRowsAsync(store.Connection, reference, taken.Sql, values, cancellationToken: ct);
+                Assert.True(rows > 0, $"{label}: the window holds days");
+                await AssertQueryCountsEqualThePlainRawCountsAsync(store, taken.Sql, values, start, end, label, ct);
+            }
+
+            /* The floor is real, the restart cases change the count, and the rows below the floor are there. */
+            var hourly = $"SELECT count(*) FROM collect.{TimescaleSupport.QueryStatsIoHourlyView} WHERE server_id = $1 AND bucket >= $2 AND bucket < $3";
+            Assert.Equal(0L, await store.CountAsync(hourly, h.AddHours(-100), floor, ct));
+            Assert.True(await store.CountAsync(hourly, floor, floor.AddHours(1), ct) > 0);
+            var firstDay = "SELECT count(DISTINCT query_hash) FROM collect.query_stats WHERE server_id = $1 AND collection_time >= $2 AND collection_time < $3";
+            Assert.True(
+                await store.CountAsync(firstDay, d.AddDays(-3), d.AddDays(-2), ct)
+                > await store.CountAsync(firstDay + " AND sample_interval_seconds IS DISTINCT FROM 0", d.AddDays(-3), d.AddDays(-2), ct),
+                "a restart-only hash sits on the first day, so counting every hash would count more");
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await store.CleanupAsync(bodySucceeded);
+        }
+    }
+
+    /// <summary>
+    /// A server with no io hourly bucket has no floor: one raw pass covers the window, each day's unique-query count equals the plain raw count, and no hour is probed (#11820).
+    /// </summary>
+    [Fact]
+    public async Task AServerWithNoIoHourlyBucket_ReadsTheWholeWindowInOneRawPass_ProbesNoHour_AndTheCountsEqualThePlainRawCounts()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var store = await SeededStore.CreateAsync(hole: null, ct, noIoBucketForServer: true);
+        if (store is null)
+        {
+            return;
+        }
+
+        var bodySucceeded = false;
+        try
+        {
+            var (h, d) = (store.H, store.Day);
+            var windows = new (string Label, DateTime Start, DateTime End)[]
+            {
+                ("a partial first hour and a partial last hour", d.AddDays(-3).AddMinutes(20), h.AddHours(-1).AddMinutes(30)),
+                ("whole days", d.AddDays(-3), d.AddDays(1)),
+            };
+
+            foreach (var (label, start, end) in windows)
+            {
+                var (reference, halves, taken) = await store.StatementsAsync(start, ct);
+                Assert.Equal(new[] { "queries", "waits" }, halves.ToArray());
+                var values = await DailySummaryRunBinder.ValuesAsync(store.Connection, ServerId, start, end, cancellationToken: ct);
+                var rows = await StoreQueryDifferential.AssertSameRowsAsync(store.Connection, reference, taken.Sql, values, cancellationToken: ct);
+                Assert.True(rows > 0, $"{label}: the window holds days");
+                await AssertQueryCountsEqualThePlainRawCountsAsync(store, taken.Sql, values, start, end, label, ct);
+                Assert.Equal(0.0, await LateralProbesAsync(store, taken.Sql, start, end, ct, "query_stats"));
+            }
+
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await store.CleanupAsync(bodySucceeded);
+        }
+    }
+
+    /// <summary>
+    /// The lateral raw probe over <c>query_stats</c> runs once for each hour at or above the io hourly's floor with no bucket (the hole, the hours past the refresh
+    /// and the cut last hour), and not for the hours below the floor (#11820).
+    /// </summary>
+    [Fact]
+    public async Task TheQueriesProbe_RunsOnlyForTheHoursAtOrAboveTheIoFloorWithNoBucket_NotForTheHoursBelowIt()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var store = await SeededStore.CreateAsync(FloorHole, ct, ioFloorInsideWindow: true);
+        if (store is null)
+        {
+            return;
+        }
+
+        var bodySucceeded = false;
+        try
+        {
+            var (h, d) = (store.H, store.Day);
+            var (start, end) = (d.AddDays(-3).AddMinutes(20), h.AddHours(-1).AddMinutes(30));
+            var hoursBelowTheFloor = (int)(d.AddHours(IoFloorInsideWindowFromMidnightHours) - start).TotalHours;
+
+            /* The hole, the hour the io refresh stops before (H-2h) and the hour the window cuts (H-1h). */
+            var hoursTheProbeMayTake = (FloorHole.To - FloorHole.From) + 2;
+            Assert.True(hoursBelowTheFloor > hoursTheProbeMayTake, "the window holds more hours below the floor than the probe may take");
+
+            var (_, halves, taken) = await store.StatementsAsync(start, ct);
+            Assert.Equal(new[] { "queries", "waits" }, halves.ToArray());
+            Assert.Equal((double)hoursTheProbeMayTake, await LateralProbesAsync(store, taken.Sql, start, end, ct, "query_stats"));
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await store.CleanupAsync(bodySucceeded);
+        }
+    }
+
+    /// <summary>Each day's <c>unique_queries</c> of the statement against the distinct credited hashes of the day in raw <c>query_stats</c> over the same window.</summary>
+    private static async Task AssertQueryCountsEqualThePlainRawCountsAsync(
+        SeededStore store, string sql, object?[] values, DateTime start, DateTime end, string label, CancellationToken ct)
+    {
+        var plain = new Dictionary<DateTime, long>();
+        await using (var command = new NpgsqlCommand(
+            "SELECT date_trunc('day', collection_time), count(DISTINCT query_hash) FROM collect.query_stats " +
+            "WHERE server_id = $1 AND collection_time >= $2 AND collection_time < $3 AND sample_interval_seconds IS DISTINCT FROM 0 GROUP BY 1", store.Connection))
+        {
+            command.Parameters.AddWithValue(ServerId);
+            command.Parameters.AddWithValue(start);
+            command.Parameters.AddWithValue(end);
+            await using var reader = await command.ExecuteReaderAsync(ct);
+            while (await reader.ReadAsync(ct))
+            {
+                plain[reader.GetDateTime(0)] = reader.GetInt64(1);
+            }
+        }
+
+        var counted = await store.UniqueQueriesByDayAsync(sql, values, ct);
+        Assert.NotEmpty(counted);
+        Assert.NotEmpty(plain);
+        foreach (var (day, count) in counted)
+        {
+            Assert.True(count == plain.GetValueOrDefault(day), $"{label}: {day:yyyy-MM-dd} counts {count}, the plain raw count is {plain.GetValueOrDefault(day)}");
+        }
+
+        foreach (var day in plain.Keys)
+        {
+            Assert.True(counted.ContainsKey(day), $"{label}: {day:yyyy-MM-dd} holds credited hashes and the statement has no row for it");
+        }
+    }
+
+    /// <summary>
+    /// The hours the lateral probe over raw <paramref name="relation"/> ran for, from <c>EXPLAIN (ANALYZE, FORMAT JSON)</c>: the hour list's actual rows across loops
+    /// at the join that reads <paramref name="relation"/>, as <see cref="ExplainJoinProbe"/> counts, so the join method does not move it.
+    /// </summary>
+    private static async Task<double> LateralProbesAsync(SeededStore store, string sql, DateTime start, DateTime end, CancellationToken ct, string relation = "wait_stats")
+    {
+        var waitRelations = new HashSet<string>(StringComparer.Ordinal) { relation };
         await using (var chunks = new NpgsqlCommand(
-            "SELECT chunk_name FROM timescaledb_information.chunks WHERE hypertable_schema = 'collect' AND hypertable_name = 'wait_stats'", store.Connection))
+            $"SELECT chunk_name FROM timescaledb_information.chunks WHERE hypertable_schema = 'collect' AND hypertable_name = '{relation}'", store.Connection))
         await using (var reader = await chunks.ExecuteReaderAsync(ct))
         {
             while (await reader.ReadAsync(ct))
@@ -411,7 +584,7 @@ public sealed class DailySummaryRawTierHourlyMidLiveTests
         var probes = 0.0;
         var joinsReadingWaits = 0;
         Walk(document.RootElement[0].GetProperty("Plan"));
-        Assert.True(joinsReadingWaits >= 1, "the plan joins the hour list to raw wait_stats: " + plan);
+        Assert.True(joinsReadingWaits >= 1, $"the plan joins the hour list to raw {relation}: " + plan);
         return probes;
 
         void Walk(JsonElement node)
@@ -538,6 +711,27 @@ public sealed class DailySummaryRawTierHourlyMidLiveTests
             return rows;
         }
 
+        /// <summary>The statement's <c>unique_queries</c> for each day it returns.</summary>
+        public async Task<Dictionary<DateTime, long>> UniqueQueriesByDayAsync(string sql, object?[] values, CancellationToken ct)
+        {
+            await using var command = new NpgsqlCommand(sql, Connection);
+            foreach (var value in values)
+            {
+                command.Parameters.Add(new NpgsqlParameter { Value = value ?? DBNull.Value });
+            }
+
+            var days = new Dictionary<DateTime, long>();
+            await using var reader = await command.ExecuteReaderAsync(ct);
+            var dayOrdinal = reader.GetOrdinal("day");
+            var countOrdinal = reader.GetOrdinal("unique_queries");
+            while (await reader.ReadAsync(ct))
+            {
+                days[reader.GetDateTime(dayOrdinal)] = Convert.ToInt64(reader.GetValue(countOrdinal), CultureInfo.InvariantCulture);
+            }
+
+            return days;
+        }
+
         public async Task<long> CountAsync(string sql, DateTime from, DateTime to, CancellationToken ct, int serverId = ServerId)
         {
             await using var command = new NpgsqlCommand(sql, Connection);
@@ -547,14 +741,36 @@ public sealed class DailySummaryRawTierHourlyMidLiveTests
             return Convert.ToInt64(await command.ExecuteScalarAsync(ct), CultureInfo.InvariantCulture);
         }
 
-        private async Task StatementsRowsAsync(DateTime at, int count, int stepMinutes, string? hash, long cpu, int? interval, CancellationToken ct)
+        private async Task StatementsRowsAsync(
+            DateTime at, int count, int stepMinutes, string? hash, long cpu, int? interval, CancellationToken ct, int serverId = ServerId, string serverName = ServerName)
         {
             await DarlingMcpTestData.ExecAsync(Connection, ct,
                 @"INSERT INTO collect.query_stats (collection_id, collection_time, server_id, server_name, database_name, query_hash, query_plan_hash, sql_handle, plan_handle,
                                                    query_text, delta_execution_count, delta_worker_time, delta_elapsed_time, sample_interval_seconds)
                   SELECT $1 + g, $2 + g * $3 * INTERVAL '1 minute', $4, $5, 'SalesDb', NULLIF($6, ''), '0xPLAN', '0xH1', '0xP', 'SELECT 1', 3 + g, $7 + g * 13, $7 * 2 + g, $8::int
                   FROM generate_series(0, $9) AS g",
-                Interlocked.Add(ref _batchIds, 1_000_000L), at, stepMinutes, ServerId, ServerName, hash ?? "", cpu, interval, count - 1);
+                Interlocked.Add(ref _batchIds, 1_000_000L), at, stepMinutes, serverId, serverName, hash ?? "", cpu, interval, count - 1);
+        }
+
+        /// <summary>
+        /// The restart cases of the unique-query rule, all below the io hourly's floor (<see cref="IoFloorInsideWindowFromMidnightHours"/>): hashes whose rows on a
+        /// day are all restart rows, a restart row in one hour and a credited row in another hour of the day, both in one hour, a NULL interval, a NULL hash
+        /// credited and restart, and a restart row one day with the credited row the next.
+        /// </summary>
+        private async Task RestartCasesBelowTheIoFloorAsync(CancellationToken ct)
+        {
+            var d3 = Day.AddDays(-3);
+            await StatementsRowsAsync(d3.AddHours(2).AddMinutes(10), 1, 0, "0xP_RONLY1", 7_000_000, 0, ct);
+            await StatementsRowsAsync(Day.AddDays(-2).AddHours(9).AddMinutes(10), 1, 0, "0xP_RONLY2", 7_000_000, 0, ct);
+            await StatementsRowsAsync(d3.AddHours(3).AddMinutes(5), 1, 0, "0xP_SPLIT", 7_000_000, 0, ct);
+            await StatementsRowsAsync(d3.AddHours(15).AddMinutes(20), 1, 0, "0xP_SPLIT", 500, 300, ct);
+            await StatementsRowsAsync(d3.AddHours(6).AddMinutes(5), 1, 0, "0xP_SAME", 7_000_000, 0, ct);
+            await StatementsRowsAsync(d3.AddHours(6).AddMinutes(25), 1, 0, "0xP_SAME", 500, 300, ct);
+            await StatementsRowsAsync(d3.AddHours(8).AddMinutes(30), 1, 0, "0xP_NULLI", 500, null, ct);
+            await StatementsRowsAsync(d3.AddHours(9), 1, 0, null, 500, 300, ct);
+            await StatementsRowsAsync(d3.AddHours(9).AddMinutes(10), 1, 0, null, 7_000_000, 0, ct);
+            await StatementsRowsAsync(d3.AddHours(20).AddMinutes(15), 1, 0, "0xP_NEXT", 7_000_000, 0, ct);
+            await StatementsRowsAsync(Day.AddDays(-2).AddHours(5).AddMinutes(15), 1, 0, "0xP_NEXT", 500, 300, ct);
         }
 
         private async Task WaitsRowsAsync(DateTime at, int count, int stepMinutes, string waitType, long delta, CancellationToken ct)
@@ -580,9 +796,12 @@ public sealed class DailySummaryRawTierHourlyMidLiveTests
         /// <paramref name="hole"/>, when set, is the range <c>[H + From, H + To)</c> (hours, negative behind H) both rollups skip while the raw rows hold it.
         /// The io hourly is refreshed up to H-2h and the wait hourly up to H-3h.
         /// <paramref name="waitHourlyFromHours"/> sets the wait hourly's floor, and <paramref name="noWaitBucketForServer"/> leaves buckets for another server only.
+        /// <paramref name="ioFloorInsideWindow"/> starts the io hourly at <see cref="IoFloorInsideWindowFromMidnightHours"/> from midnight, with the restart cases
+        /// below it, and <paramref name="noIoBucketForServer"/> leaves io buckets for another server only, with the same restart cases.
         /// </summary>
         public static async Task<SeededStore?> CreateAsync(
-            (int From, int To)? hole, CancellationToken ct, int waitHourlyFromHours = -100, bool noWaitBucketForServer = false)
+            (int From, int To)? hole, CancellationToken ct, int waitHourlyFromHours = -100, bool noWaitBucketForServer = false,
+            bool ioFloorInsideWindow = false, bool noIoBucketForServer = false)
         {
             var baseConnectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
             Assert.SkipWhen(string.IsNullOrEmpty(baseConnectionString),
@@ -666,26 +885,50 @@ public sealed class DailySummaryRawTierHourlyMidLiveTests
                 await store.WaitsRowsAsync(h.AddHours(-9).AddMinutes(3), 1, 0, "NEGATIVE_ONLY", -10, ct);
                 await store.WaitsRowsAsync(h.AddHours(-28).AddMinutes(4), 1, 0, "HOLE_WAIT", 600_000, ct);
 
-                if (noWaitBucketForServer)
+                if (ioFloorInsideWindow || noIoBucketForServer)
+                {
+                    await store.RestartCasesBelowTheIoFloorAsync(ct);
+                }
+
+                if (noWaitBucketForServer || noIoBucketForServer)
                 {
                     await DarlingMcpTestData.RegisterServerAsync(connection, OtherServerId, OtherServerName, ct);
+                }
+
+                if (noWaitBucketForServer)
+                {
                     await store.OtherServerWaitsAsync(first, count, ct);
+                }
+
+                if (noIoBucketForServer)
+                {
+                    await store.StatementsRowsAsync(first, count, 20, "0xA1", 1_000, 300, ct, OtherServerId, OtherServerName);
                 }
 
                 await TimescaleSupport.EnsureContinuousAggregatesAsync(connection, null, ct);
                 foreach (var (view, ceilingHours) in new[] { (TimescaleSupport.QueryStatsIoHourlyView, -2), (TimescaleSupport.WaitStatsHourlyView, -3) })
                 {
-                    var viewFromHours = view == TimescaleSupport.WaitStatsHourlyView ? waitHourlyFromHours : -100;
+                    var viewFrom = view == TimescaleSupport.WaitStatsHourlyView
+                        ? h.AddHours(waitHourlyFromHours)
+                        : ioFloorInsideWindow ? store.Day.AddHours(IoFloorInsideWindowFromMidnightHours) : h.AddHours(-100);
                     var windows = hole is (int holeFrom, int holeTo)
-                        ? new[] { (viewFromHours, holeFrom), (holeTo, ceilingHours) }
-                        : new[] { (viewFromHours, ceilingHours) };
-                    foreach (var (fromHours, toHours) in windows)
+                        ? new[] { (viewFrom, h.AddHours(holeFrom)), (h.AddHours(holeTo), h.AddHours(ceilingHours)) }
+                        : new[] { (viewFrom, h.AddHours(ceilingHours)) };
+                    foreach (var (refreshFrom, refreshTo) in windows)
                     {
                         await using var command = new NpgsqlCommand($"CALL refresh_continuous_aggregate('collect.{view}'::regclass, $1::timestamp, $2::timestamp)", connection);
-                        command.Parameters.AddWithValue(h.AddHours(fromHours));
-                        command.Parameters.AddWithValue(h.AddHours(toHours));
+                        command.Parameters.AddWithValue(refreshFrom);
+                        command.Parameters.AddWithValue(refreshTo);
                         await command.ExecuteNonQueryAsync(ct);
                     }
+                }
+
+                if (noIoBucketForServer)
+                {
+                    var materialization = await TimescaleSupport.ResolveMaterializationAsync(connection, TimescaleSupport.QueryStatsIoHourlyView, ct);
+                    Assert.NotNull(materialization);
+                    await DarlingMcpTestData.ExecAsync(connection, ct,
+                        $"DELETE FROM \"{materialization!.Value.Schema}\".\"{materialization.Value.Name}\" WHERE server_id = $1", ServerId);
                 }
 
                 if (noWaitBucketForServer)
@@ -698,10 +941,18 @@ public sealed class DailySummaryRawTierHourlyMidLiveTests
 
                 /* The rollups hold rows, and stop at the ceilings. */
                 var waitHourlyCount = $"SELECT count(*) FROM collect.{TimescaleSupport.WaitStatsHourlyView} WHERE server_id = $1 AND bucket >= $2 AND bucket < $3";
-                Assert.True(await store.CountAsync(
-                    $"SELECT count(*) FROM collect.{TimescaleSupport.QueryStatsIoHourlyView} WHERE server_id = $1 AND bucket >= $2 AND bucket < $3", h.AddHours(-100), h.AddHours(-2), ct) > 0);
-                Assert.Equal(0L, await store.CountAsync(
-                    $"SELECT count(*) FROM collect.{TimescaleSupport.QueryStatsIoHourlyView} WHERE server_id = $1 AND bucket >= $2 AND bucket < $3", h.AddHours(-2), h.AddHours(100), ct));
+                var ioHourlyCount = $"SELECT count(*) FROM collect.{TimescaleSupport.QueryStatsIoHourlyView} WHERE server_id = $1 AND bucket >= $2 AND bucket < $3";
+                if (noIoBucketForServer)
+                {
+                    Assert.Equal(0L, await store.CountAsync(ioHourlyCount, h.AddHours(-100), h.AddHours(100), ct));
+                    Assert.True(await store.CountAsync(ioHourlyCount, h.AddHours(-100), h.AddHours(-2), ct, OtherServerId) > 0, "the io hourly holds buckets, for another server");
+                }
+                else
+                {
+                    Assert.True(await store.CountAsync(ioHourlyCount, h.AddHours(-100), h.AddHours(-2), ct) > 0);
+                    Assert.Equal(0L, await store.CountAsync(ioHourlyCount, h.AddHours(-2), h.AddHours(100), ct));
+                }
+
                 if (noWaitBucketForServer)
                 {
                     Assert.Equal(0L, await store.CountAsync(waitHourlyCount, h.AddHours(-100), h.AddHours(100), ct));
