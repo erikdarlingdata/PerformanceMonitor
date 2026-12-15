@@ -351,7 +351,7 @@ public sealed class DarlingFirstCallBudgetHarnessViewer
         text.AppendLine();
         text.AppendLine(coldLine);
         text.AppendLine();
-        text.AppendLine($"Viewer reads: {rows.Count}. Misses: {misses.Count}. Hollow answers (a gap in the seed): {hollow.Count}.");
+        text.AppendLine($"Viewer reads: {rows.Count}. Misses: {misses.Count}. Re-timed once because the first call missed: {rows.Count(r => r.Retry is not null)}. Hollow answers (a gap in the seed): {hollow.Count}.");
         if (hollow.Count > 0) text.AppendLine("Hollow: " + string.Join(", ", hollow));
         text.AppendLine();
         text.AppendLine("| Read | Tab | ms | Budget | Rows | Note |");
@@ -362,6 +362,8 @@ public sealed class DarlingFirstCallBudgetHarnessViewer
             if (r.Error is not null) notes.Add(r.Error);
             if (DarlingFirstCallBudgetHarness.HollowReason(r) is { } reason) notes.Add("HOLLOW: " + reason);
             if (r.Jobs is { Count: > 0 }) notes.Add("TimescaleDB job ran during the call: " + string.Join(", ", r.Jobs));
+            if (r.Autovacuum is { Count: > 0 }) notes.Add("autovacuum or autoanalyze finished during the call: " + string.Join(", ", r.Autovacuum));
+            if (DarlingFirstCallBudgetHarness.RetryNote(r) is { } retried) notes.Add(retried);
             text.AppendLine(string.Create(CultureInfo.InvariantCulture,
                 $"| {r.Label} | {r.Page} | {r.Ms:0} | {(DarlingFirstCallBudgetHarness.IsMiss(r) ? "MISS" : "ok")} | {r.Note} | {string.Join(". ", notes).Replace('|', '/').Replace('\n', ' ')} |"));
         }
@@ -379,7 +381,8 @@ public sealed class DarlingFirstCallBudgetHarnessViewer
             rows = sorted.Select(r => new
             {
                 r.Label, r.Page, ms = Math.Round(r.Ms, 1), r.Status, rows = r.Note, r.Error, miss = DarlingFirstCallBudgetHarness.IsMiss(r),
-                hollow = DarlingFirstCallBudgetHarness.HollowReason(r), jobs = r.Jobs,
+                hollow = DarlingFirstCallBudgetHarness.HollowReason(r), jobs = r.Jobs, autovacuum = r.Autovacuum,
+                retry_ms = r.Retry is null ? (double?)null : Math.Round(r.Retry.Ms, 1), retry_status = r.Retry?.Status,
             }),
         }, new JsonSerializerOptions { WriteIndented = true });
         return (text.ToString(), json);
@@ -424,28 +427,37 @@ public sealed class DarlingFirstCallBudgetHarnessViewer
             var rows = new List<DarlingFirstCallBudgetHarness.Row>();
             var notPurged = new List<string>();
             var topUp = new DarlingSpeedBudgetTopUp();
+            /* #11715: the call of each read, kept to time again after the pass if the read misses: a fresh cold start with the same arguments. */
+            var again = new Dictionary<string, Func<Task<DarlingFirstCallBudgetHarness.Row>>>(StringComparer.Ordinal);
             foreach (var read in Plan(only))
             {
-                if (await topUp.TopUpIfDueAsync(seeded.ConnectionString, end, ct))
-                    Console.WriteLine(FormattableString.Invariant($"Top-up {topUp.Runs} before {read.Label}."));
-
-                if (restart)
+                async Task<DarlingFirstCallBudgetHarness.Row> TimeOnce()
                 {
-                    if (await ColdStepAsync(bin!, dataDir!, Path.Combine(root, "pg-start.log"), seeded.ConnectionString, ct) is { } why) notPurged.Add(why);
+                    if (await topUp.TopUpIfDueAsync(seeded.ConnectionString, end, ct))
+                        Console.WriteLine(FormattableString.Invariant($"Top-up {topUp.Runs} before {read.Label}."));
+
+                    if (restart)
+                    {
+                        if (await ColdStepAsync(bin!, dataDir!, Path.Combine(root, "pg-start.log"), seeded.ConnectionString, ct) is { } why) notPurged.Add(why);
+                    }
+
+                    var timed = await DarlingFirstCallBudgetHarness.RunChildAsync(
+                        read.Method, read.Label, [], [], seeded.ConnectionString, root, ct, ChildMethod,
+                        new Dictionary<string, string>
+                        {
+                            [ReadEnv] = read.Key,
+                            [WaitsEnv] = string.Join('\n', picked),
+                            [ServerEnv] = server.ServerId.ToString(CultureInfo.InvariantCulture),
+                        });
+                    return await DarlingFirstCallBudgetHarness.WithBackgroundWorkAsync(seeded.ConnectionString, timed with { Page = read.Tab }, ct);
                 }
 
-                var row = await DarlingFirstCallBudgetHarness.RunChildAsync(
-                    read.Method, read.Label, [], [], seeded.ConnectionString, root, ct, ChildMethod,
-                    new Dictionary<string, string>
-                    {
-                        [ReadEnv] = read.Key,
-                        [WaitsEnv] = string.Join('\n', picked),
-                        [ServerEnv] = server.ServerId.ToString(CultureInfo.InvariantCulture),
-                    });
-                row = row with { Page = read.Tab };
-                row = row with { Jobs = await DarlingFirstCallBudgetHarness.JobsDuringAsync(seeded.ConnectionString, row, ct) };
-                rows.Add(row);
+                rows.Add(await TimeOnce());
+                again[read.Label] = TimeOnce;
             }
+
+            /* #11715: a read that missed is timed once more, and misses only if it misses both times. */
+            rows = await DarlingFirstCallBudgetHarness.RetimeMissesAsync(rows, r => again.TryGetValue(r.Label, out var call) ? call() : null);
 
             var cold = restart && notPurged.Count == 0;
             var coldLine = !restart

@@ -2,7 +2,8 @@
 """Fail a first-call budget job on any miss that is not on the known-misses list (#11715).
 
 The three nightly first-call jobs (lite-first-call-budget, darling-first-call-budget, darling-first-call-budget-viewer) each write a
-JSON report of one row per timed read. A row misses when it is over the 2 s bar (or crashed or timed out). This script reads that report
+JSON report of one row per timed read. A row misses when it is over the 2 s bar (or crashed or timed out) the first time AND again on the harness's one re-time (a single row can spike on a
+shared runner, a slow read misses both times). This script reads that report
 and .github/firstcall-known-misses.json, which names for each known miss the job, the tool (or the exact row label) and the open issue
 that tracks it, and:
 
@@ -46,17 +47,26 @@ def load_entries(path, job):
     return entries
 
 
+def missed_once(row, budget_ms):
+    """The Lite harness's own rule for one timing: not a live row, and over the bar, timed out, crashed or errored."""
+    ms = row.get("ms", row.get("Ms"))
+    return not row.get("Live") and ((ms or 0) > budget_ms or row.get("Status") in ("timeout", "crashed") or row.get("Error") is not None)
+
+
 def normalize(row, budget_ms):
-    """A row as (label, tool, ms, status, miss). The Darling reports carry `miss`, `Label` and `ms`. The Lite report carries none of
-    them (Tool and Ms), so its miss is the harness's own rule: not a live row, and over the bar, timed out, crashed or errored."""
+    """A row as (label, tool, ms, status, miss, retry_ms). The Darling reports carry `miss`, `Label` and `ms`, and `retry_ms` when the harness
+    re-timed the row (#11715): `miss` is already the verdict of both times. The Lite report carries none of them (Tool, Ms, and a nested Retry row
+    when it re-timed the row), so its miss is the harness's own rule on the first time and, when there is one, on the re-time too."""
     tool = row.get("Tool")
     label = row.get("Label") or tool
     ms = row.get("ms", row.get("Ms"))
+    retry = row.get("Retry")
+    retry_ms = row.get("retry_ms", retry.get("Ms") if isinstance(retry, dict) else None)
     if "miss" in row:
         miss = bool(row["miss"])
     else:
-        miss = not row.get("Live") and ((ms or 0) > budget_ms or row.get("Status") in ("timeout", "crashed") or row.get("Error") is not None)
-    return label, tool, ms, row.get("Status"), miss
+        miss = missed_once(row, budget_ms) and (not isinstance(retry, dict) or missed_once(retry, budget_ms))
+    return label, tool, ms, row.get("Status"), miss, retry_ms
 
 
 def issue_is_open(repo, number):
@@ -97,13 +107,15 @@ def main():
         return entry.get("tool") == tool if entry.get("tool") else entry.get("label") == label
 
     bad = 0
-    for label, tool, ms, status, miss in rows:
+    for label, tool, ms, status, miss, retry_ms in rows:
         if not miss:
             continue
         hit = [e for e in entries if covers(e, label, tool)]
         if any(open_state[e["issue"]] for e in hit):
             continue
         shown = f"{ms:.0f} ms" if isinstance(ms, (int, float)) else "no time"
+        if isinstance(retry_ms, (int, float)):
+            shown += f" and {retry_ms:.0f} ms on the re-time"
         if hit:
             why = f"its entry names #{hit[0]['issue']}, which is closed: fix the read, or reopen or replace the issue and update the entry"
         else:

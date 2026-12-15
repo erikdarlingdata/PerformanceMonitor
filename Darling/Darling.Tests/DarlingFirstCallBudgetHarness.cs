@@ -70,7 +70,8 @@ public sealed class DarlingFirstCallBudgetHarness
     /// <summary>One run of one tool: <see cref="Label"/> is the tool, or <c>tool (7d)</c> for its 7-day run.</summary>
     internal sealed record Row(
         string Tool, string Label, double Ms, string Status, long Bytes, string? Error, string? Note, bool ArraysEmpty,
-        List<string>? Fallbacks = null, DateTime? StartedUtc = null, DateTime? EndedUtc = null, List<string>? Jobs = null, string? Page = null);
+        List<string>? Fallbacks = null, DateTime? StartedUtc = null, DateTime? EndedUtc = null, List<string>? Jobs = null, string? Page = null,
+        Row? Retry = null, List<string>? Autovacuum = null);
 
     /// <summary>One parameter of a served tool's input schema.</summary>
     internal sealed record Param(string Name, string Type, bool Required, string? FirstEnum, double? Maximum);
@@ -203,7 +204,34 @@ public sealed class DarlingFirstCallBudgetHarness
             ? FormattableString.Invariant($"Took {work.TotalSeconds:0.0} s for the work and {scheduled.TotalSeconds:0.0} s for the scheduler's runs.")
             : null;
 
-    internal static bool IsMiss(Row r) => r.Ms > BudgetMs || r.Status is "timeout" or "crashed" or "exception" || r.Error is not null;
+    /// <summary>One timing over the bar, or a call that failed (#11715). A row that is not a miss on its first timing is never re-timed.</summary>
+    internal static bool MissedOnce(Row r) => r.Ms > BudgetMs || r.Status is "timeout" or "crashed" or "exception" || r.Error is not null;
+
+    /// <summary>
+    /// A miss is a row over the bar on its first timing AND on its one re-time (#11715): a single row can spike on a shared runner with no code change,
+    /// a slow read is slow every time. A row with no re-time is judged on its first timing alone.
+    /// </summary>
+    internal static bool IsMiss(Row r) => MissedOnce(r) && (r.Retry is null || IsMiss(r.Retry));
+
+    /// <summary>
+    /// After the timed pass, times every row that missed once more (#11715), the same way it was timed the first time: <paramref name="again"/> returns a
+    /// fresh cold call with the same arguments, or null for a row it has no call for. A row under the bar is never re-timed.
+    /// </summary>
+    internal static async Task<List<Row>> RetimeMissesAsync(IReadOnlyList<Row> rows, Func<Row, Task<Row>?> again)
+    {
+        var result = new List<Row>(rows.Count);
+        foreach (var row in rows)
+        {
+            var retry = MissedOnce(row) ? again(row) : null;
+            result.Add(retry is null ? row : row with { Retry = await retry });
+        }
+
+        return result;
+    }
+
+    /// <summary>The note a re-timed row carries: its first time stays in the row, and this says what the second time found.</summary>
+    internal static string? RetryNote(Row r) => r.Retry is null ? null : string.Create(CultureInfo.InvariantCulture,
+        $"over the bar on the first call, re-timed once: {r.Retry.Ms:0} ms{(IsMiss(r.Retry) ? ", a miss both times" : ", under the bar, not a miss")}");
 
     /// <summary>The markdown and JSON of a pass, in Lite's shape with the Darling additions (the warm/cold line, the scale, the 7-day rows, jobs that ran).</summary>
     internal static (string Markdown, string Json) BuildReport(
@@ -227,7 +255,7 @@ public sealed class DarlingFirstCallBudgetHarness
         text.AppendLine("Policy jobs: each TimescaleDB policy job ran once after the seed (CALL run_job for each, then one scheduler run for all together) and every scheduled job's next start was moved past the pass, so a restart finds none due (#11715)."
             + (jobsTimings is null ? "" : " " + jobsTimings));
         text.AppendLine();
-        text.AppendLine($"Runs: {rows.Count}. Misses: {misses.Count}. Hollow answers not explained by ExpectedEmpty: {unexplained.Count}. Hollow and expected: {expected.Count}. Tools with no recipe: {noRecipe.Count}.");
+        text.AppendLine($"Runs: {rows.Count}. Misses: {misses.Count}. Re-timed once because the first call missed: {rows.Count(r => r.Retry is not null)}. Hollow answers not explained by ExpectedEmpty: {unexplained.Count}. Hollow and expected: {expected.Count}. Tools with no recipe: {noRecipe.Count}.");
         var pageRows = rows.Where(r => r.Page is not null).ToList();
         if (pageRows.Count > 0)
             text.AppendLine($"Web page reads (#11715 phase 3, each read of the first open of the Overview, Wait Stats and Queries pages, over the Web host): {pageRows.Count}. Page misses: {pageRows.Count(IsMiss)}. Page rows are labelled with their page.");
@@ -245,6 +273,8 @@ public sealed class DarlingFirstCallBudgetHarness
                 notes.Add(ExpectedEmpty.TryGetValue(r.Tool, out var why) ? $"hollow, expected: {why}" : "HOLLOW: " + reason);
             if (r.Note is not null) notes.Add(r.Note);
             if (r.Jobs is { Count: > 0 }) notes.Add("TimescaleDB job ran during the call: " + string.Join(", ", r.Jobs));
+            if (r.Autovacuum is { Count: > 0 }) notes.Add("autovacuum or autoanalyze finished during the call: " + string.Join(", ", r.Autovacuum));
+            if (RetryNote(r) is { } retried) notes.Add(retried);
             text.AppendLine(string.Create(CultureInfo.InvariantCulture,
                 $"| {r.Label} | {r.Ms:0} | {(IsMiss(r) ? "MISS" : "ok")} | {r.Status} | {r.Bytes} | {string.Join(". ", notes).Replace('|', '/').Replace('\n', ' ')} |"));
         }
@@ -270,7 +300,7 @@ public sealed class DarlingFirstCallBudgetHarness
             {
                 r.Label, r.Tool, r.Page, ms = Math.Round(r.Ms, 1), r.Status, r.Bytes, r.Error, r.Note, miss = IsMiss(r), hollow = HollowReason(r),
                 expected_empty = HollowReason(r) is not null && ExpectedEmpty.TryGetValue(r.Tool, out _) ? ExpectedEmpty[r.Tool] : null,
-                r.Fallbacks, jobs = r.Jobs,
+                r.Fallbacks, jobs = r.Jobs, autovacuum = r.Autovacuum, retry_ms = r.Retry is null ? (double?)null : Math.Round(r.Retry.Ms, 1), retry_status = r.Retry?.Status,
             }),
         }, JsonOptions);
         return (text.ToString(), json);
@@ -336,18 +366,25 @@ public sealed class DarlingFirstCallBudgetHarness
             var noSevenDay = new List<string>();
             var topUp = new DarlingSpeedBudgetTopUp();
             var topUpTime = TimeSpan.Zero;
+            /* #11715: the call of each row, kept to time again after the pass if the row misses: a fresh cold call with the same arguments. */
+            var again = new Dictionary<string, Func<Task<Row>>>(StringComparer.Ordinal);
             foreach (var (tool, label, args, fallbacks, note) in work)
             {
-                /* #11715: before the cold restart, so the copied pages are not warm for the call. */
-                var topUpWatch = Stopwatch.StartNew();
-                if (await topUp.TopUpIfDueAsync(seeded.ConnectionString, end, ct))
+                async Task<Row> TimeOnce()
                 {
-                    topUpTime += topUpWatch.Elapsed;
-                    Console.WriteLine(FormattableString.Invariant($"Top-up {topUp.Runs} before {label} took {topUpWatch.Elapsed.TotalSeconds:0.0} s, {topUp.RowsWritten.Count} tables."));
+                    /* #11715: before the cold restart, so the copied pages are not warm for the call. */
+                    var topUpWatch = Stopwatch.StartNew();
+                    if (await topUp.TopUpIfDueAsync(seeded.ConnectionString, end, ct))
+                    {
+                        topUpTime += topUpWatch.Elapsed;
+                        Console.WriteLine(FormattableString.Invariant($"Top-up {topUp.Runs} before {label} took {topUpWatch.Elapsed.TotalSeconds:0.0} s, {topUp.RowsWritten.Count} tables."));
+                    }
+
+                    await RunColdStepAsync(restart, seeded.ConnectionString, ct);
+                    return await RunChildAsync(tool.Name, label, args, fallbacks, seeded.ConnectionString, root, ct);
                 }
 
-                await RunColdStepAsync(restart, seeded.ConnectionString, ct);
-                var row = await RunChildAsync(tool.Name, label, args, fallbacks, seeded.ConnectionString, root, ct);
+                var row = await TimeOnce();
                 if (label.EndsWith(" (7d)", StringComparison.Ordinal) && RefusesSevenDay(row, tool))
                 {
                     noSevenDay.Add(tool.Name);
@@ -355,12 +392,18 @@ public sealed class DarlingFirstCallBudgetHarness
                 }
 
                 row = row with { Note = note is null ? row.Note : (row.Note is null ? note : note + ". " + row.Note) };
-                row = row with { Jobs = await JobsDuringAsync(seeded.ConnectionString, row, ct) };
+                row = await WithBackgroundWorkAsync(seeded.ConnectionString, row, ct);
                 rows.Add(row);
+                again[label] = async () => await WithBackgroundWorkAsync(seeded.ConnectionString, await TimeOnce(), ct);
             }
 
             /* #11715 phase 3: the reads behind the first open of the Web pages, one cold start each, held to the same budget. */
-            rows.AddRange(await DarlingFirstCallBudgetHarnessPages.RunAsync(seeded, end, restart, root, only, topUp, ct));
+            rows.AddRange(await DarlingFirstCallBudgetHarnessPages.RunAsync(seeded, end, restart, root, only, topUp, again, ct));
+
+            /* #11715: a row that missed is timed once more, and misses only if it misses both times. */
+            var timed = await RetimeMissesAsync(rows, r => again.TryGetValue(r.Label, out var call) ? call() : null);
+            rows.Clear();
+            rows.AddRange(timed);
 
             var validity = await DarlingSpeedBudgetState.ReadQueryStoreIndexValidityAsync(seeded.ConnectionString, ct);
             var (markdown, json) = BuildReport(rows, noRecipe, notServed, cold: !string.IsNullOrWhiteSpace(restart), scale, "the store owner (no compose credential files in a seeded store)", noSevenDay,
@@ -1082,6 +1125,30 @@ public sealed class DarlingFirstCallBudgetHarness
         {
             return null;
         }
+    }
+
+    /// <summary>A timed row with the background work that overlapped its call (#11715): the TimescaleDB jobs and the autovacuum or autoanalyze runs that finished in it.</summary>
+    internal static async Task<Row> WithBackgroundWorkAsync(string store, Row row, CancellationToken ct) =>
+        row with { Jobs = await JobsDuringAsync(store, row, ct), Autovacuum = await AutovacuumDuringAsync(store, row, ct) };
+
+    /// <summary>
+    /// The tables autovacuum or autoanalyze finished on while the call was in flight (#11715): a restart wakes the autovacuum launcher, and a top-up
+    /// leaves a table with rows the statistics have not seen. A run that began before the call and ended inside it counts, one that is still running does not.
+    /// </summary>
+    internal static async Task<List<string>?> AutovacuumDuringAsync(string store, Row row, CancellationToken ct)
+    {
+        if (row.StartedUtc is not { } started || row.EndedUtc is not { } ended) return null;
+        await using var connection = new NpgsqlConnection(new NpgsqlConnectionStringBuilder(store) { Pooling = false }.ConnectionString);
+        await connection.OpenAsync(ct);
+        await using var command = new NpgsqlCommand(
+            "SELECT schemaname || '.' || relname || CASE WHEN last_autoanalyze BETWEEN @s AND @e THEN ' (analyze)' ELSE ' (vacuum)' END FROM pg_stat_user_tables "
+            + "WHERE last_autovacuum BETWEEN @s AND @e OR last_autoanalyze BETWEEN @s AND @e ORDER BY 1", connection);
+        command.Parameters.AddWithValue("s", DateTime.SpecifyKind(started, DateTimeKind.Utc));
+        command.Parameters.AddWithValue("e", DateTime.SpecifyKind(ended, DateTimeKind.Utc));
+        var tables = new List<string>();
+        await using var reader = await command.ExecuteReaderAsync(ct);
+        while (await reader.ReadAsync(ct)) tables.Add(reader.GetString(0));
+        return tables.Count == 0 ? null : tables;
     }
 
     /// <summary>The body each child process runs. A normal run skips it: nothing sets <see cref="ToolEnv"/>.</summary>
