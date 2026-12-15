@@ -162,5 +162,12 @@ internal static partial class DarlingSpeedBudgetStore
         /* The alert settings and notification rows the service writes on its first start (StoreConfigProvider.SeedIfEmptyAsync, idempotent). The store is
            migrated but never started, so get_alert_settings answered "no alert-settings row is present". */
         await new StoreConfigProvider(dataSource).SeedIfEmptyAsync(new DarlingConfig(), ct);
+
+        /* A fresh settings row holds no excluded database and no excluded volume, so the answer's every top-level list is empty and the first-call pass reads it
+           as hollow. An operator who leaves one seeded database out of the alerts is a settings row a real store holds. */
+        await using (var exclude = dataSource.CreateCommand("UPDATE config.config_alert_settings SET excluded_databases = ARRAY['SeedDb019'] WHERE id = 1"))
+        {
+            await exclude.ExecuteNonQueryAsync(ct);
+        }
     }
 }

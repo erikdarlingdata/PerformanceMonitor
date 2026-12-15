@@ -111,6 +111,10 @@ public sealed class DarlingSpeedBudgetStoreSqlServerAgentTests : IClassFixture<D
 
         await AssertDataAsync("SeedBusy01", reads, seeded);
         await AssertDataAsync("SeedBlocking01", reads, seeded);
+
+        await using var dataSource = NpgsqlDataSource.Create(seeded.ConnectionString);
+        using var settings = JsonDocument.Parse(await DarlingMcpAlertTools.GetAlertSettings(dataSource, cancellationToken: Ct));
+        Assert.True(settings.RootElement.GetProperty("excluded_databases").GetArrayLength() > 0, "the settings answer holds no excluded database");
     }
 
     [Fact]
