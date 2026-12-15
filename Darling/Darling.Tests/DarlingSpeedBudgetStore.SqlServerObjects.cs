@@ -82,7 +82,7 @@ internal static partial class DarlingSpeedBudgetStore
         [
             new Statement("query_tag_rules",
                 "INSERT INTO config.query_tag_rules (tag_id, priority, enabled, server_id, match_field, pattern, created_by) "
-                + "SELECT t.id, 100 + t.n, TRUE, NULL, (ARRAY['application', 'login', 'host', 'database'])[t.n], (ARRAY['App.Service1', 'app_login_2', 'APPHOST03', 'SeedDb001'])[t.n], 'seed' "
+                + "SELECT t.id, 100 + t.n, TRUE, NULL::integer, (ARRAY['application', 'login', 'host', 'database'])[t.n], (ARRAY['App.Service1', 'app_login_2', 'APPHOST03', 'SeedDb001'])[t.n], 'seed' "
                 + "FROM (SELECT id, row_number() OVER (ORDER BY id)::int AS n FROM config.query_tags WHERE parent_id IS NOT NULL) AS t WHERE t.n <= 4 "
                 + "UNION ALL SELECT NULL, 500, TRUE, NULL, 'text_tag', '/* tag:NAME */', 'seed'"),
         ], rows, ct);
