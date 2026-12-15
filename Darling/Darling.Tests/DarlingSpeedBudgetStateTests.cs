@@ -439,14 +439,14 @@ public sealed partial class DarlingSpeedBudgetStateTests
     private static async Task AssertEveryClosedDayIsBuiltAsync(NpgsqlConnection connection, Fixture fixture, CancellationToken ct)
     {
         /* #11715: the stamp a day gets here is the clutter day fold's (QueryStoreClutterDayFold.PlanSql). It takes a day once its 24 hours are built:
-           the hours run from the first whole hour inside raw's retention (QueryStoreClutterHourly.PlanSql: the hour after the end less the retention)
+           the hours run from the first whole hour inside raw's retention (QueryStoreClutterHourly.PlanSql: the hour after the end less the days raw keeps, four on a hypertable raw)
            through the last hour QueryStoreClutterHourly.Grace has passed, on the clock the seed hands every builder (fixture.End). So the newest day
            is the one before the end less the grace (the day before the end's date, except when the seed ends at 00:00, as a run pinned to 00:30 UTC
            does, and that day is still in its grace), and the oldest is the first whole day after the retention edge. The edge is a fixed expectation
            of the clock only for the days next to the end: three days back from the newest, fewer when the edge cuts them. */
         var none = Array.Empty<ScheduleOverride>();
         var newestClosed = (fixture.End - QueryStoreClutterHourly.Grace).Date.AddDays(-1);
-        var rawDays = DarlingRetention.QueryStoreStatsPurgeRetentionDays(none);
+        var rawDays = await QueryStoreClutterHourly.RawHeldDaysAsync(connection, DarlingRetention.QueryStoreStatsPurgeRetentionDays(none), ct) ?? DarlingRetention.QueryStoreStatsPurgeRetentionDays(none);
         var oldestWhole = QueryStoreClosedDayRollup.FirstWholeDay(fixture.End.AddHours(1), rawDays).ToDateTime(TimeOnly.MinValue);
         var missing = new List<string>();
         var expected = 0;
