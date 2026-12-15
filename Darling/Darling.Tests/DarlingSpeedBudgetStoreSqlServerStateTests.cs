@@ -64,6 +64,14 @@ public sealed class DarlingSpeedBudgetStoreSqlServerStateTests : IClassFixture<D
         await using var dataSource = NpgsqlDataSource.Create(Seeded.ConnectionString);
         var end = Seeded.EndUtc;
         var history = await DarlingTrendReader.GetQueryHistoryAsync(dataSource, Busy.ServerId, database, hash, end.AddHours(-24), end, nowUtc: end, cancellationToken: ct);
-        Assert.NotEmpty(history.Points);
+        string where;
+        await using (var command = dataSource.CreateCommand("SELECT string_agg(DISTINCT database_name, ',') || ' rows=' || count(*) FROM collect.query_stats WHERE server_id = $1 AND query_hash = $2"))
+        {
+            command.Parameters.AddWithValue(Busy.ServerId);
+            command.Parameters.AddWithValue(hash);
+            where = Convert.ToString(await command.ExecuteScalarAsync(ct)) ?? "none";
+        }
+
+        Assert.True(history.Points.Count > 0, $"hash {hash} database {database} end {end:O}: query_stats holds the hash in {where}");
     }
 }
