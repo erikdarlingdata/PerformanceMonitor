@@ -8,7 +8,7 @@ namespace PerformanceMonitorLite.Analysis;
 /// <summary>
 /// The batched forms of the two per-bad-actor reads of the drill-down (#11246): the detail read of <see cref="DrillDownSql.BadActorDetail"/> and the
 /// plan handle lookup. One statement answers every bad actor of a pass, so the window of the largest table is scanned once and not once per hash.
-/// The detail text is derived from the shared text, so its aggregates stay the one both apps run. Parameters: <c>$1</c> server_id, <c>$2</c> the
+/// The detail text is derived from the shared text, so its aggregates stay the one both apps run, and its text is the one the shared read shows: the greatest among the pair's rows at its newest time (#11735). Parameters: <c>$1</c> server_id, <c>$2</c> the
 /// window start, <c>$3</c> the window end (detail only). The source of every read is the name <see cref="TableView"/>, which the caller swaps.
 /// </summary>
 internal static class BadActorBatchSql
@@ -49,21 +49,6 @@ internal static class BadActorBatchSql
     }
 
     /// <summary>
-    /// The shared detail text with the text the newest way (#11246): the text of a (database, hash) is the greatest <c>query_text</c> among its
-    /// rows at its newest collection_time in the window, not among every row of the window, so a read can fetch the strings for the newest rows
-    /// alone. The two agree whenever the pair has one text in the window. The shared text itself, which Darling runs too, is not changed. The
-    /// per-finding fallback reads this form, so a finding shows the same text whether or not the batch read answered it.
-    /// </summary>
-    internal static string SingleDetail()
-    {
-        var sql = DrillDownSql.BadActorDetail;
-        sql = Swap(sql, "MAX(query_text) AS query_text,", "MAX(CASE WHEN collection_time = newest_time THEN query_text END) AS query_text,");
-        sql = Swap(sql, "MAX(max_dop) OVER (PARTITION BY database_name, query_hash) AS max_dop_any_plan",
-            "MAX(max_dop) OVER (PARTITION BY database_name, query_hash) AS max_dop_any_plan,\n           MAX(collection_time) OVER (PARTITION BY database_name, query_hash) AS newest_time");
-        return sql;
-    }
-
-    /// <summary>
     /// Pass 1 of the batched read (#11246): the detail aggregates of <see cref="Detail"/> without the text, and for each (database, hash) the
     /// newest in-window collection_time (the rows whose text pass 2 reads) and the newest collection_time at or after the window start with no
     /// upper bound (the rows whose handle pass 2 reads first). It reads numeric columns only, so no string column is decoded for the rows of the
@@ -79,7 +64,7 @@ internal static class BadActorBatchSql
         var withoutText = System.Text.RegularExpressions.Regex.Replace(detail, @"(delta_spills,)\s+query_text,", "$1");
         if (withoutText == detail)
             throw new InvalidOperationException("The shared bad actor detail text changed: its windowed text column is no longer where the two pass form drops it.");
-        detail = Swap(withoutText, "MAX(query_text) AS query_text,", "CAST(NULL AS VARCHAR) AS query_text,");
+        detail = Swap(withoutText, "MAX(CASE WHEN collection_time = newest_time THEN query_text END) AS query_text,", "CAST(NULL AS VARCHAR) AS query_text,");
         detail = Swap(detail, "AS max_dop_any_plan_last_seen", "AS max_dop_any_plan_last_seen,\n       MAX(collection_time) AS newest_time");
         var cut = detail.LastIndexOf("SELECT database_name, query_hash,", StringComparison.Ordinal);
         var windowed = detail[..cut].TrimEnd();
@@ -139,6 +124,26 @@ AND   collection_time IN ({string.Join(", ", distinct.Select(Literal))})";
 
     /// <summary>Whether a row has a usable plan handle, the test of <c>HandleOk</c>.</summary>
     internal static bool HasHandle(string? planHandle) => !string.IsNullOrEmpty(planHandle);
+
+    /// <summary>
+    /// Orders two texts by code point, the order the shared detail read's text pick follows on both engines (#11735): DuckDB's <c>MAX</c> compares
+    /// UTF-8 bytes and Darling's read collates <c>"C"</c>. <see cref="string.CompareOrdinal(string, string)"/> compares UTF-16 code units, which puts
+    /// a supplementary character (a surrogate pair, U+D800 to U+DFFF units) before a character in U+E000 to U+FFFF, the reverse of code point order,
+    /// so a code unit at or above U+D800 is moved to where its code point sorts before the units are compared.
+    /// </summary>
+    internal static int CompareCodePoints(string a, string b)
+    {
+        var length = Math.Min(a.Length, b.Length);
+        for (var i = 0; i < length; i++)
+        {
+            if (a[i] == b[i]) continue;
+            return Rank(a[i]).CompareTo(Rank(b[i]));
+        }
+
+        return a.Length.CompareTo(b.Length);
+
+        static int Rank(char c) => c >= '\uE000' ? c - 0x800 : c >= '\uD800' ? c + 0x2000 : c;
+    }
 
     /// <summary>The order of <see cref="HandleOrder"/> among the rows of one collection_time: the smaller handle, then the smaller start offset, a NULL last.</summary>
     internal static int CompareHandleRows(string handleA, int? startA, string handleB, int? startB)

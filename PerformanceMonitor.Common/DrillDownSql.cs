@@ -111,7 +111,11 @@ ORDER BY t.total_cpu_us DESC";
     /// is the finding's database, so when one hash runs in several databases the row described is the one the fact was
     /// scored on; a finding with no database sends an empty <c>$5</c> and gets the database that spent the most CPU on the
     /// hash. #9879: a database whose CPU deltas are all NULL (an unknowable counter, #4394) sums to NULL, which PostgreSQL
-    /// sorts first under DESC, so <c>NULLS LAST</c> keeps it behind every database with a known sum. Ordinals: 0 database_name, 1 query_hash, 2 query_text, 3 exec_count, 4 avg_cpu_ms, 5 avg_elapsed_ms,
+    /// sorts first under DESC, so <c>NULLS LAST</c> keeps it behind every database with a known sum. #11735: the text is the greatest
+    /// <c>query_text</c> among the pair's rows at its newest <c>collection_time</c> in the window, not among every row of the window, so
+    /// a pair that changed text shows its current one and a read can fetch the strings of the newest rows alone. Ties at that time go to the
+    /// greatest text in code point order: DuckDB's <c>MAX</c> compares bytes, and Darling's read adds <c>COLLATE "C"</c> to it (see
+    /// <c>PgDrillDownCollector.BadActorDetailSql</c>). Ordinals: 0 database_name, 1 query_hash, 2 query_text, 3 exec_count, 4 avg_cpu_ms, 5 avg_elapsed_ms,
     /// 6 avg_reads, 7 total_cpu_us, 8 total_reads, 9 total_spills, 10 max_dop, 11 plan_count, 12 max_dop_any_plan,
     /// 13 max_dop_any_plan_last_seen.
     /// </summary>
@@ -127,7 +131,8 @@ WITH windowed AS
                PARTITION BY database_name, query_hash
                ORDER BY collection_time DESC, creation_time DESC NULLS LAST, delta_worker_time DESC NULLS LAST
            ) AS newest_rn,
-           MAX(max_dop) OVER (PARTITION BY database_name, query_hash) AS max_dop_any_plan
+           MAX(max_dop) OVER (PARTITION BY database_name, query_hash) AS max_dop_any_plan,
+           MAX(collection_time) OVER (PARTITION BY database_name, query_hash) AS newest_time
     FROM v_query_stats
     WHERE server_id = $1
     AND   collection_time > $2
@@ -136,7 +141,7 @@ WITH windowed AS
     AND   ($5 = '' OR database_name = $5)
 )
 SELECT database_name, query_hash,
-       MAX(query_text) AS query_text,
+       MAX(CASE WHEN collection_time = newest_time THEN query_text END) AS query_text,
        SUM(delta_execution_count)::BIGINT AS exec_count,
        CASE WHEN SUM(delta_execution_count) > 0
             THEN SUM(delta_worker_time)::DOUBLE PRECISION / SUM(delta_execution_count) / 1000.0

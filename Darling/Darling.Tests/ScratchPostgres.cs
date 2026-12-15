@@ -128,16 +128,20 @@ internal sealed class ScratchPostgres : IAsyncDisposable
     /// <param name="cCollation">Create the database with <c>LC_COLLATE</c> and <c>LC_CTYPE</c> <c>C</c>, the collation a managed store is
     /// initialised with (<c>--locale=C</c>), so a test of text order sees byte order wherever the cluster's own default is a
     /// locale (#7550). The database is unmigrated, as with <paramref name="emptyStore"/>.</param>
+    /// <param name="localeClause">The locale part of <c>CREATE DATABASE ... TEMPLATE template0 ENCODING 'UTF8'</c> (for example
+    /// <c>LOCALE_PROVIDER icu ICU_LOCALE 'und' LC_COLLATE 'C' LC_CTYPE 'C'</c>), for a test that needs a database whose default text
+    /// order is linguistic, not byte order (#11735). The caller builds it from names it read out of <c>pg_collation</c>. The database
+    /// is unmigrated, as with <paramref name="emptyStore"/>.</param>
     public static async Task<ScratchPostgres> CreateAsync(
         string baseConnectionString, CancellationToken cancellationToken, bool plainPostgres = false, bool emptyStore = false,
-        bool cCollation = false, bool scheduler = false)
+        bool cCollation = false, bool scheduler = false, string? localeClause = null)
     {
         HookExitDrain();
         await SweepOncePerClusterAsync(baseConnectionString, cancellationToken);
 
-        if (plainPostgres || emptyStore || cCollation)
+        if (plainPostgres || emptyStore || cCollation || localeClause is not null)
         {
-            return await CreateEmptyAsync(baseConnectionString, plainPostgres, CurrentTestName(), cancellationToken, cCollation);
+            return await CreateEmptyAsync(baseConnectionString, plainPostgres, CurrentTestName(), cancellationToken, cCollation, localeClause);
         }
 
         var template = await GetTemplateAsync(baseConnectionString, cancellationToken);
@@ -184,9 +188,10 @@ internal sealed class ScratchPostgres : IAsyncDisposable
 
     /// <summary>An empty database: <c>CREATE DATABASE</c>, then the extension unless <paramref name="plainPostgres"/>.</summary>
     private static async Task<ScratchPostgres> CreateEmptyAsync(
-        string baseConnectionString, bool plainPostgres, string creator, CancellationToken cancellationToken, bool cCollation = false)
+        string baseConnectionString, bool plainPostgres, string creator, CancellationToken cancellationToken, bool cCollation = false,
+        string? localeClause = null)
     {
-        var scratch = await MintAsync(baseConnectionString, template: null, creator, cancellationToken, cCollation, plainPostgres);
+        var scratch = await MintAsync(baseConnectionString, template: null, creator, cancellationToken, cCollation, plainPostgres, localeClause: localeClause);
         var clusterKey = ClusterKey(baseConnectionString);
         if (!plainPostgres && !ClustersWithoutTimescale.ContainsKey(clusterKey))
         {
@@ -213,7 +218,7 @@ internal sealed class ScratchPostgres : IAsyncDisposable
     /// <paramref name="cCollation"/> or <paramref name="plainPostgres"/> database, and returns its handle.</summary>
     internal static async Task<ScratchPostgres> MintAsync(
         string baseConnectionString, string? template, string creator, CancellationToken cancellationToken, bool cCollation = false,
-        bool plainPostgres = false, Action<string>? holderReport = null)
+        bool plainPostgres = false, Action<string>? holderReport = null, string? localeClause = null)
     {
         /* The factory's pattern (prefix, creation stamp, 12 hex): safe to interpolate as a quoted identifier. */
         var databaseName = ScratchDatabaseSweep.NewName(DateTime.UtcNow);
@@ -230,6 +235,7 @@ internal sealed class ScratchPostgres : IAsyncDisposable
                    to WAL. On the CI configuration (fsync off) a file copy plus its two checkpoints measured 25 to 30% faster per
                    clone, and the drop that follows is cheaper too, because the checkpoint already flushed the clone's pages. */
                 template is not null ? $"CREATE DATABASE \"{databaseName}\" TEMPLATE \"{template}\" STRATEGY = FILE_COPY"
+                : localeClause is not null ? $"CREATE DATABASE \"{databaseName}\" TEMPLATE template0 ENCODING 'UTF8' {localeClause}"
                 : cCollation ? $"CREATE DATABASE \"{databaseName}\" TEMPLATE template0 ENCODING 'UTF8' LC_COLLATE 'C' LC_CTYPE 'C'"
                 : plainPostgres ? $"CREATE DATABASE \"{databaseName}\" TEMPLATE template0"
                 : $"CREATE DATABASE \"{databaseName}\"",
