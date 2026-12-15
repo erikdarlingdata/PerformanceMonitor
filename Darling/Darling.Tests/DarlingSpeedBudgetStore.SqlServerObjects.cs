@@ -65,7 +65,7 @@ internal static partial class DarlingSpeedBudgetStore
         var endTs = ObjectsTs(end);
         var sqlServers = servers.Where(s => s.Kind != DarlingSeededServerKind.PostgreSql).ToList();
 
-        /* The tag tree first (the rules and the map name its ids), then everything else that reads it. */
+        /* The tag tree first, because the rules and the map name its ids. A leaf name starts with its parent's name, so a tag comment in a statement names one tag. */
         await RunStatementsAsync(dataSource,
         [
             new Statement("query_tags",
@@ -74,7 +74,7 @@ internal static partial class DarlingSpeedBudgetStore
         await RunStatementsAsync(dataSource,
         [
             new Statement("query_tags",
-                "INSERT INTO config.query_tags (name, parent_id, sort_order) SELECT c.n, p.id, c.o FROM config.query_tags AS p CROSS JOIN (VALUES ('Reads', 1), ('Writes', 2)) AS c(n, o) WHERE p.parent_id IS NULL"),
+                "INSERT INTO config.query_tags (name, parent_id, sort_order) SELECT p.name || c.n, p.id, c.o FROM config.query_tags AS p CROSS JOIN (VALUES ('Reads', 1), ('Writes', 2)) AS c(n, o) WHERE p.parent_id IS NULL"),
         ], rows, ct);
 
         /* A rule for each of the first four leaf tags (on a caller field each) and the rule that reads a tag out of the statement text. */
@@ -103,7 +103,7 @@ internal static partial class DarlingSpeedBudgetStore
             statements.Add(new Statement("query_tag_sightings",
                 "INSERT INTO collect.query_tag_sightings (server_id, key_kind, key, database_name, object_name, application_name, login_name, host_name, text_sample, first_seen, last_seen, seen_count) "
                 + $"SELECT {id}, 'hash', {hashKey}, 'SeedDb' || lpad((g % {databases})::text, 3, '0'), 'Orders' || (g % 40), 'App.Service' || (g % 15), 'app_login_' || (g % 20), "
-                + "'APPHOST' || lpad((g % 40)::text, 2, '0'), 'SELECT o.col_' || (g % 20) || ' FROM dbo.Orders' || (g % 40) || ' AS o WHERE o.k = @k' || CASE WHEN g % 7 = 0 THEN ' /* tag:' || (ARRAY['Reads', 'Writes'])[1 + g % 2] || ' */' ELSE '' END, "
+                + "'APPHOST' || lpad((g % 40)::text, 2, '0'), 'SELECT o.col_' || (g % 20) || ' FROM dbo.Orders' || (g % 40) || ' AS o WHERE o.k = @k' || CASE WHEN g % 7 = 0 THEN ' /* tag:' || (ARRAY['OrdersReads', 'OrdersWrites'])[1 + g % 2] || ' */' ELSE '' END, "
                 + $"{endTs} - INTERVAL '8 days', {endTs} - (g % 160) * INTERVAL '1 hour' - INTERVAL '10 minutes', 1 + g % 50 FROM generate_series(0, {tagged - 1}) AS g"));
             statements.Add(new Statement("query_tag_sightings",
                 "INSERT INTO collect.query_tag_sightings (server_id, key_kind, key, database_name, application_name, login_name, host_name, first_seen, last_seen, seen_count) "

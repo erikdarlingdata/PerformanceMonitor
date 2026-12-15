@@ -61,7 +61,13 @@ public sealed class DarlingSpeedBudgetStoreSqlServerObjectsTests : IClassFixture
         var busy = seeded.Servers.First(s => s.Kind == DarlingSeededServerKind.Busy);
 
         AssertData("get_resource_use_by_tag", await DarlingMcpQueryTagRollupTools.GetResourceUseByTag(dataSource, busy.ServerName, 24, cancellationToken: Ct));
-        AssertData("test_query_tag_rule", await DarlingMcpQueryTagRuleTools.TestQueryTagRule(dataSource, field: "text_tag", server_id: busy.ServerId, cancellationToken: Ct));
+        var dryRun = await DarlingMcpQueryTagRuleTools.TestQueryTagRule(dataSource, field: "text_tag", server_id: busy.ServerId, cancellationToken: Ct);
+        AssertData("test_query_tag_rule", dryRun);
+        using (var document = JsonDocument.Parse(dryRun))
+        {
+            /* A dry run over sightings no tag comment names answers ok with no match, which times a read that found nothing to tag. */
+            Assert.True(document.RootElement.GetProperty("keys_matched").GetInt32() > 0, dryRun[..Math.Min(dryRun.Length, 300)]);
+        }
 
         /* A sighting that names no hash the query families hold would tag nothing the rollup reads. */
         var joined = await CountAsync(dataSource,
