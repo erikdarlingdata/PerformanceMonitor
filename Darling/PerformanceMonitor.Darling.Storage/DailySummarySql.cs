@@ -11,6 +11,7 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
 using System.Text.RegularExpressions;
+using System.Threading;
 using PerformanceMonitor.Alerting;
 using PerformanceMonitor.Common;
 
@@ -544,6 +545,101 @@ public static class DailySummarySql
     private const string BoundReadBoundarySql = "$10::timestamp";
 
     /// <summary>
+    /// #11482: the raw tier's rollup halves, switched off for a test's reference read. The reference is the same builder with the raw tier reading raw
+    /// <c>query_stats</c> and raw <c>wait_stats</c> alone, so a test compares the whole answer of the halves against it.
+    /// </summary>
+    internal static readonly AsyncLocal<bool> RawTierRollupsOffForTests = new();
+
+    /// <summary>#11482: when a test sets a list, each raw tier half the builder takes (<c>queries</c> from the io hourly, <c>waits</c> from the wait hourly) adds its name.</summary>
+    internal static readonly AsyncLocal<List<string>?> RawTierHalvesForTests = new();
+
+    private static void NoteRawTierHalf(string half) => RawTierHalvesForTests.Value?.Add(half);
+
+    /// <summary>The row predicate of one raw hour of <see cref="RawTierQueriesCte"/> and <see cref="ClosedHoursMember"/>, the hour being the grid row <c>q.h</c>, clipped to the window.</summary>
+    private const string HourRowPredicate = "server_id = $1 AND collection_time >= GREATEST(q.h, $2) AND collection_time < LEAST(q.h + INTERVAL '1 hour', $3)";
+
+    /// <summary>
+    /// The raw tier's <c>queries</c> CTE on a store that holds <c>collect.query_stats_io_hourly</c> (#11482). Each hour that lies wholly inside <c>[$2, $3)</c> and
+    /// that the io hourly holds a bucket for, for the server, is read from it, and every other hour reads raw <c>query_stats</c> through
+    /// <see cref="CreditedPairs"/>: the hours past the rollup's ceiling (the open hours and the hours after now), a hole the refresh left, and an hour a window
+    /// edge cuts, which the rollup cannot split. The held test is one index probe per hour of the grid, the one <see cref="ClosedHoursMember"/> applies (#8549), so
+    /// a hole below the ceiling reads raw by construction and no ceiling is read at all.
+    ///
+    /// <para><b>The same rows as <see cref="QueriesCteRaw"/>.</b> The io hourly is built over <c>collect.query_stats</c> with
+    /// <c>WHERE sample_interval_seconds IS DISTINCT FROM 0</c>, the rule the raw read states, so a held hour's pairs are the pairs of its credited rows. The raw
+    /// hours read the credited pairs of the hour by <see cref="CreditedPairs"/>, which drops a pair whose rows in that hour are all restart rows, and a day's pair
+    /// has a credited row exactly when one of its hours does. The two halves' pairs are UNIONed before the one count per day, as every other routed form does, so a
+    /// hash seen in both halves of a day counts once. A NULL hash adds nothing to the count in either half.</para>
+    ///
+    /// <para>The statement names no parameter after <c>$8</c>, so a caller binds nothing more for it.</para>
+    /// </summary>
+    private static readonly string RawTierQueriesCte = $"""
+        queries AS (
+            /* #11482: the hours the io hourly holds, from it; every other hour from raw, credited pairs only (#8651). One count per day over both halves. */
+            SELECT x.d, COUNT(x.query_hash) AS c
+            FROM (
+                SELECT date_trunc('day', s.bucket) AS d, s.query_hash
+                FROM collect.{TimescaleSupport.QueryStatsIoHourlyView} AS s
+                WHERE s.server_id = $1 AND s.bucket >= $2 AND s.bucket < $3 AND s.bucket + INTERVAL '1 hour' <= $3 /* whole hours only */
+                UNION
+                SELECT r.d, r.query_hash
+                FROM (
+                    SELECT g.h,
+                           (g.h >= $2 AND g.h + INTERVAL '1 hour' <= $3
+                            AND EXISTS (SELECT 1 FROM collect.{TimescaleSupport.QueryStatsIoHourlyView} AS s WHERE s.server_id = $1 AND s.bucket = g.h OFFSET 0)) AS held
+                    FROM generate_series(date_trunc('hour', $2::timestamp), $3::timestamp - INTERVAL '1 microsecond', INTERVAL '1 hour') AS g(h)
+                    OFFSET 0
+                ) AS q
+                CROSS JOIN LATERAL (
+                    {CreditedPairs("collect.query_stats", HourRowPredicate)}
+                ) AS r
+                WHERE NOT q.held
+            ) AS x
+            GROUP BY x.d
+        ),
+        """;
+
+    /// <summary>
+    /// The raw tier's <c>wait_per_spelling</c> on a store that holds <c>collect.wait_stats_hourly</c> (#11482). Each hour wholly inside <c>[$2, $3)</c> that the
+    /// hourly holds for the server is read from it, and every other hour reads raw <c>wait_stats</c>, one lateral probe each, clipped to the window, with
+    /// <c>delta_wait_time_ms &gt; 0</c>, the rule the hourly is built with. The rows have the shape of every other branch (day, stored spelling, summed positive
+    /// delta), so <c>wait_per_type</c>'s <c>rtrim</c> merge is unchanged, and the sums are of whole numbers, so the day's totals and its top wait equal the raw read's.
+    /// The daily wait rollup is not read: the raw tier's window sits inside the hourly's retention, so the hourly holds every hour the raw rows do, and a daily read
+    /// would only add bound parameters for the days a window of this length holds whole.
+    /// </summary>
+    internal const string RawTierWaitPerSpelling = """
+        WITH wait_hourly AS (
+            SELECT h.bucket AS hr, h.wait_type, h.delta_wait_time_ms AS ms
+            FROM collect.wait_stats_hourly AS h
+            WHERE h.server_id = $1 AND h.bucket >= $2 AND h.bucket < $3 AND h.bucket + INTERVAL '1 hour' <= $3 /* whole hours only */
+        ),
+        wait_hour_held AS (
+            SELECT DISTINCT hr FROM wait_hourly
+        ),
+        wait_raw_hours AS (
+            SELECT g.hr
+            FROM generate_series(date_trunc('hour', $2::timestamp), $3::timestamp - INTERVAL '1 microsecond', INTERVAL '1 hour') AS g(hr)
+            WHERE NOT EXISTS (SELECT 1 FROM wait_hour_held AS k WHERE k.hr = g.hr)
+            OFFSET 0
+        ),
+        wait_per_spelling AS (
+            SELECT date_trunc('day', hr) AS d, wait_type, ms FROM wait_hourly
+            UNION ALL
+            SELECT date_trunc('day', x.hr) AS d, r.wait_type, r.ms
+            FROM wait_raw_hours AS x
+            CROSS JOIN LATERAL (
+                SELECT w.wait_type, SUM(w.delta_wait_time_ms) AS ms
+                FROM v_wait_stats AS w
+                WHERE w.server_id = $1
+                AND   w.collection_time >= GREATEST(x.hr, $2)
+                AND   w.collection_time < LEAST(x.hr + INTERVAL '1 hour', $3)
+                AND   w.delta_wait_time_ms > 0
+                GROUP BY w.wait_type
+            ) AS r
+        ),
+        """;
+
+    /// <summary>
     /// The queries CTE for a store with no TimescaleDB rollups, where every chunk is uncompressed and the restart rows have their
     /// partial index (#8651). Same result as <see cref="QueriesCteRaw"/>, with the index-only pair read of <see cref="CreditedPairs"/>.
     /// </summary>
@@ -1065,7 +1161,7 @@ public static class DailySummarySql
 
         /* #8651: the raw hours' rows, as one predicate for CreditedPairs. Each hour sits inside one day, so the pairs an hour
            yields are that hour's own, and the union of the hours is the day's credited pairs. */
-        const string hourRowPredicate = "server_id = $1 AND collection_time >= GREATEST(q.h, $2) AND collection_time < LEAST(q.h + INTERVAL '1 hour', $3)";
+        const string hourRowPredicate = HourRowPredicate;
 
         return "\n" + $"""
             /* #8549: the hours at and after the daily's ceiling. A held hour is read from the hourly rollup, every other hour from raw,
@@ -1480,7 +1576,27 @@ public static class DailySummarySql
             /* #8651: a store with no rollups has no compressed chunk and has the restart-row index, so its raw read keeps the
                index-only pair read. A store with rollups may have compressed chunks under a raw read, which the simple
                predicate serves without decompressing more. */
-            return tier == RetentionTier.Raw && !coverage.HasAnyRollup ? RangeSqlPlainStore : RangeSqlFor(tier);
+            if (tier == RetentionTier.Raw && !coverage.HasAnyRollup)
+            {
+                return RangeSqlPlainStore;
+            }
+
+            var rawSql = RangeSqlFor(tier);
+            if (tier != RetentionTier.Raw || RawTierRollupsOffForTests.Value || !coverage.Has(TimescaleSupport.QueryStatsIoHourlyView))
+            {
+                return rawSql;
+            }
+
+            /* #11482: a store with the io hourly reads the hours it holds from it and raw only for the others, the same rows as the raw read. */
+            var withIoHourly = rawSql.Replace(QueriesCteRaw, RawTierQueriesCte, StringComparison.Ordinal);
+            if (string.Equals(withIoHourly, rawSql, StringComparison.Ordinal))
+            {
+                throw new InvalidOperationException(
+                    "Daily-summary raw tier routing found no queries CTE to replace. QueriesCteRaw has drifted from RangeSql (#11482).");
+            }
+
+            NoteRawTierHalf("queries");
+            return withIoHourly;
         }
 
         var stitchTier = tier == RetentionTier.Hourly ? RollupCoverage.StitchTier.Hourly : RollupCoverage.StitchTier.Daily;
@@ -1750,8 +1866,8 @@ public static class DailySummarySql
     /// <summary>
     /// <see cref="RangeSqlFor(RetentionTier, string)"/>'s coverage-aware form (#3653), with the wait totals read from
     /// <c>collect.wait_stats_daily</c> for the closed days it holds when the store has it (#8549,
-    /// <see cref="RollupCoverage.HasWaitStatsDaily"/>), on the hourly and daily tiers. The raw tier is a window of a few days and keeps the
-    /// raw part. A store without the relation (an older build's store, or one whose sweep has not made it yet) gets exactly the text it
+    /// <see cref="RollupCoverage.HasWaitStatsDaily"/>), on the hourly and daily tiers. The raw tier is a window of a few days and reads the hours the io hourly and the wait hourly rollups hold from them and raw
+    /// only for the other hours (#11482, <see cref="RawTierQueriesCte"/>, <see cref="RawTierWaitPerSpelling"/>), each half only where its relation exists. A store without the relation (an older build's store, or one whose sweep has not made it yet) gets exactly the text it
     /// got before: the existence probe decides, so the read can never name a relation that is not there.
     /// </summary>
     public static string RangeSqlFor(RetentionTier tier, RollupCoverage coverage, DateTime windowStartUtc)
@@ -1759,7 +1875,7 @@ public static class DailySummarySql
 
     /// <summary>
     /// <see cref="RangeSqlFor(RetentionTier, RollupCoverage, DateTime)"/> with values bound that the text otherwise reads inside the statement (#11482, #11722): <c>$9</c>
-    /// the raw tail's floor (<c>COALESCE((SELECT raw_from FROM queries_ceiling), $2)</c>, three copies in the credited-pair read) and <c>$10</c> the stored-count read
+    /// the raw tail's floor (<c>COALESCE((SELECT raw_from FROM queries_ceiling), $2)</c>, one copy, in the raw tail's row predicate) and <c>$10</c> the stored-count read
     /// boundary (<see cref="QueryStatsIoDailyCount.ReadBoundarySql"/>, five copies in the io daily's count CTE). A scalar subquery floor is not a constant at plan
     /// time, so TimescaleDB keeps every raw chunk in the plan and excludes them one by one when the statement runs, and the boundary's policy-job lookup is planned
     /// with its catalog joins in every copy. Bound, the floor excludes the chunks below it at plan time and the boundary is one value. The statement's text names
@@ -1944,7 +2060,26 @@ public static class DailySummarySql
     private static string RangeSqlRouted(RetentionTier tier, RollupCoverage coverage, DateTime windowStartUtc, out string? rawFloorRelation, IslandRoute? islands = null)
     {
         var routed = RangeSqlForQueries(tier, coverage, windowStartUtc, out rawFloorRelation, islands);
-        if (tier == RetentionTier.Raw || !coverage.HasWaitStatsDaily)
+        if (tier == RetentionTier.Raw)
+        {
+            /* #11482: a store with the hourly wait rollup reads the raw tier's hours it holds from it. The plain store and a store without the rollup keep the raw read. */
+            if (RawTierRollupsOffForTests.Value || !coverage.HasAnyRollup || !coverage.HasWaitStatsHourly)
+            {
+                return routed;
+            }
+
+            var withHourly = routed.Replace(WaitPerSpellingRaw, RawTierWaitPerSpelling, StringComparison.Ordinal);
+            if (string.Equals(withHourly, routed, StringComparison.Ordinal))
+            {
+                throw new InvalidOperationException(
+                    "Daily-summary raw tier wait routing found no wait_per_spelling CTE to replace: WaitPerSpellingRaw has drifted from RangeSql (#11482).");
+            }
+
+            NoteRawTierHalf("waits");
+            return withHourly;
+        }
+
+        if (!coverage.HasWaitStatsDaily)
         {
             return routed;
         }
