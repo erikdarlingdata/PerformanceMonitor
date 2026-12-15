@@ -50,55 +50,19 @@ public sealed partial class DarlingSpeedBudgetStateTests
                 catch (Exception ex) { return "ERR " + ex.Message.Split('\n')[0]; }
             }
 
-            var facts = new StoreFacts(seeded.ConnectionString);
-            await facts.LoadAsync(ct);
-            var cols = (IDictionary)typeof(StoreFacts).GetField("_columns", BindingFlags.NonPublic | BindingFlags.Instance)!.GetValue(facts)!;
-            foreach (var col in new[] { "query_id", "database_name", "plan_id" })
-            {
-                var order = new List<string>();
-                foreach (var item in (IEnumerable)cols[col]!) order.Add((string)item.GetType().GetField("Item1")!.GetValue(item)!);
-                L($"ORDER {col}: " + string.Join(",", order.Take(5)));
-                L($"BUSIEST {col} = {await facts.BusiestAsync(col, busy.ServerId, ct)}");
-            }
-
             var s = busy.ServerId;
-            L("start/end " + seeded.StartUtc.ToString("o") + " " + seeded.EndUtc.ToString("o"));
-            foreach (var t in new[] { "query_store_stats", "query_store_interval_wide" })
-            {
-                L($"{t}: " + await Q($"SELECT count(*), min(collection_time)::date, max(collection_time)::date, count(DISTINCT query_id), count(DISTINCT database_name), min(query_id), max(query_id) FROM collect.{t} WHERE server_id={s}"));
-                L($"{t} per day: " + await Q($"SELECT collection_time::date, count(*), count(DISTINCT query_id) FROM collect.{t} WHERE server_id={s} GROUP BY 1 ORDER BY 1"));
-            }
-            L("plan_map: " + await Q($"SELECT count(*), min(plan_id), max(plan_id), count(DISTINCT database_name) FROM collect.query_store_plan_map WHERE server_id={s}"));
-            L("qs_text: " + await Q($"SELECT count(*), min(query_id), max(query_id) FROM collect.query_store_text WHERE server_id={s}"));
-
-            var qid = await facts.BusiestAsync("query_id", s, ct);
-            var db = await facts.BusiestAsync("database_name", s, ct);
-            L($"PAIR query_id {qid} db {db}: stats all/24h/7d " + await Q(
-                $"SELECT count(*), count(*) FILTER (WHERE collection_time >= TIMESTAMP '{seeded.EndUtc:yyyy-MM-dd HH:mm:ss}' - interval '24 hours'), count(*) FILTER (WHERE collection_time >= TIMESTAMP '{seeded.EndUtc:yyyy-MM-dd HH:mm:ss}' - interval '7 days') FROM collect.query_store_stats WHERE server_id={s} AND query_id={qid} AND database_name='{db}'"));
-            L($"qid {qid} dbs in stats: " + await Q($"SELECT database_name, count(*) FROM collect.query_store_stats WHERE server_id={s} AND query_id={qid} GROUP BY 1"));
-            L($"qid {qid} plans: " + await Q($"SELECT plan_id, count(*) FROM collect.query_store_stats WHERE server_id={s} AND query_id={qid} GROUP BY 1 ORDER BY 2 DESC LIMIT 3"));
-            L($"plan_map for db {db}: " + await Q($"SELECT count(*), min(plan_id), max(plan_id) FROM collect.query_store_plan_map WHERE server_id={s} AND database_name='{db}'"));
-            L("busiest from query_store_stats: " + await Q($"SELECT v, c FROM (SELECT query_id::text v, count(*) c FROM (SELECT query_id FROM collect.query_store_stats WHERE server_id={s} LIMIT 20000) x GROUP BY 1) y ORDER BY c DESC, v LIMIT 3"));
-            L("busiest from wide: " + await Q($"SELECT v, c FROM (SELECT query_id::text v, count(*) c FROM (SELECT query_id FROM collect.query_store_interval_wide WHERE server_id={s} LIMIT 20000) x GROUP BY 1) y ORDER BY c DESC, v LIMIT 3"));
-            L("coverage: " + await Q($"SELECT filled_since, applied_through FROM collect.query_store_interval_wide_coverage WHERE server_id={s}"));
-
+            var e0 = $"TIMESTAMP '{seeded.EndUtc:yyyy-MM-dd HH:mm:ss}'";
+            L("cols: " + await Q("SELECT string_agg(column_name, ',') FROM information_schema.columns WHERE table_schema='collect' AND table_name='query_store_stats' AND (column_name LIKE '%cpu%' OR column_name LIKE '%exec%' OR column_name LIKE '%count%')"));
+            L("per day wmean cpu (Regular): " + await Q($"SELECT collection_time::date, round(sum(avg_cpu_time_us::numeric*count_executions)/nullif(sum(count_executions),0)), sum(count_executions) FROM collect.query_store_stats WHERE server_id={s} AND execution_type_desc='Regular' GROUP BY 1 ORDER BY 1"));
+            L("per day aborted rows: " + await Q($"SELECT collection_time::date, count(*) FROM collect.query_store_stats WHERE server_id={s} AND execution_type_desc<>'Regular' GROUP BY 1 ORDER BY 1"));
+            L("q1 per day wmean cpu: " + await Q($"SELECT collection_time::date, round(sum(avg_cpu_time_us::numeric*count_executions)/nullif(sum(count_executions),0)) FROM collect.query_store_stats WHERE server_id={s} AND query_id=1 AND execution_type_desc='Regular' GROUP BY 1 ORDER BY 1"));
+            L("ratio recent24h/baseline8d..1d: n, n>1.25, max, min: " + await Q($"WITH r AS (SELECT query_id, database_name, sum(avg_cpu_time_us::numeric*count_executions) FILTER (WHERE collection_time >= {e0} - interval '24 hours') / nullif(sum(count_executions) FILTER (WHERE collection_time >= {e0} - interval '24 hours'),0) AS rec, sum(avg_cpu_time_us::numeric*count_executions) FILTER (WHERE collection_time < {e0} - interval '24 hours' AND collection_time >= {e0} - interval '8 days') / nullif(sum(count_executions) FILTER (WHERE collection_time < {e0} - interval '24 hours' AND collection_time >= {e0} - interval '8 days'),0) AS bas FROM collect.query_store_stats WHERE server_id={s} AND execution_type_desc='Regular' GROUP BY 1,2) SELECT count(*), count(*) FILTER (WHERE rec > bas*1.25), round(max(rec/bas),3), round(min(rec/bas),3) FROM r"));
+            L("wide per-day wmean cpu: " + await Q($"SELECT first_execution_time::date, round(sum(avg_cpu_time_us::numeric*count_executions)/nullif(sum(count_executions),0)) FROM collect.query_store_interval_wide WHERE server_id={s} AND execution_type_desc='Regular' GROUP BY 1 ORDER BY 1"));
             await using var ds = NpgsqlDataSource.Create(seeded.ConnectionString);
-            foreach (var hours in new[] { 24, 168 })
-            {
-                var e = seeded.EndUtc;
-                var st = e.AddHours(-hours);
-                var r1 = await DarlingQueryStoreRegressionReader.ReadWithSpansAsync(ds, s, st, e, DatabaseFilter.All, 51, st.AddDays(-7), null, ct);
-                L($"REGR {hours}h as run: source {r1.Source} rows {r1.Rows.Count}");
-            }
-
-            await Q($"DELETE FROM collect.query_store_interval_wide_coverage WHERE server_id={s}");
-            foreach (var hours in new[] { 24, 168 })
-            {
-                var e = seeded.EndUtc;
-                var st = e.AddHours(-hours);
-                var r1 = await DarlingQueryStoreRegressionReader.ReadWithSpansAsync(ds, s, st, e, DatabaseFilter.All, 51, st.AddDays(-7), null, ct);
-                L($"REGR {hours}h coverage deleted (raw): source {r1.Source} rows {r1.Rows.Count}");
-            }
+            var e = seeded.EndUtc;
+            var st = e.AddHours(-24);
+            var r1 = await DarlingQueryStoreRegressionReader.ReadWithSpansAsync(ds, s, st, e, DatabaseFilter.All, 51, st.AddDays(-7), null, ct);
+            L($"REGR 24h as run: source {r1.Source} rows {r1.Rows.Count}");
         }
         catch (Exception ex)
         {
