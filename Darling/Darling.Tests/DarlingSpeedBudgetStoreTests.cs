@@ -81,6 +81,10 @@ public sealed class DarlingSpeedBudgetStoreTests : IClassFixture<DarlingSpeedBud
         return result;
     }
 
+    /// <summary>The seed's day slices run from the seed's start, not from midnight.</summary>
+    private static string DaySlice(DarlingSeeded seeded) =>
+        $"floor(extract(epoch FROM collection_time - TIMESTAMP '{seeded.StartUtc:yyyy-MM-dd HH:mm:ss}') / 86400)";
+
     private static async Task<long> CountAsync(DarlingSeeded seeded, string sql) => Convert.ToInt64((await QueryAsync(seeded, sql))[0][0]);
 
     [Fact]
@@ -123,7 +127,7 @@ public sealed class DarlingSpeedBudgetStoreTests : IClassFixture<DarlingSpeedBud
         var cadence = Convert.ToInt32((await QueryAsync(seeded,
             "SELECT min(frequency_minutes) FROM config.config_collector_schedules WHERE collector_name = 'wait_stats' AND enabled IS NOT FALSE"))[0][0]);
         var perDay = await QueryAsync(seeded,
-            $"SELECT date_trunc('day', collection_time), count(DISTINCT collection_time) FROM collect.wait_stats WHERE server_id = {busy} GROUP BY 1");
+            $"SELECT {DaySlice(seeded)}, count(DISTINCT collection_time) FROM collect.wait_stats WHERE server_id = {busy} GROUP BY 1");
         Assert.Equal(7, perDay.Count);
         Assert.All(perDay, r => Assert.Equal(Math.Max(1, 1440 / cadence), Convert.ToInt32(r[1])));
 
@@ -137,7 +141,7 @@ public sealed class DarlingSpeedBudgetStoreTests : IClassFixture<DarlingSpeedBud
         var seeded = Seeded;
         var busy = seeded.Servers.Single(s => s.Kind == DarlingSeededServerKind.Busy).ServerId;
         var days = await QueryAsync(seeded,
-            $"SELECT date_trunc('day', collection_time), count(*), count(DISTINCT query_hash) FROM collect.query_stats WHERE server_id = {busy} GROUP BY 1 ORDER BY 1");
+            $"SELECT {DaySlice(seeded)}, count(*), count(DISTINCT query_hash) FROM collect.query_stats WHERE server_id = {busy} GROUP BY 1 ORDER BY 1");
         Assert.Equal(7, days.Count);
         foreach (var day in days)
         {
