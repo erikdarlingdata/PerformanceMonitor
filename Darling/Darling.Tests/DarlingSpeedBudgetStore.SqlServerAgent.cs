@@ -22,12 +22,12 @@ namespace Darling.Tests;
 /// The SQL Agent and alert families of the speed-budget seed (#11715, part F3c): job runs, the Agent alert captures, the maintenance tags, the
 /// alert log and the alert settings. The generic seed writes <c>job_history</c> and <c>agent_alerts</c> with junk values (a run status of 40000, a
 /// run time that never lands in a read window once the server's clock offset is applied, one daily capture that falls on the window's edge), so
-/// both are left to this file. The counts are our own round numbers, never a field measurement.
+/// both are left to this file, as are <c>identity_capacity</c> and <c>database_protection</c> (daily captures whose newest generic one sits on the window's edge and whose state words are junk). The counts are our own round numbers, never a field measurement.
 /// </summary>
 internal static partial class DarlingSpeedBudgetStore
 {
     /// <summary>The tables this file writes in place of the generic catalog seed.</summary>
-    private static readonly HashSet<string> AgentSeededTables = new(StringComparer.Ordinal) { "job_history", "agent_alerts" };
+    private static readonly HashSet<string> AgentSeededTables = new(StringComparer.Ordinal) { "job_history", "agent_alerts", "identity_capacity", "database_protection" };
 
     /// <summary>The maintenance jobs, by the names they carry in job history and in the tags: kind, finish-by time (server clock).</summary>
     private static readonly (string Name, string Kind, string FinishBy)[] MaintenanceJobs =
@@ -100,6 +100,35 @@ internal static partial class DarlingSpeedBudgetStore
                 + string.Join(", ", MaintenanceJobs.Select(m => $"({id}, '{m.Name}', '{m.Kind}', TIME '{m.FinishBy}', 'seed', 'seed')"))
                 + " ON CONFLICT DO NOTHING"));
 
+            /* The identity scan (get_identity_capacity): a daily scan of the first databases, each scan a marker row for the database (no column, no skip reason) and
+               six int identity columns that fill by about a million a day, so the fullest column is tens of percent used. The newest scan is half an hour old. */
+            var databases = Math.Max(3, (int)Math.Round(QueryDatabases * server.Scale));
+            statements.Add(new Statement("identity_capacity",
+                "INSERT INTO collect.identity_capacity (collection_id, collection_time, server_id, server_name, database_name, schema_name, table_name, column_name, data_type, "
+                + "type_precision, last_value, seed_value, increment_value, percent_used, skip_reason) "
+                + $"SELECT {idBase + 9_700_000_000L} + g.n * 100000 + d.n * 100 + t.n, {endTs} - INTERVAL '30 minutes' - g.n * INTERVAL '1 day', {id}, {name}, "
+                + "'SeedDb' || lpad(d.n::text, 3, '0'), CASE WHEN t.n > 0 THEN 'dbo' END, CASE WHEN t.n > 0 THEN 'Orders' || (t.n - 1) END, CASE WHEN t.n > 0 THEN 'Id' END, "
+                + "CASE WHEN t.n > 0 THEN 'int' END, CASE WHEN t.n > 0 THEN 10 END, CASE WHEN t.n > 0 THEN v.last END, CASE WHEN t.n > 0 THEN 1 END, CASE WHEN t.n > 0 THEN 1 END, "
+                + "CASE WHEN t.n > 0 THEN v.last * 100.0 / 2147483647 END, NULL "
+                + $"FROM generate_series(0, 6) AS g(n) CROSS JOIN generate_series(0, {databases - 1}) AS d(n) CROSS JOIN generate_series(0, 6) AS t(n) "
+                + "CROSS JOIN LATERAL (SELECT (300000000 + t.n * 250000000 + d.n * 1000000 - g.n * 1000000)::numeric AS last) AS v"));
+
+            /* The database protection capture (get_database_protection): the same databases, daily, each with a recent full and log backup and a CHECKDB a few days old. */
+            statements.Add(new Statement("database_protection",
+                "INSERT INTO collect.database_protection (collection_id, collection_time, server_id, server_name, database_name, state_desc, recovery_model_desc, create_date, replica_role, "
+                + "platform, last_good_checkdb_time, checkdb_state, last_full_backup_time, full_backup_state, last_log_backup_time, log_backup_state) "
+                + $"SELECT {idBase + 9_800_000_000L} + g.n * 1000 + d.n, {endTs} - INTERVAL '30 minutes' - g.n * INTERVAL '1 day', {id}, {name}, 'SeedDb' || lpad(d.n::text, 3, '0'), 'ONLINE', 'FULL', "
+                + $"{endTs} - INTERVAL '400 days', NULL, 'native', {endTs} - INTERVAL '3 days' - g.n * INTERVAL '1 day', 'checked', "
+                + $"{endTs} - INTERVAL '6 hours' - (d.n % 12) * INTERVAL '1 hour' - g.n * INTERVAL '1 day', 'recorded', {endTs} - INTERVAL '15 minutes' - g.n * INTERVAL '1 day', 'recorded' "
+                + $"FROM generate_series(0, 6) AS g(n) CROSS JOIN generate_series(0, {databases - 1}) AS d(n)"));
+
+            /* The newest server_config capture holds the seven settings the configuration audit reads (the generic captures carry junk setting names). */
+            statements.Add(new Statement("server_config",
+                "INSERT INTO collect.server_config (config_id, capture_time, server_id, server_name, configuration_name, value_configured, value_in_use, is_dynamic, is_advanced) "
+                + $"SELECT {idBase + 9_900_000_000L} + c.n, {endTs} - INTERVAL '20 minutes', {id}, {name}, c.name, c.v, c.v, TRUE, TRUE FROM (VALUES "
+                + "(0, 'cost threshold for parallelism', 50), (1, 'max degree of parallelism', 8), (2, 'max server memory (MB)', 100000), (3, 'min server memory (MB)', 0), "
+                + "(4, 'max worker threads', 0), (5, 'priority boost', 0), (6, 'lightweight pooling', 0)) AS c(n, name, v)"));
+
             /* The alert log: a few fired alerts a day on the busy and blocking servers, some muted, a few dismissed. */
             var perDay = server.Kind switch { DarlingSeededServerKind.Busy => 6, DarlingSeededServerKind.Blocking => 4, _ => 0 };
             if (perDay > 0)
@@ -112,6 +141,20 @@ internal static partial class DarlingSpeedBudgetStore
                     + "g.n % 9 = 5, g.n % 7 = 0, 'Seeded alert ' || g.n, NULL "
                     + $"FROM generate_series(0, {Days * perDay - 1}) AS g(n)"));
             }
+        }
+
+        /* Agent changes (get_agent_changes): the journal rows the agent write tools leave, one a day for a week on the busy and the blocking server, each a call and the
+           result row that names it. The read lists them newest first. */
+        foreach (var server in servers.Where(s => s.Kind is DarlingSeededServerKind.Busy or DarlingSeededServerKind.Blocking))
+        {
+            var id = server.ServerId.ToString(CultureInfo.InvariantCulture);
+            statements.Add(new Statement("investigation_journal",
+                "WITH called AS (INSERT INTO config.investigation_journal (event_time, server_id, event, actor, reason, detail) "
+                + $"SELECT {endTs} - INTERVAL '1 hour' - g.n * INTERVAL '1 day', {id}, 'action_called', 'agent:seed', 'Seeded change ' || g.n, "
+                + "jsonb_build_object('kind', CASE WHEN g.n % 2 = 0 THEN 'mute' ELSE 'threshold_override' END, 'tool', CASE WHEN g.n % 2 = 0 THEN 'create_mute_rule' ELSE 'set_alert_threshold_override' END, "
+                + $"'before', NULL, 'server_id', {id}, 'metric_name', 'High CPU') FROM generate_series(0, {Days - 1}) AS g(n) RETURNING journal_id, event_time, server_id) "
+                + "INSERT INTO config.investigation_journal (event_time, server_id, event, actor, detail) "
+                + "SELECT event_time + INTERVAL '5 seconds', server_id, 'action_done', 'agent:seed', jsonb_build_object('called_id', journal_id::text) FROM called"));
         }
 
         await RunStatementsAsync(dataSource, statements, rows, ct);
