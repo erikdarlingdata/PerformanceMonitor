@@ -52,6 +52,7 @@ public sealed class TimingTestCensusTests
         ["ComposeTimeoutPhaseLiveTests.cs"] = HangGuard + " (60 s against a 5 s compose timeout)",
         ["DarlingFirstCallBudgetHarness.cs"] = Diagnostic + " (the pass reports each first call's time against the budget as a MISS row and fails on no time)",
         ["DarlingSpeedBudgetStore.cs"] = Diagnostic + " (the seed records how long its inserts and phases took, and no test asserts on it)",
+        ["DarlingSpeedBudgetState.cs"] = Diagnostic + " (the seed records how long the policy jobs took, and no test asserts on it)",
         ["MoveDirectoryOnceReleasedTests.cs"] = "lower bound only: it asserts the retry waited its patience before giving up; load makes the wait longer, never shorter",
         ["PerDatabaseFaultPathSplitTests.cs"] = "the clock is a running slice the code under test reads; the test spins until it passes a minimum and asserts it keeps running and freezes when stopped, with no upper bound",
         ["PgWaitSamplerLiveTests.cs"] = LiveStore + "; the bound is the sampling window plus 30 s, with the window as the lower bound",
