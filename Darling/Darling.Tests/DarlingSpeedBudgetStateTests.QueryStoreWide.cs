@@ -23,10 +23,13 @@ public sealed partial class DarlingSpeedBudgetStateTests
     /// #11715: a settled store's Query Store reads answer from the interval table, because the service's own fill (<c>QueryStoreIntervalWide</c>, one apply per
     /// collected batch) wrote its coverage ledger. The seed wrote the table directly and left <c>query_store_interval_wide_coverage</c> empty, so
     /// <c>ResolveReadAsync</c> answered the raw tier for every read the harness times. After the seed's steps the busy server has a coverage row that starts at
-    /// the window's first hour, and the gate answers the table tier for the 24 hour window.
+    /// the window's first hour, and the gate answers the table tier for the 24 hour window. The 7 day window needs clause 3 of the gate too, which a mature
+    /// store (a table kept 10 days, a coverage claim older than its floor) clears and a table that began with the window does not: its floor sits at the
+    /// window's start, so neither raw's floor nor the start less the purge edge margin is above it. The seed gives the Query Store family
+    /// <see cref="DarlingSpeedBudgetStore.QueryStoreExtraDays"/> more days and a coverage claim that old, and the server is not a young one for the gate.
     /// </summary>
     [Fact]
-    public async Task TheSeed_FillsTheQueryStoreWideTableThroughTheService_SoTheGateAnswersTheTableTier_For24Hours()
+    public async Task TheSeed_FillsTheQueryStoreWideTableThroughTheService_SoTheGateAnswersTheTableTier_For24Hours_And7Days()
     {
         var ct = TestContext.Current.CancellationToken;
         Assert.SkipWhen(string.IsNullOrWhiteSpace(BaseConnectionString), "Set DARLING_TEST_PG to a PostgreSQL connection string with TimescaleDB.");
@@ -51,17 +54,26 @@ public sealed partial class DarlingSpeedBudgetStateTests
             var filledSince = reader.IsDBNull(1) ? (DateTime?)null : reader.GetDateTime(1);
             await reader.CloseAsync();
 
-            var report = $"coverage rows {rows}, filled_since {filledSince:o}, seed {seeded.StartUtc:o} to {seeded.EndUtc:o}";
+            await using var floorCommand = new NpgsqlCommand(QueryStoreIntervalWide.PlainTableFloorSql, connection);
+            floorCommand.Parameters.AddWithValue(busy.ServerId);
+            var tableFloor = await floorCommand.ExecuteScalarAsync(ct) is DateTime floor ? floor : (DateTime?)null;
+
+            var report = $"coverage rows {rows}, filled_since {filledSince:o}, table floor {tableFloor:o}, seed {seeded.StartUtc:o} to {seeded.EndUtc:o}";
             Assert.True(rows == 1, report);
             Assert.True(filledSince <= seeded.StartUtc.AddHours(1), report);
 
-            /* The 7 day window stays on the raw tier by clause 3 of the gate and is not asserted: the seed holds seven days of the table, so its floor sits inside the
-               window and neither raw's floor nor the window's start less the purge edge margin clears it. A settled store keeps the table 10 days. See the PR. */
             var windowEnd = seeded.EndUtc;
-            var plan = await QueryStoreIntervalWide.ResolveReadAsync(
-                connection, busy.ServerId, windowEnd - TimeSpan.FromHours(24), windowEnd, null, QueryStoreIntervalWide.TopMinWindow,
-                120, NullLogger.Instance, QueryStoreIntervalWide.LegacyRows.Allow, ct);
-            Assert.True(plan.UseTable, $"the 24 h window answers raw (decision failed {plan.DecisionFailed} {plan.DecisionFault}): {report}");
+            foreach (var window in new[] { TimeSpan.FromHours(24), TimeSpan.FromDays(7) })
+            {
+                var plan = await QueryStoreIntervalWide.ResolveReadAsync(
+                    connection, busy.ServerId, windowEnd - window, windowEnd, null, QueryStoreIntervalWide.TopMinWindow,
+                    120, NullLogger.Instance, QueryStoreIntervalWide.LegacyRows.Allow, ct);
+                Assert.True(plan.UseTable, $"the {window.TotalHours} h window answers raw (decision failed {plan.DecisionFailed} {plan.DecisionFault}): {report}");
+            }
+
+            /* A mature server for clause 3: its floor is further from its coverage claim than a young server's, so the gate does not lower the floor to the
+               whole table's, and the 7 day answer above is the mature store's own. */
+            Assert.True(filledSince is DateTime f && tableFloor is DateTime h && !QueryStoreIntervalWide.IsYoungFloor(f, h), "the seeded server is a young one for the gate: " + report);
         }
         finally
         {
