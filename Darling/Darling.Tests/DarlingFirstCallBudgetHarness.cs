@@ -115,7 +115,6 @@ public sealed class DarlingFirstCallBudgetHarness
         ["get_change_windows"] = "a change window is declared by a write tool, and the seed makes none",
         ["get_change_watches"] = "a change watch is set by a write tool, and the seed makes none",
         ["get_saved_perfcast_projections"] = "a projection is saved by a write tool, and the seed makes none",
-        ["test_query_tag_rule"] = "the sightings it tests against are recorded by the running service's collectors, and the seed makes none",
         ["get_identity_capacity_exclusions"] = "an exclusion is added by a write tool, and the seed makes none",
     };
 

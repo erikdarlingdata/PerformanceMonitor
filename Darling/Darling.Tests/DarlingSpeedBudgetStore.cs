@@ -245,6 +245,8 @@ internal static partial class DarlingSpeedBudgetStore
             insertWatch.Stop();
             timings["inserts"] = insertWatch.Elapsed;
             await WriteSqlServerChangesAsync(dataSource, servers, end, rows, ct);
+            await WriteSqlServerAgentAsync(dataSource, servers, end, scale, rows, ct);
+            await WriteSqlServerObjectsAsync(dataSource, servers, end, scale, rows, ct);
 
             if (phases is not null)
             {
@@ -377,7 +379,7 @@ internal static partial class DarlingSpeedBudgetStore
         foreach (var (name, columns) in byTable)
         {
             /* The inventory tables are written by WriteInventoryAsync, with names that match the query text and each other. */
-            if (InventoryTables.Contains(name))
+            if (InventoryTables.Contains(name) || AgentSeededTables.Contains(name))
             {
                 continue;
             }
