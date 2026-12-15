@@ -117,7 +117,7 @@ public sealed class BlockedProcessThresholdBootstrap
     {
         var remedy = target.IsAwsRds
             ? "AWS RDS does not allow sp_configure for this setting: set 'blocked process threshold (s)' to 5 in the DB parameter group of the instance."
-            : "Grant the monitoring login ALTER SETTINGS, or run sp_configure 'blocked process threshold (s)', 5 and RECONFIGURE on the server as a sysadmin.";
+            : "Run sp_configure 'blocked process threshold (s)', 5 and RECONFIGURE on the server as a sysadmin (the grant script's threshold block does this), or grant the monitoring login ALTER SETTINGS so the service sets it itself.";
 
         return "Could not set 'blocked process threshold (s)' to 5 seconds, so blocked process reports are not raised and the blocked-process XE session stays empty. "
             + remedy

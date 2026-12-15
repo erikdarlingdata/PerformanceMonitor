@@ -125,6 +125,9 @@ public static class MonitoringGrantScript
     /// <summary>The Windows account the script names when the caller cannot tell what the service runs as.</summary>
     public const string PlaceholderServiceAccount = @"DOMAIN\your-service-account";
 
+    /// <summary>The value the script sets 'blocked process threshold (s)' to. It matches the literal 5 that DarlingXeSessions and Lite's blocked process report setup set: they do not read this constant.</summary>
+    public const int BlockedProcessThresholdSeconds = 5;
+
     /// <summary>The login name the script uses when the server entry names none.</summary>
     public const string PlaceholderLogin = "YourLogin";
 
@@ -142,7 +145,7 @@ public static class MonitoringGrantScript
         new(GrantSet.Base, GrantScope.Server, "ALTER TRACE", null, false,
             "Optional: the default-trace collector reads sys.traces. ALTER TRACE is not read-only; withhold it and the collector records a permissions skip."),
         new(GrantSet.Base, GrantScope.Server, "ALTER SETTINGS", null, false,
-            "Optional: lets the service set 'blocked process threshold (s)' to 5 when it is 0.", RdsRefused: true),
+            "Optional: lets the login change any server option. Needed only if you want the service to set 'blocked process threshold (s)' to 5 itself when it is 0, because the script below sets it.", RdsRefused: true),
         new(GrantSet.Base, GrantScope.Msdb, "SELECT", "dbo.sysjobs", false, "Optional: SQL Agent job monitoring and failed-job alerts. Direct table grants, not SQLAgentReaderRole."),
         new(GrantSet.Base, GrantScope.Msdb, "SELECT", "dbo.sysjobsteps", false, "Optional: names the Agent job and step on a Long-Running Query alert.", RdsRefused: true),
         new(GrantSet.Base, GrantScope.Msdb, "SELECT", "dbo.sysjobactivity", false, "Optional: SQL Agent job monitoring."),
@@ -470,8 +473,16 @@ public static class MonitoringGrantScript
             }
 
             Line("/* " + entry.Why + " */");
-            Line(entry.Statement(name));
+
+            /* #11730: ALTER SETTINGS lets the login change any server option, and the service uses it only to set the blocked process
+               threshold, which the block below sets as the administrator. The grant stays in the script as a comment. */
+            Line(entry.Permission == "ALTER SETTINGS" ? "-- " + entry.Statement(name) : entry.Statement(name));
             Line();
+        }
+
+        if (!awsRds)
+        {
+            AppendBlockedProcessThreshold(sb);
         }
 
         if (awsRds)
@@ -515,6 +526,49 @@ public static class MonitoringGrantScript
 
     /// <summary>Text that sits inside a string literal of the script: each quote doubles once.</summary>
     private static string InString(string t) => t.Replace("'", "''", StringComparison.Ordinal);
+
+    /// <summary>
+    /// #11730: the blocked process threshold, set here as the administrator running the script so the monitoring login needs no ALTER SETTINGS.
+    /// Like the statement the service runs when it holds the grant (DarlingXeSessions): only when the threshold is 0, with 'show advanced options'
+    /// turned on first. The difference: the service leaves 'show advanced options' on, and this block puts it back to what it was.
+    /// </summary>
+    private static void AppendBlockedProcessThreshold(StringBuilder sb)
+    {
+        sb.Append("/* Sets 'blocked process threshold (s)' to " + BlockedProcessThresholdSeconds + " when it is 0, so the blocked-process Extended Events session raises reports. A threshold you have already set is left alone.\n");
+        sb.Append("   RECONFIGURE also applies any other pending sp_configure change. */\n");
+        sb.Append("DECLARE\n");
+        sb.Append("    @threshold integer,\n");
+        sb.Append("    @show_advanced integer;\n\n");
+        sb.Append("SELECT\n");
+        sb.Append("    @threshold = CONVERT(integer, c.value_in_use)\n");
+        sb.Append("FROM sys.configurations AS c\n");
+        sb.Append("WHERE c.name = N'blocked process threshold (s)';\n\n");
+        sb.Append("SELECT\n");
+        sb.Append("    @show_advanced = CONVERT(integer, c.value_in_use)\n");
+        sb.Append("FROM sys.configurations AS c\n");
+        sb.Append("WHERE c.name = N'show advanced options';\n\n");
+        sb.Append("IF @threshold = 0\n");
+        sb.Append("BEGIN\n");
+        sb.Append("    IF @show_advanced = 0\n");
+        sb.Append("    BEGIN\n");
+        sb.Append("        EXECUTE sys.sp_configure\n");
+        sb.Append("            N'show advanced options',\n");
+        sb.Append("            1;\n\n");
+        sb.Append("        RECONFIGURE;\n");
+        sb.Append("    END;\n\n");
+        sb.Append("    EXECUTE sys.sp_configure\n");
+        sb.Append("        N'blocked process threshold (s)',\n");
+        sb.Append("        " + BlockedProcessThresholdSeconds + ";\n\n");
+        sb.Append("    RECONFIGURE;\n\n");
+        sb.Append("    IF @show_advanced = 0\n");
+        sb.Append("    BEGIN\n");
+        sb.Append("        EXECUTE sys.sp_configure\n");
+        sb.Append("            N'show advanced options',\n");
+        sb.Append("            0;\n\n");
+        sb.Append("        RECONFIGURE;\n");
+        sb.Append("    END;\n");
+        sb.Append("END;\n\n");
+    }
 
     /// <summary>
     /// The text that runs inside one database: create the login's user when it is missing, then one statement per entry. The login arrives as the
