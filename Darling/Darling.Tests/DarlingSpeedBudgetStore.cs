@@ -568,7 +568,7 @@ internal static class DarlingSpeedBudgetStore
             /* A cumulative counter is the key's rate times the collections so far, so it never falls and each step is that rate (previous plus delta). */
             if (type == "bigint" && CumulativeName.IsMatch(name))
             {
-                return "(1 + " + h + " % 997) * (ord + 1)";
+                return "(1 + " + h + " % 997) * (1 + ord % 2)";
             }
 
             return type switch
