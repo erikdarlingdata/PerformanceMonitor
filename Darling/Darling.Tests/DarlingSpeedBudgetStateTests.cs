@@ -49,7 +49,7 @@ public sealed partial class DarlingSpeedBudgetStateTests
         Assert.SkipUnless(scratch.TimescaleEnabled, "The cluster has no TimescaleDB.");
 
         var fixture = await SeedAsync(scratch, ct);
-        System.IO.File.WriteAllText("timings.txt", string.Join(", ", fixture.State.Timings.Select(t => $"{t.Key} {t.Value.TotalSeconds:0.0}")));
+        System.IO.File.WriteAllText(System.IO.Path.Combine(AppContext.BaseDirectory, "timings.txt"), string.Join(", ", fixture.State.Timings.Select(t => $"{t.Key} {t.Value.TotalSeconds:0.0}")));
         await using var connection = new NpgsqlConnection(fixture.ConnectionString);
         await connection.OpenAsync(ct);
         await ExecAsync(connection, "SET TIME ZONE 'UTC'", ct);
