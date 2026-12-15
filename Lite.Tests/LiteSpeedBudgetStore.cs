@@ -120,7 +120,7 @@ internal static class LiteSpeedBudgetStore
         ["dmv_blocking_snapshots"] = 3,
         ["blocked_process_reports"] = 1,
         ["deadlocks"] = 1,
-        ["attention_events"] = 1,
+        ["attention_events"] = 5,
         ["long_query_completions"] = 3,
         ["system_health_events"] = 10,
         ["default_trace_events"] = 10,
@@ -259,6 +259,13 @@ internal static class LiteSpeedBudgetStore
                 null, 1440, 200, end, serverId, storageName, plans);
             rows["object_usage_runs"] = Insert(connection, "object_usage_runs", "", null,
                 null, 1440, 20, end, serverId, storageName, plans);
+            /* The query sightings (#11715) the collectors record as they see queries: one row per distinct query of the pool, the keys, names and text the
+               query_stats rows carry, last seen in the newest hour. test_query_tag_rule has nothing to test a rule against without them. */
+            rows["query_tag_sightings"] = Run(connection, "INSERT INTO query_tag_sightings (server_id, key_kind, key, database_name, object_name, application_name, login_name, " +
+                "host_name, text_sample, first_seen, last_seen, seen_count) SELECT " + serverId.ToString(CultureInfo.InvariantCulture) + ", 'hash', " +
+                "'0x' || upper(substr(md5(q::VARCHAR || 'query_hash'), 1, 16)), 'SeedDb' || lpad((q % " + DatabaseCount + ")::VARCHAR, 3, '0'), NULL, " +
+                "'App.Service' || (q % 15), 'app_login_' || (q % 20), 'APPHOST' || lpad((q % 40)::VARCHAR, 2, '0'), " + QueryTextExpression + ", " +
+                endLiteral + " - INTERVAL 6 DAY, " + endLiteral + " - to_seconds((q * 97 % 3600)::BIGINT), 1 + q % 500 FROM (SELECT x AS q FROM range(0, " + QueryPool + ") AS r(x)) AS p");
             rows["analysis_findings"] = Insert(connection, "analysis_findings", "analysis_time", "finding_id",
                 null, 360, 2, end, serverId, storageName, plans);
         }
@@ -548,6 +555,11 @@ internal static class LiteSpeedBudgetStore
         if (table == "server_config" && name == "value_in_use" && !upper.StartsWith("VARCHAR", StringComparison.Ordinal))
             return "(CASE j WHEN 0 THEN 50 WHEN 1 THEN 8 WHEN 2 THEN 262144 WHEN 3 THEN 0 WHEN 4 THEN 0 WHEN 5 THEN 0 WHEN 6 THEN 0 ELSE " + h + " % 100000 END)::" + type;
 
+        /* #11715: an attention collection writes one counter row (event_kind 'count', the timeouts since the last run) and the ring-buffer events it
+           kept ('sample'). Every row had a made-up kind and get_client_timeouts found no counter to read, so it answered with no data. */
+        if (table == "attention_events" && name == "event_kind") return "CASE WHEN j = 0 THEN 'count' ELSE 'sample' END";
+        if (table == "attention_events" && name == "attention_count") return "(CASE WHEN j = 0 THEN 1 + " + h + " % 6 ELSE 0 END)::" + type;
+
         if (table == "config_alert_log" && name == "metric_name")
             return "list_extract(['High CPU', 'Blocking', 'Deadlocks', 'Long-Running Query', 'TempDB Space'], 1 + (" + h + " % 5)::INTEGER)";
 
@@ -628,10 +640,11 @@ internal static class LiteSpeedBudgetStore
     /// memory broker 15%, scheduler monitor 10%, error_reported 8%, memory node OOM 2%.</summary>
     private const string SysBucket = "(i % 100)";
 
-    /// <summary>A second number per row, 0 to 9, which decides whether the event is one the health parser calls significant (about 1 in 10, a broker SHRINK 2 in 10).</summary>
-    private const string SysV = "(hash(i * 977) % 10)";
+    /// <summary>A second number per row, 0 to 4, which counts the rows of the row's own bucket. Row 0 of each 5 is the event the health parser calls
+    /// significant (1 in 5, as a broker SHRINK is in the field), so a small store still holds some of every kind.</summary>
+    private const string SysV = "((i // 100) % 5)";
 
-    private const string BrokerNotificationSql = "CASE WHEN " + SysV + " < 2 THEN 'SHRINK' WHEN " + SysV + " < 5 THEN 'GROW' ELSE 'STABLE' END";
+    private const string BrokerNotificationSql = "CASE WHEN " + SysV + " = 0 THEN 'SHRINK' WHEN " + SysV + " = 1 THEN 'GROW' ELSE 'STABLE' END";
 
     private static readonly (int From, int To, string Type)[] SysEventBuckets =
     [
@@ -662,11 +675,11 @@ internal static class LiteSpeedBudgetStore
             ["v"] = SysV,
             ["state"] = "CASE WHEN " + SysV + " = 0 THEN 'WARNING' ELSE 'CLEAN' END",
             ["notification"] = BrokerNotificationSql,
-            ["duration"] = "400 + " + SysV + " * 300",
+            ["duration"] = "400 + " + SysV + " * 400",
             ["pending"] = "CASE WHEN " + SysV + " = 0 THEN 25 ELSE 2 END",
             ["memlow"] = "CASE WHEN " + SysV + " = 0 THEN 'RESOURCE_MEMPHYSICAL_LOW' ELSE 'RESOURCE_MEM_STEADY' END",
             ["cpu"] = "CASE WHEN " + SysV + " = 0 THEN 94 ELSE 25 + " + SysV + " END",
-            ["severity"] = "CASE WHEN " + SysV + " < 4 THEN 19 ELSE 16 END",
+            ["severity"] = "CASE WHEN " + SysV + " = 0 THEN 19 ELSE 16 END",
             ["id"] = "i",
         };
         string Event(string name, string body) =>
