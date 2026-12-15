@@ -330,6 +330,16 @@ public sealed class RdsCpuIngestor
             }
             catch (Exception ex) when (_lookups is not null && ex is not (OperationCanceledException or NpgsqlException))
             {
+                /* #11768: Performance Insights is off on the instance. The answer is clean and names the instance
+                   correctly, so the writer and what the log readers share for it stay held. Only the resource id is
+                   dropped: the next run asks DescribeDBInstances again, skips the Performance Insights call while it
+                   still reports the instance off, and reads CPU on the first run after it is turned on. */
+                if (ex is PerformanceInsightsOffException || PerformanceInsightsOffException.IsOffAnswer(ex))
+                {
+                    _lookups.ForgetResourceId(role, parsed.Region, instanceId);
+                    throw;
+                }
+
                 /* #9522: a call addressed to this instance failed, so the writer that named it and its resource id
                    are dropped, and the next run resolves both again. A failover that removes or renames the old
                    writer costs one failed run, the same as a run that resolves both itself. A failed watermark
@@ -356,6 +366,19 @@ public sealed class RdsCpuIngestor
                unavailable type: DarlingWorker's role arm records its message (PERMISSIONS for a configuration refusal,
                ERROR for the rest), and the wrapper's text scan for an authorization refusal must not reclassify it. */
             throw assume;
+        }
+        catch (PerformanceInsightsOffException)
+        {
+            /* #11768: DescribeDBInstances reported Performance Insights off, so the call was skipped. Propagated as it is, and
+               logged by the worker once per state and not here on every cycle. */
+            throw;
+        }
+        catch (Exception ex) when (PerformanceInsightsOffException.IsOffAnswer(ex))
+        {
+            /* #11768: Performance Insights answered NotAuthorizedException with a message that is no IAM refusal: the instance
+               has it turned off. A named setup state for the worker to record, not a failure, so no per-cycle warning. An IAM
+               refusal and every other fault do not match and take the arm below, as they always did. */
+            throw new PerformanceInsightsOffException(ex);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
@@ -585,6 +608,14 @@ public sealed class RdsCpuIngestor
             ?? throw new InvalidOperationException(
                 $"RDS/Aurora instance '{instanceId}' was not found: DescribeDBInstances returned no "
                 + "instance for it.");
+
+        /* #11768: the answer that names the resource id also says whether Performance Insights is on. Only a reported FALSE
+           stands the run down: a missing field is not a claim that it is off, and the call below decides. Raised here, inside
+           the resolution, so an instance that reports it off is never held in the shared cache and the next run asks again. */
+        if (instance.PerformanceInsightsEnabled == false)
+        {
+            throw new PerformanceInsightsOffException();
+        }
 
         return instance.DbiResourceId
             ?? throw new InvalidOperationException($"RDS/Aurora instance '{instanceId}' reports no DbiResourceId.");
