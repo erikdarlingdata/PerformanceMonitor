@@ -244,6 +244,15 @@ public sealed class QueryStatsIoDailyCountReadLiveTests
         var pairsAt = swapped.IndexOf("SELECT r.d, r.query_hash", StringComparison.Ordinal);
         var pairsEnd = swapped.IndexOf(") AS r", pairsAt, StringComparison.Ordinal) + ") AS r".Length;
         Assert.True(pairsAt >= 0 && pairsEnd > pairsAt, "the hourly pairs were not found");
+
+        /* #11784: the range read of the days above the newest held day follows the lateral. The old pairs read those days per day, so it goes too. */
+        const string rangeEnd = "GROUP BY date_trunc('day', h.bucket), h.query_hash";
+        var rangeAt = swapped.IndexOf(rangeEnd, pairsEnd, StringComparison.Ordinal);
+        if (rangeAt >= 0)
+        {
+            pairsEnd = rangeAt + rangeEnd.Length;
+        }
+
         return swapped[..pairsAt] + DevPairs + swapped[pairsEnd..];
     }
 
