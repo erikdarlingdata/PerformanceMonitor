@@ -238,9 +238,9 @@ public sealed class DarlingMcpTrendToolsSurfaceAndSqlTests
         var trendRanked = Cte(trend, "ranked AS (");
         Assert.Contains("ORDER BY stall_ms DESC,", trendRanked, StringComparison.Ordinal);
         Assert.Contains("ops DESC,", trendRanked, StringComparison.Ordinal);
-        Assert.Contains("SUM(active_stall_ms) OVER series AS stall_ms", trend, StringComparison.Ordinal);
-        Assert.Contains("SUM(active_ops) OVER series AS ops", trend, StringComparison.Ordinal);
-        Assert.Contains("FILTER (WHERE delta_reads > 0 OR delta_writes > 0) AS active_stall_ms", trend, StringComparison.Ordinal);
+        Assert.Contains("SUM(delta_stall_read_ms + delta_stall_write_ms) FILTER (WHERE active) OVER series AS stall_ms", trend, StringComparison.Ordinal);
+        Assert.Contains("SUM(delta_reads + delta_writes) FILTER (WHERE active) OVER series AS ops", trend, StringComparison.Ordinal);
+        Assert.Contains("(delta_reads > 0 OR delta_writes > 0) AS active", trend, StringComparison.Ordinal);
         Assert.Contains("PARTITION BY database_name, file_type, file_name", trend, StringComparison.Ordinal);
         Assert.Contains("WHERE active_rows > 0", trendRanked, StringComparison.Ordinal);
         Assert.Contains("CASE WHEN cardinality($4::text[]) = 1 THEN file_name END AS file_name", trend, StringComparison.Ordinal);

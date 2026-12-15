@@ -729,37 +729,29 @@ internal static class DarlingTrendReader
     /// </summary>
     public const string FileIoTrendSql = $"""
         WITH base AS (
-            /* #11777: one row per collection and series, summed before the window functions below. The old shape ranked
-               and sorted every file row of the window (one row per file per collection, decompressed from the chunks);
-               the ranking only ever needs each series' totals, and the fold only needs each collection's sums, so the rows
-               that reach the window and the sort are the (collection, series) rows. The active_* columns carry what the
-               series totals read over the active rows alone, so the ranking is the one it was. */
             SELECT
                 collection_time,
                 database_name,
                 file_type,
                 CASE WHEN cardinality($4::text[]) = 1 THEN file_name END AS file_name,
-                SUM(delta_reads) AS reads,
-                SUM(delta_writes) AS writes,
-                SUM(CAST(delta_stall_read_ms AS double precision)) AS stall_read_ms,
-                SUM(CAST(delta_stall_write_ms AS double precision)) AS stall_write_ms,
-                SUM(delta_stall_read_ms + delta_stall_write_ms) FILTER (WHERE delta_reads > 0 OR delta_writes > 0) AS active_stall_ms,
-                SUM(delta_reads + delta_writes) FILTER (WHERE delta_reads > 0 OR delta_writes > 0) AS active_ops,
-                COUNT(*) FILTER (WHERE delta_reads > 0 OR delta_writes > 0) AS active_n
+                delta_reads,
+                delta_writes,
+                delta_stall_read_ms,
+                delta_stall_write_ms,
+                (delta_reads > 0 OR delta_writes > 0) AS active
             FROM v_file_io_stats
             WHERE server_id = $1
             AND   collection_time > $2
             AND   collection_time <= $3
             AND   ($4::text[] IS NULL OR database_name = ANY($4))
             AND   sample_interval_seconds IS DISTINCT FROM 0
-            GROUP BY 1, 2, 3, 4
         ),
         totalled AS (
             SELECT
                 base.*,
-                SUM(active_stall_ms) OVER series AS stall_ms,
-                SUM(active_ops) OVER series AS ops,
-                SUM(active_n) OVER series AS active_rows
+                SUM(delta_stall_read_ms + delta_stall_write_ms) FILTER (WHERE active) OVER series AS stall_ms,
+                SUM(delta_reads + delta_writes) FILTER (WHERE active) OVER series AS ops,
+                COUNT(*) FILTER (WHERE active) OVER series AS active_rows
             FROM base
             WINDOW series AS (PARTITION BY database_name, file_type, file_name)
         ),
@@ -769,10 +761,10 @@ internal static class DarlingTrendReader
                 database_name,
                 file_type,
                 file_name,
-                reads,
-                writes,
-                stall_read_ms,
-                stall_write_ms,
+                delta_reads,
+                delta_writes,
+                delta_stall_read_ms,
+                delta_stall_write_ms,
                 DENSE_RANK() OVER (
                     ORDER BY stall_ms DESC,
                              ops DESC,
@@ -793,10 +785,10 @@ internal static class DarlingTrendReader
                     WHEN cardinality($4::text[]) = 1 THEN '(other)'
                     ELSE NULL
                 END AS file_name,
-                reads,
-                writes,
-                stall_read_ms,
-                stall_write_ms
+                delta_reads,
+                delta_writes,
+                delta_stall_read_ms,
+                delta_stall_write_ms
             FROM ranked
             /* The lookup this replaced matched on database_name = and file_type =, which a NULL never satisfies:
                a row with no database or no file type ranked a series but charted nothing. */
@@ -809,10 +801,10 @@ internal static class DarlingTrendReader
                 database_name,
                 file_type,
                 file_name,
-                SUM(reads) AS reads,
-                SUM(writes) AS writes,
-                SUM(stall_read_ms) AS stall_read_ms,
-                SUM(stall_write_ms) AS stall_write_ms
+                SUM(delta_reads) AS reads,
+                SUM(delta_writes) AS writes,
+                SUM(CAST(delta_stall_read_ms AS double precision)) AS stall_read_ms,
+                SUM(CAST(delta_stall_write_ms AS double precision)) AS stall_write_ms
             FROM labelled
             GROUP BY collection_time, database_name, file_type, file_name
         )
