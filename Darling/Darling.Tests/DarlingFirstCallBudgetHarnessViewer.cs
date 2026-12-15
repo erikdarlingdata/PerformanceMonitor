@@ -79,7 +79,7 @@ public sealed class DarlingFirstCallBudgetHarnessViewer
 
     /// <summary>The waits the Wait Stats tab ticks by default and plots: <see cref="ViewerServerTab.GetDefaultWaitTypes"/>, checked items first and by name, at most 20.</summary>
     internal static List<string> PickWaits(List<string> available) =>
-        ViewerServerTab.GetDefaultWaitTypes(available).OrderBy(w => w, StringComparer.CurrentCulture).Take(MaxPickedWaits + 10).ToList();
+        ViewerServerTab.GetDefaultWaitTypes(available).OrderBy(w => w, StringComparer.CurrentCulture).Take(MaxPickedWaits).ToList();
 
     /// <summary>The reads in tab order. <paramref name="only"/> keeps those whose method name is listed (PM_FIRSTCALL_ONLY).</summary>
     internal static List<ViewerRead> Plan(string[]? only)
@@ -99,6 +99,7 @@ public sealed class DarlingFirstCallBudgetHarnessViewer
             new("Overview", nameof(ViewerDataService.GetFileIoOverviewLatencyTrendAsync)),
             new("Overview", nameof(ViewerDataService.GetBaselineStepsForLaneAsync), MetricNames.Cpu),
             new("Overview", nameof(ViewerDataService.GetBaselineStepsForLaneAsync), MetricNames.WaitMsPerSec),
+            new("Overview", nameof(ViewerDataService.GetBaselineStepsForLaneAsync), MetricNames.IoLatencyChart),
             new("Overview", nameof(ViewerDataService.GetBaselineStepsForLaneAsync), MetricNames.BlockingPerMinute),
             new("Overview", nameof(ViewerDataService.GetBlockingChartDataStartAsync)),
             new("Overview", nameof(ViewerDataService.GetDeadlocksDataStartAsync)),
@@ -118,7 +119,7 @@ public sealed class DarlingFirstCallBudgetHarnessViewer
     internal static (DateTime From, DateTime To) DisplayedMonth(DateTime nowUtc)
     {
         var first = new DateTime(nowUtc.Year, nowUtc.Month, 1, 0, 0, 0, DateTimeKind.Unspecified);
-        return (first, first.AddMonths(2));
+        return (first, first.AddMonths(1));
     }
 
     /* ═══════════════════════════ the call ═══════════════════════════ */
@@ -138,7 +139,7 @@ public sealed class DarlingFirstCallBudgetHarnessViewer
             case IDictionary d:
             {
                 long total = 0;
-                foreach (DictionaryEntry e in d) total += e.Value is IEnumerable inner and not string ? inner.Cast<object?>().LongCount() * 0 + 1 : 1;
+                foreach (DictionaryEntry e in d) total += e.Value is IEnumerable inner and not string ? inner.Cast<object?>().LongCount() : 1;
                 return new Shape(total, total == 0);
             }
             case IEnumerable list:
@@ -362,7 +363,7 @@ public sealed class DarlingFirstCallBudgetHarnessViewer
             if (DarlingFirstCallBudgetHarness.HollowReason(r) is { } reason) notes.Add("HOLLOW: " + reason);
             if (r.Jobs is { Count: > 0 }) notes.Add("TimescaleDB job ran during the call: " + string.Join(", ", r.Jobs));
             text.AppendLine(string.Create(CultureInfo.InvariantCulture,
-                $"| {r.Label} | {r.Page} | {r.Ms:0} | {(false ? "MISS" : "ok")} | {r.Note} | {string.Join(". ", notes).Replace('|', '/').Replace('\n', ' ')} |"));
+                $"| {r.Label} | {r.Page} | {r.Ms:0} | {(DarlingFirstCallBudgetHarness.IsMiss(r) ? "MISS" : "ok")} | {r.Note} | {string.Join(". ", notes).Replace('|', '/').Replace('\n', ' ')} |"));
         }
 
         var json = JsonSerializer.Serialize(new
