@@ -71,6 +71,9 @@ public sealed class DarlingSpeedBudgetTopUpTests
                   GROUP BY server_id ORDER BY server_id");
             Assert.NotEmpty(before);
 
+            /* The seed writes sweep runs of its own (a week of them), so the top-up's are counted against what the store held before it. */
+            var sweepsBefore = Convert.ToInt64((await QueryAsync(cs, "SELECT count(*) FROM collect.fleet_sweep_runs"))[0][0]);
+
             Assert.True(await topUp.TopUpIfDueAsync(cs, seeded.EndUtc, ct));
             Assert.Equal(1, topUp.Runs);
 
@@ -108,7 +111,7 @@ public sealed class DarlingSpeedBudgetTopUpTests
             clock = clock.AddMinutes(2);
             Assert.True(await topUp.TopUpIfDueAsync(cs, seeded.EndUtc, ct));
             Assert.Equal(2, topUp.Runs);
-            Assert.Equal(2L, Convert.ToInt64((await QueryAsync(cs, "SELECT count(*) FROM collect.fleet_sweep_runs"))[0][0]));
+            Assert.Equal(sweepsBefore + 2, Convert.ToInt64((await QueryAsync(cs, "SELECT count(*) FROM collect.fleet_sweep_runs"))[0][0]));
             bodySucceeded = true;
         }
         finally

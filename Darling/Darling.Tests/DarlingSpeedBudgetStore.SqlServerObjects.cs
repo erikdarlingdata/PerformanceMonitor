@@ -172,6 +172,17 @@ internal static partial class DarlingSpeedBudgetStore
             }
         }
 
+        /* The column statistics of the generic tables: the source table's rows under the generic table's object id and name, so a current table always has statistics that name its object id. */
+        foreach (var server in sqlServers)
+        {
+            var id = server.ServerId.ToString(CultureInfo.InvariantCulture);
+            children.Add(new Statement("column_stats",
+                "INSERT INTO collect.column_stats SELECT (jsonb_populate_record(NULL::collect.column_stats, to_jsonb(c) || jsonb_build_object('object_id', g.object_id, 'object_name', g.object_name))).* "
+                + "FROM collect.column_stats AS c JOIN collect.schema_objects AS s ON s.server_id = c.server_id AND s.database_name = c.database_name AND s.object_id = c.object_id "
+                + $"JOIN collect.schema_objects AS g ON g.server_id = s.server_id AND g.database_name = s.database_name AND g.object_id = s.object_id + {GenericObjectIdBase - 1000} AND g.valid_to IS NULL "
+                + $"WHERE s.server_id = {id} AND s.valid_to IS NULL AND s.object_id < {GenericObjectIdBase} AND g.object_id >= {GenericObjectIdBase}"));
+        }
+
         await RunStatementsAsync(dataSource, children, rows, ct);
 
         /* A later version of every twentieth table, at a time inside the week: the new version is current and altered, the baseline closes at its start. */

@@ -26,7 +26,10 @@ namespace Darling.Tests;
 /// own. The fixture is a few days of rows in every table a continuous aggregate or a builder reads, written the way the seeder writes them:
 /// a day at a time, the steps called around each day.
 /// </summary>
-/* #1776 own-store: the test mints its own scratch database through ScratchPostgres. */
+/* #1776 own-store: the test mints its own scratch database through ScratchPostgres.
+   The seed's FinishAsync runs ALTER SYSTEM SET timescaledb.enable_job_execution_logging = on, which changes the whole cluster, so the class runs in the
+   pg-cluster-roles collection (alone, like StoreJobRunsToolLiveTests) and puts the setting back when it is done, so no other class sees it change (#11715). */
+[Collection("pg-cluster-roles")]
 public sealed partial class DarlingSpeedBudgetStateTests
 {
     private const int FixtureDays = 6;
@@ -48,18 +51,27 @@ public sealed partial class DarlingSpeedBudgetStateTests
         await using var scratch = await ScratchPostgres.CreateAsync(BaseConnectionString!, ct);
         Assert.SkipUnless(scratch.TimescaleEnabled, "The cluster has no TimescaleDB.");
 
-        var fixture = await SeedAsync(scratch, ct);
-        await using var connection = new NpgsqlConnection(fixture.ConnectionString);
-        await connection.OpenAsync(ct);
-        await ExecAsync(connection, "SET TIME ZONE 'UTC'", ct);
+        /* The cluster's own value, read before the seed turns the setting on and put back below. */
+        var priorLogging = await PriorLoggingAsync(BaseConnectionString!, ct);
+        try
+        {
+            var fixture = await SeedAsync(scratch, ct);
+            await using var connection = new NpgsqlConnection(fixture.ConnectionString);
+            await connection.OpenAsync(ct);
+            await ExecAsync(connection, "SET TIME ZONE 'UTC'", ct);
 
-        await AssertEveryAggregateCoversTheStartAsync(connection, fixture, ct);
-        await AssertChunksAreCompressedExactlyByPolicyAsync(connection, fixture, ct);
-        await AssertDefaultPartitionsAreEmptyAsync(connection, ct);
-        await AssertEveryClosedDayIsBuiltAsync(connection, fixture, ct);
-        await AssertPolicyJobsRanAndNoJobIsDueAsync(connection, fixture, ct);
-        await AssertQueryStoreReadIndexesAreValidAsync(fixture, ct);
-        await AssertEveryPolicyJobHasASchedulerRunInItsHistoryAsync(connection, ct);
+            await AssertEveryAggregateCoversTheStartAsync(connection, fixture, ct);
+            await AssertChunksAreCompressedExactlyByPolicyAsync(connection, fixture, ct);
+            await AssertDefaultPartitionsAreEmptyAsync(connection, ct);
+            await AssertEveryClosedDayIsBuiltAsync(connection, fixture, ct);
+            await AssertPolicyJobsRanAndNoJobIsDueAsync(connection, fixture, ct);
+            await AssertQueryStoreReadIndexesAreValidAsync(fixture, ct);
+            await AssertEveryPolicyJobHasASchedulerRunInItsHistoryAsync(connection, ct);
+        }
+        finally
+        {
+            await RestoreLoggingAsync(BaseConnectionString!, priorLogging);
+        }
     }
 
     /// <summary>
@@ -260,6 +272,33 @@ public sealed partial class DarlingSpeedBudgetStateTests
             ? $"INSERT INTO collect.{table} DEFAULT VALUES"
             : $"INSERT INTO collect.{table} ({string.Join(", ", columns.Select(c => "\"" + c.Name + "\""))}) SELECT {string.Join(", ", values)} FROM {series}";
         await ExecAsync(connection, sql, ct);
+    }
+
+    private const string LoggingSetting = "timescaledb.enable_job_execution_logging";
+
+    /// <summary>The value postgresql.auto.conf holds for the logging setting, or null when it holds none (the cluster runs on the default).</summary>
+    private static async Task<string?> PriorLoggingAsync(string connectionString, CancellationToken ct)
+    {
+        await using var connection = new NpgsqlConnection(connectionString);
+        await connection.OpenAsync(ct);
+        await using var command = new NpgsqlCommand(
+            "SELECT f.setting FROM pg_catalog.pg_file_settings AS f WHERE f.name = @name AND f.sourcefile LIKE '%postgresql.auto.conf' ORDER BY f.seqno DESC LIMIT 1",
+            connection) { CommandTimeout = 120 };
+        command.Parameters.AddWithValue("name", LoggingSetting);
+        return await command.ExecuteScalarAsync(ct) as string;
+    }
+
+    /// <summary>Puts the logging setting back as <see cref="PriorLoggingAsync"/> found it: the same value, or no postgresql.auto.conf entry at all. It opens its own
+    /// connection and ignores the test's cancellation, so a test that failed still leaves the cluster as it found it.</summary>
+    private static async Task RestoreLoggingAsync(string connectionString, string? prior)
+    {
+        await using var fresh = new NpgsqlConnection(connectionString);
+        await fresh.OpenAsync(CancellationToken.None);
+        var sql = prior is null
+            ? $"ALTER SYSTEM RESET {LoggingSetting}"
+            : $"ALTER SYSTEM SET {LoggingSetting} = '{prior.Replace("'", "''", StringComparison.Ordinal)}'";
+        await ExecAsync(fresh, sql, CancellationToken.None);
+        await ExecAsync(fresh, "SELECT pg_reload_conf()", CancellationToken.None);
     }
 
     private static async Task ExecAsync(NpgsqlConnection connection, string sql, CancellationToken ct)
