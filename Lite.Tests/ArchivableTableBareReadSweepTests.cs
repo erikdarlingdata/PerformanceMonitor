@@ -122,6 +122,12 @@ public class ArchivableTableBareReadSweepTests
            a build (archival moves rows older than a week and the archive's own files are signed separately), so this read is of the hot
            table on purpose. The rows of the buckets themselves come from v_query_store_stats, which reads the archive too. */
         [("QueryStoreHotHours.cs", "query_store_stats")] = 1,
+
+        /* #11757: the hot probe of the kept Query Store by Duration answer: the server's newest hot row (id and time) and its hot row count. It
+           is of the hot table on purpose. Only the hot table changes between two Refreshes (an archive pass raises the archive view generation,
+           which the same probe compares, and the picked archive files are compared by name, length and last write), and a hot delete that keeps
+           the newest row lowers the count. The rows of the answer itself come from the read's own relation, which reads the archive too. */
+        [("LocalDataService.QueryStoreKeptAnswer.cs", "query_store_stats")] = 1,
         [("RemoteCollectorService.QueryStoreBackfill.cs", "database_states")] = 3,
         [("RemoteCollectorService.cs", "collection_log")] = 1,
 

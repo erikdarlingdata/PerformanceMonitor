@@ -234,6 +234,10 @@ public partial class ServerTab : UserControl
     /// (loaded without waiting for it) and the grid read of a slicer range pick each go through it, so a second read starts only when the first ends.</summary>
     internal QueryStoreReadGate QueryStoreReads { get; } = new();
 
+    /// <summary>#11757: the answer of this tab's last Query Store by Duration grid read, served again by the next Refresh when nothing it reads has changed.
+    /// Its probes run before <see cref="QueryStoreReads"/>, so an answer served again never waits behind the strip or another read.</summary>
+    private readonly QueryStoreKeptAnswer _queryStoreKept = new();
+
     /// <summary>
     /// The Query Store strip's load. #11757: the refresh pass that starts it hands its token, which takes the strip's read out of the gate's
     /// queue and interrupts its statement when a newer request supersedes the pass, and a strip whose pass was superseded draws nothing.

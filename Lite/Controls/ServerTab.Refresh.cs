@@ -711,6 +711,8 @@ public partial class ServerTab : UserControl
     /// #11757: the Query Store by Duration sub-tab of the Queries tab, read with the pass's token. The token goes to the read gate (a read still
     /// waiting leaves the queue), to the grid read and to the strip's read, and the stages after the grid read check it
     /// (<see cref="RunQueryStoreByDurationStagesAsync{T}"/>), so a pass a Refresh superseded stops where it is and the replay loads the tab.
+    /// The grid read goes through <see cref="QueryStoreKeptAnswer"/>: when its probes show nothing the read reads has changed, the kept answer is handed
+    /// to the same stages and no read runs.
     /// </summary>
     private async System.Threading.Tasks.Task RefreshQueryStoreByDurationAsync(int hoursBack, DateTime? fromDate, DateTime? toDate, CancellationToken ct)
     {
@@ -718,8 +720,13 @@ public partial class ServerTab : UserControl
         {
             var windowStart = default(DateTime);
             var windowEnd = default(DateTime);
+            /* #11757: the grid read goes through the kept answer. An answer served again skips the read gate and the read; a read goes through the gate as before. */
+            var queryTagChoice = _queryTagChoice;
+            var databases = SelectedDatabaseFilter;
+            var key = QueryStoreGridKey.For(_serverId, hoursBack, fromDate, toDate, queryTagChoice, databases, top: 50);
             await RunQueryStoreByDurationStagesAsync(
-                () => Task.Run(() => QueryStoreReads.RunAsync(() => QueryTagGrid.ReadAsync(_dataService, _serverId, _queryTagChoice, tags => _dataService.GetQueryStoreTopQueriesAsync(_serverId, hoursBack, 50, fromDate, toDate, SelectedDatabaseFilter, tags: tags, ct: ct)), ct)),
+                () => Task.Run(() => _queryStoreKept.ReadAsync(_dataService, key,
+                    asOf => QueryStoreReads.RunAsync(() => QueryTagGrid.ReadAsync(_dataService, _serverId, queryTagChoice, tags => _dataService.GetQueryStoreTopQueriesAsync(_serverId, hoursBack, 50, fromDate, toDate, databases, asOfUtc: asOf, tags: tags, ct: ct)), ct), ct)),
                 qsRows =>
                 {
                     _queryStoreFilterMgr!.UpdateData(qsRows);
