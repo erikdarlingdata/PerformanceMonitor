@@ -532,6 +532,12 @@ internal static class LiteSpeedBudgetStore
             }
         }
 
+        /* #11715: the server's clock is a real one. The reads that floor last_execution_time at the window's start on the server's clock
+           (get_top_queries_by_cpu, get_top_procedures_by_cpu) add this offset to the floor, so a hashed offset of up to 99,999 minutes moved
+           the floor past every row and both answered with no rows. */
+        if (table == "server_properties" && name == "utc_offset_minutes") return "0";
+        if (table == "server_properties" && name == "time_zone_id") return "'UTC'";
+
         if (table == "config_alert_log" && name == "metric_name")
             return "list_extract(['High CPU', 'Blocking', 'Deadlocks', 'Long-Running Query', 'TempDB Space'], 1 + (" + h + " % 5)::INTEGER)";
 
@@ -559,6 +565,10 @@ internal static class LiteSpeedBudgetStore
                 return QueryTextExpression;
             if (name == "wait_type" || name == "wait_type_desc" || name.EndsWith("_wait_type", StringComparison.Ordinal))
                 return "list_extract(" + WaitList + ", 1 + (j % " + WaitTypes.Length + ")::INTEGER)";
+            /* #11715: a capture of running statements holds sessions running the same statement, 6 to a hash here, so get_query_pileups (5 or
+               more sessions on one query_hash in one capture) has piles to read. Every row had its own hash and it answered with none. */
+            if (table == "query_snapshots" && name == "query_hash")
+                return "'0x' || upper(substr(md5((q / 6)::VARCHAR || 'query_hash'), 1, 16))";
             if (name.EndsWith("_hash", StringComparison.Ordinal) || name.EndsWith("_handle", StringComparison.Ordinal) || name == "query_hash")
                 return "'0x' || upper(substr(md5(q::VARCHAR || '" + name + "'" + (name.Contains("plan", StringComparison.Ordinal) ? " || pv::VARCHAR" : "") + "), 1, 16))";
             if (name == "login_name") return "'app_login_' || (q % 20)";

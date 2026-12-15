@@ -190,10 +190,17 @@ public sealed class LiteFirstCallBudgetHarness
         bool Miss(Row r) => !r.Live && (r.Ms > BudgetMs || r.Status is "timeout" or "crashed" || r.Error is not null);
         var misses = sorted.Count(Miss);
         var live = sorted.Count(r => r.Live);
+        var hollow = sorted.Where(IsHollow).Select(r => r.Tool).ToList();
         var table = new StringBuilder();
         table.AppendLine($"First call of each served Lite MCP read tool, fresh process, seeded 7-day store. Budget {BudgetMs:0} ms.");
         table.AppendLine();
-        table.AppendLine($"Tools called: {rows.Count}. Misses: {misses}. Live, not held to the budget: {live}. Tools with no recipe: {noRecipe.Count}.");
+        table.AppendLine($"Tools called: {rows.Count}. Misses: {misses}. Live, not held to the budget: {live}. Tools with no recipe: {noRecipe.Count}. Answers with no data (Status empty, unavailable, not_collected or precondition, not counted as misses): {hollow.Count}.");
+        if (hollow.Count > 0)
+        {
+            table.AppendLine();
+            table.AppendLine("Answers with no data: " + string.Join(", ", hollow));
+        }
+
         table.AppendLine();
         table.AppendLine("| Tool | ms | Budget | Status | Bytes | Note |");
         table.AppendLine("|---|---:|---|---|---:|---|");
@@ -211,9 +218,15 @@ public sealed class LiteFirstCallBudgetHarness
             Directory.CreateDirectory(outDir);
             File.WriteAllText(Path.Combine(outDir, "first-call-budget.md"), text);
             File.WriteAllText(Path.Combine(outDir, "first-call-budget.json"),
-                JsonSerializer.Serialize(new { budget_ms = BudgetMs, tools = rows.Count, misses, live, no_recipe = noRecipe, rows = sorted }, JsonOptions));
+                JsonSerializer.Serialize(new { budget_ms = BudgetMs, tools = rows.Count, misses, live, hollow = hollow.Count, hollow_tools = hollow, no_recipe = noRecipe, rows = sorted }, JsonOptions));
         }
     }
+
+    /// <summary>
+    /// An answer that says there was no data (#11715): a time over the budget on it proves nothing about the read, so it is named on the
+    /// summary line. It is not a miss. Some are right for the seeded server (it is not Azure, has no availability group), the rest are a gap in the seed.
+    /// </summary>
+    internal static bool IsHollow(Row r) => r.Status is "empty" or "unavailable" or "not_collected" or "precondition";
 
     /* ═══════════════════════════ the child ═══════════════════════════ */
 

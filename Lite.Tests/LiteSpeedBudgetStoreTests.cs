@@ -207,6 +207,29 @@ public sealed class LiteSpeedBudgetStoreTests : IClassFixture<LiteSpeedBudgetSto
 
         Assert.Empty(problems);
     }
+
+    /// <summary>
+    /// #11715: the reads behind get_top_queries_by_cpu and get_top_procedures_by_cpu floor last_execution_time at the window's start on the
+    /// SERVER's clock, which comes from server_properties. A seed that stored a made-up UTC offset pushed the floor past every row and both
+    /// tools answered with no rows. Called the way the tools call them (the server's clock read first, the default 24 hours).
+    /// </summary>
+    [Fact]
+    public async Task TheCpuRankings_OnTheSeededStore_ReturnRows()
+    {
+        var seeded = _fixture.Seeded;
+        using var duckDb = new DuckDbInitializer(seeded.StorePath);
+        await duckDb.InitializeAsync();
+        var data = new LocalDataService(duckDb);
+
+        var clock = await data.GetServerClockAsync(seeded.ServerId);
+        Assert.NotNull(clock);
+        var now = DateTime.UtcNow;
+        var queries = await data.GetTopQueriesByCpuAsync(seeded.ServerId, 24, 20, serverClock: clock, asOfUtc: now);
+        var procedures = await data.GetTopProceduresByCpuAsync(seeded.ServerId, 24, 20, serverClock: clock, asOfUtc: now);
+
+        Assert.NotEmpty(queries);
+        Assert.NotEmpty(procedures);
+    }
 }
 
 /// <summary>
