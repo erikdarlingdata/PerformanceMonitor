@@ -594,6 +594,21 @@ public sealed partial class DarlingMcpPlanForceTools
             var permit = decision.Permit!;
             _ = InvestigationToolCore.ParseAgentAction(agent_action, out var action);
 
+            /* #11770: an Azure SQL Database target's database refusals (database_excluded, database_not_monitored) read only the store, so they answer before the
+               collected-session check: a database the entry excludes or does not know is refused as that, not as a session Darling did not collect there. The
+               prepare step skips them once they have passed here. */
+            var azureDatabaseChecked = false;
+            if (azure && await ReadServerRowAsync(owner, resolved.ServerId, ct) is { } entry)
+            {
+                if (await AzureKillDatabaseStopAsync(postgres, resolved.ServerId, entry, targetDatabase!, null, ct) is { } databaseStop)
+                {
+                    await store.RecordAgentActionRefusalAsync(action!.RequestId, action.AgentId, tool, databaseStop.RecordReason!, agentTokenName, ct);
+                    return databaseStop.FixedAnswer!;
+                }
+
+                azureDatabaseChecked = true;
+            }
+
             /* #11727: the session must be part of what Darling collected for this server, as plan force refuses a plan it did not collect (plan_not_collected).
                Checked before the engine is asked anything. Without the server's clock the prepare step refuses below, so the check waits for it. The clock is read
                once and handed to the prepare step, so the check and the kill see the same answer. */
@@ -605,9 +620,10 @@ public sealed partial class DarlingMcpPlanForceTools
                 return Answer("refused", SessionNotCollected, SessionNotCollectedMessage(resolved.DisplayName, sessionId));
             }
 
-            /* 4 to 5: the prepare step (#7108): the server's clock, its settings row, the Azure database checks, and the one batch that decides, for a
-               dry run and before a write: the engine, own session, gone, reused, not a user session, the grant. */
-            var prepared = await PrepareKillSessionAsync(postgres, owner, logger, permit, resolved.ServerId, resolved.DisplayName, azure, sessionId, loginUtc, targetDatabase, ct, serverClock);
+            /* 4 to 5: the prepare step (#7108): the server's clock, its settings row, the Azure database checks (passed above, not run again), and the one batch
+               that decides, for a dry run and before a write: the engine, own session, gone, reused, not a user session, the grant. */
+            var prepared = await PrepareKillSessionAsync(postgres, owner, logger, permit, resolved.ServerId, resolved.DisplayName, azure, sessionId, loginUtc, targetDatabase, ct, serverClock,
+                azureDatabaseChecked);
             if (prepared.RecordReason is not null)
                 await store.RecordAgentActionRefusalAsync(action!.RequestId, action.AgentId, tool, prepared.RecordReason, agentTokenName, ct);
             if (prepared.FixedAnswer is not null)
