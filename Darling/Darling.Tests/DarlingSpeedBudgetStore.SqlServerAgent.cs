@@ -48,7 +48,7 @@ internal static partial class DarlingSpeedBudgetStore
     {
         var endTs = AgentTs(end);
         var statements = new List<Statement>();
-        foreach (var server in servers.Where(s => false && s.Kind != DarlingSeededServerKind.PostgreSql))
+        foreach (var server in servers.Where(s => s.Kind != DarlingSeededServerKind.PostgreSql))
         {
             var id = server.ServerId.ToString(CultureInfo.InvariantCulture);
             var name = "'" + server.ServerName + "'";
