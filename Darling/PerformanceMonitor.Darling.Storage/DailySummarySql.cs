@@ -784,9 +784,9 @@ public static class DailySummarySql
     /// through <c>queries</c> like any other, so it is printed — its source proves it was collected — and its
     /// presence arm reads the count, not the day, so it is not counted as a source that holds the day.</para>
     ///
-    /// <para><b>An hourly with a held daily (#11784)</b> reads the days above the newest held day in one range read of the hourly and the open day
-    /// on the <see cref="ClosedHoursMember"/> grid from <c>raw_from</c>: each hour from the hourly when it holds the hour, from raw otherwise, in one
-    /// pair set, so the day's count is exact and no MAX of two halves is taken. The raw tail is gated closed while <c>raw_from</c> is set.</para>
+    /// <para><b>An hourly (#11784)</b> reads the open day on the <see cref="ClosedHoursMember"/> grid from <c>raw_from</c>: each hour from the hourly when
+    /// it holds the hour, from raw otherwise, in one pair set, so the day's count is exact and no MAX of two halves is taken. The raw tail is gated closed
+    /// while <c>raw_from</c> is set. With a held daily the days above the newest held day are one range read of the hourly.</para>
     ///
     /// <para>Lite's twin has no rollup tier: its calendar reads raw DuckDB, where every day inside retention is
     /// the source itself, and is untouched.</para>
@@ -816,8 +816,8 @@ public static class DailySummarySql
            source, so there is nothing between them and raw and their text is unchanged. */
         var hourlySource = IsRollup(target.Source) ? target.Source : null;
 
-        /* #11784: an hourly with a held daily reads the open day on the same grid, so each hour of it comes from one source and the day has one count. */
-        var openDayGrid = hourlySource is null && heldDaily is not null;
+        /* #11784: an hourly reads the open day on the same grid, so each hour of it comes from one source and the day has one count. */
+        var openDayGrid = hourlySource is null;
         var gridRelation = hourlySource ?? (openDayGrid ? relation : null);
         var closedHours = gridRelation is null
             ? string.Empty
@@ -839,11 +839,12 @@ public static class DailySummarySql
            per-day counts too, and the first member of queries reads them in place of the whole window's (day, query_hash) pairs. Every other relation
            (the other dailies and every hourly) keeps the pairs. */
         var ioDailyCounts = heldDaily is null && string.Equals(relation, TimescaleSupport.QueryStatsIoDailyView, StringComparison.Ordinal);
+        var pairsBeforeOpenDay = openDayGrid ? " AND bucket < LEAST($3, (SELECT raw_from FROM queries_ceiling))" : string.Empty;
         var rollupPairs = heldDaily is null
             ? $"""
                 SELECT DISTINCT date_trunc('day', bucket) AS d, query_hash
                         FROM collect.{relation}
-                        WHERE server_id = $1 AND bucket >= $2 AND bucket < $3
+                        WHERE server_id = $1 AND bucket >= $2 AND bucket < $3{pairsBeforeOpenDay}
                 """
             : held.Pairs;
         var dailyCtes = ioDailyCounts
@@ -1335,9 +1336,10 @@ public static class DailySummarySql
            (RollupCoverage.HourlyStitchIoLegOf), the hour StitchedRelationSql cuts the grids' read at. The successor half reads both hourlies under one
            DISTINCT per day and hash, so a cut inside a day counts each hash once. Both hourlies are built from raw, so the not-carried probe keeps the
            interval hourly's raw source. */
+        string? ioHourLiteral = null;
         if (hourlyIoLeg is { } hourlyIo)
         {
-            var ioHourLiteral = string.Create(CultureInfo.InvariantCulture, $"TIMESTAMP '{hourlyIo.Boundary:yyyy-MM-dd HH:mm:ss.ffffff}'");
+            ioHourLiteral = string.Create(CultureInfo.InvariantCulture, $"TIMESTAMP '{hourlyIo.Boundary:yyyy-MM-dd HH:mm:ss.ffffff}'");
             successorRelation = $"(SELECT server_id, bucket, query_hash FROM collect.{successor} WHERE bucket < {ioHourLiteral} "
                 + $"UNION ALL SELECT server_id, bucket, query_hash FROM collect.{hourlyIo.IoHourly} WHERE bucket >= {ioHourLiteral})";
             successorFrom = successorRelation + " AS successor_io";
@@ -1365,8 +1367,26 @@ public static class DailySummarySql
                 : [(legacy, $"s.bucket < {boundary}"), (successor, $"s.bucket >= {boundary}")];
         }
 
-        var closedHours = hierarchical
-            ? ioSourceRead is null
+        /* #11784: an hourly stitch reads the open day on the same grid from the hourlies themselves, so each hour of it comes from one source and the
+           day has one count. The legacy hourly answers the hours below the boundary, the successor the hours from it, the io hourly the hours from its cut. */
+        var hourlyGridReads = new List<(string Relation, string Predicate)> { (legacy, $" AND s.bucket < {boundary}") };
+        var hourlyGridProbe = $"CASE WHEN g.h < {boundary} THEN EXISTS (SELECT 1 FROM collect.{legacy} AS s WHERE s.server_id = $1 AND s.bucket = g.h OFFSET 0) ";
+        if (hourlyIoLeg is { } gridIo && ioHourLiteral is not null)
+        {
+            hourlyGridReads.Add((successor, $" AND s.bucket >= {boundary} AND s.bucket < {ioHourLiteral}"));
+            hourlyGridReads.Add((gridIo.IoHourly, $" AND s.bucket >= {ioHourLiteral}"));
+            hourlyGridProbe += $"WHEN g.h < {ioHourLiteral} THEN EXISTS (SELECT 1 FROM collect.{successor} AS s WHERE s.server_id = $1 AND s.bucket = g.h OFFSET 0) "
+                + $"ELSE EXISTS (SELECT 1 FROM collect.{gridIo.IoHourly} AS s WHERE s.server_id = $1 AND s.bucket = g.h OFFSET 0) END";
+        }
+        else
+        {
+            hourlyGridReads.Add((successor, $" AND s.bucket >= {boundary}"));
+            hourlyGridProbe += $"ELSE EXISTS (SELECT 1 FROM collect.{successor} AS s WHERE s.server_id = $1 AND s.bucket = g.h OFFSET 0) END";
+        }
+
+        var closedHours = !hierarchical
+            ? ClosedHoursMember(stitchedRawFrom, hourlyGridProbe, hourlyGridReads.ToArray())
+            : ioSourceRead is null
                 ? ClosedHoursMember(
                     stitchedRawFrom,
                     $"CASE WHEN g.h < {boundary} THEN EXISTS (SELECT 1 FROM collect.{legacyTarget.Source} AS s WHERE s.server_id = $1 AND s.bucket = g.h{Island("s")} OFFSET 0) "
@@ -1380,9 +1400,8 @@ public static class DailySummarySql
                     + $"ELSE EXISTS (SELECT 1 FROM collect.{ioSourceRead} AS s WHERE s.server_id = $1 AND s.bucket = g.h{Island("s")} OFFSET 0) END",
                     (legacyTarget.Source, $" AND s.bucket < {boundary}{Island("s")}"),
                     (successorTarget.Source, $" AND s.bucket >= {boundary} AND s.bucket < {ioBoundaryLiteral}{Island("s")}"),
-                    (ioSourceRead, $" AND s.bucket >= {ioBoundaryLiteral}{Island("s")}"))
-            : string.Empty;
-        var rawTailGate = hierarchical ? $"\n                  AND {stitchedRawFrom} IS NULL" : string.Empty;
+                    (ioSourceRead, $" AND s.bucket >= {ioBoundaryLiteral}{Island("s")}"));
+        var rawTailGate = $"\n                  AND {stitchedRawFrom} IS NULL";
         var tailRowPredicate =
             $"server_id = $1 AND collection_time >= $2 AND collection_time < $3 AND collection_time >= COALESCE((SELECT raw_from FROM queries_ceiling_successor), (SELECT raw_from FROM queries_ceiling_legacy), $2){rawTailGate}";
 
@@ -1390,12 +1409,15 @@ public static class DailySummarySql
            successor hourly and the legacy daily from the legacy one, and only the successor's count leaves out a restart row (#8651). */
         var held = successorDaily is null
             ? (Ctes: string.Empty, Pairs: string.Empty, StoredCounts: (string?)null)
-            : HeldDailyPairs(successorRelation, successorDaily, boundary);
+            : HeldDailyPairs(successorRelation, successorDaily, boundary, openDay: hierarchical ? null : stitchedRawFrom);
+
+        /* #11784: an hourly stitch's pairs stop where the grid starts, on the day the open day begins. */
+        var pairsBeforeOpenDay = hierarchical ? string.Empty : $" AND bucket < LEAST($3, {stitchedRawFrom})";
         var successorPairs = successorDaily is null
             ? $"""
                 SELECT DISTINCT date_trunc('day', bucket) AS d, query_hash
                         FROM {successorFrom}
-                        WHERE server_id = $1 AND bucket >= $2 AND bucket < $3 AND bucket >= {boundary}
+                        WHERE server_id = $1 AND bucket >= $2 AND bucket < $3 AND bucket >= {boundary}{pairsBeforeOpenDay}
                 """
             : held.Pairs;
         var dailyCtes = held.Ctes;
@@ -1460,15 +1482,15 @@ public static class DailySummarySql
             {successorCeiling}
         ),
         queries AS (
-            /* One row per day: the larger of the rollup's and raw's count on the one day both can hold. See
-               QueriesCteForCagg. */
+            /* One row per day. A daily-tier day takes the larger of the rollup's and raw's count on the one day both can hold.
+               An hourly stitch's open day is one pair set with one count (#11784). See QueriesCteForCagg. */
             SELECT u.d, MAX(u.c) AS c
             FROM (
             SELECT x.d, COUNT(x.query_hash) AS c
             FROM (
                 SELECT DISTINCT date_trunc('day', bucket) AS d, query_hash
                 FROM collect.{legacy}
-                WHERE server_id = $1 AND bucket >= $2 AND bucket < $3 AND bucket < {boundary}
+                WHERE server_id = $1 AND bucket >= $2 AND bucket < $3 AND bucket < {boundary}{pairsBeforeOpenDay}
             ) AS x
             GROUP BY x.d
             UNION ALL

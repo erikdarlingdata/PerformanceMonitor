@@ -213,7 +213,8 @@ public sealed class RetentionTierRouterTests
         var tailReads = sql.Split("SELECT date_trunc('day', collection_time) AS d, query_hash").Length - 1;
         var hourReads = sql.Split("SELECT p.d, p.query_hash").Length - 1;
         Assert.Equal(1, tailReads);
-        Assert.Equal(tier == RetentionTier.Daily ? 1 : 0, hourReads);
+        /* #11784: the hourly reads its open day's hours the same way, on the hour grid. */
+        Assert.Equal(1, hourReads);
         var ceilingAt = sql.IndexOf("SELECT date_trunc('day', max(bucket)) AS last_day", StringComparison.Ordinal);
         var rollupReadAt = sql.IndexOf("SELECT DISTINCT date_trunc('day', bucket) AS d, query_hash", StringComparison.Ordinal);
         var unionAt = sql.IndexOf("UNION ALL", StringComparison.Ordinal);

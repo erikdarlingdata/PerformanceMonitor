@@ -96,7 +96,14 @@ public sealed class DailySummaryCreditedPairsLiveTests
         var nodes = new List<(string Type, string Index, double Loops, double Rows)>();
         Collect(plan.RootElement[0].GetProperty("Plan"), nodes);
         Assert.Contains(nodes, n => n.Loops > 0 && n.Rows >= 30000);
-        Assert.DoesNotContain(nodes, n => n.Index.EndsWith(PgTableTuning.QueryStatsServerRestartRowIndexName, StringComparison.Ordinal) && n.Loops > 0);
+        /* #11784: the hourly's open day is read on the hour grid, whose per-hour credited read takes the restart-only pairs from that index. It reads the
+           restart rows of the day (a row each), not a probe per pair of the open day's rows. */
+        var restartRowsToday = await ScalarAsync<long>(connection,
+            $"SELECT count(*) FROM collect.query_stats WHERE server_id = {ServerId} AND collection_time >= '{Ts(today)}' AND collection_time < '{Ts(end)}' AND sample_interval_seconds = 0", ct);
+        var restartIndexRows = nodes
+            .Where(n => n.Index.EndsWith(PgTableTuning.QueryStatsServerRestartRowIndexName, StringComparison.Ordinal) && n.Loops > 0)
+            .Sum(n => n.Loops * n.Rows);
+        Assert.True(restartIndexRows <= restartRowsToday * 2, $"the restart-row index read {restartIndexRows} rows for {restartRowsToday} restart rows on the open day");
         await ExecuteAsync(connection, "RESET enable_seqscan; RESET enable_bitmapscan", ct);
     }
 
