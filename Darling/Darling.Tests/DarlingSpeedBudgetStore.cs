@@ -559,7 +559,10 @@ internal static class DarlingSpeedBudgetStore
         if (type.StartsWith("timestamp", StringComparison.Ordinal))
         {
             if (name == "interval_start_time_utc") return "date_trunc('hour', ts) - INTERVAL '1 hour'";
-            if (name == "interval_end_time_utc" || name == "first_execution_time") return "date_trunc('hour', ts)";
+            if (name == "interval_end_time_utc") return "date_trunc('hour', ts)";
+            /* The interval table's unique key holds first_execution_time, and a cadence under an hour writes several collections into one runtime-stats
+               interval, so its rows carry the collection's own time. */
+            if (name == "first_execution_time") return table.Name == "query_store_interval_wide" ? "ts" : "date_trunc('hour', ts)";
             if (name == "creation_time") return "ts - INTERVAL '30 days'";
             return "ts - (" + h + " % 3600) * INTERVAL '1 second'";
         }
