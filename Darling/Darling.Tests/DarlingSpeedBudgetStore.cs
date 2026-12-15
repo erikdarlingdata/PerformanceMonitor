@@ -175,6 +175,9 @@ internal static partial class DarlingSpeedBudgetStore
 
     private const int FirstServerId = 9001;
 
+    /// <summary>The seeded server's UTC offset in minutes: 0 for every server but the first quiet one, which sits five hours behind UTC.</summary>
+    internal static int UtcOffsetMinutes(DarlingSeededServer server) => server.ServerName == "SeedQuiet01" ? -300 : 0;
+
     /// <summary>
     /// Creates a database on the cluster <paramref name="adminConnectionString"/> names, builds the product's store in it, registers the five
     /// servers and writes the 7 days ending at <paramref name="endUtc"/>, oldest day first. <paramref name="scale"/> multiplies every server's
@@ -218,6 +221,7 @@ internal static partial class DarlingSpeedBudgetStore
 
             await WriteDimensionsAsync(dataSource, servers, end, rows, ct);
             await WriteInventoryAsync(dataSource, servers, start, end, rows, ct);
+            await WriteStoreAndServiceFamiliesAsync(dataSource, servers, start, end, rows, ct);
             await WriteSqlServerStateAsync(dataSource, servers, start, end, rows, ct);
             await WriteSqlServerEventsAsync(dataSource, servers, start, end, scale, rows, ct);
 
@@ -237,6 +241,7 @@ internal static partial class DarlingSpeedBudgetStore
                 }
             }
 
+            await WritePgTargetFamiliesAsync(dataSource, servers, end, rows, ct);
             insertWatch.Stop();
             timings["inserts"] = insertWatch.Elapsed;
             await WriteSqlServerChangesAsync(dataSource, servers, end, rows, ct);
@@ -562,6 +567,9 @@ internal static partial class DarlingSpeedBudgetStore
         if (name == "server_id") return server.ServerId.ToString(CultureInfo.InvariantCulture);
         if (name == "server_name") return "'" + server.ServerName + "'";
 
+        /* The server's clock offset in whole minutes (#11715 phase 2): the reads that turn a server-local event time into UTC subtract it, and a hashed value
+           up to 99999 minutes put every such event outside any window. */
+        if (table.Name == "server_properties" && name == "utc_offset_minutes") return "(" + UtcOffsetMinutes(server).ToString(CultureInfo.InvariantCulture) + ")::" + column.Type;
         /* F3 (#11715): values a real server reports where the generic number would fail a read (DarlingSpeedBudgetStore.SqlServerState.cs). */
         if (SqlServerStateValue(table.Name, name, "k") is { } serverState) return serverState;
 
