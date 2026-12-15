@@ -35,15 +35,47 @@ namespace PerformanceMonitorLite.Controls;
 
 public partial class ServerTab : UserControl
 {
+    /// <summary>
+    /// #11757: a range the user picks on a strip is a load the user started, so it is timed and written like a Refresh's, as a
+    /// range pick. The read hands its rows with <see cref="TabFirstLoad.RowsHanded"/>, and what follows (the comparison, the banner) is
+    /// the rest of the load. A pick a newer pick replaced writes nothing. A selection the strip carried across its own reload
+    /// (<see cref="SlicerRangeEventArgs.Carried"/>) is not a pick: it runs the read and writes no line, because the pass that reloaded
+    /// the strip has its own.
+    /// </summary>
+    private async System.Threading.Tasks.Task RunSlicerPickAsync(Controls.SlicerRangeEventArgs e, Func<System.Threading.Tasks.Task> read)
+    {
+        if (e.Carried)
+        {
+            await read();
+            return;
+        }
+
+        var (key, label) = CurrentFirstLoadKey();
+        var pick = ++_slicerPickGeneration;
+        FirstLoad.Pick(key, LoadStarter.RangePick);
+        await FirstLoad.RunAsync(key, label, async () =>
+        {
+            await read();
+            return 0;
+        }, () => pick != _slicerPickGeneration);
+    }
+
+    /// <summary>The newest range pick on any strip of this tab, so a pick that finishes after a newer one writes no line (#11757).</summary>
+    private int _slicerPickGeneration;
+
     private async void OnBlockingSlicerChanged(object? sender, Controls.SlicerRangeEventArgs e)
     {
         try
         {
-            var bprRead = await Task.Run(() => _dataService.ReadRecentBlockedProcessReportsAsync(_serverId, 0, e.ReadStartUtc, e.EndUtc, SelectedDatabaseFilter));
-            _blockedProcessFilterMgr!.UpdateData(bprRead.Rows);
-            /* A slicer drag re-reads the grid over a narrower window, which can itself start after the stored coverage does
-               (#4966): the banner follows the SAME UTC pair the read took, as the Queries grids' slicer handlers do. */
-            await RefreshCappedGridBannerAsync(QueryWindowRelation.BlockedProcessReports, BlockedProcessReportsWindowTruncatedBanner, e.StartUtc, e.EndUtc, bprRead.Rows, LocalDataService.BlockedProcessReportGridCap, BlockedProcessRowTimeUtc, bprRead.CappedSourceStartUtc);
+            await RunSlicerPickAsync(e, async () =>
+            {
+                var bprRead = await Task.Run(() => _dataService.ReadRecentBlockedProcessReportsAsync(_serverId, 0, e.ReadStartUtc, e.EndUtc, SelectedDatabaseFilter));
+                _blockedProcessFilterMgr!.UpdateData(bprRead.Rows);
+                TabFirstLoad.RowsHanded();
+                /* A slicer drag re-reads the grid over a narrower window, which can itself start after the stored coverage does
+                   (#4966): the banner follows the SAME UTC pair the read took, as the Queries grids' slicer handlers do. */
+                await RefreshCappedGridBannerAsync(QueryWindowRelation.BlockedProcessReports, BlockedProcessReportsWindowTruncatedBanner, e.StartUtc, e.EndUtc, bprRead.Rows, LocalDataService.BlockedProcessReportGridCap, BlockedProcessRowTimeUtc, bprRead.CappedSourceStartUtc);
+            });
         }
         catch (Exception ex)
         {
@@ -55,10 +87,14 @@ public partial class ServerTab : UserControl
     {
         try
         {
-            var dlr = await Task.Run(() => _dataService.GetRecentDeadlocksAsync(_serverId, 0, e.ReadStartUtc, e.EndUtc));
-            _deadlockFilterMgr!.UpdateData(await ParseDeadlocksOffUiThreadAsync(dlr));
-            /* Same as OnBlockingSlicerChanged (#4966): the banner follows the UTC pair this read took. */
-            await RefreshCappedGridBannerAsync(QueryWindowRelation.Deadlocks, DeadlocksWindowTruncatedBanner, e.StartUtc, e.EndUtc, dlr, LocalDataService.DeadlockGridCap, DeadlockRowTimeUtc);
+            await RunSlicerPickAsync(e, async () =>
+            {
+                var dlr = await Task.Run(() => _dataService.GetRecentDeadlocksAsync(_serverId, 0, e.ReadStartUtc, e.EndUtc));
+                _deadlockFilterMgr!.UpdateData(await ParseDeadlocksOffUiThreadAsync(dlr));
+                TabFirstLoad.RowsHanded();
+                /* Same as OnBlockingSlicerChanged (#4966): the banner follows the UTC pair this read took. */
+                await RefreshCappedGridBannerAsync(QueryWindowRelation.Deadlocks, DeadlocksWindowTruncatedBanner, e.StartUtc, e.EndUtc, dlr, LocalDataService.DeadlockGridCap, DeadlockRowTimeUtc);
+            });
         }
         catch (Exception ex)
         {
@@ -107,11 +143,15 @@ public partial class ServerTab : UserControl
         try
         {
             var includeMonitor = ActiveQueriesIncludeMonitor;
-            var snapshots = await Task.Run(() => _dataService.GetLatestQuerySnapshotsAsync(_serverId, 0, e.ReadStartUtc, e.EndUtc, SelectedDatabaseFilter, includeMonitor: includeMonitor));
-            _querySnapshotsFilterMgr!.UpdateData(snapshots);
-            LiveSnapshotIndicator.Text = "";
-            /* The banner takes e.StartUtc/e.EndUtc, the selection's own UTC bounds (same as the three Queries grids). */
-            await RefreshWindowTruncatedBannerAsync(QueryWindowRelation.QuerySnapshots, ActiveQueriesWindowTruncatedBanner, e.StartUtc, e.EndUtc);
+            await RunSlicerPickAsync(e, async () =>
+            {
+                var snapshots = await Task.Run(() => _dataService.GetLatestQuerySnapshotsAsync(_serverId, 0, e.ReadStartUtc, e.EndUtc, SelectedDatabaseFilter, includeMonitor: includeMonitor));
+                _querySnapshotsFilterMgr!.UpdateData(snapshots);
+                TabFirstLoad.RowsHanded();
+                LiveSnapshotIndicator.Text = "";
+                /* The banner takes e.StartUtc/e.EndUtc, the selection's own UTC bounds (same as the three Queries grids). */
+                await RefreshWindowTruncatedBannerAsync(QueryWindowRelation.QuerySnapshots, ActiveQueriesWindowTruncatedBanner, e.StartUtc, e.EndUtc);
+            });
         }
         catch (Exception ex)
         {
@@ -167,13 +207,17 @@ public partial class ServerTab : UserControl
     {
         try
         {
-            var queryStats = await ReadTopQueriesAsync(0, e.ReadStartUtc, e.EndUtc);
-            _queryStatsFilterMgr!.UpdateData(queryStats);
-            UpdateQueryStatsEmptyMessage(queryStats.Count);
-            /* #4284: the comparison reads UTC collection_time directly, with no offset conversion of its own
-               (same as the banner below), so it takes e.StartUtc/e.EndUtc, the selection's own UTC bounds. */
-            await RefreshQueryStatsComparisonAsync(e.StartUtc, e.EndUtc);
-            await RefreshWindowTruncatedBannerAsync(QueryWindowRelation.QueryStats, QueryStatsWindowTruncatedBanner, e.StartUtc, e.EndUtc);
+            await RunSlicerPickAsync(e, async () =>
+            {
+                var queryStats = await ReadTopQueriesAsync(0, e.ReadStartUtc, e.EndUtc);
+                _queryStatsFilterMgr!.UpdateData(queryStats);
+                TabFirstLoad.RowsHanded();
+                UpdateQueryStatsEmptyMessage(queryStats.Count);
+                /* #4284: the comparison reads UTC collection_time directly, with no offset conversion of its own
+                   (same as the banner below), so it takes e.StartUtc/e.EndUtc, the selection's own UTC bounds. */
+                await RefreshQueryStatsComparisonAsync(e.StartUtc, e.EndUtc);
+                await RefreshWindowTruncatedBannerAsync(QueryWindowRelation.QueryStats, QueryStatsWindowTruncatedBanner, e.StartUtc, e.EndUtc);
+            });
         }
         catch (Exception ex)
         {
@@ -282,11 +326,15 @@ public partial class ServerTab : UserControl
     {
         try
         {
-            var qsData = await Task.Run(() => QueryStoreReads.RunAsync(() => QueryTagGrid.ReadAsync(_dataService, _serverId, _queryTagChoice, tags => _dataService.GetQueryStoreTopQueriesAsync(_serverId, 0, 50, e.StartUtc, e.EndUtc, SelectedDatabaseFilter, tags: tags))));
-            _queryStoreFilterMgr!.UpdateData(qsData);
-            /* #4284: UTC comparison and banner bounds -- see the twin comment in OnQueryStatsSlicerChanged above. */
-            await RefreshQueryStoreComparisonAsync(e.StartUtc, e.EndUtc);
-            await RefreshWindowTruncatedBannerAsync(QueryWindowRelation.QueryStoreStats, QueryStoreWindowTruncatedBanner, e.StartUtc, e.EndUtc);
+            await RunSlicerPickAsync(e, async () =>
+            {
+                var qsData = await Task.Run(() => QueryStoreReads.RunAsync(() => QueryTagGrid.ReadAsync(_dataService, _serverId, _queryTagChoice, tags => _dataService.GetQueryStoreTopQueriesAsync(_serverId, 0, 50, e.StartUtc, e.EndUtc, SelectedDatabaseFilter, tags: tags))));
+                _queryStoreFilterMgr!.UpdateData(qsData);
+                TabFirstLoad.RowsHanded();
+                /* #4284: UTC comparison and banner bounds -- see the twin comment in OnQueryStatsSlicerChanged above. */
+                await RefreshQueryStoreComparisonAsync(e.StartUtc, e.EndUtc);
+                await RefreshWindowTruncatedBannerAsync(QueryWindowRelation.QueryStoreStats, QueryStoreWindowTruncatedBanner, e.StartUtc, e.EndUtc);
+            });
         }
         catch (Exception ex)
         {
@@ -324,12 +372,16 @@ public partial class ServerTab : UserControl
     {
         try
         {
-            var (procStats, procLeftOut) = await ReadTopProceduresAsync(0, e.ReadStartUtc, e.EndUtc);
-            _procStatsFilterMgr!.UpdateData(procStats);
-            /* #4284: UTC comparison and banner bounds -- see the twin comment in OnQueryStatsSlicerChanged above. */
-            await RefreshProcStatsComparisonAsync(e.StartUtc, e.EndUtc);
-            await RefreshWindowTruncatedBannerAsync(QueryWindowRelation.ProcedureStats, ProcStatsWindowTruncatedBanner, e.StartUtc, e.EndUtc);
-            await UpdateProcStatsLeftOutBannerAsync(procStats.Count, procLeftOut, e.StartUtc, e.EndUtc);
+            await RunSlicerPickAsync(e, async () =>
+            {
+                var (procStats, procLeftOut) = await ReadTopProceduresAsync(0, e.ReadStartUtc, e.EndUtc);
+                _procStatsFilterMgr!.UpdateData(procStats);
+                TabFirstLoad.RowsHanded();
+                /* #4284: UTC comparison and banner bounds -- see the twin comment in OnQueryStatsSlicerChanged above. */
+                await RefreshProcStatsComparisonAsync(e.StartUtc, e.EndUtc);
+                await RefreshWindowTruncatedBannerAsync(QueryWindowRelation.ProcedureStats, ProcStatsWindowTruncatedBanner, e.StartUtc, e.EndUtc);
+                await UpdateProcStatsLeftOutBannerAsync(procStats.Count, procLeftOut, e.StartUtc, e.EndUtc);
+            });
         }
         catch (Exception ex)
         {

@@ -139,7 +139,7 @@ public partial class TimeRangeSlicerControl : UserControl
         /* The host loads its grid for the whole window before it loads the slicer, so a carried selection goes to the grid the
            way the handles send one: the grid then reads the range the highlight shows. */
         if (carried is not null)
-            FireRangeChanged();
+            FireRangeChanged(carried: true);
     }
 
     /// <summary>
@@ -671,7 +671,7 @@ public partial class TimeRangeSlicerControl : UserControl
         e.Handled = true;
     }
 
-    private void FireRangeChanged()
+    private void FireRangeChanged(bool carried = false)
     {
         if (_data.Count == 0) return;
         /* Snap to bucket boundaries so slider positions align with the buckets shown in the graph, inside the loaded window:
@@ -683,7 +683,7 @@ public partial class TimeRangeSlicerControl : UserControl
         var windowEnd = DateTime.SpecifyKind(DataEndUtc, DateTimeKind.Utc);
         if (startUtc < windowStart) startUtc = windowStart;
         if (endUtc > windowEnd) endUtc = windowEnd;
-        RangeChanged?.Invoke(this, new SlicerRangeEventArgs(startUtc, endUtc, SlicerRangeEventArgs.ReadStartFor(startUtc, windowStart)));
+        RangeChanged?.Invoke(this, new SlicerRangeEventArgs(startUtc, endUtc, SlicerRangeEventArgs.ReadStartFor(startUtc, windowStart), carried));
     }
 }
 
@@ -700,11 +700,17 @@ public class SlicerRangeEventArgs : EventArgs
     /// </summary>
     public DateTime ReadStartUtc { get; }
 
-    public SlicerRangeEventArgs(DateTime startUtc, DateTime endUtc, DateTime? readStartUtc = null)
+    /// <summary>#11757: true when the strip sent this range itself, because a selection the user had narrowed survived a reload
+    /// (<see cref="TimeRangeSlicerControl.LoadData"/>), and false when the user picked it just now. Only the second is a load the
+    /// user started.</summary>
+    public bool Carried { get; }
+
+    public SlicerRangeEventArgs(DateTime startUtc, DateTime endUtc, DateTime? readStartUtc = null, bool carried = false)
     {
         StartUtc = startUtc;
         EndUtc = endUtc;
         ReadStartUtc = readStartUtc ?? startUtc;
+        Carried = carried;
     }
 
     /// <summary>The <see cref="ReadStartUtc"/> of a range starting at <paramref name="startUtc"/> in a strip loaded from <paramref name="windowStartUtc"/>.</summary>

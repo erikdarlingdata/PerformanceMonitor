@@ -123,8 +123,23 @@ public sealed class AnalyzeServerConfigCompareBudgetLiveTests
         private NpgsqlConnection? _locker;
         private NpgsqlTransaction? _held;
 
-        /// <summary>The pass whose compare is held, or null to hold nothing.</summary>
-        public AnalysisContext? PassToHold { get; set; }
+        private AnalysisContext? _passToHold;
+        private TaskCompletionSource _passCollectionReturned = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        /// <summary>The pass whose compare is held, or null to hold nothing. Setting a pass renews <see cref="PassCollectionReturned"/>.</summary>
+        public AnalysisContext? PassToHold
+        {
+            get => Volatile.Read(ref _passToHold);
+            set
+            {
+                if (value is not null)
+                    Volatile.Write(ref _passCollectionReturned, new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously));
+                Volatile.Write(ref _passToHold, value);
+            }
+        }
+
+        /// <summary>Completes when the collection of the pass to hold has returned.</summary>
+        public Task PassCollectionReturned => Volatile.Read(ref _passCollectionReturned).Task;
 
         private int _compareCollections;
 
@@ -133,7 +148,8 @@ public sealed class AnalyzeServerConfigCompareBudgetLiveTests
 
         public async Task<List<Fact>> CollectFactsAsync(AnalysisContext context)
         {
-            if (PassToHold is { } pass && !ReferenceEquals(context, pass))
+            var pass = PassToHold;
+            if (pass is not null && !ReferenceEquals(context, pass))
             {
                 Interlocked.Increment(ref _compareCollections);
                 Task locked;
@@ -142,7 +158,10 @@ public sealed class AnalyzeServerConfigCompareBudgetLiveTests
                 await locked;
             }
 
-            return await inner.CollectFactsAsync(context);
+            var facts = await inner.CollectFactsAsync(context);
+            if (pass is not null && ReferenceEquals(context, pass))
+                Volatile.Read(ref _passCollectionReturned).TrySetResult();
+            return facts;
         }
 
         private async Task LockAsync()
@@ -305,6 +324,9 @@ VALUES ($1, $2, $2, TRUE, 15, $3, $3)", connection))
         Assert.NotEmpty(wholeOthers);
         var storedByTheWholePass = await StoredFindingRowsAsync(connection, ct);
         Assert.NotEmpty(storedByTheWholePass);
+
+        /* #11734: the on-demand pass starts the attribution beside its collection, so the attribution's first read waits until the pass's own collection has returned and only the compare's collections meet the lock. */
+        service.ConfigChangeAttributionStartedForTests = token => collector!.PassCollectionReturned.WaitAsync(token);
 
         /* The on-demand shape: the compare's reads wait on the lock, and the deadline fires while they wait. */
         using var deadline = new CancellationTokenSource();

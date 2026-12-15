@@ -154,6 +154,12 @@ public sealed class DarlingAnalysisService
     internal double MinimumDataHours { get; set; } = AnalysisHistoryGate.MinimumDataHours;
 
     /// <summary>
+    /// A test seam (#11734): runs where a config-change attribution begins, before its first read and inside its own catch, with the
+    /// attribution's token, so a test sees where in the pass the attribution starts, can hold it, and can make it fault. Null in production.
+    /// </summary>
+    internal Func<CancellationToken, Task>? ConfigChangeAttributionStartedForTests { get; set; }
+
+    /// <summary>
     /// Raised after each analysis run completes, providing the findings — the twins' UI
     /// hook, kept so the surface stays twin-shaped (the worker awaits AnalyzeAsync's return
     /// directly, like Lite's scheduler does).
@@ -633,6 +639,7 @@ public sealed class DarlingAnalysisService
             Timeline = context.ReadTimeline
         };
         LastPassLeftOutForTime = false;
+        (Task<Fact?> Work, CancellationTokenSource Cancel, AnalysisContext Own)? attributionBeside = null;
 
         try
         {
@@ -734,6 +741,13 @@ public sealed class DarlingAnalysisService
                 : new AnomalyReadBesideFamilies(engine.Detector.DetectAnomaliesAsync);
 
             phases.Mark("scope and gates");
+
+            /* #11734: an on-demand pass (the one that does not persist caveats, the signal the anomaly read above uses) starts a SQL Server
+               target's config-change attribution here, beside the fact pass: it reads only the pass's server and window, so its snapshot
+               reads, trace anchor and compare need nothing the facts hold. Its card is appended at step 2.5, where the serial pass builds it.
+               The scheduled pass keeps the serial attribution. Every exit before step 2.5's append ends the started work in the finally. */
+            if (!persistCollectionCaveats && ReferenceEquals(engine, _sqlServerEngine))
+                attributionBeside = StartAttributionBesideFacts(context);
 
             // 1. Collect facts from the Postgres store
             var facts = await engine.Collector.CollectFactsAsync(context);
@@ -943,7 +957,28 @@ public sealed class DarlingAnalysisService
             // family is #3691's. Its own try inside: a failed snapshot read or compare costs the pass this
             // one card, never the pass.
             context.CancellationToken.ThrowIfCancellationRequested();
-            await AttributeConfigChangesAsync(engine, context, facts);
+            if (attributionBeside is { } startedBeside)
+            {
+                /* #11734: the pass's cancellation reaches the work through its linked token and surfaces here as the cancellation the pass's
+                   catch classifies. A throw from this await leaves attributionBeside set, and the finally ends the work. */
+                var configChangeCard = await startedBeside.Work;
+                attributionBeside = null;
+                startedBeside.Cancel.Dispose();
+                foreach (var leftOut in startedBeside.Own.ReadsLeftOutForTime)
+                {
+                    if (!context.ReadsLeftOutForTime.Contains(leftOut))
+                        context.ReadsLeftOutForTime.Add(leftOut);
+                }
+
+                context.ComparesLeftOutForTime.AddRange(startedBeside.Own.ComparesLeftOutForTime);
+                if (configChangeCard is not null)
+                    facts.Add(configChangeCard);
+            }
+            else
+            {
+                await AttributeConfigChangesAsync(engine, context, facts);
+            }
+
             phases.Mark("scoring");
 
             // 3. Build stories via graph traversal
@@ -1140,7 +1175,19 @@ public sealed class DarlingAnalysisService
             LastPassLeftOutForTime = context.LeftOutForTime;
 
             LogReadTimelineWhenOverBudget(context);
-            IsAnalyzing = false;
+
+            /* #11734: every exit between the start and the append (an early return, a fault, the pass's own cancellation) cancels the
+               attribution started beside the fact pass and waits for it, so no task outlives the pass. The guard flag is cleared after the
+               wait, on every path, whatever the wait throws. */
+            try
+            {
+                if (attributionBeside is { } unfinished)
+                    await EndAttributionBesideFactsAsync(unfinished);
+            }
+            finally
+            {
+                IsAnalyzing = false;
+            }
         }
     }
 
@@ -2215,8 +2262,24 @@ ORDER BY event_time_local";
         if (!ReferenceEquals(engine, _sqlServerEngine))
             return;
 
+        if (await BuildConfigChangeFactAsync(context) is { } attributionFact)
+            facts.Add(attributionFact);
+    }
+
+    /// <summary>
+    /// #11734: the attribution's reads, compare and card (see <see cref="AttributeConfigChangesAsync"/>), returned and not appended.
+    /// It reads only the context's server, window, token and the two instants it runs under (<see cref="AnalysisContext.PassEndDeadline"/>,
+    /// <see cref="AnalysisContext.ConfigCompareDeadline"/>), never the pass's facts, so an on-demand pass starts it beside its fact pass
+    /// (<see cref="StartAttributionBesideFacts"/>) and appends the card where the serial pass does. Null when no change is in the window,
+    /// the attribution was left out for time, or it failed (its own catch logs the failure).
+    /// </summary>
+    private async Task<Fact?> BuildConfigChangeFactAsync(AnalysisContext context)
+    {
         try
         {
+            if (ConfigChangeAttributionStartedForTests is { } started)
+                await started(context.CancellationToken);
+
             /* #9879: the snapshot reads find the change, so the card cannot be stated without them. On an on-demand pass
                they stop at the pass's last instant: a pass that could not finish them has no card and names the
                configuration change check as left out. The scheduled pass reads them to their end. */
@@ -2253,7 +2316,7 @@ ORDER BY event_time_local";
                     noChangeServerConfigRuns = await ReadEmptyServerConfigRunsAsync(context);
                 }))
             {
-                return;
+                return null;
             }
 
             var serverEvents = ConfigChangeAttribution.GroupIntoEvents(
@@ -2273,7 +2336,7 @@ ORDER BY event_time_local";
                 traceFlagSnapshots.Select(s => s.CaptureTime).Concat(emptyTraceFlagRuns));
             var events = ConfigChangeAttribution.MergeSameConnectEvents(serverEvents.Concat(databaseEvents).Concat(traceFlagEvents));
             if (events.Count == 0)
-                return;
+                return null;
 
             var latest = events[0];
             /* The trace read sets the instant the compare's windows meet at, so it is part of the same check. */
@@ -2282,7 +2345,7 @@ ORDER BY event_time_local";
                 && !await StageDeadline.RunUnownedAsync(context, StageTimeBudget.ConfigChangeCheck, async () =>
                     anchor = await ResolveTraceAnchorAsync(context, latest)))
             {
-                return;
+                return null;
             }
             var anchorTime = ConfigChangeAttribution.AnchorTime(latest, anchor);
             var windows = ConfigChangeAttribution.WindowsFor(anchorTime, context.TimeRangeEnd);
@@ -2318,7 +2381,6 @@ ORDER BY event_time_local";
             var attributionFact = ConfigChangeAttribution.BuildFact(
                 context.ServerId, latest, events.Count - 1, windows, compare, beforeCoverage, afterCoverage, anchor,
                 compareLeftOutForTime: !compared);
-            facts.Add(attributionFact);
 
             /* The log reports the CARD's counts, not the compare's raw ones: a pass whose card says "not yet
                comparable" must not log "1 better" for the same row (#4729). Stable stays the compare's. */
@@ -2334,12 +2396,69 @@ ORDER BY event_time_local";
                 ConfigChangeAttribution.CompareWindowHours, windows.AfterHoursObserved,
                 worse, better, notYetComparable > 0 ? $", {notYetComparable} not yet comparable" : string.Empty, compare?.Stable ?? 0,
                 !compared ? " (compare left out for time)" : compare is null ? " (compare unavailable this pass)" : string.Empty);
+            return attributionFact;
         }
         catch (Exception ex) when (!AnalysisShutdown.IsExpectedAbandon(ex, context.CancellationToken))
         {
             _logger?.LogWarning(
                 "[DarlingAnalysisService] Configuration-change attribution failed for {Server}; the pass continues without the CONFIG_CHANGED card: {Message}",
                 context.ServerName, ex.Message);
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// #11734: an on-demand pass starts the attribution's work beside its fact pass, over a context that carries only what the attribution
+    /// reads: the server, the window, a token linked to the pass's, and the pass's two instants it runs under. The instants are on the
+    /// pass's clock, so starting earlier changes no budget. The context's own left-out lists are merged into the pass's where the card is
+    /// appended. The pass cancels the work on every exit before that append.
+    /// </summary>
+    private (Task<Fact?> Work, CancellationTokenSource Cancel, AnalysisContext Own) StartAttributionBesideFacts(AnalysisContext context)
+    {
+        var cancel = CancellationTokenSource.CreateLinkedTokenSource(context.PassToken);
+        var own = new AnalysisContext
+        {
+            ServerId = context.ServerId,
+            ServerName = context.ServerName,
+            TimeRangeStart = context.TimeRangeStart,
+            TimeRangeEnd = context.TimeRangeEnd,
+            CancellationToken = cancel.Token,
+            ConfigCompareDeadline = context.ConfigCompareDeadline,
+            ConfigCompareBudget = context.ConfigCompareBudget,
+            PassEndDeadline = context.PassEndDeadline,
+            PassEndBudget = context.PassEndBudget
+        };
+        return (BuildConfigChangeFactAsync(own), cancel, own);
+    }
+
+    /// <summary>
+    /// Ends the attribution <see cref="StartAttributionBesideFacts"/> started when the pass leaves before it appends the card: cancels its
+    /// token, waits for the work to finish and disposes the source. It never throws. The pass is ending, so what the ended work throws (its
+    /// own cancellation, or a fault its catch did not take) is not the pass's answer, and the pass's own exception, if any, is the one that
+    /// leaves the method.
+    /// </summary>
+    private static async Task EndAttributionBesideFactsAsync((Task<Fact?> Work, CancellationTokenSource Cancel, AnalysisContext Own) beside)
+    {
+        try
+        {
+            beside.Cancel.Cancel();
+        }
+        catch (Exception)
+        {
+            /* A callback registered on the token threw as it signalled. The token is signalled all the same, and the wait below still ends the work. */
+        }
+
+        try
+        {
+            await beside.Work;
+        }
+        catch (Exception)
+        {
+            /* Nothing the ended attribution throws reaches the pass. */
+        }
+        finally
+        {
+            beside.Cancel.Dispose();
         }
     }
 

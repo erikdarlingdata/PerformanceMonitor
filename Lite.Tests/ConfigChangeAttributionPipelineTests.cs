@@ -7,8 +7,11 @@
  */
 
 using System;
+using System.Collections.Concurrent;
+using System.Globalization;
 using System.IO;
 using System.Linq;
+using System.Threading;
 using System.Threading.Tasks;
 using DuckDB.NET.Data;
 using PerformanceMonitor.Analysis;
@@ -390,6 +393,327 @@ public sealed class ConfigChangeAttributionPipelineTests : IClassFixture<SharedD
         Assert.Equal(8, m[ConfigChangeAttribution.NewInUseKey(Maxdop)]);
         Assert.Equal(1, m[ConfigChangeAttribution.NewInUseKey("trace flag 4199")]);
         Assert.Equal(ConfigChangeAttribution.AnchorSourceObservation, m[ConfigChangeAttribution.MetaAnchorClock]);
+    }
+
+    /* ── the attribution's two windows on a waited pass (#11734) ── */
+
+    private const string FirstCollector = "CollectObservedCoverageAsync";
+    private const string LastCollector = "CollectPlanAdvisoryFactsAsync";
+
+    /// <summary>How long a wait may take before the test fails instead of hanging. No test passes or fails by how fast a step is.</summary>
+    private static readonly TimeSpan HangGuard = TimeSpan.FromSeconds(60);
+
+    /// <summary>The end of the anchored pass: the start of the last whole hour before one read of the clock, so nothing is stored after it.</summary>
+    private static readonly DateTime PassEnd = HourAgo(DateTime.UtcNow.Ticks);
+
+    private static DateTime HourAgo(long nowTicks) =>
+        new DateTime(nowTicks - (nowTicks % TimeSpan.TicksPerHour), DateTimeKind.Utc).AddHours(-1);
+
+    /// <summary>The three fact passes of one pass over a planted change: its own, and the two windows its attribution compares.</summary>
+    private enum PassWindow { Pass, Before, After }
+
+    /// <summary>
+    /// Names the window a context reads by its start. The pass reads the 4 h ending at <see cref="PassEnd"/>; a change first observed
+    /// 3 h before it is compared over the 4 h before the change and the 3 h after it, so the three starts differ.
+    /// </summary>
+    private static PassWindow WindowOf(AnalysisContext context) =>
+        context.TimeRangeStart == PassEnd.AddHours(-7) ? PassWindow.Before
+        : context.TimeRangeStart == PassEnd.AddHours(-3) ? PassWindow.After
+        : PassWindow.Pass;
+
+    /// <summary>
+    /// The store every test of this section reads: an observed series through the pass window, a real wait type that is heavier after the
+    /// change than before it (so the compare has a key to band), and MAXDOP 0 then 8 with the newer snapshot 3 h before the pass ends.
+    /// </summary>
+    private async Task PlantObservedChangeAsync()
+    {
+        await PlantWaitSeriesAsync(PassEnd);
+        for (var minutesAgo = 420; minutesAgo >= 0; minutesAgo -= 15)
+            await PlantWaitAsync(PassEnd.AddMinutes(-minutesAgo), "PAGEIOLATCH_SH", minutesAgo >= 180 ? 100_000L : 600_000L);
+        await PlantServerConfigAsync(PassEnd.AddHours(-30), Maxdop, 0);
+        await PlantServerConfigAsync(PassEnd.AddHours(-3), Maxdop, 8);
+    }
+
+    /// <summary>
+    /// The store of a pass whose window no collection landed in: history for the 24 h gate, the same MAXDOP change, and no wait row
+    /// inside the pass window. The pass returns its unobserved-window answer before step 2.5.
+    /// </summary>
+    private async Task PlantUnobservedChangeAsync()
+    {
+        await PlantWaitAsync(PassEnd.AddHours(-40), StaleWait, 60_000L);
+        await PlantWaitAsync(PassEnd.AddHours(-10), BenignWait, 100L);
+        await PlantServerConfigAsync(PassEnd.AddHours(-30), Maxdop, 0);
+        await PlantServerConfigAsync(PassEnd.AddHours(-3), Maxdop, 8);
+    }
+
+    /// <summary>Every figure of the card, so two cards that print alike are the same card.</summary>
+    private static string Describe(AnalysisFinding card)
+    {
+        var metadata = string.Join(", ", card.RootFactMetadata!
+            .OrderBy(m => m.Key, StringComparer.Ordinal)
+            .Select(m => string.Create(CultureInfo.InvariantCulture, $"{m.Key}={m.Value:R}")));
+        return string.Create(CultureInfo.InvariantCulture,
+            $"{card.Category} | {card.StoryPath} | severity {card.Severity:R} | confidence {card.Confidence:R} | root {card.RootFactValue:R} | facts {card.FactCount} | {card.StoryText} | {metadata}");
+    }
+
+    /// <summary>Waits for the work a test started on a thread of its own, so a test that failed while it held a step does not leave that work reading a store the fixture is disposing.</summary>
+    private static async Task EndAsync(Task running)
+    {
+        try { await running.WaitAsync(HangGuard); } catch { /* the assertion that failed first is the test's result */ }
+    }
+
+    /// <summary>
+    /// #11734: the pass someone waits on (<c>analyze_server</c>) reads the attribution's two windows at the same time. The before window is
+    /// held at its first collector, and the after window reaches its last one while it is held: read one after the other, the after window
+    /// would not start until the before window was done. The card is appended once the held window goes on.
+    /// </summary>
+    [Fact]
+    public async Task AnOnDemandPass_ReadsTheAttributionsTwoWindowsAtTheSameTime()
+    {
+        await PlantObservedChangeAsync();
+        var token = TestContext.Current.CancellationToken;
+        var service = new AnalysisService(_duckDb);
+
+        using var beforeHeld = new ManualResetEventSlim();
+        using var open = new ManualResetEventSlim();
+        var lastOfAfter = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        service.CollectorForTests.CollectorFinishedForTests = (context, name) =>
+        {
+            var window = WindowOf(context);
+            if (window == PassWindow.Before && name == FirstCollector)
+            {
+                beforeHeld.Set();
+                if (!open.Wait(HangGuard)) throw new TimeoutException("the test never let the before window go on");
+            }
+
+            if (window == PassWindow.After && name == LastCollector) lastOfAfter.TrySetResult();
+        };
+
+        var pass = Task.Run(() => service.AnalyzeAsync(_serverId, "TestServer", asOfUtc: PassEnd, onDemand: true), token);
+        try
+        {
+            await lastOfAfter.Task.WaitAsync(HangGuard, token);
+            Assert.True(beforeHeld.Wait(HangGuard, token), "the before window never started");
+            Assert.False(pass.IsCompleted);
+
+            open.Set();
+            var findings = await pass.WaitAsync(HangGuard, token);
+            var card = Assert.Single(findings, f => f.RootFactKey == ConfigChangeAttribution.FactKey);
+            Assert.Equal(0, card.RootFactMetadata![ConfigChangeAttribution.MetaCompareUnavailable]);
+        }
+        finally
+        {
+            open.Set();
+            await EndAsync(pass);
+        }
+    }
+
+    /// <summary>
+    /// #11734: the scheduled pass has nobody waiting, so its attribution reads the before window to its end and then the after window,
+    /// and the second window's plan check never waits on the first's (that wait exists only where the windows overlap).
+    /// </summary>
+    [Fact]
+    public async Task AScheduledPass_ReadsTheAttributionsTwoWindowsOneAfterTheOther()
+    {
+        await PlantObservedChangeAsync();
+        var service = new AnalysisService(_duckDb);
+
+        var seen = new ConcurrentQueue<PassWindow>();
+        var overlappedPlanChecks = 0;
+        service.CollectorForTests.CollectorFinishedForTests = (context, _) =>
+        {
+            if (WindowOf(context) != PassWindow.Pass) seen.Enqueue(WindowOf(context));
+        };
+        service.CollectorForTests.SecondWindowWaitsForFirstPlanCheckForTests = () => Interlocked.Increment(ref overlappedPlanChecks);
+
+        var findings = await service.AnalyzeAsync(_serverId, "TestServer", asOfUtc: PassEnd, scheduledPass: true);
+
+        Assert.Single(findings, f => f.RootFactKey == ConfigChangeAttribution.FactKey);
+        var order = seen.ToArray();
+        Assert.Contains(PassWindow.Before, order);
+        Assert.Contains(PassWindow.After, order);
+        Assert.Equal(order.OrderBy(w => w).ToArray(), order);
+        Assert.Equal(0, Volatile.Read(ref overlappedPlanChecks));
+    }
+
+    /// <summary>
+    /// #11734: reading the two windows at the same time, and starting the attribution beside the fact pass, change how long the pass waits
+    /// and nothing in the card: the one an on-demand pass appends is the one a scheduled pass appends over the same store, in every figure
+    /// and every word.
+    /// </summary>
+    [Fact]
+    public async Task TheCardAnOnDemandPassAppends_IsTheCardAScheduledPassAppends()
+    {
+        await PlantObservedChangeAsync();
+
+        var scheduled = await new AnalysisService(_duckDb).AnalyzeAsync(_serverId, "TestServer", asOfUtc: PassEnd, scheduledPass: true);
+        var onDemand = await new AnalysisService(_duckDb).AnalyzeAsync(_serverId, "TestServer", asOfUtc: PassEnd, onDemand: true);
+
+        var scheduledCard = Assert.Single(scheduled, f => f.RootFactKey == ConfigChangeAttribution.FactKey);
+        var onDemandCard = Assert.Single(onDemand, f => f.RootFactKey == ConfigChangeAttribution.FactKey);
+        Assert.Equal(0, scheduledCard.RootFactMetadata![ConfigChangeAttribution.MetaCompareUnavailable]);
+        Assert.True(scheduledCard.RootFactMetadata.ContainsKey(ConfigChangeAttribution.MetaComparedKeys));
+        Assert.Equal(Describe(scheduledCard), Describe(onDemandCard));
+    }
+
+    /// <summary>
+    /// #11734: the pass someone waits on starts the attribution beside its fact pass. The fact pass is held after its first collector, and
+    /// the attribution's before window reads its own first collector while the fact pass is held: started after scoring, the way a
+    /// scheduled pass starts it, no read of the attribution could happen until the held pass went on.
+    /// </summary>
+    [Fact]
+    public async Task AnOnDemandPass_StartsTheAttributionBesideTheFactPass()
+    {
+        await PlantObservedChangeAsync();
+        var token = TestContext.Current.CancellationToken;
+        var service = new AnalysisService(_duckDb);
+
+        using var passHeld = new ManualResetEventSlim();
+        using var open = new ManualResetEventSlim();
+        var attributionReading = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        service.CollectorForTests.CollectorFinishedForTests = (context, name) =>
+        {
+            var window = WindowOf(context);
+            if (window == PassWindow.Pass && name == FirstCollector)
+            {
+                passHeld.Set();
+                if (!open.Wait(HangGuard)) throw new TimeoutException("the test never let the fact pass go on");
+            }
+
+            if (window == PassWindow.Before && name == FirstCollector) attributionReading.TrySetResult();
+        };
+
+        var pass = Task.Run(() => service.AnalyzeAsync(_serverId, "TestServer", asOfUtc: PassEnd, onDemand: true), token);
+        try
+        {
+            Assert.True(passHeld.Wait(HangGuard, token), "the fact pass never started");
+            await attributionReading.Task.WaitAsync(HangGuard, token);
+            Assert.False(pass.IsCompleted);
+
+            open.Set();
+            var findings = await pass.WaitAsync(HangGuard, token);
+            var card = Assert.Single(findings, f => f.RootFactKey == ConfigChangeAttribution.FactKey);
+            Assert.Equal(0, card.RootFactMetadata![ConfigChangeAttribution.MetaCompareUnavailable]);
+        }
+        finally
+        {
+            open.Set();
+            await EndAsync(pass);
+        }
+    }
+
+    /// <summary>
+    /// #11734: the scheduled pass keeps the serial attribution. Over an observed window the attribution begins once the pass has scored
+    /// its facts, and over a window no collection landed in, where the pass returns before step 2.5, it never begins at all: an
+    /// attribution started beside the fact pass would have begun in both.
+    /// </summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task AScheduledPass_StartsTheAttributionAfterScoring_AndNotAtAll_WhenItReturnsBeforeThen(bool windowObserved)
+    {
+        if (windowObserved) await PlantObservedChangeAsync(); else await PlantUnobservedChangeAsync();
+        var service = new AnalysisService(_duckDb);
+
+        var scoredWhenStarted = new ConcurrentQueue<bool>();
+        service.ConfigChangeAttributionStartedForTests = () => scoredWhenStarted.Enqueue(service.LastFactCount is not null);
+
+        var findings = await service.AnalyzeAsync(_serverId, "TestServer", asOfUtc: PassEnd, scheduledPass: true);
+
+        if (windowObserved)
+        {
+            Assert.Single(findings, f => f.RootFactKey == ConfigChangeAttribution.FactKey);
+            Assert.Equal(new[] { true }, scoredWhenStarted.ToArray());
+        }
+        else
+        {
+            Assert.NotNull(service.WindowEmptyMessage);
+            Assert.Empty(scoredWhenStarted);
+        }
+    }
+
+    /// <summary>
+    /// #11734: a pass that leaves before it appends the card ends the attribution it started beside its fact pass, and does not return
+    /// until that has ended. The attribution's first collector holds until its own token is cancelled, so the pass can return only after
+    /// the cancellation reached it and the hold ended. Both exits are taken with the fact pass held and the attribution reading: a
+    /// window no collection landed in (the pass returns before step 2.5, and nothing but the pass's own cleanup can cancel the work)
+    /// and the pass's own cancellation.
+    /// </summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task APassThatLeavesBeforeTheCard_EndsTheAttributionItStartedBesideTheFactPass(bool passCancelled)
+    {
+        if (passCancelled) await PlantObservedChangeAsync(); else await PlantUnobservedChangeAsync();
+        var token = TestContext.Current.CancellationToken;
+        using var passToken = CancellationTokenSource.CreateLinkedTokenSource(token);
+        var service = new AnalysisService(_duckDb);
+
+        using var passHeld = new ManualResetEventSlim();
+        using var open = new ManualResetEventSlim();
+        using var release = new ManualResetEventSlim();
+        var attributionHeld = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var cancelReachedAttribution = 0;
+        var attributionHoldEnded = 0;
+        service.CollectorForTests.CollectorFinishedForTests = (context, name) =>
+        {
+            var window = WindowOf(context);
+            if (window == PassWindow.Pass && name == FirstCollector)
+            {
+                passHeld.Set();
+                if (!open.Wait(HangGuard)) throw new TimeoutException("the test never let the fact pass go on");
+            }
+            else if (window == PassWindow.Before && name == FirstCollector)
+            {
+                attributionHeld.TrySetResult();
+                if (WaitHandle.WaitAny(new[] { context.CancellationToken.WaitHandle, release.WaitHandle }, HangGuard) == 0)
+                    Volatile.Write(ref cancelReachedAttribution, 1);
+                Volatile.Write(ref attributionHoldEnded, 1);
+            }
+        };
+
+        var pass = Task.Run(() => service.AnalyzeAsync(_serverId, "TestServer", cancellationToken: passToken.Token, asOfUtc: PassEnd, onDemand: true), token);
+        try
+        {
+            Assert.True(passHeld.Wait(HangGuard, token), "the fact pass never started");
+            await attributionHeld.Task.WaitAsync(HangGuard, token);
+            if (passCancelled) await passToken.CancelAsync();
+
+            open.Set();
+            var findings = await pass.WaitAsync(HangGuard, token);
+
+            Assert.Empty(findings);
+            if (!passCancelled) Assert.NotNull(service.WindowEmptyMessage);
+            Assert.Equal(1, Volatile.Read(ref cancelReachedAttribution));
+            Assert.Equal(1, Volatile.Read(ref attributionHoldEnded));
+            Assert.False(service.IsAnalyzing);
+        }
+        finally
+        {
+            open.Set();
+            release.Set();
+            await EndAsync(pass);
+        }
+    }
+
+    /// <summary>
+    /// #11734: a fault in the attribution beside the fact pass costs the pass its card and nothing else. The pass reaches its findings,
+    /// carries the facts the serial pass would, and appends no CONFIG_CHANGED card.
+    /// </summary>
+    [Fact]
+    public async Task AFaultInTheAttributionBesideTheFactPass_LeavesThePassItsAnswer_WithoutTheCard()
+    {
+        await PlantObservedChangeAsync();
+        var service = new AnalysisService(_duckDb);
+        service.ConfigChangeAttributionStartedForTests = () => throw new InvalidOperationException("the attribution fails before its first read");
+
+        var phases = new AnalysisPhaseSplit();
+        var findings = await service.AnalyzeAsync(_serverId, "TestServer", asOfUtc: PassEnd, phases: phases, onDemand: true);
+
+        Assert.True(phases.ReachedFindings);
+        Assert.NotNull(service.LastFactCount);
+        Assert.DoesNotContain(findings, f => f.RootFactKey == ConfigChangeAttribution.FactKey);
+        Assert.False(service.IsAnalyzing);
     }
 
     /* ── plants ── */
