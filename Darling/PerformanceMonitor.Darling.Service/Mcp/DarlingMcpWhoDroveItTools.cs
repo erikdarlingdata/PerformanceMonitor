@@ -17,6 +17,7 @@ using System.Threading.Tasks;
 using ModelContextProtocol.Server;
 using Npgsql;
 using PerformanceMonitor.Common;
+using PerformanceMonitor.Darling.Storage;
 
 #pragma warning disable CA1707 // MCP tools use snake_case naming convention
 
@@ -82,8 +83,14 @@ public sealed class DarlingMcpWhoDroveItTools
                retention, raw otherwise, each with its own reach. */
             var (planRoute, procRoute) = await DarlingQueryTagRollupRouting.ChooseStatsRoutesAsync(postgres, [resolved.ServerId], start, windowEnd, cancellationToken);
 
+            /* #11775: a raw read takes the whole hours of its window from the io hourly rollups and the raw rows only around them (the rows are the raw
+               read's, and the routing above is unchanged). The coverage is the cached one the routing just read. */
+            var midCoverage = planRoute.Hourly && procRoute.Hourly
+                ? null
+                : (await ComposeStoreAvailability.GetRollupsAsync(postgres, cancellationToken)).Coverage;
+
             var fetched = await DarlingWhoDroveItReader.ReadStatementCpuAsync(
-                postgres, resolved.ServerId, start, windowEnd, top + 1, planRoute.Hourly, planRoute.Ceiling, cancellationToken);
+                postgres, resolved.ServerId, start, windowEnd, top + 1, planRoute.Hourly, planRoute.Ceiling, midCoverage, cancellationToken);
             var (page, cut) = McpHelpers.BoundPage(fetched, top);
 
             /* #7010: the window-floor notice of the raw query_stats table, the three keys every window-floor tool writes. The hourly rollup
@@ -124,7 +131,7 @@ public sealed class DarlingMcpWhoDroveItTools
                awaited before any is used, so a failed read never leaves another running past the call. */
             var noticeRead = CpuNoticeAsync(postgres, resolved.ServerName, planRoute.Hourly, start, windowEnd, emptyAnswer: false, cancellationToken);
             var proceduresRead = DarlingWhoDroveItReader.ReadProcedureCpuAsync(
-                postgres, resolved.ServerId, start, windowEnd, page.Select(r => r.DatabaseName).ToArray(), procRoute.Hourly, procRoute.Ceiling, cancellationToken);
+                postgres, resolved.ServerId, start, windowEnd, page.Select(r => r.DatabaseName).ToArray(), procRoute.Hourly, procRoute.Ceiling, midCoverage, cancellationToken);
             var textsRead = DarlingWhoDroveItReader.ReadStatementTextAsync(
                 postgres, resolved.ServerId, start, windowEnd, page.Where(r => r.TopQueryHash != null).Select(r => r.TopQueryHash!).Distinct().ToArray(), cancellationToken);
             await Task.WhenAll(noticeRead, proceduresRead, textsRead);

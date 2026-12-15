@@ -2861,6 +2861,10 @@ internal static partial class DarlingDataReader
         /// (no mid planned, a hole in the mid, or a winner with two object types). Internal: a test reads it, and neither the MCP tool
         /// nor the web mirror carries it in a reply.</summary>
         internal bool ServedByHourlyMid { get; init; }
+
+        /// <summary>#11775: true when the hourly-tier page took the whole days of its window from the io daily rollup. Internal: a test reads it, and
+        /// neither the MCP tool nor the web mirror carries it in a reply.</summary>
+        internal bool ServedByDailyMid { get; init; }
     }
 
     public static Task<List<TopProcedureRow>> GetTopProceduresByCpuAsync(
@@ -2937,8 +2941,8 @@ internal static partial class DarlingDataReader
         if (tier == RetentionTier.Hourly)
         {
             var ceiling = HourlyEndCeiling(coverage, TopProceduresHourlyRelation(coverage, ioRoute, startUtc), startUtc);
-            var (hourlyRows, firstBucket) = await GetTopProceduresByCpuHourlyAsync(postgres, coverage, serverId, startUtc, endUtc, top, databases, ceiling, ranking, ioRoute, tags, cancellationToken);
-            return new TopProceduresReadResult(hourlyRows, RetentionTier.Hourly, firstBucket, ceiling, IoRoute: ioRoute);
+            var (hourlyRows, firstBucket, dailyMid) = await GetTopProceduresByCpuHourlyAsync(postgres, coverage, serverId, startUtc, endUtc, top, databases, ceiling, ranking, ioRoute, tags, cancellationToken);
+            return new TopProceduresReadResult(hourlyRows, RetentionTier.Hourly, firstBucket, ceiling, IoRoute: ioRoute) { ServedByDailyMid = dailyMid };
         }
 
         /* The two detail timestamps are stored on the monitored server's own clock; they are converted to naive
@@ -3127,7 +3131,7 @@ internal static partial class DarlingDataReader
     /// those columns, and the MCP tool reports them as null with a <c>precision_note</c>. The first-bucket coverage probe runs concurrently
     /// over the same FROM clause.
     /// </summary>
-    private static async Task<(List<TopProcedureRow> Rows, DateTime? FirstBucket)> GetTopProceduresByCpuHourlyAsync(
+    private static async Task<(List<TopProcedureRow> Rows, DateTime? FirstBucket, bool DailyMid)> GetTopProceduresByCpuHourlyAsync(
         NpgsqlDataSource postgres, RollupCoverage coverage, int serverId, DateTime startUtc, DateTime endUtc,
         int top, DatabaseFilter databases, DateTime? ceiling, TopRanking ranking, bool io, QueryTagFilter? tags, CancellationToken cancellationToken)
     {
@@ -3141,6 +3145,15 @@ internal static partial class DarlingDataReader
         var fromClause = io
             ? $"collect.{relation} AS f"
             : coverage.StitchedRelationSql(relation, "f", startUtc, RollupCoverage.StitchTier.Hourly);
+
+        /* #11775: a read that names the io hourly as one relation takes the whole days of its window from the io daily, and the hourly buckets
+           outside them from the io hourly. The window, the ceiling, the first bucket and the tier are the hourly read's own. */
+        var dailyMid = await ChooseProceduresDailyMidAsync(postgres, coverage, serverId, startUtc, endUtc, ceiling, fromClause, cancellationToken);
+        if (dailyMid is not null)
+        {
+            fromClause = ProceduresDailyMidFromSql(ceiling is null ? 7 : 8);
+        }
+
         var sql = TopRankings.Apply(TopProceduresHourlySql, ranking, hourly: true, io: io)
             .Replace(TopProceduresHourlyFromPlaceholder, fromClause, StringComparison.Ordinal)
             .Replace(TopProceduresHourlyIoSumsPlaceholder, io ? TopRankings.HourlyIoSums : TopRankings.HourlyNoIoSums, StringComparison.Ordinal)
@@ -3162,6 +3175,12 @@ internal static partial class DarlingDataReader
         if (ceiling is not null)
         {
             AddTimestamp(command, ceiling.Value);
+        }
+
+        if (dailyMid is not null)
+        {
+            AddTimestamp(command, dailyMid.From);
+            AddTimestamp(command, dailyMid.To);
         }
 
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
@@ -3191,7 +3210,106 @@ internal static partial class DarlingDataReader
             throw;
         }
 
-        return (rows, await firstBucketTask);
+        return (rows, await firstBucketTask, dailyMid is not null);
+    }
+
+    /// <summary>#11775: the whole days <c>[From, To)</c> of an hourly top-procedures window that <c>procedure_stats_io_daily</c> serves. Both are
+    /// on a day boundary and <c>From &lt; To</c>.</summary>
+    internal sealed record ProceduresDailyMid(DateTime From, DateTime To);
+
+    /// <summary>#11775: test seam. True in the current async flow makes the hourly arm read the io hourly alone, the reference a daily mid is compared with.</summary>
+    internal static readonly AsyncLocal<bool> ProceduresDailyMidOffForTests = new();
+
+    /// <summary>
+    /// #11775: where the io daily can stand in for the io hourly's buckets over the days of an hourly window. Null (read the io hourly alone)
+    /// unless the io hourly has a measured floor and the io daily a measured floor and ceiling. <c>From</c> is the first day boundary at or after
+    /// the first bucket the statement admits (the window's start, the io hourly's floor and the io daily's floor, whichever is latest), so no day
+    /// begins before an hourly bucket the read holds. <c>To</c> is the last day boundary at or before the statement's own upper bucket bound
+    /// (the window's end and <paramref name="ceiling"/>, which <see cref="CeilingClause"/> applies) and the io daily's own ceiling, so a day
+    /// is read from the io daily only when all of it lies inside the hourly read and the io daily has built it. A day inside the io daily's
+    /// refresh policy window before <paramref name="nowUtc"/> stays on the io hourly: the policy re-reads it at its next runs, and a late hourly
+    /// change to it is not in the io daily until then. Null when no whole day lies between the two.
+    /// </summary>
+    internal static ProceduresDailyMid? PlanProceduresDailyMid(RollupCoverage coverage, DateTime startUtc, DateTime endUtc, DateTime? ceiling, DateTime nowUtc)
+    {
+        if (coverage.FloorOf(TimescaleSupport.ProcedureStatsIoHourlyView) is not DateTime hourlyFloor
+            || coverage.FloorOf(TimescaleSupport.ProcedureStatsIoDailyView) is not DateTime dailyFloor
+            || coverage.CeilingOf(TimescaleSupport.ProcedureStatsIoDailyView) is not DateTime dailyCeiling)
+        {
+            return null;
+        }
+
+        var lower = startUtc;
+        lower = hourlyFloor > lower ? hourlyFloor : lower;
+        lower = dailyFloor > lower ? dailyFloor : lower;
+        var upper = endUtc;
+        upper = ceiling is DateTime hourlyCeiling && hourlyCeiling < upper ? hourlyCeiling : upper;
+        upper = dailyCeiling < upper ? dailyCeiling : upper;
+        var settled = nowUtc - TimescaleSupport.DailyRefreshStartSpanFor(TimescaleSupport.ProcedureStatsIoDailyView);
+        upper = settled < upper ? settled : upper;
+
+        var from = DayAtOrBefore(lower);
+        if (from < lower)
+        {
+            from = from.AddDays(1);
+        }
+
+        var to = DayAtOrBefore(upper);
+        return to > from ? new ProceduresDailyMid(from, to) : null;
+    }
+
+    private static DateTime DayAtOrBefore(DateTime instant) =>
+        new(instant.Ticks - (instant.Ticks % TimeSpan.TicksPerDay), DateTimeKind.Unspecified);
+
+    /// <summary>
+    /// #11775: the daily mid <see cref="PlanProceduresDailyMid"/> plans for a hourly read whose FROM item is <paramref name="fromClause"/>, kept only
+    /// when that item is the io hourly as one relation (a stitch below its floor reads another relation) and no day in <c>[From, To)</c> is a hole
+    /// for this server in the io daily. Null means the io hourly alone serves the window.
+    /// </summary>
+    private static async Task<ProceduresDailyMid?> ChooseProceduresDailyMidAsync(
+        NpgsqlDataSource postgres, RollupCoverage coverage, int serverId, DateTime startUtc, DateTime endUtc, DateTime? ceiling,
+        string fromClause, CancellationToken cancellationToken)
+    {
+        if (ProceduresDailyMidOffForTests.Value
+            || !string.Equals(fromClause, $"collect.{TimescaleSupport.ProcedureStatsIoHourlyView} AS f", StringComparison.Ordinal)
+            || PlanProceduresDailyMid(coverage, startUtc, endUtc, ceiling, DateTime.UtcNow) is not { } mid)
+        {
+            return null;
+        }
+
+        return await TimescaleSupport.RollupServerHoleFreeAsync(
+            postgres, TimescaleSupport.ProcedureStatsIoDailyView, serverId, mid.From, mid.To, fromRawFloor: false, cancellationToken)
+            ? mid
+            : null;
+    }
+
+    /// <summary>The columns of the io rollups that <see cref="TopProceduresHourlySql"/> reads, in both arms of a daily mid's FROM item.</summary>
+    private static readonly string[] s_proceduresDailyMidColumns =
+    [
+        "server_id", "database_name", "schema_name", "object_name", "bucket", "worker_time_sum", "elapsed_time_sum",
+        "execution_count_sum", "logical_reads_sum", "physical_reads_sum", "logical_writes_sum",
+    ];
+
+    private static string ProceduresDailyMidColumnList(string alias) =>
+        string.Join(", ", s_proceduresDailyMidColumns.Select(c => alias + "." + c));
+
+    /// <summary>
+    /// #11775: the FROM item of an hourly read over a daily mid: the io hourly's buckets before <c>$from</c> and from <c>$to</c> on, and the io
+    /// daily's buckets in <c>[$from, $to)</c>, with the columns <see cref="TopProceduresHourlySql"/> reads. <paramref name="fromOrdinal"/> is the
+    /// position of the <c>From</c> parameter and the next one is <c>To</c>.
+    /// </summary>
+    private static string ProceduresDailyMidFromSql(int fromOrdinal)
+    {
+        var from = "$" + fromOrdinal.ToString(CultureInfo.InvariantCulture);
+        var to = "$" + (fromOrdinal + 1).ToString(CultureInfo.InvariantCulture);
+        var hourly = $"collect.{TimescaleSupport.ProcedureStatsIoHourlyView}";
+        var daily = $"collect.{TimescaleSupport.ProcedureStatsIoDailyView}";
+        return "(SELECT " + ProceduresDailyMidColumnList("h")
+            + $" FROM {hourly} AS h WHERE h.server_id = $1 AND h.bucket < {from}"
+            + " UNION ALL SELECT " + ProceduresDailyMidColumnList("d")
+            + $" FROM {daily} AS d WHERE d.server_id = $1 AND d.bucket >= {from} AND d.bucket < {to}"
+            + " UNION ALL SELECT " + ProceduresDailyMidColumnList("h")
+            + $" FROM {hourly} AS h WHERE h.server_id = $1 AND h.bucket >= {to}) AS f";
     }
 
     /* ─────────────────────────── query store ─────────────────────────── */

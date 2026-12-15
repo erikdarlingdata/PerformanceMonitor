@@ -39,7 +39,7 @@ internal static class DarlingWhoDroveItReader
     /// materialisation ceiling (only when <paramref name="ceiling"/>). The server total is a window function over every database
     /// BEFORE the cap, so a share is a share of the server and not of the page.
     /// </summary>
-    internal static string StatementCpuSql(bool hourly, bool ceiling)
+    internal static string StatementCpuSql(bool hourly, bool ceiling, bool mid = false)
     {
         var table = hourly ? "collect.query_stats_io_hourly" : "collect.query_stats";
         var time = hourly ? "bucket" : "collection_time";
@@ -51,8 +51,7 @@ internal static class DarlingWhoDroveItReader
         var tail = hourly
             ? (ceiling ? " AND q.bucket < $5" : string.Empty)
             : $" AND q.{TimescaleSupport.IntervalHonestSourceFilter}";
-        return $"""
-            WITH per_hash AS (
+        var perHash = $"""
                 SELECT COALESCE(q.database_name, '') AS database_name,
                        q.query_hash AS query_hash,
                        SUM(q.{cpu}) AS cpu_us,
@@ -63,6 +62,46 @@ internal static class DarlingWhoDroveItReader
                 AND   q.{time} {lower} $2
                 AND   q.{time} {upper} $3{tail}
                 GROUP BY COALESCE(q.database_name, ''), q.query_hash
+            """;
+        if (mid)
+        {
+            /* #11775: a raw window reads the io hourly rollup for its whole hours <c>[$5, $6)</c> and the raw rows around them: the head
+               (the window's start, $5) and the tail ($6, the window's end). The three ranges do not overlap and together are the raw route's
+               (start, end], and the rollup sums the same deltas under the same interval-honest filter the raw arms apply. */
+            perHash = $"""
+                SELECT database_name, query_hash, SUM(cpu_us) AS cpu_us, SUM(elapsed_us) AS elapsed_us, SUM(executions) AS executions
+                FROM (
+                    SELECT COALESCE(h.database_name, '') AS database_name, h.query_hash AS query_hash,
+                           SUM(h.worker_time_sum) AS cpu_us, SUM(h.elapsed_time_sum) AS elapsed_us, SUM(h.execution_count_sum) AS executions
+                    FROM collect.query_stats_io_hourly AS h
+                    WHERE h.server_id = $1
+                    AND   h.bucket >= $5
+                    AND   h.bucket < $6
+                    GROUP BY COALESCE(h.database_name, ''), h.query_hash
+                    UNION ALL
+                    SELECT COALESCE(q.database_name, ''), q.query_hash, SUM(q.delta_worker_time), SUM(q.delta_elapsed_time), SUM(q.delta_execution_count)
+                    FROM collect.query_stats AS q
+                    WHERE q.server_id = $1
+                    AND   q.collection_time > $2
+                    AND   q.collection_time < $5
+                    AND   q.{TimescaleSupport.IntervalHonestSourceFilter}
+                    GROUP BY COALESCE(q.database_name, ''), q.query_hash
+                    UNION ALL
+                    SELECT COALESCE(q.database_name, ''), q.query_hash, SUM(q.delta_worker_time), SUM(q.delta_elapsed_time), SUM(q.delta_execution_count)
+                    FROM collect.query_stats AS q
+                    WHERE q.server_id = $1
+                    AND   q.collection_time >= $6
+                    AND   q.collection_time <= $3
+                    AND   q.{TimescaleSupport.IntervalHonestSourceFilter}
+                    GROUP BY COALESCE(q.database_name, ''), q.query_hash
+                ) AS u
+                GROUP BY database_name, query_hash
+            """;
+        }
+
+        return $"""
+            WITH per_hash AS (
+            {perHash}
             ),
             per_db AS (
                 SELECT database_name,
@@ -98,7 +137,7 @@ internal static class DarlingWhoDroveItReader
     /// CPU per database over the procedure stats, for the databases on the page ($5, <c>text[]</c>; '' is a NULL database), with each
     /// database's heaviest procedure. $1..$4 as <see cref="StatementCpuSql"/> ($4 is unused here and kept so one binder serves both), $6 ceiling.
     /// </summary>
-    internal static string ProcedureCpuSql(bool hourly, bool ceiling)
+    internal static string ProcedureCpuSql(bool hourly, bool ceiling, bool mid = false)
     {
         var table = hourly ? "collect.procedure_stats_io_hourly" : "collect.procedure_stats";
         var time = hourly ? "bucket" : "collection_time";
@@ -109,8 +148,7 @@ internal static class DarlingWhoDroveItReader
         var tail = hourly
             ? (ceiling ? " AND q.bucket < $6" : string.Empty)
             : $" AND q.{TimescaleSupport.IntervalHonestSourceFilter}";
-        return $"""
-            WITH per_proc AS (
+        var perProc = $"""
                 SELECT COALESCE(q.database_name, '') AS database_name,
                        COALESCE(q.schema_name, '') || '.' || COALESCE(q.object_name, '') AS procedure_name,
                        SUM(q.{cpu}) AS cpu_us,
@@ -121,6 +159,50 @@ internal static class DarlingWhoDroveItReader
                 AND   q.{time} {upper} $3{tail}
                 AND   COALESCE(q.database_name, '') = ANY($5)
                 GROUP BY COALESCE(q.database_name, ''), COALESCE(q.schema_name, '') || '.' || COALESCE(q.object_name, '')
+            """;
+        if (mid)
+        {
+            /* #11775: the procedure rollup's whole hours <c>[$6, $7)</c> and the raw rows around them, as <see cref="StatementCpuSql"/> reads them. */
+            perProc = $"""
+                SELECT database_name, procedure_name, SUM(cpu_us) AS cpu_us, SUM(executions) AS executions
+                FROM (
+                    SELECT COALESCE(h.database_name, '') AS database_name,
+                           COALESCE(h.schema_name, '') || '.' || COALESCE(h.object_name, '') AS procedure_name,
+                           SUM(h.worker_time_sum) AS cpu_us, SUM(h.execution_count_sum) AS executions
+                    FROM collect.procedure_stats_io_hourly AS h
+                    WHERE h.server_id = $1
+                    AND   h.bucket >= $6
+                    AND   h.bucket < $7
+                    AND   COALESCE(h.database_name, '') = ANY($5)
+                    GROUP BY COALESCE(h.database_name, ''), COALESCE(h.schema_name, '') || '.' || COALESCE(h.object_name, '')
+                    UNION ALL
+                    SELECT COALESCE(q.database_name, ''), COALESCE(q.schema_name, '') || '.' || COALESCE(q.object_name, ''),
+                           SUM(q.delta_worker_time), SUM(q.delta_execution_count)
+                    FROM collect.procedure_stats AS q
+                    WHERE q.server_id = $1
+                    AND   q.collection_time > $2
+                    AND   q.collection_time < $6
+                    AND   q.{TimescaleSupport.IntervalHonestSourceFilter}
+                    AND   COALESCE(q.database_name, '') = ANY($5)
+                    GROUP BY COALESCE(q.database_name, ''), COALESCE(q.schema_name, '') || '.' || COALESCE(q.object_name, '')
+                    UNION ALL
+                    SELECT COALESCE(q.database_name, ''), COALESCE(q.schema_name, '') || '.' || COALESCE(q.object_name, ''),
+                           SUM(q.delta_worker_time), SUM(q.delta_execution_count)
+                    FROM collect.procedure_stats AS q
+                    WHERE q.server_id = $1
+                    AND   q.collection_time >= $7
+                    AND   q.collection_time <= $3
+                    AND   q.{TimescaleSupport.IntervalHonestSourceFilter}
+                    AND   COALESCE(q.database_name, '') = ANY($5)
+                    GROUP BY COALESCE(q.database_name, ''), COALESCE(q.schema_name, '') || '.' || COALESCE(q.object_name, '')
+                ) AS u
+                GROUP BY database_name, procedure_name
+            """;
+        }
+
+        return $"""
+            WITH per_proc AS (
+            {perProc}
             ),
             per_db AS (
                 SELECT database_name, SUM(cpu_us) AS cpu_us, SUM(executions) AS executions
@@ -194,16 +276,100 @@ internal static class DarlingWhoDroveItReader
 
     private static double Dbl(NpgsqlDataReader reader, int ordinal) => reader.IsDBNull(ordinal) ? 0 : Convert.ToDouble(reader.GetValue(ordinal), CultureInfo.InvariantCulture);
 
-    /// <summary>The databases ranked by statement CPU, the first <paramref name="limit"/> of them (pass the cap plus one to observe a cut).</summary>
+    /// <summary>#11775: the whole hours <c>[From, To)</c> of a raw window that an io hourly rollup serves. Both are on the hour and <c>From &lt; To</c>.</summary>
+    internal sealed record HourlyMid(DateTime From, DateTime To);
+
+    /// <summary>
+    /// #11775: where the io hourly rollup <paramref name="view"/> can stand in for the raw rows of the whole hours of a raw window. Null (read raw
+    /// only) unless the rollup has a measured floor and a measured ceiling of its own and at least one whole hour lies between them. The rollup is
+    /// read for the hour boundaries <c>[From, To)</c>: <c>From</c> is the first hour boundary strictly after the window's start (a raw read counts
+    /// <c>(start, end]</c>, so a row exactly at an hour-aligned start is not in the window, and the bucket that begins there would hold it) or the
+    /// first hour boundary at or after the rollup's floor, whichever is later. <c>To</c> is the last hour boundary at or before the window's end and
+    /// the rollup's own ceiling, so a bucket the rollup has not built is left to the raw rows, and a raw row exactly at an hour-aligned end is in
+    /// the raw tail. The query rollup and the procedure rollup are built on their own schedules, one an hour apart, so each has its own ceiling.
+    /// </summary>
+    internal static HourlyMid? PlanHourlyMid(RollupCoverage coverage, string view, DateTime startUtc, DateTime endUtc)
+    {
+        if (coverage.FloorOf(view) is not DateTime floor || coverage.CeilingOf(view) is not DateTime ceiling)
+        {
+            return null;
+        }
+
+        var afterStart = HourAtOrBefore(startUtc).AddHours(1);
+        var atFloor = HourAtOrBefore(floor) == floor ? floor : HourAtOrBefore(floor).AddHours(1);
+        var fromHour = afterStart > atFloor ? afterStart : atFloor;
+        var toHour = HourAtOrBefore(endUtc < ceiling ? endUtc : ceiling);
+        return toHour > fromHour ? new HourlyMid(fromHour, toHour) : null;
+    }
+
+    private static DateTime HourAtOrBefore(DateTime instant) =>
+        new(instant.Ticks - (instant.Ticks % TimeSpan.TicksPerHour), DateTimeKind.Unspecified);
+
+    /// <summary>
+    /// #11775: the mid <see cref="PlanHourlyMid"/> plans, kept only when no hour in <c>[From, To)</c> is a hole for this server (the rollup lacks
+    /// a bucket where the raw rows hold this server's rows: a refresh that never ran over an hour). Null means the raw rows answer alone, as they
+    /// do without a rollup. <paramref name="view"/> is the one relation read, so no stitched read is involved.
+    /// </summary>
+    private static async Task<HourlyMid?> ChooseMidAsync(
+        NpgsqlDataSource postgres, RollupCoverage? coverage, string view, int serverId, DateTime startUtc, DateTime endUtc, CancellationToken cancellationToken)
+    {
+        if (coverage is null || RawOnlyForTests.Value || PlanHourlyMid(coverage, view, startUtc, endUtc) is not { } mid)
+        {
+            return null;
+        }
+
+        return await TimescaleSupport.RollupServerHoleFreeAsync(postgres, view, serverId, mid.From, mid.To, fromRawFloor: false, cancellationToken)
+            ? mid
+            : null;
+    }
+
+    /// <summary>
+    /// #11775: test seam. The reads of the current async flow that took a mid, "statements" or "procedures", appended when the read starts. Null
+    /// (nothing recorded) outside a test that sets it.
+    /// </summary>
+    internal static readonly AsyncLocal<List<string>?> MidReadsForTests = new();
+
+    /// <summary>#11775: test seam. True in the current async flow makes every read take the raw rows alone, the reference a mid read is compared with.</summary>
+    internal static readonly AsyncLocal<bool> RawOnlyForTests = new();
+
+    private static void NoteMid(string read)
+    {
+        if (MidReadsForTests.Value is { } served)
+        {
+            lock (served)
+            {
+                served.Add(read);
+            }
+        }
+    }
+
+    /// <summary>
+    /// The databases ranked by statement CPU, the first <paramref name="limit"/> of them (pass the cap plus one to observe a cut). A raw read
+    /// (<paramref name="hourly"/> false) takes the whole hours of the window from the io hourly rollup when <paramref name="midCoverage"/> is given
+    /// and the rollup serves them (#11775), and its rows are the raw read's.
+    /// </summary>
     internal static async Task<List<DatabaseCpuRow>> ReadStatementCpuAsync(
-        NpgsqlDataSource postgres, int serverId, DateTime startUtc, DateTime endUtc, int limit, bool hourly, DateTime? ceiling, CancellationToken cancellationToken)
+        NpgsqlDataSource postgres, int serverId, DateTime startUtc, DateTime endUtc, int limit, bool hourly, DateTime? ceiling,
+        RollupCoverage? midCoverage, CancellationToken cancellationToken)
     {
         var useCeiling = hourly && ceiling is not null;
-        await using var command = WindowCommand(postgres, StatementCpuSql(hourly, useCeiling), serverId, startUtc, endUtc);
+        var mid = hourly ? null : await ChooseMidAsync(postgres, midCoverage, TimescaleSupport.QueryStatsIoHourlyView, serverId, startUtc, endUtc, cancellationToken);
+        if (mid is not null)
+        {
+            NoteMid("statements");
+        }
+
+        await using var command = WindowCommand(postgres, StatementCpuSql(hourly, useCeiling, mid is not null), serverId, startUtc, endUtc);
         DarlingMcpReadParameters.AddInt(command, limit);
         if (useCeiling)
         {
             DarlingMcpReadParameters.AddTimestamp(command, ceiling!.Value);
+        }
+
+        if (mid is not null)
+        {
+            DarlingMcpReadParameters.AddTimestamp(command, mid.From);
+            DarlingMcpReadParameters.AddTimestamp(command, mid.To);
         }
 
         var rows = new List<DatabaseCpuRow>();
@@ -220,17 +386,30 @@ internal static class DarlingWhoDroveItReader
         return rows;
     }
 
-    /// <summary>Procedure CPU for the named databases ('' = the NULL database).</summary>
+    /// <summary>Procedure CPU for the named databases ('' = the NULL database). A raw read takes its whole hours from the procedure io hourly rollup as <see cref="ReadStatementCpuAsync"/> does (#11775).</summary>
     internal static async Task<Dictionary<string, DatabaseProcedureRow>> ReadProcedureCpuAsync(
-        NpgsqlDataSource postgres, int serverId, DateTime startUtc, DateTime endUtc, string[] databases, bool hourly, DateTime? ceiling, CancellationToken cancellationToken)
+        NpgsqlDataSource postgres, int serverId, DateTime startUtc, DateTime endUtc, string[] databases, bool hourly, DateTime? ceiling,
+        RollupCoverage? midCoverage, CancellationToken cancellationToken)
     {
         var useCeiling = hourly && ceiling is not null;
-        await using var command = WindowCommand(postgres, ProcedureCpuSql(hourly, useCeiling), serverId, startUtc, endUtc);
+        var mid = hourly ? null : await ChooseMidAsync(postgres, midCoverage, TimescaleSupport.ProcedureStatsIoHourlyView, serverId, startUtc, endUtc, cancellationToken);
+        if (mid is not null)
+        {
+            NoteMid("procedures");
+        }
+
+        await using var command = WindowCommand(postgres, ProcedureCpuSql(hourly, useCeiling, mid is not null), serverId, startUtc, endUtc);
         DarlingMcpReadParameters.AddInt(command, databases.Length);
         command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, Value = databases });
         if (useCeiling)
         {
             DarlingMcpReadParameters.AddTimestamp(command, ceiling!.Value);
+        }
+
+        if (mid is not null)
+        {
+            DarlingMcpReadParameters.AddTimestamp(command, mid.From);
+            DarlingMcpReadParameters.AddTimestamp(command, mid.To);
         }
 
         var rows = new Dictionary<string, DatabaseProcedureRow>(StringComparer.Ordinal);
