@@ -767,6 +767,10 @@ public static class DailySummarySql
     /// through <c>queries</c> like any other, so it is printed — its source proves it was collected — and its
     /// presence arm reads the count, not the day, so it is not counted as a source that holds the day.</para>
     ///
+    /// <para><b>An hourly with a held daily (#11784)</b> reads the days above the newest held day in one range read of the hourly and the open day
+    /// on the <see cref="ClosedHoursMember"/> grid from <c>raw_from</c>: each hour from the hourly when it holds the hour, from raw otherwise, in one
+    /// pair set, so the day's count is exact and no MAX of two halves is taken. The raw tail is gated closed while <c>raw_from</c> is set.</para>
+    ///
     /// <para>Lite's twin has no rollup tier: its calendar reads raw DuckDB, where every day inside retention is
     /// the source itself, and is untouched.</para>
     /// </summary>
@@ -794,13 +798,17 @@ public static class DailySummarySql
            hourly for the hours the hourly holds, and from raw only for the rest. The hourly tier's relations read raw as their
            source, so there is nothing between them and raw and their text is unchanged. */
         var hourlySource = IsRollup(target.Source) ? target.Source : null;
-        var closedHours = hourlySource is null
+
+        /* #11784: an hourly with a held daily reads the open day on the same grid, so each hour of it comes from one source and the day has one count. */
+        var openDayGrid = hourlySource is null && heldDaily is not null;
+        var gridRelation = hourlySource ?? (openDayGrid ? relation : null);
+        var closedHours = gridRelation is null
             ? string.Empty
             : ClosedHoursMember(
                 "(SELECT raw_from FROM queries_ceiling)",
-                $"EXISTS (SELECT 1 FROM collect.{hourlySource} AS s WHERE s.server_id = $1 AND s.bucket = g.h OFFSET 0)",
-                (hourlySource, string.Empty));
-        var rawTailGate = hourlySource is null ? string.Empty : "\n                  AND (SELECT raw_from FROM queries_ceiling) IS NULL";
+                $"EXISTS (SELECT 1 FROM collect.{gridRelation} AS s WHERE s.server_id = $1 AND s.bucket = g.h OFFSET 0)",
+                (gridRelation, string.Empty));
+        var rawTailGate = gridRelation is null ? string.Empty : "\n                  AND (SELECT raw_from FROM queries_ceiling) IS NULL";
 
         var tailRowPredicate =
             $"server_id = $1 AND collection_time >= $2 AND collection_time < $3 AND collection_time >= {QueriesRawFloorSql}{rawTailGate}";
@@ -808,7 +816,7 @@ public static class DailySummarySql
         /* #8549: the rollup half's (day, query_hash) pairs. With a daily to read, the closed days it holds come from it. */
         var held = heldDaily is null
             ? (Ctes: string.Empty, Pairs: string.Empty, StoredCounts: (string?)null)
-            : HeldDailyPairs($"collect.{relation}", heldDaily, boundary: null);
+            : HeldDailyPairs($"collect.{relation}", heldDaily, boundary: null, openDay: openDayGrid ? "(SELECT raw_from FROM queries_ceiling)" : null);
 
         /* #11247: the daily tier over the plain io daily (no held daily, the relation is the io daily itself) counts its days from the stored and live
            per-day counts too, and the first member of queries reads them in place of the whole window's (day, query_hash) pairs. Every other relation
@@ -843,6 +851,19 @@ public static class DailySummarySql
             {held.StoredCounts}
             """;
 
+        /* The note's continuation lines carry the indent of the line it lands on. */
+        var mergeNote = openDayGrid
+            ? """
+            /* One row per day. #11784: the open day's held hours come from the rollup and its other hours from raw, in one
+                   pair set with one count, so the halves meet on no day. */
+            """
+            : """
+            /* One row per day. The rollup half and the raw half overlap on exactly one day, the partial one, and
+                   two distinct counts of the halves cannot be added. Each half is a count of hashes that really
+                   appeared that day, so the larger is the closer: the rollup's when raw has lost part of the day
+                   (retention), raw's when the rollup has not caught up (#7505). */
+            """;
+
         return $"""
         /* #7505: last_day is the newest day the rollup holds a bucket for. raw_from is the first day the rollup
            does NOT hold whole: the day in which the newest bucket ENDS. For a daily rollup, or an hourly one whose
@@ -856,10 +877,7 @@ public static class DailySummarySql
             WHERE server_id = $1
         ),
         queries AS (
-            /* One row per day. The rollup half and the raw half overlap on exactly one day, the partial one, and
-               two distinct counts of the halves cannot be added. Each half is a count of hashes that really
-               appeared that day, so the larger is the closer: the rollup's when raw has lost part of the day
-               (retention), raw's when the rollup has not caught up (#7505). */
+            {mergeNote}
             SELECT u.d, MAX(u.c) AS c
             FROM (
             {firstMember}{storedCountArm}
@@ -933,11 +951,26 @@ public static class DailySummarySql
     /// element of the result is the stored-count member the callers add to the unique-query count. The stitched daily (the interval daily below its
     /// literal) is not the plain io daily and takes the range read above.</para>
     /// </summary>
-    private static (string Ctes, string Pairs, string? StoredCounts) HeldDailyPairs(string hourlyFrom, string dailyFrom, string? boundary)
+    private static (string Ctes, string Pairs, string? StoredCounts) HeldDailyPairs(string hourlyFrom, string dailyFrom, string? boundary, string? openDay = null)
     {
         var dayStart = boundary is null ? "$2::timestamp" : $"GREATEST($2::timestamp, {boundary})";
         var bucketBound = boundary is null ? string.Empty : $" AND bucket >= {boundary}";
         var hourlyBound = boundary is null ? string.Empty : $" AND h.bucket >= {boundary}";
+
+        /* #11784: with openDay, the lateral keeps the days at or below the newest held day (a daily hole), and the days above it, up to openDay,
+           are one grouped range read of the hourly: the same pairs without a scan per day. The open day itself is the caller's grid. */
+        var lateralDays = openDay is null ? string.Empty : "\n                              AND g.d <= (SELECT max(d) FROM queries_daily_days)";
+        var rangeDays = openDay is null
+            ? string.Empty
+            : $"""
+
+                        UNION ALL
+                        SELECT date_trunc('day', h.bucket) AS d, h.query_hash
+                        FROM {hourlyFrom} AS h
+                        WHERE h.server_id = $1 AND h.bucket >= GREATEST($2, COALESCE((SELECT max(d) + INTERVAL '1 day' FROM queries_daily_days), $2))
+                          AND h.bucket < LEAST($3, {openDay}){hourlyBound}
+                        GROUP BY date_trunc('day', h.bucket), h.query_hash
+            """;
 
         /* #11247: a daily read from the plain io daily takes a day's unique-query count from collect.query_stats_io_daily_cnt when the day is older than
            the stored-count boundary and has a row there. The newest days are one live range read of the io daily, and an older day with no stored row is one
@@ -958,14 +991,14 @@ public static class DailySummarySql
                         FROM (
                             SELECT g.d
                             FROM generate_series(date_trunc('day', {dayStart}), $3::timestamp - INTERVAL '1 microsecond', INTERVAL '1 day') AS g(d)
-                            WHERE NOT EXISTS (SELECT 1 FROM queries_daily_days AS k WHERE k.d = g.d)
+                            WHERE NOT EXISTS (SELECT 1 FROM queries_daily_days AS k WHERE k.d = g.d){lateralDays}
                             OFFSET 0
                         ) AS p
                         CROSS JOIN LATERAL (
                             SELECT DISTINCT p.d AS d, h.query_hash
                             FROM {hourlyFrom} AS h
                             WHERE h.server_id = $1 AND h.bucket >= GREATEST(p.d, $2) AND h.bucket < LEAST(p.d + INTERVAL '1 day', $3){hourlyBound}
-                        ) AS r
+                        ) AS r{rangeDays}
                 """;
 
             return (storedCtes, hourlyPairs, "SELECT d, c FROM queries_daily_cnt");
@@ -991,14 +1024,14 @@ public static class DailySummarySql
                         FROM (
                             SELECT g.d
                             FROM generate_series(date_trunc('day', {dayStart}), $3::timestamp - INTERVAL '1 microsecond', INTERVAL '1 day') AS g(d)
-                            WHERE NOT EXISTS (SELECT 1 FROM queries_daily_days AS k WHERE k.d = g.d)
+                            WHERE NOT EXISTS (SELECT 1 FROM queries_daily_days AS k WHERE k.d = g.d){lateralDays}
                             OFFSET 0
                         ) AS p
                         CROSS JOIN LATERAL (
                             SELECT DISTINCT p.d AS d, h.query_hash
                             FROM {hourlyFrom} AS h
                             WHERE h.server_id = $1 AND h.bucket >= GREATEST(p.d, $2) AND h.bucket < LEAST(p.d + INTERVAL '1 day', $3){hourlyBound}
-                        ) AS r
+                        ) AS r{rangeDays}
                 """;
 
         return (ctes, pairs, null);
