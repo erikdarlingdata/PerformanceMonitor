@@ -485,11 +485,11 @@ public sealed class DailySummaryReadShapeLiveTests
         var candidates = (days[5] - from).Days + 1;
         var rollupEmpty = candidates - 4;
 
-        var candidateDays = inQueries.Single(n => NodeType(n) == "Function Scan"
+        /* The open day's hour grid is a second generate_series under the same CTE, so the day spine is the one inside the not-carried subquery. */
+        var notCarried = inQueries.Single(n => NodeType(n) == "Subquery Scan" && n.GetProperty("Alias").GetString()!.StartsWith('b'));
+        var candidateDays = Walk(notCarried).Single(n => NodeType(n) == "Function Scan"
             && n.TryGetProperty("Function Name", out var fn) && fn.GetString() == "generate_series");
         Assert.Equal(candidates, LoopsOfTheOnlySubPlanUnder(candidateDays));
-
-        var notCarried = inQueries.Single(n => NodeType(n) == "Subquery Scan" && n.GetProperty("Alias").GetString()!.StartsWith('b'));
         Assert.Equal(rollupEmpty, LoopsOfTheOnlySubPlanUnder(notCarried));
     }
 

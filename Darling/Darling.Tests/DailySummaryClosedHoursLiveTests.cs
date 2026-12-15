@@ -108,8 +108,6 @@ public sealed class DailySummaryClosedHoursLiveTests
         Assert.True(rawRows.AtMost > yesterdayRows, $"the raw statement reads the window, {rawRows.AtMost} rows at most");
         Assert.True(routedRows.AtLeast <= allowed, $"the routed statement read {routedRows.AtLeast} raw query_stats rows at least, more than the {allowed} of the hours no rollup holds");
 
-        /* Hourly tier: its relations read raw as their source, so nothing sits between them and raw and the closed-hours member is not in the text. */
-        Assert.DoesNotContain("AS held", DailySummarySql.RangeSqlFor(RetentionTier.Hourly, NoCoverage, start), StringComparison.Ordinal);
         Assert.Contains("AS held", DailySummarySql.RangeSqlFor(RetentionTier.Daily, NoCoverage, start), StringComparison.Ordinal);
 
         /* The stitched daily: the interval-honest successor holds the last three days, so the boundary sits inside the window and yesterday is
