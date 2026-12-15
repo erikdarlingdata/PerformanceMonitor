@@ -252,6 +252,8 @@ internal static class DarlingSpeedBudgetStore
         {
             await using var admin = new NpgsqlConnection(new NpgsqlConnectionStringBuilder(adminConnectionString) { Database = "postgres", Pooling = false }.ConnectionString);
             await admin.OpenAsync(ct);
+            /* The store has TimescaleDB job workers: let the running ones finish before the FORCE drop (ScratchPostgres.QuiesceTimescaleJobsAsync). */
+            await ScratchPostgres.QuiesceTimescaleJobsAsync(adminConnectionString, databaseName, ct);
             await ExecuteAsync(admin, $"DROP DATABASE IF EXISTS \"{databaseName}\" WITH (FORCE)", ct);
         }
         catch when (ct == default)
