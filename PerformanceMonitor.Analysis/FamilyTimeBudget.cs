@@ -100,6 +100,57 @@ public static class FamilyTimeBudget
             windows.Add($"the comparison window left out {string.Join(", ", cuts.Comparison)}");
         return $"{Describe(cuts.Families, cuts.Budget)} Both windows read under that one budget: {string.Join(" and ", windows)}. A family left out of either window is taken out of both, so no fact of it is compared and none counts as new, worse, better or resolved.";
     }
+
+    /// <summary>#11813: the <c>empty_because</c> cause the time budget accounts for.</summary>
+    private const string EmptyBecauseTimeBudget = Reason;
+
+    /// <summary>#11813: the <c>empty_because</c> cause for families that finished reading and held no facts.</summary>
+    private const string EmptyBecauseNoFacts = "no_facts_collected";
+
+    /// <summary>
+    /// #11813: why an empty comparison is empty: no cause when no family was left out, the time budget alone when every family
+    /// was left out, both causes when the families that finished held no facts.
+    /// </summary>
+    public static IReadOnlyList<string> EmptyCauses(ComparisonFamilyCuts cuts)
+    {
+        ArgumentNullException.ThrowIfNull(cuts);
+        if (!cuts.Any)
+            return [];
+        return cuts.EveryFamilyLeftOut ? new[] { EmptyBecauseTimeBudget } : new[] { EmptyBecauseTimeBudget, EmptyBecauseNoFacts };
+    }
+
+    /// <summary>
+    /// #11813: the lead of an empty <c>compare_analysis</c> reply when the budget left a family out, or null when none was
+    /// (the reply keeps its no-facts-collected lead). It says the time budget is the cause, alone or with no facts collected.
+    /// </summary>
+    public static string? DescribeEmptyComparison(string server, ComparisonFamilyCuts cuts)
+    {
+        ArgumentNullException.ThrowIfNull(cuts);
+        if (!cuts.Any)
+            return null;
+
+        var detail = DescribeComparison(cuts);
+        if (cuts.EveryFamilyLeftOut)
+            return $"The time budget left every fact family out of one window or both, so nothing could be compared for {server}: this is NOT a report that no facts were collected, and NOT a report that nothing changed. {detail}";
+
+        return $"The time budget left out {string.Join(", ", cuts.Families)} in at least one window and the families that finished held no facts in either window, so there is nothing to compare for {server}: this is NOT a report that nothing changed. Both causes apply. {detail} For the families that finished, fact collection needs collected data in the window it scores: check that collection covered both periods (get_collection_log) before drawing any conclusion from this comparison.";
+    }
+
+    /// <summary>
+    /// #11813: <paramref name="reply"/> unchanged when no family was left out, else with <c>empty_because</c> appended last
+    /// (the <see cref="EmptyCauses"/>).
+    /// </summary>
+    public static object AttachEmptyBecause(object reply, ComparisonFamilyCuts cuts, JsonSerializerOptions options)
+    {
+        ArgumentNullException.ThrowIfNull(reply);
+        ArgumentNullException.ThrowIfNull(cuts);
+        if (!cuts.Any)
+            return reply;
+
+        var node = reply as JsonObject ?? JsonSerializer.SerializeToNode(reply, options)!.AsObject();
+        node["empty_because"] = new JsonArray(EmptyCauses(cuts).Select(cause => (JsonNode)JsonValue.Create(cause)!).ToArray());
+        return node;
+    }
 }
 
 /// <summary>
@@ -115,6 +166,18 @@ public sealed record ComparisonFamilyCuts(
 
     /// <summary>Whether either window left a family out.</summary>
     public bool Any => Families.Count > 0;
+
+    /// <summary>#11813: how many families either window read under the budget, finished or left out. 0 when not counted.</summary>
+    public int FamiliesUnderBudget { get; init; }
+
+    /// <summary>#11813: whether some families ran outside the budget (a PostgreSQL target budgets only queries and io).</summary>
+    public bool FamiliesRanOutsideBudget { get; init; }
+
+    /// <summary>
+    /// #11813: whether every family the windows read was left out of at least one window (the union of both cuts), so the
+    /// comparison could not run. False when the count is unknown or some families ran outside the budget.
+    /// </summary>
+    public bool EveryFamilyLeftOut => Any && !FamiliesRanOutsideBudget && FamiliesUnderBudget > 0 && Families.Count >= FamiliesUnderBudget;
 
     /// <summary>
     /// #10454: the baseline metrics the comparison needed whose read had not finished when the budget ended, in ordinal
