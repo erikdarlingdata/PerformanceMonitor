@@ -45,6 +45,13 @@ namespace PerformanceMonitorLite.Database;
 /// key's earliest row is after it). The key is cut by the window's end only when its newest row is after the end and an earlier row is
 /// at or before it: the raw rows of that key and type are read, and the statement's own filter and rank give the full read's answer.
 /// The hot part is the raw table, whatever the type, because the newest table holds Regular rows only.</para>
+///
+/// <para><b>The failures read (<see cref="Kind.Failures"/>, #11734)</b> takes the cost read's filter and its test of a straddling key
+/// (<see cref="Straddles"/>), over the keys that are not Regular, because its statement reads the rows that are not Regular. The bounds are
+/// the ones over every row of a file, the regressions read's (a file with no row that passes a window holds no non-Regular row that
+/// passes it, and the straddle test over the bounds of every row only reads more files than the keys alone would). Its hot part is the
+/// raw table. Its windows are one or two, and a statement over it may be one slice of the read's collection times: the rows it holds
+/// are the same whatever slice reads them, because a slice only filters them.</para>
 /// </summary>
 internal sealed class QueryStoreReducedSource
 {
@@ -52,6 +59,8 @@ internal sealed class QueryStoreReducedSource
     internal readonly record struct Window(DateTime Start, DateTime End);
 
     private const string Regular = "execution_type_desc = 'Regular'";
+
+    private const string NotRegular = "execution_type_desc <> 'Regular'";
 
     /// <summary>Which statement the source feeds, and so which rows it must hold.</summary>
     internal enum Kind
@@ -64,6 +73,12 @@ internal sealed class QueryStoreReducedSource
 
         /// <summary>The recent-plan pick (#11245): rows of every execution type, filtered on <c>collection_time</c> in <c>[Start, End]</c> and <c>last_execution_time &gt;= Start</c>, ranked by <c>last_execution_time</c>.</summary>
         RecentPlans,
+
+        /// <summary>
+        /// The PLAN_REGRESSION failures read (#11734): rows of every execution type that is not Regular, filtered on
+        /// <c>last_execution_time &gt;= Start AND collection_time &lt;= End</c> for one window or two, the cost read's filter.
+        /// </summary>
+        Failures,
     }
 
     /* The columns the cost statement reads, the same in every branch of the source. */
@@ -140,6 +155,9 @@ internal sealed class QueryStoreReducedSource
         internal int KeyReads;
         internal int DerivedFileReads;
         internal int OutsideFilesSkipped;
+
+        /// <summary>The archive files a failures statement reads raw (#11734), each counted for each statement that reads the source: the sources with no derived file and the sources that hold a straddling key. Zero when every source has its derived file and no key straddles.</summary>
+        internal int RawFilesRead;
 
         /// <summary>The bounds aggregates run over a derived file (#11245): one for each file and kind whose bounds were not kept.</summary>
         internal int BoundsReads;
@@ -295,7 +313,9 @@ internal sealed class QueryStoreReducedSource
 
             /* A derived file wholly outside every window holds no row that any window's filter passes, and neither does its source: the
                bounds cover every raw row of every key. Neither is read. */
-            outsideFiles = derived.RemoveAll(path => windows.All(w => kind != Kind.PlanRegressionCost ? boundsByPath[path].AllOutOfCollectionRange(w) : boundsByPath[path].AllOut(w)));
+            /* #11734: the failures read filters as the cost read does (last_execution_time and the collection time's end), so it takes the same test over
+               the bounds of every row of the file (a file with no row that passes holds no non-Regular row that passes). */
+            outsideFiles = derived.RemoveAll(path => windows.All(w => kind is Kind.PlanRegressionCost or Kind.Failures ? boundsByPath[path].AllOut(w) : boundsByPath[path].AllOutOfCollectionRange(w)));
 
             /* Only a derived file whose bounds can hold a straddling key for some window is read key by key: the bounds of every
                other file show that each of its keys is exact for every window. */
@@ -339,9 +359,16 @@ internal sealed class QueryStoreReducedSource
                 }
 
                 /* Per straddling file, the earliest collection_time of a key that straddles each window: every raw row such a key needs
-                   is collected at or after it. The cost read counts Regular keys only: its source's rows are Regular. */
-                var regularOnly = kind == Kind.PlanRegressionCost ? $" AND {Regular}" : "";
-                cmd.CommandText = $"SELECT filename, {string.Join(", ", lowests)} FROM read_parquet({List(candidates)}, filename=true, union_by_name=true) WHERE server_id = $1{regularOnly} AND ({string.Join(" OR ", tests)}) GROUP BY filename";
+                   is collected at or after it. The cost read counts Regular keys only: its source's rows are Regular. The failures read
+                   (#11734) counts the keys that are not Regular: its statement drops the Regular rows, so a Regular key's raw rows are
+                   never worth the read. */
+                var typeOnly = kind switch
+                {
+                    Kind.PlanRegressionCost => $" AND {Regular}",
+                    Kind.Failures => $" AND {NotRegular}",
+                    _ => "",
+                };
+                cmd.CommandText = $"SELECT filename, {string.Join(", ", lowests)} FROM read_parquet({List(candidates)}, filename=true, union_by_name=true) WHERE server_id = $1{typeOnly} AND ({string.Join(" OR ", tests)}) GROUP BY filename";
                 using var reader = await cmd.ExecuteReaderAsync(cancellationToken);
                 while (await reader.ReadAsync(cancellationToken))
                 {
@@ -531,6 +558,7 @@ FROM read_parquet('{DuckDbInitializer.EscapeSqlPath(path)}'){(kind != Kind.PlanR
     {
         if (_kind == Kind.Regressions) return ApplyRegressions(cmd, sql);
         if (_kind == Kind.RecentPlans) return ApplyRecentPlans(cmd, sql);
+        if (_kind == Kind.Failures) return ApplyFailures(cmd, sql);
 
         var branches = new List<string>();
         /* A parameter is added only where a branch uses it: the prepared statement refuses a value it never refers to. */
@@ -662,6 +690,75 @@ FROM read_parquet('{DuckDbInitializer.EscapeSqlPath(path)}'){(kind != Kind.PlanR
         if (s_tally.Value is { } tally && !_hotOnly && _derived.Count > 0)
         {
             Interlocked.Add(ref tally.DerivedFileReads, StatementsOf(sql));
+        }
+
+        var source = "(\n" + string.Join("\nUNION ALL BY NAME\n", branches) + "\n)";
+        return sql.Replace(Marker, source, StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// <see cref="Apply"/> for the failures read (#11734): the hot table's rows that are not Regular (the newest table holds Regular rows
+    /// only), the derived rows of the archive files that have one, every row of the files that have none, and, for each window, the raw
+    /// rows of the keys and types the cost read's test (<see cref="Straddles"/>) calls cut by it. The statement's own filter
+    /// (<c>last_execution_time &gt;= Start AND collection_time &lt;= End</c>, then each window's) and its rank apply to all of them. A
+    /// derived row stands for its file's rows of its key and type when every one of them passes a window's filter (it is then the
+    /// newest and it passes) or none does (it does not pass either). Only the keys that are not Regular count: the statement drops the
+    /// Regular rows. The raw rows of a cut key are bounded by literal collection times, from the earliest cut key's first row to the
+    /// window's end, so their scans skip the rest of each file.
+    /// </summary>
+    private string ApplyFailures(DuckDBCommand cmd, string sql)
+    {
+        var branches = new List<string> { $"SELECT {Columns} FROM query_store_stats WHERE server_id = $1 AND {NotRegular}" };
+        var rawFiles = 0;
+        if (!_hotOnly)
+        {
+            if (_derived.Count > 0)
+            {
+                branches.Add($"SELECT {Columns} FROM read_parquet({List(_derived)}, union_by_name=true) WHERE server_id = $1 AND {NotRegular}");
+            }
+
+            if (_rawUnmatched.Count > 0)
+            {
+                rawFiles += _rawUnmatched.Count;
+                branches.Add($"SELECT {Columns} FROM {RawFiles(_rawUnmatched)} WHERE server_id = $1 AND {NotRegular}");
+            }
+
+            var straddled = _rawStraddling.Count > 0;
+            if (straddled)
+            {
+                var typedKeys = Keys + ", execution_type_desc";
+                var typedJoin = KeyJoin("q", "k") + " AND q.execution_type_desc IS NOT DISTINCT FROM k.execution_type_desc";
+                var straddlingCounted = false;
+                for (var w = 0; w < _windows.Count; w++)
+                {
+                    if (_fileLowestFirst[w] is not { } lowest) continue;
+                    cmd.Parameters.Add(new DuckDBParameter { Value = _windows[w].Start });
+                    var start = "$" + cmd.Parameters.Count;
+                    cmd.Parameters.Add(new DuckDBParameter { Value = _windows[w].End });
+                    var end = "$" + cmd.Parameters.Count;
+                    if (!straddlingCounted)
+                    {
+                        straddlingCounted = true;
+                        rawFiles += _rawStraddling.Count;
+                    }
+
+                    branches.Add($@"SELECT {Columns} FROM {RawFiles(_rawStraddling)} AS q
+    SEMI JOIN (SELECT {typedKeys} FROM read_parquet({List(_derivedStraddling)}, union_by_name=true) WHERE server_id = $1 AND {NotRegular} AND {Straddles(start, end)}) AS k
+        ON {typedJoin}
+    WHERE q.server_id = $1 AND q.{NotRegular} AND q.collection_time BETWEEN {Literal(lowest)} AND {Literal(_windows[w].End)}");
+                }
+            }
+        }
+
+        if (s_tally.Value is { } skipped && _outsideFiles > 0)
+        {
+            Interlocked.Add(ref skipped.OutsideFilesSkipped, _outsideFiles * StatementsOf(sql));
+        }
+
+        if (s_tally.Value is { } tally && !_hotOnly)
+        {
+            if (_derived.Count > 0) Interlocked.Add(ref tally.DerivedFileReads, StatementsOf(sql));
+            if (rawFiles > 0) Interlocked.Add(ref tally.RawFilesRead, rawFiles * StatementsOf(sql));
         }
 
         var source = "(\n" + string.Join("\nUNION ALL BY NAME\n", branches) + "\n)";
