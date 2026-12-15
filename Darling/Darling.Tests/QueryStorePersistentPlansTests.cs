@@ -167,7 +167,7 @@ public sealed class QueryStorePersistentPlansTests
         Run(tracker, -1, later, 1);
         Assert.Equal(s_now, tracker.Summarize(later).OldestQualifiedAt);
 
-        /* The fetch order still follows the first sighting: plan 2 was first seen at 8 hours back and plan 1 at 5, and both qualify at hour 0. */
+        /* Plans that qualify at the same instant keep the first-sighting order (#11365 orders by qualification first): plan 2 was first seen at 8 hours back and plan 1 at 5, and both qualify at hour 0. */
         var order = new QueryStorePersistentPlans();
         foreach (var (plan, hoursAgo) in new[] { (1L, new[] { 5, 4, 3, 2, 1, 0 }), (2L, new[] { 8, 7, 6, 5, 4, 0 }) })
         {

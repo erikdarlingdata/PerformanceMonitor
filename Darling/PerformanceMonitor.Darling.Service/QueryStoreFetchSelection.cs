@@ -74,7 +74,7 @@ internal static class QueryStoreFetchSelection
 
     /// <summary>
     /// What a run selected: the plan ids to fetch the XML of, and the query ids to fetch the text of.
-    /// <paramref name="PersistentPlanIds"/> (#11334) are the unranked plans of this batch that qualify as persistent, oldest first-seen first, and
+    /// <paramref name="PersistentPlanIds"/> (#11334) are the unranked plans that qualify as persistent (those of this batch, and #11365 the ones the store is known to lack that no batch holds), oldest qualification first, and
     /// are NOT in <paramref name="PlanIds"/>: the plan fetch admits them under <see cref="MaxPersistentPerRun"/> (<see cref="OrderForFetch"/>).
     /// <paramref name="PersistentQueryIds"/> maps each to its query so the text of an admitted plan is fetched with it.
     /// <paramref name="PersistentIdlePlanIds"/> (#11365) are the members of <paramref name="PersistentPlanIds"/> that this run's batch does not hold and that the store is

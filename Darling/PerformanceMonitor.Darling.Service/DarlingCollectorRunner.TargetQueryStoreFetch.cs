@@ -1343,7 +1343,7 @@ ORDER BY plan_id, runtime_stats_interval_id, execution_type_desc, replica_role, 
 
             /* #11334: the carried debt first (it is carried in the order it was owed), then this run's ranked plans in ascending id order so
                the budget's in-SQL cut and the cross-chunk break are deterministic, then the persistent adds. The adds take only the room the cap
-               has left and at most QueryStoreFetchSelection.MaxPersistentPerRun, oldest first-seen first. */
+               has left and at most QueryStoreFetchSelection.MaxPersistentPerRun, oldest qualification first. */
             fetchOrder = QueryStoreFetchSelection.OrderForFetch(
                 hasCarryover ? carriedIds! : [], missing, persistentOrdered, cap);
             attempt = fetchOrder.Attempt;
