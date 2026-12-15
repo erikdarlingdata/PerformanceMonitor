@@ -1845,7 +1845,7 @@ public sealed partial class ViewerDataService
             + dev[topAt..];
     }
 
-    private static string ComparisonWideWindowCte(string name, string lo, string hi, TimeSpan edgeMargin, IReadOnlyList<string>? firstArmTimes = null)
+    private static string ComparisonWideWindowCte(string name, string lo, string hi, TimeSpan edgeMargin, IReadOnlyList<(string Time, string Start)>? firstArmTimes = null)
     {
         var margin = QueryStoreIntervalWide.EdgeMarginSqlFor(edgeMargin);
         var upperSlack = QueryStoreIntervalWide.FirstExecUpperSlackSql;
@@ -1864,24 +1864,25 @@ public sealed partial class ViewerDataService
         var reach = PerformanceMonitor.Darling.Analysis.QueryStoreAsOfSplit.ReachesTheEnd("query_store_stats", "$1", hi);
 
         /* #11493: the first arm is one SELECT over (lo, hi] by collection_time, or, when the hourly rollup answers whole hours of the window
-           (QueryStoreComparisonHourlySql), one SELECT per range the rollup leaves. Every one keeps the WINDOW's first_execution_time bounds
-           (lo - margin, hi + slack), never a range's own. The rollup admits rows with first_execution_time >= hour - PurgeEdgeMargin and no
-           upper bound (QueryStoreComposeStamp.BuildCmpHourSql), and the read trusts an hour only when the ledger's cmp_fe_min and cmp_fe_max
-           lie inside the window's own first-execution bounds, so every row the rollup kept for that hour also passes the window's two bounds.
-           No row below hour - PurgeEdgeMargin exists (#11207, QueryStoreIntervalWide.PurgeEdgeMargin), so none is lost to the rollup's floor.
-           A range that took tighter bounds would read a row the rollup hour, and the unsegmented window, would not drop (#11493). */
-        string FirstArm(string time) => $"""
+           (QueryStoreComparisonHourlySql), one SELECT per range the rollup leaves. Every one keeps the window's upper first_execution_time
+           bound (hi + slack), the clock-ahead trade of QueryStoreIntervalWide.FirstExecUpperSlack, and takes its OWN start minus the margin as
+           the lower bound. No row has first_execution_time <= collection_time - margin (#11207, QueryStoreIntervalWide.PurgeEdgeMargin), and
+           every row of a range is collected after the range's start, so a range's own lower bound drops nothing the window's would keep, the
+           same argument the window's lo - margin rests on. A short edge range at the window's start or end then walks the btree for its own
+           hour, not for the window's whole first-execution span. The rollup admits rows with first_execution_time >= hour - PurgeEdgeMargin
+           (QueryStoreComposeStamp.BuildCmpHourSql), so a rollup hour and a range for the same hour answer for the same rows. */
+        string FirstArm(string time, string start) => $"""
             SELECT {select}
                 FROM query_store_interval_wide AS query_store_stats
                 WHERE server_id = $1
                 AND   {time}
-                AND   first_execution_time >= {lo} - {margin}
+                AND   first_execution_time >= {start} - {margin}
                 AND   first_execution_time <= {hi} + {upperSlack}
                 AND   ($6::text[] IS NULL OR database_name = ANY($6))
                 /*SELFKEY:stats*/
             """;
-        var times = firstArmTimes ?? [$"collection_time > {lo} AND collection_time <= {hi}"];
-        var firstArms = string.Join("\n                UNION ALL\n                (\n                    ", times.Select((t, i) => i == 0 ? FirstArm(t) : FirstArm(t) + "\n                )"));
+        var times = firstArmTimes ?? [($"collection_time > {lo} AND collection_time <= {hi}", lo)];
+        var firstArms = string.Join("\n                UNION ALL\n                (\n                    ", times.Select((t, i) => i == 0 ? FirstArm(t.Time, t.Start) : FirstArm(t.Time, t.Start) + "\n                )"));
         return $$"""
             {{name}}_reach AS MATERIALIZED (SELECT {{reach}} AS ok),
             {{name}} AS (
