@@ -205,7 +205,11 @@ $imagePins = @(
     @{ Path = 'Darling/compose/docker-compose.yml'; Pattern = '(?m)^\s*image:\s*timescale/timescaledb:(\S+)' },
     @{ Path = 'Darling/helm/performancemonitor-darling/values.yaml'; Pattern = '(?m)^\s*image:\s*timescale/timescaledb:(\S+)' },
     @{ Path = '.github/workflows/darling-linux-store.yml'; Pattern = '(?m)^\s*STORE_IMAGE:\s*timescale/timescaledb:(\S+)' },
-    @{ Path = '.github/scripts/darling-nonroot-legs.sh'; Pattern = 'STORE_IMAGE:-timescale/timescaledb:([^}\s]+)\}' }
+    @{ Path = '.github/scripts/darling-nonroot-legs.sh'; Pattern = 'STORE_IMAGE:-timescale/timescaledb:([^}\s]+)\}' },
+    # The test and explore legs pin the same image, so a release that moves the shipped pins and misses these tests another image (#11732).
+    @{ Path = '.github/workflows/darling-linux-tests.yml'; Pattern = '(?m)^\s*STORE_IMAGE:\s*timescale/timescaledb:(\S+)' },
+    @{ Path = '.github/workflows/darling-explore.yml'; Pattern = '(?m)^\s*timescale/timescaledb:(\S+)\s*\\' },
+    @{ Path = '.github/scripts/darling-linux-systemd-leg.sh'; Pattern = 'STORE_IMAGE:-timescale/timescaledb:([^}\s]+)\}' }
 )
 
 if ([string]::IsNullOrWhiteSpace($NewestTimescale)) {
