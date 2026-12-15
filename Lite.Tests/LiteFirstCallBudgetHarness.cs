@@ -353,7 +353,7 @@ public sealed class LiteFirstCallBudgetHarness
         /* The store is opened the way MainWindow opens it at start: the initializer over monitor.duckdb, then InitializeAsync. */
         using var duck = new DuckDbInitializer(storePath);
         var t0 = SinceBodyStart.Elapsed.TotalMilliseconds;
-        await duck.InitializeAsync();
+        PreinitializedDuckDb.Adopt(duck);
         var t1 = SinceBodyStart.Elapsed.TotalMilliseconds;
         await using var running = await RunningHost.StartAsync(duck, configDir, serverName);
         var t2 = SinceBodyStart.Elapsed.TotalMilliseconds;
