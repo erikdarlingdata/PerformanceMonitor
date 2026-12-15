@@ -93,7 +93,13 @@ public sealed class DarlingFirstCallBudgetHarness
     /// Tools whose answer is empty or not data for a reason that is right for the seeded store (#11715), keyed by tool name with the reason.
     /// An answer from a tool not named here that has no data is a gap in the seed.
     /// </summary>
-    internal static readonly Dictionary<string, string> ExpectedEmpty = new(StringComparer.Ordinal);
+    internal static readonly Dictionary<string, string> ExpectedEmpty = new(StringComparer.Ordinal)
+    {
+        ["get_command_result"] = "a command row exists only after a write tool answered a command_id, and the seed makes none",
+        ["get_compiles_after_evict"] = "a journal entry exists only after evict_cached_plan ran, and the seed makes none",
+        ["get_custom_alert_rule"] = "a custom alert rule exists only after a write tool saved one, and the seed makes none",
+        ["get_custom_view"] = "a saved view exists only after a write tool saved one, and the seed makes none",
+    };
 
     /// <summary>Which seeded server a tool is called for.</summary>
     internal static DarlingSeededServerKind ServerKindFor(string tool) =>
@@ -403,6 +409,22 @@ public sealed class DarlingFirstCallBudgetHarness
     {
         /* A read that waits for something to happen is told not to. */
         ["timeout_seconds"] = () => JsonValue.Create(0),
+        /* find_queries_by_text needs 3 characters or more: a word every statement of the seeded pool has. */
+        ["pattern"] = () => JsonValue.Create("select"),
+        /* The ids of rows only a write tool makes (a command, an eviction journal entry, a custom alert rule, a saved view): a lookup that finds none. */
+        ["command_id"] = () => JsonValue.Create(1),
+        ["journal_id"] = () => JsonValue.Create(1),
+        ["rule_id"] = () => JsonValue.Create(1),
+        ["view_id"] = () => JsonValue.Create(1),
+        /* The composed-panel spec: one query_store_stats panel over the fleet, the shape the web composer sends. */
+        ["spec"] = () => JsonValue.Create("{\"panel\":{\"source\":\"query_store_stats\",\"measure\":\"qs_executions\",\"aggregate\":\"sum\",\"timeBucket\":\"hour\",\"viz\":\"line\"},\"hours\":24}"),
+    };
+
+    /// <summary>A required parameter whose valid values depend on the tool (the name alone does not say), keyed by tool and parameter name.</summary>
+    internal static readonly Dictionary<(string Tool, string Param), Func<JsonNode?>> ExplicitByTool = new()
+    {
+        [("get_finops", "view")] = () => JsonValue.Create("utilization"),
+        [("get_finops_inventory", "view")] = () => JsonValue.Create("server_inventory"),
     };
 
     private static string TypeDefault(string type) => type switch { "integer" or "number" => "1", "boolean" => "false", _ => "seed_missing" };
@@ -440,7 +462,7 @@ public sealed class DarlingFirstCallBudgetHarness
         foreach (var p in tool.Params.Where(p => p.Required))
         {
             if (args.ContainsKey(p.Name)) continue;
-            var resolved = await ResolveAsync(p, server, end, facts, ct);
+            var resolved = ExplicitByTool.TryGetValue((tool.Name, p.Name), out var forTool) ? new Resolved(forTool(), false) : await ResolveAsync(p, server, end, facts, ct);
             if (resolved is null)
             {
                 missing.Add(p.Name);
