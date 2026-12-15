@@ -69,15 +69,17 @@ public sealed partial class DarlingSpeedBudgetStateTests
     private static async Task AssertEveryPolicyJobHasASchedulerRunInItsHistoryAsync(NpgsqlConnection connection, CancellationToken ct)
     {
         var without = new List<string>();
-        await using var read = new NpgsqlCommand(
+        await using (var read = new NpgsqlCommand(
             @"SELECT j.proc_name || ' on ' || j.hypertable_name
               FROM timescaledb_information.jobs j
               WHERE j.proc_name LIKE 'policy\_%' AND j.hypertable_schema = 'collect' AND j.scheduled
-                AND NOT EXISTS (SELECT 1 FROM timescaledb_information.job_history h WHERE h.job_id = j.job_id AND h.succeeded)", connection);
-        await using var reader = await read.ExecuteReaderAsync(ct);
-        while (await reader.ReadAsync(ct))
+                AND NOT EXISTS (SELECT 1 FROM timescaledb_information.job_history h WHERE h.job_id = j.job_id AND h.succeeded)", connection))
+        await using (var reader = await read.ExecuteReaderAsync(ct))
         {
-            without.Add(reader.GetString(0));
+            while (await reader.ReadAsync(ct))
+            {
+                without.Add(reader.GetString(0));
+            }
         }
 
         await using var logging = new NpgsqlCommand("SHOW timescaledb.enable_job_execution_logging", connection);
