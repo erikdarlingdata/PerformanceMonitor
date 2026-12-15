@@ -273,7 +273,10 @@ public sealed class DarlingFirstCallBudgetHarness
 
         var root = Path.Combine(Path.GetTempPath(), "pm-darling-firstcall-" + Guid.NewGuid().ToString("N")[..8]);
         Directory.CreateDirectory(root);
-        var end = DateTime.UtcNow;
+        /* #11715: the seed's window ends when seeding starts and the pass runs after it (58 minutes of seeding and 33 of pass at scale 1.0). PM_FIRSTCALL_END_AGO_MIN
+           ends a quick seed that many minutes before now, so a small run shows the same gap between the data and the clock. */
+        var endAgoMinutes = double.Parse(Environment.GetEnvironmentVariable("PM_FIRSTCALL_END_AGO_MIN") is { Length: > 0 } ago ? ago : "0", CultureInfo.InvariantCulture);
+        var end = DateTime.UtcNow.AddMinutes(-endAgoMinutes);
         var seedWatch = Stopwatch.StartNew();
         var state = new DarlingSpeedBudgetState();
         var seeded = await DarlingSpeedBudgetStore.SeedAsync(admin!, end, scale, state, ct);
