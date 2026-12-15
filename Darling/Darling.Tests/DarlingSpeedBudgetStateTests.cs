@@ -488,8 +488,11 @@ public sealed partial class DarlingSpeedBudgetStateTests
     {
         var none = Array.Empty<ScheduleOverride>();
         var statsDays = DarlingRetention.EffectivePurgeRetentionDays("query_stats", StoreConfigProvider.ResolveFleetRetentionDays("query_stats", none));
+
+        /* On a hypertable raw the rollup is kept for the days raw is (four), not the collector's retention: the hours older than that are the hourly aggregate's. */
+        var horizonDays = await QueryStatsHostHourly.HorizonDaysAsync(connection, statsDays, ct);
         var first = fixture.Start;
-        var insideRetention = new DateTime(fixture.End.Year, fixture.End.Month, fixture.End.Day, fixture.End.Hour, 0, 0).AddDays(-statsDays).AddHours(1);
+        var insideRetention = new DateTime(fixture.End.Year, fixture.End.Month, fixture.End.Day, fixture.End.Hour, 0, 0).AddDays(-horizonDays).AddHours(1);
         if (insideRetention > first)
         {
             first = insideRetention;
