@@ -120,7 +120,7 @@ public sealed partial class DarlingMcpPlanForceTools
 
     [DarlingToolAccess(ToolAccess.Write)]
     [McpServerTool(Name = "kill_session"), Description(
-        "Agent arm: kills ONE session on the monitored SQL Server or PostgreSQL server, after checking in the same batch or statement that it is still the session you named. Dry run by default: returns what the server says about the session and kills nothing; a write needs dry_run=false. Needs agent_action at Level 3, that server's kill_session switch (ships off) and a remediation login with kill rights (grants in the guide). Refuses Darling's own sessions, session_gone and session_reused, and on SQL Server and Azure SQL Database a session that is in none of the blocking or active-query rows Darling collected for that server in the request's window (session_not_collected). " +
+        "Agent arm: kills ONE session on the monitored SQL Server or PostgreSQL server, after checking in the same batch or statement that it is still the session you named. Dry run by default: returns what the server says about the session and kills nothing; a write needs dry_run=false. Needs agent_action at Level 3, that server's kill_session switch (ships off) and a remediation login with kill rights (grants in the guide). Refuses Darling's own sessions, session_gone and session_reused, and, on every engine, a session that is in none of the rows Darling collected for that server in the request's window (session_not_collected): on SQL Server and Azure SQL Database the blocking and active-query rows, on PostgreSQL the blocking and session-state rows. " +
         "<<GUIDE>>" +
         "Grants the remediation login needs. SQL Server: ALTER ANY CONNECTION, which can kill any session on that server, and VIEW SERVER PERFORMANCE STATE (SQL Server 2022 and later) or VIEW SERVER STATE (earlier versions), which the session and transaction views need. Azure SQL Database: a user in each database it may kill in, with VIEW DATABASE STATE and KILL DATABASE CONNECTION. PostgreSQL: pg_signal_backend and pg_read_all_stats. " +
         "SQL Server: take session_id and login_time from get_blocking (blocking_session_id and blocking_login_time, UTC, pass it back unchanged). SQL Server reuses a session id after a disconnect, so a kill without the login_time check could hit a new, unrelated session. The check and the KILL run in one batch but are not atomic: a session can end and its id be reused between them. " +
@@ -594,9 +594,11 @@ public sealed partial class DarlingMcpPlanForceTools
             _ = InvestigationToolCore.ParseAgentAction(agent_action, out var action);
 
             /* #11727: the session must be part of what Darling collected for this server, as plan force refuses a plan it did not collect (plan_not_collected).
-               Checked before the engine is asked anything. Without the server's clock the prepare step refuses below, so the check waits for it. */
-            if (await DarlingServerClockReader.ReadOrNullAsync(postgres, resolved.ServerId, ct) is { } collectedClock
-                && !await SessionIsCollectedAsync(owner, resolved.ServerId, permit.RequestId, sessionId, collectedClock.ToServerLocal(loginUtc), ct))
+               Checked before the engine is asked anything. Without the server's clock the prepare step refuses below, so the check waits for it. The clock is read
+               once and handed to the prepare step, so the check and the kill see the same answer. */
+            var serverClock = await DarlingServerClockReader.ReadOrNullAsync(postgres, resolved.ServerId, ct);
+            if (serverClock is not null
+                && !await SessionIsCollectedAsync(owner, resolved.ServerId, permit.RequestId, sessionId, serverClock.ToServerLocal(loginUtc), loginUtc, ct))
             {
                 await store.RecordAgentActionRefusalAsync(action!.RequestId, action.AgentId, tool, SessionNotCollected, agentTokenName, ct);
                 return Answer("refused", SessionNotCollected, SessionNotCollectedMessage(resolved.DisplayName, sessionId));
@@ -604,7 +606,7 @@ public sealed partial class DarlingMcpPlanForceTools
 
             /* 4 to 5: the prepare step (#7108): the server's clock, its settings row, the Azure database checks, and the one batch that decides, for a
                dry run and before a write: the engine, own session, gone, reused, not a user session, the grant. */
-            var prepared = await PrepareKillSessionAsync(postgres, owner, logger, permit, resolved.ServerId, resolved.DisplayName, azure, sessionId, loginUtc, targetDatabase, ct);
+            var prepared = await PrepareKillSessionAsync(postgres, owner, logger, permit, resolved.ServerId, resolved.DisplayName, azure, sessionId, loginUtc, targetDatabase, ct, serverClock);
             if (prepared.RecordReason is not null)
                 await store.RecordAgentActionRefusalAsync(action!.RequestId, action.AgentId, tool, prepared.RecordReason, agentTokenName, ct);
             if (prepared.FixedAnswer is not null)
@@ -737,6 +739,14 @@ public sealed partial class DarlingMcpPlanForceTools
             return await GateRefusalAnswerAsync(gateRefusal, dry_run, owner, logger, target.ServerId, target.ServerName, ServerActionNames.KillSession, ct);
         var permit = decision.Permit!;
         _ = InvestigationToolCore.ParseAgentAction(agent_action, out var action);
+
+        /* #11727: the backend must be part of what Darling collected for this server, as a SQL Server session must be (session_not_collected). Checked before
+           the engine is asked anything. */
+        if (!await BackendIsCollectedAsync(owner, resolved.ServerId, permit.RequestId, pid, startEpoch, ct))
+        {
+            await store.RecordAgentActionRefusalAsync(action!.RequestId, action.AgentId, tool, SessionNotCollected, agentTokenName, ct);
+            return Answer("refused", SessionNotCollected, BackendNotCollectedMessage(resolved.DisplayName, pid));
+        }
 
         /* 3: the prepare step (#7108): the settings row, then the read that decides, for a dry run and before a write: gone, own session, start time,
            reused, client session, and what the login may do. */
