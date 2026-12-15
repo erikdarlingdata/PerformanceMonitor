@@ -79,10 +79,41 @@ VALUES
         await command.ExecuteNonQueryAsync(ct);
     }
 
-    /// <summary>Seeds <paramref name="rows"/> (plan, minutes before the window end, text) for one hash and returns the text the bad actor drill-down shows.</summary>
+    private static string? ConnectionString => Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+
+    /// <summary>Seeds <paramref name="rows"/> (plan, minutes before <paramref name="periodEnd"/>, text) for one hash.</summary>
+    private static async Task SeedRowsAsync(
+        string connectionString, string hash, DateTime periodEnd, (string Plan, int MinutesBeforeEnd, string Text)[] rows, CancellationToken ct)
+    {
+        await using var connection = await OpenWithSearchPathAsync(connectionString, ct);
+        foreach (var (plan, minutes, text) in rows)
+            await SeedAsync(connection, hash, plan, periodEnd.AddMinutes(-minutes), text, ct);
+    }
+
+    /// <summary>The query text the bad actor drill-down shows for <paramref name="hash"/>, in the window that ends at <paramref name="periodEnd"/>.</summary>
+    private static async Task<string> ReadShownTextAsync(string connectionString, string hash, DateTime periodEnd, CancellationToken ct)
+    {
+        var context = new AnalysisContext
+        {
+            ServerId = TestServerId,
+            ServerName = TestServerName,
+            TimeRangeStart = periodEnd.AddHours(-4),
+            TimeRangeEnd = periodEnd,
+            ServerUtcOffset = TimeSpan.Zero,
+        };
+        var factKey = "BAD_ACTOR_" + hash;
+        var finding = new AnalysisFinding { RootFactKey = factKey, StoryPath = factKey, PathKeys = [factKey], Severity = 1.0, DatabaseName = "TextDb" };
+        await using var postgres = NpgsqlDataSource.Create(connectionString);
+        await new PgDrillDownCollector(postgres).EnrichFindingsAsync([finding], context);
+        Assert.NotNull(finding.DrillDown);
+        Assert.True(finding.DrillDown.TryGetValue("bad_actor_query", out var raw), "bad_actor_query was not collected");
+        return JsonSerializer.SerializeToElement(raw).GetProperty("query_text").GetString()!;
+    }
+
+    /// <summary>Seeds <paramref name="rows"/> (plan, minutes before the window end, text) for one hash on the shared store and returns the text the bad actor drill-down shows.</summary>
     private static async Task<string> ShownTextAsync(string hash, params (string Plan, int MinutesBeforeEnd, string Text)[] rows)
     {
-        var connectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        var connectionString = ConnectionString;
         Assert.SkipWhen(string.IsNullOrEmpty(connectionString),
             "Set DARLING_TEST_PG to a Postgres connection string to run the live #11735 bad-actor text test.");
 
@@ -103,28 +134,8 @@ VALUES
         try
         {
             var periodEnd = TruncateToSeconds(DateTime.UtcNow);
-            var context = new AnalysisContext
-            {
-                ServerId = TestServerId,
-                ServerName = TestServerName,
-                TimeRangeStart = periodEnd.AddHours(-4),
-                TimeRangeEnd = periodEnd,
-                ServerUtcOffset = TimeSpan.Zero,
-            };
-
-            await using (var connection = await OpenWithSearchPathAsync(connectionString!, ct))
-            {
-                foreach (var (plan, minutes, text) in rows)
-                    await SeedAsync(connection, hash, plan, periodEnd.AddMinutes(-minutes), text, ct);
-            }
-
-            var factKey = "BAD_ACTOR_" + hash;
-            var finding = new AnalysisFinding { RootFactKey = factKey, StoryPath = factKey, PathKeys = [factKey], Severity = 1.0, DatabaseName = "TextDb" };
-            await using var postgres = NpgsqlDataSource.Create(connectionString!);
-            await new PgDrillDownCollector(postgres).EnrichFindingsAsync([finding], context);
-            Assert.NotNull(finding.DrillDown);
-            Assert.True(finding.DrillDown.TryGetValue("bad_actor_query", out var raw), "bad_actor_query was not collected");
-            var shown = JsonSerializer.SerializeToElement(raw).GetProperty("query_text").GetString()!;
+            await SeedRowsAsync(connectionString!, hash, periodEnd, rows, ct);
+            var shown = await ReadShownTextAsync(connectionString!, hash, periodEnd, ct);
             bodySucceeded = true;
             return shown;
         }
@@ -132,6 +143,31 @@ VALUES
         {
             await LiveStoreCleanup.RunAsync(connectionString!, bodySucceeded, DeleteTestRowsAsync);
         }
+    }
+
+    /// <summary>
+    /// The locale part of a <c>CREATE DATABASE</c> whose default text order is linguistic (not byte order), found on this cluster: ICU's root
+    /// collation when the server has ICU, else a libc <c>en_US</c> UTF-8 collation. A cluster with neither fails the test here, with the reason,
+    /// because without one the tie test below could not tell <c>COLLATE "C"</c> from its absence.
+    /// </summary>
+    private static async Task<string> LinguisticLocaleClauseAsync(string connectionString, CancellationToken ct)
+    {
+        await using var connection = new NpgsqlConnection(connectionString);
+        await connection.OpenAsync(ct);
+        await using (var icu = new NpgsqlCommand("SELECT 1 FROM pg_collation WHERE collname = 'und-x-icu' AND collprovider = 'i'", connection))
+        {
+            if (await icu.ExecuteScalarAsync(ct) is not null)
+                return "LOCALE_PROVIDER icu ICU_LOCALE 'und' LC_COLLATE 'C' LC_CTYPE 'C'";
+        }
+
+        await using var libc = new NpgsqlCommand(
+            "SELECT collname FROM pg_collation WHERE collprovider = 'c' AND lower(collname) IN ('en_us.utf8', 'en_us.utf-8') ORDER BY collname LIMIT 1", connection);
+        if (await libc.ExecuteScalarAsync(ct) is string name)
+            return $"LC_COLLATE '{name}' LC_CTYPE '{name}'";
+
+        Assert.Fail("DARLING_TEST_PG's cluster has no linguistic collation (no ICU 'und-x-icu', no libc en_US UTF-8 in pg_collation), "
+            + "so the #11735 tie test cannot make a database whose text order differs from code point order.");
+        return "";
     }
 
     [Fact]
@@ -147,14 +183,43 @@ VALUES
     [Fact]
     public async Task ATieOfTextsAtTheNewestTime_GoesToTheGreatestCodePoint_NotTheDatabaseCollation()
     {
-        /* One time, four texts: a capital and a lower case letter (a case-insensitive collation puts "Bx" after "ax", code point order puts "ax"
-           after "Bx"), and a character from U+E000 to U+FFFF beside a supplementary one (the supplementary has the greater code point). The
-           pick is the supplementary one, the same string Lite's DuckDB read and its batch pick show for the same rows. */
-        var shown = await ShownTextAsync("0x11735TIE",
-            ("0x11735PLANA", 30, "Bx tie"),
-            ("0x11735PLANB", 30, "ax tie"),
-            ("0x11735PLANC", 30, "tie \uFFFD"),
-            ("0x11735PLAND", 30, "tie \U0001F600"));
-        Assert.Equal("tie \U0001F600", shown);
+        var baseConnectionString = ConnectionString;
+        Assert.SkipWhen(string.IsNullOrEmpty(baseConnectionString),
+            "Set DARLING_TEST_PG to a Postgres connection string to run the live #11735 bad-actor text test.");
+        var ct = TestContext.Current.CancellationToken;
+
+        /* A store of its own whose default text order is linguistic, so the greatest text by the database's collation is not the greatest by
+           code point. The shared test store orders by code point already, and a pick that never named its collation would pass there. */
+        await using var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct, localeClause: await LinguisticLocaleClauseAsync(baseConnectionString!, ct));
+        await using (var connection = new NpgsqlConnection(scratch.ConnectionString))
+        {
+            await connection.OpenAsync(ct);
+            await PgMigrations.MigrateAsync(connection, ct);
+        }
+
+        var periodEnd = TruncateToSeconds(DateTime.UtcNow);
+
+        /* One time, two texts, a lower case letter and a capital: this store's order puts "B_variant" after "a_variant", code point order puts
+           "a_variant" after "B_variant". The pick is "a_variant", the same string Lite's DuckDB read shows for the same rows. */
+        const string caseHash = "0x11735TIE";
+        await SeedRowsAsync(scratch.ConnectionString, caseHash, periodEnd,
+            [("0x11735PLANA", 30, "SELECT a_variant"), ("0x11735PLANB", 30, "SELECT B_variant")], ct);
+
+        /* The premise: on this store the plain MAX over the same rows is the other one. Without it a passing read proves nothing. */
+        await using (var connection = await OpenWithSearchPathAsync(scratch.ConnectionString, ct))
+        await using (var plainMax = new NpgsqlCommand("SELECT MAX(query_text) FROM v_query_stats WHERE query_hash = $1", connection))
+        {
+            plainMax.Parameters.AddWithValue(caseHash);
+            Assert.Equal("SELECT B_variant", (string?)await plainMax.ExecuteScalarAsync(ct));
+        }
+
+        Assert.Equal("SELECT a_variant", await ReadShownTextAsync(scratch.ConnectionString, caseHash, periodEnd, ct));
+
+        /* A character from U+E000 to U+FFFF beside a supplementary one: the supplementary has the greater code point, which a comparison by
+           UTF-16 code unit would put first. */
+        const string planeHash = "0x11735PLANE";
+        await SeedRowsAsync(scratch.ConnectionString, planeHash, periodEnd,
+            [("0x11735PLANC", 30, "tie \uFFFD"), ("0x11735PLAND", 30, "tie \U0001F600")], ct);
+        Assert.Equal("tie \U0001F600", await ReadShownTextAsync(scratch.ConnectionString, planeHash, periodEnd, ct));
     }
 }

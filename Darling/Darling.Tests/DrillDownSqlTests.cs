@@ -38,7 +38,6 @@ public sealed class DrillDownSqlTests
         Assert.Equal(PgDrillDownCollector.TopCpuQueriesSql, CommonText("TopCpuQueries"));
         /* #11735: the one change Darling makes to the bad actor text is the "C" collation on its text pick, which DuckDB has no name for. */
         Assert.Equal(PgDrillDownCollector.BadActorDetailSql.Replace(" END COLLATE \"C\")", " END)", StringComparison.Ordinal), CommonText("BadActorDetail"));
-        Assert.Contains("THEN query_text END COLLATE \"C\")", PgDrillDownCollector.BadActorDetailSql, StringComparison.Ordinal);
     }
 
     [Theory]
