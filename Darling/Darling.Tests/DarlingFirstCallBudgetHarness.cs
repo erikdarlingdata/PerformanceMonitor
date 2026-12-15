@@ -226,8 +226,8 @@ public sealed class DarlingFirstCallBudgetHarness
         var end = DateTime.UtcNow;
         var seedWatch = Stopwatch.StartNew();
         var seeded = await DarlingSpeedBudgetStore.SeedAsync(admin!, end, scale, new DarlingSpeedBudgetState(), ct);
-        Console.WriteLine(string.Create(CultureInfo.InvariantCulture, $"Seeded {seeded.DatabaseName} at scale {scale} in {seedWatch.Elapsed.TotalSeconds:0} s: " +
-            string.Join(", ", seeded.Timings.Select(t => $"{t.Key} {t.Value.TotalSeconds:0} s"))));
+        var phases = string.Join(", ", seeded.Timings.Select(t => FormattableString.Invariant($"{t.Key} {t.Value.TotalSeconds:0} s")));
+        Console.WriteLine(FormattableString.Invariant($"Seeded {seeded.DatabaseName} at scale {scale} in {seedWatch.Elapsed.TotalSeconds:0} s: {phases}"));
 
         var bodySucceeded = false;
         try
