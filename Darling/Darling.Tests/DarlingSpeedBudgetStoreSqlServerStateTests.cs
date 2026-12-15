@@ -57,10 +57,16 @@ public sealed class DarlingSpeedBudgetStoreSqlServerStateTests : IClassFixture<D
         var ct = TestContext.Current.CancellationToken;
         var facts = new DarlingFirstCallBudgetHarness.StoreFacts(Seeded.ConnectionString);
         await facts.LoadAsync(ct);
-        var hash = await facts.BusiestAsync("query_hash", Busy.ServerId, ct);
-        var database = await facts.BusiestAsync("database_name", Busy.ServerId, ct);
-        Assert.NotNull(hash);
-        Assert.NotNull(database);
+        /* The pass resolves the arguments of the tool from its schema: both required, as the served get_query_trend declares them. */
+        var tool = new DarlingFirstCallBudgetHarness.ToolSpec("get_query_trend", [
+            new("server_name", "string", false, null, null),
+            new("query_hash", "string", true, null, null),
+            new("database_name", "string", true, null, null)]);
+        var resolved = await DarlingFirstCallBudgetHarness.ResolveArgumentsAsync(tool, Busy, Seeded.EndUtc, facts, ct);
+        Assert.Empty(resolved.Missing);
+        Assert.Empty(resolved.Fallbacks);
+        var hash = resolved.Args["query_hash"]!.GetValue<string>();
+        var database = resolved.Args["database_name"]!.GetValue<string>();
 
         await using var dataSource = NpgsqlDataSource.Create(Seeded.ConnectionString);
         var end = Seeded.EndUtc;

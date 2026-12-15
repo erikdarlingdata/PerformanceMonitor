@@ -879,21 +879,18 @@ internal static readonly IReadOnlySet<string> CancellationAllowlist = new HashSe
 
                     /* #4442 scope 2: recorded on BOTH arms of this loop -- here for a tool result that made it
                        back as a string (success, or a tool's own caught-and-formatted failure), above for a
-                       binding-layer throw the try/catch above answers directly. ClassifyToolResponse's
-                       ServerError arm is the only shape that can carry a 57014 sentence (a tool that caught its
-                       own statement_timeout and formatted it); everything else that reaches here is Ok. */
-                    var isServerError = ClassifyToolResponse(result) == ToolResponseKind.ServerError;
-                    var webSentence = isServerError ? McpHelpers.ErrorMessageOf(result) : null;
-                    var webOutcome = isServerError
-                        ? ReadOutcomeClassifier.ClassifySentence(webSentence!, context.RequestAborted)
-                        : ReadOutcome.Ok;
-                    var resolvedOutcome = ReadScope.Resolve(webOutcome, readScope.Fallback);
+                       binding-layer throw the try/catch above answers directly. WebReadVerdict reads the two shapes
+                       that are not Ok: ClassifyToolResponse's ServerError arm (a tool that caught its own failure,
+                       a 57014 statement_timeout among them, and formatted it), and #11776's timed_out status answer
+                       (a read the service's own deadline stopped, answered as a payload), which is a timeout with the
+                       client timeout class as it is over MCP. */
+                    var (resolvedOutcome, slowErrorClass) = WebReadVerdict(result, readScope.Fallback, context.RequestAborted);
                     /* #9433: the size of the reply, counted from the text the read holds. It is the tool's answer, before the statement
                        sweep: the sweep only ever shortens a body, and only when the statement filter withholds text. */
                     var webReplyBytes = WebReplyBytes(result);
                     RecordWebReadLatency(readLatencyRecorder, name, resolvedOutcome, stopwatch.ElapsedMilliseconds, context, readScope.Scope, webReplyBytes);
                     OfferWebSlowRead(readLatencyRecorder, readScope.Scope, name, resolvedOutcome, stopwatch.ElapsedMilliseconds, context,
-                        resolvedOutcome == ReadOutcome.Error ? "tool_error" : SlowReadLog.ErrorClassOf(resolvedOutcome, webSentence), webReplyBytes);
+                        slowErrorClass, webReplyBytes);
 
                     /* #5678: a tool-caught sentence for a browser that has left is not a failure either (see ThrowIfCallerGone). */
                     ThrowIfCallerGone(result, context.RequestAborted);

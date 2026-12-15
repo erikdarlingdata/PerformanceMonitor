@@ -40,6 +40,12 @@ public readonly record struct DailySummaryRangeBounds(
 /// </summary>
 public sealed record DailySummaryRangeRead(string Sql, string? BoundsSql)
 {
+    /// <summary>
+    /// #11787: the rollup relation (no schema) the statement's query stats part reads when the route is one relation, whichever the stitch answers
+    /// (the legacy, the interval or the io rollup of the tier); <c>null</c> on the stitched, raw and plain-store routes, which read more than one relation or none.
+    /// </summary>
+    internal string? Relation { get; init; }
+
     /// <summary>The parameters after <c>$8</c>, in order: the raw floor, the read boundary, the wait run's two ends and the query stats run's two ends.</summary>
     private static readonly string[] BoundParameters = ["$9", "$10", "$11", "$12", "$13", "$14"];
 

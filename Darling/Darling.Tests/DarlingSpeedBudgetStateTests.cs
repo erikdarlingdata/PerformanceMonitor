@@ -64,6 +64,7 @@ public sealed partial class DarlingSpeedBudgetStateTests
             await AssertChunksAreCompressedExactlyByPolicyAsync(connection, fixture, ct);
             await AssertDefaultPartitionsAreEmptyAsync(connection, ct);
             await AssertEveryClosedDayIsBuiltAsync(connection, fixture, ct);
+            await AssertHourlyRollupsCoverEveryClosedHourAsync(connection, fixture, ct);
             await AssertPolicyJobsRanAndNoJobIsDueAsync(connection, fixture, ct);
             await AssertQueryStoreReadIndexesAreValidAsync(fixture, ct);
             await AssertEveryPolicyJobHasASchedulerRunInItsHistoryAsync(connection, ct);
@@ -438,10 +439,22 @@ public sealed partial class DarlingSpeedBudgetStateTests
     /// </summary>
     private static async Task AssertEveryClosedDayIsBuiltAsync(NpgsqlConnection connection, Fixture fixture, CancellationToken ct)
     {
+        /* #11715: the stamp a day gets here is the clutter day fold's (QueryStoreClutterDayFold.PlanSql). It takes a day once its 24 hours are built:
+           the hours run from the first whole hour inside raw's retention (QueryStoreClutterHourly.PlanSql: the hour after the end less the days raw keeps, four on a hypertable raw)
+           through the last hour QueryStoreClutterHourly.Grace has passed, on the clock the seed hands every builder (fixture.End). So the newest day
+           is the one before the end less the grace (the day before the end's date, except when the seed ends at 00:00, as a run pinned to 00:30 UTC
+           does, and that day is still in its grace), and the oldest is the first whole day after the retention edge. The edge is a fixed expectation
+           of the clock only for the days next to the end: three days back from the newest, fewer when the edge cuts them. */
+        var none = Array.Empty<ScheduleOverride>();
+        var newestClosed = (fixture.End - QueryStoreClutterHourly.Grace).Date.AddDays(-1);
+        var rawDays = await QueryStoreClutterHourly.RawHeldDaysAsync(connection, DarlingRetention.QueryStoreStatsPurgeRetentionDays(none), ct) ?? DarlingRetention.QueryStoreStatsPurgeRetentionDays(none);
+        var oldestWhole = QueryStoreClosedDayRollup.FirstWholeDay(fixture.End.AddHours(1), rawDays).ToDateTime(TimeOnly.MinValue);
         var missing = new List<string>();
-        for (var back = 1; back <= 3; back++)
+        var expected = 0;
+        for (var back = 0; back < 3 && newestClosed.AddDays(-back) >= oldestWhole; back++)
         {
-            var day = fixture.End.Date.AddDays(-back);
+            expected++;
+            var day = newestClosed.AddDays(-back);
             await using var read = new NpgsqlCommand("SELECT count(*) FROM collect.query_store_clutter_day_built WHERE day_utc = $1", connection);
             read.Parameters.AddWithValue(NpgsqlTypes.NpgsqlDbType.Date, day);
             if ((long)(await read.ExecuteScalarAsync(ct))! == 0)
@@ -450,7 +463,9 @@ public sealed partial class DarlingSpeedBudgetStateTests
             }
         }
 
-        Assert.True(missing.Count == 0, "Closed days the Query Store closed-day rollup did not stamp: " + string.Join(", ", missing));
+        Assert.True(expected >= 2, $"Only {expected} closed days inside the retention at {fixture.End:yyyy-MM-dd HH:mm}, so the check proves little.");
+        Assert.True(missing.Count == 0, "Closed days the Query Store closed-day rollup did not stamp: " + string.Join(", ", missing)
+            + $" (seed end {fixture.End:yyyy-MM-dd HH:mm}, raw retention {rawDays} days, expected {oldestWhole:yyyy-MM-dd} through {newestClosed:yyyy-MM-dd})");
 
         await using var compose = new NpgsqlCommand("SELECT count(*) FROM collect.query_store_compose_stamp_built", connection);
         Assert.True((long)(await compose.ExecuteScalarAsync(ct))! > 0, "The compose rollup built no hour.");
@@ -461,6 +476,86 @@ public sealed partial class DarlingSpeedBudgetStateTests
         }
 
         Assert.True(fixture.State.BuilderTicks.Count >= 10, $"Only {fixture.State.BuilderTicks.Count} builders ran.");
+    }
+
+    /// <summary>
+    /// #11715 (F11): the host hourly rollup and the heatmap table, which the 24 hour top-queries read and the heatmap read take their closed hours from. A
+    /// store that collected for the whole window has a ledger from the window's start, so both builders build every closed hour of it: from the later of the
+    /// window's first whole hour and the first whole hour inside raw's retention, to the last hour the grace has passed. The V164 rung puts the ledger's
+    /// <c>counted_since</c> after the store's creation, so a seed that left it there had both tables empty and every budget call read raw.
+    /// </summary>
+    private static async Task AssertHourlyRollupsCoverEveryClosedHourAsync(NpgsqlConnection connection, Fixture fixture, CancellationToken ct)
+    {
+        var none = Array.Empty<ScheduleOverride>();
+        var statsDays = DarlingRetention.EffectivePurgeRetentionDays("query_stats", StoreConfigProvider.ResolveFleetRetentionDays("query_stats", none));
+
+        /* On a hypertable raw the rollup is kept for the days raw is (four), not the collector's retention: the hours older than that are the hourly aggregate's. */
+        var horizonDays = await QueryStatsHostHourly.HorizonDaysAsync(connection, statsDays, ct);
+        var first = fixture.Start;
+        var insideRetention = new DateTime(fixture.End.Year, fixture.End.Month, fixture.End.Day, fixture.End.Hour, 0, 0).AddDays(-horizonDays).AddHours(1);
+        if (insideRetention > first)
+        {
+            first = insideRetention;
+        }
+
+        var expected = new List<DateTime>();
+        for (var hour = first; hour.AddHours(1) + QueryStatsHostHourly.Grace <= fixture.End; hour = hour.AddHours(1))
+        {
+            expected.Add(hour);
+        }
+
+        Assert.True(expected.Count >= 24, $"Only {expected.Count} closed hours expected from {first:yyyy-MM-dd HH:mm} to {fixture.End:yyyy-MM-dd HH:mm}, so the check proves little.");
+
+        await using var ledger = new NpgsqlCommand($"SELECT count(*), coalesce(sum(n), 0) FROM {QueryStatsHourLedger.LedgerTable}", connection);
+        await using (var ledgerReader = await ledger.ExecuteReaderAsync(ct))
+        {
+            await ledgerReader.ReadAsync(ct);
+            Assert.True(ledgerReader.GetInt64(0) >= expected.Count, $"The query_stats hour ledger holds {ledgerReader.GetInt64(0)} rows ({ledgerReader.GetInt64(1)} counted) for {expected.Count} closed hours.");
+        }
+
+        foreach (var (table, built) in new[] { ("query_stats_host_hourly", QueryStatsHostHourly.BuiltTable), ("query_heatmap_hourly", QueryHeatmapHourly.BuiltTable) })
+        {
+            /* Every enabled server has a built row for every closed hour (a server with no raw rows in one gets a row of zero), and each build counted what the ledger holds. */
+            var builtHours = new Dictionary<int, HashSet<DateTime>>();
+            var mismatched = 0L;
+            await using (var read = new NpgsqlCommand($"SELECT server_id, bucket, raw_rows <> ledger_rows FROM {built}", connection))
+            await using (var reader = await read.ExecuteReaderAsync(ct))
+            {
+                while (await reader.ReadAsync(ct))
+                {
+                    if (!builtHours.TryGetValue(reader.GetInt32(0), out var hours))
+                    {
+                        builtHours[reader.GetInt32(0)] = hours = [];
+                    }
+
+                    hours.Add(reader.GetDateTime(1));
+                    mismatched += reader.GetBoolean(2) ? 1 : 0;
+                }
+            }
+
+            await using var servers = new NpgsqlCommand("SELECT server_id FROM collect.servers WHERE is_enabled ORDER BY server_id", connection);
+            var enabled = new List<int>();
+            await using (var serverReader = await servers.ExecuteReaderAsync(ct))
+            {
+                while (await serverReader.ReadAsync(ct))
+                {
+                    enabled.Add(serverReader.GetInt32(0));
+                }
+            }
+
+            Assert.True(enabled.Count > 0, "The fixture has no enabled server.");
+            foreach (var server in enabled)
+            {
+                var have = builtHours.TryGetValue(server, out var hours) ? hours : new HashSet<DateTime>();
+                var missing = expected.Where(h => !have.Contains(h)).ToList();
+                if (missing.Count > 0)
+                {
+                    Assert.Fail($"{table} has no built row for server {server} in {missing.Count} of {expected.Count} closed hours (first {missing[0]:yyyy-MM-dd HH:mm}), {have.Count} hours built: the ledger did not cover the window.");
+                }
+            }
+
+            Assert.True(mismatched == 0, $"{mismatched} built hours of {table} counted a different number of raw rows than the ledger holds.");
+        }
     }
 
     /// <summary>

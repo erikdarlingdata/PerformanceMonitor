@@ -411,6 +411,44 @@ public sealed class DarlingWebEndpointsTests
             DarlingWebEndpoints.ToolResponseKind.ServerError,
             DarlingWebEndpoints.ClassifyToolResponse(DarlingServerResolver.RegistryReadFaultPrefix + "connection refused"));
 
+    /// <summary>
+    /// #11776: a <c>timed_out</c> status answer (what <c>get_pg_wait_sampling</c>, <c>get_store_table_health</c> and
+    /// <c>measure_store_table</c> answer when their deadline stopped the read) is a payload, not the error envelope, yet the read loop
+    /// records it as <c>timeout</c> with the client timeout class, as the MCP surface does. An answer that carries rows is <c>ok</c> with
+    /// no class, a noted fallback replaces only an <c>ok</c>, and the error envelope is <c>error</c> with the <c>tool_error</c> class.
+    /// </summary>
+    [Fact]
+    public void WebReadVerdict_ATimedOutAnswer_IsATimeoutWithTheClientTimeoutClass_AndEveryOtherAnswerKeepsItsOutcome()
+    {
+        var timedOut = DarlingMcpPgWaitSamplingTools.TimedOutAnswer("Sales01", 24, new DateTime(2026, 3, 5, 11, 0, 0, DateTimeKind.Utc));
+        var withRows = DarlingMcpPgWaitSamplingTools.BuildWaitSamplingJson(
+            "Sales01", 24,
+            new DarlingPgWaitSamplingReader.PgWaitSamplingPage(
+                [new DarlingPgWaitSamplingReader.PgWaitSamplingRow("IO", "DataFileRead", 1, 60, 600, 3, false, new DateTime(2026, 3, 5, 10, 20, 0, DateTimeKind.Utc))], 60),
+            20);
+        var caught = McpHelpers.FormatError("get_pg_wait_sampling", new InvalidOperationException("connection reset"));
+        var none = CancellationToken.None;
+
+        static void Expect(ReadOutcome outcome, string? errorClass, (ReadOutcome Outcome, string? ErrorClass) actual)
+        {
+            Assert.Equal(outcome, actual.Outcome);
+            Assert.Equal(errorClass, actual.ErrorClass);
+        }
+
+        Expect(ReadOutcome.Timeout, SlowReadLog.ClientTimeoutClass, DarlingWebEndpoints.WebReadVerdict(timedOut, null, none));
+        Expect(ReadOutcome.Timeout, SlowReadLog.ClientTimeoutClass, DarlingWebEndpoints.WebReadVerdict("  " + timedOut, null, none));
+        Assert.Equal(ReadOutcome.Timeout, DarlingWebEndpoints.ToolResultOutcome(timedOut, none));
+
+        Expect(ReadOutcome.Ok, null, DarlingWebEndpoints.WebReadVerdict(withRows, null, none));
+        Assert.Equal(ReadOutcome.Ok, DarlingWebEndpoints.ToolResultOutcome(withRows, none));
+
+        Expect(ReadOutcome.Error, "tool_error", DarlingWebEndpoints.WebReadVerdict(caught, null, none));
+
+        /* A fallback the read noted replaces an ok and nothing bigger. */
+        Expect(ReadOutcome.FallbackRaw, null, DarlingWebEndpoints.WebReadVerdict(withRows, ReadFallback.LedgerUncovered, none));
+        Expect(ReadOutcome.Timeout, SlowReadLog.ClientTimeoutClass, DarlingWebEndpoints.WebReadVerdict(timedOut, ReadFallback.LedgerUncovered, none));
+    }
+
     /* ── query-string parse helpers (invariant, default-on-miss) ── */
 
     [Theory]

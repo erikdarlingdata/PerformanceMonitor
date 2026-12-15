@@ -361,6 +361,45 @@ public sealed class RollupCoverageRoutingTests
     }
 
     /// <summary>
+    /// #11787: a store frozen since #10226 fills only the io rollups, so its legacy and interval floors are both absent while the io hourly and the io
+    /// daily hold weeks. Raw keeps four days. The io floors are the tier floors, so a 20-day window routes Hourly and a 120-day window Daily, not Raw.
+    /// </summary>
+    private static RollupCoverage FrozenStoreCoverage() => new(
+        new Dictionary<string, DateTime>(StringComparer.Ordinal)
+        {
+            [TimescaleSupport.QueryStatsIoHourlyView] = DaysAgo(30),
+            [TimescaleSupport.QueryStatsIoDailyView]  = DaysAgo(90),
+        },
+        new Dictionary<string, DateTime>(StringComparer.Ordinal)
+        {
+            ["query_stats"] = DaysAgo(4),
+        },
+        RollupAvailability.All);
+
+    [Fact]
+    public void For_FrozenStore_IoFloorsUsedWhenLegacyAndIntervalAreEmpty()
+    {
+        var tc = FrozenStoreCoverage().For(TimescaleSupport.QueryStatsHourlyView, TimescaleSupport.QueryStatsDailyView);
+
+        Assert.Equal(DaysAgo(30), tc.HourlyFloorUtc);
+        Assert.Equal(DaysAgo(90), tc.DailyFloorUtc);
+        Assert.Equal(RetentionTier.Hourly, RetentionTierRouter.Resolve(Now, DaysAgo(20), true, true, tc));
+        Assert.Equal(RetentionTier.Daily, RetentionTierRouter.Resolve(Now, DaysAgo(120), true, true, tc));
+    }
+
+    /// <summary>
+    /// #11787: the tier the router answers for that store reads the io rollup of the tier, never an empty legacy or interval relation.
+    /// </summary>
+    [Fact]
+    public void DailySummaryRangeRead_FrozenStore_NamesTheIoRollupOfTheTier()
+    {
+        var coverage = FrozenStoreCoverage();
+
+        Assert.Equal(TimescaleSupport.QueryStatsIoHourlyView, DailySummarySql.RangeReadFor(RetentionTier.Hourly, coverage, DaysAgo(20)).Relation);
+        Assert.Equal(TimescaleSupport.QueryStatsIoDailyView, DailySummarySql.RangeReadFor(RetentionTier.Daily, coverage, DaysAgo(120)).Relation);
+    }
+
+    /// <summary>
     /// Pre-freeze store (legacy still has data, successor not yet present): the legacy floor is used unchanged.
     /// The stitch must not disturb stores that never ran the freeze migration.
     /// </summary>

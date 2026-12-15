@@ -45,6 +45,9 @@ internal sealed class ReadLockWaitTally : IDisposable
 
     private readonly ReadLockWaitTally? _outer;
     private long _waitTicks;
+    private long _gateWaitTicks;
+    private int _gateReads;
+    private int _answerKept;
     private long _archiveSpanTicks;
     private long _archiveFiles;
     private int _hasSplit;
@@ -73,6 +76,26 @@ internal sealed class ReadLockWaitTally : IDisposable
         Interlocked.Add(ref _waitTicks, waitedTicks);
         Interlocked.Increment(ref _connections);
     }
+
+    /// <summary>
+    /// #11757: adds one Query Store read's wait at its tab's read gate (<c>QueryStoreReadGate</c>), measured where the read enters the gate,
+    /// before its statement starts. A read that went through the gate counts even when it waited no time, so a load line can say the gate
+    /// was part of its read and report 0 ms.
+    /// </summary>
+    internal void RecordGateWait(long waitedTicks)
+    {
+        Interlocked.Add(ref _gateWaitTicks, waitedTicks);
+        Interlocked.Increment(ref _gateReads);
+    }
+
+    /// <summary>
+    /// #11757: says the Query Store by Duration grid was answered by the answer an earlier read kept (<c>QueryStoreKeptAnswer</c>), so the load
+    /// line names it as its own part and a field check can tell a kept answer from a read one.
+    /// </summary>
+    internal void RecordAnswerKept() => Interlocked.Exchange(ref _answerKept, 1);
+
+    /// <summary>True when a read under this tally was answered by a kept answer (#11757).</summary>
+    internal bool AnswerKept => Volatile.Read(ref _answerKept) == 1;
 
     /// <summary>Adds time spent reading an archive span. It is inside whatever phase asked for the span.</summary>
     internal void RecordArchiveSpan(long ticks) => Interlocked.Add(ref _archiveSpanTicks, ticks);
@@ -111,6 +134,13 @@ internal sealed class ReadLockWaitTally : IDisposable
     internal string? PhaseSplit => Volatile.Read(ref _phaseSplit);
 
     internal TimeSpan LockWait => Elapsed(Interlocked.Read(ref _waitTicks));
+
+    /// <summary>The time the reads of this tally waited at a Query Store read gate (#11757), apart from the read lock wait.</summary>
+    internal TimeSpan GateWait => Elapsed(Interlocked.Read(ref _gateWaitTicks));
+
+    /// <summary>How many reads went through a Query Store read gate under this tally (#11757). Zero for a tab whose reads take no gate.</summary>
+    internal int GateReads => Volatile.Read(ref _gateReads);
+
     internal TimeSpan ArchiveSpan => Elapsed(Interlocked.Read(ref _archiveSpanTicks));
     internal int Connections => Volatile.Read(ref _connections);
 
@@ -125,6 +155,9 @@ internal sealed class ReadLockWaitTally : IDisposable
         if (_outer is not null)
         {
             Interlocked.Add(ref _outer._waitTicks, Interlocked.Read(ref _waitTicks));
+            Interlocked.Add(ref _outer._gateWaitTicks, Interlocked.Read(ref _gateWaitTicks));
+            Interlocked.Add(ref _outer._gateReads, Volatile.Read(ref _gateReads));
+            if (AnswerKept) _outer.RecordAnswerKept();
             Interlocked.Add(ref _outer._archiveSpanTicks, Interlocked.Read(ref _archiveSpanTicks));
             Interlocked.Add(ref _outer._archiveFiles, Interlocked.Read(ref _archiveFiles));
             if (SplitKept) _outer.MarkSplitKept();

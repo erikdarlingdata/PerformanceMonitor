@@ -637,6 +637,15 @@ public sealed class DarlingFirstCallBudgetHarness
         var fallbacks = new List<string>();
         if (tool.Find("server_name") is not null) args["server_name"] = JsonValue.Create(server.ServerName);
         if (tool.Find("timeout_seconds") is not null) args["timeout_seconds"] = JsonValue.Create(0);
+        /* #11715: a tool that takes a hash and a database (get_query_trend) reads one pair of query_stats, so the two come from one row. Resolved
+           column by column, the busiest hash and the busiest database need not be a pair the table holds. */
+        if (tool.Find("query_hash") is { Required: true } hashParam && tool.Find("database_name") is { Required: true } databaseParam
+            && await facts.BusiestQueryPairAsync(server.ServerId, ct) is var (pairHash, pairDatabase))
+        {
+            args[hashParam.Name] = Coerce(pairHash, hashParam.Type);
+            args[databaseParam.Name] = Coerce(pairDatabase, databaseParam.Type);
+        }
+
         foreach (var p in tool.Params.Where(p => p.Required))
         {
             if (args.ContainsKey(p.Name)) continue;
@@ -730,6 +739,38 @@ public sealed class DarlingFirstCallBudgetHarness
 
             _values[(column, serverId)] = value;
             return value;
+        }
+
+        private readonly Dictionary<int, (string Hash, string Database)?> _pairs = new();
+
+        /// <summary>
+        /// The (query_hash, database_name) pair the most recent 20000 rows of <c>collect.query_stats</c> of the server hold most often, both from the same
+        /// row, ties broken by the smaller hash and database, or null when the table holds no such row. Newest rows first, so the pair has history
+        /// at the end of the seeded window whatever hour the seed ran at (#11715).
+        /// </summary>
+        public async Task<(string Hash, string Database)?> BusiestQueryPairAsync(int serverId, CancellationToken ct)
+        {
+            if (_pairs.TryGetValue(serverId, out var cached)) return cached;
+            (string, string)? pair = null;
+            try
+            {
+                await using var connection = new NpgsqlConnection(_connectionString);
+                await connection.OpenAsync(ct);
+                await using var command = new NpgsqlCommand(
+                    "SELECT h, d FROM (SELECT query_hash::text AS h, database_name::text AS d FROM collect.query_stats "
+                    + "WHERE server_id = @s AND query_hash IS NOT NULL AND database_name IS NOT NULL "
+                    + "ORDER BY collection_time DESC, query_hash, database_name LIMIT 20000) x GROUP BY h, d ORDER BY count(*) DESC, h, d LIMIT 1", connection);
+                command.Parameters.AddWithValue("s", serverId);
+                await using var reader = await command.ExecuteReaderAsync(ct);
+                if (await reader.ReadAsync(ct)) pair = (reader.GetString(0), reader.GetString(1));
+            }
+            catch (PostgresException ex) when (ex.SqlState is PostgresErrorCodes.UndefinedTable or PostgresErrorCodes.UndefinedColumn)
+            {
+                /* A scratch store without query_stats: no pair, and the per-column path answers with its fallbacks. */
+            }
+
+            _pairs[serverId] = pair;
+            return pair;
         }
 
         private readonly Dictionary<(string Key, int Server), Dictionary<string, string?>?> _rows = new();

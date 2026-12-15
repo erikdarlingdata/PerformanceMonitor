@@ -337,12 +337,32 @@ public static partial class DarlingWebEndpoints
         }
     }
 
-    /// <summary>The outcome of a tool answer, as the read loop classifies it: a server-error envelope by its sentence
-    /// (a caught 57014 is a timeout), anything else <c>ok</c>.</summary>
+    /// <summary>The outcome of a tool answer, as the read loop classifies it (<see cref="WebReadVerdict"/>, with no fallback noted).</summary>
     internal static ReadOutcome ToolResultOutcome(string result, System.Threading.CancellationToken requestAborted) =>
-        ClassifyToolResponse(result) == ToolResponseKind.ServerError
-            ? ReadOutcomeClassifier.ClassifySentence(McpHelpers.ErrorMessageOf(result), requestAborted)
-            : ReadOutcome.Ok;
+        WebReadVerdict(result, null, requestAborted).Outcome;
+
+    /// <summary>#11776: the outcome and the slow-read <c>error_class</c> the <c>/api/read/*</c> loop records for a tool's answer text.
+    /// A server-error envelope is read by its sentence (a caught 57014 is a timeout, any other caught failure is an error with the class
+    /// <c>tool_error</c>). A <c>timed_out</c> status answer is a read the service's own deadline stopped, which a tool answers as a payload
+    /// and not as the error envelope: it is <see cref="ReadOutcome.Timeout"/> with <see cref="SlowReadLog.ClientTimeoutClass"/>, the outcome and
+    /// class the MCP surface records for the same answer (<c>McpToolLatencyFilter.ClassifyResult</c>). Every other answer is
+    /// <see cref="ReadOutcome.Ok"/>, which a noted <paramref name="fallback"/> replaces (<see cref="ReadScope.Resolve"/>), with no class.
+    /// A non-<c>ok</c> status answer is never cached (<see cref="ReadResultCache.IsCacheableText"/>), whatever outcome it records.
+    /// Internal so a unit test can pin it.</summary>
+    internal static (ReadOutcome Outcome, string? ErrorClass) WebReadVerdict(string result, ReadFallback? fallback, System.Threading.CancellationToken requestAborted)
+    {
+        var isServerError = ClassifyToolResponse(result) == ToolResponseKind.ServerError;
+        var sentence = isServerError ? McpHelpers.ErrorMessageOf(result) : null;
+        var timedOut = !isServerError && ReadOutcomeClassifier.IsTimedOutAnswer(result);
+        var measured = isServerError
+            ? ReadOutcomeClassifier.ClassifySentence(sentence!, requestAborted)
+            : timedOut ? ReadOutcome.Timeout : ReadOutcome.Ok;
+        var outcome = ReadScope.Resolve(measured, fallback);
+        var errorClass = outcome == ReadOutcome.Error ? "tool_error"
+            : timedOut ? SlowReadLog.ClientTimeoutClass
+            : SlowReadLog.ErrorClassOf(outcome, sentence);
+        return (outcome, errorClass);
+    }
 
     /// <summary>
     /// #5506 part 3: the run sample of a dedicated web read route (<c>/api/fleet</c>, <c>/api/triage</c>,

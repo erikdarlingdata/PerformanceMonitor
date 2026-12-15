@@ -570,7 +570,11 @@ public partial class ServerTab : UserControl
         {
             case 0: failedReads = await RefreshOverviewAsync(hoursBack, fromDate, toDate); break;
             case 1: await RefreshWaitStatsAsync(hoursBack, fromDate, toDate); break;
-            case QueriesTabIndex: await RefreshQueriesAsync(hoursBack, fromDate, toDate); break;
+            /* #11757: Query Store by Duration takes the pass's token, so a pass a newer request superseded stops; the other sub-tabs read as they always have. */
+            case QueriesTabIndex:
+                if (QueriesSubTabControl.SelectedIndex == QueryStoreByDurationSubTabIndex) await RefreshQueryStoreByDurationAsync(hoursBack, fromDate, toDate, ct);
+                else await RefreshQueriesAsync(hoursBack, fromDate, toDate);
+                break;
             case 3: break; // Plan Viewer — no queries
             case 4: await RefreshCpuAsync(hoursBack, fromDate, toDate); break;
             case 5: await RefreshMemoryAsync(hoursBack, fromDate, toDate); break;
@@ -678,6 +682,76 @@ public partial class ServerTab : UserControl
         }
     }
 
+    /// <summary>
+    /// #11757: the stages of one Query Store by Duration pass, in the order they run: the grid read, the rows handed to the grid together with the
+    /// strip's load, the comparison, then the truncation banner. The token is the pass's "a newer request superseded me" signal, and it is
+    /// checked after the grid read and before each later stage, so a superseded pass hands no rows, starts no strip, comparison or banner read
+    /// and draws nothing. A stage that is already running is stopped by its own token, not here. internal (not private) so the order is pinned
+    /// without a WPF control or a store.
+    /// </summary>
+    internal static async Task RunQueryStoreByDurationStagesAsync<T>(
+        Func<Task<T>> readGrid, Action<T> handRows, Action startStrip, Func<Task> readComparison, Func<Task> readBanner, CancellationToken ct)
+    {
+        var rows = await readGrid();
+        if (ct.IsCancellationRequested) return;
+
+        handRows(rows);
+        if (ct.IsCancellationRequested) return;
+
+        startStrip();
+        if (ct.IsCancellationRequested) return;
+
+        await readComparison();
+        if (ct.IsCancellationRequested) return;
+
+        await readBanner();
+    }
+
+    /// <summary>
+    /// #11757: the Query Store by Duration sub-tab of the Queries tab, read with the pass's token. The token goes to the read gate (a read still
+    /// waiting leaves the queue), to the grid read and to the strip's read, and the stages after the grid read check it
+    /// (<see cref="RunQueryStoreByDurationStagesAsync{T}"/>), so a pass a Refresh superseded stops where it is and the replay loads the tab.
+    /// The grid read goes through <see cref="QueryStoreKeptAnswer"/>: when its probes show nothing the read reads has changed, the kept answer is handed
+    /// to the same stages and no read runs.
+    /// </summary>
+    private async System.Threading.Tasks.Task RefreshQueryStoreByDurationAsync(int hoursBack, DateTime? fromDate, DateTime? toDate, CancellationToken ct)
+    {
+        try
+        {
+            var windowStart = default(DateTime);
+            var windowEnd = default(DateTime);
+            /* #11757: the grid read goes through the kept answer. An answer served again skips the read gate and the read; a read goes through the gate as before. */
+            var queryTagChoice = _queryTagChoice;
+            var databases = SelectedDatabaseFilter;
+            var key = QueryStoreGridKey.For(_serverId, hoursBack, fromDate, toDate, queryTagChoice, databases, top: 50);
+            await RunQueryStoreByDurationStagesAsync(
+                () => Task.Run(() => _queryStoreKept.ReadAsync(_dataService, key,
+                    asOf => QueryStoreReads.RunAsync(() => QueryTagGrid.ReadAsync(_dataService, _serverId, queryTagChoice, tags => _dataService.GetQueryStoreTopQueriesAsync(_serverId, hoursBack, 50, fromDate, toDate, databases, asOfUtc: asOf, tags: tags, ct: ct)), ct), ct)),
+                qsRows =>
+                {
+                    _queryStoreFilterMgr!.UpdateData(qsRows);
+                    TabFirstLoad.RowsHanded();
+                    SetDefaultSortIfNone(QueryStoreGrid, "TotalDurationMs", ListSortDirection.Descending);
+                    /* #4284: UTC comparison and banner window, computed once -- see the twin comment
+                       on the Top Queries case above. */
+                    (windowStart, windowEnd) = LocalDataService.GetQueriesTabWindowUtc(hoursBack, fromDate, toDate);
+                },
+                () => { _ = LoadQueryStoreSlicerAsync(ct); },
+                () => RefreshQueryStoreComparisonAsync(windowStart, windowEnd),
+                () => RefreshWindowTruncatedBannerAsync(QueryWindowRelation.QueryStoreStats, QueryStoreWindowTruncatedBanner, windowStart, windowEnd, ct: ct),
+                ct);
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            /* #11757: a newer request superseded this pass and its token stopped a read, in the gate's queue or in its statement; the replay
+               loads the tab, and this pass draws nothing. */
+        }
+        catch (Exception ex)
+        {
+            AppLogger.Info("ServerTab", $"[{_server.DisplayName}] RefreshQueryStoreByDurationAsync failed: {ex.Message}");
+        }
+    }
+
     /// <summary>Tab 2 — Queries</summary>
     private async System.Threading.Tasks.Task RefreshQueriesAsync(int hoursBack, DateTime? fromDate, DateTime? toDate)
     {
@@ -744,19 +818,7 @@ public partial class ServerTab : UserControl
                         await UpdateProcStatsLeftOutBannerAsync(procStats.Count, procLeftOut, windowStart, windowEnd);
                     }
                     break;
-                case 4: // Query Store by Duration
-                    var qsData = await Task.Run(() => QueryStoreReads.RunAsync(() => QueryTagGrid.ReadAsync(_dataService, _serverId, _queryTagChoice, tags => _dataService.GetQueryStoreTopQueriesAsync(_serverId, hoursBack, 50, fromDate, toDate, SelectedDatabaseFilter, tags: tags))));
-                    _queryStoreFilterMgr!.UpdateData(qsData);
-                    TabFirstLoad.RowsHanded();
-                    SetDefaultSortIfNone(QueryStoreGrid, "TotalDurationMs", ListSortDirection.Descending);
-                    _ = LoadQueryStoreSlicerAsync();
-                    {
-                        /* #4284: UTC comparison and banner window, computed once -- see the twin comment
-                           on the Top Queries case above. */
-                        var (windowStart, windowEnd) = LocalDataService.GetQueriesTabWindowUtc(hoursBack, fromDate, toDate);
-                        await RefreshQueryStoreComparisonAsync(windowStart, windowEnd);
-                        await RefreshWindowTruncatedBannerAsync(QueryWindowRelation.QueryStoreStats, QueryStoreWindowTruncatedBanner, windowStart, windowEnd);
-                    }
+                case 4: // Query Store by Duration: the pass reads it through RefreshQueryStoreByDurationAsync (#11757), never through this switch
                     break;
                 case 5: // Plan Corrections
                     var planCorrections = await Task.Run(() => SafeQueryAsync(() => _dataService.GetPlanCorrectionsAsync(_serverId, hoursBack, fromDate, toDate, SelectedDatabaseFilter)));

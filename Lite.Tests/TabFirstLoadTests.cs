@@ -523,6 +523,71 @@ public sealed class TabFirstLoadTests
     }
 
     [Fact]
+    public async Task ASupersededQueryStoreByDurationPass_StopsAfterTheStageItWasSupersededIn_AndStartsNoLaterStage()
+    {
+        /* #11757: the pass's token is checked after the grid read and before each later stage. A token that fires during a stage lets that stage
+           finish and starts none after it, so the pass hands no rows, starts no strip and reads no comparison or banner for a newer request. */
+        async Task<string[]> RunAsync(string? supersededIn)
+        {
+            using var pass = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+            var order = new List<string>();
+            void Stage(string name)
+            {
+                order.Add(name);
+                if (name == supersededIn)
+                {
+                    pass.Cancel();
+                }
+            }
+
+            await ServerTab.RunQueryStoreByDurationStagesAsync(
+                () => { Stage("grid"); return Task.FromResult(7); },
+                _ => Stage("rows"),
+                () => Stage("strip"),
+                () => { Stage("comparison"); return Task.CompletedTask; },
+                () => { Stage("banner"); return Task.CompletedTask; },
+                pass.Token);
+            return order.ToArray();
+        }
+
+        Assert.Equal(["grid", "rows", "strip", "comparison", "banner"], await RunAsync(null));
+        Assert.Equal(["grid"], await RunAsync("grid"));
+        Assert.Equal(["grid", "rows"], await RunAsync("rows"));
+        Assert.Equal(["grid", "rows", "strip"], await RunAsync("strip"));
+        Assert.Equal(["grid", "rows", "strip", "comparison"], await RunAsync("comparison"));
+    }
+
+    /// <summary>#11757: a read that waited at the tab's Query Store read gate says so in its own part, and the wait is not counted as read time.</summary>
+    [Fact]
+    public async Task ALoadWhoseReadWaitedAtTheQueryStoreGate_ReportsTheWaitInItsOwnPart_NotInTheRead()
+    {
+        var lines = new List<string>();
+        var clock = new HandClock();
+        var log = NewLog(lines, clock);
+
+        log.Pick("tab 2/4", LoadStarter.Refresh);
+        clock.Advance(300);
+        var passStarted = log.Timestamp();
+        await log.RunAsync("tab 2/4", StoreLabel, () =>
+        {
+            clock.Advance(1000);
+            ReadLockWaitTally.Current!.RecordGateWait(LockTicks(600));
+            TabFirstLoad.RowsHanded();
+            return Task.FromResult(0);
+        }, passStartedAt: passStarted);
+
+        /* total, queued, before read, read, read lock wait, connections, gate wait, draw: the 1000 ms between the pick's pass start and the
+           handed rows is 600 ms at the gate and 400 ms of read. */
+        var gated = NumbersOf(Assert.Single(lines));
+        Assert.Equal(new long[] { 1350, 300, 0, 400, 0, 0, 600, 50 }, gated);
+        Assert.Equal(1000, gated[3] + gated[6]);
+
+        /* A load whose read took no gate has no gate part: the same line the tab wrote before. */
+        await RunLoadAsync(log, clock, "tab 3/4", LoadStarter.TabPick);
+        Assert.Equal(new long[] { 1550, 300, 200, 1000, 400, 2, 50 }, NumbersOf(lines[^1]));
+    }
+
+    [Fact]
     public async Task ARowsHandedCall_OutsideAFirstLoad_DoesNothing()
     {
         var log = new TabFirstLoad(_ => { }, new HandClock());

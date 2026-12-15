@@ -131,8 +131,8 @@ public sealed class ComparisonWindowUtcTests
         var comparisonCalls = Regex.Matches(refreshSource,
             @"Refresh(?:QueryStats|ProcStats|QueryStore)ComparisonAsync\(").Count;
         var pairedCalls = Regex.Matches(refreshSource,
-            @"Refresh(?:QueryStats|ProcStats|QueryStore)ComparisonAsync\((windowStart\d?),\s*(windowEnd\d?)\);\s*" +
-            @"await RefreshWindowTruncatedBannerAsync\(QueryWindowRelation\.\w+,\s*\w+,\s*\1,\s*\2\);");
+            @"Refresh(?:QueryStats|ProcStats|QueryStore)ComparisonAsync\((windowStart\d?),\s*(windowEnd\d?)\)(?:;\s*await |,\s*\(\) => )" +
+            @"RefreshWindowTruncatedBannerAsync\(QueryWindowRelation\.\w+,\s*\w+,\s*\1,\s*\2(?:,\s*ct: ct)?\)[;,]");
         Assert.True(comparisonCalls > 0, "found no comparison call in ServerTab.Refresh.cs -- the scan reached nothing.");
         Assert.True(pairedCalls.Count == comparisonCalls,
             $"{comparisonCalls - pairedCalls.Count} of the {comparisonCalls} ServerTab.Refresh.cs comparison calls do not share the SAME " +
