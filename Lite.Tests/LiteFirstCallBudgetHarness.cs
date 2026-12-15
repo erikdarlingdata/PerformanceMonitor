@@ -349,7 +349,7 @@ public sealed class LiteFirstCallBudgetHarness
         var windowEnd = DateTime.Parse(Environment.GetEnvironmentVariable(WindowEndEnv)!, CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind).ToUniversalTime();
         var configDir = Environment.GetEnvironmentVariable(ConfigEnv)!;
 
-        /* The store is opened the way MainWindow opens it at start: the initializer over monitor.duckdb, then InitializeAsync. */
+        /* The store is opened through the initializer over monitor.duckdb, as MainWindow opens it at start. */
         using var duck = new DuckDbInitializer(storePath);
         /* #11715: the copy was built by InitializeAsync in the seed, so the child takes it over (the test seam InitializeAsync's own comment names)
            instead of running InitializeAsync again: that rerun checkpoints and rebuilds every index of the 7-day store, 7 of a child's 9 seconds, and
