@@ -33,7 +33,12 @@ namespace PerformanceMonitor.Darling.Service;
 /// <para><b>Pending age (#11365).</b> A plan's pending age starts at the start of the interval that made it qualify, its
 /// <see cref="QueryStoreFetchSelection.PersistentMinIntervals"/>th-earliest distinct interval in the window, not its first. Counted from the first, a
 /// steady plan reads at least five hours old on the run it joins the pending set, which the tool guide reads as a fetch that cannot keep up.
-/// The fetch order is unchanged: oldest first-seen first.</para>
+/// The fetch order is oldest qualification first (the same instant the age counts from, so the age is that of the plan the fetch takes next), ties on the first sighting.</para>
+///
+/// <para><b>A pending plan the fetch can reach (#11365).</b> A restart seed marks plans missing that no batch carries any more (a plan idle since before the restart), and the
+/// fetch used to offer a plan only on a run whose batch held it, so such a plan was counted pending, aged with the clock and never taken until its intervals left the window.
+/// <see cref="Qualifying"/> reports which plans the store is known to lack, and the selection offers those whether or not the run's batch holds them. A plan the target no
+/// longer has is forgotten when a fetch proves it gone.</para>
 ///
 /// <para><b>Bounded.</b> An entry holds at most one start time per interval in the window, and is dropped once its newest interval is older than
 /// the window. A plan that was fetched or marked is kept as a tombstone with no intervals (so the next run does not count it again) until the
@@ -125,11 +130,16 @@ internal sealed class QueryStorePersistentPlans
         }
     }
 
-    /// <summary>The plans seen in enough distinct intervals in the window, oldest first-seen first (ties on the lower plan id), with the query of each.</summary>
-    internal (IReadOnlyList<long> PlanIds, IReadOnlyDictionary<long, long> QueryIds) Qualifying(DateTime nowUtc)
+    /// <summary>
+    /// The plans seen in enough distinct intervals in the window, oldest qualification first (the start of the <see cref="QueryStoreFetchSelection.PersistentMinIntervals"/>th-earliest
+    /// interval, which is the age <see cref="Summarize"/> reports, so the head of this order is the plan the pending age describes; ties go to the earlier first sighting, then the
+    /// lower plan id), with the query of each. <c>ProbedMissing</c> is the subset the store is known to lack (<see cref="MarkProbedMissing"/>, or the seed's read): the fetch
+    /// may take those without a probe when the plan is in no batch (#11365).
+    /// </summary>
+    internal (IReadOnlyList<long> PlanIds, IReadOnlyDictionary<long, long> QueryIds, IReadOnlySet<long> ProbedMissing) Qualifying(DateTime nowUtc)
     {
         var floor = nowUtc - QueryStoreFetchSelection.PersistentWindow;
-        var qualified = new List<(long PlanId, DateTime FirstSeen, long QueryId)>();
+        var qualified = new List<(long PlanId, DateTime QualifiedAt, DateTime FirstSeen, long QueryId, bool ProbedMissing)>();
         lock (_gate)
         {
             foreach (var (planId, entry) in _plans)
@@ -139,29 +149,19 @@ internal sealed class QueryStorePersistentPlans
                     continue;
                 }
 
-                var inWindow = 0;
-                var first = DateTime.MaxValue;
-                foreach (var start in entry.Intervals.Values)
+                var starts = entry.Intervals.Values.Where(start => start >= floor).OrderBy(start => start).ToList();
+                if (starts.Count >= QueryStoreFetchSelection.PersistentMinIntervals)
                 {
-                    if (start >= floor)
-                    {
-                        inWindow++;
-                        if (start < first)
-                        {
-                            first = start;
-                        }
-                    }
-                }
-
-                if (inWindow >= QueryStoreFetchSelection.PersistentMinIntervals)
-                {
-                    qualified.Add((planId, first, entry.QueryId));
+                    qualified.Add((planId, starts[QueryStoreFetchSelection.PersistentMinIntervals - 1], starts[0], entry.QueryId, entry.ProbedMissing));
                 }
             }
         }
 
-        var ordered = qualified.OrderBy(q => q.FirstSeen).ThenBy(q => q.PlanId).ToList();
-        return (ordered.Select(q => q.PlanId).ToList(), ordered.ToDictionary(q => q.PlanId, q => q.QueryId));
+        var ordered = qualified.OrderBy(q => q.QualifiedAt).ThenBy(q => q.FirstSeen).ThenBy(q => q.PlanId).ToList();
+        return (
+            ordered.Select(q => q.PlanId).ToList(),
+            ordered.ToDictionary(q => q.PlanId, q => q.QueryId),
+            ordered.Where(q => q.ProbedMissing).Select(q => q.PlanId).ToHashSet());
     }
 
     /// <summary>

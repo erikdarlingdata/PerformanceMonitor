@@ -11,6 +11,7 @@ using System.Collections.Generic;
 using System.Linq;
 using PerformanceMonitor.Collectors;
 using PerformanceMonitor.Darling.Service;
+using PerformanceMonitor.Darling.Storage;
 using Xunit;
 
 namespace Darling.Tests;
@@ -227,6 +228,114 @@ public sealed class QueryStorePersistentPlansTests
         Assert.Equal((int)Math.Ceiling(plans / (double)QueryStoreFetchSelection.MaxPersistentPerRun), runs);
         Assert.Equal(firstOrder, landed.ToArray());
         Assert.Equal(0, tracker.Summarize(s_now).Qualifying);
+    }
+
+    /// <summary>
+    /// #11365: a restart seed marks plans missing that no batch carries any more (they ran in six or more intervals before the restart and are idle now).
+    /// The fetch offered a plan only when the run's batch held it, so such a head stayed pending, aging with the clock, while plans that did run drained.
+    /// The runs here carry only a heavy plan, never one of the seeded plans: every seeded plan must still be offered and fetched, the head first, in
+    /// ceiling(N / MaxPersistentPerRun) runs.
+    /// </summary>
+    [Fact]
+    public void ASeededPlanThatNoBatchHoldsAnyMore_IsStillOffered_AndTheHeadIsFetchedOnTheFirstRun()
+    {
+        const int plans = 183;
+        var tracker = new QueryStorePersistentPlans();
+
+        /* Plan p is in six consecutive intervals that started 2 to 20 hours before the newest, so qualification times differ and are not in plan id order. */
+        tracker.Seed(Enumerable.Range(1, plans).Select(p => SeedOf(p, Enumerable.Range(0, 6).Select(i => 2 + (p % 14) + i).ToArray())).ToList(), s_now);
+
+        var summary = tracker.Summarize(s_now);
+        Assert.Equal(plans, summary.Qualifying);
+        var head = tracker.Qualifying(s_now).PlanIds[0];
+        var headAge = summary.OldestQualifiedAt;
+        Assert.NotNull(headAge);
+
+        var landed = new List<long>();
+        var runs = 0;
+        while (tracker.Summarize(s_now).Qualifying > 0)
+        {
+            runs++;
+            Assert.True(runs <= (int)Math.Ceiling(plans / (double)QueryStoreFetchSelection.MaxPersistentPerRun), "the backlog must drain in a bounded number of runs");
+
+            /* The run's batch holds the heavy plan only: no seeded plan ran. Nothing is probed, so the probe reports no candidate. */
+            var selection = Run(tracker, 0, s_now, Array.Empty<long>());
+            var owed = QueryStoreFetchSelection.OwedPersistent(selection, new HashSet<long>());
+            var admitted = QueryStoreFetchSelection.OrderForFetch([], new SortedSet<long>(), owed, cap: 100).PersistentAdmitted;
+            Assert.InRange(admitted.Count, 1, QueryStoreFetchSelection.MaxPersistentPerRun);
+            foreach (var id in admitted)
+            {
+                tracker.Forget(id);
+                landed.Add(id);
+            }
+
+            if (runs == 1)
+            {
+                Assert.Equal(head, admitted[0]);
+            }
+        }
+
+        Assert.Equal(plans, landed.Distinct().Count());
+        Assert.Equal((int)Math.Ceiling(plans / (double)QueryStoreFetchSelection.MaxPersistentPerRun), runs);
+    }
+
+    /// <summary>#11365: the seeded plan's query reaches the fetch with it, so the text of an idle plan is fetched too.</summary>
+    [Fact]
+    public void ASeededPlanNoBatchHolds_CarriesItsQueryToTheFetch()
+    {
+        var tracker = new QueryStorePersistentPlans();
+        tracker.Seed(new[] { SeedOf(7, 8, 7, 6, 5, 4, 3) }, s_now);
+
+        var selection = Run(tracker, 0, s_now, Array.Empty<long>());
+        Assert.Equal(new long[] { 7 }, QueryStoreFetchSelection.OwedPersistent(selection, new HashSet<long>()).ToArray());
+        Assert.Equal(1007L, selection.PersistentQueryIds![7]);
+    }
+
+    /// <summary>#11365: a plan the store is not known to lack, and that is in no batch, is not offered: only the probe (or the seed's read) can say it is owed.</summary>
+    [Fact]
+    public void AnObservedPlanNoBatchHoldsAndNoProbeMarkedMissing_IsNotOffered()
+    {
+        var tracker = new QueryStorePersistentPlans();
+        foreach (var hoursAgo in new[] { 8, 7, 6, 5, 4, 3 })
+        {
+            tracker.Observe(new[] { Row(7, hoursAgo) }, s_now);
+        }
+
+        var selection = Run(tracker, 0, s_now, Array.Empty<long>());
+        Assert.Empty(QueryStoreFetchSelection.OwedPersistent(selection, new HashSet<long>()));
+    }
+
+    /// <summary>
+    /// #11365: the pending age and the fetch order name the same plan. Plan 1 was first seen 20 hours back with a gap and qualified 3 hours back, plan 2 was first seen 10 hours
+    /// back and qualified 5 hours back: counted from the first sighting plan 1 is the head, and the age (which counts from qualification) describes plan 2.
+    /// </summary>
+    [Fact]
+    public void TheHeadOfTheFetchOrder_IsThePlanThePendingAgeDescribes()
+    {
+        var tracker = new QueryStorePersistentPlans();
+        tracker.Seed(new[] { SeedOf(1, 20, 19, 18, 17, 16, 3), SeedOf(2, 10, 9, 8, 7, 6, 5) }, s_now);
+
+        Assert.Equal(new long[] { 2, 1 }, tracker.Qualifying(s_now).PlanIds.ToArray());
+        Assert.Equal(s_now.AddHours(-5), tracker.Summarize(s_now).OldestQualifiedAt);
+    }
+
+    /// <summary>#11365: a run whose batch is empty still offers the plans the store is known to lack, through the runner's selection, and owes nothing when there are none.</summary>
+    [Fact]
+    public async System.Threading.Tasks.Task ARunWithAnEmptyBatch_OffersASeededPlan_AndSelectsNothingWhenNoneIsOwed()
+    {
+        await using var postgres = Npgsql.NpgsqlDataSource.Create("Host=127.0.0.1;Port=1;Username=x;Password=x;Database=x");
+        var runner = new DarlingCollectorRunner(postgres, new CollectorDeltaCalculator(), queryStoreFetchTopN: () => 3);
+        var server = new ServerRuntime { Config = new MonitoredServer { Name = "h", Host = "h" }, ConnectionString = "Server=h", StorageName = "h", ServerId = 1 };
+        var context = new CollectorContext { ServerId = 1, ServerName = "h", CollectionTime = s_now, Deltas = new CollectorDeltaCalculator() };
+        using var store = new Npgsql.NpgsqlConnection();
+
+        Assert.Null(await runner.SelectQueryStoreFetchAsync(store, server, "db", context, new List<QueryStoreCollector.Row>(), default));
+
+        runner.PersistentPlansFor(1, "db").Seed(new[] { SeedOf(7, 8, 7, 6, 5, 4, 3) }, s_now);
+        var selection = await runner.SelectQueryStoreFetchAsync(store, server, "db", context, new List<QueryStoreCollector.Row>(), default);
+        Assert.NotNull(selection);
+        Assert.Equal(new long[] { 7 }, QueryStoreFetchSelection.OwedPersistent(selection, new HashSet<long>()).ToArray());
+        Assert.Equal(new long[] { 7 }, selection.PersistentIdlePlanIds!.ToArray());
     }
 
     [Fact]

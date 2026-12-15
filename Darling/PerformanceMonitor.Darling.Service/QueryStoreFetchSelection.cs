@@ -77,6 +77,8 @@ internal static class QueryStoreFetchSelection
     /// <paramref name="PersistentPlanIds"/> (#11334) are the unranked plans of this batch that qualify as persistent, oldest first-seen first, and
     /// are NOT in <paramref name="PlanIds"/>: the plan fetch admits them under <see cref="MaxPersistentPerRun"/> (<see cref="OrderForFetch"/>).
     /// <paramref name="PersistentQueryIds"/> maps each to its query so the text of an admitted plan is fetched with it.
+    /// <paramref name="PersistentIdlePlanIds"/> (#11365) are the members of <paramref name="PersistentPlanIds"/> that this run's batch does not hold and that the store is
+    /// known to lack: no probe will report on them, so the fetch owes them on the tracker's word (<see cref="OwedPersistent"/>).
     /// </summary>
     internal sealed record Selection(
         HashSet<long> PlanIds,
@@ -84,7 +86,18 @@ internal static class QueryStoreFetchSelection
         int RankedPlans,
         int ConsideredPlans,
         IReadOnlyList<long>? PersistentPlanIds = null,
-        IReadOnlyDictionary<long, long>? PersistentQueryIds = null);
+        IReadOnlyDictionary<long, long>? PersistentQueryIds = null,
+        IReadOnlySet<long>? PersistentIdlePlanIds = null);
+
+    /// <summary>
+    /// #11365: the persistent plans a pass owes, in the order they are offered: a plan of the batch only when the probe reported it missing
+    /// (<paramref name="probedMissing"/>), a plan the batch does not hold when the tracker knows the store lacks it. Counted pending and offered by one rule, so the
+    /// head of the pending set is a plan the fetch can take.
+    /// </summary>
+    internal static List<long> OwedPersistent(Selection selection, IReadOnlySet<long> probedMissing) =>
+        selection.PersistentPlanIds is not { } offered
+            ? []
+            : offered.Where(id => probedMissing.Contains(id) || selection.PersistentIdlePlanIds?.Contains(id) == true).ToList();
 
     /// <summary>The order one run fetches in (<c>Attempt</c>), the persistent plans it admitted, and the whole owed set in priority order (<c>Owed</c>, which is what is carried on).</summary>
     internal sealed record FetchOrder(List<long> Attempt, List<long> PersistentAdmitted, List<long> Owed);
@@ -251,6 +264,7 @@ internal static class QueryStoreFetchSelection
            candidates stay out of PlanIds: the plan fetch knows the carried debt and the cap, so it decides how many it takes. */
         IReadOnlyList<long>? persistentIds = null;
         IReadOnlyDictionary<long, long>? persistentQueries = null;
+        HashSet<long>? idle = null;
         if (persistentPlans is not null)
         {
             var now = nowUtc ?? DateTime.UtcNow;
@@ -263,12 +277,17 @@ internal static class QueryStoreFetchSelection
             }
 
             persistentPlans.Observe(rows.Where(r => r.PlanId > 0 && !plans.Contains(r.PlanId)), now);
-            var (qualifying, queryOf) = persistentPlans.Qualifying(now);
-            persistentIds = qualifying.Where(id => considered.Contains(id) && !plans.Contains(id)).ToList();
+            var (qualifying, queryOf, knownMissing) = persistentPlans.Qualifying(now);
+
+            /* #11365: a qualifying plan the batch does not hold is still offered when the store is known to lack it (the seed's read, or an earlier probe). The batch is the
+               rows of the plans that ran since the last run, so a plan idle since before a restart is in no batch, and offering only the batch's plans left it counted pending
+               while nothing could take it. */
+            persistentIds = qualifying.Where(id => !plans.Contains(id) && (considered.Contains(id) || knownMissing.Contains(id))).ToList();
+            idle = persistentIds.Where(id => !considered.Contains(id)).ToHashSet();
             persistentQueries = queryOf;
         }
 
-        return new Selection(plans, queries, plans.Count, considered.Count, persistentIds, persistentQueries);
+        return new Selection(plans, queries, plans.Count, considered.Count, persistentIds, persistentQueries, idle);
     }
 
     private static (string Database, long Interval, long PlanId, string ExecutionType, string Replica) KeyOf(QueryStoreCollector.Row row) =>

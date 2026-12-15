@@ -73,6 +73,33 @@ public sealed partial class DarlingCollectorRunner
         return references;
     }
 
+    /// <summary>
+    /// #11365: the text references of the batch, plus the queries of the idle persistent plans the plan pass admitted (their ids were added to <c>QueryIds</c>). Such a plan is in no batch,
+    /// so its query is not among the batch's references and its text would never be probed. The hash is null: nothing in this run carries it.
+    /// </summary>
+    private static IReadOnlyList<(long QueryId, string? QueryHash)> TextReferencesWithIdlePersistent<TRow>(List<TRow> batch, QueryStoreFetchSelection.Selection? selection)
+    {
+        var references = ExtractTextReferences(batch);
+        if (selection?.PersistentIdlePlanIds is not { Count: > 0 } idle || selection.PersistentQueryIds is not { } queryOf)
+        {
+            return references;
+        }
+
+        var known = new HashSet<long>(references.Select(r => r.QueryId));
+        var extra = idle.Where(id => queryOf.TryGetValue(id, out var query) && query > 0 && selection.QueryIds.Contains(query) && known.Add(query))
+            .Select(id => (QueryId: queryOf[id], QueryHash: (string?)null))
+            .ToList();
+        if (extra.Count == 0)
+        {
+            return references;
+        }
+
+        var all = new List<(long QueryId, string? QueryHash)>(references);
+        all.AddRange(extra);
+        all.Sort((a, b) => a.QueryId.CompareTo(b.QueryId));
+        return all;
+    }
+
     /// <summary>Text twin of <see cref="ExtractPlanReferences"/>, keyed by query_id with query_hash.</summary>
     private static IReadOnlyList<(long QueryId, string? QueryHash)> ExtractTextReferences<TRow>(List<TRow> batch, HashSet<long>? onlyQueryIds = null)
     {
@@ -461,7 +488,7 @@ public sealed partial class DarlingCollectorRunner
             try
             {
                 await FetchAndStoreQueryTextAsync(targetProvider, targetConnection, storeConnection,
-                    server, databaseName, collectorName, context, commandTimeoutSeconds, ExtractTextReferences(batch), fetchSelection?.QueryIds, cancellationToken);
+                    server, databaseName, collectorName, context, commandTimeoutSeconds, TextReferencesWithIdlePersistent(batch, fetchSelection), fetchSelection?.QueryIds, cancellationToken);
             }
             finally
             {
@@ -495,9 +522,17 @@ public sealed partial class DarlingCollectorRunner
         CancellationToken cancellationToken)
     {
         var topN = StoreConfigProvider.ClampQueryStoreFetchTopN(_queryStoreFetchTopN());
-        if (topN <= 0 || batch is not List<QueryStoreCollector.Row> rows || rows.Count == 0)
+        if (topN <= 0 || batch is not List<QueryStoreCollector.Row> rows)
         {
             return null;
+        }
+
+        if (rows.Count == 0)
+        {
+            /* #11365: a database with no rows this run can still owe persistent plans the store is known to lack (a plan idle since before a restart is in no batch, and
+               the seed marked it missing). Nothing to rank, so no store read: the tracker alone says what is owed. A database that owes none keeps the null selection. */
+            var idleOnly = QueryStoreFetchSelection.Select(rows, topN, persistentPlans: PersistentPlansFor(server.ServerId, databaseName), nowUtc: context.CollectionTime);
+            return idleOnly.PersistentIdlePlanIds is { Count: > 0 } ? idleOnly : null;
         }
 
         try
@@ -1111,7 +1146,7 @@ ORDER BY plan_id, runtime_stats_interval_id, execution_type_desc, replica_role, 
             }
 
             var hasCarryover = _planFetchCarryover.TryGetValue(carryKey, out var carriedIds);
-            if (references.Count == 0 && !hasCarryover)
+            if (references.Count == 0 && !hasCarryover && fetchSelection?.PersistentIdlePlanIds is not { Count: > 0 })
             {
                 /* The steady quiet cycle: nothing referenced, nothing owed. Zero store reads, zero target
                    queries — the whole point of the reshape.
@@ -1259,8 +1294,8 @@ ORDER BY plan_id, runtime_stats_interval_id, execution_type_desc, replica_role, 
             /* #11334: the qualifying ids the probe reports missing, computed BEFORE the quiet return. persistentCandidates holds every unranked plan the probe reports
                missing, qualifying or not, and a busy target leaves thousands of one-interval ones unmapped on every run, so testing the candidates would skip the
                completed-pass bookkeeping below on nearly every database. Only an id the tracker has seen in enough intervals can owe a fetch. */
-            var persistentOrdered = fetchSelection?.PersistentPlanIds is { } persistentIds
-                ? persistentIds.Where(persistentCandidates.Contains).ToList()
+            var persistentOrdered = fetchSelection is not null
+                ? QueryStoreFetchSelection.OwedPersistent(fetchSelection, persistentCandidates)
                 : new List<long>();
 
             if (missing.Count == 0 && persistentOrdered.Count == 0)
@@ -1450,6 +1485,12 @@ ORDER BY plan_id, runtime_stats_interval_id, execution_type_desc, replica_role, 
                         if (id < highestShipped && !chunkReturned.Contains(id))
                         {
                             missing.Remove(id);
+
+                            /* #11365: a persistent plan the target no longer has leaves the pending set too, or it is admitted every run and counted forever. */
+                            if (persistentAdmitted.Contains(id))
+                            {
+                                persistentPlans.Forget(id);
+                            }
                         }
                     }
                 }
@@ -1538,6 +1579,10 @@ ORDER BY plan_id, runtime_stats_interval_id, execution_type_desc, replica_role, 
                     if (!returned.Contains(id))
                     {
                         missing.Remove(id);
+                        if (persistentAdmitted.Contains(id))
+                        {
+                            persistentPlans.Forget(id);
+                        }
                     }
                 }
             }
@@ -2034,6 +2079,10 @@ ORDER BY plan_id, runtime_stats_interval_id, execution_type_desc, replica_role, 
                     if (!returned.Contains(id))
                     {
                         missing.Remove(id);
+                        if (persistentAdmitted.Contains(id))
+                        {
+                            persistentPlans.Forget(id);
+                        }
                     }
                 }
             }
