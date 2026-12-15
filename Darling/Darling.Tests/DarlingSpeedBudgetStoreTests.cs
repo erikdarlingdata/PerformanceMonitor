@@ -217,6 +217,70 @@ public sealed class DarlingSpeedBudgetStoreTests : IClassFixture<DarlingSpeedBud
         Assert.True(empty.Count == 0, "Tables an MCP read reads that the seed left empty: " + string.Join(", ", empty));
     }
 
+    [Fact]
+    public async Task PgStatementText_HoldsTheTextOfEveryQueryIdTheStatementStatsCarry()
+    {
+        var seeded = Seeded;
+        var pg = seeded.Servers.Single(s => s.Kind == DarlingSeededServerKind.PostgreSql).ServerId;
+        Assert.True(await CountAsync(seeded, $"SELECT count(*) FROM collect.pg_statement_stats WHERE server_id = {pg}") > 0);
+
+        /* A statement the tools list with no text is a query id the seed left without a row, or one that does not match the stats' id. */
+        var withoutText = await CountAsync(seeded,
+            $"SELECT count(*) FROM (SELECT DISTINCT queryid FROM collect.pg_statement_stats WHERE server_id = {pg}) AS s LEFT JOIN collect.pg_statement_text AS t ON t.server_id = {pg} AND t.queryid = s.queryid WHERE t.queryid IS NULL");
+        Assert.Equal(0, withoutText);
+        Assert.True(await CountAsync(seeded, $"SELECT count(*) FROM collect.pg_statement_text WHERE server_id = {pg} AND length(query_text) > 0 AND first_seen < last_seen") > 0);
+    }
+
+    [Fact]
+    public async Task SchemaInventory_HoldsTheTablesTheQueryTextNames_WithTheirColumnsKeysAndStatistics()
+    {
+        var seeded = Seeded;
+        var busy = seeded.Servers.Single(s => s.Kind == DarlingSeededServerKind.Busy).ServerId;
+
+        /* Every table the busy server's Query Store text reads is a current table of that database, the way the text names it. */
+        var missing = await CountAsync(seeded,
+            $"SELECT count(*) FROM (SELECT DISTINCT q.database_name, m[1] AS name FROM collect.query_store_text AS q CROSS JOIN LATERAL regexp_matches(q.query_sql_text, 'dbo\\.(Orders[0-9]+)', 'g') AS m WHERE q.server_id = {busy}) AS n " +
+            $"WHERE NOT EXISTS (SELECT 1 FROM collect.schema_objects AS o WHERE o.server_id = {busy} AND o.database_name = n.database_name AND o.object_name = n.name AND o.valid_to IS NULL AND o.object_type = 'U')");
+        Assert.Equal(0, missing);
+
+        /* A current table has columns, a primary key and the index the fixture plan names, and statistics that name the same object id. */
+        var bare = await CountAsync(seeded,
+            $"SELECT count(*) FROM collect.schema_objects AS o WHERE o.server_id = {busy} AND o.valid_to IS NULL AND o.object_type = 'U' AND NOT (" +
+            "EXISTS (SELECT 1 FROM collect.schema_columns c WHERE c.version_id = o.version_id AND c.is_current) AND " +
+            "EXISTS (SELECT 1 FROM collect.schema_indexes i WHERE i.version_id = o.version_id AND i.is_primary_key) AND " +
+            "EXISTS (SELECT 1 FROM collect.schema_constraints k WHERE k.version_id = o.version_id AND k.kind = 'P') AND " +
+            "EXISTS (SELECT 1 FROM collect.column_stats s WHERE s.server_id = o.server_id AND s.database_name = o.database_name AND s.object_id = o.object_id))");
+        Assert.Equal(0, bare);
+
+        /* The history has a closed version and its successor, so a read of changes in a window finds something, and each database has its capture cursor. */
+        Assert.True(await CountAsync(seeded, $"SELECT count(*) FROM collect.schema_objects c JOIN collect.schema_objects n ON n.server_id = c.server_id AND n.database_name = c.database_name AND n.object_id = c.object_id AND n.valid_to IS NULL AND n.change_kind = 'altered' WHERE c.server_id = {busy} AND c.valid_to = n.valid_from") > 0);
+        Assert.Equal(
+            await CountAsync(seeded, $"SELECT count(DISTINCT database_name) FROM collect.schema_objects WHERE server_id = {busy}"),
+            await CountAsync(seeded, $"SELECT count(*) FROM collect.schema_capture_state WHERE server_id = {busy}"));
+        Assert.True(await CountAsync(seeded, $"SELECT count(*) FROM collect.schema_capture_passes WHERE server_id = {busy}") > 0);
+        Assert.True(await CountAsync(seeded, $"SELECT count(*) FROM collect.column_stats_runs WHERE server_id = {busy}") > 0);
+    }
+
+    [Fact]
+    public async Task ObjectInventoryAndDependencies_AnswerTheReferenceBuildersQueries_AndAgreeWithTheSchemaInventory()
+    {
+        var seeded = Seeded;
+        var busy = seeded.Servers.Single(s => s.Kind == DarlingSeededServerKind.Busy).ServerId;
+
+        /* The references build's own read of the views to search statement text for: the newest object list of every database. */
+        var views = await QueryAsync(seeded, $"SELECT i.database_name, i.object_name FROM collect.object_inventory AS i WHERE i.server_id = {busy} AND i.type_desc = 'VIEW' AND i.database_name IS NOT NULL AND i.object_name IS NOT NULL AND i.collection_time = (SELECT max(l.collection_time) FROM collect.object_inventory AS l WHERE l.server_id = i.server_id AND l.database_name = i.database_name)");
+        Assert.NotEmpty(views);
+
+        /* The inventory and the schema history name the same views, and every dependency names a view and a table of the inventory. */
+        Assert.Equal(0, await CountAsync(seeded,
+            $"SELECT count(*) FROM collect.object_inventory AS i WHERE i.server_id = {busy} AND i.type_desc = 'VIEW' AND NOT EXISTS (SELECT 1 FROM collect.schema_objects AS o WHERE o.server_id = i.server_id AND o.database_name = i.database_name AND o.object_name = i.object_name AND o.object_type = 'V' AND o.valid_to IS NULL)"));
+        var dependencies = await CountAsync(seeded, $"SELECT count(*) FROM collect.object_dependencies WHERE server_id = {busy}");
+        Assert.True(dependencies > 0);
+        Assert.Equal(0, await CountAsync(seeded,
+            $"SELECT count(*) FROM collect.object_dependencies AS d WHERE d.server_id = {busy} AND NOT (EXISTS (SELECT 1 FROM collect.object_inventory i WHERE i.server_id = d.server_id AND i.database_name = d.database_name AND i.object_name = d.referencing_name AND i.type_desc = 'VIEW') " +
+            "AND EXISTS (SELECT 1 FROM collect.object_inventory i WHERE i.server_id = d.server_id AND i.database_name = COALESCE(d.referenced_database, d.database_name) AND i.object_name = d.referenced_name AND i.type_desc = 'USER_TABLE'))"));
+    }
+
     private static string FindDocs()
     {
         var directory = new DirectoryInfo(AppContext.BaseDirectory);
