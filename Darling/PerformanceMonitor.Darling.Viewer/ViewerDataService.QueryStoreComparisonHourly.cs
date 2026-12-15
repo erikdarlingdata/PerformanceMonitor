@@ -157,8 +157,9 @@ ORDER BY h.hour";
     /// <summary>
     /// #11493: <see cref="QueryStoreComparisonTableSql"/> with a window's per-id aggregate (<c>current_ids</c> / <c>baseline_ids</c>) read from the hourly rollup for the
     /// whole hours <paramref name="currentHourly"/> / <paramref name="baselineHourly"/> name, and from the wide table for the ranges they leave. A window with no plan is
-    /// <see cref="QueryStoreComparisonTableSql"/>'s own text. The window's wide arm keeps the WINDOW's first-execution bounds in every range (so a range never admits
-    /// a row the whole window would drop), arms two and three (#11531, the open interval at the end) are untouched, and from <c>top_current AS (</c> on, the text is
+    /// <see cref="QueryStoreComparisonTableSql"/>'s own text. Every range of the window's wide arm takes its own start minus the edge margin as the first-execution lower
+    /// bound and the window's <c>hi</c> plus the slack as the upper (a short edge range then reads its own hour of the first-execution index, not the window's span, and still
+    /// reads every row the unsegmented window reads, as no row's first execution is older than its collection minus the margin), arms two and three (#11531, the open interval at the end) are untouched, and from <c>top_current AS (</c> on, the text is
     /// <see cref="QueryStoreComparisonSql"/>'s byte for byte, the #5420 cut included. The rollup rows are aliased <c>query_store_stats</c>, so the self-statement key test applies.
     /// Extra parameters from <c>$7</c>: per windows with a plan, its hours (a <c>timestamp[]</c>) then the interior bounds of its ranges, current window first. The returned
     /// parameters are those, in order.
@@ -217,13 +218,14 @@ ORDER BY h.hour";
                 return $"${next++}::timestamp";
             }
 
-            var times = new List<string>();
+            var times = new List<(string Time, string Start)>();
             foreach (var range in plan.WideRanges)
             {
                 /* The window's own lo and hi are $2/$3 (or $4/$5), never a second parameter: the first range starts exclusive at lo and the last ends inclusive at hi. */
                 var start = Bound(range.Start, !range.StartInclusive, lo);
                 var end = Bound(range.End, range.EndInclusive, hi);
-                times.Add($"collection_time {(range.StartInclusive ? ">=" : ">")} {start} AND collection_time {(range.EndInclusive ? "<=" : "<")} {end}");
+                /* The range's own start is its first-execution lower bound (minus the margin) in ComparisonWideWindowCte (#11493). */
+                times.Add(($"collection_time {(range.StartInclusive ? ">=" : ">")} {start} AND collection_time {(range.EndInclusive ? "<=" : "<")} {end}", start));
             }
 
             return (ComparisonWideWindowCte(name, lo, hi, margin, times), ComparisonHourlyIdsCte(idsName, name, hoursParameter));

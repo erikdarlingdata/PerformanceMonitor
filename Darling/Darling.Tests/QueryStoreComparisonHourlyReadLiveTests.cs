@@ -425,6 +425,74 @@ public sealed class QueryStoreComparisonHourlyReadLiveTests
         Assert.DoesNotContain(keyed.Rows, i => i.Hash == "0xE0000006");
     }
 
+    /// <summary>The current window <c>(End - 24h, End]</c> read with the hourly statement alone (the baseline is a month back, raw), on one repeatable-read snapshot, with the plan it used.</summary>
+    private static async Task<(QueryStoreComparisonHourlyEdges.Plan Plan, List<Item> Hourly, List<Item> Table)> HourlyAndTableAsync(Store store, CancellationToken ct)
+    {
+        var margin = QueryStoreIntervalWide.PurgeEdgeMargin;
+        var start = End.AddHours(-24);
+        await using var transaction = await store.Connection.BeginTransactionAsync(System.Data.IsolationLevel.RepeatableRead, ct);
+        var plan = await ViewerDataService.ReadComparisonHourlyPlanAsync(store.Connection, transaction, ServerId, start, End, margin, ct);
+        Assert.NotNull(plan);
+        var (sql, extras) = ViewerDataService.QueryStoreComparisonHourlySql(true, margin, plan, false, margin, null);
+        var hourly = await RunAsync(store.Connection, transaction, sql, extras, start, End, start.AddDays(-30), start.AddDays(-29), null, keyTest: false, ct);
+        var table = await RunAsync(store.Connection, transaction, ViewerDataService.QueryStoreComparisonTableSql(true, margin, false, margin), [], start, End, start.AddDays(-30), start.AddDays(-29), null, keyTest: false, ct);
+        await transaction.CommitAsync(ct);
+        return (plan!, hourly, table);
+    }
+
+    [Fact]
+    public async Task ARowOlderThanItsRangesOwnFloor_IsNotReadByAnInteriorOrATailRange()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var store = await Store.OpenAsync(ct);
+        var margin = QueryStoreIntervalWide.PurgeEdgeMargin;
+
+        /* #11493: a range's first_execution_time floor is its own start minus the margin, not the window's. The table never holds a row whose first execution is older than its
+           collection minus the margin (#11207), so these two are rows the contract forbids: one collected in an interior range (the stale hour at 02:00), one in the tail range
+           (the last partial hour), each first executed an hour before its range's floor but after the window's own (lo - margin). The unsegmented table read keeps the window's
+           floor and reads both, the hourly read's ranges do not. */
+        await WriteExtraAsync(store.Postgres, At(20, 2, 30), ExtraRow("dbA", 71001, "0xE1000001", At(20, 2, 0) - margin - TimeSpan.FromHours(1), At(20, 2, 30), 1_100_000), ct);
+        await WriteExtraAsync(store.Postgres, At(20, 20, 10), ExtraRow("dbA", 71002, "0xE1000002", At(20, 20, 0) - margin - TimeSpan.FromHours(1), At(20, 20, 10), 1_200_000), ct);
+
+        var (plan, hourly, table) = await HourlyAndTableAsync(store, ct);
+        Assert.DoesNotContain(At(20, 2, 0), plan.SummaryHours);
+        Assert.Contains(plan.WideRanges, r => r.Start == At(20, 2, 0) && r.StartInclusive);
+        Assert.Contains(plan.WideRanges, r => r.Start == At(20, 20, 0) && r.StartInclusive);
+        Assert.Contains(table, i => i.Hash == "0xE1000001" && i.Exec == 1_100_000);
+        Assert.Contains(table, i => i.Hash == "0xE1000002" && i.Exec == 1_200_000);
+        Assert.DoesNotContain(hourly, i => i.Hash == "0xE1000001");
+        Assert.DoesNotContain(hourly, i => i.Hash == "0xE1000002");
+    }
+
+    [Fact]
+    public async Task RowsAtTheMarginExtremesOfEveryRange_AreReadAndTheRowsAreTheRowsOfRawAndOfTheTableRead()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var store = await Store.OpenAsync(ct);
+        var yesterday = Yesterday();
+        var margin = QueryStoreIntervalWide.PurgeEdgeMargin;
+        var oneMinute = TimeSpan.FromMinutes(1);
+
+        /* #11493: each range reads from its own start minus the margin. A row at the start of its range with the oldest first execution the table allows (just newer than collection minus
+           the margin), and one at the range's end with the newest, are inside it. The first range (starts at lo), a stale hour (an interior range, collected at both of its ends) and the
+           tail range (collected at hi) each hold both. */
+        var lo = End.AddHours(-24);
+        await WriteExtraAsync(store.Postgres, lo.AddSeconds(1), ExtraRow("dbA", 72001, "0xE2000001", lo.AddSeconds(1) - margin + oneMinute, lo.AddSeconds(1), 1_100_000), ct);
+        await WriteExtraAsync(store.Postgres, At(20, 3, 0), ExtraRow("dbA", 72002, "0xE2000002", At(20, 3, 0) - margin + oneMinute, At(20, 3, 0), 1_200_000), ct);
+        await WriteExtraAsync(store.Postgres, At(20, 3, 59), ExtraRow("dbA", 72003, "0xE2000003", At(20, 3, 59), At(20, 3, 59), 1_300_000), ct);
+        await WriteExtraAsync(store.Postgres, At(20, 20, 0), ExtraRow("dbA", 72004, "0xE2000004", At(20, 20, 0) - margin + oneMinute, At(20, 20, 0), 1_400_000), ct);
+        await WriteExtraAsync(store.Postgres, End, ExtraRow("dbA", 72005, "0xE2000005", End, End, 1_500_000), ct);
+
+        var read = await CheckAsync(store, "margin extremes", lo, End, yesterday.From, yesterday.To, null, keyTest: false, vsRaw: true, ct);
+        Assert.DoesNotContain(At(20, 3, 0), read.Current!.SummaryHours);
+        Assert.Contains(At(20, 4, 0), read.Current.SummaryHours);
+        Assert.Contains(read.Rows, i => i.Hash == "0xE2000001" && i.Exec == 1_100_000);
+        Assert.Contains(read.Rows, i => i.Hash == "0xE2000002" && i.Exec == 1_200_000);
+        Assert.Contains(read.Rows, i => i.Hash == "0xE2000003" && i.Exec == 1_300_000);
+        Assert.Contains(read.Rows, i => i.Hash == "0xE2000004" && i.Exec == 1_400_000);
+        Assert.Contains(read.Rows, i => i.Hash == "0xE2000005" && i.Exec == 1_500_000);
+    }
+
     [Fact]
     public async Task TheRollup_IsWhatTheReadTakesAWholeHourFrom()
     {
