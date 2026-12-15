@@ -51,6 +51,8 @@ namespace Darling.Tests;
 ///
 /// <para>In the <c>darling-config-env</c> collection: the host reads <c>DARLING_CONFIG</c>, which is process-wide.</para>
 /// </summary>
+/* #1776 own-store: the pass seeds its own database on the DARLING_TEST_PG cluster (DarlingSpeedBudgetStore.SeedAsync) and drops it, so it shares no
+   rows or relations with another live class. #11715 phase 2. */
 [Collection("darling-config-env")]
 public sealed class DarlingFirstCallBudgetHarness
 {
