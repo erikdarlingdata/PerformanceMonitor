@@ -539,7 +539,7 @@ public sealed class McpToolLatencyFilter
             return ReadOutcomeClassifier.ClassifySentence(sentence, cancellationToken);
         }
 
-        if (IsTimedOutAnswer(text))
+        if (ReadOutcomeClassifier.IsTimedOutAnswer(text))
         {
             return ReadOutcome.Timeout;
         }
@@ -561,21 +561,13 @@ public sealed class McpToolLatencyFilter
             ? McpHelpers.ErrorMessageOf(text)
             : null;
 
-    /// <summary>The bytes a <c>timed_out</c> status answer begins with: <c>McpHelpers.Status</c> writes <c>status</c> first in compact
-    /// JSON, so the prefix is exact against the one producer, and a prefix test spares a data page a parse on every read.</summary>
-    private const string TimedOutEnvelopePrefix = "{\"status\":\"timed_out\",";
-
-    /// <summary>#11776: whether the text is a status answer whose status is <c>timed_out</c>.</summary>
-    private static bool IsTimedOutAnswer(string? text) =>
-        text is not null && text.AsSpan().TrimStart().StartsWith(TimedOutEnvelopePrefix.AsSpan(), StringComparison.Ordinal);
-
     /// <summary>The <c>error_class</c> a slow-read record keeps for a finished call. A tool error is <c>tool_error</c>. #11776: a
     /// <c>timed_out</c> status answer is a read the service's own deadline stopped, so it records the client timeout class (the store
     /// raised no SQLSTATE for it, #8570), where the sentence reading below finds no error envelope to read. Any other outcome takes the
     /// class of its caught sentence. Internal so a unit test can pin it.</summary>
     internal static string? SlowErrorClassOf(CallToolResult result, ReadOutcome outcome) =>
         outcome == ReadOutcome.Error ? "tool_error"
-        : outcome == ReadOutcome.Timeout && IsTimedOutAnswer(LoneEnvelopeText(result)) ? SlowReadLog.ClientTimeoutClass
+        : outcome == ReadOutcome.Timeout && ReadOutcomeClassifier.IsTimedOutAnswer(LoneEnvelopeText(result)) ? SlowReadLog.ClientTimeoutClass
         : SlowReadLog.ErrorClassOf(outcome, ErrorSentenceOf(result));
 
     /// <summary>The arguments a slow-read record keeps for one MCP call. A write tool's arguments are the new values it
