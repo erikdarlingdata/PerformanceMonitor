@@ -558,29 +558,33 @@ public static class DailySummarySql
     /// <summary>The row predicate of one raw hour of <see cref="RawTierQueriesCte"/> and <see cref="ClosedHoursMember"/>, the hour being the grid row <c>q.h</c>, clipped to the window.</summary>
     private const string HourRowPredicate = "server_id = $1 AND collection_time >= GREATEST(q.h, $2) AND collection_time < LEAST(q.h + INTERVAL '1 hour', $3)";
 
+    /// <summary>The raw rows of the window below the io hourly's floor (the CTE <c>io_floor</c>), for <see cref="CreditedPairsOnce"/>. A NULL floor leaves the whole window.</summary>
+    private const string BelowIoFloorRowPredicate = "server_id = $1 AND collection_time >= $2 AND collection_time < LEAST($3, COALESCE((SELECT f FROM io_floor), $3))";
+
     /// <summary>
-    /// The raw tier's <c>queries</c> CTE on a store that holds <c>collect.query_stats_io_hourly</c> (#11482). Each hour that lies wholly inside <c>[$2, $3)</c> and
-    /// that the io hourly holds a bucket for, for the server, is read from it, and every other hour reads raw <c>query_stats</c> through
-    /// <see cref="CreditedPairs"/>: the hours past the rollup's ceiling (the open hours and the hours after now), a hole the refresh left, and an hour a window
-    /// edge cuts, which the rollup cannot split. The held test is one index probe per hour of the grid, the one <see cref="ClosedHoursMember"/> applies (#8549), so
-    /// a hole below the ceiling reads raw by construction and no ceiling is read at all.
+    /// The raw tier's <c>queries</c> CTE on a store that holds <c>collect.query_stats_io_hourly</c> (#11482, #11820). Whole hours the io hourly holds read from it,
+    /// hours below the server's oldest bucket (the floor) read raw in one grouped pass (<see cref="CreditedPairsOnce"/>), and every other hour at or above the floor
+    /// with no bucket (the open hours, a hole the refresh left, an hour a window edge cuts) is one <see cref="CreditedPairs"/> probe. A server with no bucket has no
+    /// floor, so the one pass covers the window and no hour is probed.
     ///
-    /// <para><b>The same rows as <see cref="QueriesCteRaw"/>.</b> The io hourly is built over <c>collect.query_stats</c> with
-    /// <c>WHERE sample_interval_seconds IS DISTINCT FROM 0</c>, the rule the raw read states, so a held hour's pairs are the pairs of its credited rows. The raw
-    /// hours read the credited pairs of the hour by <see cref="CreditedPairs"/>, which drops a pair whose rows in that hour are all restart rows, and a day's pair
-    /// has a credited row exactly when one of its hours does. The two halves' pairs are UNIONed before the one count per day, as every other routed form does, so a
-    /// hash seen in both halves of a day counts once. A NULL hash adds nothing to the count in either half.</para>
+    /// <para>The rows equal <see cref="QueriesCteRaw"/>'s: the io hourly is built with <c>sample_interval_seconds IS DISTINCT FROM 0</c>, and both raw reads drop the
+    /// pairs whose rows are all restart rows. The arms are UNIONed before the one count per day, so a hash seen in more than one arm counts once, and a NULL hash adds nothing.</para>
     ///
     /// <para>The statement names no parameter after <c>$8</c>, so a caller binds nothing more for it.</para>
     /// </summary>
     private static readonly string RawTierQueriesCte = $"""
+        io_floor AS MATERIALIZED (
+            SELECT min(m.bucket) AS f FROM collect.{TimescaleSupport.QueryStatsIoHourlyView} AS m WHERE m.server_id = $1
+        ),
         queries AS (
-            /* #11482: the hours the io hourly holds, from it; every other hour from raw, credited pairs only (#8651). One count per day over both halves. */
+            /* #11482: the hours the io hourly holds, from it; the hours below its floor in one raw pass; every other hour from raw, credited pairs only (#8651). One count per day. */
             SELECT x.d, COUNT(x.query_hash) AS c
             FROM (
                 SELECT date_trunc('day', s.bucket) AS d, s.query_hash
                 FROM collect.{TimescaleSupport.QueryStatsIoHourlyView} AS s
                 WHERE s.server_id = $1 AND s.bucket >= $2 AND s.bucket < $3 AND s.bucket + INTERVAL '1 hour' <= $3 /* whole hours only */
+                UNION
+                {CreditedPairsOnce("collect.query_stats", BelowIoFloorRowPredicate)}
                 UNION
                 SELECT r.d, r.query_hash
                 FROM (
@@ -588,6 +592,7 @@ public static class DailySummarySql
                            (g.h >= $2 AND g.h + INTERVAL '1 hour' <= $3
                             AND EXISTS (SELECT 1 FROM collect.{TimescaleSupport.QueryStatsIoHourlyView} AS s WHERE s.server_id = $1 AND s.bucket = g.h OFFSET 0)) AS held
                     FROM generate_series(date_trunc('hour', $2::timestamp), $3::timestamp - INTERVAL '1 microsecond', INTERVAL '1 hour') AS g(h)
+                    WHERE g.h >= (SELECT f FROM io_floor)
                     OFFSET 0
                 ) AS q
                 CROSS JOIN LATERAL (
