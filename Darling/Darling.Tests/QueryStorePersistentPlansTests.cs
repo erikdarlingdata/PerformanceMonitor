@@ -325,7 +325,7 @@ public sealed class QueryStorePersistentPlansTests
     {
         await using var postgres = Npgsql.NpgsqlDataSource.Create("Host=127.0.0.1;Port=1;Username=x;Password=x;Database=x");
         var runner = new DarlingCollectorRunner(postgres, new CollectorDeltaCalculator(), queryStoreFetchTopN: () => 3);
-        var server = new ServerRuntime { Config = new MonitoredServer { Name = "h", Host = "h" }, ConnectionString = "Server=h", StorageName = "h", ServerId = 1 };
+        var server = new ServerRuntime { Config = new MonitoredServer { Name = "h", Host = "h" }, ConnectionString = "Server=h", Target = new CollectorTargetInfo { SqlMajorVersion = 16 }, StorageName = "h", ServerId = 1 };
         var context = new CollectorContext { ServerId = 1, ServerName = "h", CollectionTime = s_now, Deltas = new CollectorDeltaCalculator() };
         using var store = new Npgsql.NpgsqlConnection();
 
