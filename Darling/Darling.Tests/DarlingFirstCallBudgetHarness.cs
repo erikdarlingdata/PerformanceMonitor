@@ -236,7 +236,7 @@ public sealed class DarlingFirstCallBudgetHarness
     /// <summary>The markdown and JSON of a pass, in Lite's shape with the Darling additions (the warm/cold line, the scale, the 7-day rows, jobs that ran).</summary>
     internal static (string Markdown, string Json) BuildReport(
         IReadOnlyList<Row> rows, IReadOnlyList<string> noRecipe, IReadOnlyList<string> notServed, bool cold, double scale, string login,
-        IReadOnlyList<string>? noSevenDay = null, string? indexLine = null, string? jobsTimings = null)
+        IReadOnlyList<string>? noSevenDay = null, string? indexLine = null, string? jobsTimings = null, string? statisticsLine = null)
     {
         var sorted = rows.OrderByDescending(r => r.Ms).ToList();
         var misses = sorted.Where(IsMiss).Select(r => r.Label).ToList();
@@ -252,6 +252,7 @@ public sealed class DarlingFirstCallBudgetHarness
             : "WARM: PM_FIRSTCALL_PG_RESTART was not set, so no call started from a cold store.");
         text.AppendLine($"Store login: {login}.");
         if (indexLine is not null) text.AppendLine(indexLine);
+        if (statisticsLine is not null) text.AppendLine(statisticsLine);
         text.AppendLine("Policy jobs: each TimescaleDB policy job ran once after the seed (CALL run_job for each, then one scheduler run for all together) and every scheduled job's next start was moved past the pass, so a restart finds none due (#11715)."
             + (jobsTimings is null ? "" : " " + jobsTimings));
         text.AppendLine();
@@ -333,6 +334,7 @@ public sealed class DarlingFirstCallBudgetHarness
         var phases = string.Join(", ", seeded.Timings.Concat(state.Timings).Select(t => FormattableString.Invariant($"{t.Key} {t.Value.TotalSeconds:0} s")));
         Console.WriteLine(FormattableString.Invariant($"Seeded {seeded.DatabaseName} at scale {scale} in {seedWatch.Elapsed.TotalSeconds:0} s: {phases}"));
 
+        var passStartedUtc = DateTime.UtcNow;
         var bodySucceeded = false;
         try
         {
@@ -407,7 +409,7 @@ public sealed class DarlingFirstCallBudgetHarness
 
             var validity = await DarlingSpeedBudgetState.ReadQueryStoreIndexValidityAsync(seeded.ConnectionString, ct);
             var (markdown, json) = BuildReport(rows, noRecipe, notServed, cold: !string.IsNullOrWhiteSpace(restart), scale, "the store owner (no compose credential files in a seeded store)", noSevenDay,
-                IndexLine(validity), JobsTimings(state.Timings));
+                IndexLine(validity), JobsTimings(state.Timings), await StatisticsLineAsync(seeded.ConnectionString, passStartedUtc, ct));
             Console.WriteLine(markdown);
             if (Environment.GetEnvironmentVariable("PM_TIMING_OUT") is { Length: > 0 } outDir)
             {
@@ -1125,6 +1127,26 @@ public sealed class DarlingFirstCallBudgetHarness
         {
             return null;
         }
+    }
+
+    /// <summary>
+    /// What autovacuum did across the pass and what it had left to do at its end (#11715): the tables it vacuumed or analyzed since the pass began, and the tables
+    /// with changes the statistics have not seen. The seed ends in VACUUM (ANALYZE), so a change after it comes from the top-ups between calls.
+    /// </summary>
+    internal static async Task<string?> StatisticsLineAsync(string store, DateTime sinceUtc, CancellationToken ct)
+    {
+        await using var connection = new NpgsqlConnection(new NpgsqlConnectionStringBuilder(store) { Pooling = false }.ConnectionString);
+        await connection.OpenAsync(ct);
+        await using var command = new NpgsqlCommand(
+            @"SELECT count(*) FILTER (WHERE last_autovacuum >= @s), count(*) FILTER (WHERE last_autoanalyze >= @s),
+                     count(*) FILTER (WHERE n_mod_since_analyze > 0), count(*) FILTER (WHERE n_ins_since_vacuum > 0),
+                     coalesce(max(n_mod_since_analyze), 0), coalesce(max(n_ins_since_vacuum), 0)
+              FROM pg_stat_user_tables", connection);
+        command.Parameters.AddWithValue("s", DateTime.SpecifyKind(sinceUtc, DateTimeKind.Utc));
+        await using var reader = await command.ExecuteReaderAsync(ct);
+        if (!await reader.ReadAsync(ct)) return null;
+        return string.Create(CultureInfo.InvariantCulture,
+            $"Autovacuum since the pass began: {reader.GetInt64(0)} tables vacuumed, {reader.GetInt64(1)} analyzed. At the end {reader.GetInt64(2)} tables hold rows changed since their last analyze (most: {reader.GetInt64(4)}) and {reader.GetInt64(3)} hold rows inserted since their last vacuum (most: {reader.GetInt64(5)}).");
     }
 
     /// <summary>A timed row with the background work that overlapped its call (#11715): the TimescaleDB jobs and the autovacuum or autoanalyze runs that finished in it.</summary>
