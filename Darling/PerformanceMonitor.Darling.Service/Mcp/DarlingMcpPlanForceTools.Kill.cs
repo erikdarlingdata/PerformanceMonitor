@@ -160,14 +160,32 @@ SELECT EXISTS (SELECT 1 FROM collect.pg_blocking_edges AS e, w
             : executor.KillAzureSessionAsync(permit, sessionId, loginServerLocal, dryRun, ct, expected);
 
     /// <summary>
+    /// The Azure SQL Database kill's database refusals (<c>database_excluded</c>, <c>database_not_monitored</c>) as a stop the caller records and answers, or null
+    /// when the database passes (#11770). They read only the store: the server's entry and the database names Darling collected. The kill tool asks them before the
+    /// collected-session check, so a database the target may not act in is refused as such rather than as an uncollected session. <paramref name="clock"/> rides
+    /// along on the stop for a caller that has it.
+    /// </summary>
+    private static async Task<SqlKillPrepared?> AzureKillDatabaseStopAsync(NpgsqlDataSource postgres, int serverId, ServerRow row, string database,
+        ServerClock? clock, CancellationToken ct)
+    {
+        var refusal = await AzureKillDatabaseAsync(postgres, serverId, row, database, ct);
+        return refusal is null
+            ? null
+            : new SqlKillPrepared(null, null, clock, null, null, [], DarlingAgentActionGate.RefusalAnswer(refusal), refusal.Reason, null);
+    }
+
+    /// <summary>
     /// Prepare step, SQL Server and Azure SQL Database: the server's clock, its settings row, the Azure database checks, the dry-run batch and, on SQL Server, the
     /// exclusion list against the database the batch read the session in.
     /// <paramref name="postgres"/> is the store's read data source and <paramref name="owner"/> the store owner's. The caller records
     /// <see cref="KillPrepareStop.RecordReason"/> as a refusal on its request, then answers <see cref="KillPrepareStop.FixedAnswer"/>, or renders
     /// <see cref="KillPrepareStop.NotDone"/> with its own dry-run flag. <paramref name="knownClock"/> is the server's clock when the caller already read it.
+    /// <paramref name="azureDatabaseChecked"/> is true when the caller already ran the Azure database checks (<see cref="AzureKillDatabaseStopAsync"/>) and they
+    /// passed, so this step does not run them again (#11770).
     /// </summary>
     internal static async Task<SqlKillPrepared> PrepareKillSessionAsync(NpgsqlDataSource postgres, NpgsqlDataSource owner, ILogger logger, ServerActionPermit permit,
-        int serverId, string displayName, bool azure, int sessionId, DateTime loginUtc, string? targetDatabase, CancellationToken ct, ServerClock? knownClock = null)
+        int serverId, string displayName, bool azure, int sessionId, DateTime loginUtc, string? targetDatabase, CancellationToken ct, ServerClock? knownClock = null,
+        bool azureDatabaseChecked = false)
     {
         /* login_time is the engine's own local clock. Without the server's clock Darling cannot say what the UTC value means there, and it does not guess.
            The kill tool reads the clock once for its collected-session check and passes it in, so both see one answer (#11727). */
@@ -191,13 +209,10 @@ SELECT EXISTS (SELECT 1 FROM collect.pg_blocking_edges AS e, w
 
         var executor = new SqlServerRemediationExecutor(serverId, row.Server, row.UserName, row.SecretSlot, logger, row.MonitoringUserName);
 
-        /* Azure SQL Database: the database is never free-form, it is checked against the registry entry and the collected data. */
-        if (azure)
-        {
-            var refusal = await AzureKillDatabaseAsync(postgres, serverId, row, targetDatabase!, ct);
-            if (refusal is not null)
-                return new SqlKillPrepared(null, null, clock, null, null, [], DarlingAgentActionGate.RefusalAnswer(refusal), refusal.Reason, null);
-        }
+        /* Azure SQL Database: the database is never free-form, it is checked against the registry entry and the collected data. The kill tool checks it
+           before its collected-session check and says so (#11770). */
+        if (azure && !azureDatabaseChecked && await AzureKillDatabaseStopAsync(postgres, serverId, row, targetDatabase!, clock, ct) is { } databaseStop)
+            return databaseStop;
 
         /* One batch decides, for a dry run and before a write: the engine, own session, gone, reused, not a user session, the grant. */
         var dry = await KillSqlBatchAsync(executor, permit, azure, sessionId, loginLocal, dryRun: true, ct);
