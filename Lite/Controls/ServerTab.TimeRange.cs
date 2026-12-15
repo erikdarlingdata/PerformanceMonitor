@@ -303,12 +303,11 @@ public partial class ServerTab : UserControl
         RefreshDataButton.IsEnabled = false;
         try
         {
-            if (ManualRefreshRequested != null)
-            {
-                await ManualRefreshRequested.Invoke();
-            }
+            /* #11757: the click is the pick, so the load line counts the re-collection the click waits for. */
+            StampFirstLoadPick(LoadStarter.Refresh);
+            var recollect = ManualRefreshRequested;
             /* Manual refresh loads all sub-tabs of the visible tab, not all 13 tabs */
-            await RefreshAllDataAsync();
+            await RecollectAlongsideAsync(recollect is null ? null : () => recollect.Invoke(), () => RefreshAllDataAsync(), TabReadsRecollected());
         }
         finally
         {
@@ -369,7 +368,7 @@ public partial class ServerTab : UserControl
            which read as "refresh doesn't help" in the field. Re-plot everything, the same full
            refresh a range change does — the Viewer's toggle ends with RefreshActiveInnerTabAsync
            for the same reason. */
-        await RefreshAllDataAsync();
+        await RefreshAllDataAsync(LoadStarter.Refresh);
     }
 
     /// <summary>
@@ -390,7 +389,7 @@ public partial class ServerTab : UserControl
         _chartHelper.ForgetUserViews(); // #10090: a new range is not a refresh of the view the user zoomed
         PersistSelectedTimeRange(e.Spec);
 
-        await RefreshAllDataAsync();
+        await RefreshAllDataAsync(LoadStarter.RangePick);
     }
 
     /// <summary>

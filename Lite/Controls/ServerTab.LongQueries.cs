@@ -64,7 +64,7 @@ public partial class ServerTab
             return;
         }
 
-        await RefreshAllDataAsync();
+        await RefreshAllDataAsync(Helpers.LoadStarter.Refresh);
     }
 
     /// <summary>#7573: whether the Active Queries grid includes the monitor's own statements (off by default, the same switch as Long Query
@@ -78,7 +78,7 @@ public partial class ServerTab
             return;
         }
 
-        await RefreshAllDataAsync();
+        await RefreshAllDataAsync(Helpers.LoadStarter.Refresh);
     }
 
     private async Task RefreshLongQueriesAsync(int hoursBack, DateTime? fromDate, DateTime? toDate)

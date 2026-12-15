@@ -309,8 +309,7 @@ public partial class ServerTab : UserControl
             {
                 _refreshPendingWhileHidden = false;
                 /* #9366: coming back to this server tab is the pick its pending read answers. */
-                StampFirstLoadPick();
-                _ = RefreshAllDataAsync();
+                _ = RefreshAllDataAsync(LoadStarter.TabPick);
             }
         };
 
