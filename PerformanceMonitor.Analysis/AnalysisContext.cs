@@ -57,6 +57,14 @@ public class AnalysisContext
     public bool ScheduledPass { get; set; }
 
     /// <summary>
+    /// #11734: true for a pass someone is waiting on (Lite's on-demand <c>analyze_server</c>): the compare its config-change attribution
+    /// runs reads its two windows at the same time, on a thread each, as <c>compare_analysis</c> does. Unlike <see cref="InteractiveRead"/>
+    /// it leaves the windows' plan checks on the pass's own fetch budget. Default false, the scheduled pass and the Recommendations tab,
+    /// which read the two windows one after the other. Darling does not read it.
+    /// </summary>
+    public bool OverlapAttributionWindows { get; set; }
+
+    /// <summary>
     /// The live plan fetches an interactive read may make, shared by every context of one call so that
     /// <c>compare_analysis</c>'s two windows together stay inside one allowance (#9195). Created on first use when the caller set none.
     /// </summary>

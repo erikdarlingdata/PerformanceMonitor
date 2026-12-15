@@ -248,6 +248,8 @@ public class AnalysisService
             /* #11246: an on-demand read (analyze_server) runs its collectors and detectors beside each other, as Darling's does (#9149, #9879).
                The scheduled pass and the Recommendations tab keep the serial pass. */
             FamilyParallelism = onDemand ? DuckDbFactCollector.MaxFamilyParallelism : 1,
+            /* #11734: the config-change attribution's compare reads its two windows at the same time on a waited pass. */
+            OverlapAttributionWindows = onDemand,
             DetectorParallelism = onDemand ? AnomalyDetector.MaxDetectorParallelism : 1,
             /* #11246: the detector's read starts beside the collectors, as Darling's does (#9879). */
             AnomalyReadBesideFamilies = onDemand ? new AnomalyReadBesideFamilies(_anomalyDetector.DetectAnomaliesAsync) : null
@@ -847,6 +849,11 @@ public class AnalysisService
     /// plan checks then answer from the outcomes a background pass cached, and share one allowance of at most 3 live plan
     /// fetches in 3 s for the pairs it lacks. The config-change attribution inside the pass leaves it false, so the pass keeps
     /// fetching under its own budget.</para>
+    ///
+    /// <para>#11734: <paramref name="overlapWindows"/> is true when someone waits on the pass that calls this (the attribution of an
+    /// on-demand <c>analyze_server</c>). The two windows are then collected at the same time, as an interactive compare's are, and
+    /// nothing else of the interactive read applies: the plan checks keep the pass's own fetch budget and no slow-read line is written.
+    /// False keeps the windows one after the other, the scheduled pass.</para>
     /// </summary>
     [System.Diagnostics.CodeAnalysis.SuppressMessage("Design", "CA1068:CancellationToken parameters must come last",
         Justification = "The token stays where it was: callers pass it positionally, and a bool ahead of it would turn that " +
@@ -855,7 +862,7 @@ public class AnalysisService
         int serverId, string serverName,
         DateTime baselineStart, DateTime baselineEnd,
         DateTime comparisonStart, DateTime comparisonEnd,
-        CancellationToken cancellationToken = default, bool interactive = false, bool windowsEndAtClock = false)
+        CancellationToken cancellationToken = default, bool interactive = false, bool windowsEndAtClock = false, bool overlapWindows = false)
     {
         /* #9195: one allowance for the whole call, so the two windows together make at most 3 fetches in 3 s. */
         var allowance = interactive ? new InteractivePlanFetchAllowance(total: InteractivePlanFetchTime) : null;
@@ -897,16 +904,16 @@ public class AnalysisService
                are nearly the same rows. One scan reads both windows' rows into the keep, and each fact pass takes its own from it. */
             List<Fact> baselineFacts;
             List<Fact> comparisonFacts;
-            if (interactive && OverlapsCompareSteps)
+            if ((interactive || overlapWindows) && OverlapsCompareSteps)
             {
-                /* A read someone is waiting on runs the scan and the two fact passes at the same time, each on a thread of its
+                /* A read someone is waiting on (a compare_analysis, or the attribution of an on-demand pass, #11734) runs the scan and the two fact passes at the same time, each on a thread of its
                    own: DuckDB.NET's async completes on the calling thread (see DuckDbInitializer's LockReleaser), so steps awaited
                    on one thread cannot overlap. The facts and their order are the ones the steps give one after another. */
                 (baselineFacts, comparisonFacts) = await _collector.CollectFactsForBothAsync(baselineContext, comparisonContext, PairsCompareCostReads);
             }
             else
             {
-                /* The config-change attribution inside the pass has nobody waiting, so its windows are read one after the other. */
+                /* The config-change attribution inside a scheduled pass has nobody waiting, so its windows are read one after the other. */
                 if (PairsCompareCostReads) await _collector.ReadPlanRegressionCostForBothAsync(baselineContext, comparisonContext);
                 baselineFacts = await _collector.CollectFactsAsync(baselineContext);
                 comparisonFacts = await _collector.CollectFactsAsync(comparisonContext);
@@ -1256,7 +1263,7 @@ ORDER BY event_time";
                 context.ServerId, context.ServerName,
                 windows.BeforeStart, windows.BeforeEnd,
                 windows.AfterStart, windows.AfterEnd,
-                context.CancellationToken);
+                context.CancellationToken, overlapWindows: context.OverlapAttributionWindows);
 
             /* Both coverages null is ComparePeriodsAsync's own catch (collection threw); an empty compare
                over OBSERVED windows is the "nothing moved" answer and is banded like any other. */
