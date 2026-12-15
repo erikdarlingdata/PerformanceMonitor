@@ -136,6 +136,21 @@ code, out, _ = run(lite, [entry("slow", 5, job="lite-first-call-budget"), entry(
                    {"5": "open", "6": "open"}, job="lite-first-call-budget", misses=2)
 check("lite rows: listed misses pass", (code, lines(out, "warning")), (0, []))
 
+# A re-timed row (#11715): the Darling report's `miss` is the verdict of both times and the error prints both. The Lite report nests the re-time
+# as a Retry row, and its miss is the rule on the first time and on the re-time.
+spiked = dict(row("get_a", 3600, miss=False), retry_ms=480.0)
+code, out, _ = run([spiked], [], {})
+check("a Darling row that passed its re-time is not a miss", (code, lines(out, "error")), (0, []))
+slow_twice = dict(row("get_a", 3600, miss=True), retry_ms=2900.0)
+code, out, _ = run([slow_twice], [], {})
+check("a Darling row that missed twice fails, naming both times", (code, [("3600 ms and 2900 ms on the re-time" in x) for x in lines(out, "error")]), (1, [True]))
+lite_retry = [{"Tool": "spike", "Ms": 3000.0, "Status": "data", "Error": None, "Live": False, "Retry": {"Tool": "spike", "Ms": 300.0, "Status": "data", "Error": None, "Live": False}},
+              {"Tool": "slow", "Ms": 3000.0, "Status": "data", "Error": None, "Live": False, "Retry": {"Tool": "slow", "Ms": 2800.0, "Status": "data", "Error": None, "Live": False}},
+              {"Tool": "broke", "Ms": 3000.0, "Status": "data", "Error": None, "Live": False, "Retry": {"Tool": "broke", "Ms": 0.0, "Status": "crashed", "Error": "x", "Live": False}}]
+code, out, _ = run(lite_retry, [], {}, job="lite-first-call-budget", misses=2)
+check("lite rows: only the rows that missed both times fail",
+      sorted(x.split("lite-first-call-budget: ")[1].split(" ")[0] for x in lines(out, "error")), ["broke", "slow"])
+
 # A report with a miss count that differs from the rows is a warning.
 code, out, _ = run([row("get_a", 500)], [], {}, misses=3)
 check("a miss count that disagrees warns", (code, len(lines(out, "warning"))), (0, 1))

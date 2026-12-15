@@ -186,24 +186,29 @@ public sealed class DarlingFirstCallBudgetHarnessPages
     /// the first cold step, so no child finds a page this read warmed), then one child per read.
     /// </summary>
     internal static async Task<List<DarlingFirstCallBudgetHarness.Row>> RunAsync(
-        DarlingSeeded seeded, DateTime end, string? restart, string root, string[]? only, DarlingSpeedBudgetTopUp topUp, CancellationToken ct)
+        DarlingSeeded seeded, DateTime end, string? restart, string root, string[]? only, DarlingSpeedBudgetTopUp topUp,
+        Dictionary<string, Func<Task<DarlingFirstCallBudgetHarness.Row>>> again, CancellationToken ct)
     {
         var server = seeded.Servers.First(s => s.Kind == DarlingSeededServerKind.Busy).ServerName;
         var facts = await ResolveFactsAsync(seeded.ConnectionString, server, Path.Combine(root, "pages-facts"), ct);
         var rows = new List<DarlingFirstCallBudgetHarness.Row>();
         foreach (var read in Plan(facts, only))
         {
-            var watch = Stopwatch.StartNew();
-            if (await topUp.TopUpIfDueAsync(seeded.ConnectionString, end, ct))
-                Console.WriteLine(System.FormattableString.Invariant($"Top-up {topUp.Runs} before {read.Label} took {watch.Elapsed.TotalSeconds:0.0} s."));
+            async Task<DarlingFirstCallBudgetHarness.Row> TimeOnce()
+            {
+                var watch = Stopwatch.StartNew();
+                if (await topUp.TopUpIfDueAsync(seeded.ConnectionString, end, ct))
+                    Console.WriteLine(System.FormattableString.Invariant($"Top-up {topUp.Runs} before {read.Label} took {watch.Elapsed.TotalSeconds:0.0} s."));
 
-            await DarlingFirstCallBudgetHarness.RunColdStepAsync(restart, seeded.ConnectionString, ct);
-            var row = await DarlingFirstCallBudgetHarness.RunChildAsync(
-                read.Read, read.Label, new Dictionary<string, JsonNode?>(), [], seeded.ConnectionString, root, ct,
-                ChildMethod, new Dictionary<string, string> { [PathEnv] = read.Path });
-            row = row with { Page = read.Page };
-            row = row with { Jobs = await DarlingFirstCallBudgetHarness.JobsDuringAsync(seeded.ConnectionString, row, ct) };
-            rows.Add(row);
+                await DarlingFirstCallBudgetHarness.RunColdStepAsync(restart, seeded.ConnectionString, ct);
+                var timed = await DarlingFirstCallBudgetHarness.RunChildAsync(
+                    read.Read, read.Label, new Dictionary<string, JsonNode?>(), [], seeded.ConnectionString, root, ct,
+                    ChildMethod, new Dictionary<string, string> { [PathEnv] = read.Path });
+                return await DarlingFirstCallBudgetHarness.WithBackgroundWorkAsync(seeded.ConnectionString, timed with { Page = read.Page }, ct);
+            }
+
+            rows.Add(await TimeOnce());
+            again[read.Label] = TimeOnce;
         }
 
         return rows;
