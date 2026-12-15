@@ -240,6 +240,27 @@ public sealed class SecretReferenceAllowListTests : IDisposable
     }
 
     [Fact]
+    public void AddServerWithAPortAsAJsonString_ApprovesTheRowStoredAtThatPort_AndRefusesARowAtAnotherPort()
+    {
+        /* The add core reads "port" as a number or a JSON string, so a PostgreSQL request with "5433" is stored at 5433 (#11725). The request's
+           reference carries the same port, and the host the way the add stores it: trimmed. */
+        var json = "[{\"host\":\" alpha.example.test \",\"engine\":\"postgres\",\"port\":\"5433\",\"auth\":\"sql\",\"username\":\"monitor\",\"password\":\"env:"
+            + Variable + "\"}]";
+        var requested = DarlingCliCommands.SecretReferencesIn(json);
+        Assert.Equal([new DarlingCliCommands.RequestedReference("alpha.example.test", 5433, "env:" + Variable)], requested);
+
+        var written = StoreRow("env:" + Variable);
+        written.Port = 5433;
+        Assert.Null(DarlingCliCommands.ApproveStoredReferencesOfNewRows([RegistryRowOf(written)], requested, KeyFolder));
+        Assert.True(new DarlingSecretReferenceAllowList(KeyFolder, NullLogger.Instance).IsApproved(PasswordApprovalOf(written)));
+
+        var elsewhere = StoreRow("env:" + Variable, name: "beta");
+        elsewhere.Port = 5434;
+        Assert.NotNull(DarlingCliCommands.ApproveStoredReferencesOfNewRows([RegistryRowOf(elsewhere)], requested, KeyFolder));
+        Assert.False(new DarlingSecretReferenceAllowList(KeyFolder, NullLogger.Instance).IsApproved(PasswordApprovalOf(elsewhere)));
+    }
+
+    [Fact]
     public void AProcessThatNeverLoadedTheList_RefusesAStoredReference_AndAFileDeclaredOneStillResolves()
     {
         DarlingSecretReferenceAllowList.Current = null;
