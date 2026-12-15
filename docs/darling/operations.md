@@ -161,6 +161,8 @@ A purge runs on the first sweep after startup and then daily, and it does not dr
 
 `CollectorScheduleDefaults.cs` is the authority for that half; the rows above are its distinct horizon values, not a hand-maintained copy of every entry.
 
+**Five raw event tables keep up to 7 days more than their horizon (#11751).** `deadlocks`, `dmv_blocking_snapshots`, `blocked_process_reports`, `cpu_utilization_stats` and `memory_pressure_events` are purged by dropping whole chunks. The store maintenance tick's `daily_chunk_merge` step merges the compressed chunks of each of them into one chunk per 7-day group (the group size follows the table's chunk width, 14 chunks at 12 hours, 28 at 6 hours), so a group leaves only when its whole 7-day range is past the horizon, and its oldest rows can outlive the horizon by up to 7 days. Deadlock and blocked-process XML carry query text, so a horizon chosen to bound how long that text stays has to count the extra days. `purge_now` with a short `retention_days` drops chunks the same way. None of the five feeds a payload dimension, so dimension cleanup is unaffected.
+
 **The non-collector tables**, purged on the same daily tick, each for its own reason:
 
 - **`collection_log` — 60 days**, deliberately **2x** the 30-day base window (`DarlingRetention.DataRetentionBaseDays`) rather than equal to it: a collector run-record has to outlive the metric rows it explains. At an equal horizon a failed collection and the data you would diagnose it against expire the same night, which erases the evidence at exactly the moment someone finally goes looking for it.

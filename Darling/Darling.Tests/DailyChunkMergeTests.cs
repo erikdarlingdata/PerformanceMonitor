@@ -133,6 +133,91 @@ public sealed class DailyChunkMergeTests
     public void TheLockWait_IsTheStoreConventionHeldToOneSecond_AndZeroWhereThereIsNoRoom(int deadlockTimeoutMs, int expected) =>
         Assert.Equal(expected, DailyChunkMerge.LockTimeoutMs(deadlockTimeoutMs));
 
+    private static List<DailyChunkMerge.MergeChunk> Wide(DateTime first, int count, TimeSpan width, bool compressed = true) =>
+        Enumerable.Range(0, count)
+            .Select(i => new DailyChunkMerge.MergeChunk($"w{width.TotalHours:0.#}h{i:D3}-{first:yyyyMMdd}", first.AddTicks(width.Ticks * i), first.AddTicks(width.Ticks * (i + 1)), compressed))
+            .ToList();
+
+    [Theory]
+    [InlineData(12.0, 14)]
+    [InlineData(6.0, 28)]
+    [InlineData(24.0, 7)]
+    [InlineData(8.0, 21)]
+    [InlineData(84.0, 2)]
+    [InlineData(5.0, 0)]
+    [InlineData(48.0, 0)]
+    [InlineData(168.0, 0)]
+    [InlineData(336.0, 0)]
+    [InlineData(0.0, 0)]
+    public void TheGroupSize_IsTheCountOfChunksOfTheTableWidthThatTileASevenDayBucket_AndZeroWhereTheyDoNot(double widthHours, int expected) =>
+        Assert.Equal(expected, DailyChunkMerge.GroupSizeFor(TimeSpan.FromHours(widthHours)));
+
+    [Fact]
+    public void ATwelveHourTable_GroupsFourteenChunks_ASixHourTableTwentyEight_EachFromItsOwnWidth()
+    {
+        var twelve = TimeSpan.FromHours(12);
+        var six = TimeSpan.FromHours(6);
+        var now = Monday.AddDays(40);
+
+        var twelveGroups = DailyChunkMerge.PlanGroups(Wide(Monday, 14, twelve), twelve, requireCompressed: true, now, Quiet);
+        var group = Assert.Single(twelveGroups);
+        Assert.Equal(Monday, group.Start);
+        Assert.Equal(14, group.Chunks.Count);
+
+        var sixGroups = DailyChunkMerge.PlanGroups(Wide(Monday, 28, six), six, requireCompressed: true, now, Quiet);
+        Assert.Equal(28, Assert.Single(sixGroups).Chunks.Count);
+
+        /* The width is the table's, not a constant: 6-hour chunks read at a 12-hour width are chunks of another width, so no bucket is whole. */
+        Assert.Empty(DailyChunkMerge.PlanGroups(Wide(Monday, 28, six), twelve, requireCompressed: true, now, Quiet));
+        Assert.Empty(DailyChunkMerge.PlanGroups(Wide(Monday, 14, twelve), six, requireCompressed: true, now, Quiet));
+    }
+
+    [Fact]
+    public void AWidthThatDoesNotTileSevenDays_GivesNoGroup_WhateverTheChunks()
+    {
+        var five = TimeSpan.FromHours(5);
+
+        /* 33 five-hour chunks and 3 two-day chunks are what a width that rounded down would call a whole bucket, and they leave a part of the 7 days uncovered. */
+        Assert.Empty(DailyChunkMerge.PlanGroups(Wide(Monday, 33, five), five, requireCompressed: true, Monday.AddDays(60), Quiet));
+        Assert.Empty(DailyChunkMerge.PlanGroups(Wide(Monday, 34, five), five, requireCompressed: true, Monday.AddDays(60), Quiet));
+        Assert.Empty(DailyChunkMerge.PlanGroups(Wide(Monday, 3, TimeSpan.FromDays(2)), TimeSpan.FromDays(2), requireCompressed: true, Monday.AddDays(60), Quiet));
+    }
+
+    [Fact]
+    public void AnEventBucketMissingAChunk_HoldingAnUncompressedChunk_OrHoldingAChunkOfAnotherWidth_IsLeftAlone()
+    {
+        var twelve = TimeSpan.FromHours(12);
+        var now = Monday.AddDays(40);
+
+        var missing = Wide(Monday, 14, twelve).Where((_, i) => i != 6).ToList();
+        Assert.Empty(DailyChunkMerge.PlanGroups(missing, twelve, requireCompressed: true, now, Quiet));
+
+        var uncompressed = Wide(Monday, 14, twelve);
+        uncompressed[13] = uncompressed[13] with { IsCompressed = false };
+        Assert.Empty(DailyChunkMerge.PlanGroups(uncompressed, twelve, requireCompressed: true, now, Quiet));
+
+        var otherWidth = Wide(Monday.AddDays(1), 12, twelve);
+        otherWidth.Insert(0, new DailyChunkMerge.MergeChunk("day", Monday, Monday.AddDays(1), true));
+        Assert.Empty(DailyChunkMerge.PlanGroups(otherWidth, twelve, requireCompressed: true, now, Quiet));
+
+        /* The whole week beside the left-alone ones still merges. */
+        var mixed = Wide(Monday.AddDays(7), 14, twelve).Concat(missing).ToList();
+        Assert.Equal(Monday.AddDays(7), Assert.Single(DailyChunkMerge.PlanGroups(mixed, twelve, requireCompressed: true, now, Quiet)).Start);
+    }
+
+    [Fact]
+    public void AnEventBucketWhoseLastChunkIsInsideTheTablesCompressAfter_IsLeftAlone_UntilItPasses()
+    {
+        var twelve = TimeSpan.FromHours(12);
+        var quiet = DailyChunkMerge.EventQuietAfterFor("cpu_utilization_stats");
+        var chunks = Wide(Monday, 14, twelve);
+        var lastEnds = Monday.AddDays(7);
+
+        Assert.True(quiet >= TimeSpan.FromDays(TimescaleSupport.CompressAfterDays));
+        Assert.Empty(DailyChunkMerge.PlanGroups(chunks, twelve, requireCompressed: true, lastEnds + quiet, quiet));
+        Assert.Single(DailyChunkMerge.PlanGroups(chunks, twelve, requireCompressed: true, lastEnds + quiet + TimeSpan.FromSeconds(1), quiet));
+    }
+
     [Fact]
     public void TheStepCounts_CountMergedAsBuilt_AndFailedAsFailed_AndASkippedPassAsSkipped()
     {
