@@ -84,9 +84,9 @@ internal static partial class DarlingSpeedBudgetStore
            (running_jobs, job_history, agent_status, agent_alerts) never logged a run and their reads answered "the collector has never run". Each
            logs a successful run every 15 minutes on the busy server, with rows, so a read that checks the log for a good run and a row count finds one. */
         statements.Add(new Statement("collection_log",
-            "INSERT INTO collect.collection_log (collection_time, server_id, collector_name, status, rows_collected, duration_ms) SELECT " + endTs +
+            "INSERT INTO collect.collection_log (log_id, collection_time, server_id, collector_name, status, rows_collected, duration_ms) SELECT " + endTs +
             " - (n.i * 15 + 1) * INTERVAL '1 minute', " + busy + ", c.name, 'SUCCESS', 3, 40 FROM generate_series(0, " + (Days * 96 - 1) +
-            ") AS n(i) CROSS JOIN (VALUES ('running_jobs'), ('job_history'), ('agent_status'), ('agent_alerts')) AS c(name)"));
+            ") AS n(i) CROSS JOIN (VALUES ('running_jobs', 0), ('job_history', 1), ('agent_status', 2), ('agent_alerts', 3)) AS c(name, k)"));
 
         await RunStatementsAsync(dataSource, statements, rows, ct);
     }
