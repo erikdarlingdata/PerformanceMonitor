@@ -1317,6 +1317,11 @@ public sealed partial class DarlingWorker
             /* #11247: the stored per-day unique-query count of the io daily's closed days, its own method and catch-all, after the tenants above. It needs the
                io daily, so it sits inside the TimescaleDB gate. */
             await BuildQueryStatsIoDailyCountAsync(stoppingToken);
+
+            /* #11750: the compressed 1-day chunks of the four daily rollups, merged into 7-day chunks a week at a time, oldest first. Its own method and
+               catch-all, inside the TimescaleDB gate, after the io daily count so a merge never holds a chunk that pass reads. The time share is the
+               pass's own (DailyChunkMerge.TimeShare), and what it leaves is listed again by the next tick. */
+            await MergeDailyRollupChunksAsync(stoppingToken);
         }
         else
         {
@@ -1615,6 +1620,50 @@ public sealed partial class DarlingWorker
         {
             _logger.LogWarning("Query stats io daily counts could not run; the next hourly tick retries: {Message}", ex.Message);
         }
+    }
+
+    /// <summary>
+    /// #11750: the hourly store-maintenance tick's tenant that merges the daily rollups' compressed 1-day chunks into 7-day chunks
+    /// (<see cref="DailyChunkMerge.MergeWeeksAsync(NpgsqlDataSource, ILogger, DateTime, CancellationToken)"/>). The step's built count is the weeks merged. A week held by
+    /// another session, and the weeks the pass's time share left, are named in the detail and listed again by the next tick. An extension below
+    /// TimescaleDB 2.19.0 records the step as skipped. Its own catch-all: nothing here can fail the tick.
+    /// </summary>
+    private async Task MergeDailyRollupChunksAsync(CancellationToken stoppingToken)
+    {
+        try
+        {
+            await PassSteps.StepAsync(StorePassSteps.StoreMaintenancePass, "daily_chunk_merge", async () =>
+            {
+                var pass = await DailyChunkMerge.MergeWeeksAsync(_postgres!, _logger, DateTime.SpecifyKind(DateTime.UtcNow, DateTimeKind.Unspecified), stoppingToken);
+                return DailyChunkMergeStepCounts(pass);
+            });
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            _logger.LogWarning("Daily rollup chunk merge could not run; the next hourly tick retries: {Message}", ex.Message);
+        }
+    }
+
+    /// <summary>#11750: the chunk merge pass as step counts. A week left to the next tick (held by another session, or past the time share) is named in the detail.</summary>
+    internal static StorePassSteps.StepCounts DailyChunkMergeStepCounts(DailyChunkMerge.MergePassResult pass)
+    {
+        if (pass.Skipped)
+        {
+            return new StorePassSteps.StepCounts(Skipped: true, Detail: pass.Detail);
+        }
+
+        var parts = new List<string>();
+        if (pass.LockSkipped > 0)
+        {
+            parts.Add($"{pass.LockSkipped} week(s) held by another session");
+        }
+
+        if (pass.Deferred > 0)
+        {
+            parts.Add($"{pass.Deferred} week(s) left for the next tick");
+        }
+
+        return new StorePassSteps.StepCounts(Built: pass.Merged, Failed: pass.Failed, Detail: parts.Count == 0 ? null : string.Join(", ", parts));
     }
 
     /// <summary>The step's detail when the builders' gate is busy: a catch-up run never rebuilds an index, so the next hourly tick is what retries it.</summary>
