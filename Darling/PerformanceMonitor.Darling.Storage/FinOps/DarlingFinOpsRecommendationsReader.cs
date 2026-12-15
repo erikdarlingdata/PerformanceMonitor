@@ -397,9 +397,8 @@ ORDER BY lower(database_name), database_name";
         FinOpsRecommendation? computeCpuRow = null;
         int? computeCpuTarget = null;
 
-        /* #11777: rules 2, 3 and 12 read the same utilization efficiency, and each read costs a pass over the CPU and memory
-           history. It is started once, by the first rule that asks, and every rule awaits that one task inside its own try
-           block, so a failed read still reports under all three rule labels. */
+        /* #11777: rules 2, 3 and 12 share one utilization read, started by the first rule that asks. Each awaits it inside
+           its own try block, so a failed read still reports under all three rule labels. */
         Task<UtilizationEfficiencyDto?>? utilizationRead = null;
         Task<UtilizationEfficiencyDto?> ReadUtilizationAsync() => utilizationRead ??=
             DarlingFinOpsUtilizationReader.GetUtilizationEfficiencyAsync(dataSource, serverId, commandTimeoutSeconds, cancellationToken);

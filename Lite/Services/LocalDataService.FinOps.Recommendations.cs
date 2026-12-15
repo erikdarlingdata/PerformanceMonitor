@@ -339,10 +339,8 @@ END;", sqlConn);
         RecommendationRow? computeCpuRow = null;
         var computeCpuTarget = 0;
 
-        /* #11777: rules 2, 3 and 12 read the same utilization efficiency, and each read costs a pass over the CPU and memory
-           history. It is started once, by the first rule that asks, and every rule awaits that one task inside its own try
-           block, so a failed read still reports under all three rule labels. No rule writes to the row, and the rules run one
-           after another, so they share the one instance. */
+        /* #11777: rules 2, 3 and 12 share one utilization read, started by the first rule that asks. Each awaits it inside
+           its own try block, so a failed read still reports under all three rule labels. */
         Task<UtilizationEfficiencyRow?>? utilizationRead = null;
         Task<UtilizationEfficiencyRow?> ReadUtilizationAsync() => utilizationRead ??= GetUtilizationEfficiencyAsync(serverId);
 
