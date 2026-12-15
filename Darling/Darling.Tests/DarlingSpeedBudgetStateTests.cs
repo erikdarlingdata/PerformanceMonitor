@@ -438,10 +438,28 @@ public sealed partial class DarlingSpeedBudgetStateTests
     /// </summary>
     private static async Task AssertEveryClosedDayIsBuiltAsync(NpgsqlConnection connection, Fixture fixture, CancellationToken ct)
     {
-        var missing = new List<string>();
-        for (var back = 1; back <= 3; back++)
+        /* #11715: a day is closed when the seed's end is at least the server's close time past the day's end, which is the rule and the clock
+           (fixture.End, the one the seed passes every builder) the rollup's plan uses: the days through ((end - close time).Date - 1). The newest
+           of them is the day before the end's date only once the end is that far into its day, and at 00:30 UTC (the hour 00:00) it is the day
+           before that. The earliest-closing server sets the day, as any server's stamp satisfies the read below. */
+        var (closeServers, closeAfters) = await QueryStoreClosedDayRollup.ServerCloseAfterAsync(connection, fixture.End, ct);
+        var enabled = 0;
+        await using (var count = new NpgsqlCommand("SELECT count(*) FROM collect.servers WHERE is_enabled", connection))
         {
-            var day = fixture.End.Date.AddDays(-back);
+            enabled = (int)(long)(await count.ExecuteScalarAsync(ct))!;
+        }
+
+        var earliestClose = closeServers.Length < enabled ? QueryStoreClosedDayRollup.CloseAfter : TimeSpan.MaxValue;
+        foreach (var close in closeAfters)
+        {
+            earliestClose = close < earliestClose ? close : earliestClose;
+        }
+
+        var newestClosed = (fixture.End - earliestClose).Date.AddDays(-1);
+        var missing = new List<string>();
+        for (var back = 0; back < 3; back++)
+        {
+            var day = newestClosed.AddDays(-back);
             await using var read = new NpgsqlCommand("SELECT count(*) FROM collect.query_store_clutter_day_built WHERE day_utc = $1", connection);
             read.Parameters.AddWithValue(NpgsqlTypes.NpgsqlDbType.Date, day);
             if ((long)(await read.ExecuteScalarAsync(ct))! == 0)
