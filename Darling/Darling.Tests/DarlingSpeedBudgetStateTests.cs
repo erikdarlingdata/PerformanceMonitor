@@ -49,7 +49,6 @@ public sealed partial class DarlingSpeedBudgetStateTests
         Assert.SkipUnless(scratch.TimescaleEnabled, "The cluster has no TimescaleDB.");
 
         var fixture = await SeedAsync(scratch, ct);
-        Assert.Fail("TIMINGS " + string.Join(", ", fixture.State.Timings.Select(t => $"{t.Key} {t.Value.TotalSeconds:0.0}")));
         await using var connection = new NpgsqlConnection(fixture.ConnectionString);
         await connection.OpenAsync(ct);
         await ExecAsync(connection, "SET TIME ZONE 'UTC'", ct);
@@ -60,7 +59,8 @@ public sealed partial class DarlingSpeedBudgetStateTests
         await AssertEveryClosedDayIsBuiltAsync(connection, fixture, ct);
         await AssertPolicyJobsRanAndNoJobIsDueAsync(connection, fixture, ct);
         await AssertQueryStoreReadIndexesAreValidAsync(fixture, ct);
-        await AssertEveryPolicyJobHasASchedulerRunInItsHistoryAsync(connection, ct);
+        try { await AssertEveryPolicyJobHasASchedulerRunInItsHistoryAsync(connection, ct); } catch (Exception e) { Assert.Fail("TIMINGS " + string.Join(", ", fixture.State.Timings.Select(t => $"{t.Key} {t.Value.TotalSeconds:0.0}")) + " MSG " + e.Message); }
+        Assert.Fail("TIMINGS " + string.Join(", ", fixture.State.Timings.Select(t => $"{t.Key} {t.Value.TotalSeconds:0.0}")));
     }
 
     /// <summary>
