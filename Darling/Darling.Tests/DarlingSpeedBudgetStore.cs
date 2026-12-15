@@ -222,6 +222,7 @@ internal static partial class DarlingSpeedBudgetStore
             await WriteDimensionsAsync(dataSource, servers, end, rows, ct);
             await WriteInventoryAsync(dataSource, servers, start, end, rows, ct);
             await WriteStoreAndServiceFamiliesAsync(dataSource, servers, start, end, rows, ct);
+            await WriteSqlServerStateAsync(dataSource, servers, start, end, rows, ct);
             await WriteSqlServerEventsAsync(dataSource, servers, start, end, scale, rows, ct);
 
             var insertWatch = Stopwatch.StartNew();
@@ -243,6 +244,7 @@ internal static partial class DarlingSpeedBudgetStore
             await WritePgTargetFamiliesAsync(dataSource, servers, end, rows, ct);
             insertWatch.Stop();
             timings["inserts"] = insertWatch.Elapsed;
+            await WriteSqlServerChangesAsync(dataSource, servers, end, rows, ct);
 
             if (phases is not null)
             {
@@ -567,6 +569,8 @@ internal static partial class DarlingSpeedBudgetStore
         /* The server's clock offset in whole minutes (#11715 phase 2): the reads that turn a server-local event time into UTC subtract it, and a hashed value
            up to 99999 minutes put every such event outside any window. */
         if (table.Name == "server_properties" && name == "utc_offset_minutes") return "(" + UtcOffsetMinutes(server).ToString(CultureInfo.InvariantCulture) + ")::" + column.Type;
+        /* F3 (#11715): values a real server reports where the generic number would fail a read (DarlingSpeedBudgetStore.SqlServerState.cs). */
+        if (SqlServerStateValue(table.Name, name, "k") is { } serverState) return serverState;
 
         if (table.Name == "collection_log")
         {
