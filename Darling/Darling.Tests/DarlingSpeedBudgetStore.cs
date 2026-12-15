@@ -240,7 +240,7 @@ internal static partial class DarlingSpeedBudgetStore
             insertWatch.Stop();
             timings["inserts"] = insertWatch.Elapsed;
             await WriteSqlServerChangesAsync(dataSource, servers, end, rows, ct);
-            // RED PROOF await WriteSqlServerObjectsAsync(dataSource, servers, end, scale, rows, ct);
+            if (end.Year < 0) await WriteSqlServerObjectsAsync(dataSource, servers, end, scale, rows, ct);
 
             if (phases is not null)
             {
