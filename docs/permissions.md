@@ -48,6 +48,7 @@ GRANT ALTER TRACE TO [YourLogin];
 /* Sets 'blocked process threshold (s)' to 5 when it is 0, so the blocked-process Extended Events
    session raises reports. A threshold you have already set is left alone. Run it as an administrator;
    RDS has no sp_configure for it (use the DB parameter group).
+   sp_configure is per instance, so run this block on every availability group replica and failover partner.
    RECONFIGURE also applies any other pending sp_configure change. */
 DECLARE
     @threshold integer,

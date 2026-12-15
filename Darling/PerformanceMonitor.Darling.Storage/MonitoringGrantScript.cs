@@ -535,6 +535,7 @@ public static class MonitoringGrantScript
     private static void AppendBlockedProcessThreshold(StringBuilder sb)
     {
         sb.Append("/* Sets 'blocked process threshold (s)' to " + BlockedProcessThresholdSeconds + " when it is 0, so the blocked-process Extended Events session raises reports. A threshold you have already set is left alone.\n");
+        sb.Append("   sp_configure is per instance, so run this block on every availability group replica and failover partner.\n");
         sb.Append("   RECONFIGURE also applies any other pending sp_configure change. */\n");
         sb.Append("DECLARE\n");
         sb.Append("    @threshold integer,\n");
