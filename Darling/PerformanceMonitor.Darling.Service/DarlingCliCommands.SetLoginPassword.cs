@@ -458,7 +458,7 @@ public static partial class DarlingCliCommands
             return CollectorToggleExitCode.UsageOrConfig;
         }
 
-        /* #11748: this verb resolves no stored reference. PlanMainPassword and PlanRemediationPassword skip an env:/file: password before
+        /* #11748: this verb resolves no stored reference. PlanServerPassword and PlanRemediationPassword skip an env:/file: password before
            they open one, so nothing here reads the approved list. The load is kept for its first step: it hardens for the account the
            service is registered under (#2371), and that account is the one the key files read below are judged against. */
         LoadSecretReferenceAllowListForCli(config, args.ConfigPath);
