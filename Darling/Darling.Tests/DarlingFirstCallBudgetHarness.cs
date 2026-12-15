@@ -1306,6 +1306,46 @@ public sealed class DarlingFirstCallBudgetHarness
         Assert.False(doc.RootElement.GetProperty("warm").GetBoolean());
     }
 
+    /// <summary>#11715: one row can spike on a shared runner, so a miss must be over the bar on its first call and on its one re-time. Rows under the bar are never re-timed.</summary>
+    [Fact]
+    public async Task ARowThatMissedOnceAndPassedItsRetime_IsNotAMiss_AndARowThatMissedTwiceIs()
+    {
+        var rows = new List<Row>
+        {
+            new("get_spike", "get_spike", 3600, "data", 100, null, null, false),
+            new("get_slow", "get_slow", 2900, "data", 100, null, null, false),
+            new("get_fast", "get_fast", 40, "data", 100, null, null, false),
+            new("get_crash", "get_crash", 2100, "data", 100, null, null, false),
+        };
+        var asked = new List<string>();
+        var retimed = await RetimeMissesAsync(rows, r =>
+        {
+            asked.Add(r.Label);
+            return Task.FromResult(r.Label switch
+            {
+                "get_spike" => r with { Ms = 480 },
+                "get_slow" => r with { Ms = 2700 },
+                _ => r with { Ms = 0, Status = "crashed", Error = "no result file" },
+            });
+        });
+
+        Assert.Equal(["get_spike", "get_slow", "get_crash"], asked);
+        Assert.Equal(new[] { false, true, false, true }, retimed.Select(IsMiss).ToArray());
+        Assert.Null(retimed.Single(r => r.Label == "get_fast").Retry);
+        Assert.Equal(3600, retimed.Single(r => r.Label == "get_spike").Ms);
+
+        var (markdown, json) = BuildReport(retimed, [], [], cold: true, 0.01, "owner");
+        Assert.Contains("| get_spike | 3600 | ok |", markdown, StringComparison.Ordinal);
+        Assert.Contains("| get_slow | 2900 | MISS |", markdown, StringComparison.Ordinal);
+        using var doc = JsonDocument.Parse(json);
+        Assert.Equal(2, doc.RootElement.GetProperty("misses").GetInt32());
+        var spike = doc.RootElement.GetProperty("rows").EnumerateArray().Single(r => r.GetProperty("Label").GetString() == "get_spike");
+        Assert.False(spike.GetProperty("miss").GetBoolean());
+        Assert.Equal(3600, spike.GetProperty("ms").GetDouble());
+        Assert.Equal(480, spike.GetProperty("retry_ms").GetDouble());
+        Assert.Equal(JsonValueKind.Null, doc.RootElement.GetProperty("rows").EnumerateArray().Single(r => r.GetProperty("Label").GetString() == "get_fast").GetProperty("retry_ms").ValueKind);
+    }
+
     [Fact]
     public void ASevenDayRunTheToolRefusesForItsWindow_HasNoSevenDayForm_AndAnyOtherInvalidIsStillAHollowRow()
     {

@@ -558,4 +558,27 @@ public sealed class DarlingFirstCallBudgetHarnessViewer
         Assert.False(doc.RootElement.GetProperty("cold").GetBoolean());
         Assert.Equal("Viewer Daily Summary: GetDailySummaryRangeAsync", doc.RootElement.GetProperty("hollow_runs")[0].GetString());
     }
+
+    /// <summary>#11715: the Viewer report keeps a re-timed read's first time, adds the re-time, and counts a miss only when both times miss.</summary>
+    [Fact]
+    public void AReadThatPassedItsRetime_KeepsItsFirstTime_AndIsNotAMiss()
+    {
+        var spike = new DarlingFirstCallBudgetHarness.Row("GetQueryStoreComparisonAsync", "Viewer Queries: GetQueryStoreComparisonAsync", 7774, "data", 0, null, "9 rows", false, Page: "Queries");
+        var slow = spike with { Label = "Viewer Queries: GetQueryStoreDurationTrendAsync", Ms = 3110 };
+        var rows = new List<DarlingFirstCallBudgetHarness.Row>
+        {
+            spike with { Retry = spike with { Ms = 1290 } },
+            slow with { Retry = slow with { Ms = 2600 } },
+        };
+        var (markdown, json) = BuildReport(rows, "WARM: x.", cold: false, 0.01);
+        Assert.Contains("Misses: 1.", markdown);
+        Assert.Contains("| Viewer Queries: GetQueryStoreComparisonAsync | Queries | 7774 | ok |", markdown);
+        Assert.Contains("| Viewer Queries: GetQueryStoreDurationTrendAsync | Queries | 3110 | MISS |", markdown);
+        using var doc = JsonDocument.Parse(json);
+        var first = doc.RootElement.GetProperty("rows")[0];
+        Assert.Equal(7774, first.GetProperty("ms").GetDouble());
+        Assert.Equal(1290, first.GetProperty("retry_ms").GetDouble());
+        Assert.False(first.GetProperty("miss").GetBoolean());
+        Assert.True(doc.RootElement.GetProperty("rows")[1].GetProperty("miss").GetBoolean());
+    }
 }
