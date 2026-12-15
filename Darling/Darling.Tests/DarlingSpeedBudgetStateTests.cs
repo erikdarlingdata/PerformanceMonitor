@@ -1,0 +1,384 @@
+/*
+ * Copyright (c) 2026 Erik Darling, Darling Data LLC
+ *
+ * This file is part of the SQL Server Performance Monitor.
+ *
+ * Licensed under the MIT License. See LICENSE file in the project root for full license information.
+ */
+
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.Linq;
+using System.Text.RegularExpressions;
+using System.Threading;
+using System.Threading.Tasks;
+using Microsoft.Extensions.Logging.Abstractions;
+using Npgsql;
+using PerformanceMonitor.Darling.Service;
+using PerformanceMonitor.Darling.Storage;
+using Xunit;
+
+namespace Darling.Tests;
+
+/// <summary>
+/// #11715 phase 2: the service-state steps of the speed-budget seed (<see cref="DarlingSpeedBudgetState"/>) against a small raw fixture of our
+/// own. The fixture is a few days of rows in every table a continuous aggregate or a builder reads, written the way the seeder writes them:
+/// a day at a time, the steps called around each day.
+/// </summary>
+/* #1776 own-store: the test mints its own scratch database through ScratchPostgres. */
+public sealed partial class DarlingSpeedBudgetStateTests
+{
+    private const int FixtureDays = 6;
+    private const int RowsPerDayPerTable = 96;
+
+    private static string? BaseConnectionString => Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+
+    [GeneratedRegex(@"(?:FROM|JOIN)\s+(?:collect\.)?""?([a-z_0-9]+)""?", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    private static partial Regex SourceRelation();
+
+    private sealed record Fixture(string ConnectionString, DateTime Start, DateTime End, DarlingSpeedBudgetState State);
+
+    [Fact]
+    public async Task TheSteps_LeaveTheStoreAsTheServiceDoes_AggregatesCoverTheStart_ChunksAreCompressedByPolicy_NoRowInDefault()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        Assert.SkipWhen(string.IsNullOrWhiteSpace(BaseConnectionString), "Set DARLING_TEST_PG to a PostgreSQL connection string with TimescaleDB.");
+
+        await using var scratch = await ScratchPostgres.CreateAsync(BaseConnectionString!, ct);
+        Assert.SkipUnless(scratch.TimescaleEnabled, "The cluster has no TimescaleDB.");
+
+        var fixture = await SeedAsync(scratch, ct);
+        await using var connection = new NpgsqlConnection(fixture.ConnectionString);
+        await connection.OpenAsync(ct);
+        await ExecAsync(connection, "SET TIME ZONE 'UTC'", ct);
+
+        await AssertEveryAggregateCoversTheStartAsync(connection, fixture, ct);
+        await AssertChunksAreCompressedExactlyByPolicyAsync(connection, fixture, ct);
+        await AssertDefaultPartitionsAreEmptyAsync(connection, ct);
+        await AssertEveryClosedDayIsBuiltAsync(connection, fixture, ct);
+    }
+
+    private static async Task<Fixture> SeedAsync(ScratchPostgres scratch, CancellationToken ct)
+    {
+        var owner = new NpgsqlConnectionStringBuilder(scratch.ConnectionString)
+        {
+            SearchPath = PgSchemaGenerator.SearchPath,
+            Pooling = false,
+            CommandTimeout = 600,
+        }.ConnectionString;
+
+        /* The worker's own store-object convergence, in order: the hypertables, the continuous aggregates and every policy the service leaves. */
+        await using var connection = new NpgsqlConnection(owner);
+        await connection.OpenAsync(ct);
+        Assert.True(await TimescaleSupport.TryEnableAsync(connection, NullLogger.Instance, ct), "TimescaleDB could not be enabled.");
+        foreach (var step in DarlingWorker.StoreObjectConvergence)
+        {
+            await step.EnsureAsync(connection, NullLogger.Instance, ct);
+        }
+
+        var end = DateTime.SpecifyKind(DateTime.UtcNow, DateTimeKind.Unspecified);
+        end = new DateTime(end.Year, end.Month, end.Day, end.Hour, 0, 0, DateTimeKind.Unspecified);
+        var start = end.AddDays(-FixtureDays);
+
+        var tables = await SourceTablesAsync(connection, ct);
+        var serverIds = await InsertServersAsync(connection, ct);
+
+        var state = new DarlingSpeedBudgetState();
+        await state.BeforeInsertsAsync(owner, start, end, ct);
+        for (var day = 0; day < FixtureDays; day++)
+        {
+            var dayStart = start.AddDays(day);
+            foreach (var table in tables)
+            {
+                await InsertDayAsync(connection, table, serverIds, dayStart, day, ct);
+            }
+
+            await state.AfterDayAsync(owner, dayStart, dayStart.AddDays(1), ct);
+        }
+
+        await state.FinishAsync(owner, end, ct);
+        return new Fixture(owner, start, end, state);
+    }
+
+    /// <summary>The base tables the continuous aggregates read (a hierarchical one reads another aggregate, which is skipped), plus the tables the builders read.</summary>
+    private static async Task<IReadOnlyList<string>> SourceTablesAsync(NpgsqlConnection connection, CancellationToken ct)
+    {
+        var definitions = new List<string>();
+        var caggs = new HashSet<string>(StringComparer.Ordinal);
+        await using (var read = new NpgsqlCommand(
+            "SELECT view_name, view_definition FROM timescaledb_information.continuous_aggregates WHERE view_schema = 'collect'", connection))
+        await using (var reader = await read.ExecuteReaderAsync(ct))
+        {
+            while (await reader.ReadAsync(ct))
+            {
+                caggs.Add(reader.GetString(0));
+                definitions.Add(reader.GetString(1));
+            }
+        }
+
+        var baseTables = new HashSet<string>(StringComparer.Ordinal);
+        await using (var read = new NpgsqlCommand(
+            "SELECT table_name FROM information_schema.tables WHERE table_schema = 'collect' AND table_type = 'BASE TABLE'", connection))
+        await using (var reader = await read.ExecuteReaderAsync(ct))
+        {
+            while (await reader.ReadAsync(ct))
+            {
+                baseTables.Add(reader.GetString(0));
+            }
+        }
+
+        var found = definitions
+            .SelectMany(d => SourceRelation().Matches(d).Select(m => m.Groups[1].Value))
+            .Where(n => baseTables.Contains(n) && !caggs.Contains(n) && !n.EndsWith("_built", StringComparison.Ordinal))
+            .ToHashSet(StringComparer.Ordinal);
+
+        /* What the builders read, beside what the aggregates read: the Query Store wide and latest tables are the ones with a DEFAULT partition. */
+        foreach (var extra in new[] { "query_stats", "procedure_stats", "query_store_interval_wide", "query_store_interval_latest" })
+        {
+            found.Add(extra);
+        }
+
+        return found.OrderBy(t => t, StringComparer.Ordinal).ToList();
+    }
+
+    private static async Task<IReadOnlyList<int>> InsertServersAsync(NpgsqlConnection connection, CancellationToken ct)
+    {
+        await InsertRowsAsync(connection, "servers", new[] { 1, 2 }, "TIMESTAMP '2000-01-01'", "generate_series(1, 2) AS g", ct);
+
+        var ids = new List<int>();
+        await using var read = new NpgsqlCommand("SELECT server_id FROM collect.servers ORDER BY server_id", connection);
+        await using var reader = await read.ExecuteReaderAsync(ct);
+        while (await reader.ReadAsync(ct))
+        {
+            ids.Add(reader.GetInt32(0));
+        }
+
+        Assert.Equal(2, ids.Count);
+        return ids;
+    }
+
+    private static Task InsertDayAsync(
+        NpgsqlConnection connection, string table, IReadOnlyList<int> serverIds, DateTime dayStart, int day, CancellationToken ct)
+    {
+        var first = day * RowsPerDayPerTable;
+        return InsertRowsAsync(
+            connection, table, serverIds,
+            $"{Literal(dayStart)} + (g - {first}) * INTERVAL '15 minutes'",
+            $"generate_series({first}, {first + RowsPerDayPerTable - 1}) AS g", ct);
+    }
+
+    private static string Literal(DateTime value) =>
+        "TIMESTAMP '" + value.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture) + "'";
+
+    /// <summary>
+    /// One INSERT ... SELECT that fills every NOT NULL column without a default from its type, so the fixture needs no per-table column list: a
+    /// table a later migration adds is covered with no edit. Times step from the series, servers alternate, text and numbers are the series value.
+    /// </summary>
+    private static async Task InsertRowsAsync(
+        NpgsqlConnection connection, string table, IReadOnlyList<int> serverIds, string timeExpression, string series, CancellationToken ct)
+    {
+        var columns = new List<(string Name, string Type, string UdtName)>();
+        await using (var read = new NpgsqlCommand(
+            @"SELECT column_name, data_type, udt_name FROM information_schema.columns
+              WHERE table_schema = 'collect' AND table_name = $1 AND column_default IS NULL AND is_generated = 'NEVER' AND is_identity = 'NO'
+                AND (is_nullable = 'NO' OR column_name IN ('server_id', 'collection_time'))
+              ORDER BY ordinal_position", connection))
+        {
+            read.Parameters.AddWithValue(table);
+            await using var reader = await read.ExecuteReaderAsync(ct);
+            while (await reader.ReadAsync(ct))
+            {
+                columns.Add((reader.GetString(0), reader.GetString(1), reader.GetString(2)));
+            }
+        }
+
+        var servers = string.Join(",", serverIds);
+        var values = columns.Select(c => c.Name switch
+        {
+            "server_id" => $"(ARRAY[{servers}])[1 + g % {serverIds.Count}]",
+            "is_enabled" => "true",
+            _ => c.Type switch
+            {
+                "integer" or "bigint" or "smallint" or "numeric" or "real" or "double precision" => "g",
+                "text" or "character varying" or "character" or "name" => "'v' || g",
+                "boolean" => "false",
+                "timestamp without time zone" => timeExpression,
+                "timestamp with time zone" => $"({timeExpression})::timestamptz",
+                "date" => $"({timeExpression})::date",
+                "bytea" => "decode(lpad(to_hex(g), 8, '0'), 'hex')",
+                "uuid" => "md5(g::text)::uuid",
+                "json" or "jsonb" => "'{}'",
+                "ARRAY" => $"'{{}}'::{c.UdtName}",
+                _ => throw new InvalidOperationException($"No fixture value for collect.{table}.{c.Name} of type {c.Type}."),
+            },
+        }).ToList();
+
+        var sql = columns.Count == 0
+            ? $"INSERT INTO collect.{table} DEFAULT VALUES"
+            : $"INSERT INTO collect.{table} ({string.Join(", ", columns.Select(c => "\"" + c.Name + "\""))}) SELECT {string.Join(", ", values)} FROM {series}";
+        await ExecAsync(connection, sql, ct);
+    }
+
+    private static async Task ExecAsync(NpgsqlConnection connection, string sql, CancellationToken ct)
+    {
+        await using var command = new NpgsqlCommand(sql, connection) { CommandTimeout = 600 };
+        await command.ExecuteNonQueryAsync(ct);
+    }
+
+    /// <summary>Every aggregate that holds rows holds them from the fixture's start, and enough hold rows for the check to mean something.</summary>
+    private static async Task AssertEveryAggregateCoversTheStartAsync(NpgsqlConnection connection, Fixture fixture, CancellationToken ct)
+    {
+        var views = new List<(string Schema, string Name, string View)>();
+        await using (var read = new NpgsqlCommand(
+            @"SELECT materialization_hypertable_schema, materialization_hypertable_name, view_name FROM timescaledb_information.continuous_aggregates WHERE view_schema = 'collect'",
+            connection))
+        await using (var reader = await read.ExecuteReaderAsync(ct))
+        {
+            while (await reader.ReadAsync(ct))
+            {
+                views.Add((reader.GetString(0), reader.GetString(1), reader.GetString(2)));
+            }
+        }
+
+        var withJob = new HashSet<string>(StringComparer.Ordinal);
+        await using (var jobs = new NpgsqlCommand(
+            "SELECT hypertable_name FROM timescaledb_information.jobs WHERE proc_name = 'policy_refresh_continuous_aggregate'", connection))
+        await using (var jobReader = await jobs.ExecuteReaderAsync(ct))
+        {
+            while (await jobReader.ReadAsync(ct))
+            {
+                withJob.Add(jobReader.GetString(0));
+            }
+        }
+
+        var late = new List<string>();
+        var empty = new List<string>();
+        var withRows = 0;
+        foreach (var (schema, name, view) in views)
+        {
+            string column;
+            await using (var dimension = new NpgsqlCommand(
+                "SELECT column_name FROM timescaledb_information.dimensions WHERE hypertable_schema = $1 AND hypertable_name = $2 AND dimension_number = 1", connection))
+            {
+                dimension.Parameters.AddWithValue(schema);
+                dimension.Parameters.AddWithValue(name);
+                column = (string)(await dimension.ExecuteScalarAsync(ct))!;
+            }
+
+            await using var min = new NpgsqlCommand($"SELECT min(\"{column}\") FROM \"{schema}\".\"{name}\"", connection);
+            var first = await min.ExecuteScalarAsync(ct);
+            if (first is not DateTime && withJob.Contains(view))
+            {
+                /* A refreshed aggregate whose view shows rows (the real-time tail) while nothing is materialized was never refreshed over the fixture. */
+                await using var shown = new NpgsqlCommand($"SELECT EXISTS (SELECT 1 FROM collect.\"{view}\")", connection) { CommandTimeout = 600 };
+                if ((bool)(await shown.ExecuteScalarAsync(ct))!)
+                {
+                    empty.Add(view);
+                }
+            }
+
+            if (first is DateTime bucket)
+            {
+                withRows++;
+                if (bucket > fixture.Start)
+                {
+                    late.Add($"{view} starts {bucket:u}");
+                }
+            }
+        }
+
+        Assert.True(late.Count == 0, "Aggregates that start after the fixture's start " + fixture.Start.ToString("u", CultureInfo.InvariantCulture) + ": " + string.Join("; ", late));
+        Assert.True(empty.Count == 0, "Refreshed aggregates that show rows but hold none materialized: " + string.Join(", ", empty));
+        Assert.True(withRows >= withJob.Count / 2, $"Only {withRows} aggregates hold rows against {withJob.Count} refresh jobs: the refresh did not run.");
+    }
+
+    /// <summary>No compressed chunk is newer than its policy's compress_after, no uncompressed one is older, and some are compressed.</summary>
+    private static async Task AssertChunksAreCompressedExactlyByPolicyAsync(NpgsqlConnection connection, Fixture fixture, CancellationToken ct)
+    {
+        await using var read = new NpgsqlCommand(
+            $@"SELECT count(*) FILTER (WHERE c.is_compressed AND c.range_end > cut.at),
+                      count(*) FILTER (WHERE NOT c.is_compressed AND c.range_end <= cut.at),
+                      count(*) FILTER (WHERE c.is_compressed),
+                      COALESCE(string_agg(DISTINCT c.hypertable_name, ',') FILTER (WHERE NOT c.is_compressed AND c.range_end <= cut.at), '')
+               FROM timescaledb_information.jobs j
+               LEFT JOIN timescaledb_information.continuous_aggregates ca ON ca.view_schema = j.hypertable_schema AND ca.view_name = j.hypertable_name
+               JOIN timescaledb_information.chunks c
+                 ON c.hypertable_schema = COALESCE(ca.materialization_hypertable_schema, j.hypertable_schema)
+                AND c.hypertable_name = COALESCE(ca.materialization_hypertable_name, j.hypertable_name)
+               CROSS JOIN LATERAL (SELECT ({Literal(fixture.End)} - (j.config->>'compress_after')::interval)::timestamptz AS at) AS cut
+               WHERE j.proc_name = 'policy_compression'", connection);
+        await using var reader = await read.ExecuteReaderAsync(ct);
+        Assert.True(await reader.ReadAsync(ct));
+        var tooNew = reader.GetInt64(0);
+        var tooOld = reader.GetInt64(1);
+        var compressed = reader.GetInt64(2);
+        var leftOver = reader.GetString(3);
+
+        Assert.True(tooNew == 0, $"{tooNew} compressed chunks are newer than their policy's compress_after.");
+        Assert.True(tooOld == 0, $"{tooOld} chunks older than their policy's compress_after are not compressed: {leftOver}");
+        Assert.True(compressed > 0, "No chunk is compressed.");
+    }
+
+    /// <summary>The seeded rows are in the day partitions, and the DEFAULT of each partitioned collect table holds none.</summary>
+    private static async Task AssertDefaultPartitionsAreEmptyAsync(NpgsqlConnection connection, CancellationToken ct)
+    {
+        var defaults = new List<string>();
+        await using (var read = new NpgsqlCommand(
+            @"SELECT format('%I.%I', n.nspname, c.relname)
+              FROM pg_inherits i
+              JOIN pg_class c ON c.oid = i.inhrelid
+              JOIN pg_namespace n ON n.oid = c.relnamespace
+              JOIN pg_class p ON p.oid = i.inhparent
+              WHERE n.nspname = 'collect' AND p.relkind = 'p' AND pg_get_expr(c.relpartbound, c.oid) = 'DEFAULT'", connection))
+        await using (var reader = await read.ExecuteReaderAsync(ct))
+        {
+            while (await reader.ReadAsync(ct))
+            {
+                defaults.Add(reader.GetString(0));
+            }
+        }
+
+        Assert.NotEmpty(defaults);
+        foreach (var partition in defaults)
+        {
+            await using var count = new NpgsqlCommand($"SELECT count(*) FROM {partition}", connection);
+            Assert.True((long)(await count.ExecuteScalarAsync(ct))! == 0, $"{partition} holds rows.");
+        }
+
+        await using var seeded = new NpgsqlCommand("SELECT count(*) FROM collect.query_store_interval_wide", connection);
+        Assert.True((long)(await seeded.ExecuteScalarAsync(ct))! > 0, "The wide table holds no seeded row, so an empty DEFAULT proves nothing.");
+    }
+
+    /// <summary>
+    /// The builders ran at the seed's end: the Query Store closed-day rollup has stamped each of the last three closed days (it decides which older
+    /// days are due from the retention and the raw it holds, so only the days next to the end are a fixed expectation), and the compose rollup
+    /// has built hours.
+    /// </summary>
+    private static async Task AssertEveryClosedDayIsBuiltAsync(NpgsqlConnection connection, Fixture fixture, CancellationToken ct)
+    {
+        var missing = new List<string>();
+        for (var back = 1; back <= 3; back++)
+        {
+            var day = fixture.End.Date.AddDays(-back);
+            await using var read = new NpgsqlCommand("SELECT count(*) FROM collect.query_store_clutter_day_built WHERE day_utc = $1", connection);
+            read.Parameters.AddWithValue(NpgsqlTypes.NpgsqlDbType.Date, day);
+            if ((long)(await read.ExecuteScalarAsync(ct))! == 0)
+            {
+                missing.Add(day.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture));
+            }
+        }
+
+        Assert.True(missing.Count == 0, "Closed days the Query Store closed-day rollup did not stamp: " + string.Join(", ", missing));
+
+        await using var compose = new NpgsqlCommand("SELECT count(*) FROM collect.query_store_compose_stamp_built", connection);
+        Assert.True((long)(await compose.ExecuteScalarAsync(ct))! > 0, "The compose rollup built no hour.");
+
+        foreach (var (name, ticks) in fixture.State.BuilderTicks)
+        {
+            Assert.True(ticks >= 1, $"{name} did not run.");
+        }
+
+        Assert.True(fixture.State.BuilderTicks.Count >= 10, $"Only {fixture.State.BuilderTicks.Count} builders ran.");
+    }
+}
