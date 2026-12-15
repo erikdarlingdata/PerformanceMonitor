@@ -264,16 +264,18 @@ public static partial class DarlingCliCommands
         return 0;
     }
 
-    /// <summary>One env:/file: reference an add-server request stores, with the host and port of the entry that holds it (#11725). The port is
-    /// 0 when the entry gives none, as the store keeps it.</summary>
-    internal readonly record struct RequestedReference(string Host, int Port, string Reference);
+    /// <summary>One env:/file: reference an add-server request stores, with the host, port, encrypt mode and certificate trust of the entry that
+    /// holds it (#11725, #11748). The port is 0 when the entry gives none, as the store keeps it. The encrypt mode and the trust flag are what
+    /// the add core resolves for the entry, its defaults included.</summary>
+    internal readonly record struct RequestedReference(string Host, int Port, string Reference, string EncryptMode, bool TrustServerCertificate);
 
     /// <summary>
     /// The approval step of <c>--add-server</c> (#11725): a row the add wrote (<paramref name="written"/>) is approved for its password
-    /// reference only when it names the host and port of the request entry that holds that reference, compared the way
-    /// <see cref="ServerConnectionIdentity.Differ"/> compares them (host ordinally, port as a number). A store owner's trigger or poller can
-    /// copy a new row to another host or rewrite its host, and such a row is never approved: the result says so and the verb exits 1, naming
-    /// no reference. Returns null when every written row that holds a requested reference is approved.
+    /// reference only when it names the host, port, encrypt mode and certificate trust of the request entry that holds that reference,
+    /// compared the way <see cref="ServerConnectionIdentity.Differ"/> compares them (host ordinally, port as a number, encrypt mode without
+    /// regard to case, trust as a flag). A store owner's trigger or poller can copy a new row to another host, rewrite its host or port, or
+    /// weaken its TLS (#11748), and such a row is never approved: the result says so and the verb exits 1, naming no reference. Returns null
+    /// when every written row that holds a requested reference is approved.
     /// </summary>
     internal static string? ApproveStoredReferencesOfNewRows(
         IReadOnlyList<RegistryReferenceRow> written, IReadOnlyList<RequestedReference> requested, DarlingConfig config, string? configPath)
@@ -303,7 +305,9 @@ public static partial class DarlingCliCommands
                 .Where(a => a.Slot == DarlingSecretReferenceAllowList.PasswordSlot && references.Contains(a.Reference)))
             {
                 if (requested.Any(r => string.Equals(r.Reference, approval.Reference, StringComparison.Ordinal)
-                    && string.Equals(r.Host.Trim(), approval.Host, StringComparison.Ordinal) && r.Port == approval.Port))
+                    && string.Equals(r.Host.Trim(), approval.Host, StringComparison.Ordinal) && r.Port == approval.Port
+                    && string.Equals(SecretReferenceApproval.NormalizeEncryptMode(r.EncryptMode), approval.EncryptMode, StringComparison.Ordinal)
+                    && r.TrustServerCertificate == approval.TrustServerCertificate))
                 {
                     approvals.Add(approval);
                 }
@@ -318,14 +322,15 @@ public static partial class DarlingCliCommands
         if (failure is null && moved > 0)
         {
             return $"{moved.ToString(CultureInfo.InvariantCulture)} row(s) the add wrote hold a stored reference at a host or port this command did not write, "
-                + "so they were not approved. Someone with write access to the store changed or copied the new row";
+                + "or with an encrypt mode or certificate trust setting that differs from the request, so they were not approved. "
+                + "Someone with write access to the store changed or copied the new row";
         }
 
         return failure;
     }
 
     /// <summary>The <c>env:</c>/<c>file:</c> references the passwords of an add-server request hold (#11725), exactly as the store will keep
-    /// them, each with the host and port of its entry.</summary>
+    /// them, each with the host, port, encrypt mode and certificate trust of its entry.</summary>
     internal static IReadOnlyList<RequestedReference> SecretReferencesIn(string? serversJson)
     {
         try
@@ -339,11 +344,18 @@ public static partial class DarlingCliCommands
             foreach (var entry in array.OfType<JsonObject>())
             {
                 /* The host and port the way the add reads them (#11725): the add core stores the trimmed host and takes the port from a JSON
-                   string as well as a number ("5433"), so a request that names one that way is stored at that port and is approved at it. */
+                   string as well as a number ("5433"), so a request that names one that way is stored at that port and is approved at it. The
+                   encrypt mode and the trust flag come from the add core's own resolvers, so a request that leaves them out carries the add's
+                   defaults, and a row a trigger weakened after the write no longer matches (#11748). */
                 if (entry["password"] is JsonValue p && p.TryGetValue<string>(out var reference) && DarlingSecretReferenceAllowList.IsStorable(reference)
                     && DarlingMcpServerAdminTools.TryGetString(entry, "host") is { } host)
                 {
-                    found.Add(new RequestedReference(host.Trim(), DarlingMcpServerAdminTools.ResolvePort(entry).Port, reference!));
+                    found.Add(new RequestedReference(
+                        host.Trim(),
+                        DarlingMcpServerAdminTools.ResolvePort(entry).Port,
+                        reference!,
+                        DarlingMcpServerAdminTools.ResolveEncryptMode(DarlingMcpServerAdminTools.TryGetString(entry, "encrypt_mode")).Mode,
+                        DarlingMcpServerAdminTools.ResolveBool(entry, "trust_server_certificate", false).Value));
                 }
             }
 

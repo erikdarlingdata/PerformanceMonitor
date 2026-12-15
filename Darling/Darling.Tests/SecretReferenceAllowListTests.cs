@@ -154,7 +154,7 @@ public sealed class SecretReferenceAllowListTests : IDisposable
         var older = StoreRow("env:" + Variable, name: "beta", host: "elsewhere.example.test");
 
         var failure = DarlingCliCommands.ApproveStoredReferencesOfNewRows(
-            [RegistryRowOf(written)], [new DarlingCliCommands.RequestedReference("alpha.example.test", 0, "env:" + Variable)], KeyFolder);
+            [RegistryRowOf(written)], [Requested()], KeyFolder);
 
         Assert.Null(failure);
         var list = new DarlingSecretReferenceAllowList(KeyFolder, NullLogger.Instance);
@@ -169,7 +169,7 @@ public sealed class SecretReferenceAllowListTests : IDisposable
         var json = "[{\"host\":\"alpha.example.test\",\"auth\":\"sql\",\"username\":\"monitor\",\"password\":\"env:" + Variable + "\"},"
             + "{\"host\":\"beta.example.test\",\"auth\":\"sql\",\"username\":\"monitor\",\"password\":\"a literal\"}]";
 
-        Assert.Equal([new DarlingCliCommands.RequestedReference("alpha.example.test", 0, "env:" + Variable)], DarlingCliCommands.SecretReferencesIn(json));
+        Assert.Equal([Requested()], DarlingCliCommands.SecretReferencesIn(json));
     }
 
     [Fact]
@@ -208,7 +208,10 @@ public sealed class SecretReferenceAllowListTests : IDisposable
         Assert.Equal(VariableValue, DarlingSecrets.ResolveSmtpPassword(declared));
     }
 
-    private static DarlingCliCommands.RequestedReference Requested(string host = "alpha.example.test", int port = 0) => new(host, port, "env:" + Variable);
+    /// <summary>What a request that leaves the TLS fields out carries: the add core's defaults, which are also a new row's.</summary>
+    private static DarlingCliCommands.RequestedReference Requested(
+        string host = "alpha.example.test", int port = 0, string encryptMode = "Mandatory", bool trustServerCertificate = false) =>
+        new(host, port, "env:" + Variable, encryptMode, trustServerCertificate);
 
     [Fact]
     public void AddServer_ApprovesOnlyTheRowAtTheHostAndPortItWrote_AndRefusesAClonedOrRewrittenRow()
@@ -240,6 +243,75 @@ public sealed class SecretReferenceAllowListTests : IDisposable
     }
 
     [Fact]
+    public void AddServer_RefusesARowWhoseTrustFlagDiffersFromTheRequest_AndApprovesOneThatMatches()
+    {
+        /* #11748: a store owner's INSERT trigger sets trust_server_certificate on the new row, so the secret would go over a connection that
+           accepts any certificate. The request never asked for trust, so the row is not approved and the count says why. */
+        var weakened = StoreRow("env:" + Variable);
+        weakened.TrustServerCertificate = true;
+
+        var refused = DarlingCliCommands.ApproveStoredReferencesOfNewRows([RegistryRowOf(weakened)], [Requested()], KeyFolder);
+
+        Assert.NotNull(refused);
+        Assert.Contains("1 row(s)", refused, StringComparison.Ordinal);
+        Assert.Contains("certificate trust", refused, StringComparison.Ordinal);
+        Assert.DoesNotContain(Variable, refused, StringComparison.Ordinal);
+        Assert.False(new DarlingSecretReferenceAllowList(KeyFolder, NullLogger.Instance).IsApproved(PasswordApprovalOf(weakened)));
+
+        /* The request asked for trust, so a row that holds it is the row the operator wrote, and a row without it is not. */
+        var trusted = StoreRow("env:" + Variable, name: "beta", host: "beta.example.test");
+        trusted.TrustServerCertificate = true;
+        Assert.Null(DarlingCliCommands.ApproveStoredReferencesOfNewRows([RegistryRowOf(trusted)], [Requested(host: "beta.example.test", trustServerCertificate: true)], KeyFolder));
+        Assert.True(new DarlingSecretReferenceAllowList(KeyFolder, NullLogger.Instance).IsApproved(PasswordApprovalOf(trusted)));
+
+        var dropped = StoreRow("env:" + Variable, name: "gamma", host: "gamma.example.test");
+        Assert.NotNull(DarlingCliCommands.ApproveStoredReferencesOfNewRows([RegistryRowOf(dropped)], [Requested(host: "gamma.example.test", trustServerCertificate: true)], KeyFolder));
+        Assert.False(new DarlingSecretReferenceAllowList(KeyFolder, NullLogger.Instance).IsApproved(PasswordApprovalOf(dropped)));
+    }
+
+    [Fact]
+    public void AddServer_RefusesARowWhoseEncryptModeDiffersFromTheRequest_AndApprovesOneThatDiffersOnlyInCase()
+    {
+        /* #11748: a trigger weakens the new row's encrypt mode. */
+        var weakened = StoreRow("env:" + Variable);
+        weakened.EncryptMode = "Optional";
+
+        var refused = DarlingCliCommands.ApproveStoredReferencesOfNewRows([RegistryRowOf(weakened)], [Requested()], KeyFolder);
+
+        Assert.NotNull(refused);
+        Assert.DoesNotContain(Variable, refused, StringComparison.Ordinal);
+        Assert.False(new DarlingSecretReferenceAllowList(KeyFolder, NullLogger.Instance).IsApproved(PasswordApprovalOf(weakened)));
+
+        /* The request names "strict" in any case, and the store keeps "Strict": the same mode. */
+        var matching = StoreRow("env:" + Variable, name: "beta", host: "beta.example.test");
+        matching.EncryptMode = "Strict";
+        Assert.Null(DarlingCliCommands.ApproveStoredReferencesOfNewRows([RegistryRowOf(matching)], [Requested(host: "beta.example.test", encryptMode: "sTRICT")], KeyFolder));
+        Assert.True(new DarlingSecretReferenceAllowList(KeyFolder, NullLogger.Instance).IsApproved(PasswordApprovalOf(matching)));
+    }
+
+    [Fact]
+    public void ARequestThatLeavesTheTlsFieldsOut_CarriesTheAddCoresDefaults_AndIsMatchedAgainstThem()
+    {
+        var json = "[{\"host\":\"alpha.example.test\",\"auth\":\"sql\",\"username\":\"monitor\",\"password\":\"env:" + Variable + "\"},"
+            + "{\"host\":\"beta.example.test\",\"auth\":\"sql\",\"username\":\"monitor\",\"password\":\"env:" + Variable
+            + "\",\"encrypt_mode\":\"strict\",\"trust_server_certificate\":true}]";
+
+        var requested = DarlingCliCommands.SecretReferencesIn(json);
+
+        Assert.Equal([Requested(), Requested(host: "beta.example.test", encryptMode: "Strict", trustServerCertificate: true)], requested);
+
+        /* A row at the defaults is approved, and a row a trigger moved off them is not. */
+        var atDefaults = StoreRow("env:" + Variable);
+        var offDefaults = StoreRow("env:" + Variable, name: "beta", host: "beta.example.test");
+        offDefaults.EncryptMode = "Strict";
+        Assert.Null(DarlingCliCommands.ApproveStoredReferencesOfNewRows([RegistryRowOf(atDefaults)], requested, KeyFolder));
+        Assert.NotNull(DarlingCliCommands.ApproveStoredReferencesOfNewRows([RegistryRowOf(offDefaults)], requested, KeyFolder));
+        var list = new DarlingSecretReferenceAllowList(KeyFolder, NullLogger.Instance);
+        Assert.True(list.IsApproved(PasswordApprovalOf(atDefaults)));
+        Assert.False(list.IsApproved(PasswordApprovalOf(offDefaults)));
+    }
+
+    [Fact]
     public void AddServerWithAPortAsAJsonString_ApprovesTheRowStoredAtThatPort_AndRefusesARowAtAnotherPort()
     {
         /* The add core reads "port" as a number or a JSON string, so a PostgreSQL request with "5433" is stored at 5433 (#11725). The request's
@@ -247,7 +319,7 @@ public sealed class SecretReferenceAllowListTests : IDisposable
         var json = "[{\"host\":\" alpha.example.test \",\"engine\":\"postgres\",\"port\":\"5433\",\"auth\":\"sql\",\"username\":\"monitor\",\"password\":\"env:"
             + Variable + "\"}]";
         var requested = DarlingCliCommands.SecretReferencesIn(json);
-        Assert.Equal([new DarlingCliCommands.RequestedReference("alpha.example.test", 5433, "env:" + Variable)], requested);
+        Assert.Equal([Requested(port: 5433)], requested);
 
         var written = StoreRow("env:" + Variable);
         written.Port = 5433;

@@ -1949,7 +1949,7 @@ ON CONFLICT (server_id) DO NOTHING";
 
     /// <summary>Validates the optional <c>encrypt_mode</c> ("Optional"/"Mandatory"/"Strict"); absent → the
     /// fail-closed "Mandatory" default (matching <see cref="MonitoredServer.EncryptMode"/> + the connection builder).</summary>
-    private static (string Mode, string? Error) ResolveEncryptMode(string? raw)
+    internal static (string Mode, string? Error) ResolveEncryptMode(string? raw)
     {
         if (string.IsNullOrWhiteSpace(raw))
         {
@@ -1966,7 +1966,7 @@ ON CONFLICT (server_id) DO NOTHING";
     }
 
     /// <summary>Reads an optional boolean field; absent → <paramref name="fallback"/>, a non-boolean value → error.</summary>
-    private static (bool Value, string? Error) ResolveBool(JsonObject obj, string field, bool fallback)
+    internal static (bool Value, string? Error) ResolveBool(JsonObject obj, string field, bool fallback)
     {
         if (obj[field] is not JsonNode node)
         {
