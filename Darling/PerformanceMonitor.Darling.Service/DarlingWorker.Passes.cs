@@ -1320,7 +1320,7 @@ public sealed partial class DarlingWorker
 
             /* #11750: the compressed 1-day chunks of the four daily rollups, merged into 7-day chunks a week at a time, oldest first. Its own method and
                catch-all, inside the TimescaleDB gate, after the io daily count so a merge never holds a chunk that pass reads. The time share is the
-               pass's own (DailyChunkMerge.Budget), and what it leaves is listed again by the next tick. */
+               pass's own (DailyChunkMerge.TimeShare), and what it leaves is listed again by the next tick. */
             await MergeDailyRollupChunksAsync(stoppingToken);
         }
         else
