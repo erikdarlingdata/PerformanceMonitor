@@ -1981,7 +1981,7 @@ ON CONFLICT (server_id) DO NOTHING";
         return (fallback, $"{field} must be true or false.");
     }
 
-    private static string? TryGetString(JsonObject obj, string key) =>
+    internal static string? TryGetString(JsonObject obj, string key) =>
         obj[key] is JsonValue value && value.TryGetValue<string>(out var s) ? s : null;
 
     private static void AddNullableText(NpgsqlCommand command, string? value) =>
