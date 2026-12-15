@@ -218,6 +218,7 @@ internal static partial class DarlingSpeedBudgetStore
 
             await WriteDimensionsAsync(dataSource, servers, end, rows, ct);
             await WriteInventoryAsync(dataSource, servers, start, end, rows, ct);
+            await WriteSqlServerStateAsync(dataSource, servers, start, end, rows, ct);
             await WriteSqlServerEventsAsync(dataSource, servers, start, end, scale, rows, ct);
 
             var insertWatch = Stopwatch.StartNew();
@@ -238,6 +239,7 @@ internal static partial class DarlingSpeedBudgetStore
 
             insertWatch.Stop();
             timings["inserts"] = insertWatch.Elapsed;
+            await WriteSqlServerChangesAsync(dataSource, servers, end, rows, ct);
 
             if (phases is not null)
             {
@@ -558,6 +560,9 @@ internal static partial class DarlingSpeedBudgetStore
         if (name == table.TimeColumn) return "ts";
         if (name == "server_id") return server.ServerId.ToString(CultureInfo.InvariantCulture);
         if (name == "server_name") return "'" + server.ServerName + "'";
+
+        /* F3 (#11715): values a real server reports where the generic number would fail a read (DarlingSpeedBudgetStore.SqlServerState.cs). */
+        if (SqlServerStateValue(table.Name, name, "k") is { } serverState) return serverState;
 
         if (table.Name == "collection_log")
         {
