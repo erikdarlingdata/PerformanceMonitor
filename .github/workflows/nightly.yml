@@ -36,7 +36,7 @@ on:
         required: false
         default: false
       firstcall_job_only:
-        description: 'Run only check and the two first-call budget jobs (#11715), Darling and Lite (Lite also runs its build job): every other job skips, publish included, the way map_only skips them. For a diagnostic run of the first-call pass. Never set by the scheduled re-dispatch.'
+        description: 'Run only check and the three first-call budget jobs (#11715), Darling, Darling Viewer and Lite (the Viewer job and Lite also run their build jobs): every other job skips, publish included, the way map_only skips them. For a diagnostic run of the first-call pass. Never set by the scheduled re-dispatch.'
         type: boolean
         required: false
         default: false
@@ -421,7 +421,8 @@ jobs:
   build-darling:
     name: Build Darling.Tests
     needs: check
-    if: (needs.check.outputs.has_changes == 'true' || inputs.from_schedule != true) && inputs.map_only != true && inputs.firstcall_job_only != true
+    # #11715: firstcall_job_only also runs this build, for the Viewer first-call budget job (the Viewer is a WPF project, so only a Windows build has it).
+    if: (needs.check.outputs.has_changes == 'true' || inputs.from_schedule != true) && inputs.map_only != true
     runs-on: windows-latest
     timeout-minutes: 25
     steps:
@@ -2341,6 +2342,139 @@ jobs:
         if: always()
         shell: bash
         run: docker rm -f "${STORE_CONTAINER}" || true
+
+  # #11715 phase 3, part V: the Viewer's first-open budget. The reads behind the first open of the Viewer tabs Overview, Wait Stats, Queries
+  # and Daily Summary (ViewerDataService, a WPF project that only a Windows build has), each timed as the first call of a fresh process after a
+  # cold store start, against the same 2 second budget. Windows: the cold step stops and starts the job's own PostgreSQL (the bundled runtime,
+  # set up as darling-pg sets it up) and purges the operating system's standby list with the test project's own code (the runner is an
+  # administrator), and the report says COLD only when the purge worked. Gated like the Linux job and NOT in publish's needs: a night over
+  # budget is a finding to read, not a failed build. firstcall_job_only runs it with build-darling.
+  darling-first-call-budget-viewer:
+    name: Darling Viewer first-call budget
+    needs: [check, build-darling]
+    if: (needs.check.outputs.has_changes == 'true' || inputs.from_schedule != true) && inputs.map_only != true
+    runs-on: windows-latest
+    timeout-minutes: 150
+    continue-on-error: true
+
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event_name == 'workflow_dispatch' && github.sha || 'dev' }}
+
+      - name: Fetch the build
+        uses: actions/download-artifact@v8
+        with:
+          name: ci-test-build-darling
+          path: .
+
+      - name: Check the fetched build is for this workspace and commit
+        shell: pwsh
+        env:
+          THIS_WORKSPACE: ${{ github.workspace }}
+          THIS_SHA: ${{ github.sha }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $origin = @{}
+          if (Test-Path guard-build-origin-darling.txt) {
+            foreach ($line in Get-Content guard-build-origin-darling.txt) { if ($line -match '^(\w+)=(.*)$') { $origin[$Matches[1]] = $Matches[2] } }
+          }
+          if ($origin['workspace'] -ne $env:THIS_WORKSPACE -or $origin['sha'] -ne $env:THIS_SHA) {
+            Write-Host "::error title=Build is for another workspace or commit::The fetched build says workspace '$($origin['workspace'])' at '$($origin['sha'])'; this job is at '$env:THIS_WORKSPACE' at '$env:THIS_SHA'."
+            exit 1
+          }
+          foreach ($file in @('Darling/Darling.Tests/bin/Release/net10.0-windows/Darling.Tests.dll', 'Darling/Darling.Tests/bin/Release/net10.0-windows/Darling.Tests.exe', 'Darling/Darling.Tests/obj/project.assets.json')) {
+            if (-not (Test-Path $file)) { Write-Host "::error title=Build is incomplete::The fetched build has no $file."; exit 1 }
+          }
+
+      - name: Cache Darling pg-runtime.zip
+        id: cache-pg-runtime
+        uses: actions/cache@v6
+        with:
+          path: Darling/artifacts/pg-runtime.zip
+          key: pg-runtime-${{ runner.os }}-${{ hashFiles('Darling/tools/fetch-pg-runtime.ps1') }}
+
+      - name: Build Darling pg-runtime.zip (cache miss only)
+        if: steps.cache-pg-runtime.outputs.cache-hit != 'true'
+        shell: pwsh
+        run: ./Darling/tools/fetch-pg-runtime.ps1
+
+      - name: Extract pg-runtime
+        shell: pwsh
+        run: |
+          $zip  = "$env:GITHUB_WORKSPACE\Darling\artifacts\pg-runtime.zip"
+          $dest = "$env:GITHUB_WORKSPACE\Darling\artifacts\pg-runtime"
+          if (Test-Path $dest) { Remove-Item -Recurse -Force $dest }
+          Add-Type -AssemblyName System.IO.Compression.FileSystem
+          [System.IO.Compression.ZipFile]::ExtractToDirectory($zip, $dest)
+          if (-not (Test-Path "$dest\pgsql\bin\pg_ctl.exe")) { throw "pg-runtime missing pgsql\bin\pg_ctl.exe" }
+
+      # The same cluster darling-pg stands up (TimescaleDB preloaded, the worker sizing the product derives, trust authentication on an
+      # ephemeral loopback runner), on port 5541. The first-call pass stops and starts it with its own pg_ctl before every call.
+      - name: Initialize and start the PostgreSQL store
+        shell: pwsh
+        run: |
+          $bin     = "$env:GITHUB_WORKSPACE\Darling\artifacts\pg-runtime\pgsql\bin"
+          $dataDir = "$env:RUNNER_TEMP\darling-pgdata"
+          $logFile = "$env:RUNNER_TEMP\darling-pg.log"
+          & "$bin\initdb.exe" -D $dataDir -U darling -A trust --encoding=UTF8
+          if ($LASTEXITCODE -ne 0) { throw "initdb failed ($LASTEXITCODE)" }
+          Add-Content -Path "$dataDir\postgresql.conf" -Value "shared_preload_libraries = 'timescaledb,pg_stat_statements'"
+          Add-Content -Path "$dataDir\postgresql.conf" -Value "port = 5541"
+          Add-Content -Path "$dataDir\postgresql.conf" -Value "listen_addresses = '127.0.0.1'"
+          Add-Content -Path "$dataDir\postgresql.conf" -Value "timescaledb.max_background_workers = 74"
+          Add-Content -Path "$dataDir\postgresql.conf" -Value "max_worker_processes = 85"
+          Add-Content -Path "$dataDir\postgresql.conf" -Value "fsync = off"
+          Add-Content -Path "$dataDir\postgresql.conf" -Value "full_page_writes = off"
+          Add-Content -Path "$dataDir\postgresql.conf" -Value "log_line_prefix = '%m [%p] %c '"
+          & "$bin\pg_ctl.exe" -D $dataDir -l $logFile -w start
+          if ($LASTEXITCODE -ne 0) { if (Test-Path $logFile) { Get-Content $logFile -Tail 50 }; throw "pg_ctl start failed ($LASTEXITCODE)" }
+          & "$env:GITHUB_WORKSPACE\.github\scripts\wait-pg-ready.ps1" -Bin $bin -Port 5541 -LogFile $logFile
+          & "$bin\createdb.exe" -h 127.0.0.1 -p 5541 -U darling darling
+          if ($LASTEXITCODE -ne 0) { throw "createdb failed ($LASTEXITCODE)" }
+
+      # The step fails when the harness fails (a read that crashed): the summary and the artifact below still go up.
+      - name: Run the Viewer first-call pass
+        timeout-minutes: 130
+        shell: pwsh
+        env:
+          PM_TIMING_HARNESS: '1'
+          PM_TIMING_OUT: ${{ runner.temp }}\darling-first-call-budget-viewer
+          DARLING_TEST_PG: Host=127.0.0.1;Port=5541;Username=darling;Database=darling
+          PM_FIRSTCALL_SCALE: ${{ inputs.firstcall_scale || '1.0' }}
+          PM_FIRSTCALL_ONLY: ${{ inputs.firstcall_tools }}
+          PM_FIRSTCALL_PG_BIN: ${{ github.workspace }}\Darling\artifacts\pg-runtime\pgsql\bin
+          PM_FIRSTCALL_PG_DATA: ${{ runner.temp }}\darling-pgdata
+        run: |
+          New-Item -ItemType Directory -Force -Path $env:PM_TIMING_OUT | Out-Null
+          & "Darling/Darling.Tests/bin/Release/net10.0-windows/Darling.Tests.exe" -noColor -class "*DarlingFirstCallBudgetHarnessViewer*"
+          if ($LASTEXITCODE -ne 0) { throw "the Viewer first-call pass exited $LASTEXITCODE" }
+
+      - name: Add the table to the job summary
+        if: always()
+        shell: pwsh
+        run: |
+          $md = "$env:RUNNER_TEMP\darling-first-call-budget-viewer\darling-first-call-budget-viewer.md"
+          if (Test-Path $md) { Get-Content $md | Add-Content -Path $env:GITHUB_STEP_SUMMARY }
+          else { Add-Content -Path $env:GITHUB_STEP_SUMMARY -Value "The Viewer first-call pass wrote no report." }
+
+      - name: Upload the report
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: darling-first-call-budget-viewer
+          path: |
+            ${{ runner.temp }}/darling-first-call-budget-viewer/darling-first-call-budget-viewer.json
+            ${{ runner.temp }}/darling-first-call-budget-viewer/darling-first-call-budget-viewer.md
+          if-no-files-found: warn
+          retention-days: 14
+
+      - name: Stop the PostgreSQL store
+        if: always()
+        shell: pwsh
+        run: |
+          & "$env:GITHUB_WORKSPACE\Darling\artifacts\pg-runtime\pgsql\bin\pg_ctl.exe" -D "$env:RUNNER_TEMP\darling-pgdata" -m immediate stop
+          exit 0
 
   # #8017: the Darling Helm chart (darling-helm.yml, the same workflow a pull request touching the chart runs): lint, render
   # and schema checks, then installs of both store modes on a kind cluster. Gated like the other jobs here and NOT in
