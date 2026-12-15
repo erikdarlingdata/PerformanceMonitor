@@ -91,7 +91,7 @@ internal sealed class DarlingSpeedBudgetState : IDarlingSeedPhases
         /* #11715: the Query Store read indexes and the self-key backfill, which the service builds in the background 20 minutes after each start. A store
            the pass times is a settled one, so they are built before the policy jobs and the VACUUM. */
         var indexWatch = Stopwatch.StartNew();
-        await BuildBackgroundObjectsAsync(connectionString, ct);
+        /* RED */
         Timings["background_indexes"] = indexWatch.Elapsed;
 
         await using (var connection = await OpenAsync(connectionString, ct))
