@@ -205,7 +205,7 @@ public static class DarlingSchemaCapture
             var probes = await TimedSql(() => connection.ReadProbesAsync(_ct));
             var batch = session.Running ? await ReadEventsAsync(connection, _serverRow?.LastEventTime, null) : null;
             var inScope = InScope(probes, _runner.DatabaseScopeFor(SchemaObjectsCollector.Instance.Name, _server.ServerId), _server.Config.ExcludedDatabases);
-            var plans = SchemaWorkPlanner.Plan(_server.ServerId, _serverRow, _dbStates, session, batch, probes, inScope, _runNow);
+            var plans = SchemaWorkPlanner.Plan(_server.ServerId, _serverRow, _dbStates, session, batch, probes, inScope, _runNow, _runner.SchemaFullReadDays, _passTime);
             _planned = plans.Count(p => p.Work != SchemaDatabaseWork.Skip);
 
             foreach (var plan in plans.OrderBy(p => p.Work == SchemaDatabaseWork.Skip ? DateTime.MinValue : LastReached(p.DatabaseName)))
@@ -303,7 +303,7 @@ public static class DarlingSchemaCapture
             };
             var batch = session.Running ? await ReadEventsAsync(connection, dbRow?.LastEventTime, database, token) : null;
             var dbStates = dbRow is null ? new Dictionary<string, SchemaCaptureStateRow>() : new Dictionary<string, SchemaCaptureStateRow> { [database] = dbRow };
-            var plan = SchemaWorkPlanner.Plan(_server.ServerId, serverState, dbStates, session, batch, [probe], [database], _runNow)[0];
+            var plan = SchemaWorkPlanner.Plan(_server.ServerId, serverState, dbStates, session, batch, [probe], [database], _runNow, _runner.SchemaFullReadDays, _passTime)[0];
             var advanced = AdvanceSession(serverState, session, batch);
             Func<SchemaCaptureStateRow, SchemaCaptureStateRow> withSession = row => row with
             {
