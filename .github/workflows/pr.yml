@@ -306,11 +306,12 @@ jobs:
           TARGET_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
           set -euo pipefail
-          gh api "repos/${GITHUB_REPOSITORY}/statuses/${CI_RESULT_SHA}" -f state=pending -f context='CI result' \
-            -f description='CI is running' -f target_url="${TARGET_URL}" > /dev/null
+          # #11794: the write is retried (post-commit-status.sh), so one bad reply from the API does not fail the job.
+          bash .github/scripts/post-commit-status.sh "${GITHUB_REPOSITORY}" "${CI_RESULT_SHA}" pending 'CI result' \
+            'CI is running' "${TARGET_URL}"
           if [ "${ON_DEV}" = "true" ] && [ "${FULL_SUITE}" = "true" ]; then
-            gh api "repos/${GITHUB_REPOSITORY}/statuses/${CI_RESULT_SHA}" -f state=pending -f context='CI full suite' \
-              -f description='The full suite is running' -f target_url="${TARGET_URL}" > /dev/null
+            bash .github/scripts/post-commit-status.sh "${GITHUB_REPOSITORY}" "${CI_RESULT_SHA}" pending 'CI full suite' \
+              'The full suite is running' "${TARGET_URL}"
           fi
 
       # On every dev run, and on a pull request when a workflow file changed.
@@ -1778,14 +1779,16 @@ jobs:
             exit 1
           fi
 
-          gh api "repos/${GITHUB_REPOSITORY}/statuses/${CI_RESULT_SHA}" -f state="${state}" -f context='CI result' \
-            -f description="${desc:0:140}" -f target_url="${TARGET_URL}" > /dev/null
+          # #11794: run 49530188536 lost this write to one reply gh could not parse and left CI result pending for 80 minutes, so
+          # both writes go through post-commit-status.sh, which tries three times before the step fails.
+          bash .github/scripts/post-commit-status.sh "${GITHUB_REPOSITORY}" "${CI_RESULT_SHA}" "${state}" 'CI result' \
+            "${desc:0:140}" "${TARGET_URL}"
           # #7819: a run on the dev ref that planned every area also finishes `CI full suite`, which the hourly re-dispatch's skip
           # rule and the "dev is red" commit range read. A pull request never carries it, and a manual dispatch on another ref
           # sets only `CI result` on that branch's commit.
           if [ "${ON_DEV}" = "true" ] && [ "${FULL_SUITE}" = "true" ]; then
-            gh api "repos/${GITHUB_REPOSITORY}/statuses/${CI_RESULT_SHA}" -f state="${state}" -f context='CI full suite' \
-              -f description="${desc:0:140}" -f target_url="${TARGET_URL}" > /dev/null
+            bash .github/scripts/post-commit-status.sh "${GITHUB_REPOSITORY}" "${CI_RESULT_SHA}" "${state}" 'CI full suite' \
+              "${desc:0:140}" "${TARGET_URL}"
           fi
 
       # #8202: a pull request whose green came from a rerun passed by luck once. The script reads every earlier attempt's
