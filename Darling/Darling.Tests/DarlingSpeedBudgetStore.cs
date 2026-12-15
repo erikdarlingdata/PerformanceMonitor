@@ -89,9 +89,10 @@ internal static partial class DarlingSpeedBudgetStore
     /// <summary>Events a day, by server kind, for the three blocking tables: busy, blocking, then the two quiet servers (plan section 6).</summary>
     private static readonly IReadOnlyDictionary<string, int[]> EventsPerDay = new Dictionary<string, int[]>(StringComparer.Ordinal)
     {
-        // busy, blocking, quiet 1, quiet 2
+        // busy, blocking, quiet 1, quiet 2. The busy server's deadlocks are two a day, not one: a day's events start at its midnight, so one a day put the newest one exactly 24 hours
+        // before the seed's end and a 24-hour trend window read just after it found none (the Viewer and web Overview deadlock trends answered hollow, #11715).
         ["blocked_process_reports"] = [2, 100, 3, 7],
-        ["deadlocks"] = [1, 100, 0, 2],
+        ["deadlocks"] = [2, 100, 0, 2],
         ["dmv_blocking_snapshots"] = [1, 10, 1, 0],
     };
 
