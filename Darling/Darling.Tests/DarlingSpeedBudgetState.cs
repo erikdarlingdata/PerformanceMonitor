@@ -70,10 +70,16 @@ internal sealed class DarlingSpeedBudgetState : IDarlingSeedPhases
         /* #11715: the Query Store wide table's coverage claim, made the way the service makes it before a server's first batch: the writer's clock is the
            window's start and the server has no raw row yet, so filled_since is the start. Reads of a settled store answer from the table because this
            claim covers their window, and the batches AfterDayAsync applies keep it whole. */
-        _wide = new QueryStoreIntervalWide(_logger, () => startUtc);
-        foreach (var serverId in await ReadSqlServerIdsAsync(connection, ct))
+        var serverIds = await ReadSqlServerIdsAsync(connection, ct);
+        if (serverIds.Count > 0)
         {
-            Assert(await _wide.PrepareServerAsync(connection, serverId, 0, ct), $"The Query Store wide writer could not prepare server {serverId}.");
+            var wide = new QueryStoreIntervalWide(_logger, () => startUtc);
+            foreach (var serverId in serverIds)
+            {
+                Assert(await wide.PrepareServerAsync(connection, serverId, 0, ct), $"The Query Store wide writer could not prepare server {serverId}.");
+            }
+
+            _wide = wide;
         }
     }
 
