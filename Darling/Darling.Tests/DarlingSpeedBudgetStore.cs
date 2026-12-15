@@ -212,6 +212,14 @@ internal static partial class DarlingSpeedBudgetStore
 
             await using var dataSource = NpgsqlDataSource.Create(connectionString);
             var tables = await ReadCatalogAsync(dataSource, ct);
+
+            /* #11715: with the service-state steps the Query Store wide table is written from the raw rows by the service's own fill (DarlingSpeedBudgetState), so it
+               holds what a fill produces and the coverage ledger covers it. Without them nothing fills it, and the seed writes it directly. */
+            if (phases is not null)
+            {
+                tables = tables.Where(t => t.Name != "query_store_interval_wide").ToList();
+            }
+
             var cadences = await ReadCadencesAsync(dataSource, ct);
 
             if (phases is not null)

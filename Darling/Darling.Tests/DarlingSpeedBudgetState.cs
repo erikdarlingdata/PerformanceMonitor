@@ -66,11 +66,83 @@ internal sealed class DarlingSpeedBudgetState : IDarlingSeedPhases
         }
 
         await QueryStatsLedgerSeed.SetCountedSinceAsync(connection, firstWholeHour, ct);
+
+        /* #11715: the Query Store wide table's coverage claim, made the way the service makes it before a server's first batch: the writer's clock is the
+           window's start and the server has no raw row yet, so filled_since is the start. Reads of a settled store answer from the table because this
+           claim covers their window, and the batches AfterDayAsync applies keep it whole. */
+        _wide = new QueryStoreIntervalWide(_logger, () => startUtc);
+        foreach (var serverId in await ReadSqlServerIdsAsync(connection, ct))
+        {
+            Assert(await _wide.PrepareServerAsync(connection, serverId, 0, ct), $"The Query Store wide writer could not prepare server {serverId}.");
+        }
+    }
+
+    private QueryStoreIntervalWide? _wide;
+
+    private static void Assert(bool ok, string message)
+    {
+        if (!ok)
+        {
+            throw new InvalidOperationException(message);
+        }
+    }
+
+    /// <summary>The registered SQL Server targets (the engine is NULL for a PostgreSQL one): the servers whose Query Store the service fills.</summary>
+    private static async Task<List<int>> ReadSqlServerIdsAsync(NpgsqlConnection connection, CancellationToken ct)
+    {
+        var ids = new List<int>();
+        await using var read = new NpgsqlCommand("SELECT server_id FROM config.config_monitored_servers WHERE engine IS NOT NULL ORDER BY server_id", connection);
+        await using var reader = await read.ExecuteReaderAsync(ct);
+        while (await reader.ReadAsync(ct))
+        {
+            ids.Add(reader.GetInt32(0));
+        }
+
+        return ids;
+    }
+
+    /// <summary>
+    /// #11715: the service's own apply (<see cref="QueryStoreIntervalWide.ApplyBatchAsync"/>) for each raw Query Store batch the day holds, oldest first and one
+    /// transaction each, as the collector's COPY runs it. The wide table is written from raw only here, so it holds what a fill would, and the coverage
+    /// row's <c>applied_through</c> reaches the day's last batch.
+    /// </summary>
+    private async Task ApplyQueryStoreWideAsync(NpgsqlConnection connection, DateTime dayStartUtc, DateTime dayEndUtc, CancellationToken ct)
+    {
+        if (_wide is null)
+        {
+            return;
+        }
+
+        var batches = new List<(int ServerId, DateTime CollectionTime, string[] Databases)>();
+        await using (var read = new NpgsqlCommand(
+            @"SELECT server_id, collection_time, array_agg(DISTINCT database_name ORDER BY database_name)
+              FROM collect.query_store_stats
+              WHERE collection_time >= $1 AND collection_time < $2
+              GROUP BY server_id, collection_time
+              ORDER BY collection_time, server_id", connection) { CommandTimeout = 0 })
+        {
+            read.Parameters.AddWithValue(NpgsqlTypes.NpgsqlDbType.Timestamp, DateTime.SpecifyKind(dayStartUtc, DateTimeKind.Unspecified));
+            read.Parameters.AddWithValue(NpgsqlTypes.NpgsqlDbType.Timestamp, DateTime.SpecifyKind(dayEndUtc, DateTimeKind.Unspecified));
+            await using var reader = await read.ExecuteReaderAsync(ct);
+            while (await reader.ReadAsync(ct))
+            {
+                batches.Add((reader.GetInt32(0), reader.GetDateTime(1), reader.GetFieldValue<string[]>(2)));
+            }
+        }
+
+        foreach (var (serverId, collectionTime, databases) in batches)
+        {
+            await using var transaction = await connection.BeginTransactionAsync(ct);
+            var result = await _wide.ApplyBatchAsync(connection, transaction, serverId, collectionTime, databases, skipApply: false, 0, ct);
+            Assert(result == QueryStoreIntervalWide.ApplyResult.Applied, $"The Query Store wide apply for server {serverId} at {collectionTime:o} was recorded as pending.");
+            await transaction.CommitAsync(ct);
+        }
     }
 
     public async Task AfterDayAsync(string connectionString, DateTime dayStartUtc, DateTime dayEndUtc, CancellationToken ct)
     {
         await using var connection = await OpenAsync(connectionString, ct);
+        await ApplyQueryStoreWideAsync(connection, dayStartUtc, dayEndUtc, ct);
 
         /* The next day's partitions, made at the close of this one: the pass makes today and three days ahead, so one pass at the start
            would leave the week's last days to DEFAULT. */
