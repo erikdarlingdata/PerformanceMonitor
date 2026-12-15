@@ -8,10 +8,12 @@
 
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 using Npgsql;
+using PerformanceMonitor.Darling.Analysis;
 using PerformanceMonitor.Darling.Service.Mcp;
 using PerformanceMonitor.Darling.Storage;
 using Xunit;
@@ -109,5 +111,21 @@ public sealed class DarlingSpeedBudgetStoreSqlServerAgentTests : IClassFixture<D
 
         await AssertDataAsync("SeedBusy01", reads, seeded);
         await AssertDataAsync("SeedBlocking01", reads, seeded);
+    }
+
+    [Fact]
+    public async Task TheCapacityProtectionAuditAndAgentChangeReads_AnswerWithData_ForTheBusyServer()
+    {
+        var seeded = Seeded;
+        var reads = new List<(string, Func<NpgsqlDataSource, string, Task<string>>)>
+        {
+            ("get_identity_capacity", (pg, s) => DarlingMcpIdentityCapacityTools.GetIdentityCapacity(pg, server_name: s, cancellationToken: Ct)),
+            ("get_database_protection", (pg, s) => DarlingMcpDatabaseProtectionTools.GetDatabaseProtection(pg, server_name: s, hours_back: 24, cancellationToken: Ct)),
+            ("audit_config", (pg, s) => DarlingMcpTools.AuditConfig(new DarlingAnalysisService(pg), pg, s, Ct)),
+            ("get_agent_changes", (pg, s) => DarlingMcpIncidentActionTools.GetAgentChanges(pg, cancellationToken: Ct)),
+        };
+
+        await AssertDataAsync("SeedBusy01", reads, seeded);
+        await AssertDataAsync("SeedQuiet01", reads.Take(3).ToList(), seeded);
     }
 }
