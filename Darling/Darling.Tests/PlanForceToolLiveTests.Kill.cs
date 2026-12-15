@@ -134,7 +134,8 @@ public sealed partial class PlanForceToolLiveTests
             }
 
             Assert.Equal(0, await JournalActionRowsAsync(c));
-            Assert.Equal("2", await PgScalarAsync(c.Connection, "SELECT count(*) FROM config.investigation_journal WHERE event = 'refused' AND reason = 'session_not_collected'", c.Ct));
+            /* The journal keeps one refusal per reason on a request, so the dry run and the write leave one row. */
+            Assert.Equal("1", await PgScalarAsync(c.Connection, "SELECT count(*) FROM config.investigation_journal WHERE event = 'refused' AND reason = 'session_not_collected'", c.Ct));
 
             /* A head blocker row that stored another login time is not this session. */
             await PgExecAsync(c.Connection,
