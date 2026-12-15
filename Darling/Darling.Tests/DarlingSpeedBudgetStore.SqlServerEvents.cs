@@ -82,14 +82,6 @@ internal static partial class DarlingSpeedBudgetStore
             _ => 0,
         };
 
-    /// <summary>
-    /// The server's UTC offset in minutes as the generic seed writes it into <c>server_properties</c> (one row per collection, so the key is 0 and every row
-    /// holds this value). The default trace read converts an event's stored time from the server's own clock with that offset, so the seeded event time carries
-    /// it: the read then lands the event at its UTC time.
-    /// </summary>
-    private static readonly string ServerClockOffsetMinutes =
-        "(" + Hash("0 * 131 + " + Math.Abs(StableHash("server_properties.utc_offset_minutes")) % 100000) + " % 100000)";
-
     private static string StampSql(string column) => $"to_char({column}, 'YYYY-MM-DD\"T\"HH24:MI:SS\".000Z\"')";
 
     /// <summary>
@@ -131,7 +123,7 @@ internal static partial class DarlingSpeedBudgetStore
                 /* The default trace: file growths past the one-second floor, severe error-log lines, and DDL and audit events. */
                 statements.Add(new Statement("default_trace_events",
                     "INSERT INTO collect.default_trace_events (default_trace_event_id, collection_time, server_id, server_name, event_time, event_name, event_class, spid, database_name, login_name, host_name, application_name, object_name, filename, text_data, error_number, severity, duration_us, integer_data, event_sequence) "
-                    + $"SELECT {(long)server.ServerId * 10_000_000_000L + (long)day * 100_000_000L + 9_000_000L} + s.g, s.et + INTERVAL '1 minute', {server.ServerId}, '{server.ServerName}', s.et + {ServerClockOffsetMinutes} * INTERVAL '1 minute', "
+                    + $"SELECT {(long)server.ServerId * 10_000_000_000L + (long)day * 100_000_000L + 9_000_000L} + s.g, s.et + INTERVAL '1 minute', {server.ServerId}, '{server.ServerName}', s.et + ({UtcOffsetMinutes(server)}) * INTERVAL '1 minute', "
                     + "(ARRAY['Data File Auto Grow', 'Log File Auto Grow', 'ErrorLog', 'Object:Altered', 'Audit Change Audit Event'])[1 + s.g % 5], "
                     + "(ARRAY[92, 93, 22, 164, 117])[1 + s.g % 5], 50 + s.g % 100, 'SeedDb' || lpad((s.g % 20)::text, 3, '0'), 'app_login_' || (s.g % 20), 'APPHOST' || lpad((s.g % 40)::text, 2, '0'), 'App.Service' || (s.g % 15), "
                     + "'Orders' || (s.g % 40), 'D:\\Data\\SeedDb' || lpad((s.g % 20)::text, 3, '0') || '.mdf', 'Seeded default trace event ' || s.g, "
