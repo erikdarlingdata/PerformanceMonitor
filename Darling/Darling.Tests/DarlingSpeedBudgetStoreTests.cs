@@ -124,8 +124,7 @@ public sealed class DarlingSpeedBudgetStoreTests : IClassFixture<DarlingSpeedBud
         Assert.True(quietRows > 0 && quietRows < blockingRows, $"quiet {quietRows} should be under blocking {blockingRows}");
 
         /* The cadence is the store's own: a day of wait_stats has one collection time per interval of its schedule row. */
-        var cadence = Convert.ToInt32((await QueryAsync(seeded,
-            "SELECT coalesce(min(frequency_minutes) FILTER (WHERE frequency_minutes > 0), 1440) FROM config.config_collector_schedules WHERE collector_name = 'wait_stats' AND enabled IS NOT FALSE"))[0][0]);
+        var cadence = PerformanceMonitor.Collectors.CollectorScheduleDefaults.All["wait_stats"].FrequencyMinutes;
         var perDay = await QueryAsync(seeded,
             $"SELECT {DaySlice(seeded)}, count(DISTINCT collection_time) FROM collect.wait_stats WHERE server_id = {busy} GROUP BY 1");
         Assert.Equal(7, perDay.Count);

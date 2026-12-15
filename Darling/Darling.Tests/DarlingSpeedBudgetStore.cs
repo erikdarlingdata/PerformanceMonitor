@@ -365,14 +365,22 @@ internal static class DarlingSpeedBudgetStore
     /// <summary>The store's collector cadence in minutes, by collector name: the shortest enabled interval.</summary>
     private static async Task<IReadOnlyDictionary<string, int>> ReadCadencesAsync(NpgsqlDataSource dataSource, CancellationToken ct)
     {
-        var result = new Dictionary<string, int>(StringComparer.Ordinal);
+        /* The shipped schedule, then the fleet-wide rows the store holds over it (a fresh store holds none). */
+        var result = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        foreach (var (name, entry) in PerformanceMonitor.Collectors.CollectorScheduleDefaults.All.Where(e => e.Value.DefaultEnabled))
+        {
+            result[name] = entry.FrequencyMinutes <= 0 ? 1440 : entry.FrequencyMinutes;
+        }
+
         await using var command = dataSource.CreateCommand(
-            "SELECT collector_name, min(frequency_minutes) FILTER (WHERE frequency_minutes > 0), count(*) FROM config.config_collector_schedules WHERE enabled IS NOT FALSE GROUP BY collector_name");
+            "SELECT collector_name, min(frequency_minutes) FILTER (WHERE frequency_minutes > 0) FROM config.config_collector_schedules WHERE enabled IS NOT FALSE AND server_id IS NULL GROUP BY collector_name");
         await using var reader = await command.ExecuteReaderAsync(ct);
         while (await reader.ReadAsync(ct))
         {
-            /* A frequency of 0 is "collect once when the service starts" (CollectorScheduleBounds): one collection a day here. */
-            result[reader.GetString(0)] = reader.IsDBNull(1) ? 1440 : Math.Max(1, reader.GetInt32(1));
+            if (!reader.IsDBNull(1))
+            {
+                result[reader.GetString(0)] = Math.Max(1, reader.GetInt32(1));
+            }
         }
 
         return result;
@@ -410,11 +418,25 @@ internal static class DarlingSpeedBudgetStore
         return statements;
     }
 
+    /// <summary>The collector's cadence for a table: the collector is named like the table, singular or plural.</summary>
+    internal static int CadenceOf(string table, IReadOnlyDictionary<string, int> cadences)
+    {
+        foreach (var candidate in new[] { table, table.TrimEnd('s'), table + "s", table.Replace("_stats", string.Empty), table.Replace("_events", string.Empty) })
+        {
+            if (cadences.TryGetValue(candidate, out var minutes))
+            {
+                return minutes;
+            }
+        }
+
+        return DefaultCadenceMinutes;
+    }
+
     private sealed record VolumePlan(long Collections, long RowsPerCollection, int CadenceMinutes, int Pool);
 
     private static VolumePlan Plan(SeedTable table, DarlingSeededServer server, IReadOnlyDictionary<string, int> cadences, double scale)
     {
-        var cadence = cadences.TryGetValue(table.Name, out var minutes) ? minutes : DefaultCadenceMinutes;
+        var cadence = CadenceOf(table.Name, cadences);
         var collections = Math.Max(1, 1440 / cadence);
         var pool = table.Name == "pg_statement_stats" ? PgQueryIdPool : HashPool;
 
