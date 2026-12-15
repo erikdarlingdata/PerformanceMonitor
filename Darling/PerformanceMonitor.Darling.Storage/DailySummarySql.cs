@@ -1771,13 +1771,13 @@ public static class DailySummarySql
     /// window, one run for the wait part (<c>collect.wait_stats_daily</c>) and one for the stitched daily query stats rollups. The statement reads raw rows (the wait
     /// part) and hourly rollup rows (the query stats part) only for days the daily tier lacks, so a bound that leaves the run out of those reads changes no row, and
     /// as a plain parameter it lets TimescaleDB drop the chunks inside the run when the statement is planned, not one by one as it runs. The wait route of a store with
-    /// or without the hourly wait rollup and the stitched daily query stats route bind them. Every other route reads as before: the non-stitched query stats routes,
+    /// or without the hourly wait rollup and the stitched daily query stats route bind them, on the daily tier only. Every other route reads as before: the non-stitched query stats routes,
     /// the hourly and raw tiers, and a store without the daily wait rollup or on plain tables. A run is the longest one, not the span from the first held day to the
     /// last: a hole day inside the span has no daily row and still reads raw or hourly.</para>
     /// </summary>
     public static DailySummaryRangeRead RangeReadFor(RetentionTier tier, RollupCoverage coverage, DateTime windowStartUtc)
     {
-        var islands = new IslandRoute();
+        var islands = tier == RetentionTier.Daily ? new IslandRoute() : null;
         var sql = RangeSqlRouted(tier, coverage, windowStartUtc, out var rawFloorRelation, islands);
 
         string? rawFloorProbe = null;
@@ -1801,10 +1801,10 @@ public static class DailySummarySql
             sql = sql.Replace(readBoundary, BoundReadBoundarySql, StringComparison.Ordinal);
         }
 
-        var hasIslands = islands.WaitBound || islands.QueryDailyArms is not null;
+        var hasIslands = islands is not null && (islands.WaitBound || islands.QueryDailyArms is not null);
         var boundsSql = rawFloorProbe is null && !readsBoundary && !hasIslands
             ? null
-            : hasIslands
+            : islands is not null && hasIslands
                 ? IslandBoundsSql(islands, rawFloorProbe ?? "NULL::timestamp", readsBoundary ? readBoundary : "NULL::timestamp")
                 : $"SELECT {rawFloorProbe ?? "NULL::timestamp"}, {(readsBoundary ? readBoundary : "NULL::timestamp")}";
         return new DailySummaryRangeRead(sql, boundsSql);
@@ -1868,8 +1868,9 @@ public static class DailySummarySql
 
     /// <summary>
     /// The CTEs that find the longest run of whole days <paramref name="arms"/> hold for the server in the window, named <c>{prefix}best</c> (one row, <c>lo</c> and
-    /// <c>hi</c>, or none). <c>$1</c> is the server, <c>$2</c> and <c>$3</c> the window. Each arm is its own <c>SELECT DISTINCT bucket</c>, so each skips from bucket to
-    /// bucket inside a chunk and reads no rollup row beyond one per day, and the arms are combined with <c>UNION</c> over days only. The day rule is the one the
+    /// <c>hi</c>, or none). <c>$1</c> is the server, <c>$2</c> and <c>$3</c> the window. Each arm is its own <c>SELECT DISTINCT bucket</c> that keeps one row per day, and the arms are combined with
+    /// <c>UNION</c> over days only. On an uncompressed chunk the planner can skip from bucket to bucket; a compressed chunk has no skip scan, so the arm reads the
+    /// server's rows in every chunk of the window. The day rule is the one the
     /// statement's daily read uses (<c>bucket &gt;= $2 AND bucket &lt; $3 AND bucket + 1 day &lt;= $3</c>), so a day inside the run is a day the statement reads from
     /// the daily tier. Days are consecutive when their bucket minus their rank is one value; the longest run wins, the later one on a tie.
     /// </summary>
