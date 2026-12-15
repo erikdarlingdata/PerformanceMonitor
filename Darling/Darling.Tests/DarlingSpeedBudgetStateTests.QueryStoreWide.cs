@@ -62,6 +62,12 @@ public sealed partial class DarlingSpeedBudgetStateTests
                 var plan = await QueryStoreIntervalWide.ResolveReadAsync(
                     connection, busy.ServerId, windowEnd - window, windowEnd, null, QueryStoreIntervalWide.TopMinWindow,
                     120, NullLogger.Instance, QueryStoreIntervalWide.LegacyRows.Allow, ct);
+                await using var diag = new NpgsqlCommand(QueryStoreIntervalWide.RawChunkFloorSql, connection);
+                var rawFloor = await diag.ExecuteScalarAsync(ct);
+                await using var diag2 = new NpgsqlCommand(QueryStoreIntervalWide.PlainTableFloorSql, connection);
+                diag2.Parameters.AddWithValue(busy.ServerId);
+                var tableFloor = await diag2.ExecuteScalarAsync(ct);
+                report += $" | rawFloor {rawFloor:o} tableFloor {tableFloor:o} margin {QueryStoreIntervalWide.PurgeEdgeMargin} windowStart {windowEnd - window:o}";
                 Assert.True(plan.UseTable, $"{window.TotalHours.ToString("0", CultureInfo.InvariantCulture)} h window answers raw (decision failed {plan.DecisionFailed} {plan.DecisionFault}): {report}");
             }
         }
