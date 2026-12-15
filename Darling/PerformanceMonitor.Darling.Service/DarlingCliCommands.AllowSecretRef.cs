@@ -305,7 +305,9 @@ public static partial class DarlingCliCommands
                 .Where(a => a.Slot == DarlingSecretReferenceAllowList.PasswordSlot && references.Contains(a.Reference)))
             {
                 if (requested.Any(r => string.Equals(r.Reference, approval.Reference, StringComparison.Ordinal)
-                    && string.Equals(r.Host.Trim(), approval.Host, StringComparison.Ordinal) && r.Port == approval.Port))
+                    && string.Equals(r.Host.Trim(), approval.Host, StringComparison.Ordinal) && r.Port == approval.Port
+                    && string.Equals(SecretReferenceApproval.NormalizeEncryptMode(r.EncryptMode), approval.EncryptMode, StringComparison.Ordinal)
+                    && r.TrustServerCertificate == approval.TrustServerCertificate))
                 {
                     approvals.Add(approval);
                 }
