@@ -266,9 +266,12 @@ public sealed class PlanRegressionFailuresDerivedFilesTests : IDisposable
         Assert.Equal(firstRead.Holds, firstRead.Tally.Builds);
     }
 
-    /// <summary>Sources with no derived file (a build has not run for them) are read whole, and the answer is the same.</summary>
+    /// <summary>
+    /// Sources with no derived file (a build has not run for them) are read whole, and the answer is the same. The first hold's source reads
+    /// those sources raw whole, so its slice is the start width and the read over the seed's 16-day union takes more than one hold, each building its own source.
+    /// </summary>
     [Fact]
-    public async Task TheFailuresRead_WhenSourcesHaveNoDerivedFile_ReadsThoseSourcesRaw_AndReturnsTheSameRows()
+    public async Task TheFailuresRead_WhenSourcesHaveNoDerivedFile_ReadsThoseSourcesRawInSlices_AndReturnsTheSameRows()
     {
         await SeedAsync();
         await BuildDerivedAsync();
@@ -282,13 +285,18 @@ public sealed class PlanRegressionFailuresDerivedFilesTests : IDisposable
 
         Assert.Equal(reference, read.Rows);
         Assert.True(read.Tally.DerivedFileReads > 0, "the one source with a derived file was not read through it");
-        /* B and C have none, and A holds a cut key (query 3's older row): all three are read raw. */
+        /* B and C have none, and A holds a cut key (query 3's older row): all three are read raw in each hold. */
         Assert.Equal(3 * read.Holds, read.Tally.RawFilesRead);
+        Assert.True(read.Holds > 1, $"the union was read in {read.Holds} hold with sources read raw whole");
+        Assert.Equal(read.Holds, read.Tally.Builds);
     }
 
-    /// <summary>A store with no derived file at all reads every source raw, in the one hold, and returns the same rows.</summary>
+    /// <summary>
+    /// A store with no derived file at all reads every source raw whole, so its first slice is the start width and the read over the seed's
+    /// 16-day union takes more than one hold, each building its own source, and returns the same rows.
+    /// </summary>
     [Fact]
-    public async Task TheFailuresRead_WhenThereAreNoDerivedFiles_ReadsEverySourceRaw_AndReturnsTheSameRows()
+    public async Task TheFailuresRead_WhenThereAreNoDerivedFiles_ReadsEverySourceRawInMoreThanOneHold_AndReturnsTheSameRows()
     {
         await SeedAsync();
         var window = Window(AsOf);
@@ -300,7 +308,8 @@ public sealed class PlanRegressionFailuresDerivedFilesTests : IDisposable
         Assert.Equal(reference, read.Rows);
         Assert.Equal(0, read.Tally.DerivedFileReads);
         Assert.Equal(3 * read.Holds, read.Tally.RawFilesRead);
-        Assert.Equal(1, read.Holds);
+        Assert.True(read.Holds > 1, $"the union was read in {read.Holds} hold with every source read raw whole");
+        Assert.Equal(read.Holds, read.Tally.Builds);
     }
 
     /// <summary>

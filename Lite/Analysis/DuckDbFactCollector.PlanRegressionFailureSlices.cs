@@ -28,9 +28,11 @@ public partial class DuckDbFactCollector
     private const double FailureSliceMaxDays = 8.0;
 
     /// <summary>
-    /// The most days the first slice spans on the reduced source (#11734), where a statement reads the derived files, a few rows for each
-    /// interval and not every raw row, so it costs a small part of a raw slice and the usual union (a week of window and 14 days before it) is one
-    /// hold. A union longer than this has its first slice cut here, and the slices after it follow the width rule from the first hold's time.
+    /// The most days the first slice spans on the reduced source (#11734) when the first hold's source reads no source raw whole: a statement
+    /// over the derived files reads a few rows for each interval and not every raw row, so it costs a small part of a raw slice and the usual
+    /// union (a week of window and 14 days before it) is one hold. A union longer than this has its first slice cut here, and the slices after it
+    /// follow the width rule from the first hold's time. When that source reads any source raw whole (a source with no derived file), the first
+    /// slice is <see cref="FailureSliceStartDays"/> wide, so the first hold reads a bounded part of those raw rows.
     /// </summary>
     private const double FailureSliceReducedFirstMaxDays = 35.0;
 
@@ -183,8 +185,10 @@ SELECT 0 AS win, {IntervalWinnerColumns} FROM winners_0 WHERE rn = 1{(windows ==
     /// <see cref="ReadPlanRegressionFailuresForBothAsync"/> returns for it, column for column and in its order.
     /// <para>
     /// The first slice spans <see cref="FailureSliceStartDays"/> days, or on the reduced source (#11734) the whole union up to
-    /// <see cref="FailureSliceReducedFirstMaxDays"/>, and a hold builds its own source (the source is built in the hold's read
-    /// transaction, so a derived file it names cannot be replaced before its statement reads it). Each next slice spans the days the last hold's time says
+    /// <see cref="FailureSliceReducedFirstMaxDays"/> when the first hold's source reads no source raw whole
+    /// (<see cref="QueryStoreReducedSource.ReadsRawArchiveFiles"/>), and a hold builds its own source (the source is built in the hold's read
+    /// transaction, so a derived file it names cannot be replaced before its statement reads it, and the first hold sets its slice's end from
+    /// the source it is given). Each next slice spans the days the last hold's time says
     /// <paramref name="holdTarget"/> can read (the last width times the target over the hold's time), from
     /// <see cref="FailureSliceMinDays"/> to <see cref="FailureSliceMaxDays"/>, so a slow hold shrinks a slice to one day and no
     /// further: the read takes at most one hold for each day of the windows' union, however many databases the store has. The hold's
@@ -253,22 +257,31 @@ SELECT 0 AS win, {IntervalWinnerColumns} FROM winners_0 WHERE rn = 1{(windows ==
 
         /* #11734: a read with archive files in its plan takes each slice's rows from the reduced source (the derived files, the raw rows of the
            sources with none and of the keys a window cuts), where a raw slice opens every kept archive file whatever its width. The source is
-           built inside each hold, in the hold's read transaction, so the files it names are the files the statement reads: the first slice spans
-           the union (up to FailureSliceReducedFirstMaxDays), so a read normally builds it once, and a read whose first hold runs past the target
-           shrinks every slice after it by the rule below. A plan that reads the hot table alone has no archive file to open and slices as it
-           always has. */
+           built inside each hold, in the hold's read transaction, so the files it names are the files the statement reads. The first hold
+           decides its slice's end from the source it is given: when the source reads no source raw whole (the raw reads of the keys a window cuts
+           are bounded by collection times and do not count), the first slice spans the union (up to FailureSliceReducedFirstMaxDays), so a read
+           normally builds it once. When it reads any source raw whole, the first slice is FailureSliceStartDays wide, so that hold reads two days
+           of those rows and the width rule shrinks or widens every slice after it. Every slice after the first follows the rule below. A plan
+           that reads the hot table alone has no archive file to open and slices as it always has. */
         var reduced = !plan.IsHot("query_store_stats");
         var reducedWindows = windows.Select(w => new QueryStoreReducedSource.Window(w.Start, w.End)).ToList();
-        var width = reduced
-            ? Math.Min(FailureSliceReducedFirstMaxDays, Math.Max(FailureSliceStartDays, (unionEnd.Date - day).TotalDays + 1))
-            : FailureSliceStartDays;
+        var width = FailureSliceStartDays;
         var firstSlice = true;
 
         while (day <= unionEnd)
         {
-            var next = day.AddDays(Math.Max(1, (int)Math.Round(width)));
             var sliceFrom = firstSlice ? FailureSliceOpenBelow : day;
-            var sliceTo = next > unionEnd ? FailureSliceOpenAbove : next;
+            var next = day;
+            var sliceTo = FailureSliceOpenAbove;
+
+            /* The slice's width, its end and the day the next slice starts from: set before the statement runs, from the first hold's source. */
+            void SetSliceEnd(QueryStoreReducedSource? source)
+            {
+                if (firstSlice && source is not null && !source.ReadsRawArchiveFiles)
+                    width = Math.Min(FailureSliceReducedFirstMaxDays, Math.Max(FailureSliceStartDays, (unionEnd.Date - day).TotalDays + 1));
+                next = day.AddDays(Math.Max(1, (int)Math.Round(width)));
+                sliceTo = next > unionEnd ? FailureSliceOpenAbove : next;
+            }
 
             if (!firstSlice) betweenSlices?.Invoke();
             var waitStarted = Stopwatch.GetTimestamp();
@@ -287,12 +300,22 @@ SELECT 0 AS win, {IntervalWinnerColumns} FROM winners_0 WHERE rn = 1{(windows ==
                 var statementFrom = Stopwatch.GetTimestamp();
                 if (firstSlice) inFirstHold?.Invoke();
                 inSlice?.Invoke();
-                sliceRows = reduced
-                    ? await QueryStoreReducedSource.RunAsync(
+                if (reduced)
+                {
+                    sliceRows = await QueryStoreReducedSource.RunAsync(
                         connection, duckDb, plan, context.ServerId, reducedWindows,
-                        source => ReadFailureSliceAsync(connection, context, plan, unionStart, unionEnd, sliceFrom, sliceTo, windows, source),
-                        token, QueryStoreReducedSource.Kind.Failures)
-                    : await ReadFailureSliceAsync(connection, context, plan, unionStart, unionEnd, sliceFrom, sliceTo, windows, null);
+                        source =>
+                        {
+                            SetSliceEnd(source);
+                            return ReadFailureSliceAsync(connection, context, plan, unionStart, unionEnd, sliceFrom, sliceTo, windows, source);
+                        },
+                        token, QueryStoreReducedSource.Kind.Failures);
+                }
+                else
+                {
+                    SetSliceEnd(null);
+                    sliceRows = await ReadFailureSliceAsync(connection, context, plan, unionStart, unionEnd, sliceFrom, sliceTo, windows, null);
+                }
                 time.Statement += Stopwatch.GetElapsedTime(statementFrom);
                 held = Stopwatch.GetElapsedTime(heldFrom);
             }
