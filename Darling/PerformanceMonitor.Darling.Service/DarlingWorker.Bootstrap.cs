@@ -108,6 +108,10 @@ public sealed partial class DarlingWorker
                 /* #8006 review: a passwordKey env: variable leaves the environment here, before the managed store below
                    or anything else this process starts can inherit it. Does nothing without the setting. */
                 DarlingPasswordKeySource.CaptureForService(config);
+                /* #11725: the host's list of approved env:/file: references, read the moment the configuration is, ahead of the MCP, web and
+                   collection hosts, any of which can resolve a stored reference. Until it is set a stored reference is refused. The seed on a first
+                   start runs later, once the store is reachable (StartForServiceAsync). */
+                DarlingSecretReferenceAllowList.LoadFor(config, configPath, _logger);
                 PublishPasswordKeyFacts(config, configPath);
                 _analyzerConfig = config.Analyzer ?? PerformanceMonitor.PlanAnalysis.AnalyzerConfig.Default;
                 /* #7674: the trigram index option is read by get_store_metrics and by the all-servers find_queries_by_text refusal from process

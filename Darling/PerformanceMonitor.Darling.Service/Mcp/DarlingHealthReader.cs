@@ -549,7 +549,8 @@ SELECT collection_time FROM v_collection_log WHERE server_id = $1 AND {Collectio
            asked to read (see DailySummaryRangeCache's own doc) — a sub-range resolved on its own could route to
            a different tier than the range it is part of, which would silently change what a day's
            unique_queries means between two rows of the same read. */
-        /* #11482: the raw tail's floor and the stored-count boundary are bound ($9, $10), read in the transaction that holds the statement. */
+        /* #11482: the raw tail's floor and the stored-count boundary are bound ($9, $10), and #11722 the runs of days the daily rollups hold ($11 to $14), read in the
+           transaction that holds the statement. */
         var rangeRead = DailySummarySql.RangeReadFor(tier, coverage, fromDate);
         var routedSql = rangeRead.Sql;
 
@@ -561,7 +562,7 @@ SELECT collection_time FROM v_collection_log WHERE server_id = $1 AND {Collectio
             await using var connection = await postgres.OpenConnectionAsync(ct);
             await using var transaction = await CollectionLogDaily.BeginReadAsync(connection, ct);
             var run = await CollectionLogDaily.ReadRunAsync(connection, transaction, serverId, start.Date, end.Date, DateTime.UtcNow, ct);
-            var bounds = await rangeRead.ReadBoundsAsync(connection, transaction, sql, serverId, ct);
+            var bounds = await rangeRead.ReadBoundsAsync(connection, transaction, sql, serverId, start.Date, end.Date, ct);
             await using var command = new NpgsqlCommand(sql, connection, transaction);
             command.CommandTimeout = McpCommandDeadlines.ReadSeconds;
             DarlingMcpReadParameters.AddInt(command, serverId);

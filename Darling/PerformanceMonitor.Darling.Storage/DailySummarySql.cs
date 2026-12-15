@@ -7,8 +7,10 @@
  */
 
 using System;
+using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
+using System.Text.RegularExpressions;
 using PerformanceMonitor.Alerting;
 using PerformanceMonitor.Common;
 
@@ -29,7 +31,7 @@ public static class DailySummarySql
     /// Grouped per-day daily-summary aggregate. $1 server_id, $2 range start, $3 range end (naive UTC,
     /// half-open <c>[start, end)</c>), $4 the <see cref="EventWindowFloor"/> for $2 (the deadlock and blocked-report
     /// CTEs window on the event's own time, so they need the partition-column floor beside it; bind it at every
-    /// caller). $5 is the Azure master-scope list, bound only by the master-scoped routes, and $6 to $8 are the coll family's plain bounds the caller reads first with <see cref="CollectionLogDaily.ReadRunAsync"/>: $6 the oldest hour the hourly rollup can hold, $7 the first stored day inside the window, $8 the end of the contiguous run of stored days from it (bind all of them at every caller). The text <see cref="RangeReadFor"/> returns also names $9, the raw tail's floor, and $10, the stored-count read boundary, only where its route carries them (<see cref="DailySummaryRangeRead.Binds(string)"/>), and the caller reads both in the same transaction (<see cref="DailySummaryRangeRead.ReadBoundsAsync"/>); <see cref="RangeSqlFor(RetentionTier, RollupCoverage, DateTime)"/> is the same statement with both read inside it. Deadlocks and blocked-process reports count on the day they happened; every other source on the
+    /// caller). $5 is the Azure master-scope list, bound only by the master-scoped routes, and $6 to $8 are the coll family's plain bounds the caller reads first with <see cref="CollectionLogDaily.ReadRunAsync"/>: $6 the oldest hour the hourly rollup can hold, $7 the first stored day inside the window, $8 the end of the contiguous run of stored days from it (bind all of them at every caller). The text <see cref="RangeReadFor"/> returns also names $9, the raw tail's floor, $10, the stored-count read boundary, $11 and $12, the ends of the run of days the daily wait rollup holds, and $13 and $14, the ends of the run the stitched daily query stats rollups hold (#11722), only where its route carries them (<see cref="DailySummaryRangeRead.Binds(string)"/>), and the caller reads them in the same transaction (<see cref="DailySummaryRangeRead.ReadBoundsAsync"/>); <see cref="RangeSqlFor(RetentionTier, RollupCoverage, DateTime)"/> is the same statement with each read inside it. Deadlocks and blocked-process reports count on the day they happened; every other source on the
     /// day it was collected. Postgres dialect: <c>date_trunc('day', ...)</c> day bucketing,
     /// <c>DISTINCT ON (d)</c> for the per-day top wait, <c>FILTER</c> conditional
     /// counts, and a day spine (UNION of every source's days) LEFT JOINed so a quiet-but-collected day still
@@ -1114,7 +1116,7 @@ public static class DailySummarySql
     /// </summary>
     private static string QueriesCteForStitchedCagg(
         string legacy, string successor, DateTime successorFloor, string? successorDaily = null, (string IoDaily, DateTime Boundary)? ioLeg = null,
-        (string IoHourly, DateTime Boundary)? hourlyIoLeg = null)
+        (string IoHourly, DateTime Boundary)? hourlyIoLeg = null, IslandRoute? islands = null)
     {
         if (ioLeg is not null && (successorDaily is not null || hourlyIoLeg is not null))
         {
@@ -1200,22 +1202,39 @@ public static class DailySummarySql
            hourly and hours from it the successor's, the split the daily halves already make. See QueriesCteForCagg. */
         const string stitchedRawFrom = "COALESCE((SELECT raw_from FROM queries_ceiling_successor), (SELECT raw_from FROM queries_ceiling_legacy))";
         var hierarchical = IsRollup(legacyTarget.Source) && IsRollup(successorTarget.Source);
+
+        /* #11722: a daily-tier read over a daily rollup stitched from two or three relations skips its hourly rollup reads on the days the daily tier holds.
+           The caller reads the longest run of days those dailies hold, [$13, $14), before the statement. Every hourly read and probe below adds
+           (bucket < $13 OR bucket >= $14), so the hourly chunks inside the run are excluded when the statement is planned, as plain parameters allow.
+           It is exact: each day of the run has a daily row, the hourly reads start at the day after the newest daily bucket (raw_from), the held probe
+           only asks about hours from there on, and the per-day probes only ask about days with no daily row, so no read of the unbounded text touches an
+           hour of the run. Reading no run (an empty store, or no complete day held) gives $13 = $14 = $2, a bound that excludes nothing the window reads. */
+        var bindQueryIsland = islands is not null && hierarchical;
+        string Island(string alias, string column = "bucket") =>
+            bindQueryIsland ? $" AND ({alias}.{column} < {QueryIslandLo} OR {alias}.{column} >= {QueryIslandHi})" : string.Empty;
+        if (bindQueryIsland)
+        {
+            islands!.QueryDailyArms = ioDailyRelation is not null
+                ? [(legacy, $"s.bucket < {boundary}"), (successor, $"s.bucket >= {boundary} AND s.bucket < {ioBoundaryLiteral}"), (ioDailyRelation, $"s.bucket >= {ioBoundaryLiteral}")]
+                : [(legacy, $"s.bucket < {boundary}"), (successor, $"s.bucket >= {boundary}")];
+        }
+
         var closedHours = hierarchical
             ? ioSourceRead is null
                 ? ClosedHoursMember(
                     stitchedRawFrom,
-                    $"CASE WHEN g.h < {boundary} THEN EXISTS (SELECT 1 FROM collect.{legacyTarget.Source} AS s WHERE s.server_id = $1 AND s.bucket = g.h OFFSET 0) "
-                    + $"ELSE EXISTS (SELECT 1 FROM collect.{successorTarget.Source} AS s WHERE s.server_id = $1 AND s.bucket = g.h OFFSET 0) END",
-                    (legacyTarget.Source, $" AND s.bucket < {boundary}"),
-                    (successorTarget.Source, $" AND s.bucket >= {boundary}"))
+                    $"CASE WHEN g.h < {boundary} THEN EXISTS (SELECT 1 FROM collect.{legacyTarget.Source} AS s WHERE s.server_id = $1 AND s.bucket = g.h{Island("s")} OFFSET 0) "
+                    + $"ELSE EXISTS (SELECT 1 FROM collect.{successorTarget.Source} AS s WHERE s.server_id = $1 AND s.bucket = g.h{Island("s")} OFFSET 0) END",
+                    (legacyTarget.Source, $" AND s.bucket < {boundary}{Island("s")}"),
+                    (successorTarget.Source, $" AND s.bucket >= {boundary}{Island("s")}"))
                 : ClosedHoursMember(
                     stitchedRawFrom,
-                    $"CASE WHEN g.h < {boundary} THEN EXISTS (SELECT 1 FROM collect.{legacyTarget.Source} AS s WHERE s.server_id = $1 AND s.bucket = g.h OFFSET 0) "
-                    + $"WHEN g.h < {ioBoundaryLiteral} THEN EXISTS (SELECT 1 FROM collect.{successorTarget.Source} AS s WHERE s.server_id = $1 AND s.bucket = g.h OFFSET 0) "
-                    + $"ELSE EXISTS (SELECT 1 FROM collect.{ioSourceRead} AS s WHERE s.server_id = $1 AND s.bucket = g.h OFFSET 0) END",
-                    (legacyTarget.Source, $" AND s.bucket < {boundary}"),
-                    (successorTarget.Source, $" AND s.bucket >= {boundary} AND s.bucket < {ioBoundaryLiteral}"),
-                    (ioSourceRead, $" AND s.bucket >= {ioBoundaryLiteral}"))
+                    $"CASE WHEN g.h < {boundary} THEN EXISTS (SELECT 1 FROM collect.{legacyTarget.Source} AS s WHERE s.server_id = $1 AND s.bucket = g.h{Island("s")} OFFSET 0) "
+                    + $"WHEN g.h < {ioBoundaryLiteral} THEN EXISTS (SELECT 1 FROM collect.{successorTarget.Source} AS s WHERE s.server_id = $1 AND s.bucket = g.h{Island("s")} OFFSET 0) "
+                    + $"ELSE EXISTS (SELECT 1 FROM collect.{ioSourceRead} AS s WHERE s.server_id = $1 AND s.bucket = g.h{Island("s")} OFFSET 0) END",
+                    (legacyTarget.Source, $" AND s.bucket < {boundary}{Island("s")}"),
+                    (successorTarget.Source, $" AND s.bucket >= {boundary} AND s.bucket < {ioBoundaryLiteral}{Island("s")}"),
+                    (ioSourceRead, $" AND s.bucket >= {ioBoundaryLiteral}{Island("s")}"))
             : string.Empty;
         var rawTailGate = hierarchical ? $"\n                  AND {stitchedRawFrom} IS NULL" : string.Empty;
         var tailRowPredicate =
@@ -1331,7 +1350,7 @@ public static class DailySummarySql
             ) AS b
             WHERE EXISTS (
                 SELECT 1 FROM collect.{legacyTarget.Source} AS s
-                WHERE s.server_id = $1 AND s.{legacyTarget.SourceTimeColumn} >= b.d AND s.{legacyTarget.SourceTimeColumn} < b.d + INTERVAL '1 day'{legacySourceFilter}
+                WHERE s.server_id = $1 AND s.{legacyTarget.SourceTimeColumn} >= b.d AND s.{legacyTarget.SourceTimeColumn} < b.d + INTERVAL '1 day'{legacySourceFilter}{Island("s", legacyTarget.SourceTimeColumn)}
                 OFFSET 0)
             UNION ALL
             SELECT b.d, NULL::bigint AS c
@@ -1349,7 +1368,7 @@ public static class DailySummarySql
             ) AS b
             WHERE EXISTS (
                 SELECT 1 FROM {successorSource} AS s
-                WHERE s.server_id = $1 AND s.{successorTarget.SourceTimeColumn} >= b.d AND s.{successorTarget.SourceTimeColumn} < b.d + INTERVAL '1 day'{successorSourceFilter}
+                WHERE s.server_id = $1 AND s.{successorTarget.SourceTimeColumn} >= b.d AND s.{successorTarget.SourceTimeColumn} < b.d + INTERVAL '1 day'{successorSourceFilter}{Island("s", successorTarget.SourceTimeColumn)}
                 OFFSET 0)
             ) AS u
             GROUP BY u.d
@@ -1449,7 +1468,7 @@ public static class DailySummarySql
     /// name <see cref="RollupCoverage.StitchedRelationSql"/> splits to, rather than a second lookup that could
     /// drift from it.
     /// </summary>
-    private static string RangeSqlForQueries(RetentionTier tier, RollupCoverage coverage, DateTime windowStartUtc, out string? rawFloorRelation)
+    private static string RangeSqlForQueries(RetentionTier tier, RollupCoverage coverage, DateTime windowStartUtc, out string? rawFloorRelation, IslandRoute? islands = null)
     {
         ArgumentNullException.ThrowIfNull(coverage);
 
@@ -1498,7 +1517,7 @@ public static class DailySummarySql
                     ? HeldDailyFor(coverage, ioServed, windowStartUtc)
                     : null;
                 var ioStitched = RangeSql.Replace(
-                    QueriesCteRaw, QueriesCteForStitchedCagg(relationName, ioServed, ioBoundary, ioHeldDaily), StringComparison.Ordinal);
+                    QueriesCteRaw, QueriesCteForStitchedCagg(relationName, ioServed, ioBoundary, ioHeldDaily, islands: islands), StringComparison.Ordinal);
                 if (string.Equals(ioStitched, RangeSql, StringComparison.Ordinal))
                 {
                     throw new InvalidOperationException(
@@ -1575,7 +1594,7 @@ public static class DailySummarySql
         }
 
         var routed = RangeSql.Replace(
-            QueriesCteRaw, QueriesCteForStitchedCagg(legacy, successor, successorFloor.Value, successorDaily, ioLeg, hourlyIoLeg), StringComparison.Ordinal);
+            QueriesCteRaw, QueriesCteForStitchedCagg(legacy, successor, successorFloor.Value, successorDaily, ioLeg, hourlyIoLeg, islands), StringComparison.Ordinal);
 
         if (string.Equals(routed, RangeSql, StringComparison.Ordinal))
         {
@@ -1739,7 +1758,7 @@ public static class DailySummarySql
         => RangeSqlRouted(tier, coverage, windowStartUtc, out _);
 
     /// <summary>
-    /// <see cref="RangeSqlFor(RetentionTier, RollupCoverage, DateTime)"/> with two values bound that the text otherwise reads inside the statement (#11482): <c>$9</c>
+    /// <see cref="RangeSqlFor(RetentionTier, RollupCoverage, DateTime)"/> with values bound that the text otherwise reads inside the statement (#11482, #11722): <c>$9</c>
     /// the raw tail's floor (<c>COALESCE((SELECT raw_from FROM queries_ceiling), $2)</c>, three copies in the credited-pair read) and <c>$10</c> the stored-count read
     /// boundary (<see cref="QueryStatsIoDailyCount.ReadBoundarySql"/>, five copies in the io daily's count CTE). A scalar subquery floor is not a constant at plan
     /// time, so TimescaleDB keeps every raw chunk in the plan and excludes them one by one when the statement runs, and the boundary's policy-job lookup is planned
@@ -1747,10 +1766,19 @@ public static class DailySummarySql
     /// <c>$9</c> and <c>$10</c> only where it carries the expression: the stitched and raw routes name neither, so <see cref="DailySummaryRangeRead.Binds(string)"/>
     /// tells a caller what to bind. The caller reads the values with <see cref="DailySummaryRangeRead.ReadBoundsAsync"/> in the transaction that holds the statement,
     /// so both see one snapshot and one <c>now()</c>.
+    ///
+    /// <para><b>The runs (#11722).</b> <c>$11</c> to <c>$14</c> are the ends of the longest run of consecutive whole days a daily rollup holds for the server in the
+    /// window, one run for the wait part (<c>collect.wait_stats_daily</c>) and one for the stitched daily query stats rollups. The statement reads raw rows (the wait
+    /// part) and hourly rollup rows (the query stats part) only for days the daily tier lacks, so a bound that leaves the run out of those reads changes no row, and
+    /// as a plain parameter it lets TimescaleDB drop the chunks inside the run when the statement is planned, not one by one as it runs. The wait route of a store with
+    /// or without the hourly wait rollup and the stitched daily query stats route bind them, on the daily tier only. Every other route reads as before: the non-stitched query stats routes,
+    /// the hourly and raw tiers, and a store without the daily wait rollup or on plain tables. A run is the longest one, not the span from the first held day to the
+    /// last: a hole day inside the span has no daily row and still reads raw or hourly.</para>
     /// </summary>
     public static DailySummaryRangeRead RangeReadFor(RetentionTier tier, RollupCoverage coverage, DateTime windowStartUtc)
     {
-        var sql = RangeSqlRouted(tier, coverage, windowStartUtc, out var rawFloorRelation);
+        var islands = tier == RetentionTier.Daily ? new IslandRoute() : null;
+        var sql = RangeSqlRouted(tier, coverage, windowStartUtc, out var rawFloorRelation, islands);
 
         string? rawFloorProbe = null;
         if (rawFloorRelation is not null)
@@ -1773,10 +1801,124 @@ public static class DailySummarySql
             sql = sql.Replace(readBoundary, BoundReadBoundarySql, StringComparison.Ordinal);
         }
 
-        var boundsSql = rawFloorProbe is null && !readsBoundary
+        var hasIslands = islands is not null && (islands.WaitBound || islands.QueryDailyArms is not null);
+        var boundsSql = rawFloorProbe is null && !readsBoundary && !hasIslands
             ? null
-            : $"SELECT {rawFloorProbe ?? "NULL::timestamp"}, {(readsBoundary ? readBoundary : "NULL::timestamp")}";
+            : islands is not null && hasIslands
+                ? IslandBoundsSql(islands, rawFloorProbe ?? "NULL::timestamp", readsBoundary ? readBoundary : "NULL::timestamp")
+                : $"SELECT {rawFloorProbe ?? "NULL::timestamp"}, {(readsBoundary ? readBoundary : "NULL::timestamp")}";
         return new DailySummaryRangeRead(sql, boundsSql);
+    }
+
+    /// <summary>The bound of the wait part's raw read below the run of days the daily rollup holds: <c>$11</c> the run's first day.</summary>
+    private const string WaitIslandLo = "$11::timestamp";
+
+    /// <summary>The bound of the wait part's raw read above the run: <c>$12</c> the end of the run (exclusive).</summary>
+    private const string WaitIslandHi = "$12::timestamp";
+
+    /// <summary>The first day of the run of days the stitched daily query stats rollups hold: <c>$13</c>.</summary>
+    private const string QueryIslandLo = "$13::timestamp";
+
+    /// <summary>The end of that run (exclusive): <c>$14</c>.</summary>
+    private const string QueryIslandHi = "$14::timestamp";
+
+    /// <summary>What the bound form of a route reads before the statement runs (#11722): whether the wait part carries its run bounds, and the daily relations whose
+    /// days make the stitched query stats run (none when the route has no stitched daily read).</summary>
+    private sealed class IslandRoute
+    {
+        public bool WaitBound { get; set; }
+
+        public (string Relation, string Predicate)[]? QueryDailyArms { get; set; }
+    }
+
+    private static readonly Regex WaitRawRead = new(
+        @"SELECT w\.wait_type, SUM\(w\.delta_wait_time_ms\) AS ms\s+FROM v_wait_stats AS w\s+WHERE w\.server_id = \$1\s+AND\s+w\.collection_time >= GREATEST\((?<lo>[^,]+), \$2\)\s+AND\s+w\.collection_time < LEAST\((?<hi>.+?), \$3\)\s+AND\s+w\.delta_wait_time_ms > 0\s+GROUP BY w\.wait_type",
+        RegexOptions.CultureInvariant | RegexOptions.Compiled,
+        TimeSpan.FromSeconds(5));
+
+    /// <summary>
+    /// #11722: <paramref name="waitPart"/> with its raw <c>v_wait_stats</c> read split into a head arm (<c>collection_time &lt; $11</c>) and a tail arm
+    /// (<c>collection_time &gt;= $12</c>), each keeping every predicate of the single read. <c>[$11, $12)</c> is the longest run of whole days
+    /// <c>collect.wait_stats_daily</c> holds for the server in the window (<see cref="DailySummaryRangeRead.ReadBoundsAsync"/>), bound as plain parameters
+    /// so the raw chunks inside the run are excluded when the statement is planned. Exact: the raw read only covers days the daily rollup does not hold (the
+    /// open days of <c>wait_covered</c>, by the same whole-day rule the run read uses), so no range it reads lies inside a run of held days, and the two
+    /// arms read every row the single read read. With no run <c>$11 = $12 = $2</c> and the tail arm alone reads what the single read read.
+    /// </summary>
+    private static string BoundWaitIsland(string waitPart)
+    {
+        var bound = WaitRawRead.Replace(waitPart, match =>
+        {
+            var lo = match.Groups["lo"].Value;
+            var hi = match.Groups["hi"].Value;
+            var headBound = $"w.collection_time < {WaitIslandLo}";
+            var tailBound = $"w.collection_time >= {WaitIslandHi}";
+            var head = $"SELECT w.wait_type, SUM(w.delta_wait_time_ms) AS ms FROM v_wait_stats AS w WHERE w.server_id = $1 AND w.collection_time >= GREATEST({lo}, $2) AND w.collection_time < LEAST({hi}, $3) AND {headBound} AND w.delta_wait_time_ms > 0 GROUP BY w.wait_type";
+            var tail = $"SELECT w.wait_type, SUM(w.delta_wait_time_ms) AS ms FROM v_wait_stats AS w WHERE w.server_id = $1 AND w.collection_time >= GREATEST({lo}, $2) AND w.collection_time < LEAST({hi}, $3) AND {tailBound} AND w.delta_wait_time_ms > 0 GROUP BY w.wait_type";
+            return $"SELECT u.wait_type, SUM(u.ms) AS ms FROM ({head} UNION ALL {tail}) AS u GROUP BY u.wait_type";
+        });
+
+        if (string.Equals(bound, waitPart, StringComparison.Ordinal))
+        {
+            throw new InvalidOperationException(
+                "Daily-summary wait island binding found no raw wait read to split. The wait part has drifted from BoundWaitIsland (#11722).");
+        }
+
+        return bound;
+    }
+
+    /// <summary>
+    /// The CTEs that find the longest run of whole days <paramref name="arms"/> hold for the server in the window, named <c>{prefix}best</c> (one row, <c>lo</c> and
+    /// <c>hi</c>, or none). <c>$1</c> is the server, <c>$2</c> and <c>$3</c> the window. Each arm is its own <c>SELECT DISTINCT bucket</c> that keeps one row per day, and the arms are combined with
+    /// <c>UNION</c> over days only. On an uncompressed chunk the planner can skip from bucket to bucket; a compressed chunk has no skip scan, so the arm reads the
+    /// server's rows in every chunk of the window. The day rule is the one the
+    /// statement's daily read uses (<c>bucket &gt;= $2 AND bucket &lt; $3 AND bucket + 1 day &lt;= $3</c>), so a day inside the run is a day the statement reads from
+    /// the daily tier. Days are consecutive when their bucket minus their rank is one value; the longest run wins, the later one on a tie.
+    /// </summary>
+    private static string IslandCtes(string prefix, IEnumerable<(string Relation, string? Predicate)> arms)
+    {
+        var members = string.Join(
+            "\n        UNION\n        ",
+            arms.Select(arm =>
+                $"SELECT DISTINCT s.bucket AS d FROM collect.{arm.Relation} AS s WHERE s.server_id = $1 AND s.bucket >= $2 AND s.bucket < $3 AND s.bucket + INTERVAL '1 day' <= $3"
+                + (arm.Predicate is null ? string.Empty : $" AND {arm.Predicate}")));
+        return $"""
+            {prefix}st AS MATERIALIZED (
+                {members}
+            ),
+            {prefix}isl AS (SELECT {prefix}st.d, {prefix}st.d - ROW_NUMBER() OVER (ORDER BY {prefix}st.d) * INTERVAL '1 day' AS k FROM {prefix}st),
+            {prefix}runs AS (SELECT MIN({prefix}isl.d) AS lo, MAX({prefix}isl.d) + INTERVAL '1 day' AS hi FROM {prefix}isl GROUP BY {prefix}isl.k),
+            {prefix}best AS (SELECT {prefix}runs.lo, {prefix}runs.hi FROM {prefix}runs ORDER BY {prefix}runs.hi - {prefix}runs.lo DESC, {prefix}runs.lo DESC LIMIT 1)
+            """;
+    }
+
+    /// <summary>
+    /// The one-row read of a route that binds its raw floor, its stored-count boundary or its runs (#11722): <c>$1</c> server, <c>$2</c> and <c>$3</c> the window. The
+    /// columns are the raw floor, the boundary, the wait run's <c>lo</c> and <c>hi</c> and the stitched query stats run's <c>lo</c> and <c>hi</c>. A column the route does
+    /// not bind is NULL, and a run that is empty is <c>$2</c> for both ends.
+    /// </summary>
+    private static string IslandBoundsSql(IslandRoute islands, string rawFloor, string readBoundary)
+    {
+        var ctes = new List<string>();
+        var waitLo = "NULL::timestamp";
+        var waitHi = "NULL::timestamp";
+        if (islands.WaitBound)
+        {
+            ctes.Add(IslandCtes("w", [(TimescaleSupport.WaitStatsDailyView, null)]));
+            waitLo = "COALESCE((SELECT wbest.lo FROM wbest), $2)";
+            waitHi = "COALESCE((SELECT wbest.hi FROM wbest), $2)";
+        }
+
+        var queryLo = "NULL::timestamp";
+        var queryHi = "NULL::timestamp";
+        if (islands.QueryDailyArms is { } arms)
+        {
+            ctes.Add(IslandCtes("q", arms.Select(arm => (arm.Relation, (string?)arm.Predicate))));
+            queryLo = "COALESCE((SELECT qbest.lo FROM qbest), $2)";
+            queryHi = "COALESCE((SELECT qbest.hi FROM qbest), $2)";
+        }
+
+        var withClause = ctes.Count == 0 ? string.Empty : "WITH " + string.Join(",\n", ctes) + "\n";
+        return $"{withClause}SELECT {rawFloor}, {readBoundary}, {waitLo}, {waitHi}, {queryLo}, {queryHi}";
     }
 
     /// <summary>
@@ -1799,18 +1941,22 @@ public static class DailySummarySql
         return $"(SELECT date_trunc('day', max(bucket) + INTERVAL '{width} seconds') FROM collect.{relation} WHERE server_id = $1)";
     }
 
-    private static string RangeSqlRouted(RetentionTier tier, RollupCoverage coverage, DateTime windowStartUtc, out string? rawFloorRelation)
+    private static string RangeSqlRouted(RetentionTier tier, RollupCoverage coverage, DateTime windowStartUtc, out string? rawFloorRelation, IslandRoute? islands = null)
     {
-        var routed = RangeSqlForQueries(tier, coverage, windowStartUtc, out rawFloorRelation);
+        var routed = RangeSqlForQueries(tier, coverage, windowStartUtc, out rawFloorRelation, islands);
         if (tier == RetentionTier.Raw || !coverage.HasWaitStatsDaily)
         {
             return routed;
         }
 
-        var withRollup = routed.Replace(
-            WaitPerSpellingRaw,
-            coverage.HasWaitStatsHourly ? WaitPerSpellingFromRollupWithHourly : WaitPerSpellingFromRollup,
-            StringComparison.Ordinal);
+        var waitPart = coverage.HasWaitStatsHourly ? WaitPerSpellingFromRollupWithHourly : WaitPerSpellingFromRollup;
+        if (islands is not null)
+        {
+            waitPart = BoundWaitIsland(waitPart);
+            islands.WaitBound = true;
+        }
+
+        var withRollup = routed.Replace(WaitPerSpellingRaw, waitPart, StringComparison.Ordinal);
         if (string.Equals(withRollup, routed, StringComparison.Ordinal))
         {
             throw new InvalidOperationException(

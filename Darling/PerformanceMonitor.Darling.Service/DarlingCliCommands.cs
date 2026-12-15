@@ -709,6 +709,7 @@ public static partial class DarlingCliCommands
         || IsRecompressPlanDimVerb(arg)
         || IsAddServerVerb(arg)
         || IsEditServerVerb(arg)
+        || IsAllowSecretRefVerb(arg)
         || IsAddAlertSourceVerb(arg)
         || IsRotateAlertSourceVerb(arg)
         || IsRemoveAlertSourceVerb(arg)
@@ -826,6 +827,7 @@ public static partial class DarlingCliCommands
         "  " + entryPoint + " --backfill-rollups [--free-space <size>]  Materialize the retention rollups back over existing history, after a disk preflight. Runs on Linux against a bring-your-own store; only a managed store needs Windows. When the store is on another host, check the free space of its data volume there and pass it as --free-space, for example 41G." + Environment.NewLine +
         "  " + entryPoint + " --collapse-legacy-slices  Repair Query Store rows collected before the split-slice fix, then re-materialize the rollups they fed. Same platform rule as --backfill-rollups." + Environment.NewLine +
         "  " + entryPoint + " --recompress-plan-dim [--free-space <size>]  Convert the plan dimension's pre-V54 text rows to gzip in batches while the service runs, then VACUUM FULL to return the space to the volume (--no-vacuum-full to skip; --vacuum-full to compact an already-converted store; --free-space gives the free space you checked on the store host when the store is on another host)." + Environment.NewLine +
+        "  " + entryPoint + " --allow-secret-ref <reference> --server <name or id:<id>> [--config <path>]   Approve an env:/file: reference a stored server row holds, for that row and the host and port it names, so the service may resolve it (--add-server approves its own)" + Environment.NewLine +
         "  " + entryPoint + " --edit-server <server name> --set <field>=<value> [--set ...] [--config <path>]   Change a registered server's settings in the store (connection, TLS, authentication, name, cost, enabled). A password is never an argument: the verb asks for it when the change needs it. Run it with no arguments for the fields." + Environment.NewLine +
         "  " + entryPoint + " --add-server, --add-servers   Register monitored server(s) from a JSON array on stdin (the add_servers shape) or one server from flags (--host, --name, --auth, --username, --engine, --database; a SQL login is asked for its password, hidden); the running service picks them up without a restart." + Environment.NewLine +
         "  " + entryPoint + " --set-login-password --username <login> [--dry-run] [--config <path>]   Save one password, read from stdin, for every server that uses the login, disabled servers included (after a store move or a password key reset). --dry-run lists what would change." + Environment.NewLine +
@@ -917,6 +919,10 @@ public static partial class DarlingCliCommands
         {
             output.WriteLine(line);
         }
+
+        /* #11725: the probes below resolve the registry's references as this process, so the host's approved list is loaded first (read as the
+           service reads it); an unapproved reference is refused, not resolved as the console administrator. */
+        LoadSecretReferenceAllowListForCli(config, configPath, registeredServiceAccount);
 
         var targets = await ResolveValidationTargetsAsync(config, output, error, cancellationToken);
         if (targets is null)
@@ -1188,7 +1194,7 @@ public static partial class DarlingCliCommands
         if (string.IsNullOrWhiteSpace(connectionString))
         {
             output.WriteLine($"NOTE: the store's registry is not reachable (no store connection configured), so {wording.WhenFileListIsUsed}");
-            return config.Servers;
+            return MarkFileReferencesDeclared(config.Servers);
         }
 
         await using var connection = PostgresTlsChainPolicy.CreateConnection(
@@ -1201,7 +1207,7 @@ public static partial class DarlingCliCommands
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
             output.WriteLine($"NOTE: the store's registry is not reachable ({ex.Message}), so {wording.WhenFileListIsUsed}");
-            return config.Servers;
+            return MarkFileReferencesDeclared(config.Servers);
         }
 
         IReadOnlyList<MonitoredServer> registryServers;
@@ -1212,7 +1218,7 @@ public static partial class DarlingCliCommands
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
             output.WriteLine(RegistryReadFailureNote(ex, wording.WhenFileListIsUsed));
-            return config.Servers;
+            return MarkFileReferencesDeclared(config.Servers);
         }
 
         /* #5366: the pins that let an old-format saved password open are readable only as the store owner (row security
@@ -8072,6 +8078,15 @@ public static partial class DarlingCliCommands
             json = built;
         }
 
+        /* #11725: a reference this command stores is the host administrator's own, so the rows it writes are approved on the list the
+           service reads, after the write (below), for the server id, host and port each row holds. The list is written as the account the
+           service is registered under, as every verb that writes the service's files is (#2371). */
+        var storedReferences = SecretReferencesIn(json);
+        if (storedReferences.Count > 0 && OperatingSystem.IsWindows())
+        {
+            HardenForRegisteredServiceAccount(DarlingFileSecurity.RegisteredServiceAccount);
+        }
+
         /* #6476: this process runs as the person at the console. A Windows-authentication server is also tested by the running service,
            as the account it runs under, when the service can be asked; otherwise the test says whose identity it used. */
         var identityNotes = new List<(string Server, string[] Notes)>();
@@ -8084,6 +8099,9 @@ public static partial class DarlingCliCommands
 
         async Task<ConnectionProbeResult> ProbeAsync(MonitoredServer server, CancellationToken token)
         {
+            /* #11725: a password reference here is the one the person at this console typed, so the probe resolves it the way darling.json's
+               own references resolve, before any row exists to approve. */
+            server.EncryptedPasswordDeclaredByFile |= DarlingSecretSource.IsReference(server.EncryptedPassword);
             var (probe, notes) = await DarlingServiceConnectionTest.TestAsync(
                 server, tester, DarlingMcpServerAdminTools.ProbeAsConsoleUserAsync, consoleIdentity, windowsHost, token);
             if (notes.Length > 0)
@@ -8096,6 +8114,7 @@ public static partial class DarlingCliCommands
 
         string resultJson;
         string? sealNotice = null;
+        string? approvalFailure = null;
         try
         {
             await using var dataSource = PostgresTlsChainPolicy.CreateDataSource(
@@ -8106,7 +8125,21 @@ public static partial class DarlingCliCommands
                here may be an env:/file: reference, the way the configuration file's is
                (DarlingMcpServerAdminTools.AddServersFromHostCommandLineAsync). */
             var sealKey = await DarlingCliSealKey.ResolveAsync(config, DarlingConfig.ResolveConfigPath(configPath), dataSource, null, cancellationToken);
+            var idsBefore = new HashSet<int>();
+            if (storedReferences.Count > 0)
+            {
+                await using var snapshot = await dataSource.OpenConnectionAsync(cancellationToken);
+                idsBefore = (await DarlingSecretReferenceAllowList.ReadRegistryAsync(snapshot, cancellationToken)).Select(r => r.ServerId).ToHashSet();
+            }
+
             resultJson = await DarlingMcpServerAdminTools.AddServersFromHostCommandLineAsync(dataSource, json!, sealKey.Ring, ProbeAsync);
+            if (storedReferences.Count > 0)
+            {
+                await using var after = await dataSource.OpenConnectionAsync(cancellationToken);
+                var written = (await DarlingSecretReferenceAllowList.ReadRegistryAsync(after, cancellationToken)).Where(r => !idsBefore.Contains(r.ServerId)).ToList();
+                approvalFailure = ApproveStoredReferencesOfNewRows(written, storedReferences, config, configPath);
+            }
+
             if (sealKey.Ring is DarlingCliSealKey.PublishedKeyRing { SealedCount: > 0 } && sealKey.Notice is not null)
             {
                 sealNotice = sealKey.Notice;
@@ -8138,6 +8171,16 @@ public static partial class DarlingCliCommands
         {
             output.WriteLine();
             output.WriteLine(sealNotice);
+        }
+
+        /* #11725: a row was written, and its reference is not on the list the service reads, so the service refuses it until the verb below
+           approves it. The reference is never printed. */
+        if (approvalFailure is not null)
+        {
+            output.WriteLine();
+            output.WriteLine($"The server was added, but its stored reference was not approved for the service: {approvalFailure}");
+            output.WriteLine($"Approve it on this host with: {OperatorVerbForm.InstalledCommandHere(DarlingSecretReferenceAllowList.ApproveVerb)} <the reference> --server {DarlingMcpServerAdminTools.ServerIdNamePrefix}<the server's id>");
+            return 1;
         }
 
         return exitCode;
@@ -10081,6 +10124,9 @@ ORDER BY rt.server_id NULLS FIRST, server_label, rt.server_id";
             error.WriteLine($"Could not load configuration: {ex.Message}");
             return DropXeSessionsExitCode.UsageOrConfig;
         }
+
+        /* #11725: the connection below resolves the server's stored reference as this process, so the approved list is loaded first. */
+        LoadSecretReferenceAllowListForCli(config, configPath);
 
         var problems = config.Validate();
         if (problems.Count > 0)
