@@ -56,6 +56,16 @@ internal sealed class DarlingSpeedBudgetState : IDarlingSeedPhases
     {
         await using var connection = await OpenAsync(connectionString, ct);
         await RunPartitionPassesAsync(connection, startUtc, ct);
+
+        /* #11715: the store the window stands for was created before it began, so its ledger counts from the window's first whole hour. The V164 rung
+           sets counted_since to the hour after the store is migrated, which is after the seed's whole window, and both hourly builders start at it. */
+        var firstWholeHour = new DateTime(startUtc.Year, startUtc.Month, startUtc.Day, startUtc.Hour, 0, 0, DateTimeKind.Unspecified);
+        if (firstWholeHour < startUtc)
+        {
+            firstWholeHour = firstWholeHour.AddHours(1);
+        }
+
+        await QueryStatsLedgerSeed.SetCountedSinceAsync(connection, firstWholeHour, ct);
     }
 
     public async Task AfterDayAsync(string connectionString, DateTime dayStartUtc, DateTime dayEndUtc, CancellationToken ct)
@@ -65,6 +75,9 @@ internal sealed class DarlingSpeedBudgetState : IDarlingSeedPhases
         /* The next day's partitions, made at the close of this one: the pass makes today and three days ahead, so one pass at the start
            would leave the week's last days to DEFAULT. */
         await RunPartitionPassesAsync(connection, dayEndUtc, ct);
+
+        /* #11715: the ledger rows the collector's COPY writes with each batch, here for the whole day at once and before the day's chunk can be compressed. */
+        await QueryStatsLedgerSeed.RecountAsync(connection, dayStartUtc, dayEndUtc, ct);
         await RefreshAggregatesAsync(connection, dayEndUtc, ct);
         await CompressByPolicyAsync(connection, dayEndUtc, ct);
     }
