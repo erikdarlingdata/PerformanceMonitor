@@ -218,6 +218,19 @@ public sealed class DarlingConfigTests
     }
 
     [Fact]
+    public void Validate_SchemaFullReadDays_ZeroAndPositiveAreValid_NegativeIsRefused()
+    {
+        /* #11788: unset and 0 are off, a positive value is the period in days, and the key binds from darling.json. */
+        Assert.Equal(0, ValidConfig().SchemaFullReadDays);
+        Assert.Empty(ValidConfig(c => c.SchemaFullReadDays = 0).Validate());
+        Assert.Empty(ValidConfig(c => c.SchemaFullReadDays = 7).Validate());
+        Assert.Equal(7, DarlingConfig.Parse(@"{ ""postgres"": { ""managed"": true }, ""schemaFullReadDays"": 7 }").SchemaFullReadDays);
+
+        Assert.Contains(ValidConfig(c => c.SchemaFullReadDays = -1).Validate(),
+            p => p.Contains("schemaFullReadDays", StringComparison.Ordinal));
+    }
+
+    [Fact]
     public void Validate_CatchesRealMisconfigurations()
     {
         Assert.Empty(ValidConfig().Validate());
