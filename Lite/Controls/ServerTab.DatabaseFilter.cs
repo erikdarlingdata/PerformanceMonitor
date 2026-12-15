@@ -178,6 +178,6 @@ public partial class ServerTab : UserControl
         _server.ViewFilterDatabases = _selectedDatabases.ToList();
         PersistServerRequested?.Invoke(_server);
 
-        await RefreshAllDataAsync();
+        await RefreshAllDataAsync(Helpers.LoadStarter.Refresh);
     }
 }

@@ -15,23 +15,41 @@ using PerformanceMonitorLite.Database;
 
 namespace PerformanceMonitorLite.Helpers;
 
+/// <summary>#11757: what started a load the user asked for. It is the part of a load line that says which gesture the time belongs to.</summary>
+internal enum LoadStarter
+{
+    /// <summary>The user picked a tab or a sub-tab, or came back to the server tab.</summary>
+    TabPick,
+
+    /// <summary>The user picked a range, on the toolbar's picker or on a strip above a grid.</summary>
+    RangePick,
+
+    /// <summary>The user asked for the data again (the Refresh button, a filter or a setting that re-reads the tab).</summary>
+    Refresh,
+}
+
 /// <summary>
 /// #9232: the first load of a tab or sub-tab, written to the log once with its elapsed milliseconds. Before this a slow first
-/// open (30 to 45 s on Performance Trends in the field) left no line, so it could not be read from the log. Only the FIRST
-/// completed load of a key is written: the timer's later ticks and a return to the tab are not first opens and stay quiet.
-/// A load a newer request abandoned is not a first open, so its replay is the one that gets the line.
+/// open (30 to 45 s on Performance Trends in the field) left no line, so it could not be read from the log. The FIRST
+/// completed load of a key is written as <c>First load of ...</c>. A load a newer request abandoned is not a first open, so its
+/// replay is the one that gets the line.
 ///
 /// <para>#9366: the line's total runs from the PICK (the moment the selection changed, see <see cref="Pick"/>) to the first
 /// drawn row, and splits that into the wait before the refresh started, the steps before the read, the read with its read lock
 /// wait, and the draw. The line used to time only the read, so a screen that took 21.9 s showed a line that said 3.3 s and the
 /// rest could not be placed.</para>
+///
+/// <para>#11757: a later load the user started (a Refresh, a range pick, a tab or sub-tab pick) is measured the same way and
+/// written as <c>{starter} load of ...</c>, with the same parts. What marks a load as the user's is a <see cref="Pick"/> that
+/// stamped its key and has not been written yet. The timer's tick stamps nothing, so it stays quiet and an open tab does not
+/// write a line a minute.</para>
 /// </summary>
 internal sealed class TabFirstLoad
 {
     private static readonly AsyncLocal<FirstLoadMarks?> s_current = new();
 
     private readonly HashSet<string> _loaded = new(StringComparer.Ordinal);
-    private readonly Dictionary<string, long> _picked = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, (long Stamp, LoadStarter Starter)> _picked = new(StringComparer.Ordinal);
     private readonly Action<string> _write;
     private readonly TimeProvider _time;
     private readonly Func<Task> _afterRender;
@@ -51,18 +69,36 @@ internal sealed class TabFirstLoad
     public long Timestamp() => _time.GetTimestamp();
 
     /// <summary>
-    /// The user picked <paramref name="key"/> (the tab or sub-tab selection changed, or the server tab opened on it). A newer
-    /// pick of the same key replaces the stamp, the way an abandoned load is replaced by its replay. A key that already had its
-    /// first load is not tracked again.
+    /// The user started a load of <paramref name="key"/> (the tab or sub-tab selection changed, the server tab opened on it, a
+    /// range was picked, or the data was asked for again). A newer pick of the same key replaces the stamp, the way an abandoned
+    /// load is replaced by its replay. The stamp stands until a load of the key writes its line, and a key that already had its
+    /// first load is stamped as well (#11757), so its next completed load is written with <paramref name="starter"/> named.
     /// </summary>
-    public void Pick(string? key)
+    public void Pick(string? key, LoadStarter starter = LoadStarter.TabPick)
     {
-        if (key is null || _loaded.Contains(key))
+        if (key is null)
         {
             return;
         }
 
-        _picked[key] = _time.GetTimestamp();
+        _picked[key] = (_time.GetTimestamp(), starter);
+    }
+
+    /// <summary>The words a load line names its starter by.</summary>
+    internal static string Words(LoadStarter starter) => starter switch
+    {
+        LoadStarter.Refresh => "Refresh",
+        LoadStarter.RangePick => "Range pick",
+        _ => "Tab pick",
+    };
+
+    /// <summary>Drops the stamp the load measured from, unless a newer pick replaced it meanwhile: that one belongs to the newer load.</summary>
+    private void ForgetPick(string key, (long Stamp, LoadStarter Starter)? measured)
+    {
+        if (measured is { } mine && _picked.TryGetValue(key, out var current) && current == mine)
+        {
+            _picked.Remove(key);
+        }
     }
 
     /// <summary>
@@ -74,20 +110,29 @@ internal sealed class TabFirstLoad
 
     /// <summary>
     /// Runs <paramref name="load"/>. The first time <paramref name="key"/> completes it writes
-    /// <c>First load of {label}: {ms} ms (queued .., before read .., read .., draw ..)</c>, and later runs of the same key write
-    /// nothing. A null key is not tracked. <paramref name="abandoned"/> is asked once the load ends: true means a newer request
-    /// superseded it, so it is neither counted nor logged. <paramref name="passStartedAt"/> is <see cref="Timestamp"/> from when
-    /// the refresh pass started, so the steps before this call are told apart from the wait before the pass.
+    /// <c>First load of {label}: {ms} ms (queued .., before read .., read .., read lock wait .. over N connections, draw ..)</c>.
+    /// A later run of the key that a <see cref="Pick"/> stamped (#11757) writes the same line as
+    /// <c>{starter} load of {label}: ...</c>, and a later run nobody picked (the timer's tick) writes nothing. A null key is not
+    /// tracked. <paramref name="abandoned"/> is asked once the load ends: true means a newer request superseded it, so it is
+    /// neither counted nor logged, and its stamp stays for the replay. <paramref name="passStartedAt"/> is
+    /// <see cref="Timestamp"/> from when the refresh pass started, so the steps before this call are told apart from the wait
+    /// before the pass.
     /// </summary>
     public async Task<T> RunAsync<T>(string? key, string label, Func<Task<T>> load, Func<bool>? abandoned = null, long? passStartedAt = null)
     {
-        if (key is null || _loaded.Contains(key))
+        if (key is null)
+        {
+            return await load();
+        }
+
+        var firstLoad = !_loaded.Contains(key);
+        (long Stamp, LoadStarter Starter)? picked = _picked.TryGetValue(key, out var stamp) ? stamp : null;
+        if (!firstLoad && picked is null)
         {
             return await load();
         }
 
         var readStarted = _time.GetTimestamp();
-        long? picked = _picked.TryGetValue(key, out var stamp) ? stamp : null;
         FirstLoadMarks marks;
         T result;
         using (var tally = ReadLockWaitTally.Begin())
@@ -97,6 +142,16 @@ internal sealed class TabFirstLoad
             try
             {
                 result = await load();
+            }
+            catch
+            {
+                /* A later load that threw leaves no stamp behind for the timer's next tick to be measured from. */
+                if (!firstLoad)
+                {
+                    ForgetPick(key, picked);
+                }
+
+                throw;
             }
             finally
             {
@@ -112,10 +167,11 @@ internal sealed class TabFirstLoad
         }
 
         await marks.Drawn;
-        if (_loaded.Add(key))
+        if (_loaded.Add(key) || !firstLoad)
         {
-            _picked.Remove(key);
-            _write(marks.Describe(label, picked, passStartedAt ?? readStarted));
+            ForgetPick(key, picked);
+            var title = firstLoad || picked is null ? $"First load of {label}" : $"{Words(picked.Value.Starter)} load of {label}";
+            _write(marks.Describe(title, picked?.Stamp, passStartedAt ?? readStarted));
         }
 
         return result;
@@ -165,14 +221,14 @@ internal sealed class FirstLoadMarks
         _drawn = _time.GetTimestamp();
     }
 
-    internal string Describe(string label, long? picked, long passStarted)
+    internal string Describe(string title, long? picked, long passStarted)
     {
         /* A pick that came after the pass started (the user moved on while the steps ran) leaves nothing queued. */
         var start = picked ?? passStarted;
         var beforePass = Math.Max(start, passStarted);
         var queued = picked is null ? "" : $"queued {Math.Max(0, Ms(start, passStarted))} ms, ";
         return string.Create(CultureInfo.InvariantCulture,
-            $"First load of {label}: {Ms(start, _drawn)} ms ({queued}before read {Ms(beforePass, _readStarted)} ms, read {Ms(_readStarted, _handed)} ms, read lock wait {(long)_lockWait.TotalMilliseconds} ms over {_connections} connections, draw {Ms(_handed, _drawn)} ms)");
+            $"{title}: {Ms(start, _drawn)} ms ({queued}before read {Ms(beforePass, _readStarted)} ms, read {Ms(_readStarted, _handed)} ms, read lock wait {(long)_lockWait.TotalMilliseconds} ms over {_connections} connections, draw {Ms(_handed, _drawn)} ms)");
     }
 
     private long Ms(long from, long to) => (long)_time.GetElapsedTime(from, to).TotalMilliseconds;

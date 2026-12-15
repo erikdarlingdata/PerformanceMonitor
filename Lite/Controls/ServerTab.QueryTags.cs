@@ -64,7 +64,7 @@ public partial class ServerTab
         }
 
         _queryTagChoice = next;
-        await RefreshAllDataAsync();
+        await RefreshAllDataAsync(Helpers.LoadStarter.Refresh);
     }
 
     private async void AssignQueryTag_Click(object sender, RoutedEventArgs e)

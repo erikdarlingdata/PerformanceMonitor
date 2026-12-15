@@ -37,8 +37,7 @@ public partial class ServerTab : UserControl
     public async void RefreshData()
     {
         /* #9366: the server tab opening on its tab is a pick. */
-        StampFirstLoadPick();
-        await RefreshAllDataAsync();
+        await RefreshAllDataAsync(LoadStarter.TabPick);
     }
 
     /* Deadlock-graph XML parsing (XElement.Parse + deep Descendants traversal per row) is heavy
@@ -113,12 +112,9 @@ public partial class ServerTab : UserControl
     /// edge.</summary>
     internal DateTime? OldestRetainedUtc { get; set; }
 
-    /// <summary>Reads the server's data start for the charts (#7386) and the oldest instant the store holds data from for the
-    /// picker's note, once for the whole tab, with the refresh that is about to draw them. Both reads are kept per server for
-    /// <see cref="LocalDataService.ServerDataStartMaxAge"/>. The charts' read never opens the Parquet archive
-    /// (<see cref="LocalDataService.GetServerDataStartAsync"/>); the note's read opens it once per archive view generation
-    /// (<see cref="LocalDataService.GetOldestRetainedAsync"/>). A failed read leaves the axis as picked and the note at the
-    /// retention edge.</summary>
+    /// <summary>Reads the server's data start for the charts (#7386), once for the whole tab, with the refresh that is about to
+    /// draw them. The read is kept per server for <see cref="LocalDataService.ServerDataStartMaxAge"/> and never opens the Parquet
+    /// archive (<see cref="LocalDataService.GetServerDataStartAsync"/>). A failed read leaves the axis as picked.</summary>
     private async System.Threading.Tasks.Task RefreshServerDataStartAsync(int hoursBack, DateTime? fromDate)
     {
         try
@@ -126,19 +122,99 @@ public partial class ServerTab : UserControl
             var windowStartUtc = fromDate ?? DateTime.UtcNow.AddHours(-hoursBack);
             ServerDataStartUtc = await Task.Run(() => _dataService.GetServerDataStartAsync(_serverId, windowStartUtc));
             CorrelatedLanes.ServerDataStartUtc = ServerDataStartUtc;
-            OldestRetainedUtc = await Task.Run(() => _dataService.GetOldestRetainedAsync(_serverId));
         }
         catch (Exception ex)
         {
             ServerDataStartUtc = null;
             CorrelatedLanes.ServerDataStartUtc = null;
-            OldestRetainedUtc = null;
             AppLogger.Debug("ServerTab", $"[{_server.DisplayName}] server data start read failed, the charts keep the picked range: {ex.Message}");
+        }
+    }
+
+    /// <summary>
+    /// #11757: reads the oldest instant the store holds data from for the picker's "Data starts" note, and redraws the picker. The
+    /// read opens the Parquet archive once per archive view generation and at most once per
+    /// <see cref="LocalDataService.ServerDataStartMaxAge"/> (<see cref="LocalDataService.GetOldestRetainedAsync"/>), so a pass that
+    /// finds it stale pays for the archive read. The note is not an input of any tab's rows, so the pass reads it after the tab's
+    /// load (<see cref="ReadTabThenAsync"/>) and the rows do not wait for it. A failed read leaves the note at the retention edge.
+    /// </summary>
+    private async System.Threading.Tasks.Task RefreshOldestRetainedAsync()
+    {
+        try
+        {
+            OldestRetainedUtc = await Task.Run(() => _dataService.GetOldestRetainedAsync(_serverId));
+        }
+        catch (Exception ex)
+        {
+            OldestRetainedUtc = null;
+            AppLogger.Debug("ServerTab", $"[{_server.DisplayName}] oldest retained read failed, the picker's note stays at the retention edge: {ex.Message}");
         }
 
         ApplyDataStart();
         RangePicker.Refresh();
     }
+
+    /// <summary>
+    /// #11757: runs <paramref name="readTab"/>, then <paramref name="afterTab"/> unless the pass was superseded meanwhile, and returns
+    /// the tab's result. What a pass reads for its surroundings (the picker's note) goes in <paramref name="afterTab"/>, so the
+    /// tab's rows are not held back by it. internal (not private) so the order is pinned without a WPF control or a store.
+    /// </summary>
+    internal static async Task<T> ReadTabThenAsync<T>(Func<Task<T>> readTab, Func<Task> afterTab, CancellationToken ct)
+    {
+        var result = await readTab();
+        if (!ct.IsCancellationRequested)
+        {
+            await afterTab();
+        }
+
+        return result;
+    }
+
+    /// <summary>
+    /// #11757: the Refresh button re-collects the on-load collectors (the remote reads of database config, database-scoped config,
+    /// trace flags, server properties and server config, each waiting for this server's turn) and then reads the tab. A tab whose rows
+    /// come from none of those (<paramref name="passReadsRecollected"/> false) starts its read while the re-collection runs, so the
+    /// Refresh waits for the slower of the two and not for their sum. A tab that does read them (Overview's server facts, the
+    /// configuration tabs, the engine edition the plan grids word themselves by) keeps the order: re-collection first. Both finish
+    /// before this returns, so the button stays disabled until the re-collection is done either way. internal (not private) so the
+    /// order is pinned without a WPF control or a store.
+    /// </summary>
+    internal static async Task RecollectAlongsideAsync(Func<Task>? recollect, Func<Task> pass, bool passReadsRecollected)
+    {
+        if (recollect is null)
+        {
+            await pass();
+            return;
+        }
+
+        if (passReadsRecollected)
+        {
+            await recollect();
+            await pass();
+            return;
+        }
+
+        var recollecting = recollect();
+        try
+        {
+            await pass();
+        }
+        finally
+        {
+            await recollecting;
+        }
+    }
+
+    /// <summary>#11757: the sub-tab of the Queries tab that lists Query Store by Duration.</summary>
+    private const int QueryStoreByDurationSubTabIndex = 4;
+
+    /// <summary>
+    /// #11757: whether the tab now showing reads what the Refresh button re-collects. Query Store by Duration reads the Query Store
+    /// stats, the comparison and the window probes, none of the five collectors' tables, so it is the one tab that does not wait for
+    /// them. Every other tab keeps the re-collection first.
+    /// </summary>
+    private bool TabReadsRecollected() =>
+        MainTabControl.SelectedIndex != QueriesTabIndex || QueriesSubTabControl.SelectedIndex != QueryStoreByDurationSubTabIndex;
 
     /// <summary>The X axis start of a time chart over [start, end] (#7386), in the charts' OLE automation dates.</summary>
     internal double ChartXStart(double startOa, double endOa) => ChartAxisStart.XStart(startOa, endOa, ServerDataStartUtc);
@@ -195,6 +271,17 @@ public partial class ServerTab : UserControl
            fresh answer, so they drop the Collection Health memo. */
         _dataService.InvalidateCollectionHealthMemo();
         return Refresher.RequestAsync(RefreshScope.Full);
+    }
+
+    /// <summary>
+    /// #11757: <see cref="RefreshAllDataAsync()"/> for a gesture of the user's, which stamps the pick first so the load the pass ends
+    /// with is written as a load line that names <paramref name="starter"/>. The timer's tick goes through
+    /// <see cref="RefreshAllDataOnTimerAsync"/>, which stamps nothing and writes no line.
+    /// </summary>
+    private Task RefreshAllDataAsync(LoadStarter starter)
+    {
+        StampFirstLoadPick(starter);
+        return RefreshAllDataAsync();
     }
 
     /// <summary>The timer tick: refresh everything unless a pass is already running or waiting, which makes it redundant.</summary>
@@ -430,8 +517,9 @@ public partial class ServerTab : UserControl
         return (loadKey, loadLabel);
     }
 
-    /// <summary>#9366: stamps the moment the tab or sub-tab now showing was picked (or the server tab opened on it).</summary>
-    private void StampFirstLoadPick() => FirstLoad.Pick(CurrentFirstLoadKey().Key);
+    /// <summary>#9366: stamps the moment the tab or sub-tab now showing was picked (or the server tab opened on it).
+    /// #11757: a Refresh and a range pick stamp it too, so the load they start is written with <paramref name="starter"/> named.</summary>
+    private void StampFirstLoadPick(LoadStarter starter = LoadStarter.TabPick) => FirstLoad.Pick(CurrentFirstLoadKey().Key, starter);
 
     /// <summary>Reads the tab now showing. Returns the Overview lane reads that failed, named for the status line, and otherwise null.</summary>
     private async System.Threading.Tasks.Task<string?> RefreshVisibleTabAsync(int hoursBack, DateTime? fromDate, DateTime? toDate, CancellationToken ct = default)
@@ -455,7 +543,8 @@ public partial class ServerTab : UserControl
         var (loadKey, loadLabel) = CurrentFirstLoadKey();
 
         string? failedReads = null;
-        await FirstLoad.RunAsync(loadKey, loadLabel, async () =>
+        /* #11757: the picker's note reads the archive when its answer is stale, and no tab's rows need it, so it runs after the tab's load. */
+        await ReadTabThenAsync(() => FirstLoad.RunAsync(loadKey, loadLabel, async () =>
         {
         switch (MainTabControl.SelectedIndex)
         {
@@ -480,10 +569,13 @@ public partial class ServerTab : UserControl
             case 18: await RefreshLongQueriesAsync(hoursBack, fromDate, toDate); break;
         }
             return 0;
-        }, () => ct.IsCancellationRequested, passStartedAt);
+        }, () => ct.IsCancellationRequested, passStartedAt), async () =>
+        {
+            /* #8647: a read that ended without being superseded has had its say; whatever still says "Loading..." never got an answer. */
+            ResolveFirstPaintLoading();
+            await RefreshOldestRetainedAsync();
+        }, ct);
 
-        /* #8647: a read that ended without being superseded has had its say; whatever still says "Loading..." never got an answer. */
-        if (!ct.IsCancellationRequested) ResolveFirstPaintLoading();
         return failedReads;
     }
 
