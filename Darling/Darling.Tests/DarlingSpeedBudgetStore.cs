@@ -457,7 +457,7 @@ internal static class DarlingSpeedBudgetStore
         var names = table.Columns.Select(c => c.Name).ToHashSet(StringComparer.Ordinal);
         var hasHash = names.Contains("query_hash") || names.Contains("query_plan_hash") || names.Contains("sql_handle") || names.Contains("plan_handle")
                       || (names.Contains("query_id") && table.Name != "query_store_interval_wide") || names.Contains("queryid");
-        var keyExpression = hasHash ? "g % " + plan.Pool : "j";
+        var keyExpression = hasHash ? "g % " + plan.Pool : "g % " + plan.RowsPerCollection;
 
         var columnList = new List<string>();
         var valueList = new List<string>();
