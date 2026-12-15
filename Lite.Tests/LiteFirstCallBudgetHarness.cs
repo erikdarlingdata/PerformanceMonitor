@@ -254,7 +254,7 @@ public sealed class LiteFirstCallBudgetHarness
 
     /// <summary>The line printed as each child returns: tool, the timed call, the child's whole wall time, the copy before it, the status.</summary>
     internal static string ProgressLine(int done, int planned, Row r) =>
-        string.Create(CultureInfo.InvariantCulture, $"[{done}/{planned}] {r.Tool}: call {r.Ms:0} ms, child wall {r.WallMs:0} ms, copy {r.CopyMs:0} ms, boot {r.BootMs:0} ms, setup {r.SetupMs:0} ms, {r.Status}{(r.Error is null ? "" : " (" + Truncate(r.Error, 120) + ")")}");
+        string.Create(CultureInfo.InvariantCulture, $"[{done}/{planned}] {r.Tool}: call {r.Ms:0} ms, child wall {r.WallMs:0} ms, copy {r.CopyMs:0} ms, boot {r.BootMs:0} ms, setup {r.SetupMs:0} ms, {r.Status} {r.Note}{(r.Error is null ? "" : " (" + Truncate(r.Error, 120) + ")")}");
 
     private static void Report(List<Row> rows, List<string> noRecipe, int planned, bool partial)
         => WriteReport(rows, noRecipe, planned, partial, Environment.GetEnvironmentVariable("PM_TIMING_OUT"));
@@ -333,13 +333,14 @@ public sealed class LiteFirstCallBudgetHarness
             row = new Row(tool!, 0, "crashed", 0, Truncate(ex.GetType().Name + ": " + ex.Message.Split('\n')[0], 400), null);
         }
 
-        row = row with { BootMs = bootMs, SetupMs = SetupMs };
+        row = row with { BootMs = bootMs, SetupMs = SetupMs, Note = Phases };
         await File.WriteAllTextAsync(resultFile, JsonSerializer.Serialize(row, JsonOptions), ct);
     }
 
     /* Child only: the clock from the start of the body, and the time it read just before the timed call. */
     private static readonly Stopwatch SinceBodyStart = new();
     private static double SetupMs;
+    private static string Phases = "";
 
     private static async Task<Row> TimeOneCallAsync(string tool, CancellationToken ct)
     {
@@ -351,13 +352,18 @@ public sealed class LiteFirstCallBudgetHarness
 
         /* The store is opened the way MainWindow opens it at start: the initializer over monitor.duckdb, then InitializeAsync. */
         using var duck = new DuckDbInitializer(storePath);
+        var t0 = SinceBodyStart.Elapsed.TotalMilliseconds;
         await duck.InitializeAsync();
+        var t1 = SinceBodyStart.Elapsed.TotalMilliseconds;
         await using var running = await RunningHost.StartAsync(duck, configDir, serverName);
+        var t2 = SinceBodyStart.Elapsed.TotalMilliseconds;
 
         var listed = (await running.Client.ListToolsAsync(cancellationToken: ct)).FirstOrDefault(t => t.Name == tool)
             ?? throw new InvalidOperationException($"{tool} is not served by the host");
         var required = RequiredOf(listed.JsonSchema);
+        var t3 = SinceBodyStart.Elapsed.TotalMilliseconds;
         var facts = await StoreFacts.ReadAsync(duck, serverId, windowEnd, tool, ct);
+        Phases = $"PH open-start {t0:0} init {t1-t0:0} host {t2-t1:0} list {t3-t2:0} facts {SinceBodyStart.Elapsed.TotalMilliseconds-t3:0}";
         var args = new Dictionary<string, object?>(StringComparer.Ordinal);
         var fallbacks = new List<string>();
         foreach (var (name, type) in required)
