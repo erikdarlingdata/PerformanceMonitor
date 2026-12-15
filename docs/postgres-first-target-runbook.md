@@ -200,6 +200,8 @@ that does not match, or a server that does not accept a fresh login, is recorded
 which is what the log-reader grants above are for. Skipping this on Aurora/RDS is not silent: both
 collectors log the missing action by name (see step 10).
 
+Instance CPU and host memory also need Performance Insights turned on for the instance, which is an instance setting and not an IAM grant. With it off, `pg_cpu_utilization` records `EXTENSION_MISSING` (a setup step, with a stored sentence that says Performance Insights is off on this instance) and not `PERMISSIONS` or `ERROR`, and it reads on the next run after Performance Insights is turned on.
+
 #### The cluster is in a different AWS account
 
 The service asks AWS for the cluster in the account that its credentials belong to. If the cluster is in
