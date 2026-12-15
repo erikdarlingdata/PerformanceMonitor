@@ -9,6 +9,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Text.RegularExpressions;
 using Xunit;
 using static Darling.Tests.RepoFile;
 
@@ -42,6 +43,14 @@ public sealed class SignPathActionVersionTests
     private const string ActionName = "signpath/github-action-submit-signing-request";
     private const string PinnedVersion = "@v3";
 
+    /* #11731: the action receives SIGNPATH_API_TOKEN, so each step names a 40-character commit SHA and keeps the
+       major as a trailing comment (the style codeql.yml uses). A moving tag could be repointed by whoever
+       controls the action's repository. A Dependabot bump rewrites both the SHA and the comment, so the comment
+       only has to stay on v3 (v3, v3.1.0 and so on). */
+    private static readonly Regex PinnedUsesLine = new(
+        "^uses: " + Regex.Escape(ActionName) + @"@[0-9a-f]{40} # v3(\.\d+)*$",
+        RegexOptions.CultureInvariant);
+
     private static readonly string[] ExpectedStepNames =
     [
         "Sign Lite",
@@ -74,12 +83,12 @@ public sealed class SignPathActionVersionTests
         var steps = SigningSteps();
 
         var offending = steps
-            .Where(step => step.UsesLine.Trim() != $"uses: {ActionName}{PinnedVersion}")
+            .Where(step => !PinnedUsesLine.IsMatch(step.UsesLine.Trim()))
             .ToList();
 
         Assert.True(
             offending.Count == 0,
-            $"a SignPath signing step is not pinned to {ActionName}{PinnedVersion}. v2's connector does "
+            $"a SignPath signing step is not pinned to a commit SHA of {ActionName}{PinnedVersion} (#11731). v2's connector does "
             + "not need the SignPath GitHub App and a mixed pin would let some release requests bypass "
             + "the Pipeline Connector this repository now relies on (#4218):\n  "
             + string.Join("\n  ", offending.Select(step => $"{step.Name}: {step.UsesLine.Trim()}")));
