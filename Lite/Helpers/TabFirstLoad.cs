@@ -111,6 +111,8 @@ internal sealed class TabFirstLoad
     /// <summary>
     /// Runs <paramref name="load"/>. The first time <paramref name="key"/> completes it writes
     /// <c>First load of {label}: {ms} ms (queued .., before read .., read .., read lock wait .. over N connections, draw ..)</c>.
+    /// A load whose read went through the tab's Query Store read gate (#11757) adds <c>gate wait .. ms</c> after the read lock wait, and its
+    /// read part does not count that wait.
     /// A later run of the key that a <see cref="Pick"/> stamped (#11757) writes the same line as
     /// <c>{starter} load of {label}: ...</c>, and a later run nobody picked (the timer's tick) writes nothing. A null key is not
     /// tracked. <paramref name="abandoned"/> is asked once the load ends: true means a newer request superseded it, so it is
@@ -189,6 +191,8 @@ internal sealed class FirstLoadMarks
     private long _handed;
     private long _drawn;
     private TimeSpan _lockWait;
+    private TimeSpan _gateWait;
+    private int _gateReads;
     private int _connections;
     private Task? _drawnTask;
 
@@ -212,6 +216,8 @@ internal sealed class FirstLoadMarks
 
         _handed = _time.GetTimestamp();
         _lockWait = _tally.LockWait;
+        _gateWait = _tally.GateWait;
+        _gateReads = _tally.GateReads;
         _connections = _tally.Connections;
         _drawnTask = ObserveDrawnAsync();
     }
@@ -228,8 +234,13 @@ internal sealed class FirstLoadMarks
         var start = picked ?? passStarted;
         var beforePass = Math.Max(start, passStarted);
         var queued = picked is null ? "" : $"queued {Math.Max(0, Ms(start, passStarted))} ms, ";
+        /* #11757: a read that went through the tab's Query Store read gate waited there before its statement started. That wait is its own
+           part, after the read lock wait, and is not counted as read time. A tab whose reads take no gate has no such part. */
+        var gateWaitMs = (long)_gateWait.TotalMilliseconds;
+        var gate = _gateReads > 0 ? $"gate wait {gateWaitMs} ms, " : "";
+        var readMs = _gateReads > 0 ? Math.Max(0, Ms(_readStarted, _handed) - gateWaitMs) : Ms(_readStarted, _handed);
         return string.Create(CultureInfo.InvariantCulture,
-            $"{title}: {Ms(start, _drawn)} ms ({queued}before read {Ms(beforePass, _readStarted)} ms, read {Ms(_readStarted, _handed)} ms, read lock wait {(long)_lockWait.TotalMilliseconds} ms over {_connections} connections, draw {Ms(_handed, _drawn)} ms)");
+            $"{title}: {Ms(start, _drawn)} ms ({queued}before read {Ms(beforePass, _readStarted)} ms, read {readMs} ms, read lock wait {(long)_lockWait.TotalMilliseconds} ms over {_connections} connections, {gate}draw {Ms(_handed, _drawn)} ms)");
     }
 
     private long Ms(long from, long to) => (long)_time.GetElapsedTime(from, to).TotalMilliseconds;

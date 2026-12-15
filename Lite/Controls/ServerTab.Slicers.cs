@@ -234,13 +234,22 @@ public partial class ServerTab : UserControl
     /// (loaded without waiting for it) and the grid read of a slicer range pick each go through it, so a second read starts only when the first ends.</summary>
     internal QueryStoreReadGate QueryStoreReads { get; } = new();
 
-    private async System.Threading.Tasks.Task LoadQueryStoreSlicerAsync()
+    /// <summary>
+    /// The Query Store strip's load. #11757: the refresh pass that starts it hands its token, which takes the strip's read out of the gate's
+    /// queue and interrupts its statement when a newer request supersedes the pass, and a strip whose pass was superseded draws nothing.
+    /// </summary>
+    private async System.Threading.Tasks.Task LoadQueryStoreSlicerAsync(CancellationToken ct = default)
     {
         try
         {
             var (hoursBack, fromDate, toDate) = GetCurrentWindowUtc();
 
-            var data = await Task.Run(() => QueryStoreReads.RunAsync(() => _dataService.GetQueryStoreSlicerDataAsync(_serverId, hoursBack, fromDate, toDate, SelectedDatabaseFilter)));
+            var data = await Task.Run(() => QueryStoreReads.RunAsync(() => _dataService.GetQueryStoreSlicerDataAsync(_serverId, hoursBack, fromDate, toDate, SelectedDatabaseFilter, ct), ct));
+            if (ct.IsCancellationRequested)
+            {
+                return;
+            }
+
             _queryStoreSlicerData = data;
             _queryStoreSlicerMetric = "TotalCpu";
             var (slicerStart, slicerEnd) = PerformanceMonitor.Ui.TimeWindows.ChartAxis(hoursBack, fromDate, toDate, DateTime.UtcNow);
@@ -257,6 +266,10 @@ public partial class ServerTab : UserControl
             }
             else
                 QueryStoreSlicer.LoadData(data, "Total CPU (ms)", slicerStart, slicerEnd, PerformanceMonitor.Common.SlicerBuckets.MinutesFor(slicerStart, slicerEnd));
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            /* #11757: the pass that started this strip was superseded; the replay loads the strip. */
         }
         catch (Exception ex)
         {
