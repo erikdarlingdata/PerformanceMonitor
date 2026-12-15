@@ -73,7 +73,7 @@ public sealed class DarlingSpeedBudgetStoreTests : IClassFixture<DarlingSpeedBud
         var result = new List<object?[]>();
         while (await reader.ReadAsync())
         {
-            var row = new object?[reader.FieldCount];
+            var row = new object[reader.FieldCount];
             reader.GetValues(row);
             result.Add(row.Select(v => v is DBNull ? null : v).ToArray());
         }
