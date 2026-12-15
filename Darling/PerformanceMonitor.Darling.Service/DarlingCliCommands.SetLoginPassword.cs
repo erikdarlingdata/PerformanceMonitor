@@ -458,6 +458,9 @@ public static partial class DarlingCliCommands
             return CollectorToggleExitCode.UsageOrConfig;
         }
 
+        /* #11725: opening a row's password resolves a stored reference as this process, so the host's approved list is loaded first. */
+        LoadSecretReferenceAllowListForCli(config, args.ConfigPath);
+
         try
         {
             /* The key --add-server seals with: the key file read only, else the key the store publishes (#5366). */

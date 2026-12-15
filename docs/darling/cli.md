@@ -277,6 +277,22 @@ At start-up the service compares the `servers` entry in `darling.json` with the 
 
 On Linux, run it as the service's user: see [Service verbs on Linux](linux.md#service-verbs-on-linux).
 
+### `--allow-secret-ref`
+
+```
+PerformanceMonitor.Darling.Service.exe --allow-secret-ref <reference> --server <server name or id:<id>> [--config <path to darling.json>]
+```
+
+`--allow-secret-ref` approves one `env:NAME` or `file:path` reference that a registered server's password slot holds in the store. The service resolves a reference from a stored row only when `darling.json` declares it or it is on the approved list, so a login that can write the registry cannot make the service read a variable or a file the host never named. Pass the reference exactly as the row holds it, and name the server whose row holds it (its name, its host when it has no name, or `id:<server id>`). The verb reads the store to find the row, and refuses a reference that row does not hold.
+
+An approval is for that server's row, for each password slot of the row that holds the reference, and for the host and port the row names when you approve it. A second row that carries the same reference, or the same server moved to another host or port, is not approved: its connect fails with a message that names this command, and you approve it again for what it is now. `--add-server` approves a reference it stores on its own, for the rows it adds, and `--edit-server` does not accept one. An SMTP password reference in the store is never taken from the approved list: the service uses one only when `darling.json` declares it for the same SMTP host, port, SSL setting and user name.
+
+The approved list is a file beside the service's key files (`secret-references`, or `secret-references.dpapi` on Windows), with the same owner-only protection. It holds reference text and the connection each was approved for, and never a value. On Windows the verb writes the list for the account the service is registered under, so run it elevated like the other verbs that write the service's files.
+
+**On the first start of a build that has the list, the service approves every reference already in the store and logs one line for each** (the reference, the server id and the slot), so existing servers keep connecting. That includes a reference somebody with store access wrote that you never saw. Read that log once after the upgrade and remove any reference you do not recognise from the store, because the start has approved it. After that, a new reference needs this verb. The verb works while the service runs, with no restart.
+
+On Linux, run it as the service's user: see [Service verbs on Linux](linux.md#service-verbs-on-linux).
+
 ### Collector settings
 
 ```

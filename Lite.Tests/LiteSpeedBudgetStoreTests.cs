@@ -13,6 +13,7 @@ using System.IO;
 using System.Linq;
 using System.Threading.Tasks;
 using DuckDB.NET.Data;
+using PerformanceMonitor.Alerting;
 using PerformanceMonitorLite.Database;
 using PerformanceMonitorLite.Services;
 using Xunit;
@@ -206,6 +207,89 @@ public sealed class LiteSpeedBudgetStoreTests : IClassFixture<LiteSpeedBudgetSto
         });
 
         Assert.Empty(problems);
+    }
+
+    /// <summary>
+    /// #11715: the reads behind get_top_queries_by_cpu and get_top_procedures_by_cpu floor last_execution_time at the window's start on the
+    /// SERVER's clock, which comes from server_properties. A seed that stored a made-up UTC offset pushed the floor past every row and both
+    /// tools answered with no rows. Called the way the tools call them (the server's clock read first, the default 24 hours).
+    /// </summary>
+    [Fact]
+    public async Task TheCpuRankings_OnTheSeededStore_ReturnRows()
+    {
+        var seeded = _fixture.Seeded;
+        using var duckDb = new DuckDbInitializer(seeded.StorePath);
+        await duckDb.InitializeAsync();
+        var data = new LocalDataService(duckDb);
+
+        var clock = await data.GetServerClockAsync(seeded.ServerId);
+        Assert.NotNull(clock);
+        var now = DateTime.UtcNow;
+        var queries = await data.GetTopQueriesByCpuAsync(seeded.ServerId, 24, 20, serverClock: clock, asOfUtc: now);
+        var procedures = await data.GetTopProceduresByCpuAsync(seeded.ServerId, 24, 20, serverClock: clock, asOfUtc: now);
+
+        Assert.NotEmpty(queries);
+        Assert.NotEmpty(procedures);
+    }
+
+    /// <summary>
+    /// #11715: the seeded system_health events hold only wait_info events, so the other eight get_health_parser_* reads answered with no rows and
+    /// timed a read that did nothing. Every read the tools call, over the same 48 hours, returns rows on the seeded store.
+    /// </summary>
+    [Fact]
+    public async Task TheHealthParserReads_OnTheSeededStore_ReturnRows()
+    {
+        var seeded = _fixture.Seeded;
+        using var duckDb = new DuckDbInitializer(seeded.StorePath);
+        await duckDb.InitializeAsync();
+        var data = new LocalDataService(duckDb);
+        var now = DateTime.UtcNow;
+        var id = seeded.ServerId;
+
+        Assert.NotEmpty(await data.GetSchedulerIssuesAsync(id, 48, asOfUtc: now));
+        Assert.NotEmpty(await data.GetSevereErrorsAsync(id, 48, asOfUtc: now));
+        Assert.NotEmpty(await data.GetMemoryConditionsAsync(id, 48, asOfUtc: now));
+        Assert.NotEmpty(await data.GetCpuTasksAsync(id, 48, asOfUtc: now));
+        Assert.NotEmpty(await data.GetIoIssuesAsync(id, 48, asOfUtc: now));
+        Assert.NotEmpty(await data.GetSystemHealthAsync(id, 48, asOfUtc: now));
+        Assert.NotEmpty(await data.GetMemoryNodeOomAsync(id, 48, asOfUtc: now));
+        Assert.NotEmpty(await data.GetMemoryBrokerAsync(id, 48, asOfUtc: now));
+        Assert.NotEmpty((await data.GetSignificantWaitsWithCaptureAsync(id, 48, asOfUtc: now)).Rows);
+    }
+
+    /// <summary>#11715: get_client_timeouts answered with no data because no attention row was a counter row. Its window now holds one the counter moved in.</summary>
+    [Fact]
+    public async Task TheAttentionCounter_OnTheSeededStore_HasMovedInTheNewestHours()
+    {
+        var seeded = _fixture.Seeded;
+        using var duckDb = new DuckDbInitializer(seeded.StorePath);
+        await duckDb.InitializeAsync();
+        var data = new LocalDataService(duckDb);
+        var now = DateTime.UtcNow;
+
+        var (window, _) = await data.GetAttentionRangeAsync(seeded.ServerId, now.AddHours(-2), now, 20);
+        var (kind, reading) = ClientTimeoutsRead.Classify(window, now);
+
+        Assert.Equal(ClientTimeoutsKind.Data, kind);
+        Assert.True(reading!.TotalCount > 0);
+    }
+
+    /// <summary>#11715: test_query_tag_rule tests a rule against the collectors' query sightings, and the seeded store held none, so it answered "nothing to test against".</summary>
+    [Fact]
+    public void TheQuerySightings_OnTheSeededStore_AreHeldForTheNewestHours()
+    {
+        var found = Read(connection => Count(connection,
+            "SELECT count(*) FROM query_tag_sightings WHERE key_kind = 'hash' AND last_seen > current_timestamp::TIMESTAMP - INTERVAL 7 DAY"));
+        Assert.True(found > 0);
+    }
+
+    /// <summary>#11715: audit_config reads the capture's real option names, so a capture holds them, at the values of a tuned server.</summary>
+    [Fact]
+    public void TheConfigCapture_HoldsTheOptionsAuditConfigReads()
+    {
+        var found = Read(connection => Count(connection,
+            "SELECT count(*) FROM server_config WHERE configuration_name = 'max degree of parallelism' AND value_in_use = 8"));
+        Assert.True(found > 0);
     }
 }
 

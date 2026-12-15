@@ -39,11 +39,57 @@ GRANT ALTER ANY EVENT SESSION TO [YourLogin];
    the collector records a PERMISSIONS skip instead. */
 GRANT ALTER TRACE TO [YourLogin];
 
-/* Optional: lets the app bootstrap 'blocked process threshold (s)' to 5 when it is still 0.
-   sp_configure + RECONFIGURE require ALTER SETTINGS; without it the bootstrap is logged and
-   skipped, blocked process reports stay empty, and you set the threshold yourself (or via an
-   RDS Parameter Group). Blocking stays visible either way through the DMV blocking snapshot. */
-GRANT ALTER SETTINGS TO [YourLogin];
+/* Optional: lets the login change any server option. Needed only if you want the app to set
+   'blocked process threshold (s)' to 5 itself when it is still 0, because the block below sets it.
+   sp_configure + RECONFIGURE require ALTER SETTINGS; without it the app logs the statement to run
+   and skips the bootstrap. Blocking stays visible either way through the DMV blocking snapshot. */
+-- GRANT ALTER SETTINGS TO [YourLogin];
+
+/* Sets 'blocked process threshold (s)' to 5 when it is 0, so the blocked-process Extended Events
+   session raises reports. A threshold you have already set is left alone. Run it as an administrator;
+   RDS has no sp_configure for it (use the DB parameter group).
+   sp_configure is per instance, so run this block on every availability group replica and failover partner.
+   RECONFIGURE also applies any other pending sp_configure change. */
+DECLARE
+    @threshold integer,
+    @show_advanced integer;
+
+SELECT
+    @threshold = CONVERT(integer, c.value_in_use)
+FROM sys.configurations AS c
+WHERE c.name = N'blocked process threshold (s)';
+
+SELECT
+    @show_advanced = CONVERT(integer, c.value_in_use)
+FROM sys.configurations AS c
+WHERE c.name = N'show advanced options';
+
+IF @threshold = 0
+BEGIN
+    IF @show_advanced = 0
+    BEGIN
+        EXECUTE sys.sp_configure
+            N'show advanced options',
+            1;
+
+        RECONFIGURE;
+    END;
+
+    EXECUTE sys.sp_configure
+        N'blocked process threshold (s)',
+        5;
+
+    RECONFIGURE;
+
+    IF @show_advanced = 0
+    BEGIN
+        EXECUTE sys.sp_configure
+            N'show advanced options',
+            0;
+
+        RECONFIGURE;
+    END;
+END;
 
 /* Optional: SQL Agent job monitoring + failed-job alerts. Direct table grants, deliberately
    NOT SQLAgentReaderRole: that role gates the sp_help_job* procedures, which this product

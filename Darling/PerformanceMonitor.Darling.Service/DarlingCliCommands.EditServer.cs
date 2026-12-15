@@ -681,6 +681,9 @@ public static partial class DarlingCliCommands
             return 1;
         }
 
+        /* #11725: the connection test resolves the row's stored reference as this process, so the host's approved list is loaded first. */
+        LoadSecretReferenceAllowListForCli(config, request!.ConfigPath);
+
         var postgres = config.Postgres;
         if (postgres is null)
         {

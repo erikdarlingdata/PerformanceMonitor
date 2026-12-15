@@ -194,7 +194,8 @@ internal static class DarlingServiceKeyFile
         string directory,
         ServiceKeyFileSpec<TKey> spec,
         Func<ServiceKeyGeneration<TKey>> generate,
-        ILogger logger)
+        ILogger logger,
+        bool replaceExisting = false)
         where TKey : class
     {
         ArgumentException.ThrowIfNullOrEmpty(directory);
@@ -233,10 +234,22 @@ internal static class DarlingServiceKeyFile
 
             if (exists)
             {
-                return Refuse<TKey>(path, "a file is already there, and a key is never written over one", untrusted: false, discarded);
+                /* #11725: the secret-reference allow list is rewritten whole when a reference is added, so its caller asks to replace
+                   a file; a key is never written over one. A file that fails the trust check Load applies is not replaced either. */
+                if (!replaceExisting)
+                {
+                    return Refuse<TKey>(path, "a file is already there, and a key is never written over one", untrusted: false, discarded);
+                }
+
+                var untrustedExisting = DarlingManagedRoles.UntrustedComposeCredentialReason(new FileInfo(path))
+                    ?? (spec.CheckOwner ? UnexpectedOwnerReason(path) : null);
+                if (untrustedExisting is not null)
+                {
+                    return Refuse<TKey>(path, untrustedExisting, untrusted: true, discarded);
+                }
             }
 
-            return Write(path, generate, discarded, spec.UniqueTemporary, spec.CheckOwner, logger);
+            return Write(path, generate, discarded, spec.UniqueTemporary, spec.CheckOwner, logger, overwrite: replaceExisting);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
@@ -399,7 +412,7 @@ internal static class DarlingServiceKeyFile
     /// appeared meanwhile is never replaced.
     /// </summary>
     private static ServiceKeyFileResult<TKey> Write<TKey>(
-        string path, Func<ServiceKeyGeneration<TKey>> generate, string? discarded, bool uniqueTemporary, bool checkOwner, ILogger logger)
+        string path, Func<ServiceKeyGeneration<TKey>> generate, string? discarded, bool uniqueTemporary, bool checkOwner, ILogger logger, bool overwrite = false)
         where TKey : class
     {
         /* A unique temporary (#5366) is created with CreateNew and never deleted first, so a second writer cannot remove
@@ -470,7 +483,7 @@ internal static class DarlingServiceKeyFile
                 throw new InvalidOperationException($"the new file was not kept, because {owner}");
             }
 
-            File.Move(temporary, path, overwrite: false);
+            File.Move(temporary, path, overwrite);
             return new ServiceKeyFileResult<TKey>(ServiceKeyFileState.Generated, generation.Key, path, null, Exists: true, Untrusted: false, discarded);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)

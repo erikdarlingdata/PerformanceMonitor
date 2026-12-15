@@ -11,6 +11,7 @@ using System.Collections.Generic;
 using System.Runtime.Versioning;
 using System.Security.Cryptography;
 using System.Text;
+using Microsoft.Extensions.Logging;
 using PerformanceMonitor.Darling.Storage;
 
 namespace PerformanceMonitor.Darling.Service;
@@ -130,6 +131,12 @@ public static class DarlingSecrets
         }
     }
 
+    /// <summary>What the allow list must hold for <paramref name="reference"/> in <paramref name="slot"/> of <paramref name="server"/>
+    /// (#11725): the row's server id, the host and port it names and its encrypt mode and certificate trust, read the way the first-start
+    /// seed reads the row.</summary>
+    private static SecretReferenceApproval ApprovalFor(MonitoredServer server, string slot, string reference) =>
+        SecretReferenceApproval.For(slot, server.ServerId, server.ConnectionIdentity, reference);
+
     /// <summary>The refusal for a stored reference that darling.json declares for the same server with connection settings that
     /// differ from the registry's (#9693). It names no path and no variable.</summary>
     internal const string ReferenceDeclaredForOtherSettingsText =
@@ -148,7 +155,8 @@ public static class DarlingSecrets
     /// nothing else stops. The text is the refusal's own sentence, which names no path and no variable, and the
     /// referenced value is never read.</para>
     /// </summary>
-    private static string ResolveStoredReference(string reference, string settingName, bool declaredByFile, bool declaredForOtherSettings = false)
+    private static string ResolveStoredReference(
+        string reference, string settingName, bool declaredByFile, bool declaredForOtherSettings = false, SecretReferenceApproval? approval = null)
     {
         /* One exception to the refusal: darling.json itself declares this same reference, in this same slot, for this same
            server id (MonitoredServer.EncryptedPasswordDeclaredByFile). The mark is set where the server is built, from the
@@ -158,6 +166,25 @@ public static class DarlingSecrets
             /* #9693: a reference darling.json declares for this server with other connection settings is refused all the same,
                and the sentence says what is true of it: the settings differ. A reference no entry declares keeps the refusal's own. */
             throw new InvalidOperationException($"{settingName}: {(declaredForOtherSettings ? ReferenceDeclaredForOtherSettingsText : refusal)}");
+        }
+
+        /* #11725: a reference only the store holds is resolved only when the host approved it (the list kept beside the service's keys)
+           for this slot of this row, at the host and port the row names now, so whoever can write a row cannot make the service read a
+           variable or a file it never named, or send an approved one to a host of their choosing. The sentence names the command that
+           approves it, and no path, variable or value. */
+        if (approval is { } wanted && !declaredByFile && !declaredForOtherSettings)
+        {
+            /* The list is loaded by the service at start and by each CLI verb that resolves a reference; a process that did not load it
+               refuses, it never resolves unchecked. */
+            if (DarlingSecretReferenceAllowList.Current is not { } approved)
+            {
+                throw new InvalidOperationException($"{settingName}: {DarlingSecretReferenceAllowList.NotLoadedRefusalText}");
+            }
+
+            if (!approved.IsApproved(wanted))
+            {
+                throw new InvalidOperationException($"{settingName}: {approved.RefusalText(wanted)}");
+            }
         }
 
         return DarlingSecretSource.Resolve(reference, settingName);
@@ -195,7 +222,8 @@ public static class DarlingSecrets
             {
                 return ResolveStoredReference(
                     server.EncryptedPassword, $"servers['{server.DisplayName}'].encryptedPassword", server.EncryptedPasswordDeclaredByFile,
-                    server.EncryptedPasswordDeclaredForOtherSettings);
+                    server.EncryptedPasswordDeclaredForOtherSettings,
+                    approval: ApprovalFor(server, DarlingSecretReferenceAllowList.PasswordSlot, server.EncryptedPassword));
             }
 
             /* #2255: the raw CryptographicException ("Key not valid for use in specified state") reached the
@@ -291,7 +319,8 @@ public static class DarlingSecrets
         if (DarlingSecretSource.IsReference(blob))
         {
             return ResolveStoredReference(
-                blob, $"servers['{server.DisplayName}'].remediationEncryptedPassword", server.RemediationEncryptedPasswordDeclaredByFile);
+                blob, $"servers['{server.DisplayName}'].remediationEncryptedPassword", server.RemediationEncryptedPasswordDeclaredByFile,
+                approval: ApprovalFor(server, DarlingSecretReferenceAllowList.RemediationSlot, blob));
         }
 
         return OpenSaved(
@@ -323,7 +352,28 @@ public static class DarlingSecrets
             throw new InvalidOperationException($"{setting}: only an env:NAME or file:path reference is accepted, never a stored password.");
         }
 
-        return ResolveStoredReference(reference, setting, server.HypotheticalIndexEncryptedPasswordDeclaredByFile);
+        return ResolveStoredReference(
+            reference, setting, server.HypotheticalIndexEncryptedPasswordDeclaredByFile,
+            approval: ApprovalFor(server, DarlingSecretReferenceAllowList.HypotheticalIndexSlot, reference));
+    }
+
+    /// <summary>
+    /// The one warning a service start writes when <c>config_notification</c> holds an SMTP <c>env:</c>/<c>file:</c> reference that
+    /// darling.json does not declare for the same host, port, SSL setting and user (#11725): such a reference is refused now, so email
+    /// stops after an upgrade, and without this line nothing at start says why. It names the two ways back and no reference, path or
+    /// variable. Returns whether it warned.
+    /// </summary>
+    internal static bool WarnUndeclaredSmtpReference(SmtpConfig? smtp, ILogger logger)
+    {
+        if (smtp?.EncryptedPassword is not { } stored || !DarlingSecretSource.IsReference(stored) || smtp.EncryptedPasswordDeclaredByFile)
+        {
+            return false;
+        }
+
+        logger.LogWarning(
+            "Email is not sent: the notification settings in the store hold an env: or file: reference for the SMTP password that darling.json does not declare for the same SMTP host, port, SSL setting and user name. "
+            + "Declare it in darling.json for that host, port, SSL setting and user, or save the SMTP password again from the Viewer or the MCP notification tool (#11725)");
+        return true;
     }
 
     /// <summary>
@@ -343,6 +393,16 @@ public static class DarlingSecrets
         var stored = smtp.EncryptedPassword!;
         if (DarlingSecretSource.IsReference(stored))
         {
+            /* #11725: no command, page or tool stores an SMTP reference in the store (the Viewer and MCP seal what they write), and the
+               managed admin role can update config_notification, so a reference there is one someone wrote by SQL. It is used only when
+               darling.json declares it for this host, port, SSL flag and user (SmtpConfig.EncryptedPasswordDeclaredByFile). */
+            if (!smtp.EncryptedPasswordDeclaredByFile)
+            {
+                throw new InvalidOperationException(
+                    "smtp.encryptedPassword: a stored env: or file: reference is used for the SMTP password only when darling.json declares it for the same SMTP host, port, SSL setting and user name. "
+                    + "Declare it in darling.json, or save the SMTP password again from the Viewer or the MCP notification tool.");
+            }
+
             return ResolveStoredReference(stored, "smtp.encryptedPassword", smtp.EncryptedPasswordDeclaredByFile);
         }
 
