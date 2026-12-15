@@ -310,7 +310,7 @@ public sealed class IoDailyThreeWayStitchLiveTests
 
     /* One row per day from firstDaysAgo to lastDaysAgo days before today, hourOffset hours past midnight, into the view's materialization. The INSERT
        names every column: the grouping columns by name, every number 1, every hash and handle one value, anything else NULL. */
-    private static async Task SeedAsync(NpgsqlConnection connection, string view, DateTime today, int firstDaysAgo, int lastDaysAgo, int hourOffset, CancellationToken ct,
+    internal static async Task SeedAsync(NpgsqlConnection connection, string view, DateTime today, int firstDaysAgo, int lastDaysAgo, int hourOffset, CancellationToken ct,
         int serverId = ServerId, string? hash = null)
     {
         var materialization = await TimescaleSupport.ResolveMaterializationAsync(connection, view, ct);

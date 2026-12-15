@@ -82,7 +82,7 @@ public sealed class DailySummaryRangeReadLiveTests
             await using var source = NpgsqlDataSource.Create(scratch.ConnectionString);
             var (newSql, oldSql, read) = await StatementsAsync(source, today.AddDays(-12), ct);
 
-            var bounds = await read.ReadBoundsAsync(connection, null, newSql, ServerA, ct);
+            var bounds = await read.ReadBoundsAsync(connection, null, newSql, ServerA, today.AddDays(-12), today.AddDays(1), ct);
             Assert.Equal(today, bounds.RawFloor);
             Assert.Equal(await ScalarAsync(connection, "SELECT " + QueryStatsIoDailyCount.ReadBoundarySql(), ct), bounds.ReadBoundary);
 
@@ -108,7 +108,7 @@ public sealed class DailySummaryRangeReadLiveTests
             await using var source = NpgsqlDataSource.Create(scratch.ConnectionString);
             var (newSql, oldSql, read) = await StatementsAsync(source, today.AddDays(-12), ct);
 
-            var bounds = await read.ReadBoundsAsync(connection, null, newSql, ServerB, ct);
+            var bounds = await read.ReadBoundsAsync(connection, null, newSql, ServerB, today.AddDays(-12), today.AddDays(1), ct);
             Assert.Null(bounds.RawFloor);
             Assert.NotNull(bounds.ReadBoundary);
 
@@ -256,7 +256,7 @@ public sealed class DailySummaryRangeReadLiveTests
         NpgsqlConnection connection, string oldSql, string newSql, DailySummaryRangeRead read, int server, DateTime start, DateTime end, CancellationToken ct)
     {
         var values = await DailySummaryRunBinder.ValuesAsync(connection, server, start, end, cancellationToken: ct);
-        var bounds = await read.ReadBoundsAsync(connection, null, newSql, server, ct);
+        var bounds = await read.ReadBoundsAsync(connection, null, newSql, server, start, end, ct);
         return await StoreQueryDifferential.AssertSameRowsAsync(
             connection,
             oldSql, command => AddValues(command, values),
@@ -273,7 +273,7 @@ public sealed class DailySummaryRangeReadLiveTests
         NpgsqlConnection connection, string newSql, DailySummaryRangeRead read, int server, DateTime start, DateTime end, CancellationToken ct)
     {
         var values = await DailySummaryRunBinder.ValuesAsync(connection, server, start, end, cancellationToken: ct);
-        var bounds = await read.ReadBoundsAsync(connection, null, newSql, server, ct);
+        var bounds = await read.ReadBoundsAsync(connection, null, newSql, server, start, end, ct);
         await using var command = new NpgsqlCommand(newSql, connection);
         AddValues(command, values);
         DailySummaryRangeRead.Bind(command.Parameters, newSql, bounds);

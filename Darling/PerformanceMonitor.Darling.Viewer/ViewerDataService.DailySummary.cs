@@ -173,7 +173,8 @@ public sealed partial class ViewerDataService
            asked to read (see DailySummaryRangeCache's own doc) — a sub-range resolved on its own could route to
            a different tier than the range it is part of, which would silently change what a day's
            unique_queries means between two rows of the same read. */
-        /* #11482: the raw tail's floor and the stored-count boundary are bound ($9, $10), read in the transaction that holds the statement. */
+        /* #11482: the raw tail's floor and the stored-count boundary are bound ($9, $10), and #11722 the runs of days the daily rollups hold ($11 to $14), read in the
+           transaction that holds the statement. */
         var rangeRead = DailySummarySql.RangeReadFor(tier, coverage, fromDate);
         var routedSql = rangeRead.Sql;
 
@@ -187,7 +188,7 @@ public sealed partial class ViewerDataService
             await using var connection = await _dataSource.OpenConnectionAsync(readToken);
             await using var transaction = await CollectionLogDaily.BeginReadAsync(connection, readToken);
             var run = await CollectionLogDaily.ReadRunAsync(connection, transaction, serverId, start.Date, end.Date, DateTime.UtcNow, readToken);
-            var bounds = await rangeRead.ReadBoundsAsync(connection, transaction, sql, serverId, readToken);
+            var bounds = await rangeRead.ReadBoundsAsync(connection, transaction, sql, serverId, start.Date, end.Date, readToken);
             await using var command = new NpgsqlCommand(sql, connection, transaction);
             command.CommandTimeout = ViewerCommandDeadlines.CurrentInteractiveReadSeconds;
             command.Parameters.Add(new NpgsqlParameter<int> { TypedValue = serverId });
