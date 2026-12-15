@@ -338,11 +338,12 @@ public static partial class DarlingCliCommands
 
             foreach (var entry in array.OfType<JsonObject>())
             {
+                /* The host and port the way the add reads them (#11725): the add core stores the trimmed host and takes the port from a JSON
+                   string as well as a number ("5433"), so a request that names one that way is stored at that port and is approved at it. */
                 if (entry["password"] is JsonValue p && p.TryGetValue<string>(out var reference) && DarlingSecretReferenceAllowList.IsStorable(reference)
-                    && entry["host"] is JsonValue h && h.TryGetValue<string>(out var host))
+                    && DarlingMcpServerAdminTools.TryGetString(entry, "host") is { } host)
                 {
-                    var port = entry["port"] is JsonValue n && n.TryGetValue<int>(out var number) ? number : 0;
-                    found.Add(new RequestedReference(host, port, reference!));
+                    found.Add(new RequestedReference(host.Trim(), DarlingMcpServerAdminTools.ResolvePort(entry).Port, reference!));
                 }
             }
 
