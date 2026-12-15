@@ -115,6 +115,7 @@ public sealed class DarlingFirstCallBudgetHarness
         ["get_change_windows"] = "a change window is declared by a write tool, and the seed makes none",
         ["get_change_watches"] = "a change watch is set by a write tool, and the seed makes none",
         ["get_saved_perfcast_projections"] = "a projection is saved by a write tool, and the seed makes none",
+        ["get_store_maintenance_readiness"] = "the healthy answer is empty: the verdict says the store is safe for maintenance, and the lists it would fill (a strong lock, a long transaction, a running vacuum, a replication slot holding WAL, a crashed job) have nothing to name on an idle store",
         ["get_identity_capacity_exclusions"] = "an exclusion is added by a write tool, and the seed makes none",
     };
 
@@ -188,12 +189,20 @@ public sealed class DarlingFirstCallBudgetHarness
         return names.Any(n => System.Text.RegularExpressions.Regex.IsMatch(r.Note, @"\b" + System.Text.RegularExpressions.Regex.Escape(n) + @"\b"));
     }
 
+    /// <summary>The report's line on the Query Store read indexes at pass time (#11715): how many are valid, and the names of any that are not.</summary>
+    internal static string IndexLine(IReadOnlyDictionary<string, bool> validity)
+    {
+        var notValid = validity.Where(v => !v.Value).Select(v => v.Key).ToList();
+        return $"Query Store read indexes valid at pass time (pg_index.indisvalid): {validity.Count - notValid.Count} of {validity.Count}"
+               + (notValid.Count == 0 ? "." : ". Not valid: " + string.Join(", ", notValid) + ".");
+    }
+
     internal static bool IsMiss(Row r) => r.Ms > BudgetMs || r.Status is "timeout" or "crashed" or "exception" || r.Error is not null;
 
     /// <summary>The markdown and JSON of a pass, in Lite's shape with the Darling additions (the warm/cold line, the scale, the 7-day rows, jobs that ran).</summary>
     internal static (string Markdown, string Json) BuildReport(
         IReadOnlyList<Row> rows, IReadOnlyList<string> noRecipe, IReadOnlyList<string> notServed, bool cold, double scale, string login,
-        IReadOnlyList<string>? noSevenDay = null)
+        IReadOnlyList<string>? noSevenDay = null, string? indexLine = null)
     {
         var sorted = rows.OrderByDescending(r => r.Ms).ToList();
         var misses = sorted.Where(IsMiss).Select(r => r.Label).ToList();
@@ -208,6 +217,7 @@ public sealed class DarlingFirstCallBudgetHarness
             ? "COLD: the store was restarted before each call (PM_FIRSTCALL_PG_RESTART). The operating system's file cache may still be warm on a host that cannot drop it."
             : "WARM: PM_FIRSTCALL_PG_RESTART was not set, so no call started from a cold store.");
         text.AppendLine($"Store login: {login}.");
+        if (indexLine is not null) text.AppendLine(indexLine);
         text.AppendLine("Policy jobs: each TimescaleDB policy job ran once after the seed and every scheduled job's next start was moved past the pass, so a restart finds none due (#11715).");
         text.AppendLine();
         text.AppendLine($"Runs: {rows.Count}. Misses: {misses.Count}. Hollow answers not explained by ExpectedEmpty: {unexplained.Count}. Hollow and expected: {expected.Count}. Tools with no recipe: {noRecipe.Count}.");
@@ -314,8 +324,18 @@ public sealed class DarlingFirstCallBudgetHarness
 
             var rows = new List<Row>();
             var noSevenDay = new List<string>();
+            var topUp = new DarlingSpeedBudgetTopUp();
+            var topUpTime = TimeSpan.Zero;
             foreach (var (tool, label, args, fallbacks, note) in work)
             {
+                /* #11715: before the cold restart, so the copied pages are not warm for the call. */
+                var topUpWatch = Stopwatch.StartNew();
+                if (await topUp.TopUpIfDueAsync(seeded.ConnectionString, end, ct))
+                {
+                    topUpTime += topUpWatch.Elapsed;
+                    Console.WriteLine(FormattableString.Invariant($"Top-up {topUp.Runs} before {label} took {topUpWatch.Elapsed.TotalSeconds:0.0} s, {topUp.RowsWritten.Count} tables."));
+                }
+
                 await RunColdStepAsync(restart, seeded.ConnectionString, ct);
                 var row = await RunChildAsync(tool.Name, label, args, fallbacks, seeded.ConnectionString, root, ct);
                 if (label.EndsWith(" (7d)", StringComparison.Ordinal) && RefusesSevenDay(row, tool))
@@ -329,7 +349,9 @@ public sealed class DarlingFirstCallBudgetHarness
                 rows.Add(row);
             }
 
-            var (markdown, json) = BuildReport(rows, noRecipe, notServed, cold: !string.IsNullOrWhiteSpace(restart), scale, "the store owner (no compose credential files in a seeded store)", noSevenDay);
+            var validity = await DarlingSpeedBudgetState.ReadQueryStoreIndexValidityAsync(seeded.ConnectionString, ct);
+            var (markdown, json) = BuildReport(rows, noRecipe, notServed, cold: !string.IsNullOrWhiteSpace(restart), scale, "the store owner (no compose credential files in a seeded store)", noSevenDay,
+                IndexLine(validity));
             Console.WriteLine(markdown);
             if (Environment.GetEnvironmentVariable("PM_TIMING_OUT") is { Length: > 0 } outDir)
             {

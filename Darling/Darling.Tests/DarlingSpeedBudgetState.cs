@@ -86,7 +86,16 @@ internal sealed class DarlingSpeedBudgetState : IDarlingSeedPhases
         {
             /* The rollups the builders wrote, and anything the day slices left, by the same policies. */
             await CompressByPolicyAsync(connection, endUtc, ct);
+        }
 
+        /* #11715: the Query Store read indexes and the self-key backfill, which the service builds in the background 20 minutes after each start. A store
+           the pass times is a settled one, so they are built before the policy jobs and the VACUUM. */
+        var indexWatch = Stopwatch.StartNew();
+        await BuildBackgroundObjectsAsync(connectionString, ct);
+        Timings["background_indexes"] = indexWatch.Elapsed;
+
+        await using (var connection = await OpenAsync(connectionString, ct))
+        {
             /* #11715: every policy job runs once to completion before the VACUUM, so nothing the policies would do is left for the first-call pass. */
             var jobsWatch = Stopwatch.StartNew();
             await RunPolicyJobsOnceAsync(connection, ct);
@@ -100,18 +109,75 @@ internal sealed class DarlingSpeedBudgetState : IDarlingSeedPhases
         }
     }
 
+    /// <summary>The eight Query Store read indexes the service builds in the background (#11715), by their catalog names.</summary>
+    internal static readonly IReadOnlyList<string> QueryStoreReadIndexes =
+    [
+        QueryStoreBackgroundIndexes.WideServerFirstExecIndexName,
+        QueryStoreBackgroundIndexes.LatestServerFirstExecIndexName,
+        QueryStoreBackgroundIndexes.WideNonRegularFirstExecIndexName,
+        QueryStoreBackgroundIndexes.WideNullStartFirstExecIndexName,
+        QueryStoreBackgroundIndexes.WideDatabaseQueryFirstExecIndexName,
+        QueryStoreBackgroundIndexes.LatestDatabaseQueryFirstExecIndexName,
+        QueryStoreBackgroundIndexes.StatementTextServerLastSeenIndexName,
+        QueryStoreBackgroundIndexes.GridDailyRankingIndexName,
+    ];
+
     /// <summary>
-    /// Runs each TimescaleDB policy job of the store schema once, oldest next start first, and waits for it. The first-call pass restarts
-    /// PostgreSQL before every call, and on each start the scheduler runs every job whose next start has passed: a seed that leaves them all
+    /// What the service's background start-up tasks leave behind (#11715), through the service's own entry points with no delay: Phase A of the
+    /// interval partitions (the index builds wait for it), every background index in the service's order, and the Query Store self-key backfill.
+    /// Each entry point logs its own failure and never throws, so <see cref="ReadQueryStoreIndexValidityAsync"/> is what tells whether it worked.
+    /// </summary>
+    internal async Task BuildBackgroundObjectsAsync(string connectionString, CancellationToken ct)
+    {
+        await using var source = NpgsqlDataSource.Create(
+            new NpgsqlConnectionStringBuilder(connectionString) { CommandTimeout = 0 }.ConnectionString);
+
+        foreach (var table in QueryStoreIntervalPartitions.DayPartitioned)
+        {
+            await using var connection = await source.OpenConnectionAsync(ct);
+            await QueryStoreIntervalPartitions.RunPromotionAsync(connection, table, DateTime.UtcNow, _logger, ct);
+        }
+
+        await QueryStoreBackgroundIndexes.RunDelayedAsync(source, _logger, TimeSpan.Zero, QueryStoreBackgroundIndexes.All, ct);
+        await QueryStoreSelfKeys.RunDelayedAsync(source, _logger, TimeSpan.Zero, ct);
+    }
+
+    /// <summary>For each of <see cref="QueryStoreReadIndexes"/>: whether the index exists and is valid (<c>pg_index.indisvalid</c>), as a query plans on it.</summary>
+    internal static async Task<IReadOnlyDictionary<string, bool>> ReadQueryStoreIndexValidityAsync(string connectionString, CancellationToken ct)
+    {
+        var result = new Dictionary<string, bool>(StringComparer.Ordinal);
+        await using var connection = await OpenAsync(connectionString, ct);
+        foreach (var name in QueryStoreReadIndexes)
+        {
+            await using var read = new NpgsqlCommand(
+                "SELECT i.indisvalid FROM pg_index i WHERE i.indexrelid = to_regclass($1)", connection);
+            read.Parameters.AddWithValue(name);
+            result[name] = await read.ExecuteScalarAsync(ct) is true;
+        }
+
+        return result;
+    }
+
+    /// <summary>The longest one policy job is waited for (#11715): a compression or a refresh over days of rows is long, a job that has not finished in this is stuck.</summary>
+    internal static readonly TimeSpan PolicyJobLimit = TimeSpan.FromMinutes(90);
+
+    /// <summary>
+    /// Runs each TimescaleDB policy job of the store schema once through the scheduler, oldest next start first, and waits for it. The first-call pass
+    /// restarts PostgreSQL before every call, and on each start the scheduler runs every job whose next start has passed: a seed that leaves them all
     /// overdue makes a long job (a compression or a refresh over days of rows) land inside the call being timed, and a restart that cuts it
     /// short leaves it overdue again for the next call. A store the service has run for days does not have every policy job overdue at once.
+    /// A run goes through the scheduler (the job's next start set to now) and not through <c>CALL run_job</c>, because TimescaleDB keeps its job history
+    /// (<c>get_store_job_runs</c>) for the scheduler's runs only.
     /// </summary>
-    internal static async Task RunPolicyJobsOnceAsync(NpgsqlConnection connection, CancellationToken ct)
+    internal static async Task RunPolicyJobsOnceAsync(NpgsqlConnection connection, CancellationToken ct) =>
+        await RunPolicyJobsOnceAsync(connection, PolicyJobLimit, ct);
+
+    internal static async Task RunPolicyJobsOnceAsync(NpgsqlConnection connection, TimeSpan limit, CancellationToken ct)
     {
         var jobs = new List<int>();
         await using (var read = new NpgsqlCommand(
             $@"SELECT job_id FROM timescaledb_information.jobs
-               WHERE proc_name LIKE 'policy\_%' AND hypertable_schema = '{PgSchemaGenerator.CollectSchema}'
+               WHERE proc_name LIKE 'policy\_%' AND hypertable_schema = '{PgSchemaGenerator.CollectSchema}' AND scheduled
                ORDER BY next_start NULLS FIRST, job_id",
             connection))
         await using (var reader = await read.ExecuteReaderAsync(ct))
@@ -124,9 +190,56 @@ internal sealed class DarlingSpeedBudgetState : IDarlingSeedPhases
 
         foreach (var jobId in jobs)
         {
-            await using var run = new NpgsqlCommand("CALL run_job($1)", connection) { CommandTimeout = 0 };
-            run.Parameters.AddWithValue(jobId);
-            await run.ExecuteNonQueryAsync(ct);
+            /* The database's own clock on both sides: a run counts when it started after this point. */
+            DateTime startedAfter;
+            await using (var mark = new NpgsqlCommand("SELECT clock_timestamp()::timestamp", connection))
+            {
+                startedAfter = (DateTime)(await mark.ExecuteScalarAsync(ct))!;
+            }
+
+            await using (var due = new NpgsqlCommand("SELECT alter_job($1, next_start => clock_timestamp())", connection))
+            {
+                due.Parameters.AddWithValue(jobId);
+                await due.ExecuteNonQueryAsync(ct);
+            }
+
+            await WaitForSchedulerRunAsync(connection, jobId, startedAfter, limit, ct);
+        }
+    }
+
+    /// <summary>Waits until <c>job_stats</c> shows a run of the job that started after <paramref name="startedAfter"/> and has finished. A failed run is an error, as a failed <c>run_job</c> was.</summary>
+    private static async Task WaitForSchedulerRunAsync(NpgsqlConnection connection, int jobId, DateTime startedAfter, TimeSpan limit, CancellationToken ct)
+    {
+        var watch = Stopwatch.StartNew();
+        while (true)
+        {
+            string? status = null;
+            await using (var poll = new NpgsqlCommand(
+                @"SELECT last_run_status FROM timescaledb_information.job_stats
+                  WHERE job_id = $1 AND last_run_started_at::timestamp >= $2 AND job_status <> 'Running' AND last_run_status IS NOT NULL",
+                connection))
+            {
+                poll.Parameters.AddWithValue(jobId);
+                poll.Parameters.AddWithValue(startedAfter);
+                status = await poll.ExecuteScalarAsync(ct) as string;
+            }
+
+            if (status is not null)
+            {
+                if (!string.Equals(status, "Success", StringComparison.OrdinalIgnoreCase))
+                {
+                    throw new InvalidOperationException($"TimescaleDB job {jobId} ended {status} in the scheduler's run.");
+                }
+
+                return;
+            }
+
+            if (watch.Elapsed > limit)
+            {
+                throw new TimeoutException($"TimescaleDB job {jobId} did not finish a scheduler run within {limit.TotalMinutes:0} minutes.");
+            }
+
+            await Task.Delay(TimeSpan.FromSeconds(1), ct);
         }
     }
 
