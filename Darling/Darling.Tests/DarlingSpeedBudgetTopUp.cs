@@ -238,11 +238,16 @@ internal sealed class DarlingSpeedBudgetTopUp
     /// </summary>
     private static async Task WriteStoreConnectionSampleAsync(NpgsqlConnection connection, DateTime now, CancellationToken ct)
     {
-        await using var command = new NpgsqlCommand(
+        await using var slots = new NpgsqlCommand(
             @"INSERT INTO collect.store_connection_slots
                   (sample_time, max_connections, superuser_reserved_connections, reserved_connections, backends_total, slots_available)
-              VALUES ($1, 200, 3, 0, 12, 185) ON CONFLICT DO NOTHING;
-              INSERT INTO collect.store_connection_samples (sample_time, role_name, application_name, state, wait_event_type, backends)
+              VALUES ($1, 200, 3, 0, 12, 185) ON CONFLICT DO NOTHING",
+            connection);
+        slots.Parameters.AddWithValue(NpgsqlTypes.NpgsqlDbType.Timestamp, now);
+        await slots.ExecuteNonQueryAsync(ct);
+
+        await using var command = new NpgsqlCommand(
+            @"INSERT INTO collect.store_connection_samples (sample_time, role_name, application_name, state, wait_event_type, backends)
               VALUES ($1, 'darling', 'PerformanceMonitor.Darling', 'idle', NULL, 9), ($1, 'darling', 'PerformanceMonitor.Darling', 'active', NULL, 3) ON CONFLICT DO NOTHING",
             connection);
         command.Parameters.AddWithValue(NpgsqlTypes.NpgsqlDbType.Timestamp, now);

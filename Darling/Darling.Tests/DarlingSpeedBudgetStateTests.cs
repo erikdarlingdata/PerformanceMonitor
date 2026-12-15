@@ -80,7 +80,11 @@ public sealed partial class DarlingSpeedBudgetStateTests
             without.Add(reader.GetString(0));
         }
 
-        Assert.True(without.Count == 0, "policy jobs with no successful scheduler run in job_history: " + string.Join(", ", without));
+        await using var logging = new NpgsqlCommand("SHOW timescaledb.enable_job_execution_logging", connection);
+        var loggingValue = (string?)await logging.ExecuteScalarAsync(ct);
+        await using var history = new NpgsqlCommand("SELECT count(*) FROM timescaledb_information.job_history", connection);
+        var historyRows = (long)(await history.ExecuteScalarAsync(ct))!;
+        Assert.True(without.Count == 0, $"{without.Count} policy jobs with no successful scheduler run in job_history (enable_job_execution_logging {loggingValue}, {historyRows} history rows): " + string.Join(", ", without));
     }
 
     /// <summary>
