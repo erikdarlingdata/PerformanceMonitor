@@ -8,6 +8,7 @@
 
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Globalization;
 using System.Linq;
 using System.Threading;
@@ -45,6 +46,12 @@ internal sealed class DarlingSpeedBudgetState : IDarlingSeedPhases
     /// <summary>The ticks each builder ran in <see cref="FinishAsync"/>, by builder name: what a caller reads to see that a catch-up looped.</summary>
     public Dictionary<string, int> BuilderTicks { get; } = new(StringComparer.Ordinal);
 
+    /// <summary>
+    /// How long a step of <see cref="FinishAsync"/> took that <c>DarlingSeeded.Timings</c> cannot name, because the store times <see cref="FinishAsync"/>
+    /// as one phase. <c>policy_jobs_run</c> is the single run of every TimescaleDB policy job.
+    /// </summary>
+    public Dictionary<string, TimeSpan> Timings { get; } = new(StringComparer.Ordinal);
+
     public async Task BeforeInsertsAsync(string connectionString, DateTime startUtc, DateTime endUtc, CancellationToken ct)
     {
         await using var connection = await OpenAsync(connectionString, ct);
@@ -80,10 +87,61 @@ internal sealed class DarlingSpeedBudgetState : IDarlingSeedPhases
             /* The rollups the builders wrote, and anything the day slices left, by the same policies. */
             await CompressByPolicyAsync(connection, endUtc, ct);
 
+            /* #11715: every policy job runs once to completion before the VACUUM, so nothing the policies would do is left for the first-call pass. */
+            var jobsWatch = Stopwatch.StartNew();
+            await RunPolicyJobsOnceAsync(connection, ct);
+            Timings["policy_jobs_run"] = jobsWatch.Elapsed;
+
             /* A live store has autovacuum statistics, so the first call plans on them. */
             await using var vacuum = new NpgsqlCommand("VACUUM (ANALYZE)", connection) { CommandTimeout = 0 };
             await vacuum.ExecuteNonQueryAsync(ct);
+
+            await MoveJobStartsPastThePassAsync(connection, ct);
         }
+    }
+
+    /// <summary>
+    /// Runs each TimescaleDB policy job of the store schema once, oldest next start first, and waits for it. The first-call pass restarts
+    /// PostgreSQL before every call, and on each start the scheduler runs every job whose next start has passed: a seed that leaves them all
+    /// overdue makes a long job (a compression or a refresh over days of rows) land inside the call being timed, and a restart that cuts it
+    /// short leaves it overdue again for the next call. A store the service has run for days does not have every policy job overdue at once.
+    /// </summary>
+    internal static async Task RunPolicyJobsOnceAsync(NpgsqlConnection connection, CancellationToken ct)
+    {
+        var jobs = new List<int>();
+        await using (var read = new NpgsqlCommand(
+            $@"SELECT job_id FROM timescaledb_information.jobs
+               WHERE proc_name LIKE 'policy\_%' AND hypertable_schema = '{PgSchemaGenerator.CollectSchema}'
+               ORDER BY next_start NULLS FIRST, job_id",
+            connection))
+        await using (var reader = await read.ExecuteReaderAsync(ct))
+        {
+            while (await reader.ReadAsync(ct))
+            {
+                jobs.Add(reader.GetInt32(0));
+            }
+        }
+
+        foreach (var jobId in jobs)
+        {
+            await using var run = new NpgsqlCommand("CALL run_job($1)", connection) { CommandTimeout = 0 };
+            run.Parameters.AddWithValue(jobId);
+            await run.ExecuteNonQueryAsync(ct);
+        }
+    }
+
+    /// <summary>
+    /// Moves the next start of every scheduled job past the pass, so a restart finds no job due. The jobs stay scheduled: the store reads that
+    /// report job state (job runs, maintenance readiness, compression health) must still see them.
+    /// </summary>
+    internal static async Task MoveJobStartsPastThePassAsync(NpgsqlConnection connection, CancellationToken ct)
+    {
+        await using var move = new NpgsqlCommand(
+            @"SELECT alter_job(job_id, next_start => now() + interval '12 hours')
+              FROM timescaledb_information.jobs
+              WHERE scheduled",
+            connection) { CommandTimeout = 0 };
+        await move.ExecuteNonQueryAsync(ct);
     }
 
     private static async Task<NpgsqlConnection> OpenAsync(string connectionString, CancellationToken ct)

@@ -57,6 +57,7 @@ public sealed partial class DarlingSpeedBudgetStateTests
         await AssertChunksAreCompressedExactlyByPolicyAsync(connection, fixture, ct);
         await AssertDefaultPartitionsAreEmptyAsync(connection, ct);
         await AssertEveryClosedDayIsBuiltAsync(connection, fixture, ct);
+        await AssertPolicyJobsRanAndNoJobIsDueAsync(connection, fixture, ct);
     }
 
     private static async Task<Fixture> SeedAsync(ScratchPostgres scratch, CancellationToken ct)
@@ -380,5 +381,47 @@ public sealed partial class DarlingSpeedBudgetStateTests
         }
 
         Assert.True(fixture.State.BuilderTicks.Count >= 10, $"Only {fixture.State.BuilderTicks.Count} builders ran.");
+    }
+
+    /// <summary>
+    /// #11715: after the finish every policy job of the store has a successful run (so no long job is left for the first restart to run inside a
+    /// timed call), and no scheduled job is due within the hour (a restart finds none). Jobs stay scheduled: the store's job-state reads need them.
+    /// </summary>
+    private static async Task AssertPolicyJobsRanAndNoJobIsDueAsync(NpgsqlConnection connection, Fixture fixture, CancellationToken ct)
+    {
+        var neverRan = new List<string>();
+        var due = new List<string>();
+        var scheduled = 0;
+        await using (var read = new NpgsqlCommand(
+            @"SELECT j.job_id, j.proc_name, coalesce(j.hypertable_name, ''), j.scheduled, j.next_start < now() + interval '1 hour',
+                     s.last_successful_finish IS NOT NULL
+              FROM timescaledb_information.jobs j
+              LEFT JOIN timescaledb_information.job_stats s ON s.job_id = j.job_id",
+            connection))
+        await using (var reader = await read.ExecuteReaderAsync(ct))
+        {
+            while (await reader.ReadAsync(ct))
+            {
+                var label = $"{reader.GetString(1)} on {reader.GetString(2)} ({reader.GetInt32(0)})";
+                if (reader.GetString(1).StartsWith("policy_", StringComparison.Ordinal) && reader.GetString(2).Length > 0 && !reader.GetBoolean(5))
+                {
+                    neverRan.Add(label);
+                }
+
+                if (reader.GetBoolean(3))
+                {
+                    scheduled++;
+                    if (!reader.IsDBNull(4) && reader.GetBoolean(4))
+                    {
+                        due.Add(label);
+                    }
+                }
+            }
+        }
+
+        Assert.True(neverRan.Count == 0, "Policy jobs with no successful run: " + string.Join(", ", neverRan));
+        Assert.True(due.Count == 0, "Scheduled jobs due within the hour: " + string.Join(", ", due));
+        Assert.True(scheduled > 0, "No job is scheduled: the store's job-state reads would see none.");
+        Assert.True(fixture.State.Timings.ContainsKey("policy_jobs_run"), "The finish did not record the time the policy jobs took.");
     }
 }

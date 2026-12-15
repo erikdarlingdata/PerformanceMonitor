@@ -209,6 +209,7 @@ public sealed class DarlingFirstCallBudgetHarness
             ? "COLD: the store was restarted before each call (PM_FIRSTCALL_PG_RESTART). The operating system's file cache may still be warm on a host that cannot drop it."
             : "WARM: PM_FIRSTCALL_PG_RESTART was not set, so no call started from a cold store.");
         text.AppendLine($"Store login: {login}.");
+        text.AppendLine("Policy jobs: each TimescaleDB policy job ran once after the seed and every scheduled job's next start was moved past the pass, so a restart finds none due (#11715).");
         text.AppendLine();
         text.AppendLine($"Runs: {rows.Count}. Misses: {misses.Count}. Hollow answers not explained by ExpectedEmpty: {unexplained.Count}. Hollow and expected: {expected.Count}. Tools with no recipe: {noRecipe.Count}.");
         if (notServed.Count > 0) text.AppendLine("Named slow tools that are not served: " + string.Join(", ", notServed));
@@ -275,8 +276,9 @@ public sealed class DarlingFirstCallBudgetHarness
         Directory.CreateDirectory(root);
         var end = DateTime.UtcNow;
         var seedWatch = Stopwatch.StartNew();
-        var seeded = await DarlingSpeedBudgetStore.SeedAsync(admin!, end, scale, new DarlingSpeedBudgetState(), ct);
-        var phases = string.Join(", ", seeded.Timings.Select(t => FormattableString.Invariant($"{t.Key} {t.Value.TotalSeconds:0} s")));
+        var state = new DarlingSpeedBudgetState();
+        var seeded = await DarlingSpeedBudgetStore.SeedAsync(admin!, end, scale, state, ct);
+        var phases = string.Join(", ", seeded.Timings.Concat(state.Timings).Select(t => FormattableString.Invariant($"{t.Key} {t.Value.TotalSeconds:0} s")));
         Console.WriteLine(FormattableString.Invariant($"Seeded {seeded.DatabaseName} at scale {scale} in {seedWatch.Elapsed.TotalSeconds:0} s: {phases}"));
 
         var bodySucceeded = false;
