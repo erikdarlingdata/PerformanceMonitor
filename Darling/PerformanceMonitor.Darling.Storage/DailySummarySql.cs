@@ -600,15 +600,15 @@ public static class DailySummarySql
         """;
 
     /// <summary>
-    /// The raw tier's <c>wait_per_spelling</c> on a store that holds <c>collect.wait_stats_hourly</c> (#11482). Each hour wholly inside <c>[$2, $3)</c> that the
-    /// hourly holds for the server is read from it, and every other hour reads raw <c>wait_stats</c>, one lateral probe each, clipped to the window, with
-    /// <c>delta_wait_time_ms &gt; 0</c>, the rule the hourly is built with. The rows have the shape of every other branch (day, stored spelling, summed positive
-    /// delta), so <c>wait_per_type</c>'s <c>rtrim</c> merge is unchanged, and the sums are of whole numbers, so the day's totals and its top wait equal the raw read's.
-    /// The daily wait rollup is not read: the raw tier's window sits inside the hourly's retention, so the hourly holds every hour the raw rows do, and a daily read
-    /// would only add bound parameters for the days a window of this length holds whole.
+    /// The raw tier's <c>wait_per_spelling</c> on a store that holds <c>collect.wait_stats_hourly</c> (#11482, #11810). Whole hours the hourly holds read from it, hours below the
+    /// server's oldest bucket (the floor) read raw in one grouped scan, and every other hour at or above the floor with no bucket is one lateral probe. Raw reads keep
+    /// <c>delta_wait_time_ms &gt; 0</c>, the hourly's rule. A server with no bucket has no floor, so the one scan covers the window.
     /// </summary>
     internal const string RawTierWaitPerSpelling = """
-        WITH wait_hourly AS (
+        WITH wait_floor AS MATERIALIZED (
+            SELECT min(m.bucket) AS f FROM collect.wait_stats_hourly AS m WHERE m.server_id = $1
+        ),
+        wait_hourly AS (
             SELECT h.bucket AS hr, h.wait_type, h.delta_wait_time_ms AS ms
             FROM collect.wait_stats_hourly AS h
             WHERE h.server_id = $1 AND h.bucket >= $2 AND h.bucket < $3 AND h.bucket + INTERVAL '1 hour' <= $3 /* whole hours only */
@@ -619,11 +619,23 @@ public static class DailySummarySql
         wait_raw_hours AS (
             SELECT g.hr
             FROM generate_series(date_trunc('hour', $2::timestamp), $3::timestamp - INTERVAL '1 microsecond', INTERVAL '1 hour') AS g(hr)
-            WHERE NOT EXISTS (SELECT 1 FROM wait_hour_held AS k WHERE k.hr = g.hr)
+            WHERE g.hr >= (SELECT f FROM wait_floor)
+            AND NOT EXISTS (SELECT 1 FROM wait_hour_held AS k WHERE k.hr = g.hr)
             OFFSET 0
+        ),
+        wait_below AS (
+            SELECT date_trunc('day', w.collection_time) AS d, w.wait_type, SUM(w.delta_wait_time_ms) AS ms
+            FROM v_wait_stats AS w
+            WHERE w.server_id = $1
+            AND   w.collection_time >= $2
+            AND   w.collection_time < LEAST($3, COALESCE((SELECT f FROM wait_floor), $3))
+            AND   w.delta_wait_time_ms > 0
+            GROUP BY 1, 2
         ),
         wait_per_spelling AS (
             SELECT date_trunc('day', hr) AS d, wait_type, ms FROM wait_hourly
+            UNION ALL
+            SELECT d, wait_type, ms FROM wait_below
             UNION ALL
             SELECT date_trunc('day', x.hr) AS d, r.wait_type, r.ms
             FROM wait_raw_hours AS x
