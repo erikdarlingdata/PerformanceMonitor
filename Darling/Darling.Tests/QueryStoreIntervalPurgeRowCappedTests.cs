@@ -382,9 +382,9 @@ public sealed class QueryStoreIntervalPurgeRowCappedTests
     /* ---- live: the timeout ---------------------------------------------------------------------------- */
 
     /// <summary>
-    /// A pass whose batch cannot finish (a second connection holds a row lock on the 1,200th-oldest row, inside the first day, and the
-    /// pass's connections carry a 500 ms <c>statement_timeout</c>, which surfaces as the same SQLSTATE 57014 a
-    /// command timeout does): the cap halves from the ceiling down to the floor, the first 1,000 rows (all
+    /// A pass whose batch cannot finish (a second connection holds a row lock on the 1,200th-oldest row, inside the first day, and a
+    /// canceller beside the pass signals every purge backend that waits on a lock with <c>pg_cancel_backend</c>, which surfaces as the
+    /// same SQLSTATE 57014 a command timeout does and fires on the lock wait alone, never on an unlocked batch): the cap halves from the ceiling down to the floor, the first 1,000 rows (all
     /// before the locked row) are removed and stay removed, the next batch fails at the floor, and the failure
     /// is logged with the rows reached. The table is consistent (2,000 expired rows less the 1,000 committed,
     /// the rows inside the horizon intact). Once the lock is released a later pass finishes the drain.
@@ -423,11 +423,32 @@ public sealed class QueryStoreIntervalPurgeRowCappedTests
                 Assert.Equal(1, await hold.ExecuteScalarAsync(ct));
             }
 
-            var impatient = new NpgsqlConnectionStringBuilder(scratch.ConnectionString) { Options = "-c statement_timeout=500" };
-            await using (var timingOut = NpgsqlDataSource.Create(impatient.ConnectionString))
+            /* #11760: the pass's connections carry their own application name, and no statement timeout. The cancel
+               comes from the canceller below, which signals a backend of that name only while it waits on a lock, so
+               it reaches the batches that hold the locked row and never an unlocked batch, whatever the box load. */
+            var tagged = new NpgsqlConnectionStringBuilder(scratch.ConnectionString) { ApplicationName = PurgeApplicationName };
+            await using (var purgeSource = NpgsqlDataSource.Create(tagged.ConnectionString))
             {
                 var logger = new CapturingTestLogger();
-                await DarlingRetention.PurgeAsync(timingOut, timescaleAvailable: false, logger, ct);
+                using var passEnded = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                using var cancellerFailed = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                var canceller = CancelLockWaitersAsync(scratch.ConnectionString, PurgeApplicationName, passEnded.Token, cancellerFailed);
+                try
+                {
+                    await DarlingRetention.PurgeAsync(purgeSource, timescaleAvailable: false, logger, cancellerFailed.Token);
+                }
+                catch (OperationCanceledException) when (cancellerFailed.IsCancellationRequested && !ct.IsCancellationRequested)
+                {
+                    await canceller;
+                    throw;
+                }
+                finally
+                {
+                    await passEnded.CancelAsync();
+                }
+
+                /* Every attempt that reached the locked row was cancelled: the halving retries and the floor batch. */
+                Assert.True(await canceller > 0, "the canceller signalled no waiting backend, so no batch reached the locked row");
 
                 /* The data first, because it is the proof: exactly the committed first batch is gone and the locked
                    row's batch rolled back. The old whole-day statement removes 0 rows here (its first slice holds
@@ -465,6 +486,46 @@ public sealed class QueryStoreIntervalPurgeRowCappedTests
     }
 
     /* ---- helpers -------------------------------------------------------------------------------------- */
+
+    /// <summary>The application name the timed-out pass test gives the purge's connections (#11760).</summary>
+    private const string PurgeApplicationName = "DarlingTests-IntervalPurgeLockWait";
+
+    /// <summary>
+    /// Until <paramref name="stop"/> is cancelled, cancels (<c>pg_cancel_backend</c>, SQLSTATE 57014, the code the purge reads as a
+    /// batch timeout) every backend named <paramref name="applicationName"/> that waits on a lock, and returns how many it signalled.
+    /// A backend that waits on the held row lock keeps waiting until it is signalled, so no signal is lost to a race, and a backend
+    /// that runs an unlocked batch is never in a lock wait. When the loop itself fails it cancels <paramref name="failed"/>, so the
+    /// pass under test stops instead of waiting on the lock for good (#11760).
+    /// </summary>
+    private static async Task<int> CancelLockWaitersAsync(
+        string connectionString, string applicationName, CancellationToken stop, CancellationTokenSource failed)
+    {
+        var signalled = 0;
+        try
+        {
+            await using var canceller = new NpgsqlConnection(connectionString);
+            await canceller.OpenAsync(stop);
+            while (!stop.IsCancellationRequested)
+            {
+                await using var command = new NpgsqlCommand(
+                    "SELECT count(pg_cancel_backend(pid)) FROM pg_stat_activity WHERE application_name = $1 AND wait_event_type = 'Lock' AND pid <> pg_backend_pid()",
+                    canceller);
+                command.Parameters.Add(new NpgsqlParameter<string> { TypedValue = applicationName });
+                signalled += (int)(long)(await command.ExecuteScalarAsync(CancellationToken.None))!;
+                await Task.Delay(TimeSpan.FromMilliseconds(10), stop);
+            }
+        }
+        catch (OperationCanceledException) when (stop.IsCancellationRequested)
+        {
+        }
+        catch
+        {
+            await failed.CancelAsync();
+            throw;
+        }
+
+        return signalled;
+    }
 
     private static string Days(int days) => $"INTERVAL '{days.ToString(CultureInfo.InvariantCulture)} days'";
 
