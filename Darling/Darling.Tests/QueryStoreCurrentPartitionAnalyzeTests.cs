@@ -315,7 +315,7 @@ public sealed class QueryStoreCurrentPartitionAnalyzeLiveTests
             Assert.Equal(QueryStoreIntervalPartitions.StepOutcome.NotReady, first.Outcome);
             Assert.Equal(QueryStoreIntervalPartitions.StepOutcome.NotReady, second.Outcome);
             Assert.Contains("may not ANALYZE", first.Detail, StringComparison.Ordinal);
-            Assert.Equal(1, logger.Lines.Count(l => l.Level == LogLevel.Warning && l.Message.Contains("may not ANALYZE", StringComparison.Ordinal)));
+            Assert.Equal(1, logger.CountWarningsForTable(table.Parent));
 
             await ExecAsync(connection, "RESET ROLE", ct);
             Assert.Equal(0L, (await StatsAsync(connection, current, ct)).ColumnStats);
@@ -634,7 +634,7 @@ public sealed class QueryStoreCurrentPartitionAnalyzeLiveTests
             Assert.Contains($"may not ANALYZE {older}", withCurrent.Detail, StringComparison.Ordinal);
             Assert.True(await LastAnalyzeAsync(connection, newer, ct) > newerBefore, "the current partition was not analyzed");
             Assert.Equal(olderBefore, await LastAnalyzeAsync(connection, older, ct));
-            Assert.Equal(1, logger.Lines.Count(l => l.Level == LogLevel.Warning && l.Message.Contains("may not ANALYZE", StringComparison.Ordinal)));
+            Assert.Equal(1, logger.CountWarningsForTable(table.Parent));
 
             /* A later clock closes the newer partition too, and 5 more rows land in it. No day partition holds the clock, so the step's outcome is
                the closed partitions'. The newer one goes first and is analyzed, the older one is refused, and the step keeps what it did: Done

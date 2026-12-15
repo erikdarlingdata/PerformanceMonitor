@@ -1318,9 +1318,10 @@ public sealed partial class DarlingWorker
                io daily, so it sits inside the TimescaleDB gate. */
             await BuildQueryStatsIoDailyCountAsync(stoppingToken);
 
-            /* #11750: the compressed 1-day chunks of the four daily rollups, merged into 7-day chunks a week at a time, oldest first. Its own method and
-               catch-all, inside the TimescaleDB gate, after the io daily count so a merge never holds a chunk that pass reads. The time share is the
-               pass's own (DailyChunkMerge.TimeShare), and what it leaves is listed again by the next tick. */
+            /* #11750, #11751: the compressed chunks of the four daily rollups (1-day) and of the five raw event tables (their own width), merged into
+               7-day chunks a week at a time, oldest first. Its own method and catch-all, inside the TimescaleDB gate, after the io daily count so a merge
+               never holds a chunk that pass reads. The time share is the pass's own (DailyChunkMerge.TimeShare), and what it leaves is listed again by
+               the next tick. */
             await MergeDailyRollupChunksAsync(stoppingToken);
         }
         else
@@ -1623,7 +1624,7 @@ public sealed partial class DarlingWorker
     }
 
     /// <summary>
-    /// #11750: the hourly store-maintenance tick's tenant that merges the daily rollups' compressed 1-day chunks into 7-day chunks
+    /// #11750, #11751: the hourly store-maintenance tick's tenant that merges the daily rollups' compressed 1-day chunks and the five raw event tables' compressed chunks into 7-day chunks
     /// (<see cref="DailyChunkMerge.MergeWeeksAsync(NpgsqlDataSource, ILogger, DateTime, CancellationToken)"/>). The step's built count is the weeks merged. A week held by
     /// another session, and the weeks the pass's time share left, are named in the detail and listed again by the next tick. An extension below
     /// TimescaleDB 2.19.0 records the step as skipped. Its own catch-all: nothing here can fail the tick.

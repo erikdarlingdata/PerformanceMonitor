@@ -137,6 +137,10 @@ public sealed partial class DarlingCollectorRunner
     internal RdsCpuIngestor PublishedRdsCpuIngestor()
         => LazyInitializer.EnsureInitialized(ref _rdsCpu, () => new RdsCpuIngestor(_postgres, logger: _logger, verifier: _rdsVerifier, lookups: _rdsLookups, roles: _awsRoles));
 
+    /// <summary>#11768: hands this runner the CPU ingestor <see cref="PublishedRdsCpuIngestor"/> returns, so a test can run
+    /// <see cref="IngestPgCpuAsync"/> against stub AWS clients.</summary>
+    internal void UseRdsCpuIngestorForTests(RdsCpuIngestor ingestor) => Volatile.Write(ref _rdsCpu, ingestor);
+
     /// <summary>
     /// <paramref name="result"/> with <see cref="PgServerLogTail.ForeignZoneLinesNote"/> merged into its host note
     /// when the run's definition recorded <see cref="PgServerLogTail.ForeignZoneLinesMeasurement"/> (#4046), so the

@@ -2465,6 +2465,11 @@ LIMIT 1";
            Debug, until a run of that collector succeeds. In memory, so a restart warns again. */
         public XeSessionMissingWarnings XeSessionMissingWarnings { get; } = new();
 
+        /* #11768: the collectors on this server whose Performance Insights is off, so the service log carries one line when a
+           collector enters that state and one when a run reads its source again, and nothing on the cycles between. Every run in
+           the state still records its collection_log row. In memory, so a restart logs the entry again. */
+        public SetupStateMemory PerformanceInsightsOff { get; } = new();
+
         /* #5640 (H2): the message of the last ensure of the client-timeout session that the login was refused (no ALTER ANY EVENT
            SESSION, or no CREATE ANY DATABASE EVENT SESSION on Azure SQL Database), or null. While it is set the attention run records
            PERMISSIONS with it instead of reading a session that cannot exist, which would record SESSION_MISSING and fire a Capture
