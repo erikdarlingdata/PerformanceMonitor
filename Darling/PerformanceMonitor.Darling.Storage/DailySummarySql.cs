@@ -1807,7 +1807,7 @@ public static class DailySummarySql
             : islands is not null && hasIslands
                 ? IslandBoundsSql(islands, rawFloorProbe ?? "NULL::timestamp", readsBoundary ? readBoundary : "NULL::timestamp")
                 : $"SELECT {rawFloorProbe ?? "NULL::timestamp"}, {(readsBoundary ? readBoundary : "NULL::timestamp")}";
-        return new DailySummaryRangeRead(sql, boundsSql);
+        return new DailySummaryRangeRead(sql, boundsSql) { Relation = rawFloorRelation };
     }
 
     /// <summary>The bound of the wait part's raw read below the run of days the daily rollup holds: <c>$11</c> the run's first day.</summary>
