@@ -165,7 +165,7 @@ public sealed class DarlingFirstCallBudgetHarnessViewer
             nameof(ViewerDataService.GetCollectorSchedulesWithRunTimesAsync) => await data.GetCollectorSchedulesWithRunTimesAsync(ct),
             nameof(ViewerDataService.GetCpuUtilizationAsync) => await data.GetCpuUtilizationAsync(serverId, start, end, ct),
             nameof(ViewerDataService.GetTotalWaitTrendAsync) => await data.GetTotalWaitTrendAsync(serverId, start, end, ct),
-            nameof(ViewerDataService.GetBlockingTrendAsync) => await data.GetBlockingTrendAsync(serverId, start, end, ct),
+            nameof(ViewerDataService.GetBlockingTrendAsync) => await data.GetBlockingTrendAsync(serverId, start, end, null, ct),
             nameof(ViewerDataService.GetDeadlockTrendAsync) => await data.GetDeadlockTrendAsync(serverId, start, end, ct),
             nameof(ViewerDataService.GetMemoryTrendAsync) => await data.GetMemoryTrendAsync(serverId, start, end, ct),
             nameof(ViewerDataService.GetFileIoOverviewLatencyTrendAsync) => await data.GetFileIoOverviewLatencyTrendAsync(serverId, start, end, ct),
