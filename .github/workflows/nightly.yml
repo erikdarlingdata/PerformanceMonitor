@@ -1153,13 +1153,21 @@ jobs:
   # Every served Lite MCP read tool, called once with only its required arguments, in a fresh process, against the seeded
   # 7-day store, held to 2 seconds (Lite.Tests LiteFirstCallBudgetHarness). It REPORTS: a miss is a row in the job summary and
   # never fails the job. It builds nothing (it fetches build-lite's artifact, as the lite-tests legs do) and publish does not list it
-  # in `needs`, so it can never delay or block a nightly.
+  # in `needs`, so it never delays a nightly. It can still fail (a crashed child, a cancel at the step timeout), and a failed job
+  # turns the whole run red even when nothing waits on it (run 49485505163, which ci-fetch-map.sh then skipped as a source of the
+  # test map), so continue-on-error keeps the run green, as for the Darling first-call job. The red job and its partial report are
+  # still there to read.
+  # Timeouts (#11715), from a measured pass: on the build machine the pass is 134 s of seed, then 106 tools at 3.1 s a child (process
+  # start 1.6 s, host start 0.9 s, store copy 0.5 s, the call 0.4 s), 510 s in all. This runner took 286 s for the seed, 2.1 times
+  # that, and ran the earlier 9.1 s child (which re-initialized the store) past 50 minutes, so at least 2.8 times as slow. 2.8 times
+  # 510 s is 24 minutes; with 1.5 times headroom, 35 minutes for the step and 45 for the job (checkout, the fetch and the SDK setup).
   lite-first-call-budget:
     name: Lite first-call budget
     needs: [check, build-lite]
     if: (needs.check.outputs.has_changes == 'true' || inputs.from_schedule != true) && inputs.map_only != true
     runs-on: windows-latest
-    timeout-minutes: 60
+    timeout-minutes: 45
+    continue-on-error: true
     steps:
       - uses: actions/checkout@v7
         with:
@@ -1196,7 +1204,7 @@ jobs:
       # The pass starts one child process of this same executable per tool, so a crashed child or a tool with no recipe fails the
       # step. A miss does not: the table says MISS and the step stays green.
       - name: Run the first-call pass
-        timeout-minutes: 50
+        timeout-minutes: 35
         shell: pwsh
         env:
           PM_TIMING_HARNESS: '1'
