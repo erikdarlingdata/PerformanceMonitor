@@ -218,7 +218,6 @@ internal static partial class DarlingSpeedBudgetStore
 
             await WriteDimensionsAsync(dataSource, servers, end, rows, ct);
             await WriteInventoryAsync(dataSource, servers, start, end, rows, ct);
-            await WriteSqlServerEventsAsync(dataSource, servers, start, end, scale, rows, ct);
 
             var insertWatch = Stopwatch.StartNew();
             for (var day = 0; day < Days; day++)
