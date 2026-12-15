@@ -341,10 +341,10 @@ if (args.Length > 0 && DarlingCliCommands.IsAddServerVerb(args[0]))
 }
 
 /* CLI verb: --allow-secret-ref <reference> [--config <path>] (#11725) - approve an env:/file: reference a stored server row holds, so the
-   service may resolve it. Needs the host's own file system, not the store. */
+   service may resolve it. Reads the store to find the server's row, and writes the host's own file. */
 if (args.Length > 0 && DarlingCliCommands.IsAllowSecretRefVerb(args[0]))
 {
-    return DarlingCliCommands.AllowSecretRef(args[1..], Console.Out, Console.Error);
+    return await DarlingCliCommands.AllowSecretRefAsync(args[1..], Console.Out, Console.Error, CancellationToken.None);
 }
 
 /* CLI verb: --edit-server <server name> --set <field>=<value> [--set ...] [--config <path>] (#9693) - change a registered

@@ -130,6 +130,14 @@ public static class DarlingSecrets
         }
     }
 
+    /// <summary>What the allow list must hold for <paramref name="reference"/> in <paramref name="slot"/> of <paramref name="server"/>
+    /// (#11725): the row's server id and the host and port it names, read the way the first-start seed reads the row.</summary>
+    private static SecretReferenceApproval ApprovalFor(MonitoredServer server, string slot, string reference)
+    {
+        var identity = server.ConnectionIdentity;
+        return new SecretReferenceApproval(slot, server.ServerId, identity.Host, identity.Port, reference);
+    }
+
     /// <summary>The refusal for a stored reference that darling.json declares for the same server with connection settings that
     /// differ from the registry's (#9693). It names no path and no variable.</summary>
     internal const string ReferenceDeclaredForOtherSettingsText =
@@ -149,7 +157,7 @@ public static class DarlingSecrets
     /// referenced value is never read.</para>
     /// </summary>
     private static string ResolveStoredReference(
-        string reference, string settingName, bool declaredByFile, bool declaredForOtherSettings = false, bool requireApproval = false)
+        string reference, string settingName, bool declaredByFile, bool declaredForOtherSettings = false, SecretReferenceApproval? approval = null)
     {
         /* One exception to the refusal: darling.json itself declares this same reference, in this same slot, for this same
            server id (MonitoredServer.EncryptedPasswordDeclaredByFile). The mark is set where the server is built, from the
@@ -161,13 +169,14 @@ public static class DarlingSecrets
             throw new InvalidOperationException($"{settingName}: {(declaredForOtherSettings ? ReferenceDeclaredForOtherSettingsText : refusal)}");
         }
 
-        /* #11725: a reference only the store holds is resolved only when the host approved it (the list kept beside the service's keys),
-           so whoever can write a row cannot make the service read a variable or a file it never named. The sentence names the command
-           that approves it, and no path, variable or value. */
-        if (requireApproval && !declaredByFile && !declaredForOtherSettings
-            && DarlingSecretReferenceAllowList.Current is { } approved && !approved.IsAllowed(reference))
+        /* #11725: a reference only the store holds is resolved only when the host approved it (the list kept beside the service's keys)
+           for this slot of this row, at the host and port the row names now, so whoever can write a row cannot make the service read a
+           variable or a file it never named, or send an approved one to a host of their choosing. The sentence names the command that
+           approves it, and no path, variable or value. */
+        if (approval is { } wanted && !declaredByFile && !declaredForOtherSettings
+            && DarlingSecretReferenceAllowList.Current is { } approved && !approved.IsApproved(wanted))
         {
-            throw new InvalidOperationException($"{settingName}: {approved.RefusalText()}");
+            throw new InvalidOperationException($"{settingName}: {approved.RefusalText(wanted)}");
         }
 
         return DarlingSecretSource.Resolve(reference, settingName);
@@ -205,7 +214,8 @@ public static class DarlingSecrets
             {
                 return ResolveStoredReference(
                     server.EncryptedPassword, $"servers['{server.DisplayName}'].encryptedPassword", server.EncryptedPasswordDeclaredByFile,
-                    server.EncryptedPasswordDeclaredForOtherSettings, requireApproval: true);
+                    server.EncryptedPasswordDeclaredForOtherSettings,
+                    approval: ApprovalFor(server, DarlingSecretReferenceAllowList.PasswordSlot, server.EncryptedPassword));
             }
 
             /* #2255: the raw CryptographicException ("Key not valid for use in specified state") reached the
@@ -302,7 +312,7 @@ public static class DarlingSecrets
         {
             return ResolveStoredReference(
                 blob, $"servers['{server.DisplayName}'].remediationEncryptedPassword", server.RemediationEncryptedPasswordDeclaredByFile,
-                requireApproval: true);
+                approval: ApprovalFor(server, DarlingSecretReferenceAllowList.RemediationSlot, blob));
         }
 
         return OpenSaved(
@@ -334,7 +344,9 @@ public static class DarlingSecrets
             throw new InvalidOperationException($"{setting}: only an env:NAME or file:path reference is accepted, never a stored password.");
         }
 
-        return ResolveStoredReference(reference, setting, server.HypotheticalIndexEncryptedPasswordDeclaredByFile, requireApproval: true);
+        return ResolveStoredReference(
+            reference, setting, server.HypotheticalIndexEncryptedPasswordDeclaredByFile,
+            approval: ApprovalFor(server, DarlingSecretReferenceAllowList.HypotheticalIndexSlot, reference));
     }
 
     /// <summary>
@@ -354,6 +366,16 @@ public static class DarlingSecrets
         var stored = smtp.EncryptedPassword!;
         if (DarlingSecretSource.IsReference(stored))
         {
+            /* #11725: no command, page or tool stores an SMTP reference in the store (the Viewer and MCP seal what they write), and the
+               managed admin role can update config_notification, so a reference there is one someone wrote by SQL. It is used only when
+               darling.json declares it for this host, port, SSL flag and user (SmtpConfig.EncryptedPasswordDeclaredByFile). */
+            if (!smtp.EncryptedPasswordDeclaredByFile)
+            {
+                throw new InvalidOperationException(
+                    "smtp.encryptedPassword: a stored env: or file: reference is used for the SMTP password only when darling.json declares it for the same SMTP host, port, SSL setting and user name. "
+                    + "Declare it in darling.json, or save the SMTP password again from the Viewer or the MCP notification tool.");
+            }
+
             return ResolveStoredReference(stored, "smtp.encryptedPassword", smtp.EncryptedPasswordDeclaredByFile);
         }
 
