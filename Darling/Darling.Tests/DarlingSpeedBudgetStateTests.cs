@@ -438,24 +438,11 @@ public sealed partial class DarlingSpeedBudgetStateTests
     /// </summary>
     private static async Task AssertEveryClosedDayIsBuiltAsync(NpgsqlConnection connection, Fixture fixture, CancellationToken ct)
     {
-        /* #11715: a day is closed when the seed's end is at least the server's close time past the day's end, which is the rule and the clock
-           (fixture.End, the one the seed passes every builder) the rollup's plan uses: the days through ((end - close time).Date - 1). The newest
-           of them is the day before the end's date only once the end is that far into its day, and at 00:30 UTC (the hour 00:00) it is the day
-           before that. The earliest-closing server sets the day, as any server's stamp satisfies the read below. */
-        var (closeServers, closeAfters) = await QueryStoreClosedDayRollup.ServerCloseAfterAsync(connection, fixture.End, ct);
-        var enabled = 0;
-        await using (var count = new NpgsqlCommand("SELECT count(*) FROM collect.servers WHERE is_enabled", connection))
-        {
-            enabled = (int)(long)(await count.ExecuteScalarAsync(ct))!;
-        }
-
-        var earliestClose = closeServers.Length < enabled ? QueryStoreClosedDayRollup.CloseAfter : TimeSpan.MaxValue;
-        foreach (var close in closeAfters)
-        {
-            earliestClose = close < earliestClose ? close : earliestClose;
-        }
-
-        var newestClosed = (fixture.End - earliestClose).Date.AddDays(-1);
+        /* #11715: the stamp a day gets here is the clutter day fold's (QueryStoreClutterDayFold.PlanSql), which takes a day once its 24 hours are built and
+           QueryStoreClutterHourly.Grace has passed the day's end, on the clock the seed hands every builder (fixture.End): the days through
+           ((end - grace).Date - 1). The newest of them is the day before the end's date, except in the grace after midnight (the seed ends at 00:00
+           when the run starts at 00:30 UTC), when that day is not closed yet and the newest is the day before it. */
+        var newestClosed = (fixture.End - QueryStoreClutterHourly.Grace).Date.AddDays(-1);
         var missing = new List<string>();
         for (var back = 0; back < 3; back++)
         {
