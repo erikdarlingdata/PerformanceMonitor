@@ -132,11 +132,12 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)", connection);
     }
 
     /// <summary>
-    /// The table has no unique key, so two rows can share a key and a collection time. The newest edge reads ONE of them: its sample
-    /// delta, its period and its backend count come from the same row, the one with the larger sample count.
+    /// The table has no unique key, so rows can share a key and a collection time. The newest edge reads ONE of them: its sample
+    /// delta, its period and its backend count come from the same row, the one with the largest sample count. The winner sits between
+    /// two others in storage order, so a read that resolves the tie by the order the rows arrive in (first or last) picks a loser.
     /// </summary>
     [Fact]
-    public async Task TwoRowsOfOneKeyAtOneTime_AnswerFromOneRow()
+    public async Task RowsOfOneKeyAtOneTime_AnswerFromTheOneRowTheTotalOrderPicks()
     {
         Assert.SkipWhen(string.IsNullOrEmpty(BaseConnectionString), "Set DARLING_TEST_PG to a Postgres connection string to run the live #11776 tests.");
         var ct = TestContext.Current.CancellationToken;
@@ -147,9 +148,10 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)", connection);
         await DarlingMcpTestData.RegisterServerAsync(connection, ServerId, ServerName, ct);
 
         await AddSampleAsync(connection, ct, "IO", "DataFileRead", 7, Start, 100, 10, 1);
-        /* Two rows at the newest instant: the smaller count and the larger backend count are inserted first. */
+        /* Three rows at the newest instant: the largest sample count is stored between the other two. */
         await AddSampleAsync(connection, ct, "IO", "DataFileRead", 7, Start.AddMinutes(20), 150, 10, 9);
         await AddSampleAsync(connection, ct, "IO", "DataFileRead", 7, Start.AddMinutes(20), 160, 20, 3);
+        await AddSampleAsync(connection, ct, "IO", "DataFileRead", 7, Start.AddMinutes(20), 155, 15, 5);
         await using var postgres = NpgsqlDataSource.Create(scratch.ConnectionString);
 
         var page = await DarlingPgWaitSamplingReader.GetPgWaitSamplingPageAsync(postgres, ServerId, Start, End, 10, ct);
