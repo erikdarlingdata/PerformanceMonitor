@@ -188,14 +188,13 @@ public sealed class DarlingFirstCallBudgetHarnessPages
     internal static async Task<List<DarlingFirstCallBudgetHarness.Row>> RunAsync(
         DarlingSeeded seeded, DateTime end, string? restart, string root, string[]? only, DarlingSpeedBudgetTopUp topUp, CancellationToken ct)
     {
-        _ = end;
         var server = seeded.Servers.First(s => s.Kind == DarlingSeededServerKind.Busy).ServerName;
         var facts = await ResolveFactsAsync(seeded.ConnectionString, server, Path.Combine(root, "pages-facts"), ct);
         var rows = new List<DarlingFirstCallBudgetHarness.Row>();
         foreach (var read in Plan(facts, only))
         {
             var watch = Stopwatch.StartNew();
-            if (await topUp.TopUpIfDueAsync(seeded.ConnectionString, DateTime.UtcNow, ct))
+            if (await topUp.TopUpIfDueAsync(seeded.ConnectionString, end, ct))
                 Console.WriteLine(System.FormattableString.Invariant($"Top-up {topUp.Runs} before {read.Label} took {watch.Elapsed.TotalSeconds:0.0} s."));
 
             await DarlingFirstCallBudgetHarness.RunColdStepAsync(restart, seeded.ConnectionString, ct);
@@ -464,6 +463,6 @@ public sealed class DarlingFirstCallBudgetHarnessPages
         using var doc = JsonDocument.Parse(json);
         var pages = doc.RootElement.GetProperty("rows").EnumerateArray().Select(r => r.GetProperty("Page").GetString()).ToList();
         Assert.Contains("Overview", pages);
-        Assert.Contains(null, pages);
+        Assert.Contains(pages, p => p is null);
     }
 }

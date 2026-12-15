@@ -977,7 +977,7 @@ public sealed class DarlingFirstCallBudgetHarness
     /// The TimescaleDB jobs that ran while the call was in flight (#11715): a restart wakes the policy jobs, so a miss with a job in its note
     /// may be that job's I/O and not the read. A store without the extension has none.
     /// </summary>
-    private static async Task<List<string>?> JobsDuringAsync(string store, Row row, CancellationToken ct)
+    internal static async Task<List<string>?> JobsDuringAsync(string store, Row row, CancellationToken ct)
     {
         if (row.StartedUtc is not { } started || row.EndedUtc is not { } ended) return null;
         try
