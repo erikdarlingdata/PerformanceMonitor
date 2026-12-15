@@ -43,7 +43,7 @@ permissions:
 
 # The store image Darling/compose/docker-compose.yml pins, so a new TimescaleDB release cannot turn this red on its own.
 env:
-  STORE_IMAGE: timescale/timescaledb:2.32.1-pg17
+  STORE_IMAGE: timescale/timescaledb:2.32.3-pg17
 
 concurrency:
   group: darling-linux-tests-${{ github.ref }}
