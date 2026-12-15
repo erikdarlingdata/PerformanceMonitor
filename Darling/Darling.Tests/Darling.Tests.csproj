@@ -206,7 +206,10 @@
 
   <!-- #9686: which test files the build without the Viewer leaves out. Two sets, both read from the code of each file, with
        comments and plain strings blanked, so a test that names the Viewer only in a comment, a path or a message still
-       compiles and runs. An interpolated string is kept whole, because the holes in it are code.
+       compiles and runs. An interpolated string keeps only its holes, because they are code and its literal text is not (#11765:
+       SQL that names the Viewer as an application name took the whole file). A hole is read up to its first closing brace, so
+       one with braces of its own is read short, and a hole read short can only miss a real use, which fails the build with
+       CS0103 or CS0246 (the safe direction, as below).
          NamesViewer: the file names the Viewer, the shared WPF library, a System.Windows namespace, ScottPlot or Hardcodet (the
            Viewer's chart and tray icon packages, which reach this project only through the Viewer).
          UsesLeftOut: the file uses a type that a left-out file declares, so it cannot compile either. The step repeats until
@@ -228,8 +231,8 @@
       <Using Namespace="System.IO" />
       <Using Namespace="System.Text.RegularExpressions" />
       <Code Type="Fragment" Language="cs"><![CDATA[
-        // One pass over the text, first match wins: an interpolated string (kept), then a raw, verbatim or plain string, a
-        // character literal and a comment (each blanked).
+        // One pass over the text, first match wins: an interpolated string (reduced to its holes by Holes), then a raw, verbatim
+        // or plain string, a character literal and a comment (each blanked).
         var notCode = new Regex(
             @"(?<keep>\$+(?<q>""{3,})[\s\S]*?\k<q>|\$@""(?:""""|[^""])*""|@\$""(?:""""|[^""])*""|\$""(?:\\.|[^""\\\n])*"")"
             + @"|(?<r>""{3,})[\s\S]*?\k<r>|@""(?:""""|[^""])*""|""(?:\\.|[^""\\\n])*""|'(?:\\.|[^'\\\n])+'|//[^\n]*|/\*[\s\S]*?\*/",
@@ -240,6 +243,19 @@
         var topLevelType = new Regex(@"^(?:(?:public|internal|static|sealed|abstract|partial|file|readonly|ref|unsafe)[ \t]+)*" + type, RegexOptions.Multiline | RegexOptions.Compiled);
         // No `partial` here: a partial type is not the file's own, its other parts may be in a left-out file.
         var ownType = new Regex(@"^[ \t]*(?:(?:public|internal|private|protected|static|sealed|abstract|file|readonly|ref|unsafe)[ \t]+)*" + type, RegexOptions.Multiline | RegexOptions.Compiled);
+
+        // The holes of an interpolated string, as many braces as it has dollar signs in a raw one. In one with a single dollar
+        // sign {{ is literal text, so it is skipped before a hole can start at it.
+        MatchEvaluator Holes = m =>
+        {
+            if (!m.Groups["keep"].Success) return " ";
+            int dollars = 0;
+            for (int k = 0; m.Value[k] != '"'; k++) if (m.Value[k] == '$') dollars++;
+            string pattern = m.Groups["q"].Success ? @"\{{" + dollars + @"}[^{}]*\}{" + dollars + "}" : @"\{\{|\{[^{}]*\}";
+            var holes = new List<string>();
+            foreach (Match h in Regex.Matches(m.Value, pattern)) if (h.Value != "{{") holes.Add(h.Value);
+            return " " + string.Join(" ", holes) + " ";
+        };
 
         int count = Files.Length;
         var words = new HashSet<string>[count];
@@ -252,7 +268,7 @@
 
         for (int i = 0; i < count; i++)
         {
-            string code = notCode.Replace(File.ReadAllText(Files[i].GetMetadata("FullPath")), m => m.Groups["keep"].Success ? m.Value : " ");
+            string code = notCode.Replace(File.ReadAllText(Files[i].GetMetadata("FullPath")), Holes);
             words[i] = new HashSet<string>(StringComparer.Ordinal);
             foreach (Match m in word.Matches(code)) words[i].Add(m.Value);
             declares[i] = new List<string>();
