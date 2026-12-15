@@ -1184,6 +1184,10 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 45
     continue-on-error: true
+    # #11715: the known-misses check below reads each listed issue's state (issues: read).
+    permissions:
+      contents: read
+      issues: read
     steps:
       - uses: actions/checkout@v7
         with:
@@ -1229,6 +1233,17 @@ jobs:
           $ErrorActionPreference = 'Stop'
           dotnet run --project Lite.Tests/Lite.Tests.csproj -c Release --no-build -- -class PerformanceMonitorLite.Tests.LiteFirstCallBudgetHarness
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      # #11715: the job fails on any miss the known-misses list (.github/firstcall-known-misses.json) does not cover with an OPEN issue. The job
+      # is red, so the miss shows in the run's job list, and `continue-on-error` above keeps the run green: publish does not list this job, nothing
+      # re-runs a nightly, and a re-dispatch never reads a job's conclusion.
+      - name: Check the misses against the known list
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python .github/scripts/firstcall-known-misses.py --job lite-first-call-budget --report "$env:GITHUB_WORKSPACE\first-call-budget\first-call-budget.json"
+          exit $LASTEXITCODE
 
       - name: Job summary
         if: always()
@@ -2244,6 +2259,10 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 150
     continue-on-error: true
+    # #11715: the known-misses check below reads each listed issue's state (issues: read).
+    permissions:
+      contents: read
+      issues: read
     # The store image is the one darling-live-sql pins, by digest (2.32.3-pg17), and the server settings are the ones
     # Darling/compose/docker-compose.yml passes. Move this pin with that job's.
     env:
@@ -2316,6 +2335,15 @@ jobs:
           mkdir -p "${PM_TIMING_OUT}"
           dotnet Darling/Darling.Tests/bin/Release/net10.0/Darling.Tests.dll -noColor -class "*DarlingFirstCallBudgetHarness*"
 
+      # #11715: the job fails on any miss the known-misses list (.github/firstcall-known-misses.json) does not cover with an OPEN issue. The job
+      # is red, so the miss shows in the run's job list, and `continue-on-error` above keeps the run green: publish does not list this job, nothing
+      # re-runs a nightly, and a re-dispatch never reads a job's conclusion.
+      - name: Check the misses against the known list
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 .github/scripts/firstcall-known-misses.py --job darling-first-call-budget --report "${RUNNER_TEMP}/darling-first-call-budget/darling-first-call-budget.json"
+
       - name: Add the table to the job summary
         if: always()
         shell: bash
@@ -2356,6 +2384,10 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 150
     continue-on-error: true
+    # #11715: the known-misses check below reads each listed issue's state (issues: read).
+    permissions:
+      contents: read
+      issues: read
 
     steps:
       - uses: actions/checkout@v7
@@ -2449,6 +2481,17 @@ jobs:
           New-Item -ItemType Directory -Force -Path $env:PM_TIMING_OUT | Out-Null
           & "Darling/Darling.Tests/bin/Release/net10.0-windows/Darling.Tests.exe" -noColor -class "*DarlingFirstCallBudgetHarnessViewer*"
           if ($LASTEXITCODE -ne 0) { throw "the Viewer first-call pass exited $LASTEXITCODE" }
+
+      # #11715: the job fails on any miss the known-misses list (.github/firstcall-known-misses.json) does not cover with an OPEN issue. The job
+      # is red, so the miss shows in the run's job list, and `continue-on-error` above keeps the run green: publish does not list this job, nothing
+      # re-runs a nightly, and a re-dispatch never reads a job's conclusion.
+      - name: Check the misses against the known list
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python .github/scripts/firstcall-known-misses.py --job darling-first-call-budget-viewer --report "$env:RUNNER_TEMP\darling-first-call-budget-viewer\darling-first-call-budget-viewer.json"
+          exit $LASTEXITCODE
 
       - name: Add the table to the job summary
         if: always()
