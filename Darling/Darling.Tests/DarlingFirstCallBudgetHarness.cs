@@ -170,7 +170,7 @@ public sealed class DarlingFirstCallBudgetHarness
     {
         if (r.Status is "crashed" or "timeout" or "exception" || r.Error is not null) return null;
         var reasons = new List<string>();
-        if (r.Status != "data") reasons.Add("status " + r.Status);
+        if (NoDataStatuses.Contains(r.Status)) reasons.Add("status " + r.Status);
         if (r.ArraysEmpty) reasons.Add("every top-level array is empty");
         if (r.Fallbacks is { Count: > 0 }) reasons.Add("recipe fallback for " + string.Join(", ", r.Fallbacks));
         return reasons.Count == 0 ? null : string.Join("; ", reasons);
