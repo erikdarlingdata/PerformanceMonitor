@@ -63,12 +63,6 @@
   },
   {
    "job": "darling-first-call-budget",
-   "tool": "get_query_heatmap",
-   "issue": 11775,
-   "note": "query_stats or procedure_stats read over the 2 s bar on the seeded 7-day store"
-  },
-  {
-   "job": "darling-first-call-budget",
    "tool": "get_query_duration_trend",
    "issue": 11775,
    "note": "query_stats or procedure_stats read over the 2 s bar on the seeded 7-day store"
@@ -135,9 +129,15 @@
   },
   {
    "job": "darling-first-call-budget",
-   "tool": "get_store_table_health",
+   "tool": "compare_analysis",
    "issue": 11777,
-   "note": "group: near the bar"
+   "note": "over the bar, and answers unavailable at full scale, the misleading reply is #11813"
+  },
+  {
+   "job": "darling-first-call-budget",
+   "tool": "get_object_usage",
+   "issue": 11777,
+   "note": "near the bar"
   },
   {
    "job": "darling-first-call-budget",
