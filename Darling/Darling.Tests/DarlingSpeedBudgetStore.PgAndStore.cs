@@ -40,6 +40,95 @@ internal static partial class DarlingSpeedBudgetStore
         await WriteStallProbesAsync(dataSource, servers, end, rows, ct);
         await WriteStoreSelfMetricsAsync(dataSource, end, rows, ct);
         await WriteSettingChangesAsync(dataSource, rows, ct);
+        await WriteScheduleOverridesAsync(dataSource, servers, rows, ct);
+    }
+
+    /// <summary>The operator's schedule overrides (<c>config.config_collector_schedules</c>, the rows the schedule write tools save): a fleet-wide one, one server's and a disabled one.</summary>
+    private static Task WriteScheduleOverridesAsync(NpgsqlDataSource dataSource, IReadOnlyList<DarlingSeededServer> servers, ConcurrentDictionary<string, long> rows, CancellationToken ct)
+    {
+        var busy = servers.First(s => s.Kind == DarlingSeededServerKind.Busy).ServerId.ToString(CultureInfo.InvariantCulture);
+        var quiet = servers.First(s => s.Kind == DarlingSeededServerKind.Quiet).ServerId.ToString(CultureInfo.InvariantCulture);
+        return RunSeedSqlAsync(dataSource, $@"
+INSERT INTO config.config_collector_schedules (server_id, collector_name, frequency_minutes, retention_days, enabled)
+VALUES (NULL, 'wait_stats', 2, 14, TRUE), ({busy}, 'query_stats', 5, NULL, TRUE), ({quiet}, 'perfmon_stats', NULL, NULL, FALSE)
+ON CONFLICT DO NOTHING", "config_collector_schedules", rows, ct);
+    }
+
+    /// <summary>
+    /// The PostgreSQL target's families whose generic rows cannot answer their reads (#11715): a counter that never grows reads as an idle window
+    /// (<c>pg_io_stats</c>, <c>pg_database_stats</c>), a configuration row with a database or role name is a per-database override the server-wide reads
+    /// leave out (<c>pg_server_config</c>), and a log event with an unknown severity ranks 0. Runs after the day inserts: it replaces the target's
+    /// rows of those four tables with rows in the shape the collector writes (the counters rise by a rate each collection, the settings have a
+    /// server-wide row, the events carry the families and severities the reads rank).
+    /// </summary>
+    private static async Task WritePgTargetFamiliesAsync(NpgsqlDataSource dataSource, IReadOnlyList<DarlingSeededServer> servers, DateTime end, ConcurrentDictionary<string, long> rows, CancellationToken ct)
+    {
+        var pg = servers.First(s => s.Kind == DarlingSeededServerKind.PostgreSql);
+        var id = pg.ServerId.ToString(CultureInfo.InvariantCulture);
+        var name = pg.ServerName;
+        var now = StampSql(end);
+        foreach (var table in new[] { "pg_io_stats", "pg_database_stats", "pg_server_config", "pg_log_events" })
+        {
+            await RunSeedSqlAsync(dataSource, $"DELETE FROM collect.{table} WHERE server_id = {id}", table + "_replaced", rows, ct);
+        }
+
+        /* pg_stat_io: five backend and context pairs, every 15 minutes, each counter a rate times the collections so far (it never falls). */
+        await RunSeedSqlAsync(dataSource, $@"
+INSERT INTO collect.pg_io_stats (collection_id, collection_time, server_id, server_name, backend_type, object_type, context, reads, read_time_ms, writes, write_time_ms,
+    writebacks, writeback_time_ms, extends, extend_time_ms, op_bytes, hits, evictions, reuses, fsyncs, fsync_time_ms, stats_reset)
+SELECT t.g * 5 + c.n, t.ts, {id}, '{name}', c.backend_type, 'relation', c.context,
+       c.rate * (t.g + 1), c.rate * (t.g + 1) * 0.05, c.rate * (t.g + 1) / 4, c.rate * (t.g + 1) * 0.01, 0, 0, c.rate * (t.g + 1) / 20, c.rate * (t.g + 1) * 0.002, 8192,
+       c.rate * (t.g + 1) * 30, c.rate * (t.g + 1) / 10, c.rate * (t.g + 1) / 5, 0, 0, {now} - INTERVAL '30 days'
+FROM (SELECT g, {now} - ({Days * 96 - 1} - g) * INTERVAL '15 minutes' AS ts FROM generate_series(0, {Days * 96 - 1}) AS g) AS t
+CROSS JOIN (VALUES (0, 'client backend', 'normal', 900), (1, 'client backend', 'bulkread', 300), (2, 'autovacuum worker', 'vacuum', 120),
+                   (3, 'checkpointer', 'normal', 60), (4, 'background writer', 'normal', 40)) AS c(n, backend_type, context, rate)", "pg_io_stats", rows, ct);
+
+        /* pg_stat_database: twenty databases, every 15 minutes, counters that rise. */
+        await RunSeedSqlAsync(dataSource, $@"
+INSERT INTO collect.pg_database_stats (collection_id, collection_time, server_id, server_name, database_name, xact_commit, xact_rollback, blks_read, blks_hit,
+    temp_files, temp_bytes, deadlocks, stats_reset, numbackends)
+SELECT t.g * 20 + d.n, t.ts, {id}, '{name}', 'SeedDb' || lpad(d.n::text, 3, '0'),
+       (500 + d.n * 20) * (t.g + 1), (3 + d.n % 4) * (t.g + 1), (200 + d.n * 10) * (t.g + 1), (20000 + d.n * 500) * (t.g + 1),
+       (t.g + 1) / 40, (t.g + 1) * 4096 / 40, (t.g + 1) / 700, {now} - INTERVAL '30 days', 3 + d.n % 5
+FROM (SELECT g, {now} - ({Days * 96 - 1} - g) * INTERVAL '15 minutes' AS ts FROM generate_series(0, {Days * 96 - 1}) AS g) AS t
+CROSS JOIN generate_series(0, 19) AS d(n)", "pg_database_stats", rows, ct);
+
+        /* pg_settings snapshots, hourly, server-wide rows only (no database or role). Four settings change in the week, a few a week. */
+        await RunSeedSqlAsync(dataSource, $@"
+INSERT INTO collect.pg_server_config (collection_id, collection_time, server_id, server_name, name, setting, unit, category, context, vartype, source, boot_val, reset_val,
+    sourcefile, sourceline, pending_restart, short_desc, database_name, role_name)
+SELECT t.g * 100 + c.n, t.ts, {id}, '{name}', c.name,
+       CASE WHEN c.name = 'work_mem' AND t.g >= {TickHours / 2} THEN '8192'
+            WHEN c.name = 'log_min_duration_statement' AND t.g >= {TickHours * 3 / 4} THEN '500'
+            WHEN c.name = 'max_wal_size' AND t.g >= {TickHours / 4} THEN '4096'
+            WHEN c.name = 'log_connections' AND t.g >= {TickHours * 7 / 8} THEN 'on'
+            ELSE c.setting END,
+       c.unit, 'Seeded', 'user', 'string', 'configuration file', c.boot_val, c.setting, '/etc/postgresql/postgresql.conf', 10 + c.n, false, c.name || ' (seeded)', NULL, NULL
+FROM (SELECT g, {now} - ({TickHours - 1} - g) * INTERVAL '1 hour' AS ts FROM generate_series(0, {TickHours - 1}) AS g) AS t
+CROSS JOIN (VALUES
+    (0, 'work_mem', '4096', 'kB', '4096'), (1, 'log_min_duration_statement', '1000', 'ms', '-1'), (2, 'max_wal_size', '2048', 'MB', '1024'),
+    (3, 'log_connections', 'off', NULL, 'off'), (4, 'log_lock_waits', 'on', NULL, 'off'), (5, 'log_temp_files', '0', 'kB', '-1'),
+    (6, 'log_autovacuum_min_duration', '600000', 'ms', '600000'), (7, 'log_checkpoints', 'on', NULL, 'on'), (8, 'log_disconnections', 'off', NULL, 'off'),
+    (9, 'log_line_prefix', '%m [%p] %q%u@%d ', NULL, '%m [%p] '), (10, 'log_autoanalyze_min_duration', '600000', 'ms', '600000'),
+    (11, 'shared_buffers', '131072', '8kB', '16384'), (12, 'max_connections', '200', NULL, '100'), (13, 'track_io_timing', 'on', NULL, 'off'),
+    (14, 'effective_cache_size', '524288', '8kB', '524288'), (15, 'maintenance_work_mem', '65536', 'kB', '65536'), (16, 'random_page_cost', '1.1', NULL, '4'),
+    (17, 'checkpoint_timeout', '300', 's', '300'), (18, 'autovacuum_naptime', '60', 's', '60'), (19, 'logging_collector', 'on', NULL, 'off')
+) AS c(n, name, setting, unit, boot_val)", "pg_server_config", rows, ct);
+
+        /* The parsed server log: autovacuum runs, slow statements and errors, three entries an hour, each with its own line hash. */
+        await RunSeedSqlAsync(dataSource, $@"
+INSERT INTO collect.pg_log_events (collection_id, collection_time, server_id, server_name, occurred_at, family, severity, sqlstate, database_name, user_name, application_name,
+    pid, message, detail, context, statement_fingerprint, raw_line_hash, relation_name, bytes, duration_ms, pages_removed, pages_remaining, tuples_removed, tuples_remaining,
+    buffer_hits, buffer_misses)
+SELECT t.g * 3 + e.n, t.ts, {id}, '{name}', t.ts - INTERVAL '1 minute', e.family, e.severity, e.sqlstate, 'SeedDb' || lpad((t.g % 20)::text, 3, '0'), 'app_login_' || (t.g % 20),
+       'App.Service' || (t.g % 15), 5000 + t.g, e.message, NULL, NULL, md5('fp' || e.n || (t.g % 30)), md5('seed-line-' || t.g || '-' || e.n),
+       CASE WHEN e.family = 'autovacuum' THEN 'orders' || (t.g % 40) END, NULL, 200 + t.g % 900, CASE WHEN e.family = 'autovacuum' THEN 10 + t.g % 100 END,
+       CASE WHEN e.family = 'autovacuum' THEN 500 END, CASE WHEN e.family = 'autovacuum' THEN 1000 + t.g END, CASE WHEN e.family = 'autovacuum' THEN 20000 END,
+       CASE WHEN e.family = 'autovacuum' THEN 5000 + t.g END, CASE WHEN e.family = 'autovacuum' THEN 300 END
+FROM (SELECT g, {now} - ({TickHours - 1} - g) * INTERVAL '1 hour' AS ts FROM generate_series(0, {TickHours - 1}) AS g) AS t
+CROSS JOIN (VALUES
+    (0, 'autovacuum', 'LOG', NULL, 'automatic vacuum of table'), (1, 'slow_statement', 'LOG', NULL, 'duration: 1500 ms'),
+    (2, 'error', 'ERROR', '23505', 'duplicate key value violates unique constraint')) AS e(n, family, severity, sqlstate, message)", "pg_log_events", rows, ct);
     }
 
     private static async Task RunSeedSqlAsync(NpgsqlDataSource dataSource, string sql, string table, ConcurrentDictionary<string, long> rows, CancellationToken ct)

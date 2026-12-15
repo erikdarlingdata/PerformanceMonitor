@@ -236,6 +236,7 @@ internal static partial class DarlingSpeedBudgetStore
                 }
             }
 
+            await WritePgTargetFamiliesAsync(dataSource, servers, end, rows, ct);
             insertWatch.Stop();
             timings["inserts"] = insertWatch.Elapsed;
 
