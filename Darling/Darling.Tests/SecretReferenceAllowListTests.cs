@@ -20,6 +20,8 @@ using Edit = PerformanceMonitor.Darling.Service.Mcp.DarlingMcpServerAdminTools;
 
 namespace Darling.Tests;
 
+/* #1776 own-store: the seed fact mints its own scratch database through ScratchPostgres and never touches another one. */
+
 /// <summary>
 /// A reference only the store holds is resolved only when the host approved it (#11725). The list is a file beside the service's key
 /// files, so each fact makes its own folder that does not exist yet (the service makes it owner-only) and puts back the process-wide list.
