@@ -68,7 +68,7 @@ internal static partial class DarlingSpeedBudgetStore
                 + "CASE WHEN j.n < 3 THEN 'Database Maintenance' ELSE (ARRAY['Data Collector', 'Report Server', '[Uncategorized (Local)]', 'Replication'])[1 + j.n % 4] END, "
                 + "st.s, CASE WHEN st.s = 0 THEN '(Job outcome)' ELSE 'Step ' || st.s END, "
                 + "CASE WHEN st.s = 1 THEN 1 ELSE x.status END, CASE WHEN st.s = 1 OR x.status = 1 THEN 'Succeeded' ELSE 'Failed' END, "
-                + $"x.start_utc + ({ServerClockOffsetMinutes})::int * INTERVAL '1 minute' + CASE WHEN st.s = 2 THEN (x.dur * 4 / 10) * INTERVAL '1 second' ELSE INTERVAL '0' END, "
+                + $"x.start_utc + ({UtcOffsetMinutes(server)})::int * INTERVAL '1 minute' + CASE WHEN st.s = 2 THEN (x.dur * 4 / 10) * INTERVAL '1 second' ELSE INTERVAL '0' END, "
                 + "CASE st.s WHEN 0 THEN x.dur WHEN 1 THEN x.dur * 4 / 10 ELSE x.dur - x.dur * 4 / 10 END, CASE WHEN x.status = 0 AND st.s = 2 THEN 1 ELSE 0 END, "
                 + "CASE WHEN st.s = 1 OR x.status = 1 THEN 'The job succeeded.' ELSE 'The job failed. The Job was invoked by Schedule 1.' END "
                 + $"FROM generate_series(0, {jobs - 1}) AS j(n) "
@@ -90,7 +90,7 @@ internal static partial class DarlingSpeedBudgetStore
                 + "CASE WHEN a.n < 7 THEN 'Severity ' || (19 + a.n) WHEN a.n < 10 THEN 'Error ' || (813 + a.n) ELSE 'Blocked processes' END, TRUE, 'MSSQLSERVER', "
                 + "CASE WHEN a.n BETWEEN 7 AND 9 THEN 813 + a.n ELSE 0 END, CASE WHEN a.n < 7 THEN 19 + a.n ELSE 0 END, NULL, NULL, "
                 + "CASE WHEN a.n = 10 THEN 'SQLServer:General Statistics|Processes blocked||>|5' END, 300, "
-                + $"CASE WHEN a.n % 3 = 0 THEN {endTs} - INTERVAL '2 days' + ({ServerClockOffsetMinutes})::int * INTERVAL '1 minute' END, NULL, "
+                + $"CASE WHEN a.n % 3 = 0 THEN {endTs} - INTERVAL '2 days' + ({UtcOffsetMinutes(server)})::int * INTERVAL '1 minute' END, NULL, "
                 + $"CASE WHEN a.n % 3 = 0 THEN 1 + a.n END, {endTs} - INTERVAL '30 days', 1, 1, NULL "
                 + "FROM generate_series(0, 27) AS g(n) CROSS JOIN generate_series(0, 10) AS a(n)"));
 
