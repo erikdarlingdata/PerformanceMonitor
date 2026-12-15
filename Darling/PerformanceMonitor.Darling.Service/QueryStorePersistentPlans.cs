@@ -157,7 +157,7 @@ internal sealed class QueryStorePersistentPlans
             }
         }
 
-        var ordered = qualified.OrderBy(q => q.FirstSeen).ThenBy(q => q.PlanId).ToList();
+        var ordered = qualified.OrderBy(q => q.QualifiedAt).ThenBy(q => q.FirstSeen).ThenBy(q => q.PlanId).ToList();
         return (
             ordered.Select(q => q.PlanId).ToList(),
             ordered.ToDictionary(q => q.PlanId, q => q.QueryId),
