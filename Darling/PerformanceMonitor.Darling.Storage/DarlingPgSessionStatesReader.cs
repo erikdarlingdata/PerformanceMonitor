@@ -149,8 +149,14 @@ public static class DarlingPgSessionStatesReader
     /// thousands of sessions the stored set is a worst-first sample of a much larger population, and a read
     /// that did not say so would silently under-report the scale of the very thing it is describing.</para>
     ///
-    /// <para><b>Joins use <c>IS NOT DISTINCT FROM</c> where a column is nullable</b>, because <c>=</c> is
-    /// NULL for a NULL operand and would silently drop the row rather than match it.</para>
+    /// <para><b>#11776: one pass over the window, no join.</b> The per-capture row count and the per-capture
+    /// reportable maximum are window functions over <c>PARTITION BY collection_id</c> (the column is NOT NULL in the
+    /// DDL, so every row lands in a partition), and the per-backend rollup is a set of window aggregates over
+    /// <c>PARTITION BY backend_id</c> read through <c>DISTINCT ON (backend_id)</c>, which keeps the newest sample of
+    /// each backend. <c>backend_id</c> is nullable: a partition and a <c>DISTINCT ON</c> group treat NULLs as equal,
+    /// so the rows with no backend id form one group of their own, as they do under <c>GROUP BY</c>. A join on
+    /// <c>IS NOT DISTINCT FROM</c> is neither hashable nor mergeable and plans as a nested loop whose cost grows
+    /// with the square of the group count; the window form reads each row of the window once.</para>
     ///
     /// <para><b>#7428: <c>last_query_text</c> is a scalar lookup in the select list</b>, not a join, so it stays out
     /// of the rollup and the worst-first ORDER BY. PostgreSQL evaluates an expensive select-list expression after the
@@ -163,7 +169,6 @@ public static class DarlingPgSessionStatesReader
     public const string PgSessionStatesSql = """
         WITH samples AS (
             SELECT
-                collection_id,
                 collection_time,
                 backend_id,
                 pid,
@@ -190,21 +195,15 @@ public static class DarlingPgSessionStatesReader
                 total_sessions,
                 active_sessions,
                 idle_in_transaction_sessions,
-                reportable_sessions
+                reportable_sessions,
+                count(*) OVER (PARTITION BY collection_id)::bigint  AS rows_stored,
+                max(reportable_sessions) OVER (PARTITION BY collection_id) AS capture_reportable
             FROM pg_session_states
             WHERE server_id = $1
             AND   collection_time > $2
             AND   collection_time <= $3
         ),
-        capture_shape AS (
-            SELECT
-                collection_id,
-                count(*)::bigint                                    AS rows_stored,
-                max(reportable_sessions)                            AS reportable_sessions
-            FROM samples
-            GROUP BY collection_id
-        ),
-        latest AS (
+        rolled AS (
             SELECT DISTINCT ON (backend_id)
                 backend_id,
                 collection_time                                     AS last_sample_at,
@@ -222,45 +221,38 @@ public static class DarlingPgSessionStatesReader
                 total_sessions,
                 active_sessions,
                 idle_in_transaction_sessions,
-                reportable_sessions
-            FROM samples
-            ORDER BY backend_id, collection_time DESC
-        ),
-        rolled AS (
-            SELECT
-                s.backend_id,
-                min(s.collection_time)                              AS first_seen_at,
-                max(s.collection_time)                              AS last_seen_at,
-                count(*)::int                                       AS sample_count,
-                count(*) FILTER (WHERE s.is_idle_in_transaction)::int AS idle_in_transaction_samples,
-                count(*) FILTER (WHERE s.is_horizon_holder)::int     AS horizon_holder_samples,
-                max(s.state_duration_ms)                            AS peak_state_duration_ms,
-                max(s.xact_duration_ms)                             AS peak_xact_duration_ms,
-                max(s.query_duration_ms)                            AS peak_query_duration_ms,
-                max(s.backend_duration_ms)                          AS peak_backend_duration_ms,
-                max(s.horizon_age)                                  AS peak_horizon_age,
-                max(s.xmin_age)                                     AS peak_xmin_age,
-                max(s.xid_age)                                      AS peak_xid_age,
-                bool_or(coalesce(s.state_is_redacted, false))       AS state_was_redacted,
-                bool_or(c.reportable_sessions > c.rows_stored)      AS capture_was_truncated
+                reportable_sessions,
+                min(s.collection_time) OVER w                       AS first_seen_at,
+                max(s.collection_time) OVER w                       AS last_seen_at,
+                (count(*) OVER w)::int                              AS sample_count,
+                (count(*) FILTER (WHERE s.is_idle_in_transaction) OVER w)::int AS idle_in_transaction_samples,
+                (count(*) FILTER (WHERE s.is_horizon_holder) OVER w)::int      AS horizon_holder_samples,
+                max(s.state_duration_ms) OVER w                     AS peak_state_duration_ms,
+                max(s.xact_duration_ms) OVER w                      AS peak_xact_duration_ms,
+                max(s.query_duration_ms) OVER w                     AS peak_query_duration_ms,
+                max(s.backend_duration_ms) OVER w                   AS peak_backend_duration_ms,
+                max(s.horizon_age) OVER w                           AS peak_horizon_age,
+                max(s.xmin_age) OVER w                              AS peak_xmin_age,
+                max(s.xid_age) OVER w                               AS peak_xid_age,
+                bool_or(coalesce(s.state_is_redacted, false)) OVER w AS state_was_redacted,
+                bool_or(s.capture_reportable > s.rows_stored) OVER w AS capture_was_truncated
             FROM samples AS s
-            JOIN capture_shape AS c
-              ON  c.collection_id IS NOT DISTINCT FROM s.collection_id
-            GROUP BY s.backend_id
+            WINDOW w AS (PARTITION BY s.backend_id)
+            ORDER BY backend_id, collection_time DESC
         )
         SELECT
-            coalesce(l.backend_id, 0)                               AS backend_id,
-            coalesce(l.pid, 0)                                      AS pid,
-            l.database_name                                         AS database_name,
-            l.username                                              AS username,
-            l.application_name                                      AS application_name,
-            l.client_addr                                           AS client_addr,
-            l.backend_type                                          AS backend_type,
-            l.state                                                 AS last_state,
-            l.wait_event_type                                       AS last_wait_event_type,
-            l.wait_event                                            AS last_wait_event,
-            l.command_tag                                           AS last_command_tag,
-            l.query_id                                              AS last_query_id,
+            coalesce(r.backend_id, 0)                               AS backend_id,
+            coalesce(r.pid, 0)                                      AS pid,
+            r.database_name                                         AS database_name,
+            r.username                                              AS username,
+            r.application_name                                      AS application_name,
+            r.client_addr                                           AS client_addr,
+            r.backend_type                                          AS backend_type,
+            r.state                                                 AS last_state,
+            r.wait_event_type                                       AS last_wait_event_type,
+            r.wait_event                                            AS last_wait_event,
+            r.command_tag                                           AS last_command_tag,
+            r.query_id                                              AS last_query_id,
             r.first_seen_at                                         AS first_seen_at,
             r.last_seen_at                                          AS last_seen_at,
             r.sample_count                                          AS sample_count,
@@ -274,23 +266,21 @@ public static class DarlingPgSessionStatesReader
             coalesce(r.peak_xmin_age, -1)                           AS peak_xmin_age,
             coalesce(r.peak_xid_age, -1)                            AS peak_xid_age,
             coalesce(r.state_was_redacted, false)                   AS state_was_redacted,
-            coalesce(l.total_sessions, 0)                           AS total_sessions,
-            coalesce(l.active_sessions, 0)                          AS active_sessions,
-            coalesce(l.idle_in_transaction_sessions, 0)             AS idle_in_transaction_sessions,
-            coalesce(l.reportable_sessions, 0)                      AS reportable_sessions,
+            coalesce(r.total_sessions, 0)                           AS total_sessions,
+            coalesce(r.active_sessions, 0)                          AS active_sessions,
+            coalesce(r.idle_in_transaction_sessions, 0)             AS idle_in_transaction_sessions,
+            coalesce(r.reportable_sessions, 0)                      AS reportable_sessions,
             coalesce(r.capture_was_truncated, false)                AS capture_was_truncated,
             (SELECT t.query_text
              FROM collect.pg_statement_text AS t
              WHERE t.server_id = $1
-             AND   t.queryid   = l.query_id)                        AS last_query_text
+             AND   t.queryid   = r.query_id)                        AS last_query_text
         FROM rolled AS r
-        JOIN latest AS l
-          ON  l.backend_id IS NOT DISTINCT FROM r.backend_id
         ORDER BY
             (r.horizon_holder_samples > 0) DESC,
             r.peak_xact_duration_ms DESC,
             r.peak_state_duration_ms DESC,
-            l.backend_id
+            r.backend_id
         LIMIT $4
         """;
 

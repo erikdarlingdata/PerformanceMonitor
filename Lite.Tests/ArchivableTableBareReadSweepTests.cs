@@ -114,14 +114,21 @@ public class ArchivableTableBareReadSweepTests
         /* #9994 part 2: the reduced cost source reads the hot table in its hot parts (the raw rows of a store whose newest table is not
            ready, and the raw rows of the intervals a window cuts through) and takes an empty read of it for the column types of the raw
            archive files. The archive's rows come from its own derived and raw file reads, in the same source. #11245: the regressions source reads
-           the hot table whole, every execution type, the one more read (the newest table holds Regular rows only), and the recent-plan source reads it whole the same way. */
-        [("QueryStoreReducedSource.cs", "query_store_stats")] = 5,
+           the hot table whole, every execution type, the one more read (the newest table holds Regular rows only), and the recent-plan source reads it whole the same way.
+           #11734: the failures source reads the hot table whole for the rows that are not Regular, the one more read, beside the archive's derived and raw file reads. */
+        [("QueryStoreReducedSource.cs", "query_store_stats")] = 6,
 
         /* #9994: the plan regression bucket reads count the hot table's rows per hour and its newest collection id over the hours they check
            or stamp, to tell which kept buckets a collection or a backfill since the build has made stale. Only the hot table can change after
            a build (archival moves rows older than a week and the archive's own files are signed separately), so this read is of the hot
            table on purpose. The rows of the buckets themselves come from v_query_store_stats, which reads the archive too. */
         [("QueryStoreHotHours.cs", "query_store_stats")] = 1,
+
+        /* #11757: the hot probe of the kept Query Store by Duration answer: the server's newest hot row (id and time) and its hot row count. It
+           is of the hot table on purpose. Only the hot table changes between two Refreshes (an archive pass raises the archive view generation,
+           which the same probe compares, and the picked archive files are compared by name, length and last write), and a hot delete that keeps
+           the newest row lowers the count. The rows of the answer itself come from the read's own relation, which reads the archive too. */
+        [("LocalDataService.QueryStoreKeptAnswer.cs", "query_store_stats")] = 1,
         [("RemoteCollectorService.QueryStoreBackfill.cs", "database_states")] = 3,
         [("RemoteCollectorService.cs", "collection_log")] = 1,
 

@@ -410,6 +410,31 @@ public partial class DuckDbInitializer
         }
     }
 
+    /// <summary>
+    /// The files <see cref="ArchiveFilesRelationFrom"/> reads at <paramref name="floorUtc"/>, each with its name, length and last write, in name order (#11757).
+    /// A kept Query Store answer compares this list with the one it was read at: the same names with the same length and last write are the same
+    /// files. Null when the files cannot be cut (the table's view removes copies, or the folder could not be listed), the same cases that send
+    /// the read to the <c>v_</c> view.
+    /// </summary>
+    internal List<ArchiveFileStamp>? ArchiveFilesPickedAt(string table, DateTime floorUtc)
+    {
+        if (ArchiveViewDedups(table))
+        {
+            return null;
+        }
+
+        try
+        {
+            var listing = ArchiveListingForTests ?? ArchiveParquetFiles;
+            return ArchiveFilesThatCanHoldAfter(listing(table), table, floorUtc).OrderBy(f => f.Name, StringComparer.Ordinal).ToList();
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            AppLogger.Warn("ArchiveSpan", $"Could not list the {table} archive ({ex.GetType().Name}: {ex.Message}); its kept answer is not reused");
+            return null;
+        }
+    }
+
     /// <summary>A test seam: the folder listing a plan takes for a table that opts in to the files cut, so a test makes the listing throw
     /// (#11657). Null in production, which lists with <see cref="ArchiveParquetFiles"/>.</summary>
     internal Func<string, List<ArchiveFileStamp>>? ArchiveListingForTests { get; set; }

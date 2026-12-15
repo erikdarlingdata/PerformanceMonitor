@@ -209,4 +209,85 @@ public sealed class QueryStoreWeekReadSeamsTests : IDisposable
         Assert.Equal(1, mostRunning);
         Assert.Equal(new[] { 1, 2, 3 }, order);
     }
+
+    [Fact]
+    public async Task AWaitingRead_LeavesTheGateWhenItsTokenFires_NeverRuns_AndTheHeldReadKeepsItsSlot()
+    {
+        /* #11757: a superseded pass's strip read holds the gate; the next pass's grid read waits behind it. The grid read of a pass that is itself
+           superseded while it waits leaves the queue, and the read that holds the slot is not touched. */
+        var gate = new QueryStoreReadGate();
+        var firstRunning = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseFirst = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var secondRan = 0;
+
+        var first = gate.RunAsync(async () =>
+        {
+            firstRunning.SetResult();
+            await releaseFirst.Task;
+            return 1;
+        });
+        await firstRunning.Task;
+
+        using var superseded = new CancellationTokenSource();
+        var second = gate.RunAsync(() =>
+        {
+            Interlocked.Increment(ref secondRan);
+            return Task.FromResult(2);
+        }, superseded.Token);
+        Assert.False(second.IsCompleted);
+
+        await superseded.CancelAsync();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => second.WaitAsync(TimeSpan.FromSeconds(30), TestContext.Current.CancellationToken));
+        Assert.Equal(0, Volatile.Read(ref secondRan));
+        Assert.False(first.IsCompleted);
+
+        releaseFirst.SetResult();
+        Assert.Equal(1, await first.WaitAsync(TimeSpan.FromSeconds(30), TestContext.Current.CancellationToken));
+        Assert.Equal(0, Volatile.Read(ref secondRan));
+    }
+
+    [Fact]
+    public async Task ARunningRead_KeepsTheSlotWhenItsTokenFires_AndTheReadQueuedBehindACancelledOneRunsOnceItIsFree()
+    {
+        var gate = new QueryStoreReadGate();
+        var firstRunning = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseFirst = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var secondRan = 0;
+        var thirdRan = 0;
+
+        using var holder = new CancellationTokenSource();
+        var first = gate.RunAsync(async () =>
+        {
+            firstRunning.SetResult();
+            await releaseFirst.Task;
+            return 1;
+        }, holder.Token);
+        await firstRunning.Task;
+
+        using var superseded = new CancellationTokenSource();
+        var second = gate.RunAsync(() =>
+        {
+            Interlocked.Increment(ref secondRan);
+            return Task.FromResult(2);
+        }, superseded.Token);
+        var third = gate.RunAsync(() =>
+        {
+            Interlocked.Increment(ref thirdRan);
+            return Task.FromResult(3);
+        });
+
+        /* The token of the read that holds the slot fires while it runs: the read keeps the slot, so neither queued read starts. */
+        await holder.CancelAsync();
+        await superseded.CancelAsync();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => second.WaitAsync(TimeSpan.FromSeconds(30), TestContext.Current.CancellationToken));
+        Assert.False(first.IsCompleted);
+        Assert.False(third.IsCompleted);
+        Assert.Equal(0, Volatile.Read(ref thirdRan));
+
+        releaseFirst.SetResult();
+        Assert.Equal(1, await first.WaitAsync(TimeSpan.FromSeconds(30), TestContext.Current.CancellationToken));
+        Assert.Equal(3, await third.WaitAsync(TimeSpan.FromSeconds(30), TestContext.Current.CancellationToken));
+        Assert.Equal(1, Volatile.Read(ref thirdRan));
+        Assert.Equal(0, Volatile.Read(ref secondRan));
+    }
 }

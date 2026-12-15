@@ -51,8 +51,8 @@ public sealed partial class LocalDataService
     /// one-day slack, less how far this server's clock runs ahead of ours (<see cref="ReadQueryStoreClockAheadAsync"/>). The top read, the strip,
     /// the item overlay and the duration trend all take their floor here, so a server whose clock runs ahead keeps its rows in each of them.
     /// </summary>
-    internal async Task<DateTime> QueryStoreCollectionFloorAsync(int serverId, DateTime startTime) =>
-        startTime.AddDays(-1) - (await ReadQueryStoreClockAheadAsync(serverId) ?? TimeSpan.Zero);
+    internal async Task<DateTime> QueryStoreCollectionFloorAsync(int serverId, DateTime startTime, CancellationToken ct = default) =>
+        startTime.AddDays(-1) - (await ReadQueryStoreClockAheadAsync(serverId, ct) ?? TimeSpan.Zero);
 
     /// <summary>
     /// The probe (#10959): the server's newest collected rows, from the hot table first. That is where the newest rows are, and it never opens an
@@ -60,15 +60,15 @@ public sealed partial class LocalDataService
     /// bounded by THIS server's newest archived row, since the archive's newest row of any server can be later than this server's last one, and a
     /// bound at that time would find none of this server's rows. Null: no row found, or the server's clock is not ahead.
     /// </summary>
-    internal async Task<TimeSpan?> ReadQueryStoreClockAheadAsync(int serverId)
+    internal async Task<TimeSpan?> ReadQueryStoreClockAheadAsync(int serverId, CancellationToken ct = default)
     {
-        var archiveNewest = (await GetArchiveSpanAsync("query_store_stats", "collection_time", CancellationToken.None))?.Newest;
-        using var connection = await OpenConnectionAsync();
+        var archiveNewest = (await GetArchiveSpanAsync("query_store_stats", "collection_time", ct))?.Newest;
+        using var connection = await OpenConnectionAsync(timer: null, ct);
 
-        var newest = await ReadNewestCollectedAsync(connection, serverId, LiteTextDimensions.HotSource("query_store_stats"));
+        var newest = await ReadNewestCollectedAsync(connection, serverId, LiteTextDimensions.HotSource("query_store_stats"), ct);
         if (newest.Collection is null && archiveNewest is not null)
         {
-            newest = await ReadNewestCollectedAsync(connection, serverId, "v_query_store_stats");
+            newest = await ReadNewestCollectedAsync(connection, serverId, "v_query_store_stats", ct);
         }
 
         return QueryStoreClockAhead(newest.Collection, newest.IntervalStart);
@@ -78,7 +78,7 @@ public sealed partial class LocalDataService
     /// read's own cycle: a collection pass stamps its rows within it, so no row of the newest pass is missed. The hour's lower bound is a scalar
     /// subquery, the same shape as the Darling raw probe (#10959). A server with no row gets one row of NULLs, which reads as no row found.</summary>
     private static async Task<(DateTime? Collection, DateTime? IntervalStart)> ReadNewestCollectedAsync(
-        LockedConnection connection, int serverId, string relation)
+        LockedConnection connection, int serverId, string relation, CancellationToken ct)
     {
         using var command = connection.CreateCommand();
         command.CommandText = SwapArchiveView(@"
@@ -93,8 +93,8 @@ AND   s.collection_time >=
       ) - INTERVAL '1 hour'", "query_store_stats", relation);
         command.Parameters.Add(new DuckDBParameter { Value = serverId });
 
-        using var reader = await command.ExecuteProfiledReaderAsync("query-store-top-clock-ahead");
-        if (!await reader.ReadAsync())
+        using var reader = await command.ExecuteProfiledReaderAsync("query-store-top-clock-ahead", ct);
+        if (!await reader.ReadAsync(ct))
         {
             return (null, null);
         }
