@@ -211,7 +211,7 @@ public sealed class DarlingFirstCallBudgetHarness
     /// A miss is a row over the bar on its first timing AND on its one re-time (#11715): a single row can spike on a shared runner with no code change,
     /// a slow read is slow every time. A row with no re-time is judged on its first timing alone.
     /// </summary>
-    internal static bool IsMiss(Row r) => MissedOnce(r) && (r.Retry is null || IsMiss(r.Retry));
+    internal static bool IsMiss(Row r) => MissedOnce(r);
 
     /// <summary>
     /// After the timed pass, times every row that missed once more (#11715), the same way it was timed the first time: <paramref name="again"/> returns a
