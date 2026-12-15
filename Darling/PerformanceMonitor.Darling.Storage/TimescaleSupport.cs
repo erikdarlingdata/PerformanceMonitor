@@ -13650,12 +13650,17 @@ LEFT JOIN LATERAL (
 
     /// <summary>
     /// #10098: the floors the Daily Summary statement reads. The tier router reads the legacy hourly and daily pair, and the
-    /// stitch reads each one's interval successor. The wait rollups are read for their existence alone (<see cref="RollupAvailability"/>),
-    /// so no floor of theirs is needed. A probe that measures these four inline leaves every other cold view for the caller that
-    /// reads it.
+    /// stitch reads each one's interval successor. #11787: the tier router and the stitch also read the io hourly and io daily
+    /// floors, the rollups a store frozen since #10226 keeps filling for the query grain. The wait rollups are read for their existence
+    /// alone (<see cref="RollupAvailability"/>), so no floor of theirs is needed. A probe that measures these six inline leaves
+    /// every other cold view for the caller that reads it.
     /// </summary>
     public static IReadOnlyCollection<string> DailySummaryFloorViews
-        => new[] { QueryStatsHourlyView, QueryStatsDailyView, QueryStatsIntervalHourlyView, QueryStatsIntervalDailyView };
+        => new[]
+        {
+            QueryStatsHourlyView, QueryStatsDailyView, QueryStatsIntervalHourlyView, QueryStatsIntervalDailyView,
+            QueryStatsIoHourlyView, QueryStatsIoDailyView,
+        };
 
     /// <summary>
     /// #10098: <see cref="DetectRollupCoverageAsync(NpgsqlDataSource, RollupAvailability, CancellationToken)"/> for a caller that
@@ -21646,10 +21651,18 @@ public sealed class RollupCoverage
     /// data.  A store 90+ days post-freeze has had its legacy trimmed to empty for the same reason.  Both shapes
     /// produce a null legacy floor, so routing on the legacy floor alone falls every window older than 4 days to
     /// raw.  This method therefore stitches the legacy AND the successor: the effective floor for each tier is
-    /// the deeper (earlier) of the two non-null floors.  A null from both is still null (no evidence from
-    /// either).  Callers that determine which hourly <em>relation</em> to name in SQL still go through
+    /// the deeper (earlier) of the non-null floors.  A null from every leg is still null (no evidence from
+    /// any of them).  Callers that determine which hourly <em>relation</em> to name in SQL still go through
     /// <see cref="HourlyRelationFor"/>, which makes the legacy-vs-successor choice independently and only after
     /// the tier has been resolved.</para>
+    ///
+    /// <para><b>The io rollups are a leg of the stitch (#11787).</b> The legacy and interval rollups are frozen
+    /// (<see cref="TimescaleSupport.FrozenRollupAggregates"/>), so a store whose history starts after the freeze has
+    /// both floors null while its io hourly and io daily
+    /// (<see cref="TimescaleSupport.IoSupersededHourlyRollups"/>, <see cref="TimescaleSupport.IoSupersededDailyRollups"/>)
+    /// hold the data. Each tier's floor is the deepest of the legacy, interval and io floors, the io leg counted only
+    /// for a relation the store has (<see cref="RollupAvailability.Has"/>), so the window routes to the rollup that
+    /// holds it instead of to a raw table that holds fewer days.</para>
     /// </summary>
     public TierCoverage For(string hourlyView, string? dailyView)
     {
@@ -21657,22 +21670,33 @@ public sealed class RollupCoverage
 
         // #3653 LC: stitch legacy and successor floors so that fresh stores (empty legacy, successor has
         // data) and post-trim stores (legacy drained by retention) still route correctly to the hourly tier.
+        // #11787: the io hourly is the third leg, so a store whose frozen legacy and interval rollups are empty
+        // routes to the io rollup that holds the window.
         var successorHourly = TimescaleSupport.SuccessorOf(hourlyView);
         var hourlyFloor = DeepestFloor(
-            FloorOf(hourlyView),
-            successorHourly is null ? null : FloorOf(successorHourly));
+            DeepestFloor(
+                FloorOf(hourlyView),
+                successorHourly is null ? null : FloorOf(successorHourly)),
+            IoFloorOf(successorHourly is null ? null : TimescaleSupport.IoSuccessorOf(successorHourly)));
 
         DateTime? dailyFloor = null;
         if (dailyView is not null)
         {
             var successorDaily = SuccessorDailyFromLegacy(dailyView);
             dailyFloor = DeepestFloor(
-                FloorOf(dailyView),
-                successorDaily is null ? null : FloorOf(successorDaily));
+                DeepestFloor(
+                    FloorOf(dailyView),
+                    successorDaily is null ? null : FloorOf(successorDaily)),
+                IoFloorOf(successorDaily is null ? null : TimescaleSupport.IoDailyOf(successorDaily)));
         }
 
         return new TierCoverage(hourlyFloor, dailyFloor, rawTable is null ? null : RawOldestOf(rawTable));
     }
+
+    /// <summary>#11787: the floor of the io rollup <paramref name="ioView"/> when the store has it (<see cref="RollupAvailability.Has"/>), else
+    /// null. A null name (a pair with no io sibling) has no floor.</summary>
+    private DateTime? IoFloorOf(string? ioView) =>
+        ioView is not null && _availability.Has(ioView) ? FloorOf(ioView) : null;
 
     /// <summary>The deeper (earlier) of two nullable UTC floors — the effective floor when a frozen legacy
     /// and its interval-honest successor both cover part of the span (#3653 LC). A null on either side is

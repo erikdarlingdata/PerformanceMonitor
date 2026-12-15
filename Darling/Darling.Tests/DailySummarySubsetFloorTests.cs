@@ -60,6 +60,23 @@ public sealed class DailySummarySubsetFloorTests
             }
         }
 
+        /* #11787: the io rollups, which the tier router and the stitch read when the legacy and interval floors are absent. */
+        foreach (var (_, ioHourly) in TimescaleSupport.IoSupersededHourlyRollups)
+        {
+            if (shape != "absent")
+            {
+                floors[ioHourly] = successorFloor;
+            }
+        }
+
+        foreach (var (_, ioDaily) in TimescaleSupport.IoSupersededDailyRollups)
+        {
+            if (shape != "absent")
+            {
+                floors[ioDaily] = successorFloor;
+            }
+        }
+
         return floors;
     }
 
@@ -67,7 +84,7 @@ public sealed class DailySummarySubsetFloorTests
     public void TheStatement_FromTheDailySummaryFloorsAlone_IsTheStatementFromEveryFloor()
     {
         var subsetViews = TimescaleSupport.DailySummaryFloorViews.ToHashSet(StringComparer.Ordinal);
-        Assert.Equal(4, subsetViews.Count);
+        Assert.Equal(6, subsetViews.Count);
 
         var windowStarts = new[]
         {
