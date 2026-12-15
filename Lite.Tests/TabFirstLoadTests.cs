@@ -353,6 +353,45 @@ public sealed class TabFirstLoadTests
         Assert.Equal(2, lines.Count);
     }
 
+    /// <summary>#11757: a tick that completes a load while the user's Refresh is still pending neither takes the stamp nor writes a line, so the
+    /// user's own load writes the Refresh line, measured from the stamp.</summary>
+    [Fact]
+    public async Task ATimerTickDuringAPendingRefresh_LeavesTheStampToTheUsersOwnLoad()
+    {
+        var lines = new List<string>();
+        var clock = new HandClock();
+        var log = NewLog(lines, clock);
+
+        await RunLoadAsync(log, clock, "tab 2/4", LoadStarter.TabPick);
+        Assert.Single(lines);
+
+        log.Pick("tab 2/4", LoadStarter.Refresh);
+        clock.Advance(100);
+        var tickStarted = log.Timestamp();
+        clock.Advance(50);
+        await log.RunAsync("tab 2/4", StoreLabel, () =>
+        {
+            clock.Advance(400);
+            TabFirstLoad.RowsHanded();
+            return Task.FromResult(0);
+        }, passStartedAt: tickStarted, timerPass: true);
+        Assert.Single(lines);
+
+        clock.Advance(20);
+        var userStarted = log.Timestamp();
+        clock.Advance(30);
+        await log.RunAsync("tab 2/4", StoreLabel, () =>
+        {
+            clock.Advance(600);
+            TabFirstLoad.RowsHanded();
+            return Task.FromResult(0);
+        }, passStartedAt: userStarted);
+
+        Assert.Equal(2, lines.Count);
+        Assert.Contains(TabFirstLoad.Words(LoadStarter.Refresh), lines[1]);
+        Assert.Equal(new long[] { 1250, 570, 30, 600, 0, 0, 50 }, NumbersOf(lines[1]));
+    }
+
     /// <summary>#11757: a load a newer request abandoned writes nothing, and its replay, which carries the same pick, is the one that writes.</summary>
     [Fact]
     public async Task AnAbandonedRefresh_WritesNothing_AndItsReplayWritesTheLine()

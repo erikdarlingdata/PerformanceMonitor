@@ -116,9 +116,10 @@ internal sealed class TabFirstLoad
     /// tracked. <paramref name="abandoned"/> is asked once the load ends: true means a newer request superseded it, so it is
     /// neither counted nor logged, and its stamp stays for the replay. <paramref name="passStartedAt"/> is
     /// <see cref="Timestamp"/> from when the refresh pass started, so the steps before this call are told apart from the wait
-    /// before the pass.
+    /// before the pass. <paramref name="timerPass"/> is true for a pass the timer's tick started (#11757): its load neither takes nor
+    /// clears a stamp the user left, so the user's own load writes it, and it writes a line only for the key's first load.
     /// </summary>
-    public async Task<T> RunAsync<T>(string? key, string label, Func<Task<T>> load, Func<bool>? abandoned = null, long? passStartedAt = null)
+    public async Task<T> RunAsync<T>(string? key, string label, Func<Task<T>> load, Func<bool>? abandoned = null, long? passStartedAt = null, bool timerPass = false)
     {
         if (key is null)
         {
@@ -126,7 +127,7 @@ internal sealed class TabFirstLoad
         }
 
         var firstLoad = !_loaded.Contains(key);
-        (long Stamp, LoadStarter Starter)? picked = _picked.TryGetValue(key, out var stamp) ? stamp : null;
+        (long Stamp, LoadStarter Starter)? picked = !timerPass && _picked.TryGetValue(key, out var stamp) ? stamp : null;
         if (!firstLoad && picked is null)
         {
             return await load();

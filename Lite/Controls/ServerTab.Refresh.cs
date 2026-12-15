@@ -291,8 +291,24 @@ public partial class ServerTab : UserControl
            memo first. The memo is for a second request inside one refresh interval from a different trigger: a tab switch,
            or the coordinator's replay of a pass a newer request superseded. */
         _dataService.InvalidateCollectionHealthMemo();
-        return Refresher.PollAsync();
+        /* #11757: an idle coordinator starts the tick's pass inside this call, and that pass takes the mark in RunRefreshPassAsync.
+           A tick that finds a pass running or waiting starts none, so it marks nothing. */
+        _timerPassStarting = !Refresher.IsRunning;
+        try
+        {
+            return Refresher.PollAsync();
+        }
+        finally
+        {
+            _timerPassStarting = false;
+        }
     }
+
+    /// <summary>#11757: true only while an idle coordinator starts the timer's pass, so the pass that starts then, and no replay, is the timer's.</summary>
+    private bool _timerPassStarting;
+
+    /// <summary>#11757: true while the pass the timer started runs. Its tab load neither takes nor clears a stamp the user left.</summary>
+    private bool _passFromTimer;
 
     /// <summary>A tab or sub-tab switch (or a drill that loaded a tab): reload just the tab now showing, latest request wins.</summary>
     private Task RefreshVisibleTabOnlyAsync()
@@ -304,6 +320,10 @@ public partial class ServerTab : UserControl
 
     private async Task RunRefreshPassAsync(RefreshScope scope, CancellationToken ct)
     {
+        /* #11757: the coordinator runs one pass at a time and calls this synchronously when it starts the tick's pass, so the mark
+           is the origin of this pass alone. A replay of a user's request finds it clear. */
+        _passFromTimer = _timerPassStarting;
+
         /* #5562: a live range slides and the collector's cadence can be edited, so the picker's text and notes are
            redrawn at the start of every pass. */
         RefreshRangeNotes();
@@ -569,7 +589,7 @@ public partial class ServerTab : UserControl
             case 18: await RefreshLongQueriesAsync(hoursBack, fromDate, toDate); break;
         }
             return 0;
-        }, () => ct.IsCancellationRequested, passStartedAt), async () =>
+        }, () => ct.IsCancellationRequested, passStartedAt, timerPass: _passFromTimer), async () =>
         {
             /* #8647: a read that ended without being superseded has had its say; whatever still says "Loading..." never got an answer. */
             ResolveFirstPaintLoading();
