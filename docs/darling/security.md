@@ -329,7 +329,7 @@ The confirming press checks the conditions that the agent's own write checks, in
 - Level 3 over the live routes
 - the server's switch and the remediation login
 
-It then checks the approver. The write runs in its own transaction, which checks the same conditions again. If they no longer hold, the proposal ends as `refused` with the reason. The journal records the agent as the actor of `action_called` and the approver in its detail. No agent tool approves a proposal. The agent's own kill is also refused once a person closes the request or the alert of an alert request resolves (`request_closed`, `alert_resolved`).
+It then checks the approver. The write runs in its own transaction, which checks the same conditions again. If they no longer hold, the proposal ends as `refused` with the reason. The journal records the agent as the actor of `action_called` and the approver in its detail. No agent tool approves a proposal. The agent's own kill is also refused once a person closes the request or the alert of an alert request resolves (`request_closed`, `alert_resolved`). A `kill_session` on SQL Server or Azure SQL Database is also refused with `session_not_collected` when the session id and login time are in none of the blocking or active-query rows collected for that server since a day before the request opened.
 
 #### Who can press
 

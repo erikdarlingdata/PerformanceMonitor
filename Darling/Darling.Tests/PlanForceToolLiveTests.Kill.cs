@@ -88,8 +88,78 @@ public sealed partial class PlanForceToolLiveTests
 
     private const string VictimProgram = "pm5632_victim";
 
-    private static Task<string> KillAsync(Ctx c, int session, string? loginTime, bool dryRun, string server = "srv-7") =>
+    /// <summary>
+    /// #11727: the kill refuses a session no collected row holds. The session is collected as an active query the collector saw a minute ago, which is
+    /// what every kill test below stands on unless it is about that refusal. Clears nothing: a second row for the same session is harmless.
+    /// </summary>
+    private static async Task SeedCollectedSessionAsync(Ctx c, int sessionId)
+    {
+        await using var insert = new NpgsqlCommand(
+            "INSERT INTO collect.query_snapshots (collection_id, collection_time, server_id, server_name, session_id) VALUES ($1, $2, 7, 'srv-7', $3)", c.Connection) { CommandTimeout = 60 };
+        insert.Parameters.Add(new NpgsqlParameter<long> { TypedValue = DateTime.UtcNow.Ticks, NpgsqlDbType = NpgsqlDbType.Bigint });
+        insert.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = DateTime.SpecifyKind(DateTime.UtcNow.AddMinutes(-1), DateTimeKind.Unspecified), NpgsqlDbType = NpgsqlDbType.Timestamp });
+        insert.Parameters.Add(new NpgsqlParameter<int> { TypedValue = sessionId, NpgsqlDbType = NpgsqlDbType.Integer });
+        await insert.ExecuteNonQueryAsync(c.Ct);
+    }
+
+    private static async Task<string> KillAsync(Ctx c, int session, string? loginTime, bool dryRun, string server = "srv-7")
+    {
+        await SeedCollectedSessionAsync(c, session);
+        return await KillUncollectedAsync(c, session, loginTime, dryRun, server);
+    }
+
+    /// <summary>The kill with nothing seeded for the session.</summary>
+    private static Task<string> KillUncollectedAsync(Ctx c, int session, string? loginTime, bool dryRun, string server = "srv-7") =>
         DarlingMcpPlanForceTools.RunKillAsync(c.Source, c.Source, c.Log, server, session, loginTime, null, c.Arg, dryRun, c.Ct);
+
+    /// <summary>
+    /// #11727: a session id and login time that no collected blocking or active-query row of the server holds is refused session_not_collected, on a dry run and
+    /// a write, before the engine is asked, and a session one of those rows holds goes on to the dry run. A head blocker is collected only with the login time
+    /// its row stored.
+    /// </summary>
+    [Fact]
+    public async Task ASessionNoCollectedRowHolds_IsRefusedSessionNotCollected_AndOneACollectedRowHoldsPasses()
+    {
+        await RunAsync(Without.Nothing, async c =>
+        {
+            var offset = await SeedClockAsync(c);
+            var victim = await OpenVictimAsync(c);
+            using var _ = victim.Connection;
+            var login = UtcText(victim, offset);
+            foreach (var dryRun in new[] { true, false })
+            {
+                var answer = await KillUncollectedAsync(c, victim.SessionId, login, dryRun);
+                var json = Parse(answer);
+                Assert.Equal("refused", (string?)json["status"]);
+                Assert.Equal("session_not_collected", (string?)json["reason"]);
+                AssertNoSecret(c, answer);
+            }
+
+            Assert.True(await SessionAliveAsync(c, victim));
+            Assert.Equal(0, await JournalActionRowsAsync(c));
+            Assert.Equal("2", await PgScalarAsync(c.Connection, "SELECT count(*) FROM config.investigation_journal WHERE event = 'refused' AND reason = 'session_not_collected'", c.Ct));
+
+            /* A head blocker row with another login time is not this session. */
+            await using (var other = new NpgsqlCommand(
+                "INSERT INTO collect.dmv_blocking_snapshots (collection_id, collection_time, server_id, server_name, event_time, database_name, blocked_spid, blocking_spid, "
+                + "wait_time_ms, lock_mode, blocking_status, blocked_sql_text, blocking_sql_text, contentious_object, blocking_login_time) "
+                + "VALUES ($1, $2, 7, 'srv-7', $2, 'db', 999, $3, 10, '', 'sleeping', '', '', '', $4)", c.Connection) { CommandTimeout = 60 })
+            {
+                other.Parameters.Add(new NpgsqlParameter<long> { TypedValue = DateTime.UtcNow.Ticks, NpgsqlDbType = NpgsqlDbType.Bigint });
+                other.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = DateTime.SpecifyKind(DateTime.UtcNow.AddMinutes(-1), DateTimeKind.Unspecified), NpgsqlDbType = NpgsqlDbType.Timestamp });
+                other.Parameters.Add(new NpgsqlParameter<int> { TypedValue = victim.SessionId, NpgsqlDbType = NpgsqlDbType.Integer });
+                other.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = DateTime.SpecifyKind(victim.LoginLocal.AddDays(-3), DateTimeKind.Unspecified), NpgsqlDbType = NpgsqlDbType.Timestamp });
+                await other.ExecuteNonQueryAsync(c.Ct);
+            }
+
+            Assert.Equal("session_not_collected", (string?)Parse(await KillUncollectedAsync(c, victim.SessionId, login, dryRun: true))["reason"]);
+
+            await SeedCollectedSessionAsync(c, victim.SessionId);
+            var passes = Parse(await KillUncollectedAsync(c, victim.SessionId, login, dryRun: true));
+            Assert.Equal("dry_run", (string?)passes["status"]);
+            Assert.True(await SessionAliveAsync(c, victim));
+        });
+    }
 
     [Fact]
     public async Task ADryRunKill_ShowsTheSessionsFacts_KillsNothing_AndJournalsNothing_AndTheKillIsDryByDefault()
@@ -472,6 +542,7 @@ public sealed partial class PlanForceToolLiveTests
             await PgExecAsync(c.Connection, "UPDATE collect.servers SET sql_engine_edition = 5 WHERE server_id = 7", c.Ct);
             await PgExecAsync(c.Connection, "UPDATE config.config_monitored_servers SET username = 'monitor_login', excluded_databases = ARRAY['Archive'] WHERE server_id = 7", c.Ct);
 
+            await SeedCollectedSessionAsync(c, victim.SessionId);
             async Task<JsonNode> Azure(string? database) =>
                 Parse(await DarlingMcpPlanForceTools.RunKillAsync(c.Source, c.Source, c.Log, "srv-7", victim.SessionId, UtcText(victim, offset), null, c.Arg,
                     dry_run: false, c.Ct, database));
