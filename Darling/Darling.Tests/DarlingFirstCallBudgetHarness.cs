@@ -197,12 +197,18 @@ public sealed class DarlingFirstCallBudgetHarness
                + (notValid.Count == 0 ? "." : ". Not valid: " + string.Join(", ", notValid) + ".");
     }
 
+    /// <summary>The report's measured split of the policy jobs step (#11715): the work, the scheduler's runs for all jobs together, and the total.</summary>
+    internal static string? JobsTimings(IReadOnlyDictionary<string, TimeSpan> timings) =>
+        timings.TryGetValue("policy_jobs_work", out var work) && timings.TryGetValue("policy_jobs_scheduled", out var scheduled)
+            ? FormattableString.Invariant($"Took {work.TotalSeconds:0.0} s for the work and {scheduled.TotalSeconds:0.0} s for the scheduler's runs.")
+            : null;
+
     internal static bool IsMiss(Row r) => r.Ms > BudgetMs || r.Status is "timeout" or "crashed" or "exception" || r.Error is not null;
 
     /// <summary>The markdown and JSON of a pass, in Lite's shape with the Darling additions (the warm/cold line, the scale, the 7-day rows, jobs that ran).</summary>
     internal static (string Markdown, string Json) BuildReport(
         IReadOnlyList<Row> rows, IReadOnlyList<string> noRecipe, IReadOnlyList<string> notServed, bool cold, double scale, string login,
-        IReadOnlyList<string>? noSevenDay = null, string? indexLine = null)
+        IReadOnlyList<string>? noSevenDay = null, string? indexLine = null, string? jobsTimings = null)
     {
         var sorted = rows.OrderByDescending(r => r.Ms).ToList();
         var misses = sorted.Where(IsMiss).Select(r => r.Label).ToList();
@@ -218,7 +224,8 @@ public sealed class DarlingFirstCallBudgetHarness
             : "WARM: PM_FIRSTCALL_PG_RESTART was not set, so no call started from a cold store.");
         text.AppendLine($"Store login: {login}.");
         if (indexLine is not null) text.AppendLine(indexLine);
-        text.AppendLine("Policy jobs: each TimescaleDB policy job ran once after the seed and every scheduled job's next start was moved past the pass, so a restart finds none due (#11715).");
+        text.AppendLine("Policy jobs: each TimescaleDB policy job ran once after the seed (CALL run_job for each, then one scheduler run for all together) and every scheduled job's next start was moved past the pass, so a restart finds none due (#11715)."
+            + (jobsTimings is null ? "" : " " + jobsTimings));
         text.AppendLine();
         text.AppendLine($"Runs: {rows.Count}. Misses: {misses.Count}. Hollow answers not explained by ExpectedEmpty: {unexplained.Count}. Hollow and expected: {expected.Count}. Tools with no recipe: {noRecipe.Count}.");
         if (notServed.Count > 0) text.AppendLine("Named slow tools that are not served: " + string.Join(", ", notServed));
@@ -351,7 +358,7 @@ public sealed class DarlingFirstCallBudgetHarness
 
             var validity = await DarlingSpeedBudgetState.ReadQueryStoreIndexValidityAsync(seeded.ConnectionString, ct);
             var (markdown, json) = BuildReport(rows, noRecipe, notServed, cold: !string.IsNullOrWhiteSpace(restart), scale, "the store owner (no compose credential files in a seeded store)", noSevenDay,
-                IndexLine(validity));
+                IndexLine(validity), JobsTimings(state.Timings));
             Console.WriteLine(markdown);
             if (Environment.GetEnvironmentVariable("PM_TIMING_OUT") is { Length: > 0 } outDir)
             {

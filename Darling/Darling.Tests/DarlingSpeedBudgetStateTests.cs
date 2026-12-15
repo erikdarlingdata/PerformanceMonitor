@@ -59,8 +59,7 @@ public sealed partial class DarlingSpeedBudgetStateTests
         await AssertEveryClosedDayIsBuiltAsync(connection, fixture, ct);
         await AssertPolicyJobsRanAndNoJobIsDueAsync(connection, fixture, ct);
         await AssertQueryStoreReadIndexesAreValidAsync(fixture, ct);
-        try { await AssertEveryPolicyJobHasASchedulerRunInItsHistoryAsync(connection, ct); } catch (Exception e) { Assert.Fail("TIMINGS " + string.Join(", ", fixture.State.Timings.Select(t => $"{t.Key} {t.Value.TotalSeconds:0.0}")) + " MSG " + e.Message); }
-        Assert.Fail("TIMINGS " + string.Join(", ", fixture.State.Timings.Select(t => $"{t.Key} {t.Value.TotalSeconds:0.0}")));
+        await AssertEveryPolicyJobHasASchedulerRunInItsHistoryAsync(connection, ct);
     }
 
     /// <summary>
@@ -459,5 +458,10 @@ public sealed partial class DarlingSpeedBudgetStateTests
         Assert.True(due.Count == 0, "Scheduled jobs due within the hour: " + string.Join(", ", due));
         Assert.True(scheduled > 0, "No job is scheduled: the store's job-state reads would see none.");
         Assert.True(fixture.State.Timings.ContainsKey("policy_jobs_run"), "The finish did not record the time the policy jobs took.");
+
+        /* #11715: the scheduler's runs are waited for together. Measured on the fixture the whole step takes about 6 s, one scheduler pickup. Waiting for each job's
+           run on its own took a pickup per job (613 s at scale 0.01 for the store's jobs), so a bound far under the sum of the pickups catches it. */
+        var took = fixture.State.Timings["policy_jobs_run"];
+        Assert.True(took < TimeSpan.FromSeconds(30), "The policy jobs took " + took.TotalSeconds.ToString("0.0", CultureInfo.InvariantCulture) + " s: the scheduler's runs were not waited for together. " + string.Join(", ", fixture.State.Timings.Select(t => t.Key + " " + t.Value.TotalSeconds.ToString("0.0", CultureInfo.InvariantCulture))));
     }
 }
