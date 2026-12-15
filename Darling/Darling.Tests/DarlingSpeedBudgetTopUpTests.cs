@@ -89,12 +89,26 @@ public sealed class DarlingSpeedBudgetTopUpTests
             Assert.True(Convert.ToInt64(logged[0][0]) > 0);
             Assert.Equal(logged[0][0], logged[0][1]);
 
+            /* The reads whose rows no per-server table holds (#11715): two attention runs a minute apart (get_client_timeouts answers from two runs), a store
+               connection sample (get_store_connections reads the last hour) and a sweep with a verdict for each server (get_sweep_reports reads the sweep runs). */
+            var attentionRuns = await QueryAsync(cs,
+                $"SELECT count(DISTINCT collection_time) FROM collect.collection_log WHERE collector_name = 'attention' AND collection_time >= TIMESTAMP '{nowText}' - INTERVAL '1 minute'");
+            Assert.True(Convert.ToInt64(attentionRuns[0][0]) >= 2, "The top-up left fewer than two attention runs in the last minute.");
+            var connections = await QueryAsync(cs, $"SELECT count(*) FROM collect.store_connection_slots WHERE sample_time = TIMESTAMP '{nowText}'");
+            Assert.Equal(1L, Convert.ToInt64(connections[0][0]));
+            var sweep = await QueryAsync(cs,
+                $@"SELECT (SELECT count(*) FROM collect.fleet_sweep_runs WHERE swept_at = TIMESTAMP '{nowText}'),
+                          (SELECT count(*) FROM collect.fleet_sweep_server_verdicts v JOIN collect.fleet_sweep_runs r ON r.sweep_id = v.sweep_id WHERE r.swept_at = TIMESTAMP '{nowText}')");
+            Assert.Equal(1L, Convert.ToInt64(sweep[0][0]));
+            Assert.True(Convert.ToInt64(sweep[0][1]) > 0, "The sweep has no server verdict.");
+
             /* Within five minutes there is no second top-up, and past five minutes there is. */
             clock = clock.AddMinutes(4);
             Assert.False(await topUp.TopUpIfDueAsync(cs, seeded.EndUtc, ct));
             clock = clock.AddMinutes(2);
             Assert.True(await topUp.TopUpIfDueAsync(cs, seeded.EndUtc, ct));
             Assert.Equal(2, topUp.Runs);
+            Assert.Equal(2L, Convert.ToInt64((await QueryAsync(cs, "SELECT count(*) FROM collect.fleet_sweep_runs"))[0][0]));
             bodySucceeded = true;
         }
         finally
