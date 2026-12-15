@@ -439,6 +439,13 @@ SELECT server_id, name, host, database, read_only_intent, engine, port,
     internal static async Task StartForServiceAsync(
         DarlingConfig config, string configPath, NpgsqlDataSource postgres, ILogger logger, CancellationToken ct)
     {
+        /* The test seam stays, as in LoadFor: a live worker test that starts the collection replaced it with a real list for the rest of the
+           test process, and every later hypothetical-index resolve was refused (#11725). Production never holds it. */
+        if (Current is { _approveAll: true })
+        {
+            return;
+        }
+
         string directory;
         try
         {
