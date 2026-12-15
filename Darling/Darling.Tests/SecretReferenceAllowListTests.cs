@@ -272,6 +272,22 @@ public sealed class SecretReferenceAllowListTests : IDisposable
         Assert.Equal(VariableValue, DarlingSecrets.ResolvePassword(StoreRow("env:" + Variable, declaredByFile: true), out _));
     }
 
+    [Fact]
+    public async Task TheServiceStart_KeepsTheTestSeam_SoALiveWorkerTestDoesNotRefuseTheTestsThatRunAfterIt()
+    {
+        var seam = DarlingSecretReferenceAllowList.ApprovingEverythingForTests();
+        DarlingSecretReferenceAllowList.Current = seam;
+        Directory.CreateDirectory(_root);
+        using var closedStore = NpgsqlDataSource.Create("Host=127.0.0.1;Port=1;Timeout=2");
+        using var cts = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+        cts.CancelAfter(TimeSpan.FromSeconds(20));
+
+        await DarlingSecretReferenceAllowList.StartForServiceAsync(new DarlingConfig(), Path.Combine(_root, "darling.json"), closedStore, NullLogger.Instance, cts.Token);
+
+        Assert.Same(seam, DarlingSecretReferenceAllowList.Current);
+        Assert.Equal(VariableValue, DarlingSecrets.ResolvePassword(StoreRow("env:" + Variable), out _));
+    }
+
     private string WriteVerbConfig(string connectionString = "Host=127.0.0.1;Port=5432;Username=darling;Password=x;Database=darlingtest;sslmode=NotARealSslMode")
     {
         Directory.CreateDirectory(_root);
