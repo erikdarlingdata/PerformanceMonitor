@@ -259,9 +259,8 @@ public sealed class PgTargetBetweenWavesV2Tests
         var darling = Description(RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "Mcp", "DarlingMcpTools.cs"));
         var lite = Description(RepoFile.ReadRepoFile("Lite", "Mcp", "McpAnalysisTools.cs"));
         /* #10096: Darling reads both windows under one family time budget and Lite reads them with none, so Darling's
-           guide carries one sentence Lite's does not. #11813: for the same reason Darling's head says its two windows end
-           with zero facts (the families the budget left out are taken out of both) where Lite's says they had zero facts.
-           Every other character of the two descriptions is the same. */
+           guide carries one sentence Lite's does not. #11813: Darling's head says its windows "end with" zero facts, Lite's
+           "had" zero. Every other character is the same. */
         const string darlingTimeBudget = " Both windows read their fact families under the one time budget analyze_server gives its family reads, counted from the start of the call. A family that either window had not finished reading by then is taken out of both windows, so none of its facts is compared and none counts as new, worse, better or resolved: families_left_out ([{family, reason, budget_seconds, read_it_with}]) names it with reason time_budget and the caveat says which window left it out. The field is absent when every read finished.";
         const string darlingEmptyWindows = "unavailable = BOTH windows end with zero facts.";
         const string liteEmptyWindows = "unavailable = BOTH windows had zero facts.";

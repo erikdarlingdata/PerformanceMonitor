@@ -1587,9 +1587,8 @@ public sealed class DarlingAnalysisService
     /// once, the baseline window's first, with the window or windows that left it out. A comparison holds the union of
     /// both windows' fact keys, so a family read on one side only would count every fact of it as new or as resolved.
     ///
-    /// <para>#11813: the result also counts the families the budget governed (each one either window finished or left out
-    /// under it), so a reply whose comparison holds no fact can tell every family left out from some left out.
-    /// <paramref name="familiesRanOutsideBudget"/> is true for a collector that runs families the budget does not govern.</para>
+    /// <para>#11813: the result also counts the families under the budget. <paramref name="familiesRanOutsideBudget"/> is
+    /// true when the collector runs families the budget does not govern.</para>
     /// </summary>
     internal static ComparisonFamilyCuts LeaveOutOfBothWindows(
         AnalysisContext baselineContext, List<Fact> baselineFacts, AnalysisContext comparisonContext, List<Fact> comparisonFacts,

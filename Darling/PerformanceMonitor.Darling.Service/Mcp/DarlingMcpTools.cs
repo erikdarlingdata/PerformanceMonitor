@@ -768,13 +768,8 @@ public sealed class DarlingMcpTools
                     keys, so an empty one is exactly "both fact sets were empty" and the fact_counts already
                     in hand are the whole answer.
 
-                    #11813: the time budget can empty both sets too. A family either window left out is taken out of both, so
-                    when every family was left out (or the ones that finished held no facts) the sets are empty with data
-                    collected, and "no facts were collected, check collection" would be the wrong conclusion. The lead then
-                    says what the budget did (FamilyTimeBudget.DescribeEmptyComparison), and empty_because carries the cause
-                    as a field. The status stays unavailable: analyze_server has no status of its own for families left out
-                    for time (its timed_out is for a pass whose opening reads or mute rules the budget stopped). With no
-                    family left out the reply is exactly the no-facts-collected one.
+                    #11813: when the time budget emptied both windows the lead names the budget as the cause
+                    (FamilyTimeBudget.DescribeEmptyComparison) and empty_because carries it. The status stays unavailable.
                 */
                 return McpHelpers.Status(
                     "unavailable",

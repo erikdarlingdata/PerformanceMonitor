@@ -86,6 +86,51 @@ public sealed class CompareAnalysisBudgetEmptiedLiveTests
     }
 
     /// <summary>
+    /// The baseline window holds two families and the comparison window holds the third, so each window finishes a family
+    /// and every family is left out of one window. The cause is still the time budget alone and all three are named.
+    /// </summary>
+    [Fact]
+    public async Task EveryFamilyLeftOutAcrossTwoWindows_EachWindowFinishingOne_AnswersWithTheTimeBudgetAsItsOnlyCause()
+    {
+        await TimeBudgetStore.OnAScratchStoreAsync(async (postgres, ct) =>
+        {
+            var between = DateTime.UtcNow.AddHours(-12);
+            var collector = new BudgetedFamilies(
+                holds: (context, family) => context.TimeRangeEnd < between ? family != BudgetedFamilies.Gamma : family == BudgetedFamilies.Gamma,
+                emitsFacts: true,
+                heldReadsExpected: 3,
+                freeReadsExpected: 3);
+            using var budgetEnds = new CancellationTokenSource();
+            var service = ServiceOver(postgres, collector, TimeBudgetStore.Generous);
+            service.OnDemandFamilyBudgetEndsWith = budgetEnds.Token;
+
+            var reply = DarlingMcpTools.CompareAnalysis(service, postgres, TimeBudgetStore.SqlServerName, cancellationToken: ct);
+            try
+            {
+                await Task.WhenAll(collector.AllHeldReadsStarted.Task, collector.AllFreeReadsFinished.Task).WaitAsync(TimeBudgetStore.Limit, ct);
+                Assert.False(reply.IsCompleted);
+
+                budgetEnds.Cancel();
+
+                using var doc = JsonDocument.Parse(await reply.WaitAsync(TimeBudgetStore.Limit, ct));
+                var root = doc.RootElement;
+                Assert.Equal("unavailable", root.GetProperty("status").GetString());
+                Assert.Equal(AllThree, TimeBudgetStore.Names(root, "families_left_out", "family"));
+                Assert.Equal(new[] { FamilyTimeBudget.Reason }, Causes(root));
+
+                var cuts = new ComparisonFamilyCuts(
+                    AllThree, [BudgetedFamilies.Alpha, BudgetedFamilies.Beta], [BudgetedFamilies.Gamma], TimeBudgetStore.Generous);
+                Assert.Contains(FamilyTimeBudget.DescribeComparison(cuts)!, root.GetProperty("message").GetString()!, StringComparison.Ordinal);
+            }
+            finally
+            {
+                collector.Release.TrySetResult();
+                await reply.WaitAsync(TimeBudgetStore.Limit, ct);
+            }
+        });
+    }
+
+    /// <summary>
     /// One family is held in the baseline window and the other two finish with no fact in both windows. The budget left
     /// one family out, and the ones that finished held no facts, so the reply carries both causes.
     /// </summary>
@@ -179,8 +224,18 @@ public sealed class CompareAnalysisBudgetEmptiedLiveTests
 /// so only the family deadline, the caller's stop or the test's release ends it. A family that finishes adds one fact when
 /// <c>emitsFacts</c> is set.
 /// </summary>
-internal sealed class BudgetedFamilies(Func<AnalysisContext, string, bool> holds, bool emitsFacts) : IFactCollector
+internal sealed class BudgetedFamilies(
+    Func<AnalysisContext, string, bool> holds, bool emitsFacts, int heldReadsExpected = 0, int freeReadsExpected = 0) : IFactCollector
 {
+    private int _heldStarted;
+    private int _freeFinished;
+
+    /// <summary>Set when <c>heldReadsExpected</c> held reads have started, across both windows.</summary>
+    public TaskCompletionSource AllHeldReadsStarted { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+    /// <summary>Set when <c>freeReadsExpected</c> reads that were not held have finished, across both windows.</summary>
+    public TaskCompletionSource AllFreeReadsFinished { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
     internal const string Alpha = "alpha_thing";
     internal const string Beta = "beta_thing";
     internal const string Gamma = "gamma_thing";
@@ -212,7 +267,14 @@ internal sealed class BudgetedFamilies(Func<AnalysisContext, string, bool> holds
         if (holds(context, family))
         {
             HeldReadStarted.TrySetResult();
+            if (heldReadsExpected > 0 && Interlocked.Increment(ref _heldStarted) == heldReadsExpected)
+                AllHeldReadsStarted.TrySetResult();
             await Release.Task.WaitAsync(context.CancellationToken);
+        }
+        else if (freeReadsExpected > 0)
+        {
+            if (Interlocked.Increment(ref _freeFinished) == freeReadsExpected)
+                AllFreeReadsFinished.TrySetResult();
         }
 
         if (emitsFacts)
