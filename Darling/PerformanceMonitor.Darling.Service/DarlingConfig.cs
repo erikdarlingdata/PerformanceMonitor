@@ -788,10 +788,11 @@ public sealed class DarlingConfig
         /* #10531: the perfCast block, checked with no servers too. */
         problems.AddRange(PerfCastConfig.Validate(PerfCast));
 
-        /* #11788: a negative period is a typo for a number of days, so it is refused rather than read as off. 0 is off. */
-        if (SchemaFullReadDays < 0)
+        /* #11788: a negative period is a typo for a number of days, so it is refused rather than read as off. 0 is off.
+           #11798: the period becomes a TimeSpan, which throws above TimeSpan.MaxValue.Days, so ten years (3650 days) is the ceiling. */
+        if (SchemaFullReadDays < 0 || SchemaFullReadDays > 3650)
         {
-            problems.Add($"schemaFullReadDays must be 0 (off) or a number of days (got {SchemaFullReadDays}).");
+            problems.Add($"schemaFullReadDays must be 0 (off) or 1 to 3650 days (got {SchemaFullReadDays}).");
         }
 
         /* #8184: the health block is not checked here (D-validate). The health port is an optional, default-off endpoint, so a bad
