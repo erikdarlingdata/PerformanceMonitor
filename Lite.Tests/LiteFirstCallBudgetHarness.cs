@@ -64,7 +64,7 @@ public sealed class LiteFirstCallBudgetHarness
     private static readonly TimeSpan ChildLimit = TimeSpan.FromMinutes(3);
 
     /// <summary>One tool's first call.</summary>
-    internal sealed record Row(string Tool, double Ms, string Status, long Bytes, string? Error, string? Note, bool Live = false);
+    internal sealed record Row(string Tool, double Ms, string Status, long Bytes, string? Error, string? Note, bool Live = false, double WallMs = 0, double CopyMs = 0, double BootMs = 0, double SetupMs = 0);
 
     /* ═══════════════════════════ the parent ═══════════════════════════ */
 
@@ -94,6 +94,8 @@ public sealed class LiteFirstCallBudgetHarness
 
             /* PM_FIRSTCALL_ONLY (a comma list of tool names) narrows a run to those tools, for re-timing one read. Unset, the pass covers every served tool. */
             var only = Environment.GetEnvironmentVariable("PM_FIRSTCALL_ONLY")?.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+            /* The plan is fixed before the first child runs, so a cancelled pass can say how many of how many tools it got through. */
+            var plan = new List<string>();
             foreach (var (tool, required) in tools.OrderBy(t => FreshOnly.Contains(t.Key) ? 0 : 1).ThenBy(t => t.Key, StringComparer.Ordinal))
             {
                 if (only is { Length: > 0 } && !only.Contains(tool, StringComparer.Ordinal)) continue;
@@ -104,10 +106,27 @@ public sealed class LiteFirstCallBudgetHarness
                     continue;
                 }
 
-                rows.Add(await RunChildAsync(tool, root, seeded, end, ct));
+                plan.Add(tool);
             }
 
-            Report(rows, noRecipe);
+            try
+            {
+                foreach (var tool in plan)
+                {
+                    var row = await RunChildAsync(tool, root, seeded, end, ct);
+                    rows.Add(row);
+                    /* #11715: one line per tool as its child returns, so a pass the step timeout cancels shows how far it got and which tool was slow. */
+                    Console.WriteLine(ProgressLine(rows.Count, plan.Count, row));
+                }
+            }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested)
+            {
+                /* The step timeout sends Ctrl+C: keep what was timed so far (#11715), then let the cancel fail the test as before. */
+                Report(rows, noRecipe, plan.Count, partial: true);
+                throw;
+            }
+
+            Report(rows, noRecipe, plan.Count, partial: false);
             var crashed = rows.Where(r => r.Status == "crashed").Select(r => $"{r.Tool}: {r.Error}").ToArray();
             Assert.True(noRecipe.Count == 0, "a served tool has a required parameter with no recipe in Recipes (add one, keyed by the parameter name):" + Environment.NewLine + string.Join(Environment.NewLine, noRecipe));
             Assert.True(crashed.Length == 0, "a child process crashed:" + Environment.NewLine + string.Join(Environment.NewLine, crashed));
@@ -150,7 +169,9 @@ public sealed class LiteFirstCallBudgetHarness
         var configDir = Path.Combine(root, "config-" + tool);
         Directory.CreateDirectory(configDir);
         var copyDir = Path.Combine(root, "copy-" + tool);
+        var copyWatch = Stopwatch.StartNew();
         CopyFolder(Path.GetDirectoryName(seeded.StorePath)!, copyDir);
+        var copyMs = copyWatch.Elapsed.TotalMilliseconds;
         seeded = seeded with { StorePath = Path.Combine(copyDir, Path.GetFileName(seeded.StorePath)) };
 
         var host = Environment.ProcessPath!;
@@ -170,7 +191,10 @@ public sealed class LiteFirstCallBudgetHarness
 
         try
         {
-            return await RunChildProcessAsync(psi, tool, resultFile, ct);
+            /* The wall time runs from the process start to its exit, so the process start and the test discovery show beside the timed call. */
+            var wall = Stopwatch.StartNew();
+            var row = await RunChildProcessAsync(psi, tool, resultFile, ct);
+            return row with { WallMs = wall.Elapsed.TotalMilliseconds, CopyMs = copyMs };
         }
         finally
         {
@@ -197,6 +221,12 @@ public sealed class LiteFirstCallBudgetHarness
             child.Kill(true);
             return new Row(tool, ChildLimit.TotalMilliseconds, "timeout", 0, $"the call did not answer in {ChildLimit.TotalMinutes:0} minutes and the child was stopped", null);
         }
+        catch (OperationCanceledException)
+        {
+            /* The pass itself was cancelled: do not leave this child running over its copy. */
+            child.Kill(true);
+            throw;
+        }
 
         var output = await stdout + await stderr;
         if (!File.Exists(resultFile))
@@ -222,7 +252,14 @@ public sealed class LiteFirstCallBudgetHarness
 
     private static string Truncate(string value, int max) => value.Length <= max ? value : value[..max];
 
-    private static void Report(List<Row> rows, List<string> noRecipe)
+    /// <summary>The line printed as each child returns: tool, the timed call, the child's whole wall time, the copy before it, the status.</summary>
+    internal static string ProgressLine(int done, int planned, Row r) =>
+        string.Create(CultureInfo.InvariantCulture, $"[{done}/{planned}] {r.Tool}: call {r.Ms:0} ms, child wall {r.WallMs:0} ms, copy {r.CopyMs:0} ms, boot {r.BootMs:0} ms, setup {r.SetupMs:0} ms, {r.Status}{(r.Error is null ? "" : " (" + Truncate(r.Error, 120) + ")")}");
+
+    private static void Report(List<Row> rows, List<string> noRecipe, int planned, bool partial)
+        => WriteReport(rows, noRecipe, planned, partial, Environment.GetEnvironmentVariable("PM_TIMING_OUT"));
+
+    internal static void WriteReport(List<Row> rows, List<string> noRecipe, int planned, bool partial, string? outDir)
     {
         var sorted = rows.OrderByDescending(r => r.Ms).ToList();
         bool Miss(Row r) => !r.Live && (r.Ms > BudgetMs || r.Status is "timeout" or "crashed" || r.Error is not null);
@@ -230,6 +267,12 @@ public sealed class LiteFirstCallBudgetHarness
         var live = sorted.Count(r => r.Live);
         var hollow = sorted.Where(IsHollow).Select(r => r.Tool).ToList();
         var table = new StringBuilder();
+        if (partial)
+        {
+            table.AppendLine($"PARTIAL: the pass was cancelled after {rows.Count} of {planned} tools. The rows below are the ones that finished.");
+            table.AppendLine();
+        }
+
         table.AppendLine($"First call of each served Lite MCP read tool, fresh process, seeded 7-day store. Budget {BudgetMs:0} ms.");
         table.AppendLine();
         table.AppendLine($"Tools called: {rows.Count}. Misses: {misses}. Live, not held to the budget: {live}. Tools with no recipe: {noRecipe.Count}. Answers with no data (Status empty, unavailable, not_collected, precondition or invalid, not counted as misses): {hollow.Count}.");
@@ -240,23 +283,23 @@ public sealed class LiteFirstCallBudgetHarness
         }
 
         table.AppendLine();
-        table.AppendLine("| Tool | ms | Budget | Status | Bytes | Note |");
-        table.AppendLine("|---|---:|---|---|---:|---|");
+        table.AppendLine("| Tool | ms | Child wall ms | Copy ms | Budget | Status | Bytes | Note |");
+        table.AppendLine("|---|---:|---:|---:|---|---|---:|---|");
         foreach (var r in sorted)
         {
             var note = r.Error is not null ? r.Error : r.Note ?? "";
-            table.AppendLine(string.Create(CultureInfo.InvariantCulture, $"| {r.Tool} | {r.Ms:0} | {(r.Live ? "live, not held to the budget" : Miss(r) ? "MISS" : "ok")} | {r.Status} | {r.Bytes} | {note.Replace('|', '/').Replace('\n', ' ')} |"));
+            table.AppendLine(string.Create(CultureInfo.InvariantCulture, $"| {r.Tool} | {r.Ms:0} | {r.WallMs:0} | {r.CopyMs:0} | {(r.Live ? "live, not held to the budget" : Miss(r) ? "MISS" : "ok")} | {r.Status} | {r.Bytes} | {note.Replace('|', '/').Replace('\n', ' ')} |"));
         }
 
-        foreach (var n in noRecipe) table.AppendLine($"| {n} | | NO RECIPE | | | |");
+        foreach (var n in noRecipe) table.AppendLine($"| {n} | | | | NO RECIPE | | | |");
         var text = table.ToString();
         Console.WriteLine(text);
-        if (Environment.GetEnvironmentVariable("PM_TIMING_OUT") is { Length: > 0 } outDir)
+        if (outDir is { Length: > 0 })
         {
             Directory.CreateDirectory(outDir);
             File.WriteAllText(Path.Combine(outDir, "first-call-budget.md"), text);
             File.WriteAllText(Path.Combine(outDir, "first-call-budget.json"),
-                JsonSerializer.Serialize(new { budget_ms = BudgetMs, tools = rows.Count, misses, live, hollow = hollow.Count, hollow_tools = hollow, no_recipe = noRecipe, rows = sorted }, JsonOptions));
+                JsonSerializer.Serialize(new { budget_ms = BudgetMs, partial, planned, tools = rows.Count, misses, live, hollow = hollow.Count, hollow_tools = hollow, no_recipe = noRecipe, rows = sorted }, JsonOptions));
         }
     }
 
@@ -276,6 +319,9 @@ public sealed class LiteFirstCallBudgetHarness
         Assert.SkipWhen(string.IsNullOrEmpty(tool), "runs only as the child of the #11715 first-call pass");
         var resultFile = Environment.GetEnvironmentVariable(ResultEnv)!;
         var ct = TestContext.Current.CancellationToken;
+        /* Boot: the process start to this body (the runtime, the test discovery over the whole assembly). Setup: this body to the timed call (the store open, the host, the tool list). Both are outside the timer. */
+        var bootMs = (DateTime.Now - Process.GetCurrentProcess().StartTime).TotalMilliseconds;
+        SinceBodyStart.Restart();
 
         Row row;
         try
@@ -287,8 +333,13 @@ public sealed class LiteFirstCallBudgetHarness
             row = new Row(tool!, 0, "crashed", 0, Truncate(ex.GetType().Name + ": " + ex.Message.Split('\n')[0], 400), null);
         }
 
+        row = row with { BootMs = bootMs, SetupMs = SetupMs };
         await File.WriteAllTextAsync(resultFile, JsonSerializer.Serialize(row, JsonOptions), ct);
     }
+
+    /* Child only: the clock from the start of the body, and the time it read just before the timed call. */
+    private static readonly Stopwatch SinceBodyStart = new();
+    private static double SetupMs;
 
     private static async Task<Row> TimeOneCallAsync(string tool, CancellationToken ct)
     {
@@ -298,9 +349,12 @@ public sealed class LiteFirstCallBudgetHarness
         var windowEnd = DateTime.Parse(Environment.GetEnvironmentVariable(WindowEndEnv)!, CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind).ToUniversalTime();
         var configDir = Environment.GetEnvironmentVariable(ConfigEnv)!;
 
-        /* The store is opened the way MainWindow opens it at start: the initializer over monitor.duckdb, then InitializeAsync. */
+        /* The store is opened through the initializer over monitor.duckdb, as MainWindow opens it at start. */
         using var duck = new DuckDbInitializer(storePath);
-        await duck.InitializeAsync();
+        /* #11715: the copy was built by InitializeAsync in the seed, so the child takes it over (the test seam InitializeAsync's own comment names)
+           instead of running InitializeAsync again: that rerun checkpoints and rebuilds every index of the 7-day store, 7 of a child's 9 seconds, and
+           only warms pages. The timed call is still the first call in a fresh process against a copy no process has used. */
+        PreinitializedDuckDb.Adopt(duck);
         await using var running = await RunningHost.StartAsync(duck, configDir, serverName);
 
         var listed = (await running.Client.ListToolsAsync(cancellationToken: ct)).FirstOrDefault(t => t.Name == tool)
@@ -323,6 +377,7 @@ public sealed class LiteFirstCallBudgetHarness
                 args[name] = value;
         }
 
+        SetupMs = SinceBodyStart.Elapsed.TotalMilliseconds;
         var watch = Stopwatch.StartNew();
         CallToolResult? result = null;
         string? error = null;
