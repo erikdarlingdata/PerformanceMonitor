@@ -24,7 +24,7 @@ namespace Darling.Tests;
 /// #11775: the hourly arm of <c>get_top_procedures_by_cpu</c> reads the whole days of its window from <c>procedure_stats_io_daily</c> and the hourly
 /// buckets outside them from <c>procedure_stats_io_hourly</c>, and its rows are the io hourly alone's, for every ranking.
 ///
-/// <para><b>The reference</b> is the same call with the daily mid switched off (<see cref="DarlingDataReader.ProceduresDailyMidOffForTests"/>). The
+/// <para><b>The reference</b> is the same call with the daily mid switched off (<see cref="ProceduresIoDailyMid.OffForTests"/>). The
 /// route, the first bucket, the ceiling and the tier of the two reads are compared as well as the rows. <b>The mid is taken</b> is read from
 /// <see cref="DarlingDataReader.TopProceduresReadResult.ServedByDailyMid"/>.</para>
 ///
@@ -64,38 +64,38 @@ public sealed class ProceduresHourlyDailyMidLiveTests
         var farFuture = D0.AddYears(5);
         var deep = Coverage(D0, D0, D0.AddDays(9));
 
-        var plan = DarlingDataReader.PlanProceduresDailyMid(deep, D0.AddDays(1).AddHours(5).AddMinutes(40), D0.AddDays(8).AddHours(17).AddMinutes(25), D0.AddDays(10), farFuture);
+        var plan = ProceduresIoDailyMid.Plan(deep, D0.AddDays(1).AddHours(5).AddMinutes(40), D0.AddDays(8).AddHours(17).AddMinutes(25), D0.AddDays(10), farFuture);
         Assert.Equal(D0.AddDays(2), plan!.From);
         Assert.Equal(D0.AddDays(8), plan.To);
 
         /* Both ends on a day boundary: the bucket that begins at the start is read, the bucket that begins at the end is not. */
-        plan = DarlingDataReader.PlanProceduresDailyMid(deep, D0.AddDays(1), D0.AddDays(8), D0.AddDays(10), farFuture);
+        plan = ProceduresIoDailyMid.Plan(deep, D0.AddDays(1), D0.AddDays(8), D0.AddDays(10), farFuture);
         Assert.Equal(D0.AddDays(1), plan!.From);
         Assert.Equal(D0.AddDays(8), plan.To);
 
         /* The daily ceiling below the end, then the hourly ceiling below both. */
-        plan = DarlingDataReader.PlanProceduresDailyMid(deep, D0.AddDays(2), D0.AddDays(9).AddHours(20), D0.AddDays(10), farFuture);
+        plan = ProceduresIoDailyMid.Plan(deep, D0.AddDays(2), D0.AddDays(9).AddHours(20), D0.AddDays(10), farFuture);
         Assert.Equal(D0.AddDays(9), plan!.To);
-        plan = DarlingDataReader.PlanProceduresDailyMid(deep, D0.AddDays(2), D0.AddDays(9).AddHours(20), D0.AddDays(7).AddHours(12), farFuture);
+        plan = ProceduresIoDailyMid.Plan(deep, D0.AddDays(2), D0.AddDays(9).AddHours(20), D0.AddDays(7).AddHours(12), farFuture);
         Assert.Equal(D0.AddDays(7), plan!.To);
 
         /* A daily floor after the start, and an hourly floor after the start (the io hourly's first bucket is the first the read admits). */
-        plan = DarlingDataReader.PlanProceduresDailyMid(Coverage(D0, D0.AddDays(3), D0.AddDays(9)), D0, D0.AddDays(8), D0.AddDays(10), farFuture);
+        plan = ProceduresIoDailyMid.Plan(Coverage(D0, D0.AddDays(3), D0.AddDays(9)), D0, D0.AddDays(8), D0.AddDays(10), farFuture);
         Assert.Equal(D0.AddDays(3), plan!.From);
-        plan = DarlingDataReader.PlanProceduresDailyMid(Coverage(D0.AddDays(2).AddHours(12), D0, D0.AddDays(9)), D0, D0.AddDays(8), D0.AddDays(10), farFuture);
+        plan = ProceduresIoDailyMid.Plan(Coverage(D0.AddDays(2).AddHours(12), D0, D0.AddDays(9)), D0, D0.AddDays(8), D0.AddDays(10), farFuture);
         Assert.Equal(D0.AddDays(3), plan!.From);
 
         /* A day inside the daily policy's re-read window before now stays on the io hourly. */
         var now = D0.AddDays(8).AddHours(6) + TimescaleSupport.DailyRefreshStartSpanFor(TimescaleSupport.ProcedureStatsIoDailyView);
-        plan = DarlingDataReader.PlanProceduresDailyMid(deep, D0.AddDays(1), D0.AddDays(9), D0.AddDays(10), now);
+        plan = ProceduresIoDailyMid.Plan(deep, D0.AddDays(1), D0.AddDays(9), D0.AddDays(10), now);
         Assert.Equal(D0.AddDays(8), plan!.To);
 
         /* No whole day, and each measurement missing. */
-        Assert.Null(DarlingDataReader.PlanProceduresDailyMid(deep, D0.AddDays(3).AddHours(5), D0.AddDays(4).AddHours(4), D0.AddDays(10), farFuture));
-        Assert.Null(DarlingDataReader.PlanProceduresDailyMid(Coverage(null, D0, D0.AddDays(9)), D0, D0.AddDays(8), D0.AddDays(10), farFuture));
-        Assert.Null(DarlingDataReader.PlanProceduresDailyMid(Coverage(D0, null, D0.AddDays(9)), D0, D0.AddDays(8), D0.AddDays(10), farFuture));
-        Assert.Null(DarlingDataReader.PlanProceduresDailyMid(Coverage(D0, D0, null), D0, D0.AddDays(8), D0.AddDays(10), farFuture));
-        Assert.Null(DarlingDataReader.PlanProceduresDailyMid(RollupCoverage.Unknown, D0, D0.AddDays(8), D0.AddDays(10), farFuture));
+        Assert.Null(ProceduresIoDailyMid.Plan(deep, D0.AddDays(3).AddHours(5), D0.AddDays(4).AddHours(4), D0.AddDays(10), farFuture));
+        Assert.Null(ProceduresIoDailyMid.Plan(Coverage(null, D0, D0.AddDays(9)), D0, D0.AddDays(8), D0.AddDays(10), farFuture));
+        Assert.Null(ProceduresIoDailyMid.Plan(Coverage(D0, null, D0.AddDays(9)), D0, D0.AddDays(8), D0.AddDays(10), farFuture));
+        Assert.Null(ProceduresIoDailyMid.Plan(Coverage(D0, D0, null), D0, D0.AddDays(8), D0.AddDays(10), farFuture));
+        Assert.Null(ProceduresIoDailyMid.Plan(RollupCoverage.Unknown, D0, D0.AddDays(8), D0.AddDays(10), farFuture));
     }
 
     /// <summary>
@@ -222,7 +222,7 @@ public sealed class ProceduresHourlyDailyMidLiveTests
 
     /// <summary>
     /// #11808: an io hourly with a floor and no ceiling (its watermark reads as nothing materialized, and the ceiling cached beside its floor is unknown)
-    /// still plans a daily mid, because <see cref="DarlingDataReader.PlanProceduresDailyMid"/> needs the io hourly's floor and not its ceiling. The read
+    /// still plans a daily mid, because <see cref="ProceduresIoDailyMid.Plan"/> needs the io hourly's floor and not its ceiling. The read
     /// then binds no ceiling parameter, so the daily mid's From and To sit one ordinal earlier than they do with a ceiling, and the rows must still equal
     /// the io hourly alone's. Every other case in this class has a ceiling, so only the later ordinals ran in a test.
     /// </summary>
@@ -298,7 +298,7 @@ public sealed class ProceduresHourlyDailyMidLiveTests
         SeededStore store, DateTime start, DateTime end, TopRanking ranking, bool dailyMidOff, CancellationToken ct)
     {
         await using var source = NpgsqlDataSource.Create(store.ConnectionString);
-        DarlingDataReader.ProceduresDailyMidOffForTests.Value = dailyMidOff;
+        ProceduresIoDailyMid.OffForTests.Value = dailyMidOff;
         try
         {
             return await DarlingDataReader.GetTopProceduresByCpuRoutedAsync(
@@ -306,7 +306,7 @@ public sealed class ProceduresHourlyDailyMidLiveTests
         }
         finally
         {
-            DarlingDataReader.ProceduresDailyMidOffForTests.Value = false;
+            ProceduresIoDailyMid.OffForTests.Value = false;
         }
     }
 

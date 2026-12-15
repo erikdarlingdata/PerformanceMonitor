@@ -271,7 +271,8 @@ public sealed partial class ViewerDataService
     /// <see cref="RollupCoverage.StitchedRelationSql"/> (never a literal rollup name), groups by
     /// <c>(database_name, schema_name, object_name)</c> (the rollup has no object_type), and leaves
     /// <c>object_type</c>/<c>sql_handle</c>/<c>plan_handle</c>/reads/writes/spills at their defaults — the
-    /// rollup has none of those columns.</summary>
+    /// rollup has none of those columns. #11807: when the FROM item is the io hourly alone, the whole settled days of the window are read from the io
+    /// daily rollup (<see cref="ProceduresIoDailyMid"/>) and the hourly buckets outside them from the io hourly; the rows are the same.</summary>
     private async Task<ViewerRoutedRead<ViewerProcedureStatsRow>> GetTopProceduresByCpuHourlyAsync(
         RollupAvailability rollups, RollupCoverage coverage, int serverId, DateTime startUtc, DateTime endUtc, int top,
         IReadOnlyList<string>? databaseNames, DatabaseFilter databases, QueryTagFilter? tags, CancellationToken cancellationToken)
@@ -285,6 +286,17 @@ public sealed partial class ViewerDataService
         var fromClause = coverage.StitchedRelationSql(answeringView, "f", startUtc, RollupCoverage.StitchTier.Hourly);
         /* #5329: the materialization-ceiling bound and the window's real edges, as the queries arm and the service do. */
         var ceiling = coverage.HourlyEndCeiling(answeringView, startUtc);
+        /* #11807: a read that names the io hourly as one relation takes the whole days of its window from the io daily and the hourly buckets
+           outside them from the io hourly (the service's #11775 route). The tier, the first bucket, the ceiling and the edges disclosed are the
+           hourly read's own, and every column the statement sums (executions, CPU, duration, the three I/O sums) is a sum column of both rollups,
+           so the rows equal the io hourly alone's. A grid sort re-orders the page's rows client side and reads no other column. */
+        var dailyMid = await ProceduresIoDailyMid.ChooseAsync(
+            _dataSource, coverage, serverId, startUtc, endUtc, ceiling, fromClause, ViewerReadScope.Effective(cancellationToken));
+        if (dailyMid is not null)
+        {
+            fromClause = ProceduresIoDailyMid.FromSql(ProceduresIoDailyMid.FromOrdinal(ceiling));
+        }
+
         var sql = QueryTagReadJoin.Apply(BuildTopProceduresHourlySql(fromClause, withIo: useIo, ceiling: ceiling), serverId, tags);
         /* #5329: this server's own first bucket in the window, from the shared per-server probe, beside the grid read. */
         var firstBucketTask = coverage.GetHourlyFirstBucketAsync(
@@ -300,6 +312,12 @@ public sealed partial class ViewerDataService
             command.Parameters.Add(DatabaseFilterParameter(databaseNames));
             command.Parameters.Add(databases.ExcludeParameter());
             AddHourlyCeilingParameter(command, ceiling);
+            if (dailyMid is not null)
+            {
+                command.Parameters.Add(new Npgsql.NpgsqlParameter<DateTime> { TypedValue = DateTime.SpecifyKind(dailyMid.From, DateTimeKind.Unspecified) });
+                command.Parameters.Add(new Npgsql.NpgsqlParameter<DateTime> { TypedValue = DateTime.SpecifyKind(dailyMid.To, DateTimeKind.Unspecified) });
+            }
+
             await using var reader = await command.ExecuteReaderAsync(ViewerReadScope.Effective(cancellationToken));
             while (await reader.ReadAsync(cancellationToken))
             {
@@ -329,7 +347,10 @@ public sealed partial class ViewerDataService
         }
 
         var firstBucket = await firstBucketTask;
-        return new ViewerRoutedRead<ViewerProcedureStatsRow>(rows, "hourly", HourlyEdgesNote(startUtc, endUtc, firstBucket, ceiling), useIo, firstBucket);
+        return new ViewerRoutedRead<ViewerProcedureStatsRow>(rows, "hourly", HourlyEdgesNote(startUtc, endUtc, firstBucket, ceiling), useIo, firstBucket)
+        {
+            ServedByDailyMid = dailyMid is not null,
+        };
     }
 
     /// <summary>The hourly-rollup arm's SQL over <paramref name="fromClause"/>. A rollup bucket is stamped at
