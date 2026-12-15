@@ -150,6 +150,19 @@ public sealed class RdsLookupCache
     }
 
     /// <summary>
+    /// Drops the resource id held for <paramref name="instanceId"/> and nothing else (#11768): Performance Insights answered
+    /// that it is off on the instance, which says nothing about the instance's listing or portions the log readers share, and
+    /// the next run asks <c>DescribeDBInstances</c> again, which reports whether it is back on.
+    /// </summary>
+    public void ForgetResourceId(AwsRoleKey? role, string region, string instanceId)
+    {
+        lock (_lock)
+        {
+            _entries.Remove(new Key(Slot.ResourceId, role, region, instanceId));
+        }
+    }
+
+    /// <summary>
     /// Drops everything held for <paramref name="instanceId"/> (its listing, its portions and its resource id): a
     /// call addressed to it failed, so the next run asks AWS again.
     /// </summary>

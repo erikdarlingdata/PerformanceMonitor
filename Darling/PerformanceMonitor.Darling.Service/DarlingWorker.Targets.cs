@@ -3315,6 +3315,15 @@ LIMIT 1";
                logs its line at Warning again (XeSessionMissingWarnings). */
             server.XeSessionMissingWarnings.Clear(collectorName);
 
+            /* #11768: a run read its source, so a collector that was in the Performance Insights setup state is out of it: one line
+               says so, and the next run in the state logs its entry again. */
+            if (server.PerformanceInsightsOff.TryLeave(collectorName))
+            {
+                _logger.LogInformation(
+                    "  [{Server}] {Collector} => Performance Insights is on again, so CPU and host memory are collected",
+                    server.Config.DisplayName, collectorName);
+            }
+
             /* #3754, the partial case: the Azure reconcile created the session in some databases and was
                refused in others. The run just read the survivors and its SUCCESS is a real success - but
                its row has to say that the refused databases are not in it, or a zero here reads as a quiet
@@ -3669,6 +3678,28 @@ LIMIT 1";
                 + "rds:DescribeDBLogFiles and rds:DownloadDBLogFilePortion "
                 + "on the target instance. Nothing was read this cycle: this is NOT 'no plans were "
                 + "captured'.",
+                fanout: null, phases: null, drain: null, fetchPhases: null, sweepPeerMaxMs: peerMaxAtDispatchMs, _logger, cancellationToken);
+            return 0;
+        }
+        catch (PerformanceInsightsOffException ex)
+        {
+            /* #11768: Performance Insights is turned off on the instance, so there is no CPU or host memory to read. A setup choice,
+               not a fault and not an IAM gap, so neither ERROR nor PERMISSIONS (whose sentence sends an operator to add grants the
+               host's role already has). Recorded under EXTENSION_MISSING, the named skip every health surface already bands as a
+               setup step with the stored sentence as the remedy, the way the plan-capture stand-down is (#8982). Written on every
+               run so collection health keeps reading it; the service log carries one line when the server enters the state and one
+               when a run reads again (the clear after the run above), and nothing on the cycles between. The time is the AWS
+               fetch, so it is sqlMs. */
+            if (server.PerformanceInsightsOff.TryEnter(collectorName))
+            {
+                _logger.LogInformation(
+                    "  [{Server}] {Collector} => {Status}: Performance Insights is off on this instance, so CPU and host memory are not collected until it is turned on",
+                    server.Config.DisplayName, collectorName, CollectorRuntimePrecondition.ExtensionMissingStatus);
+            }
+
+            await LogRunAsync(
+                server, runtime, collectorName, CollectorRuntimePrecondition.ExtensionMissingStatus, 0, runClock.ElapsedMilliseconds, 0,
+                ex.Message,
                 fanout: null, phases: null, drain: null, fetchPhases: null, sweepPeerMaxMs: peerMaxAtDispatchMs, _logger, cancellationToken);
             return 0;
         }
