@@ -398,6 +398,9 @@ public sealed class QueryStoreCurrentPartitionAnalyzeLiveTests
     private static async Task AnalyzeThenLandLateRowsAsync(
         NpgsqlConnection connection, QueryStoreIntervalPartitions.IntervalTable table, string partition, DateTime day, long firstQuery, int lateRows, CancellationToken ct)
     {
+        /* The seed's own pending counters are flushed first: an ANALYZE does not reset a counter its backend still holds, so the
+           seeded rows would count as changed since it. */
+        await FlushStatsAsync(connection, ct);
         await ExecAsync(connection, $"ANALYZE {partition}", ct);
         for (var i = 0; i < lateRows; i++)
         {
