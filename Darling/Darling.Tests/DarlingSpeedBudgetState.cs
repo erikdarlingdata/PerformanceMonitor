@@ -98,6 +98,7 @@ internal sealed class DarlingSpeedBudgetState : IDarlingSeedPhases
         {
             /* #11715: every policy job runs once to completion before the VACUUM, so nothing the policies would do is left for the first-call pass. */
             var jobsWatch = Stopwatch.StartNew();
+            await EnsureJobExecutionLoggingAsync(connection, ct);
             await RunPolicyJobsOnceAsync(connection, PolicyJobLimit, Timings, ct);
             Timings["policy_jobs_run"] = jobsWatch.Elapsed;
 
@@ -156,6 +157,40 @@ internal sealed class DarlingSpeedBudgetState : IDarlingSeedPhases
         }
 
         return result;
+    }
+
+    /// <summary>
+    /// The service's managed cluster logs every background job run (<c>timescaledb.enable_job_execution_logging</c> on, a conf block the product writes), and
+    /// <c>get_store_job_runs</c> reads that log. A test cluster has it off, so the scheduler's runs left no history. The setting applies cluster-wide on a reload,
+    /// so it is turned on for the cluster before the policy jobs run (#11715). A login that may not alter the system leaves it as it is.
+    /// </summary>
+    internal static async Task EnsureJobExecutionLoggingAsync(NpgsqlConnection connection, CancellationToken ct)
+    {
+        try
+        {
+            await using var alter = new NpgsqlCommand("ALTER SYSTEM SET timescaledb.enable_job_execution_logging = on", connection);
+            await alter.ExecuteNonQueryAsync(ct);
+            await using var reload = new NpgsqlCommand("SELECT pg_reload_conf()", connection);
+            await reload.ExecuteScalarAsync(ct);
+        }
+        catch (PostgresException ex) when (ex.SqlState == PostgresErrorCodes.InsufficientPrivilege)
+        {
+            return;
+        }
+
+        /* A new session sees the reloaded value; the scheduler reloads on the same signal. */
+        for (var attempt = 0; attempt < 20; attempt++)
+        {
+            await using var probe = new NpgsqlConnection(new NpgsqlConnectionStringBuilder(connection.ConnectionString) { Pooling = false }.ConnectionString);
+            await probe.OpenAsync(ct);
+            await using var show = new NpgsqlCommand("SHOW timescaledb.enable_job_execution_logging", probe);
+            if (string.Equals((string?)await show.ExecuteScalarAsync(ct), "on", StringComparison.OrdinalIgnoreCase))
+            {
+                return;
+            }
+
+            await Task.Delay(TimeSpan.FromMilliseconds(250), ct);
+        }
     }
 
     /// <summary>The longest one policy job is waited for (#11715): a compression or a refresh over days of rows is long, a job that has not finished in this is stuck.</summary>
