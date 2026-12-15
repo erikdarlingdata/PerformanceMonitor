@@ -2079,10 +2079,6 @@ ORDER BY plan_id, runtime_stats_interval_id, execution_type_desc, replica_role, 
                     if (!returned.Contains(id))
                     {
                         missing.Remove(id);
-                        if (persistentAdmitted.Contains(id))
-                        {
-                            persistentPlans.Forget(id);
-                        }
                     }
                 }
             }
