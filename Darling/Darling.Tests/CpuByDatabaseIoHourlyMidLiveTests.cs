@@ -207,6 +207,50 @@ public sealed class CpuByDatabaseIoHourlyMidLiveTests
     }
 
     /// <summary>
+    /// #11808: the window-floor notice of a raw window never names a start later than the earliest hour the reply counts. With every raw statement row of
+    /// the window's first hours gone (the rollup still holds them), the raw table's first row in the window is hours after the window's start, and the
+    /// notice names the earlier of that row and the first hour the mid read took, so it is not truncated and its effective start is that hour.
+    /// </summary>
+    [Fact]
+    public async Task TheWindowFloorNotice_NamesTheMidsFirstHour_WhenTheRawRowsOfTheEarlyHoursAreGone()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var store = await SeededStore.CreateAsync(hole: null, ct);
+        if (store is null)
+        {
+            return;
+        }
+
+        var bodySucceeded = false;
+        try
+        {
+            var h = store.H;
+            await using var postgres = NpgsqlDataSource.Create(store.ConnectionString);
+            var reads = new List<string>();
+            DarlingWhoDroveItReader.MidReadsForTests.Value = reads;
+
+            /* The window is (H-25, H-1], so the mid's first hour is H-24. The raw rows before H-8 go, whatever the database. */
+            await DarlingMcpTestData.ExecAsync(store.Connection, ct,
+                "DELETE FROM collect.query_stats WHERE server_id = $1 AND collection_time >= $2 AND collection_time < $3", ServerId, h.AddHours(-26), h.AddHours(-8));
+
+            using var reply = JsonDocument.Parse(await ToolAsync(postgres, h.AddHours(-1), 24, ct));
+            Assert.Contains("statements", reads);
+
+            var effectiveStart = DateTime.Parse(reply.RootElement.GetProperty("effective_start").GetString()!, CultureInfo.InvariantCulture, DateTimeStyles.AdjustToUniversal | DateTimeStyles.AssumeUniversal);
+            Assert.True(
+                effectiveStart <= h.AddHours(-24),
+                $"the reply counts the rollup's hours from {h.AddHours(-24):u} and the notice says the data starts at {effectiveStart:u}");
+            Assert.False(reply.RootElement.GetProperty("window_truncated").GetBoolean());
+            bodySucceeded = true;
+        }
+        finally
+        {
+            DarlingWhoDroveItReader.MidReadsForTests.Value = null;
+            await store.CleanupAsync(bodySucceeded);
+        }
+    }
+
+    /// <summary>
     /// A refresh outage leaves hours the rollups lack while the raw rows still hold them. A window whose whole hours contain such an hour reads the
     /// raw rows alone (no mid), and its reply is the raw-only reply. A window that stops short of the hole takes the mid.
     /// </summary>

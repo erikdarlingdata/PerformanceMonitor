@@ -346,9 +346,10 @@ internal static class DarlingWhoDroveItReader
     /// <summary>
     /// The databases ranked by statement CPU, the first <paramref name="limit"/> of them (pass the cap plus one to observe a cut). A raw read
     /// (<paramref name="hourly"/> false) takes the whole hours of the window from the io hourly rollup when <paramref name="midCoverage"/> is given
-    /// and the rollup serves them (#11775), and its rows are the raw read's.
+    /// and the rollup serves them (#11775), and its rows are the raw read's. <c>Mid</c> is the mid the read took, null when it read raw alone: the
+    /// tool's window-floor notice needs its first hour, because the rollup counts hours whose raw rows are gone (#11808). It is not in the reply.
     /// </summary>
-    internal static async Task<List<DatabaseCpuRow>> ReadStatementCpuAsync(
+    internal static async Task<(List<DatabaseCpuRow> Rows, HourlyMid? Mid)> ReadStatementCpuAsync(
         NpgsqlDataSource postgres, int serverId, DateTime startUtc, DateTime endUtc, int limit, bool hourly, DateTime? ceiling,
         RollupCoverage? midCoverage, CancellationToken cancellationToken)
     {
@@ -383,7 +384,7 @@ internal static class DarlingWhoDroveItReader
                 reader.IsDBNull(8) ? null : reader.GetInt64(8)));
         }
 
-        return rows;
+        return (rows, mid);
     }
 
     /// <summary>Procedure CPU for the named databases ('' = the NULL database). A raw read takes its whole hours from the procedure io hourly rollup as <see cref="ReadStatementCpuAsync"/> does (#11775).</summary>
