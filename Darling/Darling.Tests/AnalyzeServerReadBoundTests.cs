@@ -489,7 +489,10 @@ VALUES ($1, $2, $2, TRUE, 15, $3, $3)", connection))
             var held = new HeldTable(scratch.ConnectionString, table);
             await using (held)
             {
-                collector!.After = held.LockAsync;
+                /* #11734: the on-demand pass starts the attribution beside the collection, so the seam holds its first read until the collection has returned and the table is locked. */
+                var locked = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                collector!.After = async () => { await held.LockAsync(); locked.TrySetResult(); };
+                service.ConfigChangeAttributionStartedForTests = token => locked.Task.WaitAsync(token);
                 var cutRun = service.AnalyzeAsync(cut);
                 await WaitForWaitersAsync(connection, atLeast: 1, ct);
                 Assert.False(cutRun.IsCompleted);
@@ -519,6 +522,7 @@ VALUES ($1, $2, $2, TRUE, 15, $3, $3)", connection))
 
         /* The scheduled pass has no pass end: with the mute rules held it waits, and once they are let go it has its
            findings and stores them. */
+        service.ConfigChangeAttributionStartedForTests = null;
         var scheduled = Pass(incidentStart, ct);
         var heldForTheScheduledPass = new HeldTable(scratch.ConnectionString, "analysis_muted");
         List<AnalysisFinding> scheduledFindings;
