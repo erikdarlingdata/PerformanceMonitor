@@ -599,7 +599,7 @@ public sealed partial class DarlingMcpPlanForceTools
                once and handed to the prepare step, so the check and the kill see the same answer. */
             var serverClock = await DarlingServerClockReader.ReadOrNullAsync(postgres, resolved.ServerId, ct);
             if (serverClock is not null
-                && !await SessionIsCollectedAsync(owner, resolved.ServerId, permit.RequestId, sessionId, serverClock.ToServerLocal(loginUtc), loginUtc, ct))
+                && !await SessionIsCollectedAsync(owner, resolved.ServerId, permit.RequestId, sessionId, serverClock.ToServerLocal(loginUtc), loginUtc, targetDatabase, ct))
             {
                 await store.RecordAgentActionRefusalAsync(action!.RequestId, action.AgentId, tool, SessionNotCollected, agentTokenName, ct);
                 return Answer("refused", SessionNotCollected, SessionNotCollectedMessage(resolved.DisplayName, sessionId));

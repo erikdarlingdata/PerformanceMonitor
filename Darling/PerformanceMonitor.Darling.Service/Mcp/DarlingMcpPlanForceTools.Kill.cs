@@ -76,29 +76,32 @@ public sealed partial class DarlingMcpPlanForceTools
 
     /// <summary>
     /// One row when the session is part of what Darling collected for the server since the request's window opened. $1 server_id, $2 request_id, $3 session id,
-    /// $4 login_time as the server's own clock stored it, $5 login_time in UTC. The window opens a day before the request did (the lookback the request grouping uses) and the
+    /// $4 login_time as the server's own clock stored it, $5 login_time in UTC, $6 the database an Azure SQL Database kill is aimed at, or NULL for SQL Server. The window opens a day before the request did (the lookback the request grouping uses) and the
     /// request row is read for it, so a call whose request is unknown falls back to the last day. <c>opened_at</c> is a timestamptz, so the window start is converted
     /// to a UTC timestamp once, whatever the session's TimeZone is; <c>collection_time</c> is a naive UTC timestamp. A head blocker counts when its stored sign-in
     /// time is the one named, which is the value <c>get_blocking</c> hands out as blocking_login_time. A blocked session, a blocked-process report's blocked side and an
     /// active query count by session id: the collectors store no sign-in time for them, so only a row collected at or after the named session's login counts, and a
     /// row an earlier holder of the same id left cannot vouch for this one. The kill batch still compares the login time named with the engine's.
+    /// On Azure SQL Database one server_id covers many databases and a session id is only unique inside one, so every arm also needs the row's <c>database_name</c> to be the target
+    /// database ($6); a row with no database_name cannot be placed there and does not count. All three tables store <c>database_name</c>, so no arm goes unfiltered.
     /// </summary>
     internal const string SessionCollectedSql = @"
 WITH w AS (SELECT (COALESCE((SELECT r.opened_at FROM config.investigation_requests AS r WHERE r.request_id = $2), now()) AT TIME ZONE 'UTC') - interval '1 day' AS since)
 SELECT EXISTS (SELECT 1 FROM collect.dmv_blocking_snapshots AS b, w
-               WHERE b.server_id = $1 AND b.collection_time >= w.since
+               WHERE b.server_id = $1 AND b.collection_time >= w.since AND ($6::text IS NULL OR b.database_name = $6)
                  AND ((b.blocking_spid = $3 AND b.blocking_login_time = $4) OR (b.blocked_spid = $3 AND b.collection_time >= $5)))
     OR EXISTS (SELECT 1 FROM collect.blocked_process_reports AS b, w
-               WHERE b.server_id = $1 AND b.collection_time >= w.since AND b.collection_time >= $5 AND b.blocked_spid = $3)
+               WHERE b.server_id = $1 AND b.collection_time >= w.since AND b.collection_time >= $5 AND b.blocked_spid = $3 AND ($6::text IS NULL OR b.database_name = $6))
     OR EXISTS (SELECT 1 FROM collect.query_snapshots AS q, w
-               WHERE q.server_id = $1 AND q.collection_time >= w.since AND q.collection_time >= $5 AND q.session_id = $3)";
+               WHERE q.server_id = $1 AND q.collection_time >= w.since AND q.collection_time >= $5 AND q.session_id = $3 AND ($6::text IS NULL OR q.database_name = $6))";
 
     /// <summary>
     /// True when <see cref="SessionCollectedSql"/> finds the session. <paramref name="loginServerLocal"/> is the login time on the monitored server's own clock, the
     /// frame <c>blocking_login_time</c> is stored in. <paramref name="loginUtc"/> is the same instant in UTC, the frame every <c>collection_time</c> is stored in
-    /// (the collector runner stamps each run with <c>DateTime.UtcNow</c>).
+    /// (the collector runner stamps each run with <c>DateTime.UtcNow</c> before it reads the DMV, so a row stamped at or after a login was read after it).
+    /// <paramref name="azureDatabase"/> is the Azure SQL Database the kill is aimed at, null on SQL Server.
     /// </summary>
-    internal static async Task<bool> SessionIsCollectedAsync(NpgsqlDataSource owner, int serverId, Guid requestId, int sessionId, DateTime loginServerLocal, DateTime loginUtc, CancellationToken ct)
+    internal static async Task<bool> SessionIsCollectedAsync(NpgsqlDataSource owner, int serverId, Guid requestId, int sessionId, DateTime loginServerLocal, DateTime loginUtc, string? azureDatabase, CancellationToken ct)
     {
         await using var command = owner.CreateCommand(SessionCollectedSql);
         command.CommandTimeout = McpCommandDeadlines.ReadSeconds;
@@ -107,6 +110,7 @@ SELECT EXISTS (SELECT 1 FROM collect.dmv_blocking_snapshots AS b, w
         command.Parameters.Add(new NpgsqlParameter<int> { TypedValue = sessionId, NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Integer });
         command.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = DateTime.SpecifyKind(loginServerLocal, DateTimeKind.Unspecified), NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Timestamp });
         command.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = DateTime.SpecifyKind(loginUtc, DateTimeKind.Unspecified), NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Timestamp });
+        command.Parameters.Add(new NpgsqlParameter { Value = (object?)azureDatabase ?? DBNull.Value, NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Text });
         return await command.ExecuteScalarAsync(ct) is true;
     }
 

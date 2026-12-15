@@ -91,15 +91,17 @@ public sealed partial class PlanForceToolLiveTests
     /// <summary>
     /// #11727: the kill refuses a session no collected row holds. The session is collected as an active query the collector saw just after it logged in
     /// (<paramref name="loginUtc"/> plus 30 seconds), or a minute ago when no login is named: a row collected before the login belongs to an earlier holder of the id and
-    /// does not count. Clears nothing: a second row for the same session is harmless.
+    /// does not count. Clears nothing: a second row for the same session is harmless. <paramref name="database"/> is the row's database_name, which an Azure SQL Database
+    /// kill needs to match the database it is aimed at.
     /// </summary>
-    private static async Task SeedCollectedSessionAsync(Ctx c, int sessionId, DateTime? loginUtc = null)
+    private static async Task SeedCollectedSessionAsync(Ctx c, int sessionId, DateTime? loginUtc = null, string? database = null)
     {
         await using var insert = new NpgsqlCommand(
-            "INSERT INTO collect.query_snapshots (collection_id, collection_time, server_id, server_name, session_id) VALUES ($1, $2, 7, 'srv-7', $3)", c.Connection) { CommandTimeout = 60 };
+            "INSERT INTO collect.query_snapshots (collection_id, collection_time, server_id, server_name, session_id, database_name) VALUES ($1, $2, 7, 'srv-7', $3, $4)", c.Connection) { CommandTimeout = 60 };
         insert.Parameters.Add(new NpgsqlParameter<long> { TypedValue = DateTime.UtcNow.Ticks, NpgsqlDbType = NpgsqlDbType.Bigint });
         insert.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = DateTime.SpecifyKind(loginUtc?.AddSeconds(30) ?? DateTime.UtcNow.AddMinutes(-1), DateTimeKind.Unspecified), NpgsqlDbType = NpgsqlDbType.Timestamp });
         insert.Parameters.Add(new NpgsqlParameter<int> { TypedValue = sessionId, NpgsqlDbType = NpgsqlDbType.Integer });
+        insert.Parameters.Add(new NpgsqlParameter { Value = (object?)database ?? DBNull.Value, NpgsqlDbType = NpgsqlDbType.Text });
         await insert.ExecuteNonQueryAsync(c.Ct);
     }
 
@@ -189,6 +191,72 @@ public sealed partial class PlanForceToolLiveTests
                 Assert.Equal("session_not_collected", (string?)Parse(await KillUncollectedAsync(c, session, loginText, dryRun: true))["reason"]);
                 await PgExecAsync(c.Connection, Seed(session, afterLogin, session * 10 + 2)[table], c.Ct);
                 Assert.NotEqual("session_not_collected", (string?)Parse(await KillUncollectedAsync(c, session, loginText, dryRun: true))["reason"]);
+            }
+        }, storeOnly: true);
+    }
+
+    /// <summary>
+    /// #11727: the head-blocker arm compares the stored blocking_login_time with the login on the SERVER's own clock, and the other arms bound collection_time with the
+    /// login in UTC. On a server whose clock is not UTC (here five hours behind) a head blocker whose row holds the local login counts, and one whose row holds the UTC
+    /// value instead does not. With the two frames swapped or the UTC value bound for both, the first is refused and the second is not.
+    /// </summary>
+    [Fact]
+    public async Task AHeadBlockerRow_IsMatchedOnTheServersOwnClock_WhenItsOffsetIsNotZero()
+    {
+        await RunAsync(Without.Nothing, async c =>
+        {
+            await PgExecAsync(c.Connection, "INSERT INTO collect.server_properties (collection_id, collection_time, server_id, server_name, utc_offset_minutes) VALUES (1, now() AT TIME ZONE 'UTC', 7, 'srv-7', -300)", c.Ct);
+            const string login = "2026-10-19T12:00:00Z";
+            string Insert(int id, int session, string stored) =>
+                "INSERT INTO collect.dmv_blocking_snapshots (collection_id, collection_time, server_id, server_name, event_time, database_name, blocked_spid, blocking_spid, "
+                + $"wait_time_ms, lock_mode, blocking_status, blocked_sql_text, blocking_sql_text, contentious_object, blocking_login_time) VALUES ({id}, now() AT TIME ZONE 'UTC', 7, 'srv-7', now() AT TIME ZONE 'UTC', 'db', 999, {session}, 10, '', 'sleeping', '', '', '', '{stored}')";
+
+            /* Session 55's row holds the UTC value, which is not what the server's own clock stored. Session 56's row holds the server-local one (12:00 UTC is 07:00 there). */
+            await PgExecAsync(c.Connection, Insert(1, 55, "2026-10-19 12:00:00"), c.Ct);
+            await PgExecAsync(c.Connection, Insert(2, 56, "2026-10-19 07:00:00"), c.Ct);
+            Assert.Equal("session_not_collected", (string?)Parse(await KillUncollectedAsync(c, 55, login, dryRun: true))["reason"]);
+            Assert.NotEqual("session_not_collected", (string?)Parse(await KillUncollectedAsync(c, 56, login, dryRun: true))["reason"]);
+        }, storeOnly: true);
+    }
+
+    /// <summary>
+    /// #11727: on an Azure SQL Database one server_id covers many databases and a session id is only unique inside one, so a row for session N in another database does not
+    /// vouch for session N in the database the kill is aimed at. Each of the four arms (a head blocker, a blocked session, a blocked-process report, an active query) is
+    /// refused session_not_collected when its row names another database, and is not refused when it names the target.
+    /// </summary>
+    [Fact]
+    public async Task AnAzureTarget_IsNotVouchedForByARowOfAnotherDatabase()
+    {
+        await RunAsync(Without.Nothing, async c =>
+        {
+            await PgExecAsync(c.Connection, "INSERT INTO collect.server_properties (collection_id, collection_time, server_id, server_name, utc_offset_minutes) VALUES (1, now() AT TIME ZONE 'UTC', 7, 'srv-7', 0)", c.Ct);
+            await PgExecAsync(c.Connection, "UPDATE collect.servers SET sql_engine_edition = 5 WHERE server_id = 7", c.Ct);
+            var login = DateTime.UtcNow.AddHours(-1);
+            login = new DateTime(login.Year, login.Month, login.Day, login.Hour, login.Minute, login.Second, DateTimeKind.Utc);
+            var loginText = login.ToString("o", CultureInfo.InvariantCulture);
+            const string when = "now() AT TIME ZONE 'UTC' - interval '30 minutes'";
+
+            string Seed(int arm, int session, int id, string database) => arm switch
+            {
+                0 => "INSERT INTO collect.dmv_blocking_snapshots (collection_id, collection_time, server_id, server_name, event_time, database_name, blocked_spid, blocking_spid, "
+                    + $"wait_time_ms, lock_mode, blocking_status, blocked_sql_text, blocking_sql_text, contentious_object, blocking_login_time) VALUES ({id}, {when}, 7, 'srv-7', {when}, '{database}', 999, {session}, 10, '', 'sleeping', '', '', '', '{login:yyyy-MM-dd HH:mm:ss}')",
+                1 => "INSERT INTO collect.dmv_blocking_snapshots (collection_id, collection_time, server_id, server_name, event_time, database_name, blocked_spid, blocking_spid, "
+                    + $"wait_time_ms, lock_mode, blocking_status, blocked_sql_text, blocking_sql_text, contentious_object, blocking_login_time) VALUES ({id}, {when}, 7, 'srv-7', {when}, '{database}', {session}, 999, 10, '', 'sleeping', '', '', '', NULL)",
+                2 => "INSERT INTO collect.blocked_process_reports (blocked_report_id, collection_time, server_id, server_name, event_time, database_name, blocked_spid, blocking_spid, wait_time_ms) "
+                    + $"VALUES ({id}, {when}, 7, 'srv-7', {when}, '{database}', {session}, 999, 10)",
+                _ => $"INSERT INTO collect.query_snapshots (collection_id, collection_time, server_id, server_name, session_id, database_name) VALUES ({id}, {when}, 7, 'srv-7', {session}, '{database}')",
+            };
+
+            Task<string> Azure(int session) =>
+                DarlingMcpPlanForceTools.RunKillAsync(c.Source, c.Source, c.Log, "srv-7", session, loginText, null, c.Arg, dryRun: true, c.Ct, "dbA");
+
+            for (var arm = 0; arm < 4; arm++)
+            {
+                var session = 200 + arm;
+                await PgExecAsync(c.Connection, Seed(arm, session, session * 10 + 1, "dbB"), c.Ct);
+                Assert.Equal("session_not_collected", (string?)Parse(await Azure(session))["reason"]);
+                await PgExecAsync(c.Connection, Seed(arm, session, session * 10 + 2, "dbA"), c.Ct);
+                Assert.NotEqual("session_not_collected", (string?)Parse(await Azure(session))["reason"]);
             }
         }, storeOnly: true);
     }
@@ -627,7 +695,7 @@ public sealed partial class PlanForceToolLiveTests
             await PgExecAsync(c.Connection, "UPDATE collect.servers SET sql_engine_edition = 5 WHERE server_id = 7", c.Ct);
             await PgExecAsync(c.Connection, "UPDATE config.config_monitored_servers SET username = 'monitor_login', excluded_databases = ARRAY['Archive'] WHERE server_id = 7", c.Ct);
 
-            await SeedCollectedSessionAsync(c, victim.SessionId, victim.LoginLocal.AddMinutes(-offset));
+            await SeedCollectedSessionAsync(c, victim.SessionId, victim.LoginLocal.AddMinutes(-offset), c.Sql.Database);
             async Task<JsonNode> Azure(string? database) =>
                 Parse(await DarlingMcpPlanForceTools.RunKillAsync(c.Source, c.Source, c.Log, "srv-7", victim.SessionId, UtcText(victim, offset), null, c.Arg,
                     dry_run: false, c.Ct, database));
