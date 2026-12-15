@@ -129,7 +129,7 @@ public sealed class DarlingSpeedBudgetStoreTests : IClassFixture<DarlingSpeedBud
         var perDay = await QueryAsync(seeded,
             $"SELECT {DaySlice(seeded)}, count(DISTINCT collection_time) FROM collect.wait_stats WHERE server_id = {busy} GROUP BY 1");
         Assert.Equal(7, perDay.Count);
-        Assert.All(perDay, r => Assert.Equal(Math.Max(1, 1440 / cadence), Convert.ToInt32(r[1])));
+        Assert.True(perDay.All(r => Convert.ToInt32(r[1]) == Math.Max(1, 1440 / cadence)), $"cadence {cadence} min wants {Math.Max(1, 1440 / cadence)} collections a day, got {string.Join(",", perDay.Select(r => r[1]))}");
 
         Assert.True(seeded.Timings.ContainsKey("inserts"));
         Assert.True(seeded.RowsByTable["query_stats"] >= busyRows + blockingRows + quietRows);
