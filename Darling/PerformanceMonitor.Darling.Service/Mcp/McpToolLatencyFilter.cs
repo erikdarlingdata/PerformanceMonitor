@@ -268,7 +268,7 @@ public sealed class McpToolLatencyFilter
             var outcome = ReadScope.Resolve(ClassifyResult(result, cancellationToken), scope.Fallback);
             var replyBytes = ReplyBytesOf(result);
             Record(toolName, outcome, stopwatch.ElapsedMilliseconds, windowBand, scope, caller, replyBytes);
-            OfferSlow(scope, toolName, outcome, stopwatch.ElapsedMilliseconds, request, outcome == ReadOutcome.Error ? "tool_error" : SlowReadLog.ErrorClassOf(outcome, ErrorSentenceOf(result)), caller, replyBytes);
+            OfferSlow(scope, toolName, outcome, stopwatch.ElapsedMilliseconds, request, SlowErrorClassOf(result, outcome), caller, replyBytes);
             return result;
         }
         catch (Exception ex)
@@ -527,33 +527,56 @@ public sealed class McpToolLatencyFilter
     /// <summary>Classifies a tool's normal (non-throwing) return: an explicit <see cref="CallToolResult.IsError"/>
     /// or a lone text block carrying the caught-error envelope (<c>McpHelpers.FormatError</c>'s shape) goes
     /// through <see cref="ReadOutcomeClassifier.ClassifySentence"/>, so a 57014 statement-timeout sentence
-    /// classifies as <see cref="ReadOutcome.Timeout"/> exactly as the web surface's twin arm does. Everything
-    /// else is <see cref="ReadOutcome.Ok"/>. Internal (not private) so a unit test can pin the mapping directly,
-    /// without a running server.</summary>
+    /// classifies as <see cref="ReadOutcome.Timeout"/> exactly as the web surface's twin arm does. #11776: a lone status
+    /// answer whose status is <c>timed_out</c> (the word a read answers with when its deadline stopped it) is
+    /// <see cref="ReadOutcome.Timeout"/> too. Everything else is <see cref="ReadOutcome.Ok"/>. Internal (not private) so a unit
+    /// test can pin the mapping directly, without a running server.</summary>
     internal static ReadOutcome ClassifyResult(CallToolResult result, System.Threading.CancellationToken cancellationToken)
     {
-        if (ErrorSentenceOf(result) is { } sentence)
+        var text = LoneEnvelopeText(result);
+        if (ErrorSentenceOf(result, text) is { } sentence)
         {
             return ReadOutcomeClassifier.ClassifySentence(sentence, cancellationToken);
+        }
+
+        if (IsTimedOutAnswer(text))
+        {
+            return ReadOutcome.Timeout;
         }
 
         return result.IsError == true ? ReadOutcome.Error : ReadOutcome.Ok;
     }
 
+    /// <summary>The text of a result that is one text block, read through its JSON form when GCF re-encoded it (round 1, L6), or null
+    /// for any other shape.</summary>
+    private static string? LoneEnvelopeText(CallToolResult result) =>
+        result.Content is { Count: 1 } content && content[0] is TextContentBlock block ? EnvelopeText(block.Text) : null;
+
     /// <summary>The caught-error sentence a tool's normal return carries, or null when it carries none. The one reading of the envelope
     /// <see cref="ClassifyResult"/> and the slow-read record's <c>error_class</c> share.</summary>
-    private static string? ErrorSentenceOf(CallToolResult result)
-    {
-        /* Round 1, L6: an envelope GCF re-encoded is read through its JSON form, so it is not counted as ok. */
-        if (result.Content is { Count: 1 } content && content[0] is TextContentBlock block
-            && EnvelopeText(block.Text) is var text
-            && (result.IsError == true || McpHelpers.IsErrorEnvelope(text)))
-        {
-            return McpHelpers.ErrorMessageOf(text);
-        }
+    private static string? ErrorSentenceOf(CallToolResult result) => ErrorSentenceOf(result, LoneEnvelopeText(result));
 
-        return null;
-    }
+    private static string? ErrorSentenceOf(CallToolResult result, string? text) =>
+        text is not null && (result.IsError == true || McpHelpers.IsErrorEnvelope(text))
+            ? McpHelpers.ErrorMessageOf(text)
+            : null;
+
+    /// <summary>The bytes a <c>timed_out</c> status answer begins with: <c>McpHelpers.Status</c> writes <c>status</c> first in compact
+    /// JSON, so the prefix is exact against the one producer, and a prefix test spares a data page a parse on every read.</summary>
+    private const string TimedOutEnvelopePrefix = "{\"status\":\"timed_out\",";
+
+    /// <summary>#11776: whether the text is a status answer whose status is <c>timed_out</c>.</summary>
+    private static bool IsTimedOutAnswer(string? text) =>
+        text is not null && text.AsSpan().TrimStart().StartsWith(TimedOutEnvelopePrefix.AsSpan(), StringComparison.Ordinal);
+
+    /// <summary>The <c>error_class</c> a slow-read record keeps for a finished call. A tool error is <c>tool_error</c>. #11776: a
+    /// <c>timed_out</c> status answer is a read the service's own deadline stopped, so it records the client timeout class (the store
+    /// raised no SQLSTATE for it, #8570), where the sentence reading below finds no error envelope to read. Any other outcome takes the
+    /// class of its caught sentence. Internal so a unit test can pin it.</summary>
+    internal static string? SlowErrorClassOf(CallToolResult result, ReadOutcome outcome) =>
+        outcome == ReadOutcome.Error ? "tool_error"
+        : outcome == ReadOutcome.Timeout && IsTimedOutAnswer(LoneEnvelopeText(result)) ? SlowReadLog.ClientTimeoutClass
+        : SlowReadLog.ErrorClassOf(outcome, ErrorSentenceOf(result));
 
     /// <summary>The arguments a slow-read record keeps for one MCP call. A write tool's arguments are the new values it
     /// sets (URLs, rule text, notes), so only their names are kept and every value is the redaction marker; a read keeps

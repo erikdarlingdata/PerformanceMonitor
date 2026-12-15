@@ -88,6 +88,12 @@ public static class DarlingPgWaitSamplingReader
        The newest and oldest values are projected through the one-row lateral subqueries n and o, so the differencing
        CASE below reads n.sample_count and o.sample_count and the two copies of it stay textually identical.
 
+       The table has no unique key, so two rows can share a key and a collection_time. The three newest-edge aggregates
+       (sample_count, profile_period_ms, backend_count) carry the same total ORDER BY (collection_time, sample_count,
+       profile_period_ms, backend_count, descending, NULLs as the descending default places them), so they read one row,
+       never a count from one row and a backend count from another. The oldest-edge aggregate breaks its ties on the same
+       columns ascending.
+
        The key does NOT include database_name: the profile is cluster-wide and the table carries no such
        column, deliberately (#2599 is about not inventing that attribution).
 
@@ -107,11 +113,11 @@ public static class DarlingPgWaitSamplingReader
     public const string PgWaitSamplingSql = """
         WITH edges AS (
             SELECT event_type, event, query_id,
-                   (array_agg(sample_count ORDER BY collection_time DESC) FILTER (WHERE collection_time > $2))[1] AS newest_sample_count,
-                   (array_agg(profile_period_ms ORDER BY collection_time DESC) FILTER (WHERE collection_time > $2))[1] AS profile_period_ms,
-                   (array_agg(backend_count ORDER BY collection_time DESC) FILTER (WHERE collection_time > $2))[1] AS backend_count,
+                   (array_agg(sample_count ORDER BY collection_time DESC, sample_count DESC, profile_period_ms DESC, backend_count DESC) FILTER (WHERE collection_time > $2))[1] AS newest_sample_count,
+                   (array_agg(profile_period_ms ORDER BY collection_time DESC, sample_count DESC, profile_period_ms DESC, backend_count DESC) FILTER (WHERE collection_time > $2))[1] AS profile_period_ms,
+                   (array_agg(backend_count ORDER BY collection_time DESC, sample_count DESC, profile_period_ms DESC, backend_count DESC) FILTER (WHERE collection_time > $2))[1] AS backend_count,
                    max(collection_time) FILTER (WHERE collection_time > $2) AS collection_time,
-                   (array_agg(sample_count ORDER BY collection_time ASC))[1] AS oldest_sample_count
+                   (array_agg(sample_count ORDER BY collection_time ASC, sample_count ASC, profile_period_ms ASC, backend_count ASC))[1] AS oldest_sample_count
             FROM pg_wait_sampling
             WHERE server_id = $1
             AND   collection_time >= $2

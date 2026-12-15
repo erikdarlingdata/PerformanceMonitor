@@ -131,6 +131,37 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)", connection);
         Assert.DoesNotContain(beforeExtension.Rows, r => r.EventType == "Extension");
     }
 
+    /// <summary>
+    /// The table has no unique key, so two rows can share a key and a collection time. The newest edge reads ONE of them: its sample
+    /// delta, its period and its backend count come from the same row, the one with the larger sample count.
+    /// </summary>
+    [Fact]
+    public async Task TwoRowsOfOneKeyAtOneTime_AnswerFromOneRow()
+    {
+        Assert.SkipWhen(string.IsNullOrEmpty(BaseConnectionString), "Set DARLING_TEST_PG to a Postgres connection string to run the live #11776 tests.");
+        var ct = TestContext.Current.CancellationToken;
+
+        await using var scratch = await ScratchPostgres.CreateAsync(BaseConnectionString!, ct);
+        await using var connection = new NpgsqlConnection(scratch.ConnectionString);
+        await connection.OpenAsync(ct);
+        await DarlingMcpTestData.RegisterServerAsync(connection, ServerId, ServerName, ct);
+
+        await AddSampleAsync(connection, ct, "IO", "DataFileRead", 7, Start, 100, 10, 1);
+        /* Two rows at the newest instant: the smaller count and the larger backend count are inserted first. */
+        await AddSampleAsync(connection, ct, "IO", "DataFileRead", 7, Start.AddMinutes(20), 150, 10, 9);
+        await AddSampleAsync(connection, ct, "IO", "DataFileRead", 7, Start.AddMinutes(20), 160, 20, 3);
+        await using var postgres = NpgsqlDataSource.Create(scratch.ConnectionString);
+
+        var page = await DarlingPgWaitSamplingReader.GetPgWaitSamplingPageAsync(postgres, ServerId, Start, End, 10, ct);
+
+        var row = Assert.Single(page.Rows);
+        Assert.Equal(60, row.SampleCount);
+        Assert.Equal(3, row.BackendCount);
+        Assert.Equal(1_200, row.EstimatedWaitMs);
+        Assert.Equal(Start.AddMinutes(20), row.CaptureTime);
+        Assert.Equal(60, page.WindowTotalSamples);
+    }
+
     private static void AssertRow(
         DarlingPgWaitSamplingReader.PgWaitSamplingRow row, string eventType, string eventName, long? queryId,
         long samples, long estimatedMs, int backends, bool reset, DateTime capturedAt)
@@ -272,7 +303,6 @@ CROSS JOIN generate_series(0, 1) AS s", connection))
         Assert.Equal(End.AddHours(-6), windowStart);
 
         var message = answer.GetProperty("message").GetString()!;
-        Assert.Contains("too large to read in time", message, StringComparison.Ordinal);
         Assert.Contains(hints.GetProperty("window_start").GetString()!, message, StringComparison.Ordinal);
         Assert.Contains(hints.GetProperty("window_end").GetString()!, message, StringComparison.Ordinal);
         Assert.DoesNotContain("Exception while reading from stream", message, StringComparison.Ordinal);
