@@ -351,7 +351,7 @@ public sealed class MonitoringGrantScriptTests
 
         Assert.Contains("WHERE c.name = N'blocked process threshold (s)';", script);
         Assert.Contains("IF @threshold = 0", script);
-        Assert.Contains("N'blocked process threshold (s)',\n        " + MonitoringGrantScript.BlockedProcessThresholdSeconds + ";", script);
+        Assert.Contains("N'blocked process threshold (s)',\n        5;", script);
         Assert.Contains("RECONFIGURE also applies any other pending sp_configure change", script);
 
         /* 'show advanced options' is turned on only when it is off, and put back afterwards. */
