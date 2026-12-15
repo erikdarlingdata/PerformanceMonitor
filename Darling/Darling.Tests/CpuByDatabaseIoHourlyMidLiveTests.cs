@@ -229,9 +229,10 @@ public sealed class CpuByDatabaseIoHourlyMidLiveTests
             var reads = new List<string>();
             DarlingWhoDroveItReader.MidReadsForTests.Value = reads;
 
-            /* The window is (H-25, H-1], so the mid's first hour is H-24. The raw rows before H-8 go, whatever the database. */
+            /* The window is (H-25, H-1], so the mid's first hour is H-24. Every raw row before H-8 goes (a purge), whatever the database, so the raw
+               table's first row in the window is hours after its start. */
             await DarlingMcpTestData.ExecAsync(store.Connection, ct,
-                "DELETE FROM collect.query_stats WHERE server_id = $1 AND collection_time >= $2 AND collection_time < $3", ServerId, h.AddHours(-26), h.AddHours(-8));
+                "DELETE FROM collect.query_stats WHERE server_id = $1 AND collection_time < $2", ServerId, h.AddHours(-8));
 
             using var reply = JsonDocument.Parse(await ToolAsync(postgres, h.AddHours(-1), 24, ct));
             Assert.Contains("statements", reads);
