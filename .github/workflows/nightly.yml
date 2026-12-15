@@ -35,6 +35,21 @@ on:
         type: boolean
         required: false
         default: false
+      firstcall_job_only:
+        description: 'Run only check and the Darling first-call budget job (#11715): every other job skips, publish included, the way map_only skips them. For a diagnostic run of the first-call pass. Never set by the scheduled re-dispatch.'
+        type: boolean
+        required: false
+        default: false
+      firstcall_tools:
+        description: 'The Darling first-call budget job (#11715): a comma list of tool names to time (PM_FIRSTCALL_ONLY). Empty times every served read tool.'
+        type: string
+        required: false
+        default: ''
+      firstcall_scale:
+        description: 'The Darling first-call budget job (#11715): the seed volume multiplier (PM_FIRSTCALL_SCALE). 1.0 is the full seed the nightly runs, 0.01 is a quick check of the job itself.'
+        type: string
+        required: false
+        default: '1.0'
 
 # Read-only by default; the release-publishing steps (gh release, the ghcr push, cosign, the
 # provenance attestation) run only in the publish job below, which declares its own write
@@ -172,7 +187,7 @@ jobs:
     # Manual dispatches always build (from_schedule defaults false); the scheduled
     # re-dispatch sets from_schedule=true and builds only when dev changed in the last
     # 24h — the same policy the schedule applied when it ran these jobs directly.
-    if: (needs.check.outputs.has_changes == 'true' || inputs.from_schedule != true) && inputs.map_only != true
+    if: (needs.check.outputs.has_changes == 'true' || inputs.from_schedule != true) && inputs.map_only != true && inputs.firstcall_job_only != true
     runs-on: windows-latest
     # Full pipeline (restore, four publishes, cold pg-runtime fetch, vpk pack, release upload) is
     # well under an hour; 90 minutes means hung-not-slow. Nightly ships unsigned, so unlike build.yml's
@@ -406,7 +421,7 @@ jobs:
   build-darling:
     name: Build Darling.Tests
     needs: check
-    if: (needs.check.outputs.has_changes == 'true' || inputs.from_schedule != true) && inputs.map_only != true
+    if: (needs.check.outputs.has_changes == 'true' || inputs.from_schedule != true) && inputs.map_only != true && inputs.firstcall_job_only != true
     runs-on: windows-latest
     timeout-minutes: 25
     steps:
@@ -487,7 +502,7 @@ jobs:
   build-lite:
     name: Build Lite.Tests
     needs: check
-    if: (needs.check.outputs.has_changes == 'true' || inputs.from_schedule != true) && inputs.map_only != true
+    if: (needs.check.outputs.has_changes == 'true' || inputs.from_schedule != true) && inputs.map_only != true && inputs.firstcall_job_only != true
     runs-on: windows-latest
     timeout-minutes: 25
     steps:
@@ -577,7 +592,7 @@ jobs:
     needs: [check, build-darling]
     # Same gating as the build job: manual dispatches always run, the scheduled
     # re-dispatch (from_schedule=true) runs only when dev changed in the last 24h.
-    if: (needs.check.outputs.has_changes == 'true' || inputs.from_schedule != true) && inputs.map_only != true
+    if: (needs.check.outputs.has_changes == 'true' || inputs.from_schedule != true) && inputs.map_only != true && inputs.firstcall_job_only != true
     runs-on: windows-latest
     # Cold pg-runtime fetch + the fetched build + one shard of the live-PG suite. From numbers (#9015, #10394): the job runs
     # 5.5 to 7.9 minutes longer than the test step (6.7 on every leg of run 47227216511, 12-03). Those setup numbers were
@@ -932,7 +947,7 @@ jobs:
   pg-old-targets:
     name: PostgreSQL collectors on old targets
     needs: [check, build-darling]
-    if: (needs.check.outputs.has_changes == 'true' || inputs.from_schedule != true) && inputs.map_only != true
+    if: (needs.check.outputs.has_changes == 'true' || inputs.from_schedule != true) && inputs.map_only != true && inputs.firstcall_job_only != true
     runs-on: windows-latest
     timeout-minutes: 45
     steps:
@@ -1056,7 +1071,7 @@ jobs:
     needs: [check, build-lite]
     # Same gating as the build job: manual dispatches always run, the scheduled
     # re-dispatch (from_schedule=true) runs only when dev changed in the last 24h.
-    if: (needs.check.outputs.has_changes == 'true' || inputs.from_schedule != true) && inputs.map_only != true
+    if: (needs.check.outputs.has_changes == 'true' || inputs.from_schedule != true) && inputs.map_only != true && inputs.firstcall_job_only != true
     runs-on: windows-latest
     # From numbers (#5616): the unsharded step ran 32.4 to 44.2 minutes over the last 5 completed nightlies, so a
     # quarter is 8 to 11 minutes; build.yml's four legs ran this step for 5.6 to 19.9 minutes over the last 7
@@ -1157,7 +1172,7 @@ jobs:
   lite-first-call-budget:
     name: Lite first-call budget
     needs: [check, build-lite]
-    if: (needs.check.outputs.has_changes == 'true' || inputs.from_schedule != true) && inputs.map_only != true
+    if: (needs.check.outputs.has_changes == 'true' || inputs.from_schedule != true) && inputs.map_only != true && inputs.firstcall_job_only != true
     runs-on: windows-latest
     timeout-minutes: 60
     steps:
@@ -1239,7 +1254,7 @@ jobs:
     name: AltCover per-test coverage probe
     # Waits for build, darling-pg and lite-tests so it does not take their runners (#5459); always() keeps it running after a failed one.
     needs: [check, build, darling-pg, lite-tests]
-    if: always() && needs.check.result == 'success' && github.event_name == 'workflow_dispatch' && inputs.altcover_probe == true
+    if: always() && needs.check.result == 'success' && github.event_name == 'workflow_dispatch' && inputs.altcover_probe == true && inputs.firstcall_job_only != true
     runs-on: windows-latest
     timeout-minutes: 150
     env:
@@ -1639,7 +1654,7 @@ jobs:
     # Waits for build, darling-pg and lite-tests so the 10 windows legs do not take their runners (#5459); always() keeps
     # the map running after a failed one.
     needs: [check, build, darling-pg, lite-tests]
-    if: always() && needs.check.result == 'success' && (needs.check.outputs.has_changes == 'true' || inputs.from_schedule != true) && inputs.test_map != false
+    if: always() && needs.check.result == 'success' && (needs.check.outputs.has_changes == 'true' || inputs.from_schedule != true) && inputs.test_map != false && inputs.firstcall_job_only != true
     continue-on-error: true
     runs-on: windows-latest
     timeout-minutes: 120
@@ -1955,7 +1970,7 @@ jobs:
   darling-upgrade-shapes:
     name: Darling upgrade shapes
     needs: check
-    if: (needs.check.outputs.has_changes == 'true' || inputs.from_schedule != true) && inputs.map_only != true
+    if: (needs.check.outputs.has_changes == 'true' || inputs.from_schedule != true) && inputs.map_only != true && inputs.firstcall_job_only != true
     uses: ./.github/workflows/darling-upgrade-shapes.yml
 
   # #5701: the Darling web UI smoke check (darling-ui-smoke.yml, the same workflow a pull request touching the web
@@ -1965,7 +1980,7 @@ jobs:
   darling-ui-smoke:
     name: Darling web UI smoke
     needs: check
-    if: (needs.check.outputs.has_changes == 'true' || inputs.from_schedule != true) && inputs.map_only != true
+    if: (needs.check.outputs.has_changes == 'true' || inputs.from_schedule != true) && inputs.map_only != true && inputs.firstcall_job_only != true
     uses: ./.github/workflows/darling-ui-smoke.yml
 
   # #6995: the Darling image on Linux against a store in its own container whose owner is not a superuser
@@ -1975,7 +1990,7 @@ jobs:
   darling-linux-store:
     name: Darling Linux store
     needs: check
-    if: (needs.check.outputs.has_changes == 'true' || inputs.from_schedule != true) && inputs.map_only != true
+    if: (needs.check.outputs.has_changes == 'true' || inputs.from_schedule != true) && inputs.map_only != true && inputs.firstcall_job_only != true
     uses: ./.github/workflows/darling-linux-store.yml
 
   # #9686: the Darling suite on Linux against a Linux TimescaleDB, and the linux-x64 tarball under systemd
@@ -1984,7 +1999,7 @@ jobs:
   darling-linux-tests:
     name: Darling Linux tests
     needs: check
-    if: (needs.check.outputs.has_changes == 'true' || inputs.from_schedule != true) && inputs.map_only != true
+    if: (needs.check.outputs.has_changes == 'true' || inputs.from_schedule != true) && inputs.map_only != true && inputs.firstcall_job_only != true
     uses: ./.github/workflows/darling-linux-tests.yml
 
   # #10276: the Darling live SQL Server classes against one SQL Server 2022 container, on Linux. Every other Darling test job leaves
@@ -2016,7 +2031,7 @@ jobs:
   darling-live-sql:
     name: Darling live SQL Server tests
     needs: check
-    if: (needs.check.outputs.has_changes == 'true' || inputs.from_schedule != true) && inputs.map_only != true
+    if: (needs.check.outputs.has_changes == 'true' || inputs.from_schedule != true) && inputs.map_only != true && inputs.firstcall_job_only != true
     runs-on: ubuntu-latest
     timeout-minutes: 70
     continue-on-error: true
@@ -2208,13 +2223,123 @@ jobs:
         shell: bash
         run: docker rm -f darling-live-sql darling-test-store || true
 
+  # #11715: the Darling first-call budget. Seeds the product's store with the plan's volumes, then times ONE first call of every served
+  # read tool on a cold store (a fresh container and a dropped page cache before each call) against the 2 second budget, and writes
+  # the table to the job summary. A Linux job: the page cache can be dropped here. Gated like the other jobs and NOT in publish's needs:
+  # a night over budget is a finding to read, not a failed build, so continue-on-error keeps the run green. firstcall_job_only runs
+  # this job alone (check is its only need).
+  darling-first-call-budget:
+    name: Darling first-call budget
+    needs: [check]
+    if: (needs.check.outputs.has_changes == 'true' || inputs.from_schedule != true) && inputs.map_only != true
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+    continue-on-error: true
+    # The store image is the one darling-live-sql pins, by digest (2.32.3-pg17), and the server settings are the ones
+    # Darling/compose/docker-compose.yml passes. Move this pin with that job's.
+    env:
+      STORE_IMAGE: timescale/timescaledb:2.32.3-pg17@sha256:5e9d87b4a007faff6d15c1c9cef8dfecdb7a178a5dcc5cc01aac942504c97764
+      STORE_CONTAINER: darling-firstcall-store
+
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event_name == 'workflow_dispatch' && github.sha || 'dev' }}
+          persist-credentials: false
+
+      - name: Setup .NET 10.0
+        uses: ./.github/actions/setup-pinned-dotnet
+
+      # No --locked-mode: the lock file beside the project describes the Windows package graph (see the project file).
+      - name: Build the suite without the Viewer
+        timeout-minutes: 15
+        run: dotnet build Darling/Darling.Tests/Darling.Tests.csproj -c Release -p:DarlingTestsWithoutViewer=true -v m -nologo
+
+      # The data directory is bind-mounted under /mnt, the runner's larger disk: the full seed is several GB. The image's entrypoint
+      # makes the directory the postgres user's. --shm-size=1g because Docker's 64 MB default starves parallel queries. The command is
+      # the compose file's, with trust authentication on loopback and the compose store's initdb arguments (UTF8, C collation).
+      - name: Start the store (a TimescaleDB container)
+        timeout-minutes: 5
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo mkdir -p /mnt/darling-firstcall-store
+          docker run -d --name "${STORE_CONTAINER}" --shm-size=1g -p 127.0.0.1:5541:5432 \
+            -v /mnt/darling-firstcall-store:/var/lib/postgresql/data \
+            -e POSTGRES_USER=darling -e POSTGRES_DB=darling -e POSTGRES_HOST_AUTH_METHOD=trust \
+            -e "POSTGRES_INITDB_ARGS=--encoding=UTF8 --locale=C" \
+            "${STORE_IMAGE}" \
+            postgres -c shared_preload_libraries=timescaledb,pg_stat_statements -c pg_stat_statements.track_utility=off \
+              -c timescaledb.max_background_workers=74 -c max_worker_processes=85 -c work_mem=16MB \
+              -c timescaledb.telemetry_level=off -c logging_collector=on -c log_directory=log -c log_filename=postgresql-%a.log \
+              -c log_rotation_age=1d -c log_rotation_size=0 -c log_truncate_on_rotation=on -c log_lock_waits=on
+          # The image starts a temporary server on the socket only, runs its init scripts, and starts the real one: wait for the init line, then for TCP.
+          ready=0
+          for _ in $(seq 1 60); do
+            if docker logs "${STORE_CONTAINER}" 2>&1 | grep 'PostgreSQL init process complete' >/dev/null \
+              && docker exec "${STORE_CONTAINER}" pg_isready -h 127.0.0.1 -U darling >/dev/null 2>&1; then
+              ready=1
+              break
+            fi
+            sleep 2
+          done
+          if [ "${ready}" != 1 ]; then
+            echo "::error::The store did not become ready in 120 seconds."
+            docker logs "${STORE_CONTAINER}" 2>&1 | tail -n 40
+            exit 1
+          fi
+
+      # The seed creates and drops its own database on this cluster, so the cluster needs no database made here beyond `darling`.
+      # The step fails when the harness fails (a tool over budget, a tool that errors): the summary and the artifact below still go up.
+      - name: Run the first-call pass
+        id: pass
+        timeout-minutes: 130
+        shell: bash
+        env:
+          PM_TIMING_HARNESS: '1'
+          PM_TIMING_OUT: ${{ runner.temp }}/darling-first-call-budget
+          DARLING_TEST_PG: Host=127.0.0.1;Port=5541;Username=darling;Database=darling
+          PM_FIRSTCALL_SCALE: ${{ inputs.firstcall_scale || '1.0' }}
+          PM_FIRSTCALL_ONLY: ${{ inputs.firstcall_tools }}
+          PM_FIRSTCALL_PG_RESTART: bash .github/scripts/darling-firstcall-cold.sh darling-firstcall-store
+        run: |
+          mkdir -p "${PM_TIMING_OUT}"
+          dotnet Darling/Darling.Tests/bin/Release/net10.0/Darling.Tests.dll -noColor -class "*DarlingFirstCallBudgetHarness*"
+
+      - name: Add the table to the job summary
+        if: always()
+        shell: bash
+        run: |
+          md="${RUNNER_TEMP}/darling-first-call-budget/darling-first-call-budget.md"
+          if [ -f "${md}" ]; then
+            cat "${md}" >> "${GITHUB_STEP_SUMMARY}"
+          else
+            echo "The first-call pass wrote no report." >> "${GITHUB_STEP_SUMMARY}"
+          fi
+
+      - name: Upload the report
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: darling-first-call-budget
+          path: |
+            ${{ runner.temp }}/darling-first-call-budget/darling-first-call-budget.json
+            ${{ runner.temp }}/darling-first-call-budget/darling-first-call-budget.md
+          if-no-files-found: warn
+          retention-days: 14
+
+      - name: Remove the container
+        if: always()
+        shell: bash
+        run: docker rm -f "${STORE_CONTAINER}" || true
+
   # #8017: the Darling Helm chart (darling-helm.yml, the same workflow a pull request touching the chart runs): lint, render
   # and schema checks, then installs of both store modes on a kind cluster. Gated like the other jobs here and NOT in
   # publish's needs, for the same reason as the web UI smoke above.
   darling-helm:
     name: Darling Helm chart
     needs: check
-    if: (needs.check.outputs.has_changes == 'true' || inputs.from_schedule != true) && inputs.map_only != true
+    if: (needs.check.outputs.has_changes == 'true' || inputs.from_schedule != true) && inputs.map_only != true && inputs.firstcall_job_only != true
     uses: ./.github/workflows/darling-helm.yml
 
   # #5745: the WPF smoke check (wpf-smoke.yml, the same workflow a pull request touching Lite runs): the real Lite exe on a
@@ -2223,7 +2348,7 @@ jobs:
   wpf-smoke:
     name: WPF smoke (Lite)
     needs: check
-    if: (needs.check.outputs.has_changes == 'true' || inputs.from_schedule != true) && inputs.map_only != true
+    if: (needs.check.outputs.has_changes == 'true' || inputs.from_schedule != true) && inputs.map_only != true && inputs.firstcall_job_only != true
     uses: ./.github/workflows/wpf-smoke.yml
 
   # ── Linux artifact + container image (#1804) ─────────────────────────────────────────────────────
@@ -2239,7 +2364,7 @@ jobs:
     # nothing here consumes a windows artifact, so it runs in parallel with build rather than
     # waiting on it.
     needs: check
-    if: inputs.map_only != true
+    if: inputs.map_only != true && inputs.firstcall_job_only != true
     runs-on: ubuntu-latest
     timeout-minutes: 30
 
