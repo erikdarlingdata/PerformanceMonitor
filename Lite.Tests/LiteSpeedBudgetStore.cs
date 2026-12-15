@@ -113,7 +113,8 @@ internal static class LiteSpeedBudgetStore
         ["perfmon_stats"] = 100,
         ["server_config"] = 80,
         ["database_config"] = 300,
-        ["database_states"] = 100,
+        /* One row per database of the server (DatabaseCount), so the newest list names every database a read can ask for (find_database, #11715). */
+        ["database_states"] = DatabaseCount,
         ["memory_grant_stats"] = 10,
         ["waiting_tasks"] = 50,
         ["dmv_blocking_snapshots"] = 3,
@@ -537,6 +538,15 @@ internal static class LiteSpeedBudgetStore
            the floor past every row and both answered with no rows. */
         if (table == "server_properties" && name == "utc_offset_minutes") return "0";
         if (table == "server_properties" && name == "time_zone_id") return "'UTC'";
+
+        /* #11715: the first rows of a configuration capture are the options audit_config and the analysis config facts read, by their real
+           names, at the values of a tuned server. The rest are filler options. Every row was a made-up name and audit_config answered with no data. */
+        if (table == "server_config" && name == "configuration_name")
+            return "CASE j WHEN 0 THEN 'cost threshold for parallelism' WHEN 1 THEN 'max degree of parallelism' WHEN 2 THEN 'max server memory (MB)' " +
+                   "WHEN 3 THEN 'min server memory (MB)' WHEN 4 THEN 'max worker threads' WHEN 5 THEN 'priority boost' WHEN 6 THEN 'lightweight pooling' " +
+                   "ELSE 'option ' || j END";
+        if (table == "server_config" && name == "value_in_use" && !upper.StartsWith("VARCHAR", StringComparison.Ordinal))
+            return "(CASE j WHEN 0 THEN 50 WHEN 1 THEN 8 WHEN 2 THEN 262144 WHEN 3 THEN 0 WHEN 4 THEN 0 WHEN 5 THEN 0 WHEN 6 THEN 0 ELSE " + h + " % 100000 END)::" + type;
 
         if (table == "config_alert_log" && name == "metric_name")
             return "list_extract(['High CPU', 'Blocking', 'Deadlocks', 'Long-Running Query', 'TempDB Space'], 1 + (" + h + " % 5)::INTEGER)";

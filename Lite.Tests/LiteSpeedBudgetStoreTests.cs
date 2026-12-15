@@ -230,6 +230,15 @@ public sealed class LiteSpeedBudgetStoreTests : IClassFixture<LiteSpeedBudgetSto
         Assert.NotEmpty(queries);
         Assert.NotEmpty(procedures);
     }
+
+    /// <summary>#11715: audit_config reads the capture's real option names, so a capture holds them, at the values of a tuned server.</summary>
+    [Fact]
+    public void TheConfigCapture_HoldsTheOptionsAuditConfigReads()
+    {
+        var found = Read(connection => Count(connection,
+            "SELECT count(*) FROM server_config WHERE configuration_name = 'max degree of parallelism' AND value_in_use = 8"));
+        Assert.True(found > 0);
+    }
 }
 
 /// <summary>
