@@ -180,6 +180,12 @@ public class AnalysisService
     private DateTime UtcNow => UtcNowForTests?.Invoke() ?? DateTime.UtcNow;
 
     /// <summary>
+    /// A test seam (#11734): runs on the thread that begins a config-change attribution, before its first read and inside its own catch,
+    /// so a test sees where in the pass the attribution starts and can make it fault. Null in production.
+    /// </summary>
+    internal Action? ConfigChangeAttributionStartedForTests { get; set; }
+
+    /// <summary>
     /// A test seam: false makes <see cref="ComparePeriodsAsync"/> read each window's plan regression cost rows with that window's own
     /// statement, the reference a test compares the one-scan read against (#9994). True in production.
     /// </summary>
@@ -305,6 +311,7 @@ public class AnalysisService
         LastFactsScored = null;
         LastSecondaryReplicaNote = null;
         phases ??= new AnalysisPhaseSplit();
+        (Task<Fact?> Work, CancellationTokenSource Cancel)? attributionBeside = null;
 
         try
         {
@@ -368,6 +375,13 @@ public class AnalysisService
             context.CancellationToken.ThrowIfCancellationRequested();
 
             phases.Mark("scope and gates");
+
+            /* #11734: a pass someone waits on starts the config-change attribution here, beside the fact pass: it reads only the pass's
+               server and window, so its snapshot reads, trace anchor and compare need nothing the facts hold. Its card is appended at
+               step 2.5, where the serial pass builds it. The scheduled pass keeps the serial attribution. Every exit before step 2.5's
+               append ends the started work in the finally. */
+            if (context.OverlapAttributionWindows)
+                attributionBeside = StartAttributionBesideFacts(context);
 
             // 1. Collect facts from DuckDB
             var facts = await _collector.CollectFactsAsync(context);
@@ -522,7 +536,21 @@ public class AnalysisService
             // costs the pass this one card, never the pass. The Darling twin gates on its SQL Server engine
             // set; Lite has only that engine.
             context.CancellationToken.ThrowIfCancellationRequested();
-            await AttributeConfigChangesAsync(context, facts);
+            if (attributionBeside is { } beside)
+            {
+                /* #11734: the pass's cancellation reaches the work through its linked token and surfaces here as the cancellation the
+                   pass's catch classifies. A throw from this await leaves attributionBeside set, and the finally ends the work. */
+                var card = await beside.Work;
+                attributionBeside = null;
+                beside.Cancel.Dispose();
+                if (card is not null)
+                    facts.Add(card);
+            }
+            else
+            {
+                await AttributeConfigChangesAsync(context, facts);
+            }
+
             phases.Mark("scoring");
 
             // 3. Build stories via graph traversal
@@ -663,7 +691,18 @@ public class AnalysisService
         }
         finally
         {
-            IsAnalyzing = false;
+            /* #11734: every exit between the start and the append (an early return, a fault, the pass's own cancellation) cancels the
+               attribution started beside the fact pass and waits for it, so no task outlives the pass. The guard flag is cleared after the
+               wait, on every path, whatever the wait throws. */
+            try
+            {
+                if (attributionBeside is { } unfinished)
+                    await EndAttributionBesideFactsAsync(unfinished);
+            }
+            finally
+            {
+                IsAnalyzing = false;
+            }
         }
     }
 
@@ -1203,8 +1242,22 @@ ORDER BY event_time";
     /// </summary>
     private async Task AttributeConfigChangesAsync(AnalysisContext context, List<Fact> facts)
     {
+        if (await BuildConfigChangeFactAsync(context) is { } attributionFact)
+            facts.Add(attributionFact);
+    }
+
+    /// <summary>
+    /// The attribution's reads, compare and card (see <see cref="AttributeConfigChangesAsync"/>), returned rather than appended. It reads
+    /// only the context's server, window and token, never the pass's facts, so a pass someone waits on starts it beside the fact pass
+    /// (<see cref="StartAttributionBesideFacts"/>) and appends the card where the serial pass does. Null when no change is in the window or
+    /// the attribution failed (its own catch logs the failure).
+    /// </summary>
+    private async Task<Fact?> BuildConfigChangeFactAsync(AnalysisContext context)
+    {
         try
         {
+            ConfigChangeAttributionStartedForTests?.Invoke();
+
             var snapshots = new List<ConfigChangeDiff.ServerConfigSnapshot>();
             using (var readLock = _duckDb.AcquireReadLock(context.CancellationToken))
             using (var connection = _duckDb.CreateConnection())
@@ -1249,7 +1302,7 @@ ORDER BY event_time";
                 traceFlagSnapshots.Select(s => s.CaptureTime).Concat(emptyTraceFlagRuns));
             var events = ConfigChangeAttribution.MergeSameConnectEvents(serverEvents.Concat(databaseEvents).Concat(traceFlagEvents));
             if (events.Count == 0)
-                return;
+                return null;
 
             var latest = events[0];
             var anchor = (latest.Families & ConfigChangeAttribution.ChangeFamily.ServerConfig) != 0
@@ -1273,7 +1326,6 @@ ORDER BY event_time";
 
             var attributionFact = ConfigChangeAttribution.BuildFact(
                 context.ServerId, latest, events.Count - 1, windows, compare, beforeCoverage, afterCoverage, anchor);
-            facts.Add(attributionFact);
 
             /* The log reports the CARD's counts, not the compare's raw ones: a pass whose card says "not yet
                comparable" must not log "1 better" for the same row (#4729). Stable stays the compare's. */
@@ -1286,11 +1338,65 @@ ORDER BY event_time";
                 $"{(anchor is null ? "first observed at" : "changed at")} {anchorTime:u} ({(anchor is null ? "configuration snapshot" : "default trace, msg 15457")}), " +
                 $"compare over ±{ConfigChangeAttribution.CompareWindowHours} h ({windows.AfterHoursObserved:0.#} h after so far), " +
                 $"{worse} worse, {better} better{(notYetComparable > 0 ? $", {notYetComparable} not yet comparable" : string.Empty)}, {compare?.Stable ?? 0} stable{(compare is null ? " (compare unavailable this pass)" : string.Empty)}");
+            return attributionFact;
         }
         catch (Exception ex) when (!AnalysisAbandon.IsExpected(ex, context.CancellationToken))
         {
             AppLogger.Warn("AnalysisService",
                 $"Configuration-change attribution failed for {context.ServerName}; the pass continues without the CONFIG_CHANGED card: {ex.Message}");
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// A waited pass (<see cref="AnalysisContext.OverlapAttributionWindows"/>) starts the attribution's work beside its fact pass, on a
+    /// pool thread of its own because DuckDB's async reads complete on the calling thread and the store's read lock belongs to the thread
+    /// that took it. The work runs over a context that carries only what the attribution reads (server, window, a token linked to the
+    /// pass's), so the pass can cancel it on any exit before the card is appended.
+    /// </summary>
+    private (Task<Fact?> Work, CancellationTokenSource Cancel) StartAttributionBesideFacts(AnalysisContext context)
+    {
+        var cancel = CancellationTokenSource.CreateLinkedTokenSource(context.CancellationToken);
+        var own = new AnalysisContext
+        {
+            ServerId = context.ServerId,
+            ServerName = context.ServerName,
+            TimeRangeStart = context.TimeRangeStart,
+            TimeRangeEnd = context.TimeRangeEnd,
+            CancellationToken = cancel.Token,
+            OverlapAttributionWindows = true
+        };
+        return (Task.Run(() => BuildConfigChangeFactAsync(own)), cancel);
+    }
+
+    /// <summary>
+    /// Ends the attribution <see cref="StartAttributionBesideFacts"/> started when the pass leaves before it appends the card: cancels its
+    /// token, waits for the work to finish and disposes the source. It never throws. The pass is ending, so what the work threw (its
+    /// own cancellation, or a fault its catch did not take) is not the pass's answer, and the pass's own exception, if any, is the one
+    /// that leaves the method.
+    /// </summary>
+    private static async Task EndAttributionBesideFactsAsync((Task<Fact?> Work, CancellationTokenSource Cancel) beside)
+    {
+        try
+        {
+            beside.Cancel.Cancel();
+        }
+        catch (Exception)
+        {
+            /* A callback registered on the token threw as it signalled. The token is signalled all the same, and the wait below still ends the work. */
+        }
+
+        try
+        {
+            await beside.Work;
+        }
+        catch (Exception)
+        {
+            /* Nothing the ended attribution throws reaches the pass. */
+        }
+        finally
+        {
+            beside.Cancel.Dispose();
         }
     }
 
