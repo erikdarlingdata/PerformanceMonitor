@@ -1527,7 +1527,10 @@ public sealed class DarlingAnalysisService
 
                 /* #10096: ahead of scoring, because a fact's amplifiers read the other facts of its window: a family present
                    on one side only would move the severities of that side's other facts too. */
-                familyCuts = LeaveOutOfBothWindows(baselineContext, baselineFacts, comparisonContext, comparisonFacts);
+                /* #11813: a PostgreSQL target runs only its queries and io families under the budget, so cutting both is not every family. */
+                familyCuts = LeaveOutOfBothWindows(
+                    baselineContext, baselineFacts, comparisonContext, comparisonFacts,
+                    familiesRanOutsideBudget: MonitoredEngineKind.IsPostgres(engineKind));
 
                 _scorer.ScoreAll(baselineFacts);
                 _scorer.ScoreAll(comparisonFacts);
@@ -1583,9 +1586,14 @@ public sealed class DarlingAnalysisService
     /// added there (<see cref="AnalysisContext.FactsByFamilyUnderDeadline"/>), and returns the families left out: each
     /// once, the baseline window's first, with the window or windows that left it out. A comparison holds the union of
     /// both windows' fact keys, so a family read on one side only would count every fact of it as new or as resolved.
+    ///
+    /// <para>#11813: the result also counts the families the budget governed (each one either window finished or left out
+    /// under it), so a reply whose comparison holds no fact can tell every family left out from some left out.
+    /// <paramref name="familiesRanOutsideBudget"/> is true for a collector that runs families the budget does not govern.</para>
     /// </summary>
     internal static ComparisonFamilyCuts LeaveOutOfBothWindows(
-        AnalysisContext baselineContext, List<Fact> baselineFacts, AnalysisContext comparisonContext, List<Fact> comparisonFacts)
+        AnalysisContext baselineContext, List<Fact> baselineFacts, AnalysisContext comparisonContext, List<Fact> comparisonFacts,
+        bool familiesRanOutsideBudget = false)
     {
         var baselineLeftOut = baselineContext.FamiliesLeftOutForTime;
         var comparisonLeftOut = comparisonContext.FamiliesLeftOutForTime;
@@ -1595,9 +1603,19 @@ public sealed class DarlingAnalysisService
         TakeOut(comparisonContext, comparisonFacts, baselineLeftOut.Except(comparisonLeftOut, StringComparer.Ordinal));
         TakeOut(baselineContext, baselineFacts, comparisonLeftOut.Except(baselineLeftOut, StringComparer.Ordinal));
 
+        var underBudget = new HashSet<string>(baselineLeftOut.Concat(comparisonLeftOut), StringComparer.Ordinal);
+        if (baselineContext.FactsByFamilyUnderDeadline is { } baselineRead)
+            underBudget.UnionWith(baselineRead.Keys);
+        if (comparisonContext.FactsByFamilyUnderDeadline is { } comparisonRead)
+            underBudget.UnionWith(comparisonRead.Keys);
+
         return new ComparisonFamilyCuts(
             baselineLeftOut.Concat(comparisonLeftOut).Distinct(StringComparer.Ordinal).ToList(),
-            [.. baselineLeftOut], [.. comparisonLeftOut], baselineContext.FamilyBudget);
+            [.. baselineLeftOut], [.. comparisonLeftOut], baselineContext.FamilyBudget)
+        {
+            FamiliesUnderBudget = underBudget.Count,
+            FamiliesRanOutsideBudget = familiesRanOutsideBudget
+        };
 
         static void TakeOut(AnalysisContext context, List<Fact> facts, IEnumerable<string> families)
         {

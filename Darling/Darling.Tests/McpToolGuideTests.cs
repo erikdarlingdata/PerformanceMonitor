@@ -71,6 +71,7 @@ public sealed class McpToolGuideTests
         ["create_notification_route"] = "Darling's head names the operator token and its send_resolutions, fallback and severities arguments; Lite has no token and no field for them, and its head says the write switch that serves it.",
         ["update_notification_route"] = "Darling's head names the operator token, the agent fields and the arguments Lite has no field for; Lite's head says what it can change and that an agent route is refused.",
         ["set_notification_route_enabled"] = "Darling's head still says a route cannot be authored or re-pointed; on Lite create_notification_route and update_notification_route now do that.",
+        ["compare_analysis"] = "#11813: Darling's head says unavailable also covers a comparison the on-demand time budget emptied (its two windows end with zero facts once the families left out for time are taken out of both). Lite reads both windows without a time budget, so for Lite unavailable still means both windows had zero facts.",
     };
 
     /// <summary>

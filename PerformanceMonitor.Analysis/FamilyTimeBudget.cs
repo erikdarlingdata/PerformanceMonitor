@@ -100,6 +100,63 @@ public static class FamilyTimeBudget
             windows.Add($"the comparison window left out {string.Join(", ", cuts.Comparison)}");
         return $"{Describe(cuts.Families, cuts.Budget)} Both windows read under that one budget: {string.Join(" and ", windows)}. A family left out of either window is taken out of both, so no fact of it is compared and none counts as new, worse, better or resolved.";
     }
+
+    /// <summary>#11813: the <c>empty_because</c> cause the time budget accounts for.</summary>
+    private const string EmptyBecauseTimeBudget = Reason;
+
+    /// <summary>#11813: the <c>empty_because</c> cause for families that finished reading and held no facts.</summary>
+    private const string EmptyBecauseNoFacts = "no_facts_collected";
+
+    /// <summary>
+    /// #11813: why a comparison with no fact in either window (after the families the time budget left out are taken out of
+    /// both) is empty. Empty when no family was left out: the comparison then holds no fact because none was collected, which
+    /// the reply's own lead says. <see cref="EmptyBecauseTimeBudget"/> alone when every family was left out, so the
+    /// comparison could not run. Both causes when some families were left out and the ones that finished held no facts.
+    /// </summary>
+    public static IReadOnlyList<string> EmptyCauses(ComparisonFamilyCuts cuts)
+    {
+        ArgumentNullException.ThrowIfNull(cuts);
+        if (!cuts.Any)
+            return [];
+        return cuts.EveryFamilyLeftOut ? new[] { EmptyBecauseTimeBudget } : new[] { EmptyBecauseTimeBudget, EmptyBecauseNoFacts };
+    }
+
+    /// <summary>
+    /// #11813: the lead of a <c>compare_analysis</c> reply whose two windows hold no fact once the families the time budget
+    /// left out are taken out of both, or null when no family was left out (the reply then keeps its no-facts-collected lead).
+    /// When every family was left out the lead says so, and says this is not a report that no facts were collected, so it does
+    /// not send the reader to the collection log. When some families were left out and the ones that finished held no facts,
+    /// it says both. <see cref="DescribeComparison"/> follows in both, naming the families and the window that left each out.
+    /// </summary>
+    public static string? DescribeEmptyComparison(string server, ComparisonFamilyCuts cuts)
+    {
+        ArgumentNullException.ThrowIfNull(cuts);
+        if (!cuts.Any)
+            return null;
+
+        var detail = DescribeComparison(cuts);
+        if (cuts.EveryFamilyLeftOut)
+            return $"No family finished reading within the time budget in at least one window, so nothing could be compared for {server}: this is NOT a report that no facts were collected, and NOT a report that nothing changed. {detail}";
+
+        return $"The time budget left out {string.Join(", ", cuts.Families)} in at least one window and the families that finished held no facts in either window, so there is nothing to compare for {server}: this is NOT a report that nothing changed. Both causes apply. {detail} For the families that finished, fact collection needs collected data in the window it scores: check that collection covered both periods (get_collection_log) before drawing any conclusion from this comparison.";
+    }
+
+    /// <summary>
+    /// #11813: <paramref name="reply"/> itself when no family was left out, so such a reply keeps its bytes. Otherwise the reply as a
+    /// <see cref="JsonObject"/> with <c>empty_because</c> appended last: the causes <see cref="EmptyCauses"/> names, so a caller
+    /// reads which kind of nothing the comparison is from a field and not from the prose.
+    /// </summary>
+    public static object AttachEmptyBecause(object reply, ComparisonFamilyCuts cuts, JsonSerializerOptions options)
+    {
+        ArgumentNullException.ThrowIfNull(reply);
+        ArgumentNullException.ThrowIfNull(cuts);
+        if (!cuts.Any)
+            return reply;
+
+        var node = reply as JsonObject ?? JsonSerializer.SerializeToNode(reply, options)!.AsObject();
+        node["empty_because"] = new JsonArray(EmptyCauses(cuts).Select(cause => (JsonNode)JsonValue.Create(cause)!).ToArray());
+        return node;
+    }
 }
 
 /// <summary>
@@ -115,6 +172,25 @@ public sealed record ComparisonFamilyCuts(
 
     /// <summary>Whether either window left a family out.</summary>
     public bool Any => Families.Count > 0;
+
+    /// <summary>
+    /// #11813: how many families the budget governed in the comparison: each one either window read under it, finished or
+    /// left out. 0 when the comparison did not count them.
+    /// </summary>
+    public int FamiliesUnderBudget { get; init; }
+
+    /// <summary>
+    /// #11813: whether the collector also ran families outside the budget (a PostgreSQL target runs only its queries and io
+    /// families under it), so the families left out are not every family the windows read.
+    /// </summary>
+    public bool FamiliesRanOutsideBudget { get; init; }
+
+    /// <summary>
+    /// #11813: whether every family the windows read was left out for time, so no family finished in at least one window and
+    /// the comparison could not run. False when no family was left out, when the count is unknown, and when the collector ran
+    /// families outside the budget.
+    /// </summary>
+    public bool EveryFamilyLeftOut => Any && !FamiliesRanOutsideBudget && FamiliesUnderBudget > 0 && Families.Count >= FamiliesUnderBudget;
 
     /// <summary>
     /// #10454: the baseline metrics the comparison needed whose read had not finished when the budget ended, in ordinal
