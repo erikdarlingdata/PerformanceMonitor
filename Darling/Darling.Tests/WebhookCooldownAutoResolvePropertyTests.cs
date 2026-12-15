@@ -200,6 +200,7 @@ public sealed class WebhookCooldownAutoResolvePropertyTests
             if (ev.LongGap)
             {
                 stamped.Clear();
+                history?.AgeEveryRow(TimeSpan.FromHours(24));
             }
 
             var stampedBefore = stamped.Contains((ev.SubjectIndex, ev.Up));
@@ -243,6 +244,16 @@ public sealed class WebhookCooldownAutoResolvePropertyTests
         private readonly List<(string Metric, string ServerId, DateTime AtUtc)> _sentRows = new();
 
         public void SentRow(string metricName, string serverId, DateTime atUtc) => _sentRows.Add((metricName, serverId, atUtc));
+
+        /// <summary>A long gap is the real clock standing still, so the rows the gap would have aged are moved back instead.</summary>
+        public void AgeEveryRow(TimeSpan age)
+        {
+            for (var i = 0; i < _sentRows.Count; i++)
+            {
+                var row = _sentRows[i];
+                _sentRows[i] = (row.Metric, row.ServerId, row.AtUtc - age);
+            }
+        }
 
         public Task<DateTime?> GetLastWebhookSentUtcAsync(string serverId, string metricName, string? dedupKey = null)
         {
