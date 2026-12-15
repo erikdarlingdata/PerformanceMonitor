@@ -64,7 +64,7 @@ public sealed class LiteFirstCallBudgetHarness
     private static readonly TimeSpan ChildLimit = TimeSpan.FromMinutes(3);
 
     /// <summary>One tool's first call.</summary>
-    internal sealed record Row(string Tool, double Ms, string Status, long Bytes, string? Error, string? Note, bool Live = false, double WallMs = 0, double CopyMs = 0);
+    internal sealed record Row(string Tool, double Ms, string Status, long Bytes, string? Error, string? Note, bool Live = false, double WallMs = 0, double CopyMs = 0, double BootMs = 0, double SetupMs = 0);
 
     /* ═══════════════════════════ the parent ═══════════════════════════ */
 
@@ -254,7 +254,7 @@ public sealed class LiteFirstCallBudgetHarness
 
     /// <summary>The line printed as each child returns: tool, the timed call, the child's whole wall time, the copy before it, the status.</summary>
     internal static string ProgressLine(int done, int planned, Row r) =>
-        string.Create(CultureInfo.InvariantCulture, $"[{done}/{planned}] {r.Tool}: call {r.Ms:0} ms, child wall {r.WallMs:0} ms, copy {r.CopyMs:0} ms, {r.Status}{(r.Error is null ? "" : " (" + Truncate(r.Error, 120) + ")")}");
+        string.Create(CultureInfo.InvariantCulture, $"[{done}/{planned}] {r.Tool}: call {r.Ms:0} ms, child wall {r.WallMs:0} ms, copy {r.CopyMs:0} ms, boot {r.BootMs:0} ms, setup {r.SetupMs:0} ms, {r.Status}{(r.Error is null ? "" : " (" + Truncate(r.Error, 120) + ")")}");
 
     private static void Report(List<Row> rows, List<string> noRecipe, int planned, bool partial)
         => WriteReport(rows, noRecipe, planned, partial, Environment.GetEnvironmentVariable("PM_TIMING_OUT"));
@@ -319,6 +319,9 @@ public sealed class LiteFirstCallBudgetHarness
         Assert.SkipWhen(string.IsNullOrEmpty(tool), "runs only as the child of the #11715 first-call pass");
         var resultFile = Environment.GetEnvironmentVariable(ResultEnv)!;
         var ct = TestContext.Current.CancellationToken;
+        /* Boot: the process start to this body (the runtime, the test discovery over the whole assembly). Setup: this body to the timed call (the store open, the host, the tool list). Both are outside the timer. */
+        var bootMs = (DateTime.Now - Process.GetCurrentProcess().StartTime).TotalMilliseconds;
+        SinceBodyStart.Restart();
 
         Row row;
         try
@@ -330,8 +333,13 @@ public sealed class LiteFirstCallBudgetHarness
             row = new Row(tool!, 0, "crashed", 0, Truncate(ex.GetType().Name + ": " + ex.Message.Split('\n')[0], 400), null);
         }
 
+        row = row with { BootMs = bootMs, SetupMs = SetupMs };
         await File.WriteAllTextAsync(resultFile, JsonSerializer.Serialize(row, JsonOptions), ct);
     }
+
+    /* Child only: the clock from the start of the body, and the time it read just before the timed call. */
+    private static readonly Stopwatch SinceBodyStart = new();
+    private static double SetupMs;
 
     private static async Task<Row> TimeOneCallAsync(string tool, CancellationToken ct)
     {
@@ -366,6 +374,7 @@ public sealed class LiteFirstCallBudgetHarness
                 args[name] = value;
         }
 
+        SetupMs = SinceBodyStart.Elapsed.TotalMilliseconds;
         var watch = Stopwatch.StartNew();
         CallToolResult? result = null;
         string? error = null;
