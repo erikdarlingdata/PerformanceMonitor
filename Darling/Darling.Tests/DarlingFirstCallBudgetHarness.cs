@@ -60,17 +60,17 @@ public sealed class DarlingFirstCallBudgetHarness
     internal const double BudgetMs = 2000;
     private const string ChildBodyName = "FirstCallChildBody";
     private const string ToolEnv = "PM_FIRSTCALL_TOOL";
-    private const string StoreEnv = "PM_FIRSTCALL_STORE";
+    internal const string StoreEnv = "PM_FIRSTCALL_STORE";
     private const string FactsEnv = "PM_FIRSTCALL_FACTS";
-    private const string ConfigEnv = "PM_FIRSTCALL_CONFIG";
-    private const string ResultEnv = "PM_FIRSTCALL_RESULT";
+    internal const string ConfigEnv = "PM_FIRSTCALL_CONFIG";
+    internal const string ResultEnv = "PM_FIRSTCALL_RESULT";
     private static readonly TimeSpan ChildLimit = TimeSpan.FromMinutes(3);
     private static readonly JsonSerializerOptions JsonOptions = new() { PropertyNameCaseInsensitive = true, WriteIndented = true };
 
     /// <summary>One run of one tool: <see cref="Label"/> is the tool, or <c>tool (7d)</c> for its 7-day run.</summary>
     internal sealed record Row(
         string Tool, string Label, double Ms, string Status, long Bytes, string? Error, string? Note, bool ArraysEmpty,
-        List<string>? Fallbacks = null, DateTime? StartedUtc = null, DateTime? EndedUtc = null, List<string>? Jobs = null);
+        List<string>? Fallbacks = null, DateTime? StartedUtc = null, DateTime? EndedUtc = null, List<string>? Jobs = null, string? Page = null);
 
     /// <summary>One parameter of a served tool's input schema.</summary>
     internal sealed record Param(string Name, string Type, bool Required, string? FirstEnum, double? Maximum);
@@ -228,6 +228,9 @@ public sealed class DarlingFirstCallBudgetHarness
             + (jobsTimings is null ? "" : " " + jobsTimings));
         text.AppendLine();
         text.AppendLine($"Runs: {rows.Count}. Misses: {misses.Count}. Hollow answers not explained by ExpectedEmpty: {unexplained.Count}. Hollow and expected: {expected.Count}. Tools with no recipe: {noRecipe.Count}.");
+        var pageRows = rows.Where(r => r.Page is not null).ToList();
+        if (pageRows.Count > 0)
+            text.AppendLine($"Web page reads (#11715 phase 3, each read of the first open of the Overview, Wait Stats and Queries pages, over the Web host): {pageRows.Count}. Page misses: {pageRows.Count(IsMiss)}. Page rows are labelled with their page.");
         if (notServed.Count > 0) text.AppendLine("Named slow tools that are not served: " + string.Join(", ", notServed));
         if (noSevenDay is { Count: > 0 }) text.AppendLine("No 7-day form (the tool refuses the 7-day window, so it has one row): " + string.Join(", ", noSevenDay));
         if (unexplained.Count > 0) text.AppendLine("Hollow, a gap in the seed: " + string.Join(", ", unexplained));
@@ -265,7 +268,7 @@ public sealed class DarlingFirstCallBudgetHarness
             no_seven_day_form = noSevenDay ?? [],
             rows = sorted.Select(r => new
             {
-                r.Label, r.Tool, ms = Math.Round(r.Ms, 1), r.Status, r.Bytes, r.Error, r.Note, miss = IsMiss(r), hollow = HollowReason(r),
+                r.Label, r.Tool, r.Page, ms = Math.Round(r.Ms, 1), r.Status, r.Bytes, r.Error, r.Note, miss = IsMiss(r), hollow = HollowReason(r),
                 expected_empty = HollowReason(r) is not null && ExpectedEmpty.TryGetValue(r.Tool, out _) ? ExpectedEmpty[r.Tool] : null,
                 r.Fallbacks, jobs = r.Jobs,
             }),
@@ -273,7 +276,7 @@ public sealed class DarlingFirstCallBudgetHarness
         return (text.ToString(), json);
     }
 
-    private static string Truncate(string value, int max) => value.Length <= max ? value : value[..max];
+    internal static string Truncate(string value, int max) => value.Length <= max ? value : value[..max];
 
     /* ═══════════════════════════ the parent ═══════════════════════════ */
 
@@ -355,6 +358,9 @@ public sealed class DarlingFirstCallBudgetHarness
                 row = row with { Jobs = await JobsDuringAsync(seeded.ConnectionString, row, ct) };
                 rows.Add(row);
             }
+
+            /* #11715 phase 3: the reads behind the first open of the Web pages, one cold start each, held to the same budget. */
+            rows.AddRange(await DarlingFirstCallBudgetHarnessPages.RunAsync(seeded, end, restart, root, only, topUp, ct));
 
             var validity = await DarlingSpeedBudgetState.ReadQueryStoreIndexValidityAsync(seeded.ConnectionString, ct);
             var (markdown, json) = BuildReport(rows, noRecipe, notServed, cold: !string.IsNullOrWhiteSpace(restart), scale, "the store owner (no compose credential files in a seeded store)", noSevenDay,
@@ -876,7 +882,7 @@ public sealed class DarlingFirstCallBudgetHarness
     /// the process that started this run keeps that run's output from ever ending. Start it through <c>Start-Process</c> in a hidden window
     /// (the way the test rig does).
     /// </summary>
-    private static async Task RunColdStepAsync(string? command, string connectionString, CancellationToken ct)
+    internal static async Task RunColdStepAsync(string? command, string connectionString, CancellationToken ct)
     {
         if (string.IsNullOrWhiteSpace(command)) return;
         var psi = new ProcessStartInfo
@@ -916,10 +922,12 @@ public sealed class DarlingFirstCallBudgetHarness
         }
     }
 
-    private static async Task<Row> RunChildAsync(
-        string tool, string label, Dictionary<string, JsonNode?> args, List<string> fallbacks, string store, string root, CancellationToken ct)
+    /// <summary><paramref name="childMethod"/> and <paramref name="extraEnv"/> let the Web page reads (#11715 phase 3) start their own child body in this same executable.</summary>
+    internal static async Task<Row> RunChildAsync(
+        string tool, string label, Dictionary<string, JsonNode?> args, List<string> fallbacks, string store, string root, CancellationToken ct,
+        string? childMethod = null, IReadOnlyDictionary<string, string>? extraEnv = null)
     {
-        var key = label.Replace(' ', '_').Replace("(", "").Replace(")", "");
+        var key = string.Concat(label.Replace(' ', '_').Replace("(", "").Replace(")", "").Select(c => Array.IndexOf(Path.GetInvalidFileNameChars(), c) >= 0 ? '_' : c));
         var factsFile = Path.Combine(root, "facts-" + key + ".json");
         var resultFile = Path.Combine(root, "result-" + key + ".json");
         var configDir = Path.Combine(root, "config-" + key);
@@ -930,13 +938,15 @@ public sealed class DarlingFirstCallBudgetHarness
         if (string.Equals(Path.GetFileNameWithoutExtension(host), "dotnet", StringComparison.OrdinalIgnoreCase))
             psi.ArgumentList.Add(typeof(DarlingFirstCallBudgetHarness).Assembly.Location);
         psi.ArgumentList.Add("-method");
-        psi.ArgumentList.Add("*" + nameof(DarlingFirstCallBudgetHarness) + "." + ChildBodyName);
+        psi.ArgumentList.Add(childMethod ?? "*" + nameof(DarlingFirstCallBudgetHarness) + "." + ChildBodyName);
         psi.Environment["PM_TIMING_HARNESS"] = "1";
         psi.Environment[ToolEnv] = tool;
         psi.Environment[StoreEnv] = store;
         psi.Environment[FactsEnv] = factsFile;
         psi.Environment[ConfigEnv] = configDir;
         psi.Environment[ResultEnv] = resultFile;
+        if (extraEnv is not null)
+            foreach (var (name, value) in extraEnv) psi.Environment[name] = value;
 
         using var child = Process.Start(psi)!;
         var stdout = child.StandardOutput.ReadToEndAsync(CancellationToken.None);
