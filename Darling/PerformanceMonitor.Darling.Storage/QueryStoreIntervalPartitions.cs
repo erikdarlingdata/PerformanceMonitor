@@ -1387,8 +1387,8 @@ WHERE s.relid = to_regclass($1);";
     internal static void ResetNotPermittedWarnings() => NotPermittedWarned.Clear();
 
     /// <summary>
-    /// The hourly ANALYZE of the day partition that holds <paramref name="utcNow"/> (#7353), and on the wide table the closed day
-    /// partitions whose late rows landed after their last ANALYZE (#11493, <see cref="AnalyzeClosedPartitionsAsync"/>). Autovacuum
+    /// The hourly ANALYZE of the day partition that holds <paramref name="utcNow"/> (#7353), and the closed day
+    /// partitions of the same table whose late rows landed after their last ANALYZE (#11493, <see cref="AnalyzeClosedPartitionsAsync"/>). Autovacuum
     /// can leave a new day's partition without statistics for most of the day when its workers are busy on bigger tables, and the
     /// planner then estimated a few hundred rows for millions and chose the wrong index. The partition is found by its bounds
     /// (<see cref="CurrentPartition"/>), so it works the same on every store, and only day partitions are analyzed: never
@@ -1411,7 +1411,7 @@ WHERE s.relid = to_regclass($1);";
             : await AnalyzePartitionAsync(connection, table, current, logger, cancellationToken).ConfigureAwait(false);
 
         /* A role that may not ANALYZE, or a deadlock_timeout too short to wait below, is the same answer for every partition. */
-        if (result.Outcome == StepOutcome.NotReady || !string.Equals(table.Name, Wide.Name, StringComparison.Ordinal))
+        if (result.Outcome == StepOutcome.NotReady)
         {
             return result;
         }
@@ -1428,16 +1428,19 @@ WHERE s.relid = to_regclass($1);";
             result.Count + closed.Count);
     }
 
-    /// <summary>The most closed day partitions one pass asks for a lock on (#11493). Each ANALYZE samples a fixed number of rows, so it is
-    /// seconds, not a scan of the partition, and the steady state is two partitions (the day before and the day before that, each
-    /// until <see cref="QueryStoreIntervalWide.PurgeEdgeMargin"/> past its upper bound). Three leaves one more than that, and the first
-    /// pass over a store whose closed days all lack the late rows' statistics reaches the rest in the next hourly passes, newest first,
-    /// instead of making one pass long.</summary>
-    public const int ClosedPartitionsPerPass = 3;
+    /// <summary>The most closed day partitions one pass asks for a lock on, per table (#11493). The hourly step's budget is
+    /// <see cref="BackgroundInterval"/>, one hour, and each ANALYZE has its own <see cref="AnalyzeTimeoutSeconds"/> deadline. An ANALYZE
+    /// samples a fixed number of rows, so it takes seconds, not a scan of the partition. The steady state is two partitions (the day
+    /// before and the day before that, each until <see cref="QueryStoreIntervalWide.PurgeEdgeMargin"/> past its upper bound), so two
+    /// covers it, and the first pass over a store whose closed days all lack the late rows' statistics reaches the rest on the next
+    /// hourly passes, newest first, instead of making one pass long.</summary>
+    public const int ClosedPartitionsPerPass = 2;
 
     /* Whether the relation $1 is a closed partition still owed an ANALYZE (#11493): rows changed since its newest ANALYZE (by hand or by
        autovacuum), and that ANALYZE is earlier than $2, the partition's upper bound plus the edge margin. A relation that was never
-       analyzed has no newest ANALYZE and counts as earlier. A relation the statistics views do not list is not owed one. */
+       analyzed has no newest ANALYZE (GREATEST of two NULLs is NULL, so the COALESCE) and counts as earlier. No changed row, which is also what a
+       reset of the counters leaves, is never owed one, so a partition cannot be asked for again and again. A relation the statistics views do
+       not list is not owed one. */
     internal const string ClosedPartitionOwedAnalyzeSql = @"
 SELECT COALESCE(s.n_mod_since_analyze, 0) > 0
     AND COALESCE(GREATEST(s.last_analyze, s.last_autoanalyze), '-infinity'::timestamptz) < $2
@@ -1445,7 +1448,7 @@ FROM pg_stat_user_tables AS s
 WHERE s.relid = to_regclass($1);";
 
     /// <summary>
-    /// The ANALYZE of the closed day partitions of the wide table that still owe one (#11493), newest first, at most
+    /// The ANALYZE of the closed day partitions of an interval table that still owe one (#11493), newest first, at most
     /// <see cref="ClosedPartitionsPerPass"/> a pass. A closed day's last ANALYZE runs before midnight, and the late tail lands after
     /// it: rows whose <c>first_execution_time</c> is in that day and whose <c>collection_time</c> is up to the edge margin past
     /// midnight. With no later ANALYZE the day's <c>collection_time</c> histogram ends before midnight, an edge range just after
@@ -2100,7 +2103,7 @@ WHERE s.relid = to_regclass($1);";
                 /* #7353: the hourly ANALYZE of the day partition that holds now. Autovacuum's analyze of a new day's partition can wait
                    a day behind busier tables, and the planner then reads the wide table's newest hours with no statistics. A failure
                    is logged by TryStepAsync and never stops the BRIN summarize below or the next pass. The same step also analyzes
-                   the wide table's closed day partitions whose late rows landed after their last ANALYZE (#11493). */
+                   each interval table's closed day partitions whose late rows landed after their last ANALYZE (#11493). */
                 if (analyzeCurrent is not null)
                 {
                     foreach (var table in tables)
