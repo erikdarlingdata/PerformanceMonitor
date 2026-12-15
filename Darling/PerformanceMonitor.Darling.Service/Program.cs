@@ -340,6 +340,13 @@ if (args.Length > 0 && DarlingCliCommands.IsAddServerVerb(args[0]))
         passwordInput: addServerFlags.Any ? Console.OpenStandardInput() : null);
 }
 
+/* CLI verb: --allow-secret-ref <reference> [--config <path>] (#11725) - approve an env:/file: reference a stored server row holds, so the
+   service may resolve it. Needs the host's own file system, not the store. */
+if (args.Length > 0 && DarlingCliCommands.IsAllowSecretRefVerb(args[0]))
+{
+    return DarlingCliCommands.AllowSecretRef(args[1..], Console.Out, Console.Error);
+}
+
 /* CLI verb: --edit-server <server name> --set <field>=<value> [--set ...] [--config <path>] (#9693) - change a registered
    server's settings in the store, through the MCP edit_server path, so a headless host with the web dashboard and MCP off can
    change one. A password is never an argument. Same platform posture as --add-server (Windows only for a MANAGED store

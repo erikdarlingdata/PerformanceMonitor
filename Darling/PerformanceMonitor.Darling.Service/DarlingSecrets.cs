@@ -148,7 +148,8 @@ public static class DarlingSecrets
     /// nothing else stops. The text is the refusal's own sentence, which names no path and no variable, and the
     /// referenced value is never read.</para>
     /// </summary>
-    private static string ResolveStoredReference(string reference, string settingName, bool declaredByFile, bool declaredForOtherSettings = false)
+    private static string ResolveStoredReference(
+        string reference, string settingName, bool declaredByFile, bool declaredForOtherSettings = false, bool requireApproval = false)
     {
         /* One exception to the refusal: darling.json itself declares this same reference, in this same slot, for this same
            server id (MonitoredServer.EncryptedPasswordDeclaredByFile). The mark is set where the server is built, from the
@@ -158,6 +159,15 @@ public static class DarlingSecrets
             /* #9693: a reference darling.json declares for this server with other connection settings is refused all the same,
                and the sentence says what is true of it: the settings differ. A reference no entry declares keeps the refusal's own. */
             throw new InvalidOperationException($"{settingName}: {(declaredForOtherSettings ? ReferenceDeclaredForOtherSettingsText : refusal)}");
+        }
+
+        /* #11725: a reference only the store holds is resolved only when the host approved it (the list kept beside the service's keys),
+           so whoever can write a row cannot make the service read a variable or a file it never named. The sentence names the command
+           that approves it, and no path, variable or value. */
+        if (requireApproval && !declaredByFile && !declaredForOtherSettings
+            && DarlingSecretReferenceAllowList.Current is { } approved && !approved.IsAllowed(reference))
+        {
+            throw new InvalidOperationException($"{settingName}: {approved.RefusalText()}");
         }
 
         return DarlingSecretSource.Resolve(reference, settingName);
@@ -195,7 +205,7 @@ public static class DarlingSecrets
             {
                 return ResolveStoredReference(
                     server.EncryptedPassword, $"servers['{server.DisplayName}'].encryptedPassword", server.EncryptedPasswordDeclaredByFile,
-                    server.EncryptedPasswordDeclaredForOtherSettings);
+                    server.EncryptedPasswordDeclaredForOtherSettings, requireApproval: true);
             }
 
             /* #2255: the raw CryptographicException ("Key not valid for use in specified state") reached the
@@ -291,7 +301,8 @@ public static class DarlingSecrets
         if (DarlingSecretSource.IsReference(blob))
         {
             return ResolveStoredReference(
-                blob, $"servers['{server.DisplayName}'].remediationEncryptedPassword", server.RemediationEncryptedPasswordDeclaredByFile);
+                blob, $"servers['{server.DisplayName}'].remediationEncryptedPassword", server.RemediationEncryptedPasswordDeclaredByFile,
+                requireApproval: true);
         }
 
         return OpenSaved(
@@ -323,7 +334,7 @@ public static class DarlingSecrets
             throw new InvalidOperationException($"{setting}: only an env:NAME or file:path reference is accepted, never a stored password.");
         }
 
-        return ResolveStoredReference(reference, setting, server.HypotheticalIndexEncryptedPasswordDeclaredByFile);
+        return ResolveStoredReference(reference, setting, server.HypotheticalIndexEncryptedPasswordDeclaredByFile, requireApproval: true);
     }
 
     /// <summary>

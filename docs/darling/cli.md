@@ -277,6 +277,18 @@ At start-up the service compares the `servers` entry in `darling.json` with the 
 
 On Linux, run it as the service's user: see [Service verbs on Linux](linux.md#service-verbs-on-linux).
 
+### `--allow-secret-ref`
+
+```
+PerformanceMonitor.Darling.Service.exe --allow-secret-ref <reference> [--config <path to darling.json>]
+```
+
+`--allow-secret-ref` approves one `env:NAME` or `file:path` reference that a registered server's password slot holds in the store. The service resolves a reference from a stored row only when `darling.json` declares it or it is on the approved list, so a login that can write the registry cannot make the service read a variable or a file the host never named. Pass the reference exactly as the row holds it. `--add-server` approves a reference it stores on its own, and `--edit-server` does not accept one.
+
+The approved list is a file beside the service's key files (`secret-references`, or `secret-references.dpapi` on Windows), with the same owner-only protection. It holds reference text and never a value. On the first start of a build that has it, the service makes the list from the references the registry already holds, and logs one line for each, so existing servers keep connecting. A server whose reference is not approved fails its connect with a message that names this command. The verb works while the service runs, with no restart.
+
+On Linux, run it as the service's user: see [Service verbs on Linux](linux.md#service-verbs-on-linux).
+
 ### Collector settings
 
 ```
