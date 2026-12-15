@@ -10,3 +10,6 @@ Darling/artifacts
 deprecated
 docs
 *.md
+# Compose secrets and the live config never belong in a build layer (#11726).
+Darling/compose/secrets
+Darling/compose/darling.json
