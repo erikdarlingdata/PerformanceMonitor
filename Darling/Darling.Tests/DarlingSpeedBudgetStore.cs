@@ -31,7 +31,7 @@ namespace Darling.Tests;
 /// and type (<see cref="ValueExpression"/>). The volumes are our own round numbers (plan section 6), never a field measurement.
 /// The service-state steps (rollups, compression, builders, VACUUM) are not here: <see cref="IDarlingSeedPhases"/> runs them.</para>
 /// </summary>
-internal static class DarlingSpeedBudgetStore
+internal static partial class DarlingSpeedBudgetStore
 {
     /// <summary>Days the store holds.</summary>
     internal const int Days = 7;
@@ -557,6 +557,9 @@ internal static class DarlingSpeedBudgetStore
         if (name == table.TimeColumn) return "ts";
         if (name == "server_id") return server.ServerId.ToString(CultureInfo.InvariantCulture);
         if (name == "server_name") return "'" + server.ServerName + "'";
+
+        /* F3 (#11715): values a real server reports where the generic number would fail a read (DarlingSpeedBudgetStore.SqlServerState.cs). */
+        if (SqlServerStateValue(table.Name, name, "k") is { } serverState) return serverState;
 
         if (table.Name == "collection_log")
         {
