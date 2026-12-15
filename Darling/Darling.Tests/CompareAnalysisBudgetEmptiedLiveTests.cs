@@ -207,6 +207,48 @@ public sealed class CompareAnalysisBudgetEmptiedLiveTests
         });
     }
 
+    /// <summary>
+    /// #11817: a PostgreSQL target runs only its queries and io families under the budget. Both are held past it in both windows
+    /// and the other families finish with no fact, so the reply carries both causes and keeps the collection log pointer.
+    /// </summary>
+    [Fact]
+    public async Task APostgresTarget_WithBothBudgetedFamiliesLeftOut_AndTheOthersEmpty_ReportsBothCauses()
+    {
+        await TimeBudgetStore.OnAScratchStoreAsync(async (postgres, ct) =>
+        {
+            var collector = new PgTargetBudgetedFamilies();
+            using var budgetEnds = new CancellationTokenSource();
+            var service = new DarlingAnalysisService(
+                postgres, pgTargetCollectorWrapper: _ => collector, pgTargetDetectorWrapper: _ => new NoAnomalies())
+            {
+                OnDemandFamilyBudget = TimeBudgetStore.Generous,
+                OnDemandDetectorBudget = null
+            };
+            service.OnDemandFamilyBudgetEndsWith = budgetEnds.Token;
+
+            var reply = DarlingMcpTools.CompareAnalysis(service, postgres, TimeBudgetStore.PgServerName, cancellationToken: ct);
+            try
+            {
+                await collector.HeldReadsStarted.Task.WaitAsync(TimeBudgetStore.Limit, ct);
+                Assert.False(reply.IsCompleted);
+
+                budgetEnds.Cancel();
+
+                using var doc = JsonDocument.Parse(await reply.WaitAsync(TimeBudgetStore.Limit, ct));
+                var root = doc.RootElement;
+                Assert.Equal("unavailable", root.GetProperty("status").GetString());
+                Assert.Equal(new[] { "queries", "io" }, TimeBudgetStore.Names(root, "families_left_out", "family"));
+                Assert.Equal(new[] { FamilyTimeBudget.Reason, "no_facts_collected" }, Causes(root));
+                Assert.Contains("get_collection_log", root.GetProperty("message").GetString()!, StringComparison.Ordinal);
+            }
+            finally
+            {
+                collector.Release.TrySetResult();
+                await reply.WaitAsync(TimeBudgetStore.Limit, ct);
+            }
+        });
+    }
+
     private static string[] Causes(JsonElement root) =>
         root.GetProperty("hints").GetProperty("empty_because").EnumerateArray().Select(c => c.GetString()!).ToArray();
 
@@ -216,6 +258,40 @@ public sealed class CompareAnalysisBudgetEmptiedLiveTests
             OnDemandFamilyBudget = familyBudget,
             OnDemandDetectorBudget = null
         };
+}
+
+/// <summary>
+/// Stands in for the PostgreSQL-target fact collector (#11817). Its queries and io families run through the real family deadline
+/// and wait on the test's release, so only the deadline ends them. It adds no fact. The queries read of each of the two windows
+/// is counted, because the io read never starts once the deadline has passed.
+/// </summary>
+internal sealed class PgTargetBudgetedFamilies : IFactCollector
+{
+    private int _queriesReadsStarted;
+
+    /// <summary>Set when the queries read of both windows has started.</summary>
+    public TaskCompletionSource HeldReadsStarted { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+    /// <summary>Ends a held read as a finished one.</summary>
+    public TaskCompletionSource Release { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+    public async Task<List<Fact>> CollectFactsAsync(AnalysisContext context)
+    {
+        context.CollectionFamilyCount = 2;
+        var windowMs = (context.TimeRangeEnd - context.TimeRangeStart).TotalMilliseconds;
+        context.Coverage = new WindowCoverage { NominalMs = windowMs, ObservedMs = windowMs, SampleCount = 4 };
+
+        var facts = new List<Fact>();
+        await PgTargetFactCollector.RunUnderTheFamilyDeadlineAsync(context, facts, async (c, _) =>
+        {
+            if (Interlocked.Increment(ref _queriesReadsStarted) == 2)
+                HeldReadsStarted.TrySetResult();
+            await Release.Task.WaitAsync(c.CancellationToken);
+        }, PgTargetFactCollector.QueriesFamily);
+        await PgTargetFactCollector.RunUnderTheFamilyDeadlineAsync(
+            context, facts, (c, _) => Release.Task.WaitAsync(c.CancellationToken), PgTargetFactCollector.IoFamily);
+        return facts;
+    }
 }
 
 /// <summary>
