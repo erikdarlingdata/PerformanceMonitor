@@ -100,8 +100,8 @@ SELECT EXISTS (SELECT 1 FROM collect.dmv_blocking_snapshots AS b, w
     /// </summary>
     internal static async Task<bool> SessionIsCollectedAsync(NpgsqlDataSource owner, int serverId, Guid requestId, int sessionId, DateTime loginServerLocal, DateTime loginUtc, CancellationToken ct)
     {
-        await using var connection = await owner.OpenConnectionAsync(ct);
-        await using var command = new NpgsqlCommand(SessionCollectedSql, connection) { CommandTimeout = McpCommandDeadlines.ReadSeconds };
+        await using var command = owner.CreateCommand(SessionCollectedSql);
+        command.CommandTimeout = McpCommandDeadlines.ReadSeconds;
         command.Parameters.Add(new NpgsqlParameter<int> { TypedValue = serverId, NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Integer });
         command.Parameters.Add(new NpgsqlParameter<Guid> { TypedValue = requestId, NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Uuid });
         command.Parameters.Add(new NpgsqlParameter<int> { TypedValue = sessionId, NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Integer });
@@ -135,8 +135,8 @@ SELECT EXISTS (SELECT 1 FROM collect.pg_blocking_edges AS e, w
     internal static async Task<bool> BackendIsCollectedAsync(NpgsqlDataSource owner, int serverId, Guid requestId, int pid, long startEpoch, CancellationToken ct)
     {
         var startUtc = DateTimeOffset.FromUnixTimeSeconds(startEpoch).UtcDateTime.AddSeconds(-1);
-        await using var connection = await owner.OpenConnectionAsync(ct);
-        await using var command = new NpgsqlCommand(BackendCollectedSql, connection) { CommandTimeout = McpCommandDeadlines.ReadSeconds };
+        await using var command = owner.CreateCommand(BackendCollectedSql);
+        command.CommandTimeout = McpCommandDeadlines.ReadSeconds;
         command.Parameters.Add(new NpgsqlParameter<int> { TypedValue = serverId, NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Integer });
         command.Parameters.Add(new NpgsqlParameter<Guid> { TypedValue = requestId, NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Uuid });
         command.Parameters.Add(new NpgsqlParameter<long> { TypedValue = PostgresBackendId.Pack(startEpoch, pid), NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Bigint });
