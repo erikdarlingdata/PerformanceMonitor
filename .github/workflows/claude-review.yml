@@ -654,7 +654,7 @@ jobs:
       - name: Claude review
         id: review
         if: ${{ env.HAS_OAUTH_TOKEN == 'true' }}
-        uses: anthropics/claude-code-action@v1
+        uses: anthropics/claude-code-action@bbf0250c9672175517039bce8e01e0ec1dfc7b23 # v1
         # The action prints every message, tool results included, when ACTIONS_STEP_DEBUG is "true"
         # (base-action/src/parse-sdk-options.ts at v1). Pinned "false" here, the log keeps only the
         # result fields even on a run with debug logging turned on. show_full_output is left at its
