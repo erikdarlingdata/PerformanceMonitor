@@ -50,6 +50,21 @@ internal static class DarlingSpeedBudgetStore
 
     private const int ListedDatabases = 300;
 
+    /// <summary>The key the value of every <c>queryid</c> column is salted with, so one id means one statement in every PostgreSQL table.</summary>
+    private const string PgQueryIdSaltKey = "pg_statement_stats.queryid";
+
+    /// <summary>Tables per database and views per database the schema inventory holds: the <c>Orders0</c> to <c>Orders399</c> and <c>Customers</c> tables and
+    /// <c>VOrders0</c> to <c>VOrders9</c> views the query text names, so a name in the text is a name in the inventory.</summary>
+    private const int InventoryTablesPerDatabase = 401;
+
+    private const int InventoryViewsPerDatabase = 10;
+
+    /// <summary>The tables <see cref="WriteInventoryAsync"/> writes, left out of the generic catalog seed.</summary>
+    private static readonly HashSet<string> InventoryTables = new(StringComparer.Ordinal)
+    {
+        "object_inventory", "object_dependencies", "schema_capture_passes", "column_stats_runs",
+    };
+
     /// <summary>Rows a server writes in one day at scale 1.0, for the high-volume tables (plan section 6).</summary>
     private static readonly IReadOnlyDictionary<string, long> BusyRowsPerDay = new Dictionary<string, long>(StringComparer.Ordinal)
     {
@@ -202,6 +217,7 @@ internal static class DarlingSpeedBudgetStore
             }
 
             await WriteDimensionsAsync(dataSource, servers, end, rows, ct);
+            await WriteInventoryAsync(dataSource, servers, start, end, rows, ct);
 
             var insertWatch = Stopwatch.StartNew();
             for (var day = 0; day < Days; day++)
@@ -352,6 +368,12 @@ internal static class DarlingSpeedBudgetStore
         var tables = new List<SeedTable>();
         foreach (var (name, columns) in byTable)
         {
+            /* The inventory tables are written by WriteInventoryAsync, with names that match the query text and each other. */
+            if (InventoryTables.Contains(name))
+            {
+                continue;
+            }
+
             var timeColumn = columns.FirstOrDefault(c => c.Name == "collection_time") ?? columns.FirstOrDefault(c => c.Name == "capture_time");
             if (timeColumn is null || columns.All(c => c.Name != "server_id"))
             {
@@ -528,7 +550,8 @@ internal static class DarlingSpeedBudgetStore
     {
         var name = column.Name;
         var type = column.Type.ToLowerInvariant();
-        var salt = Math.Abs(StableHash(table.Name + "." + name)) % 100000;
+        /* A PostgreSQL query id is one value set wherever it appears, so pg_statement_text (WriteInventoryAsync) joins every table that carries it. */
+        var salt = Math.Abs(StableHash(name == "queryid" ? PgQueryIdSaltKey : table.Name + "." + name)) % 100000;
         var h = Hash("k * 131 + " + salt);
 
         if (name == table.TimeColumn) return "ts";
@@ -683,6 +706,128 @@ internal static class DarlingSpeedBudgetStore
         }
 
         await RunStatementsAsync(dataSource, statements, rows, ct);
+    }
+
+    /* ---------------- inventory ---------------- */
+
+    /// <summary>
+    /// The inventory the schema, column-statistics, object-usage and object-reference reads answer from, and the PostgreSQL statement text (#11715).
+    /// Each SQL Server database holds <see cref="InventoryTablesPerDatabase"/> tables and <see cref="InventoryViewsPerDatabase"/> views named as the
+    /// query text names them (<c>dbo.Orders17</c>, <c>dbo.Customers</c>) in the databases the per-query rows spread across (<c>SeedDb000</c> up), so a
+    /// name in one table is a name in the others. A server holds as many of those databases as its scale says (20 for the busy server, 5, then 1).
+    /// The text of every PostgreSQL query id is written with the id the statement tables carry (<see cref="PgQueryIdSaltKey"/>). The counts do not
+    /// follow <c>scale</c>: they are small beside the raw rows and a read of them has to find them at any scale.
+    /// </summary>
+    private static async Task WriteInventoryAsync(
+        NpgsqlDataSource dataSource, IReadOnlyList<DarlingSeededServer> servers, DateTime start, DateTime end, ConcurrentDictionary<string, long> rows, CancellationToken ct)
+    {
+        string Ts(DateTime value) => "TIMESTAMP '" + value.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture) + "'";
+        var startTs = Ts(start);
+        var endTs = Ts(end);
+        var altered = Ts(start.AddDays(3));
+
+        var parents = new List<Statement>();
+        var children = new List<Statement>();
+
+        var queryIdPool = Math.Max(PgQueryIdPool, HashPool);
+        var queryIdSalt = Math.Abs(StableHash(PgQueryIdSaltKey)) % 100000;
+        foreach (var server in servers.Where(s => s.Kind == DarlingSeededServerKind.PostgreSql))
+        {
+            parents.Add(new Statement("pg_statement_text",
+                "INSERT INTO collect.pg_statement_text (server_id, queryid, query_text, first_seen, last_seen) SELECT " + server.ServerId + ", q, min(t), " + startTs + ", " + endTs +
+                " FROM (SELECT " + Hash("k * 131 + " + queryIdSalt) + " % 1000000 AS q, 'SELECT o.col_' || (k % 20) || ', c.name FROM public.orders_' || (k % 400) || ' AS o JOIN public.customers AS c ON c.id = o.customer_id WHERE o.k = $1' AS t" +
+                " FROM generate_series(0, " + (queryIdPool - 1) + ") AS k) AS ids GROUP BY q ON CONFLICT DO NOTHING"));
+        }
+
+        foreach (var server in servers.Where(s => s.Kind != DarlingSeededServerKind.PostgreSql))
+        {
+            var id = server.ServerId.ToString(CultureInfo.InvariantCulture);
+            var name = "'" + server.ServerName + "'";
+            var databases = Math.Max(1, (int)Math.Round(QueryDatabases * server.Scale));
+            var key = "'server:" + id + "'";
+            var db = "'SeedDb' || lpad(d.n::text, 3, '0')";
+            var objectName = "CASE WHEN o.i < 400 THEN 'Orders' || o.i WHEN o.i = 400 THEN 'Customers' ELSE 'VOrders' || (o.i - 401) END";
+            var grid = " FROM generate_series(0, " + (databases - 1) + ") AS d(n) CROSS JOIN generate_series(0, " + (InventoryTablesPerDatabase + InventoryViewsPerDatabase - 1) + ") AS o(i)";
+            var hasAlter = "(o.i < 400 AND o.i % 50 = 0)";
+
+            /* Versions: every object has its baseline, and every 50th table was altered on the third day, so the baseline version is closed and a second is current. */
+            parents.Add(new Statement("schema_objects",
+                "INSERT INTO collect.schema_objects (server_id, database_name, object_id, schema_name, object_name, object_type, valid_from, valid_to, change_kind, detected_by, " +
+                "detected_on_server_id, modify_date, definition_hash, change_login, change_app, change_host, temporal_type, is_memory_optimized, durability, lock_escalation, " +
+                "is_schema_bound, is_indexed, view_definition) SELECT " + id + ", " + db + ", 1000 + o.i, 'dbo', " + objectName + ", CASE WHEN o.i < " + InventoryTablesPerDatabase +
+                " THEN 'U' ELSE 'V' END, CASE WHEN v.ver = 1 THEN " + altered + " ELSE " + startTs + " END, CASE WHEN v.ver = 0 AND " + hasAlter + " THEN " + altered +
+                " END, CASE WHEN v.ver = 1 THEN 'altered' ELSE 'baseline' END, 'reconcile', " + id + ", CASE WHEN v.ver = 1 THEN " + altered + " ELSE " + startTs +
+                " - INTERVAL '30 days' END, sha256(convert_to(" + objectName + " || v.ver, 'UTF8')), CASE WHEN v.ver = 1 THEN 'app_login_' || (o.i % 20) END, " +
+                "CASE WHEN v.ver = 1 THEN 'App.Service' || (o.i % 15) END, CASE WHEN v.ver = 1 THEN 'APPHOST' || lpad((o.i % 40)::text, 2, '0') END, " +
+                "CASE WHEN o.i < " + InventoryTablesPerDatabase + " THEN 'NON_TEMPORAL_TABLE' END, CASE WHEN o.i < " + InventoryTablesPerDatabase + " THEN FALSE END, " +
+                "CASE WHEN o.i < " + InventoryTablesPerDatabase + " THEN 'SCHEMA_AND_DATA' END, CASE WHEN o.i < " + InventoryTablesPerDatabase + " THEN 'TABLE' END, " +
+                "CASE WHEN o.i >= " + InventoryTablesPerDatabase + " THEN FALSE END, CASE WHEN o.i >= " + InventoryTablesPerDatabase + " THEN FALSE END, " +
+                "CASE WHEN o.i >= " + InventoryTablesPerDatabase + " THEN 'CREATE VIEW dbo.VOrders' || (o.i - 401) || ' AS SELECT o.k, o.customer_id FROM dbo.Orders' || (o.i - 401) || ' AS o' END" +
+                grid + " CROSS JOIN generate_series(0, 1) AS v(ver) WHERE v.ver = 0 OR " + hasAlter));
+
+            /* The child rows of each version: eight columns, a clustered primary key and a nonclustered index on k (the index the fixture plan names), the keys, and a trigger on every twentieth table. */
+            var versions = " FROM collect.schema_objects AS o WHERE o.server_id = " + id;
+            children.Add(new Statement("schema_columns",
+                "INSERT INTO collect.schema_columns (version_id, is_current, ordinal, name, type_name, max_length, precision, scale, is_nullable) SELECT o.version_id, o.valid_to IS NULL, c.ord, " +
+                "(ARRAY['id','k','customer_id','name','col_0','col_1','col_2','col_3'])[c.ord], (ARRAY['int','int','int','nvarchar','int','int','datetime2','money'])[c.ord], " +
+                "(ARRAY[4,4,4,200,4,4,8,8])[c.ord], (ARRAY[10,10,10,0,10,10,27,19])[c.ord], (ARRAY[0,0,0,0,0,0,7,4])[c.ord], c.ord > 1" + versions.Replace("FROM collect.schema_objects AS o", "FROM collect.schema_objects AS o CROSS JOIN generate_series(1, 8) AS c(ord)")));
+            children.Add(new Statement("schema_indexes",
+                "INSERT INTO collect.schema_indexes (version_id, is_current, index_id, name, type_desc, is_unique, is_primary_key, key_columns, included_columns, data_compression) SELECT o.version_id, o.valid_to IS NULL, x.n, " +
+                "CASE WHEN x.n = 1 THEN 'PK_' || o.object_name ELSE 'IX_' || o.object_name || '_k' END, CASE WHEN x.n = 1 THEN 'CLUSTERED' ELSE 'NONCLUSTERED' END, x.n = 1, x.n = 1, " +
+                "CASE WHEN x.n = 1 THEN 'id' ELSE 'k' END, CASE WHEN x.n = 2 THEN 'customer_id' END, 'NONE'" +
+                versions.Replace("FROM collect.schema_objects AS o", "FROM collect.schema_objects AS o CROSS JOIN generate_series(1, 2) AS x(n)") + " AND o.object_type = 'U'"));
+            children.Add(new Statement("schema_constraints",
+                "INSERT INTO collect.schema_constraints (version_id, is_current, kind, name, definition, fk_columns, referenced_schema, referenced_table, referenced_columns, delete_action, update_action) SELECT o.version_id, o.valid_to IS NULL, " +
+                "CASE WHEN x.n = 1 THEN 'P' ELSE 'F' END, CASE WHEN x.n = 1 THEN 'PK_' || o.object_name ELSE 'FK_' || o.object_name || '_Customers' END, CASE WHEN x.n = 1 THEN '(id)' END, " +
+                "CASE WHEN x.n = 2 THEN 'customer_id' END, CASE WHEN x.n = 2 THEN 'dbo' END, CASE WHEN x.n = 2 THEN 'Customers' END, CASE WHEN x.n = 2 THEN 'id' END, " +
+                "CASE WHEN x.n = 2 THEN 'NO_ACTION' END, CASE WHEN x.n = 2 THEN 'NO_ACTION' END" +
+                versions.Replace("FROM collect.schema_objects AS o", "FROM collect.schema_objects AS o CROSS JOIN generate_series(1, 2) AS x(n)") +
+                " AND o.object_type = 'U' AND (x.n = 1 OR o.object_name <> 'Customers')"));
+            children.Add(new Statement("schema_triggers",
+                "INSERT INTO collect.schema_triggers (version_id, is_current, name, is_instead_of, events) SELECT o.version_id, o.valid_to IS NULL, 'TR_' || o.object_name || '_audit', FALSE, 'INSERT,UPDATE'" +
+                versions + " AND o.object_type = 'U' AND o.object_name <> 'Customers' AND o.object_id % 20 = 0"));
+
+            /* The per-database cursors and pass logs of the capture, and the column-statistics runs, cursors and rows. */
+            parents.Add(new Statement("schema_capture_state",
+                "INSERT INTO collect.schema_capture_state (server_id, database_name, session_ensured_at, last_event_sequence, last_event_time, total_events_processed, dropped_event_count, history_server_id, was_primary, " +
+                "baseline_at, last_complete_read_at, last_seen_in_scope_at, last_reconcile_at, last_reconcile_reason) SELECT " + id + ", " + db + ", " + endTs + ", 0, " + endTs + ", 0, 0, " + id + ", TRUE, " +
+                startTs + ", " + endTs + ", " + endTs + ", " + endTs + ", 'scheduled' FROM generate_series(0, " + (databases - 1) + ") AS d(n)"));
+            parents.Add(new Statement("schema_capture_passes",
+                "INSERT INTO collect.schema_capture_passes (collection_id, collection_time, server_id, server_name, database_name, history_key, pass_kind, reason, events_read, objects_read, versions_written, drops_written, complete) SELECT " +
+                "d.n * 100 + p.day, " + startTs + " + p.day * INTERVAL '1 day', " + id + ", " + name + ", " + db + ", " + key + ", 'reconcile', 'scheduled', 0, " + (InventoryTablesPerDatabase + InventoryViewsPerDatabase) +
+                ", CASE WHEN p.day = 0 THEN " + (InventoryTablesPerDatabase + InventoryViewsPerDatabase) + " WHEN p.day = 3 THEN 8 ELSE 0 END, 0, TRUE FROM generate_series(0, " + (databases - 1) +
+                ") AS d(n) CROSS JOIN generate_series(0, " + (Days - 1) + ") AS p(day)"));
+            parents.Add(new Statement("column_stats_runs",
+                "INSERT INTO collect.column_stats_runs (collection_id, collection_time, server_id, server_name, database_name, history_key, kind, checked, read, deleted, skipped_filtered, skipped_memory_optimized, " +
+                "skipped_xml_spatial_columnstore, skipped_never_updated, skipped_locked, skipped_over_cap, errors, complete) SELECT d.n * 100 + p.day, " + startTs + " + p.day * INTERVAL '1 day' + INTERVAL '1 hour', " + id + ", " + name +
+                ", " + db + ", " + key + ", CASE WHEN p.day = 0 THEN 'baseline' ELSE 'incremental' END, " + (InventoryTablesPerDatabase - 1) + ", CASE WHEN p.day = 0 THEN " + ((InventoryTablesPerDatabase - 1) * 3) +
+                " ELSE 0 END, 0, 0, 0, 0, 0, 0, 0, 0, TRUE FROM generate_series(0, " + (databases - 1) + ") AS d(n) CROSS JOIN generate_series(0, " + (Days - 1) + ") AS p(day)"));
+            parents.Add(new Statement("column_stats_state",
+                "INSERT INTO collect.column_stats_state (server_id, database_name, history_key, last_seen_in_scope_at, last_full_read_at) SELECT " + id + ", " + db + ", " + key + ", " + endTs + ", " + startTs +
+                " FROM generate_series(0, " + (databases - 1) + ") AS d(n)"));
+            children.Add(new Statement("column_stats",
+                "INSERT INTO collect.column_stats (history_key, server_id, database_name, object_id, schema_name, object_name, stats_id, stats_name, origin, prefix_length, columns, includes_clustering_key, all_density, rows, rows_sampled, " +
+                "last_updated, last_updated_utc, read_at) SELECT " + key + ", " + id + ", o.database_name, o.object_id, o.schema_name, o.object_name, CASE WHEN x.n = 1 THEN 1 ELSE 2 END, " +
+                "CASE WHEN x.n = 1 THEN 'PK_' || o.object_name ELSE 'IX_' || o.object_name || '_k' END, 'index', CASE WHEN x.n = 3 THEN 2 ELSE 1 END, " +
+                "CASE x.n WHEN 1 THEN ARRAY['id'] WHEN 2 THEN ARRAY['k'] ELSE ARRAY['k','id'] END, x.n = 3, 1.0 / (1000 + (o.object_id - 1000) * 100), 1000 + (o.object_id - 1000) * 100, 1000 + (o.object_id - 1000) * 100, " +
+                endTs + " - (o.object_id % 7) * INTERVAL '1 day', " + endTs + " - (o.object_id % 7) * INTERVAL '1 day', " + endTs +
+                " FROM collect.schema_objects AS o CROSS JOIN generate_series(1, 3) AS x(n) WHERE o.server_id = " + id + " AND o.object_type = 'U' AND o.valid_to IS NULL"));
+
+            /* The object list a collection writes each day (the references build reads the views of the newest one), and the dependency list of the newest three days. */
+            parents.Add(new Statement("object_inventory",
+                "INSERT INTO collect.object_inventory (collection_id, collection_time, server_id, server_name, database_name, schema_name, object_name, object_id, type_desc, create_date, modify_date, is_natively_compiled) SELECT " +
+                "d.n * 100 + p.day, " + startTs + " + p.day * INTERVAL '1 day' + INTERVAL '2 hours', " + id + ", " + name + ", " + db + ", 'dbo', " + objectName + ", 1000 + o.i, CASE WHEN o.i < " + InventoryTablesPerDatabase +
+                " THEN 'USER_TABLE' ELSE 'VIEW' END, " + startTs + " - INTERVAL '30 days', " + startTs + " - INTERVAL '30 days', FALSE" + grid + " CROSS JOIN generate_series(0, " + (Days - 1) + ") AS p(day)"));
+            parents.Add(new Statement("object_dependencies",
+                "INSERT INTO collect.object_dependencies (collection_id, collection_time, server_id, server_name, database_name, referencing_schema, referencing_name, referencing_type, referenced_server, referenced_database, " +
+                "referenced_schema, referenced_name, is_bound, is_caller_dependent, is_ambiguous) SELECT d.n * 100 + p.day, " + startTs + " + p.day * INTERVAL '1 day' + INTERVAL '3 hours', " + id + ", " + name + ", " + db +
+                ", 'dbo', 'VOrders' || v.n, 'VIEW', NULL, CASE WHEN r.n = 2 AND " + databases + " > 1 THEN 'SeedDb' || lpad(((d.n + 1) % " + databases + ")::text, 3, '0') END, 'dbo', CASE WHEN r.n = 0 THEN 'Orders' || v.n ELSE 'Customers' END, TRUE, FALSE, FALSE" +
+                " FROM generate_series(0, " + (databases - 1) + ") AS d(n) CROSS JOIN generate_series(0, " + (InventoryViewsPerDatabase - 1) + ") AS v(n) CROSS JOIN generate_series(0, 2) AS r(n) CROSS JOIN generate_series(" +
+                (Days - 3) + ", " + (Days - 1) + ") AS p(day) WHERE r.n < 2 OR (v.n = 0 AND " + databases + " > 1)"));
+        }
+
+        await RunStatementsAsync(dataSource, parents, rows, ct);
+        await RunStatementsAsync(dataSource, children, rows, ct);
     }
 
     /* ---------------- execution ---------------- */
