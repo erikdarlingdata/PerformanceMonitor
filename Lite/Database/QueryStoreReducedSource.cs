@@ -305,6 +305,15 @@ internal sealed class QueryStoreReducedSource
                 }
             }
 
+            /* #11797: a source with no derived file is read whole, so it is read only when the plan's cut keeps it: the files that can hold a row at or
+               after the earliest window start, the same prune the plan applies to the view (#11617). A plan with no cut for the table (it did not opt
+               in, or its listing failed, or the windows start before the start it listed for) keeps every source, as before. */
+            if (unmatched.Count > 0 && windows.Count > 0 && plan.CutFilesFor("query_store_stats", windows.Min(w => w.Start)) is { } keptFiles)
+            {
+                var keptPaths = new HashSet<string>(keptFiles.Select(f => Slashed(Path.GetFullPath(f.Path))), StringComparer.OrdinalIgnoreCase);
+                unmatched.RemoveAll(file => !keptPaths.Contains(Slashed(Path.GetFullPath(file))));
+            }
+
             var boundsByPath = new Dictionary<string, DerivedBounds>(StringComparer.OrdinalIgnoreCase);
             foreach (var path in derived)
             {

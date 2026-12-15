@@ -87,12 +87,13 @@ public sealed class PlanRegressionFailuresDerivedFilesTests : IDisposable
     private const string FileA = "20261105_query_store_stats.parquet";
     private const string FileB = "20261119_query_store_stats.parquet";
     private const string FileC = "20261120_query_store_stats.parquet";
+    private const string FileOld = "20261022_query_store_stats.parquet";
 
     /// <summary>
     /// The one-window read of the seed has the window [AsOf less 360 hours, AsOf], with the recent hours the last 24. File A holds queries 3 and 8 and
     /// the baseline of query 1, file B queries 1, 2, 9 and 11, file C queries 3, 4, 5 and 6, and the hot table queries 2 and 10.
     /// </summary>
-    private async Task SeedAsync()
+    private async Task SeedAsync(bool withOldFile = false)
     {
         Directory.CreateDirectory(_tempDir);
         _duckDb = new DuckDbInitializer(Path.Combine(_tempDir, "store.duckdb"));
@@ -128,6 +129,16 @@ public sealed class PlanRegressionFailuresDerivedFilesTests : IDisposable
             Snap("Regular", "Db1", 6, 11, -4, -4.1, 500),
             Snap("Aborted", "Db1", 4, 6, -3, -3.1, 33), Snap("Aborted", "Db1", 4, 6, 2, 1.9, 7),
         ]);
+
+        /* #11797: a file named for a day long before every window, holding timeouts last executed before them. Its name bounds its rows below
+           the earliest start the plan keeps files from, so no window can read a row of it. */
+        if (withOldFile)
+        {
+            Archive(FileOld,
+            [
+                Snap("Aborted", "Db1", 20, 20, -700, -700.1, 50), Snap("Exception", "Db2", 21, 21, -690, -690.1, 40),
+            ]);
+        }
 
         /* The hot table: query 2's interval goes on (its newest row is the hot one), and query 10's timeouts are only here. */
         Exec(_duckDb, InsertHead + string.Join(", ",
@@ -288,6 +299,32 @@ public sealed class PlanRegressionFailuresDerivedFilesTests : IDisposable
         /* B and C have none, and A holds a cut key (query 3's older row): all three are read raw in each hold. */
         Assert.Equal(3 * read.Holds, read.Tally.RawFilesRead);
         Assert.True(read.Holds > 1, $"the union was read in {read.Holds} hold with sources read raw whole");
+        Assert.Equal(read.Holds, read.Tally.Builds);
+    }
+
+    /// <summary>
+    /// #11797: a source with no derived file is opened only when the plan keeps its file. The old file's name bounds its rows before the
+    /// earliest start the plan keeps files from, so it is not opened, and file B, which has no derived file and can hold rows of the window,
+    /// still is. The rows are the failures statement's over the whole archive.
+    /// </summary>
+    [Fact]
+    public async Task TheFailuresRead_OpensNoUnmatchedFileThePlanDoesNotKeep_AndReturnsTheSameRows()
+    {
+        await SeedAsync(withOldFile: true);
+        var result = await QueryStoreDerivedFiles.ReconcileAsync(_duckDb!.ArchivePath, logger: null, TestContext.Current.CancellationToken);
+        Assert.Equal(4, result.Built);
+        File.Delete(DerivedFileOf(FileOld));
+        File.Delete(DerivedFileOf(FileB));
+        var window = Window(AsOf);
+        var reference = await ReferenceAsync(window);
+        AssertTheSeedIsWorthComparing(reference);
+
+        var read = await SlicedAsync(window);
+
+        Assert.Equal(reference, read.Rows);
+        Assert.True(read.Tally.DerivedFileReads > 0, "the sources with a derived file were not read through it");
+        /* B has none and can hold the window's rows, A and C hold a key a window cuts: three raw files in each hold, not the old file's fourth. */
+        Assert.Equal(3 * read.Holds, read.Tally.RawFilesRead);
         Assert.Equal(read.Holds, read.Tally.Builds);
     }
 
