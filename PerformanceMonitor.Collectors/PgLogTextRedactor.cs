@@ -917,6 +917,8 @@ public static class PgLogTextRedactor
         "Подключение соответствует строке %2$d в \"%1$s\": \"%3$s\"", // ru
         "Anslutning matchade filen \"%s\", rad %d: \"%s\"", // sv
         "З'єднання відповідає файлу \"%s\" рядок %d: \"%s\"", // uk
+        "连接匹配到文件 \"%s\" 第 %d 行: \"%s\"", // zh_CN, 18.7
+        "連線匹配到檔案 \"%s\" 第 %d 行: \"%s\"", // zh_TW, 18.7
     ];
 
     /// <summary>Every catalogue's <c>Connection matched pg_hba.conf line %d: "%s"</c> (PostgreSQL 16 and earlier), the same line without the file name (#11728).</summary>
@@ -949,6 +951,8 @@ public static class PgLogTextRedactor
         "Başarısız arşiv komuyu: %s", // tr
         "Команда архівації з помилкою: %s", // uk
         "执行失败的归档命令是: %s", // zh_CN
+        "执行失败的归档命令为: %s", // zh_CN, 18.7
+        "失敗的封存指令是: %s", // zh_TW, 18.7
     ];
 
     /// <summary>Every catalogue's <c>program "%s" failed</c> (#11728): a <c>COPY ... PROGRAM</c> that exited non-zero, its one slot the command line.</summary>
@@ -970,6 +974,8 @@ public static class PgLogTextRedactor
         "\"%s\" programı başarısız oldu", // tr
         "збій програми \"%s\"", // uk
         "程序\"%s\"失败", // zh_CN
+        "程序 \"%s\" 失败", // zh_CN, 18.7
+        "程式 \"%s\" 失敗", // zh_TW, 18.7
     ];
 
     /// <summary>Every catalogue's <c>could not execute command "%s": %m</c> (#11728): a <c>COPY ... PROGRAM</c> the server could not start, its first slot the command line.</summary>
@@ -991,6 +997,7 @@ public static class PgLogTextRedactor
         "\"%s\" komutu yürütülemedi: %m", // tr
         "не вдалося виконати команду \"%s\": %m", // uk
         "无法执行命令 \"%s\": %m", // zh_CN
+        "無法執行指令 \"%s\": %m", // zh_TW, 18.7
     ];
 
     /// <summary>Every catalogue's <c>%s "%s": %s</c> (#11728): the first slot is the name of a configuration parameter, the second its value, the third how it failed. Read only after <c>archive_cleanup_command</c> or <c>recovery_end_command</c> (<see cref="RecoveryCommandNames"/>), the two parameters whose value is a command and whose failure the server logs this way.</summary>
