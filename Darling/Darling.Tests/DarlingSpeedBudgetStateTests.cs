@@ -49,6 +49,7 @@ public sealed partial class DarlingSpeedBudgetStateTests
         Assert.SkipUnless(scratch.TimescaleEnabled, "The cluster has no TimescaleDB.");
 
         var fixture = await SeedAsync(scratch, ct);
+        Console.WriteLine("KEEP: timings " + string.Join(", ", fixture.State.Timings.Select(t => $"{t.Key} {t.Value.TotalSeconds:0.0}")));
         await using var connection = new NpgsqlConnection(fixture.ConnectionString);
         await connection.OpenAsync(ct);
         await ExecAsync(connection, "SET TIME ZONE 'UTC'", ct);
@@ -59,6 +60,28 @@ public sealed partial class DarlingSpeedBudgetStateTests
         await AssertEveryClosedDayIsBuiltAsync(connection, fixture, ct);
         await AssertPolicyJobsRanAndNoJobIsDueAsync(connection, fixture, ct);
         await AssertQueryStoreReadIndexesAreValidAsync(fixture, ct);
+        await AssertEveryPolicyJobHasASchedulerRunInItsHistoryAsync(connection, ct);
+    }
+
+    /// <summary>
+    /// #11715: TimescaleDB keeps no job history for a <c>CALL run_job</c>, only for the scheduler's runs, so get_store_job_runs answered nothing on a store the
+    /// seed ran its jobs on by <c>run_job</c>. Every policy job of the store schema has a finished, successful run in <c>job_history</c>.
+    /// </summary>
+    private static async Task AssertEveryPolicyJobHasASchedulerRunInItsHistoryAsync(NpgsqlConnection connection, CancellationToken ct)
+    {
+        var without = new List<string>();
+        await using var read = new NpgsqlCommand(
+            @"SELECT j.proc_name || ' on ' || j.hypertable_name
+              FROM timescaledb_information.jobs j
+              WHERE j.proc_name LIKE 'policy\_%' AND j.hypertable_schema = 'collect' AND j.scheduled
+                AND NOT EXISTS (SELECT 1 FROM timescaledb_information.job_history h WHERE h.job_id = j.job_id AND h.succeeded)", connection);
+        await using var reader = await read.ExecuteReaderAsync(ct);
+        while (await reader.ReadAsync(ct))
+        {
+            without.Add(reader.GetString(0));
+        }
+
+        Assert.True(without.Count == 0, "policy jobs with no successful scheduler run in job_history: " + string.Join(", ", without));
     }
 
     /// <summary>
