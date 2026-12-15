@@ -404,8 +404,6 @@ public sealed class DarlingAnalysisService
     /// context a pass hands it (how many family reads it lets run at once). Null (every production caller) keeps the collector as is.</param>
     /// <param name="sqlServerDetectorWrapper">#9879 test seam: wraps the SQL Server set's anomaly detector so a test can watch when a
     /// pass starts it. Null (every production caller) keeps the detector as is.</param>
-    /// <param name="pgTargetCollectorWrapper">#11817 test seam: the same for the PostgreSQL-target set's fact collector. Null keeps it as is.</param>
-    /// <param name="pgTargetDetectorWrapper">#11817 test seam: the same for the PostgreSQL-target set's anomaly detector. Null keeps it as is.</param>
     public DarlingAnalysisService(
         NpgsqlDataSource postgres,
         IPlanFetcher? planFetcher = null,
@@ -413,9 +411,7 @@ public sealed class DarlingAnalysisService
         BaselineCache? baselineCache = null,
         PerformanceMonitor.PlanAnalysis.AnalyzerConfig? analyzerConfig = null,
         Func<IFactCollector, IFactCollector>? sqlServerCollectorWrapper = null,
-        Func<IAnomalyDetector, IAnomalyDetector>? sqlServerDetectorWrapper = null,
-        Func<IFactCollector, IFactCollector>? pgTargetCollectorWrapper = null,
-        Func<IAnomalyDetector, IAnomalyDetector>? pgTargetDetectorWrapper = null)
+        Func<IAnomalyDetector, IAnomalyDetector>? sqlServerDetectorWrapper = null)
     {
         _postgres = postgres ?? throw new ArgumentNullException(nameof(postgres));
         _logger = logger;
@@ -443,12 +439,8 @@ public sealed class DarlingAnalysisService
            (pg_plan_capture) — there is nothing for it to fetch. */
         var pgTargetBaselines = new PgTargetBaselineProvider(postgres, logger, baselineCache);
         _pgTargetEngine = new AnalysisEngineSet(
-            pgTargetCollectorWrapper is null
-                ? new PgTargetFactCollector(postgres, logger)
-                : pgTargetCollectorWrapper(new PgTargetFactCollector(postgres, logger)),
-            pgTargetDetectorWrapper is null
-                ? new PgTargetAnomalyDetector(postgres, pgTargetBaselines, logger)
-                : pgTargetDetectorWrapper(new PgTargetAnomalyDetector(postgres, pgTargetBaselines, logger)),
+            new PgTargetFactCollector(postgres, logger),
+            new PgTargetAnomalyDetector(postgres, pgTargetBaselines, logger),
             new InferenceEngine(new PgTargetRelationshipGraph()),
             new PgTargetDrillDownCollector(postgres, logger),
             pgTargetBaselines,
