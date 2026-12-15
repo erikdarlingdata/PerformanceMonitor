@@ -85,7 +85,7 @@ public sealed class DarlingFirstCallStatementCaptureLiveTests
 
             /* The helper's own statements (the extension, the settings, the reload, the reset, both reads) are in no figure. */
             Assert.DoesNotContain(capture.Top, s => s.Query.Contains(DarlingFirstCallStatementCapture.Tag, StringComparison.Ordinal));
-            Assert.DoesNotContain(capture.Top, s => s.Query.Contains("pg_stat_statements", StringComparison.Ordinal));
+            Assert.Empty(capture.Top.Where(s => s.Query.Contains("pg_stat_statements", StringComparison.Ordinal)).Select(s => s.Query));
             Assert.NotNull(capture.Totals);
             Assert.True(capture.Top.Count < DarlingFirstCallStatementCapture.DefaultTop);
             Assert.Equal(capture.Top.Count, capture.Totals!.Statements);
