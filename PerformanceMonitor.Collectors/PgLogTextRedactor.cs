@@ -211,7 +211,8 @@ public static class PgLogTextRedactor
     /// <summary>A failed login's <c>Connection matched file "..." line N: "..."</c> line with the quoted
     /// <c>pg_hba.conf</c> line masked and the file and line number kept (#11728): the quoted line holds the options
     /// of the matched rule, <c>ldapbindpasswd=</c> and <c>radiussecrets=</c> among them. A line that opens like the
-    /// form in any catalogue and matches none whole is withheld with the rest of the field.</summary>
+    /// form in any catalogue and matches none whole is withheld with the rest of the field. A line that names
+    /// <c>pg_hba.conf</c> and matches no form is withheld on its own, the lines around it kept.</summary>
     private static string MaskHbaLines(string detail, string[] lines)
     {
         var changed = false;
@@ -225,6 +226,15 @@ public static class PgLogTextRedactor
             else if (OpensValueForm(lines[i], s_hbaForms, message: false))
             {
                 return WithheldValues;
+            }
+            else if (lines[i].Contains("pg_hba.conf", StringComparison.Ordinal))
+            {
+                /* The file name is never translated, so a line that names it and matches no form is the quoted rule
+                   in a wording this build has no catalogue for (the de, es, fr, ja, ko, ru, sv, uk, pt_BR and ka
+                   translations of the PostgreSQL 15 and earlier wording are not in the catalogues): withheld, the
+                   lines around it kept (#11728's review). */
+                lines[i] = WithheldValues;
+                changed = true;
             }
         }
 
@@ -904,7 +914,7 @@ public static class PgLogTextRedactor
         "%s 복사, %llu번째 줄", // ko
     ];
 
-    /// <summary>Every catalogue's <c>Connection matched file "%s" line %d: "%s"</c> (PostgreSQL 17 and later): the line a failed login's DETAIL adds, its last slot the <c>pg_hba.conf</c> line as written (#11728), which holds an <c>ldapbindpasswd=</c> or <c>radiussecrets=</c> option.</summary>
+    /// <summary>Every catalogue's <c>Connection matched file "%s" line %d: "%s"</c> (PostgreSQL 16 and later, the release that added <c>include</c> directives to <c>pg_hba.conf</c>: <c>auth.c</c> in REL_16_STABLE writes it, REL_15_STABLE does not): the line a failed login's DETAIL adds, its last slot the <c>pg_hba.conf</c> line as written (#11728), which holds an <c>ldapbindpasswd=</c> or <c>radiussecrets=</c> option.</summary>
     public static readonly IReadOnlyList<string> HbaMatchDetailFormats =
     [
         "Connection matched file \"%s\" line %d: \"%s\"",
@@ -921,7 +931,7 @@ public static class PgLogTextRedactor
         "連線匹配到檔案 \"%s\" 第 %d 行: \"%s\"", // zh_TW, 18.7
     ];
 
-    /// <summary>Every catalogue's <c>Connection matched pg_hba.conf line %d: "%s"</c> (PostgreSQL 16 and earlier), the same line without the file name (#11728).</summary>
+    /// <summary>Every catalogue's <c>Connection matched pg_hba.conf line %d: "%s"</c> (PostgreSQL 15 and earlier, REL_15_STABLE's <c>auth.c</c>), the same line without the file name (#11728).</summary>
     public static readonly IReadOnlyList<string> HbaMatchOlderDetailFormats =
     [
         "Connection matched pg_hba.conf line %d: \"%s\"",
