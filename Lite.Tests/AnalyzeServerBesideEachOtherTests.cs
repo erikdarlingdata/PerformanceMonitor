@@ -188,8 +188,15 @@ public sealed class AnalyzeServerBesideEachOtherTests : IClassFixture<SharedDuck
     /// limit with one detector and three collectors in every schedule. It checks that no more than the limit is ever held, and that a
     /// detector and a collector are held together at one moment, before the test lets any part go. A pass that runs the read after the
     /// collectors reaches the limit with collectors alone, and the second assertion fails.
+    ///
+    /// <para>#11745: how long the pass takes to reach the limit is not part of what it guarantees. Before the read's first detector
+    /// starts, the read takes the store's read lock twice (the baseline gate and the archive read plan), and that lock is one per process
+    /// that waits behind every writer without a bound (an archive or a compaction, or another test class in this process). A stall there
+    /// leaves three collectors held and no detector entered, however long it lasts, and the gate is not idle: its four slots are the
+    /// read's and the three collectors'. The test therefore waits for the limit with no deadline of its own. It ends the wait when the
+    /// pass ends without reaching the limit, which no schedule allows, and a hung pass is ended by the test's timeout.</para>
     /// </summary>
-    [Fact]
+    [Fact(Timeout = 300_000)]
     public async Task TheDetectorsRunBesideTheCollectors_AndTheyShareTheCollectorsLimit()
     {
         await SeedAsync();
@@ -201,7 +208,7 @@ public sealed class AnalyzeServerBesideEachOtherTests : IClassFixture<SharedDuck
         var heldCollectors = 0;
         var startedCollectors = new System.Collections.Concurrent.ConcurrentDictionary<string, bool>();
         using var release = new ManualResetEventSlim(false);
-        using var atTheLimit = new ManualResetEventSlim(false);
+        var atTheLimit = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var enoughCollectorsHeld = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
 
         /* A held part waits at its start until the test lets it go. A part that is not held still counts as running until it ends, so the
@@ -223,7 +230,7 @@ public sealed class AnalyzeServerBesideEachOtherTests : IClassFixture<SharedDuck
                 enoughCollectorsHeld.TrySetResult();
 
             if (Volatile.Read(ref heldDetectors) + Volatile.Read(ref heldCollectors) >= DuckDbFactCollector.MaxFamilyParallelism)
-                atTheLimit.Set();
+                atTheLimit.TrySetResult();
             /* No timeout of its own: the test lets every held part go in its finally, and a held part that let itself go early would
                end the hold the limit is measured through on a pass that is slow to reach it (#11246). */
             release.Wait();
@@ -264,8 +271,12 @@ public sealed class AnalyzeServerBesideEachOtherTests : IClassFixture<SharedDuck
         try
         {
             var pass = Task.Run(() => collector.CollectFactsAsync(context));
-            Assert.True(atTheLimit.Wait(TimeSpan.FromSeconds(30)),
-                $"the pass never had its limit of parts held at once: {Volatile.Read(ref heldDetectors)} detectors and {Volatile.Read(ref heldCollectors)} collectors held, {Volatile.Read(ref detectorsEntered)} detectors entered");
+            /* No deadline: the read's first detector waits for the store's process-wide lock, which has none (#11745). The wait ends when
+               the limit is held, or when the pass ends, which only a pass that cannot reach its limit does while a part is held. */
+            if (await Task.WhenAny(atTheLimit.Task, pass) == pass)
+                await pass;
+            Assert.True(atTheLimit.Task.IsCompleted,
+                $"the pass ended without its limit of parts held at once: {Volatile.Read(ref heldDetectors)} detectors and {Volatile.Read(ref heldCollectors)} collectors held, {Volatile.Read(ref detectorsEntered)} detectors entered");
 
             /* Beside each other, measured while every held part is still held. The read holds a slot from the start of the pass and
                its first detector is held, so a pass that runs the read beside the collectors reaches its limit with a detector and a
