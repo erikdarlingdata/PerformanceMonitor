@@ -568,7 +568,7 @@ internal static class LiteSpeedBudgetStore
             /* #11715: a capture of running statements holds sessions running the same statement, 6 to a hash here, so get_query_pileups (5 or
                more sessions on one query_hash in one capture) has piles to read. Every row had its own hash and it answered with none. */
             if (table == "query_snapshots" && name == "query_hash")
-                return "'0x' || upper(substr(md5((q / 6)::VARCHAR || 'query_hash'), 1, 16))";
+                return "'0x' || upper(substr(md5((q // 6)::VARCHAR || 'query_hash'), 1, 16))";
             if (name.EndsWith("_hash", StringComparison.Ordinal) || name.EndsWith("_handle", StringComparison.Ordinal) || name == "query_hash")
                 return "'0x' || upper(substr(md5(q::VARCHAR || '" + name + "'" + (name.Contains("plan", StringComparison.Ordinal) ? " || pv::VARCHAR" : "") + "), 1, 16))";
             if (name == "login_name") return "'app_login_' || (q % 20)";
