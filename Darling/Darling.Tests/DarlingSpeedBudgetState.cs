@@ -98,7 +98,7 @@ internal sealed class DarlingSpeedBudgetState : IDarlingSeedPhases
         {
             /* #11715: every policy job runs once to completion before the VACUUM, so nothing the policies would do is left for the first-call pass. */
             var jobsWatch = Stopwatch.StartNew();
-            await RunPolicyJobsOnceAsync(connection, PolicyJobLimit, Timings, ct);
+            await RunPolicyJobsOnceAsync(connection, ct);
             Timings["policy_jobs_run"] = jobsWatch.Elapsed;
 
             /* A live store has autovacuum statistics, so the first call plans on them. */
@@ -162,20 +162,17 @@ internal sealed class DarlingSpeedBudgetState : IDarlingSeedPhases
     internal static readonly TimeSpan PolicyJobLimit = TimeSpan.FromMinutes(90);
 
     /// <summary>
-    /// Runs every TimescaleDB policy job of the store schema once, then once more through the scheduler. The first-call pass restarts PostgreSQL
-    /// before every call, and on each start the scheduler runs every job whose next start has passed: a seed that leaves them all overdue makes a long
-    /// job (a compression or a refresh over days of rows) land inside the call being timed, and a restart that cuts it short leaves it overdue again
-    /// for the next call. A store the service has run for days does not have every policy job overdue at once.
-    /// The work is <c>CALL run_job</c> for each job, oldest next start first: it takes a second at scale 0.01. The scheduler's run follows for every job
-    /// together (next start set to now for all of them, one wait over <c>job_stats</c>), because TimescaleDB keeps its job history
-    /// (<c>get_store_job_runs</c>) for the scheduler's runs only, and a scheduler run is a near no-op once the work is done. Waiting for each job's
-    /// scheduler run one at a time took 613 s at scale 0.01 against 1 s for the work: that is the scheduler's pickup latency per job, not work.
-    /// <paramref name="limit"/> bounds the wait for all the scheduler runs together.
+    /// Runs each TimescaleDB policy job of the store schema once through the scheduler, oldest next start first, and waits for it. The first-call pass
+    /// restarts PostgreSQL before every call, and on each start the scheduler runs every job whose next start has passed: a seed that leaves them all
+    /// overdue makes a long job (a compression or a refresh over days of rows) land inside the call being timed, and a restart that cuts it
+    /// short leaves it overdue again for the next call. A store the service has run for days does not have every policy job overdue at once.
+    /// A run goes through the scheduler (the job's next start set to now) and not through <c>CALL run_job</c>, because TimescaleDB keeps its job history
+    /// (<c>get_store_job_runs</c>) for the scheduler's runs only.
     /// </summary>
     internal static async Task RunPolicyJobsOnceAsync(NpgsqlConnection connection, CancellationToken ct) =>
-        await RunPolicyJobsOnceAsync(connection, PolicyJobLimit, null, ct);
+        await RunPolicyJobsOnceAsync(connection, PolicyJobLimit, ct);
 
-    internal static async Task RunPolicyJobsOnceAsync(NpgsqlConnection connection, TimeSpan limit, Dictionary<string, TimeSpan>? timings, CancellationToken ct)
+    internal static async Task RunPolicyJobsOnceAsync(NpgsqlConnection connection, TimeSpan limit, CancellationToken ct)
     {
         var jobs = new List<int>();
         await using (var read = new NpgsqlCommand(
@@ -191,79 +188,55 @@ internal sealed class DarlingSpeedBudgetState : IDarlingSeedPhases
             }
         }
 
-        var work = Stopwatch.StartNew();
         foreach (var jobId in jobs)
         {
-            await using var run = new NpgsqlCommand("CALL run_job($1)", connection) { CommandTimeout = 0 };
-            run.Parameters.AddWithValue(jobId);
-            await run.ExecuteNonQueryAsync(ct);
-        }
+            /* The database's own clock on both sides: a run counts when it started after this point. */
+            DateTime startedAfter;
+            await using (var mark = new NpgsqlCommand("SELECT clock_timestamp()::timestamp", connection))
+            {
+                startedAfter = (DateTime)(await mark.ExecuteScalarAsync(ct))!;
+            }
 
-        if (timings is not null)
-        {
-            timings["policy_jobs_work"] = work.Elapsed;
-        }
+            await using (var due = new NpgsqlCommand("SELECT alter_job($1, next_start => clock_timestamp())", connection))
+            {
+                due.Parameters.AddWithValue(jobId);
+                await due.ExecuteNonQueryAsync(ct);
+            }
 
-        /* The database's own clock on both sides: a run counts when it started after this point. */
-        DateTime startedAfter;
-        await using (var mark = new NpgsqlCommand("SELECT clock_timestamp()::timestamp", connection))
-        {
-            startedAfter = (DateTime)(await mark.ExecuteScalarAsync(ct))!;
-        }
-
-        var scheduled = Stopwatch.StartNew();
-        await using (var due = new NpgsqlCommand("SELECT alter_job(job_id, next_start => clock_timestamp()) FROM unnest($1) AS t(job_id)", connection))
-        {
-            due.Parameters.AddWithValue(jobs.ToArray());
-            await due.ExecuteNonQueryAsync(ct);
-        }
-
-        await WaitForSchedulerRunsAsync(connection, jobs, startedAfter, limit, ct);
-        if (timings is not null)
-        {
-            timings["policy_jobs_scheduled"] = scheduled.Elapsed;
+            await WaitForSchedulerRunAsync(connection, jobId, startedAfter, limit, ct);
         }
     }
 
-    /// <summary>
-    /// Waits until <c>job_stats</c> shows, for every job, a run that started after <paramref name="startedAfter"/> and has finished. A job whose run
-    /// ended in anything but success is an error as soon as it is seen, as a failed <c>run_job</c> was.
-    /// </summary>
-    private static async Task WaitForSchedulerRunsAsync(NpgsqlConnection connection, IReadOnlyList<int> jobs, DateTime startedAfter, TimeSpan limit, CancellationToken ct)
+    /// <summary>Waits until <c>job_stats</c> shows a run of the job that started after <paramref name="startedAfter"/> and has finished. A failed run is an error, as a failed <c>run_job</c> was.</summary>
+    private static async Task WaitForSchedulerRunAsync(NpgsqlConnection connection, int jobId, DateTime startedAfter, TimeSpan limit, CancellationToken ct)
     {
         var watch = Stopwatch.StartNew();
-        var waiting = jobs.ToHashSet();
-        while (waiting.Count > 0)
+        while (true)
         {
+            string? status = null;
             await using (var poll = new NpgsqlCommand(
-                @"SELECT job_id, last_run_status FROM timescaledb_information.job_stats
-                  WHERE job_id = ANY($1) AND last_run_started_at::timestamp >= $2 AND job_status <> 'Running' AND last_run_status IS NOT NULL",
+                @"SELECT last_run_status FROM timescaledb_information.job_stats
+                  WHERE job_id = $1 AND last_run_started_at::timestamp >= $2 AND job_status <> 'Running' AND last_run_status IS NOT NULL",
                 connection))
             {
-                poll.Parameters.AddWithValue(waiting.ToArray());
+                poll.Parameters.AddWithValue(jobId);
                 poll.Parameters.AddWithValue(startedAfter);
-                await using var reader = await poll.ExecuteReaderAsync(ct);
-                while (await reader.ReadAsync(ct))
-                {
-                    var jobId = reader.GetInt32(0);
-                    var status = reader.GetString(1);
-                    if (!string.Equals(status, "Success", StringComparison.OrdinalIgnoreCase))
-                    {
-                        throw new InvalidOperationException($"TimescaleDB job {jobId} ended {status} in the scheduler's run.");
-                    }
-
-                    waiting.Remove(jobId);
-                }
+                status = await poll.ExecuteScalarAsync(ct) as string;
             }
 
-            if (waiting.Count == 0)
+            if (status is not null)
             {
+                if (!string.Equals(status, "Success", StringComparison.OrdinalIgnoreCase))
+                {
+                    throw new InvalidOperationException($"TimescaleDB job {jobId} ended {status} in the scheduler's run.");
+                }
+
                 return;
             }
 
             if (watch.Elapsed > limit)
             {
-                throw new TimeoutException($"{waiting.Count} TimescaleDB jobs ({string.Join(", ", waiting.Order().Take(10))}) did not finish a scheduler run within {limit.TotalMinutes:0.#} minutes.");
+                throw new TimeoutException($"TimescaleDB job {jobId} did not finish a scheduler run within {limit.TotalMinutes:0} minutes.");
             }
 
             await Task.Delay(TimeSpan.FromSeconds(1), ct);
