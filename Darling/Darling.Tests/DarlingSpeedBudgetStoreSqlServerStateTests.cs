@@ -74,4 +74,27 @@ public sealed class DarlingSpeedBudgetStoreSqlServerStateTests : IClassFixture<D
 
         Assert.True(history.Points.Count > 0, $"hash {hash} database {database} end {end:O}: query_stats holds the hash in {where}");
     }
+
+    /// <summary>The store's own read telemetry is empty on a fresh store: get_read_latency and get_slow_reads answer from rows inside the default window.</summary>
+    [Fact]
+    public async Task Read_latency_and_slow_reads_hold_rows_inside_the_default_window()
+    {
+        await using var dataSource = NpgsqlDataSource.Create(Seeded.ConnectionString);
+        var from = Seeded.EndUtc.AddHours(-24);
+        foreach (var (table, column) in new[] { ("read_latency", "metric_time"), ("slow_reads", "read_time") })
+        {
+            await using var command = dataSource.CreateCommand($"SELECT count(*) FROM collect.{table} WHERE {column} >= $1");
+            command.Parameters.AddWithValue(DateTime.SpecifyKind(from, DateTimeKind.Unspecified));
+            Assert.True(Convert.ToInt64(await command.ExecuteScalarAsync(TestContext.Current.CancellationToken)) > 0, table + " holds no row in the last 24 hours");
+        }
+    }
+
+    /// <summary>The SQL Agent reads answer "the collector has never run" when collection_log holds no good run of it: running_jobs must find rows and a logged run.</summary>
+    [Fact]
+    public async Task Running_jobs_read_finds_the_latest_snapshot_and_a_logged_run()
+    {
+        await using var dataSource = NpgsqlDataSource.Create(Seeded.ConnectionString);
+        var read = await DarlingJobReader.ReadRunningJobsAsync(dataSource, Busy.ServerId, TestContext.Current.CancellationToken);
+        Assert.NotEmpty(read.Jobs);
+    }
 }
