@@ -16,11 +16,11 @@ using Xunit;
 
 namespace Darling.Tests;
 
-/* The statement capture of the first-call budget harness (#11777). Each fact mints its own plain scratch database, so no
-   rows or relations are shared with another live class. pg_stat_statements settings are cluster-wide and its reset is
-   too, so the class runs in the collection of the other classes that reset it or change cluster settings, and puts the
+/* #1776 own-store: each fact mints its own plain scratch database, so no rows or relations are shared with another live
+   class. The statement capture of the first-call budget harness (#11777). pg_stat_statements settings are cluster-wide
+   (ALTER SYSTEM) and so is its reset, so the class runs in the pg-cluster-roles collection, alone (#5602), and puts the
    two settings it changes back when it is done. */
-[Collection("darling-config-env")]
+[Collection("pg-cluster-roles")]
 public sealed class DarlingFirstCallStatementCaptureLiveTests
 {
     private static string? BaseConnectionString => Environment.GetEnvironmentVariable("DARLING_TEST_PG");
