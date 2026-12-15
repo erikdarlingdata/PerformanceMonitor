@@ -95,4 +95,14 @@ public static class ReadOutcomeClassifier
 
         return ReadOutcome.Error;
     }
+
+    /// <summary>The bytes a <c>timed_out</c> status answer begins with: <c>McpHelpers.Status</c> writes <c>status</c> first in compact
+    /// JSON, so the prefix is exact against the one producer, and a prefix test spares a data page a parse on every read.</summary>
+    internal const string TimedOutEnvelopePrefix = "{\"status\":\"timed_out\",";
+
+    /// <summary>#11776: whether the text is a status answer whose status is <c>timed_out</c>, the word a read answers with when the
+    /// service's own deadline stopped it (it answers as a payload, not as the error envelope <see cref="ClassifySentence"/> reads). The
+    /// one test both read surfaces share: the MCP filter calls it on the GCF-decoded text and the web read loop on the tool's JSON.</summary>
+    internal static bool IsTimedOutAnswer(string? text) =>
+        text is not null && text.AsSpan().TrimStart().StartsWith(TimedOutEnvelopePrefix.AsSpan(), StringComparison.Ordinal);
 }
