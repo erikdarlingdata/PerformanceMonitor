@@ -40,6 +40,7 @@
 
   <ItemGroup>
     <PackageReference Include="xunit.v3" />
+    <PackageReference Include="CsCheck" />
     <!-- #5943: Thread.Sleep is banned in test code (RS0030, an error in .editorconfig). A test that waits for something
          uses TestWait.WaitUntil (Darling.Tests/TestTimeHelpers.cs); the file holds the one-line reason and the way out. -->
     <PackageReference Include="Microsoft.CodeAnalysis.BannedApiAnalyzers" PrivateAssets="all" />
