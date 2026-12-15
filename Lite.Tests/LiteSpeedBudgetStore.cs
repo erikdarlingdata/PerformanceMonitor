@@ -563,11 +563,17 @@ internal static class LiteSpeedBudgetStore
             if (name == "database_name") return "'SeedDb' || lpad((q % " + DatabaseCount + ")::VARCHAR, 3, '0')";
             if (name == "deadlock_graph_xml") return "'" + DeadlockXml + "'";
             if (name == "blocked_process_report_xml") return "'" + BlockedProcessXml + "'";
+            /* #11715: the system_health session holds every event type the health parser reads, in the proportions of a busy server, so the
+               get_health_parser_* reads have rows. A row's event_type, XML and stored broker notification all come from one bucket of its number. */
+            if (table == "system_health_events" && name == "event_type") return SystemHealthEventTypeSql;
+            if (table == "system_health_events" && name == "event_xml") return SystemHealthEventXmlSql;
+            if (table == "system_health_events" && name == "plain_notification")
+                return "CASE WHEN " + SysBucket + " >= 60 AND " + SysBucket + " < 75 THEN " + BrokerNotificationSql + " ELSE '<shred>' END";
             if (name == "event_xml")
                 return "'<event name=\"wait_info\" package=\"sqlserver\" timestamp=\"' || strftime(ts, '%Y-%m-%dT%H:%M:%S') || '.000Z\">" +
                        "<data name=\"wait_type\"><type name=\"wait_types\" package=\"sqlserver\"/><value>66</value><text>PAGEIOLATCH_SH</text></data>" +
                        "<data name=\"duration\"><value>1500</value></data><data name=\"signal_duration\"><value>12</value></data></event>'";
-            if (name == "event_type") return table == "system_health_events" ? "'wait_info'" : "'event_' || (i % 12)";
+            if (name == "event_type") return "'event_' || (i % 12)";
             if (name.EndsWith("_xml", StringComparison.Ordinal) || name.Contains("plan_xml", StringComparison.Ordinal)
                 || name == "query_plan" || name == "query_plan_text" || name == "live_query_plan")
                 return "list_extract(@PLANS@, 1 + ((q + pv * 13) % 40)::INTEGER)";
@@ -614,6 +620,117 @@ internal static class LiteSpeedBudgetStore
         if (upper == "SMALLINT") return "(" + h + " % 100)::SMALLINT";
         if (upper == "INTEGER") return "(" + h + " % 100000)::INTEGER";
         return "(" + h + " % 1000000)::BIGINT";
+    }
+
+    /* ═══════════ #11715: the system_health session's events ═══════════ */
+
+    /// <summary>A row's bucket, 0 to 99, which decides its event type: wait_info 45%, the four sp_server_diagnostics components 5% each,
+    /// memory broker 15%, scheduler monitor 10%, error_reported 8%, memory node OOM 2%.</summary>
+    private const string SysBucket = "(i % 100)";
+
+    /// <summary>A second number per row, 0 to 9, which decides whether the event is one the health parser calls significant (about 1 in 10, a broker SHRINK 2 in 10).</summary>
+    private const string SysV = "(hash(i * 977) % 10)";
+
+    private const string BrokerNotificationSql = "CASE WHEN " + SysV + " < 2 THEN 'SHRINK' WHEN " + SysV + " < 5 THEN 'GROW' ELSE 'STABLE' END";
+
+    private static readonly (int From, int To, string Type)[] SysEventBuckets =
+    [
+        (0, 40, "wait_info"),
+        (40, 45, "sp_server_diagnostics_component_result"),
+        (45, 50, "sp_server_diagnostics_component_result"),
+        (50, 55, "sp_server_diagnostics_component_result"),
+        (55, 60, "sp_server_diagnostics_component_result"),
+        (60, 75, "memory_broker_ring_buffer_recorded"),
+        (75, 85, "scheduler_monitor_system_health_ring_buffer_recorded"),
+        (85, 93, "error_reported"),
+        (93, 95, "memory_node_oom_ring_buffer_recorded"),
+        (95, 100, "wait_info"),
+    ];
+
+    private static string SystemHealthEventTypeSql { get; } =
+        "CASE " + string.Join(" ", SysEventBuckets.Select(b => $"WHEN {SysBucket} >= {b.From} AND {SysBucket} < {b.To} THEN '{b.Type}'")) + " END";
+
+    /// <summary>The event XML of each bucket, each in the shape the parser reads (PerformanceMonitor.Common SystemHealthParser): a wait with its
+    /// statement and session, the four sp_server_diagnostics components, a broker event in the plain shape, a scheduler monitor row, an error, a node OOM.</summary>
+    private static string SystemHealthEventXmlSql { get; } = BuildSystemHealthXml();
+
+    private static string BuildSystemHealthXml()
+    {
+        var exprs = new Dictionary<string, string>(StringComparer.Ordinal)
+        {
+            ["ts"] = "strftime(ts, '%Y-%m-%dT%H:%M:%S')",
+            ["v"] = SysV,
+            ["state"] = "CASE WHEN " + SysV + " = 0 THEN 'WARNING' ELSE 'CLEAN' END",
+            ["notification"] = BrokerNotificationSql,
+            ["duration"] = "400 + " + SysV + " * 300",
+            ["pending"] = "CASE WHEN " + SysV + " = 0 THEN 25 ELSE 2 END",
+            ["memlow"] = "CASE WHEN " + SysV + " = 0 THEN 'RESOURCE_MEMPHYSICAL_LOW' ELSE 'RESOURCE_MEM_STEADY' END",
+            ["cpu"] = "CASE WHEN " + SysV + " = 0 THEN 94 ELSE 25 + " + SysV + " END",
+            ["severity"] = "CASE WHEN " + SysV + " < 4 THEN 19 ELSE 16 END",
+            ["id"] = "i",
+        };
+        string Event(string name, string body) =>
+            XmlSql("<event name=\"" + name + "\" package=\"sqlserver\" timestamp=\"@ts@.000Z\">" + body + "</event>", exprs);
+        string Component(string component, string stateValue, string payload) =>
+            "<data name=\"component\"><type name=\"component_type\" package=\"sqlserver\"/><value>1</value><text>" + component + "</text></data>" +
+            "<data name=\"state\"><type name=\"component_state\" package=\"sqlserver\"/><value>" + stateValue + "</value><text>@state@</text></data>" +
+            "<data name=\"data\"><value>" + payload + "</value></data>";
+        string Data(string name, string value) => "<data name=\"" + name + "\"><value>" + value + "</value></data>";
+
+        var wait = Event("wait_info",
+            "<data name=\"wait_type\"><type name=\"wait_types\" package=\"sqlserver\"/><value>66</value><text>PAGEIOLATCH_SH</text></data>" +
+            Data("duration", "@duration@") + Data("signal_duration", "12") + Data("wait_resource", "5:1:1024") +
+            "<action name=\"session_id\" package=\"sqlserver\"><value>55</value></action>" +
+            "<action name=\"sql_text\" package=\"sqlserver\"><value>SELECT o.col FROM dbo.Orders AS o WHERE o.k = 1</value></action>");
+        var system = Event("sp_server_diagnostics_component_result", Component("SYSTEM", "1",
+            "<system spinlockBackoffs=\"0\" sickSpinlockType=\"none\" sickSpinlockTypeAfterAv=\"none\" latchWarnings=\"0\" isAccessViolationOccurred=\"0\" " +
+            "writeAccessViolationCount=\"0\" totalDumpRequests=\"0\" intervalDumpRequests=\"0\" nonYieldingTasksReported=\"0\" pageFaults=\"1200\" " +
+            "systemCpuUtilization=\"@cpu@\" sqlCpuUtilization=\"@cpu@\" BadPagesDetected=\"0\" BadPagesFixed=\"0\"/>"));
+        var resource = Event("sp_server_diagnostics_component_result", Component("RESOURCE", "1",
+            "<resource lastNotification=\"@memlow@\" outOfMemoryExceptions=\"0\" isAnyPoolOutOfMemory=\"0\" processOutOfMemoryPeriod=\"0\">" +
+            "<memoryReport name=\"Process/System Counts\"><entry description=\"Available Physical Memory\" value=\"6442450944\"/>" +
+            "<entry description=\"Available Virtual Memory\" value=\"137438953472\"/><entry description=\"Available Paging File\" value=\"12884901888\"/>" +
+            "<entry description=\"Working Set\" value=\"52613349376\"/><entry description=\"Percent of Committed Memory in WS\" value=\"100\"/>" +
+            "<entry description=\"Page Faults\" value=\"4100200\"/></memoryReport></resource>"));
+        var queryProcessing = Event("sp_server_diagnostics_component_result", Component("QUERY_PROCESSING", "1",
+            "<queryProcessing maxWorkers=\"960\" workersCreated=\"310\" workersIdle=\"120\" tasksCompletedWithinInterval=\"48210\" pendingTasks=\"@pending@\" " +
+            "oldestPendingTaskWaitingTime=\"900\" hasUnresolvableDeadlockOccurred=\"0\" hasDeadlockedSchedulersOccurred=\"0\"><blockingTasks/></queryProcessing>"));
+        var io = Event("sp_server_diagnostics_component_result", Component("IO_SUBSYSTEM", "1",
+            "<ioSubsystem ioLatchTimeouts=\"0\" intervalLongIos=\"3\" totalLongIos=\"41\"><longestPendingRequests>" +
+            "<pendingRequest filePath=\"D:\\Data\\SeedDb001.mdf\" duration=\"2100\"/></longestPendingRequests></ioSubsystem>"));
+        var broker = Event("memory_broker_ring_buffer_recorded",
+            Data("id", "@id@") + Data("pool_metadata_id", "2") + Data("delta_time", "60000") + Data("memory_ratio", "100") + Data("new_target", "8388608") +
+            Data("overall", "16777216") + Data("rate", "0") + Data("currently_predicated", "8388608") + Data("currently_allocated", "8300000") +
+            Data("previously_allocated", "8350000") + Data("broker", "MEMORYBROKER_FOR_CACHE") + Data("notification", "@notification@"));
+        var scheduler = Event("scheduler_monitor_system_health_ring_buffer_recorded",
+            Data("process_utilization", "@cpu@") + Data("system_idle", "4") + Data("memory_utilization", "88") + Data("page_faults", "9100") + Data("working_set_delta", "1048576"));
+        var error = Event("error_reported",
+            Data("error_number", "824") + Data("severity", "@severity@") + Data("state", "2") +
+            Data("message", "SQL Server detected a logical consistency-based I/O error: incorrect checksum.") +
+            "<action name=\"database_id\" package=\"sqlserver\"><value>5</value></action>");
+        var oom = Event("memory_node_oom_ring_buffer_recorded",
+            Data("id", "@id@") + Data("memory_node_id", "0") + Data("memory_utilization_pct", "99") + Data("total_physical_memory_kb", "67108864") +
+            Data("available_physical_memory_kb", "262144") + Data("target_kb", "58720256") + Data("committed_kb", "58720256") +
+            "<data name=\"failure\"><value>1</value><text>FAIL_PAGE_ALLOCATION</text></data>" + Data("resources", "1") + Data("last_error", "0"));
+
+        string[] byBucket = [wait, system, resource, queryProcessing, io, broker, scheduler, error, oom];
+        int[] starts = [0, 40, 45, 50, 55, 60, 75, 85, 93];
+        var sb = new StringBuilder("CASE");
+        for (var n = 0; n < byBucket.Length; n++)
+        {
+            var upper = n + 1 < starts.Length ? starts[n + 1] : 95;
+            sb.Append(" WHEN ").Append(SysBucket).Append(" >= ").Append(starts[n]).Append(" AND ").Append(SysBucket).Append(" < ").Append(upper)
+              .Append(" THEN ").Append(byBucket[n]);
+        }
+
+        return sb.Append(" ELSE ").Append(wait).Append(" END").ToString();
+    }
+
+    /// <summary>A SQL concatenation of an XML template's text and its <c>@name@</c> markers, each marker replaced by the SQL expression <paramref name="exprs"/> holds for it.</summary>
+    private static string XmlSql(string template, Dictionary<string, string> exprs)
+    {
+        var parts = System.Text.RegularExpressions.Regex.Split(template, "(@[a-z_]+@)").Where(p => p.Length > 0);
+        return string.Join(" || ", parts.Select(p => p[0] == '@' && p[^1] == '@' ? "(" + exprs[p.Trim('@')] + ")::VARCHAR" : "'" + p.Replace("'", "''") + "'"));
     }
 
     /// <summary>The query text of query <c>q</c>. The text dimension holds the same text, so a row's digest joins to it.</summary>

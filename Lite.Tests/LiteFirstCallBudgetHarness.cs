@@ -75,7 +75,9 @@ public sealed class LiteFirstCallBudgetHarness
         var ct = TestContext.Current.CancellationToken;
 
         var root = Path.Combine(Path.GetTempPath(), "pm-firstcall-" + Guid.NewGuid().ToString("N")[..8]);
-        var dataRoot = Path.Combine(root, "data");
+        /* #11715: the store is seeded ONCE, into this template folder, and every child runs on its own copy of the folder (see RunChildAsync), so
+           the seed's minutes are paid once and not per tool, and each child still opens a file no process has read, as a first call after a start does. */
+        var dataRoot = Path.Combine(root, "template");
         Directory.CreateDirectory(dataRoot);
         var rows = new List<Row>();
         var noRecipe = new List<string>();
@@ -83,7 +85,9 @@ public sealed class LiteFirstCallBudgetHarness
         {
             /* The pass's own start is the end of the seeded window: the archive cut follows the real clock, so a far-off end would misplace the archived day. A seed that throws fails the pass. */
             var end = DateTime.UtcNow;
+            var seedStarted = Stopwatch.StartNew();
             var seeded = await LiteSpeedBudgetStore.SeedAsync(dataRoot, end, ct);
+            Console.WriteLine(string.Create(CultureInfo.InvariantCulture, $"Seeded the template store once in {seedStarted.Elapsed.TotalSeconds:0} s (insert {seeded.InsertSeconds:0} s, archive {seeded.ArchiveSeconds:0} s). Each tool runs on a copy of it."));
 
             var tools = await ListServedToolsAsync(root, ct);
             Assert.True(tools.Count > 60, $"only {tools.Count} tools are served with the writes off: the listing is wrong");
@@ -139,6 +143,9 @@ public sealed class LiteFirstCallBudgetHarness
         var resultFile = Path.Combine(root, "result-" + tool + ".json");
         var configDir = Path.Combine(root, "config-" + tool);
         Directory.CreateDirectory(configDir);
+        var copyDir = Path.Combine(root, "copy-" + tool);
+        CopyFolder(Path.GetDirectoryName(seeded.StorePath)!, copyDir);
+        seeded = seeded with { StorePath = Path.Combine(copyDir, Path.GetFileName(seeded.StorePath)) };
 
         var host = Environment.ProcessPath!;
         var psi = new ProcessStartInfo { FileName = host, RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false, CreateNoWindow = true };
@@ -155,6 +162,21 @@ public sealed class LiteFirstCallBudgetHarness
         psi.Environment[ConfigEnv] = configDir;
         psi.Environment[ResultEnv] = resultFile;
 
+        try
+        {
+            return await RunChildProcessAsync(psi, tool, resultFile, ct);
+        }
+        finally
+        {
+            /* The copy is this child's own: remove it so the folder does not hold a copy of the store for every tool at once. */
+            try { Directory.Delete(copyDir, recursive: true); }
+            catch (IOException) { /* best-effort, the root is removed at the end */ }
+            catch (UnauthorizedAccessException) { /* best-effort */ }
+        }
+    }
+
+    private static async Task<Row> RunChildProcessAsync(ProcessStartInfo psi, string tool, string resultFile, CancellationToken ct)
+    {
         using var child = Process.Start(psi)!;
         var stdout = child.StandardOutput.ReadToEndAsync(CancellationToken.None);
         var stderr = child.StandardError.ReadToEndAsync(CancellationToken.None);
@@ -180,6 +202,16 @@ public sealed class LiteFirstCallBudgetHarness
         return JsonSerializer.Deserialize<Row>(await File.ReadAllTextAsync(resultFile, ct), JsonOptions)!;
     }
 
+    /// <summary>Copies the seeded folder (the store file and the archive files beside it) for one child.</summary>
+    private static void CopyFolder(string source, string target)
+    {
+        Directory.CreateDirectory(target);
+        foreach (var file in Directory.GetFiles(source))
+            File.Copy(file, Path.Combine(target, Path.GetFileName(file)));
+        foreach (var folder in Directory.GetDirectories(source))
+            CopyFolder(folder, Path.Combine(target, Path.GetFileName(folder)));
+    }
+
     private static readonly JsonSerializerOptions JsonOptions = new() { PropertyNameCaseInsensitive = true, WriteIndented = true };
 
     private static string Truncate(string value, int max) => value.Length <= max ? value : value[..max];
@@ -194,7 +226,7 @@ public sealed class LiteFirstCallBudgetHarness
         var table = new StringBuilder();
         table.AppendLine($"First call of each served Lite MCP read tool, fresh process, seeded 7-day store. Budget {BudgetMs:0} ms.");
         table.AppendLine();
-        table.AppendLine($"Tools called: {rows.Count}. Misses: {misses}. Live, not held to the budget: {live}. Tools with no recipe: {noRecipe.Count}. Answers with no data (Status empty, unavailable, not_collected or precondition, not counted as misses): {hollow.Count}.");
+        table.AppendLine($"Tools called: {rows.Count}. Misses: {misses}. Live, not held to the budget: {live}. Tools with no recipe: {noRecipe.Count}. Answers with no data (Status empty, unavailable, not_collected, precondition or invalid, not counted as misses): {hollow.Count}.");
         if (hollow.Count > 0)
         {
             table.AppendLine();
@@ -226,7 +258,7 @@ public sealed class LiteFirstCallBudgetHarness
     /// An answer that says there was no data (#11715): a time over the budget on it proves nothing about the read, so it is named on the
     /// summary line. It is not a miss. Some are right for the seeded server (it is not Azure, has no availability group), the rest are a gap in the seed.
     /// </summary>
-    internal static bool IsHollow(Row r) => r.Status is "empty" or "unavailable" or "not_collected" or "precondition";
+    internal static bool IsHollow(Row r) => r.Status is "empty" or "unavailable" or "not_collected" or "precondition" or "invalid";
 
     /* ═══════════════════════════ the child ═══════════════════════════ */
 
@@ -276,6 +308,13 @@ public sealed class LiteFirstCallBudgetHarness
             var (value, fromStore) = Recipes[name](facts);
             if (!fromStore) fallbacks.Add(name);
             args[name] = Coerce(value, type);
+        }
+
+        /* An optional parameter the tool needs to answer at all (#11715): a tool whose only required input is not in its schema, such as a database. */
+        if (OptionalArgs.TryGetValue(tool, out var optional))
+        {
+            foreach (var (name, value) in optional(facts))
+                args[name] = value;
         }
 
         var watch = Stopwatch.StartNew();
@@ -400,6 +439,18 @@ public sealed class LiteFirstCallBudgetHarness
         ["server_name"] = f => (f.ServerName, true),
     };
 
+    /// <summary>
+    /// Arguments a tool is called with beside its required ones, keyed by TOOL, for a tool that answers <c>invalid</c> without them (#11715): its
+    /// schema marks nothing required, but the read needs a database or a rule. The values come from the seeded store like a recipe's.
+    /// </summary>
+    private static readonly Dictionary<string, Func<StoreFacts, Dictionary<string, object?>>> OptionalArgs = new(StringComparer.Ordinal)
+    {
+        /* get_object_usage reads one database of the usage snapshots: the one the store holds the most of. */
+        ["get_object_usage"] = f => new() { ["database_name"] = f.Pick("usage_database", "SeedDb000").Value },
+        /* test_query_tag_rule with no saved rule tests a draft, and the built-in text_tag rule needs no pattern or tag. */
+        ["test_query_tag_rule"] = _ => new() { ["field"] = "text_tag" },
+    };
+
     /// <summary>The values the recipes read from the seeded store, read once per child before the timer starts.</summary>
     private sealed class StoreFacts
     {
@@ -436,6 +487,8 @@ public sealed class LiteFirstCallBudgetHarness
                 $"SELECT counter_name FROM perfmon_stats WHERE server_id = {serverId} GROUP BY ALL ORDER BY count(*) DESC LIMIT 1", "counter_name");
             await facts.TryReadAsync(connection, ct,
                 $"SELECT wait_type FROM wait_stats WHERE server_id = {serverId} GROUP BY ALL ORDER BY sum(delta_wait_time_ms) DESC NULLS LAST LIMIT 1", "wait_type");
+            await facts.TryReadAsync(connection, ct,
+                $"SELECT database_name FROM object_usage_snapshots WHERE server_id = {serverId} GROUP BY ALL ORDER BY count(*) DESC LIMIT 1", "usage_database");
             if (!facts._values.ContainsKey("plan_handle"))
             {
                 await facts.TryReadAsync(connection, ct,
