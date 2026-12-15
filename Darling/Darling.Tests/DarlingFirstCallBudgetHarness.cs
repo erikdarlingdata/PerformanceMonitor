@@ -23,6 +23,7 @@ using ModelContextProtocol.Client;
 using ModelContextProtocol.Protocol;
 using Npgsql;
 using PerformanceMonitor.Darling.Service;
+using PerformanceMonitor.Darling.Storage;
 using PerformanceMonitor.Darling.Service.Mcp;
 using Xunit;
 
@@ -45,7 +46,7 @@ namespace Darling.Tests;
 /// the harness has no compose credential files for the mcp role; the report header says so.</para>
 ///
 /// <para>The parent fails only when a child crashed or a served tool has a required parameter with no recipe. A call over the budget is a
-/// MISS in the table and does not fail the fact: this pass reports. A HOLLOW answer (a status other than data, every top-level array empty,
+/// MISS in the table and does not fail the fact: this pass reports. A HOLLOW answer (a no-data status word, every top-level array empty,
 /// or a recipe fallback) is a seed gap unless <see cref="ExpectedEmpty"/> names the tool and why. It runs only when
 /// <c>PM_TIMING_HARNESS</c> is <c>1</c>, and writes <c>darling-first-call-budget.json</c> and <c>.md</c> into <c>PM_TIMING_OUT</c>.</para>
 ///
@@ -101,6 +102,20 @@ public sealed class DarlingFirstCallBudgetHarness
         ["get_compiles_after_evict"] = "a journal entry exists only after evict_cached_plan ran, and the seed makes none",
         ["get_custom_alert_rule"] = "a custom alert rule exists only after a write tool saved one, and the seed makes none",
         ["get_custom_view"] = "a saved view exists only after a write tool saved one, and the seed makes none",
+        ["get_people"] = "people are added by a write tool or the web sign-in, and the seed makes none",
+        ["list_custom_alert_rules"] = "custom alert rules are saved by a write tool, and the seed makes none",
+        ["list_custom_views"] = "saved views are saved by a write tool, and the seed makes none",
+        ["get_mute_rules"] = "mute rules are created by a write tool, and the seed makes none",
+        ["list_alert_sources"] = "alert sources are added by a write tool, and the seed makes none",
+        ["list_query_tag_rules"] = "query tag rules are saved by a write tool, and the seed makes none",
+        ["list_investigation_requests"] = "an investigation request is raised by a write tool or an agent, and the seed makes none",
+        ["get_investigation_evidence"] = "a request id comes only from list_investigation_requests, which is empty until a request is raised, so the lookup finds none",
+        ["get_investigation_reports"] = "a report is submitted by an investigating agent through a write tool, and the seed makes none",
+        ["wait_for_investigation_requests"] = "it waits for a request an agent or a write tool raises, and the seed makes none",
+        ["get_change_windows"] = "a change window is declared by a write tool, and the seed makes none",
+        ["get_change_watches"] = "a change watch is set by a write tool, and the seed makes none",
+        ["get_saved_perfcast_projections"] = "a projection is saved by a write tool, and the seed makes none",
+        ["get_identity_capacity_exclusions"] = "an exclusion is added by a write tool, and the seed makes none",
     };
 
     /// <summary>Which seeded server a tool is called for.</summary>
@@ -137,24 +152,48 @@ public sealed class DarlingFirstCallBudgetHarness
     }
 
     /// <summary>
-    /// Why a row's answer is hollow, or null when it is not (#11715): a status other than data, every top-level array empty, or a recipe
-    /// fallback (the seed lacked the value the argument was meant to be). A call that failed is a miss, not hollow.
+    /// The status words that say a read found nothing to time (#11715): the tools' own no-data words, from the empty-result guide in the server
+    /// instructions. Any other status word (<c>findings</c>, <c>ok</c>, <c>deadlocks</c>, <c>table_bloat</c>, <c>text</c> for a plan) is the tool's own
+    /// name for an answer with content, so it is not hollow on its status.
+    /// </summary>
+    internal static readonly HashSet<string> NoDataStatuses = new(StringComparer.Ordinal)
+    {
+        "empty", "unavailable", "not_collected", "precondition", "invalid", "error", "not_found",
+    };
+
+    /// <summary>
+    /// Why a row's answer is hollow, or null when it is not (#11715): a no-data status (<see cref="NoDataStatuses"/>), every top-level array
+    /// empty, or a recipe fallback (the seed lacked the value the argument was meant to be). A call that failed is a miss, not hollow.
     /// </summary>
     internal static string? HollowReason(Row r)
     {
         if (r.Status is "crashed" or "timeout" or "exception" || r.Error is not null) return null;
         var reasons = new List<string>();
-        if (r.Status != "data") reasons.Add("status " + r.Status);
+        if (NoDataStatuses.Contains(r.Status)) reasons.Add("status " + r.Status);
         if (r.ArraysEmpty) reasons.Add("every top-level array is empty");
         if (r.Fallbacks is { Count: > 0 }) reasons.Add("recipe fallback for " + string.Join(", ", r.Fallbacks));
         return reasons.Count == 0 ? null : string.Join("; ", reasons);
+    }
+
+    /// <summary>
+    /// True when a 7-day run was refused for its window (#11715): the answer is <c>invalid</c> and its message names a window parameter the
+    /// tool takes (get_finops names <c>hours_back</c>, compare_analysis too). Such a tool has no 7-day form: its run is dropped from the timed
+    /// rows and listed in the report. Judged on the tool's own message, before the harness adds its cap note. An <c>invalid</c> that names
+    /// anything else is a bad recipe and stays a hollow row.
+    /// </summary>
+    internal static bool RefusesSevenDay(Row r, ToolSpec tool)
+    {
+        if (r.Status != "invalid" || string.IsNullOrEmpty(r.Note)) return false;
+        var names = tool.Params.Select(p => p.Name).Where(n => n is "hours_back" or "days" || (n.Contains('_', StringComparison.Ordinal) && WindowPairs.Any(w => w.Start == n || w.End == n)));
+        return names.Any(n => System.Text.RegularExpressions.Regex.IsMatch(r.Note, @"\b" + System.Text.RegularExpressions.Regex.Escape(n) + @"\b"));
     }
 
     internal static bool IsMiss(Row r) => r.Ms > BudgetMs || r.Status is "timeout" or "crashed" or "exception" || r.Error is not null;
 
     /// <summary>The markdown and JSON of a pass, in Lite's shape with the Darling additions (the warm/cold line, the scale, the 7-day rows, jobs that ran).</summary>
     internal static (string Markdown, string Json) BuildReport(
-        IReadOnlyList<Row> rows, IReadOnlyList<string> noRecipe, IReadOnlyList<string> notServed, bool cold, double scale, string login)
+        IReadOnlyList<Row> rows, IReadOnlyList<string> noRecipe, IReadOnlyList<string> notServed, bool cold, double scale, string login,
+        IReadOnlyList<string>? noSevenDay = null)
     {
         var sorted = rows.OrderByDescending(r => r.Ms).ToList();
         var misses = sorted.Where(IsMiss).Select(r => r.Label).ToList();
@@ -172,6 +211,7 @@ public sealed class DarlingFirstCallBudgetHarness
         text.AppendLine();
         text.AppendLine($"Runs: {rows.Count}. Misses: {misses.Count}. Hollow answers not explained by ExpectedEmpty: {unexplained.Count}. Hollow and expected: {expected.Count}. Tools with no recipe: {noRecipe.Count}.");
         if (notServed.Count > 0) text.AppendLine("Named slow tools that are not served: " + string.Join(", ", notServed));
+        if (noSevenDay is { Count: > 0 }) text.AppendLine("No 7-day form (the tool refuses the 7-day window, so it has one row): " + string.Join(", ", noSevenDay));
         if (unexplained.Count > 0) text.AppendLine("Hollow, a gap in the seed: " + string.Join(", ", unexplained));
         text.AppendLine();
         text.AppendLine("| Tool | ms | Budget | Status | Bytes | Note |");
@@ -204,6 +244,7 @@ public sealed class DarlingFirstCallBudgetHarness
             hollow_expected = expected,
             no_recipe = noRecipe,
             not_served = notServed,
+            no_seven_day_form = noSevenDay ?? [],
             rows = sorted.Select(r => new
             {
                 r.Label, r.Tool, ms = Math.Round(r.Ms, 1), r.Status, r.Bytes, r.Error, r.Note, miss = IsMiss(r), hollow = HollowReason(r),
@@ -267,16 +308,23 @@ public sealed class DarlingFirstCallBudgetHarness
             }
 
             var rows = new List<Row>();
+            var noSevenDay = new List<string>();
             foreach (var (tool, label, args, fallbacks, note) in work)
             {
                 await RunColdStepAsync(restart, seeded.ConnectionString, ct);
                 var row = await RunChildAsync(tool.Name, label, args, fallbacks, seeded.ConnectionString, root, ct);
+                if (label.EndsWith(" (7d)", StringComparison.Ordinal) && RefusesSevenDay(row, tool))
+                {
+                    noSevenDay.Add(tool.Name);
+                    continue;
+                }
+
                 row = row with { Note = note is null ? row.Note : (row.Note is null ? note : note + ". " + row.Note) };
                 row = row with { Jobs = await JobsDuringAsync(seeded.ConnectionString, row, ct) };
                 rows.Add(row);
             }
 
-            var (markdown, json) = BuildReport(rows, noRecipe, notServed, cold: !string.IsNullOrWhiteSpace(restart), scale, "the store owner (no compose credential files in a seeded store)");
+            var (markdown, json) = BuildReport(rows, noRecipe, notServed, cold: !string.IsNullOrWhiteSpace(restart), scale, "the store owner (no compose credential files in a seeded store)", noSevenDay);
             Console.WriteLine(markdown);
             if (Environment.GetEnvironmentVariable("PM_TIMING_OUT") is { Length: > 0 } outDir)
             {
@@ -427,7 +475,94 @@ public sealed class DarlingFirstCallBudgetHarness
     {
         [("get_finops", "view")] = () => JsonValue.Create("utilization"),
         [("get_finops_inventory", "view")] = () => JsonValue.Create("server_inventory"),
+        /* #11715: the metric the trend reads from the seeded wait stats (the schema lists the names in its description, not in an enum). */
+        [("get_server_trend", "metric")] = () => JsonValue.Create("total_waits"),
+        /* get_query_repro_script builds its script from the stored text of one query hash. */
+        [("get_query_repro_script", "kind")] = () => JsonValue.Create("query_hash"),
     };
+
+    /// <summary>
+    /// A well-formed rule definition for test_custom_alert_rule and backtest_custom_alert_rule (#11715): a literal in the validator's shape,
+    /// since a rule is a JSON document, not a value the store holds. The metric reads the seeded wait stats.
+    /// </summary>
+    internal const string RuleDefinitionJson =
+        "{\"metric\":{\"source\":\"wait_stats\",\"measure\":\"wait_time_ms\",\"aggregate\":\"sum\",\"hours\":1},"
+        + "\"predicate\":{\"op\":\"gt\",\"warnThreshold\":80,\"criticalThreshold\":95}}";
+
+    private const string TimeFormat = "'YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"'";
+
+    /// <summary>
+    /// The arguments a tool needs beyond its required parameters, or in place of a required one the generic recipe can not make (#11715):
+    /// optional parameters a tool answers with an <c>invalid</c> without (a filter, a table, a rule, a database), and the keys of one stored
+    /// row for the plan tools, formatted the way the listing tool returns them. Values come from the seeded store through <paramref name="facts"/>,
+    /// read before the first cold step. A fact the store lacks leaves the argument out and adds its name to <paramref name="fallbacks"/>.
+    /// </summary>
+    internal static async Task ToolSpecificArgumentsAsync(
+        ToolSpec tool, DarlingSeededServer server, StoreFacts facts, Dictionary<string, JsonNode?> args, List<string> fallbacks, CancellationToken ct)
+    {
+        async Task<Dictionary<string, string?>?> Row(string key, string sql) => await facts.RowAsync(key, sql, server.ServerId, ct);
+        void Set(string name, string? value)
+        {
+            if (value is null) { if (!fallbacks.Contains(name)) fallbacks.Add(name); return; }
+            args[name] = Coerce(value, tool.Find(name)?.Type ?? "string");
+            fallbacks.Remove(name);
+        }
+
+        switch (tool.Name)
+        {
+            case "test_custom_alert_rule":
+            case "backtest_custom_alert_rule":
+                args["definition"] = JsonValue.Create(RuleDefinitionJson);
+                break;
+            case "test_query_tag_rule":
+                /* A draft of the one field that needs no tag and no pattern. */
+                args["field"] = JsonValue.Create("text_tag");
+                break;
+            case "measure_store_table":
+                args["table"] = JsonValue.Create("collect.query_snapshots");
+                break;
+            case "get_query_repro_script":
+                Set("query_hash", await facts.BusiestAsync("query_hash", server.ServerId, ct));
+                break;
+            case "get_object_usage":
+                Set("database_name", (await Row("object_usage_database",
+                    "SELECT database_name FROM collect.index_object_stats WHERE server_id = @s AND database_name IS NOT NULL GROUP BY database_name ORDER BY count(*) DESC, database_name LIMIT 1"))?["database_name"]);
+                break;
+            case "find_schema_objects":
+                Set("name_contains", (await Row("schema_object_name",
+                    "SELECT object_name FROM collect.schema_objects WHERE server_id = @s AND valid_to IS NULL AND object_name IS NOT NULL ORDER BY object_name LIMIT 1"))?["object_name"]);
+                break;
+            case "get_active_query_plan_xml":
+            {
+                var row = await Row("active_plan",
+                    $"SELECT to_char(collection_time, {TimeFormat}) AS collection_time, session_id::text AS session_id, COALESCE(request_id, 0)::text AS request_id "
+                    + "FROM collect.query_snapshots WHERE server_id = @s AND query_plan IS NOT NULL ORDER BY collection_time DESC LIMIT 1");
+                Set("collection_time", row?["collection_time"]);
+                Set("session_id", row?["session_id"]);
+                Set("request_id", row?["request_id"]);
+                break;
+            }
+            case "get_blocking_plan_xml":
+            {
+                var row = await Row("blocking_plan",
+                    $"SELECT to_char(event_time, {TimeFormat}) AS event_time, blocked_spid::text AS blocked_spid, blocking_spid::text AS blocking_spid, "
+                    + "COALESCE(blocked_ecid, 0)::text AS blocked_ecid, COALESCE(blocking_ecid, 0)::text AS blocking_ecid "
+                    + "FROM collect.blocked_process_reports WHERE server_id = @s AND blocked_query_plan_xml IS NOT NULL AND blocked_query_plan_xml <> '' ORDER BY collection_time DESC LIMIT 1");
+                foreach (var name in new[] { "event_time", "blocked_spid", "blocking_spid", "blocked_ecid", "blocking_ecid" }) Set(name, row?[name]);
+                break;
+            }
+            case "get_deadlock_plan_xml":
+            {
+                var row = await Row("deadlock_plan",
+                    $"SELECT to_char(collection_time, {TimeFormat}) AS collection_time, to_char(deadlock_time, {TimeFormat}) AS deadlock_time, victim_process_id "
+                    + "FROM collect.deadlocks WHERE server_id = @s AND victim_query_plan_xml IS NOT NULL AND victim_query_plan_xml <> '' ORDER BY collection_time DESC LIMIT 1");
+                Set("collection_time", row?["collection_time"]);
+                Set("deadlock_time", row?["deadlock_time"]);
+                if (row?["victim_process_id"] is { } victim) args["victim_process_id"] = JsonValue.Create(victim);
+                break;
+            }
+        }
+    }
 
     private static string TypeDefault(string type) => type switch { "integer" or "number" => "1", "boolean" => "false", _ => "seed_missing" };
 
@@ -475,6 +610,8 @@ public sealed class DarlingFirstCallBudgetHarness
             if (resolved.Fallback) fallbacks.Add(p.Name);
         }
 
+        await ToolSpecificArgumentsAsync(tool, server, facts, args, fallbacks, ct);
+        missing.RemoveAll(args.ContainsKey);
         return (args, missing, fallbacks);
     }
 
@@ -552,6 +689,38 @@ public sealed class DarlingFirstCallBudgetHarness
 
             _values[(column, serverId)] = value;
             return value;
+        }
+
+        private readonly Dictionary<(string Key, int Server), Dictionary<string, string?>?> _rows = new();
+
+        /// <summary>
+        /// The first row of <paramref name="sql"/> (one <c>@s</c> parameter, the server id) as column name to text, or null when it returns none or the
+        /// relation is not there (a scratch store). Cached per key and server, so every row a run needs is read before the first cold step.
+        /// </summary>
+        public async Task<Dictionary<string, string?>?> RowAsync(string key, string sql, int serverId, CancellationToken ct)
+        {
+            if (_rows.TryGetValue((key, serverId), out var cached)) return cached;
+            Dictionary<string, string?>? row = null;
+            try
+            {
+                await using var connection = new NpgsqlConnection(_connectionString);
+                await connection.OpenAsync(ct);
+                await using var command = new NpgsqlCommand(sql, connection);
+                command.Parameters.AddWithValue("s", serverId);
+                await using var reader = await command.ExecuteReaderAsync(ct);
+                if (await reader.ReadAsync(ct))
+                {
+                    row = new Dictionary<string, string?>(StringComparer.Ordinal);
+                    for (var i = 0; i < reader.FieldCount; i++) row[reader.GetName(i)] = reader.IsDBNull(i) ? null : Convert.ToString(reader.GetValue(i), CultureInfo.InvariantCulture);
+                }
+            }
+            catch (PostgresException ex) when (ex.SqlState is PostgresErrorCodes.UndefinedTable or PostgresErrorCodes.UndefinedColumn)
+            {
+                /* The relation or column is not in this store: no fact, and the report shows the fallback. */
+            }
+
+            _rows[(key, serverId)] = row;
+            return row;
         }
 
         private static string QuoteIdentifier(string name) => "\"" + name.Replace("\"", "\"\"", StringComparison.Ordinal) + "\"";
@@ -874,6 +1043,13 @@ public sealed class DarlingFirstCallBudgetHarness
         Assert.Equal("recipe fallback for query_hash", HollowReason(Make("data", fallbacks: ["query_hash"])));
         Assert.Equal("status precondition; every top-level array is empty", HollowReason(Make("precondition", empty: true)));
         Assert.Null(HollowReason(Make("exception", error: "TimeoutException")));
+
+        /* #11715: a tool that answers with its own status word has content, and only the no-data words are hollow. */
+        foreach (var own in new[] { "findings", "text", "ok", "deadlocks", "blocking_sampled", "session_states", "table_bloat", "index_usage", "wait_trend" })
+            Assert.Null(HollowReason(Make(own)));
+        Assert.Equal("every top-level array is empty", HollowReason(Make("deadlocks", empty: true)));
+        foreach (var noData in new[] { "empty", "unavailable", "not_collected", "precondition", "invalid", "error", "not_found" })
+            Assert.Equal("status " + noData, HollowReason(Make(noData)));
         Assert.True(IsMiss(Make("exception", error: "TimeoutException")));
         Assert.True(IsMiss(Make("data", ms: 2001)));
         Assert.False(IsMiss(Make("data", ms: 2000)));
@@ -888,8 +1064,9 @@ public sealed class DarlingFirstCallBudgetHarness
             new("get_a", "get_a (7d)", 900, "data", 100, null, "hours_back capped at the schema maximum 24", false),
             new("get_b", "get_b", 50, "empty", 20, null, "nothing", false),
             new("get_c", "get_c", 60, "data", 5, null, null, true),
+            new("get_e", "get_e", 70, "findings", 300, null, null, false),
         };
-        var (cold, coldJson) = BuildReport(rows, ["get_d: custom_name"], ["get_gone"], cold: true, 0.01, "owner");
+        var (cold, coldJson) = BuildReport(rows, ["get_d: custom_name"], ["get_gone"], cold: true, 0.01, "owner", ["get_f", "get_g"]);
         var (warm, _) = BuildReport(rows, [], [], cold: false, 0.01, "owner");
 
         Assert.Contains("COLD:", cold, StringComparison.Ordinal);
@@ -899,13 +1076,54 @@ public sealed class DarlingFirstCallBudgetHarness
         Assert.Contains("TimescaleDB job ran during the call: policy_refresh_continuous_aggregate on hourly", cold, StringComparison.Ordinal);
         Assert.Contains("| get_d: custom_name | | NO RECIPE |", cold, StringComparison.Ordinal);
         Assert.Contains("Named slow tools that are not served: get_gone", cold, StringComparison.Ordinal);
+        Assert.Contains("No 7-day form (the tool refuses the 7-day window, so it has one row): get_f, get_g", cold, StringComparison.Ordinal);
+        Assert.DoesNotContain("No 7-day form", warm, StringComparison.Ordinal);
         Assert.Contains("Hollow, a gap in the seed: get_c, get_b", cold, StringComparison.Ordinal);
+        Assert.DoesNotContain("get_e, ", cold.Split('\n').First(l => l.StartsWith("Hollow, a gap", StringComparison.Ordinal)), StringComparison.Ordinal);
 
         using var doc = JsonDocument.Parse(coldJson);
-        Assert.Equal(4, doc.RootElement.GetProperty("runs").GetInt32());
+        Assert.Equal(5, doc.RootElement.GetProperty("runs").GetInt32());
         Assert.Equal(1, doc.RootElement.GetProperty("misses").GetInt32());
         Assert.Equal(2, doc.RootElement.GetProperty("hollow").GetInt32());
         Assert.False(doc.RootElement.GetProperty("warm").GetBoolean());
+    }
+
+    [Fact]
+    public void ASevenDayRunTheToolRefusesForItsWindow_HasNoSevenDayForm_AndAnyOtherInvalidIsStillAHollowRow()
+    {
+        var finops = new ToolSpec("get_finops", [new Param("view", "string", true, null, null), new Param("hours_back", "integer", false, null, null)]);
+        var compare = new ToolSpec("compare_analysis", [new Param("hours_back", "integer", false, null, null), new Param("days", "integer", false, null, null)]);
+        Row Make(string status, string? note) => new("t", "t (7d)", 100, status, 20, null, note, false);
+
+        Assert.True(RefusesSevenDay(Make("invalid", "Invalid hours_back value '168': view utilization reads a fixed 24-hour window. Omit it or pass 24."), finops));
+        Assert.True(RefusesSevenDay(Make("invalid", "hours_back 168 leaves no room for a baseline window."), compare));
+        /* An invalid that names another parameter is a bad recipe, and an answer with a status that is not invalid is no refusal. */
+        Assert.False(RefusesSevenDay(Make("invalid", "database_name is required: the window read is per database."), finops));
+        Assert.False(RefusesSevenDay(Make("invalid", "days_back is not a window parameter here"), compare));
+        Assert.False(RefusesSevenDay(Make("empty", "hours_back has nothing"), finops));
+        Assert.False(RefusesSevenDay(Make("invalid", null), finops));
+        /* A tool without the named parameter has no window to refuse. */
+        Assert.False(RefusesSevenDay(Make("invalid", "hours_back is refused"), new ToolSpec("t", [new Param("limit", "integer", false, null, null)])));
+    }
+
+    [Fact]
+    public async Task TheRuleTheTagRuleAndTheTableRecipes_AreWellFormedInputsTheToolsAccept()
+    {
+        var (rule, error) = CustomAlertRuleDefinition.TryParse(RuleDefinitionJson);
+        Assert.Null(error);
+        Assert.NotNull(rule);
+
+        /* None of these three reads a fact, so the facts object never connects. */
+        var facts = new StoreFacts("Host=unused");
+        var server = new DarlingSeededServer(1, "seeded-busy", DarlingSeededServerKind.Busy, 1.0);
+        foreach (var name in new[] { "test_custom_alert_rule", "backtest_custom_alert_rule", "test_query_tag_rule", "measure_store_table" })
+        {
+            var args = new Dictionary<string, JsonNode?>();
+            var fallbacks = new List<string>();
+            await ToolSpecificArgumentsAsync(new ToolSpec(name, []), server, facts, args, fallbacks, TestContext.Current.CancellationToken);
+            Assert.NotEmpty(args);
+            Assert.Empty(fallbacks);
+        }
     }
 
     [Fact]
