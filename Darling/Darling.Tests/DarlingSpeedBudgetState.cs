@@ -55,7 +55,11 @@ internal sealed class DarlingSpeedBudgetState : IDarlingSeedPhases
     public async Task BeforeInsertsAsync(string connectionString, DateTime startUtc, DateTime endUtc, CancellationToken ct)
     {
         await using var connection = await OpenAsync(connectionString, ct);
-        await RunPartitionPassesAsync(connection, startUtc, ct);
+
+        /* #11715: the Query Store history starts QueryStoreExtraDays before the week, so the first partition pass is made from there and the wide table has a
+           day partition for each of those days (the pass makes none below its clock). */
+        var queryStoreStartUtc = startUtc.AddDays(-DarlingSpeedBudgetStore.QueryStoreExtraDays);
+        await RunPartitionPassesAsync(connection, queryStoreStartUtc, ct);
 
         /* #11715: the store the window stands for was created before it began, so its ledger counts from the window's first whole hour. The V164 rung
            sets counted_since to the hour after the store is migrated, which is after the seed's whole window, and both hourly builders start at it. */
@@ -67,13 +71,15 @@ internal sealed class DarlingSpeedBudgetState : IDarlingSeedPhases
 
         await QueryStatsLedgerSeed.SetCountedSinceAsync(connection, firstWholeHour, ct);
 
-        /* #11715: the Query Store wide table's coverage claim, made the way the service makes it before a server's first batch: the writer's clock is the
-           window's start and the server has no raw row yet, so filled_since is the start. Reads of a settled store answer from the table because this
-           claim covers their window, and the batches AfterDayAsync applies keep it whole. */
+        /* #11715: the Query Store wide table's coverage claim, made the way the service makes it before a server's first batch: the server has no raw row
+           yet, so filled_since is the writer's clock. A mature server's claim is older than its table's floor (the purge has cut since), so the clock is
+           QueryStoreFilledBeforeDays before the history's start and the server is not a young one for clause 3. Reads of a settled store answer from the
+           table because this claim covers their window, and the batches AfterDayAsync applies keep it whole. */
+        var filledClockUtc = queryStoreStartUtc.AddDays(-DarlingSpeedBudgetStore.QueryStoreFilledBeforeDays);
         var serverIds = await ReadSqlServerIdsAsync(connection, ct);
         if (serverIds.Count > 0)
         {
-            var wide = new QueryStoreIntervalWide(_logger, () => startUtc);
+            var wide = new QueryStoreIntervalWide(_logger, () => filledClockUtc);
             foreach (var serverId in serverIds)
             {
                 Assert(await wide.PrepareServerAsync(connection, serverId, 0, ct), $"The Query Store wide writer could not prepare server {serverId}.");
