@@ -35,7 +35,8 @@ public static partial class DarlingCliCommands
         Environment.NewLine +
         "Approves one env:NAME or file:path reference, written exactly as the named server's password slot in the store holds it, so the" + Environment.NewLine +
         "service may resolve it and send the value as that server's password. The approval is for that server's row, the slot that holds" + Environment.NewLine +
-        "the reference and the host and port the row names now: a row moved to another host or port needs the approval again. The service" + Environment.NewLine +
+        "the reference and the host, port, encrypt mode and certificate trust the row names now: a row moved to another host or port, or whose TLS" + Environment.NewLine +
+        "settings changed, needs the approval again. The service" + Environment.NewLine +
         "resolves a reference held in the store only when darling.json declares it or it is approved here. --add-server approves a" + Environment.NewLine +
         "reference it stores on its own. The approvals are kept in a file beside the service's key files, owner-only; the file holds the" + Environment.NewLine +
         "reference text and the connection, and never a value. The verb reads the store to find the server's row." + Environment.NewLine +
@@ -102,6 +103,36 @@ public static partial class DarlingCliCommands
         {
             DarlingFileSecurity.HardenForAccount(registered);
         }
+    }
+
+    /// <summary>
+    /// Loads the host's approved list into this CLI process before it resolves a reference the store holds (#11725), after hardening for the
+    /// account the service is registered under so the file is read as the service reads it. Without it every stored reference is refused
+    /// (<see cref="DarlingSecretReferenceAllowList.Current"/> is null in a CLI process).
+    /// </summary>
+    internal static DarlingSecretReferenceAllowList LoadSecretReferenceAllowListForCli(
+        DarlingConfig config, string? configPath, Func<string, SecurityIdentifier?>? registeredServiceAccount = null)
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            HardenForRegisteredServiceAccount(registeredServiceAccount ?? DarlingFileSecurity.RegisteredServiceAccount);
+        }
+
+        return DarlingSecretReferenceAllowList.LoadFor(config, DarlingConfig.ResolveConfigPath(configPath), NullLogger.Instance);
+    }
+
+    /// <summary>Marks the references darling.json itself holds as declared by the file, for a verb that falls back to the file's own servers
+    /// when the registry cannot be read: the host's administrator wrote them, so no approval is asked of them (#11725).</summary>
+    internal static IReadOnlyList<MonitoredServer> MarkFileReferencesDeclared(IReadOnlyList<MonitoredServer> servers)
+    {
+        foreach (var server in servers)
+        {
+            server.EncryptedPasswordDeclaredByFile |= DarlingSecretSource.IsReference(server.EncryptedPassword);
+            server.RemediationEncryptedPasswordDeclaredByFile |= DarlingSecretSource.IsReference(server.RemediationEncryptedPassword);
+            server.HypotheticalIndexEncryptedPasswordDeclaredByFile |= DarlingSecretSource.IsReference(server.HypotheticalIndexEncryptedPassword);
+        }
+
+        return servers;
     }
 
     /// <summary>Runs <c>--allow-secret-ref</c>: finds the named server's row in the store and puts the reference it holds on the approved list beside the service's key files. Never prints a value.</summary>
@@ -204,11 +235,12 @@ public static partial class DarlingCliCommands
             return 1;
         }
 
-        return ApproveReferences(directory, approvals, output, error);
+        return ApproveReferences(directory, approvals, output, error, string.IsNullOrWhiteSpace(matches[0].Name) ? matches[0].Host : matches[0].Name);
     }
 
     /// <summary>Puts <paramref name="approvals"/> on the approved list in <paramref name="directory"/> and says so; the exit code is 0 when they are on the list.</summary>
-    internal static int ApproveReferences(string directory, IEnumerable<SecretReferenceApproval> approvals, TextWriter output, TextWriter error)
+    internal static int ApproveReferences(
+        string directory, IReadOnlyList<SecretReferenceApproval> approvals, TextWriter output, TextWriter error, string? serverName = null)
     {
         var (added, failure) = DarlingSecretReferenceAllowList.Add(directory, approvals, NullLogger.Instance);
         if (failure is not null)
@@ -220,16 +252,31 @@ public static partial class DarlingCliCommands
         output.WriteLine(added > 0
             ? $"Approved {added.ToString(CultureInfo.InvariantCulture)} secret reference(s). The service uses them without a restart."
             : "That reference was already approved.");
+
+        /* #11725: what the approval covers, so the operator sees where the secret will be sent. The reference itself is never printed. */
+        foreach (var approval in approvals)
+        {
+            output.WriteLine(
+                $"  {approval.Slot} slot of server '{serverName}' ({DarlingMcpServerAdminTools.ServerIdNamePrefix}{approval.ServerId.ToString(CultureInfo.InvariantCulture)}): "
+                + $"host {approval.Host}, port {approval.Port.ToString(CultureInfo.InvariantCulture)}, encrypt mode '{approval.EncryptMode}', trust server certificate {(approval.TrustServerCertificate ? "yes" : "no")}");
+        }
+
         return 0;
     }
 
+    /// <summary>One env:/file: reference an add-server request stores, with the host and port of the entry that holds it (#11725). The port is
+    /// 0 when the entry gives none, as the store keeps it.</summary>
+    internal readonly record struct RequestedReference(string Host, int Port, string Reference);
+
     /// <summary>
-    /// The approval step of <c>--add-server</c> (#11725): the rows the add wrote (<paramref name="written"/>) that hold one of the references
-    /// the request stored are approved, for the server id, slot, host and port each holds, and the list is written for the service account
-    /// (<see cref="HardenForRegisteredServiceAccount"/> is called before). Returns null when they are on the list, otherwise the reason.
+    /// The approval step of <c>--add-server</c> (#11725): a row the add wrote (<paramref name="written"/>) is approved for its password
+    /// reference only when it names the host and port of the request entry that holds that reference, compared the way
+    /// <see cref="ServerConnectionIdentity.Differ"/> compares them (host ordinally, port as a number). A store owner's trigger or poller can
+    /// copy a new row to another host or rewrite its host, and such a row is never approved: the result says so and the verb exits 1, naming
+    /// no reference. Returns null when every written row that holds a requested reference is approved.
     /// </summary>
     internal static string? ApproveStoredReferencesOfNewRows(
-        IReadOnlyList<RegistryReferenceRow> written, IReadOnlyList<string> storedReferences, DarlingConfig config, string? configPath)
+        IReadOnlyList<RegistryReferenceRow> written, IReadOnlyList<RequestedReference> requested, DarlingConfig config, string? configPath)
     {
         string directory;
         try
@@ -241,29 +288,65 @@ public static partial class DarlingCliCommands
             return $"the directory for the approved list could not be resolved ({ex.Message})";
         }
 
-        return ApproveStoredReferencesOfNewRows(written, storedReferences, directory);
+        return ApproveStoredReferencesOfNewRows(written, requested, directory);
     }
 
     internal static string? ApproveStoredReferencesOfNewRows(
-        IReadOnlyList<RegistryReferenceRow> written, IReadOnlyList<string> storedReferences, string directory)
+        IReadOnlyList<RegistryReferenceRow> written, IReadOnlyList<RequestedReference> requested, string directory)
     {
-        var approvals = written.SelectMany(DarlingSecretReferenceAllowList.ApprovalsOf)
-            .Where(a => storedReferences.Contains(a.Reference, StringComparer.Ordinal)).ToList();
-        return DarlingSecretReferenceAllowList.Add(directory, approvals, NullLogger.Instance).Error;
+        var references = requested.Select(r => r.Reference).ToHashSet(StringComparer.Ordinal);
+        var approvals = new List<SecretReferenceApproval>();
+        var moved = 0;
+        foreach (var row in written)
+        {
+            foreach (var approval in DarlingSecretReferenceAllowList.ApprovalsOf(row)
+                .Where(a => a.Slot == DarlingSecretReferenceAllowList.PasswordSlot && references.Contains(a.Reference)))
+            {
+                if (requested.Any(r => string.Equals(r.Reference, approval.Reference, StringComparison.Ordinal)
+                    && string.Equals(r.Host.Trim(), approval.Host, StringComparison.Ordinal) && r.Port == approval.Port))
+                {
+                    approvals.Add(approval);
+                }
+                else
+                {
+                    moved++;
+                }
+            }
+        }
+
+        var failure = DarlingSecretReferenceAllowList.Add(directory, approvals, NullLogger.Instance).Error;
+        if (failure is null && moved > 0)
+        {
+            return $"{moved.ToString(CultureInfo.InvariantCulture)} row(s) the add wrote hold a stored reference at a host or port this command did not write, "
+                + "so they were not approved. Someone with write access to the store changed or copied the new row";
+        }
+
+        return failure;
     }
 
-    /// <summary>The <c>env:</c>/<c>file:</c> references the passwords of an add-server request hold (#11725), exactly as the store will keep them.</summary>
-    internal static IReadOnlyList<string> SecretReferencesIn(string? serversJson)
+    /// <summary>The <c>env:</c>/<c>file:</c> references the passwords of an add-server request hold (#11725), exactly as the store will keep
+    /// them, each with the host and port of its entry.</summary>
+    internal static IReadOnlyList<RequestedReference> SecretReferencesIn(string? serversJson)
     {
         try
         {
-            return JsonNode.Parse(serversJson ?? string.Empty) is JsonArray array
-                ? array.OfType<JsonObject>()
-                    .Select(o => o["password"] is JsonValue v && v.TryGetValue<string>(out var s) ? s : null)
-                    .Where(DarlingSecretReferenceAllowList.IsStorable)
-                    .Select(s => s!)
-                    .ToList()
-                : [];
+            var found = new List<RequestedReference>();
+            if (JsonNode.Parse(serversJson ?? string.Empty) is not JsonArray array)
+            {
+                return found;
+            }
+
+            foreach (var entry in array.OfType<JsonObject>())
+            {
+                if (entry["password"] is JsonValue p && p.TryGetValue<string>(out var reference) && DarlingSecretReferenceAllowList.IsStorable(reference)
+                    && entry["host"] is JsonValue h && h.TryGetValue<string>(out var host))
+                {
+                    var port = entry["port"] is JsonValue n && n.TryGetValue<int>(out var number) ? number : 0;
+                    found.Add(new RequestedReference(host, port, reference!));
+                }
+            }
+
+            return found;
         }
         catch (System.Text.Json.JsonException)
         {

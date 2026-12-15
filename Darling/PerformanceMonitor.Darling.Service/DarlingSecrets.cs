@@ -11,6 +11,7 @@ using System.Collections.Generic;
 using System.Runtime.Versioning;
 using System.Security.Cryptography;
 using System.Text;
+using Microsoft.Extensions.Logging;
 using PerformanceMonitor.Darling.Storage;
 
 namespace PerformanceMonitor.Darling.Service;
@@ -131,12 +132,10 @@ public static class DarlingSecrets
     }
 
     /// <summary>What the allow list must hold for <paramref name="reference"/> in <paramref name="slot"/> of <paramref name="server"/>
-    /// (#11725): the row's server id and the host and port it names, read the way the first-start seed reads the row.</summary>
-    private static SecretReferenceApproval ApprovalFor(MonitoredServer server, string slot, string reference)
-    {
-        var identity = server.ConnectionIdentity;
-        return new SecretReferenceApproval(slot, server.ServerId, identity.Host, identity.Port, reference);
-    }
+    /// (#11725): the row's server id, the host and port it names and its encrypt mode and certificate trust, read the way the first-start
+    /// seed reads the row.</summary>
+    private static SecretReferenceApproval ApprovalFor(MonitoredServer server, string slot, string reference) =>
+        SecretReferenceApproval.For(slot, server.ServerId, server.ConnectionIdentity, reference);
 
     /// <summary>The refusal for a stored reference that darling.json declares for the same server with connection settings that
     /// differ from the registry's (#9693). It names no path and no variable.</summary>
@@ -173,10 +172,19 @@ public static class DarlingSecrets
            for this slot of this row, at the host and port the row names now, so whoever can write a row cannot make the service read a
            variable or a file it never named, or send an approved one to a host of their choosing. The sentence names the command that
            approves it, and no path, variable or value. */
-        if (approval is { } wanted && !declaredByFile && !declaredForOtherSettings
-            && DarlingSecretReferenceAllowList.Current is { } approved && !approved.IsApproved(wanted))
+        if (approval is { } wanted && !declaredByFile && !declaredForOtherSettings)
         {
-            throw new InvalidOperationException($"{settingName}: {approved.RefusalText(wanted)}");
+            /* The list is loaded by the service at start and by each CLI verb that resolves a reference; a process that did not load it
+               refuses, it never resolves unchecked. */
+            if (DarlingSecretReferenceAllowList.Current is not { } approved)
+            {
+                throw new InvalidOperationException($"{settingName}: {DarlingSecretReferenceAllowList.NotLoadedRefusalText}");
+            }
+
+            if (!approved.IsApproved(wanted))
+            {
+                throw new InvalidOperationException($"{settingName}: {approved.RefusalText(wanted)}");
+            }
         }
 
         return DarlingSecretSource.Resolve(reference, settingName);
@@ -347,6 +355,25 @@ public static class DarlingSecrets
         return ResolveStoredReference(
             reference, setting, server.HypotheticalIndexEncryptedPasswordDeclaredByFile,
             approval: ApprovalFor(server, DarlingSecretReferenceAllowList.HypotheticalIndexSlot, reference));
+    }
+
+    /// <summary>
+    /// The one warning a service start writes when <c>config_notification</c> holds an SMTP <c>env:</c>/<c>file:</c> reference that
+    /// darling.json does not declare for the same host, port, SSL setting and user (#11725): such a reference is refused now, so email
+    /// stops after an upgrade, and without this line nothing at start says why. It names the two ways back and no reference, path or
+    /// variable. Returns whether it warned.
+    /// </summary>
+    internal static bool WarnUndeclaredSmtpReference(SmtpConfig? smtp, ILogger logger)
+    {
+        if (smtp?.EncryptedPassword is not { } stored || !DarlingSecretSource.IsReference(stored) || smtp.EncryptedPasswordDeclaredByFile)
+        {
+            return false;
+        }
+
+        logger.LogWarning(
+            "Email is not sent: the notification settings in the store hold an env: or file: reference for the SMTP password that darling.json does not declare for the same SMTP host, port, SSL setting and user name. "
+            + "Declare it in darling.json for that host, port, SSL setting and user, or save the SMTP password again from the Viewer or the MCP notification tool (#11725)");
+        return true;
     }
 
     /// <summary>

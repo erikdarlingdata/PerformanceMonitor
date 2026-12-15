@@ -22,16 +22,27 @@ namespace PerformanceMonitor.Darling.Service;
 
 /// <summary>
 /// One approval on the list (#11725): this reference, in this password slot, of the registry row with this server id, while the row
-/// names this host and port. The connection is part of the approval the way darling.json's declaration is bound to a connection
-/// (<see cref="StoreConfigProvider.MarkSlotsTheFileDeclares"/>), so a row moved to another address, or a second row carrying the same
-/// reference, is not approved by it. Host compares ordinally and the port as a number, the rule <see cref="ServerConnectionIdentity.Differ"/> uses.
+/// names this host and port and the settings that decide how securely the secret travels, the encrypt mode and whether the server
+/// certificate is trusted. The connection is part of the approval the way darling.json's declaration is bound to a connection
+/// (<see cref="StoreConfigProvider.MarkSlotsTheFileDeclares"/>), so a row moved to another address, a row whose TLS was weakened, or a
+/// second row carrying the same reference, is not approved by it. Host compares ordinally, the port as a number and the encrypt mode
+/// ignoring case (kept lower-case here), the rule <see cref="ServerConnectionIdentity.Differ"/> uses. The login name is not bound.
 /// </summary>
-internal readonly record struct SecretReferenceApproval(string Slot, int ServerId, string Host, int Port, string Reference);
+internal readonly record struct SecretReferenceApproval(
+    string Slot, int ServerId, string Host, int Port, string EncryptMode, bool TrustServerCertificate, string Reference)
+{
+    /// <summary>The approval for <paramref name="reference"/> in <paramref name="slot"/> of the row whose connection is <paramref name="identity"/>.</summary>
+    internal static SecretReferenceApproval For(string slot, int serverId, ServerConnectionIdentity identity, string reference) =>
+        new(slot, serverId, identity.Host ?? string.Empty, identity.Port, NormalizeEncryptMode(identity.EncryptMode), identity.TrustServerCertificate, reference);
+
+    internal static string NormalizeEncryptMode(string? encryptMode) => (encryptMode ?? string.Empty).ToLowerInvariant();
+}
 
 /// <summary>A registry row's identity and the text of its three password slots, read for the first-start seed and for the approve verb.</summary>
 internal sealed record RegistryReferenceRow(
     int ServerId, string? Name, string Host, string? Database, bool ReadOnlyIntent, string? Engine, int Port,
-    string? Password, string? RemediationPassword, string? HypotheticalIndexPassword);
+    string? Password, string? RemediationPassword, string? HypotheticalIndexPassword,
+    string EncryptMode = "", bool TrustServerCertificate = false);
 
 /// <summary>
 /// The env:/file: references the service host has approved for a monitored server's stored password slots (#11725).
@@ -78,14 +89,49 @@ internal sealed class DarlingSecretReferenceAllowList
     private static readonly ServiceKeyFileSpec<HashSet<SecretReferenceApproval>> Spec = new(
         FileName, MaxFileBytes, ParseList, CheckOwner: true, CheckDirectoryAccess: true, UniqueTemporary: true);
 
-    /// <summary>The list the service enforces. Null until <see cref="StartForServiceAsync"/> sets it, so a process that never starts the
-    /// service (a CLI verb, a unit test) resolves as it always did.</summary>
+    /// <summary>The seed-done marker, beside the list (#11725): the first start of a build with the list seeds it from the registry once, and
+    /// this file records that it did, so a list deleted afterwards is not made again from whatever the registry holds by then.</summary>
+    internal static string SeedMarkerFileName => OperatingSystem.IsWindows() ? "secret-references-seeded.dpapi" : "secret-references-seeded";
+
+    internal const string SeedMarkerHeader = "secret-references-seeded-v1";
+
+    private static readonly ServiceKeyFileSpec<string> MarkerSpec = new(
+        SeedMarkerFileName, 1024, ParseMarker, CheckOwner: true, CheckDirectoryAccess: true, UniqueTemporary: true);
+
+    private static ServiceKeyParse<string> ParseMarker(string encoded)
+    {
+        try
+        {
+            return Encoding.UTF8.GetString(Convert.FromBase64String(encoded)).Trim() == SeedMarkerHeader
+                ? new ServiceKeyParse<string>(SeedMarkerHeader, null)
+                : new ServiceKeyParse<string>(null, "it is not the seed marker");
+        }
+        catch (FormatException)
+        {
+            return new ServiceKeyParse<string>(null, "it is not the seed marker");
+        }
+    }
+
+    /// <summary>The list a process enforces. A process loads it before it resolves a stored reference: the service in
+    /// <see cref="LoadForService"/> at start and <see cref="StartForServiceAsync"/>, a CLI verb in <see cref="LoadFor"/>. While it is
+    /// null a stored env:/file: reference is refused, never resolved (#11725), so a process that forgot to load it fails closed. A unit
+    /// test that is not about the list installs <see cref="ApprovingEverythingForTests"/>.</summary>
     internal static DarlingSecretReferenceAllowList? Current { get; set; }
 
+    /// <summary>The test seam: a list that approves every reference. Production code never calls it.</summary>
+    internal static DarlingSecretReferenceAllowList ApprovingEverythingForTests() => new(approveAll: true);
+
+    private readonly bool _approveAll;
     private readonly string? _directory;
     private readonly ILogger _logger;
     private HashSet<SecretReferenceApproval> _approvals = [];
     private string? _problem;
+
+    private DarlingSecretReferenceAllowList(bool approveAll)
+    {
+        _approveAll = approveAll;
+        _logger = Microsoft.Extensions.Logging.Abstractions.NullLogger.Instance;
+    }
 
     internal DarlingSecretReferenceAllowList(string? directory, ILogger logger, string? unusableReason = null)
     {
@@ -104,6 +150,11 @@ internal sealed class DarlingSecretReferenceAllowList
     /// <summary>Whether <paramref name="approval"/> is on the list. A miss reads the file again first.</summary>
     internal bool IsApproved(SecretReferenceApproval approval)
     {
+        if (_approveAll)
+        {
+            return true;
+        }
+
         if (Volatile.Read(ref _approvals).Contains(approval))
         {
             return true;
@@ -121,10 +172,14 @@ internal sealed class DarlingSecretReferenceAllowList
     /// The sentence a refused store-row reference fails with: it names the command that approves it for this server, and no path, variable or
     /// value. The server is named by its id (<see cref="Mcp.DarlingMcpServerAdminTools.ServerIdNamePrefix"/>), which is one word in any shell.
     /// </summary>
+    /// <summary>The refusal when a process never loaded the list (#11725): it names the problem, not a command, since the fix is a build or a verb that loads it.</summary>
+    internal const string NotLoadedRefusalText =
+        "a stored env: or file: reference is used only when darling.json declares it or the host has approved it, and this process has not loaded the host's approved list";
+
     internal string RefusalText(SecretReferenceApproval wanted) =>
         Problem is { } problem
             ? $"a stored env: or file: reference is used only when darling.json declares it or the host has approved it, and the approved list cannot be used: {problem}"
-            : "a stored env: or file: reference is used only when darling.json declares it or the host has approved it for this server, in this password slot, at the host and port the row names now, and this one is not. "
+            : "a stored env: or file: reference is used only when darling.json declares it or the host has approved it for this server, in this password slot, at the host, port, encrypt mode and certificate trust the row names now, and this one is not. "
                 + $"If the service host's administrator wrote it, approve it on the host with: {OperatorVerbForm.InstalledCommandHere(ApproveVerb)} <the reference exactly as the server's row holds it> "
                 + $"--server {Mcp.DarlingMcpServerAdminTools.ServerIdNamePrefix}{wanted.ServerId.ToString(CultureInfo.InvariantCulture)}";
 
@@ -148,15 +203,17 @@ internal sealed class DarlingSecretReferenceAllowList
         }
     }
 
-    /* One approval per line after the header: slot, server id, port, then the host and the reference as base64 (each with a leading '~',
-       so an empty host is still a token), separated by single spaces. */
+    /* One approval per line after the header: slot, server id, port, trust (1 or 0), then the encrypt mode, the host and the reference as
+       base64 (each with a leading '~', so an empty one is still a token), separated by single spaces. The format is unreleased, so the
+       header stays the first one: the first released list holds the encrypt mode and the trust flag. */
     private static string Encode(string text) => "~" + Convert.ToBase64String(Encoding.UTF8.GetBytes(text));
 
     private static string? Decode(string token) =>
         token.Length > 0 && token[0] == '~' ? Encoding.UTF8.GetString(Convert.FromBase64String(token[1..])) : null;
 
     private static string Line(SecretReferenceApproval a) =>
-        string.Join(' ', a.Slot, a.ServerId.ToString(CultureInfo.InvariantCulture), a.Port.ToString(CultureInfo.InvariantCulture), Encode(a.Host), Encode(a.Reference));
+        string.Join(' ', a.Slot, a.ServerId.ToString(CultureInfo.InvariantCulture), a.Port.ToString(CultureInfo.InvariantCulture),
+            a.TrustServerCertificate ? "1" : "0", Encode(a.EncryptMode), Encode(a.Host), Encode(a.Reference));
 
     private static ServiceKeyParse<HashSet<SecretReferenceApproval>> ParseList(string encoded)
     {
@@ -173,17 +230,20 @@ internal sealed class DarlingSecretReferenceAllowList
             foreach (var line in lines.Skip(1))
             {
                 var parts = line.Split(' ');
-                if (parts.Length != 5
+                if (parts.Length != 7
+                    || parts[3] is not ("0" or "1")
                     || parts[0] is not (PasswordSlot or RemediationSlot or HypotheticalIndexSlot)
                     || !int.TryParse(parts[1], NumberStyles.Integer, CultureInfo.InvariantCulture, out var serverId)
                     || !int.TryParse(parts[2], NumberStyles.Integer, CultureInfo.InvariantCulture, out var port)
-                    || Decode(parts[3]) is not { } host
-                    || Decode(parts[4]) is not { } reference)
+                    || Decode(parts[4]) is not { } encryptMode
+                    || Decode(parts[5]) is not { } host
+                    || Decode(parts[6]) is not { } reference)
                 {
                     return new ServiceKeyParse<HashSet<SecretReferenceApproval>>(null, NotAList);
                 }
 
-                set.Add(new SecretReferenceApproval(parts[0], serverId, host, port, reference));
+                set.Add(new SecretReferenceApproval(
+                    parts[0], serverId, host, port, SecretReferenceApproval.NormalizeEncryptMode(encryptMode), parts[3] == "1", reference));
             }
 
             return new ServiceKeyParse<HashSet<SecretReferenceApproval>>(set, null);
@@ -208,7 +268,8 @@ internal sealed class DarlingSecretReferenceAllowList
         {
             if (IsStorable(text))
             {
-                yield return new SecretReferenceApproval(slot, row.ServerId, row.Host ?? string.Empty, row.Port, text!);
+                yield return new SecretReferenceApproval(
+                    slot, row.ServerId, row.Host ?? string.Empty, row.Port, SecretReferenceApproval.NormalizeEncryptMode(row.EncryptMode), row.TrustServerCertificate, text!);
             }
         }
     }
@@ -216,7 +277,7 @@ internal sealed class DarlingSecretReferenceAllowList
     /// <summary>The registry rows with the text of their password slots (#11725).</summary>
     internal const string RegistrySql = @"
 SELECT server_id, name, host, database, read_only_intent, engine, port,
-       encrypted_password, remediation_encrypted_password, hypothetical_index_encrypted_password
+       encrypted_password, remediation_encrypted_password, hypothetical_index_encrypted_password, encrypt_mode, trust_server_certificate
   FROM config.config_monitored_servers
  ORDER BY server_id";
 
@@ -230,7 +291,8 @@ SELECT server_id, name, host, database, read_only_intent, engine, port,
             string? Text(int i) => reader.IsDBNull(i) ? null : reader.GetString(i);
             rows.Add(new RegistryReferenceRow(
                 reader.GetInt32(0), Text(1), Text(2) ?? string.Empty, Text(3), !reader.IsDBNull(4) && reader.GetBoolean(4), Text(5),
-                reader.IsDBNull(6) ? 0 : reader.GetInt32(6), Text(7), Text(8), Text(9)));
+                reader.IsDBNull(6) ? 0 : reader.GetInt32(6), Text(7), Text(8), Text(9),
+                Text(10) ?? string.Empty, !reader.IsDBNull(11) && reader.GetBoolean(11)));
         }
 
         return rows;
@@ -288,9 +350,11 @@ SELECT server_id, name, host, database, read_only_intent, engine, port,
     }
 
     /// <summary>
-    /// The first start of a build with the list: with no file, makes one from the references the registry holds, each approved for the row
-    /// that holds it now, one log line each, so a server that connected yesterday connects today (#11725). A file that is there is left as
-    /// it is. A registry with no reference makes a list with a header and no approvals. Never throws.
+    /// The first start of a build with the list, once per host: with neither the list nor the seed-done marker, makes the list from the
+    /// references the registry holds, each approved for the row that holds it now, one log line each, so a server that connected yesterday
+    /// connects today (#11725). It then writes the marker, so a list deleted later is never made again from a registry a store owner may
+    /// have written to since: the operator approves with <see cref="ApproveVerb"/>. A list or a marker that is there is left as it is.
+    /// A registry with no reference makes a list with a header and no approvals. Never throws.
     /// </summary>
     internal static async Task SeedIfAbsentAsync(string directory, NpgsqlDataSource postgres, ILogger logger, CancellationToken ct)
     {
@@ -298,6 +362,12 @@ SELECT server_id, name, host, database, read_only_intent, engine, port,
         {
             var load = DarlingServiceKeyFile.Load(directory, Spec, generate: null, createDirectory: false, logger);
             if (load.State != ServiceKeyFileState.Absent)
+            {
+                return;
+            }
+
+            var marker = DarlingServiceKeyFile.Load(directory, MarkerSpec, generate: null, createDirectory: false, logger);
+            if (marker.State != ServiceKeyFileState.Absent)
             {
                 return;
             }
@@ -315,6 +385,14 @@ SELECT server_id, name, host, database, read_only_intent, engine, port,
                 return;
             }
 
+            /* After the list: a start that stops between the two writes finds the list and does not seed again. */
+            var written = DarlingServiceKeyFile.Establish(
+                directory, MarkerSpec, () => new ServiceKeyGeneration<string>(SeedMarkerHeader, Encoding.UTF8.GetBytes(SeedMarkerHeader)), logger);
+            if (written.State != ServiceKeyFileState.Generated)
+            {
+                logger.LogWarning("The seed-done marker for the approved secret references was not written ({Reason}), so a list deleted later could be seeded again (#11725)", written.Reason ?? "it could not be checked");
+            }
+
             foreach (var approval in seeded.OrderBy(a => a.ServerId).ThenBy(a => a.Slot, StringComparer.Ordinal))
             {
                 logger.LogInformation(
@@ -328,6 +406,33 @@ SELECT server_id, name, host, database, read_only_intent, engine, port,
         {
             logger.LogWarning("The list of approved secret references was not seeded ({Message}), so a stored env: or file: reference is refused until it is approved (#11725)", ex.Message);
         }
+    }
+
+    /// <summary>
+    /// Sets <see cref="Current"/> to the list the file holds now (an absent file is an empty list), without seeding, so a process that
+    /// resolves a stored reference has the list before it does (#11725). The service calls it as soon as the configuration is read, ahead of
+    /// every host that can resolve a reference, and a CLI verb calls it after it hardened for the registered service account. Never throws.
+    /// </summary>
+    internal static DarlingSecretReferenceAllowList LoadFor(DarlingConfig config, string configPath, ILogger logger)
+    {
+        /* The test seam stays: a unit test that drives a verb is not testing the list. */
+        if (Current is { _approveAll: true } seam)
+        {
+            return seam;
+        }
+
+        DarlingSecretReferenceAllowList list;
+        try
+        {
+            list = new DarlingSecretReferenceAllowList(DarlingLogHashKeyFile.DirectoryFor(config, configPath), logger);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            list = new DarlingSecretReferenceAllowList(null, logger, $"its directory could not be resolved ({ex.Message})");
+        }
+
+        Current = list;
+        return list;
     }
 
     /// <summary>Sets <see cref="Current"/> for the service, after seeding on a first start. Never throws.</summary>

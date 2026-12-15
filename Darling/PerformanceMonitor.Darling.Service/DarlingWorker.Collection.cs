@@ -723,6 +723,7 @@ public sealed partial class DarlingWorker
         if (initialView is not null)
         {
             StoreConfigProvider.ApplyToConfig(config, initialView);
+            DarlingSecrets.WarnUndeclaredSmtpReference(config.Smtp, _logger);
             _collectorState.SigningStatus.Publish(config.Webhooks, config.NotificationRoutes, DateTime.UtcNow); // #5998: presence and dates for the web page, no key text
             _scheduleOverrides = initialView.ScheduleOverrides;
             _lastConfigVersion = initialView.ConfigVersion;

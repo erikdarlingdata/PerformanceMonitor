@@ -920,6 +920,10 @@ public static partial class DarlingCliCommands
             output.WriteLine(line);
         }
 
+        /* #11725: the probes below resolve the registry's references as this process, so the host's approved list is loaded first (read as the
+           service reads it); an unapproved reference is refused, not resolved as the console administrator. */
+        LoadSecretReferenceAllowListForCli(config, configPath, registeredServiceAccount);
+
         var targets = await ResolveValidationTargetsAsync(config, output, error, cancellationToken);
         if (targets is null)
         {
@@ -1190,7 +1194,7 @@ public static partial class DarlingCliCommands
         if (string.IsNullOrWhiteSpace(connectionString))
         {
             output.WriteLine($"NOTE: the store's registry is not reachable (no store connection configured), so {wording.WhenFileListIsUsed}");
-            return config.Servers;
+            return MarkFileReferencesDeclared(config.Servers);
         }
 
         await using var connection = PostgresTlsChainPolicy.CreateConnection(
@@ -1203,7 +1207,7 @@ public static partial class DarlingCliCommands
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
             output.WriteLine($"NOTE: the store's registry is not reachable ({ex.Message}), so {wording.WhenFileListIsUsed}");
-            return config.Servers;
+            return MarkFileReferencesDeclared(config.Servers);
         }
 
         IReadOnlyList<MonitoredServer> registryServers;
@@ -1214,7 +1218,7 @@ public static partial class DarlingCliCommands
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
             output.WriteLine(RegistryReadFailureNote(ex, wording.WhenFileListIsUsed));
-            return config.Servers;
+            return MarkFileReferencesDeclared(config.Servers);
         }
 
         /* #5366: the pins that let an old-format saved password open are readable only as the store owner (row security
@@ -8095,6 +8099,9 @@ public static partial class DarlingCliCommands
 
         async Task<ConnectionProbeResult> ProbeAsync(MonitoredServer server, CancellationToken token)
         {
+            /* #11725: a password reference here is the one the person at this console typed, so the probe resolves it the way darling.json's
+               own references resolve, before any row exists to approve. */
+            server.EncryptedPasswordDeclaredByFile |= DarlingSecretSource.IsReference(server.EncryptedPassword);
             var (probe, notes) = await DarlingServiceConnectionTest.TestAsync(
                 server, tester, DarlingMcpServerAdminTools.ProbeAsConsoleUserAsync, consoleIdentity, windowsHost, token);
             if (notes.Length > 0)
@@ -10117,6 +10124,9 @@ ORDER BY rt.server_id NULLS FIRST, server_label, rt.server_id";
             error.WriteLine($"Could not load configuration: {ex.Message}");
             return DropXeSessionsExitCode.UsageOrConfig;
         }
+
+        /* #11725: the connection below resolves the server's stored reference as this process, so the approved list is loaded first. */
+        LoadSecretReferenceAllowListForCli(config, configPath);
 
         var problems = config.Validate();
         if (problems.Count > 0)

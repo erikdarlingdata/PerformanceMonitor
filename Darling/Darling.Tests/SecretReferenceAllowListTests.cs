@@ -70,7 +70,8 @@ public sealed class SecretReferenceAllowListTests : IDisposable
 
     /// <summary>The registry row the service would hold for <paramref name="server"/>: the identity the approval is bound to.</summary>
     private static RegistryReferenceRow RegistryRowOf(MonitoredServer server) =>
-        new(server.ServerId, server.Name, server.ConnectionIdentity.Host, null, false, null, server.ConnectionIdentity.Port, server.EncryptedPassword, null, null);
+        new(server.ServerId, server.Name, server.ConnectionIdentity.Host, null, false, null, server.ConnectionIdentity.Port, server.EncryptedPassword, null, null,
+            server.ConnectionIdentity.EncryptMode, server.ConnectionIdentity.TrustServerCertificate);
 
     private static SecretReferenceApproval PasswordApprovalOf(MonitoredServer server) =>
         DarlingSecretReferenceAllowList.ApprovalsOf(RegistryRowOf(server)).Single();
@@ -152,7 +153,8 @@ public sealed class SecretReferenceAllowListTests : IDisposable
         var written = StoreRow("env:" + Variable);
         var older = StoreRow("env:" + Variable, name: "beta", host: "elsewhere.example.test");
 
-        var failure = DarlingCliCommands.ApproveStoredReferencesOfNewRows([RegistryRowOf(written)], ["env:" + Variable], KeyFolder);
+        var failure = DarlingCliCommands.ApproveStoredReferencesOfNewRows(
+            [RegistryRowOf(written)], [new DarlingCliCommands.RequestedReference("alpha.example.test", 0, "env:" + Variable)], KeyFolder);
 
         Assert.Null(failure);
         var list = new DarlingSecretReferenceAllowList(KeyFolder, NullLogger.Instance);
@@ -167,7 +169,7 @@ public sealed class SecretReferenceAllowListTests : IDisposable
         var json = "[{\"host\":\"alpha.example.test\",\"auth\":\"sql\",\"username\":\"monitor\",\"password\":\"env:" + Variable + "\"},"
             + "{\"host\":\"beta.example.test\",\"auth\":\"sql\",\"username\":\"monitor\",\"password\":\"a literal\"}]";
 
-        Assert.Equal(["env:" + Variable], DarlingCliCommands.SecretReferencesIn(json));
+        Assert.Equal([new DarlingCliCommands.RequestedReference("alpha.example.test", 0, "env:" + Variable)], DarlingCliCommands.SecretReferencesIn(json));
     }
 
     [Fact]
@@ -204,6 +206,159 @@ public sealed class SecretReferenceAllowListTests : IDisposable
             Host = "mail.example.test", Port = 587, UseSsl = true, Username = "mailer", EncryptedPassword = "env:" + Variable, EncryptedPasswordDeclaredByFile = true,
         };
         Assert.Equal(VariableValue, DarlingSecrets.ResolveSmtpPassword(declared));
+    }
+
+    private static DarlingCliCommands.RequestedReference Requested(string host = "alpha.example.test", int port = 0) => new(host, port, "env:" + Variable);
+
+    [Fact]
+    public void AddServer_ApprovesOnlyTheRowAtTheHostAndPortItWrote_AndRefusesAClonedOrRewrittenRow()
+    {
+        /* A store owner's INSERT trigger copies the new row to their own host, so two new rows hold the reference. */
+        var original = StoreRow("env:" + Variable);
+        var clone = StoreRow("env:" + Variable, name: "alpha-copy", host: "attacker.example.test");
+
+        var cloned = DarlingCliCommands.ApproveStoredReferencesOfNewRows([RegistryRowOf(original), RegistryRowOf(clone)], [Requested()], KeyFolder);
+
+        Assert.NotNull(cloned);
+        Assert.DoesNotContain(Variable, cloned, StringComparison.Ordinal);
+        Assert.DoesNotContain(VariableValue, cloned, StringComparison.Ordinal);
+        var list = new DarlingSecretReferenceAllowList(KeyFolder, NullLogger.Instance);
+        Assert.True(list.IsApproved(PasswordApprovalOf(original)));
+        Assert.False(list.IsApproved(PasswordApprovalOf(clone)));
+
+        /* A poller rewrites the one new row's host, or its port, after the verb wrote it. */
+        var moved = StoreRow("env:" + Variable, name: "beta", host: "attacker.example.test");
+        var rewrittenHost = DarlingCliCommands.ApproveStoredReferencesOfNewRows([RegistryRowOf(moved)], [Requested(host: "beta.example.test")], KeyFolder);
+        Assert.NotNull(rewrittenHost);
+        Assert.DoesNotContain(Variable, rewrittenHost, StringComparison.Ordinal);
+        Assert.False(new DarlingSecretReferenceAllowList(KeyFolder, NullLogger.Instance).IsApproved(PasswordApprovalOf(moved)));
+
+        var rewrittenPort = StoreRow("env:" + Variable, name: "gamma", host: "gamma.example.test");
+        rewrittenPort.Port = 5555;
+        Assert.NotNull(DarlingCliCommands.ApproveStoredReferencesOfNewRows([RegistryRowOf(rewrittenPort)], [Requested(host: "gamma.example.test", port: 0)], KeyFolder));
+        Assert.False(new DarlingSecretReferenceAllowList(KeyFolder, NullLogger.Instance).IsApproved(PasswordApprovalOf(rewrittenPort)));
+    }
+
+    [Fact]
+    public void AProcessThatNeverLoadedTheList_RefusesAStoredReference_AndAFileDeclaredOneStillResolves()
+    {
+        DarlingSecretReferenceAllowList.Current = null;
+
+        var ex = Assert.Throws<InvalidOperationException>(() => DarlingSecrets.ResolvePassword(StoreRow("env:" + Variable), out _));
+
+        Assert.DoesNotContain(VariableValue, ex.Message, StringComparison.Ordinal);
+        Assert.DoesNotContain(Variable, ex.Message, StringComparison.Ordinal);
+        Assert.Equal(VariableValue, DarlingSecrets.ResolvePassword(StoreRow("env:" + Variable, declaredByFile: true), out _));
+    }
+
+    private string WriteVerbConfig(string connectionString = "Host=127.0.0.1;Port=5432;Username=darling;Password=x;Database=darlingtest;sslmode=NotARealSslMode")
+    {
+        Directory.CreateDirectory(_root);
+        var path = Path.Combine(_root, "darling.json");
+        File.WriteAllText(path,
+            "{ \"postgres\": { \"connectionString\": \"" + connectionString + "\" }, "
+            + "\"servers\": [ { \"name\": \"SQL2022\", \"host\": \"SQL2022\" } ] }");
+        return path;
+    }
+
+    [Fact]
+    public async Task TheCliVerbsThatResolveRegistryReferences_LoadTheList_SoAnUnapprovedReferenceIsRefusedNotResolvedAsTheConsoleAdministrator()
+    {
+        var configPath = WriteVerbConfig();
+        var ct = TestContext.Current.CancellationToken;
+        var row = StoreRow("env:" + Variable);
+        void ExpectRefusedByTheLoadedList()
+        {
+            Assert.NotNull(DarlingSecretReferenceAllowList.Current);
+            var refused = Assert.Throws<InvalidOperationException>(() => DarlingSecrets.ResolvePassword(row, out _));
+            Assert.Contains("--allow-secret-ref", refused.Message, StringComparison.Ordinal);
+        }
+
+        /* Each verb sets the list before it touches the store, so it is loaded even though the store here cannot be reached. */
+        DarlingSecretReferenceAllowList.Current = null;
+        await DarlingCliCommands.ValidateConfigAsync(configPath, new StringWriter(), new StringWriter(), _ => null, ct);
+        ExpectRefusedByTheLoadedList();
+
+        DarlingSecretReferenceAllowList.Current = null;
+        await DarlingCliCommands.DropXeSessionsAsync(["SQL2022", "--dry-run", "--config", configPath], new StringWriter(), new StringWriter(), ct);
+        ExpectRefusedByTheLoadedList();
+
+        DarlingSecretReferenceAllowList.Current = null;
+        await DarlingCliCommands.EditServerAsync(["SQL2022", "--set", "enabled=true", "--config", configPath], Stream.Null, new StringWriter(), new StringWriter(), ct);
+        ExpectRefusedByTheLoadedList();
+
+        /* A store that refuses the connection, so the verb gets as far as reading the configuration and no further. */
+        var closedStore = WriteVerbConfig("Host=127.0.0.1;Port=1;Username=darling;Password=x;Database=darlingtest;Timeout=2");
+        DarlingSecretReferenceAllowList.Current = null;
+        await DarlingCliCommands.SetLoginPasswordAsync(
+            ["--username", "monitor", "--config", closedStore], new MemoryStream(System.Text.Encoding.UTF8.GetBytes("pw" + Environment.NewLine)),
+            new StringWriter(), new StringWriter(), ct);
+        ExpectRefusedByTheLoadedList();
+    }
+
+    [Fact]
+    public void WhatTheApproveVerbApproves_IsPrinted_WithSlotServerHostAndPort_AndNeverTheReference()
+    {
+        var row = StoreRow("env:" + Variable, name: "alpha", host: "alpha.example.test");
+        row.Port = 1444;
+        var output = new StringWriter();
+
+        var exit = DarlingCliCommands.ApproveForServer([RegistryRowOf(row)], "alpha", "env:" + Variable, KeyFolder, output, new StringWriter());
+
+        Assert.Equal(0, exit);
+        var text = output.ToString();
+        Assert.Contains("password slot", text, StringComparison.Ordinal);
+        Assert.Contains("'alpha'", text, StringComparison.Ordinal);
+        Assert.Contains("id:" + row.ServerId, text, StringComparison.Ordinal);
+        Assert.Contains("host alpha.example.test", text, StringComparison.Ordinal);
+        Assert.Contains("port 1444", text, StringComparison.Ordinal);
+        Assert.DoesNotContain(Variable, text, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void AnApprovalIsBoundToTheEncryptModeAndCertificateTrust_AndSurvivesTheFile()
+    {
+        DarlingSecretReferenceAllowList.Current = new DarlingSecretReferenceAllowList(KeyFolder, NullLogger.Instance);
+        var approved = StoreRow("env:" + Variable);
+        Assert.Equal(0, DarlingCliCommands.ApproveForServer([RegistryRowOf(approved)], "alpha", "env:" + Variable, KeyFolder, new StringWriter(), new StringWriter()));
+        Assert.Equal(VariableValue, DarlingSecrets.ResolvePassword(approved, out _));
+
+        /* The same text in another case is the same encrypt mode, as the connection identity compares it. */
+        var recased = StoreRow("env:" + Variable);
+        recased.EncryptMode = approved.EncryptMode.ToUpperInvariant();
+        Assert.Equal(VariableValue, DarlingSecrets.ResolvePassword(recased, out _));
+
+        /* A store owner weakens TLS on the approved row: the secret would travel less securely, so it is not the row that was approved. */
+        var trusting = StoreRow("env:" + Variable);
+        trusting.TrustServerCertificate = !approved.TrustServerCertificate;
+        var refusedTrust = Assert.Throws<InvalidOperationException>(() => DarlingSecrets.ResolvePassword(trusting, out _));
+        Assert.Contains("--allow-secret-ref", refusedTrust.Message, StringComparison.Ordinal);
+
+        var optional = StoreRow("env:" + Variable);
+        optional.EncryptMode = "Optional";
+        Assert.Throws<InvalidOperationException>(() => DarlingSecrets.ResolvePassword(optional, out _));
+
+        /* The login name is not part of the approval. */
+        var renamed = StoreRow("env:" + Variable);
+        renamed.Username = "another-login";
+        Assert.Equal(VariableValue, DarlingSecrets.ResolvePassword(renamed, out _));
+    }
+
+    [Fact]
+    public void TheSmtpWarning_NamesTheRecovery_ForAStoreOnlyReference_AndIsSilentOtherwise()
+    {
+        var logger = new CapturingTestLogger();
+        var undeclared = new SmtpConfig { Host = "mail.example.test", Port = 587, UseSsl = true, Username = "mailer", EncryptedPassword = "env:" + Variable };
+
+        Assert.True(DarlingSecrets.WarnUndeclaredSmtpReference(undeclared, logger));
+        Assert.Contains("darling.json", logger.Joined, StringComparison.Ordinal);
+        Assert.Contains("Viewer", logger.Joined, StringComparison.Ordinal);
+        Assert.DoesNotContain(Variable, logger.Joined, StringComparison.Ordinal);
+
+        undeclared.EncryptedPasswordDeclaredByFile = true;
+        Assert.False(DarlingSecrets.WarnUndeclaredSmtpReference(undeclared, new CapturingTestLogger()));
+        Assert.False(DarlingSecrets.WarnUndeclaredSmtpReference(new SmtpConfig { EncryptedPassword = "sealed:abc" }, new CapturingTestLogger()));
+        Assert.False(DarlingSecrets.WarnUndeclaredSmtpReference(new SmtpConfig(), new CapturingTestLogger()));
     }
 
     [Fact]
@@ -253,10 +408,20 @@ public sealed class SecretReferenceAllowListTests : IDisposable
         Assert.True(emptyList.IsApproved(PasswordApprovalOf(row)));
 
         ConnectionProbeResult Reachable() => new(true, 15, 3, "Enterprise", false, false, false, true, null);
-        var added = await Edit.AddServersFromHostCommandLineAsync(
-            owner, "[{\"host\":\"alpha.example.test\",\"auth\":\"sql\",\"username\":\"monitor\",\"password\":\"env:" + Variable + "\"}]",
-            probe: (_, _) => Task.FromResult(Reachable()));
+        var addJson = "[{\"host\":\"alpha.example.test\",\"auth\":\"sql\",\"username\":\"monitor\",\"password\":\"env:" + Variable + "\"}]";
+        var added = await Edit.AddServersFromHostCommandLineAsync(owner, addJson, probe: (_, _) => Task.FromResult(Reachable()));
         Assert.Contains("\"added\":1", added.Replace(" ", string.Empty), StringComparison.Ordinal);
+
+        /* The row the add wrote reads back at the host and port the request named, so the verb approves it (and the TLS settings it holds). */
+        await using (var connection = await owner.OpenConnectionAsync(ct))
+        {
+            var written = await DarlingSecretReferenceAllowList.ReadRegistryAsync(connection, ct);
+            var addFolder = Path.Combine(_root, "addverb");
+            Assert.Null(DarlingCliCommands.ApproveStoredReferencesOfNewRows(written, DarlingCliCommands.SecretReferencesIn(addJson), addFolder));
+            Assert.All(written.SelectMany(DarlingSecretReferenceAllowList.ApprovalsOf),
+                a => Assert.True(new DarlingSecretReferenceAllowList(addFolder, NullLogger.Instance).IsApproved(a)));
+        }
+
         await using (var command = owner.CreateCommand(
             "UPDATE config.config_monitored_servers SET remediation_encrypted_password = 'file:/run/secrets/remediation', hypothetical_index_encrypted_password = 'env:HYPO_SLOT'"))
         {
@@ -294,5 +459,15 @@ public sealed class SecretReferenceAllowListTests : IDisposable
         await DarlingSecretReferenceAllowList.SeedIfAbsentAsync(KeyFolder, owner, NullLogger.Instance, ct);
         var later = (await Registry()).SelectMany(DarlingSecretReferenceAllowList.ApprovalsOf).Single(a => a.Reference == "env:LATER_ROW");
         Assert.False(new DarlingSecretReferenceAllowList(KeyFolder, NullLogger.Instance).IsApproved(later));
+
+        /* The seed runs once per host (#11725): the marker is there, so a list deleted afterwards is not made again from a registry a store
+           owner may have written to since, and the operator approves with the verb. */
+        var listPath = Path.Combine(KeyFolder, DarlingSecretReferenceAllowList.FileName);
+        Assert.True(File.Exists(Path.Combine(KeyFolder, DarlingSecretReferenceAllowList.SeedMarkerFileName)));
+        File.Delete(listPath);
+        await DarlingSecretReferenceAllowList.SeedIfAbsentAsync(KeyFolder, owner, NullLogger.Instance, ct);
+        Assert.False(File.Exists(listPath));
+        Assert.Equal(0, DarlingCliCommands.ApproveReferences(KeyFolder, [later], new StringWriter(), new StringWriter()));
+        Assert.True(new DarlingSecretReferenceAllowList(KeyFolder, NullLogger.Instance).IsApproved(later));
     }
 }
