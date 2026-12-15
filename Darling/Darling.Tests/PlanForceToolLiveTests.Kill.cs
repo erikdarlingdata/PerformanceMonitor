@@ -248,7 +248,7 @@ public sealed partial class PlanForceToolLiveTests
             };
 
             Task<string> Azure(int session) =>
-                DarlingMcpPlanForceTools.RunKillAsync(c.Source, c.Source, c.Log, "srv-7", session, loginText, null, c.Arg, dryRun: true, c.Ct, "dbA");
+                DarlingMcpPlanForceTools.RunKillAsync(c.Source, c.Source, c.Log, "srv-7", session, loginText, null, c.Arg, dry_run: true, c.Ct, "dbA");
 
             for (var arm = 0; arm < 4; arm++)
             {
