@@ -36,7 +36,7 @@ on:
         required: false
         default: false
       firstcall_job_only:
-        description: 'Run only check and the Darling first-call budget job (#11715): every other job skips, publish included, the way map_only skips them. For a diagnostic run of the first-call pass. Never set by the scheduled re-dispatch.'
+        description: 'Run only check and the two first-call budget jobs (#11715), Darling and Lite (Lite also runs its build job): every other job skips, publish included, the way map_only skips them. For a diagnostic run of the first-call pass. Never set by the scheduled re-dispatch.'
         type: boolean
         required: false
         default: false
@@ -502,7 +502,7 @@ jobs:
   build-lite:
     name: Build Lite.Tests
     needs: check
-    if: (needs.check.outputs.has_changes == 'true' || inputs.from_schedule != true) && inputs.map_only != true && inputs.firstcall_job_only != true
+    if: (needs.check.outputs.has_changes == 'true' || inputs.from_schedule != true) && inputs.map_only != true
     runs-on: windows-latest
     timeout-minutes: 25
     steps:
@@ -1179,7 +1179,7 @@ jobs:
   lite-first-call-budget:
     name: Lite first-call budget
     needs: [check, build-lite]
-    if: (needs.check.outputs.has_changes == 'true' || inputs.from_schedule != true) && inputs.map_only != true && inputs.firstcall_job_only != true
+    if: (needs.check.outputs.has_changes == 'true' || inputs.from_schedule != true) && inputs.map_only != true
     runs-on: windows-latest
     timeout-minutes: 45
     continue-on-error: true
@@ -2235,7 +2235,7 @@ jobs:
   # read tool on a cold store (a fresh container and a dropped page cache before each call) against the 2 second budget, and writes
   # the table to the job summary. A Linux job: the page cache can be dropped here. Gated like the other jobs and NOT in publish's needs:
   # a night over budget is a finding to read, not a failed build, so continue-on-error keeps the run green. firstcall_job_only runs
-  # this job alone (check is its only need).
+  # this job and the Lite first-call budget job (with its build-lite) alone (check is its only need).
   darling-first-call-budget:
     name: Darling first-call budget
     needs: [check]
