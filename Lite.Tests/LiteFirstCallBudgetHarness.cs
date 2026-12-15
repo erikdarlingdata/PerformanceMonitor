@@ -94,7 +94,7 @@ public sealed class LiteFirstCallBudgetHarness
 
             /* PM_FIRSTCALL_ONLY (a comma list of tool names) narrows a run to those tools, for re-timing one read. Unset, the pass covers every served tool. */
             var only = Environment.GetEnvironmentVariable("PM_FIRSTCALL_ONLY")?.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
-            foreach (var (tool, required) in tools.OrderBy(t => t.Key, StringComparer.Ordinal))
+            foreach (var (tool, required) in tools.OrderBy(t => FreshOnly.Contains(t.Key) ? 0 : 1).ThenBy(t => t.Key, StringComparer.Ordinal))
             {
                 if (only is { Length: > 0 } && !only.Contains(tool, StringComparer.Ordinal)) continue;
                 var missing = required.Where(p => !Recipes.ContainsKey(p.Name)).Select(p => p.Name).ToArray();
@@ -119,6 +119,12 @@ public sealed class LiteFirstCallBudgetHarness
             catch (UnauthorizedAccessException) { /* best-effort cleanup */ }
         }
     }
+
+    /// <summary>
+    /// Tools that list only a collection the store holds as current (#11715): get_running_jobs hides a snapshot older than three missed cycles, 10 minutes at the
+    /// shipped cadence (RunningJobsCurrency.Cutoff), and a full pass runs for about 20 minutes after the seed. They run first, so the seeded snapshot is current.
+    /// </summary>
+    private static readonly HashSet<string> FreshOnly = new(StringComparer.Ordinal) { "get_running_jobs" };
 
     /// <summary>Starts the real host over an empty store and asks it for its tools, with the writes off: the names and each one's required parameters.</summary>
     private static async Task<Dictionary<string, List<(string Name, string Type)>>> ListServedToolsAsync(string root, CancellationToken ct)
