@@ -646,6 +646,16 @@ public sealed class DarlingFirstCallBudgetHarness
             args[databaseParam.Name] = Coerce(pairDatabase, databaseParam.Type);
         }
 
+        /* #11715: a tool that takes a query id and a database (the Query Store history and plan tools) reads one (database, query) of query_store_stats, so
+           the two come from one row that has a stored plan. Resolved column by column, the busiest query id and the busiest database (of another table) need
+           not be a pair the store holds, and the read answers with nothing for a pair it never saw. */
+        if (tool.Find("query_id") is { Required: true } idParam && tool.Find("database_name") is { Required: true } nameParam
+            && !args.ContainsKey(nameParam.Name) && await facts.BusiestQueryStorePairAsync(server.ServerId, ct) is { } storePair)
+        {
+            args[idParam.Name] = Coerce(storePair.QueryId, idParam.Type);
+            args[nameParam.Name] = Coerce(storePair.Database, nameParam.Type);
+        }
+
         foreach (var p in tool.Params.Where(p => p.Required))
         {
             if (args.ContainsKey(p.Name)) continue;
@@ -770,6 +780,39 @@ public sealed class DarlingFirstCallBudgetHarness
             }
 
             _pairs[serverId] = pair;
+            return pair;
+        }
+
+        private readonly Dictionary<int, (string Database, string QueryId)?> _storePairs = new();
+
+        /// <summary>
+        /// The (database_name, query_id) pair the newest 20000 rows of <c>collect.query_store_stats</c> of the server hold most often, among the rows whose plan
+        /// the plan map names, both from the same row, ties broken by the smaller database and id, or null when no row has one. Newest rows first, so the pair
+        /// has history in the last day of the seeded window, and a stored plan, whatever hour the seed ran at (#11715).
+        /// </summary>
+        public async Task<(string Database, string QueryId)?> BusiestQueryStorePairAsync(int serverId, CancellationToken ct)
+        {
+            if (_storePairs.TryGetValue(serverId, out var cached)) return cached;
+            (string, string)? pair = null;
+            try
+            {
+                await using var connection = new NpgsqlConnection(_connectionString);
+                await connection.OpenAsync(ct);
+                await using var command = new NpgsqlCommand(
+                    "SELECT d, q FROM (SELECT s.database_name::text AS d, s.query_id::text AS q FROM collect.query_store_stats s "
+                    + "WHERE s.server_id = @s AND s.database_name IS NOT NULL AND s.query_id IS NOT NULL AND s.plan_id IS NOT NULL "
+                    + "AND EXISTS (SELECT 1 FROM collect.query_store_plan_map m WHERE m.server_id = s.server_id AND m.database_name = s.database_name AND m.plan_id = s.plan_id) "
+                    + "ORDER BY s.collection_time DESC, s.database_name, s.query_id LIMIT 20000) x GROUP BY d, q ORDER BY count(*) DESC, d, q LIMIT 1", connection);
+                command.Parameters.AddWithValue("s", serverId);
+                await using var reader = await command.ExecuteReaderAsync(ct);
+                if (await reader.ReadAsync(ct)) pair = (reader.GetString(0), reader.GetString(1));
+            }
+            catch (PostgresException ex) when (ex.SqlState is PostgresErrorCodes.UndefinedTable or PostgresErrorCodes.UndefinedColumn)
+            {
+                /* A scratch store without the Query Store tables: no pair, and the per-column path answers with its fallbacks. */
+            }
+
+            _storePairs[serverId] = pair;
             return pair;
         }
 

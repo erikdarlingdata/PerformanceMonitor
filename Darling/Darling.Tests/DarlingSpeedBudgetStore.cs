@@ -266,7 +266,7 @@ internal static partial class DarlingSpeedBudgetStore
             var queryStoreTables = tables.Where(t => QueryStoreFamily(t.Name, filledByService)).ToList();
 
             /* #11715: the Query Store history before the week, written first and closed by the same day steps, so the wide table is filled and the chunks
-               compressed as they would be. Its day index counts from the history's first day, as the week's Query Store rows do (BuildDayStatements adds QueryStoreExtraDays). */
+               compressed as they would be. Their day index is 0 (BuildDayStatements), so the week's rows keep the counters they had without them. */
             for (var day = -QueryStoreExtraDays; day < 0; day++)
             {
                 var dayStart = start.AddDays(day);
@@ -501,7 +501,9 @@ internal static partial class DarlingSpeedBudgetStore
                     continue;
                 }
 
-                var index = QueryStoreFamily(table.Name, filledByService) ? dayIndex + QueryStoreExtraDays : dayIndex;
+                /* #11715: the week keeps its own day index, so its cumulative counters (ord) and the rates the regression reads compare are the week's as they
+                   were before the extra days. A day before the week has a negative index and takes 0: its counters start from the bottom, as the week's first day's do. */
+                var index = QueryStoreFamily(table.Name, filledByService) ? Math.Max(dayIndex, 0) : dayIndex;
                 statements.Add(new Statement(table.Name, InsertSql(table, server, plan, dayStart, index, collectorNames)));
             }
         }
