@@ -77,7 +77,7 @@ public sealed partial class DarlingSpeedBudgetStateTests
             await step.EnsureAsync(connection, NullLogger.Instance, ct);
         }
 
-        var end = DateTime.SpecifyKind(DateTime.UtcNow, DateTimeKind.Unspecified);
+        var end = DateTime.SpecifyKind(LiveClock.Now(), DateTimeKind.Unspecified);
         end = new DateTime(end.Year, end.Month, end.Day, end.Hour, 0, 0, DateTimeKind.Unspecified);
         var start = end.AddDays(-FixtureDays);
 
