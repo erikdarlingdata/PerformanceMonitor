@@ -1,0 +1,973 @@
+/*
+ * Copyright (c) 2026 Erik Darling, Darling Data LLC
+ *
+ * This file is part of the SQL Server Performance Monitor.
+ *
+ * Licensed under the MIT License. See LICENSE file in the project root for full license information.
+ */
+
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Globalization;
+using System.IO;
+using System.Linq;
+using System.Net;
+using System.Net.Sockets;
+using System.Text;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using System.Threading;
+using System.Threading.Tasks;
+using ModelContextProtocol.Client;
+using ModelContextProtocol.Protocol;
+using Npgsql;
+using PerformanceMonitor.Darling.Service;
+using PerformanceMonitor.Darling.Service.Mcp;
+using Xunit;
+
+namespace Darling.Tests;
+
+/// <summary>
+/// #11715 phase 2, the Darling speed budget: every served MCP read tool, called once on the first call of a fresh process against the
+/// seeded 7-day store (<see cref="DarlingSpeedBudgetStore"/>, brought to the service's state by <see cref="DarlingSpeedBudgetState"/>).
+/// The budget is <see cref="BudgetMs"/> milliseconds per first call. Pattern: <c>LiteFirstCallBudgetHarness</c>.
+///
+/// <para>The parent fact seeds once, lists the served tools with the writes off through the real <see cref="DarlingMcpHostService"/>,
+/// resolves every run's arguments (and so reads every fact from the store) BEFORE the first cold step, so no child warms a page, then runs
+/// one child process per tool: this same test executable, filtered to <see cref="ChildBodyName"/>. Before each child the parent runs the
+/// shell command in <c>PM_FIRSTCALL_PG_RESTART</c> and waits until the store accepts connections, so the page cache and PostgreSQL's
+/// buffers are cold. Unset, the report says WARM.</para>
+///
+/// <para>The child writes a <c>darling.json</c> (the store, the MCP host on a free loopback port, tokenless loopback), points
+/// <c>DARLING_CONFIG</c> at it, starts the real host, does <c>initialize</c> and <c>tools/list</c>, and times ONE <c>tools/call</c> over
+/// HTTP: the request, the binding, the filters, the tool and the serialized answer. The login is the store's owner, because a seed made by
+/// the harness has no compose credential files for the mcp role; the report header says so.</para>
+///
+/// <para>The parent fails only when a child crashed or a served tool has a required parameter with no recipe. A call over the budget is a
+/// MISS in the table and does not fail the fact: this pass reports. A HOLLOW answer (a status other than data, every top-level array empty,
+/// or a recipe fallback) is a seed gap unless <see cref="ExpectedEmpty"/> names the tool and why. It runs only when
+/// <c>PM_TIMING_HARNESS</c> is <c>1</c>, and writes <c>darling-first-call-budget.json</c> and <c>.md</c> into <c>PM_TIMING_OUT</c>.</para>
+///
+/// <para>In the <c>darling-config-env</c> collection: the host reads <c>DARLING_CONFIG</c>, which is process-wide.</para>
+/// </summary>
+[Collection("darling-config-env")]
+public sealed class DarlingFirstCallBudgetHarness
+{
+    internal const double BudgetMs = 2000;
+    private const string ChildBodyName = "FirstCallChildBody";
+    private const string ToolEnv = "PM_FIRSTCALL_TOOL";
+    private const string StoreEnv = "PM_FIRSTCALL_STORE";
+    private const string FactsEnv = "PM_FIRSTCALL_FACTS";
+    private const string ConfigEnv = "PM_FIRSTCALL_CONFIG";
+    private const string ResultEnv = "PM_FIRSTCALL_RESULT";
+    private static readonly TimeSpan ChildLimit = TimeSpan.FromMinutes(3);
+    private static readonly JsonSerializerOptions JsonOptions = new() { PropertyNameCaseInsensitive = true, WriteIndented = true };
+
+    /// <summary>One run of one tool: <see cref="Label"/> is the tool, or <c>tool (7d)</c> for its 7-day run.</summary>
+    internal sealed record Row(
+        string Tool, string Label, double Ms, string Status, long Bytes, string? Error, string? Note, bool ArraysEmpty,
+        List<string>? Fallbacks = null, DateTime? StartedUtc = null, DateTime? EndedUtc = null, List<string>? Jobs = null);
+
+    /// <summary>One parameter of a served tool's input schema.</summary>
+    internal sealed record Param(string Name, string Type, bool Required, string? FirstEnum, double? Maximum);
+
+    /// <summary>One served tool: its name and parameters.</summary>
+    internal sealed record ToolSpec(string Name, IReadOnlyList<Param> Params)
+    {
+        public Param? Find(string name) => Params.FirstOrDefault(p => p.Name == name);
+    }
+
+    /* ═══════════════════════════ what the pass knows about the tools ═══════════════════════════ */
+
+    /// <summary>The coordinator's 18 slow tools (#11715): they run first, each with its default window and, where it takes a window, again over 7 days.</summary>
+    internal static readonly string[] SlowTools =
+    [
+        "get_daily_summary_range", "get_query_fleet_summary", "get_headroom_projection", "get_finops", "get_top_procedures_by_cpu",
+        "get_query_store_regressions", "get_query_store_hints", "get_query_store_top", "get_query_store_aborts", "get_forced_plans",
+        "get_file_io_trend", "get_query_trend", "get_plan_xml", "get_fleet_overview", "analyze_server", "compare_analysis",
+        "get_analysis_facts", "find_queries_by_text",
+    ];
+
+    /// <summary>
+    /// Tools whose answer is empty or not data for a reason that is right for the seeded store (#11715), keyed by tool name with the reason.
+    /// An answer from a tool not named here that has no data is a gap in the seed.
+    /// </summary>
+    internal static readonly Dictionary<string, string> ExpectedEmpty = new(StringComparer.Ordinal)
+    {
+        ["get_command_result"] = "a command row exists only after a write tool answered a command_id, and the seed makes none",
+        ["get_compiles_after_evict"] = "a journal entry exists only after evict_cached_plan ran, and the seed makes none",
+        ["get_custom_alert_rule"] = "a custom alert rule exists only after a write tool saved one, and the seed makes none",
+        ["get_custom_view"] = "a saved view exists only after a write tool saved one, and the seed makes none",
+    };
+
+    /// <summary>Which seeded server a tool is called for.</summary>
+    internal static DarlingSeededServerKind ServerKindFor(string tool) =>
+        tool.StartsWith("get_pg_", StringComparison.Ordinal) ? DarlingSeededServerKind.PostgreSql
+        : tool.Contains("blocking", StringComparison.Ordinal) || tool.Contains("blocked", StringComparison.Ordinal) || tool.Contains("deadlock", StringComparison.Ordinal)
+            ? DarlingSeededServerKind.Blocking
+            : DarlingSeededServerKind.Busy;
+
+    /* ═══════════════════════════ the answer, the hollow test, the report ═══════════════════════════ */
+
+    /// <summary>What the report needs of an answer: its status word, and whether it has top-level arrays that are all empty.</summary>
+    internal sealed record AnswerShape(string Status, bool ArraysEmpty, string? Message);
+
+    /// <summary>Reads an answer's <c>status</c> (data when it has none), whether every top-level array in it is empty, and its <c>message</c>.</summary>
+    internal static AnswerShape Analyze(string text, bool isError)
+    {
+        if (isError) return new AnswerShape("error", false, Truncate(text, 160));
+        try
+        {
+            using var doc = JsonDocument.Parse(text);
+            var root = doc.RootElement;
+            if (root.ValueKind == JsonValueKind.Array) return new AnswerShape("data", root.GetArrayLength() == 0, null);
+            if (root.ValueKind != JsonValueKind.Object) return new AnswerShape(root.ValueKind.ToString().ToLowerInvariant(), false, null);
+            var status = root.TryGetProperty("status", out var s) && s.ValueKind == JsonValueKind.String ? s.GetString()! : "data";
+            var arrays = root.EnumerateObject().Where(p => p.Value.ValueKind == JsonValueKind.Array).ToList();
+            var message = root.TryGetProperty("message", out var m) && m.ValueKind == JsonValueKind.String ? m.GetString() : null;
+            return new AnswerShape(status, arrays.Count > 0 && arrays.All(p => p.Value.GetArrayLength() == 0), message);
+        }
+        catch (JsonException)
+        {
+            return new AnswerShape("text", false, null);
+        }
+    }
+
+    /// <summary>
+    /// Why a row's answer is hollow, or null when it is not (#11715): a status other than data, every top-level array empty, or a recipe
+    /// fallback (the seed lacked the value the argument was meant to be). A call that failed is a miss, not hollow.
+    /// </summary>
+    internal static string? HollowReason(Row r)
+    {
+        if (r.Status is "crashed" or "timeout" or "exception" || r.Error is not null) return null;
+        var reasons = new List<string>();
+        if (r.Status != "data") reasons.Add("status " + r.Status);
+        if (r.ArraysEmpty) reasons.Add("every top-level array is empty");
+        if (r.Fallbacks is { Count: > 0 }) reasons.Add("recipe fallback for " + string.Join(", ", r.Fallbacks));
+        return reasons.Count == 0 ? null : string.Join("; ", reasons);
+    }
+
+    internal static bool IsMiss(Row r) => r.Ms > BudgetMs || r.Status is "timeout" or "crashed" or "exception" || r.Error is not null;
+
+    /// <summary>The markdown and JSON of a pass, in Lite's shape with the Darling additions (the warm/cold line, the scale, the 7-day rows, jobs that ran).</summary>
+    internal static (string Markdown, string Json) BuildReport(
+        IReadOnlyList<Row> rows, IReadOnlyList<string> noRecipe, IReadOnlyList<string> notServed, bool cold, double scale, string login)
+    {
+        var sorted = rows.OrderByDescending(r => r.Ms).ToList();
+        var misses = sorted.Where(IsMiss).Select(r => r.Label).ToList();
+        var hollow = sorted.Select(r => (r.Label, r.Tool, Reason: HollowReason(r))).Where(h => h.Reason is not null).ToList();
+        var unexplained = hollow.Where(h => !ExpectedEmpty.ContainsKey(h.Tool)).Select(h => h.Label).ToList();
+        var expected = hollow.Where(h => ExpectedEmpty.ContainsKey(h.Tool)).Select(h => h.Label).ToList();
+
+        var text = new StringBuilder();
+        text.AppendLine(string.Create(CultureInfo.InvariantCulture, $"First call of each served Darling MCP read tool, fresh process, seeded 7-day store at scale {scale}. Budget {BudgetMs:0} ms."));
+        text.AppendLine();
+        text.AppendLine(cold
+            ? "COLD: the store was restarted before each call (PM_FIRSTCALL_PG_RESTART). The operating system's file cache may still be warm on a host that cannot drop it."
+            : "WARM: PM_FIRSTCALL_PG_RESTART was not set, so no call started from a cold store.");
+        text.AppendLine($"Store login: {login}.");
+        text.AppendLine();
+        text.AppendLine($"Runs: {rows.Count}. Misses: {misses.Count}. Hollow answers not explained by ExpectedEmpty: {unexplained.Count}. Hollow and expected: {expected.Count}. Tools with no recipe: {noRecipe.Count}.");
+        if (notServed.Count > 0) text.AppendLine("Named slow tools that are not served: " + string.Join(", ", notServed));
+        if (unexplained.Count > 0) text.AppendLine("Hollow, a gap in the seed: " + string.Join(", ", unexplained));
+        text.AppendLine();
+        text.AppendLine("| Tool | ms | Budget | Status | Bytes | Note |");
+        text.AppendLine("|---|---:|---|---|---:|---|");
+        foreach (var r in sorted)
+        {
+            var notes = new List<string>();
+            if (r.Error is not null) notes.Add(r.Error);
+            if (HollowReason(r) is { } reason)
+                notes.Add(ExpectedEmpty.TryGetValue(r.Tool, out var why) ? $"hollow, expected: {why}" : "HOLLOW: " + reason);
+            if (r.Note is not null) notes.Add(r.Note);
+            if (r.Jobs is { Count: > 0 }) notes.Add("TimescaleDB job ran during the call: " + string.Join(", ", r.Jobs));
+            text.AppendLine(string.Create(CultureInfo.InvariantCulture,
+                $"| {r.Label} | {r.Ms:0} | {(IsMiss(r) ? "MISS" : "ok")} | {r.Status} | {r.Bytes} | {string.Join(". ", notes).Replace('|', '/').Replace('\n', ' ')} |"));
+        }
+
+        foreach (var n in noRecipe) text.AppendLine($"| {n} | | NO RECIPE | | | |");
+
+        var json = JsonSerializer.Serialize(new
+        {
+            budget_ms = BudgetMs,
+            warm = !cold,
+            scale,
+            login,
+            runs = rows.Count,
+            misses = misses.Count,
+            miss_runs = misses,
+            hollow = unexplained.Count,
+            hollow_runs = unexplained,
+            hollow_expected = expected,
+            no_recipe = noRecipe,
+            not_served = notServed,
+            rows = sorted.Select(r => new
+            {
+                r.Label, r.Tool, ms = Math.Round(r.Ms, 1), r.Status, r.Bytes, r.Error, r.Note, miss = IsMiss(r), hollow = HollowReason(r),
+                expected_empty = HollowReason(r) is not null && ExpectedEmpty.TryGetValue(r.Tool, out _) ? ExpectedEmpty[r.Tool] : null,
+                r.Fallbacks, jobs = r.Jobs,
+            }),
+        }, JsonOptions);
+        return (text.ToString(), json);
+    }
+
+    private static string Truncate(string value, int max) => value.Length <= max ? value : value[..max];
+
+    /* ═══════════════════════════ the parent ═══════════════════════════ */
+
+    [Fact]
+    public async Task EveryServedReadTool_FirstCallInAFreshProcess_IsTimedAgainstTheSeededStore()
+    {
+        Assert.SkipUnless(Environment.GetEnvironmentVariable("PM_TIMING_HARNESS") == "1", "Set PM_TIMING_HARNESS=1 to run the #11715 Darling first-call pass.");
+        var admin = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.False(string.IsNullOrWhiteSpace(admin), "DARLING_TEST_PG names the PostgreSQL cluster the pass seeds into.");
+        var ct = TestContext.Current.CancellationToken;
+        var scale = double.Parse(Environment.GetEnvironmentVariable("PM_FIRSTCALL_SCALE") is { Length: > 0 } s ? s : "1.0", CultureInfo.InvariantCulture);
+        var restart = Environment.GetEnvironmentVariable("PM_FIRSTCALL_PG_RESTART");
+        var only = Environment.GetEnvironmentVariable("PM_FIRSTCALL_ONLY")?.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+
+        var root = Path.Combine(Path.GetTempPath(), "pm-darling-firstcall-" + Guid.NewGuid().ToString("N")[..8]);
+        Directory.CreateDirectory(root);
+        var end = DateTime.UtcNow;
+        var seedWatch = Stopwatch.StartNew();
+        var seeded = await DarlingSpeedBudgetStore.SeedAsync(admin!, end, scale, new DarlingSpeedBudgetState(), ct);
+        var phases = string.Join(", ", seeded.Timings.Select(t => FormattableString.Invariant($"{t.Key} {t.Value.TotalSeconds:0} s")));
+        Console.WriteLine(FormattableString.Invariant($"Seeded {seeded.DatabaseName} at scale {scale} in {seedWatch.Elapsed.TotalSeconds:0} s: {phases}"));
+
+        var bodySucceeded = false;
+        try
+        {
+            var tools = await ListServedToolsAsync(seeded.ConnectionString, Path.Combine(root, "listing"), ct);
+            Assert.True(tools.Count > 150, $"only {tools.Count} tools are served with the writes off: the listing is wrong");
+
+            var plan = PlanRuns(tools, only);
+            var notServed = SlowTools.Where(n => tools.All(t => t.Name != n) && (only is not { Length: > 0 } || only.Contains(n))).ToList();
+
+            /* Every argument, and so every fact read from the store, is settled BEFORE the first cold step: no child then finds a page another read warmed. */
+            var facts = new StoreFacts(seeded.ConnectionString);
+            await facts.LoadAsync(ct);
+            var work = new List<(ToolSpec Tool, string Label, Dictionary<string, JsonNode?> Args, List<string> Fallbacks, string? Note)>();
+            var noRecipe = new List<string>();
+            foreach (var (tool, sevenDay) in plan)
+            {
+                var server = seeded.Servers.FirstOrDefault(x => x.Kind == ServerKindFor(tool.Name)) ?? seeded.Servers.First(x => x.Kind == DarlingSeededServerKind.Busy);
+                var resolved = await ResolveArgumentsAsync(tool, server, end, facts, ct);
+                if (resolved.Missing.Count > 0)
+                {
+                    if (!sevenDay) noRecipe.Add($"{tool.Name}: {string.Join(", ", resolved.Missing)}");
+                    continue;
+                }
+
+                string? note = null;
+                if (sevenDay) note = SevenDayWindow(tool, resolved.Args, end);
+                work.Add((tool, sevenDay ? tool.Name + " (7d)" : tool.Name, resolved.Args, resolved.Fallbacks, note));
+            }
+
+            var rows = new List<Row>();
+            foreach (var (tool, label, args, fallbacks, note) in work)
+            {
+                await RunColdStepAsync(restart, seeded.ConnectionString, ct);
+                var row = await RunChildAsync(tool.Name, label, args, fallbacks, seeded.ConnectionString, root, ct);
+                row = row with { Note = note is null ? row.Note : (row.Note is null ? note : note + ". " + row.Note) };
+                row = row with { Jobs = await JobsDuringAsync(seeded.ConnectionString, row, ct) };
+                rows.Add(row);
+            }
+
+            var (markdown, json) = BuildReport(rows, noRecipe, notServed, cold: !string.IsNullOrWhiteSpace(restart), scale, "the store owner (no compose credential files in a seeded store)");
+            Console.WriteLine(markdown);
+            if (Environment.GetEnvironmentVariable("PM_TIMING_OUT") is { Length: > 0 } outDir)
+            {
+                Directory.CreateDirectory(outDir);
+                File.WriteAllText(Path.Combine(outDir, "darling-first-call-budget.md"), markdown);
+                File.WriteAllText(Path.Combine(outDir, "darling-first-call-budget.json"), json);
+            }
+
+            var crashed = rows.Where(r => r.Status is "crashed" or "timeout").Select(r => $"{r.Label}: {r.Error}").ToArray();
+            Assert.True(noRecipe.Count == 0, "a served tool has a required parameter with no recipe (add one to Recipes, keyed by the parameter name):" + Environment.NewLine + string.Join(Environment.NewLine, noRecipe));
+            Assert.True(crashed.Length == 0, "a child process crashed or timed out:" + Environment.NewLine + string.Join(Environment.NewLine, crashed));
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunOwnedAsync(bodySucceeded, () => DarlingSpeedBudgetStore.DropAsync(seeded, CancellationToken.None));
+            try { Directory.Delete(root, recursive: true); }
+            catch (IOException) { /* best-effort cleanup of the temp folder */ }
+            catch (UnauthorizedAccessException) { /* best-effort */ }
+        }
+    }
+
+    /// <summary>The runs, in order: the slow tools first (each default, then 7-day where it takes a window), then every other tool by name.</summary>
+    internal static List<(ToolSpec Tool, bool SevenDay)> PlanRuns(IReadOnlyList<ToolSpec> tools, string[]? only)
+    {
+        bool Wanted(string name) => only is not { Length: > 0 } || only.Contains(name, StringComparer.Ordinal);
+        var runs = new List<(ToolSpec, bool)>();
+        foreach (var name in SlowTools)
+        {
+            if (tools.FirstOrDefault(t => t.Name == name) is not { } tool || !Wanted(name)) continue;
+            runs.Add((tool, false));
+            if (TakesWindow(tool)) runs.Add((tool, true));
+        }
+
+        foreach (var tool in tools.Where(t => !SlowTools.Contains(t.Name) && Wanted(t.Name)).OrderBy(t => t.Name, StringComparer.Ordinal))
+            runs.Add((tool, false));
+        return runs;
+    }
+
+    /* ═══════════════════════════ the window ═══════════════════════════ */
+
+    private static readonly (string Start, string End)[] WindowPairs =
+        [("start_utc", "end_utc"), ("start_time", "end_time"), ("start", "end"), ("from_utc", "to_utc"), ("from", "to"), ("since", "until")];
+
+    internal static bool TakesWindow(ToolSpec tool) =>
+        tool.Find("hours_back") is not null || tool.Find("days") is not null || WindowPairs.Any(p => tool.Find(p.Start) is not null && tool.Find(p.End) is not null);
+
+    /// <summary>
+    /// Sets the 7-day window: <c>hours_back</c> 168 and <c>days</c> 7, each capped at the schema's maximum, and a start/end pair as the 7 days
+    /// before <paramref name="end"/>. Returns a note when a cap applied.
+    /// </summary>
+    internal static string? SevenDayWindow(ToolSpec tool, Dictionary<string, JsonNode?> args, DateTime end)
+    {
+        string? note = null;
+        if (tool.Find("hours_back") is { } hours)
+        {
+            var value = hours.Maximum is double max && max < 168 ? (long)max : 168;
+            args["hours_back"] = JsonValue.Create(value);
+            if (value < 168) note = $"hours_back capped at the schema maximum {value}";
+        }
+
+        if (tool.Find("days") is { } days)
+        {
+            var value = days.Maximum is double max && max < 7 ? (long)max : 7;
+            args["days"] = JsonValue.Create(value);
+            if (value < 7) note = (note is null ? "" : note + ". ") + $"days capped at the schema maximum {value}";
+        }
+
+        foreach (var (start, endName) in WindowPairs)
+        {
+            if (tool.Find(start) is null || tool.Find(endName) is null) continue;
+            args[start] = JsonValue.Create(Stamp(end.AddDays(-7)));
+            args[endName] = JsonValue.Create(Stamp(end));
+        }
+
+        return note;
+    }
+
+    internal static string Stamp(DateTime utc) => utc.ToString("yyyy-MM-dd'T'HH:mm:ss'Z'", CultureInfo.InvariantCulture);
+
+    /* ═══════════════════════════ the recipes ═══════════════════════════ */
+
+    /// <summary>Where a value came from, so a fallback shows in the report.</summary>
+    internal sealed record Resolved(JsonNode? Value, bool Fallback);
+
+    /// <summary>
+    /// What a required parameter is filled with, keyed by the PARAMETER NAME: Lite's keys (<c>server_name</c>, <c>plan_xml</c>, <c>area</c>,
+    /// <c>start_utc</c>, <c>end_utc</c>, <c>query</c>, and the hash, handle, id and name keys, which read the busiest value of the column
+    /// of that name and fall back to Lite's fixed value), then the schema's first <c>enum</c> value, then the busiest value of the
+    /// same-named column of the store (<c>McpEveryReadStore.ValueFor</c> does the same for the live tests), then an explicit value.
+    /// A required parameter that none of these covers is returned as missing.
+    /// </summary>
+    internal static async Task<Resolved?> ResolveAsync(Param p, DarlingSeededServer server, DateTime end, StoreFacts facts, CancellationToken ct)
+    {
+        switch (p.Name)
+        {
+            case "server_name": return new Resolved(JsonValue.Create(server.ServerName), false);
+            case "plan_xml": return PlanXml();
+            case "start_utc": return new Resolved(JsonValue.Create(Stamp(end.AddHours(-4))), false);
+            case "end_utc": return new Resolved(JsonValue.Create(Stamp(end)), false);
+            case "query": return p.FirstEnum is null ? new Resolved(JsonValue.Create("memory"), false) : null;
+        }
+
+        /* Lite's area is tempdb; Darling's schema may name its own, so the enum wins when tempdb is not in it. */
+        if (p.Name == "area" && p.FirstEnum is null) return new Resolved(JsonValue.Create("tempdb"), false);
+        if (p.FirstEnum is not null) return new Resolved(Coerce(p.FirstEnum, p.Type), false);
+
+        if (facts.HasColumn(p.Name))
+        {
+            var value = await facts.BusiestAsync(p.Name, server.ServerId, ct);
+            if (value is not null && Coerce(value, p.Type) is { } coerced) return new Resolved(coerced, false);
+            return new Resolved(Coerce(LiteFallbacks.GetValueOrDefault(p.Name) ?? TypeDefault(p.Type), p.Type), true);
+        }
+
+        if (Explicit.TryGetValue(p.Name, out var explicitValue)) return new Resolved(explicitValue(), false);
+        return null;
+    }
+
+    /// <summary>Lite's fixed fallbacks, for the keys it shares with Darling.</summary>
+    private static readonly Dictionary<string, string> LiteFallbacks = new(StringComparer.Ordinal)
+    {
+        ["query_hash"] = "0x0000000000000000",
+        ["database_name"] = "master",
+        ["plan_id"] = "1",
+        ["plan_handle"] = "0x05000000000000000000000000000000000000000000000000",
+        ["counter_name"] = "Batch Requests/sec",
+        ["wait_type"] = "CXPACKET",
+    };
+
+    /// <summary>Values for a required parameter no table column carries and no enum fixes, keyed by parameter name.</summary>
+    internal static readonly Dictionary<string, Func<JsonNode?>> Explicit = new(StringComparer.Ordinal)
+    {
+        /* A read that waits for something to happen is told not to. */
+        ["timeout_seconds"] = () => JsonValue.Create(0),
+        /* find_queries_by_text needs 3 characters or more: a word every statement of the seeded pool has. */
+        ["pattern"] = () => JsonValue.Create("select"),
+        /* The ids of rows only a write tool makes (a command, an eviction journal entry, a custom alert rule, a saved view): a lookup that finds none. */
+        ["command_id"] = () => JsonValue.Create(1),
+        ["journal_id"] = () => JsonValue.Create(1),
+        ["rule_id"] = () => JsonValue.Create(1),
+        ["view_id"] = () => JsonValue.Create(1),
+        /* The composed-panel spec: one query_store_stats panel over the fleet, the shape the web composer sends. */
+        ["spec"] = () => JsonValue.Create("{\"panel\":{\"source\":\"query_store_stats\",\"measure\":\"qs_executions\",\"aggregate\":\"sum\",\"timeBucket\":\"hour\",\"viz\":\"line\"},\"hours\":24}"),
+    };
+
+    /// <summary>A required parameter whose valid values depend on the tool (the name alone does not say), keyed by tool and parameter name.</summary>
+    internal static readonly Dictionary<(string Tool, string Param), Func<JsonNode?>> ExplicitByTool = new()
+    {
+        [("get_finops", "view")] = () => JsonValue.Create("utilization"),
+        [("get_finops_inventory", "view")] = () => JsonValue.Create("server_inventory"),
+    };
+
+    private static string TypeDefault(string type) => type switch { "integer" or "number" => "1", "boolean" => "false", _ => "seed_missing" };
+
+    private static JsonNode? Coerce(string value, string type) => type switch
+    {
+        "integer" => long.TryParse(value, NumberStyles.Integer, CultureInfo.InvariantCulture, out var l) ? JsonValue.Create(l) : null,
+        "number" => double.TryParse(value, NumberStyles.Float, CultureInfo.InvariantCulture, out var d) ? JsonValue.Create(d) : null,
+        "boolean" => bool.TryParse(value, out var b) ? JsonValue.Create(b) : null,
+        _ => JsonValue.Create(value),
+    };
+
+    private static Resolved PlanXml()
+    {
+        var folder = Path.Combine(AppContext.BaseDirectory, "Fixtures", "OriginPlans");
+        var path = Path.Combine(folder, "key_lookup_plan.sqlplan");
+        if (!File.Exists(path) && Directory.Exists(folder)) path = Directory.GetFiles(folder, "*.sqlplan").OrderBy(f => f, StringComparer.Ordinal).FirstOrDefault() ?? path;
+        return File.Exists(path)
+            ? new Resolved(JsonValue.Create(File.ReadAllText(path)), false)
+            : new Resolved(JsonValue.Create("<ShowPlanXML xmlns=\"http://schemas.microsoft.com/sqlserver/2004/07/showplan\"/>"), true);
+    }
+
+    /// <summary>
+    /// A tool's arguments: the server when it takes one, <c>timeout_seconds</c> 0 when it takes one, and every required parameter's recipe.
+    /// <c>Missing</c> names the required parameters with no recipe; <c>Fallbacks</c> the ones filled with a fixed value because the store had none.
+    /// </summary>
+    internal static async Task<(Dictionary<string, JsonNode?> Args, List<string> Missing, List<string> Fallbacks)> ResolveArgumentsAsync(
+        ToolSpec tool, DarlingSeededServer server, DateTime end, StoreFacts facts, CancellationToken ct)
+    {
+        var args = new Dictionary<string, JsonNode?>(StringComparer.Ordinal);
+        var missing = new List<string>();
+        var fallbacks = new List<string>();
+        if (tool.Find("server_name") is not null) args["server_name"] = JsonValue.Create(server.ServerName);
+        if (tool.Find("timeout_seconds") is not null) args["timeout_seconds"] = JsonValue.Create(0);
+        foreach (var p in tool.Params.Where(p => p.Required))
+        {
+            if (args.ContainsKey(p.Name)) continue;
+            var resolved = ExplicitByTool.TryGetValue((tool.Name, p.Name), out var forTool) ? new Resolved(forTool(), false) : await ResolveAsync(p, server, end, facts, ct);
+            if (resolved is null)
+            {
+                missing.Add(p.Name);
+                continue;
+            }
+
+            args[p.Name] = resolved.Value;
+            if (resolved.Fallback) fallbacks.Add(p.Name);
+        }
+
+        return (args, missing, fallbacks);
+    }
+
+    /// <summary>The store's collect columns and, per column, the busiest value, read once before any cold step.</summary>
+    internal sealed class StoreFacts
+    {
+        private readonly string _connectionString;
+        private readonly Dictionary<string, List<(string Table, bool HasServer)>> _columns = new(StringComparer.Ordinal);
+        private readonly Dictionary<(string Column, int Server), string?> _values = new();
+
+        public StoreFacts(string connectionString) =>
+            _connectionString = new NpgsqlConnectionStringBuilder(connectionString) { Pooling = false }.ConnectionString;
+
+        public bool HasColumn(string name) => _columns.ContainsKey(name);
+
+        /// <summary>Reads the base tables of the collect schema and their columns, the tables of each column biggest first.</summary>
+        public async Task LoadAsync(CancellationToken ct)
+        {
+            await using var connection = new NpgsqlConnection(_connectionString);
+            await connection.OpenAsync(ct);
+            var found = new List<(string Table, string Column)>();
+            var withServer = new HashSet<string>(StringComparer.Ordinal);
+            await using (var command = new NpgsqlCommand(
+                "SELECT c.table_name, c.column_name FROM information_schema.columns c JOIN information_schema.tables t "
+                + "ON t.table_schema = c.table_schema AND t.table_name = c.table_name WHERE c.table_schema = 'collect' AND t.table_type = 'BASE TABLE'", connection))
+            await using (var reader = await command.ExecuteReaderAsync(ct))
+            {
+                while (await reader.ReadAsync(ct))
+                {
+                    found.Add((reader.GetString(0), reader.GetString(1)));
+                    if (reader.GetString(1) == "server_id") withServer.Add(reader.GetString(0));
+                }
+            }
+
+            var sizes = new Dictionary<string, long>(StringComparer.Ordinal);
+            foreach (var table in found.Select(f => f.Table).Distinct(StringComparer.Ordinal))
+                sizes[table] = await SizeAsync(connection, table, ct);
+            foreach (var group in found.GroupBy(f => f.Column, StringComparer.Ordinal))
+                _columns[group.Key] = group.Select(f => f.Table).OrderByDescending(t => sizes[t]).ThenBy(t => t, StringComparer.Ordinal).Select(t => (t, withServer.Contains(t))).ToList();
+        }
+
+        private static async Task<long> SizeAsync(NpgsqlConnection connection, string table, CancellationToken ct)
+        {
+            var name = "collect." + QuoteIdentifier(table);
+            try
+            {
+                await using var command = new NpgsqlCommand($"SELECT COALESCE(hypertable_size('{name}'::regclass), pg_total_relation_size('{name}'::regclass))", connection);
+                return Convert.ToInt64(await command.ExecuteScalarAsync(ct) ?? 0L, CultureInfo.InvariantCulture);
+            }
+            catch (PostgresException)
+            {
+                /* No TimescaleDB extension in this store: a plain relation size. */
+                await using var command = new NpgsqlCommand($"SELECT pg_total_relation_size('{name}'::regclass)", connection);
+                return Convert.ToInt64(await command.ExecuteScalarAsync(ct) ?? 0L, CultureInfo.InvariantCulture);
+            }
+        }
+
+        /// <summary>The value the column holds most often among the first 20000 non-null rows of the biggest table that has it, for the server when the table is per server.</summary>
+        public async Task<string?> BusiestAsync(string column, int serverId, CancellationToken ct)
+        {
+            if (_values.TryGetValue((column, serverId), out var cached)) return cached;
+            string? value = null;
+            await using var connection = new NpgsqlConnection(_connectionString);
+            await connection.OpenAsync(ct);
+            foreach (var (table, hasServer) in _columns[column])
+            {
+                var quoted = QuoteIdentifier(column);
+                await using var command = new NpgsqlCommand(
+                    $"SELECT v FROM (SELECT {quoted}::text AS v FROM collect.{QuoteIdentifier(table)} WHERE {quoted} IS NOT NULL" + (hasServer ? " AND server_id = @s" : "")
+                    + " LIMIT 20000) x GROUP BY v ORDER BY count(*) DESC, v LIMIT 1", connection);
+                if (hasServer) command.Parameters.AddWithValue("s", serverId);
+                value = (string?)await command.ExecuteScalarAsync(ct);
+                if (value is not null) break;
+            }
+
+            _values[(column, serverId)] = value;
+            return value;
+        }
+
+        private static string QuoteIdentifier(string name) => "\"" + name.Replace("\"", "\"\"", StringComparison.Ordinal) + "\"";
+    }
+
+    /* ═══════════════════════════ the host ═══════════════════════════ */
+
+    /// <summary>
+    /// The real <see cref="DarlingMcpHostService"/> over a store, started the way a container starts it (its config from <c>DARLING_CONFIG</c>),
+    /// on a free loopback port with tokenless loopback, with a real MCP client over HTTP. A host built this way has no collector state, so
+    /// the store-ready filter never waits (<c>McpStoreReadyFilter.StoreReadyFor</c>).
+    /// </summary>
+    private sealed class RunningHost : IAsyncDisposable
+    {
+        private readonly DarlingMcpHostService _host;
+        private readonly string? _previousConfig;
+
+        private RunningHost(DarlingMcpHostService host, McpClient client, string? previousConfig)
+        {
+            _host = host;
+            Client = client;
+            _previousConfig = previousConfig;
+        }
+
+        public McpClient Client { get; }
+
+        public static async Task<RunningHost> StartAsync(string connectionString, string folder, CancellationToken ct)
+        {
+            Directory.CreateDirectory(folder);
+            var listener = new TcpListener(IPAddress.Loopback, 0);
+            listener.Start();
+            int port;
+            try { port = ((IPEndPoint)listener.LocalEndpoint).Port; }
+            finally { listener.Stop(); }
+
+            var configPath = Path.Combine(folder, "darling.json");
+            File.WriteAllText(configPath, JsonSerializer.Serialize(new
+            {
+                postgres = new { managed = false, connectionString },
+                mcp = new { enabled = true, port, allowTokenlessLoopback = true },
+            }));
+            var previous = Environment.GetEnvironmentVariable("DARLING_CONFIG");
+            Environment.SetEnvironmentVariable("DARLING_CONFIG", configPath);
+
+            var log = new CapturingTestLogger();
+            var host = new DarlingMcpHostService(
+                new ComposeStoreRolesLiveTests.TypedLogger<DarlingMcpHostService>(log), new McpRuntimeState(), new MonitoredServerRegistryState());
+            try
+            {
+                await host.StartAsync(ct);
+                var deadline = DateTime.UtcNow.AddSeconds(120);
+                while (!await ComposeStoreRolesLiveTests.IsListeningAsync(port, ct))
+                {
+                    if (DateTime.UtcNow > deadline) throw new InvalidOperationException($"the MCP host never listened on port {port}: {log.Joined}");
+                    await Task.Delay(100, ct);
+                }
+
+                var transport = new HttpClientTransport(new HttpClientTransportOptions { Endpoint = new Uri($"http://127.0.0.1:{port}/"), TransportMode = HttpTransportMode.StreamableHttp });
+                var client = await McpClient.CreateAsync(transport, cancellationToken: ct);
+                return new RunningHost(host, client, previous);
+            }
+            catch
+            {
+                await host.StopAsync(CancellationToken.None);
+                host.Dispose();
+                Environment.SetEnvironmentVariable("DARLING_CONFIG", previous);
+                throw;
+            }
+        }
+
+        public async ValueTask DisposeAsync()
+        {
+            await Client.DisposeAsync();
+            await _host.StopAsync(CancellationToken.None);
+            _host.Dispose();
+            Environment.SetEnvironmentVariable("DARLING_CONFIG", _previousConfig);
+        }
+    }
+
+    /// <summary>Starts the real host over the store and asks it for its tools, with the writes off: the names and each one's parameters.</summary>
+    internal static async Task<List<ToolSpec>> ListServedToolsAsync(string connectionString, string folder, CancellationToken ct)
+    {
+        await using var running = await RunningHost.StartAsync(connectionString, folder, ct);
+        var tools = new List<ToolSpec>();
+        foreach (var tool in await running.Client.ListToolsAsync(cancellationToken: ct))
+            tools.Add(new ToolSpec(tool.Name, ParamsOf(tool.JsonSchema)));
+        return tools.OrderBy(t => t.Name, StringComparer.Ordinal).ToList();
+    }
+
+    internal static List<Param> ParamsOf(JsonElement schema)
+    {
+        var result = new List<Param>();
+        if (schema.ValueKind != JsonValueKind.Object || !schema.TryGetProperty("properties", out var props) || props.ValueKind != JsonValueKind.Object) return result;
+        var required = schema.TryGetProperty("required", out var names) && names.ValueKind == JsonValueKind.Array
+            ? names.EnumerateArray().Select(n => n.GetString()!).ToHashSet(StringComparer.Ordinal)
+            : [];
+        foreach (var prop in props.EnumerateObject())
+        {
+            var type = "string";
+            if (prop.Value.TryGetProperty("type", out var t))
+                type = t.ValueKind == JsonValueKind.Array ? t.EnumerateArray().Select(x => x.GetString()).FirstOrDefault(x => x != "null") ?? "string" : t.GetString() ?? "string";
+            string? firstEnum = null;
+            if (prop.Value.TryGetProperty("enum", out var e) && e.ValueKind == JsonValueKind.Array && e.GetArrayLength() > 0)
+                firstEnum = e.EnumerateArray().First().ToString();
+            double? maximum = prop.Value.TryGetProperty("maximum", out var m) && m.ValueKind == JsonValueKind.Number ? m.GetDouble() : null;
+            result.Add(new Param(prop.Name, type, required.Contains(prop.Name), firstEnum, maximum));
+        }
+
+        return result;
+    }
+
+    /* ═══════════════════════════ the cold step, the child, the jobs ═══════════════════════════ */
+
+    /// <summary>
+    /// Runs the shell command in <c>PM_FIRSTCALL_PG_RESTART</c> and waits until the store accepts connections. Does nothing when it is unset
+    /// (the report then says WARM). The command runs in <c>bash</c> (Git Bash on Windows) or <c>sh</c>. A restart that leaves a server running
+    /// must not hand it this process's output pipes: on Windows a child inherits every inheritable handle, and a server that holds the pipe of
+    /// the process that started this run keeps that run's output from ever ending. Start it through <c>Start-Process</c> in a hidden window
+    /// (the way the test rig does).
+    /// </summary>
+    private static async Task RunColdStepAsync(string? command, string connectionString, CancellationToken ct)
+    {
+        if (string.IsNullOrWhiteSpace(command)) return;
+        var psi = new ProcessStartInfo
+        {
+            FileName = OperatingSystem.IsWindows() ? "bash" : "/bin/sh",
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            UseShellExecute = false,
+            CreateNoWindow = true,
+        };
+        psi.ArgumentList.Add("-c");
+        psi.ArgumentList.Add(command);
+        using (var process = Process.Start(psi)!)
+        {
+            var output = process.StandardOutput.ReadToEndAsync(ct);
+            var errors = process.StandardError.ReadToEndAsync(ct);
+            await process.WaitForExitAsync(ct);
+            if (process.ExitCode != 0) Assert.Fail($"PM_FIRSTCALL_PG_RESTART exited {process.ExitCode}: {Truncate(await output + await errors, 400)}");
+        }
+
+        var unpooled = new NpgsqlConnectionStringBuilder(connectionString) { Pooling = false, Timeout = 5 }.ConnectionString;
+        var deadline = DateTime.UtcNow.AddMinutes(3);
+        while (true)
+        {
+            try
+            {
+                await using var connection = new NpgsqlConnection(unpooled);
+                await connection.OpenAsync(ct);
+                await using var probe = new NpgsqlCommand("SELECT 1", connection);
+                await probe.ExecuteScalarAsync(ct);
+                return;
+            }
+            catch (Exception ex) when (ex is NpgsqlException or SocketException or IOException or TimeoutException && DateTime.UtcNow < deadline)
+            {
+                await Task.Delay(500, ct);
+            }
+        }
+    }
+
+    private static async Task<Row> RunChildAsync(
+        string tool, string label, Dictionary<string, JsonNode?> args, List<string> fallbacks, string store, string root, CancellationToken ct)
+    {
+        var key = label.Replace(' ', '_').Replace("(", "").Replace(")", "");
+        var factsFile = Path.Combine(root, "facts-" + key + ".json");
+        var resultFile = Path.Combine(root, "result-" + key + ".json");
+        var configDir = Path.Combine(root, "config-" + key);
+        File.WriteAllText(factsFile, JsonSerializer.Serialize(new { tool, label, args, fallbacks }, JsonOptions));
+
+        var host = Environment.ProcessPath!;
+        var psi = new ProcessStartInfo { FileName = host, RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false, CreateNoWindow = true };
+        if (string.Equals(Path.GetFileNameWithoutExtension(host), "dotnet", StringComparison.OrdinalIgnoreCase))
+            psi.ArgumentList.Add(typeof(DarlingFirstCallBudgetHarness).Assembly.Location);
+        psi.ArgumentList.Add("-method");
+        psi.ArgumentList.Add("*" + nameof(DarlingFirstCallBudgetHarness) + "." + ChildBodyName);
+        psi.Environment["PM_TIMING_HARNESS"] = "1";
+        psi.Environment[ToolEnv] = tool;
+        psi.Environment[StoreEnv] = store;
+        psi.Environment[FactsEnv] = factsFile;
+        psi.Environment[ConfigEnv] = configDir;
+        psi.Environment[ResultEnv] = resultFile;
+
+        using var child = Process.Start(psi)!;
+        var stdout = child.StandardOutput.ReadToEndAsync(CancellationToken.None);
+        var stderr = child.StandardError.ReadToEndAsync(CancellationToken.None);
+        using var limit = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        limit.CancelAfter(ChildLimit);
+        try
+        {
+            await child.WaitForExitAsync(limit.Token);
+        }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+        {
+            child.Kill(true);
+            return new Row(tool, label, ChildLimit.TotalMilliseconds, "timeout", 0, $"the call did not answer in {ChildLimit.TotalMinutes:0} minutes and the child was stopped", null, false);
+        }
+
+        var output = await stdout + await stderr;
+        if (!File.Exists(resultFile))
+        {
+            var tail = string.Join(" | ", output.Split('\n').Select(l => l.Trim()).Where(l => l.Length > 0).TakeLast(6));
+            return new Row(tool, label, 0, "crashed", 0, $"no result file, exit {child.ExitCode}: {Truncate(tail, 400)}", null, false);
+        }
+
+        return JsonSerializer.Deserialize<Row>(await File.ReadAllTextAsync(resultFile, ct), JsonOptions)!;
+    }
+
+    /// <summary>
+    /// The TimescaleDB jobs that ran while the call was in flight (#11715): a restart wakes the policy jobs, so a miss with a job in its note
+    /// may be that job's I/O and not the read. A store without the extension has none.
+    /// </summary>
+    private static async Task<List<string>?> JobsDuringAsync(string store, Row row, CancellationToken ct)
+    {
+        if (row.StartedUtc is not { } started || row.EndedUtc is not { } ended) return null;
+        try
+        {
+            await using var connection = new NpgsqlConnection(new NpgsqlConnectionStringBuilder(store) { Pooling = false }.ConnectionString);
+            await connection.OpenAsync(ct);
+            await using var command = new NpgsqlCommand(
+                "SELECT j.proc_name || COALESCE(' on ' || j.hypertable_name, '') FROM timescaledb_information.job_stats s JOIN timescaledb_information.jobs j ON j.job_id = s.job_id "
+                + "WHERE s.last_run_started_at <= @e AND (s.last_run_started_at >= @s OR s.last_successful_finish >= @s) ORDER BY 1", connection);
+            command.Parameters.AddWithValue("s", DateTime.SpecifyKind(started, DateTimeKind.Utc));
+            command.Parameters.AddWithValue("e", DateTime.SpecifyKind(ended, DateTimeKind.Utc));
+            var jobs = new List<string>();
+            await using var reader = await command.ExecuteReaderAsync(ct);
+            while (await reader.ReadAsync(ct)) jobs.Add(reader.GetString(0));
+            return jobs.Count == 0 ? null : jobs;
+        }
+        catch (PostgresException)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>The body each child process runs. A normal run skips it: nothing sets <see cref="ToolEnv"/>.</summary>
+    [Fact]
+    public async Task FirstCallChildBody()
+    {
+        var tool = Environment.GetEnvironmentVariable(ToolEnv);
+        Assert.SkipWhen(string.IsNullOrEmpty(tool), "runs only as the child of the #11715 Darling first-call pass");
+        var resultFile = Environment.GetEnvironmentVariable(ResultEnv)!;
+        var ct = TestContext.Current.CancellationToken;
+
+        Row row;
+        try
+        {
+            row = await TimeOneCallAsync(tool!, ct);
+        }
+        catch (Exception ex)
+        {
+            row = new Row(tool!, tool!, 0, "crashed", 0, Truncate(ex.GetType().Name + ": " + ex.Message.Split('\n')[0], 400), null, false);
+        }
+
+        await File.WriteAllTextAsync(resultFile, JsonSerializer.Serialize(row, JsonOptions), ct);
+    }
+
+    private static async Task<Row> TimeOneCallAsync(string tool, CancellationToken ct)
+    {
+        var store = Environment.GetEnvironmentVariable(StoreEnv)!;
+        var configDir = Environment.GetEnvironmentVariable(ConfigEnv)!;
+        using var facts = JsonDocument.Parse(await File.ReadAllTextAsync(Environment.GetEnvironmentVariable(FactsEnv)!, ct));
+        var label = facts.RootElement.GetProperty("label").GetString()!;
+        var fallbacks = facts.RootElement.GetProperty("fallbacks").EnumerateArray().Select(f => f.GetString()!).ToList();
+        var args = facts.RootElement.GetProperty("args").EnumerateObject().ToDictionary(p => p.Name, p => (object?)p.Value.Clone(), StringComparer.Ordinal);
+
+        await using var running = await RunningHost.StartAsync(store, configDir, ct);
+        /* initialize ran in CreateAsync, and tools/list is the client's own check that the tool is served. */
+        _ = (await running.Client.ListToolsAsync(cancellationToken: ct)).FirstOrDefault(t => t.Name == tool)
+            ?? throw new InvalidOperationException($"{tool} is not served by the host");
+
+        var startedUtc = DateTime.UtcNow;
+        var watch = Stopwatch.StartNew();
+        CallToolResult? result = null;
+        string? error = null;
+        try
+        {
+            result = await running.Client.CallToolAsync(tool, args, cancellationToken: ct);
+        }
+        catch (Exception ex)
+        {
+            error = Truncate(ex.GetType().Name + ": " + ex.Message.Split('\n')[0], 400);
+        }
+
+        watch.Stop();
+        var endedUtc = DateTime.UtcNow;
+        if (result is null) return new Row(tool, label, watch.Elapsed.TotalMilliseconds, "exception", 0, error, null, false, fallbacks, startedUtc, endedUtc);
+
+        var text = string.Concat(result.Content.OfType<TextContentBlock>().Select(b => b.Text));
+        var shape = Analyze(text, result.IsError == true);
+        return new Row(tool, label, watch.Elapsed.TotalMilliseconds, shape.Status, Encoding.UTF8.GetByteCount(text), null, shape.Message is null ? null : Truncate(shape.Message, 160),
+            shape.ArraysEmpty, fallbacks, startedUtc, endedUtc);
+    }
+
+    /* ═══════════════════════════ tests of the pass itself ═══════════════════════════ */
+
+    [Theory]
+    [InlineData("{\"status\":\"data\",\"rows\":[{\"a\":1}]}", "data", false)]
+    [InlineData("{\"rows\":[{\"a\":1}],\"notes\":[]}", "data", false)]
+    [InlineData("{\"rows\":[],\"notes\":[]}", "data", true)]
+    [InlineData("{\"status\":\"empty\",\"message\":\"nothing there\"}", "empty", false)]
+    [InlineData("{\"status\":\"not_collected\",\"message\":\"no collector\",\"rows\":[]}", "not_collected", true)]
+    [InlineData("[]", "data", true)]
+    [InlineData("plain words", "text", false)]
+    public void AnAnswer_IsReadForItsStatusAndForArraysThatAreAllEmpty(string answer, string status, bool arraysEmpty)
+    {
+        var shape = Analyze(answer, isError: false);
+        Assert.Equal(status, shape.Status);
+        Assert.Equal(arraysEmpty, shape.ArraysEmpty);
+    }
+
+    [Fact]
+    public void ARowIsHollowForItsStatusItsEmptyArraysOrItsFallback_AndAFailedCallIsAMissNotHollow()
+    {
+        Row Make(string status, bool empty = false, List<string>? fallbacks = null, string? error = null, double ms = 100) =>
+            new("get_x", "get_x", ms, status, 10, error, null, empty, fallbacks);
+
+        Assert.Null(HollowReason(Make("data")));
+        Assert.Equal("status empty", HollowReason(Make("empty")));
+        Assert.Equal("every top-level array is empty", HollowReason(Make("data", empty: true)));
+        Assert.Equal("recipe fallback for query_hash", HollowReason(Make("data", fallbacks: ["query_hash"])));
+        Assert.Equal("status precondition; every top-level array is empty", HollowReason(Make("precondition", empty: true)));
+        Assert.Null(HollowReason(Make("exception", error: "TimeoutException")));
+        Assert.True(IsMiss(Make("exception", error: "TimeoutException")));
+        Assert.True(IsMiss(Make("data", ms: 2001)));
+        Assert.False(IsMiss(Make("data", ms: 2000)));
+    }
+
+    [Fact]
+    public void TheReport_NamesMissesHollowAnswersTheSevenDayRowsAndWhetherTheStoreWasCold()
+    {
+        var rows = new List<Row>
+        {
+            new("get_a", "get_a", 2500, "data", 100, null, null, false, Jobs: ["policy_refresh_continuous_aggregate on hourly"]),
+            new("get_a", "get_a (7d)", 900, "data", 100, null, "hours_back capped at the schema maximum 24", false),
+            new("get_b", "get_b", 50, "empty", 20, null, "nothing", false),
+            new("get_c", "get_c", 60, "data", 5, null, null, true),
+        };
+        var (cold, coldJson) = BuildReport(rows, ["get_d: custom_name"], ["get_gone"], cold: true, 0.01, "owner");
+        var (warm, _) = BuildReport(rows, [], [], cold: false, 0.01, "owner");
+
+        Assert.Contains("COLD:", cold, StringComparison.Ordinal);
+        Assert.Contains("WARM:", warm, StringComparison.Ordinal);
+        Assert.Contains("| get_a | 2500 | MISS |", cold, StringComparison.Ordinal);
+        Assert.Contains("| get_a (7d) | 900 | ok |", cold, StringComparison.Ordinal);
+        Assert.Contains("TimescaleDB job ran during the call: policy_refresh_continuous_aggregate on hourly", cold, StringComparison.Ordinal);
+        Assert.Contains("| get_d: custom_name | | NO RECIPE |", cold, StringComparison.Ordinal);
+        Assert.Contains("Named slow tools that are not served: get_gone", cold, StringComparison.Ordinal);
+        Assert.Contains("Hollow, a gap in the seed: get_c, get_b", cold, StringComparison.Ordinal);
+
+        using var doc = JsonDocument.Parse(coldJson);
+        Assert.Equal(4, doc.RootElement.GetProperty("runs").GetInt32());
+        Assert.Equal(1, doc.RootElement.GetProperty("misses").GetInt32());
+        Assert.Equal(2, doc.RootElement.GetProperty("hollow").GetInt32());
+        Assert.False(doc.RootElement.GetProperty("warm").GetBoolean());
+    }
+
+    [Fact]
+    public void ASevenDayRun_CapsHoursBackAndDaysAtTheSchemaMaximumAndSetsAStartEndPair()
+    {
+        var tool = new ToolSpec("get_t", [
+            new Param("hours_back", "integer", false, null, 72), new Param("days", "integer", false, null, null),
+            new Param("start_utc", "string", false, null, null), new Param("end_utc", "string", false, null, null)]);
+        var args = new Dictionary<string, JsonNode?>();
+        var end = new DateTime(2026, 5, 10, 12, 0, 0, DateTimeKind.Utc);
+        var note = SevenDayWindow(tool, args, end);
+
+        Assert.Equal(72L, args["hours_back"]!.GetValue<long>());
+        Assert.Equal(7L, args["days"]!.GetValue<long>());
+        Assert.Equal("2026-05-03T12:00:00Z", args["start_utc"]!.GetValue<string>());
+        Assert.Equal("2026-05-10T12:00:00Z", args["end_utc"]!.GetValue<string>());
+        Assert.Equal("hours_back capped at the schema maximum 72", note);
+        Assert.True(TakesWindow(tool));
+        Assert.False(TakesWindow(new ToolSpec("get_u", [new Param("limit", "integer", false, null, null)])));
+        Assert.Equal(DarlingSeededServerKind.PostgreSql, ServerKindFor("get_pg_wait_sampling"));
+        Assert.Equal(DarlingSeededServerKind.Blocking, ServerKindFor("get_deadlocks"));
+        Assert.Equal(DarlingSeededServerKind.Busy, ServerKindFor("get_top_queries"));
+    }
+
+    /// <summary>
+    /// Every required parameter of every served read tool gets a value (#11715): the real host lists its tools over a migrated store and each
+    /// required parameter is resolved by the same recipes the pass uses, so a tool added with a parameter name no recipe covers fails here,
+    /// not at the end of a half-hour seed. A column of that name in the store, or an enum, or an explicit value, is a recipe.
+    /// </summary>
+    [Fact]
+    public async Task EveryRequiredParameterOfEveryServedReadTool_HasARecipe()
+    {
+        var cs = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrWhiteSpace(cs), "Set DARLING_TEST_PG to a PostgreSQL connection string to run the live first-call recipe check.");
+        var ct = TestContext.Current.CancellationToken;
+        /* #1776 own-store: the class mints its own database, so it shares no rows with another class; the dispose drops it. */
+        await using var scratch = await ScratchPostgres.CreateAsync(cs!, ct);
+        var root = Directory.CreateTempSubdirectory("darling-firstcall-recipes-");
+        try
+        {
+            var tools = await ListServedToolsAsync(scratch.ConnectionString, root.FullName, ct);
+            Assert.True(tools.Count > 150, $"only {tools.Count} tools are served with the writes off");
+
+            var facts = new StoreFacts(scratch.ConnectionString);
+            await facts.LoadAsync(ct);
+            var server = new DarlingSeededServer(1, "seeded-busy", DarlingSeededServerKind.Busy, 1.0);
+            var end = DateTime.UtcNow;
+            var missing = new List<string>();
+            foreach (var tool in tools)
+            {
+                var resolved = await ResolveArgumentsAsync(tool, server, end, facts, ct);
+                missing.AddRange(resolved.Missing.Select(m => $"{tool.Name}: {m}"));
+            }
+
+            Assert.True(missing.Count == 0, "required parameters with no recipe:" + Environment.NewLine + string.Join(Environment.NewLine, missing));
+
+            var slow = SlowTools.Where(n => tools.Any(t => t.Name == n)).ToList();
+            Assert.True(slow.Count >= 10, "fewer than 10 of the 18 named slow tools are served: " + string.Join(", ", slow));
+        }
+        finally
+        {
+            try { root.Delete(recursive: true); }
+            catch (IOException) { /* best-effort */ }
+            catch (UnauthorizedAccessException) { /* best-effort */ }
+        }
+    }
+}
