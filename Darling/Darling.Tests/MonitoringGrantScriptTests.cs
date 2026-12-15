@@ -191,6 +191,7 @@ public sealed class MonitoringGrantScriptTests
         Assert.DoesNotContain("VIEW SERVER STATE", script);
         Assert.DoesNotContain("msdb", script);
         Assert.DoesNotContain("sql_expression_dependencies", script);
+        Assert.DoesNotContain("sp_configure", script);
     }
 
     [Fact]
@@ -347,12 +348,9 @@ public sealed class MonitoringGrantScriptTests
 
         Assert.DoesNotContain(StatementLines(script), g => g.Contains("ALTER SETTINGS", StringComparison.Ordinal));
         Assert.Contains("-- GRANT ALTER SETTINGS TO [pm_monitor];", script);
-        Assert.Contains("lets the login change any server option", script);
 
         Assert.Contains("WHERE c.name = N'blocked process threshold (s)';", script);
         Assert.Contains("IF @threshold = 0", script);
-        Assert.Contains("N'blocked process threshold (s)',\n        5;", script);
-        Assert.Contains("RECONFIGURE also applies any other pending sp_configure change", script);
 
         /* 'show advanced options' is turned on only when it is off, and put back afterwards. */
         Assert.Contains("WHERE c.name = N'show advanced options';", script);

@@ -125,7 +125,7 @@ public static class MonitoringGrantScript
     /// <summary>The Windows account the script names when the caller cannot tell what the service runs as.</summary>
     public const string PlaceholderServiceAccount = @"DOMAIN\your-service-account";
 
-    /// <summary>The value the script and the service (DarlingXeSessions, Lite's blocked process report setup) set 'blocked process threshold (s)' to.</summary>
+    /// <summary>The value the script sets 'blocked process threshold (s)' to. It matches the literal 5 that DarlingXeSessions and Lite's blocked process report setup set: they do not read this constant.</summary>
     public const int BlockedProcessThresholdSeconds = 5;
 
     /// <summary>The login name the script uses when the server entry names none.</summary>
@@ -529,8 +529,8 @@ public static class MonitoringGrantScript
 
     /// <summary>
     /// #11730: the blocked process threshold, set here as the administrator running the script so the monitoring login needs no ALTER SETTINGS.
-    /// The same statement the service runs when it holds the grant (DarlingXeSessions): only when the threshold is 0, with 'show advanced options'
-    /// turned on around it and put back to what it was.
+    /// Like the statement the service runs when it holds the grant (DarlingXeSessions): only when the threshold is 0, with 'show advanced options'
+    /// turned on first. The difference: the service leaves 'show advanced options' on, and this block puts it back to what it was.
     /// </summary>
     private static void AppendBlockedProcessThreshold(StringBuilder sb)
     {
