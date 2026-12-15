@@ -10,6 +10,7 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
+using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 using Npgsql;
@@ -39,6 +40,14 @@ public sealed class DailySummaryRawTierHourlyMidLiveTests
 {
     private const int ServerId = -1148201;
     private const string ServerName = "a11482-raw-tier";
+    private const int OtherServerId = -1148202;
+    private const string OtherServerName = "a11482-raw-tier-other";
+
+    /* The wait hourly's oldest bucket for the floor tests, in hours from H. */
+    private const int WaitFloorHours = -48;
+
+    /* The hole the floor tests leave in both rollups, in hours from H. */
+    private static readonly (int From, int To) FloorHole = (-30, -26);
 
     private static long _batchIds = 1_148_200_000_000L;
 
@@ -247,6 +256,192 @@ public sealed class DailySummaryRawTierHourlyMidLiveTests
         }
     }
 
+    /// <summary>
+    /// A raw tier window that reaches below the wait hourly's oldest bucket reads those hours raw, and the rows equal the raw-only rows (#11810).
+    /// The windows start and end below, in and on the floor hour.
+    /// </summary>
+    [Fact]
+    public async Task AWindowStartingBelowTheWaitHourlysFloor_ReadsTheHoursBelowItRaw_AndTheRowsEqualTheRawOnlyRows()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var store = await SeededStore.CreateAsync(FloorHole, ct, WaitFloorHours);
+        if (store is null)
+        {
+            return;
+        }
+
+        var bodySucceeded = false;
+        try
+        {
+            var (h, d) = (store.H, store.Day);
+            var floor = h.AddHours(WaitFloorHours);
+            var windows = new (string Label, DateTime Start, DateTime End)[]
+            {
+                ("below the floor, a hole and a partial last hour", d.AddDays(-3).AddMinutes(20), h.AddHours(-1).AddMinutes(30)),
+                ("whole days from below the floor", d.AddDays(-3), d.AddDays(1)),
+                ("ending below the floor", d.AddDays(-3), h.AddHours(-50).AddMinutes(30)),
+                ("ending on the floor", d.AddDays(-3), floor),
+                ("starting in the floor hour", floor.AddMinutes(20), h.AddHours(-1).AddMinutes(30)),
+                ("starting on the floor", floor, h.AddHours(-1)),
+            };
+
+            foreach (var (label, start, end) in windows)
+            {
+                var (reference, halves, taken) = await store.StatementsAsync(start, ct);
+                Assert.Equal(new[] { "queries", "waits" }, halves.ToArray());
+                var values = await DailySummaryRunBinder.ValuesAsync(store.Connection, ServerId, start, end, cancellationToken: ct);
+                var rows = await StoreQueryDifferential.AssertSameRowsAsync(store.Connection, reference, taken.Sql, values, cancellationToken: ct);
+                Assert.True(rows > 0, $"{label}: the window holds days");
+            }
+
+            /* The floor is real: the wait hourly holds its first bucket at the floor and none below it, and the raw rows below the floor are there. */
+            var hourly = $"SELECT count(*) FROM collect.{TimescaleSupport.WaitStatsHourlyView} WHERE server_id = $1 AND bucket >= $2 AND bucket < $3";
+            Assert.Equal(0L, await store.CountAsync(hourly, h.AddHours(-100), floor, ct));
+            Assert.True(await store.CountAsync(hourly, floor, floor.AddHours(1), ct) > 0);
+            Assert.True(await store.CountAsync(
+                "SELECT count(*) FROM collect.wait_stats WHERE server_id = $1 AND collection_time >= $2 AND collection_time < $3", d.AddDays(-3), floor, ct) > 0);
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await store.CleanupAsync(bodySucceeded);
+        }
+    }
+
+    /// <summary>
+    /// A server with no wait hourly bucket has no floor: one raw scan covers the window, the rows equal the raw-only rows, and no hour is probed (#11810).
+    /// </summary>
+    [Fact]
+    public async Task AServerWithNoWaitHourlyBucket_ReadsTheWholeWindowInOneRawScan_ProbesNoHour_AndTheRowsEqualTheRawOnlyRows()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var store = await SeededStore.CreateAsync(hole: null, ct, noWaitBucketForServer: true);
+        if (store is null)
+        {
+            return;
+        }
+
+        var bodySucceeded = false;
+        try
+        {
+            var (h, d) = (store.H, store.Day);
+            var windows = new (string Label, DateTime Start, DateTime End)[]
+            {
+                ("a partial first hour and a partial last hour", d.AddDays(-3).AddMinutes(20), h.AddHours(-1).AddMinutes(30)),
+                ("whole days", d.AddDays(-2), d.AddDays(1)),
+            };
+
+            foreach (var (label, start, end) in windows)
+            {
+                var (reference, halves, taken) = await store.StatementsAsync(start, ct);
+                Assert.Equal(new[] { "queries", "waits" }, halves.ToArray());
+                var values = await DailySummaryRunBinder.ValuesAsync(store.Connection, ServerId, start, end, cancellationToken: ct);
+                var rows = await StoreQueryDifferential.AssertSameRowsAsync(store.Connection, reference, taken.Sql, values, cancellationToken: ct);
+                Assert.True(rows > 0, $"{label}: the window holds days");
+                Assert.Equal(0.0, await LateralProbesAsync(store, taken.Sql, start, end, ct));
+            }
+
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await store.CleanupAsync(bodySucceeded);
+        }
+    }
+
+    /// <summary>
+    /// The lateral raw probe runs once for each hour at or above the wait hourly's floor with no bucket (the hole and the hours past the refresh), and not for
+    /// the hours below the floor (#11810).
+    /// </summary>
+    [Fact]
+    public async Task TheLateralProbe_RunsOnlyForTheHoursAtOrAboveTheFloorWithNoBucket_NotForTheHoursBelowIt()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var store = await SeededStore.CreateAsync(FloorHole, ct, WaitFloorHours);
+        if (store is null)
+        {
+            return;
+        }
+
+        var bodySucceeded = false;
+        try
+        {
+            var (h, d) = (store.H, store.Day);
+            var (start, end) = (d.AddDays(-3).AddMinutes(20), h.AddHours(-1).AddMinutes(30));
+            var hoursBelowTheFloor = (int)(h.AddHours(WaitFloorHours) - start).TotalHours;
+            var hoursTheProbeMayTake = (FloorHole.To - FloorHole.From) + 3;
+            Assert.True(hoursBelowTheFloor > hoursTheProbeMayTake, "the window holds more hours below the floor than the probe may take");
+
+            var (_, halves, taken) = await store.StatementsAsync(start, ct);
+            Assert.Equal(new[] { "queries", "waits" }, halves.ToArray());
+            Assert.Equal((double)hoursTheProbeMayTake, await LateralProbesAsync(store, taken.Sql, start, end, ct));
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await store.CleanupAsync(bodySucceeded);
+        }
+    }
+
+    /// <summary>
+    /// The hours the lateral probe over raw <c>wait_stats</c> ran for, from <c>EXPLAIN (ANALYZE, FORMAT JSON)</c>: the hour list's actual rows across loops
+    /// at the join that reads <c>wait_stats</c>, as <see cref="ExplainJoinProbe"/> counts, so the join method does not move it.
+    /// </summary>
+    private static async Task<double> LateralProbesAsync(SeededStore store, string sql, DateTime start, DateTime end, CancellationToken ct)
+    {
+        var waitRelations = new HashSet<string>(StringComparer.Ordinal) { "wait_stats" };
+        await using (var chunks = new NpgsqlCommand(
+            "SELECT chunk_name FROM timescaledb_information.chunks WHERE hypertable_schema = 'collect' AND hypertable_name = 'wait_stats'", store.Connection))
+        await using (var reader = await chunks.ExecuteReaderAsync(ct))
+        {
+            while (await reader.ReadAsync(ct))
+            {
+                waitRelations.Add(reader.GetString(0));
+            }
+        }
+
+        await DarlingMcpTestData.ExecAsync(store.Connection, ct, "SET max_parallel_workers_per_gather = 0");
+        await DarlingMcpTestData.ExecAsync(store.Connection, ct, "DEALLOCATE ALL");
+        await DarlingMcpTestData.ExecAsync(store.Connection, ct, $"PREPARE raw_tier_waits_q({DailySummaryRunBinder.PrepareTypes}) AS {sql}");
+        var args = await DailySummaryRunBinder.ExecuteArgsAsync(store.Connection, ServerId, start, end, ct);
+        await using var explain = new NpgsqlCommand($"EXPLAIN (ANALYZE, FORMAT JSON) EXECUTE raw_tier_waits_q({args})", store.Connection);
+        var plan = Convert.ToString(await explain.ExecuteScalarAsync(ct), CultureInfo.InvariantCulture)!;
+
+        using var document = JsonDocument.Parse(plan);
+        var probes = 0.0;
+        var joinsReadingWaits = 0;
+        Walk(document.RootElement[0].GetProperty("Plan"));
+        Assert.True(joinsReadingWaits >= 1, "the plan joins the hour list to raw wait_stats: " + plan);
+        return probes;
+
+        void Walk(JsonElement node)
+        {
+            /* Join inputs only: an InitPlan or SubPlan child is not a side of the join. */
+            var inputs = Children(node)
+                .Where(c => c.GetProperty("Parent Relationship").GetString() is "Outer" or "Inner")
+                .ToList();
+
+            if (inputs.Count == 2 && inputs.Count(Reads) == 1)
+            {
+                var hours = inputs.Single(c => !Reads(c));
+                probes += hours.GetProperty("Actual Rows").GetDouble() * hours.GetProperty("Actual Loops").GetDouble();
+                joinsReadingWaits++;
+            }
+
+            foreach (var child in Children(node))
+            {
+                Walk(child);
+            }
+        }
+
+        bool Reads(JsonElement node) =>
+            (node.TryGetProperty("Relation Name", out var name) && waitRelations.Contains(name.GetString() ?? string.Empty))
+            || Children(node).Any(Reads);
+
+        static IEnumerable<JsonElement> Children(JsonElement node) =>
+            node.TryGetProperty("Plans", out var children) ? children.EnumerateArray() : [];
+    }
+
     private static string[] HalvesOf(RollupAvailability availability, DateTime start)
     {
         var coverage = new RollupCoverage(
@@ -343,10 +538,10 @@ public sealed class DailySummaryRawTierHourlyMidLiveTests
             return rows;
         }
 
-        public async Task<long> CountAsync(string sql, DateTime from, DateTime to, CancellationToken ct)
+        public async Task<long> CountAsync(string sql, DateTime from, DateTime to, CancellationToken ct, int serverId = ServerId)
         {
             await using var command = new NpgsqlCommand(sql, Connection);
-            command.Parameters.AddWithValue(ServerId);
+            command.Parameters.AddWithValue(serverId);
             command.Parameters.AddWithValue(from);
             command.Parameters.AddWithValue(to);
             return Convert.ToInt64(await command.ExecuteScalarAsync(ct), CultureInfo.InvariantCulture);
@@ -371,11 +566,23 @@ public sealed class DailySummaryRawTierHourlyMidLiveTests
                 Interlocked.Add(ref _batchIds, 1_000_000L), at, stepMinutes, ServerId, ServerName, waitType, delta, count - 1);
         }
 
+        /// <summary>Another server's wait series, one row every 20 minutes from <paramref name="first"/>: the wait hourly holds buckets while the read server has none.</summary>
+        public async Task OtherServerWaitsAsync(DateTime first, int count, CancellationToken ct)
+        {
+            await DarlingMcpTestData.ExecAsync(Connection, ct,
+                @"INSERT INTO collect.wait_stats (collection_id, collection_time, server_id, server_name, wait_type, delta_waiting_tasks, delta_wait_time_ms, sample_interval_seconds)
+                  SELECT $1 + g, $2 + g * 20 * INTERVAL '1 minute', $3, $4, 'SOS_SCHEDULER_YIELD', 5, 900 + (g % 7), 300
+                  FROM generate_series(0, $5) AS g",
+                Interlocked.Add(ref _batchIds, 1_000_000L), first, OtherServerId, OtherServerName, count - 1);
+        }
+
         /// <summary>
         /// <paramref name="hole"/>, when set, is the range <c>[H + From, H + To)</c> (hours, negative behind H) both rollups skip while the raw rows hold it.
         /// The io hourly is refreshed up to H-2h and the wait hourly up to H-3h.
+        /// <paramref name="waitHourlyFromHours"/> sets the wait hourly's floor, and <paramref name="noWaitBucketForServer"/> leaves buckets for another server only.
         /// </summary>
-        public static async Task<SeededStore?> CreateAsync((int From, int To)? hole, CancellationToken ct)
+        public static async Task<SeededStore?> CreateAsync(
+            (int From, int To)? hole, CancellationToken ct, int waitHourlyFromHours = -100, bool noWaitBucketForServer = false)
         {
             var baseConnectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
             Assert.SkipWhen(string.IsNullOrEmpty(baseConnectionString),
@@ -459,12 +666,19 @@ public sealed class DailySummaryRawTierHourlyMidLiveTests
                 await store.WaitsRowsAsync(h.AddHours(-9).AddMinutes(3), 1, 0, "NEGATIVE_ONLY", -10, ct);
                 await store.WaitsRowsAsync(h.AddHours(-28).AddMinutes(4), 1, 0, "HOLE_WAIT", 600_000, ct);
 
+                if (noWaitBucketForServer)
+                {
+                    await DarlingMcpTestData.RegisterServerAsync(connection, OtherServerId, OtherServerName, ct);
+                    await store.OtherServerWaitsAsync(first, count, ct);
+                }
+
                 await TimescaleSupport.EnsureContinuousAggregatesAsync(connection, null, ct);
                 foreach (var (view, ceilingHours) in new[] { (TimescaleSupport.QueryStatsIoHourlyView, -2), (TimescaleSupport.WaitStatsHourlyView, -3) })
                 {
+                    var viewFromHours = view == TimescaleSupport.WaitStatsHourlyView ? waitHourlyFromHours : -100;
                     var windows = hole is (int holeFrom, int holeTo)
-                        ? new[] { (-100, holeFrom), (holeTo, ceilingHours) }
-                        : new[] { (-100, ceilingHours) };
+                        ? new[] { (viewFromHours, holeFrom), (holeTo, ceilingHours) }
+                        : new[] { (viewFromHours, ceilingHours) };
                     foreach (var (fromHours, toHours) in windows)
                     {
                         await using var command = new NpgsqlCommand($"CALL refresh_continuous_aggregate('collect.{view}'::regclass, $1::timestamp, $2::timestamp)", connection);
@@ -474,15 +688,30 @@ public sealed class DailySummaryRawTierHourlyMidLiveTests
                     }
                 }
 
+                if (noWaitBucketForServer)
+                {
+                    var materialization = await TimescaleSupport.ResolveMaterializationAsync(connection, TimescaleSupport.WaitStatsHourlyView, ct);
+                    Assert.NotNull(materialization);
+                    await DarlingMcpTestData.ExecAsync(connection, ct,
+                        $"DELETE FROM \"{materialization!.Value.Schema}\".\"{materialization.Value.Name}\" WHERE server_id = $1", ServerId);
+                }
+
                 /* The rollups hold rows, and stop at the ceilings. */
+                var waitHourlyCount = $"SELECT count(*) FROM collect.{TimescaleSupport.WaitStatsHourlyView} WHERE server_id = $1 AND bucket >= $2 AND bucket < $3";
                 Assert.True(await store.CountAsync(
                     $"SELECT count(*) FROM collect.{TimescaleSupport.QueryStatsIoHourlyView} WHERE server_id = $1 AND bucket >= $2 AND bucket < $3", h.AddHours(-100), h.AddHours(-2), ct) > 0);
                 Assert.Equal(0L, await store.CountAsync(
                     $"SELECT count(*) FROM collect.{TimescaleSupport.QueryStatsIoHourlyView} WHERE server_id = $1 AND bucket >= $2 AND bucket < $3", h.AddHours(-2), h.AddHours(100), ct));
-                Assert.True(await store.CountAsync(
-                    $"SELECT count(*) FROM collect.{TimescaleSupport.WaitStatsHourlyView} WHERE server_id = $1 AND bucket >= $2 AND bucket < $3", h.AddHours(-100), h.AddHours(-3), ct) > 0);
-                Assert.Equal(0L, await store.CountAsync(
-                    $"SELECT count(*) FROM collect.{TimescaleSupport.WaitStatsHourlyView} WHERE server_id = $1 AND bucket >= $2 AND bucket < $3", h.AddHours(-3), h.AddHours(100), ct));
+                if (noWaitBucketForServer)
+                {
+                    Assert.Equal(0L, await store.CountAsync(waitHourlyCount, h.AddHours(-100), h.AddHours(100), ct));
+                    Assert.True(await store.CountAsync(waitHourlyCount, h.AddHours(-100), h.AddHours(-3), ct, OtherServerId) > 0, "the wait hourly holds buckets, for another server");
+                }
+                else
+                {
+                    Assert.True(await store.CountAsync(waitHourlyCount, h.AddHours(-100), h.AddHours(-3), ct) > 0);
+                    Assert.Equal(0L, await store.CountAsync(waitHourlyCount, h.AddHours(-3), h.AddHours(100), ct));
+                }
 
                 created = true;
                 return store;
