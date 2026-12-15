@@ -280,11 +280,13 @@ CROSS JOIN generate_series(0, 1) AS s", connection))
         builder.Options = (builder.Options + " -c statement_timeout=400").Trim();
         await using var postgres = NpgsqlDataSource.Create(builder.ConnectionString);
 
+        /* #11776: End is naive UTC (Kind Unspecified, as the store's timestamps are). FormatWindowEnd calls ToUniversalTime, which reads an
+           Unspecified value as local time, so the as_of is formatted from End marked as UTC and names the same instant on any host time zone. */
         string reply;
         try
         {
             reply = await DarlingMcpPgWaitSamplingTools.GetPgWaitSampling(
-                postgres, ServerName, hours_back: 6, limit: 20, as_of: WebDataStartNote.FormatWindowEnd(End), cancellationToken: ct);
+                postgres, ServerName, hours_back: 6, limit: 20, as_of: WebDataStartNote.FormatWindowEnd(DateTime.SpecifyKind(End, DateTimeKind.Utc)), cancellationToken: ct);
         }
         finally
         {
