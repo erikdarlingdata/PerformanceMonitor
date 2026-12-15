@@ -89,14 +89,14 @@ internal sealed class DarlingSpeedBudgetState : IDarlingSeedPhases
 
             /* #11715: every policy job runs once to completion before the VACUUM, so nothing the policies would do is left for the first-call pass. */
             var jobsWatch = Stopwatch.StartNew();
-            //RED await RunPolicyJobsOnceAsync(connection, ct);
+            await RunPolicyJobsOnceAsync(connection, ct);
             Timings["policy_jobs_run"] = jobsWatch.Elapsed;
 
             /* A live store has autovacuum statistics, so the first call plans on them. */
             await using var vacuum = new NpgsqlCommand("VACUUM (ANALYZE)", connection) { CommandTimeout = 0 };
             await vacuum.ExecuteNonQueryAsync(ct);
 
-            //RED await MoveJobStartsPastThePassAsync(connection, ct);
+            await MoveJobStartsPastThePassAsync(connection, ct);
         }
     }
 
