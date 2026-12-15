@@ -120,12 +120,13 @@ public sealed partial class DarlingMcpPlanForceTools
 
     [DarlingToolAccess(ToolAccess.Write)]
     [McpServerTool(Name = "kill_session"), Description(
-        "Agent arm: kills ONE session on the monitored SQL Server or PostgreSQL server, after checking in the same batch or statement that it is still the session you named. Dry run by default: returns what the server says about the session and kills nothing; a write needs dry_run=false. Needs agent_action at Level 3, that server's kill_session switch (ships off) and a remediation login with kill rights (grants in the guide). Refuses Darling's own sessions, session_gone and session_reused. " +
+        "Agent arm: kills ONE session on the monitored SQL Server or PostgreSQL server, after checking in the same batch or statement that it is still the session you named. Dry run by default: returns what the server says about the session and kills nothing; a write needs dry_run=false. Needs agent_action at Level 3, that server's kill_session switch (ships off) and a remediation login with kill rights (grants in the guide). Refuses Darling's own sessions, session_gone and session_reused, and a session Darling did not collect in the request's window (session_not_collected). " +
         "<<GUIDE>>" +
         "Grants the remediation login needs. SQL Server: ALTER ANY CONNECTION, which can kill any session on that server, and VIEW SERVER PERFORMANCE STATE (SQL Server 2022 and later) or VIEW SERVER STATE (earlier versions), which the session and transaction views need. Azure SQL Database: a user in each database it may kill in, with VIEW DATABASE STATE and KILL DATABASE CONNECTION. PostgreSQL: pg_signal_backend and pg_read_all_stats. " +
         "SQL Server: take session_id and login_time from get_blocking (blocking_session_id and blocking_login_time, UTC, pass it back unchanged). SQL Server reuses a session id after a disconnect, so a kill without the login_time check could hit a new, unrelated session. The check and the KILL run in one batch but are not atomic: a session can end and its id be reused between them. " +
         "Azure SQL Database: also pass database_name, the database_name of the get_blocking row you read. A session is reached only from inside its own database, so the kill connects there (never master), read-write, and checks that the session's database is that one. The database must be the server's registered database or one Darling collected a blocking row from in the last day, and not excluded. Hyperscale: the kill reaches only the primary; a session on a named replica or a read-only secondary answers session_gone. " +
         "PostgreSQL: pass backend_id exactly as get_pg_blocking (root_backend_id) or get_pg_session_states (backend_id) returns it, a string of digits, and session_id as the pid the same read returned (root_pid or pid); leave login_time out. backend_id is the session's start time in epoch seconds followed by its pid in seven digits, and session_id must agree with it. The pid and the start second are checked in the SAME statement that calls pg_terminate_backend, so a pid given to a session that started in another second is never ended. On Windows a pid can come back within about a second, so there a new session can share the pid and the start second. A login that cannot signal the session (no pg_signal_backend, a superuser's session, or no pg_read_all_stats to see its start time) is refused before any kill is tried. Only client sessions are ended. " +
+        "session_not_collected: SQL Server and Azure SQL Database look in the blocking and active-query rows, a head blocker by the blocking_login_time its row stored and any other row only when collected at or after the login_time you named. PostgreSQL looks in the blocking and session-state rows for the backend_id, collected at or after the backend's start. " +
         "The tool sets no limit of its own. Whether to kill a running session, an idle one, one with an open transaction, or a login on a protected list is the agent's instruction file's call, not this tool's. " +
         "On SQL Server and Azure SQL Database a dry run also returns the exact KILL statement a write would run, in statement. " +
         "On SQL Server the answer lists the session's login_name, host_name, program_name, database_name (the database it is in now), status, open_transaction_count, last_request_end_time and log_bytes_used (no statement text). If log_bytes_used is above 0 the kill rolls the work back: the session keeps its locks until the rollback ends, so do not kill it again, and read get_blocking to see it clear. After a write, rollback says whether a rollback is running and its percent_complete, read once. On PostgreSQL it lists the backend_id, login_name, application_name, client_addr, database, state, wait_event, backend_type, backend_start, xact_start and state_change (no statement text); ending a session rolls its open transaction back, except a session waiting for a synchronous standby, which has already committed. After a write, still_there says whether the backend was still there when read right after the signal. There is no undo. " +
@@ -593,9 +594,20 @@ public sealed partial class DarlingMcpPlanForceTools
             var permit = decision.Permit!;
             _ = InvestigationToolCore.ParseAgentAction(agent_action, out var action);
 
+            /* #11727: the session must be part of what Darling collected for this server, as plan force refuses a plan it did not collect (plan_not_collected).
+               Checked before the engine is asked anything. Without the server's clock the prepare step refuses below, so the check waits for it. The clock is read
+               once and handed to the prepare step, so the check and the kill see the same answer. */
+            var serverClock = await DarlingServerClockReader.ReadOrNullAsync(postgres, resolved.ServerId, ct);
+            if (serverClock is not null
+                && !await SessionIsCollectedAsync(owner, resolved.ServerId, permit.RequestId, sessionId, serverClock.ToServerLocal(loginUtc), loginUtc, targetDatabase, ct))
+            {
+                await store.RecordAgentActionRefusalAsync(action!.RequestId, action.AgentId, tool, SessionNotCollected, agentTokenName, ct);
+                return Answer("refused", SessionNotCollected, SessionNotCollectedMessage(resolved.DisplayName, sessionId));
+            }
+
             /* 4 to 5: the prepare step (#7108): the server's clock, its settings row, the Azure database checks, and the one batch that decides, for a
                dry run and before a write: the engine, own session, gone, reused, not a user session, the grant. */
-            var prepared = await PrepareKillSessionAsync(postgres, owner, logger, permit, resolved.ServerId, resolved.DisplayName, azure, sessionId, loginUtc, targetDatabase, ct);
+            var prepared = await PrepareKillSessionAsync(postgres, owner, logger, permit, resolved.ServerId, resolved.DisplayName, azure, sessionId, loginUtc, targetDatabase, ct, serverClock);
             if (prepared.RecordReason is not null)
                 await store.RecordAgentActionRefusalAsync(action!.RequestId, action.AgentId, tool, prepared.RecordReason, agentTokenName, ct);
             if (prepared.FixedAnswer is not null)
@@ -728,6 +740,14 @@ public sealed partial class DarlingMcpPlanForceTools
             return await GateRefusalAnswerAsync(gateRefusal, dry_run, owner, logger, target.ServerId, target.ServerName, ServerActionNames.KillSession, ct);
         var permit = decision.Permit!;
         _ = InvestigationToolCore.ParseAgentAction(agent_action, out var action);
+
+        /* #11727: the backend must be part of what Darling collected for this server, as a SQL Server session must be (session_not_collected). Checked before
+           the engine is asked anything. */
+        if (!await BackendIsCollectedAsync(owner, resolved.ServerId, permit.RequestId, pid, startEpoch, ct))
+        {
+            await store.RecordAgentActionRefusalAsync(action!.RequestId, action.AgentId, tool, SessionNotCollected, agentTokenName, ct);
+            return Answer("refused", SessionNotCollected, BackendNotCollectedMessage(resolved.DisplayName, pid));
+        }
 
         /* 3: the prepare step (#7108): the settings row, then the read that decides, for a dry run and before a write: gone, own session, start time,
            reused, client session, and what the login may do. */
