@@ -64,9 +64,9 @@ public partial class DuckDbFactCollector
     private const string KeysMarker = "/*KEYS*/";
 
     /// <summary>
-    /// The first step of <see cref="PlanRegressionCostPairKeyedSql"/> (#11484): the store's rows of the scan, filtered once, which the
-    /// statement's three scan sites read in place of the store's relation. It holds no <c>v_</c> view name, so the archive plan's
-    /// rewrite of view names leaves it alone.
+    /// The step of <see cref="PlanRegressionCostPairKeyedSql"/> after <c>multi_plan</c> (#11484): the store's rows of the scan, filtered
+    /// once to the batch's two-plan queries, which the statement's three scan sites read in place of the store's relation. It holds no
+    /// <c>v_</c> view name, so the archive plan's rewrite of view names leaves it alone.
     /// </summary>
     private const string KeyedRowsStep = "source_rows";
 
@@ -125,19 +125,21 @@ public partial class DuckDbFactCollector
         /*DB*/";
         var repeatedKey = string.Join(" AND ", intervalKey.Split(", ").Select(c => $"q.{c} IS NOT DISTINCT FROM d.{c}"));
         var newest = QueryStoreIntervalNewestSql.NewestIntervalRowSql;
-        /* #11484: the keyed statement filters the store's rows once, in its source_rows step, and its three scan sites read that step.
-           Every other form reads the store's relation at each site. */
+        /* #11484: the keyed statement filters the store's rows once, in its source_rows step after multi_plan, and its three scan sites
+           read that step. Every other form reads the store's relation at each site. */
         var scanSource = pair && keyed ? KeyedRowsStep : "/*QSS*/v_query_store_stats";
         var sourceRows = pair && keyed
             ? KeyedRowsStep + @" AS MATERIALIZED
 (
-    -- #11484: the rows the three scan sites (overlap_keys and the two branches of deduped) read, filtered once by the predicates
-    -- every site writes: the server, Regular rows, the scan's window, the secondary-replica scope and the batch's databases and
-    -- query ids. Each site keeps its own WHERE and joins over this step, so it reads the rows it would read from the store's
-    -- relation, and the relation (the hot table beside the archive files, or a reduced source) is scanned once a statement, not once a site.
-    -- The columns are the ones the sites read: the interval's key, its execution type and the newest-row payload.
+    -- #11484: the rows the three scan sites (overlap_keys and the two branches of deduped) read, filtered once by what every site
+    -- applies: the batch's two-plan queries (the join on multi_plan, which reads only the keys), the server, Regular rows, the scan's
+    -- window, the secondary-replica scope and the batch's databases. Each site keeps its own WHERE and joins over this step, so it
+    -- reads the rows it would read from the store's relation, and the relation (the hot table beside the archive files, or a reduced
+    -- source) is scanned once a statement, not once a site. The columns are the ones the sites read: the interval's key, its execution
+    -- type and the newest-row payload.
     SELECT " + string.Join(", ", QueryStoreIntervalNewestSql.KeyColumns.Concat(["execution_type_desc"]).Concat(QueryStoreIntervalNewestSql.PayloadColumns)) + @"
-    FROM /*QSS*/v_query_store_stats AS s
+    FROM /*QSS*/v_query_store_stats AS q
+    " + multiPlanJoin + @"
     " + intervalRows + @"
 ),
 "
@@ -166,10 +168,10 @@ public partial class DuckDbFactCollector
 -- l.query_plan_hash <> b.query_plan_hash. So the per-interval dedup below, the largest share of the statement's CPU, only needs those
 -- queries' rows. A query that passes here keeps all its rows, NULL-hash rows included, so every later step sees what it saw before.
 -- min and max skip NULL, so they differ exactly when there are two non-NULL hashes.
-WITH " + sourceRows + @"multi_plan AS
+WITH multi_plan AS
 (" + multiPlan + @"
 ),
-" + Overlap(@"overlap_keys AS
+" + sourceRows + Overlap(@"overlap_keys AS
 (
     -- #9994: the intervals the aggregate below must collapse, found from the key columns alone: those held by more than one row of
     -- the scan (a derived file, the hot table, the pending rows or a straddling raw file each hold their own row of an interval
