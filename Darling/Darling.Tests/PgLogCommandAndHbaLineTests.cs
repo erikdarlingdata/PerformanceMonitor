@@ -104,6 +104,35 @@ public sealed class PgLogCommandAndHbaLineTests
     }
 
     [Fact]
+    public void AnOlderWordingThisBuildHasNoCatalogueFor_IsWithheldByTheFileName_AndTheLinesAroundItKept()
+    {
+        /* Test values: the German and French renderings of the PostgreSQL 15 wording are not in the 18.7 catalogues. */
+        var german = "Verbindung stimmte mit pg_hba.conf-Zeile 3 \u00fcberein: \u00bbhost all all 0.0.0.0/0 ldap ldapbindpasswd=TESTSECRET\u00ab";
+        var french = "La connexion correspond \u00e0 la ligne 3 de pg_hba.conf : \u00ab host all all 0.0.0.0/0 radius radiussecrets=TESTSECRET \u00bb";
+
+        foreach (var line in new[] { german, french })
+        {
+            Assert.Equal(PgLogTextRedactor.WithheldValues, PgLogTextRedactor.RedactDetail(line));
+            Assert.Equal(
+                "Role \"ldapuser\" does not exist.\n" + PgLogTextRedactor.WithheldValues,
+                PgLogTextRedactor.RedactDetail("Role \"ldapuser\" does not exist.\n" + line));
+            Assert.Equal(
+                PgLogTextRedactor.WithheldValues + "\nThis line stays.",
+                PgLogTextRedactor.RedactDetail(line + "\nThis line stays."));
+        }
+    }
+
+    [Fact]
+    public void AnEnglishConnectionLineAForm_Matches_KeepsItsFileNameAndLineNumber()
+    {
+        var detail = "Role \"ldapuser\" does not exist.\nConnection matched pg_hba.conf line 12: \"" + LdapRule + "\"";
+
+        var masked = PgLogTextRedactor.RedactDetail(detail);
+
+        Assert.Equal("Role \"ldapuser\" does not exist.\nConnection matched pg_hba.conf line 12: \"?\"", masked);
+    }
+
+    [Fact]
     public void AFailedArchiveCommandsDetail_KeepsItsWords_AndDropsTheCommand()
     {
         var detail = "The failed archive command was: nonexistent-cmd --account-key TESTSECRET pg_wal\\000000010000000000000002";
