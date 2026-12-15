@@ -2291,6 +2291,7 @@ jobs:
 
       # The seed creates and drops its own database on this cluster, so the cluster needs no database made here beyond `darling`.
       # The step fails when the harness fails (a tool over budget, a tool that errors): the summary and the artifact below still go up.
+      # The harness runs the cold command from a directory of its own, so the script path is absolute.
       - name: Run the first-call pass
         id: pass
         timeout-minutes: 130
@@ -2301,7 +2302,7 @@ jobs:
           DARLING_TEST_PG: Host=127.0.0.1;Port=5541;Username=darling;Database=darling
           PM_FIRSTCALL_SCALE: ${{ inputs.firstcall_scale || '1.0' }}
           PM_FIRSTCALL_ONLY: ${{ inputs.firstcall_tools }}
-          PM_FIRSTCALL_PG_RESTART: bash .github/scripts/darling-firstcall-cold.sh darling-firstcall-store
+          PM_FIRSTCALL_PG_RESTART: bash ${{ github.workspace }}/.github/scripts/darling-firstcall-cold.sh darling-firstcall-store
         run: |
           mkdir -p "${PM_TIMING_OUT}"
           dotnet Darling/Darling.Tests/bin/Release/net10.0/Darling.Tests.dll -noColor -class "*DarlingFirstCallBudgetHarness*"
