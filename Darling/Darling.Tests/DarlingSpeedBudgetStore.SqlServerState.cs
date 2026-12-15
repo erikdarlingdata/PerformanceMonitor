@@ -66,12 +66,14 @@ internal static partial class DarlingSpeedBudgetStore
         string Ts(DateTime value) => "TIMESTAMP '" + value.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture) + "'";
         var endTs = Ts(end);
         var busy = servers.First(s => s.Kind == DarlingSeededServerKind.Busy).ServerId.ToString(CultureInfo.InvariantCulture);
+        /* One read in each histogram bucket: the bounds the service records and the overflow bucket (a row's array is that fixed length). */
+        var buckets = PerformanceMonitor.Darling.Service.ReadLatencyAccumulator.BucketUpperBoundsMs.Length + 1;
         var statements = new List<Statement>
         {
             /* One row per hour of the seven days and route: 25 reads, one in each histogram bucket (the 24 bounds and the overflow). */
             new("read_latency",
                 "INSERT INTO collect.read_latency (metric_time, surface, route, outcome, run_count, total_ms, max_ms, bucket_counts) SELECT date_trunc('hour', " + endTs +
-                ") - h.n * INTERVAL '1 hour', r.surface, r.route, 'ok', 25, 25 * (200 + r.w), 2500 + r.w, array_fill(1::bigint, ARRAY[25]) FROM generate_series(0, " + (Days * 24 - 1) +
+                ") - h.n * INTERVAL '1 hour', r.surface, r.route, 'ok', " + buckets + ", " + buckets + " * (200 + r.w), 2500 + r.w, array_fill(1::bigint, ARRAY[" + buckets + "]) FROM generate_series(0, " + (Days * 24 - 1) +
                 ") AS h(n) CROSS JOIN (VALUES ('mcp', 'get_top_queries_by_cpu', 10), ('mcp', 'get_wait_stats', 20), ('web', 'get_fleet_overview', 30), ('web', 'get_query_trend', 40)) AS r(surface, route, w)"),
             new("slow_reads",
                 "INSERT INTO collect.slow_reads (read_time, surface, route, outcome, total_ms, server_id, window_start, window_end, arguments, arguments_truncated, source, statements, statement_count, statements_truncated, row_count) SELECT " +
