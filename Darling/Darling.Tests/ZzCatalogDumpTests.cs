@@ -16,7 +16,7 @@ public sealed class ZzCatalogDumpTests
     {
         var cs = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
         Assert.SkipWhen(string.IsNullOrEmpty(cs), "no pg");
-        await using var scratch = await ScratchPostgres.CreateAsync(cs!, "zzdump", CancellationToken.None, emptyStore: true);
+        await using var scratch = await ScratchPostgres.CreateAsync(cs!, CancellationToken.None, emptyStore: true);
         await ProductStoreObjects.BuildAsync(scratch.ConnectionString, CancellationToken.None);
         await using var c = new NpgsqlConnection(scratch.ConnectionString);
         await c.OpenAsync();
