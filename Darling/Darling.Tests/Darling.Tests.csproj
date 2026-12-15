@@ -246,7 +246,7 @@
 
         // The holes of an interpolated string, as many braces as it has dollar signs in a raw one. In one with a single dollar
         // sign {{ is literal text, so it is skipped before a hole can start at it.
-        Func<Match, string> Holes = m =>
+        MatchEvaluator Holes = m =>
         {
             if (!m.Groups["keep"].Success) return " ";
             int dollars = 0;
