@@ -236,6 +236,36 @@ public sealed class QueryStoreKeptAnswerTests : IDisposable
         Assert.Equal(2, _reads);
     }
 
+    /// <summary>
+    /// #11796: the window's end edge. A row whose interval starts after the first read's window end (a server whose clock runs ahead, #10959) is stored
+    /// before the first Refresh, so the hot probe stands for the whole test. A Refresh whose end stays short of that start keeps the answer, and one whose
+    /// end passes it brings the row into the window, so the read runs again although the hot probe, the files and the view generation did not change.
+    /// </summary>
+    [Fact]
+    public async Task IntervalStartEntersTheWindowAtItsEnd_ReadsAgain()
+    {
+        await SeedAsync();
+        /* Collected at 12:00:00 of the 13th, so the row is inside the collection floor and below the first read's end, and its interval starts 90 seconds
+           after that end (12:00:30). */
+        Hot(Row(6, Start.AddSeconds(90), Start.AddSeconds(-30)));
+        var keeper = new QueryStoreKeptAnswer(() => _now);
+        var key = KeyFor();
+        await RefreshAsync(keeper, key);
+        Assert.Equal(1, _reads);
+
+        /* Control: the end moves to 12:01:30, still short of the row's start at 12:02:00, so the answer is kept. */
+        _now = Start.AddMinutes(1);
+        await RefreshAsync(keeper, key);
+        Assert.Equal(1, _reads);
+
+        /* The end moves to 12:02:30 and passes the row's start. */
+        _now = Start.AddMinutes(2);
+        var entered = await RefreshAsync(keeper, key);
+
+        Assert.Equal(2, _reads);
+        Assert.Contains(entered, r => r.QueryId == 6);
+    }
+
     [Fact]
     public async Task ARefreshWithUnchangedProbes_DoesNotCallTheGridRead_AndItsLoadLineHasTheKeptPart()
     {
