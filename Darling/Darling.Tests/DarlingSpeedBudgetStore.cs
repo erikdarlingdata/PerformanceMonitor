@@ -367,11 +367,12 @@ internal static class DarlingSpeedBudgetStore
     {
         var result = new Dictionary<string, int>(StringComparer.Ordinal);
         await using var command = dataSource.CreateCommand(
-            "SELECT collector_name, min(frequency_minutes) FROM config.config_collector_schedules WHERE enabled IS NOT FALSE GROUP BY collector_name");
+            "SELECT collector_name, min(frequency_minutes) FILTER (WHERE frequency_minutes > 0), count(*) FROM config.config_collector_schedules WHERE enabled IS NOT FALSE GROUP BY collector_name");
         await using var reader = await command.ExecuteReaderAsync(ct);
         while (await reader.ReadAsync(ct))
         {
-            result[reader.GetString(0)] = Math.Max(1, reader.GetInt32(1));
+            /* A frequency of 0 is "collect once when the service starts" (CollectorScheduleBounds): one collection a day here. */
+            result[reader.GetString(0)] = reader.IsDBNull(1) ? 1440 : Math.Max(1, reader.GetInt32(1));
         }
 
         return result;

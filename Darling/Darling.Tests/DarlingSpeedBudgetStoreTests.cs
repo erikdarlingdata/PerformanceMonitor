@@ -125,7 +125,7 @@ public sealed class DarlingSpeedBudgetStoreTests : IClassFixture<DarlingSpeedBud
 
         /* The cadence is the store's own: a day of wait_stats has one collection time per interval of its schedule row. */
         var cadence = Convert.ToInt32((await QueryAsync(seeded,
-            "SELECT min(frequency_minutes) FROM config.config_collector_schedules WHERE collector_name = 'wait_stats' AND enabled IS NOT FALSE"))[0][0]);
+            "SELECT coalesce(min(frequency_minutes) FILTER (WHERE frequency_minutes > 0), 1440) FROM config.config_collector_schedules WHERE collector_name = 'wait_stats' AND enabled IS NOT FALSE"))[0][0]);
         var perDay = await QueryAsync(seeded,
             $"SELECT {DaySlice(seeded)}, count(DISTINCT collection_time) FROM collect.wait_stats WHERE server_id = {busy} GROUP BY 1");
         Assert.Equal(7, perDay.Count);
