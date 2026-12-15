@@ -382,7 +382,7 @@ internal static class ComposeStoreAvailability
     /// #10098: the probe behind the daily-summary reader's store gate. It measures on the calling thread only the floors the
     /// daily summary statement reads (<see cref="TimescaleSupport.DailySummaryFloorViews"/>) and leaves every other cold view
     /// unmeasured and unqueued, which the answer reports as <see cref="RollupCoverage.FloorsPending"/>. The statement names no
-    /// floor of those views, so a first read waits on four sorts, not on every rollup's.
+    /// floor of those views, so a first read waits on six sorts, not on every rollup's.
     /// </summary>
     private static async Task<(RollupAvailability Rollups, RollupCoverage Coverage)> DailySummaryProbeAsync(
         NpgsqlDataSource postgres, CancellationToken cancellationToken)

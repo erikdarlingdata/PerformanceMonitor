@@ -16,7 +16,7 @@ using Xunit;
 namespace Darling.Tests;
 
 /// <summary>
-/// #10098 against a REAL TimescaleDB: the Viewer's Daily Summary asks for the floors of four views only
+/// #10098 against a REAL TimescaleDB: the Viewer's Daily Summary asks for the floors of six views only
 /// (<see cref="TimescaleSupport.DailySummaryFloorViews"/>) and leaves the other cold views unmeasured and unqueued, so its
 /// first answer is pending for an all-views caller and complete for the Daily Summary. The Viewer keeps that answer for its
 /// re-probe interval, so a second open of the same tab reads no catalog again, as it did when every view was measured inline. The

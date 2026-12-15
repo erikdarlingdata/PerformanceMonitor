@@ -86,6 +86,7 @@ jobs:
           [[ "${STATE}" =~ ^(success|failure|pending)$ ]] || { echo "::error title=CI result not set::The decision named no state."; exit 1; }
           [[ "${RUN_ID}" =~ ^[0-9]{1,20}$ ]] || { echo "::error title=CI result not set::The decision named no run id."; exit 1; }
           target_url="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${RUN_ID}"
-          gh api "repos/${GITHUB_REPOSITORY}/statuses/${SHA}" -f state="${STATE}" -f context='CI result' \
-            -f description="${DESCRIPTION:0:140}" -f target_url="${target_url}" > /dev/null
+          # #11794: three tries (post-commit-status.sh), so one bad reply from the API does not leave a fork's CI result pending.
+          bash .github/scripts/post-commit-status.sh "${GITHUB_REPOSITORY}" "${SHA}" "${STATE}" 'CI result' \
+            "${DESCRIPTION:0:140}" "${target_url}"
           echo "CI result set to ${STATE} on ${SHA}."
