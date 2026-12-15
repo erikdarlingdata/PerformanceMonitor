@@ -45,7 +45,7 @@ public sealed class DailySummaryCreditedPairsLiveTests
         new Dictionary<string, DateTime>(StringComparer.Ordinal), new Dictionary<string, DateTime>(StringComparer.Ordinal), RollupAvailability.None);
 
     [Fact]
-    public async Task TheRoutedRawTail_ReadsTheOpenDayOnceInOneGroupedPass_AndNoRestartRowProbeRuns_OnAnUncompressedChunk()
+    public async Task TheOpenDaysRawRows_AreRead_AndTheRestartRowIndexReadsOnlyTheDaysRestartRows_OnAnUncompressedChunk()
     {
         var connectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
         Assert.SkipWhen(string.IsNullOrEmpty(connectionString), Skip);
@@ -95,7 +95,13 @@ public sealed class DailySummaryCreditedPairsLiveTests
         var plan = await PlanAsync(connection, sql, start, end, ct);
         var nodes = new List<(string Type, string Index, double Loops, double Rows)>();
         Collect(plan.RootElement[0].GetProperty("Plan"), nodes);
-        Assert.Contains(nodes, n => n.Loops > 0 && n.Rows >= 30000);
+        /* Actual Rows is per loop and the hour grid loops once an hour, so one node's figure depends on how the open day's rows fall across the hours
+           (every row sits in hour 0 at 00:30 UTC). The rows the raw chunk scans return in all (rows times loops) do not. */
+        var creditedToday = await ScalarAsync<long>(connection,
+            $"SELECT count(*) FROM collect.query_stats WHERE server_id = {ServerId} AND collection_time >= '{Ts(today)}' AND collection_time < '{Ts(end)}' AND sample_interval_seconds IS DISTINCT FROM 0", ct);
+        var rawChunks = await RawChunksAsync(connection, ct);
+        var rawRows = ExplainBuffers.RowsReadAtLeast(plan.RootElement.GetRawText(), rawChunks);
+        Assert.True(rawRows >= creditedToday / 2, $"the raw chunk scans read at least {rawRows} rows for {creditedToday} credited rows on the open day");
         /* #11784: the hourly's open day is read on the hour grid, whose per-hour credited read takes the restart-only pairs from that index. It reads the
            restart rows of the day (a row each), not a probe per pair of the open day's rows. */
         var restartRowsToday = await ScalarAsync<long>(connection,
@@ -158,6 +164,22 @@ public sealed class DailySummaryCreditedPairsLiveTests
         Collect(plan.RootElement[0].GetProperty("Plan"), nodes);
         Assert.Contains(nodes, n => n.Type == "Index Only Scan" && n.Index == "idx_query_stats_server_hash_time" && n.Loops > 0);
         Assert.Contains(nodes, n => n.Index == PgTableTuning.QueryStatsServerRestartRowIndexName && n.Loops > 0);
+    }
+
+    /// <summary>The names of the uncompressed raw chunks of <c>collect.query_stats</c>, which the plan's scan nodes carry.</summary>
+    private static async Task<HashSet<string>> RawChunksAsync(NpgsqlConnection connection, CancellationToken ct)
+    {
+        var names = new HashSet<string>(StringComparer.Ordinal);
+        await using var list = new NpgsqlCommand(
+            "SELECT chunk_name FROM timescaledb_information.chunks WHERE hypertable_schema = 'collect' AND hypertable_name = 'query_stats' AND NOT is_compressed", connection);
+        await using var reader = await list.ExecuteReaderAsync(ct);
+        while (await reader.ReadAsync(ct))
+        {
+            names.Add(reader.GetString(0));
+        }
+
+        Assert.True(names.Count > 0, "collect.query_stats has no uncompressed chunk");
+        return names;
     }
 
     private static void Collect(JsonElement node, List<(string Type, string Index, double Loops, double Rows)> into)
