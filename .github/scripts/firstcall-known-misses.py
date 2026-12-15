@@ -1,0 +1,134 @@
+#!/usr/bin/env python3
+"""Fail a first-call budget job on any miss that is not on the known-misses list (#11715).
+
+The three nightly first-call jobs (lite-first-call-budget, darling-first-call-budget, darling-first-call-budget-viewer) each write a
+JSON report of one row per timed read. A row misses when it is over the 2 s bar (or crashed or timed out). This script reads that report
+and .github/firstcall-known-misses.json, which names for each known miss the job, the tool (or the exact row label) and the open issue
+that tracks it, and:
+
+  - fails (exit 1, one ::error line per row) on a miss no entry with an OPEN issue covers;
+  - prints a ::notice, and does not fail, for an entry whose row no longer misses ("remove it from the list") and for an entry whose
+    issue is closed ("remove it, or the row fails the job");
+  - counts an issue as open when GitHub does not answer (a ::warning), so a GitHub outage never fails the job.
+
+An entry covers a row when the entry's `tool` is the row's Tool (every label of the tool: the 24 h and 7 d forms and the web page rows
+that call it) or the entry's `label` is the row's Label. Run: python firstcall-known-misses.py --job <job> --report <report.json>
+"""
+import argparse
+import json
+import os
+import shutil
+import subprocess
+import sys
+
+DEFAULT_LIST = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "firstcall-known-misses.json")
+
+
+def fail(message):
+    print(f"::error title=First-call known misses::{message}")
+    sys.exit(1)
+
+
+def load_entries(path, job):
+    """The entries of one job. A malformed list is a defect in the list, so it stops the job."""
+    try:
+        with open(path, encoding="utf-8") as fh:
+            data = json.load(fh)
+    except (OSError, ValueError) as ex:
+        fail(f"cannot read the known-misses list {path}: {ex}")
+    entries = []
+    for i, e in enumerate(data.get("entries", [])):
+        if not isinstance(e, dict) or not e.get("job") or not isinstance(e.get("issue"), int) \
+                or not e.get("note") or bool(e.get("tool")) == bool(e.get("label")):
+            fail(f"entry {i} of {path} needs job, issue (a number), note, and exactly one of tool or label")
+        if e["job"] == job:
+            entries.append(e)
+    return entries
+
+
+def normalize(row, budget_ms):
+    """A row as (label, tool, ms, status, miss). The Darling reports carry `miss`, `Label` and `ms`. The Lite report carries none of
+    them (Tool and Ms), so its miss is the harness's own rule: not a live row, and over the bar, timed out, crashed or errored."""
+    tool = row.get("Tool")
+    label = row.get("Label") or tool
+    ms = row.get("ms", row.get("Ms"))
+    if "miss" in row:
+        miss = bool(row["miss"])
+    else:
+        miss = not row.get("Live") and ((ms or 0) > budget_ms or row.get("Status") in ("timeout", "crashed") or row.get("Error") is not None)
+    return label, tool, ms, row.get("Status"), miss
+
+
+def issue_is_open(repo, number):
+    """True unless GitHub says the issue is closed. An error counts as open (never fail the job because GitHub did not answer)."""
+    try:
+        done = subprocess.run([shutil.which("gh") or "gh", "api", f"repos/{repo}/issues/{number}", "--jq", ".state"],
+                              capture_output=True, text=True, timeout=60)
+        state = done.stdout.strip().lower()
+        if done.returncode == 0 and state in ("open", "closed"):
+            return state == "open"
+        reason = (done.stderr.strip() or f"answered {state!r}")[:200]
+    except (OSError, subprocess.SubprocessError) as ex:
+        reason = str(ex)[:200]
+    print(f"::warning title=First-call known misses::could not read issue #{number} ({reason}), so it counts as open")
+    return True
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--job", required=True)
+    ap.add_argument("--report", required=True)
+    ap.add_argument("--list", default=DEFAULT_LIST)
+    ap.add_argument("--repo", default=os.environ.get("GITHUB_REPOSITORY", "erikdarlingdata/PerformanceMonitor"))
+    args = ap.parse_args()
+
+    try:
+        with open(args.report, encoding="utf-8") as fh:
+            report = json.load(fh)
+    except (OSError, ValueError) as ex:
+        fail(f"{args.job}: cannot read the report {args.report}: {ex}")
+    budget = report.get("budget_ms", 2000)
+    rows = [normalize(r, budget) for r in report.get("rows", [])]
+    entries = load_entries(args.list, args.job)
+
+    open_state = {n: issue_is_open(args.repo, n) for n in sorted({e["issue"] for e in entries})}
+
+    def covers(entry, label, tool):
+        return entry.get("tool") == tool if entry.get("tool") else entry.get("label") == label
+
+    bad = 0
+    for label, tool, ms, status, miss in rows:
+        if not miss:
+            continue
+        hit = [e for e in entries if covers(e, label, tool)]
+        if any(open_state[e["issue"]] for e in hit):
+            continue
+        shown = f"{ms:.0f} ms" if isinstance(ms, (int, float)) else "no time"
+        if hit:
+            why = f"its entry names #{hit[0]['issue']}, which is closed: fix the read, or reopen or replace the issue and update the entry"
+        else:
+            why = "no entry in .github/firstcall-known-misses.json covers it: fix the read, or file an issue and add an entry"
+        print(f"::error title=First-call miss not on the known list::{args.job}: {label} took {shown} (status {status}), {why}")
+        bad += 1
+
+    # "No longer misses" is a claim about the full seed: a quick run at a small scale (the job's own check) misses less for every read.
+    # A tool the run did not time (PM_FIRSTCALL_ONLY) has no row, so `mine` is empty and it says nothing either.
+    full_scale = report.get("scale", 1) >= 1
+    for e in entries:
+        mine = [r for r in rows if covers(e, r[0], r[1])]
+        name = e.get("tool") or e.get("label")
+        if not open_state[e["issue"]]:
+            print(f"::notice title=First-call known misses::{args.job}: {name} is listed against #{e['issue']}, which is closed. Remove the entry from .github/firstcall-known-misses.json")
+        elif mine and full_scale and not any(r[4] for r in mine):
+            print(f"::notice title=First-call known misses::{args.job}: {name} no longer misses. Remove its entry (#{e['issue']}) from .github/firstcall-known-misses.json")
+
+    missed = sum(1 for r in rows if r[4])
+    reported = report.get("misses")
+    if isinstance(reported, int) and reported != missed:
+        print(f"::warning title=First-call known misses::{args.job}: the report counts {reported} misses and this check found {missed}")
+    print(f"{args.job}: {len(rows)} rows, {missed} misses, {bad} not covered by an open known miss")
+    sys.exit(1 if bad else 0)
+
+
+if __name__ == "__main__":
+    main()
