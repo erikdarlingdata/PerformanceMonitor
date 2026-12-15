@@ -110,9 +110,13 @@ public sealed class CollectorEverSucceededPlanLiveTests
         var offenders = allFailedScans.Where(scan => !scan.Index.EndsWith(WatermarkIndex, StringComparison.Ordinal)).ToList();
         Assert.True(offenders.Count == 0,
             $"the all-failed probe read {string.Join(", ", offenders.Select(o => $"{o.Chunk} through {o.Index}"))} instead of {WatermarkIndex}:\n{allFailed}");
-        var removed = Regex.Matches(allFailed, @"Rows Removed by Filter: (\d+)").Sum(m => long.Parse(m.Groups[1].Value, System.Globalization.CultureInfo.InvariantCulture));
-        /* The status test above the subquery rejects server_config's own failed runs and nothing else, so no other collector's row is read. */
-        Assert.True(removed <= serverConfigRuns, $"the all-failed probe rejected {removed} rows, so it read other collectors' rows:\n{allFailed}");
+        /* #11747: only the scans of the uncompressed chunks count. The status test above the subquery rejects server_config's own failed runs, and
+           the decompression nodes of the compressed chunks report rows of their own on some PostgreSQL versions, so a sum over the whole plan
+           measures more than the watermark index's reads. A scan of an uncompressed chunk through that index rejects no row at all, and
+           server_config's own row count is the most any one of them could reject without reading another collector's rows. */
+        var removed = allFailedScans.Sum(scan => scan.Removed);
+        Assert.True(removed <= serverConfigRuns,
+            $"the all-failed probe's scans of the uncompressed chunks rejected {removed} rows ({string.Join(", ", allFailedScans.Select(s => $"{s.Chunk} {s.Removed}"))}), so they read other collectors' rows:\n{allFailed}");
         /* A compressed chunk gives up only server_config's segment: at most its hourly rows, never the other collectors' 15-minute rows. */
         var decompressed = Regex.Matches(allFailed, @"(?:DecompressChunk|ColumnarScan)[^\n]*\(actual rows=(\d+)")
             .Sum(m => long.Parse(m.Groups[1].Value, System.Globalization.CultureInfo.InvariantCulture));
@@ -135,10 +139,13 @@ public sealed class CollectorEverSucceededPlanLiveTests
         }
     }
 
-    /// <summary>The scans the plan executed on an uncompressed chunk: the chunk and the index it was read through, or the scan's own type when it used none.</summary>
-    private static List<(string Chunk, string Index)> ChunkScans(string planJson, HashSet<string> uncompressedChunks)
+    /// <summary>
+    /// The scans the plan executed on an uncompressed chunk: the chunk, the index it was read through (or the scan's own type when it used none)
+    /// and the rows the scan's filter rejected, summed over its loops.
+    /// </summary>
+    private static List<(string Chunk, string Index, long Removed)> ChunkScans(string planJson, HashSet<string> uncompressedChunks)
     {
-        var scans = new List<(string Chunk, string Index)>();
+        var scans = new List<(string Chunk, string Index, long Removed)>();
         using var document = JsonDocument.Parse(planJson);
         Walk(document.RootElement[0].GetProperty("Plan"));
         return scans;
@@ -149,7 +156,10 @@ public sealed class CollectorEverSucceededPlanLiveTests
                 && uncompressedChunks.Contains(relation.GetString() ?? string.Empty)
                 && (!node.TryGetProperty("Actual Loops", out var loops) || loops.GetInt64() > 0))
             {
-                scans.Add((relation.GetString()!, IndexOf(node) ?? node.GetProperty("Node Type").GetString()!));
+                /* The plan reports the filter's rejected rows as the average of one loop. */
+                var perLoop = node.TryGetProperty("Rows Removed by Filter", out var rejected) ? (long)Math.Round(rejected.GetDouble()) : 0;
+                var loopCount = node.TryGetProperty("Actual Loops", out var executed) ? executed.GetInt64() : 1;
+                scans.Add((relation.GetString()!, IndexOf(node) ?? node.GetProperty("Node Type").GetString()!, perLoop * loopCount));
             }
 
             if (node.TryGetProperty("Plans", out var children))
