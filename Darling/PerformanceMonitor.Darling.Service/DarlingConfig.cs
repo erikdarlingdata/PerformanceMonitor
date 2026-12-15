@@ -356,7 +356,7 @@ public sealed class DarlingConfig
     /// #11788: the period, in days, of the optional full read of schema tracking. When a database's last full read (the latest of its
     /// baseline, its last reconcile and its last complete read) is this old, the next pass reads it in full and writes the differences, with
     /// the reason <c>periodic</c>. Unset or 0 is off, the default, and then a database is read in full only for the reasons that already
-    /// exist. A negative value is refused by <see cref="Validate"/>.
+    /// exist. A negative value, or one above 3650, is refused by <see cref="Validate"/>.
     ///
     /// <para>A file-only knob like <see cref="ProcedureStatsPlanCycleInterval"/>: an edit takes effect on the next restart, and it needs no schema rung.</para>
     /// </summary>
