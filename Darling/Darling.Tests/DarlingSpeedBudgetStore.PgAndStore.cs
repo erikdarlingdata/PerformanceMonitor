@@ -41,6 +41,80 @@ internal static partial class DarlingSpeedBudgetStore
         await WriteStoreSelfMetricsAsync(dataSource, end, rows, ct);
         await WriteSettingChangesAsync(dataSource, rows, ct);
         await WriteScheduleOverridesAsync(dataSource, servers, rows, ct);
+        await WriteOversizedPlanBacklogAsync(dataSource, servers, end, rows, ct);
+        await WriteStatementHistoryAsync(dataSource, end, rows, ct);
+        await WriteFleetSweepsAsync(dataSource, servers, end, rows, ct);
+    }
+
+    /// <summary>
+    /// The oversized-plan backlog (<see cref="OversizedPlanBacklog.TableName"/>) the query-stats and procedure-stats collectors keep on the two heavy SQL Servers:
+    /// plans too large to capture inline, some still waiting, some captured and some expired after their attempts, with the hourly drop counts beside them.
+    /// </summary>
+    private static async Task WriteOversizedPlanBacklogAsync(NpgsqlDataSource dataSource, IReadOnlyList<DarlingSeededServer> servers, DateTime end, ConcurrentDictionary<string, long> rows, CancellationToken ct)
+    {
+        var ids = string.Join(", ", servers.Where(s => s.Kind is DarlingSeededServerKind.Busy or DarlingSeededServerKind.Blocking).Select(s => s.ServerId.ToString(CultureInfo.InvariantCulture)));
+        var now = StampSql(end);
+        await RunSeedSqlAsync(dataSource, $@"
+INSERT INTO collect.oversized_plan_backlog (server_id, collector_name, plan_handle, sql_handle, statement_start_offset, statement_end_offset, database_name, query_hash,
+    observed_bytes, first_seen_at, last_seen_at, plan_xml, captured_at, expired_at, last_attempt_at, attempt_count)
+SELECT s.server_id, CASE WHEN g % 2 = 0 THEN '{OversizedPlanBacklog.QueryStatsCollectorName}' ELSE '{OversizedPlanBacklog.ProcedureStatsCollectorName}' END,
+       '0x06' || upper(md5('ph' || s.server_id || g)), '0x02' || upper(md5('sh' || s.server_id || g)), 0, -1, 'SeedDb' || lpad((g % 20)::text, 3, '0'),
+       '0x' || upper(substr(md5('qh' || g), 1, 16)), 3000000 + g * 1000, {now} - (1 + g % 6) * INTERVAL '1 day', {now} - (g % 20) * INTERVAL '1 hour',
+       CASE WHEN g % 3 = 1 THEN '<ShowPlanXML/>' END,
+       CASE WHEN g % 3 = 1 THEN {now} - (g % 20) * INTERVAL '1 hour' END,
+       CASE WHEN g % 3 = 2 THEN {now} - (g % 20) * INTERVAL '1 hour' END,
+       CASE WHEN g % 3 <> 0 THEN {now} - (g % 20) * INTERVAL '1 hour' END,
+       CASE WHEN g % 3 = 0 THEN 0 ELSE 1 + g % 3 END
+FROM generate_series(0, 59) AS g CROSS JOIN unnest(ARRAY[{ids}]) AS s(server_id)", "oversized_plan_backlog", rows, ct);
+
+        await RunSeedSqlAsync(dataSource, $@"
+INSERT INTO collect.oversized_plan_backlog_drops (server_id, collector_name, hour_start, rows_dropped, rows_first_seen)
+SELECT s.server_id, c.name, date_trunc('hour', {now}) - h * INTERVAL '1 hour', h % 4, 2 + h % 3
+FROM generate_series(0, {TickHours - 1}) AS h CROSS JOIN unnest(ARRAY[{ids}]) AS s(server_id)
+CROSS JOIN (VALUES ('{OversizedPlanBacklog.QueryStatsCollectorName}'), ('{OversizedPlanBacklog.ProcedureStatsCollectorName}')) AS c(name)", "oversized_plan_backlog_drops", rows, ct);
+    }
+
+    /// <summary>
+    /// The store's own statement history (<c>collect.store_statement_captures</c> and <c>store_statement_history</c>, the hourly pg_stat_statements delta
+    /// snapshot): a capture every hour with its outcome, and the twenty statements an hour keeps, each the change since the previous snapshot.
+    /// </summary>
+    private static async Task WriteStatementHistoryAsync(NpgsqlDataSource dataSource, DateTime end, ConcurrentDictionary<string, long> rows, CancellationToken ct)
+    {
+        var hours = $"(SELECT g AS h, date_trunc('hour', {StampSql(end)}) - g * INTERVAL '1 hour' AS ts FROM generate_series(0, {TickHours - 1}) AS g)";
+        await RunSeedSqlAsync(dataSource, $@"
+INSERT INTO collect.store_statement_captures (capture_time, interval_seconds, stats_reset, dealloc, dealloc_delta, statements_seen, statements_kept, hidden_statements, outcome)
+SELECT t.ts, 3600, {StampSql(end)} - INTERVAL '30 days', 10, 0, 400, 20, 0, '{StoreStatementHistory.OutcomeOk}' FROM {hours} AS t", "store_statement_captures", rows, ct);
+
+        await RunSeedSqlAsync(dataSource, $@"
+INSERT INTO collect.store_statement_history (capture_time, interval_seconds, role_name, queryid, delta_calls, delta_total_exec_ms, delta_rows, delta_shared_blks_hit,
+    delta_shared_blks_read, delta_temp_blks_written, max_exec_ms, first_seen, entry_restarted, reset_in_interval)
+SELECT t.ts, 3600, 'darling_owner', 7000 + q.n, 100 + q.n * 10 + t.h % 7, 50.0 + q.n * 25 + t.h % 11, 200 + q.n, 5000 + q.n * 100, 20 + q.n, 0, 12.5 + q.n,
+       (t.h = {TickHours - 1}), false, false
+FROM {hours} AS t CROSS JOIN generate_series(0, 19) AS q(n)", "store_statement_history", rows, ct);
+    }
+
+    /// <summary>
+    /// Fleet sweeps (<see cref="FleetSweepStore.RecordSweepAsync"/>, the engine's own writer): one a day for the week, each with a verdict per server and
+    /// the would-have-paged ledger entry the muted sweeps keep. The blocking server is the one that bands Critical.
+    /// </summary>
+    private static async Task WriteFleetSweepsAsync(NpgsqlDataSource dataSource, IReadOnlyList<DarlingSeededServer> servers, DateTime end, ConcurrentDictionary<string, long> rows, CancellationToken ct)
+    {
+        long previous = 0;
+        for (var day = Days - 1; day >= 0; day--)
+        {
+            var sweptAt = end.AddDays(-day);
+            var sweepId = 1000 + (Days - day);
+            var run = new FleetSweepRun(sweepId, sweptAt, sweptAt.AddDays(-1), sweptAt, previous == 0 ? null : previous, AlertsEnabled: false, servers.Count, servers.Count,
+                InstrumentsAlive: true, "[]", "{}");
+            var verdicts = servers.Select(s => new FleetSweepServerVerdict(s.ServerId, s.ServerName,
+                s.Kind == DarlingSeededServerKind.Blocking ? "Critical" : "Healthy", previous == 0 ? null : (s.Kind == DarlingSeededServerKind.Blocking ? "Critical" : "Healthy"),
+                s.Kind == DarlingSeededServerKind.Blocking ? "blocked process reports above the band" : null, "{}")).ToList();
+            var blocking = servers.First(s => s.Kind == DarlingSeededServerKind.Blocking);
+            await FleetSweepStore.RecordSweepAsync(dataSource, run, verdicts, [new FleetSweepWouldHavePagedEntry(blocking.ServerId, "blocking", "{}")], [], ct);
+            previous = sweepId;
+        }
+
+        rows.AddOrUpdate("fleet_sweep_runs", Days, (_, before) => before + Days);
     }
 
     /// <summary>The operator's schedule overrides (<c>config.config_collector_schedules</c>, the rows the schedule write tools save): a fleet-wide one, one server's and a disabled one.</summary>
