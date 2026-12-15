@@ -92,9 +92,13 @@ public static class SchemaWorkPlanner
     /// were not read; the cursor is then not advanced, so what the session recorded is read on the next pass.
     ///
     /// <para><b>Rule order</b> (first match wins): not writable (skip), no state (baseline), history key changed (baseline), run now,
-    /// session started, session restarted, events lost, restored, became primary, returned to scope, session not running (skip),
-    /// schema transfer, renamed, module refreshed, trigger changed, then a targeted read of the named objects. A full read needs no
-    /// session, so every rule that reads a database in full for its own state comes before the session-not-running skip.</para>
+    /// session started, session restarted, events lost, restored, became primary, returned to scope,
+    /// periodic (#11788, only when <paramref name="fullReadDays"/> is above 0), session not running (skip), schema transfer, renamed,
+    /// module refreshed, trigger changed, then a targeted read of the named objects. A full read needs no session, so every rule that
+    /// reads a database in full for its own state comes before the session-not-running skip.</para>
+    ///
+    /// <para><paramref name="fullReadDays"/> (#11788) is the period of the optional periodic full read: 0 or less is off. It is counted
+    /// from <paramref name="nowUtc"/>, the pass's time, so the planner stays a pure function.</para>
     /// </summary>
     public static IReadOnlyList<SchemaDatabasePlan> Plan(
         int serverId,
@@ -104,7 +108,9 @@ public static class SchemaWorkPlanner
         SchemaEventBatch? batch,
         IReadOnlyList<SchemaDatabaseProbe> probes,
         IReadOnlyCollection<string> inScope,
-        bool runNow)
+        bool runNow,
+        int fullReadDays = 0,
+        DateTime? nowUtc = null)
     {
         ArgumentNullException.ThrowIfNull(dbStates);
         ArgumentNullException.ThrowIfNull(session);
@@ -151,7 +157,7 @@ public static class SchemaWorkPlanner
             }
 
             var events = fresh.Where(e => string.Equals(e.DatabaseName, probe.Name, StringComparison.Ordinal)).ToList();
-            plans.Add(PlanDatabase(probe, state, serverState, session, restarted, eventsLost, batch, events, key, runNow));
+            plans.Add(PlanDatabase(probe, state, serverState, session, restarted, eventsLost, batch, events, key, runNow, fullReadDays, nowUtc));
         }
 
         return plans;
@@ -159,7 +165,8 @@ public static class SchemaWorkPlanner
 
     private static SchemaDatabasePlan PlanDatabase(
         SchemaDatabaseProbe probe, SchemaCaptureStateRow state, SchemaCaptureStateRow? serverState, SchemaSessionState session,
-        bool restarted, bool eventsLost, SchemaEventBatch? batch, List<SchemaEvent> events, SchemaHistoryKey key, bool runNow)
+        bool restarted, bool eventsLost, SchemaEventBatch? batch, List<SchemaEvent> events, SchemaHistoryKey key, bool runNow,
+        int fullReadDays, DateTime? nowUtc)
     {
         if (runNow)
         {
@@ -200,6 +207,15 @@ public static class SchemaWorkPlanner
             return Reconcile(probe, "returned_to_scope", key, events);
         }
 
+        /* #11788: the optional periodic full read. It sits before the session-not-running skip, so a server whose session cannot run
+           (no ALTER ANY EVENT SESSION) still gets its full read. The period counts from the latest of the three times a full read leaves:
+           last_complete_read_at alone never advances for a database over the object cap or without VIEW DEFINITION, which would be read
+           in full on every pass. Any other full read moves one of the three, which restarts the period. */
+        if (fullReadDays > 0 && nowUtc is { } now && PeriodicReadDue(state, now, fullReadDays))
+        {
+            return Reconcile(probe, "periodic", key, events);
+        }
+
         if (!session.Running)
         {
             return Make(probe, SchemaDatabaseWork.Skip, NoChangeTrackingPrefix + (session.FaultMessage ?? "the schema-changes session is not running."), key);
@@ -236,6 +252,21 @@ public static class SchemaWorkPlanner
 
         var ids = targeted.Select(e => TargetOf(e)!.Value).ToHashSet();
         return new SchemaDatabasePlan(probe.Name, SchemaDatabaseWork.Targeted, null, ids, key, targeted);
+    }
+
+    /* A row with none of the three times has no full read to count from, so its first one is due: it sets last_reconcile_at. */
+    private static bool PeriodicReadDue(SchemaCaptureStateRow state, DateTime now, int days)
+    {
+        DateTime? last = null;
+        foreach (var t in new[] { state.BaselineAt, state.LastReconcileAt, state.LastCompleteReadAt })
+        {
+            if (t is { } value && (last is null || value > last))
+            {
+                last = value;
+            }
+        }
+
+        return last is null || now - last.Value >= TimeSpan.FromDays(days);
     }
 
     /// <summary>True for the <c>module_end</c> of a view refresh, as opposed to <c>sp_rename</c>.</summary>

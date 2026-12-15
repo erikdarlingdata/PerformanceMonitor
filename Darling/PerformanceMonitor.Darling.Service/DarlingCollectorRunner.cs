@@ -426,6 +426,10 @@ public sealed partial class DarlingCollectorRunner
        caller that passes no provider gets, fetches every new plan: the behaviour before the setting. */
     private readonly Func<int> _queryStoreFetchTopN;
 
+    /* #11788: darling.json "schemaFullReadDays", the period of the schema pass's optional full read. A file-only knob (an edit needs a restart),
+       read through a provider like its siblings. Zero or less, which is also what a caller that passes no provider gets, is off. */
+    private readonly Func<int> _schemaFullReadDays;
+
     /* Feeds the procedure_stats plan-capture cadence (#2862) — how many collection cycles pass between
        plan renders for that ONE collector. Provider-read for the same reason as the knobs above: the
        value is re-read on every cycle, so whichever source ends up feeding it is honored on the NEXT
@@ -1403,10 +1407,11 @@ public sealed partial class DarlingCollectorRunner
     /// every cycle and therefore the pre-#2862 collector. Every existing caller and test keeps the
     /// collector it already had without naming the knob.
     /// </param>
-    public DarlingCollectorRunner(NpgsqlDataSource postgres, CollectorDeltaCalculator deltas, ILogger? logger = null, Func<bool>? capturePlans = null, Func<bool>? collectSchemaChanges = null, Func<int>? textBudgetMb = null, Func<bool>? compressPlanContent = null, Func<int>? procedureStatsPlanCycleInterval = null, Func<string, int, IReadOnlyList<string>>? databaseScope = null, PgLogHashKey? logHashKey = null, QueryStoreWriteFence? queryStoreWriteFence = null, Func<ServerRuntime, IReadOnlyList<string>>? separatelyMonitoredDatabases = null, Func<string?>? installId = null, Func<bool>? queryStatsDeferredPlanFetch = null, Func<string?>? procedureStatsDeferredPlanFetch = null, Func<int>? queryStoreFetchTopN = null, int? xeRingBufferMaxEvents = null, Func<string, int, int>? collectorFrequencyMinutes = null, Func<string, int, bool>? collectorEnabled = null)
+    public DarlingCollectorRunner(NpgsqlDataSource postgres, CollectorDeltaCalculator deltas, ILogger? logger = null, Func<bool>? capturePlans = null, Func<bool>? collectSchemaChanges = null, Func<int>? textBudgetMb = null, Func<bool>? compressPlanContent = null, Func<int>? procedureStatsPlanCycleInterval = null, Func<string, int, IReadOnlyList<string>>? databaseScope = null, PgLogHashKey? logHashKey = null, QueryStoreWriteFence? queryStoreWriteFence = null, Func<ServerRuntime, IReadOnlyList<string>>? separatelyMonitoredDatabases = null, Func<string?>? installId = null, Func<bool>? queryStatsDeferredPlanFetch = null, Func<string?>? procedureStatsDeferredPlanFetch = null, Func<int>? queryStoreFetchTopN = null, int? xeRingBufferMaxEvents = null, Func<string, int, int>? collectorFrequencyMinutes = null, Func<string, int, bool>? collectorEnabled = null, Func<int>? schemaFullReadDays = null)
     {
         RingBufferMaxEvents = RingBufferTarget.Clamp(xeRingBufferMaxEvents);
         _queryStoreFetchTopN = queryStoreFetchTopN ?? (() => 0);
+        _schemaFullReadDays = schemaFullReadDays ?? (() => 0);
         _postgres = postgres ?? throw new ArgumentNullException(nameof(postgres));
         QueryTagSightings = new QueryTagSightingBuffer(postgres, logger);
         _queryStoreWriteFence = queryStoreWriteFence;

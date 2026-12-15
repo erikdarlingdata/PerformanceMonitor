@@ -853,7 +853,9 @@ public sealed partial class DarlingWorker
             /* #7643: the schema pass reads the cadence the dispatch schedules it at, live over the same overrides. */
             collectorFrequencyMinutes: (name, serverId) => StoreConfigProvider.ResolveSchedule(name, serverId, _scheduleOverrides).FrequencyMinutes,
             /* #8798: column_stats reads only where schema_objects is on, by the same Enabled the dispatch skips a disabled collector by. */
-            collectorEnabled: (name, serverId) => StoreConfigProvider.ResolveSchedule(name, serverId, _scheduleOverrides).Enabled);
+            collectorEnabled: (name, serverId) => StoreConfigProvider.ResolveSchedule(name, serverId, _scheduleOverrides).Enabled,
+            /* #11788: the schema pass's optional periodic full read, in days. A file-only knob: darling.json is loaded once, so an edit needs a restart. */
+            schemaFullReadDays: () => config.SchemaFullReadDays);
         /* #7067: one gate, one clock, for the worker's and the runner's repeated warnings. */
         runner.RepeatLog = RepeatLog;
         /* #11365: the restart seed runs in the background past the pass that starts it, so it stops with the service, not with a pass's own budget. */
