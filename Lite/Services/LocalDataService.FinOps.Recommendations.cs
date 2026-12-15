@@ -339,10 +339,15 @@ END;", sqlConn);
         RecommendationRow? computeCpuRow = null;
         var computeCpuTarget = 0;
 
+        /* #11777: rules 2, 3 and 12 share one utilization read, started by the first rule that asks. Each awaits it inside
+           its own try block, so a failed read still reports under all three rule labels. */
+        Task<UtilizationEfficiencyRow?>? utilizationRead = null;
+        Task<UtilizationEfficiencyRow?> ReadUtilizationAsync() => utilizationRead ??= GetUtilizationEfficiencyAsync(serverId);
+
         // 2. CPU right-sizing score (from DuckDB)
         try
         {
-            var util = await GetUtilizationEfficiencyAsync(serverId);
+            var util = await ReadUtilizationAsync();
             /* A window with no CPU sample reads a P95 of 0, which is "idle" only because nothing was measured.
                The utilization row gives that window no verdict (HasCpuSample is false); the advice follows it. */
             if (cpuWindowCoversDay && util != null && !util.IsAgSecondary && util.HasCpuSample && util.P95CpuPct < 30 && util.CpuCount > 4
@@ -379,7 +384,7 @@ END;", sqlConn);
                snapshot of buffer_pool_mb (data cache only). The earlier version
                could fire right after a service restart or on servers where plan
                cache / workspace memory dominates, falsely showing "buffer pool 0%". */
-            var util = await GetUtilizationEfficiencyAsync(serverId);
+            var util = await ReadUtilizationAsync();
             /* No memory advice on an Azure SQL Database (engine_edition 5): its memory comes with its service objective
                and cannot be resized on its own. util.PhysicalMemoryMb is the database's own memory limit there
                (memory_stats, filled from committed_target_kb), not the host's, so the skip is not about a wrong
@@ -677,7 +682,7 @@ LIMIT 10";
         // 12. VM right-sizing — prescriptive core/memory targets (from DuckDB)
         try
         {
-            var vmUtil = await GetUtilizationEfficiencyAsync(serverId);
+            var vmUtil = await ReadUtilizationAsync();
             /* #7705: an Availability Group secondary's load is only its work as a secondary, not the load it must carry after a
                failover, so it gets one informational row in place of the CPU and memory rows below. */
             if (vmUtil != null && vmUtil.IsAgSecondary)
