@@ -3944,3 +3944,5 @@
 {"kind":"classes","run_id":49573943072,"attempt":1,"created_at":"2026-12-15T15:17:49Z","classes_ran":null,"skipped_artifacts":0}
 {"run_id":49569003114,"attempt":1,"workflow":"Nightly Build","event":"workflow_dispatch","branch":"fix/11715-phase3","head_sha":"c84a3a58cd2c618afd96072677862ef962bbc5e0","pr":11793,"fork":false,"conclusion":"success","created_at":"2026-12-15T14:55:25Z","finished_at":"2026-12-15T15:30:13Z","failed_jobs":[],"failed":[],"logs":"none"}
 {"kind":"classes","run_id":49569003114,"attempt":1,"created_at":"2026-12-15T14:55:25Z","classes_ran":null,"skipped_artifacts":0}
+{"run_id":49574892389,"attempt":1,"workflow":"PR CI","event":"push","branch":"dev","head_sha":"bca4c54a29158fbf5a4b7655fef7cabb0c4c7ba8","pr":null,"fork":false,"conclusion":"success","created_at":"2026-12-15T15:22:07Z","finished_at":"2026-12-15T15:35:27Z","failed_jobs":[],"failed":[],"logs":"none"}
+{"kind":"classes","run_id":49574892389,"attempt":1,"created_at":"2026-12-15T15:22:07Z","classes_ran":null,"skipped_artifacts":0}
