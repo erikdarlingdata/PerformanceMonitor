@@ -43,7 +43,7 @@ public sealed class MonitoringGrantScriptTests
         Assert.Contains("GRANT VIEW ANY DEFINITION TO [pm_monitor];", script);
         Assert.Contains("GRANT ALTER ANY EVENT SESSION TO [pm_monitor];", script);
         Assert.Contains("GRANT ALTER TRACE TO [pm_monitor];", script);
-        Assert.Contains("GRANT ALTER SETTINGS TO [pm_monitor];", script);
+        Assert.DoesNotContain(StatementLines(script), g => g.Contains("ALTER SETTINGS", StringComparison.Ordinal));
         Assert.Contains("USE [msdb];", script);
         Assert.Contains("CREATE USER [pm_monitor] FOR LOGIN [pm_monitor];", script);
         Assert.Contains("GRANT SELECT ON dbo.sysjobs TO [pm_monitor];", script);
@@ -334,7 +334,54 @@ public sealed class MonitoringGrantScriptTests
         var onPremises = StatementLines(MonitoringGrantScript.Build(
             MonitoringGrantScript.ChoosePrincipal(Inputs("sql", "pm_monitor")), finOps: false, azureSqlDatabase: false));
         Assert.Contains("GRANT CONNECT ANY DATABASE TO [pm_monitor];", onPremises);
-        Assert.Contains("GRANT ALTER SETTINGS TO [pm_monitor];", onPremises);
+        Assert.DoesNotContain(onPremises, g => g.Contains("ALTER SETTINGS", StringComparison.Ordinal));
+    }
+
+    /* #11730: the monitoring login needs ALTER SETTINGS only for the service to set the blocked process threshold itself. The script runs as an
+       administrator, so it sets the threshold and leaves the grant as a comment. */
+    [Fact]
+    public void AlterSettings_IsCommentedOut_AndTheScriptSetsTheBlockedProcessThresholdItself()
+    {
+        var script = MonitoringGrantScript.Build(
+            MonitoringGrantScript.ChoosePrincipal(Inputs("sql", "pm_monitor")), finOps: false, azureSqlDatabase: false);
+
+        Assert.DoesNotContain(StatementLines(script), g => g.Contains("ALTER SETTINGS", StringComparison.Ordinal));
+        Assert.Contains("-- GRANT ALTER SETTINGS TO [pm_monitor];", script);
+        Assert.Contains("lets the login change any server option", script);
+
+        Assert.Contains("WHERE c.name = N'blocked process threshold (s)';", script);
+        Assert.Contains("IF @threshold = 0", script);
+        Assert.Contains("N'blocked process threshold (s)',\n        " + MonitoringGrantScript.BlockedProcessThresholdSeconds + ";", script);
+        Assert.Contains("RECONFIGURE also applies any other pending sp_configure change", script);
+
+        /* 'show advanced options' is turned on only when it is off, and put back afterwards. */
+        Assert.Contains("WHERE c.name = N'show advanced options';", script);
+        Assert.Equal(2, CountOf(script, "N'show advanced options',"));
+        Assert.Equal(3, CountOf(script, "RECONFIGURE;"));
+
+        /* The threshold block runs before the msdb section, in the same script the grants are in. */
+        Assert.True(script.IndexOf("IF @threshold = 0", StringComparison.Ordinal) < script.IndexOf("USE [msdb];", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void Rds_HasNoThresholdBlock_BecauseSpConfigureIsUnavailableThere()
+    {
+        var script = RdsScript();
+
+        Assert.DoesNotContain("sp_configure", script);
+        Assert.DoesNotContain("@threshold", script);
+        Assert.DoesNotContain("ALTER SETTINGS TO", script);
+    }
+
+    private static int CountOf(string text, string needle)
+    {
+        var count = 0;
+        for (var i = text.IndexOf(needle, StringComparison.Ordinal); i >= 0; i = text.IndexOf(needle, i + needle.Length, StringComparison.Ordinal))
+        {
+            count++;
+        }
+
+        return count;
     }
 
     [Fact]
@@ -466,6 +513,7 @@ public sealed class MonitoringGrantScriptTests
         {
             Assert.DoesNotContain("GRANT CONNECT ANY DATABASE", rds);
             Assert.DoesNotContain("GRANT ALTER SETTINGS", rds);
+            Assert.DoesNotContain("sp_configure", rds);
             Assert.Contains("run it as the RDS master user", rds);
             Assert.Contains("d.name <> N'rdsadmin'", rds);
         }
