@@ -85,7 +85,7 @@ public sealed class SecretReferenceAllowListTests : IDisposable
         Assert.Throws<InvalidOperationException>(() => DarlingSecrets.ResolvePassword(row, out _));
 
         /* The verb runs in another process: it writes the file, and the held list reads it again on the next miss. */
-        var exit = DarlingCliCommands.AllowSecretRef(["env:" + Variable, "--config", WriteConfig()], new StringWriter(), new StringWriter());
+        var exit = DarlingCliCommands.ApproveReferences(KeyFolder, ["env:" + Variable], new StringWriter(), new StringWriter());
         Assert.Equal(0, exit);
 
         Assert.Equal(VariableValue, DarlingSecrets.ResolvePassword(row, out _));
@@ -159,15 +159,5 @@ public sealed class SecretReferenceAllowListTests : IDisposable
 
         await DarlingSecretReferenceAllowList.SeedIfAbsentAsync(KeyFolder, owner, NullLogger.Instance, ct);
         Assert.False(new DarlingSecretReferenceAllowList(KeyFolder, NullLogger.Instance).IsAllowed("env:LATER_ROW"));
-    }
-
-    /// <summary>A darling.json whose key folder is this fact's: a bring-your-own store puts <c>darling-keys</c> beside the file.</summary>
-    private string WriteConfig()
-    {
-        Directory.CreateDirectory(_root);
-        var path = Path.Combine(_root, "darling.json");
-        File.WriteAllText(path, "{\"postgres\":{\"managed\":false,\"connectionString\":\"Host=localhost;Database=x\"}}");
-        Assert.Equal(Path.Combine(_root, DarlingLogHashKeyFile.BringYourOwnDirectoryName), Path.Combine(_root, "darling-keys"));
-        return path;
     }
 }
