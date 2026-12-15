@@ -34,7 +34,7 @@ namespace Darling.Tests;
 /// <see cref="Capture"/> with <see cref="Capture.Captured"/> false and the reason.
 /// </para>
 /// <para>
-/// Its own statements carry <see cref="Tag"/> in their text and are left out of every figure. Its connections keep
+/// Its own statements end with <see cref="Tag"/> as a comment and are left out of every figure. Its connections keep
 /// Npgsql's type loading off (<c>Server Compatibility Mode=NoTypeLoading</c>), because that read of <c>pg_type</c> on each
 /// open would otherwise show up as a statement of the call.
 /// </para>
@@ -43,6 +43,12 @@ internal static class DarlingFirstCallStatementCapture
 {
     /// <summary>A comment in the text of every statement this class runs, so the read can leave them out.</summary>
     internal const string Tag = "pm-first-call-statement-capture";
+
+    /// <summary>
+    /// The tag goes at the END of the statement: pg_stat_statements keeps the text from the first token to the end of the statement,
+    /// so a leading comment is dropped from the text and would not be found.
+    /// </summary>
+    private static string Tagged(string sql) => sql + " /* " + Tag + " */";
 
     internal const int DefaultTop = 15;
     internal const int QueryTextMax = 300;
@@ -96,12 +102,12 @@ internal static class DarlingFirstCallStatementCapture
         try
         {
             await using var connection = await OpenAsync(connectionString, ct);
-            await ExecAsync(connection, $"/* {Tag} */ CREATE EXTENSION IF NOT EXISTS pg_stat_statements", ct);
+            await ExecAsync(connection, Tagged("CREATE EXTENSION IF NOT EXISTS pg_stat_statements"), ct);
             if (await ProbeAsync(connection, ct) is { } probeReason)
                 return new Readiness(false, probeReason);
-            await ExecAsync(connection, $"/* {Tag} */ ALTER SYSTEM SET pg_stat_statements.track_planning = on", ct);
-            await ExecAsync(connection, $"/* {Tag} */ ALTER SYSTEM SET pg_stat_statements.save = off", ct);
-            await ExecAsync(connection, $"/* {Tag} */ SELECT pg_reload_conf()", ct);
+            await ExecAsync(connection, Tagged("ALTER SYSTEM SET pg_stat_statements.track_planning = on"), ct);
+            await ExecAsync(connection, Tagged("ALTER SYSTEM SET pg_stat_statements.save = off"), ct);
+            await ExecAsync(connection, Tagged("SELECT pg_reload_conf()"), ct);
 
             /* The reload reaches a new session a moment after pg_reload_conf returns. */
             var deadline = DateTime.UtcNow.AddSeconds(15);
@@ -109,7 +115,7 @@ internal static class DarlingFirstCallStatementCapture
             {
                 await using var check = await OpenAsync(connectionString, ct);
                 await using var command = new NpgsqlCommand(
-                    $"/* {Tag} */ SELECT current_setting('pg_stat_statements.track_planning') = 'on' AND current_setting('pg_stat_statements.save') = 'off'", check);
+                    Tagged("SELECT current_setting('pg_stat_statements.track_planning') = 'on' AND current_setting('pg_stat_statements.save') = 'off'"), check);
                 if ((bool)(await command.ExecuteScalarAsync(ct))!) return new Readiness(true, null);
                 if (DateTime.UtcNow > deadline) return new Readiness(false, "the reload did not reach a new session within 15 s");
                 await Task.Delay(100, ct);
@@ -131,7 +137,7 @@ internal static class DarlingFirstCallStatementCapture
         {
             await using var connection = await OpenAsync(connectionString, ct);
             await ExecAsync(connection,
-                $"/* {Tag} */ SELECT pg_stat_statements_reset(0, (SELECT oid FROM pg_database WHERE datname = current_database()), 0)", ct);
+                Tagged("SELECT pg_stat_statements_reset(0, (SELECT oid FROM pg_database WHERE datname = current_database()), 0)"), ct);
             return new Readiness(true, null);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
@@ -155,9 +161,9 @@ WHERE dbid = (SELECT oid FROM pg_database WHERE datname = current_database())
 AND   query NOT LIKE '%" + Tag + "%'";
 
             Totals totals;
-            await using (var command = new NpgsqlCommand($@"/* {Tag} */
+            await using (var command = new NpgsqlCommand($@"
 SELECT count(DISTINCT queryid)::bigint, COALESCE(sum(calls), 0)::bigint, COALESCE(sum(total_plan_time), 0)::float8, COALESCE(sum(total_exec_time), 0)::float8,
-       COALESCE(sum(shared_blks_read), 0)::bigint, COALESCE(sum(shared_blks_hit), 0)::bigint{Scope}", connection))
+       COALESCE(sum(shared_blks_read), 0)::bigint, COALESCE(sum(shared_blks_hit), 0)::bigint{Scope} /* {Tag} */", connection))
             await using (var reader = await command.ExecuteReaderAsync(ct))
             {
                 await reader.ReadAsync(ct);
@@ -165,12 +171,12 @@ SELECT count(DISTINCT queryid)::bigint, COALESCE(sum(calls), 0)::bigint, COALESC
             }
 
             var rows = new List<StatementRow>();
-            await using (var command = new NpgsqlCommand($@"/* {Tag} */
+            await using (var command = new NpgsqlCommand($@"
 SELECT COALESCE(queryid, 0)::bigint, sum(calls)::bigint, sum(total_plan_time)::float8, sum(total_exec_time)::float8, sum(rows)::bigint,
        sum(shared_blks_read)::bigint, sum(shared_blks_hit)::bigint, left(regexp_replace(max(query), '\s+', ' ', 'g'), {QueryTextMax}){Scope}
 GROUP BY COALESCE(queryid, 0)
 ORDER BY sum(total_plan_time + total_exec_time) DESC, 1
-LIMIT @top", connection))
+LIMIT @top /* {Tag} */", connection))
             {
                 command.Parameters.AddWithValue("top", Math.Max(1, top));
                 await using var reader = await command.ExecuteReaderAsync(ct);
@@ -217,7 +223,7 @@ LIMIT @top", connection))
     {
         try
         {
-            await ExecAsync(connection, $"/* {Tag} */ SELECT 1 FROM pg_stat_statements LIMIT 1", ct);
+            await ExecAsync(connection, Tagged("SELECT 1 FROM pg_stat_statements LIMIT 1"), ct);
             return null;
         }
         catch (PostgresException ex)
