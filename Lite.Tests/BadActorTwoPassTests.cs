@@ -21,7 +21,7 @@ namespace PerformanceMonitorLite.Tests;
 /// #11246: the batched bad actor read is two passes (the figures and the times from the numeric columns, then the text and handle of the
 /// rows at those times). On a store with archive files and hot rows it must return what the one statement it replaced returned, kept here
 /// as the reference, across ties, NULL and empty handles, a row after the window end, a row at the window start, and hashes held by the
-/// archive alone, the hot table alone and neither. The one intended difference, the text of a hash that has several in the window, has its own test.
+/// archive alone, the hot table alone and neither. The text of a hash that has several in the window, and a tie among them (#11735), have their own tests.
 /// The timing pass runs only when PM_TIMING_HARNESS=1.
 /// </summary>
 [Collection("timing")]
@@ -268,8 +268,9 @@ FULL OUTER JOIN handles AS h
     {
         await _duckDb.InitializeFromTemplateAsync();
         var start = End.AddHours(-4);
-        /* One hash, three texts (literal variants). The single statement took the greatest of the whole window, 'ZZZ'. The newest rows are
-           at 14:00, where two plans tie with 'AAA' and 'BBB', so the text is the greater of those. Every other column is unchanged. */
+        /* One hash, three texts (literal variants). The older text, 'ZZZ', is the greatest of the window, which the text pick before #11735 took
+           (and Darling's shared read took until then). The newest rows are at 14:00, where two plans tie with 'AAA' and 'BBB', so the text is the
+           greater of those on the shared read and the batch alike. Every other column is unchanged. */
         await SeedRowAsync("hF", "Db1", "F1", 1, 2, End.AddHours(-3), "ZZZ older variant");
         await SeedRowAsync("hF", "Db1", "F2", 1, 2, End.AddMinutes(-30), "AAA newer variant");
         await SeedRowAsync("hF", "Db1", "F3", 1, 2, End.AddMinutes(-30), "BBB newest variant");
@@ -278,7 +279,7 @@ FULL OUTER JOIN handles AS h
         var expected = await ReadReferenceAsync(pairs, start);
         var actual = await new DrillDownCollector(_duckDb).ReadBadActorBatchAsync(Context(start), pairs);
 
-        Assert.Equal("ZZZ older variant", expected.DetailFor("hF", "Db1")![2]);
+        Assert.Equal("BBB newest variant", expected.DetailFor("hF", "Db1")![2]);
         Assert.Equal("BBB newest variant", actual.DetailFor("hF", "Db1")![2]);
         var withoutText = (object?[] row) => Describe(row.Select((v, i) => i == 2 ? null : v).ToArray());
         Assert.Equal(withoutText(expected.DetailFor("hF", "Db1")!), withoutText(actual.DetailFor("hF", "Db1")!));
@@ -295,6 +296,43 @@ FULL OUTER JOIN handles AS h
         var batch = await EnrichedAsync(perHash: false);
         Assert.Equal(batch, await EnrichedAsync(perHash: true));
         Assert.Contains("BBB newest variant", batch, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task ATieOfTextsAtTheNewestTime_GoesToTheGreatestCodePoint_OnTheBatchAndThePerFindingRead()
+    {
+        await _duckDb.InitializeFromTemplateAsync();
+        var start = End.AddHours(-4);
+        /* #11735: at the newest time one plan carries a text ending in U+FFFD and another one ending in U+1F600, a surrogate pair in UTF-16. By code
+           point the pair is greater (as DuckDB's byte compare and Darling's collation "C" have it), by UTF-16 code unit U+FFFD is greater, which is what
+           string.CompareOrdinal gave the batch pick before. An older row carries a text that is greater than both. */
+        const string Bmp = "tie \uFFFD";
+        const string Supplementary = "tie \U0001F600";
+        await SeedRowAsync("hU", "Db1", "U1", 1, 2, End.AddHours(-3), "zzz older");
+        await SeedRowAsync("hU", "Db1", "U2", 1, 2, End.AddMinutes(-30), Bmp);
+        await SeedRowAsync("hU", "Db1", "U3", 1, 2, End.AddMinutes(-30), Supplementary);
+
+        var pairs = new List<(string Hash, string Database)> { ("hU", "Db1") };
+        var actual = await new DrillDownCollector(_duckDb).ReadBadActorBatchAsync(Context(start), pairs);
+        Assert.Equal(Supplementary, actual.DetailFor("hU", "Db1")![2]);
+
+        var finding = new AnalysisFinding { RootFactKey = "BAD_ACTOR_hU", StoryPath = "BAD_ACTOR_hU", PathKeys = ["BAD_ACTOR_hU"], Severity = 1.0, DatabaseName = "Db1" };
+        await new DrillDownCollector(_duckDb) { OneBadActorReadPerHashForTests = true }.EnrichFindingsAsync([finding], Context(start));
+        Assert.Contains(JsonSerializer.Serialize(Supplementary), JsonSerializer.Serialize(finding.DrillDown!["bad_actor_query"]), StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("a", "b", -1)]
+    [InlineData("b", "a", 1)]
+    [InlineData("same", "same", 0)]
+    [InlineData("ab", "abc", -1)]
+    [InlineData("\uFFFD", "\U0001F600", -1)]
+    [InlineData("x\U0001F600", "x\uFFFD", 1)]
+    [InlineData("\uE000", "\uD7FF", 1)]
+    [InlineData("\U00010000", "\U0001F600", -1)]
+    public void CompareCodePoints_OrdersByCodePoint_NotByUtf16CodeUnit(string a, string b, int sign)
+    {
+        Assert.Equal(sign, Math.Sign(BadActorBatchSql.CompareCodePoints(a, b)));
     }
 
     /* ---- Timing: PM_TIMING_HARNESS=1, a seeded week with daily archive files, the old statement against the two passes. A collection's hashes are in a scrambled order, as a plan cache lists them, so every row group holds a spread of hashes. ---- */

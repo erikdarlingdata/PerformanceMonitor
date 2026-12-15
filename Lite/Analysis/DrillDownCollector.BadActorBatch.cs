@@ -152,7 +152,7 @@ public partial class DrillDownCollector
                 if (!atRows.TryGetValue((database, hash, at), out var list)) continue;
                 string? best = null;
                 foreach (var candidate in list)
-                    if (candidate.Text is not null && (best is null || string.CompareOrdinal(candidate.Text, best) > 0)) best = candidate.Text;
+                    if (candidate.Text is not null && (best is null || BadActorBatchSql.CompareCodePoints(candidate.Text, best) > 0)) best = candidate.Text;
                 row[2] = best;
             }
 
