@@ -594,6 +594,134 @@ public sealed class QueryStoreCurrentPartitionAnalyzeLiveTests
     }
 
     [Fact]
+    public async Task ARoleThatMayNotAnalyzeAClosedPartition_KeepsTheEarlierPartitionsInTheResult_AndNamesTheRefusal()
+    {
+        var baseCs = BaseConnectionString;
+        Assert.SkipWhen(string.IsNullOrEmpty(baseCs), "Set DARLING_TEST_PG to a Postgres connection string to run the #11493 live tests.");
+        var ct = TestContext.Current.CancellationToken;
+        var now = DateTime.UtcNow;
+        await using var scratch = await ScratchPostgres.CreateAsync(baseCs!, ct);
+        await using var connection = await OpenStoreAsync(scratch, ct);
+        await SkipBeforeStatsFlushAsync(connection, ct);
+        var logger = new QueryStoreIntervalPartitionsLiveTests.ListLogger();
+        var table = QueryStoreIntervalPartitions.Wide;
+        var (older, newer) = await SeedFreshDaysAsync(connection, table, now, logger, ct);
+        var olderDay = DayOf(now).AddDays(2);
+        QueryStoreIntervalPartitions.ResetNotPermittedWarnings();
+
+        /* Both closed partitions owe an ANALYZE: it ran, then 5 rows landed. The service role owns the newer partition and not the older one,
+           which is the superuser's, so it may ANALYZE the one and not the other. */
+        await AnalyzeThenLandLateRowsAsync(connection, table, older, olderDay, 650, 5, ct);
+        await AnalyzeThenLandLateRowsAsync(connection, table, newer, olderDay.AddDays(1), 700, 5, ct);
+        var olderBefore = await LastAnalyzeAsync(connection, older, ct);
+        var newerBefore = await LastAnalyzeAsync(connection, newer, ct);
+
+        var role = "qsp_ownsnewer_" + Guid.NewGuid().ToString("N")[..12];
+        await ExecAsync(connection, $"CREATE ROLE {role} NOLOGIN NOSUPERUSER", ct);
+        try
+        {
+            await ExecAsync(connection, $"GRANT USAGE ON SCHEMA collect TO {role}", ct);
+            await ExecAsync(connection, $"ALTER TABLE {newer} OWNER TO {role}", ct);
+            await ExecAsync(connection, $"SET ROLE {role}", ct);
+
+            /* The clock is in the newer day, so it is the current partition and the role may ANALYZE it. The older day is closed and refused.
+               The refusal does not make the step NotReady, because the current partition's work was done. */
+            var clock = DayOf(now).AddDays(3).AddHours(5);
+            var withCurrent = await QueryStoreIntervalPartitions.AnalyzeCurrentPartitionAsync(connection, table, clock, logger, ct);
+            await ExecAsync(connection, "RESET ROLE", ct);
+            await FlushStatsAsync(connection, ct);
+            Assert.Equal(QueryStoreIntervalPartitions.StepOutcome.Done, withCurrent.Outcome);
+            Assert.Contains($"may not ANALYZE {older}", withCurrent.Detail, StringComparison.Ordinal);
+            Assert.True(await LastAnalyzeAsync(connection, newer, ct) > newerBefore, "the current partition was not analyzed");
+            Assert.Equal(olderBefore, await LastAnalyzeAsync(connection, older, ct));
+            Assert.Equal(1, logger.Lines.Count(l => l.Level == LogLevel.Warning && l.Message.Contains("may not ANALYZE", StringComparison.Ordinal)));
+
+            /* A later clock closes the newer partition too, and 5 more rows land in it. No day partition holds the clock, so the step's outcome is
+               the closed partitions'. The newer one goes first and is analyzed, the older one is refused, and the step keeps what it did: Done
+               with the newer partition in the detail and the count, not the NotReady of the refusal alone. */
+            for (var i = 0; i < 5; i++)
+            {
+                await QueryStoreIntervalPartitionsLiveTests.InsertAsync(connection, table, olderDay.AddDays(1).AddHours(14).AddMinutes(i), 800 + i, ct);
+            }
+
+            await FlushStatsAsync(connection, ct);
+            Assert.Equal(5L, await ModsAsync(connection, newer, ct));
+            var newerAfterFirst = await LastAnalyzeAsync(connection, newer, ct);
+            await ExecAsync(connection, $"SET ROLE {role}", ct);
+            var closedOnly = await QueryStoreIntervalPartitions.AnalyzeCurrentPartitionAsync(connection, table, DayOf(now).AddDays(4).AddHours(5), logger, ct);
+            await ExecAsync(connection, "RESET ROLE", ct);
+            await FlushStatsAsync(connection, ct);
+            Assert.Equal(QueryStoreIntervalPartitions.StepOutcome.Done, closedOnly.Outcome);
+            Assert.Equal(1, closedOnly.Count);
+            Assert.Contains(newer, closedOnly.Detail, StringComparison.Ordinal);
+            Assert.Contains($"may not ANALYZE {older}", closedOnly.Detail, StringComparison.Ordinal);
+            Assert.True(await LastAnalyzeAsync(connection, newer, ct) > newerAfterFirst, "the closed partition the role may ANALYZE was not analyzed");
+            Assert.Equal(0L, await ModsAsync(connection, newer, ct));
+            Assert.Equal(olderBefore, await LastAnalyzeAsync(connection, older, ct));
+        }
+        finally
+        {
+            await ExecAsync(connection, "RESET ROLE", CancellationToken.None);
+            await ExecAsync(connection, $"DROP OWNED BY {role}", CancellationToken.None);
+            await ExecAsync(connection, $"DROP ROLE {role}", CancellationToken.None);
+        }
+    }
+
+    [Fact]
+    public async Task ThreeOwedClosedPartitions_AreAnalyzedNewestTwoFirst_AndTheOldestOnTheNextPass()
+    {
+        var baseCs = BaseConnectionString;
+        Assert.SkipWhen(string.IsNullOrEmpty(baseCs), "Set DARLING_TEST_PG to a Postgres connection string to run the #11758 live tests.");
+        var ct = TestContext.Current.CancellationToken;
+        var now = DateTime.UtcNow;
+        await using var scratch = await ScratchPostgres.CreateAsync(baseCs!, ct);
+        await using var connection = await OpenStoreAsync(scratch, ct);
+        await SkipBeforeStatsFlushAsync(connection, ct);
+        var logger = new QueryStoreIntervalPartitionsLiveTests.ListLogger();
+        var table = QueryStoreIntervalPartitions.Wide;
+        /* The seeded store has day partitions today + 2 and today + 3. The promotion stops at today + 3, so today + 4 is made here, and a
+           clock at 05:00 of today + 5 closes all three. */
+        var (oldest, middle) = await SeedFreshDaysAsync(connection, table, now, logger, ct);
+        var oldestDay = DayOf(now).AddDays(2);
+        var newestDay = oldestDay.AddDays(2);
+        await ExecAsync(connection, QueryStoreIntervalPartitions.CreateDaySql(table, newestDay), ct);
+        for (var i = 0; i < 20; i++)
+        {
+            await QueryStoreIntervalPartitionsLiveTests.InsertAsync(connection, table, newestDay.AddMinutes(i), 200 + i, ct);
+        }
+
+        var newest = table.DayPartition(newestDay);
+        var clock = DayOf(now).AddDays(5).AddHours(5);
+        await AnalyzeThenLandLateRowsAsync(connection, table, oldest, oldestDay, 650, 5, ct);
+        await AnalyzeThenLandLateRowsAsync(connection, table, middle, oldestDay.AddDays(1), 700, 5, ct);
+        await AnalyzeThenLandLateRowsAsync(connection, table, newest, newestDay, 750, 5, ct);
+        var oldestBefore = await LastAnalyzeAsync(connection, oldest, ct);
+        var middleBefore = await LastAnalyzeAsync(connection, middle, ct);
+        var newestBefore = await LastAnalyzeAsync(connection, newest, ct);
+
+        /* One pass asks for a lock on at most two closed partitions, newest first (#11493), so the oldest waits for the next pass instead of
+           making the first pass over a store with many owed days long (#11758). */
+        var first = await QueryStoreIntervalPartitions.AnalyzeCurrentPartitionAsync(connection, table, clock, logger, ct);
+        await FlushStatsAsync(connection, ct);
+        Assert.Equal(QueryStoreIntervalPartitions.StepOutcome.Done, first.Outcome);
+        Assert.Equal(2, first.Count);
+        Assert.Contains(newest, first.Detail, StringComparison.Ordinal);
+        Assert.Contains(middle, first.Detail, StringComparison.Ordinal);
+        Assert.True(await LastAnalyzeAsync(connection, newest, ct) > newestBefore, "the newest closed partition was not analyzed");
+        Assert.True(await LastAnalyzeAsync(connection, middle, ct) > middleBefore, "the middle closed partition was not analyzed");
+        Assert.Equal(oldestBefore, await LastAnalyzeAsync(connection, oldest, ct));
+        Assert.Equal(5L, await ModsAsync(connection, oldest, ct));
+
+        var second = await QueryStoreIntervalPartitions.AnalyzeCurrentPartitionAsync(connection, table, clock, logger, ct);
+        await FlushStatsAsync(connection, ct);
+        Assert.Equal(QueryStoreIntervalPartitions.StepOutcome.Done, second.Outcome);
+        Assert.Equal(1, second.Count);
+        Assert.Contains(oldest, second.Detail, StringComparison.Ordinal);
+        Assert.True(await LastAnalyzeAsync(connection, oldest, ct) > oldestBefore, "the next pass did not analyze the oldest closed partition");
+        Assert.Equal(0L, await ModsAsync(connection, oldest, ct));
+    }
+
+    [Fact]
     public async Task ALockOnTheParent_MakesTheDailyAnalyzeRetryLaterWithinHalfOfDeadlockTimeout_OnEveryVersion()
     {
         var baseCs = BaseConnectionString;

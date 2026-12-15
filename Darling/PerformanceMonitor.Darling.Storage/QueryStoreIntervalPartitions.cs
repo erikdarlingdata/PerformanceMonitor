@@ -1461,7 +1461,8 @@ WHERE s.relid = to_regclass($1);";
     /// in that state, each once. Each partition follows the current partition's rules (<see cref="AnalyzePartitionAsync"/>). A
     /// partition that hit a lock timeout or a vacuum leaves the others to be analyzed and is tried again on the next pass. The result is
     /// <see cref="StepOutcome.Done"/> when one was analyzed, <see cref="StepOutcome.RetryLater"/> when only skipped ones were owed,
-    /// <see cref="StepOutcome.NotReady"/> when the role or <c>deadlock_timeout</c> forbids it, and <see cref="StepOutcome.NothingToDo"/> otherwise.
+    /// <see cref="StepOutcome.NotReady"/> when the role or <c>deadlock_timeout</c> forbids it before any was analyzed (a refusal after one was analyzed is
+    /// <see cref="StepOutcome.Done"/> with the refusal named in the detail, and the loop stops there), and <see cref="StepOutcome.NothingToDo"/> otherwise.
     /// </summary>
     internal static async Task<StepResult> AnalyzeClosedPartitionsAsync(
         NpgsqlConnection connection,
@@ -1510,7 +1511,17 @@ WHERE s.relid = to_regclass($1);";
                     analyzed.Add(partition.Name);
                     break;
                 case StepOutcome.NotReady:
-                    return result;
+                    /* A refusal is the same answer for every partition, so the loop stops. The partitions already analyzed this pass stay in the
+                       result and its count: returning the refusal alone would report a pass that analyzed two as one that analyzed none (#11493). */
+                    if (analyzed.Count == 0)
+                    {
+                        return result;
+                    }
+
+                    return new StepResult(
+                        StepOutcome.Done,
+                        $"analyzed {analyzed.Count} closed partition(s) {string.Join(", ", analyzed)}, then {result.Detail}",
+                        analyzed.Count);
                 default:
                     skipped.Add(partition.Name);
                     break;
@@ -1552,7 +1563,7 @@ WHERE s.relid = to_regclass($1);";
             if (NotPermittedWarned.TryAdd(table.Parent, 0))
             {
                 logger.LogWarning(
-                    "{Label} {Table}: {Detail} (it is neither the owner nor holds MAINTAIN), so the hourly ANALYZE of the current partition is skipped. "
+                    "{Label} {Table}: {Detail} (it is neither the owner nor holds MAINTAIN), so the hourly ANALYZE skips that partition and the rest of this table's partitions in that pass. "
                     + "Collection is not affected. Give the service role ownership of the partitions, or MAINTAIN on PostgreSQL 17 and later, to keep the planner's statistics current.",
                     table.Label, table.Parent, detail);
             }
