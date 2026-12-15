@@ -84,6 +84,30 @@ public sealed partial class PgDrillDownCollector : IDrillDownCollector
     }
 
     /// <summary>
+    /// #3648: the same per-plan <c>max_dop</c> provenance as <see cref="TopCpuQueriesSql"/> (see the essay there). This
+    /// read is one hash, unfiltered by CPU spent, so the newest-plan tie-break (compile time, then CPU spent) is what
+    /// separates a stale parallel plan still sitting in the cache from the serial one doing the work at the same
+    /// <c>collection_time</c>. The text is <see cref="DrillDownSql.BadActorDetail"/>, the one read both apps run, with one
+    /// change (#11735): the text pick, the greatest <c>query_text</c> among the pair's rows at its newest time, compares
+    /// <c>COLLATE "C"</c> so a tie at that time goes to the greatest text in code point order (UTF-8 byte order), as DuckDB's
+    /// <c>MAX</c> does for Lite, and not in the order of the database's collation. DuckDB has no <c>"C"</c> collation, which is
+    /// why the shared text cannot carry it. A static field, declared here before <see cref="AllSql"/> because static
+    /// initializers of a partial class run in textual order within one file and in no defined order across files.
+    /// <para>#8317: <c>$5</c> is the finding's database, so when one hash runs in several databases the row
+    /// described is the one the fact was scored on. A finding that carries no database sends an empty
+    /// <c>$5</c> and gets the database that spent the most CPU on the hash.</para>
+    /// </summary>
+    public static readonly string BadActorDetailSql = WithCodePointTextPick(DrillDownSql.BadActorDetail);
+
+    private static string WithCodePointTextPick(string shared)
+    {
+        const string from = "MAX(CASE WHEN collection_time = newest_time THEN query_text END)";
+        if (!shared.Contains(from, StringComparison.Ordinal))
+            throw new InvalidOperationException("The shared bad actor detail text changed: its text pick is no longer '" + from + "', so the code point collation cannot be added.");
+        return shared.Replace(from, "MAX(CASE WHEN collection_time = newest_time THEN query_text END COLLATE \"C\")", StringComparison.Ordinal);
+    }
+
+    /// <summary>
     /// Every query this collector executes, for the ungated dialect/hygiene pins in
     /// Darling.Tests (no QUALIFY, no bare NOW()/CURRENT_TIMESTAMP, no read_parquet, $N
     /// positional parameters only, and every FROM/JOIN target resolves to a V4 passthrough

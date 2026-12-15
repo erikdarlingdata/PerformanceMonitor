@@ -1774,18 +1774,6 @@ ORDER BY " + PerformanceMonitor.Analysis.PlanRegressionRanking.OrderBySql + @", 
             finding.DrillDown!["regressed_queries"] = items;
     }
 
-    /// <summary>
-    /// #3648: the same per-plan <c>max_dop</c> provenance as <see cref="TopCpuQueriesSql"/> — see the essay
-    /// there. This read is one hash, unfiltered by CPU spent, so the newest-plan tie-break (compile time,
-    /// then CPU spent) is what separates a stale parallel plan still sitting in the cache from the serial
-    /// one doing the work at the same <c>collection_time</c>. The text is
-    /// <see cref="DrillDownSql.BadActorDetail"/>, the one read both apps run.
-    /// <para>#8317: <c>$5</c> is the finding's database, so when one hash runs in several databases the row
-    /// described is the one the fact was scored on. A finding that carries no database sends an empty
-    /// <c>$5</c> and gets the database that spent the most CPU on the hash.</para>
-    /// </summary>
-    public const string BadActorDetailSql = DrillDownSql.BadActorDetail;
-
     private async Task CollectBadActorDetail(AnalysisFinding finding, AnalysisContext context)
     {
         // Extract query_hash from the fact key (BAD_ACTOR_0x...)
