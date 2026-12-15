@@ -98,7 +98,7 @@ internal sealed class DarlingSpeedBudgetState : IDarlingSeedPhases
         {
             /* #11715: every policy job runs once to completion before the VACUUM, so nothing the policies would do is left for the first-call pass. */
             var jobsWatch = Stopwatch.StartNew();
-            /* RED */
+            await EnsureJobExecutionLoggingAsync(connection, ct);
             await RunPolicyJobsOnceAsync(connection, PolicyJobLimit, Timings, ct);
             Timings["policy_jobs_run"] = jobsWatch.Elapsed;
 
