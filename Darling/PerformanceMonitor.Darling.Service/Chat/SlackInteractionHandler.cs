@@ -337,6 +337,14 @@ public sealed class SlackInteractionHandler : ISlackEventHandlers
             return;
         }
 
+        /* The grant is checked before either press does anything (#11727): the first press connects with the remediation login and returns the undo statement, so it needs the grant too. */
+        if (!await _commands.HasGrantAsync(c.Person.PersonId, PersonCapabilities.Undo, change.ServerId, ct))
+        {
+            await JournalAsync(c.Card, c.Actor, c.Identity, c.Press, "no_grant", PersonCapabilities.Undo, ct);
+            await RespondAsync(c.Press, "You do not hold the undo grant for this server, so nothing was done.", ct);
+            return;
+        }
+
         if (c.Press.ActionId == SlackCardActions.UndoFirst)
         {
             var step = await _commands.UndoAsync(calledId, c.Login, confirm: false, null, ct);
@@ -355,14 +363,6 @@ public sealed class SlackInteractionHandler : ISlackEventHandlers
                 await RespondAsync(c.Press, step.Message, ct);
             }
 
-            return;
-        }
-
-        /* The confirming press: the grant is checked here, once, before the undo runs. */
-        if (!await _commands.HasGrantAsync(c.Person.PersonId, PersonCapabilities.Undo, change.ServerId, ct))
-        {
-            await JournalAsync(c.Card, c.Actor, c.Identity, c.Press, "no_grant", PersonCapabilities.Undo, ct);
-            await RespondAsync(c.Press, "You do not hold the undo grant for this server, so nothing was done.", ct);
             return;
         }
 
