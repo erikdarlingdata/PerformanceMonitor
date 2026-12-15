@@ -1387,26 +1387,155 @@ WHERE s.relid = to_regclass($1);";
     internal static void ResetNotPermittedWarnings() => NotPermittedWarned.Clear();
 
     /// <summary>
-    /// The hourly ANALYZE of the day partition that holds <paramref name="utcNow"/> (#7353). Autovacuum can leave a new day's
-    /// partition without statistics for most of the day when its workers are busy on bigger tables, and the planner then
-    /// estimated a few hundred rows for millions and chose the wrong index. The partition is found by its bounds
-    /// (<see cref="CurrentPartition"/>), so it works the same on every store, and only that one partition is analyzed: never
-    /// the legacy table, never the DEFAULT. One transaction under a <c>lock_timeout</c> of half of <c>deadlock_timeout</c>
+    /// The hourly ANALYZE of the day partition that holds <paramref name="utcNow"/> (#7353), and on the wide table the closed day
+    /// partitions whose late rows landed after their last ANALYZE (#11493, <see cref="AnalyzeClosedPartitionsAsync"/>). Autovacuum
+    /// can leave a new day's partition without statistics for most of the day when its workers are busy on bigger tables, and the
+    /// planner then estimated a few hundred rows for millions and chose the wrong index. The partition is found by its bounds
+    /// (<see cref="CurrentPartition"/>), so it works the same on every store, and only day partitions are analyzed: never
+    /// the legacy table, never the DEFAULT. Each partition is one transaction under a <c>lock_timeout</c> of half of <c>deadlock_timeout</c>
     /// (<see cref="QueryStoreIntervalBrin.SummarizeLockTimeoutMs"/>, so it is never the waiter that cancels a regular autovacuum,
     /// #5594) and the <see cref="AnalyzeTimeoutSeconds"/> deadline. A partition that <c>pg_stat_progress_vacuum</c> or
     /// <c>pg_stat_progress_analyze</c> shows a worker on is not asked for a lock, and a lock timeout is
     /// <see cref="StepOutcome.RetryLater"/> too. A role that may not ANALYZE the partition (a store the service does not own) is
     /// <see cref="StepOutcome.NotReady"/>, logged once per process, and so is a <c>deadlock_timeout</c> too short to wait below.
+    /// The current partition goes first. Its outcome is the step's, unless no day partition holds the clock, and then the closed
+    /// partitions' is.
     /// </summary>
     public static async Task<StepResult> AnalyzeCurrentPartitionAsync(
         NpgsqlConnection connection, IntervalTable table, DateTime utcNow, ILogger logger, CancellationToken cancellationToken)
     {
-        var current = CurrentPartition(await ReadPartitionsAsync(connection, table, cancellationToken).ConfigureAwait(false), utcNow);
-        if (current is null)
+        var partitions = await ReadPartitionsAsync(connection, table, cancellationToken).ConfigureAwait(false);
+        var current = CurrentPartition(partitions, utcNow);
+        var result = current is null
+            ? new StepResult(StepOutcome.NothingToDo, $"no day partition of {table.Parent} holds {Literal(utcNow)}")
+            : await AnalyzePartitionAsync(connection, table, current, logger, cancellationToken).ConfigureAwait(false);
+
+        /* A role that may not ANALYZE, or a deadlock_timeout too short to wait below, is the same answer for every partition. */
+        if (result.Outcome == StepOutcome.NotReady || !string.Equals(table.Name, Wide.Name, StringComparison.Ordinal))
         {
-            return new StepResult(StepOutcome.NothingToDo, $"no day partition of {table.Parent} holds {Literal(utcNow)}");
+            return result;
         }
 
+        var closed = await AnalyzeClosedPartitionsAsync(connection, table, partitions, utcNow, logger, cancellationToken).ConfigureAwait(false);
+        if (closed.Outcome == StepOutcome.NothingToDo)
+        {
+            return result;
+        }
+
+        return new StepResult(
+            result.Outcome == StepOutcome.NothingToDo ? closed.Outcome : result.Outcome,
+            $"{result.Detail}; {closed.Detail}",
+            result.Count + closed.Count);
+    }
+
+    /// <summary>The most closed day partitions one pass asks for a lock on (#11493). Each ANALYZE samples a fixed number of rows, so it is
+    /// seconds, not a scan of the partition, and the steady state is two partitions (the day before and the day before that, each
+    /// until <see cref="QueryStoreIntervalWide.PurgeEdgeMargin"/> past its upper bound). Three leaves one more than that, and the first
+    /// pass over a store whose closed days all lack the late rows' statistics reaches the rest in the next hourly passes, newest first,
+    /// instead of making one pass long.</summary>
+    public const int ClosedPartitionsPerPass = 3;
+
+    /* Whether the relation $1 is a closed partition still owed an ANALYZE (#11493): rows changed since its newest ANALYZE (by hand or by
+       autovacuum), and that ANALYZE is earlier than $2, the partition's upper bound plus the edge margin. A relation that was never
+       analyzed has no newest ANALYZE and counts as earlier. A relation the statistics views do not list is not owed one. */
+    internal const string ClosedPartitionOwedAnalyzeSql = @"
+SELECT COALESCE(s.n_mod_since_analyze, 0) > 0
+    AND COALESCE(GREATEST(s.last_analyze, s.last_autoanalyze), '-infinity'::timestamptz) < $2
+FROM pg_stat_user_tables AS s
+WHERE s.relid = to_regclass($1);";
+
+    /// <summary>
+    /// The ANALYZE of the closed day partitions of the wide table that still owe one (#11493), newest first, at most
+    /// <see cref="ClosedPartitionsPerPass"/> a pass. A closed day's last ANALYZE runs before midnight, and the late tail lands after
+    /// it: rows whose <c>first_execution_time</c> is in that day and whose <c>collection_time</c> is up to the edge margin past
+    /// midnight. With no later ANALYZE the day's <c>collection_time</c> histogram ends before midnight, an edge range just after
+    /// midnight is estimated at one row, and the planner reads it by the <c>collection_time</c> BRIN index alone, which holds every
+    /// server's rows. So a closed partition is analyzed while its newest ANALYZE is earlier than its upper bound plus
+    /// <see cref="QueryStoreIntervalWide.PurgeEdgeMargin"/> and rows changed since. The margin is the longest one, not
+    /// <see cref="QueryStoreIntervalWide.EdgeMarginFor"/> of one server's span, because a partition holds every server's rows and
+    /// <see cref="QueryStoreIntervalWide.PurgeEdgeMargin"/> is the most any of them can land late. That covers the previous day while its late
+    /// tail lands, stops once rows stop changing or the margin has passed, and on the first pass catches up the closed days already
+    /// in that state, each once. Each partition follows the current partition's rules (<see cref="AnalyzePartitionAsync"/>). A
+    /// partition that hit a lock timeout or a vacuum leaves the others to be analyzed and is tried again on the next pass. The result is
+    /// <see cref="StepOutcome.Done"/> when one was analyzed, <see cref="StepOutcome.RetryLater"/> when only skipped ones were owed,
+    /// <see cref="StepOutcome.NotReady"/> when the role or <c>deadlock_timeout</c> forbids it, and <see cref="StepOutcome.NothingToDo"/> otherwise.
+    /// </summary>
+    internal static async Task<StepResult> AnalyzeClosedPartitionsAsync(
+        NpgsqlConnection connection,
+        IntervalTable table,
+        IReadOnlyList<PartitionInfo> partitions,
+        DateTime utcNow,
+        ILogger logger,
+        CancellationToken cancellationToken)
+    {
+        var closed = partitions
+            .Where(p => !p.IsDefault && !p.UpperUnbounded && p.Lower.HasValue && p.Upper.HasValue && p.Upper.Value <= utcNow)
+            .OrderByDescending(p => p.Upper!.Value);
+
+        var asked = 0;
+        var analyzed = new List<string>();
+        var skipped = new List<string>();
+        foreach (var partition in closed)
+        {
+            if (asked >= ClosedPartitionsPerPass)
+            {
+                break;
+            }
+
+            bool owed;
+            await using (var command = Command(connection, ClosedPartitionOwedAnalyzeSql, ShortTimeoutSeconds))
+            {
+                AddText(command, partition.Name);
+                command.Parameters.Add(new NpgsqlParameter
+                {
+                    NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.TimestampTz,
+                    Value = DateTime.SpecifyKind(partition.Upper!.Value + QueryStoreIntervalWide.PurgeEdgeMargin, DateTimeKind.Utc),
+                });
+                owed = await command.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false) is true;
+            }
+
+            if (!owed)
+            {
+                continue;
+            }
+
+            asked++;
+            var result = await AnalyzePartitionAsync(connection, table, partition, logger, cancellationToken).ConfigureAwait(false);
+            switch (result.Outcome)
+            {
+                case StepOutcome.Done:
+                    analyzed.Add(partition.Name);
+                    break;
+                case StepOutcome.NotReady:
+                    return result;
+                default:
+                    skipped.Add(partition.Name);
+                    break;
+            }
+        }
+
+        if (analyzed.Count == 0 && skipped.Count == 0)
+        {
+            return new StepResult(StepOutcome.NothingToDo, "no closed day partition owes an ANALYZE");
+        }
+
+        var detail = analyzed.Count > 0
+            ? $"analyzed {analyzed.Count} closed partition(s) {string.Join(", ", analyzed)}"
+            : "analyzed no closed partition";
+        if (skipped.Count > 0)
+        {
+            detail += $", {skipped.Count} left for the next pass ({string.Join(", ", skipped)})";
+        }
+
+        return new StepResult(analyzed.Count > 0 ? StepOutcome.Done : StepOutcome.RetryLater, detail, analyzed.Count);
+    }
+
+    /// <summary>
+    /// ANALYZE of one day partition under the rules of <see cref="AnalyzeCurrentPartitionAsync"/> (#7353, #5594).
+    /// </summary>
+    private static async Task<StepResult> AnalyzePartitionAsync(
+        NpgsqlConnection connection, IntervalTable table, PartitionInfo current, ILogger logger, CancellationToken cancellationToken)
+    {
         bool allowed;
         await using (var command = Command(connection, CanAnalyzeSql, ShortTimeoutSeconds))
         {
@@ -1970,7 +2099,8 @@ WHERE s.relid = to_regclass($1);";
 
                 /* #7353: the hourly ANALYZE of the day partition that holds now. Autovacuum's analyze of a new day's partition can wait
                    a day behind busier tables, and the planner then reads the wide table's newest hours with no statistics. A failure
-                   is logged by TryStepAsync and never stops the BRIN summarize below or the next pass. */
+                   is logged by TryStepAsync and never stops the BRIN summarize below or the next pass. The same step also analyzes
+                   the wide table's closed day partitions whose late rows landed after their last ANALYZE (#11493). */
                 if (analyzeCurrent is not null)
                 {
                     foreach (var table in tables)

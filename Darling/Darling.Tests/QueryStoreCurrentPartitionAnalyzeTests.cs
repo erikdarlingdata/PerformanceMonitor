@@ -377,6 +377,198 @@ public sealed class QueryStoreCurrentPartitionAnalyzeLiveTests
         Assert.True((await StatsAsync(connection, current, ct)).ColumnStats > 0);
     }
 
+    /* ---- #11493: the closed day partitions of the wide table, analyzed after their late rows land. ---- */
+
+    /* PostgreSQL 15 and later keep a backend's row counters pending for up to a second. The step reads n_mod_since_analyze from another
+       session's view of them, so a test forces the flush at the end of the next command. */
+    private static async Task FlushStatsAsync(NpgsqlConnection connection, CancellationToken ct)
+    {
+        await ExecAsync(connection, "SELECT pg_stat_force_next_flush()", ct);
+        await ExecAsync(connection, "SELECT 1", ct);
+    }
+
+    private static async Task<DateTime?> LastAnalyzeAsync(NpgsqlConnection connection, string partition, CancellationToken ct) =>
+        await QueryStoreIntervalWideBrinIndexLiveTests.ScalarAsync(
+            connection, $"SELECT GREATEST(last_analyze, last_autoanalyze) FROM pg_stat_user_tables WHERE relid = '{partition}'::regclass", ct) is DateTime at ? at : null;
+
+    private static Task<long> ModsAsync(NpgsqlConnection connection, string partition, CancellationToken ct) =>
+        CountAsync(connection, $"SELECT n_mod_since_analyze FROM pg_stat_user_tables WHERE relid = '{partition}'::regclass", ct);
+
+    /* The 20 rows SeedFreshDaysAsync put in the partition were analyzed by hand, then 5 more land: the late tail. */
+    private static async Task AnalyzeThenLandLateRowsAsync(
+        NpgsqlConnection connection, QueryStoreIntervalPartitions.IntervalTable table, string partition, DateTime day, long firstQuery, int lateRows, CancellationToken ct)
+    {
+        await ExecAsync(connection, $"ANALYZE {partition}", ct);
+        for (var i = 0; i < lateRows; i++)
+        {
+            await QueryStoreIntervalPartitionsLiveTests.InsertAsync(connection, table, day.AddHours(12).AddMinutes(i), firstQuery + i, ct);
+        }
+
+        await FlushStatsAsync(connection, ct);
+    }
+
+    private static async Task SkipBeforeStatsFlushAsync(NpgsqlConnection connection, CancellationToken ct)
+    {
+        var version = Convert.ToInt32(await QueryStoreIntervalWideBrinIndexLiveTests.ScalarAsync(connection, "SELECT current_setting('server_version_num')::int", ct), CultureInfo.InvariantCulture);
+        Assert.SkipWhen(version < 150000, "pg_stat_force_next_flush needs PostgreSQL 15 or later.");
+    }
+
+    [Fact]
+    public async Task AClosedPartitionWithRowsAfterItsLastAnalyze_InsideTheMargin_IsAnalyzed()
+    {
+        var baseCs = BaseConnectionString;
+        Assert.SkipWhen(string.IsNullOrEmpty(baseCs), "Set DARLING_TEST_PG to a Postgres connection string to run the #11493 live tests.");
+        var ct = TestContext.Current.CancellationToken;
+        var now = DateTime.UtcNow;
+        await using var scratch = await ScratchPostgres.CreateAsync(baseCs!, ct);
+        await using var connection = await OpenStoreAsync(scratch, ct);
+        await SkipBeforeStatsFlushAsync(connection, ct);
+        var logger = new QueryStoreIntervalPartitionsLiveTests.ListLogger();
+        var table = QueryStoreIntervalPartitions.Wide;
+        var (closed, current) = await SeedFreshDaysAsync(connection, table, now, logger, ct);
+        var clock = DayOf(now).AddDays(3).AddHours(5);
+
+        await AnalyzeThenLandLateRowsAsync(connection, table, closed, DayOf(now).AddDays(2), 700, 5, ct);
+        var before = await LastAnalyzeAsync(connection, closed, ct);
+        Assert.NotNull(before);
+        Assert.Equal(5L, await ModsAsync(connection, closed, ct));
+
+        var result = await QueryStoreIntervalPartitions.AnalyzeCurrentPartitionAsync(connection, table, clock, logger, ct);
+        await FlushStatsAsync(connection, ct);
+
+        /* The current partition was analyzed as before, and the closed one too: its last ANALYZE moved and no change is left since it. */
+        Assert.Equal(QueryStoreIntervalPartitions.StepOutcome.Done, result.Outcome);
+        Assert.Contains(current, result.Detail, StringComparison.Ordinal);
+        Assert.Contains(closed, result.Detail, StringComparison.Ordinal);
+        Assert.True(await LastAnalyzeAsync(connection, closed, ct) > before, "the closed partition was not analyzed after its late rows");
+        Assert.Equal(0L, await ModsAsync(connection, closed, ct));
+        Assert.Equal(25d, (await StatsAsync(connection, closed, ct)).RelTuples);
+
+        /* Nothing changed since, so the next pass leaves it alone. */
+        var after = await LastAnalyzeAsync(connection, closed, ct);
+        await QueryStoreIntervalPartitions.AnalyzeCurrentPartitionAsync(connection, table, clock, logger, ct);
+        Assert.Equal(after, await LastAnalyzeAsync(connection, closed, ct));
+    }
+
+    [Fact]
+    public async Task AClosedPartitionWithNoRowsChangedSinceItsLastAnalyze_IsNotAnalyzed_AndNeitherIsOneOnTheLatestTable()
+    {
+        var baseCs = BaseConnectionString;
+        Assert.SkipWhen(string.IsNullOrEmpty(baseCs), "Set DARLING_TEST_PG to a Postgres connection string to run the #11493 live tests.");
+        var ct = TestContext.Current.CancellationToken;
+        var now = DateTime.UtcNow;
+        await using var scratch = await ScratchPostgres.CreateAsync(baseCs!, ct);
+        await using var connection = await OpenStoreAsync(scratch, ct);
+        await SkipBeforeStatsFlushAsync(connection, ct);
+        var logger = new QueryStoreIntervalPartitionsLiveTests.ListLogger();
+        var wide = QueryStoreIntervalPartitions.Wide;
+        var (closed, _) = await SeedFreshDaysAsync(connection, wide, now, logger, ct);
+        var clock = DayOf(now).AddDays(3).AddHours(5);
+
+        await AnalyzeThenLandLateRowsAsync(connection, wide, closed, DayOf(now).AddDays(2), 700, 0, ct);
+        var before = await LastAnalyzeAsync(connection, closed, ct);
+        Assert.NotNull(before);
+        Assert.Equal(0L, await ModsAsync(connection, closed, ct));
+
+        await QueryStoreIntervalPartitions.AnalyzeCurrentPartitionAsync(connection, wide, clock, logger, ct);
+        Assert.Equal(before, await LastAnalyzeAsync(connection, closed, ct));
+
+        /* The latest table keeps only the current partition's step: its closed day with changed rows is not analyzed. */
+        var latest = QueryStoreIntervalPartitions.Latest;
+        var (latestClosed, _) = await SeedFreshDaysAsync(connection, latest, now, logger, ct);
+        await AnalyzeThenLandLateRowsAsync(connection, latest, latestClosed, DayOf(now).AddDays(2), 700, 5, ct);
+        var latestBefore = await LastAnalyzeAsync(connection, latestClosed, ct);
+        await QueryStoreIntervalPartitions.AnalyzeCurrentPartitionAsync(connection, latest, clock, logger, ct);
+        Assert.Equal(latestBefore, await LastAnalyzeAsync(connection, latestClosed, ct));
+        Assert.Equal(5L, await ModsAsync(connection, latestClosed, ct));
+    }
+
+    [Fact]
+    public async Task AClosedPartitionAlreadyAnalyzedAfterItsUpperBoundPlusTheMargin_IsNotAnalyzed()
+    {
+        var baseCs = BaseConnectionString;
+        Assert.SkipWhen(string.IsNullOrEmpty(baseCs), "Set DARLING_TEST_PG to a Postgres connection string to run the #11493 live tests.");
+        var ct = TestContext.Current.CancellationToken;
+        var now = DateTime.UtcNow;
+        await using var scratch = await ScratchPostgres.CreateAsync(baseCs!, ct);
+        await using var connection = await OpenStoreAsync(scratch, ct);
+        await SkipBeforeStatsFlushAsync(connection, ct);
+        var logger = new QueryStoreIntervalPartitionsLiveTests.ListLogger();
+        var table = QueryStoreIntervalPartitions.Wide;
+        await QueryStoreIntervalPartitions.RunPromotionAsync(connection, table, now, logger, NoDelay, NoDelay, ct);
+
+        /* A day long enough ago that its upper bound plus the margin is before the database's now: detach the legacy table that holds
+           every earlier day, so the day can be made. */
+        await ExecAsync(connection, $"ALTER TABLE {table.Parent} DETACH PARTITION {table.Legacy}", ct);
+        var oldDay = DayOf(now).AddDays(-6);
+        Assert.True(oldDay.AddDays(1) + QueryStoreIntervalWide.PurgeEdgeMargin < now, "the day must be past its margin");
+        await ExecAsync(connection, QueryStoreIntervalPartitions.CreateDaySql(table, oldDay), ct);
+        var closed = table.DayPartition(oldDay);
+
+        /* Analyzed now, which is after the day's upper bound plus the margin, and then more rows land: the margin has passed, so no more late rows are owed. */
+        for (var i = 0; i < 20; i++)
+        {
+            await QueryStoreIntervalPartitionsLiveTests.InsertAsync(connection, table, oldDay.AddMinutes(i), 800 + i, ct);
+        }
+
+        await AnalyzeThenLandLateRowsAsync(connection, table, closed, oldDay, 900, 5, ct);
+        var before = await LastAnalyzeAsync(connection, closed, ct);
+        Assert.NotNull(before);
+        Assert.Equal(5L, await ModsAsync(connection, closed, ct));
+
+        var result = await QueryStoreIntervalPartitions.AnalyzeCurrentPartitionAsync(connection, table, DayOf(now).AddHours(5), logger, ct);
+
+        Assert.DoesNotContain(closed, result.Detail, StringComparison.Ordinal);
+        Assert.Equal(before, await LastAnalyzeAsync(connection, closed, ct));
+        Assert.Equal(5L, await ModsAsync(connection, closed, ct));
+    }
+
+    [Fact]
+    public async Task ALockTimeoutOnOneClosedPartition_LeavesTheOtherAnalyzed_AndTheNextPassAnalyzesTheFirst()
+    {
+        var baseCs = BaseConnectionString;
+        Assert.SkipWhen(string.IsNullOrEmpty(baseCs), "Set DARLING_TEST_PG to a Postgres connection string to run the #11493 live tests.");
+        var ct = TestContext.Current.CancellationToken;
+        var now = DateTime.UtcNow;
+        await using var scratch = await ScratchPostgres.CreateAsync(baseCs!, ct);
+        await using var connection = await OpenStoreAsync(scratch, ct);
+        await using var blocker = new NpgsqlConnection(scratch.ConnectionString);
+        await blocker.OpenAsync(ct);
+        await SkipBeforeStatsFlushAsync(connection, ct);
+        var logger = new QueryStoreIntervalPartitionsLiveTests.ListLogger();
+        var table = QueryStoreIntervalPartitions.Wide;
+        /* The seeded store has two day partitions, today + 2 and today + 3, and a clock at 05:00 of today + 4 closes both. No day
+           partition holds that clock, so the step's outcome is the closed partitions'. */
+        var (older, newer) = await SeedFreshDaysAsync(connection, table, now, logger, ct);
+        var olderDay = DayOf(now).AddDays(2);
+        var clock = DayOf(now).AddDays(4).AddHours(5);
+
+        await AnalyzeThenLandLateRowsAsync(connection, table, older, olderDay, 650, 5, ct);
+        await AnalyzeThenLandLateRowsAsync(connection, table, newer, olderDay.AddDays(1), 700, 5, ct);
+        var olderBefore = await LastAnalyzeAsync(connection, older, ct);
+        var newerBefore = await LastAnalyzeAsync(connection, newer, ct);
+
+        /* The newer closed partition is held, as a vacuum or an index build would. The step waits half of deadlock_timeout on it and goes on. */
+        await ExecAsync(connection, "SET deadlock_timeout = '4s'", ct);
+        await using (var hold = await blocker.BeginTransactionAsync(ct))
+        {
+            await ExecAsync(blocker, $"LOCK TABLE {newer} IN SHARE UPDATE EXCLUSIVE MODE", ct);
+            var blocked = await QueryStoreIntervalPartitions.AnalyzeCurrentPartitionAsync(connection, table, clock, logger, ct);
+            await FlushStatsAsync(connection, ct);
+
+            Assert.Equal(QueryStoreIntervalPartitions.StepOutcome.Done, blocked.Outcome);
+            Assert.Contains(older, blocked.Detail, StringComparison.Ordinal);
+            Assert.True(await LastAnalyzeAsync(connection, older, ct) > olderBefore, "the free closed partition was not analyzed");
+            Assert.Equal(newerBefore, await LastAnalyzeAsync(connection, newer, ct));
+            Assert.Equal(5L, await ModsAsync(connection, newer, ct));
+            await hold.RollbackAsync(ct);
+        }
+
+        await ExecAsync(connection, "RESET deadlock_timeout", ct);
+        await QueryStoreIntervalPartitions.AnalyzeCurrentPartitionAsync(connection, table, clock, logger, ct);
+        Assert.True(await LastAnalyzeAsync(connection, newer, ct) > newerBefore, "the next pass did not analyze the partition that timed out");
+    }
+
     [Fact]
     public async Task ALockOnTheParent_MakesTheDailyAnalyzeRetryLaterWithinHalfOfDeadlockTimeout_OnEveryVersion()
     {
