@@ -105,22 +105,25 @@ internal static partial class DarlingSpeedBudgetStore
             for (var day = 0; day < Days; day++)
             {
                 var dayStart = start.AddDays(day).ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture);
+                var typeIndex = 0;
                 foreach (var (type, templates) in SystemHealthEventTypes)
                 {
+                    typeIndex++;
+                    var idBase = (long)server.ServerId * 10_000_000_000L + (long)day * 100_000_000L + typeIndex * 1_000_000L;
                     var xml = templates.Length == 1
                         ? EventXml(templates[0])
                         : "CASE s.g % " + templates.Length + " " + string.Join(" ", System.Linq.Enumerable.Select(templates, (t, i) => $"WHEN {i} THEN {EventXml(t)}")) + " END";
                     statements.Add(new Statement("system_health_events",
-                        $"INSERT INTO collect.system_health_events (collection_time, server_id, server_name, event_time, event_type, event_xml) "
-                        + $"SELECT s.et + INTERVAL '30 seconds', {server.ServerId}, '{server.ServerName}', s.et, '{type}', {xml} "
+                        $"INSERT INTO collect.system_health_events (system_health_event_id, collection_time, server_id, server_name, event_time, event_type, event_xml) "
+                        + $"SELECT {idBase} + s.g, s.et + INTERVAL '30 seconds', {server.ServerId}, '{server.ServerName}', s.et, '{type}', {xml} "
                         + $"FROM (SELECT g, TIMESTAMP '{dayStart}' + (g * 86400 / {healthPerDay}) * INTERVAL '1 second' AS et, {StampSql("TIMESTAMP '" + dayStart + "' + (g * 86400 / " + healthPerDay + ") * INTERVAL '1 second'")} AS stamp "
                         + $"FROM generate_series(0, {healthPerDay - 1}) AS g) s"));
                 }
 
                 /* The default trace: file growths past the one-second floor, severe error-log lines, and DDL and audit events. */
                 statements.Add(new Statement("default_trace_events",
-                    "INSERT INTO collect.default_trace_events (collection_time, server_id, server_name, event_time, event_name, event_class, spid, database_name, login_name, host_name, application_name, object_name, filename, text_data, error_number, severity, duration_us, integer_data, event_sequence) "
-                    + $"SELECT s.et + INTERVAL '1 minute', {server.ServerId}, '{server.ServerName}', s.et, "
+                    "INSERT INTO collect.default_trace_events (default_trace_event_id, collection_time, server_id, server_name, event_time, event_name, event_class, spid, database_name, login_name, host_name, application_name, object_name, filename, text_data, error_number, severity, duration_us, integer_data, event_sequence) "
+                    + $"SELECT {(long)server.ServerId * 10_000_000_000L + (long)day * 100_000_000L + 9_000_000L} + s.g, s.et + INTERVAL '1 minute', {server.ServerId}, '{server.ServerName}', s.et, "
                     + "(ARRAY['Data File Auto Grow', 'Log File Auto Grow', 'ErrorLog', 'Object:Altered', 'Audit Change Audit Event'])[1 + s.g % 5], "
                     + "(ARRAY[92, 93, 22, 164, 117])[1 + s.g % 5], 50 + s.g % 100, 'SeedDb' || lpad((s.g % 20)::text, 3, '0'), 'app_login_' || (s.g % 20), 'APPHOST' || lpad((s.g % 40)::text, 2, '0'), 'App.Service' || (s.g % 15), "
                     + "'Orders' || (s.g % 40), 'D:\\Data\\SeedDb' || lpad((s.g % 20)::text, 3, '0') || '.mdf', 'Seeded default trace event ' || s.g, "
@@ -133,8 +136,8 @@ internal static partial class DarlingSpeedBudgetStore
             foreach (var collector in new[] { "system_health_events", "default_trace_events" })
             {
                 statements.Add(new Statement("collection_log",
-                    "INSERT INTO collect.collection_log (collection_time, server_id, server_name, collector_name, duration_ms, status, rows_collected) "
-                    + $"SELECT TIMESTAMP '{end.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture)}' - g * INTERVAL '15 minute', {server.ServerId}, '{server.ServerName}', '{collector}', 40, 'SUCCESS', 5 "
+                    "INSERT INTO collect.collection_log (log_id, collection_time, server_id, server_name, collector_name, duration_ms, status, rows_collected) "
+                    + $"SELECT {(long)server.ServerId * 10_000_000_000L + 9_500_000L + (collector == "default_trace_events" ? 10_000L : 0L)} + g, TIMESTAMP '{end.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture)}' - g * INTERVAL '15 minute', {server.ServerId}, '{server.ServerName}', '{collector}', 40, 'SUCCESS', 5 "
                     + "FROM generate_series(1, 96 * 7) AS g"));
             }
         }
