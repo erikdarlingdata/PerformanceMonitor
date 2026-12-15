@@ -101,6 +101,7 @@ internal static class DiagnosticsBundle
         "DarlingConfig.ProcedureStatsPlanCycleInterval",
         "DarlingConfig.StoreHealthSizesIntervalMinutes",
         "DarlingConfig.XeRingBufferMaxEvents",
+        "DarlingConfig.SchemaFullReadDays",
         "DarlingConfig.Alerts",
         "DarlingConfig.Smtp",
         "DarlingConfig.Webhooks",

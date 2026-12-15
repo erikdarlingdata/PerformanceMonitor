@@ -353,6 +353,17 @@ public sealed class DarlingConfig
     public long? XeRingBufferMaxEvents { get; set; }
 
     /// <summary>
+    /// #11788: the period, in days, of the optional full read of schema tracking. When a database's last full read (the latest of its
+    /// baseline, its last reconcile and its last complete read) is this old, the next pass reads it in full and writes the differences, with
+    /// the reason <c>periodic</c>. Unset or 0 is off, the default, and then a database is read in full only for the reasons that already
+    /// exist. A negative value is refused by <see cref="Validate"/>.
+    ///
+    /// <para>A file-only knob like <see cref="ProcedureStatsPlanCycleInterval"/>: an edit takes effect on the next restart, and it needs no schema rung.</para>
+    /// </summary>
+    [JsonPropertyName("schemaFullReadDays")]
+    public int SchemaFullReadDays { get; set; }
+
+    /// <summary>
     /// #5158: whether <c>query_stats</c> fetches plan XML only for statement plans this host has not already
     /// committed. On (the default), the main query carries no plan and a second target query renders just the
     /// plans the host has not stored; rows for plans it has stored carry the existing digest, so every reader
@@ -776,6 +787,12 @@ public sealed class DarlingConfig
         problems.AddRange(HeartbeatConfig.Validate(Heartbeat));
         /* #10531: the perfCast block, checked with no servers too. */
         problems.AddRange(PerfCastConfig.Validate(PerfCast));
+
+        /* #11788: a negative period is a typo for a number of days, so it is refused rather than read as off. 0 is off. */
+        if (SchemaFullReadDays < 0)
+        {
+            problems.Add($"schemaFullReadDays must be 0 (off) or a number of days (got {SchemaFullReadDays}).");
+        }
 
         /* #8184: the health block is not checked here (D-validate). The health port is an optional, default-off endpoint, so a bad
            value there must not stop collection: the health host refuses its own bad config with one Critical line and does not
