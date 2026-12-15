@@ -25,7 +25,7 @@ set -euo pipefail
 
 usage="usage: darling-linux-systemd-leg.sh <PerformanceMonitorDarling-linux-x64 tarball>"
 tarball="${1:?${usage}}"
-store_image="${STORE_IMAGE:-timescale/timescaledb:2.32.1-pg17}"
+store_image="${STORE_IMAGE:-timescale/timescaledb:2.32.3-pg17}"
 store="${DARLING_SYSTEMD_STORE_NAME:-darling-systemd-store}"
 store_port="${DARLING_SYSTEMD_STORE_PORT:-55432}"
 health_port="${DARLING_SYSTEMD_HEALTH_PORT:-5154}"
