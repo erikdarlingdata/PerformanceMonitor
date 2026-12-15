@@ -255,6 +255,11 @@ public sealed class PerformanceInsightsOffSetupStateLiveTests
             {
                 rds.PerformanceInsightsEnabled = false;
             }
+            else if (answer == "off answer")
+            {
+                /* #11778: a describe that omits the field does not claim Performance Insights is on, so the call's own answer decides. */
+                rds.PerformanceInsightsEnabled = null;
+            }
 
             var runner = NewRunner(postgres, Ingestor(postgres, rds, pi));
             var runtime = Runtime();
@@ -272,6 +277,39 @@ public sealed class PerformanceInsightsOffSetupStateLiveTests
                 Assert.True(CollectorRuntimePrecondition.IsNamedSkip(status));
                 Assert.Equal(PerformanceInsightsOffException.Sentence, message);
             }
+        });
+    }
+
+    /// <summary>
+    /// #11778: <c>DescribeDBInstances</c> reports Performance Insights on in this run, and Performance Insights answers
+    /// <c>NotAuthorizedException</c> with a message that is no IAM refusal (a KMS key, a cross-account resource). That is not the
+    /// instance-off state, so the run is not the setup status and its stored message is the AWS text, not the off sentence.
+    /// </summary>
+    [Fact]
+    public async Task NotAuthorizedAfterDescribeReportsOn_KeepsItsAwsText_AndIsNotTheOffState()
+    {
+        var cs = ConnectionString;
+        Assert.SkipWhen(string.IsNullOrEmpty(cs), "Set DARLING_TEST_PG to a Postgres connection string to run the live Performance Insights off test.");
+
+        await WithStoreAsync(cs!, async (postgres, connection, ct) =>
+        {
+            const string KmsAnswer = "The KMS key used to encrypt Performance Insights data is not accessible to this account";
+
+            var rds = new StubRds { PerformanceInsightsEnabled = true };
+            var pi = new StubPi { Fault = new PiModel.NotAuthorizedException(KmsAnswer) };
+
+            var runner = NewRunner(postgres, Ingestor(postgres, rds, pi, lookups: new RdsLookupCache()));
+            var runtime = Runtime();
+            var server = new DarlingWorker.ServerLoopState { Config = runtime.Config, Runtime = runtime };
+            var worker = NewWorker(postgres, new Lines());
+
+            await RunThroughTheWorkerAsync(worker, server, runner, ct);
+
+            var (status, message) = await ReadRunAsync(connection, ct);
+            Assert.NotEqual(CollectorRuntimePrecondition.ExtensionMissingStatus, status);
+            Assert.NotEqual(PerformanceInsightsOffException.Sentence, message);
+            Assert.Contains(KmsAnswer, message, StringComparison.Ordinal);
+            Assert.Equal((1, 1), (rds.DescribeCalls, pi.Calls));
         });
     }
 

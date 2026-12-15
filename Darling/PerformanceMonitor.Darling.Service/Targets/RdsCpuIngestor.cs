@@ -301,6 +301,9 @@ public sealed class RdsCpuIngestor
         /* #9523: the watermark read and the COPY are this cycle's store time. The AWS calls around them are not. */
         var store = new RdsStorePhase(StoreClock);
 
+        /* #11778: what this run's DescribeDBInstances said about Performance Insights, read by both catches below. */
+        var described = new DescribedPerformanceInsights();
+
         try
         {
             /* #5452: a server with its own role reads under it from here on, host check included; a server with no role
@@ -326,15 +329,18 @@ public sealed class RdsCpuIngestor
 
             try
             {
-                samples = await ReadInstanceSamplesAsync(rds, role, parsed.Region, instanceId, serverId, store, cancellationToken);
+                samples = await ReadInstanceSamplesAsync(rds, role, parsed.Region, instanceId, serverId, store, described, cancellationToken);
             }
             catch (Exception ex) when (_lookups is not null && ex is not (OperationCanceledException or NpgsqlException))
             {
                 /* #11768: Performance Insights is off on the instance. The answer is clean and names the instance
                    correctly, so the writer and what the log readers share for it stay held. Only the resource id is
                    dropped: the next run asks DescribeDBInstances again, skips the Performance Insights call while it
-                   still reports the instance off, and reads CPU on the first run after it is turned on. */
-                if (ex is PerformanceInsightsOffException || PerformanceInsightsOffException.IsOffAnswer(ex))
+                   still reports the instance off, and reads CPU on the first run after it is turned on. #11778: an answer that
+                   follows a describe which said Performance Insights is ON is not that state, whatever its message looks like
+                   (a KMS key, a cross-account resource), so it takes the #9522 arm below and keeps its AWS text. */
+                if (ex is PerformanceInsightsOffException
+                    || (PerformanceInsightsOffException.IsOffAnswer(ex) && described.Enabled != true))
                 {
                     _lookups.ForgetResourceId(role, parsed.Region, instanceId);
                     throw;
@@ -373,11 +379,12 @@ public sealed class RdsCpuIngestor
                logged by the worker once per state and not here on every cycle. */
             throw;
         }
-        catch (Exception ex) when (PerformanceInsightsOffException.IsOffAnswer(ex))
+        catch (Exception ex) when (PerformanceInsightsOffException.IsOffAnswer(ex) && described.Enabled != true)
         {
             /* #11768: Performance Insights answered NotAuthorizedException with a message that is no IAM refusal: the instance
                has it turned off. A named setup state for the worker to record, not a failure, so no per-cycle warning. An IAM
-               refusal and every other fault do not match and take the arm below, as they always did. */
+               refusal and every other fault do not match and take the arm below, as they always did. #11778: so does an
+               answer after a describe in this run that reported Performance Insights on, which keeps the AWS text. */
             throw new PerformanceInsightsOffException(ex);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
@@ -524,12 +531,13 @@ public sealed class RdsCpuIngestor
     /// </summary>
     private async Task<List<PgCpuUtilizationCollector.Row>> ReadInstanceSamplesAsync(
         IAmazonRDS rds, AwsRoleKey? role, string region, string instanceId, int serverId, RdsStorePhase store,
-        CancellationToken cancellationToken)
+        DescribedPerformanceInsights described, CancellationToken cancellationToken)
     {
         var dbiResourceId = _lookups is null
-            ? await ResolveDbiResourceIdAsync(rds, instanceId, cancellationToken)
+            ? await ResolveDbiResourceIdAsync(rds, instanceId, described, cancellationToken)
             : await _lookups.ResourceIdAsync(
-                role, region, instanceId, () => ResolveDbiResourceIdAsync(rds, instanceId, cancellationToken), cancellationToken);
+                role, region, instanceId, () => ResolveDbiResourceIdAsync(rds, instanceId, described, cancellationToken),
+                cancellationToken);
 
         var watermark = await store.TimeAsync(() => GetWatermarkAsync(serverId, cancellationToken));
         var now = DateTime.UtcNow;
@@ -599,7 +607,7 @@ public sealed class RdsCpuIngestor
     /// that the log route does not.
     /// </summary>
     private static async Task<string> ResolveDbiResourceIdAsync(
-        IAmazonRDS client, string instanceId, CancellationToken cancellationToken)
+        IAmazonRDS client, string instanceId, DescribedPerformanceInsights described, CancellationToken cancellationToken)
     {
         var instances = await client.DescribeDBInstancesAsync(
             new DescribeDBInstancesRequest { DBInstanceIdentifier = instanceId }, cancellationToken);
@@ -608,6 +616,8 @@ public sealed class RdsCpuIngestor
             ?? throw new InvalidOperationException(
                 $"RDS/Aurora instance '{instanceId}' was not found: DescribeDBInstances returned no "
                 + "instance for it.");
+
+        described.Enabled = instance.PerformanceInsightsEnabled;
 
         /* #11768: the answer that names the resource id also says whether Performance Insights is on. Only a reported FALSE
            stands the run down: a missing field is not a claim that it is off, and the call below decides. Raised here, inside
@@ -619,6 +629,16 @@ public sealed class RdsCpuIngestor
 
         return instance.DbiResourceId
             ?? throw new InvalidOperationException($"RDS/Aurora instance '{instanceId}' reports no DbiResourceId.");
+    }
+
+    /// <summary>
+    /// #11778: the <c>PerformanceInsightsEnabled</c> value this run's <c>DescribeDBInstances</c> reported. Null when no
+    /// describe ran (the resource id came from the shared cache) and when the field was absent. Only an explicit true
+    /// keeps a later NotAuthorizedException from being read as Performance Insights off.
+    /// </summary>
+    private sealed class DescribedPerformanceInsights
+    {
+        public bool? Enabled { get; set; }
     }
 
     private async Task<DateTime?> GetWatermarkAsync(int serverId, CancellationToken cancellationToken)
