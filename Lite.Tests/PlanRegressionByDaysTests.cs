@@ -346,7 +346,7 @@ public sealed partial class PlanRegressionReducedSourceTests
     /// as intervals, and the rows of the second window.
     /// </summary>
     private static async Task<(int FromFiles, int AsIntervals, object Rows)> ReadByDaysAndByKeyAsync(
-        DuckDbInitializer store, bool twoWindows, Action<DuckDbFactCollector>? configure = null)
+        DuckDbInitializer store, bool twoWindows, Action<DuckDbFactCollector>? configure = null, List<List<DuckDbFactCollector.PlanRegressionCandidate>>? perWindow = null)
     {
         var token = TestContext.Current.CancellationToken;
         var byDays = new DuckDbFactCollector(store) { CostKeep = new PlanRegressionCostKeep() };
@@ -378,6 +378,7 @@ public sealed partial class PlanRegressionReducedSourceTests
             Assert.NotEmpty(fromKeyed);
             Assert.Equal(fromKeyed, fromDays);
             if (twoWindows) windowRows.Add(fromKeyed);
+            perWindow?.Add(fromKeyed);
             rows = fromKeyed;
         }
 
@@ -438,6 +439,47 @@ public sealed partial class PlanRegressionReducedSourceTests
 
         Assert.Equal(oneFiles, pairFiles);
         Assert.Equal(oneIntervals + 1, pairIntervals);
+    }
+
+    /// <summary>
+    /// #11484: the day that holds the second window's scan start is closed for the first window (every row passes it) and cut for the second (a row
+    /// ends before that start), so the pair takes it from its file for the first window and reads it as intervals for the second. The first window
+    /// leaves the day out of its interval read, or it counts the day twice. The day's cheap plan runs 20 times in the first window (a
+    /// plan under 25 runs is no plan), so a double count of 40 makes it the best plan, and the first window's best cost is no longer the keyed read's.
+    /// </summary>
+    [Fact]
+    public async Task ADayClosedForTheFirstWindowAndCutByTheSecond_IsCountedOnceForTheFirstWindow()
+    {
+        var store = await StoreForDayCasesAsync();
+        var (filesBefore, intervalsBefore, _) = await ReadByDaysAndByKeyAsync(store, twoWindows: true);
+
+        /* Query 60's day (15 back) holds three intervals, all collected before the first window ends. The scan starts are Now less 14 days and 4 hours
+           (second window) and 2 hours earlier (first window): the first interval's last execution is between them, the other two are after both. */
+        var first = Now.AddDays(-15);
+        var beforeSecondStart = Now.AddDays(-14).AddHours(-5);
+        var afterSecondStart = Now.AddDays(-14).AddHours(-3);
+        Publish(store,
+        [
+            new Row(_nextId++, beforeSecondStart.AddMinutes(1), 10, 60, 601, "0xDAYCHEAP60", 8_000, 70, beforeSecondStart, First: first),
+            new Row(_nextId++, afterSecondStart.AddMinutes(1), 10, 60, 601, "0xDAYCHEAP60", 8_000, 71, afterSecondStart, First: first),
+            new Row(_nextId++, afterSecondStart.AddMinutes(1), 30, 60, 602, "0xDAYMID60", 20_000, 72, afterSecondStart, First: first),
+            /* The costly plan, in the hot table on the day the hot rows are on, collected before the first window ends. */
+            new Row(_nextId++, Now.AddHours(-3).AddMinutes(1), 80, 60, 603, "0xCOSTLY60", 200_000, 80, Now.AddHours(-3), First: Now.AddDays(-6)),
+        ]);
+        await RefreshAsync(store);
+        await ArchiveBeforeAsync(store, Now.AddDays(-1), "20260104_000000_query_store_stats.parquet");
+        await ReconcileAsync(store);
+        Assert.Contains(QueryStoreDayFiles.CurrentDays(store.ArchivePath!), d => d.Day == DateOnly.FromDateTime(first));
+
+        var windows = new List<List<DuckDbFactCollector.PlanRegressionCandidate>>();
+        var (filesAfter, intervalsAfter, _) = await ReadByDaysAndByKeyAsync(store, twoWindows: true, perWindow: windows);
+
+        /* Both windows return query 60, with the day's mid plan as the best plan, never its cheap plan. */
+        Assert.Equal(2, windows.Count);
+        Assert.All(windows, rows => Assert.Equal(20_000, Assert.Single(rows, c => c.QueryId == 60).BestCpu));
+        /* The day is served from its file for the first window and read as intervals for the second: it is in both counts. */
+        Assert.Equal(filesBefore + 1, filesAfter);
+        Assert.Equal(intervalsBefore + 1, intervalsAfter);
     }
 
     /// <summary>#11484: a day file the sweep deleted after the read listed it is read as intervals, and the answer is the keyed read's.</summary>
