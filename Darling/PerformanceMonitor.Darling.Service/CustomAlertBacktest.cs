@@ -256,7 +256,7 @@ public static class CustomAlertBacktest
 
     /// <summary>#11777: the steps of a server's first set. Small enough that a rule costing a second or more per step bets about ten seconds
     /// on it, not the whole cap, and its measured cost then sizes every later set.</summary>
-    public const int FirstSetSteps = 48;
+    public const int FirstSetSteps = 8;
 
     /// <summary>#11777: the time a set's own deadline stops short of the cap, so a set that runs out of time fails (and its steps are read
     /// one at a time) before the cap cancels the replay.</summary>
@@ -267,7 +267,7 @@ public static class CustomAlertBacktest
     /// at once, and a heavy one never bets the remaining time on one set.</summary>
     public static int NextSetSteps(TimeSpan costPerStep, TimeSpan remaining)
     {
-        if (true)
+        if (costPerStep <= TimeSpan.Zero)
         {
             return MaxSetSteps;
         }
@@ -279,7 +279,7 @@ public static class CustomAlertBacktest
     /// <summary>#11777: a set statement's command deadline in whole seconds: the composed query deadline, or the time left on the cap less
     /// <see cref="SetDeadlineMargin"/> when that is shorter, and never under one second (a command timeout of 0 would mean no deadline).</summary>
     public static int SetDeadlineSeconds(int composedQuerySeconds, TimeSpan remaining) =>
-        composedQuerySeconds;
+        Math.Max(1, Math.Min(composedQuerySeconds, (int)Math.Floor((remaining - SetDeadlineMargin).TotalSeconds)));
 
     /// <summary>#11777: reads a server's steps in sets. It answers the steps it could read as a set (by index into the steps it was given)
     /// and leaves the others out, which <see cref="ReplayAsync"/> then reads one at a time. <paramref name="remaining"/> is the time left on the
