@@ -27,7 +27,7 @@ public sealed class AzureMasterLiteWiringTests
     [Fact]
     public void TheAlertPass_TakesTheEditionAndTheSkipList_FromKnownEngineEditions()
     {
-        var body = MethodBody(StrippedSource("Lite", "MainWindow.AlertEngine.cs"), "private async void CheckPerformanceAlerts(");
+        var body = MethodBody(StrippedSource("Lite", "MainWindow.AlertEngine.cs"), "private async Task CheckPerformanceAlerts(");
 
         Assert.Contains("IsAzureSqlDb: badgeServer != null && _engineEditions.IsAzureSqlDatabase(badgeServer, liveEdition)", body, StringComparison.Ordinal);
         Assert.Contains("_engineEditions.SeparatelyMonitoredDatabases(badgeServer, liveEdition, _serverManager.GetAllServers())", body, StringComparison.Ordinal);

@@ -39,6 +39,16 @@ public partial class LocalDataService
     }
 
     /// <summary>
+    /// The same service with its archive reads on <paramref name="archiveReadLimiter"/> instead of the shared one (#11847):
+    /// the alert adapter's service, so an alert read never takes a slot a tab's read needs.
+    /// </summary>
+    internal LocalDataService(DuckDbInitializer duckDb, ArchiveReadLimiter archiveReadLimiter)
+        : this(duckDb)
+    {
+        _archiveReadLimiter = archiveReadLimiter;
+    }
+
+    /// <summary>
     /// The same service with its own write-lock waits (#5650), so a test can run both entry points in
     /// milliseconds instead of sleeping through the shipped 5 s and 30 s. Per instance, not per process:
     /// <see cref="WriteLockBudget"/> stays the host's number for the reasons on it, and an instance built
