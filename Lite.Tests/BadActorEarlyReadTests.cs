@@ -63,12 +63,12 @@ public sealed class BadActorEarlyReadTests : IDisposable
         DatabaseName = database,
     };
 
-    /// <summary>A has a handle in the window, B has none there (only one ten days back), C and D have, and E has a handle without offsets.</summary>
+    /// <summary>A has a handle in the window and DbY is its busier database, B has none there (only one ten days back), C and D have, and E has a handle without offsets.</summary>
     private async Task SeedStoreAsync()
     {
         await _duckDb.InitializeFromTemplateAsync();
         await SeedAsync("0xA", "DbX", "AX1", 11, 21, WindowEnd.AddHours(-1));
-        await SeedAsync("0xA", "DbY", "AY1", 12, 22, WindowEnd.AddMinutes(-50));
+        await SeedAsync("0xA", "DbY", "AY1", 12, 22, WindowEnd.AddMinutes(-50), 1_500_000);
         await SeedAsync("0xB", "Db", "B0", 50, 60, WindowEnd.AddDays(-10));
         await SeedAsync("0xB", "Db", null, null, null, WindowEnd.AddMinutes(-30));
         await SeedAsync("0xC", "Db", "C1", 30, 40, WindowEnd.AddHours(-2));
@@ -76,7 +76,7 @@ public sealed class BadActorEarlyReadTests : IDisposable
         await SeedAsync("0xE", "Db", "E1", null, null, WindowEnd.AddMinutes(-10));
     }
 
-    private async Task SeedAsync(string hash, string database, string? planHandle, int? start, int? end, DateTime collectionTime)
+    private async Task SeedAsync(string hash, string database, string? planHandle, int? start, int? end, DateTime collectionTime, long workerTime = 500_000)
     {
         using var readLock = _duckDb.AcquireReadLock();
         using var connection = _duckDb.CreateConnection();
@@ -87,7 +87,7 @@ INSERT INTO query_stats
     (collection_id, collection_time, server_id, server_name, database_name, query_hash, query_plan_hash, plan_handle,
      statement_start_offset, statement_end_offset, creation_time, max_dop, delta_execution_count, delta_worker_time,
      delta_elapsed_time, delta_logical_reads, delta_spills, query_text)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, 4, 10, 500000, 1000000, 1000, 0, 'SELECT 1')";
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, 4, 10, $12, 1000000, 1000, 0, 'SELECT 1')";
         cmd.Parameters.Add(new DuckDBParameter { Value = -_nextId++ });
         cmd.Parameters.Add(new DuckDBParameter { Value = collectionTime });
         cmd.Parameters.Add(new DuckDBParameter { Value = ServerId });
@@ -99,6 +99,7 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, 4, 10, 500000, 1000000, 10
         cmd.Parameters.Add(new DuckDBParameter { Value = (object?)start ?? DBNull.Value });
         cmd.Parameters.Add(new DuckDBParameter { Value = (object?)end ?? DBNull.Value });
         cmd.Parameters.Add(new DuckDBParameter { Value = collectionTime.AddDays(-1) });
+        cmd.Parameters.Add(new DuckDBParameter { Value = workerTime });
         await cmd.ExecuteNonQueryAsync(TestContext.Current.CancellationToken);
     }
 
