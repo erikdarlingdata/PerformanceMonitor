@@ -37,7 +37,7 @@ case "${mode}" in
     # pg_restore reports the extension that already exists as an error and goes on: any other error line fails the restore.
     run pg_restore "${conn[@]}" -j "${jobs}" --no-owner --no-privileges -d "${db}" "${target}" >"${log}" 2>&1 || true
     if grep -i 'error' "${log}" | grep -v -i 'already exists' | grep -v -i 'errors ignored on restore' >/dev/null; then
-      grep -i 'error' "${log}" | head -n 10 >&2
+      grep -i -B1 'error' "${log}" | head -n 40 >&2
       exit 1
     fi
     run psql "${conn[@]}" -d "${db}" -v ON_ERROR_STOP=1 -c "SELECT timescaledb_post_restore()"
