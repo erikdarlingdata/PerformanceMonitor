@@ -330,3 +330,72 @@ public sealed class BadActorFactsFoundTests : IClassFixture<SharedDuckDbFixture>
         Assert.Equal(0, called);
     }
 }
+
+/// <summary>
+/// #11246: a whole on-demand pass over a seeded store gives the same findings and drill-downs with the early read as without it. With
+/// PM_TIMING_HARNESS=1 it also times the two, alternating, and writes the medians to the test output. No assertion reads a time.
+/// </summary>
+[Collection("timing")]
+public sealed class BadActorEarlyReadPassTests : IClassFixture<SharedDuckDbFixture>
+{
+    private readonly DuckDbInitializer _duckDb;
+
+    public BadActorEarlyReadPassTests(SharedDuckDbFixture fixture)
+    {
+        fixture.ResetData();
+        _duckDb = fixture.DuckDb;
+    }
+
+    private async Task<string> PassAsync(bool early)
+    {
+        var service = new AnalysisService(_duckDb, new PlanFetcherStub()) { MinimumDataHours = 0, BadActorReadEarly = early };
+        var hours = (int)Math.Ceiling((TestDataSeeder.TestPeriodEnd - TestDataSeeder.TestPeriodStart).TotalHours);
+        var findings = await service.AnalyzeAsync(
+            TestDataSeeder.TestServerId, TestDataSeeder.TestServerName, hours, TestContext.Current.CancellationToken,
+            TestDataSeeder.TestPeriodEnd, onDemand: true);
+        return string.Join("\n", findings.Select(f => f.RootFactKey + "|" + f.Severity.ToString("R", System.Globalization.CultureInfo.InvariantCulture) + "|" +
+            JsonSerializer.Serialize(f.DrillDown)));
+    }
+
+    private sealed class PlanFetcherStub : IPlanFetcher
+    {
+        public Task<string?> FetchPlanXmlAsync(int serverId, string planHandle, CancellationToken cancellationToken) => Task.FromResult<string?>(null);
+
+        public Task<string?> FetchStatementPlanXmlAsync(int serverId, string planHandle, int statementStartOffset, int statementEndOffset, CancellationToken cancellationToken) =>
+            Task.FromResult<string?>(null);
+    }
+
+    [Fact(Timeout = 600_000)]
+    public async Task AnOnDemandPass_AnswersTheSameWithTheEarlyRead_AsWithout()
+    {
+        using (var seeder = new TestDataSeeder(_duckDb))
+            await seeder.SeedEverythingOnFireServerAsync();
+
+        var without = await PassAsync(early: false);
+        var with = await PassAsync(early: true);
+
+        Assert.Contains("BAD_ACTOR_", without, StringComparison.Ordinal);
+        Assert.Equal(without, with);
+
+        if (Environment.GetEnvironmentVariable("PM_TIMING_HARNESS") != "1")
+            return;
+
+        var old = new List<double>();
+        var now = new List<double>();
+        for (var i = 0; i < 9; i++)
+        {
+            var t = System.Diagnostics.Stopwatch.GetTimestamp();
+            await PassAsync(early: false);
+            old.Add(System.Diagnostics.Stopwatch.GetElapsedTime(t).TotalMilliseconds);
+            t = System.Diagnostics.Stopwatch.GetTimestamp();
+            await PassAsync(early: true);
+            now.Add(System.Diagnostics.Stopwatch.GetElapsedTime(t).TotalMilliseconds);
+        }
+
+        old.Sort();
+        now.Sort();
+        var line = $"BAD_ACTOR_EARLY_TIMING old median {old[4]:F0} ms (range {old[0]:F0}-{old[^1]:F0}), early median {now[4]:F0} ms (range {now[0]:F0}-{now[^1]:F0})";
+        TestContext.Current.SendDiagnosticMessage(line);
+        Console.WriteLine("KEEP: " + line);
+    }
+}
