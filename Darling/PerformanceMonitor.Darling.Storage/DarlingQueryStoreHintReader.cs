@@ -192,13 +192,16 @@ FROM unnest($4::text[], $5::bigint[]) AS k(database_name, query_id)";
     /// $2 the window start (exclusive), $3 the probe's lower bound (inclusive), then two parallel arrays (database, query_id). One read joins
     /// the missing pairs to the rows, so a chunk is read once whatever the number of missing queries. Every row here is older than every row
     /// step 1 read, so a text step 1 found is always newer than any this returns, and the per-query rule (the newest row with text, ties
-    /// broken by collection_id) holds across the two. A query with no inline text in the older part returns no row.
+    /// broken by collection_id) holds across the two. A query with no inline text in the older part returns no row. The two <c>= ANY</c> filters
+    /// repeat the join's targets on the scan itself: chunks are segmented by server_id only, so without them a compressed chunk is decompressed
+    /// whole before the join can reject a row (the forced plans read, #11839, went from 1,834 to 123 ms warm with the same filters).
     /// </summary>
     public const string QueryTextOlderSql = @"
 SELECT DISTINCT ON (s.database_name, s.query_id) s.database_name, s.query_id, LEFT(s.query_text, 1001)
 FROM unnest($4::text[], $5::bigint[]) AS k(database_name, query_id)
 JOIN query_store_stats AS s ON s.server_id = $1 AND s.database_name = k.database_name AND s.query_id = k.query_id
  AND s.collection_time > $2 AND s.collection_time <= $3 AND s.query_text IS NOT NULL
+ AND s.database_name = ANY($4::text[]) AND s.query_id = ANY($5::bigint[])
 ORDER BY s.database_name, s.query_id, s.collection_time DESC, s.collection_id DESC";
 
     /// <summary>How much of the end of the window step 1 probes: the newest chunk holds up to a day of rows.</summary>
