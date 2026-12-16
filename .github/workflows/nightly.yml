@@ -2257,7 +2257,8 @@ jobs:
     needs: [check]
     if: (needs.check.outputs.has_changes == 'true' || inputs.from_schedule != true) && inputs.map_only != true
     runs-on: ubuntu-latest
-    timeout-minutes: 150
+    # #11715: the scale 1.0 seed alone took 3,981 to 5,046 s on runs of 12-16, and the reads took about 55 minutes after it.
+    timeout-minutes: 220
     continue-on-error: true
     # #11715: the known-misses check below reads each listed issue's state (issues: read).
     permissions:
@@ -2322,7 +2323,7 @@ jobs:
       # The harness runs the cold command from a directory of its own, so the script path is absolute.
       - name: Run the first-call pass
         id: pass
-        timeout-minutes: 130
+        timeout-minutes: 200
         shell: bash
         env:
           PM_TIMING_HARNESS: '1'
@@ -2382,7 +2383,8 @@ jobs:
     needs: [check, build-darling]
     if: (needs.check.outputs.has_changes == 'true' || inputs.from_schedule != true) && inputs.map_only != true
     runs-on: windows-latest
-    timeout-minutes: 150
+    # #11715: the same seed as the Darling pass, so the same room.
+    timeout-minutes: 220
     continue-on-error: true
     # #11715: the known-misses check below reads each listed issue's state (issues: read).
     permissions:
@@ -2467,7 +2469,7 @@ jobs:
 
       # The step fails when the harness fails (a read that crashed): the summary and the artifact below still go up.
       - name: Run the Viewer first-call pass
-        timeout-minutes: 130
+        timeout-minutes: 200
         shell: pwsh
         env:
           PM_TIMING_HARNESS: '1'
