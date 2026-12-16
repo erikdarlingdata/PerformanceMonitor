@@ -143,15 +143,29 @@ public sealed class DarlingMcpQueryTagRollupTools
                 return block;
             }
 
-            async Task AddAdditive(QueryTagRollupSection section, string sql, string source, DateTime? ceiling, Dictionary<string, object?>? disclosure)
+            /* #11774: the six sections' reads are independent (each is its own statement over its own relation), so they are all started
+               first, each on its own pooled connection, and the call waits on the slowest rather than their sum. The sections are then
+               built below in the same order as before, from the finished reads, so the answer's rows and figures do not change. A read
+               that finds its relation missing answers null here and is built as "unavailable" in AddAdditive. */
+            async Task<List<QueryTagRollupFact>?> ReadAdditive(QueryTagRollupSection section, string sql, DateTime? ceiling)
             {
-                List<QueryTagRollupFact> facts;
+                List<QueryTagRollupFact>? rows = null;
                 try
                 {
-                    facts = await DarlingQueryTagRollupReader.ReadFactsAsync(
+                    rows = await DarlingQueryTagRollupReader.ReadFactsAsync(
                         postgres, sql, section, serverIds, windowStart, windowEnd, ceiling, cancellationToken, McpCommandDeadlines.ReadSeconds);
                 }
                 catch (PostgresException ex) when (ex.SqlState == PostgresErrorCodes.UndefinedTable)
+                {
+                    /* The relation is not in this store yet: rows stays null and AddAdditive builds the section unavailable. */
+                }
+
+                return rows;
+            }
+
+            void AddAdditive(QueryTagRollupSection section, string source, Dictionary<string, object?>? disclosure, List<QueryTagRollupFact>? facts)
+            {
+                if (facts is null)
                 {
                     var reason = QueryTagSourceWords.Missing(section.Name);
                     builds.Add(nc => NotServedSection(section.Name, reason, Merge(Wrap(section, source, fleet, scope, names, tags, tagFilter, limit, [], "unavailable", reason, null, nc), disclosure)));
@@ -165,11 +179,25 @@ public sealed class DarlingMcpQueryTagRollupTools
                     facts.Count == 0 ? "No rows in the window." : null, null, nc), disclosure));
             }
 
-            await AddAdditive(
+            var planRead = ReadAdditive(
                 QueryTagRollupSection.PlanCache,
                 planRoute.Hourly ? QueryTagRollupSql.PlanCacheHourlySql : QueryTagRollupSql.PlanCacheRawSql,
+                planRoute.Ceiling);
+            var queryStoreRead = DarlingQueryTagRollupReader.ReadQueryStoreAsync(postgres, serverIds, windowStart, windowEnd, logger, cancellationToken, McpCommandDeadlines.ReadSeconds);
+            var procRead = ReadAdditive(
+                QueryTagRollupSection.Procedures,
+                procRoute.Hourly ? QueryTagRollupSql.ProceduresHourlySql : QueryTagRollupSql.ProceduresRawSql,
+                procRoute.Ceiling);
+            var blockingReportsRead = ReadAdditive(QueryTagRollupSection.BlockingReports, QueryTagRollupSql.BlockingReportsSql, null);
+            var blockingSnapshotsRead = ReadAdditive(QueryTagRollupSection.BlockingSnapshots, QueryTagRollupSql.BlockingSnapshotsSql, null);
+            var deadlockRead = ReadDeadlocksOrNullAsync(postgres, serverIds, windowStart, windowEnd, logger, cancellationToken);
+            /* All six are awaited before any is used, so a failed read never leaves another running past the call. */
+            await Task.WhenAll(planRead, queryStoreRead, procRead, blockingReportsRead, blockingSnapshotsRead, deadlockRead);
+
+            AddAdditive(
+                QueryTagRollupSection.PlanCache,
                 planRoute.Hourly ? "collect.query_stats_io_hourly (hourly rollup)" : "collect.query_stats",
-                planRoute.Ceiling, planRoute.Disclosure);
+                planRoute.Disclosure, await planRead);
 
             /* Query Store reads the composed interval table only, and only where the gate every other reader of it applies lets it. There is
                no raw fallback: raw query_store_stats re-collects an open interval every pass, so summing raw counts one interval many times
@@ -178,7 +206,7 @@ public sealed class DarlingMcpQueryTagRollupTools
                ANY server refuses is not fully served, so it is named in notServed even when other servers were read (a fleet answer of
                "empty" must not hide the refusal). */
             {
-                var read = await DarlingQueryTagRollupReader.ReadQueryStoreAsync(postgres, serverIds, windowStart, windowEnd, logger, cancellationToken, McpCommandDeadlines.ReadSeconds);
+                var read = await queryStoreRead;
                 var allowed = read.Allowed;
                 var refused = read.Refused;
                 var facts = read.Facts;
@@ -266,23 +294,22 @@ public sealed class DarlingMcpQueryTagRollupTools
                 });
             }
 
-            await AddAdditive(
+            AddAdditive(
                 QueryTagRollupSection.Procedures,
-                procRoute.Hourly ? QueryTagRollupSql.ProceduresHourlySql : QueryTagRollupSql.ProceduresRawSql,
                 procRoute.Hourly ? "collect.procedure_stats_io_hourly (hourly rollup)" : "collect.procedure_stats",
-                procRoute.Ceiling, procRoute.Disclosure);
-            await AddAdditive(QueryTagRollupSection.BlockingReports, QueryTagRollupSql.BlockingReportsSql, "collect.blocked_process_reports", null, null);
-            await AddAdditive(QueryTagRollupSection.BlockingSnapshots, QueryTagRollupSql.BlockingSnapshotsSql, "collect.dmv_blocking_snapshots", null, null);
+                procRoute.Disclosure, await procRead);
+            AddAdditive(QueryTagRollupSection.BlockingReports, "collect.blocked_process_reports", null, await blockingReportsRead);
+            AddAdditive(QueryTagRollupSection.BlockingSnapshots, "collect.dmv_blocking_snapshots", null, await blockingSnapshotsRead);
 
-            try
+            if (await deadlockRead is { } deadlockResult)
             {
-                var (deadlocks, scanTruncated) = await DarlingQueryTagRollupReader.ReadDeadlocksAsync(postgres, serverIds, windowStart, windowEnd, logger, cancellationToken, McpCommandDeadlines.ReadSeconds);
+                var (deadlocks, scanTruncated) = deadlockResult;
                 anyWork |= deadlocks.Count > 0;
                 anyData |= HasMatchDeadlocks(deadlocks, tags, tagFilter);
                 withRows.UnionWith(deadlocks.Select(d => d.ServerId));
                 builds.Add(nc => WrapDeadlocks(fleet, scope, names, tags, tagFilter, limit, deadlocks, scanTruncated, nc));
             }
-            catch (PostgresException ex) when (ex.SqlState == PostgresErrorCodes.UndefinedTable)
+            else
             {
                 var reason = QueryTagSourceWords.Missing(QueryTagRollupSection.Deadlocks.Name);
                 builds.Add(nc => NotServedSection(QueryTagRollupSection.Deadlocks.Name, reason,
@@ -380,6 +407,23 @@ public sealed class DarlingMcpQueryTagRollupTools
         }
     }
 
+    /// <summary>#11774: the deadlock section's read, started with the others. Null when the deadlocks relation is not in this store yet (the section is then built "unavailable").</summary>
+    private static async Task<(List<QueryTagDeadlockFact> Facts, bool ScanTruncated)?> ReadDeadlocksOrNullAsync(
+        NpgsqlDataSource postgres, int[] serverIds, DateTime windowStart, DateTime windowEnd, ILogger? logger, CancellationToken cancellationToken)
+    {
+        (List<QueryTagDeadlockFact> Facts, bool ScanTruncated)? read = null;
+        try
+        {
+            read = await DarlingQueryTagRollupReader.ReadDeadlocksAsync(postgres, serverIds, windowStart, windowEnd, logger, cancellationToken, McpCommandDeadlines.ReadSeconds);
+        }
+        catch (PostgresException ex) when (ex.SqlState == PostgresErrorCodes.UndefinedTable)
+        {
+            /* The relation is not in this store yet: read stays null and the section is built unavailable. */
+        }
+
+        return read;
+    }
+
     /// <summary>
     /// #7010: one window-floor notice for the whole answer, the LATEST of the six section floors (a roll-up is only as complete as its
     /// least-covered section, and a section's floor is where its own relation's coverage starts). One fleet-form probe per section relation
@@ -395,10 +439,13 @@ public sealed class DarlingMcpQueryTagRollupTools
         return DarlingMcpWindowNotice.ReadAsync(
             async () =>
             {
+                /* #11774: the six floor probes are independent, so they run together; the latest floor is the same whatever order they finish in. */
+                var floors = await Task.WhenAll(noticeSources.Select(source =>
+                    DarlingMcpWindowNotice.ProbeScoped(postgres, [source], noticeNames, windowStart, windowEnd, cancellationToken)));
                 DateTime? latest = null;
-                foreach (var source in noticeSources)
+                foreach (var floor in floors)
                 {
-                    latest = DarlingMcpWindowNotice.Later(latest, await DarlingMcpWindowNotice.ProbeScoped(postgres, [source], noticeNames, windowStart, windowEnd, cancellationToken));
+                    latest = DarlingMcpWindowNotice.Later(latest, floor);
                 }
 
                 return latest;
