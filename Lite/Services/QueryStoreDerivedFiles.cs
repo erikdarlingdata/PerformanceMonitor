@@ -264,6 +264,8 @@ internal static class QueryStoreDerivedFiles
             {
                 BeforeKeepBoundsForTests?.Invoke(finalPath);
                 QueryStoreReducedSource.KeepBoundsOf(con, finalPath, tempPath);
+                /* #11484: the file's day map, kept the same way, so the compare's read by day names its files with no read of them. */
+                QueryStoreDayMap.KeepDaysOf(con, finalPath, tempPath);
             }
             catch (Exception ex) when (ex is DuckDBException or IOException or UnauthorizedAccessException)
             {
@@ -315,7 +317,7 @@ internal static class QueryStoreDerivedFiles
         {
             try
             {
-                return QueryStoreReducedSource.BoundsAreKept(path);
+                return QueryStoreReducedSource.BoundsAreKept(path) && QueryStoreDayMap.IsKept(path);
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {
@@ -341,13 +343,18 @@ internal static class QueryStoreDerivedFiles
             cancellationToken.ThrowIfCancellationRequested();
             try
             {
-                if (QueryStoreReducedSource.BoundsAreKept(file))
+                if (QueryStoreReducedSource.BoundsAreKept(file) && QueryStoreDayMap.IsKept(file))
                 {
                     continue;
                 }
 
                 using var slot = await (limiter ?? ArchiveReadLimiter.Shared).EnterAsync(cancellationToken).ConfigureAwait(false);
-                await Task.Run(() => QueryStoreReducedSource.KeepBoundsOf(con, file), cancellationToken).ConfigureAwait(false);
+                await Task.Run(() =>
+                {
+                    if (!QueryStoreReducedSource.BoundsAreKept(file)) QueryStoreReducedSource.KeepBoundsOf(con, file);
+                    /* #11484: the file's day map is read in the same step, so the first compare after a start reads no file for it. */
+                    if (!QueryStoreDayMap.IsKept(file)) QueryStoreDayMap.KeepDaysOf(con, file);
+                }, cancellationToken).ConfigureAwait(false);
                 read++;
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or DuckDBException)

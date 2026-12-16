@@ -2800,7 +2800,16 @@ HAVING bool_or(two_plans)";
                     $"Plan regression bucket read for server {first.ServerId}: no bucket is kept for the server, so the compare is answered through the keyed read"));
             }
 
-            if (!answeredFromBuckets)
+            /* #11484: with no bucket to answer from, the two windows are read by day of first_execution_time, so a hold opens only the derived files
+               that hold its days. A read that cannot go by day (it logs why) falls through to the keyed read below. */
+            var answeredByDays = false;
+            if (!answeredFromBuckets && await ReadPlanRegressionPairByDaysAsync(first, plan, both, firstScan, secondScan) is { } byDays)
+            {
+                (rows, time) = byDays;
+                answeredByDays = true;
+            }
+
+            if (!answeredFromBuckets && !answeredByDays)
             {
                 /* The two-plan keys, read once in the first hold and kept for this read alone (PlanRegressionKeyPass). */
                 var keyPass = new PlanRegressionKeyPass(firstScan, secondScan);
