@@ -387,7 +387,7 @@ GROUP BY 1";
             var oldDays = PlanRegressionOldDaysOffForTests
                 ? []
                 : hourRows.Keys.Select(h => DateOnly.FromDateTime(h)).Distinct()
-                    .Where(d => !hotPassingDays.Contains(d) && !newestUnknown.Contains(d) && newestOfDay.TryGetValue(d, out var newest)).ToList();
+                    .Where(d => !hotPassingDays.Contains(d) && !newestUnknown.Contains(d) && newestOfDay.TryGetValue(d, out var newest) && newest < earliestStart).ToList();
             foreach (var oldDay in oldDays) leftOutOfBoth.Add(oldDay);
             foreach (var hour in hourRows.Keys.Where(h => oldDays.Contains(DateOnly.FromDateTime(h))).ToList()) hourRows.Remove(hour);
             PlanRegressionOldDaysLeftOutForTests = oldDays.Count;
