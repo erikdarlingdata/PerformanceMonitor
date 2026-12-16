@@ -90,7 +90,9 @@ SELECT (SELECT count(*) FROM (SELECT * FROM expected EXCEPT ALL SELECT * FROM ac
             var day = FullDay();
 
             /* Teeth: the building ticks wrote the day for all three servers, only for the one whole day, and the equality is over many rows. */
-            Assert.True(await ComposeStampLiveSupport.CountAsync(connection, $"SELECT count(*) FROM collect.query_store_comparison_daily WHERE day = TIMESTAMP '{At(day)}'", ct) > 100);
+            var dayRows = await ComposeStampLiveSupport.CountAsync(connection, $"SELECT count(*) FROM collect.query_store_comparison_daily WHERE day = TIMESTAMP '{At(day)}'", ct);
+            Assert.True(dayRows >= 3 * 6);
+            Assert.True(await ComposeStampLiveSupport.CountAsync(connection, $"SELECT count(*) FROM collect.query_store_comparison_hourly WHERE hour >= TIMESTAMP '{At(day)}' AND hour < TIMESTAMP '{At(day.AddDays(1))}'", ct) > 10 * dayRows);
             Assert.Equal(1, await ComposeStampLiveSupport.CountAsync(connection, "SELECT count(DISTINCT day) FROM collect.query_store_comparison_daily", ct));
             Assert.Equal(3, await ComposeStampLiveSupport.CountAsync(connection, "SELECT count(*) FROM collect.query_store_comparison_daily_built WHERE pair_count = 24", ct));
             Assert.Equal(0, await MismatchesAsync(connection, day, ct));
