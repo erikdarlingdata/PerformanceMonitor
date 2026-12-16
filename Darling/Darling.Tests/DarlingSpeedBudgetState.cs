@@ -306,6 +306,9 @@ internal sealed class DarlingSpeedBudgetState : IDarlingSeedPhases
         /* The start-path sweep first: it creates the three raw jobs the epoch stamp is written on (a stamp on a store with no job row writes nothing). */
         await TimescaleSupport.EnsureRetentionPoliciesAsync(connection, _logger, TimescaleSupport.RetentionSweepPass.Startup, ct);
 
+        /* A rollup whose chunks go while the repair or the purge's gate reads it looks like one with a hole, so each sweep's armed jobs finish their first run first. */
+        await WaitForArmedRollupRetentionAsync(connection, PolicyJobLimit, ct);
+
         long postmasterEpoch;
         await using (var epochRead = new NpgsqlCommand(TimescaleSupport.PostmasterStartEpochMicrosecondsSql, connection))
         {
@@ -337,6 +340,7 @@ internal sealed class DarlingSpeedBudgetState : IDarlingSeedPhases
 
         /* The hourly pass: the sweep, then the trigger that reads what the sweep measured. */
         await TimescaleSupport.EnsureRetentionPoliciesAsync(connection, _logger, TimescaleSupport.RetentionSweepPass.Periodic, ct);
+        await WaitForArmedRollupRetentionAsync(connection, PolicyJobLimit, ct);
         await DarlingWorker.TriggerRawPurgeCoreAsync(connection, _logger, ct);
 
         var notRun = new List<string>();
@@ -362,7 +366,8 @@ internal sealed class DarlingSpeedBudgetState : IDarlingSeedPhases
 
     /// <summary>
     /// The rollups of <paramref name="relation"/> that hold a hole now in the range its purge gate scans (#11715): from its oldest chunk to the retention span before now,
-    /// the gate's own window. The purge's record says only "hole", so a failure that names no rollup and no range cannot be told from one that a second repair pass would close.
+    /// the gate's own window. The gate scans a rollup it judged within that rollup's own retention from that horizon only, and this scans it from the oldest chunk, so
+    /// buckets the rollup's retention dropped are named here too. The purge's record says only "hole", so a failure that names no rollup and no range cannot be told from one that a second repair pass would close.
     /// </summary>
     private static async Task<string> DescribeHolesAsync(NpgsqlConnection connection, string relation, CancellationToken ct)
     {
@@ -543,8 +548,36 @@ internal sealed class DarlingSpeedBudgetState : IDarlingSeedPhases
     }
 
     /// <summary>
+    /// Waits until every armed retention job of the store schema has finished its first run (#11715). The sweep arms a rollup's retention job when its
+    /// consumers cover it, and TimescaleDB's scheduler starts a job that never ran within seconds of that, so <c>query_store_stats_interval_hourly</c>, whose
+    /// retention is shorter than the seeded Query Store history, loses its oldest chunks at any point of the steps after the sweep. The raw purge's gate
+    /// measures coverage and then scans for holes in two statements: chunks dropped between them read as a hole, where a measure taken after the drop judges the
+    /// rollup within its own retention. On a running store the jobs' first runs are long over when a purge is judged, because they follow the arm and
+    /// the next hourly pass is an hour away. After its first run a job is next due a day later, so none starts while the seed finishes.
+    /// The raw jobs are never scheduled, so they are not waited for.
+    /// </summary>
+    internal static async Task WaitForArmedRollupRetentionAsync(NpgsqlConnection connection, TimeSpan limit, CancellationToken ct)
+    {
+        var jobs = new List<int>();
+        await using (var read = new NpgsqlCommand(
+            $@"SELECT job_id FROM timescaledb_information.jobs
+               WHERE proc_name = 'policy_retention' AND hypertable_schema = '{PgSchemaGenerator.CollectSchema}' AND scheduled",
+            connection))
+        await using (var reader = await read.ExecuteReaderAsync(ct))
+        {
+            while (await reader.ReadAsync(ct))
+            {
+                jobs.Add(reader.GetInt32(0));
+            }
+        }
+
+        await WaitForSchedulerRunsAsync(connection, jobs, DateTime.MinValue, limit, ct);
+    }
+
+    /// <summary>
     /// Waits until <c>job_stats</c> shows, for every job, a run that started after <paramref name="startedAfter"/> and has finished. A job whose run
-    /// ended in anything but success is an error as soon as it is seen, as a failed <c>run_job</c> was.
+    /// ended in anything but success is an error as soon as it is seen, as a failed <c>run_job</c> was. TimescaleDB marks a run as failed when it starts and
+    /// corrects that when it ends, so only a run with a duration, which it has once it ended, is judged.
     /// </summary>
     private static async Task WaitForSchedulerRunsAsync(NpgsqlConnection connection, IReadOnlyList<int> jobs, DateTime startedAfter, TimeSpan limit, CancellationToken ct)
     {
@@ -554,7 +587,8 @@ internal sealed class DarlingSpeedBudgetState : IDarlingSeedPhases
         {
             await using (var poll = new NpgsqlCommand(
                 @"SELECT job_id, last_run_status FROM timescaledb_information.job_stats
-                  WHERE job_id = ANY($1) AND last_run_started_at::timestamp >= $2 AND job_status <> 'Running' AND last_run_status IS NOT NULL",
+                  WHERE job_id = ANY($1) AND last_run_started_at::timestamp >= $2 AND job_status <> 'Running' AND last_run_status IS NOT NULL
+                    AND last_run_duration IS NOT NULL",
                 connection))
             {
                 poll.Parameters.AddWithValue(waiting.ToArray());
