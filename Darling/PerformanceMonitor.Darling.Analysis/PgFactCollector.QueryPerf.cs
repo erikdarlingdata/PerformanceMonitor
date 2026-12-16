@@ -216,28 +216,19 @@ AND   collection_time <= $3";
         }
 
         const string savepoint = "SAVEPOINT raw_first_row";
-        if (send is not null)
-        {
-            try
-            {
-                await ExecuteInSnapshotAsync(connection, snapshot, savepoint, context);
-            }
-            catch (Exception ex)
-            {
-                WithdrawRawFirstRowProbe(context, probeKey, send, ex);
-                throw;
-            }
-        }
-
+        var answered = false;
         try
         {
-            DateTime? first = null;
-            if (spanEnd >= windowStart)
+            if (send is not null)
+                await ExecuteInSnapshotAsync(connection, snapshot, savepoint, context);
+
+            try
             {
-                DateTime? probed;
-                if (send is not null)
+                DateTime? first = null;
+                if (spanEnd >= windowStart)
                 {
-                    try
+                    DateTime? probed;
+                    if (send is not null)
                     {
                         await using var cmd = new NpgsqlCommand(firstRowSql, connection, snapshot) { CommandTimeout = FactCommandTimeoutSeconds };
                         cmd.Parameters.AddWithValue(context.ServerId);
@@ -246,50 +237,51 @@ AND   collection_time <= $3";
                         context.NoteRawFirstRowProbeSent();
                         probed = await cmd.ExecuteScalarAsync(context.CancellationToken) as DateTime?;
                         send.SetResult(probed);
+                        answered = true;
                     }
-                    catch (Exception ex)
+                    else
                     {
-                        WithdrawRawFirstRowProbe(context, probeKey, send, ex);
-                        throw;
+                        probed = await shared!;
                     }
+
+                    first = probed is { } row && row <= spanEnd ? row : null;
                 }
-                else
+
+                var stamp = (first, midStart) switch
                 {
-                    probed = await shared!;
+                    ({ } edge, { } start) => edge < start ? edge : start,
+                    ({ } edge, null) => edge,
+                    (null, { } start) => start,
+                    _ => (DateTime?)null
+                };
+                if (stamp is { } when)
+                {
+                    context.RawFirstRows[family] = when;
                 }
-
-                first = probed is { } row && row <= spanEnd ? row : null;
             }
-
-            var stamp = (first, midStart) switch
+            catch (Exception ex) when (!AnalysisShutdown.IsExpectedAbandon(ex, context.CancellationToken))
             {
-                ({ } edge, { } start) => edge < start ? edge : start,
-                ({ } edge, null) => edge,
-                (null, { } start) => start,
-                _ => (DateTime?)null
-            };
-            if (stamp is { } when)
-            {
-                context.RawFirstRows[family] = when;
+                /* record: false: the family's own read reports its own failures, and this one only withholds a claim. */
+                ReportCollectionFailure(ex, context, record: false);
+                if (send is not null)
+                    await ExecuteInSnapshotAsync(connection, snapshot, "ROLLBACK TO SAVEPOINT raw_first_row", context);
             }
         }
-        catch (Exception ex) when (!AnalysisShutdown.IsExpectedAbandon(ex, context.CancellationToken))
+        finally
         {
-            /* record: false: the family's own read reports its own failures, and this one only withholds a claim. */
-            ReportCollectionFailure(ex, context, record: false);
-            if (send is not null)
-                await ExecuteInSnapshotAsync(connection, snapshot, "ROLLBACK TO SAVEPOINT raw_first_row", context);
+            if (send is not null && !answered)
+                WithdrawRawFirstRowProbe(context, probeKey, send);
         }
     }
 
-    /// <summary>#11777: a probe that failed leaves the shared table, so a later family asks again, and the families awaiting it see the same fault.</summary>
-    private static void WithdrawRawFirstRowProbe(AnalysisContext context, string probeKey, TaskCompletionSource<DateTime?> send, Exception ex)
+    /// <summary>#11777: a probe that did not answer leaves the shared table, so a later family asks again, and the families awaiting it withhold their claim too.</summary>
+    private static void WithdrawRawFirstRowProbe(AnalysisContext context, string probeKey, TaskCompletionSource<DateTime?> send)
     {
         context.RawFirstRowProbes.TryRemove(new KeyValuePair<string, Task<DateTime?>>(probeKey, send.Task));
-        if (ex is OperationCanceledException)
-            send.TrySetCanceled();
+        if (context.CancellationToken.IsCancellationRequested)
+            send.TrySetCanceled(context.CancellationToken);
         else
-            send.TrySetException(ex);
+            send.TrySetException(new InvalidOperationException("The first-row probe of a sibling family did not answer."));
         _ = send.Task.Exception; /* observed here: a fault no family awaits is not an unobserved task exception */
     }
 
