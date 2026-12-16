@@ -2300,7 +2300,6 @@ ORDER BY event_time_local";
     /// </summary>
     private async Task<Fact?> BuildConfigChangeFactAsync(AnalysisContext context)
     {
-        Lab11777.Write("ATTR start");
         try
         {
             if (ConfigChangeAttributionStartedForTests is { } started)
@@ -2375,8 +2374,6 @@ ORDER BY event_time_local";
             }
             var anchorTime = ConfigChangeAttribution.AnchorTime(latest, anchor);
             var windows = ConfigChangeAttribution.WindowsFor(anchorTime, context.TimeRangeEnd);
-            Lab11777.Write("ATTR compare start");
-            if (Lab11777.Has("nocompare")) return null;
 
             context.CancellationToken.ThrowIfCancellationRequested();
 
@@ -2397,7 +2394,6 @@ ORDER BY event_time_local";
                     windows.AfterStart, windows.AfterEnd,
                     context.CancellationToken),
                 context.ConfigCompareDeadline);
-            Lab11777.Write("ATTR compare end");
             if (!compared)
                 context.ComparesLeftOutForTime.Add(ConfigChangeAttribution.FactKey);
 

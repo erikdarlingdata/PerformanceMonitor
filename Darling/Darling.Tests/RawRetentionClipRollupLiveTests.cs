@@ -174,34 +174,6 @@ FROM generate_series($4::timestamp, $5::timestamp, interval '15 minutes') AS t",
     }
 
     /// <summary>
-    /// #11777: the four query families stamp from one raw table, and the pass asks the store for its first row once, not once per family. The stamps
-    /// each family reads stay what they were: the two rollup families' span ends before the rollup starts, so raw's first row (three days in) is past
-    /// it and they stamp the rollup's start, while the two raw-only families stamp that first row.
-    /// </summary>
-    [Fact]
-    public async Task TheFourQueryFamilies_AskTheStoreForRawsFirstRowOnce()
-    {
-        Assert.SkipWhen(string.IsNullOrEmpty(ConnectionString), "Set DARLING_TEST_PG to a Postgres connection string to run the live raw retention rollup test.");
-        var ct = TestContext.Current.CancellationToken;
-        var (scratch, c, postgres) = await SeedAsync(H13.AddHours(-72), ct);
-        await using var _s = scratch;
-        await using var _c = c;
-        await using var _p = postgres;
-
-        var context = Context();
-        await new PgFactCollector(postgres).CollectFactsAsync(context);
-
-        var rawFirst = H13.AddHours(-72).AddMinutes(10);
-        Assert.Equal(WindowStart.AddMinutes(30), context.RawFirstRows[RawDataClips.QueryStatsFamily]);
-        Assert.Equal(WindowStart.AddMinutes(30), context.RawFirstRows[RawDataClips.BadActorFamily]);
-        Assert.Equal(rawFirst, context.RawFirstRows[RawDataClips.ParameterSensitivityFamily]);
-        Assert.Equal(rawFirst, context.RawFirstRows[RawDataClips.PlanAdvisoryFamily]);
-
-        /* One probe for query_stats and one for procedure_stats, which probes whether or not the seed gives it a row to stamp. */
-        Assert.Equal(2, context.RawFirstRowProbesSent);
-    }
-
-    /// <summary>
     /// The rollup starts five days back (its older hours are gone) and raw holds three days. Raw's first row is later than the rollup's first complete hour,
     /// so the stamp is that hour: the family covers 120 and a half hours and QUERY_SPILLS divides by them. Reading the stamp off raw alone gave 72.
     /// </summary>

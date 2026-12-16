@@ -407,22 +407,6 @@ public class AnalysisContext
     public System.Collections.Concurrent.ConcurrentDictionary<string, DateTime> RawFirstRows { get; } = new(StringComparer.Ordinal);
 
     /// <summary>
-    /// #11777: the first-row probes of one fact pass, one per raw table and window start. The query stats, BAD_ACTOR, parameter sensitivity
-    /// and plan advisory families each stamp <see cref="RawFirstRows"/> from the same raw table, and a probe asks for the first row from the
-    /// window start to the window end, so one answer serves every family whatever span it stamps: the first row at or before the span's end
-    /// is that row, and none is none. The first family to ask sends the probe on its own snapshot, and the others await its answer.
-    /// </summary>
-    public System.Collections.Concurrent.ConcurrentDictionary<string, System.Threading.Tasks.Task<DateTime?>> RawFirstRowProbes { get; } = new(StringComparer.Ordinal);
-
-    /// <summary>#11777: how many first-row probes this pass sent to the store, so a test can say a probe the families share ran once.</summary>
-    public int RawFirstRowProbesSent => System.Threading.Volatile.Read(ref _rawFirstRowProbesSent);
-
-    private int _rawFirstRowProbesSent;
-
-    /// <summary>#11777: counts one probe sent to the store.</summary>
-    public void NoteRawFirstRowProbeSent() => System.Threading.Interlocked.Increment(ref _rawFirstRowProbesSent);
-
-    /// <summary>
     /// The denominator for every rate and fraction fact: wall-clock milliseconds inside the window over
     /// which collected deltas actually accrued (<see cref="WindowCoverage.ObservedMs"/>), or 0 when the
     /// coverage has not been stamped or the window was not observed at all. A site dividing by this must

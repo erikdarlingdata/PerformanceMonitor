@@ -192,97 +192,40 @@ AND   collection_time <= $3";
     {
         if (context.PeriodDurationMs <= 0) return;
 
-        /* The edge ends before the middle starts. Timestamps keep microseconds, so one microsecond back makes the inclusive bound exclusive. */
-        var windowStart = AsNaive(context.TimeRangeStart);
-        var spanEnd = midStart is { } mid ? mid.AddTicks(-10) : AsNaive(context.TimeRangeEnd);
-
-        /* #11777: the families of one raw table ask for the same first row, so the first to ask sends one probe from the window start to the
-           window end and the others await its answer. The first row at or before a span's end is the probe's row when it is that early, and
-           none otherwise, so every span reads the answer it would have read itself. */
-        var probeKey = $"{firstRowSql}|{windowStart.Ticks}" + (Lab11777.Has("noshare") ? "|" + family : "");
-        TaskCompletionSource<DateTime?>? send = null;
-        Task<DateTime?>? shared = null;
-        if (spanEnd >= windowStart)
-        {
-            send = new TaskCompletionSource<DateTime?>(TaskCreationOptions.RunContinuationsAsynchronously);
-            while (!context.RawFirstRowProbes.TryAdd(probeKey, send.Task))
-            {
-                if (context.RawFirstRowProbes.TryGetValue(probeKey, out shared))
-                {
-                    send = null;
-                    break;
-                }
-            }
-        }
-
         const string savepoint = "SAVEPOINT raw_first_row";
-        var answered = false;
+        await ExecuteInSnapshotAsync(connection, snapshot, savepoint, context);
         try
         {
-            if (send is not null)
-                await ExecuteInSnapshotAsync(connection, snapshot, savepoint, context);
-
-            try
+            /* The edge ends before the middle starts. Timestamps keep microseconds, so one microsecond back makes the inclusive bound exclusive. */
+            var spanEnd = midStart is { } mid ? mid.AddTicks(-10) : AsNaive(context.TimeRangeEnd);
+            DateTime? first = null;
+            if (spanEnd >= AsNaive(context.TimeRangeStart))
             {
-                DateTime? first = null;
-                if (spanEnd >= windowStart)
-                {
-                    DateTime? probed;
-                    if (send is not null)
-                    {
-                        await using var cmd = new NpgsqlCommand(firstRowSql, connection, snapshot) { CommandTimeout = FactCommandTimeoutSeconds };
-                        cmd.Parameters.AddWithValue(context.ServerId);
-                        cmd.Parameters.AddWithValue(windowStart);
-                        cmd.Parameters.AddWithValue(AsNaive(context.TimeRangeEnd));
-                        context.NoteRawFirstRowProbeSent();
-                        probed = await cmd.ExecuteScalarAsync(context.CancellationToken) as DateTime?;
-                        send.SetResult(probed);
-                        answered = true;
-                    }
-                    else
-                    {
-                        probed = await shared!;
-                    }
-
-                    first = probed is { } row && row <= spanEnd ? row : null;
-                }
-
-                var stamp = (first, midStart) switch
-                {
-                    ({ } edge, { } start) => edge < start ? edge : start,
-                    ({ } edge, null) => edge,
-                    (null, { } start) => start,
-                    _ => (DateTime?)null
-                };
-                if (stamp is { } when)
-                {
-                    context.RawFirstRows[family] = when;
-                }
+                await using var cmd = new NpgsqlCommand(firstRowSql, connection, snapshot) { CommandTimeout = FactCommandTimeoutSeconds };
+                cmd.Parameters.AddWithValue(context.ServerId);
+                cmd.Parameters.AddWithValue(AsNaive(context.TimeRangeStart));
+                cmd.Parameters.AddWithValue(spanEnd);
+                first = await cmd.ExecuteScalarAsync(context.CancellationToken) as DateTime?;
             }
-            catch (Exception ex) when (!AnalysisShutdown.IsExpectedAbandon(ex, context.CancellationToken))
+
+            var stamp = (first, midStart) switch
             {
-                /* record: false: the family's own read reports its own failures, and this one only withholds a claim. */
-                ReportCollectionFailure(ex, context, record: false);
-                if (send is not null)
-                    await ExecuteInSnapshotAsync(connection, snapshot, "ROLLBACK TO SAVEPOINT raw_first_row", context);
+                ({ } edge, { } start) => edge < start ? edge : start,
+                ({ } edge, null) => edge,
+                (null, { } start) => start,
+                _ => (DateTime?)null
+            };
+            if (stamp is { } when)
+            {
+                context.RawFirstRows[family] = when;
             }
         }
-        finally
+        catch (Exception ex) when (!AnalysisShutdown.IsExpectedAbandon(ex, context.CancellationToken))
         {
-            if (send is not null && !answered)
-                WithdrawRawFirstRowProbe(context, probeKey, send);
+            /* record: false: the family's own read reports its own failures, and this one only withholds a claim. */
+            ReportCollectionFailure(ex, context, record: false);
+            await ExecuteInSnapshotAsync(connection, snapshot, "ROLLBACK TO SAVEPOINT raw_first_row", context);
         }
-    }
-
-    /// <summary>#11777: a probe that did not answer leaves the shared table, so a later family asks again, and the families awaiting it withhold their claim too.</summary>
-    private static void WithdrawRawFirstRowProbe(AnalysisContext context, string probeKey, TaskCompletionSource<DateTime?> send)
-    {
-        context.RawFirstRowProbes.TryRemove(new KeyValuePair<string, Task<DateTime?>>(probeKey, send.Task));
-        if (context.CancellationToken.IsCancellationRequested)
-            send.TrySetCanceled(context.CancellationToken);
-        else
-            send.TrySetException(new InvalidOperationException("The first-row probe of a sibling family did not answer."));
-        _ = send.Task.Exception; /* observed here: a fault no family awaits is not an unobserved task exception */
     }
 
     /// <summary>
