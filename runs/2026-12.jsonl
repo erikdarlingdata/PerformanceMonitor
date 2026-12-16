@@ -4028,3 +4028,5 @@
 {"kind":"classes","run_id":49677120181,"attempt":1,"created_at":"2026-12-15T23:47:03Z","classes_ran":null,"skipped_artifacts":0}
 {"run_id":49679795787,"attempt":1,"workflow":"PR CI","event":"push","branch":"dev","head_sha":"57cc80de8815136314dc988ae2203ccff6c57487","pr":null,"fork":false,"conclusion":"success","created_at":"2026-12-16T00:03:50Z","finished_at":"2026-12-16T00:09:48Z","failed_jobs":[],"failed":[],"logs":"none"}
 {"kind":"classes","run_id":49679795787,"attempt":1,"created_at":"2026-12-16T00:03:50Z","classes_ran":null,"skipped_artifacts":0}
+{"run_id":49681548258,"attempt":1,"workflow":"PR CI","event":"pull_request","branch":"fix/11715-lane-orders-pr-rule","head_sha":"cde60de41fd62dabe177f408635adcce87c1c447","pr":11826,"fork":false,"conclusion":"success","created_at":"2026-12-16T00:14:53Z","finished_at":"2026-12-16T00:15:41Z","failed_jobs":[],"failed":[],"logs":"none"}
+{"kind":"classes","run_id":49681548258,"attempt":1,"created_at":"2026-12-16T00:14:53Z","classes_ran":null,"skipped_artifacts":0}
