@@ -637,7 +637,10 @@ public sealed partial class DarlingSpeedBudgetStateTests
             while (await reader.ReadAsync(ct))
             {
                 var label = $"{reader.GetString(1)} on {reader.GetString(2)} ({reader.GetInt32(0)})";
-                if (reader.GetString(1).StartsWith("policy_", StringComparison.Ordinal) && reader.GetString(2).Length > 0 && !reader.GetBoolean(5))
+                /* #4299: the three raw retention jobs are never on the scheduler. The service's own purge drops their chunks (SettleRawRetentionAsync runs it), so they have no
+                   successful run in a real store either. */
+                var neverScheduledRaw = reader.GetString(1) == "policy_retention" && TimescaleSupport.RawRelations.Contains(reader.GetString(2));
+                if (reader.GetString(1).StartsWith("policy_", StringComparison.Ordinal) && reader.GetString(2).Length > 0 && !reader.GetBoolean(5) && !neverScheduledRaw)
                 {
                     neverRan.Add(label);
                 }
