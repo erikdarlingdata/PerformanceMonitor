@@ -300,7 +300,9 @@ ORDER BY database_name";
     /// one element per forced plan: database, query_id, forced plan_id, since (the instant a run counts as after the force) and
     /// read_from (since clamped to the window, the lower bound of the read), then $8, the earliest read_from. Each target's rows are bounded
     /// by its own read_from; $8 is the same bound as one constant, so the planner excludes the chunks before it (a join qual alone leaves
-    /// every chunk up to $2 in the scan, compressed ones included). The interval dedupe is the history tool's (#1841): the collector stores
+    /// every chunk up to $2 in the scan, compressed ones included). #11774: the two arrays also bound the chunk scan itself, so a compressed chunk
+    /// (segmented by server only) keeps the rows of the forced queries instead of handing every row of the server to the join, which then sorted them
+    /// to disk. The join still pairs each row with its own target, so the rows are the same. The interval dedupe is the history tool's (#1841): the collector stores
     /// an open interval again every cycle, so only its newest snapshot counts.
     /// </summary>
     public static readonly string StatsSql = @"
@@ -315,7 +317,8 @@ d AS (
     FROM t
     JOIN query_store_stats AS s
         ON s.server_id = $1 AND s.database_name = t.database_name AND s.query_id = t.query_id
-        AND s.collection_time >= t.read_from AND s.collection_time >= $8 AND s.collection_time <= $2)
+        AND s.collection_time >= t.read_from AND s.collection_time >= $8 AND s.collection_time <= $2
+        AND s.database_name = ANY($3) AND s.query_id = ANY($4))
 SELECT target_database, forced_plan_id, plan_id, SUM(execution_count), MAX(last_execution_time),
        " + WeightedAverage("avg_cpu_time_us") + @", " + WeightedAverage("avg_duration_us") + @", MAX(max_duration_us), MIN(first_execution_time)
 FROM d
