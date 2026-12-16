@@ -183,16 +183,153 @@ LIMIT 5";
     /// reports 0, so 0 was "no reading" rendered as a degree of parallelism. <c>dop_note</c> is the shared
     /// sentence (<c>PerformanceMonitor.Common.QueryDopProvenance</c>) a renderer prints verbatim when the
     /// history disagrees with the headline. New columns are appended after the old ones so the existing
-    /// ordinals are untouched. The text is <see cref="DrillDownSql.TopCpuQueries"/>. #11246: Lite reads the same figures in two statements of its own, and both apps print the
-    /// text at the group's newest <c>collection_time</c>, with ties going to the greatest text in code point order (Darling's text picks carry <c>COLLATE "C"</c>).</para>
+    /// ordinals are untouched. #11246: Lite reads the same figures in two statements of its own (<c>TopCpuSql</c>), and both apps print the
+    /// text at the group's newest <c>collection_time</c>, with ties going to the greatest text in code point order (this text's pick carries <c>COLLATE "C"</c>,
+    /// which DuckDB has no name for, so Lite cannot share it).</para>
     ///
     /// <para>#3959: the ranking and the cut to five happen without the statement text, and <c>query_text</c> is
     /// read afterwards for the five that print. <c>v_query_stats</c> resolves text from the fleet-wide
     /// <c>query_text_dim</c> for every row it returns, so projecting it inside the window resolved and sorted
     /// the whole window's text to keep five. The printed value is <c>MAX(query_text)</c> over the group's rows at its newest <c>collection_time</c> (#11246), judged whole
-    /// and then cut to 500 (#5320). The window's range predicates stay beside that time so TimescaleDB still drops chunks at plan time.</para>
+    /// and then cut to 500 (#5320). The window's range predicates stay beside every per-group read so TimescaleDB still drops chunks at plan time.</para>
+    ///
+    /// <para>#11897: the ranking is <c>SUM(delta_worker_time)</c> by (database_name, query_hash) and nothing else. It used to carry two window
+    /// functions (the newest row, the hash-wide maximum DOP) and a <c>COUNT(DISTINCT)</c> over every row of the window, to keep five groups. Every other figure
+    /// is now read for the five alone, each group by the (server_id, query_hash, collection_time) index: the sums, <c>plan_count</c>, the hash-wide maximum DOP and
+    /// the newest time in one lateral, the newest row's <c>max_dop</c> from an ordered pick, <c>max_dop_any_plan_last_seen</c> and the text beside them.
+    /// The ordered pick (newest <c>collection_time</c>, then compile time, then CPU spent, nulls last) returns its row's <c>max_dop</c> as it is, so a
+    /// newest row with no reading prints null and never falls through to an older row's.</para>
+    ///
+    /// <para>NULL keys: GROUP BY puts a NULL database or hash in one group that <c>=</c> cannot match. Each per-group read is one row source of two
+    /// <c>UNION ALL</c> arms. The first is equality, which the index serves. The second is <c>IS NOT DISTINCT FROM</c> behind a test that the group's
+    /// database or hash is NULL, which PostgreSQL turns into a one-time filter, so a keyed group never runs it (and never counts a row twice, because a NULL
+    /// key matches no row in the first arm). An <c>OR</c> in one predicate would give up the index.</para>
     /// </summary>
-    public static string TopCpuQueriesSql => TopCpuQueriesText;
+    public const string TopCpuQueriesSql = @"
+WITH ranked AS
+(
+    -- #11897: rank and cut on the one figure that decides the order, over the numeric columns only. Ties at
+    -- the fifth place fall where they fell before, on total_cpu_us alone.
+    SELECT database_name, query_hash, SUM(delta_worker_time)::BIGINT AS total_cpu_us
+    FROM v_query_stats
+    WHERE server_id = $1 AND collection_time > $2 AND collection_time <= $3
+    AND   delta_worker_time > 0
+    GROUP BY database_name, query_hash
+    ORDER BY total_cpu_us DESC
+    LIMIT 5
+),
+top_queries AS
+(
+    -- Every figure that is a sum, a count, a maximum or a newest time, for the five groups only.
+    SELECT r.database_name, r.query_hash, r.total_cpu_us,
+           a.exec_count, a.spills, a.plan_count, a.max_dop_any_plan, a.newest_time
+    FROM ranked AS r
+    CROSS JOIN LATERAL
+    (
+        SELECT SUM(g.delta_execution_count)::BIGINT AS exec_count,
+               SUM(g.delta_spills)::BIGINT AS spills,
+               COUNT(DISTINCT g.query_plan_hash) AS plan_count,
+               MAX(g.max_dop) AS max_dop_any_plan,
+               MAX(g.collection_time) AS newest_time
+        FROM
+        (
+            SELECT v.delta_execution_count, v.delta_spills, v.query_plan_hash, v.max_dop, v.collection_time
+            FROM v_query_stats AS v
+            WHERE v.server_id = $1 AND v.collection_time > $2 AND v.collection_time <= $3
+            AND   v.delta_worker_time > 0
+            AND   v.database_name = r.database_name
+            AND   v.query_hash = r.query_hash
+            UNION ALL
+            SELECT v.delta_execution_count, v.delta_spills, v.query_plan_hash, v.max_dop, v.collection_time
+            FROM v_query_stats AS v
+            WHERE (r.database_name IS NULL OR r.query_hash IS NULL)
+            AND   v.server_id = $1 AND v.collection_time > $2 AND v.collection_time <= $3
+            AND   v.delta_worker_time > 0
+            AND   v.database_name IS NOT DISTINCT FROM r.database_name
+            AND   v.query_hash IS NOT DISTINCT FROM r.query_hash
+        ) AS g
+    ) AS a
+)
+SELECT t.database_name, t.query_hash,
+       t.total_cpu_us,
+       t.exec_count,
+       -- #3648: the newest plan's reading. Newest collection_time, then compile time, then CPU spent, nulls last.
+       -- The row picked is the row printed, so a NULL max_dop on it stays NULL.
+       (
+           SELECT p.max_dop
+           FROM
+           (
+               SELECT v.max_dop, v.collection_time, v.creation_time, v.delta_worker_time
+               FROM v_query_stats AS v
+               WHERE v.server_id = $1 AND v.collection_time > $2 AND v.collection_time <= $3
+               AND   v.delta_worker_time > 0
+               AND   v.database_name = t.database_name
+               AND   v.query_hash = t.query_hash
+               UNION ALL
+               SELECT v.max_dop, v.collection_time, v.creation_time, v.delta_worker_time
+               FROM v_query_stats AS v
+               WHERE (t.database_name IS NULL OR t.query_hash IS NULL)
+               AND   v.server_id = $1 AND v.collection_time > $2 AND v.collection_time <= $3
+               AND   v.delta_worker_time > 0
+               AND   v.database_name IS NOT DISTINCT FROM t.database_name
+               AND   v.query_hash IS NOT DISTINCT FROM t.query_hash
+           ) AS p
+           ORDER BY p.collection_time DESC, p.creation_time DESC NULLS LAST, p.delta_worker_time DESC NULLS LAST
+           LIMIT 1
+       ) AS max_dop,
+       t.spills,
+       -- #3959: read for the five that print. #11246: only the rows at the group's newest collection_time, so a newest
+       -- row with no text prints none and never reaches an older row's. The text is not read by the ranking or the lateral.
+       -- Code point order for a tie at that time, as Lite's bytes compare.
+       (
+           SELECT MAX(x.query_text COLLATE ""C"")
+           FROM
+           (
+               SELECT v.query_text
+               FROM v_query_stats AS v
+               WHERE v.server_id = $1 AND v.collection_time > $2 AND v.collection_time <= $3
+               AND   v.delta_worker_time > 0
+               AND   v.database_name = t.database_name
+               AND   v.query_hash = t.query_hash
+               AND   v.collection_time = t.newest_time
+               UNION ALL
+               SELECT v.query_text
+               FROM v_query_stats AS v
+               WHERE (t.database_name IS NULL OR t.query_hash IS NULL)
+               AND   v.server_id = $1 AND v.collection_time > $2 AND v.collection_time <= $3
+               AND   v.delta_worker_time > 0
+               AND   v.database_name IS NOT DISTINCT FROM t.database_name
+               AND   v.query_hash IS NOT DISTINCT FROM t.query_hash
+               AND   v.collection_time = t.newest_time
+           ) AS x
+       ) AS query_text,
+       t.plan_count,
+       t.max_dop_any_plan,
+       -- #3648: when the hash-wide maximum DOP was last seen. No reading at all (a NULL maximum) matches no row.
+       (
+           SELECT MAX(m.collection_time)
+           FROM
+           (
+               SELECT v.collection_time
+               FROM v_query_stats AS v
+               WHERE v.server_id = $1 AND v.collection_time > $2 AND v.collection_time <= $3
+               AND   v.delta_worker_time > 0
+               AND   v.database_name = t.database_name
+               AND   v.query_hash = t.query_hash
+               AND   v.max_dop = t.max_dop_any_plan
+               UNION ALL
+               SELECT v.collection_time
+               FROM v_query_stats AS v
+               WHERE (t.database_name IS NULL OR t.query_hash IS NULL)
+               AND   v.server_id = $1 AND v.collection_time > $2 AND v.collection_time <= $3
+               AND   v.delta_worker_time > 0
+               AND   v.database_name IS NOT DISTINCT FROM t.database_name
+               AND   v.query_hash IS NOT DISTINCT FROM t.query_hash
+               AND   v.max_dop = t.max_dop_any_plan
+           ) AS m
+       ) AS max_dop_any_plan_last_seen
+FROM top_queries AS t
+ORDER BY t.total_cpu_us DESC";
 
     private async Task CollectTopCpuQueries(AnalysisFinding finding, AnalysisContext context)
     {

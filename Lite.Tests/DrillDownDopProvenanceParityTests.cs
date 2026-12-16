@@ -53,7 +53,6 @@ public sealed class DrillDownDopProvenanceParityTests : IClassFixture<SharedDuck
 
     private static string CommonText(string name) => name switch
     {
-        nameof(DrillDownSql.TopCpuQueries) => DrillDownSql.TopCpuQueries,
         nameof(DrillDownSql.BadActorDetail) => DrillDownSql.BadActorDetail,
         _ => throw new ArgumentOutOfRangeException(nameof(name), name, "not a DrillDownSql constant"),
     };
@@ -98,7 +97,6 @@ public sealed class DrillDownDopProvenanceParityTests : IClassFixture<SharedDuck
     }
 
     [Theory]
-    [InlineData(nameof(DrillDownSql.TopCpuQueries))]
     [InlineData(nameof(DrillDownSql.BadActorDetail))]
     public void TheDrillDownSql_CarriesThePerPlanProvenanceShape_NotTheHashFoldedMaximum(string constant)
     {

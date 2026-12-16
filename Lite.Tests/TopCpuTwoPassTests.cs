@@ -17,8 +17,7 @@ namespace PerformanceMonitorLite.Tests;
 
 /// <summary>
 /// #11246: the top-CPU drill-down is two passes (the figures from the numeric columns, then the text at the five groups' newest times). On a
-/// store with archive files and hot rows it must return what the shared statement (<see cref="DrillDownSql.TopCpuQueries"/>, which Darling still
-/// runs, kept here as the reference) returns for every column, the text included: both print the greatest text at the group's newest
+/// store with archive files and hot rows it must return what the single-statement form (<see cref="ReferenceTopCpuSql"/>, kept here as the reference) returns for every column, the text included: both print the greatest text at the group's newest
 /// collection_time. The seed covers a NULL creation_time tied at the newest time, a newest row
 /// whose max_dop is NULL, a group with a NULL database and hash, two plans of different DOP, a group whose newest row is days older than the others,
 /// a tie of texts at the newest time, one hash with two texts in the window, and rows the read must leave out (before the window start, no CPU, another
@@ -215,6 +214,87 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 10, $10, 1, $11)";
         Assert.DoesNotContain("20260810_query_stats", figuresSql, StringComparison.Ordinal);
     }
 
+    /// <summary>
+    /// The single-statement form the top CPU list had before #11246 split Lite's read in two and #11897 gave Darling its own, kept here as the
+    /// independent oracle: two window functions over every window row, nothing read per group. The two-pass read must return what it returns, every column.
+    /// </summary>
+    private const string ReferenceTopCpuSql = @"
+WITH windowed AS
+(
+    -- #3648: rank each hash's rows newest-first and carry the hash-wide maximum onto every row, so the
+    -- outer aggregate can name WHICH reading is current and WHEN the maximum was last seen. Explicit
+    -- NULLS LAST on the tie-breakers: DuckDB and Postgres default DESC null placement differently.
+    SELECT database_name, query_hash, query_plan_hash, collection_time, max_dop,
+           delta_worker_time, delta_execution_count, delta_spills,
+           ROW_NUMBER() OVER
+           (
+               PARTITION BY database_name, query_hash
+               ORDER BY collection_time DESC, creation_time DESC NULLS LAST, delta_worker_time DESC NULLS LAST
+           ) AS newest_rn,
+           MAX(max_dop) OVER (PARTITION BY database_name, query_hash) AS max_dop_any_plan
+    FROM v_query_stats
+    WHERE server_id = $1 AND collection_time > $2 AND collection_time <= $3
+    AND   delta_worker_time > 0
+),
+top_queries AS
+(
+    -- #3959: ranked and cut WITHOUT the statement text. The text used to ride the window above for every
+    -- row it read, to print five, and on Darling v_query_stats resolves it from the fleet's text dimension
+    -- row by row. The final SELECT reads it for the five that print.
+    SELECT database_name, query_hash,
+           SUM(delta_worker_time)::BIGINT AS total_cpu_us,
+           SUM(delta_execution_count)::BIGINT AS exec_count,
+           MAX(CASE WHEN newest_rn = 1 THEN max_dop END) AS max_dop,
+           SUM(delta_spills)::BIGINT AS spills,
+           COUNT(DISTINCT query_plan_hash) AS plan_count,
+           MAX(max_dop_any_plan) AS max_dop_any_plan,
+           MAX(CASE WHEN max_dop = max_dop_any_plan THEN collection_time END) AS max_dop_any_plan_last_seen,
+           MAX(collection_time) AS newest_time
+    FROM windowed
+    GROUP BY database_name, query_hash
+    ORDER BY total_cpu_us DESC
+    LIMIT 5
+)
+SELECT t.database_name, t.query_hash,
+       t.total_cpu_us,
+       t.exec_count,
+       t.max_dop,
+       t.spills,
+       -- #3959: read for the five that print. #11246: only the rows at the group's newest collection_time
+       -- (the window's own filter still bounds the read, so TimescaleDB drops chunks at plan time), so a
+       -- newest row with no text prints none and the COALESCE below never reaches an older row's text.
+       -- Equality first, which the (server_id, query_hash, collection_time) index serves. GROUP BY puts a
+       -- NULL key's rows in one group that equality cannot match, so only a group with a NULL key reads
+       -- them NULL-safe.
+       COALESCE
+       (
+           (
+               SELECT MAX(v.query_text)
+               FROM v_query_stats AS v
+               WHERE v.server_id = $1 AND v.collection_time > $2 AND v.collection_time <= $3
+               AND   v.delta_worker_time > 0
+               AND   v.database_name = t.database_name
+               AND   v.query_hash = t.query_hash
+               AND   v.collection_time = t.newest_time
+           ),
+           CASE WHEN t.database_name IS NULL OR t.query_hash IS NULL THEN
+           (
+               SELECT MAX(v.query_text)
+               FROM v_query_stats AS v
+               WHERE v.server_id = $1 AND v.collection_time > $2 AND v.collection_time <= $3
+               AND   v.delta_worker_time > 0
+               AND   v.database_name IS NOT DISTINCT FROM t.database_name
+               AND   v.query_hash IS NOT DISTINCT FROM t.query_hash
+               AND   v.collection_time = t.newest_time
+           )
+           END
+       ) AS query_text,
+       t.plan_count,
+       t.max_dop_any_plan,
+       t.max_dop_any_plan_last_seen
+FROM top_queries AS t
+ORDER BY t.total_cpu_us DESC";
+
     private async Task<List<object?[]>> ReadReferenceAsync()
     {
         var plan = await _duckDb.PlanArchiveReadAsync("query_stats", "collection_time", Start, TestContext.Current.CancellationToken);
@@ -222,7 +302,7 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 10, $10, 1, $11)";
         using var connection = _duckDb.CreateConnection();
         await connection.OpenAsync(TestContext.Current.CancellationToken);
         using var cmd = connection.CreateCommand();
-        cmd.CommandText = plan.Apply(DrillDownSql.TopCpuQueries);
+        cmd.CommandText = plan.Apply(ReferenceTopCpuSql);
         cmd.Parameters.Add(P(ServerId));
         cmd.Parameters.Add(P(Start));
         cmd.Parameters.Add(P(End));
