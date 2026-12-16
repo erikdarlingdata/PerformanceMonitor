@@ -347,9 +347,16 @@ internal static class QueryStoreDayFiles
                 pragma.ExecuteNonQuery();
             }
 
-            using var cmd = con.CreateCommand();
-            cmd.CommandText = BuildCopySql(day.Day, day.DerivedPaths, tempPath);
-            rows = Convert.ToInt64(cmd.ExecuteScalar(), CultureInfo.InvariantCulture);
+            using (var cmd = con.CreateCommand())
+            {
+                cmd.CommandText = BuildCopySql(day.Day, day.DerivedPaths, tempPath);
+                cmd.ExecuteNonQuery();
+            }
+
+            /* The rows written, from the file's own footer: the COPY's own result row is not what ExecuteScalar returns. */
+            using var count = con.CreateCommand();
+            count.CommandText = $"SELECT count(*)::BIGINT FROM read_parquet('{DuckDbInitializer.EscapeSqlPath(tempPath.Replace("\\", "/"))}')";
+            rows = Convert.ToInt64(count.ExecuteScalar(), CultureInfo.InvariantCulture);
         }
         catch (Exception ex) when (ex is not ArchiveService.SimulatedKillException)
         {

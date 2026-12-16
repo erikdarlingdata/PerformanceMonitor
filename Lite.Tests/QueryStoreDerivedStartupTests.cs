@@ -111,7 +111,11 @@ public sealed class QueryStoreDerivedStartupTests : IDisposable
         var current = Path.Combine(QueryStoreDerivedFiles.FolderFor(_archiveDir), QueryStoreDerivedFiles.DerivedNameFor(source)!);
         Assert.True(File.Exists(current), "the startup step builds the current format's file");
         Assert.False(File.Exists(older), "the older format's file is swept by the same pass");
-        var line = Assert.Single(log.Messages(LogLevel.Information));
+        /* #11484: the day-sum pass that follows the derived files logs its own one line, so the pass is two lines and one of each. */
+        var lines = log.Messages(LogLevel.Information).ToList();
+        Assert.Equal(2, lines.Count);
+        Assert.Single(lines, m => m.StartsWith("Query Store day files", StringComparison.Ordinal));
+        var line = Assert.Single(lines, m => m.StartsWith("Query Store derived files", StringComparison.Ordinal));
         Assert.Contains("built 1", line, StringComparison.Ordinal);
         Assert.Contains(" ms", line, StringComparison.Ordinal);
     }
@@ -170,7 +174,8 @@ public sealed class QueryStoreDerivedStartupTests : IDisposable
         await step.Run(TestContext.Current.CancellationToken);
 
         Assert.False(File.Exists(current));
-        Assert.Single(log.Messages(LogLevel.Information));
+        /* The first run's two lines (the derived files and the day files) and nothing from the second. */
+        Assert.Equal(2, log.Messages(LogLevel.Information).Count());
     }
 
     [Fact]

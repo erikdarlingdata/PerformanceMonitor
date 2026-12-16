@@ -344,6 +344,8 @@ GROUP BY CAST(first_execution_time AS DATE), server_id, database_name, query_id,
         var first = await QueryStoreDayFiles.ReconcileAsync(_archive, logger: null, TestContext.Current.CancellationToken, today: new DateOnly(2026, 1, 24));
 
         Assert.Equal(22, first.Built);
+        Assert.Equal(22, first.Rows);
+        Assert.True(first.Bytes > 0);
         var listed = QueryStoreDayFiles.CurrentDays(_archive).Select(d => d.Day.Day).ToList();
         Assert.Equal(Enumerable.Range(2, 22).Reverse().ToList(), listed);
 
