@@ -556,8 +556,9 @@ public partial class ServerTab : UserControl
         await RefreshEngineEditionAsync();
         await RefreshServerDataStartAsync(hoursBack, fromDate);
 
-        /* #5371: the token is the pass's "a newer request superseded me" signal. The tab loaders below take none, so the
-           stage boundaries are where a superseded pass stops: it does not start a read for a tab nobody is looking at. */
+        /* #5371: the token is the pass's "a newer request superseded me" signal. The stage boundaries are where a superseded pass
+           stops: it does not start a read for a tab nobody is looking at. #11847: the tab loaders below take no token, but the
+           pass runs in a ReadScope on this token, so the read one of them is waiting on is interrupted too. */
         if (ct.IsCancellationRequested) return null;
 
         if (TabReadsCollectorRuns(MainTabControl.SelectedIndex))
@@ -752,7 +753,9 @@ public partial class ServerTab : UserControl
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
             /* #11757: a newer request superseded this pass and its token stopped a read, in the gate's queue or in its statement; the replay
-               loads the tab, and this pass draws nothing. */
+               loads the tab, and this pass draws nothing. #11847: the stop reaches the first-load line, which says "cancelled" for a read
+               that was interrupted. */
+            throw;
         }
         catch (Exception ex) when (!ReadScope.IsCancelled)
         {
@@ -1532,7 +1535,9 @@ public partial class ServerTab : UserControl
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
-            /* #5371: a newer request superseded this pass and its token interrupted the Health or Log read; the replay loads the tab. */
+            /* #5371: a newer request superseded this pass and its token interrupted the Health or Log read; the replay loads the tab.
+               #11847: the stop reaches the first-load line, which says "cancelled" for a read that was interrupted. */
+            throw;
         }
         catch (Exception ex) when (!ReadScope.IsCancelled)
         {
