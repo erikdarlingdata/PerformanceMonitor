@@ -8,8 +8,9 @@ and .github/firstcall-known-misses.json, which names for each known miss the job
 that tracks it, and:
 
   - fails (exit 1, one ::error line per row) on a miss no entry with an OPEN issue covers, when the miss is also over the 6 s fail line
-    (--fail-ms) on both timings, or crashed, timed out or errored. 2 s stays the target the reports show, but a read between 2 and 6 s
-    gets a ::notice and does not fail the job: work on reads already under 6 s has diminishing returns (Erik, 12-15);
+    (--fail-ms) on both timings, or crashed, timed out or errored. The 2 s line is the products' slow-read log line, which flags what to
+    look at, not a requirement every read must meet (Erik, 12-16). A read between 2 and 6 s gets a ::notice and does not fail the job:
+    work on reads already under 6 s has diminishing returns (Erik, 12-15);
   - prints a ::notice, and does not fail, for an entry whose row no longer misses ("remove it from the list") and for an entry whose
     issue is closed ("remove it, or the row fails the job");
   - counts an issue as open when GitHub does not answer (a ::warning), so a GitHub outage never fails the job.
@@ -132,7 +133,7 @@ def main():
         if isinstance(retry_ms, (int, float)):
             shown += f" and {retry_ms:.0f} ms on the re-time"
         if not fails:
-            print(f"::notice title=First-call miss under the fail line::{args.job}: {label} took {shown}, over the {budget:.0f} ms target and under the {args.fail_ms:.0f} ms fail line")
+            print(f"::notice title=First-call miss under the fail line::{args.job}: {label} took {shown}, over the {budget:.0f} ms slow-read line and under the {args.fail_ms:.0f} ms fail line")
             continue
         if hit:
             why = f"its entry names #{hit[0]['issue']}, which is closed: fix the read, or reopen or replace the issue and update the entry"
@@ -157,7 +158,7 @@ def main():
     if isinstance(reported, int) and reported != missed:
         print(f"::warning title=First-call known misses::{args.job}: the report counts {reported} misses and this check found {missed}")
     over = sum(1 for r in rows if r[6])
-    print(f"{args.job}: {len(rows)} rows, {missed} misses over the {budget:.0f} ms target, {over} over the {args.fail_ms:.0f} ms fail line, {bad} failing (not covered by an open known miss)")
+    print(f"{args.job}: {len(rows)} rows, {missed} misses over the {budget:.0f} ms slow-read line, {over} over the {args.fail_ms:.0f} ms fail line, {bad} failing (not covered by an open known miss)")
     sys.exit(1 if bad else 0)
 
 
