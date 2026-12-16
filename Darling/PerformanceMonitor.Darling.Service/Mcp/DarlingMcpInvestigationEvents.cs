@@ -215,36 +215,54 @@ internal static class DarlingMcpInvestigationEvents
             max = Math.Clamp(maxEvents, 1, max);
         }
 
+        /* A name that matches no server is refused first, before the read and before the cursor moves, so it fails at once on every poll
+           and a good name is unaffected. */
+        int? serverId = serverName is null ? null : await resolveServer(serverName, cancellationToken);
+
         var now = utcNow();
         var truncated = false;
-        /* maxAgeMs: replay from the later of the cursor and now minus the age, and say so when the age cut the cursor short. */
+        DateTime? ageFloor = null;
+        /* maxAgeMs: when the age floor is later than the cursor, the cursor starts at the floor and says so. Every row the cursor has
+           answered is at or before its watermark, so older than the floor, and the read below drops every row older than the floor:
+           an event already delivered does not come again and none older than the floor is sent. */
         if (cursor is not null && args["maxAgeMs"] is JsonValue ageValue && ageValue.TryGetValue<long>(out var ageMs) && ageMs > 0)
         {
             var floor = now - TimeSpan.FromMilliseconds(Math.Min(ageMs, MaxAgeMs));
             if (cursor.Watermark < floor)
             {
                 cursor = DarlingMcpInvestigationTools.WaitCursor.At(floor);
+                ageFloor = floor;
                 truncated = true;
             }
         }
 
         IReadOnlyList<InvestigationOpenedRow> fresh;
+        IReadOnlyList<InvestigationOpenedRow> seen;
         if (cursor is null)
         {
-            var seen = await read(now - DarlingMcpInvestigationTools.CursorOverlap, null, DarlingMcpInvestigationTools.WaitReadLimit, cancellationToken);
+            seen = await read(now - DarlingMcpInvestigationTools.CursorOverlap, null, DarlingMcpInvestigationTools.WaitReadLimit, cancellationToken);
             (fresh, cursor) = DarlingMcpInvestigationTools.WaitCursor.Start(now, seen).Advance(seen, max);
         }
         else
         {
-            var seen = await read(cursor.Watermark - DarlingMcpInvestigationTools.CursorOverlap, null, DarlingMcpInvestigationTools.WaitReadLimit, cancellationToken);
+            seen = await read(cursor.Watermark - DarlingMcpInvestigationTools.CursorOverlap, null, DarlingMcpInvestigationTools.WaitReadLimit, cancellationToken);
+            if (ageFloor is { } cut)
+            {
+                seen = seen.Where(r => r.CursorTimeUtc >= cut).ToList();
+            }
+
             (fresh, cursor) = cursor.Advance(seen, max);
         }
+
+        /* A page of exactly max is not more: more is a row the cursor did not answer, found by advancing the cursor past this page.
+           Only the rows the next read would return count: the cursor forgets the ones older than its overlap. */
+        var nextRead = cursor.Watermark - DarlingMcpInvestigationTools.CursorOverlap;
+        var hasMore = fresh.Count >= max && cursor.Advance(seen.Where(r => r.CursorTimeUtc > nextRead).ToList(), 1).Fresh.Count > 0;
 
         var opened = fresh.Where(r => string.Equals(r.Event, InvestigationEvents.Opened, StringComparison.Ordinal)).ToList();
         var events = new JsonArray();
         if (opened.Count > 0)
         {
-            int? serverId = serverName is null ? null : await resolveServer(serverName, cancellationToken);
             var found = (await rows(opened.Select(r => r.RequestId).Distinct().ToArray(), serverId, cancellationToken))
                 .ToDictionary(r => r.RequestId);
             var matched = opened.Where(r => found.ContainsKey(r.RequestId)).ToList();
@@ -272,7 +290,7 @@ internal static class DarlingMcpInvestigationEvents
             ["events"] = events,
             ["cursor"] = cursor.Encode(),
             ["truncated"] = truncated,
-            ["hasMore"] = fresh.Count >= max,
+            ["hasMore"] = hasMore,
             ["nextPollMs"] = NextPollMs,
         };
     }

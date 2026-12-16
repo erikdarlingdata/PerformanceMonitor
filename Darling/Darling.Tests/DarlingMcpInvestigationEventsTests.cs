@@ -15,6 +15,7 @@ using System.Text.Json.Nodes;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.AspNetCore.TestHost;
+using ModelContextProtocol;
 using PerformanceMonitor.Common;
 using PerformanceMonitor.Darling.Service;
 using PerformanceMonitor.Darling.Service.Mcp;
@@ -103,6 +104,65 @@ public sealed class DarlingMcpInvestigationEventsTests
         Assert.Empty(third.Events);
     }
 
+    [Fact]
+    public async Task MaxAgeMs_WithACursor_RepeatsNoDeliveredEvent_AndSendsNoneOlderThanTheFloor()
+    {
+        var journal = new Journal();
+        var start = await journal.PollAsync(null);
+        var delivered = new[] { journal.Add("srv-a", 1), journal.Add("srv-a", 1) };
+        var skipped = journal.Add("srv-a", 1);
+        var first = await journal.PollAsync(start.Cursor, maxEvents: 2);
+        Assert.Equal(delivered.Select(i => i.ToString()), first.Events.Select(e => (string)e!["data"]!["request_id"]!));
+
+        journal.Pass(TimeSpan.FromMinutes(3));
+        var fresh = journal.Add("srv-a", 1);
+        var answer = await journal.PollAsync(first.Cursor, maxAgeMs: 60_000);
+        var again = await journal.PollAsync(answer.Cursor, maxAgeMs: 60_000);
+
+        Assert.True(answer.Truncated);
+        Assert.Equal(fresh.ToString(), (string)Assert.Single(answer.Events)!["data"]!["request_id"]!);
+        Assert.DoesNotContain(skipped.ToString(), answer.Events.Select(e => (string)e!["data"]!["request_id"]!));
+        Assert.Empty(again.Events);
+        Assert.False(again.Truncated);
+    }
+
+    [Fact]
+    public async Task AServerNameThatMatchesNoServer_IsRefusedOnAPollWithNoEvents_AndTheCursorIsNotConsumed()
+    {
+        var journal = new Journal();
+        journal.Add("srv-a", 1);
+        var start = await journal.PollAsync(null);
+
+        var refused = await Assert.ThrowsAsync<McpProtocolException>(() => journal.PollAsync(start.Cursor, server: "nope"));
+        var wanted = journal.Add("srv-a", 1);
+        var answer = await journal.PollAsync(start.Cursor, server: "srv-a");
+
+        Assert.Equal(McpErrorCode.InvalidParams, refused.ErrorCode);
+        Assert.Equal(wanted.ToString(), (string)Assert.Single(answer.Events)!["data"]!["request_id"]!);
+    }
+
+    [Fact]
+    public async Task HasMore_IsFalseForAPageOfExactlyMax_AndTrueWhenOneMoreWaits()
+    {
+        var exact = new Journal();
+        var exactStart = await exact.PollAsync(null);
+        exact.Add("srv-a", 1);
+        exact.Add("srv-a", 1);
+        var full = await exact.PollAsync(exactStart.Cursor, maxEvents: 2);
+
+        var over = new Journal();
+        var overStart = await over.PollAsync(null);
+        over.Add("srv-a", 1);
+        over.Add("srv-a", 1);
+        over.Add("srv-a", 1);
+        var page = await over.PollAsync(overStart.Cursor, maxEvents: 2);
+
+        Assert.Equal(2, full.Events.Count);
+        Assert.False(full.HasMore);
+        Assert.Equal(2, page.Events.Count);
+        Assert.True(page.HasMore);
+    }
+
     /// <summary>An <c>events/list</c> the way a 2026-07-28 client sends one. Answers the body, which carries the result or the error.</summary>
     private static async Task<string> ListAsync(TestServer server)
     {
@@ -129,7 +189,7 @@ public sealed class DarlingMcpInvestigationEventsTests
         return await reader.ReadToEndAsync();
     }
 
-    private sealed record Poll(IReadOnlyList<JsonNode?> Events, string? Cursor, bool HasMore);
+    private sealed record Poll(IReadOnlyList<JsonNode?> Events, string? Cursor, bool HasMore, bool Truncated);
 
     /// <summary>A journal and its requests in memory, read through the same delegates the store fills.</summary>
     private sealed class Journal
@@ -139,6 +199,8 @@ public sealed class DarlingMcpInvestigationEventsTests
         private DateTime _clock = T0;
 
         public Dictionary<Guid, Guid> EventIds { get; } = [];
+
+        public void Pass(TimeSpan span) => _clock += span;
 
         public Guid Add(string server, int serverId, Guid? existing = null, string kind = "opened")
         {
@@ -155,13 +217,15 @@ public sealed class DarlingMcpInvestigationEventsTests
             return id;
         }
 
-        public async Task<Poll> PollAsync(string? cursor, string? server = null, int? maxEvents = null)
+        public async Task<Poll> PollAsync(string? cursor, string? server = null, int? maxEvents = null, long? maxAgeMs = null)
         {
             var parameters = new JsonObject { ["name"] = DarlingMcpInvestigationEvents.EventName, ["cursor"] = cursor };
             if (server is not null)
                 parameters["arguments"] = new JsonObject { ["server_name"] = server };
             if (maxEvents is not null)
                 parameters["maxEvents"] = maxEvents;
+            if (maxAgeMs is not null)
+                parameters["maxAgeMs"] = maxAgeMs;
 
             var result = (JsonObject)await DarlingMcpInvestigationEvents.PollAsync(
                 parameters,
@@ -169,11 +233,12 @@ public sealed class DarlingMcpInvestigationEventsTests
                     _rows.Where(r => r.CursorTimeUtc > since).OrderBy(r => r.CursorTimeUtc).Take(limit).ToList()),
                 (ids, serverId, _) => Task.FromResult<IReadOnlyList<InvestigationRequestRow>>(
                     ids.Where(_requests.ContainsKey).Select(i => _requests[i]).Where(r => serverId is null || r.ServerId == serverId).ToList()),
-                (name, _) => Task.FromResult(_requests.Values.First(r => r.ServerName == name).ServerId),
+                (name, _) => Task.FromResult(_requests.Values.FirstOrDefault(r => r.ServerName == name)?.ServerId
+                    ?? throw new McpProtocolException($"server_name '{name}' matches no monitored server.", McpErrorCode.InvalidParams)),
                 (json, _) => Task.FromResult(json),
                 () => _clock,
                 CancellationToken.None);
-            return new Poll(result["events"]!.AsArray().ToList(), (string?)result["cursor"], (bool)result["hasMore"]!);
+            return new Poll(result["events"]!.AsArray().ToList(), (string?)result["cursor"], (bool)result["hasMore"]!, (bool)result["truncated"]!);
         }
     }
 }
