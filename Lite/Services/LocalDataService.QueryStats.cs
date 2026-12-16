@@ -14,6 +14,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using DuckDB.NET.Data;
 using Microsoft.Data.SqlClient;
+using PerformanceMonitor.Analysis;
 using PerformanceMonitor.Analysis.Baselines;
 using PerformanceMonitor.Collectors;
 using PerformanceMonitor.Ui;
@@ -1000,8 +1001,8 @@ OPTION(RECOMPILE);";
         await connection.OpenAsync();
         using var command = new SqlCommand(query, connection) { CommandTimeout = 30 };
         command.Parameters.Add(new SqlParameter("@query_hash", SqlDbType.VarChar, 64) { Value = queryHash });
-        var result = await command.ExecuteScalarAsync();
-        return result as string;
+        // #11484: read in chunks, as the batch plan fetch does (#9195).
+        return await LivePlanXmlRead.FirstValueAsync(command, CancellationToken.None);
     }
 
     /// <summary>
@@ -1048,8 +1049,8 @@ OPTION(RECOMPILE);',
         using var command = new SqlCommand(query, connection) { CommandTimeout = 30 };
         command.Parameters.Add(new SqlParameter("@object_name", SqlDbType.NVarChar, 128) { Value = objectName });
         command.Parameters.Add(new SqlParameter("@schema_name", SqlDbType.NVarChar, 128) { Value = schemaName });
-        var result = await command.ExecuteScalarAsync();
-        return result as string;
+        // #11484: read in chunks, as the batch plan fetch does (#9195).
+        return await LivePlanXmlRead.FirstValueAsync(command, CancellationToken.None);
     }
 
     /// <summary>
@@ -1095,8 +1096,8 @@ OPTION(RECOMPILE);',
         command.Parameters.Add(new SqlParameter("@h", SqlDbType.VarBinary, 64) { Value = handleBytes });
         command.Parameters.Add(new SqlParameter("@stmt_start", SqlDbType.Int) { Value = statementStartOffset });
         command.Parameters.Add(new SqlParameter("@stmt_end", SqlDbType.Int) { Value = statementEndOffset });
-        var result = await command.ExecuteScalarAsync();
-        return result as string;
+        // #11484: read in chunks, as the batch plan fetch does (#9195).
+        return await LivePlanXmlRead.FirstValueAsync(command, CancellationToken.None);
     }
 
     private static byte[]? HexStringToBytes(string hex)

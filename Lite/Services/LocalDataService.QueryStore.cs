@@ -13,6 +13,7 @@ using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using DuckDB.NET.Data;
+using PerformanceMonitor.Analysis;
 using PerformanceMonitorLite.Database;
 using Microsoft.Data.SqlClient;
 using PerformanceMonitor.Ui;
@@ -1225,8 +1226,8 @@ OPTION(RECOMPILE);',
 
         using var command = new SqlCommand(query, connection) { CommandTimeout = 30 };
         command.Parameters.Add(new SqlParameter("@plan_id", SqlDbType.BigInt) { Value = planId });
-        var result = await command.ExecuteScalarAsync(cancellationToken);
-        return result as string;
+        // #11484: the plan is nvarchar(max), and ExecuteScalarAsync's CPU grows faster than a large plan does (#9195).
+        return await LivePlanXmlRead.FirstValueAsync(command, cancellationToken);
     }
 
     /// <summary>
