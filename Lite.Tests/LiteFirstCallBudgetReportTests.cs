@@ -75,4 +75,61 @@ public sealed class LiteFirstCallBudgetReportTests
             if (Directory.Exists(folder)) Directory.Delete(folder, recursive: true);
         }
     }
+
+    /// <summary>#11875: a re-time that crashed is no second timing. It stays a miss, the report says why, and the pass's crashed check names it.</summary>
+    [Fact]
+    public async System.Threading.Tasks.Task Retime_ThatCrashed_IsAMiss_IsNamedInTheReport_AndFailsTheCrashedCheck()
+    {
+        var folder = Path.Combine(Path.GetTempPath(), "pm-firstcall-retime-crash-" + Guid.NewGuid().ToString("N")[..8]);
+        try
+        {
+            var rows = new List<LiteFirstCallBudgetHarness.Row> { new("get_slow", 3000, "ok", 10, null, null), new("get_fast", 90, "ok", 10, null, null) };
+            var retimed = await LiteFirstCallBudgetHarness.RetimeMissesAsync(rows, r =>
+                System.Threading.Tasks.Task.FromResult(new LiteFirstCallBudgetHarness.Row(r.Tool, 0, "crashed", 0, "InvalidOperationException: re-time boom", null)));
+
+            var slow = retimed.Single(r => r.Tool == "get_slow");
+            Assert.Equal("crashed", slow.Retry!.Status);
+            Assert.True(LiteFirstCallBudgetHarness.IsMiss(slow));
+            Assert.Null(retimed.Single(r => r.Tool == "get_fast").Retry);
+
+            var crashed = LiteFirstCallBudgetHarness.CrashedRows(retimed);
+            Assert.Single(crashed);
+            Assert.Contains("get_slow", crashed[0], StringComparison.Ordinal);
+            Assert.Empty(LiteFirstCallBudgetHarness.CrashedRows(rows));
+
+            LiteFirstCallBudgetHarness.WriteReport(retimed, [], planned: 2, partial: false, folder);
+            Assert.Contains("re-time boom", File.ReadAllText(Path.Combine(folder, "first-call-budget.md")), StringComparison.Ordinal);
+        }
+        finally
+        {
+            if (Directory.Exists(folder)) Directory.Delete(folder, recursive: true);
+        }
+    }
+
+    /// <summary>
+    /// #11875: the re-time starts from nothing. The first run leaves the servers.json its host saved in the config folder, and a second host over that
+    /// folder is refused when it adds the same server, so the paths of the next run of a tool are cleared first.
+    /// </summary>
+    [Fact]
+    public void PrepareRunPaths_AfterAFirstRunOfTheSameTool_ClearsWhatItLeftBehind()
+    {
+        var root = Path.Combine(Path.GetTempPath(), "pm-firstcall-paths-" + Guid.NewGuid().ToString("N")[..8]);
+        try
+        {
+            Directory.CreateDirectory(root);
+            var first = LiteFirstCallBudgetHarness.PrepareRunPaths(root, "get_x");
+            File.WriteAllText(Path.Combine(first.ConfigDir, "servers.json"), "[]");
+            File.WriteAllText(first.ResultFile, "{}");
+
+            var second = LiteFirstCallBudgetHarness.PrepareRunPaths(root, "get_x");
+
+            Assert.True(Directory.Exists(second.ConfigDir));
+            Assert.Empty(Directory.GetFileSystemEntries(second.ConfigDir));
+            Assert.False(File.Exists(second.ResultFile));
+        }
+        finally
+        {
+            if (Directory.Exists(root)) Directory.Delete(root, recursive: true);
+        }
+    }
 }
