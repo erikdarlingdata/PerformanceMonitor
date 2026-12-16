@@ -368,6 +368,7 @@ public sealed class BadActorEarlyReadPassTests : IClassFixture<SharedDuckDbFixtu
     [Fact(Timeout = 600_000)]
     public async Task AnOnDemandPass_AnswersTheSameWithTheEarlyRead_AsWithout()
     {
+        TestContext.Current.CancellationToken.ThrowIfCancellationRequested();
         using (var seeder = new TestDataSeeder(_duckDb))
             await seeder.SeedEverythingOnFireServerAsync();
 
