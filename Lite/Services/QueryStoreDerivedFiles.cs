@@ -223,6 +223,10 @@ internal static class QueryStoreDerivedFiles
                 logger?.LogInformation("Query Store derived files: built {Built}, removed {Swept}, failed {Failed} in {Elapsed} ms", built, swept, failed, watch.ElapsedMilliseconds);
             }
 
+            /* #11484: the day-sum files follow the derived files, under this gate. The pass takes no store lock, throws only a cancellation and
+               stops between days, so a cancelled pass keeps the derived files it just made. */
+            await QueryStoreDayFiles.ReconcileAsync(archivePath, logger, cancellationToken, limiter).ConfigureAwait(false);
+
             return new ReconcileResult(built, swept, failed);
         }
         finally
