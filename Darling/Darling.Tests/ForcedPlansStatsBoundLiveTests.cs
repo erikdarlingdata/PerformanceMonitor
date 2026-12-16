@@ -21,8 +21,8 @@ namespace Darling.Tests;
 
 /// <summary>
 /// #11774: the forced-plan stats read bounds its scan of <c>query_store_stats</c> by the target databases and query ids, so a compressed chunk (segmented by
-/// server only) no longer hands every row of the server to the join. The bound is only a pre-filter: this holds the read to the rows the statement returned
-/// without it, with decoy rows that match the database of one target and the query id of another (the cross product the bound lets through and the join must drop).
+/// server only) does not hand every row of the server to the join. The bound is only a pre-filter: this holds the read to each target's own plans and run counts,
+/// with decoy rows that match the database of one target and the query id of another (the cross product the bound lets through and the join must drop).
 /// </summary>
 /* #1776 own-store: the test mints its own scratch store database through ScratchPostgres. */
 public sealed class ForcedPlansStatsBoundLiveTests
@@ -31,7 +31,7 @@ public sealed class ForcedPlansStatsBoundLiveTests
     private const string ServerName = "s11774";
 
     [Fact]
-    public async Task TheStatsRead_WithTheScanBound_ReturnsTheRowsTheUnboundedReadReturned_AndNeverACrossPairRow()
+    public async Task TheStatsRead_ReturnsEachTargetsOwnPlansAndRunCounts_AndNeverACrossPairRow()
     {
         var cs = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
         Assert.SkipWhen(string.IsNullOrEmpty(cs), "Set DARLING_TEST_PG to run the live forced-plan stats test.");
@@ -60,36 +60,28 @@ CROSS JOIN (VALUES ('DbA', 1), ('DbB', 2), ('DbA', 2), ('DbB', 1), ('DbC', 1)) A
         long[] plans = [11, 22];
         DateTime[] since = [from, from];
 
-        async Task<List<string>> RowsAsync(string sql)
+        await using var command = new NpgsqlCommand(DarlingForcedPlanStateReader.StatsSql, connection);
+        command.Parameters.AddWithValue(ServerId);
+        command.Parameters.AddWithValue(NpgsqlDbType.Timestamp, to);
+        command.Parameters.AddWithValue(NpgsqlDbType.Array | NpgsqlDbType.Text, databases);
+        command.Parameters.AddWithValue(NpgsqlDbType.Array | NpgsqlDbType.Bigint, queries);
+        command.Parameters.AddWithValue(NpgsqlDbType.Array | NpgsqlDbType.Bigint, plans);
+        command.Parameters.AddWithValue(NpgsqlDbType.Array | NpgsqlDbType.Timestamp, since);
+        command.Parameters.AddWithValue(NpgsqlDbType.Array | NpgsqlDbType.Timestamp, since);
+        command.Parameters.AddWithValue(NpgsqlDbType.Timestamp, from);
+        var actual = new List<string>();
+        await using (var reader = await command.ExecuteReaderAsync(ct))
         {
-            await using var command = new NpgsqlCommand(sql, connection);
-            command.Parameters.AddWithValue(ServerId);
-            command.Parameters.AddWithValue(NpgsqlDbType.Timestamp, to);
-            command.Parameters.AddWithValue(NpgsqlDbType.Array | NpgsqlDbType.Text, databases);
-            command.Parameters.AddWithValue(NpgsqlDbType.Array | NpgsqlDbType.Bigint, queries);
-            command.Parameters.AddWithValue(NpgsqlDbType.Array | NpgsqlDbType.Bigint, plans);
-            command.Parameters.AddWithValue(NpgsqlDbType.Array | NpgsqlDbType.Timestamp, since);
-            command.Parameters.AddWithValue(NpgsqlDbType.Array | NpgsqlDbType.Timestamp, since);
-            command.Parameters.AddWithValue(NpgsqlDbType.Timestamp, from);
-            var rows = new List<string>();
-            await using var reader = await command.ExecuteReaderAsync(ct);
             while (await reader.ReadAsync(ct))
             {
-                rows.Add(string.Join("|", Enumerable.Range(0, reader.FieldCount).Select(i => reader.IsDBNull(i) ? "<null>" : Convert.ToString(reader.GetValue(i), CultureInfo.InvariantCulture))));
+                actual.Add(string.Join("|", Enumerable.Range(0, 4).Select(i => Convert.ToString(reader.GetValue(i), CultureInfo.InvariantCulture))));
             }
-
-            return rows.OrderBy(r => r, StringComparer.Ordinal).ToList();
         }
 
-        const string bound = "AND s.database_name = ANY($3) AND s.query_id = ANY($4)";
-        Assert.Contains(bound, DarlingForcedPlanStateReader.StatsSql);
-        var unbounded = DarlingForcedPlanStateReader.StatsSql.Replace(bound, "");
-        var expected = await RowsAsync(unbounded);
-        var actual = await RowsAsync(DarlingForcedPlanStateReader.StatsSql);
-
-        /* Two targets of three plans each. The decoys' plans (query 2 under DbA, query 1 under DbB) never appear under a target. */
-        Assert.Equal(6, expected.Count);
-        Assert.Equal(expected, actual);
-        Assert.DoesNotContain(actual, r => r.StartsWith("DbA|11|21|", StringComparison.Ordinal) || r.StartsWith("DbB|22|11|", StringComparison.Ordinal));
+        /* Target database, forced plan, plan, runs. Each plan ran 3 + n times in hour n, for n from 0 to 40: 41 * 3 + 820 = 943. The decoys' plans
+           (21 to 23 under DbA, 11 to 13 under DbB) belong to no target. */
+        Assert.Equal(
+            ["DbA|11|11|943", "DbA|11|12|943", "DbA|11|13|943", "DbB|22|21|943", "DbB|22|22|943", "DbB|22|23|943"],
+            actual.OrderBy(r => r, StringComparer.Ordinal).ToArray());
     }
 }
