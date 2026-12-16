@@ -452,6 +452,8 @@ public sealed class DarlingMcpTools
             /* #11246: the phase split of a slow call, the way Lite logs it, on every way out. The detector runs beside the family reads on
                an on-demand pass, so the fact pass phase holds its time too. */
             var callTime = System.Diagnostics.Stopwatch.GetElapsedTime(callStarted);
+            PerformanceMonitor.Darling.Analysis.Lab11777.Write("CALL " + AnalysisPhaseSplit.DescribeCall("analyze_server", callTime, pass, tail)
+                + " | " + PerformanceMonitor.Darling.Analysis.Lab11777.Describe(analysisService.LastReadTimeline));
             if (callTime > SlowCallThreshold)
             {
                 logger?.LogInformation("{Line}", AnalysisPhaseSplit.DescribeCall(

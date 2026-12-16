@@ -199,7 +199,7 @@ AND   collection_time <= $3";
         /* #11777: the families of one raw table ask for the same first row, so the first to ask sends one probe from the window start to the
            window end and the others await its answer. The first row at or before a span's end is the probe's row when it is that early, and
            none otherwise, so every span reads the answer it would have read itself. */
-        var probeKey = $"{firstRowSql}|{windowStart.Ticks}";
+        var probeKey = $"{firstRowSql}|{windowStart.Ticks}" + (Lab11777.Has("noshare") ? "|" + family : "");
         TaskCompletionSource<DateTime?>? send = null;
         Task<DateTime?>? shared = null;
         if (spanEnd >= windowStart)
