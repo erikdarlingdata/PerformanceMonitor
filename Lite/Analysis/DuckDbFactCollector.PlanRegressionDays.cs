@@ -91,6 +91,9 @@ public partial class DuckDbFactCollector
     /// <summary>A test seam: the days the last read by day took from day files, and the days it read as intervals.</summary>
     internal (int FromFiles, int AsIntervals) PlanRegressionDaysForTests { get; private set; }
 
+    /// <summary>A test seam (#11246): true reads each day file by itself (its bounds and its rows), as the read did before one read took them all.</summary>
+    internal bool PlanRegressionDayFilesOneReadOffForTests { get; set; }
+
     /// <summary>A test seam: runs after the read listed the day files and before it reads one, so a test can delete a file between the two.</summary>
     internal Action<IReadOnlyList<(DateOnly Day, string Path)>>? AfterDayFilesListedForTests { get; set; }
 
@@ -218,9 +221,11 @@ public partial class DuckDbFactCollector
             {
                 using var privateConnection = new DuckDBConnection("DataSource=:memory:");
                 await privateConnection.OpenAsync(token);
-                foreach (var (day, path) in listed)
+                /* One read for every file's bounds (#11246), or one read for each file when a file fails it. */
+                var allBounds = await QueryStoreDayFiles.ReadBoundsAsync(privateConnection, listed.Select(l => l.Path).ToList(), context.ServerId, token, !PlanRegressionDayFilesOneReadOffForTests);
+                for (var i = 0; i < listed.Count; i++)
                 {
-                    if (await QueryStoreDayFiles.ReadBoundsAsync(privateConnection, path, context.ServerId, token) is { } bounds) fileBounds.Add((day, path, bounds));
+                    if (allBounds[i] is { } bounds) fileBounds.Add((listed[i].Day, listed[i].Path, bounds));
                 }
             }
 

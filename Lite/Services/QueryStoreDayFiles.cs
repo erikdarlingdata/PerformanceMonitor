@@ -109,8 +109,7 @@ WHERE server_id = $1";
                 return null;
             }
 
-            static DateTime? T(System.Data.Common.DbDataReader r, int i) => r.IsDBNull(i) ? null : Convert.ToDateTime(r.GetValue(i), CultureInfo.InvariantCulture);
-            return new DayBounds(Convert.ToInt64(reader.GetValue(0), CultureInfo.InvariantCulture), T(reader, 1), T(reader, 2), T(reader, 3));
+            return ReadBoundsRow(reader, 0);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or DuckDBException)
         {
@@ -118,6 +117,80 @@ WHERE server_id = $1";
             AppLogger.Warn(nameof(QueryStoreDayFiles), $"Could not read the bounds of the day file {Path.GetFileName(path)}; a compare reads that day's intervals: {ex.Message}");
             return null;
         }
+    }
+
+    /// <summary>
+    /// The bounds of <paramref name="serverId"/>'s rows in every day file of <paramref name="paths"/> (#11246), in the order of the paths: one read of
+    /// all the files that exist, grouped by file name, where <see cref="ReadBoundsAsync(DuckDBConnection, string, int, CancellationToken)"/> reads each
+    /// file by itself. A file with no row of the server has Rows = 0, as the single read gives it. A path with no file is null (quiet). When the one read
+    /// throws (a pass swept a file after the existence check, or one file is corrupt) or names a file that was not asked for, each file is read by
+    /// itself, so one bad file costs its own day only. <paramref name="oneRead"/> false is that per-file read, for a test.
+    /// </summary>
+    internal static async Task<DayBounds?[]> ReadBoundsAsync(
+        DuckDBConnection connection, IReadOnlyList<string> paths, int serverId, CancellationToken cancellationToken, bool oneRead = true)
+    {
+        var bounds = new DayBounds?[paths.Count];
+        var present = Enumerable.Range(0, paths.Count).Where(i => File.Exists(paths[i])).ToList();
+        if (present.Count == 0)
+        {
+            return bounds;
+        }
+
+        if (oneRead)
+        {
+            try
+            {
+                /* DuckDB returns each file name as it was given, so the names are matched as the strings passed. */
+                var byName = new Dictionary<string, int>(StringComparer.Ordinal);
+                foreach (var i in present)
+                {
+                    byName[paths[i].Replace("\\", "/")] = i;
+                }
+
+                using var cmd = connection.CreateCommand();
+                cmd.CommandText = $@"SELECT filename, count(*)::BIGINT, CASE WHEN count(min_let) < count(*) THEN NULL ELSE min(min_let) END, max(max_let), max(max_ct)
+FROM read_parquet([{string.Join(", ", byName.Keys.Select(p => $"'{DuckDbInitializer.EscapeSqlPath(p)}'"))}], filename = true)
+WHERE server_id = $1
+GROUP BY filename";
+                cmd.Parameters.Add(new DuckDBParameter { Value = serverId });
+                var read = new DayBounds?[paths.Count];
+                using (var reader = await cmd.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false))
+                {
+                    while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
+                    {
+                        var index = byName.TryGetValue(reader.GetString(0), out var known)
+                            ? known
+                            : throw new InvalidOperationException("The day file read named a file that was not asked for.");
+                        read[index] = ReadBoundsRow(reader, 1);
+                    }
+                }
+
+                /* A file with no row of the server is not in the groups: its bounds are the empty file's, as the single read gives them. */
+                foreach (var i in present)
+                {
+                    bounds[i] = read[i] ?? new DayBounds(0, null, null, null);
+                }
+
+                return bounds;
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or DuckDBException or InvalidOperationException)
+            {
+                AppLogger.Info(nameof(QueryStoreDayFiles), $"One read of the day files' bounds failed, so each file is read by itself: {ex.Message}");
+            }
+        }
+
+        foreach (var i in present)
+        {
+            bounds[i] = await ReadBoundsAsync(connection, paths[i], serverId, cancellationToken).ConfigureAwait(false);
+        }
+
+        return bounds;
+    }
+
+    private static DayBounds ReadBoundsRow(System.Data.Common.DbDataReader r, int first)
+    {
+        static DateTime? T(System.Data.Common.DbDataReader r, int i) => r.IsDBNull(i) ? null : Convert.ToDateTime(r.GetValue(i), CultureInfo.InvariantCulture);
+        return new DayBounds(Convert.ToInt64(r.GetValue(first), CultureInfo.InvariantCulture), T(r, first + 1), T(r, first + 2), T(r, first + 3));
     }
 
     /// <summary>The folder the day files of <paramref name="archivePath"/> live in.</summary>
