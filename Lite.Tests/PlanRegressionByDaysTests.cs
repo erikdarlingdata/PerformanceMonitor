@@ -89,7 +89,7 @@ public sealed partial class PlanRegressionReducedSourceTests
             var (fromKeyed, keyedTime) = await keyed.ReadPlanRegressionCostAsync(context, plan);
             Assert.True(daysTime.FromKeep);
             Assert.True(keyedTime.FromKeep);
-            foreach (var row in fromKeyed) queries.Add(row.Candidate.QueryId);
+            foreach (var row in fromKeyed) queries.Add(row.QueryId);
             Assert.Equal(fromKeyed, fromDays);
         }
 
