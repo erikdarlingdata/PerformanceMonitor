@@ -136,6 +136,9 @@ public sealed partial class DarlingSpeedBudgetStateTests
 
         var end = DateTime.SpecifyKind(LiveClock.Now(), DateTimeKind.Unspecified);
         end = new DateTime(end.Year, end.Month, end.Day, end.Hour, 0, 0, DateTimeKind.Unspecified);
+        /* #11715: the live clock has a fraction of a second, so the fixture's end has one too. Every day bound the steps take is cut to the whole second, so the ledger
+           still holds each raw collection (AssertBuildersCoverTheWindow compares each built hour's raw rows with the ledger). */
+        end = end.AddMilliseconds(593);
         var start = end.AddDays(-FixtureDays);
 
         var tables = await SourceTablesAsync(connection, ct);

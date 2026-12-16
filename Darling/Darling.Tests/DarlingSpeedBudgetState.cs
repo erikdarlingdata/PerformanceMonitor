@@ -156,6 +156,10 @@ internal sealed class DarlingSpeedBudgetState : IDarlingSeedPhases
 
     public async Task AfterDayAsync(string connectionString, DateTime dayStartUtc, DateTime dayEndUtc, CancellationToken ct)
     {
+        /* #11715: the day statements stamp whole seconds, so a bound with a fraction would put the day's first collection in the previous day's range. */
+        dayStartUtc = new DateTime(dayStartUtc.Ticks - dayStartUtc.Ticks % TimeSpan.TicksPerSecond, dayStartUtc.Kind);
+        dayEndUtc = new DateTime(dayEndUtc.Ticks - dayEndUtc.Ticks % TimeSpan.TicksPerSecond, dayEndUtc.Kind);
+
         await using var connection = await OpenAsync(connectionString, ct);
         await ApplyQueryStoreWideAsync(connection, dayStartUtc, dayEndUtc, ct);
 
