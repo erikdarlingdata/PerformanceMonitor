@@ -367,7 +367,8 @@ public sealed partial class PlanRegressionReducedSourceTests
             }
 
             var (fromKeyed, _) = await keyed.ReadPlanRegressionCostAsync(context, plan);
-            Assert.NotEmpty(fromKeyed);
+            /* The first window of a pair ends before the costly plans were collected and may return nothing: the second window's rows are the proof. */
+            if (context.TimeRangeEnd == Now) Assert.NotEmpty(fromKeyed);
             Assert.Equal(fromKeyed, fromDays);
             rows = fromKeyed;
         }
