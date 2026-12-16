@@ -7,8 +7,10 @@
  */
 
 using System;
+using System.Diagnostics;
 using System.Threading;
 using System.Threading.Tasks;
+using PerformanceMonitorLite.Database;
 
 namespace PerformanceMonitorLite.Services;
 
@@ -74,7 +76,11 @@ internal sealed class ArchiveReadLimiter
     /// </summary>
     internal async Task<IDisposable> EnterAsync(CancellationToken cancellationToken)
     {
+        /* #11847: the wait is added to the tally of the read that asked, when one is open (a tab switch or an MCP call). Outside one this is a null check. */
+        var tally = ReadLockWaitTally.Current;
+        var waitStarted = tally is null ? 0 : Stopwatch.GetTimestamp();
         await _slots.WaitAsync(cancellationToken).ConfigureAwait(false);
+        tally?.RecordSlotWait(Stopwatch.GetTimestamp() - waitStarted);
         return new Slot(_slots);
     }
 

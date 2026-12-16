@@ -47,6 +47,8 @@ internal sealed class ReadLockWaitTally : IDisposable
     private long _waitTicks;
     private long _gateWaitTicks;
     private int _gateReads;
+    private long _slotWaitTicks;
+    private int _slotReads;
     private int _answerKept;
     private long _archiveSpanTicks;
     private long _archiveFiles;
@@ -86,6 +88,17 @@ internal sealed class ReadLockWaitTally : IDisposable
     {
         Interlocked.Add(ref _gateWaitTicks, waitedTicks);
         Interlocked.Increment(ref _gateReads);
+    }
+
+    /// <summary>
+    /// #11847: adds one archive read's wait for a slot of the <c>ArchiveReadLimiter</c>, measured where the read enters the limiter, before
+    /// it asks for the read lock. A read that went through the limiter counts even when it waited no time, so a tab-switch line can say
+    /// the slot was part of its wait and report 0 ms.
+    /// </summary>
+    internal void RecordSlotWait(long waitedTicks)
+    {
+        Interlocked.Add(ref _slotWaitTicks, waitedTicks);
+        Interlocked.Increment(ref _slotReads);
     }
 
     /// <summary>
@@ -138,6 +151,12 @@ internal sealed class ReadLockWaitTally : IDisposable
     /// <summary>The time the reads of this tally waited at a Query Store read gate (#11757), apart from the read lock wait.</summary>
     internal TimeSpan GateWait => Elapsed(Interlocked.Read(ref _gateWaitTicks));
 
+    /// <summary>#11847: the time the reads of this tally waited for an archive read slot, apart from the read lock wait.</summary>
+    internal TimeSpan SlotWait => Elapsed(Interlocked.Read(ref _slotWaitTicks));
+
+    /// <summary>#11847: how many reads took an archive read slot under this tally.</summary>
+    internal int SlotReads => Volatile.Read(ref _slotReads);
+
     /// <summary>How many reads went through a Query Store read gate under this tally (#11757). Zero for a tab whose reads take no gate.</summary>
     internal int GateReads => Volatile.Read(ref _gateReads);
 
@@ -157,6 +176,8 @@ internal sealed class ReadLockWaitTally : IDisposable
             Interlocked.Add(ref _outer._waitTicks, Interlocked.Read(ref _waitTicks));
             Interlocked.Add(ref _outer._gateWaitTicks, Interlocked.Read(ref _gateWaitTicks));
             Interlocked.Add(ref _outer._gateReads, Volatile.Read(ref _gateReads));
+            Interlocked.Add(ref _outer._slotWaitTicks, Interlocked.Read(ref _slotWaitTicks));
+            Interlocked.Add(ref _outer._slotReads, Volatile.Read(ref _slotReads));
             if (AnswerKept) _outer.RecordAnswerKept();
             Interlocked.Add(ref _outer._archiveSpanTicks, Interlocked.Read(ref _archiveSpanTicks));
             Interlocked.Add(ref _outer._archiveFiles, Interlocked.Read(ref _archiveFiles));
