@@ -168,36 +168,41 @@ absent AS (
     JOIN marks AS mk ON mk.database_name = g.database_name AND mk.mr = g.miss_rank)";
 
     /// <summary>
-    /// The text of each listed query. $1 server, $2 start, $3 end, then two parallel arrays (database, query_id). The text dimension first
-    /// and the newest inline text second, as the grid resolves it (the same fallback the plan-force pre-check reads); cut to
-    /// <see cref="QueryTextChars"/> + 1 characters so the caller can tell a cut.
-    /// <para>#11774: the inline fallback is one read of <c>query_store_stats</c> for every query the dimension has no text for, not one read per
-    /// query. A query with no stored text anywhere (a hint set on a query the Query Store collector never captured) used to cost one walk of
-    /// every chunk of the window each, and on a compressed chunk each walk decompresses the chunk's batches before it can reject a row. The
-    /// one read joins the missing pairs to the rows, so a chunk is read once whatever the number of missing queries, and keeps the
-    /// per-query rule: the newest row of the window with text, ties broken by collection_id.</para>
+    /// Step 1 of the text lookup: the text of each listed query from the newest part of the window. $1 server, $2 the probe's lower bound
+    /// (exclusive), $3 end (inclusive), then two parallel arrays (database, query_id). The text dimension first and the newest inline text
+    /// second, as the grid resolves it (the same fallback the plan-force pre-check reads); cut to <see cref="QueryTextChars"/> + 1
+    /// characters so the caller can tell a cut. A query with no text in either place returns null.
+    /// <para>#11774: the inline fallback is one LIMIT 1 probe per query, and it stops in the newest chunk when that chunk has the text. It
+    /// reads only the last <see cref="QueryTextProbeWindow"/> of the window: a query with no stored text anywhere (a hint set on a query the
+    /// Query Store collector never captured) used to cost one walk of every chunk of the window each, and on a compressed chunk each walk
+    /// decompresses the chunk's batches before it can reject a row. The older part of the window is <see cref="QueryTextOlderSql"/>, and only
+    /// for the queries this statement found nothing for.</para>
     /// </summary>
-    public const string QueryTextSql = @"
-WITH k AS (
-    SELECT database_name, query_id FROM unnest($4::text[], $5::bigint[]) AS k(database_name, query_id)),
-dim AS (
-    SELECT k.database_name, k.query_id, x.query_sql_text
-    FROM k
-    JOIN query_store_text AS x ON x.server_id = $1 AND x.database_name = k.database_name AND x.query_id = k.query_id
-    WHERE x.query_sql_text IS NOT NULL),
-miss AS (
-    SELECT k.database_name, k.query_id FROM k
-    WHERE NOT EXISTS (SELECT 1 FROM dim AS d WHERE d.database_name = k.database_name AND d.query_id = k.query_id)),
-inl AS (
-    SELECT DISTINCT ON (s.database_name, s.query_id) s.database_name, s.query_id, s.query_text
-    FROM query_store_stats AS s
-    JOIN miss AS m ON m.database_name = s.database_name AND m.query_id = s.query_id
-    WHERE s.server_id = $1 AND s.collection_time > $2 AND s.collection_time <= $3 AND s.query_text IS NOT NULL
-    ORDER BY s.database_name, s.query_id, s.collection_time DESC, s.collection_id DESC)
-SELECT k.database_name, k.query_id, LEFT(COALESCE(d.query_sql_text, i.query_text), 1001)
-FROM k
-LEFT JOIN dim AS d ON d.database_name = k.database_name AND d.query_id = k.query_id
-LEFT JOIN inl AS i ON i.database_name = k.database_name AND i.query_id = k.query_id";
+    public const string QueryTextProbeSql = @"
+SELECT k.database_name, k.query_id, LEFT(COALESCE(
+    (SELECT x.query_sql_text FROM query_store_text AS x WHERE x.server_id = $1 AND x.database_name = k.database_name AND x.query_id = k.query_id),
+    (SELECT s.query_text FROM query_store_stats AS s
+      WHERE s.server_id = $1 AND s.database_name = k.database_name AND s.query_id = k.query_id
+      AND s.collection_time > $2 AND s.collection_time <= $3 AND s.query_text IS NOT NULL
+      ORDER BY s.collection_time DESC, s.collection_id DESC LIMIT 1)), 1001)
+FROM unnest($4::text[], $5::bigint[]) AS k(database_name, query_id)";
+
+    /// <summary>
+    /// Step 2 of the text lookup: the newest inline text of the queries step 1 found nothing for, from the older part of the window. $1 server,
+    /// $2 the window start (exclusive), $3 the probe's lower bound (inclusive), then two parallel arrays (database, query_id). One read joins
+    /// the missing pairs to the rows, so a chunk is read once whatever the number of missing queries. Every row here is older than every row
+    /// step 1 read, so a text step 1 found is always newer than any this returns, and the per-query rule (the newest row with text, ties
+    /// broken by collection_id) holds across the two. A query with no inline text in the older part returns no row.
+    /// </summary>
+    public const string QueryTextOlderSql = @"
+SELECT DISTINCT ON (s.database_name, s.query_id) s.database_name, s.query_id, LEFT(s.query_text, 1001)
+FROM unnest($4::text[], $5::bigint[]) AS k(database_name, query_id)
+JOIN query_store_stats AS s ON s.server_id = $1 AND s.database_name = k.database_name AND s.query_id = k.query_id
+ AND s.collection_time > $2 AND s.collection_time <= $3 AND s.query_text IS NOT NULL
+ORDER BY s.database_name, s.query_id, s.collection_time DESC, s.collection_id DESC";
+
+    /// <summary>How much of the end of the window step 1 probes: the newest chunk holds up to a day of rows.</summary>
+    public static readonly TimeSpan QueryTextProbeWindow = TimeSpan.FromDays(1);
 
     /// <summary>Reads the hints of one server in the window <paramref name="start"/> to <paramref name="end"/> (UTC), optionally narrowed to databases and one query.</summary>
     public static async Task<QueryStoreHintRead> ReadAsync(
@@ -288,19 +293,7 @@ LEFT JOIN inl AS i ON i.database_name = k.database_name AND i.query_id = k.query
             return listed;
 
         var keys = listed.Select(h => (h.DatabaseName, h.QueryId)).Distinct().ToList();
-        var text = new Dictionary<(string, long), string?>();
-        await using (var command = postgres.CreateCommand(QueryTextSql))
-        {
-            command.CommandTimeout = commandTimeoutSeconds;
-            command.Parameters.AddWithValue(serverId);
-            command.Parameters.AddWithValue(NpgsqlDbType.Timestamp, DateTime.SpecifyKind(start, DateTimeKind.Unspecified));
-            command.Parameters.AddWithValue(NpgsqlDbType.Timestamp, DateTime.SpecifyKind(end, DateTimeKind.Unspecified));
-            command.Parameters.AddWithValue(NpgsqlDbType.Array | NpgsqlDbType.Text, keys.Select(k => k.DatabaseName).ToArray());
-            command.Parameters.AddWithValue(NpgsqlDbType.Array | NpgsqlDbType.Bigint, keys.Select(k => k.QueryId).ToArray());
-            await using var reader = await command.ExecuteReaderAsync(cancellationToken);
-            while (await reader.ReadAsync(cancellationToken))
-                text[(reader.GetString(0), reader.GetInt64(1))] = reader.IsDBNull(2) ? null : reader.GetString(2);
-        }
+        var text = await ReadQueryTextsAsync(postgres, serverId, keys, start, end, commandTimeoutSeconds, cancellationToken);
 
         return listed
             .Select(h =>
@@ -311,5 +304,45 @@ LEFT JOIN inl AS i ON i.database_name = k.database_name AND i.query_id = k.query
                 return h with { QueryText = cut ? t[..QueryTextChars] : t, QueryTextTruncated = cut };
             })
             .ToList();
+    }
+
+    /// <summary>
+    /// The text of each key (database, query_id) in the window, null for a key with none. #11774: step 1 probes the newest
+    /// <see cref="QueryTextProbeWindow"/> per query. Only when it left a key without text, and the window reaches further back, does step 2
+    /// read the rest of the window once for those keys. When step 1 finds every key the stats are not read a second time.
+    /// </summary>
+    public static async Task<Dictionary<(string Database, long QueryId), string?>> ReadQueryTextsAsync(
+        NpgsqlDataSource postgres, int serverId, IReadOnlyList<(string Database, long QueryId)> keys, DateTime start, DateTime end,
+        int commandTimeoutSeconds = StorageCommandDeadlines.McpReadSeconds,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(postgres);
+        ArgumentNullException.ThrowIfNull(keys);
+        var from = DateTime.SpecifyKind(start, DateTimeKind.Unspecified);
+        var to = DateTime.SpecifyKind(end, DateTimeKind.Unspecified);
+        var bound = to - QueryTextProbeWindow > from ? to - QueryTextProbeWindow : from;
+
+        var text = new Dictionary<(string, long), string?>();
+        async Task RunAsync(string sql, DateTime lower, DateTime upper, IReadOnlyList<(string Database, long QueryId)> asked)
+        {
+            await using var command = postgres.CreateCommand(sql);
+            command.CommandTimeout = commandTimeoutSeconds;
+            command.Parameters.AddWithValue(serverId);
+            command.Parameters.AddWithValue(NpgsqlDbType.Timestamp, lower);
+            command.Parameters.AddWithValue(NpgsqlDbType.Timestamp, upper);
+            command.Parameters.AddWithValue(NpgsqlDbType.Array | NpgsqlDbType.Text, asked.Select(k => k.Database).ToArray());
+            command.Parameters.AddWithValue(NpgsqlDbType.Array | NpgsqlDbType.Bigint, asked.Select(k => k.QueryId).ToArray());
+            await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+            while (await reader.ReadAsync(cancellationToken))
+                text[(reader.GetString(0), reader.GetInt64(1))] = reader.IsDBNull(2) ? null : reader.GetString(2);
+        }
+
+        await RunAsync(QueryTextProbeSql, bound, to, keys);
+        if (bound <= from)
+            return text;
+        var missing = keys.Where(k => text.GetValueOrDefault(k) is null).Distinct().ToList();
+        if (missing.Count > 0)
+            await RunAsync(QueryTextOlderSql, from, bound, missing);
+        return text;
     }
 }

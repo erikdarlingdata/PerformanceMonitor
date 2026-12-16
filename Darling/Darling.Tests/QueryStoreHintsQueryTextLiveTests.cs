@@ -62,37 +62,51 @@ FROM unnest($4::text[], $5::bigint[]) AS k(database_name, query_id)";
         ExecAsync(connection, string.Create(CultureInfo.InvariantCulture,
             $"INSERT INTO collect.query_store_text (server_id, database_name, query_id, query_sql_text, last_seen) VALUES ({ServerId}, {Lit(db)}, {query}, {Lit(text)}, timestamp '{Ts(end)}')"), ct);
 
+    /// <summary>The scratch store's connection string (an open <see cref="NpgsqlConnection"/> drops the password from its own).</summary>
+    private static readonly AsyncLocal<string?> ScratchConnectionString = new();
+
     private static async Task RunStoreAsync(Func<NpgsqlConnection, DateTime, CancellationToken, Task> body)
     {
         var baseCs = BaseConnectionString;
         Assert.SkipWhen(string.IsNullOrEmpty(baseCs), "Set DARLING_TEST_PG to a Postgres connection string to run the #11774 live test.");
         var ct = TestContext.Current.CancellationToken;
         await using var scratch = await ScratchPostgres.CreateAsync(baseCs!, ct);
+        ScratchConnectionString.Value = scratch.ConnectionString;
         await using var connection = new NpgsqlConnection(scratch.ConnectionString);
         await connection.OpenAsync(ct);
         await PgMigrations.MigrateAsync(connection, ct);
         await body(connection, LiveClock.AnchoredEnd(), ct);
     }
 
-    private static NpgsqlCommand Bind(NpgsqlConnection connection, string sql, DateTime end, IReadOnlyList<(string Db, long Query)> keys)
+    private static NpgsqlCommand Bind(NpgsqlConnection connection, string sql, DateTime lower, DateTime upper, IReadOnlyList<(string Db, long Query)> keys)
     {
         var command = new NpgsqlCommand(sql, connection) { CommandTimeout = 120 };
         command.Parameters.AddWithValue(ServerId);
-        command.Parameters.AddWithValue(NpgsqlDbType.Timestamp, DateTime.SpecifyKind(end.AddHours(-24), DateTimeKind.Unspecified));
-        command.Parameters.AddWithValue(NpgsqlDbType.Timestamp, DateTime.SpecifyKind(end, DateTimeKind.Unspecified));
+        command.Parameters.AddWithValue(NpgsqlDbType.Timestamp, DateTime.SpecifyKind(lower, DateTimeKind.Unspecified));
+        command.Parameters.AddWithValue(NpgsqlDbType.Timestamp, DateTime.SpecifyKind(upper, DateTimeKind.Unspecified));
         command.Parameters.AddWithValue(NpgsqlDbType.Array | NpgsqlDbType.Text, keys.Select(k => k.Db).ToArray());
         command.Parameters.AddWithValue(NpgsqlDbType.Array | NpgsqlDbType.Bigint, keys.Select(k => k.Query).ToArray());
         return command;
     }
 
-    private static async Task<List<string>> TextsAsync(NpgsqlConnection connection, string sql, DateTime end, IReadOnlyList<(string Db, long Query)> keys, CancellationToken ct)
+    private static async Task<List<string>> TextsAsync(NpgsqlConnection connection, string sql, DateTime end, int hours, IReadOnlyList<(string Db, long Query)> keys, CancellationToken ct)
     {
-        await using var command = Bind(connection, sql, end, keys);
+        await using var command = Bind(connection, sql, end.AddHours(-hours), end, keys);
         await using var reader = await command.ExecuteReaderAsync(ct);
         var rows = new List<string>();
         while (await reader.ReadAsync(ct))
             rows.Add(reader.GetString(0) + "|" + reader.GetInt64(1).ToString(CultureInfo.InvariantCulture) + "|" + (reader.IsDBNull(2) ? "<null>" : reader.GetString(2)));
         return rows.OrderBy(r => r, StringComparer.Ordinal).ToList();
+    }
+
+    /// <summary>The shipped two-step read, through the reader on a data source over the same store, in the same row shape as <see cref="TextsAsync"/>.</summary>
+    private static async Task<List<string>> ShippedAsync(NpgsqlConnection connection, DateTime end, int hours, IReadOnlyList<(string Db, long Query)> keys, CancellationToken ct)
+    {
+        var connectionString = new NpgsqlConnectionStringBuilder(ScratchConnectionString.Value) { SearchPath = PgSchemaGenerator.SearchPath }.ConnectionString;
+        await using var dataSource = NpgsqlDataSource.Create(connectionString);
+        var read = await DarlingQueryStoreHintReader.ReadQueryTextsAsync(dataSource, ServerId, keys, end.AddHours(-hours), end, 120, ct);
+        return keys.Select(k => k.Db + "|" + k.Query.ToString(CultureInfo.InvariantCulture) + "|" + (read.GetValueOrDefault(k) ?? "<null>"))
+            .OrderBy(r => r, StringComparer.Ordinal).ToList();
     }
 
     [Fact]
@@ -117,8 +131,8 @@ FROM unnest($4::text[], $5::bigint[]) AS k(database_name, query_id)";
 
             /* Query 6 has no row anywhere. Query 9 is asked for in database A, where it has no text. */
             var keys = new (string, long)[] { ("A", 1), ("A", 2), ("A", 3), ("A", 4), ("A", 5), ("A", 6), ("A", 7), ("A", 8), ("B", 8), ("A", 9), ("B", 9) };
-            var reference = await TextsAsync(connection, ReferenceSql, end, keys, ct);
-            var shipped = await TextsAsync(connection, DarlingQueryStoreHintReader.QueryTextSql, end, keys, ct);
+            var reference = await TextsAsync(connection, ReferenceSql, end, 24, keys, ct);
+            var shipped = await ShippedAsync(connection, end, 24, keys, ct);
 
             Assert.Equal(reference, shipped);
             Assert.Contains("A|1|FROM DIM", shipped);
@@ -135,10 +149,78 @@ FROM unnest($4::text[], $5::bigint[]) AS k(database_name, query_id)";
         });
     }
 
-    /// <summary>The times the plan enters a scan of <c>query_store_stats</c> (a plain table here, or a chunk of the hypertable): the sum of the scan nodes' loops.</summary>
-    private static async Task<long> StatsScanEntriesAsync(NpgsqlConnection connection, string sql, DateTime end, IReadOnlyList<(string Db, long Query)> keys, CancellationToken ct)
+    /// <summary>
+    /// A 72 hour window splits at 24 hours before the end: the probe reads the newest day, the older step reads the rest, and the text found
+    /// is the newest one whichever side holds it. Text exactly at the split belongs to the older step (the probe's range is exclusive at its
+    /// bottom), text on both sides of it takes the newer, a tie on collection_time on either side takes the higher collection_id, and a row at
+    /// the window's own start is outside it.
+    /// </summary>
+    [Fact]
+    public async Task TheTextAcrossTheSplitOfTheWindow_IsTheNewestOnWhicheverSideHoldsIt()
     {
-        await using var command = Bind(connection, "EXPLAIN (ANALYZE, FORMAT JSON) " + sql, end, keys);
+        await RunStoreAsync(async (connection, end, ct) =>
+        {
+            const int day = 24 * 60;
+            await StatsAsync(connection, end, "A", 1, "exactly at the split", day, 1, ct);
+            await StatsAsync(connection, end, "A", 2, "older side", day + 1, 2, ct);
+            await StatsAsync(connection, end, "A", 2, "newer side", day - 1, 3, ct);
+            await StatsAsync(connection, end, "A", 3, "only the older side", day + 90, 4, ct);
+            await StatsAsync(connection, end, "A", 4, "older tie, low id", day + 5, 5, ct);
+            await StatsAsync(connection, end, "A", 4, "older tie, high id", day + 5, 6, ct);
+            await StatsAsync(connection, end, "A", 5, "newer tie, low id", 10, 7, ct);
+            await StatsAsync(connection, end, "A", 5, "newer tie, high id", 10, 8, ct);
+            await StatsAsync(connection, end, "A", 5, "older, never wins", day + 10, 9, ct);
+            await StatsAsync(connection, end, "A", 6, "at the window start", 3 * day, 10, ct);
+            await StatsAsync(connection, end, "A", 7, "just inside the window", 3 * day - 1, 11, ct);
+            await StatsAsync(connection, end, "A", 8, null, 5, 12, ct);
+            await StatsAsync(connection, end, "A", 8, "newest row has no text, so this one", day + 3, 13, ct);
+            await DimAsync(connection, end, "A", 9, "dimension wins over the older side", ct);
+            await StatsAsync(connection, end, "A", 9, "older inline", day + 3, 14, ct);
+
+            var keys = new (string, long)[] { ("A", 1), ("A", 2), ("A", 3), ("A", 4), ("A", 5), ("A", 6), ("A", 7), ("A", 8), ("A", 9), ("A", 10) };
+            var reference = await TextsAsync(connection, ReferenceSql, end, 72, keys, ct);
+            var shipped = await ShippedAsync(connection, end, 72, keys, ct);
+
+            Assert.Equal(reference, shipped);
+            Assert.Contains("A|1|exactly at the split", shipped);
+            Assert.Contains("A|2|newer side", shipped);
+            Assert.Contains("A|3|only the older side", shipped);
+            Assert.Contains("A|4|older tie, high id", shipped);
+            Assert.Contains("A|5|newer tie, high id", shipped);
+            Assert.Contains("A|6|<null>", shipped);
+            Assert.Contains("A|7|just inside the window", shipped);
+            Assert.Contains("A|8|newest row has no text, so this one", shipped);
+            Assert.Contains("A|9|dimension wins over the older side", shipped);
+            Assert.Contains("A|10|<null>", shipped);
+        });
+    }
+
+    /// <summary>A window shorter than the probe's day: the probe is bounded by the window's own start, and no older step runs.</summary>
+    [Fact]
+    public async Task AWindowShorterThanTheProbeRange_StopsAtItsOwnStart()
+    {
+        await RunStoreAsync(async (connection, end, ct) =>
+        {
+            await StatsAsync(connection, end, "A", 1, "inside 12 hours", 11 * 60, 1, ct);
+            await StatsAsync(connection, end, "A", 2, "outside 12 hours", 13 * 60, 2, ct);
+            await StatsAsync(connection, end, "A", 3, "at the start", 12 * 60, 3, ct);
+            await StatsAsync(connection, end, "A", 3, "older than the start", 13 * 60, 4, ct);
+
+            var keys = new (string, long)[] { ("A", 1), ("A", 2), ("A", 3) };
+            var reference = await TextsAsync(connection, ReferenceSql, end, 12, keys, ct);
+            var shipped = await ShippedAsync(connection, end, 12, keys, ct);
+
+            Assert.Equal(reference, shipped);
+            Assert.Contains("A|1|inside 12 hours", shipped);
+            Assert.Contains("A|2|<null>", shipped);
+            Assert.Contains("A|3|<null>", shipped);
+        });
+    }
+
+    /// <summary>The times the plan enters a scan of <c>query_store_stats</c> (a plain table here, or a chunk of the hypertable): the sum of the scan nodes' loops.</summary>
+    private static async Task<long> StatsScanEntriesAsync(NpgsqlConnection connection, string sql, DateTime lower, DateTime upper, IReadOnlyList<(string Db, long Query)> keys, CancellationToken ct)
+    {
+        await using var command = Bind(connection, "EXPLAIN (ANALYZE, FORMAT JSON) " + sql, lower, upper, keys);
         var json = (string)(await command.ExecuteScalarAsync(ct))!;
         using var doc = JsonDocument.Parse(json);
         long entries = 0;
@@ -158,11 +240,12 @@ FROM unnest($4::text[], $5::bigint[]) AS k(database_name, query_id)";
     }
 
     /// <summary>
-    /// 40 listed queries have no dimension text and inline rows. The per-query statement enters the stats table once for each of them. The
-    /// shipped one enters it once for all of them, which is what keeps a compressed chunk from being decompressed again for each query.
+    /// 40 listed queries have no text in the newest day and inline rows older than it. The per-query statement enters the stats table once for
+    /// each of them over the same range. The older step enters it once for all of them, which is what keeps a compressed chunk from being
+    /// decompressed again for each query.
     /// </summary>
     [Fact]
-    public async Task ManyQueriesWithNoDimensionText_ReadTheStatsOnceNotOncePerQuery()
+    public async Task ManyQueriesWithNoRecentText_ReadTheOlderStatsOnceNotOncePerQuery()
     {
         await RunStoreAsync(async (connection, end, ct) =>
         {
@@ -172,17 +255,19 @@ FROM unnest($4::text[], $5::bigint[]) AS k(database_name, query_id)";
                 var db = q % 2 == 0 ? "A" : "B";
                 keys.Add((db, q));
                 for (var snap = 0; snap < 6; snap++)
-                    await StatsAsync(connection, end, db, q, "text " + q + " " + snap, 10 + snap, 100_000 + q * 10 + snap, ct);
+                    await StatsAsync(connection, end, db, q, "text " + q + " " + snap, 2 * 24 * 60 + snap, 100_000 + q * 10 + snap, ct);
             }
 
             await ExecAsync(connection, "ANALYZE collect.query_store_stats", ct);
             await ExecAsync(connection, "ANALYZE collect.query_store_text", ct);
 
-            var perQuery = await StatsScanEntriesAsync(connection, ReferenceSql, end, keys, ct);
-            var shipped = await StatsScanEntriesAsync(connection, DarlingQueryStoreHintReader.QueryTextSql, end, keys, ct);
+            var start = end.AddDays(-7);
+            var bound = end.AddDays(-1);
+            var perQuery = await StatsScanEntriesAsync(connection, ReferenceSql, start, bound, keys, ct);
+            var older = await StatsScanEntriesAsync(connection, DarlingQueryStoreHintReader.QueryTextOlderSql, start, bound, keys, ct);
 
             Assert.True(perQuery >= 40, $"the per-query statement should enter the stats once for each of the 40 queries (entered {perQuery})");
-            Assert.True(shipped <= 2, $"the shipped statement entered the stats {shipped} times for 40 queries");
+            Assert.True(older <= 2, $"the older step entered the stats {older} times for 40 queries");
         });
     }
 }
