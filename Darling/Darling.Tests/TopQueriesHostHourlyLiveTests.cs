@@ -44,6 +44,7 @@ public sealed class TopQueriesHostHourlyLiveTests
         Plain,
         Bounds,
         RestartTarget,
+        NullWinners,
     }
 
     private sealed record Case(string Label, TopRanking Ranking, bool ByHostObject, int MinDop, DatabaseFilter Databases, int Top);
@@ -533,6 +534,26 @@ public sealed class TopQueriesHostHourlyLiveTests
                 """, start.AddHours(1), start.AddHours(12));
             await DarlingMcpTestData.ExecAsync(connection, ct,
                 "INSERT INTO collect.query_text_dim (digest, query_text, last_seen) VALUES (sha256(convert_to('rtext', 'UTF8')), 'SELECT r_target', now())");
+        }
+
+        if (shape == Shape.NullWinners)
+        {
+            /* Two statements with no hash, one ad hoc and one hosted by a procedure, each heavy enough to rank first on every ranking. */
+            await DarlingMcpTestData.ExecAsync(connection, ct, $"""
+                INSERT INTO collect.query_stats (collection_id, collection_time, server_id, server_name, database_name, query_hash, host_object_name, query_text_digest,
+                                                 delta_execution_count, delta_worker_time, delta_elapsed_time, delta_logical_reads, last_execution_time, max_dop,
+                                                 sample_interval_seconds)
+                SELECT 916430000000 + row_number() OVER (ORDER BY s, t), t, {ServerId}, '{ServerName}', 'dbN', NULL,
+                       CASE WHEN s = 2 THEN 'dbo.ProcNull' END, sha256(convert_to('nulltxt' || s, 'UTF8')),
+                       500, 5000000, 5000000, 5000000, t - interval '1 minute', 3, 600
+                FROM generate_series(1, 2) AS s
+                CROSS JOIN generate_series($1::timestamp, $2::timestamp, interval '10 minutes') AS t
+                """, start.AddHours(-2), end.AddHours(1));
+            await DarlingMcpTestData.ExecAsync(connection, ct, """
+                INSERT INTO collect.query_text_dim (digest, query_text, last_seen)
+                SELECT sha256(convert_to('nulltxt' || s, 'UTF8')), 'SELECT null_hash ' || s, now() FROM generate_series(1, 2) AS s
+                ON CONFLICT (digest) DO NOTHING
+                """);
         }
 
         await QueryStatsLedgerSeed.SeedAsync(connection, start.AddHours(-4), end.AddHours(3), ct);
