@@ -232,7 +232,9 @@ internal static partial class DarlingSpeedBudgetStore
         {
             await ProductStoreObjects.BuildAsync(connectionString, ct);
 
-            var end = DateTime.SpecifyKind(endUtc, DateTimeKind.Utc);
+            /* #11715: the day statements write whole-second TIMESTAMP literals, so a day's first collection sits just before a day bound that carries a fraction. It then
+               belongs to the previous day's range, which was processed before the row existed, and no day step counts it. Every day bound is the whole second. */
+            var end = DateTime.SpecifyKind(new DateTime(endUtc.Ticks - endUtc.Ticks % TimeSpan.TicksPerSecond), DateTimeKind.Utc);
             var start = end.AddDays(-Days);
             var servers = await RegisterServersAsync(connectionString, ct);
 
@@ -366,7 +368,8 @@ internal static partial class DarlingSpeedBudgetStore
         var result = new List<DarlingSeededServer>();
         await using var connection = new NpgsqlConnection(connectionString);
         await connection.OpenAsync(ct);
-        var now = DateTime.SpecifyKind(DateTime.UtcNow, DateTimeKind.Unspecified);
+        var utcNow = DateTime.UtcNow;
+        var now = DateTime.SpecifyKind(new DateTime(utcNow.Ticks - utcNow.Ticks % TimeSpan.TicksPerSecond), DateTimeKind.Unspecified);
         var id = FirstServerId;
         foreach (var spec in ServerSpecs)
         {

@@ -1234,7 +1234,7 @@ jobs:
           dotnet run --project Lite.Tests/Lite.Tests.csproj -c Release --no-build -- -class PerformanceMonitorLite.Tests.LiteFirstCallBudgetHarness
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-      # #11715: the job fails on any miss the known-misses list (.github/firstcall-known-misses.json) does not cover with an OPEN issue. The job
+      # #11715: the job fails on any miss over the 6 s fail line (or broken) that the known-misses list (.github/firstcall-known-misses.json) does not cover with an OPEN issue. The job
       # is red, so the miss shows in the run's job list, and `continue-on-error` above keeps the run green: publish does not list this job, nothing
       # re-runs a nightly, and a re-dispatch never reads a job's conclusion.
       - name: Check the misses against the known list
@@ -2335,7 +2335,7 @@ jobs:
           mkdir -p "${PM_TIMING_OUT}"
           dotnet Darling/Darling.Tests/bin/Release/net10.0/Darling.Tests.dll -noColor -class "*DarlingFirstCallBudgetHarness*"
 
-      # #11715: the job fails on any miss the known-misses list (.github/firstcall-known-misses.json) does not cover with an OPEN issue. The job
+      # #11715: the job fails on any miss over the 6 s fail line (or broken) that the known-misses list (.github/firstcall-known-misses.json) does not cover with an OPEN issue. The job
       # is red, so the miss shows in the run's job list, and `continue-on-error` above keeps the run green: publish does not list this job, nothing
       # re-runs a nightly, and a re-dispatch never reads a job's conclusion.
       - name: Check the misses against the known list
@@ -2482,7 +2482,7 @@ jobs:
           & "Darling/Darling.Tests/bin/Release/net10.0-windows/Darling.Tests.exe" -noColor -class "*DarlingFirstCallBudgetHarnessViewer*"
           if ($LASTEXITCODE -ne 0) { throw "the Viewer first-call pass exited $LASTEXITCODE" }
 
-      # #11715: the job fails on any miss the known-misses list (.github/firstcall-known-misses.json) does not cover with an OPEN issue. The job
+      # #11715: the job fails on any miss over the 6 s fail line (or broken) that the known-misses list (.github/firstcall-known-misses.json) does not cover with an OPEN issue. The job
       # is red, so the miss shows in the run's job list, and `continue-on-error` above keeps the run green: publish does not list this job, nothing
       # re-runs a nightly, and a re-dispatch never reads a job's conclusion.
       - name: Check the misses against the known list
