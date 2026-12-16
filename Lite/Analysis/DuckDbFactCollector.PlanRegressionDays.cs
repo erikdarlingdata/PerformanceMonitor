@@ -390,7 +390,9 @@ GROUP BY win, database_name, query_id, replica_role, w.query_hash, plan_id, w.qu
                     var bounds = new List<string>();
                     if (hold.From is { } from) bounds.Add($"first_execution_time >= {values.Add(from)}");
                     if (hold.To is { } to) bounds.Add($"first_execution_time < {values.Add(to)}");
-                    ranges.Add(bounds.Count == 0 ? "true" : string.Join(" AND ", bounds));
+                    /* A range open at both ends must not take the rows with no first_execution_time: the hold of those rows reads them, and a row read
+                       by both holds is summed twice. A bound excludes them on its own, as NULL passes no comparison. */
+                    ranges.Add(bounds.Count == 0 ? "first_execution_time IS NOT NULL" : string.Join(" AND ", bounds));
                 }
 
                 if (hold.NoHour) ranges.Add("first_execution_time IS NULL");
