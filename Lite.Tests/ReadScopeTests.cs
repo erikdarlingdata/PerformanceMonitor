@@ -79,7 +79,7 @@ FROM range(1000000) a, range(1000000) b";
             },
             faults.Add);
 
-        var run = coordinator.RequestAsync(RefreshScope.Full);
+        var run = coordinator.RequestAsync(RefreshScope.VisibleTab);
         await firstReadStarted.Task.WaitAsync(Bound);
         await Task.Delay(750);
         Assert.False(run.IsCompleted, "the first pass's statement must still be running when the newer request arrives");
