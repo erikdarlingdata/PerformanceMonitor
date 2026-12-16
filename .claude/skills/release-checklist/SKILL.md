@@ -52,7 +52,7 @@ python tools/changelog/changelog_archive.py verify    # counts, reference resolu
 python tools/changelog/changelog_archive.py roundtrip # byte identity against the pre-split revision
 ```
 
-On Linux or macOS, run them with `python3`.
+This project's machines run `python`, not `python3`, so run them as written.
 
 `split` is idempotent — run it on an already-split tree and only the newly-released version moves. **Regenerating the census is the step to remember**: `ChangelogIndexAndArchiveTests` reads `tools/changelog/archive-census.txt`, so a new archive with no row there fails CI, and so does a row that no longer matches its archive.
 
