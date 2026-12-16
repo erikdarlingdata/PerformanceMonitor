@@ -40,9 +40,8 @@ public sealed class RollupCoverageProbePartsLiveTests
 
     /// <summary>
     /// The io hourly view takes its floor from the chunk catalog (its oldest chunk holds a bucket at its range start). Its ceiling comes from
-    /// the probe's one-statement watermark read, and since #11841 the view is not read a second time for a ceiling to cache beside its floor
-    /// (a read that would time out here, as it did before). The probe answers, and the first High Impact read takes the hourly route and
-    /// returns the hash that only the rollup holds.
+    /// the probe's one-statement watermark read, so the view's own ceiling read, which would time out here, is never sent (#11841). The
+    /// probe answers, and the first High Impact read takes the hourly route and returns the hash that only the rollup holds.
     /// </summary>
     [Fact]
     public Task ACeilingReadThatThrowsBesideACatalogFloor_DoesNotKeepTheFirstReadOffTheHourlyRoute() =>

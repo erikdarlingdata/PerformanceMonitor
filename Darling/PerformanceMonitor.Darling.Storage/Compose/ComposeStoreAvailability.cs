@@ -138,7 +138,7 @@ internal static class ComposeStoreAvailability
     /// time between two probes, once. A floor moves later when retention drops the chunk under it, and an answer that still holds the
     /// floor from before the drop claims coverage one chunk too early at the window's old edge until the probe lands. That exposure
     /// is bounded by this age. It is tighter than the daily summary's <see cref="StaleServeLimit"/>, since the daily summary never
-    /// changes a count and these readers do. An older answer is awaited as before.</summary>
+    /// changes a count and these readers do. A caller that finds only an older answer waits for the probe.</summary>
     internal static readonly TimeSpan RoutedStaleServeLimit = TimeSpan.FromMinutes(10);
 
     /// <summary>#11841: the all-views probe (<see cref="ProbeAsync"/>) for a scope of null, else the probe that measures the floors of

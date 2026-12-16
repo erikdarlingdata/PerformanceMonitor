@@ -14068,10 +14068,9 @@ LEFT JOIN LATERAL (
             }
         }
 
-        /* #11841: the ceiling cached beside a floor read from the catalog is the one this probe's watermark statement just returned. It was
-           read here per view (one or two statements each, on a cold store about one per rollup) and then read again for every view in the
-           statement above, which is the answer reported. A view that statement did not return (it failed, or the view has no watermark)
-           is still read on its own, as before, so the cached ceiling is the one the per-view read gave. */
+        /* #11841: the ceiling cached beside a floor read from the catalog is the one this probe's watermark statement just returned, so a
+           cold store sends one statement for every view's ceiling and not one or two per rollup. A view that statement did not return
+           (it failed, or the view has no watermark) is read on its own. */
         foreach (var view in catalogHits.Keys.Where(v => !movedEarlier.ContainsKey(v)).ToArray())
         {
             DateTime? ceiling = freshCeilings is not null && freshCeilings.TryGetValue(view, out var watermark)
