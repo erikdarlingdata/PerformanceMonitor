@@ -321,8 +321,8 @@ LIMIT 2001";
     /// <summary>
     /// 40 forces over two databases (the first 20 in DbA), one capture a minute for 400 minutes, each capture a marker row per database. By plan number mod 4:
     /// 0 present in every capture, 1 first captured 100 minutes ago, 2 missing from the captures 50 to 60 minutes ago, 3 removed 20 minutes ago (its newest
-    /// row is the capture before). Every seventh force has a failure count and reason, which moves it up the order. With <c>fewGaps</c> only plans 2 and 22 keep
-    /// the gap and the other mod-2 plans are present throughout, which is the shape of a real store where a gap is rare.
+    /// row is the capture before). Every seventh force has a failure count and reason, which moves it up the order. With <c>fewGaps</c> only plan 2 keeps its gap and
+    /// only plan 3 is removed, so 2 of the 40 forces are gappy and the others are present from their first row to the newest capture.
     /// </summary>
     private static Task WithSeedAsync(Func<NpgsqlConnection, int, DateTime, DateTime, CancellationToken, Task> body) =>
         WithSeedAsync(false, (connection, serverId, from, to, _, ct) => body(connection, serverId, from, to, ct));
@@ -359,8 +359,8 @@ LIMIT 2001";
                   FROM generate_series(1, $4) p CROSS JOIN generate_series(0, $5 - 1) m
                   WHERE CASE p % 4 WHEN 0 THEN true
                                    WHEN 1 THEN m <= 100
-                                   WHEN 2 THEN ($6 AND p NOT IN (2, 22)) OR m < 50 OR m > 60
-                                   ELSE m >= 20 END",
+                                   WHEN 2 THEN ($6 AND p <> 2) OR m < 50 OR m > 60
+                                   ELSE ($6 AND p <> 3) OR m >= 20 END",
                 CollectionIdGenerator.Next(), to.AddMinutes(-1), serverId, Forces, Captures, fewGaps);
             await ExecAsync(connection, ct,
                 @"INSERT INTO collect.query_store_forced_plans (collection_id, collection_time, server_id, server_name, database_name)
