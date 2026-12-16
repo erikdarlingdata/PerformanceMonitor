@@ -313,7 +313,7 @@ export async function drawClerkTrends(slot, server, ctx, checked) {
  * recorded, which on a server monitored for less than the range includes the hours before collection started.
  */
 export function memoryPressurePanels(server, ctx) {
-  const chart = panelShell("Memory Pressure Events per Hour", ctx.label, 2, "get_memory_pressure_events");
+  const chart = panelShell("Memory Pressure Events per Hour", ctx.label, 2, "get_memory_pressure_events", null, null, null, "line");
   const grid = panelShell("Memory Pressure Events", ctx.label, 2,"get_memory_pressure_events");
   const signal = getPanelSignal();
   (async () => {

@@ -56,7 +56,7 @@ public partial class ServerTab : UserControl
                     break;
             }
         }
-        catch (Exception ex)
+        catch (Exception ex) when (!ReadScope.IsCancelled)
         {
             AppLogger.Info("ServerTab", $"[{_server.DisplayName}] RefreshConfigChangesAsync failed: {ex.Message}");
         }

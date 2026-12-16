@@ -306,6 +306,8 @@ The exposure is fail-closed. Any of these sends the endpoint back to loopback: a
 
 TLS is opt-in. Without it, the token and the cookie travel in clear on the segment. The CIDR bounds who can route to the port. It does not protect the wire. An exposed dashboard with no certificate says so at every start. Point `web.network.tls` at a PKCS#12 bundle or a PEM pair (`Darling/README.md` has the shape), or put a TLS-terminating reverse proxy in front of the port. The certificate applies to the LAN listener only, and loopback stays plain HTTP. A missing or expired certificate keeps the dashboard loopback-only and does not fall back to cleartext.
 
+Over plain HTTP, a browser opens at most 6 connections to the dashboard. On a page with many panels, some reads wait for a free connection. With TLS, the browser uses HTTP/2, a protocol that sends many requests on one connection, so no read waits. For a browser on another machine, we recommend turning on TLS, because it removes that wait. The TLS and certificate steps are in [Web endpoint (browser over the LAN)](network-endpoints.md#web-endpoint-browser-over-the-lan). A browser on the same machine uses loopback, which stays plain HTTP by design, so TLS does not change its connections.
+
 Never expose this dashboard to the internet.
 
 #### Who you are signed in as

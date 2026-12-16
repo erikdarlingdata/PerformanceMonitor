@@ -76,6 +76,8 @@ FROM
         }
 
         var timer = Helpers.QueryExecutionContext.CurrentPhases;
+        /* #11847: this read passes no token of its own, so the scope's is the effective one for the wait, the open and the statements. */
+        var token = ReadScope.Effective(CancellationToken.None);
         IDisposable? readLock;
         using (timer?.Measure(ReadPhaseTimer.LockWait))
         {
@@ -83,7 +85,8 @@ FROM
             if (readLock is null)
             {
                 onStoreBusy();
-                readLock = _duckDb.AcquireReadLock(CancellationToken.None, nameof(ReadRunningJobsAsync), "LocalDataService.RunningJobs.cs");
+                /* #11847: the wait behind the holder takes the refresh pass's scope, as OpenConnectionAsync's does. */
+                readLock = _duckDb.AcquireReadLock(token, nameof(ReadRunningJobsAsync), "LocalDataService.RunningJobs.cs");
             }
         }
 
@@ -92,9 +95,9 @@ FROM
             using (timer?.Measure(ReadPhaseTimer.Open))
             {
                 var connection = _duckDb.CreateConnection();
-                await connection.OpenAsync();
+                await connection.OpenAsync(token);
                 ConnectionOpened?.Invoke(connection);
-                return new LockedConnection(connection, readLock, CommandCreated);
+                return new LockedConnection(connection, readLock, CommandCreated, token);
             }
         }
         catch

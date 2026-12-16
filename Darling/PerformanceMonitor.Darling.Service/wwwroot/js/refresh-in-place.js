@@ -261,7 +261,10 @@ export function refreshGridInPlace(live, staged) {
     cancels.push(whenSettled(staged, () => { if (unchanged()) keepScroll(() => mount(live, staged)); }));
   } else {
     staged.forEach((fresh, i) => {
-      cancels.push(whenSettled([fresh], () => swapUnit(live, liveUnits[i], fresh)));
+      let job = null;
+      const stop = whenSettled([fresh], () => { job = queueSwap(live, liveUnits[i], fresh); });
+      /* A newer render cancels the pass: a swap still waiting for its frame is dropped with it (#11848). */
+      cancels.push(() => { stop(); dropSwap(job); });
     });
   }
   return () => {
@@ -269,21 +272,50 @@ export function refreshGridInPlace(live, staged) {
   };
 }
 
-function swapUnit(live, old, fresh) {
-  if (!Array.from(live.children || []).includes(old)) return;
-  const failed = find(fresh, isError);
-  if (failed && !find(old, isError)) {
-    noteRefreshError(old, failed.textContent, 1);
-    return;
+/* #11848: the panels of one poll answer within a frame of each other, and a swap for each used to run keepScroll, whose forced layout
+   (keepScroll reads offsetHeight) cost one per panel, up to 18 on the Queries tab. A settled panel now queues its swap, and the frame
+   after runs every queued swap inside one keepScroll, so the page lays out once. A swap is dropped from the queue when the pass that
+   queued it is cancelled (a newer render, the reader leaving), so an answer for a superseded pass is never painted. Where there is no
+   requestAnimationFrame the flush runs on a timer instead. */
+const swapQueue = [];
+let flushScheduled = false;
+
+function queueSwap(live, old, fresh) {
+  const job = { live, old, fresh };
+  swapQueue.push(job);
+  if (!flushScheduled) {
+    flushScheduled = true;
+    if (typeof globalThis.requestAnimationFrame === "function") globalThis.requestAnimationFrame(flushSwaps);
+    else setTimeout(flushSwaps, 0);
   }
-  keepScroll(() => {
-    const solo = hasClass(old, SOLO);
-    clear(old);
-    while (fresh.firstChild) old.appendChild(fresh.firstChild);
-    old.className = fresh.className + (solo ? " " + SOLO : "");
-    old.hidden = fresh.hidden;
-    if (old.style && fresh.style) old.style.display = fresh.style.display;
+  return job;
+}
+
+function dropSwap(job) {
+  const i = job ? swapQueue.indexOf(job) : -1;
+  if (i >= 0) swapQueue.splice(i, 1);
+}
+
+function flushSwaps() {
+  flushScheduled = false;
+  const jobs = swapQueue.splice(0);
+  const batch = [];
+  jobs.forEach((job) => {
+    if (!Array.from(job.live.children || []).includes(job.old)) return;
+    const failed = find(job.fresh, isError);
+    if (failed && !find(job.old, isError)) noteRefreshError(job.old, failed.textContent, 1);
+    else batch.push(job);
   });
+  if (batch.length) keepScroll(() => batch.forEach((job) => swapUnit(job.old, job.fresh)));
+}
+
+function swapUnit(old, fresh) {
+  const solo = hasClass(old, SOLO);
+  clear(old);
+  while (fresh.firstChild) old.appendChild(fresh.firstChild);
+  old.className = fresh.className + (solo ? " " + SOLO : "");
+  old.hidden = fresh.hidden;
+  if (old.style && fresh.style) old.style.display = fresh.style.display;
 }
 
 /** Run `done` once none of `nodes` has a loading strip left; at once when none has one now. Returns a cancel function. */

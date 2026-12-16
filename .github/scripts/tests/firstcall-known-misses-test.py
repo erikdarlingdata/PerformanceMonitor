@@ -75,25 +75,25 @@ def lines(out, kind):
 
 
 # A miss no entry covers fails the job, with one error line naming the row.
-code, out, _ = run([row("get_a", 3000), row("get_b", 500)], [], {})
+code, out, _ = run([row("get_a", 7000), row("get_b", 500)], [], {})
 check("an unlisted miss fails", code, 1)
-check("an unlisted miss: one error naming the row", [("get_a took 3000 ms" in x) for x in lines(out, "error")], [True])
+check("an unlisted miss: one error naming the row", [("get_a took 7000 ms" in x) for x in lines(out, "error")], [True])
 
 # A miss under an entry whose issue is open passes, and an in-bar row needs no entry.
-code, out, _ = run([row("get_a", 3000), row("get_b", 500)], [entry("get_a", 5)], {"5": "open"})
+code, out, _ = run([row("get_a", 7000), row("get_b", 500)], [entry("get_a", 5)], {"5": "open"})
 check("a listed miss with an open issue passes", (code, lines(out, "error")), (0, []))
 
 # An entry for the tool covers every label of it: the 7 d form and a web page row that calls the tool.
-code, out, _ = run([row("get_a (7d)", 3000, tool="get_a"), row("Overview: get_a", 3000, tool="get_a", page="Overview")],
+code, out, _ = run([row("get_a (7d)", 7000, tool="get_a"), row("Overview: get_a", 7000, tool="get_a", page="Overview")],
                    [entry("get_a", 5)], {"5": "open"})
 check("a tool entry covers its 7 d and page rows", (code, lines(out, "error")), (0, []))
 
 # An entry by label covers that label only.
-code, out, _ = run([row("get_a (7d)", 3000, tool="get_a"), row("get_a", 3000)], [entry(None, 5, label="get_a (7d)")], {"5": "open"})
+code, out, _ = run([row("get_a (7d)", 7000, tool="get_a"), row("get_a", 7000)], [entry(None, 5, label="get_a (7d)")], {"5": "open"})
 check("a label entry covers only its label", (code, len(lines(out, "error"))), (1, 1))
 
 # A listed miss whose issue is closed fails, and the entry is named in a notice.
-code, out, _ = run([row("get_a", 3000)], [entry("get_a", 5)], {"5": "closed"})
+code, out, _ = run([row("get_a", 7000)], [entry("get_a", 5)], {"5": "closed"})
 check("a closed issue no longer covers its miss", code, 1)
 check("a closed issue: the error says closed", any("closed" in x for x in lines(out, "error")), True)
 check("a closed issue: a notice asks for the entry's removal", any("get_a" in x and "Remove" in x for x in lines(out, "notice")), True)
@@ -110,22 +110,22 @@ code, out, _ = run([row("get_b", 500)], [entry("get_a", 5)], {"5": "open"})
 check("an untimed tool: no notice", lines(out, "notice"), [])
 
 # GitHub not answering counts the issue as open: a warning, and the covered miss passes.
-code, out, _ = run([row("get_a", 3000)], [entry("get_a", 5)], {})
+code, out, _ = run([row("get_a", 7000)], [entry("get_a", 5)], {})
 check("an API error counts as open", (code, lines(out, "error")), (0, []))
 check("an API error: a warning names the issue", any("#5" in x for x in lines(out, "warning")), True)
 
 # One gh call per distinct issue, and only for the entries of the job being checked.
-_, _, calls = run([row("get_a", 3000), row("get_b", 3000)],
+_, _, calls = run([row("get_a", 7000), row("get_b", 7000)],
                   [entry("get_a", 5), entry("get_b", 5), entry("get_c", 6), entry("get_d", 7, job="lite-first-call-budget")],
                   {"5": "open", "6": "open", "7": "open"})
 check("one gh call per distinct issue of the job", sorted(c.split("/")[-1].split(" ")[0] for c in calls), ["5", "6"])
 
 # An entry of another job covers nothing here.
-code, out, _ = run([row("get_a", 3000)], [entry("get_a", 5, job="lite-first-call-budget")], {"5": "open"})
+code, out, _ = run([row("get_a", 7000)], [entry("get_a", 5, job="lite-first-call-budget")], {"5": "open"})
 check("another job's entry does not cover the row", code, 1)
 
 # The Lite report has no miss and no Label: a row is a miss over the bar, or on an error, unless it is Live.
-lite = [{"Tool": "slow", "Ms": 3000.0, "Status": "data", "Error": None, "Live": False},
+lite = [{"Tool": "slow", "Ms": 7000.0, "Status": "data", "Error": None, "Live": False},
         {"Tool": "fast", "Ms": 100.0, "Status": "data", "Error": None, "Live": False},
         {"Tool": "live", "Ms": 9000.0, "Status": "data", "Error": None, "Live": True},
         {"Tool": "broke", "Ms": 100.0, "Status": "error", "Error": "boom", "Live": False}]
@@ -138,18 +138,33 @@ check("lite rows: listed misses pass", (code, lines(out, "warning")), (0, []))
 
 # A re-timed row (#11715): the Darling report's `miss` is the verdict of both times and the error prints both. The Lite report nests the re-time
 # as a Retry row, and its miss is the rule on the first time and on the re-time.
-spiked = dict(row("get_a", 3600, miss=False), retry_ms=480.0)
+spiked = dict(row("get_a", 7600, miss=False), retry_ms=480.0)
 code, out, _ = run([spiked], [], {})
 check("a Darling row that passed its re-time is not a miss", (code, lines(out, "error")), (0, []))
-slow_twice = dict(row("get_a", 3600, miss=True), retry_ms=2900.0)
+slow_twice = dict(row("get_a", 7600, miss=True), retry_ms=6500.0)
 code, out, _ = run([slow_twice], [], {})
-check("a Darling row that missed twice fails, naming both times", (code, [("3600 ms and 2900 ms on the re-time" in x) for x in lines(out, "error")]), (1, [True]))
-lite_retry = [{"Tool": "spike", "Ms": 3000.0, "Status": "data", "Error": None, "Live": False, "Retry": {"Tool": "spike", "Ms": 300.0, "Status": "data", "Error": None, "Live": False}},
-              {"Tool": "slow", "Ms": 3000.0, "Status": "data", "Error": None, "Live": False, "Retry": {"Tool": "slow", "Ms": 2800.0, "Status": "data", "Error": None, "Live": False}},
-              {"Tool": "broke", "Ms": 3000.0, "Status": "data", "Error": None, "Live": False, "Retry": {"Tool": "broke", "Ms": 0.0, "Status": "crashed", "Error": "x", "Live": False}}]
+check("a Darling row that missed twice fails, naming both times", (code, [("7600 ms and 6500 ms on the re-time" in x) for x in lines(out, "error")]), (1, [True]))
+lite_retry = [{"Tool": "spike", "Ms": 7000.0, "Status": "data", "Error": None, "Live": False, "Retry": {"Tool": "spike", "Ms": 300.0, "Status": "data", "Error": None, "Live": False}},
+              {"Tool": "slow", "Ms": 7000.0, "Status": "data", "Error": None, "Live": False, "Retry": {"Tool": "slow", "Ms": 6500.0, "Status": "data", "Error": None, "Live": False}},
+              {"Tool": "broke", "Ms": 7000.0, "Status": "data", "Error": None, "Live": False, "Retry": {"Tool": "broke", "Ms": 0.0, "Status": "crashed", "Error": "x", "Live": False}}]
 code, out, _ = run(lite_retry, [], {}, job="lite-first-call-budget", misses=2)
 check("lite rows: only the rows that missed both times fail",
       sorted(x.split("lite-first-call-budget: ")[1].split(" ")[0] for x in lines(out, "error")), ["broke", "slow"])
+
+# The fail line (#11715, Erik 12-16): 2 s is the slow-read line, 6 s is the fail line. A miss in between is a notice, not a failure.
+code, out, _ = run([row("get_a", 3000)], [], {})
+check("an unlisted miss under the fail line passes", (code, lines(out, "error")), (0, []))
+check("an unlisted miss under the fail line: a notice names the row", [("get_a took 3000 ms" in x) for x in lines(out, "notice")], [True])
+code, out, _ = run([row("get_a", 7000)], [], {})
+check("an unlisted miss over the fail line fails", (code, len(lines(out, "error"))), (1, 1))
+# A read that did not answer fails at any time, under the slow-read line too.
+code, out, _ = run([row("get_a", 100, status="crashed", miss=True)], [], {})
+check("a crashed row under the slow-read line still fails", (code, len(lines(out, "error"))), (1, 1))
+code, out, _ = run([row("get_a", 100, status="timeout", miss=True)], [], {})
+check("a timed out row under the slow-read line still fails", (code, len(lines(out, "error"))), (1, 1))
+# A miss over the fail line whose re-time came back under it does not fail (the verdict of both times).
+code, out, _ = run([dict(row("get_a", 7000, miss=True), retry_ms=3000.0)], [], {})
+check("a row over the fail line whose re-time is under it passes", (code, lines(out, "error")), (0, []))
 
 # A report with a miss count that differs from the rows is a warning.
 code, out, _ = run([row("get_a", 500)], [], {}, misses=3)

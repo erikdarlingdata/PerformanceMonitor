@@ -523,6 +523,14 @@ ORDER BY h.collector_name";
     /// </summary>
     public async Task<List<CollectorHealthRow>> GetCollectionHealthAsync(int serverId, bool allowMemo = false, TimeSpan? memoLifetime = null, CancellationToken cancellationToken = default)
     {
+        /* #11847: a read that fills the memo answers the next caller too, so it takes only the token it was handed, never a refresh
+           pass's scope: a stop that is not the caller's own could leave a partial result (a swallowed read-source or quiet-gaps
+           read) in the memo. The tab hands its pass token, which cancels the read and stores nothing. */
+        if (allowMemo)
+        {
+            ReadScope.Clear();
+        }
+
         cancellationToken.ThrowIfCancellationRequested();
 
         long generation;

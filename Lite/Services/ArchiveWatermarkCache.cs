@@ -72,6 +72,10 @@ internal sealed class ArchiveWatermarkCache
         string key, long generation, Func<Task<object?>> readView,
         long variant = 0, CancellationToken cancellationToken = default)
     {
+        /* #11847: the leader's read answers every joiner, so it never runs inside a refresh pass's scope: a pass superseded while it
+           leads must not interrupt a read the others wait on, and a stop that is not a cancellation would fail every joiner. The
+           change stays inside this async method. */
+        ReadScope.Clear();
         while (true)
         {
             cancellationToken.ThrowIfCancellationRequested();

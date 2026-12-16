@@ -96,7 +96,7 @@ public partial class ServerTab : UserControl
             CpuSchedulerNoDataMessage.Text = gap ?? "";
             CpuSchedulerNoDataMessage.Visibility = gap is null ? Visibility.Collapsed : Visibility.Visible;
         }
-        catch (Exception ex)
+        catch (Exception ex) when (!ReadScope.IsCancelled)
         {
             AppLogger.Info("ServerTab", $"[{_server.DisplayName}] RefreshCpuSchedulerAsync failed: {ex.Message}");
         }

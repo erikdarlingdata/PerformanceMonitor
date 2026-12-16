@@ -1071,4 +1071,40 @@ public sealed class ForcePlanArchiveReadLimitTests : IClassFixture<SharedDuckDbF
         second.Dispose();
         Assert.Equal(2, limiter.Available);
     }
+
+    /// <summary>#11847: the alert limiter is its own one-wide limiter, not the shared two.</summary>
+    [Fact]
+    public void TheAlertLimiter_IsItsOwnOneWideLimiter()
+    {
+        Assert.NotSame(ArchiveReadLimiter.Shared, ArchiveReadLimiter.Alerts);
+        Assert.Equal(1, ArchiveReadLimiter.Alerts.Width);
+        Assert.Equal(2, ArchiveReadLimiter.Shared.Width);
+    }
+
+    /// <summary>
+    /// #11847: the alert adapter's read waits for the ALERT limiter's slot, so it takes no slot of the shared limiter a tab's
+    /// read needs: a read takes one slot, and this one is held on the alert limiter. The service comes from the factory MainWindow
+    /// builds the adapter's with.
+    /// </summary>
+    [Fact]
+    public async Task AnAlertAdapterRead_WaitsOnTheAlertLimiter_NotTheSharedOne()
+    {
+        var adapter = new LiteAlertReadAdapter(LocalDataService.ForAlerts(_duckDb));
+
+        var held = await ArchiveReadLimiter.Alerts.EnterAsync(CancellationToken.None);
+        Task read;
+        try
+        {
+            read = adapter.GetForcePlanFailuresAsync("1", TestContext.Current.CancellationToken);
+            await Task.Delay(250, TestContext.Current.CancellationToken);
+            Assert.False(read.IsCompleted, "the alert read must wait while the alert limiter's only slot is held");
+        }
+        finally
+        {
+            held.Dispose();
+        }
+
+        await read.WaitAsync(TimeSpan.FromSeconds(30), TestContext.Current.CancellationToken);
+        Assert.Equal(1, ArchiveReadLimiter.Alerts.Available);
+    }
 }

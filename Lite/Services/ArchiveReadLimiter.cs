@@ -7,8 +7,10 @@
  */
 
 using System;
+using System.Diagnostics;
 using System.Threading;
 using System.Threading.Tasks;
+using PerformanceMonitorLite.Database;
 
 namespace PerformanceMonitorLite.Services;
 
@@ -40,8 +42,18 @@ internal sealed class ArchiveReadLimiter
     /// <summary>The width of the process-wide limiter: two archive reads at a time.</summary>
     internal const int SharedWidth = 2;
 
-    /// <summary>The one limiter every archive-view read and the forced-plan alert read share.</summary>
+    /// <summary>The one limiter every archive-view read shares. The alert engine's reads take <see cref="Alerts"/> instead (#11847).</summary>
     internal static ArchiveReadLimiter Shared { get; } = new(SharedWidth);
+
+    /// <summary>The width of the alert limiter: one archive read at a time (#11847).</summary>
+    internal const int AlertWidth = 1;
+
+    /// <summary>
+    /// The limiter the alert engine's collected-store reads take instead of <see cref="Shared"/> (#11847). The alert sweep's
+    /// forced-plan and poison-wait reads waited 100 ms or more for a shared slot in nearly every sweep, behind the tabs' cache
+    /// misses. Their own one slot keeps the shared two for the tab the user is looking at, and keeps the alert reads one at a time.
+    /// </summary>
+    internal static ArchiveReadLimiter Alerts { get; } = new(AlertWidth);
 
     private readonly SemaphoreSlim _slots;
 
@@ -64,7 +76,11 @@ internal sealed class ArchiveReadLimiter
     /// </summary>
     internal async Task<IDisposable> EnterAsync(CancellationToken cancellationToken)
     {
+        /* #11847: the wait is added to the tally of the read that asked, when one is open (a tab switch or an MCP call). Outside one this is a null check. */
+        var tally = ReadLockWaitTally.Current;
+        var waitStarted = tally is null ? 0 : Stopwatch.GetTimestamp();
         await _slots.WaitAsync(cancellationToken).ConfigureAwait(false);
+        tally?.RecordSlotWait(Stopwatch.GetTimestamp() - waitStarted);
         return new Slot(_slots);
     }
 

@@ -197,13 +197,36 @@ export function applySourceWording(desc, data, panel) {
   };
 }
 
+/* #11848: a panel that is still loading holds the height its picture will take, so the panels below it do not move down each time one
+   above lands (the Queries tab has 18). The class is by the kind of viz: CSS sets the `min-height` (app.css `.loading-line` and the
+   others). It is dropped by mountLoaded the moment the panel draws its data, its empty line or its error, so an empty panel shrinks once,
+   as it always has. A panel with its own `render` function has no known height and gets no class. */
+const LOADING_CLASS = { line: "loading-line", stat: "loading-stat", table: "loading-table", bandlist: "loading-bandlist" };
+
+/** The class a loading panel body carries for the height its viz will take: a viz name from the table above, else "" (nothing reserved). */
+export function loadingClass(desc) {
+  return typeof desc.render === "function" ? "" : LOADING_CLASS[desc.viz] || "";
+}
+
+/** The `class` of a panel body while it loads: "panel-body", plus the height class for its viz. */
+export function loadingBodyClass(desc) {
+  const kind = loadingClass(desc);
+  return kind ? "panel-body " + kind : "panel-body";
+}
+
+/** mount() for a panel body that has finished loading: the reserved loading height goes first, in the same step as the new content. */
+function mountLoaded(body, content) {
+  body.className = "panel-body";
+  return mount(body, content);
+}
+
 /**
  * Build a panel node. It returns immediately with a loading strip and fills itself once the fetch resolves,
  * mapping the API response kinds (data / empty envelope / error / aborted / auth) to the right UI.
  */
 export function renderPanel(desc, onSettled, gate = null) {
   const signal = panelSignal;
-  const body = el("div", { class: "panel-body" }, [gate ? waitingStrip() : loadingStrip()]);
+  const body = el("div", { class: loadingBodyClass(desc) }, [gate ? waitingStrip() : loadingStrip()]);
   /* #5701: `data-panel` (the read) and `data-title` are the hooks the web UI smoke check finds a panel by. */
   const panel = el("div", { class: "panel card" + (desc.span === 2 ? " span-2" : ""), "data-panel": desc.read || desc.title, "data-title": desc.title }, [
     /* The database-scope chip (#5245): while the page's database filter is active it says whether this panel's read took it
@@ -220,6 +243,7 @@ export function renderPanel(desc, onSettled, gate = null) {
   if (gate) {
     /* A failed read gets a Retry button that runs this one panel again through the same gate, and a busy refusal is sent once more. */
     const retry = () => {
+      body.className = loadingBodyClass(desc);
       mount(body, waitingStrip());
       gate(() => loadPanel(desc, body, signal, null, retry), true);
     };
@@ -275,7 +299,7 @@ async function loadPanelBody(desc, body, signal, onRetry = null) {
     /* #7257: the "pick a shorter range" notice gets no Retry button, since the same range gives the same notice. */
     /* #8323: the engine's own text, when the answer put a plain sentence in front of it, sits behind "More detail". */
     const detail = res.detail ? disclosure("More detail", res.detail, { title: "What the store said, in full" }) : null;
-    mount(body, onRetry && !isWindowTooWide(res.message) ? [readErrorStrip(res.message), detail, retryButton(onRetry)] : [readErrorStrip(res.message), detail]);
+    mountLoaded(body, onRetry && !isWindowTooWide(res.message) ? [readErrorStrip(res.message), detail, retryButton(onRetry)] : [readErrorStrip(res.message), detail]);
     return;
   }
   const kept = keptWindowStrip(res);
@@ -288,7 +312,7 @@ async function loadPanelBody(desc, body, signal, onRetry = null) {
   }
   /* A panel on a PostgreSQL FinOps target that does not apply says one short line (`notCollectedLine`) instead of the server's gate paragraph. */
   if (res.kind === "empty" && res.status === "not_collected" && desc.notCollectedLine) {
-    mount(body, emptyStrip(desc.notCollectedLine));
+    mountLoaded(body, emptyStrip(desc.notCollectedLine));
     return;
   }
   if (res.kind === "empty") {
@@ -304,19 +328,19 @@ async function loadPanelBody(desc, body, signal, onRetry = null) {
         await share.holder.settled;
         const said = share.holder.said;
         if (said && said.message === res.message) {
-          mount(body, [kept, readPinStrip(desc, res), windowFloorStrip(res.data, desc), leftOutStrip(res.data, desc), emptyStrip("Empty for the same reason as " + said.title + ".")]);
+          mountLoaded(body, [kept, readPinStrip(desc, res), windowFloorStrip(res.data, desc), leftOutStrip(res.data, desc), emptyStrip("Empty for the same reason as " + said.title + ".")]);
           return;
         }
       }
     }
-    mount(body, [kept, readPinStrip(desc, res), windowFloorStrip(res.data, desc), leftOutStrip(res.data, desc), panelEmptyStrip(desc, res)]);
+    mountLoaded(body, [kept, readPinStrip(desc, res), windowFloorStrip(res.data, desc), leftOutStrip(res.data, desc), panelEmptyStrip(desc, res)]);
     return;
   }
 
   /* #6293: a panel whose picture is its own (the Query Heatmap grid) hands its draw function as `desc.render`. */
   const render = typeof desc.render === "function" ? desc.render : VIZ[desc.viz];
   if (!render) {
-    mount(body, errorStrip("Unknown visualization: " + desc.viz));
+    mountLoaded(body, errorStrip("Unknown visualization: " + desc.viz));
     return;
   }
   try {
@@ -352,7 +376,7 @@ async function loadPanelBody(desc, body, signal, onRetry = null) {
     applySourceSubtitle(body.parentNode, res.data, desc);
     const rendered = render(res.data, desc);
 
-    mount(body, [
+    mountLoaded(body, [
       kept,
       readPinStrip(desc, res),
       floor,
@@ -361,7 +385,7 @@ async function loadPanelBody(desc, body, signal, onRetry = null) {
       rendered,
     ]);
   } catch (e) {
-    mount(body, errorStrip("Could not render this panel: " + (e && e.message ? e.message : String(e))));
+    mountLoaded(body, errorStrip("Could not render this panel: " + (e && e.message ? e.message : String(e))));
   }
 }
 

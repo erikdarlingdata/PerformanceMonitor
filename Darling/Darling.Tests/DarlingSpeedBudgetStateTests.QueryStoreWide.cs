@@ -7,11 +7,13 @@
  */
 
 using System;
+using System.Globalization;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Extensions.Logging.Abstractions;
 using Npgsql;
+using PerformanceMonitor.Darling.Service;
 using PerformanceMonitor.Darling.Service.Mcp;
 using PerformanceMonitor.Darling.Storage;
 using Xunit;
@@ -62,6 +64,22 @@ public sealed partial class DarlingSpeedBudgetStateTests
             var report = $"coverage rows {rows}, filled_since {filledSince:o}, table floor {tableFloor:o}, seed {seeded.StartUtc:o} to {seeded.EndUtc:o}";
             Assert.True(rows == 1, report);
             Assert.True(filledSince <= seeded.StartUtc.AddHours(1), report);
+
+            /* The service fills the latest-snapshot table beside the wide one for every batch. A 24 hour regression read starts its cost baseline from it
+               (RegressionSpans.CostFromLatest), and PlanRegressionDaily builds from it, so its claim is as old as the wide table's and nothing is left pending. */
+            await using var latestCoverage = new NpgsqlCommand(
+                $@"SELECT count(*), min(filled_since), max(applied_through),
+                          (SELECT count(*) FROM collect.{QueryStoreIntervalLatest.TableName} WHERE server_id = $1),
+                          (SELECT count(*) FROM collect.{QueryStoreIntervalLatest.PendingTableName} WHERE server_id = $1)
+                   FROM collect.{QueryStoreIntervalLatest.CoverageTableName} WHERE server_id = $1", connection);
+            latestCoverage.Parameters.AddWithValue(busy.ServerId);
+            await using var latestReader = await latestCoverage.ExecuteReaderAsync(ct);
+            await latestReader.ReadAsync(ct);
+            var latestReport = $"latest coverage rows {latestReader.GetInt64(0)}, filled_since {(latestReader.IsDBNull(1) ? "-" : latestReader.GetDateTime(1).ToString("o"))}, "
+                + $"applied_through {(latestReader.IsDBNull(2) ? "-" : latestReader.GetDateTime(2).ToString("o"))}, table rows {latestReader.GetInt64(3)}, pending {latestReader.GetInt64(4)}; wide filled_since {filledSince:o}";
+            Assert.True(latestReader.GetInt64(0) == 1 && !latestReader.IsDBNull(1) && latestReader.GetDateTime(1) == filledSince, latestReport);
+            Assert.True(latestReader.GetInt64(3) > 0 && latestReader.GetInt64(4) == 0, latestReport);
+            await latestReader.CloseAsync();
 
             var windowEnd = seeded.EndUtc;
             foreach (var window in new[] { TimeSpan.FromHours(24), TimeSpan.FromDays(7) })
@@ -147,7 +165,7 @@ public sealed partial class DarlingSpeedBudgetStateTests
             var dataStart = await DarlingMcpWindowNotice.Probe(data, "query_store_stats", busy.ServerName, baselineStart, windowEnd, ct);
             var regressions = await DarlingQueryStoreRegressionReader.ReadWithSpansAsync(
                 data, busy.ServerId, windowStart, windowEnd, DatabaseFilter.All, 51, baselineStart, dataStart, ct);
-            Assert.True(regressions.Rows.Count > 0, $"the 24 hour regression read ({regressions.Source}) finds no query on the seeded store");
+            Assert.True(regressions.Rows.Count > 0, $"the 24 hour regression read ({regressions.Source}) finds no query on the seeded store, spans {regressions.Spans}");
         }
         finally
         {
@@ -158,5 +176,113 @@ public sealed partial class DarlingSpeedBudgetStateTests
 
             await RestoreLoggingAsync(BaseConnectionString!, priorLogging);
         }
+    }
+
+    /// <summary>
+    /// #11715: a settled store holds <see cref="TimescaleSupport.RawRetentionSpan"/> of raw query_stats, procedure_stats and query_store_stats, because the service
+    /// drops the older chunks (<c>DarlingWorker.TriggerRawPurgeCoreAsync</c>) once the rollups cover them. The seed kept its whole week and the Query Store's extra days
+    /// in raw, so the Query Store wide table's gate (clause 3 of <c>QueryStoreIntervalWide.UseTable</c>: raw's floor above the table's floor, or the window start less
+    /// the purge margin at or above it) found the two floors equal and answered raw for the 24 hour and the 7 day regression reads, a store shape the field never has.
+    /// After the seed's raw retention step each raw table's oldest row is no older than the span plus one chunk, the wide table still reaches back past the
+    /// 7 day window, and both regression reads answer from the interval table.
+    /// </summary>
+    [Fact]
+    public async Task TheSeed_LeavesTheRawTablesAtTheRetentionSpan_AndTheWideTableDeeper_SoTheRegressionReadsAnswerTheTable()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        Assert.SkipWhen(string.IsNullOrWhiteSpace(BaseConnectionString), "Set DARLING_TEST_PG to a PostgreSQL connection string with TimescaleDB.");
+
+        var priorLogging = await PriorLoggingAsync(BaseConnectionString!, ct);
+        DarlingSeeded? seeded = null;
+        try
+        {
+            var end = DateTime.UtcNow;
+            var state = new DarlingSpeedBudgetState();
+            seeded = await DarlingSpeedBudgetStore.SeedAsync(BaseConnectionString!, end, 0.01, state, ct);
+            var busy = seeded.Servers.First(s => s.Kind == DarlingSeededServerKind.Busy);
+            await using var connection = new NpgsqlConnection(seeded.ConnectionString);
+            await connection.OpenAsync(ct);
+
+            var report = await RetentionReportAsync(connection, ct);
+            var reportPath = Environment.GetEnvironmentVariable("PM_RETENTION_REPORT");
+            if (!string.IsNullOrEmpty(reportPath))
+            {
+                var timings = string.Concat(state.Timings.Select(t => string.Create(CultureInfo.InvariantCulture, $"step {t.Key}: {t.Value.TotalSeconds:0.0} s\n")));
+                await System.IO.File.WriteAllTextAsync(reportPath, report + timings, ct);
+            }
+
+            /* One chunk of the three raw tables is a day (their chunk interval), and the purge keeps a chunk until its end is past the span. */
+            var oldestAllowed = seeded.EndUtc - TimescaleSupport.RawRetentionSpan - TimeSpan.FromDays(1);
+            foreach (var table in TimescaleSupport.RolledRawTables)
+            {
+                await using var oldest = new NpgsqlCommand($"SELECT min(collection_time) FROM collect.{table}", connection);
+                var min = await oldest.ExecuteScalarAsync(ct) as DateTime?;
+                Assert.True(min is DateTime m && m >= oldestAllowed, $"{table} holds rows from {min:o}, older than the retention span plus a chunk ({oldestAllowed:o}).\n{report}");
+            }
+
+            await using var wideFloor = new NpgsqlCommand(QueryStoreIntervalWide.PlainTableFloorSql, connection);
+            wideFloor.Parameters.AddWithValue(busy.ServerId);
+            var tableFloor = await wideFloor.ExecuteScalarAsync(ct) as DateTime?;
+            var windowEnd = seeded.EndUtc;
+            Assert.True(tableFloor is DateTime floor && floor < windowEnd.AddDays(-7), $"the wide table's floor {tableFloor:o} does not reach past the 7 day window.\n{report}");
+
+            await using var data = NpgsqlDataSource.Create(seeded.ConnectionString);
+            foreach (var hours in new[] { 24, 168 })
+            {
+                var windowStart = windowEnd.AddHours(-hours);
+                var baselineStart = windowStart.AddDays(-DarlingQueryStoreRegressionReader.BaselineLookbackDays);
+                var dataStart = await DarlingMcpWindowNotice.Probe(data, "query_store_stats", busy.ServerName, baselineStart, windowEnd, ct);
+                var read = await DarlingQueryStoreRegressionReader.ReadWithSpansAsync(
+                    data, busy.ServerId, windowStart, windowEnd, DatabaseFilter.All, 51, baselineStart, dataStart, ct);
+                Assert.True(read.Source == ReadScope.SourceIntervalTable, $"the {hours} h regression read answered from {read.Source}.\n{report}");
+            }
+        }
+        finally
+        {
+            if (seeded is not null)
+            {
+                await DarlingSpeedBudgetStore.DropAsync(seeded, CancellationToken.None);
+            }
+
+            await RestoreLoggingAsync(BaseConnectionString!, priorLogging);
+        }
+    }
+
+    /// <summary>The raw tables' oldest row, and for every hypertable with a retention job its schedule flag, horizon, chunk count and oldest chunk, so a failure names what the store held.</summary>
+    private static async Task<string> RetentionReportAsync(NpgsqlConnection connection, CancellationToken ct)
+    {
+        var lines = new System.Text.StringBuilder();
+        foreach (var table in TimescaleSupport.RolledRawTables)
+        {
+            await using var oldest = new NpgsqlCommand($"SELECT min(collection_time), count(*) FROM collect.{table}", connection);
+            await using var reader = await oldest.ExecuteReaderAsync(ct);
+            await reader.ReadAsync(ct);
+            lines.Append(CultureInfo.InvariantCulture, $"raw {table}: oldest {(reader.IsDBNull(0) ? "none" : reader.GetDateTime(0).ToString("o", CultureInfo.InvariantCulture))}, rows {reader.GetInt64(1)}\n");
+        }
+
+        await using (var latest = new NpgsqlCommand(
+            $@"SELECT count(*), min(first_execution_time), max(first_execution_time), (SELECT min(filled_since) FROM collect.{QueryStoreIntervalLatest.CoverageTableName}) FROM collect.{QueryStoreIntervalLatest.TableName}", connection))
+        await using (var latestReader = await latest.ExecuteReaderAsync(ct))
+        {
+            await latestReader.ReadAsync(ct);
+            lines.Append(CultureInfo.InvariantCulture,
+                $"latest table: rows {latestReader.GetInt64(0)}, first_execution_time {(latestReader.IsDBNull(1) ? "none" : latestReader.GetDateTime(1).ToString("o", CultureInfo.InvariantCulture))} to {(latestReader.IsDBNull(2) ? "none" : latestReader.GetDateTime(2).ToString("o", CultureInfo.InvariantCulture))}, coverage filled_since {(latestReader.IsDBNull(3) ? "none" : latestReader.GetDateTime(3).ToString("o", CultureInfo.InvariantCulture))}\n");
+        }
+
+        await using var jobs = new NpgsqlCommand(
+            @"SELECT j.hypertable_name, j.scheduled, j.config->>'drop_after', j.config->>'darling_armed',
+                     (SELECT count(*) FROM timescaledb_information.chunks c WHERE c.hypertable_schema = j.hypertable_schema AND c.hypertable_name = j.hypertable_name),
+                     (SELECT min(c.range_start) FROM timescaledb_information.chunks c WHERE c.hypertable_schema = j.hypertable_schema AND c.hypertable_name = j.hypertable_name)
+              FROM timescaledb_information.jobs j
+              WHERE j.proc_name = 'policy_retention' AND j.hypertable_schema = 'collect'
+              ORDER BY j.hypertable_name", connection);
+        await using var jobReader = await jobs.ExecuteReaderAsync(ct);
+        while (await jobReader.ReadAsync(ct))
+        {
+            lines.Append(CultureInfo.InvariantCulture,
+                $"retention {jobReader.GetString(0)}: scheduled {jobReader.GetBoolean(1)}, drop_after {(jobReader.IsDBNull(2) ? "-" : jobReader.GetString(2))}, armed {(jobReader.IsDBNull(3) ? "-" : jobReader.GetString(3))}, chunks {jobReader.GetInt64(4)}, oldest chunk {(jobReader.IsDBNull(5) ? "none" : jobReader.GetDateTime(5).ToString("o", CultureInfo.InvariantCulture))}\n");
+        }
+
+        return lines.ToString();
     }
 }

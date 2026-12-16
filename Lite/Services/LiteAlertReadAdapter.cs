@@ -287,7 +287,7 @@ public sealed class LiteAlertReadAdapter : IAlertReadAdapter
         string serverKey, CancellationToken cancellationToken = default)
     {
         var serverId = ParseServerKey(serverKey);
-        /* #5377: the token reaches the read too, because it waits for a slot of the shared archive-read limiter
+        /* #5377: the token reaches the read too, because it waits for a slot of the archive-read limiter (the alert one, #11847)
            and a cancelled alert pass must leave that queue, not wait out its turn. */
         return await Task.Run(() => _dataService.GetForcePlanFailuresAsync(serverId, cancellationToken), cancellationToken);
     }

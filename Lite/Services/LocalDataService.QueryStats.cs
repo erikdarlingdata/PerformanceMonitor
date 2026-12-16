@@ -2068,7 +2068,7 @@ ORDER BY 1";
             var floor = await probe();
             return floor is DateTime dataStart && Mcp.McpQueryTools.IsWindowTruncated(HeatmapColumnStart(dataStart), startUtc) ? dataStart : startUtc;
         }
-        catch (Exception ex)
+        catch (Exception ex) when (!ReadScope.IsCancelled)
         {
             AppLogger.Warn("Heatmap", $"data-start probe failed, so the columns span the whole range: {ex.Message}");
             return startUtc;

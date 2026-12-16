@@ -1814,7 +1814,8 @@
                               HeadersVisibility="Column"
                               SelectionMode="Extended"
                               RowStyle="{StaticResource DefaultRowStyle}"
-                              LoadingRow="MarkedGrid_LoadingRow">
+                              LoadingRow="MarkedGrid_LoadingRow"
+                              EnableColumnVirtualization="True">
                         <DataGrid.Columns>
                             <!-- Actionable columns first -->
                             <DataGridTextColumn Binding="{Binding Level}" Width="90">
@@ -2798,7 +2799,8 @@
                               SelectionMode="Extended"
                               HorizontalScrollBarVisibility="Auto"
                               RowStyle="{StaticResource DefaultRowStyle}"
-                              LoadingRow="MarkedGrid_LoadingRow">
+                              LoadingRow="MarkedGrid_LoadingRow"
+                              EnableColumnVirtualization="True">
                         <DataGrid.Columns>
                             <DataGridTextColumn Binding="{Binding ApplicationName}" Width="220" ElementStyle="{StaticResource TrimmedCell}">
                                 <DataGridTextColumn.Header>
