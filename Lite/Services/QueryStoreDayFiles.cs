@@ -173,7 +173,7 @@ GROUP BY filename";
 
                 return bounds;
             }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or DuckDBException or InvalidOperationException)
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException)
             {
                 AppLogger.Info(nameof(QueryStoreDayFiles), $"One read of the day files' bounds failed, so each file is read by itself: {ex.Message}");
             }
