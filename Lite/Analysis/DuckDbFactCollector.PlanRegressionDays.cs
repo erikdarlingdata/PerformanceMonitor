@@ -93,6 +93,12 @@ public partial class DuckDbFactCollector
         return holds;
     }
 
+    /// <summary>A test seam: true sends every compare to the keyed read, for the tests that read the keyed read's holds.</summary>
+    internal bool PlanRegressionByDaysOffForTests { get; set; }
+
+    /// <summary>A test seam: the holds the last read by day took when it answered.</summary>
+    internal int PlanRegressionDayHoldsForTests { get; private set; }
+
     private const string DayPartialTableSql = @"CREATE OR REPLACE TEMP TABLE e2p (win INTEGER, database_name VARCHAR, query_id BIGINT, replica_role VARCHAR, query_hash VARCHAR, plan_id BIGINT,
     query_plan_hash VARCHAR, execs BIGINT, cpu_num DOUBLE, dur_num DOUBLE, last_exec TIMESTAMP, forced BOOLEAN, fail BIGINT, text_id BIGINT, rc_count BIGINT, n BIGINT, rc_num DOUBLE)";
 
@@ -117,6 +123,7 @@ public partial class DuckDbFactCollector
 
         try
         {
+            if (PlanRegressionByDaysOffForTests) throw new DayReadDeclined("the test seam turned the read by day off");
             if (plan.IsHot("query_store_stats") || string.IsNullOrEmpty(duckDb.ArchivePath)) throw new DayReadDeclined("the plan reads the hot table alone");
 
             /* The files this read opens are the files of the day map. A source with no derived file is read whole by every hold, which the map cannot price. */
@@ -172,7 +179,6 @@ public partial class DuckDbFactCollector
                 var heldFrom = Stopwatch.GetTimestamp();
                 time.Wait += Stopwatch.GetElapsedTime(waitFrom, heldFrom);
                 if (BucketCache.GenerationOf(strings) != generation) throw new DayReadDeclined("the store's generation changed (a reset or a restore)");
-                InPlanRegressionComparePairHoldForTests?.Invoke();
                 using var connection = duckDb.CreateConnection();
                 await connection.OpenAsync(token);
                 var rows = await body(connection);
@@ -286,6 +292,7 @@ GROUP BY 1";
 
             time.Held = longest;
             time.Rows = result.Count;
+            PlanRegressionDayHoldsForTests = holds;
             AppLogger.Info("DuckDbFactCollector", Line("answered by days"));
             return (result, time);
         }

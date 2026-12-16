@@ -951,6 +951,7 @@ FROM range(4000) AS r(i)";
         {
             CostKeep = new PlanRegressionCostKeep(),
             PlanRegressionHoldTargetForTests = TimeSpan.FromHours(1),
+            PlanRegressionByDaysOffForTests = true,
             InPlanRegressionComparePairHoldForTests = () => statements++,
             AfterPlanRegressionDatabaseReadForTests = () => lockReleases++,
         };
