@@ -197,9 +197,8 @@ FROM generate_series($4::timestamp, $5::timestamp, interval '15 minutes') AS t",
         Assert.Equal(rawFirst, context.RawFirstRows[RawDataClips.ParameterSensitivityFamily]);
         Assert.Equal(rawFirst, context.RawFirstRows[RawDataClips.PlanAdvisoryFamily]);
 
-        /* One probe for query_stats, and one more for procedure_stats when the seed gave that family a stamp. */
-        var tables = context.RawFirstRows.ContainsKey(RawDataClips.ProcedureStatsFamily) ? 2 : 1;
-        Assert.Equal(tables, context.RawFirstRowProbesSent);
+        /* One probe for query_stats and one for procedure_stats, which probes whether or not the seed gives it a row to stamp. */
+        Assert.Equal(2, context.RawFirstRowProbesSent);
     }
 
     /// <summary>
