@@ -157,6 +157,8 @@ public sealed partial class DarlingSpeedBudgetStateTests
 
         var end = DateTime.SpecifyKind(LiveClock.Now(), DateTimeKind.Unspecified);
         end = new DateTime(end.Year, end.Month, end.Day, end.Hour, 0, 0, DateTimeKind.Unspecified);
+        /* #11775: the store's seed ends at a clock with a fraction of a second while its rows are stamped at whole seconds, so each day's first collection sits before the day's sub-second start. */
+        end = end.AddMilliseconds(593);
         var start = end.AddDays(-FixtureDays);
 
         var tables = await SourceTablesAsync(connection, ct);

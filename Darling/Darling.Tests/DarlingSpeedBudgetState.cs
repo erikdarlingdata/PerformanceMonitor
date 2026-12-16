@@ -162,7 +162,10 @@ internal sealed class DarlingSpeedBudgetState : IDarlingSeedPhases
 
         /* #11715: the ledger rows the collector's COPY writes with each batch, here for the whole day at once and before the day's chunk can be compressed. */
         await QueryStatsLedgerSeed.RecountAsync(connection, dayStartUtc, dayEndUtc, ct);
-        await WriteCollectionSummariesAsync(connection, dayStartUtc, dayEndUtc, ct);
+        /* #11775: the day's raw rows are stamped at the whole second of the day's start (the seed's TIMESTAMP literals carry no fraction), so the day's collections
+           begin at that whole second, before the sub-second start the store passes here. With the start as given, each day's first collection fell in the previous day's
+           range, before it was written, and had no summary row: a hole inside the window that the covered read does not see. */
+        await WriteCollectionSummariesAsync(connection, WholeSecond(dayStartUtc), WholeSecond(dayEndUtc), ct);
         await RefreshAggregatesAsync(connection, dayEndUtc, ct);
         await CompressByPolicyAsync(connection, dayEndUtc, ct);
     }
@@ -201,6 +204,8 @@ internal sealed class DarlingSpeedBudgetState : IDarlingSeedPhases
             await insert.ExecuteNonQueryAsync(ct);
         }
     }
+
+    private static DateTime WholeSecond(DateTime value) => new(value.Ticks - value.Ticks % TimeSpan.TicksPerSecond, value.Kind);
 
     public async Task FinishAsync(string connectionString, DateTime endUtc, CancellationToken ct)
     {

@@ -55,24 +55,24 @@ public sealed class DurationTrendRouteLab
             else executed[rel] = executed.GetValueOrDefault(rel) + 1;
         }
 
-        Say($"{label} EXECUTED scans: {string.Join(", ", executed.Select(kv => kv.Key + "x" + kv.Value))}");
-        Say($"{label} NEVER executed: {string.Join(", ", never)}");
-        foreach (var l in lines.Where(l => l.Contains("Execution Time", StringComparison.Ordinal) || l.Contains("Planning Time", StringComparison.Ordinal))) Say($"{label} {l.Trim()}");
-        var top = lines.FirstOrDefault(l => l.Contains("Buffers:", StringComparison.Ordinal));
-        Say($"{label} first Buffers line: {top?.Trim()}");
-        Say($"{label} plan lines={lines.Count}");
-        foreach (var l in lines.Where(l => l.Contains("InitPlan", StringComparison.Ordinal) || l.Contains("CTE summary_cover", StringComparison.Ordinal) || l.Contains("One-Time Filter", StringComparison.Ordinal)).Take(8)) Say($"{label} :: {l.Trim()}");
+        Say($"{label} EXECUTED: {string.Join(", ", executed.Select(kv => kv.Key + "x" + kv.Value))} || NEVER: {string.Join(", ", never)}");
+        Say($"{label} {lines.First(l => l.Contains("Execution Time", StringComparison.Ordinal)).Trim()} {lines.First(l => l.Contains("Buffers:", StringComparison.Ordinal)).Trim()}");
+        if (!label.StartsWith("SEEDED", StringComparison.Ordinal)) return;
+        for (var i = 1; i < lines.Count; i++)
+        {
+            var m = Regex.Match(lines[i], @"Buffers: shared (?:hit=(\d+))?(?: ?read=(\d+))?");
+            if (!m.Success || lines[i - 1].Contains("(never executed)", StringComparison.Ordinal)) continue;
+            var blocks = (m.Groups[1].Success ? long.Parse(m.Groups[1].Value, CultureInfo.InvariantCulture) : 0) + (m.Groups[2].Success ? long.Parse(m.Groups[2].Value, CultureInfo.InvariantCulture) : 0);
+            if (blocks >= 1500) Say($"{label} node {Regex.Replace(lines[i - 1].Trim(), @"_hyper_\d+_\d+_chunk", "_chunk")[..Math.Min(110, lines[i - 1].Trim().Length)]} => {lines[i].Trim()}");
+        }
     }
 
     private static async Task ProbeAsync(NpgsqlConnection c, string label, int serverId)
     {
         Say($"{label} qs summary oldest/newest/rows: " + await ScalarAsync(c, $"SELECT min(collection_time), max(collection_time), count(*) FROM collect.query_stats_collection WHERE server_id = {serverId}"));
-        Say($"{label} qs floor: " + await ScalarAsync(c, $"SELECT valid_from FROM collect.query_stats_collection_floor WHERE server_id = {serverId}"));
-        Say($"{label} qs raw min/max/rows(no hole count): " + await ScalarAsync(c, $"SELECT min(collection_time), max(collection_time), count(DISTINCT collection_time) FROM collect.query_stats WHERE server_id = {serverId}"));
         Say($"{label} qs raw collections newer than newest summary: " + await ScalarAsync(c, $"SELECT count(DISTINCT collection_time), min(collection_time), max(collection_time) FROM collect.query_stats WHERE server_id = {serverId} AND collection_time > (SELECT max(collection_time) FROM collect.query_stats_collection WHERE server_id = {serverId})"));
         Say($"{label} qs raw collections WITHOUT a summary row: " + await ScalarAsync(c, $"SELECT count(*) FROM (SELECT DISTINCT collection_time FROM collect.query_stats WHERE server_id = {serverId}) q WHERE NOT EXISTS (SELECT 1 FROM collect.query_stats_collection s WHERE s.server_id = {serverId} AND s.collection_time = q.collection_time)"));
         Say($"{label} ps totals oldest/newest/rows: " + await ScalarAsync(c, $"SELECT min(collection_time), max(collection_time), count(*) FROM collect.procedure_stats_totals WHERE server_id = {serverId}"));
-        Say($"{label} ps raw min/max/collections: " + await ScalarAsync(c, $"SELECT min(collection_time), max(collection_time), count(DISTINCT collection_time) FROM collect.procedure_stats WHERE server_id = {serverId}"));
         Say($"{label} ps raw collections WITHOUT a totals row: " + await ScalarAsync(c, $"SELECT count(*) FROM (SELECT DISTINCT collection_time FROM collect.procedure_stats WHERE server_id = {serverId}) q WHERE NOT EXISTS (SELECT 1 FROM collect.procedure_stats_totals s WHERE s.server_id = {serverId} AND s.collection_time = q.collection_time)"));
     }
 
