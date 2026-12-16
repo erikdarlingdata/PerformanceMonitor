@@ -297,14 +297,140 @@ public sealed class FinOpsTopConsumersWholeHoursLiveTests
             Assert.Equal((60L, 6L), (Db(viaStore.ByTotal, "DbB").CpuTimeMs, Db(viaStore.ByTotal, "DbB").ExecutionCount));
         });
 
+    private static async Task<List<DatabaseResourceUsage>> ReadUsageAsync(NpgsqlDataSource source, FinOpsIoHourlyRoute.Route? route, CancellationToken ct) =>
+        await DarlingFinOpsDatabaseResourcesReader.ReadDatabaseResourceUsageWithRouteAsync(
+            source, ServerId, RetentionTier.Raw, Coverage(RollupFrom, RollupCeiling), Cutoff, route, 60, ct);
+
+    private static DatabaseResourceUsage Usage(IReadOnlyList<DatabaseResourceUsage> rows, string name) => rows.Single(r => r.DatabaseName == name);
+
+    /// <summary>
+    /// #11777: the Database Resources usage read for a window the router sends to raw reads the CPU, the three I/O sums and the executions from the
+    /// io hourly rollup for the whole hours. Same seed shape as the top consumers fact above, and every row carries reads and writes in proportion to
+    /// its executions (100 logical reads, 10 physical reads and 1 write per execution). The routed read equals the raw read on every column, and
+    /// after the whole hours' raw rows are deleted it still returns them, which only the rollup can give.
+    /// </summary>
+    [Fact]
+    public Task UsageRoutedRead_OverWholeHoursAndEdges_EqualsTheRawRead_AndReadsTheWholeHoursFromTheRollup() =>
+        WithStoreAsync(async (scratch, connection, ct) =>
+        {
+            await PlantAsync(connection, ct, At(8, 10, 10), "0xEARLY", "DbA", 7, 70_000);
+            await PlantAsync(connection, ct, At(8, 10, 30), "0xP1", "DbA", 5, 50_000);
+            await PlantAsync(connection, ct, At(8, 10, 59, 59), "0xP2", "DbC", 1, 10_000);
+            await PlantAsync(connection, ct, At(8, 11, 0), "0xP3", "DbC", 2, 20_000);
+            await PlantAsync(connection, ct, At(9, 3, 10), "0xW1", "DbA", 10, 100_000);
+            await PlantAsync(connection, ct, At(10, 14, 30), "0xW2", "DbB", 20, 900_000);
+            await PlantAsync(connection, ct, At(10, 14, 40), "0xW3", "DbB", 4, 40_000);
+            await PlantAsync(connection, ct, At(11, 20, 5), "0xW4", "DbC", 3, 30_000);
+            await PlantAsync(connection, ct, At(10, 14, 31), "0xW5", "DbB", 9, 99_999_999, interval: 0);
+            await PlantAsync(connection, ct, At(10, 14, 32), "0xW6", "DbA", 1, 1_000, interval: null);
+            await PlantAsync(connection, ct, At(9, 4, 0), "0xN1", "DbA", 6, null);
+            await PlantAsync(connection, ct, At(9, 12, 0), "0xN2", "DbD", 7, null);
+            await PlantAsync(connection, ct, At(12, 8, 59, 30), "0xE1", "DbB", 1, 10_000);
+            await PlantAsync(connection, ct, At(12, 9, 0), "0xE2", "DbB", 2, 20_000);
+            await PlantAsync(connection, ct, At(12, 9, 40), "0xE3", "DbB", 5, 100_000);
+            await PlantAsync(connection, ct, At(12, 10, 5), "0xE4", "DbE", 2, 5_000);
+
+            await PlantIoAsync(connection, ct, At(8, 10, 5), "DbA", 5_000_000, 5_000_000);
+            await PlantIoAsync(connection, ct, At(10, 14, 30), "DbB", 9_000_000, 2_000_000);
+            await PlantIoAsync(connection, ct, At(11, 1, 0), "DbG", 500_000, 500_000);
+
+            await RefreshAsync(connection, RollupFrom, RollupCeiling, ct);
+
+            await using var source = NpgsqlDataSource.Create(scratch.ConnectionString);
+            var route = await FinOpsIoHourlyRoute.ResolveAsync(source, ServerId, RollupAvailability.All, Coverage(RollupFrom, RollupCeiling), Cutoff, ct);
+            Assert.NotNull(route);
+
+            var raw = await ReadUsageAsync(source, null, ct);
+            var routed = await ReadUsageAsync(source, route, ct);
+            Assert.Equal(raw, routed);
+
+            /* The seed's own arithmetic: DbA runs 5 + 10 + 1 executions, DbB 20 + 4 + 1 + 2 + 5. */
+            var dbA = Usage(routed, "DbA");
+            Assert.Equal((151L, 1600L, 160L, 16L, 16L), (dbA.CpuTimeMs, dbA.LogicalReads, dbA.PhysicalReads, dbA.LogicalWrites, dbA.ExecutionCount));
+            var dbB = Usage(routed, "DbB");
+            Assert.Equal((1070L, 3200L, 320L, 32L, 32L), (dbB.CpuTimeMs, dbB.LogicalReads, dbB.PhysicalReads, dbB.LogicalWrites, dbB.ExecutionCount));
+            Assert.DoesNotContain(routed, r => r.DatabaseName == "DbD");
+            Assert.Contains(routed, r => r.DatabaseName == "DbG" && r.IoReadMb > 0m);
+
+            await DarlingMcpTestData.ExecAsync(connection, ct,
+                "DELETE FROM collect.query_stats WHERE server_id = $1 AND collection_time >= $2 AND collection_time < $3",
+                ServerId, route.HourlyStartUtc, route.HourlyEndUtc);
+
+            Assert.Equal(raw, await ReadUsageAsync(source, route, ct));
+            Assert.NotEqual(raw, await ReadUsageAsync(source, null, ct));
+        });
+
+    /// <summary>
+    /// #11777: through the whole read. The store's own probe says the io hourly holds the hours DbA and DbB ran in, and raw no longer does: only the
+    /// route can return them. The read resolves that route itself when it is given none. A caller's shared route is the route both reads take:
+    /// resolved once for the two reads, and a shared route that is null makes the read the raw statement, which returns the newest hour alone.
+    /// </summary>
+    [Fact]
+    public Task GetDatabaseResourceUsageAsync_ReadsTheWholeHoursFromTheRollup_AndTakesTheCallersSharedRoute() =>
+        WithStoreAsync(async (scratch, connection, ct) =>
+        {
+            var hour = ThisHour();
+            await SeedHoursHeldByTheRollupAsync(connection, hour, ct);
+
+            await using var source = NpgsqlDataSource.Create(scratch.ConnectionString);
+            var (rollups, coverage) = await ComposeStoreAvailability.GetRollupsAsync(source, ct);
+            var cutoff = DateTime.UtcNow.AddHours(-60);
+
+            var own = await DarlingFinOpsDatabaseResourcesReader.GetDatabaseResourceUsageAsync(source, ServerId, rollups, coverage, cutoff, 60, ct);
+            Assert.Equal((40L, 400L, 4L), (Usage(own, "DbA").CpuTimeMs, Usage(own, "DbA").LogicalReads, Usage(own, "DbA").ExecutionCount));
+            Assert.Equal((60L, 600L, 6L), (Usage(own, "DbB").CpuTimeMs, Usage(own, "DbB").LogicalReads, Usage(own, "DbB").ExecutionCount));
+            Assert.Equal((20L, 200L, 2L), (Usage(own, "DbC").CpuTimeMs, Usage(own, "DbC").LogicalReads, Usage(own, "DbC").ExecutionCount));
+
+            var resolutions = 0;
+            var shared = new Lazy<Task<FinOpsIoHourlyRoute.Route?>>(() =>
+            {
+                resolutions++;
+                return FinOpsIoHourlyRoute.ResolveAsync(source, ServerId, rollups, coverage, cutoff, ct);
+            });
+            var usage = await DarlingFinOpsDatabaseResourcesReader.GetDatabaseResourceUsageAsync(source, ServerId, rollups, coverage, cutoff, 60, ct, shared);
+            var (byTotal, _) = await DarlingFinOpsDatabaseResourcesReader.GetTopResourceConsumersAsync(source, ServerId, rollups, coverage, cutoff, 60, TopN, ct, shared);
+            Assert.Equal(own, usage);
+            Assert.Equal((40L, 4L), (Db(byTotal, "DbA").CpuTimeMs, Db(byTotal, "DbA").ExecutionCount));
+            Assert.Equal(1, resolutions);
+
+            var noRoute = new Lazy<Task<FinOpsIoHourlyRoute.Route?>>(() => Task.FromResult<FinOpsIoHourlyRoute.Route?>(null));
+            var rawOnly = await DarlingFinOpsDatabaseResourcesReader.GetDatabaseResourceUsageAsync(source, ServerId, rollups, coverage, cutoff, 60, ct, noRoute);
+            Assert.Equal((20L, 200L, 2L), (Usage(rawOnly, "DbC").CpuTimeMs, Usage(rawOnly, "DbC").LogicalReads, Usage(rawOnly, "DbC").ExecutionCount));
+            Assert.DoesNotContain(rawOnly, r => r.DatabaseName is "DbA" or "DbB");
+        });
+
+    /// <summary>
+    /// #11777: no rollup coverage for the window, through the whole read: the store has the io hourly but it holds no bucket yet, so the route is
+    /// null and the raw statement answers with the rows seeded in the last day.
+    /// </summary>
+    [Fact]
+    public Task GetDatabaseResourceUsageAsync_WithNoRollupCoverage_ReadsRaw() =>
+        WithStoreAsync(async (scratch, connection, ct) =>
+        {
+            var at = DateTime.SpecifyKind(DateTime.UtcNow.AddHours(-2), DateTimeKind.Unspecified);
+            await PlantAsync(connection, ct, at, "0xNOW1", "DbA", 5, 50_000);
+            await PlantAsync(connection, ct, at.AddMinutes(1), "0xNOW2", "DbB", 2, 20_000);
+
+            await using var source = NpgsqlDataSource.Create(scratch.ConnectionString);
+            var (rollups, coverage) = await ComposeStoreAvailability.GetRollupsAsync(source, ct);
+            var cutoff = DateTime.UtcNow.AddHours(-24);
+            Assert.Null(await FinOpsIoHourlyRoute.ResolveAsync(source, ServerId, rollups, coverage, cutoff, ct));
+
+            var usage = await DarlingFinOpsDatabaseResourcesReader.GetDatabaseResourceUsageAsync(source, ServerId, rollups, coverage, cutoff, 60, ct);
+            Assert.Equal((50L, 500L, 50L, 5L, 5L), (Usage(usage, "DbA").CpuTimeMs, Usage(usage, "DbA").LogicalReads, Usage(usage, "DbA").PhysicalReads, Usage(usage, "DbA").LogicalWrites, Usage(usage, "DbA").ExecutionCount));
+            Assert.Equal((20L, 200L, 20L, 2L, 2L), (Usage(usage, "DbB").CpuTimeMs, Usage(usage, "DbB").LogicalReads, Usage(usage, "DbB").PhysicalReads, Usage(usage, "DbB").LogicalWrites, Usage(usage, "DbB").ExecutionCount));
+        });
+
+    /* Reads and writes follow the executions (100 logical reads, 10 physical reads and 1 write each), so a figure's source is checkable by hand. */
     private static async Task PlantAsync(NpgsqlConnection c, CancellationToken ct, DateTime at, string hash, string db, long exec, long? cpuUs, int? interval = 60)
     {
         await DarlingMcpTestData.ExecAsync(c, ct,
             @"INSERT INTO collect.query_stats (collection_id, collection_time, server_id, server_name, database_name,
-                query_hash, delta_execution_count, delta_worker_time, sample_interval_seconds, last_execution_time)
-              VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)",
+                query_hash, delta_execution_count, delta_worker_time, sample_interval_seconds, last_execution_time,
+                delta_logical_reads, delta_physical_reads, delta_logical_writes)
+              VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)",
             CollectionIdGenerator.Next(), at, ServerId, ServerName, db, hash, exec,
-            (object?)cpuUs ?? DBNull.Value, (object?)interval ?? DBNull.Value, at);
+            (object?)cpuUs ?? DBNull.Value, (object?)interval ?? DBNull.Value, at, exec * 100, exec * 10, exec);
     }
 
     private static async Task PlantIoAsync(NpgsqlConnection c, CancellationToken ct, DateTime at, string db, long readBytes, long writeBytes)

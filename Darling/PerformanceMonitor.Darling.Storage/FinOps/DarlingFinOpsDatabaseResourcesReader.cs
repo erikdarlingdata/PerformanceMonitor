@@ -148,6 +148,53 @@ public static class DarlingFinOpsDatabaseResourcesReader
     GROUP BY u.database_name
 """;
 
+    /// <summary>
+    /// <see cref="WorkloadCteRaw"/> over the io hourly rollup for the window's whole hours plus raw for the edges (#11777), in the one statement. The
+    /// parameters and the three parts are <see cref="ConsumerCteWholeHours"/>'s own ($2 cutoff, $3 first rollup hour, $4 rollup ceiling), with the
+    /// five sums this CTE reads: worker time, logical reads, physical reads, logical writes and executions. The io hourly carries all of them. The
+    /// raw parts keep <see cref="WorkloadCteRaw"/>'s row rule, so a zero-interval row is left out of every part, and a rollup bucket whose worker time
+    /// is NULL in every row is a database the raw rule never counts, so it is left out too. Every sum is over the same column types as the raw
+    /// statement's, so the result columns keep its types.
+    /// </summary>
+    private static string WorkloadCteWholeHours(string relationSql) => $"""
+        u.database_name,
+        SUM(u.worker_time) / 1000.0 AS cpu_time_ms,
+        SUM(u.logical_reads) AS logical_reads,
+        SUM(u.physical_reads) AS physical_reads,
+        SUM(u.logical_writes) AS logical_writes,
+        SUM(u.executions) AS execution_count
+    FROM (
+        SELECT
+            f.database_name, f.worker_time_sum AS worker_time, f.logical_reads_sum AS logical_reads,
+            f.physical_reads_sum AS physical_reads, f.logical_writes_sum AS logical_writes, f.execution_count_sum AS executions
+        FROM {relationSql}
+        WHERE f.server_id = $1
+        AND   f.bucket >= $3
+        AND   f.bucket <  $4
+        AND   f.worker_time_sum IS NOT NULL
+
+        UNION ALL
+
+        SELECT database_name, delta_worker_time, delta_logical_reads, delta_physical_reads, delta_logical_writes, delta_execution_count
+        FROM v_query_stats
+        WHERE server_id = $1
+        AND   collection_time >= $2
+        AND   collection_time <  $3
+        AND   delta_worker_time IS NOT NULL
+        AND   {TimescaleSupport.IntervalHonestSourceFilter}
+
+        UNION ALL
+
+        SELECT database_name, delta_worker_time, delta_logical_reads, delta_physical_reads, delta_logical_writes, delta_execution_count
+        FROM v_query_stats
+        WHERE server_id = $1
+        AND   collection_time >= $4
+        AND   delta_worker_time IS NOT NULL
+        AND   {TimescaleSupport.IntervalHonestSourceFilter}
+    ) AS u
+    GROUP BY u.database_name
+""";
+
     /// <summary>Database resource usage for <paramref name="tier"/>. Raw returns the constant untouched. The
     /// one-argument form reads the legacy relation for that tier, unstitched (<see cref="RollupCoverage.Unknown"/>
     /// carries <see cref="RollupAvailability.None"/>, so <see cref="RollupCoverage.StitchedRelationSql"/> names
@@ -218,6 +265,26 @@ public static class DarlingFinOpsDatabaseResourcesReader
     {
         ArgumentNullException.ThrowIfNull(route);
         return FinOpsRollupRouting.RouteOrThrow(TopResourceConsumersSql, ConsumerCteRaw, ConsumerCteWholeHours(route.RelationSql), "top consumers whole hours");
+    }
+
+    /// <summary>
+    /// <see cref="DatabaseResourceUsageSql"/> for a window the retention router sends to raw, with its workload half read from the io hourly rollup
+    /// for <paramref name="route"/>'s whole hours and from raw rows only before the route's start and from its end on (#11777), the route the top
+    /// consumers read takes (<see cref="TopResourceConsumersSqlForRoute"/>). $1 server_id, $2 cutoff, $3 the route's first rollup hour, $4 the
+    /// route's ceiling. The I/O half, the combine and the final select are <see cref="DatabaseResourceUsageSql"/>'s own, so the columns and their
+    /// order are the same.
+    ///
+    /// <para><b>What differs from the raw statement.</b> The rollup sums every sample of a bucket whose interval is not zero, and it has no column for
+    /// the samples that carry a worker time. A sample with no worker-time delta that shares its hour, database, hash and sql_handle with a sample
+    /// that has one adds its executions, and here its logical reads, physical reads and logical writes too, in the rollup, where the raw statement
+    /// leaves it out (it counts every column only on rows with a worker time). CPU is the same sum either way, and a database whose every sample in a
+    /// bucket has no worker time is left out of both. So <c>execution_count</c> and the three I/O sums can read higher here in a bucket that mixes
+    /// the two kinds of sample. The top consumers and High Impact routes read the same rollup under the same difference.</para>
+    /// </summary>
+    public static string DatabaseResourceUsageSqlForRoute(FinOpsIoHourlyRoute.Route route)
+    {
+        ArgumentNullException.ThrowIfNull(route);
+        return FinOpsRollupRouting.RouteOrThrow(DatabaseResourceUsageSql, WorkloadCteRaw, WorkloadCteWholeHours(route.RelationSql), "database resource usage whole hours");
     }
 
     public const string DatabaseResourceUsageSql = $@"
@@ -349,20 +416,74 @@ FROM combined c
 CROSS JOIN totals t
 ORDER BY lower(c.database_name), c.database_name";
 
-    /// <summary>Per-database resource usage for the window starting at <paramref name="cutoffUtc"/>.</summary>
+    /// <summary>
+    /// The whole-hours route for a read whose tier is <see cref="RetentionTier.Raw"/>, or null for any other tier. #11777: a caller that makes both
+    /// reads of one answer passes the one <paramref name="shared"/> lazy, so the route and its hole check run once, and only if a read reaches here
+    /// with a raw tier. Without one the route is resolved here over the caller's rollups and coverage.
+    /// </summary>
+    private static async Task<FinOpsIoHourlyRoute.Route?> RouteForRawTierAsync(
+        NpgsqlDataSource dataSource, int serverId, RetentionTier tier, RollupAvailability rollups, RollupCoverage coverage, DateTime cutoffUtc,
+        Lazy<Task<FinOpsIoHourlyRoute.Route?>>? shared, CancellationToken cancellationToken)
+    {
+        if (tier != RetentionTier.Raw)
+        {
+            return null;
+        }
+
+        return shared is not null
+            ? await shared.Value
+            : await FinOpsIoHourlyRoute.ResolveAsync(dataSource, serverId, rollups, coverage, cutoffUtc, cancellationToken);
+    }
+
+    /// <summary>
+    /// A route to share between <see cref="GetDatabaseResourceUsageAsync"/> and <see cref="GetTopResourceConsumersAsync"/> for one answer (#11777).
+    /// It resolves over the rollups and coverage the two reads are given, the first time a read with a raw tier asks.
+    /// </summary>
+    public static Lazy<Task<FinOpsIoHourlyRoute.Route?>> SharedRoute(
+        NpgsqlDataSource dataSource, int serverId, RollupAvailability rollups, RollupCoverage coverage, DateTime cutoffUtc, CancellationToken cancellationToken) =>
+        new(() => FinOpsIoHourlyRoute.ResolveAsync(dataSource, serverId, rollups, coverage, cutoffUtc, cancellationToken));
+
+    /// <summary>
+    /// Per-database resource usage for the window starting at <paramref name="cutoffUtc"/>. #11777: a window the retention router sends to raw
+    /// reads its whole hours from the io hourly rollup, the route the top consumers read takes. The tier comes from the database-grain pair and the
+    /// route from the caller's rollups and coverage. <paramref name="sharedRoute"/> is that route, resolved once for a caller that also reads the top
+    /// consumers (<see cref="SharedRoute"/>).
+    /// </summary>
     public static async Task<List<DatabaseResourceUsage>> GetDatabaseResourceUsageAsync(
         NpgsqlDataSource dataSource, int serverId, RollupAvailability rollups, RollupCoverage coverage, DateTime cutoffUtc,
-        int commandTimeoutSeconds, CancellationToken cancellationToken)
+        int commandTimeoutSeconds, CancellationToken cancellationToken, Lazy<Task<FinOpsIoHourlyRoute.Route?>>? sharedRoute = null)
     {
         var tier = RetentionTierRouter.Resolve(
             DateTime.UtcNow, cutoffUtc, rollups.DbGrainHourly, rollups.DbGrainDaily,
             coverage.For(TimescaleSupport.QueryStatsDbHourlyView, TimescaleSupport.QueryStatsDbDailyView));
 
+        var route = await RouteForRawTierAsync(dataSource, serverId, tier, rollups, coverage, cutoffUtc, sharedRoute, cancellationToken);
+        return await ReadDatabaseResourceUsageWithRouteAsync(dataSource, serverId, tier, coverage, cutoffUtc, route, commandTimeoutSeconds, cancellationToken);
+    }
+
+    /// <summary>
+    /// <see cref="GetDatabaseResourceUsageAsync"/> for a tier and route already resolved: <paramref name="route"/> non-null reads
+    /// <see cref="DatabaseResourceUsageSqlForRoute"/> (only for <see cref="RetentionTier.Raw"/>), null reads <see cref="DatabaseResourceUsageSqlFor(RetentionTier, RollupCoverage, DateTime)"/>.
+    /// </summary>
+    public static async Task<List<DatabaseResourceUsage>> ReadDatabaseResourceUsageWithRouteAsync(
+        NpgsqlDataSource dataSource, int serverId, RetentionTier tier, RollupCoverage coverage, DateTime cutoffUtc, FinOpsIoHourlyRoute.Route? route,
+        int commandTimeoutSeconds, CancellationToken cancellationToken)
+    {
+        if (route is not null && tier != RetentionTier.Raw)
+        {
+            throw new ArgumentException("The whole-hours route answers only a window the retention router sends to raw.", nameof(route));
+        }
+
         /* #3653 (Q12): tier over the legacy pair above; the hourly relation by the supply rule. */
-        await using var command = dataSource.CreateCommand(DatabaseResourceUsageSqlFor(tier, coverage, cutoffUtc));
+        await using var command = dataSource.CreateCommand(route is null ? DatabaseResourceUsageSqlFor(tier, coverage, cutoffUtc) : DatabaseResourceUsageSqlForRoute(route));
         command.CommandTimeout = commandTimeoutSeconds;
         command.Parameters.Add(new NpgsqlParameter<int> { TypedValue = serverId });
         command.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = DateTime.SpecifyKind(cutoffUtc, DateTimeKind.Unspecified) });
+        if (route is not null)
+        {
+            command.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = DateTime.SpecifyKind(route.HourlyStartUtc, DateTimeKind.Unspecified) });
+            command.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = DateTime.SpecifyKind(route.HourlyEndUtc, DateTimeKind.Unspecified) });
+        }
 
         var items = new List<DatabaseResourceUsage>();
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
@@ -393,7 +514,7 @@ ORDER BY lower(c.database_name), c.database_name";
     /// </summary>
     public static async Task<(IReadOnlyList<TopResourceConsumer> ByTotal, IReadOnlyList<TopResourceConsumer> ByAvg)> GetTopResourceConsumersAsync(
         NpgsqlDataSource dataSource, int serverId, RollupAvailability rollups, RollupCoverage coverage, DateTime cutoffUtc,
-        int commandTimeoutSeconds, int topN, CancellationToken cancellationToken)
+        int commandTimeoutSeconds, int topN, CancellationToken cancellationToken, Lazy<Task<FinOpsIoHourlyRoute.Route?>>? sharedRoute = null)
     {
         var tier = RetentionTierRouter.Resolve(
             DateTime.UtcNow, cutoffUtc, rollups.QueryGrainHourly, rollups.QueryGrainDaily,
@@ -402,10 +523,9 @@ ORDER BY lower(c.database_name), c.database_name";
         /* #11563: a window the router sends to raw reads its whole hours from the io hourly rollup and raw rows only at the edges, on the
            route High Impact reads (FinOpsIoHourlyRoute.ResolveAsync: rollup present, a measured floor and ceiling, a whole hour, no hole for
            this server). A null route is the raw statement, unchanged. #11584: the route is resolved over the caller's rollups and coverage,
-           the snapshot the tier came from, so one probe decides both and the store's probe is not run a second time. */
-        var route = tier == RetentionTier.Raw
-            ? await FinOpsIoHourlyRoute.ResolveAsync(dataSource, serverId, rollups, coverage, cutoffUtc, cancellationToken)
-            : null;
+           the snapshot the tier came from, so one probe decides both and the store's probe is not run a second time. #11777: a caller that also
+           reads the database usage passes the one route both reads take (SharedRoute). */
+        var route = await RouteForRawTierAsync(dataSource, serverId, tier, rollups, coverage, cutoffUtc, sharedRoute, cancellationToken);
 
         return await ReadTopResourceConsumersWithRouteAsync(dataSource, serverId, tier, coverage, cutoffUtc, route, commandTimeoutSeconds, topN, cancellationToken);
     }
