@@ -25,7 +25,7 @@ namespace Darling.Tests;
 /// search path, fails the sweep's "does this baseline exist" read for one view with an XX error, either the first time only or every
 /// time. (Event triggers do not see a continuous aggregate's CREATE or its indexes, so they cannot fail those steps.)
 /// </summary>
-/* Own-store like FrozenRollupLiveTests: ScratchPostgres gives this class its own database, so it is not [Collection("live-postgres")]. */
+/* #1776 own-store, like FrozenRollupLiveTests: ScratchPostgres gives this class its own database, so it is not [Collection("live-postgres")]. */
 public sealed class RollupCreateRetryLiveTests
 {
     /// <summary>A raw-sourced baseline that nothing is built on, so a view that stays missing takes no other view down with it.</summary>
