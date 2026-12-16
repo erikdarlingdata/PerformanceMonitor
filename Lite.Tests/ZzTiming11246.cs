@@ -45,6 +45,19 @@ SELECT i, now()::TIMESTAMP - to_minutes((i % 9000)::INTEGER), 7, 'T', 'Db' || (i
        i, now()::TIMESTAMP - to_minutes((i % 9000)::INTEGER + 30), NULL, 'SELECT ' || (i % 3000), NULL
 FROM range(1, {rowsWanted + 1}) AS t(i)";
                 await cmd.ExecuteNonQueryAsync();
+
+                /* The rows move to the archive as one Parquet file a day, as the archive pass leaves them, and the hot table is emptied. */
+                for (var d = 0; d <= 8; d++)
+                {
+                    var day = DateTime.UtcNow.Date.AddDays(-d);
+                    using var copy = connection.CreateCommand();
+                    copy.CommandText = $"COPY (SELECT * FROM query_store_stats WHERE collection_time >= TIMESTAMP '{day:yyyy-MM-dd}' AND collection_time < TIMESTAMP '{day.AddDays(1):yyyy-MM-dd}') TO '{Path.Combine(dir, "archive", day.ToString("yyyyMMdd") + "_query_store_stats.parquet").Replace('\\', '/')}' (FORMAT PARQUET)";
+                    await copy.ExecuteNonQueryAsync();
+                }
+
+                using var clear = connection.CreateCommand();
+                clear.CommandText = "DELETE FROM query_store_stats";
+                await clear.ExecuteNonQueryAsync();
             }
 
             ReadLockWaitTally.SlowReadThreshold = TimeSpan.Zero;
