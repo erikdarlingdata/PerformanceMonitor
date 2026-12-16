@@ -641,7 +641,7 @@ public sealed class CustomAlertEvaluator
     /// text or other parameters differ from every other instant's (a route that changes inside the span). The answer is keyed by the index into
     /// <paramref name="nowTimes"/>. A failed or timed out statement throws, and the caller falls back to the single reads for the server.
     /// </summary>
-    public static async Task<Dictionary<int, double?>> EvaluateScalarSetAsync(
+    public static async Task<IReadOnlyDictionary<int, double?>> EvaluateScalarSetAsync(
         NpgsqlDataSource pool, CustomAlertRuleDefinition definition, string storageName, IReadOnlyList<DateTime> nowTimes,
         RollupAvailability rollups, RollupCoverage coverage, int composedQuerySeconds,
         IReadOnlyList<string> resolvedUnregistered, IReadOnlyList<int>? resolvedServerIds, CancellationToken cancellationToken)
