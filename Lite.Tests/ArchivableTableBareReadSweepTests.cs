@@ -118,12 +118,6 @@ public class ArchivableTableBareReadSweepTests
            #11734: the failures source reads the hot table whole for the rows that are not Regular, the one more read, beside the archive's derived and raw file reads. */
         [("QueryStoreReducedSource.cs", "query_store_stats")] = 6,
 
-        /* #9994: the plan regression bucket reads count the hot table's rows per hour and its newest collection id over the hours they check
-           or stamp, to tell which kept buckets a collection or a backfill since the build has made stale. Only the hot table can change after
-           a build (archival moves rows older than a week and the archive's own files are signed separately), so this read is of the hot
-           table on purpose. The rows of the buckets themselves come from v_query_store_stats, which reads the archive too. */
-        [("QueryStoreHotHours.cs", "query_store_stats")] = 1,
-
         /* #11757: the hot probe of the kept Query Store by Duration answer: the server's newest hot row (id and time) and its hot row count. It
            is of the hot table on purpose. Only the hot table changes between two Refreshes (an archive pass raises the archive view generation,
            which the same probe compares, and the picked archive files are compared by name, length and last write), and a hot delete that keeps
