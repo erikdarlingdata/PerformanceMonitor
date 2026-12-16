@@ -13335,6 +13335,10 @@ LEFT JOIN LATERAL (
         /// floor came from the chunk catalog or from a measure), so a test makes that read throw. Null in production.</summary>
         public Func<string, CancellationToken, Task>? CeilingReadHook;
 
+        /// <summary>#11846 test seam: called with each view the probe's one watermark statement returned, and true drops that view from the
+        /// answer, so a test reaches the own ceiling read of a catalog-floor view the statement lacks. Null in production.</summary>
+        public Func<string, bool>? WatermarkDropHook;
+
         /// <summary>#10098 test seam: awaited with a view's name just before the background drain measures that view, so a test
         /// holds the drain. Null in production.</summary>
         public Func<string, CancellationToken, Task>? DrainMeasureHook;
@@ -14053,9 +14057,16 @@ LEFT JOIN LATERAL (
             try
             {
                 freshCeilings = await RollupMaterializationWatermark.GetManyAsync(dataSource, withFloors.Keys.ToArray(), JobCatalogReadTimeoutSeconds, cancellationToken);
+                Func<string, bool>? dropFromWatermark;
                 lock (cache.Lock)
                 {
                     cache.CeilingReadWarnedAt = null;
+                    dropFromWatermark = cache.WatermarkDropHook;
+                }
+
+                if (dropFromWatermark is not null)
+                {
+                    freshCeilings = freshCeilings.Where(kv => !dropFromWatermark(kv.Key)).ToDictionary(kv => kv.Key, kv => kv.Value, StringComparer.Ordinal);
                 }
             }
             catch (PostgresException batchFailure)
@@ -14936,6 +14947,17 @@ LEFT JOIN LATERAL (
         lock (cache.Lock)
         {
             cache.CeilingReadHook = hook;
+        }
+    }
+
+    /// <summary>#11846 test seam: sets the predicate that drops views from a store's probe watermark answer, or clears it with null.</summary>
+    internal static void UseRollupFloorWatermarkDropHook(NpgsqlDataSource dataSource, Func<string, bool>? drop)
+    {
+        ArgumentNullException.ThrowIfNull(dataSource);
+        var cache = RollupFloorCaches.GetOrAdd(RollupStoreKey(dataSource), static _ => new RollupFloorCache());
+        lock (cache.Lock)
+        {
+            cache.WatermarkDropHook = drop;
         }
     }
 

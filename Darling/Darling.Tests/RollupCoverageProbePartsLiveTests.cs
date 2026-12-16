@@ -81,6 +81,68 @@ public sealed class RollupCoverageProbePartsLiveTests
         });
 
     /// <summary>
+    /// #11846: the io hourly view takes its floor from the chunk catalog, the probe's one watermark statement does not answer for it (the
+    /// drop seam), and the view's own ceiling read, which is the only one still sent for it, times out. The probe still answers with the
+    /// floor: the view is not pending, it is not measured from its data, and it has no ceiling for that probe. The next probe, whose
+    /// watermark answer is whole, serves the cached floor and the first read routed on it takes the hourly route.
+    /// </summary>
+    [Fact]
+    public Task ACeilingReadThatThrowsForACatalogFloorTheWatermarkAnswerLacks_KeepsTheFloor_AndTheNextProbeTakesTheHourlyRoute() =>
+        WithStoreAsync(async (scratch, connection, ct) =>
+        {
+            await SeedAWeekAsync(connection, aligned: true, ct);
+
+            await using var source = NpgsqlDataSource.Create(scratch.ConnectionString);
+            var measured = new ConcurrentBag<string>();
+            var ceilingReads = new ConcurrentBag<string>();
+            TimescaleSupport.UseRollupFloorInlineHook(source, (view, _) =>
+            {
+                measured.Add(view);
+                return Task.CompletedTask;
+            });
+            TimescaleSupport.UseRollupFloorWatermarkDropHook(source, view => view == IoView);
+            TimescaleSupport.UseRollupFloorCeilingHook(source, (view, _) =>
+            {
+                ceilingReads.Add(view);
+                throw StatementTimeout();
+            });
+
+            try
+            {
+                var rollups = await TimescaleSupport.DetectRollupsAsync(source, ct);
+                var dropped = await TimescaleSupport.DetectRollupCoverageAsync(source, rollups, DateTime.UtcNow, ct);
+
+                Assert.Contains(IoView, ceilingReads);
+                Assert.DoesNotContain(IoView, measured);
+                Assert.DoesNotContain(IoView, dropped.PendingViews);
+                var floor = dropped.FloorOf(IoView);
+                Assert.NotNull(floor);
+                Assert.Null(dropped.CeilingOf(IoView));
+
+                TimescaleSupport.UseRollupFloorWatermarkDropHook(source, null);
+                TimescaleSupport.UseRollupFloorCeilingHook(source, null);
+                var whole = await TimescaleSupport.DetectRollupCoverageAsync(source, rollups, DateTime.UtcNow, ct);
+                Assert.Equal(floor, whole.FloorOf(IoView));
+                Assert.NotNull(whole.CeilingOf(IoView));
+                Assert.DoesNotContain(IoView, measured);
+
+                var now = DateTime.UtcNow;
+                var cutoff = now.AddHours(-168);
+                var route = await FinOpsIoHourlyRoute.ResolveAsync(source, ServerId, rollups, whole, cutoff, ct);
+                Assert.True(route is not null,
+                    "the probe after the dropped watermark did not route on the io hourly floor it kept: the read would take the raw statement");
+                var rows = await DarlingFinOpsHighImpactReader.ReadWithRouteAsync(source, ServerId, cutoff, now, route, 60, ct, topN: 5);
+                Assert.Equal(5_000m, rows.Single(r => r.QueryHash == "0xWEEKOLD").TotalCpuMs);
+            }
+            finally
+            {
+                TimescaleSupport.UseRollupFloorInlineHook(source, null);
+                TimescaleSupport.UseRollupFloorWatermarkDropHook(source, null);
+                TimescaleSupport.UseRollupFloorCeilingHook(source, null);
+            }
+        });
+
+    /// <summary>
     /// The same read when the io hourly floor is measured from its data (no bucket at its oldest chunk's range start): the ceiling read
     /// beside that measure times out, the floor still lands, the view is not pending, and the first read takes the hourly route.
     /// </summary>
