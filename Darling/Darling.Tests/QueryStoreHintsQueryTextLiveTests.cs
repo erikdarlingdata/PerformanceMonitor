@@ -106,7 +106,7 @@ FROM unnest($4::text[], $5::bigint[]) AS k(database_name, query_id)";
             await StatsAsync(connection, end, "A", 2, "inline for a dimension row with no text", 5, 2, ct);
             await StatsAsync(connection, end, "A", 3, "older inline", 120, 3, ct);
             await StatsAsync(connection, end, "A", 3, "newest inline", 10, 4, ct);
-            await StatsAsync(connection, end, "A", 3, "newest row has no text", 1, 5, ct);
+            await StatsAsync(connection, end, "A", 3, null, 1, 5, ct);
             await StatsAsync(connection, end, "A", 4, "tie old id", 30, 6, ct);
             await StatsAsync(connection, end, "A", 4, "tie new id", 30, 7, ct);
             await StatsAsync(connection, end, "A", 5, "before the window", 60 * 30, 8, ct);
