@@ -917,8 +917,8 @@ public sealed class DarlingMcpCustomAlertTools
             }
 
             CustomAlertBacktest.SampleSet? sampleSet = batchSteps
-                ? (target, steps, ct) => CustomAlertEvaluator.EvaluateScalarSetAsync(
-                    postgres, def, target.StorageName, steps, rollups, coverage, composedSeconds,
+                ? (target, steps, remaining, ct) => CustomAlertEvaluator.EvaluateScalarSetAsync(
+                    postgres, def, target.StorageName, steps, rollups, coverage, CustomAlertBacktest.SetDeadlineSeconds(composedSeconds, remaining),
                     unregisteredByServer[target.ServerId], serverIdsByServer[target.ServerId], ct)
                 : null;
 

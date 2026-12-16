@@ -250,28 +250,61 @@ public static class CustomAlertBacktest
     /// <summary>What one call did: every server's replay, the cap that stopped it (if any), the queries run and the time taken.</summary>
     public sealed record Run(IReadOnlyList<ServerReplay> Servers, StopCap StoppedBy, DateTime? StoppedAtUtc, int QueriesRun, long ElapsedMilliseconds);
 
-    /// <summary>#11777: the most steps of one server read in one set statement, so one statement stays short of the command
-    /// deadline and a time cap stops between sets that already ran, not in the middle of a server's whole span.</summary>
+    /// <summary>#11777: the most steps of one server read in one set statement. A set is also sized by what the server's earlier sets cost
+    /// (<see cref="NextSetSteps"/>), so a heavy rule reads far fewer than this per set.</summary>
     public const int MaxSetSteps = 48;
 
+    /// <summary>#11777: the steps of a server's first set. Small enough that a rule costing a second or more per step bets about ten seconds
+    /// on it, not the whole cap, and its measured cost then sizes every later set.</summary>
+    public const int FirstSetSteps = 8;
+
+    /// <summary>#11777: the time a set's own deadline stops short of the cap, so a set that runs out of time fails (and its steps are read
+    /// one at a time) before the cap cancels the replay.</summary>
+    public static readonly TimeSpan SetDeadlineMargin = TimeSpan.FromSeconds(1);
+
+    /// <summary>#11777: the steps of a server's next set, given what its last set cost per step and the time left on the cap: half of what the
+    /// remaining time would pay for at that cost, between 1 and <see cref="MaxSetSteps"/>. A cheap rule reaches <see cref="MaxSetSteps"/>
+    /// at once, and a heavy one never bets the remaining time on one set.</summary>
+    public static int NextSetSteps(TimeSpan costPerStep, TimeSpan remaining)
+    {
+        if (costPerStep <= TimeSpan.Zero)
+        {
+            return MaxSetSteps;
+        }
+
+        var fits = Math.Floor(0.5 * remaining.TotalSeconds / costPerStep.TotalSeconds);
+        return (int)Math.Clamp(fits, 1, MaxSetSteps);
+    }
+
+    /// <summary>#11777: a set statement's command deadline in whole seconds: the composed query deadline, or the time left on the cap less
+    /// <see cref="SetDeadlineMargin"/> when that is shorter, and never under one second (a command timeout of 0 would mean no deadline).</summary>
+    public static int SetDeadlineSeconds(int composedQuerySeconds, TimeSpan remaining) =>
+        Math.Max(1, Math.Min(composedQuerySeconds, (int)Math.Floor((remaining - SetDeadlineMargin).TotalSeconds)));
+
     /// <summary>#11777: reads a server's steps in sets. It answers the steps it could read as a set (by index into the steps it was given)
-    /// and leaves the others out, which <see cref="ReplayAsync"/> then reads one at a time. It throws when a set fails.</summary>
-    public delegate Task<IReadOnlyDictionary<int, double?>> SampleSet(Target target, IReadOnlyList<DateTime> steps, CancellationToken cancellationToken);
+    /// and leaves the others out, which <see cref="ReplayAsync"/> then reads one at a time. <paramref name="remaining"/> is the time left on the
+    /// replay's time cap: the set bounds its own deadline by it (<see cref="SetDeadlineSeconds"/>). It throws when a set fails or runs past its
+    /// own deadline.</summary>
+    public delegate Task<IReadOnlyDictionary<int, double?>> SampleSet(
+        Target target, IReadOnlyList<DateTime> steps, TimeSpan remaining, CancellationToken cancellationToken);
 
     /// <summary>
-    /// Runs the steps round-robin across the servers, so a replay a cap stops has covered about the same stretch of history on each
-    /// server. Without <paramref name="sampleSet"/> a round is one step per server (every server's k-th step before any server's
-    /// k+1-th). With it a round is a run of up to <see cref="MaxSetSteps"/> steps per server, so a cap can leave servers up to
-    /// <see cref="MaxSetSteps"/> - 1 steps apart. A replay no cap stops answers the same either way. <paramref name="sample"/> is one panel query: the rule's
+    /// Runs the steps across the servers, always the least advanced server next (ties in the order given), so a replay a cap stops has covered
+    /// about the same stretch of history on each server. Without <paramref name="sampleSet"/> that is every server's k-th step before any
+    /// server's k+1-th. With it a visit is one set of steps, so a cap can leave servers apart by at most the largest set read so far (at
+    /// most <see cref="MaxSetSteps"/>), because the next visit always goes to the server that is furthest behind. A replay no cap stops
+    /// reads the same steps either way. <paramref name="sample"/> is one panel query: the rule's
     /// value on a server as of a step. The query cap is checked before each query, and the time cap both before each query
     /// and as a cancellation on the query in flight; a query the time cap cancels is not counted as run. A query that
     /// throws anything else ends that server's replay (its earlier steps stay, <see cref="ServerReplay.FailureReason"/>
     /// says why) and the other servers carry on.
-    /// <para>#11777: with <paramref name="sampleSet"/> the round is a run of up to <see cref="MaxSetSteps"/> steps of each server, read in
-    /// one round trip instead of one per step. Every step still counts as one query against <paramref name="maxQueries"/>, a step the set
-    /// did not answer is read by <paramref name="sample"/> as before, and a set that throws sends that run, and every later one of that
-    /// server, to <paramref name="sample"/>, so a read that fails ends the server's replay at the same step it always did. A time cap that
-    /// cancels a set discards that run: its steps were not run.</para>
+    /// <para>#11777: with <paramref name="sampleSet"/> a server's first set is <see cref="FirstSetSteps"/> steps, read in one round trip
+    /// instead of one per step, and each later set is sized by what that server's last visit cost per step and the time left on the cap
+    /// (<see cref="NextSetSteps"/>). Every step still counts as one query against <paramref name="maxQueries"/>, a step the set did not
+    /// answer is read by <paramref name="sample"/> as before, and a set that throws, including one that runs past its own deadline
+    /// (bounded by the time left on the cap, so it fails before the cap does), sends that run, and every later one of that server, to
+    /// <paramref name="sample"/>, one step per visit, so a read that fails ends the server's replay at the same step it always did.
+    /// Only the time cap's own cancellation of a set stops the replay, and it discards that set: its steps were not run.</para>
     /// </summary>
     public static async Task<Run> ReplayAsync(
         IReadOnlyList<ServerReplay> servers,
@@ -287,38 +320,88 @@ public static class CustomAlertBacktest
 
         var queries = 0;
         var stop = StopCap.None;
-        var runLength = sampleSet is null ? 1 : MaxSetSteps;
+        var cursor = new int[servers.Count];
+        var runLength = new int[servers.Count];
+        Array.Fill(runLength, sampleSet is null ? 1 : FirstSetSteps);
         var setFailed = new HashSet<ServerReplay>();
-        var rounds = servers.Count == 0 ? 0 : (servers.Max(s => s.Steps.Count) + runLength - 1) / runLength;
-        for (var round = 0; round < rounds && stop == StopCap.None; round++)
+        while (stop == StopCap.None)
         {
-            foreach (var server in servers)
+            var pick = -1;
+            for (var i = 0; i < servers.Count; i++)
             {
-                var first = round * runLength;
-                if (first >= server.Steps.Count || server.Failed)
+                if (cursor[i] < servers[i].Steps.Count && !servers[i].Failed && (pick < 0 || cursor[i] < cursor[pick]))
                 {
-                    continue;
+                    pick = i;
                 }
+            }
 
-                if (queries >= maxQueries)
+            if (pick < 0)
+            {
+                break;
+            }
+
+            var server = servers[pick];
+            var first = cursor[pick];
+            if (queries >= maxQueries)
+            {
+                stop = StopCap.Queries;
+                break;
+            }
+
+            if (watch.Elapsed >= maxElapsed)
+            {
+                stop = StopCap.Time;
+                break;
+            }
+
+            var count = Math.Min(Math.Min(runLength[pick], server.Steps.Count - first), maxQueries - queries);
+            cursor[pick] = first + count;
+            var visitStarted = watch.Elapsed;
+            IReadOnlyDictionary<int, double?>? answered = null;
+            if (sampleSet is not null && count > 1 && !setFailed.Contains(server))
+            {
+                try
                 {
-                    stop = StopCap.Queries;
-                    break;
+                    answered = await sampleSet(server.Target, server.Steps.Skip(first).Take(count).ToArray(), maxElapsed - watch.Elapsed, timeCap.Token);
                 }
-
-                if (watch.Elapsed >= maxElapsed)
+                catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested && timeCap.IsCancellationRequested)
                 {
                     stop = StopCap.Time;
                     break;
                 }
-
-                var count = Math.Min(Math.Min(runLength, server.Steps.Count - first), maxQueries - queries);
-                IReadOnlyDictionary<int, double?>? answered = null;
-                if (sampleSet is not null && count > 1 && !setFailed.Contains(server))
+                catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
                 {
+                    // The set is only a faster way to the same values: whatever stopped it, the steps are read one at a time,
+                    // which is where a failing read ends this server with the error it always gave. A set that ran past its own
+                    // deadline lands here too: the cap was not what stopped it.
+                    setFailed.Add(server);
+                }
+            }
+
+            for (var j = 0; j < count; j++)
+            {
+                var k = first + j;
+                if (server.Failed)
+                {
+                    break;
+                }
+
+                double? value;
+                if (answered is not null && answered.TryGetValue(j, out var fromSet))
+                {
+                    value = fromSet;
+                }
+                else
+                {
+                    if (j > 0 && watch.Elapsed >= maxElapsed)
+                    {
+                        stop = StopCap.Time;
+                        break;
+                    }
+
                     try
                     {
-                        answered = await sampleSet(server.Target, server.Steps.Skip(first).Take(count).ToArray(), timeCap.Token);
+                        value = await sample(server.Target, server.Steps[k], timeCap.Token);
                     }
                     catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested && timeCap.IsCancellationRequested)
                     {
@@ -327,61 +410,26 @@ public static class CustomAlertBacktest
                     }
                     catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
                     {
-                        // The set is only a faster way to the same values: whatever stopped it, the steps are read one at a time,
-                        // which is where a failing read ends this server with the error it always gave.
-                        setFailed.Add(server);
+                        // One failed read (a statement_timeout, a 57014, a dropped connection) is that server's end, not the
+                        // call's: the live sweep guards each (rule, server) pass the same way (CustomAlertEvaluator), and
+                        // every step already replayed is the answer this call exists to give.
+                        queries++;
+                        server.Fail(server.Steps[k], ex.Message);
+                        continue;
                     }
                 }
 
-                for (var j = 0; j < count; j++)
-                {
-                    var k = first + j;
-                    if (server.Failed)
-                    {
-                        break;
-                    }
+                queries++;
+                server.Observe(server.Steps[k], value);
+            }
 
-                    double? value;
-                    if (answered is not null && answered.TryGetValue(j, out var fromSet))
-                    {
-                        value = fromSet;
-                    }
-                    else
-                    {
-                        if (j > 0 && watch.Elapsed >= maxElapsed)
-                        {
-                            stop = StopCap.Time;
-                            break;
-                        }
-
-                        try
-                        {
-                            value = await sample(server.Target, server.Steps[k], timeCap.Token);
-                        }
-                        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested && timeCap.IsCancellationRequested)
-                        {
-                            stop = StopCap.Time;
-                            break;
-                        }
-                        catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
-                        {
-                            // One failed read (a statement_timeout, a 57014, a dropped connection) is that server's end, not the
-                            // call's: the live sweep guards each (rule, server) pass the same way (CustomAlertEvaluator), and
-                            // every step already replayed is the answer this call exists to give.
-                            queries++;
-                            server.Fail(server.Steps[k], ex.Message);
-                            continue;
-                        }
-                    }
-
-                    queries++;
-                    server.Observe(server.Steps[k], value);
-                }
-
-                if (stop != StopCap.None)
-                {
-                    break;
-                }
+            if (sampleSet is not null && stop == StopCap.None)
+            {
+                // A server whose set failed is read one step per visit from here on, so it keeps pace with the others. Otherwise
+                // the next set is sized by what this visit cost per step, against the time the cap has left.
+                runLength[pick] = setFailed.Contains(server)
+                    ? 1
+                    : count > 1 ? NextSetSteps(TimeSpan.FromTicks((watch.Elapsed - visitStarted).Ticks / count), maxElapsed - watch.Elapsed) : runLength[pick];
             }
         }
 

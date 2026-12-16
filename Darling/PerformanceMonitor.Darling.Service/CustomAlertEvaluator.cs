@@ -640,6 +640,7 @@ public sealed class CustomAlertEvaluator
     /// compile, one whose statement needs its own transaction (a folded ad hoc handle, or server ids no caller resolved), and one whose compiled
     /// text or other parameters differ from every other instant's (a route that changes inside the span). The answer is keyed by the index into
     /// <paramref name="nowTimes"/>. A failed or timed out statement throws, and the caller falls back to the single reads for the server.
+    /// <paramref name="composedQuerySeconds"/> is the deadline of the whole set, not of one read.
     /// </summary>
     public static async Task<IReadOnlyDictionary<int, double?>> EvaluateScalarSetAsync(
         NpgsqlDataSource pool, CustomAlertRuleDefinition definition, string storageName, IReadOnlyList<DateTime> nowTimes,
@@ -668,6 +669,7 @@ public sealed class CustomAlertEvaluator
         }
 
         var answers = new Dictionary<int, double?>();
+        var clock = System.Diagnostics.Stopwatch.StartNew();
         foreach (var (compiled, indexes) in groups.Values)
         {
             if (indexes.Count < 2)
@@ -694,7 +696,9 @@ public sealed class CustomAlertEvaluator
             });
             var sql = $"SELECT t.i, q.*\nFROM unnest(${count - 1}::timestamp[], ${count}::timestamp[]) WITH ORDINALITY AS t(s, e, i)\nLEFT JOIN LATERAL (\n{body}\n) AS q ON true";
             await using var command = pool.CreateCommand(sql);
-            command.CommandTimeout = composedQuerySeconds;
+            /* #11777: composedQuerySeconds is the whole set's deadline (the backtest bounds it by the time left on its cap), so a later
+               group gets what the earlier groups left of it, never under a second (0 would mean no deadline). */
+            command.CommandTimeout = Math.Max(1, composedQuerySeconds - (int)clock.Elapsed.TotalSeconds);
             for (var k = 2; k < count; k++)
             {
                 command.Parameters.Add(compiled.Parameters[k]);

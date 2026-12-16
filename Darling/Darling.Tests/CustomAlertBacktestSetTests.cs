@@ -56,7 +56,7 @@ public sealed class CustomAlertBacktestSetTests
         return n % 7 == 0 ? null : (n / 20) % 2 == 0 ? 10 : 45;
     }
 
-    private static readonly CustomAlertBacktest.SampleSet AnswerEverything = (_, steps, _) =>
+    private static readonly CustomAlertBacktest.SampleSet AnswerEverything = (_, steps, _, _) =>
         Task.FromResult<IReadOnlyDictionary<int, double?>>(Enumerable.Range(0, steps.Count).ToDictionary(i => i, i => ValueAt(steps[i])));
 
     private static string Fingerprint(CustomAlertBacktest.Run run) =>
@@ -78,10 +78,11 @@ public sealed class CustomAlertBacktestSetTests
         var batched = await CustomAlertBacktest.ReplayAsync(
             Servers("a", "b", "c"), (_, at, _) => { fallbackSingles++; return Task.FromResult(ValueAt(at)); },
             CustomAlertBacktest.MaxQueries, CustomAlertBacktest.MaxElapsed, ct,
-            (target, steps, token) => { setCalls++; return AnswerEverything(target, steps, token); });
+            (target, steps, remaining, token) => { setCalls++; return AnswerEverything(target, steps, remaining, token); });
 
         Assert.Equal(0, fallbackSingles);
-        Assert.Equal(3 * 288 / CustomAlertBacktest.MaxSetSteps, setCalls); // six sets of 48 for each of three servers
+        // A cheap rule reaches the full set at once: each server reads 8, then five sets of 48, then the last 40 (seven sets).
+        Assert.Equal(3 * 7, setCalls);
         Assert.Equal(reference.QueriesRun, batched.QueriesRun);
         Assert.Equal(Fingerprint(reference), Fingerprint(batched));
         Assert.All(batched.Servers, s => Assert.True(s.Fires.Count > 0 && s.Clears.Count > 0 && s.NoDataSteps > 0));
@@ -104,7 +105,7 @@ public sealed class CustomAlertBacktestSetTests
         var batched = await CustomAlertBacktest.ReplayAsync(
             Servers("a", "b", "c"), (target, at, token) => { fallbackReads++; return Single(target, at, token); },
             CustomAlertBacktest.MaxQueries, CustomAlertBacktest.MaxElapsed, ct,
-            (target, steps, token) =>
+            (target, steps, remaining, token) =>
             {
                 if (target.StorageName == "b")
                 {
@@ -114,7 +115,7 @@ public sealed class CustomAlertBacktestSetTests
                 return target.StorageName == "a"
                     ? Task.FromResult<IReadOnlyDictionary<int, double?>>(
                         Enumerable.Range(0, steps.Count).Where(i => i % 3 != 0).ToDictionary(i => i, i => ValueAt(steps[i])))
-                    : AnswerEverything(target, steps, token);
+                    : AnswerEverything(target, steps, remaining, token);
             });
 
         var failed = batched.Servers.Single(s => s.Failed);
@@ -142,13 +143,110 @@ public sealed class CustomAlertBacktestSetTests
         Assert.Equal(reference.QueriesRun, batched.QueriesRun);
     }
 
+    // A set whose cost is steps * perStep, as a statement that runs that long: it ends at its own deadline (the composed query deadline,
+    // bounded by the time left on the cap) with a timeout, and the cap's own cancellation ends it by the token.
+    private static CustomAlertBacktest.SampleSet SetCosting(TimeSpan perStep, int composedSeconds, Action<int>? onSet = null) =>
+        async (_, steps, remaining, token) =>
+        {
+            onSet?.Invoke(steps.Count);
+            var cost = perStep * steps.Count;
+            var deadline = TimeSpan.FromSeconds(CustomAlertBacktest.SetDeadlineSeconds(composedSeconds, remaining));
+            if (cost > deadline)
+            {
+                await Task.Delay(deadline, token);
+                throw new TimeoutException("the set ran past its command deadline");
+            }
+
+            await Task.Delay(cost, token);
+            return Enumerable.Range(0, steps.Count).ToDictionary(i => i, i => ValueAt(steps[i]));
+        };
+
     [Fact]
-    public async Task TheTimeCap_StillBoundsTheReplay_WhenASetIsInFlight()
+    public async Task AHeavyRule_UnderASmallCap_StillReturnsAboutWhatTheSingleReadsReturn()
     {
         var ct = TestContext.Current.CancellationToken;
+        var perStep = TimeSpan.FromMilliseconds(50);
+        var cap = TimeSpan.FromSeconds(2);
+
+        var reference = await CustomAlertBacktest.ReplayAsync(
+            Servers("a"), async (_, at, token) => { await Task.Delay(perStep, token); return ValueAt(at); },
+            CustomAlertBacktest.MaxQueries, cap, ct);
+
+        // The first set of 48 steps would cost 2.4 s against the 2 s cap and return nothing. The sets are sized by their measured cost.
+        var biggest = 0;
+        var batched = await CustomAlertBacktest.ReplayAsync(
+            Servers("a"), async (_, at, token) => { await Task.Delay(perStep, token); return ValueAt(at); },
+            CustomAlertBacktest.MaxQueries, cap, ct, SetCosting(perStep, composedSeconds: 60, steps => biggest = Math.Max(biggest, steps)));
+
+        Assert.Equal(CustomAlertBacktest.StopCap.Time, reference.StoppedBy);
+        Assert.Equal(CustomAlertBacktest.StopCap.Time, batched.StoppedBy);
+        Assert.True(reference.QueriesRun > 10, reference.QueriesRun.ToString(CultureInfo.InvariantCulture));
+        Assert.True(batched.QueriesRun >= reference.QueriesRun * 7 / 10, $"sets {batched.QueriesRun} against singles {reference.QueriesRun}");
+        Assert.InRange(biggest, 8, 40); // the first set is 8 and none bets the remaining time
+        Assert.True(batched.ElapsedMilliseconds < 10_000, batched.ElapsedMilliseconds.ToString(CultureInfo.InvariantCulture));
+    }
+
+    [Fact]
+    public async Task ASetThatRunsPastItsOwnDeadline_IsReadStepByStep_AndTheCapIsNotWhatStoppedIt()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var singles = 0;
+        // Server a's set statement hangs, so it ends at its own deadline, the 2 seconds the 3 second cap leaves less the margin.
+        var run = await CustomAlertBacktest.ReplayAsync(
+            Servers("a", "b"), (_, at, _) => { singles++; return Task.FromResult(ValueAt(at)); },
+            CustomAlertBacktest.MaxQueries, TimeSpan.FromSeconds(3), ct,
+            (target, steps, remaining, token) => target.StorageName == "a"
+                ? SetCosting(TimeSpan.FromMinutes(1), composedSeconds: 60)(target, steps, remaining, token)
+                : AnswerEverything(target, steps, remaining, token));
+
+        Assert.Equal(CustomAlertBacktest.StopCap.None, run.StoppedBy);
+        Assert.Equal(2 * 288, run.QueriesRun);
+        Assert.Equal(288, singles); // all of a's steps, none of b's
+        Assert.All(run.Servers, s => Assert.False(s.Failed));
+        Assert.True(run.ElapsedMilliseconds < 3_000, run.ElapsedMilliseconds.ToString(CultureInfo.InvariantCulture));
+    }
+
+    [Fact]
+    public async Task AServerThatCannotSet_DoesNotLetTheOthersRunAWholeSetAhead()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        // Server b's sets fail, so it reads one step per visit. The query cap stops the replay in the middle.
+        var run = await CustomAlertBacktest.ReplayAsync(
+            Servers("a", "b"), (_, at, _) => Task.FromResult(ValueAt(at)), maxQueries: 300, CustomAlertBacktest.MaxElapsed, ct,
+            (target, steps, remaining, token) => target.StorageName == "b"
+                ? throw new InvalidOperationException("canceling statement due to statement timeout")
+                : AnswerEverything(target, steps, remaining, token));
+
+        Assert.Equal(CustomAlertBacktest.StopCap.Queries, run.StoppedBy);
+        Assert.Equal(300, run.QueriesRun);
+        var steps = run.Servers.Select(s => s.StepsRun).ToArray();
+        Assert.True(Math.Abs(steps[0] - steps[1]) <= CustomAlertBacktest.MaxSetSteps, string.Join(",", steps));
+    }
+
+    [Fact]
+    public void TheNextSetIsSizedByWhatTheLastOneCost_AndItsDeadlineIsBoundedByTheCap()
+    {
+        var cap = TimeSpan.FromSeconds(60);
+        Assert.Equal(CustomAlertBacktest.MaxSetSteps, CustomAlertBacktest.NextSetSteps(TimeSpan.Zero, cap));
+        Assert.Equal(CustomAlertBacktest.MaxSetSteps, CustomAlertBacktest.NextSetSteps(TimeSpan.FromMilliseconds(20), cap));
+        Assert.Equal(19, CustomAlertBacktest.NextSetSteps(TimeSpan.FromSeconds(1.3), TimeSpan.FromSeconds(49.6)));
+        Assert.Equal(1, CustomAlertBacktest.NextSetSteps(TimeSpan.FromSeconds(30), TimeSpan.FromSeconds(10)));
+        Assert.Equal(1, CustomAlertBacktest.NextSetSteps(TimeSpan.FromSeconds(1), TimeSpan.Zero));
+
+        Assert.Equal(59, CustomAlertBacktest.SetDeadlineSeconds(60, cap));
+        Assert.Equal(60, CustomAlertBacktest.SetDeadlineSeconds(60, TimeSpan.FromMinutes(5)));
+        Assert.Equal(30, CustomAlertBacktest.SetDeadlineSeconds(30, cap));
+        Assert.Equal(1, CustomAlertBacktest.SetDeadlineSeconds(60, TimeSpan.FromMilliseconds(300)));
+    }
+
+    [Fact]
+    public async Task TheTimeCap_StillBoundsTheReplay_WhenASetNeverEnds()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        // A set statement that outlasts everything is cut by the cap's own cancellation, and nothing of it is counted as run.
         var run = await CustomAlertBacktest.ReplayAsync(
             Servers("a", "b"), (_, at, _) => Task.FromResult(ValueAt(at)), CustomAlertBacktest.MaxQueries, TimeSpan.FromMilliseconds(200), ct,
-            async (_, _, token) =>
+            async (_, _, _, token) =>
             {
                 await Task.Delay(TimeSpan.FromMinutes(1), token);
                 return new Dictionary<int, double?>();
@@ -245,7 +343,7 @@ public sealed class CustomAlertBacktestSetTests
 
         // The control: the counter sees the single reads, one per step of each of the five servers.
         Assert.True(singleStatements >= 5 * 288, singleStatements.ToString(CultureInfo.InvariantCulture));
-        Assert.True(setStatements <= 5 * 288 / CustomAlertBacktest.MaxSetSteps + 20, setStatements.ToString(CultureInfo.InvariantCulture));
+        Assert.True(setStatements <= 5 * 7 + 20, setStatements.ToString(CultureInfo.InvariantCulture));
 
         var expected = (JsonObject)JsonNode.Parse(singleReads)!;
         var actual = (JsonObject)JsonNode.Parse(sets)!;
