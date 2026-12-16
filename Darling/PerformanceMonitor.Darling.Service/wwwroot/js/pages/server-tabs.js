@@ -41,7 +41,6 @@
 
 import { el, makeActivatable, captionStrip, daysText } from "../util.js";
 import { worstFirst, emptyShare } from "../panels.js";
-import { lazyPanel, lazyPanels } from "../lazy-panels.js";
 import { evictionNoteShort } from "../pg-grid-text.js";
 import { memoryGrantChartPanels } from "./memory-grant-charts.js";
 import { statsHistoryColumn } from "./stats-history.js";
@@ -585,12 +584,12 @@ export const SERVER_TABS = [
     note: "Plan analysis, cached-plan retrieval and actual-plan re-execution are in the desktop viewer, not on this page.",
     noteInfo: "They need a plan renderer and a connection back to the monitored server. Apart from the Active Queries live read (Run live now, for accounts that can edit; otherwise use the viewer's Current Active Queries), this page only shows collected data.",
     build: (server, ctx) => [
-      lazyPanel({ title: "Active Queries", viz: "table" }, () => activeQueriesPanel(server, ctx)),
+      activeQueriesPanel(server, ctx),
       /* #2484: the viewer's Performance Trends tab is four charts over three reads. Duration and the
          execution rate come from ONE payload -- via fanout, not two linePanel() calls, because the tab must not
          fetch the same read twice. They get separate charts rather than separate series because ms/sec and
          executions/sec are two units, and one y-domain cannot hold both honestly. */
-      ...lazyPanels([{ title: "Query Duration Trend", viz: "line" }, { title: "Executions per Second", viz: "line" }], () => fanout("get_query_duration_trend", { server, hours: ctx.hours }, [
+      ...fanout("get_query_duration_trend", { server, hours: ctx.hours }, [
         {
           title: "Query Duration Trend",
           subtitle: ctx.label,
@@ -617,8 +616,8 @@ export const SERVER_TABS = [
           noteKind: "summed",
           emptyText: "No query executions recorded in this window.",
         },
-      ])),
-      lazyPanel({ title: "Procedure Duration Trend", viz: "line" }, () => linePanel(
+      ]),
+      linePanel(
         "Procedure Duration Trend",
         "get_procedure_duration_trend",
         { server, hours: ctx.hours },
@@ -634,8 +633,8 @@ export const SERVER_TABS = [
           emptyText:
             "No stored-procedure activity in this window. A server that runs no stored procedures shows nothing here.",
         }
-      )),
-      lazyPanel({ title: "Query Store Duration Trend", viz: "line" }, () => linePanel(
+      ),
+      linePanel(
         "Query Store Duration Trend",
         "get_query_store_duration_trend",
         { server, hours: ctx.hours },
@@ -651,13 +650,13 @@ export const SERVER_TABS = [
           emptyText:
             "No Query Store activity in this window.",
         }
-      )),
+      ),
       /* #2520: the same table this tab always had, now with the drill-down attached. The CPU tab keeps the
          plain table — the drill-down belongs where the second question gets asked, and two of these would
          mean two fetches of get_top_queries_by_cpu for one page's worth of the same twenty rows. */
-      lazyPanel({ title: "Top Queries", viz: "table" }, () => topQueriesPanel(server, ctx)),
+      topQueriesPanel(server, ctx),
       /* #4231: same `truncation_note` disclosure as the CPU tab's plain tables. */
-      lazyPanel({ title: "Top Procedures", viz: "table" }, () => rankedCard("procedures", (ranking, picker, w, onRow) =>
+      rankedCard("procedures", (ranking, picker, w, onRow) =>
         tablePanel(
           "Top Procedures by " + topRankingLabel(ranking),
           "get_top_procedures_by_cpu",
@@ -677,10 +676,10 @@ export const SERVER_TABS = [
           onRow
         ),
         { server, ctx }
-      )),
+      ),
       /* #6301: under the time slicer. The grid reads the slicer's window (`w`), the History button on a row reads that same window, and a row pick
          overlays that query's history on the strip. */
-      lazyPanel({ title: "Query Store", viz: "table" }, () => slicedTagCard(
+      slicedTagCard(
         "querystore",
         { server, ctx },
         (picker, w, onRow) =>
@@ -705,12 +704,12 @@ export const SERVER_TABS = [
             onRow
           ),
         true
-      )),
+      ),
       /* #2484: the Query Store Regressions tab -- the only tab in the per-server page that was entirely
          unreachable from a browser rather than merely reduced. Built with tablePanel(), not an object literal:
          mount() stringifies anything it cannot consume, so a literal renders as [object Object] and never
          fetches the read at all. */
-      lazyPanel({ title: "Query Store Regressions", viz: "table" }, () => tablePanel(
+      tablePanel(
         "Query Store Regressions",
         "get_query_store_regressions",
         { server, hours: ctx.hours, limit: 50 },
@@ -727,7 +726,7 @@ export const SERVER_TABS = [
         null, null, null, false, null, false,
         /* #7729: severity first, then the duration added. */
         { orderRows: orderRegressionRows }
-      )),
+      ),
       /* #3797: the clutter view. ONE fetch, three panels — the per-database rows, the per-server QDS wait
          block and the per-server memory clerk — because the read composes four arms over two raw hypertables
          and three separate fetches of it would pay for that three times on one tab (the fanout() reason).
@@ -742,7 +741,7 @@ export const SERVER_TABS = [
          database. Each shows the payload's own note as its notice — the wait block because the proxy is the
          NON-sleep QDS types only and a reader who takes it for the whole of Query Store's cost is reading it
          wrong, the clerk because its absence is a RANK (outside the collector's top 25) and not a zero. */
-      ...lazyPanels([{ title: "Query Store Clutter", viz: "table" }, { title: "Query Store Overhead (per server)", viz: "table" }, { title: "Query Store Memory Clerk", viz: "stat", span: 1 }], () => fanout("get_query_store_clutter", { server, hours: ctx.hours, limit: 50 }, [
+      ...fanout("get_query_store_clutter", { server, hours: ctx.hours, limit: 50 }, [
         {
           title: "Query Store Clutter",
           subtitle: ctx.label + ", per database, worst first",
@@ -789,11 +788,11 @@ export const SERVER_TABS = [
           noteQuiet: true,
           /* #7410: no emptyText. When every tile is blank the note already says why (no capture, or outside the top 25), and an empty sentence under it said the same thing twice. */
         },
-      ])),
+      ]),
       /* #2484, #6293: the Query Heatmap, drawn as the Viewer draws it: a colour grid of query counts by time and
          magnitude bucket, with a metric picker and a "Show as table" switch to the table of the same cells (the
          earlier #2484 design kept the plot desktop-only; that is overruled). The card is in pages/query-heatmap.js. */
-      lazyPanel({ title: "Query Heatmap", viz: "table" }, () => queryHeatmapCard({
+      queryHeatmapCard({
         server,
         hours: ctx.hours,
         label: ctx.label,
@@ -802,8 +801,8 @@ export const SERVER_TABS = [
         emptyLine: true,
         emptyText:
           "No query ran in this window. A quiet server looks like this, and so does a database filter that matches nothing.",
-      })),
-      lazyPanel({ title: "Long Query Completions", viz: "table" }, () => tagFilteredCard("longqueries", (picker, redraw) => {
+      }),
+      tagFilteredCard("longqueries", (picker, redraw) => {
         /* #7416 item 11: the monitor's own statements are left out by default (on an idle server every long completion is
            the monitor's). This switch sends include_monitor so a slow collector run can still be looked at. The pick lives
            at module scope so the 60 s rebuild keeps it. */
@@ -832,11 +831,11 @@ export const SERVER_TABS = [
           LONG_QUERY_GROUPS,
           picker
         );
-      })),
+      }),
       /* One read, two panels. get_plan_corrections returns both arrays, and automatic_tuning comes from an
          unconditional latest-snapshot query that ignores hours/limit entirely — so the second fetch was paying
          for the recommendations work twice to render a slice that never varied with the window. */
-      ...lazyPanels([{ title: "Plan Corrections", viz: "table" }, { title: "Automatic Tuning", viz: "table", span: 1 }], () => fanout("get_plan_corrections", { server, hours: ctx.hours, limit: 50 }, [
+      ...fanout("get_plan_corrections", { server, hours: ctx.hours, limit: 50 }, [
         {
           title: "Plan Corrections",
           subtitle: ctx.label,
@@ -857,7 +856,7 @@ export const SERVER_TABS = [
           columns: AUTO_TUNING_COLUMNS,
           emptyText: "No per-database FORCE_LAST_GOOD_PLAN state recorded.",
         },
-      ])),
+      ]),
     ],
   },
 
