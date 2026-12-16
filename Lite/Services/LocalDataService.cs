@@ -39,6 +39,19 @@ public partial class LocalDataService
     }
 
     /// <summary>
+    /// The same service with its archive reads on <paramref name="archiveReadLimiter"/> instead of the shared one (#11847):
+    /// the alert adapter's service, so an alert read never takes a slot a tab's read needs.
+    /// </summary>
+    internal LocalDataService(DuckDbInitializer duckDb, ArchiveReadLimiter archiveReadLimiter)
+        : this(duckDb)
+    {
+        _archiveReadLimiter = archiveReadLimiter;
+    }
+
+    /// <summary>The service the alert adapter reads through (#11847): its archive reads wait on <see cref="ArchiveReadLimiter.Alerts"/>.</summary>
+    internal static LocalDataService ForAlerts(DuckDbInitializer duckDb) => new(duckDb, ArchiveReadLimiter.Alerts);
+
+    /// <summary>
     /// The same service with its own write-lock waits (#5650), so a test can run both entry points in
     /// milliseconds instead of sleeping through the shipped 5 s and 30 s. Per instance, not per process:
     /// <see cref="WriteLockBudget"/> stays the host's number for the reasons on it, and an instance built
@@ -92,6 +105,10 @@ public partial class LocalDataService
     {
         /* #7256: a read that passes no timer still reports its lock wait and open to the TimeQuery line it runs under. */
         timer ??= Helpers.QueryExecutionContext.CurrentPhases;
+        /* #11847: a read given no token of its own takes the refresh pass's, so a superseded pass stops waiting behind a parked writer
+           and its running statement is interrupted (LockedConnection.CreateCommand). A cancelled wait leaves the lock as it was: the
+           poll in AcquireReadLock throws before it holds anything. */
+        cancellationToken = ReadScope.Effective(cancellationToken);
         IDisposable readLock;
         using (timer?.Measure(ReadPhaseTimer.LockWait))
         {
@@ -105,7 +122,7 @@ public partial class LocalDataService
                 var connection = _duckDb.CreateConnection();
                 await connection.OpenAsync(cancellationToken);
                 ConnectionOpened?.Invoke(connection);
-                return new LockedConnection(connection, readLock, CommandCreated);
+                return new LockedConnection(connection, readLock, CommandCreated, cancellationToken);
             }
         }
         catch

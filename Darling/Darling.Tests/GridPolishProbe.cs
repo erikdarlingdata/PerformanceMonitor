@@ -101,6 +101,12 @@ internal static class GridPolishProbe
         }
     }
 
+    /// <summary>
+    /// #11847: a grid that virtualizes its columns keeps a header element for a column past the viewport whose content (a StackPanel with the filter button and
+    /// the title) is not in the visual tree or not laid out yet, so such a header is not one the probe can read: it is scrolled into view like a column with no header at all.
+    /// </summary>
+    private static bool Laid(DataGridColumnHeader header) => header.Content is not UIElement content || (VisualTreeHelper.GetParent(content) is not null && content.IsMeasureValid && content.IsArrangeValid);
+
     private static bool IsInside(DependencyObject element, DependencyObject ancestor)
     {
         for (var parent = VisualTreeHelper.GetParent(element); parent is not null; parent = VisualTreeHelper.GetParent(parent))
@@ -129,14 +135,14 @@ internal static class GridPolishProbe
 
         foreach (var column in grid.Columns.OrderBy(c => c.DisplayIndex))
         {
-            var header = all.OfType<DataGridColumnHeader>().FirstOrDefault(h => ReferenceEquals(h.Column, column));
+            var header = all.OfType<DataGridColumnHeader>().FirstOrDefault(h => ReferenceEquals(h.Column, column) && Laid(h));
 
             if (header is null && column.Visibility == Visibility.Visible && grid.Items.Count > 0 && Window.GetWindow(grid) is { } window)
             {
                 grid.ScrollIntoView(grid.Items[0], column);
                 ClippedTextProbe.Settle(window);
                 all = ClippedTextProbe.Descendants(grid).ToList();
-                header = all.OfType<DataGridColumnHeader>().FirstOrDefault(h => ReferenceEquals(h.Column, column));
+                header = all.OfType<DataGridColumnHeader>().FirstOrDefault(h => ReferenceEquals(h.Column, column) && Laid(h));
             }
 
             if (header is null)

@@ -7,7 +7,10 @@ shared runner, a slow read misses both times). This script reads that report
 and .github/firstcall-known-misses.json, which names for each known miss the job, the tool (or the exact row label) and the open issue
 that tracks it, and:
 
-  - fails (exit 1, one ::error line per row) on a miss no entry with an OPEN issue covers;
+  - fails (exit 1, one ::error line per row) on a miss no entry with an OPEN issue covers, when the miss is also over the 6 s fail line
+    (--fail-ms) on both timings, or crashed, timed out or errored. The 2 s line is the products' slow-read log line, which flags what to
+    look at, not a requirement every read must meet (Erik, 12-16). A read between 2 and 6 s gets a ::notice and does not fail the job:
+    work on reads already under 6 s has diminishing returns (Erik, 12-15);
   - prints a ::notice, and does not fail, for an entry whose row no longer misses ("remove it from the list") and for an entry whose
     issue is closed ("remove it, or the row fails the job");
   - counts an issue as open when GitHub does not answer (a ::warning), so a GitHub outage never fails the job.
@@ -53,10 +56,16 @@ def missed_once(row, budget_ms):
     return not row.get("Live") and ((ms or 0) > budget_ms or row.get("Status") in ("timeout", "crashed") or row.get("Error") is not None)
 
 
-def normalize(row, budget_ms):
-    """A row as (label, tool, ms, status, miss, retry_ms). The Darling reports carry `miss`, `Label` and `ms`, and `retry_ms` when the harness
-    re-timed the row (#11715): `miss` is already the verdict of both times. The Lite report carries none of them (Tool, Ms, and a nested Retry row
-    when it re-timed the row), so its miss is the harness's own rule on the first time and, when there is one, on the re-time too."""
+def broke(status, error):
+    """A timing that did not answer: crashed, timed out, threw, or carried an error. It fails at any time, under the fail line too."""
+    return status in ("timeout", "crashed", "exception") or error is not None
+
+
+def normalize(row, budget_ms, fail_ms):
+    """A row as (label, tool, ms, status, miss, retry_ms, fails). The Darling reports carry `miss`, `Label` and `ms`, and `retry_ms` and
+    `retry_status` when the harness re-timed the row (#11715): `miss` is already the verdict of both times. The Lite report carries none of
+    them (Tool, Ms, and a nested Retry row when it re-timed the row), so its miss is the harness's own rule on the first time and, when there
+    is one, on the re-time too. `fails` is a miss that is also over the fail line, or broke, on the first time and on the re-time."""
     tool = row.get("Tool")
     label = row.get("Label") or tool
     ms = row.get("ms", row.get("Ms"))
@@ -66,7 +75,13 @@ def normalize(row, budget_ms):
         miss = bool(row["miss"])
     else:
         miss = missed_once(row, budget_ms) and (not isinstance(retry, dict) or missed_once(retry, budget_ms))
-    return label, tool, ms, row.get("Status"), miss, retry_ms
+    retry_status = row.get("retry_status", retry.get("Status") if isinstance(retry, dict) else None)
+    retry_error = retry.get("Error") if isinstance(retry, dict) else None
+    first_fails = broke(row.get("Status"), row.get("Error")) or (ms or 0) > fail_ms
+    retimed = retry_ms is not None or retry_status is not None
+    retry_fails = broke(retry_status, retry_error) or (retry_ms or 0) > fail_ms
+    fails = miss and first_fails and (not retimed or retry_fails)
+    return label, tool, ms, row.get("Status"), miss, retry_ms, fails
 
 
 def issue_is_open(repo, number):
@@ -89,6 +104,7 @@ def main():
     ap.add_argument("--job", required=True)
     ap.add_argument("--report", required=True)
     ap.add_argument("--list", default=DEFAULT_LIST)
+    ap.add_argument("--fail-ms", type=float, default=6000)
     ap.add_argument("--repo", default=os.environ.get("GITHUB_REPOSITORY", "erikdarlingdata/PerformanceMonitor"))
     args = ap.parse_args()
 
@@ -98,7 +114,7 @@ def main():
     except (OSError, ValueError) as ex:
         fail(f"{args.job}: cannot read the report {args.report}: {ex}")
     budget = report.get("budget_ms", 2000)
-    rows = [normalize(r, budget) for r in report.get("rows", [])]
+    rows = [normalize(r, budget, args.fail_ms) for r in report.get("rows", [])]
     entries = load_entries(args.list, args.job)
 
     open_state = {n: issue_is_open(args.repo, n) for n in sorted({e["issue"] for e in entries})}
@@ -107,7 +123,7 @@ def main():
         return entry.get("tool") == tool if entry.get("tool") else entry.get("label") == label
 
     bad = 0
-    for label, tool, ms, status, miss, retry_ms in rows:
+    for label, tool, ms, status, miss, retry_ms, fails in rows:
         if not miss:
             continue
         hit = [e for e in entries if covers(e, label, tool)]
@@ -116,6 +132,9 @@ def main():
         shown = f"{ms:.0f} ms" if isinstance(ms, (int, float)) else "no time"
         if isinstance(retry_ms, (int, float)):
             shown += f" and {retry_ms:.0f} ms on the re-time"
+        if not fails:
+            print(f"::notice title=First-call miss under the fail line::{args.job}: {label} took {shown}, over the {budget:.0f} ms slow-read line and under the {args.fail_ms:.0f} ms fail line")
+            continue
         if hit:
             why = f"its entry names #{hit[0]['issue']}, which is closed: fix the read, or reopen or replace the issue and update the entry"
         else:
@@ -138,7 +157,8 @@ def main():
     reported = report.get("misses")
     if isinstance(reported, int) and reported != missed:
         print(f"::warning title=First-call known misses::{args.job}: the report counts {reported} misses and this check found {missed}")
-    print(f"{args.job}: {len(rows)} rows, {missed} misses, {bad} not covered by an open known miss")
+    over = sum(1 for r in rows if r[6])
+    print(f"{args.job}: {len(rows)} rows, {missed} misses over the {budget:.0f} ms slow-read line, {over} over the {args.fail_ms:.0f} ms fail line, {bad} failing (not covered by an open known miss)")
     sys.exit(1 if bad else 0)
 
 

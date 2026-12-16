@@ -149,7 +149,7 @@ public sealed record CollectorRunHistory(
         {
             return seen.Merge(await read());
         }
-        catch (Exception)
+        catch (Exception) when (!ReadScope.IsCancelled)
         {
             return Empty;
         }

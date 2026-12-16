@@ -10,6 +10,7 @@ using System;
 using System.Windows.Controls;
 using PerformanceMonitor.Collectors;
 using PerformanceMonitor.Ui;
+using PerformanceMonitorLite.Services;
 
 namespace PerformanceMonitorLite.Controls;
 
@@ -49,7 +50,7 @@ public partial class ServerTab : UserControl
         {
             _sqlMajorVersion = await System.Threading.Tasks.Task.Run(() => _dataService.GetSqlMajorVersionAsync(_serverId));
         }
-        catch (Exception)
+        catch (Exception) when (!ReadScope.IsCancelled)
         {
             /* Unknown stays unknown, and is assumed newest. */
         }

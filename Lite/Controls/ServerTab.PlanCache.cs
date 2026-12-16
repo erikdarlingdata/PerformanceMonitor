@@ -56,7 +56,7 @@ public partial class ServerTab : UserControl
             UpdatePlanCacheChart(trendTask.Result, hoursBack, fromDate, toDate);
             RenderPlanCacheSummary(summaryTask.Result);
         }
-        catch (Exception ex)
+        catch (Exception ex) when (!ReadScope.IsCancelled)
         {
             AppLogger.Info("ServerTab", $"[{_server.DisplayName}] RefreshPlanCacheAsync failed: {ex.Message}");
         }

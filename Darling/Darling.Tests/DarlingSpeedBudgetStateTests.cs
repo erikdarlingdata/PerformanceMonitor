@@ -159,7 +159,8 @@ public sealed partial class DarlingSpeedBudgetStateTests
 
         var end = DateTime.SpecifyKind(LiveClock.Now(), DateTimeKind.Unspecified);
         end = new DateTime(end.Year, end.Month, end.Day, end.Hour, 0, 0, DateTimeKind.Unspecified);
-        /* #11775: the store's seed ends at a clock with a fraction of a second while its rows are stamped at whole seconds, so each day's first collection sits before the day's sub-second start. */
+        /* #11715: the live clock has a fraction of a second, so the fixture's end has one too. Every day bound the steps take is cut to the whole second, so the ledger
+           still holds each raw collection (AssertBuildersCoverTheWindow compares each built hour's raw rows with the ledger). */
         end = end.AddMilliseconds(593);
         var start = end.AddDays(-FixtureDays);
 
@@ -662,7 +663,10 @@ public sealed partial class DarlingSpeedBudgetStateTests
             while (await reader.ReadAsync(ct))
             {
                 var label = $"{reader.GetString(1)} on {reader.GetString(2)} ({reader.GetInt32(0)})";
-                if (reader.GetString(1).StartsWith("policy_", StringComparison.Ordinal) && reader.GetString(2).Length > 0 && !reader.GetBoolean(5))
+                /* #4299: the three raw retention jobs are never on the scheduler. The service's own purge drops their chunks (SettleRawRetentionAsync runs it), so they have no
+                   successful run in a real store either. */
+                var neverScheduledRaw = reader.GetString(1) == "policy_retention" && TimescaleSupport.RawRelations.Contains(reader.GetString(2));
+                if (reader.GetString(1).StartsWith("policy_", StringComparison.Ordinal) && reader.GetString(2).Length > 0 && !reader.GetBoolean(5) && !neverScheduledRaw)
                 {
                     neverRan.Add(label);
                 }

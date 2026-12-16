@@ -249,7 +249,7 @@ ORDER BY category_name";
         {
             collected = await GetServerClockAsync(serverId);
         }
-        catch (Exception ex)
+        catch (Exception ex) when (!ReadScope.IsCancelled)
         {
             AppLogger.Debug("JobHistory", $"Server clock read failed for server {serverId}, its window takes its open tab's or the machine's clock: {ex.Message}");
         }

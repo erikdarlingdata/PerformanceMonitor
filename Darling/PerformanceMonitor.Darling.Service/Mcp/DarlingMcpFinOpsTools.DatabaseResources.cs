@@ -46,8 +46,10 @@ public sealed partial class DarlingMcpFinOpsTools
         /* The cutoff is taken before the rollup probe, the viewer's order. */
         var cutoff = DateTime.UtcNow.AddHours(-hoursBack);
         var (rollups, coverage) = await ComposeStoreAvailability.GetRollupsAsync(postgres, ct);
+        /* #11777: both reads take the whole-hours route, so it is resolved once, with its hole check, for the one answer. */
+        var route = DarlingFinOpsDatabaseResourcesReader.SharedRoute(postgres, resolved.ServerId, rollups, coverage, cutoff, ct);
         var rows = await DarlingFinOpsDatabaseResourcesReader.GetDatabaseResourceUsageAsync(
-            postgres, resolved.ServerId, rollups, coverage, cutoff, McpCommandDeadlines.ReadSeconds, ct);
+            postgres, resolved.ServerId, rollups, coverage, cutoff, McpCommandDeadlines.ReadSeconds, ct, route);
         if (rows.Count == 0)
         {
             /* The view reads two collectors, so it is not_collected only when both are gated. */
@@ -66,7 +68,7 @@ public sealed partial class DarlingMcpFinOpsTools
 
         var ordered = OrderDatabaseRows(rows);
         var (byTotal, byAvg) = await DarlingFinOpsDatabaseResourcesReader.GetTopResourceConsumersAsync(
-            postgres, resolved.ServerId, rollups, coverage, cutoff, McpCommandDeadlines.ReadSeconds, limit, ct);
+            postgres, resolved.ServerId, rollups, coverage, cutoff, McpCommandDeadlines.ReadSeconds, limit, ct, route);
 
         var notice = await ViewWindowNoticeAsync(postgres, resolved.ServerName, hoursBack, ["query_stats", "file_io_stats"], "query_stats and file_io_stats", false, ct);
         /* #7725: a database the server no longer lists keeps its row (the figures are real) and is marked database_dropped, so the page can say so. */
