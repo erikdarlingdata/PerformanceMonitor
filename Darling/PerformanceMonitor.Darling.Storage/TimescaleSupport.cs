@@ -14070,7 +14070,8 @@ LEFT JOIN LATERAL (
 
         /* #11841: the ceiling cached beside a floor read from the catalog is the one this probe's watermark statement just returned, so a
            cold store sends one statement for every view's ceiling and not one or two per rollup. A view that statement did not return
-           (it failed, or the view has no watermark) is read on its own. */
+           (it failed, or the view has no watermark) is read on its own. Until then the entry published above holds no ceiling. Another
+           probe needs that cached ceiling only when its own watermark read misses the view too, so the gap is accepted. */
         foreach (var view in catalogHits.Keys.Where(v => !movedEarlier.ContainsKey(v)).ToArray())
         {
             DateTime? ceiling = freshCeilings is not null && freshCeilings.TryGetValue(view, out var watermark)

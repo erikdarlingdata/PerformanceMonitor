@@ -135,7 +135,7 @@ internal static class ComposeStoreAvailability
 
     /// <summary>#11841: how long after it was measured a store's answer may still be served at once to a <see cref="GetRollupsAsync(NpgsqlDataSource, CancellationToken)"/>
     /// caller that finds <see cref="ReprobeInterval"/> run out, while one background probe replaces it. It is twice the interval: the
-    /// time between two probes, once. A floor moves later when retention drops the chunk under it, and an answer that still holds the
+    /// time between two probes, once. A floor, a rollup's or a raw table's, moves later when retention drops the chunk under it, and an answer that still holds the
     /// floor from before the drop claims coverage one chunk too early at the window's old edge until the probe lands. That exposure
     /// is bounded by this age. It is tighter than the daily summary's <see cref="StaleServeLimit"/>, since the daily summary never
     /// changes a count and these readers do. A caller that finds only an older answer waits for the probe.</summary>
