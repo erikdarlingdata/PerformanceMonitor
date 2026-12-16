@@ -95,8 +95,17 @@ public sealed class TopRankingTests
         foreach (var cpuSql in new[] { DarlingDataReader.TopQueriesSql, DarlingDataReader.TopQueriesByHostObjectSql, DarlingDataReader.TopProceduresSql })
         {
             var sql = TopRankings.Apply(cpuSql, ranking, hourly: false);
-            Assert.Contains(metric + " AS rank_metric", sql, StringComparison.Ordinal);
-            Assert.Contains("SUM(delta_worker_time) AS rank_cpu", sql, StringComparison.Ordinal);
+            if (cpuSql == DarlingDataReader.TopProceduresSql)
+            {
+                /* the one-pass statement ranks in its ORDER BY */
+                Assert.Contains("ORDER BY " + metric + " DESC NULLS LAST, SUM(delta_worker_time) DESC NULLS LAST", sql, StringComparison.Ordinal);
+            }
+            else
+            {
+                Assert.Contains(metric + " AS rank_metric", sql, StringComparison.Ordinal);
+                Assert.Contains("SUM(delta_worker_time) AS rank_cpu", sql, StringComparison.Ordinal);
+            }
+
             Assert.DoesNotContain("$RANK$", sql, StringComparison.Ordinal);
             Assert.Equal(cpuSql.Replace("$RANK$", metric, StringComparison.Ordinal), sql);
         }
