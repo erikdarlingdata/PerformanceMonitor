@@ -95,7 +95,8 @@ AND   f.hour < $2";
         DateTime RequestedStart,
         List<(DateTime Day, int ServerId)> DayPairs,
         int BacklogHoursWaiting = 0,
-        int BacklogHoursLeftOut = 0)
+        int BacklogHoursLeftOut = 0,
+        bool ExactStarts = false)
     {
         /// <summary>Whether any whole day is read from the day table (the section's source and tier then say so).</summary>
         public bool UsesDays => DayPairs.Count > 0;
@@ -107,7 +108,8 @@ AND   f.hour < $2";
         public bool ReadsHashTables => TablePairs.Count > 0 || DayPairs.Count > 0;
 
         /// <summary>The section's start-edge note: null when no server's start moved.</summary>
-        public string? EdgesNote => HourlyWindowEdges.StartNote(RequestedStart, CeilHour(RequestedStart));
+        /// <summary>#11774: null for a one-server read (<paramref name="ExactStarts"/>), which keeps its true start and drops nothing.</summary>
+        public string? EdgesNote => ExactStarts ? null : HourlyWindowEdges.StartNote(RequestedStart, CeilHour(RequestedStart));
     }
 
     private static readonly TimeSpan Hour = TimeSpan.FromHours(1);
@@ -130,10 +132,13 @@ AND   f.hour < $2";
     /// <para>Step 3c: <paramref name="validDays"/> are the (day, server) pairs whose day rows may be read. A server takes each valid whole UTC
     /// day <c>[D, D + 1 day)</c> with <c>D</c> at or after its snapped start and <c>D + 1 day</c> at or before the window's whole-hour end, first.
     /// The hours of a taken day are then neither table hours nor wide hours, so each instant is still in exactly one source.</para>
+    /// <para>#11774: with <paramref name="exactStarts"/> (a one-server read) the server keeps its true read start: <c>[read start, snapped start)</c>
+    /// is a wide range too (merged into the first wide range when that one starts at the snapped start), so nothing before the first whole
+    /// hour is dropped and <see cref="Plan.Starts"/> holds the true start.</para>
     /// </summary>
     public static Plan Split(
         IReadOnlyDictionary<int, DateTime> readStarts, DateTime windowEnd, ISet<DateTime> builtHours, ISet<(DateTime Hour, int ServerId)> stalePairs,
-        ISet<(DateTime Day, int ServerId)>? validDays = null)
+        ISet<(DateTime Day, int ServerId)>? validDays = null, bool exactStarts = false)
     {
         var dayPairs = new List<(DateTime Day, int ServerId)>();
         var tablePairs = new List<(DateTime Hour, int ServerId)>();
@@ -143,7 +148,8 @@ AND   f.hour < $2";
         foreach (var (serverId, readStart) in readStarts.OrderBy(r => r.Key))
         {
             var start = CeilHour(readStart);
-            starts[serverId] = start;
+            starts[serverId] = exactStarts ? readStart : start;
+            var firstRange = wideRanges.Count;
             var takenDays = new HashSet<DateTime>();
             if (validDays is { Count: > 0 })
             {
@@ -185,9 +191,21 @@ AND   f.hour < $2";
             {
                 wideRanges.Add((serverId, tail, wholeEnd.Add(Hour)));
             }
+
+            if (exactStarts && readStart < start)
+            {
+                if (wideRanges.Count > firstRange && wideRanges[firstRange].From == start)
+                {
+                    wideRanges[firstRange] = (serverId, readStart, wideRanges[firstRange].To);
+                }
+                else
+                {
+                    wideRanges.Insert(firstRange, (serverId, readStart, start));
+                }
+            }
         }
 
-        return new Plan(tablePairs, wideRanges, starts, readStarts.Count == 0 ? windowEnd : DateTime.SpecifyKind(readStarts.Values.Max(), DateTimeKind.Unspecified), dayPairs);
+        return new Plan(tablePairs, wideRanges, starts, readStarts.Count == 0 ? windowEnd : DateTime.SpecifyKind(readStarts.Values.Max(), DateTimeKind.Unspecified), dayPairs, ExactStarts: exactStarts);
     }
 
     /// <summary>
@@ -247,16 +265,19 @@ AND   f.hour < $2";
         + "The full window answers once they are built.";
 
     /// <summary>
-    /// Decides whether the fleet read is routed and, if so, how: null means today's statement (one allowed server, a store below
+    /// Decides whether the read is routed and, if so, how: null means today's statement (a store below
     /// <see cref="MinSchemaVersion"/> or without the table, or no hour the table can answer yet, for example right after the upgrade before the
     /// builder has rebuilt any hour). Runs on the read's own connection and transaction, so the facts are the snapshot's. That includes the
     /// valid days: a day rebuild deletes an invalid server's day rows, so a validity answer from one snapshot and the read from another
     /// could return no rows for that server (#6800 step 3c). Do not move the day read out of this transaction.
+    /// <para>#11774: one allowed server is routed too, with its true start (<see cref="Split"/>'s <c>exactStarts</c>) and no backlog cut: its
+    /// figures stay those of <see cref="QueryTagRollupSql.QueryStoreSql"/>, so a backlog hour is read from the wide table as it was, and a read
+    /// no hash table answers (<see cref="Plan.ReadsHashTables"/> false) is null.</para>
     /// </summary>
     public static async Task<Plan?> TryPlanAsync(
         NpgsqlConnection connection, IReadOnlyDictionary<int, DateTime> allowed, DateTime windowStart, DateTime windowEnd, int readSeconds, CancellationToken cancellationToken)
     {
-        if (allowed.Count < 2 || StorageVersion.SchemaVersion < MinSchemaVersion)
+        if (allowed.Count < 1 || StorageVersion.SchemaVersion < MinSchemaVersion)
         {
             return null;
         }
@@ -328,8 +349,9 @@ AND   f.hour < $2";
         var backlog = stale.Select(p => p.Hour)
             .Where(h => built.Contains(h) && !lateWriteHours.Contains(h) && !failingHours.Contains(h) && !blockedHours.Contains(h))
             .ToHashSet();
-        var (moved, waiting, leftOut) = SpanPastBacklog(allowed, windowStart, windowEnd, backlog);
-        var plan = Split(waiting == 0 ? allowed : moved, windowEnd, built, stale, validDays) with { BacklogHoursWaiting = waiting, BacklogHoursLeftOut = leftOut };
+        var exact = allowed.Count == 1;
+        var (moved, waiting, leftOut) = exact ? (new Dictionary<int, DateTime>(), 0, 0) : SpanPastBacklog(allowed, windowStart, windowEnd, backlog);
+        var plan = Split(waiting == 0 ? allowed : moved, windowEnd, built, stale, validDays, exact) with { BacklogHoursWaiting = waiting, BacklogHoursLeftOut = leftOut };
         /* With hours left out the route answers even with no table hour in the span: today's statement would read the whole window wide. */
         return waiting == 0 && plan.TablePairs.Count == 0 && plan.DayPairs.Count == 0 ? null : plan;
     }
@@ -412,9 +434,10 @@ AND   f.hour < $2";
     /// The routed statement's command (<see cref="QueryTagRollupSql.QueryStoreRoutedSqlFor"/>): the hourly arms' servers and gaps
     /// (<see cref="HourlyReadFor"/>, $1 to $4), the window end ($5), the day pairs when the plan has any (two more arrays, $6 and $7), one (servers, from, to) triple per DISTINCT wide range, each range with the servers that share it,
     /// and one (from, to) pair per hour range of the hourly arms. The statement has one arm for each wide range and each hour range,
-    /// so the planner sees every range's own bounds (#6800 part 2, step 2b, #7365).
+    /// so the planner sees every range's own bounds (#6800 part 2, step 2b, #7365). <paramref name="edgeMarginSql"/> (#11774) is a one-server
+    /// read's trusted first-execution margin (<see cref="QueryStoreIntervalWide.EdgeMarginSqlFor"/>) for the wide arms, null for the full one.
     /// </summary>
-    public static NpgsqlCommand Command(NpgsqlConnection connection, Plan plan, DateTime windowEnd, int readSeconds)
+    public static NpgsqlCommand Command(NpgsqlConnection connection, Plan plan, DateTime windowEnd, int readSeconds, string? edgeMarginSql = null)
     {
         var groups = plan.WideRanges
             .GroupBy(r => (r.From, r.To))
@@ -423,7 +446,8 @@ AND   f.hour < $2";
             .Select(g => (g.Key.From, g.Key.To, Servers: g.Select(r => r.ServerId).OrderBy(s => s).ToArray()))
             .ToList();
         var hourly = HourlyReadFor(plan, windowEnd);
-        var command = new NpgsqlCommand(QueryTagRollupSql.QueryStoreRoutedSqlFor(groups.Count, plan.UsesDays, hourly.RangeFrom.Length), connection) { CommandTimeout = readSeconds };
+        var sql = QueryTagRollupSql.QueryStoreRoutedSqlFor(groups.Count, plan.UsesDays, hourly.RangeFrom.Length);
+        var command = new NpgsqlCommand(edgeMarginSql is null ? sql : QueryStoreIntervalWide.WithEdgeMargin(sql, edgeMarginSql), connection) { CommandTimeout = readSeconds };
         command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Integer, Value = hourly.Servers });
         command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Integer, Value = hourly.GapServers });
         command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Timestamp, Value = hourly.GapFrom });
