@@ -686,12 +686,25 @@ WHERE NOT regexp_matches(lower(COALESCE(t.query_text, '')), '" + PerformanceMoni
         DuckDBConnection connection, AnalysisContext context, ArchiveReadPlan plan, DuckDBCommand cmd, PlanRegressionCostWindow both,
         QueryStoreReducedSource? source, string filter, string? keysSql, IReadOnlyList<ArchiveFileStamp> keptFiles, PlanRegressionTextLookup lookup)
     {
-        var token = context.CancellationToken;
         var (head, tail) = SplitAtTexts(cmd.CommandText);
         head = SecondaryReplicaScope.Apply(head, cmd, context, "PLAN_REGRESSION", "database_name", 8);
         if (source is not null) head = source.Apply(cmd, head);
         head = WriteDatabasesAndKeys(plan.Apply(head, both.ScanStart), filter, keysSql);
+        return await ReadCandidatesThenTextsAsync(connection, context, cmd, head, tail, keptFiles, lookup);
+    }
 
+    /// <summary>
+    /// The two steps of the text read by id (#11672), on one connection that holds the store's read lock: <paramref name="head"/> (the statement
+    /// through <c>candidates</c>) is written into a temp table by <paramref name="cmd"/>, the ids of the candidates' texts are read from it, and
+    /// <paramref name="tail"/> (the <c>texts</c> step and the final select) runs over that table with <c>texts</c> reading the hot table and the
+    /// <paramref name="keptFiles"/> whose footer range can hold an id. The keyed read and the read by day (#11484) both end here, so the
+    /// final statement of each reads the same files for the same ids. The temp table is dropped before the call returns, on every exit.
+    /// </summary>
+    internal static async Task<List<WindowedPlanRegression>> ReadCandidatesThenTextsAsync(
+        DuckDBConnection connection, AnalysisContext context, DuckDBCommand cmd, string head, string tail,
+        IReadOnlyList<ArchiveFileStamp> keptFiles, PlanRegressionTextLookup lookup)
+    {
+        var token = context.CancellationToken;
         var candidates = TempCandidatesPrefix + Guid.NewGuid().ToString("N");
         try
         {
@@ -2700,6 +2713,12 @@ HAVING bool_or(two_plans)";
     /// </summary>
     internal int ComparePairReadGateHoldersForTests => s_pairReadGates.TryGetValue(_duckDb, out var gate) ? 1 - gate.CurrentCount : 0;
 
+    /// <summary>A test seam: what the last compare's holds looked up for their texts by id (#11672, #11484), by the keyed read or by the read by day.</summary>
+    internal PlanRegressionTextLookup? LastPlanRegressionTextLookupForTests { get; private set; }
+
+    /// <summary>A test seam: runs on a hold's connection with the read lock held, after the candidates are in their temp table and before the texts are read (#11672, #11484).</summary>
+    internal Action<DuckDBConnection>? PlanRegressionTextsAfterCandidatesForTests { get; set; }
+
     /// <summary>A test seam: how many times the last compare's read of both windows ran its key pass (#9994), whatever its holds.</summary>
     internal int KeyPassReadsForTests { get; private set; }
 
@@ -2736,7 +2755,8 @@ HAVING bool_or(two_plans)";
             var plan = await _duckDb.PlanArchiveReadAsync(first.CancellationToken, new ArchiveWindow("query_store_stats", "last_execution_time", both.ScanStart, PruneFiles: true));
             /* #11672: the footer ranges of the files the plan kept, read once for each file stamp before any hold opens, so the holds
                choose the files their text read opens from ranges already kept. */
-            var textLookup = new PlanRegressionTextLookup();
+            var textLookup = new PlanRegressionTextLookup { AfterCandidatesForTests = PlanRegressionTextsAfterCandidatesForTests };
+            LastPlanRegressionTextLookupForTests = textLookup;
             if (plan.CutFilesFor(TextsTable, both.ScanStart) is { Count: > 0 } textFiles)
             {
                 await ArchiveIdBounds.ReadMissingAsync(_duckDb, textFiles, first.CancellationToken);
@@ -2803,7 +2823,7 @@ HAVING bool_or(two_plans)";
             /* #11484: with no bucket to answer from, the two windows are read by day of first_execution_time, so a hold opens only the derived files
                that hold its days. A read that cannot go by day (it logs why) falls through to the keyed read below. */
             var answeredByDays = false;
-            if (!answeredFromBuckets && await ReadPlanRegressionPairByDaysAsync(first, plan, both, firstScan, secondScan) is { } byDays)
+            if (!answeredFromBuckets && await ReadPlanRegressionPairByDaysAsync(first, plan, both, firstScan, secondScan, textLookup) is { } byDays)
             {
                 (rows, time) = byDays;
                 answeredByDays = true;

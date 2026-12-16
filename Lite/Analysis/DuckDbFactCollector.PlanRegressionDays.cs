@@ -98,7 +98,8 @@ public partial class DuckDbFactCollector
     /// answered, its holds, its rows, its longest hold and the rows that hold was priced for.
     /// </summary>
     internal async Task<(List<WindowedPlanRegression> Rows, PlanRegressionStatementTime Time)?> ReadPlanRegressionPairByDaysAsync(
-        AnalysisContext context, ArchiveReadPlan plan, PlanRegressionCostWindow both, PlanRegressionCostWindow firstScan, PlanRegressionCostWindow secondScan)
+        AnalysisContext context, ArchiveReadPlan plan, PlanRegressionCostWindow both, PlanRegressionCostWindow firstScan, PlanRegressionCostWindow secondScan,
+        PlanRegressionTextLookup textLookup)
     {
         var duckDb = _duckDb;
         var token = context.CancellationToken;
@@ -107,9 +108,16 @@ public partial class DuckDbFactCollector
         long rowsRead = 0;
         var longest = TimeSpan.Zero;
         long longestRows = 0;
+        var longestKind = "none";
         var started = Stopwatch.GetTimestamp();
+
+        /* The hold the read is in (#11484): its kind from the moment it asks for the store's lock, and the instant it got the lock (0 while it waits). The
+           line a cancelled read writes names them, so a hold that kept the lock past the caller's timeout is in the log. */
+        string? inKind = null;
+        long inHeldFrom = 0;
+        var outcomeKnown = false;
         string Line(string path) => string.Create(CultureInfo.InvariantCulture,
-            $"Plan regression by-day read for server {context.ServerId}: {path}, {holds} holds, {rowsRead} rows, longest hold {(long)longest.TotalMilliseconds} ms over {longestRows} priced rows, {(long)Stopwatch.GetElapsedTime(started).TotalMilliseconds} ms in all");
+            $"Plan regression by-day read for server {context.ServerId}: {path}, {holds} holds, {rowsRead} rows, longest hold {(long)longest.TotalMilliseconds} ms ({longestKind}) over {longestRows} priced rows, {(long)Stopwatch.GetElapsedTime(started).TotalMilliseconds} ms in all");
 
         try
         {
@@ -158,15 +166,19 @@ public partial class DuckDbFactCollector
             var generation = BucketCache.GenerationOf(strings);
             var holdNumber = 0;
 
-            /* One hold of the store's read lock and one connection. A hold that finds the store's generation changed since the read began (a reset
-               or a restore replaced the files) ends the read: the keyed read answers. */
-            async Task<TimeSpan> HoldAsync(long pricedRows, Func<DuckDBConnection, Task<long>> body)
+            /* One hold of the store's read lock and one connection, of the kind the log names (hot count, day hold, ranking, ranking and texts). A hold
+               that finds the store's generation changed since the read began (a reset or a restore replaced the files) ends the read: the keyed read
+               answers. The body may rename its hold once it knows which statement it runs. */
+            async Task<TimeSpan> HoldAsync(string kind, long pricedRows, Func<DuckDBConnection, Task<long>> body)
             {
                 if (BucketCompareBetweenHoldsForTests is { } between) await between(++holdNumber, token);
                 token.ThrowIfCancellationRequested();
                 var waitFrom = Stopwatch.GetTimestamp();
+                inKind = kind;
+                inHeldFrom = 0;
                 using var readLock = duckDb.AcquireReadLock(token);
                 var heldFrom = Stopwatch.GetTimestamp();
+                inHeldFrom = heldFrom;
                 time.Wait += Stopwatch.GetElapsedTime(waitFrom, heldFrom);
                 if (BucketCache.GenerationOf(strings) != generation) throw new DayReadDeclined("the store's generation changed (a reset or a restore)");
                 using var connection = duckDb.CreateConnection();
@@ -178,8 +190,11 @@ public partial class DuckDbFactCollector
                 {
                     longest = held;
                     longestRows = pricedRows;
+                    longestKind = inKind ?? kind;
                 }
 
+                inKind = null;
+                inHeldFrom = 0;
                 holds++;
                 rowsRead += rows;
                 return held;
@@ -187,7 +202,7 @@ public partial class DuckDbFactCollector
 
             /* The hot table's rows by hour, the one hold that lists them (the files' hours are known from the map): a day only the hot table holds has no
                other count. */
-            await HoldAsync(0, async connection =>
+            await HoldAsync("hot count", 0, async connection =>
             {
                 using var cmd = connection.CreateCommand();
                 cmd.CommandText = @"SELECT date_trunc('hour', first_execution_time), count(*)::BIGINT FROM query_store_stats
@@ -228,7 +243,7 @@ GROUP BY 1";
             async Task RunDayHoldAsync(PlanRegressionDayHold dayHold)
             {
                 var partials = new List<(int Win, BucketPartial Row)>();
-                var held = await HoldAsync(dayHold.Rows, connection => ReadDayHoldAsync(connection, context, plan, both, scans, sourceWindows, dayHold, partials));
+                var held = await HoldAsync("day hold", dayHold.Rows, connection => ReadDayHoldAsync(connection, context, plan, both, scans, sourceWindows, dayHold, partials));
                 rowMicros = MeasuredRowMicros(PlanRegressionStatementRowMicroseconds, rowMicros, held, dayHold.Rows, fixedMicros);
 
                 /* A sum of win 2 is the sum of an interval both windows read as one row: it belongs to both. */
@@ -249,8 +264,11 @@ GROUP BY 1";
 
             /* No lock is held here: the sums of every hold are one row for each plan key and window. The statement's own tail ranks them in one hold. */
             var result = new List<WindowedPlanRegression>();
-            await HoldAsync(0, async connection =>
+            await HoldAsync("ranking", 0, async connection =>
             {
+                /* The files the plan lists for the statement, read with the lock held (#11484): a plan with a list ranks from e2p, which reads no archive
+                   file, and reads the texts of the candidates by id from the files whose footer range can hold an id, as the keyed read does. */
+                var textFiles = plan.CutFilesFor(TextsTable, both.ScanStart);
                 using (var begin = connection.CreateCommand())
                 {
                     begin.CommandText = "BEGIN TRANSACTION";
@@ -276,8 +294,18 @@ GROUP BY 1";
                     }
                 }
 
-                using (var finalCmd = connection.CreateCommand())
+                if (textFiles is { Count: > 0 })
                 {
+                    /* The statement's own two steps, the keyed read's (ReadCandidatesThenTextsAsync): the candidates from e2p, then the texts by id. The
+                       statement the plan rewrites with no start reads the whole archive view for the texts of at most a few hundred ids. */
+                    inKind = "ranking and texts";
+                    var (head, tail) = SplitAtTexts(s_mergedSql);
+                    using var headCmd = connection.CreateCommand();
+                    result.AddRange(await ReadCandidatesThenTextsAsync(connection, context, headCmd, head, tail, textFiles, textLookup));
+                }
+                else
+                {
+                    using var finalCmd = connection.CreateCommand();
                     finalCmd.Parameters.Add(new DuckDBParameter { Value = context.ServerId });
                     finalCmd.CommandText = plan.Apply(s_mergedSql);
                     using var finalReader = await finalCmd.ExecuteReaderAsync(token);
@@ -306,11 +334,13 @@ GROUP BY 1";
             time.Held = longest;
             time.Rows = result.Count;
             PlanRegressionDayHoldsForTests = holds;
+            outcomeKnown = true;
             AppLogger.Info("DuckDbFactCollector", Line("answered by days"));
             return (result, time);
         }
         catch (Exception ex) when (!AnalysisAbandon.IsExpected(ex, token))
         {
+            outcomeKnown = true;
             if (ex is DayReadDeclined declined)
             {
                 /* A decline is planned (#11484): it is logged and reports no failure, the keyed read answers. */
@@ -322,6 +352,21 @@ GROUP BY 1";
                still answers. The reporter logs the exception, so no line is written here (#11484). */
             ReportCollectionFailure(ex, context, record: false);
             return null;
+        }
+        finally
+        {
+            /* A read that ends with neither an answer nor a decline nor a fault ended with the caller's abandonment, which the catch above lets through
+               and this block does not stop. It writes the one line a cancelled read never wrote: the hold it was in, its kind and how long it had
+               held the store's lock (#11484). */
+            if (!outcomeKnown)
+            {
+                var inProgress = inKind is null
+                    ? "between holds"
+                    : inHeldFrom == 0
+                        ? $"waiting for the store's read lock for the {inKind} hold"
+                        : string.Create(CultureInfo.InvariantCulture, $"in the {inKind} hold, held {(long)Stopwatch.GetElapsedTime(inHeldFrom).TotalMilliseconds} ms so far");
+                AppLogger.Info("DuckDbFactCollector", Line($"abandoned {inProgress}"));
+            }
         }
     }
 
