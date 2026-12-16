@@ -111,6 +111,12 @@ internal static partial class DarlingSpeedBudgetStore
                 + $"WHERE server_id = {id} AND collection_time > {endTs} - INTERVAL '72 hours' AND query_hash IS NOT NULL ORDER BY date_trunc('hour', collection_time), collection_time DESC) AS t "
                 + "CROSS JOIN generate_series(1, 5) AS c(n)"));
 
+            /* A baseline discontinuity: the CPU collector's run six hours before the end noted that the instance identity changed (the label ServerEpoch writes), so the Performance Trends
+               read finds one marker in its window. The seed had none, so the Viewer's discontinuities read answered an empty list (#11715). */
+            statements.Add(new Statement("collection_log",
+                "INSERT INTO collect.collection_log (log_id, collection_time, server_id, server_name, collector_name, duration_ms, status, rows_collected, error_message) "
+                + $"VALUES ({idBase + 9_950_000_000L}, {endTs} - INTERVAL '6 hours', {id}, {name}, 'cpu_utilization', 30, 'SUCCESS', 1, 'identity_epoch_changes=1')"));
+
             /* Client timeouts: the attention collector ran every minute for the last three hours and counted three attentions each run, and every fifth run kept a sampled
                event over the one-second floor from its own session. */
             statements.Add(new Statement("collection_log",

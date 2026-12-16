@@ -12,6 +12,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using Npgsql;
 using PerformanceMonitor.Darling.Service.Mcp;
+using PerformanceMonitor.Darling.Viewer;
 using PerformanceMonitor.Darling.Storage.FinOps;
 using Xunit;
 
@@ -102,5 +103,27 @@ public sealed class DarlingSpeedBudgetStoreSqlServerStateTests : IClassFixture<D
         await using var dataSource = NpgsqlDataSource.Create(Seeded.ConnectionString);
         var read = await DarlingJobReader.ReadRunningJobsAsync(dataSource, Busy.ServerId, TestContext.Current.CancellationToken);
         Assert.NotEmpty(read.Jobs);
+    }
+
+    /// <summary>The Viewer's Overview deadlock trend and the web Overview read a 24-hour window ending when the pass runs, a little after the seed's end: the busy server needs a deadlock inside it.</summary>
+    [Fact]
+    public async Task Deadlock_trend_finds_a_deadlock_in_the_24_hours_before_the_pass_runs()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var now = Seeded.EndUtc.AddMinutes(30);
+        await using var viewer = new ViewerDataService(Seeded.ConnectionString, 30);
+        var trend = await viewer.GetDeadlockTrendAsync(Busy.ServerId, now.AddHours(-24), now, ct);
+        Assert.NotEmpty(trend);
+    }
+
+    /// <summary>The Performance Trends charts mark the baseline discontinuities of their window: the busy server needs one inside the last 24 hours.</summary>
+    [Fact]
+    public async Task Baseline_discontinuity_read_finds_a_marker_in_the_24_hours_before_the_pass_runs()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var now = Seeded.EndUtc.AddMinutes(30);
+        await using var viewer = new ViewerDataService(Seeded.ConnectionString, 30);
+        var markers = await viewer.GetBaselineDiscontinuitiesAsync(Busy.ServerId, now.AddHours(-24), now, ct);
+        Assert.NotEmpty(markers);
     }
 }
