@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Threading.Tasks;
 using System.Windows;
 using PerformanceMonitor.Alerting;
+using PerformanceMonitor.Notifications;
 using PerformanceMonitorLite.Services;
 using Xunit;
 
