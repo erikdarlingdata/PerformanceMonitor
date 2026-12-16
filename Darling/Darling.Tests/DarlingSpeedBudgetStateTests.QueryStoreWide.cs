@@ -165,29 +165,7 @@ public sealed partial class DarlingSpeedBudgetStateTests
             var dataStart = await DarlingMcpWindowNotice.Probe(data, "query_store_stats", busy.ServerName, baselineStart, windowEnd, ct);
             var regressions = await DarlingQueryStoreRegressionReader.ReadWithSpansAsync(
                 data, busy.ServerId, windowStart, windowEnd, DatabaseFilter.All, 51, baselineStart, dataStart, ct);
-            if (regressions.Rows.Count == 0)
-            {
-                var facts2 = new System.Collections.Generic.List<string>();
-                foreach (var table in new[] { "query_store_stats", QueryStoreIntervalWide.TableName, QueryStoreIntervalLatest.TableName })
-                {
-                    var timeColumn = table == "query_store_stats" ? "collection_time" : "last_execution_time";
-                    await using var probe = new NpgsqlCommand($"SELECT count(*), min({timeColumn}), max({timeColumn}) FROM collect.{table} WHERE server_id = $1", connection);
-                    probe.Parameters.AddWithValue(busy.ServerId);
-                    await using var probeReader = await probe.ExecuteReaderAsync(ct);
-                    await probeReader.ReadAsync(ct);
-                    facts2.Add($"{table}: {probeReader.GetInt64(0)} rows {(probeReader.IsDBNull(1) ? "-" : probeReader.GetDateTime(1).ToString("o"))} to {(probeReader.IsDBNull(2) ? "-" : probeReader.GetDateTime(2).ToString("o"))}");
-                }
-
-                var covered = await DarlingQueryStoreRegressionReader.GetTableCoverageAsync(data, busy.ServerId, windowStart, windowEnd, regressions.Spans!, DatabaseFilter.All, ct);
-                facts2.Add($"coverage baseline {covered.HasBaseline} recent {covered.HasRecent}, spans {regressions.Spans}");
-                var gapFloorDay = DateTime.SpecifyKind(seeded.StartUtc.AddDays(-DarlingSpeedBudgetStore.QueryStoreExtraDays).Date, DateTimeKind.Unspecified);
-                await using var gap = new NpgsqlCommand(QueryStoreIntervalWide.MaxCollectionGapSql, connection);
-                gap.Parameters.AddWithValue(busy.ServerId);
-                gap.Parameters.AddWithValue(NpgsqlTypes.NpgsqlDbType.Timestamp, gapFloorDay);
-                gap.Parameters.AddWithValue(NpgsqlTypes.NpgsqlDbType.Timestamp, gapFloorDay.AddDays(QueryStoreIntervalWide.GapCacheWindowDays));
-                facts2.Add($"largest query_store log gap in the three days from {gapFloorDay:o}: {await gap.ExecuteScalarAsync(ct)} s");
-                Assert.Fail($"the 24 hour regression read ({regressions.Source}) finds no query on the seeded store: " + string.Join("; ", facts2));
-            }
+            Assert.True(regressions.Rows.Count > 0, $"the 24 hour regression read ({regressions.Source}) finds no query on the seeded store, spans {regressions.Spans}");
         }
         finally
         {
