@@ -2223,6 +2223,10 @@ public sealed class DarlingWebHostService : BackgroundService
             return Results.Text(DarlingMcpToolTypes.ToolNamesModule, "text/javascript; charset=utf-8");
         });
 
+        /* #11848: the shell goes out with a modulepreload link per module in app.js's static import graph, ahead of the static file
+           middleware below that would send the bare file. */
+        DarlingWebModulePreload.Use(app);
+
         app.UseDefaultFiles();
 
         /* Static assets carry an ETag/Last-Modified already (the framework default); no-cache (#4188) makes
