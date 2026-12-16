@@ -586,7 +586,8 @@ public sealed class CustomAlertEvaluator
         ILogger? logger, CancellationToken cancellationToken, IReadOnlyList<string>? resolvedUnregistered = null,
         IReadOnlyList<int>? resolvedServerIds = null)
     {
-        var unregistered = resolvedUnregistered ?? await ComposeServerScope.FindUnregisteredAsync(pool, new[] { storageName }, cancellationToken, logger);
+        var unregistered = resolvedUnregistered ?? await ComposeServerScope.FindUnregisteredAsync(pool, new[] { storageName }, cancellationToken, logger)
+            ?? Array.Empty<string>();
         var compiled = CompileScalar(definition, storageName, nowUtc, rollups, coverage, unregistered, resolvedServerIds, logger);
         if (compiled is null)
         {
@@ -643,7 +644,7 @@ public sealed class CustomAlertEvaluator
     public static async Task<Dictionary<int, double?>> EvaluateScalarSetAsync(
         NpgsqlDataSource pool, CustomAlertRuleDefinition definition, string storageName, IReadOnlyList<DateTime> nowTimes,
         RollupAvailability rollups, RollupCoverage coverage, int composedQuerySeconds,
-        CancellationToken cancellationToken, IReadOnlyList<string> resolvedUnregistered, IReadOnlyList<int>? resolvedServerIds)
+        IReadOnlyList<string> resolvedUnregistered, IReadOnlyList<int>? resolvedServerIds, CancellationToken cancellationToken)
     {
         var groups = new Dictionary<string, (ComposeCompiled Compiled, List<int> Indexes)>(StringComparer.Ordinal);
         for (var i = 0; i < nowTimes.Count; i++)

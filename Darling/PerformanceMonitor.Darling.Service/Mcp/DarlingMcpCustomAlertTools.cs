@@ -756,7 +756,7 @@ public sealed class DarlingMcpCustomAlertTools
         "(effective_start is where they start, for the least-covered server; the keys are absent when no coverage probe could run). Top-level " +
         "status is unavailable when every server is; empty when no monitored server is in scope; invalid for a bad input or a " +
         "span over 168 hours.")]
-    public static async Task<string> BacktestCustomAlertRule(
+    public static Task<string> BacktestCustomAlertRule(
         NpgsqlDataSource postgres,
         [Description("The id of a SAVED rule to replay (from list_custom_alert_rules). Provide this OR definition, not both.")] long? rule_id = null,
         [Description("A rule definition JSON to replay WITHOUT saving it (same shape as validate_custom_alert_rule). Provide this OR rule_id.")] string? definition = null,
@@ -765,13 +765,13 @@ public sealed class DarlingMcpCustomAlertTools
         [Description(McpHelpers.AsOfDescription)] string? as_of = null,
         ILogger? logger = null,
         CancellationToken cancellationToken = default) =>
-        BacktestCore(postgres, rule_id, definition, servers, hours, as_of, logger, cancellationToken, batchSteps: true);
+        BacktestCore(postgres, rule_id, definition, servers, hours, as_of, logger, batchSteps: true, cancellationToken);
 
     /// <summary>The backtest. <paramref name="batchSteps"/> false reads every step on its own round trip, as before #11777: the tests'
     /// reference for the answer the sets must give.</summary>
     internal static async Task<string> BacktestCore(
         NpgsqlDataSource postgres, long? rule_id, string? definition, string? servers, double? hours, string? as_of,
-        ILogger? logger, CancellationToken cancellationToken, bool batchSteps)
+        ILogger? logger, bool batchSteps, CancellationToken cancellationToken)
     {
         try
         {
@@ -916,6 +916,12 @@ public sealed class DarlingMcpCustomAlertTools
                     await ComposeServerScope.ResolveServerIdsAsync(postgres, new[] { target.StorageName }, cancellationToken, logger);
             }
 
+            CustomAlertBacktest.SampleSet? sampleSet = batchSteps
+                ? (target, steps, ct) => CustomAlertEvaluator.EvaluateScalarSetAsync(
+                    postgres, def, target.StorageName, steps, rollups, coverage, composedSeconds,
+                    unregisteredByServer[target.ServerId], serverIdsByServer[target.ServerId], ct)
+                : null;
+
             // Every step is the evaluator's own scalar seam as of that step, on this least-privilege mcp pool, never the owner's.
             var run = await CustomAlertBacktest.ReplayAsync(
                 replays,
@@ -927,11 +933,7 @@ public sealed class DarlingMcpCustomAlertTools
                 cancellationToken,
                 /* #11777: a server's steps are read in sets, one round trip per set instead of one per step. A set that fails is read one
                    step at a time (ReplayAsync), which is the path above. */
-                batchSteps
-                    ? (target, steps, ct) => CustomAlertEvaluator.EvaluateScalarSetAsync(
-                        postgres, def, target.StorageName, steps, rollups, coverage, composedSeconds, ct,
-                        unregisteredByServer[target.ServerId], serverIdsByServer[target.ServerId])
-                    : null);
+                sampleSet);
 
             /* #7015: where the store's raw samples of the rule's source start, in the three window-floor keys the other
                windowed tools write. Probed on the collector table the rule's metric reads, once per replayed server. */

@@ -211,7 +211,7 @@ public sealed class CustomAlertBacktestSetTests
         using (var counter = new NpgsqlCommandCounter(scratch.DatabaseName, "cpu_utilization_stats"))
         {
             singleReads = await DarlingMcpCustomAlertTools.BacktestCore(
-                source, null, definition, serverList, null, asOf, null, ct, batchSteps: false);
+                source, null, definition, serverList, null, asOf, null, batchSteps: false, ct);
             singleStatements = counter.Count;
         }
 
@@ -220,7 +220,7 @@ public sealed class CustomAlertBacktestSetTests
         using (var counter = new NpgsqlCommandCounter(scratch.DatabaseName, "cpu_utilization_stats"))
         {
             sets = await DarlingMcpCustomAlertTools.BacktestCore(
-                source, null, definition, serverList, null, asOf, null, ct, batchSteps: true);
+                source, null, definition, serverList, null, asOf, null, batchSteps: true, ct);
             setStatements = counter.Count;
         }
 
