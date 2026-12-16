@@ -226,6 +226,9 @@ internal sealed class DarlingSpeedBudgetState : IDarlingSeedPhases
     /// </summary>
     internal async Task SettleRawRetentionAsync(NpgsqlConnection connection, CancellationToken ct)
     {
+        /* The start-path sweep first: it creates the three raw jobs the epoch stamp is written on (a stamp on a store with no job row writes nothing). */
+        await TimescaleSupport.EnsureRetentionPoliciesAsync(connection, _logger, TimescaleSupport.RetentionSweepPass.Startup, ct);
+
         long postmasterEpoch;
         await using (var epochRead = new NpgsqlCommand(TimescaleSupport.PostmasterStartEpochMicrosecondsSql, connection))
         {
@@ -245,6 +248,7 @@ internal sealed class DarlingSpeedBudgetState : IDarlingSeedPhases
             await stamp.ExecuteNonQueryAsync(ct);
         }
 
+        /* The hourly pass: the sweep, then the trigger that reads what the sweep measured. */
         await TimescaleSupport.EnsureRetentionPoliciesAsync(connection, _logger, TimescaleSupport.RetentionSweepPass.Periodic, ct);
         await DarlingWorker.TriggerRawPurgeCoreAsync(connection, _logger, ct);
 
