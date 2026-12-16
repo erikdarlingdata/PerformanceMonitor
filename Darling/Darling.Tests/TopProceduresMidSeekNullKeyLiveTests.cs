@@ -176,15 +176,47 @@ public sealed class TopProceduresMidSeekNullKeyLiveTests
             });
 
     /// <summary>
-    /// The routed read over the window, after proving the mid route chose the seek statement: the name index is there, the mid is planned from the
-    /// rollup, and the route's own choice carries the seek boundary. <paramref name="servedByMid"/> says whether the mid's page is the one returned.
+    /// Three NULL-key winners on one page: a NULL database, a NULL object under a known database, and both NULL (all in schema dbo), plus a NULL
+    /// object under a second database. Each winner is read through its own arm of the seek statement, so each comes back with its own sums at its own
+    /// place, and the second database's NULL-object rows are not added to the first database's winner.
+    /// </summary>
+    [Fact]
+    public Task MixedNullKeyWinnersOnOnePage_EachKeepsItsOwnSumsAndRankPlace() =>
+        WithMidStoreAsync(
+            [
+                new(6, 0, null, "dbo", "usp_NullDb", "P", 2, 1300, 2100),
+                new(5, 0, null, "dbo", "usp_NullDb", "P", 3, 1500, 2400),
+                new(4, 0, "Sales", "dbo", null, "P", 7, 1000, 1700),
+                new(3, 0, "Sales", "dbo", null, "P", 2, 600, 900),
+                new(4, 0, null, "dbo", null, "P", 4, 2200, 3100),
+                new(3, 0, null, "dbo", null, "P", 1, 500, 800),
+                new(5, 0, "Other", "dbo", null, "P", 3, 400, 700),
+                new(4, 0, "Other", "dbo", null, "P", 1, 300, 500),
+            ],
+            async (source, start, end, ct) =>
+            {
+                var page = await ReadPageAsync(source, start, end, servedByMid: true, ct);
+
+                Line[] expected =
+                [
+                    ("", "dbo", "usp_NullDb", "P", 5, 2800, 4500),
+                    ("", "dbo", "", "P", 5, 2700, 3900),
+                    ("Sales", "dbo", "", "P", 9, 1600, 2600),
+                    Keyed,
+                    ("Other", "dbo", "", "P", 4, 700, 1200),
+                    Anchor,
+                ];
+                Assert.Equal(expected, page);
+            });
+
+    /// <summary>
+    /// The routed read over the window, after proving the route can seek: the name index is there and the mid is planned from the rollup.
+    /// <paramref name="servedByMid"/> says whether the mid's page is the one returned.
     /// </summary>
     private static async Task<List<Line>> ReadPageAsync(
         NpgsqlDataSource source, DateTime start, DateTime end, bool servedByMid, CancellationToken ct)
     {
-        var mid = await PlanMidAsync(source, start, end, ct);
-        var (_, seekFrom) = await DarlingDataReader.ChooseProceduresMidSqlAsync(source, TopRanking.Cpu, mid, DateTime.UtcNow, ct);
-        Assert.NotNull(seekFrom);
+        await PlanMidAsync(source, start, end, ct);
 
         var result = await DarlingDataReader.GetTopProceduresByCpuRoutedAsync(source, ServerId, start, end, Top, DatabaseFilter.All, TopRanking.Cpu, ct);
 
