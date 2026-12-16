@@ -274,13 +274,13 @@ plan_agg AS
     -- (database, query_id, plan_id), and a plan can change its content under its id (the plan fetch's hash_stale case). Each hash is then
     -- its own plan, costed on its own executions, where one cost over the plan_id would blend a cheap plan and an expensive one. plan_dedup
     -- sums the rows that share a hash. A NULL hash is a row of its own.
-    -- #10262: the statement's query_hash is in the grain as well, as in Darling's reads and Lite's drill-down. After a renumbering one query_id
-    -- can hold two statements, one per generation, and their plans are plans of two queries, never two plans of one. A NULL query_hash is a
-    -- key of its own: GROUP BY and PARTITION BY put NULLs together, and the compare's join is NULL-safe on it.
+    -- #10262: the statement's query_hash separates the statements of a renumbered query_id, as in Darling's reads and Lite's drill-down.
+    -- #11408: it is not in this grain: one plan key (database, query_id, plan_id, replica, plan hash) is one row, and its hash is the one its rows
+    -- carry, NULL when they carry two or more or a NULL one (a statement whose hash moves). `moving` below reads those NULLs.
     SELECT
         database_name,
         query_id,
-        query_hash,
+        CASE WHEN COUNT(query_hash) = COUNT(*) AND MIN(query_hash) = MAX(query_hash) THEN MIN(query_hash) END AS query_hash,
         plan_id,
         replica_role," + Pair(@"
         win,") + @"
@@ -299,19 +299,34 @@ plan_agg AS
              ELSE SUM(avg_rowcount * execution_count)::DOUBLE PRECISION / NULLIF(SUM(execution_count), 0)
         END AS rows_per_exec
     FROM deduped
-    GROUP BY " + Pair("win, ") + @"database_name, query_id, query_hash, plan_id, replica_role, query_plan_hash
+    GROUP BY " + Pair("win, ") + @"database_name, query_id, plan_id, replica_role, query_plan_hash
+),
+moving AS
+(
+    -- #11408: the queries whose statement hash moves. A plan key belongs to one query in a Query Store generation, so a key whose rows carry two
+    -- or more hashes, or a NULL one, is one statement under a moving hash, and the query is compared as one by (database, query_id, replica) alone.
+    -- A renumbered query_id holds two statements that share no plan key, so each stays its own query (#10262). The plan hash is not NULL, as in plan_dedup.
+    SELECT DISTINCT" + Pair(@"
+        win AS mv_win,") + @"
+        database_name AS mv_database_name,
+        query_id AS mv_query_id,
+        replica_role AS mv_replica_role
+    FROM plan_agg
+    WHERE query_hash IS NULL
+    AND   query_plan_hash IS NOT NULL
 ),
 plan_dedup AS
 (
     -- Collapse plan_ids that share a query_plan_hash (a recompile can produce an
     -- identical plan under a new plan_id); keep only plans with enough executions.
+    -- A moving query has a NULL hash on every row (#11408), so its plans form one query.
     SELECT
-        database_name,
-        query_id,
-        query_hash,
-        replica_role," + Pair(@"
-        win,") + @"
-        query_plan_hash,
+        hashed.database_name,
+        hashed.query_id,
+        CASE WHEN m.mv_query_id IS NULL THEN hashed.query_hash END AS query_hash,
+        hashed.replica_role," + Pair(@"
+        hashed.win,") + @"
+        hashed.query_plan_hash,
         SUM(execs) AS execs,
         SUM(cpu_per_exec * execs) / NULLIF(SUM(execs), 0) AS cpu_per_exec,
         SUM(dur_per_exec * execs) / NULLIF(SUM(execs), 0) AS dur_per_exec,
@@ -349,7 +364,12 @@ plan_dedup AS
         FROM plan_agg
         WHERE query_plan_hash IS NOT NULL
     ) AS hashed
-    GROUP BY " + Pair("win, ") + @"database_name, query_id, query_hash, replica_role, query_plan_hash
+    LEFT JOIN moving AS m
+      ON  m.mv_database_name = hashed.database_name
+      AND m.mv_query_id = hashed.query_id
+      AND m.mv_replica_role IS NOT DISTINCT FROM hashed.replica_role" + Pair(@"
+      AND m.mv_win = hashed.win") + @"
+    GROUP BY " + Pair("hashed.win, ") + @"hashed.database_name, hashed.query_id, CASE WHEN m.mv_query_id IS NULL THEN hashed.query_hash END, hashed.replica_role, hashed.query_plan_hash
     HAVING SUM(execs) >= 25
 ),
 ranked AS

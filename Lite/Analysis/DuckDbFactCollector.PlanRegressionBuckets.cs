@@ -718,10 +718,12 @@ GROUP BY b";
     {
         var text = BuildPlanRegressionCostSql(pair: true, overlapPass: false);
         var start = text.IndexOf("WITH multi_plan AS", StringComparison.Ordinal);
-        var end = Regex.Match(text, @"plan_dedup AS\s*\(").Index;
+        var end = Regex.Match(text, @"(?m)^moving AS\s*\(").Index;
+        /* #11408: the partials keep the statement hash in their grain, and the pick is taken here, over all of a key's rows after the merge. */
         const string merge = @"WITH plan_agg AS
 (
-    SELECT database_name, query_id, query_hash, plan_id, replica_role, win, query_plan_hash,
+    SELECT database_name, query_id, plan_id, replica_role, win, query_plan_hash,
+           CASE WHEN COUNT(query_hash) = COUNT(*) AND MIN(query_hash) = MAX(query_hash) THEN MIN(query_hash) END AS query_hash,
            SUM(execs) AS execs,
            SUM(cpu_num)::DOUBLE PRECISION / NULLIF(SUM(execs), 0) AS cpu_per_exec,
            SUM(dur_num)::DOUBLE PRECISION / NULLIF(SUM(execs), 0) AS dur_per_exec,
@@ -733,7 +735,7 @@ GROUP BY b";
                 ELSE SUM(rc_num)::DOUBLE PRECISION / NULLIF(SUM(execs), 0)
            END AS rows_per_exec
     FROM e2p
-    GROUP BY win, database_name, query_id, query_hash, plan_id, replica_role, query_plan_hash
+    GROUP BY win, database_name, query_id, plan_id, replica_role, query_plan_hash
 ),
 ";
         return text[..start] + merge + text[end..];
