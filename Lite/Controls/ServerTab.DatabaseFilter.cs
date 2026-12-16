@@ -55,7 +55,7 @@ public partial class ServerTab : UserControl
         {
             names = await Task.Run(() => _dataService.GetCollectedDatabaseNamesAsync(_serverId));
         }
-        catch (Exception ex)
+        catch (Exception ex) when (!ReadScope.IsCancelled)
         {
             AppLogger.Info("ServerTab", $"[{_server.DisplayName}] GetCollectedDatabaseNamesAsync failed: {ex.Message}");
             names = new List<string>();

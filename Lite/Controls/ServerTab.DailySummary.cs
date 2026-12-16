@@ -48,7 +48,7 @@ public partial class ServerTab : UserControl
                 PeakBlockMs = r.MaxBlockDurationMs,
             }).ToList();
         }
-        catch (Exception ex)
+        catch (Exception ex) when (!ReadScope.IsCancelled)
         {
             AppLogger.Info("ServerTab", $"[{_server.DisplayName}] LoadCalendarMonthAsync failed: {ex.Message}");
         }
@@ -114,7 +114,7 @@ public partial class ServerTab : UserControl
                GetCurrentWindowUtc is exactly (startUtc, endUtc). */
             await RefreshVisibleTabOnlyAsync();
         }
-        catch (Exception ex)
+        catch (Exception ex) when (!ReadScope.IsCancelled)
         {
             AppLogger.Info("ServerTab", $"[{_server.DisplayName}] DailyCalendar_DayDrillRequested failed: {ex.Message}");
         }

@@ -77,7 +77,7 @@ public partial class ServerTab : UserControl
                 await RefreshCappedGridBannerAsync(QueryWindowRelation.BlockedProcessReports, BlockedProcessReportsWindowTruncatedBanner, e.StartUtc, e.EndUtc, bprRead.Rows, LocalDataService.BlockedProcessReportGridCap, BlockedProcessRowTimeUtc, bprRead.CappedSourceStartUtc);
             });
         }
-        catch (Exception ex)
+        catch (Exception ex) when (!ReadScope.IsCancelled)
         {
             AppLogger.Info("ServerTab", $"[{_server.DisplayName}] OnBlockingSlicerChanged failed: {ex.Message}");
         }
@@ -96,7 +96,7 @@ public partial class ServerTab : UserControl
                 await RefreshCappedGridBannerAsync(QueryWindowRelation.Deadlocks, DeadlocksWindowTruncatedBanner, e.StartUtc, e.EndUtc, dlr, LocalDataService.DeadlockGridCap, DeadlockRowTimeUtc);
             });
         }
-        catch (Exception ex)
+        catch (Exception ex) when (!ReadScope.IsCancelled)
         {
             AppLogger.Info("ServerTab", $"[{_server.DisplayName}] OnDeadlockSlicerChanged failed: {ex.Message}");
         }
@@ -106,6 +106,9 @@ public partial class ServerTab : UserControl
 
     private async System.Threading.Tasks.Task LoadActiveQueriesSlicerAsync()
     {
+        /* #11847: started without being awaited from a refresh pass, so it outlives the pass and the pass being superseded must not
+           interrupt it: it runs with no scope. The change stays inside this async method. */
+        ReadScope.Clear();
         try
         {
             var (hoursBack, fromDate, toDate) = GetCurrentWindowUtc();
@@ -129,7 +132,7 @@ public partial class ServerTab : UserControl
             else
                 ActiveQueriesSlicer.LoadData(data, "Sessions", slicerStart, slicerEnd, PerformanceMonitor.Common.SlicerBuckets.MinutesFor(slicerStart, slicerEnd));
         }
-        catch (Exception ex)
+        catch (Exception ex) when (!ReadScope.IsCancelled)
         {
             AppLogger.Info("ServerTab", $"[{_server.DisplayName}] LoadActiveQueriesSlicerAsync failed: {ex.Message}");
         }
@@ -153,7 +156,7 @@ public partial class ServerTab : UserControl
                 await RefreshWindowTruncatedBannerAsync(QueryWindowRelation.QuerySnapshots, ActiveQueriesWindowTruncatedBanner, e.StartUtc, e.EndUtc);
             });
         }
-        catch (Exception ex)
+        catch (Exception ex) when (!ReadScope.IsCancelled)
         {
             AppLogger.Info("ServerTab", $"[{_server.DisplayName}] OnActiveQueriesSlicerChanged failed: {ex.Message}");
         }
@@ -185,6 +188,9 @@ public partial class ServerTab : UserControl
     /// <summary>Loads the strip over the two instants the grid read took, so its window is the grid's window.</summary>
     private async System.Threading.Tasks.Task LoadQueryStatsSlicerAsync(DateTime startUtc, DateTime endUtc)
     {
+        /* #11847: started without being awaited from a refresh pass, so it outlives the pass and the pass being superseded must not
+           interrupt it: it runs with no scope. The change stays inside this async method. */
+        ReadScope.Clear();
         try
         {
             var data = await Task.Run(() => _dataService.GetQueryStatsSlicerDataAsync(_serverId, 0, startUtc, endUtc, SelectedDatabaseFilter));
@@ -197,7 +203,7 @@ public partial class ServerTab : UserControl
                 QueryStatsSlicer.LoadData(data, "Total CPU (ms)", slicerStart, slicerEnd, PerformanceMonitor.Common.SlicerBuckets.MinutesFor(slicerStart, slicerEnd));
             UpdateQueryStatsEmptyMessage();
         }
-        catch (Exception ex)
+        catch (Exception ex) when (!ReadScope.IsCancelled)
         {
             AppLogger.Info("ServerTab", $"[{_server.DisplayName}] LoadQueryStatsSlicerAsync failed: {ex.Message}");
         }
@@ -219,7 +225,7 @@ public partial class ServerTab : UserControl
                 await RefreshWindowTruncatedBannerAsync(QueryWindowRelation.QueryStats, QueryStatsWindowTruncatedBanner, e.StartUtc, e.EndUtc);
             });
         }
-        catch (Exception ex)
+        catch (Exception ex) when (!ReadScope.IsCancelled)
         {
             AppLogger.Info("ServerTab", $"[{_server.DisplayName}] OnQueryStatsSlicerChanged failed: {ex.Message}");
         }
@@ -275,7 +281,7 @@ public partial class ServerTab : UserControl
         {
             /* #11757: the pass that started this strip was superseded; the replay loads the strip. */
         }
-        catch (Exception ex)
+        catch (Exception ex) when (!ReadScope.IsCancelled)
         {
             AppLogger.Info("ServerTab", $"[{_server.DisplayName}] LoadQueryStoreSlicerAsync failed: {ex.Message}");
         }
@@ -326,7 +332,7 @@ public partial class ServerTab : UserControl
                             DateTime.SpecifyKind(captures[0].CaptureTime, DateTimeKind.Utc), DateTime.UtcNow, "query_store_health",
                             healthCollectorEnabled, healthIntervalMinutes));
             }
-            catch (Exception ex)
+            catch (Exception ex) when (!ReadScope.IsCancelled)
             {
                 AppLogger.Info("ServerTab", $"[{serverName}] ShowQueryStoreEmptyReasonAsync failed: {ex.Message}");
                 return (ReadableSecondary: (string?)null, StaleCapture: (string?)null);
@@ -353,7 +359,7 @@ public partial class ServerTab : UserControl
                 await RefreshWindowTruncatedBannerAsync(QueryWindowRelation.QueryStoreStats, QueryStoreWindowTruncatedBanner, e.StartUtc, e.EndUtc);
             });
         }
-        catch (Exception ex)
+        catch (Exception ex) when (!ReadScope.IsCancelled)
         {
             AppLogger.Info("ServerTab", $"[{_server.DisplayName}] OnQueryStoreSlicerChanged failed: {ex.Message}");
         }
@@ -366,6 +372,9 @@ public partial class ServerTab : UserControl
 
     private async System.Threading.Tasks.Task LoadProcStatsSlicerAsync()
     {
+        /* #11847: started without being awaited from a refresh pass, so it outlives the pass and the pass being superseded must not
+           interrupt it: it runs with no scope. The change stays inside this async method. */
+        ReadScope.Clear();
         try
         {
             var (hoursBack, fromDate, toDate) = GetCurrentWindowUtc();
@@ -379,7 +388,7 @@ public partial class ServerTab : UserControl
             else
                 ProcStatsSlicer.LoadData(data, "Total CPU (ms)", slicerStart, slicerEnd, PerformanceMonitor.Common.SlicerBuckets.MinutesFor(slicerStart, slicerEnd));
         }
-        catch (Exception ex)
+        catch (Exception ex) when (!ReadScope.IsCancelled)
         {
             AppLogger.Info("ServerTab", $"[{_server.DisplayName}] LoadProcStatsSlicerAsync failed: {ex.Message}");
         }
@@ -400,7 +409,7 @@ public partial class ServerTab : UserControl
                 await UpdateProcStatsLeftOutBannerAsync(procStats.Count, procLeftOut, e.StartUtc, e.EndUtc);
             });
         }
-        catch (Exception ex)
+        catch (Exception ex) when (!ReadScope.IsCancelled)
         {
             AppLogger.Info("ServerTab", $"[{_server.DisplayName}] OnProcStatsSlicerChanged failed: {ex.Message}");
         }

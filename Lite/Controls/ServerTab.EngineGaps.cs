@@ -74,7 +74,7 @@ public partial class ServerTab : UserControl
             var (lastRun, serverLastCollected, serverFirstCollected) = await read();
             return RunningJobsSkippedNote(serverName, lastRun, serverLastCollected, serverFirstCollected);
         }
-        catch (Exception)
+        catch (Exception) when (!ReadScope.IsCancelled)
         {
             /* A failed read makes no claim. */
             return null;
@@ -288,7 +288,7 @@ public partial class ServerTab : UserControl
                         await System.Threading.Tasks.Task.Run(() => _dataService.GetLatestCollectorOutcomeAsync(_serverId, "tempdb_stats"));
                 }
             }
-            catch (Exception ex)
+            catch (Exception ex) when (!ReadScope.IsCancelled)
             {
                 AppLogger.Info("ServerTab", $"[{_server.DisplayName}] tempdb_stats outcome read failed: {ex.Message}");
                 status = null;

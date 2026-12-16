@@ -86,6 +86,9 @@ internal sealed class AlertSweepRunner
 
     private async Task RunAsync(IReadOnlyList<ServerSummaryItem> batch)
     {
+        /* #11847: a sweep asked for from inside a refresh pass's async flow would inherit the pass's scope, and the pass being
+           superseded would then interrupt every server's check. A sweep belongs to no pass: it runs with no scope. */
+        ReadScope.Clear();
         while (true)
         {
             await Task.WhenAll(batch.Select(CheckOneAsync));

@@ -226,7 +226,7 @@ public partial class ServerTab : UserControl
             ShowChartLegend(WaitStatsChart);
             WaitStatsChart.Refresh();
         }
-        catch (Exception ex)
+        catch (Exception ex) when (!ReadScope.IsCancelled)
         {
             /* The chart was cleared above, so a failed read reaches the status line; a superseded run says nothing. */
             var status = PickerChartReadFailure.StatusText("wait-stats", ex, gen, _waitStatsPickerGen);
@@ -421,7 +421,7 @@ public partial class ServerTab : UserControl
                 MemoryClerksTopText.Text = "--";
             }
         }
-        catch (Exception ex)
+        catch (Exception ex) when (!ReadScope.IsCancelled)
         {
             /* The chart was cleared above, so a failed read reaches the status line; a superseded run says nothing. */
             var status = PickerChartReadFailure.StatusText("memory-clerks", ex, gen, _memoryClerksPickerGen);
@@ -677,7 +677,7 @@ public partial class ServerTab : UserControl
 
             PerfmonChart.Refresh();
         }
-        catch (Exception ex)
+        catch (Exception ex) when (!ReadScope.IsCancelled)
         {
             /* The chart was cleared above, so a failed read reaches the status line; a superseded run says nothing. */
             var status = PickerChartReadFailure.StatusText("perfmon", ex, gen, _perfmonPickerGen);
