@@ -34,6 +34,9 @@ internal sealed class DarlingSpeedBudgetState : IDarlingSeedPhases
     /// <summary>The most ticks of one builder the finish runs. A builder that still builds work after this many is stuck, and the finish fails naming it.</summary>
     private const int MaxTicksPerBuilder = 400;
 
+    /// <summary>The most passes of the materialization hole repair <see cref="SettleRawRetentionAsync"/> runs before it stamps the epoch.</summary>
+    private const int MaxHoleRepairPasses = 4;
+
     private readonly ILogger _logger;
 
     public DarlingSpeedBudgetState()
@@ -48,7 +51,8 @@ internal sealed class DarlingSpeedBudgetState : IDarlingSeedPhases
 
     /// <summary>
     /// How long a step of <see cref="FinishAsync"/> took that <c>DarlingSeeded.Timings</c> cannot name, because the store times <see cref="FinishAsync"/>
-    /// as one phase. <c>policy_jobs_run</c> is the single run of every TimescaleDB policy job.
+    /// as one phase. <c>policy_jobs_run</c> is the single run of every TimescaleDB policy job. <c>query_store_latest_apply</c> and <c>query_store_wide_apply</c>
+    /// are the time the two interval tables' applies took in all the days' batches, which run in <see cref="AfterDayAsync"/>.
     /// </summary>
     public Dictionary<string, TimeSpan> Timings { get; } = new(StringComparer.Ordinal);
 
@@ -79,16 +83,49 @@ internal sealed class DarlingSpeedBudgetState : IDarlingSeedPhases
         var serverIds = await ReadSqlServerIdsAsync(connection, ct);
         if (serverIds.Count > 0)
         {
+            /* The service prepares the latest table's claim and then the wide table's for every batch (DarlingCollectorRunner, one coverage row each), and the two
+               tables' claims are as old as each other here, so a read that needs both finds the same history behind each. */
+            var latest = new QueryStoreIntervalLatest(_logger, () => filledClockUtc);
             var wide = new QueryStoreIntervalWide(_logger, () => filledClockUtc);
             foreach (var serverId in serverIds)
             {
+                Assert(await latest.PrepareServerAsync(connection, serverId, 0, ct), $"The Query Store latest writer could not prepare server {serverId}.");
                 Assert(await wide.PrepareServerAsync(connection, serverId, 0, ct), $"The Query Store wide writer could not prepare server {serverId}.");
             }
 
+            _latest = latest;
             _wide = wide;
+
+            await WriteQueryStoreCollectionLogAsync(connection, serverIds, queryStoreStartUtc, endUtc, ct);
         }
     }
 
+    /// <summary>The cadence of the Query Store collection log rows the seed writes, in minutes, well inside <see cref="QueryStoreIntervalWide.MaxBelowFloorCadence"/>.</summary>
+    internal const int QueryStoreLogCadenceMinutes = 15;
+
+    /// <summary>
+    /// #11715: the successful <c>query_store</c> runs the service logs for every collection, over the whole Query Store history from the midnight of its first day. A read that goes
+    /// below raw's floor (<c>QueryStoreIntervalWide.CadenceAllowsAsync</c>, for the wide and the latest table) asks the log for the largest gap in the three days from its table's
+    /// floor day, and answers raw's floor when that gap is over <see cref="QueryStoreIntervalWide.MaxBelowFloorCadence"/>. The seeder writes the generic log rows for the week only,
+    /// and the days before it hold none, so the gap from the floor day's midnight to the week's first row was days long and a 24 hour regression read took its baseline
+    /// from raw's few days, not from the interval tables' week.
+    /// </summary>
+    private static async Task WriteQueryStoreCollectionLogAsync(NpgsqlConnection connection, IReadOnlyList<int> serverIds, DateTime queryStoreStartUtc, DateTime endUtc, CancellationToken ct)
+    {
+        await using var insert = new NpgsqlCommand(
+            @"INSERT INTO collect.collection_log (log_id, collection_time, server_id, collector_name, status, rows_collected, duration_ms)
+              SELECT 9100000000000 + s.ord * 1000000 + n.i, $1 + n.i * ($2 * INTERVAL '1 minute'), s.server_id, 'query_store', 'SUCCESS', 3, 40
+              FROM unnest($3::integer[]) WITH ORDINALITY AS s(server_id, ord)
+              CROSS JOIN generate_series(0, $4::integer) AS n(i)", connection) { CommandTimeout = 0 };
+        var first = DateTime.SpecifyKind(queryStoreStartUtc.Date, DateTimeKind.Unspecified);
+        insert.Parameters.AddWithValue(NpgsqlTypes.NpgsqlDbType.Timestamp, first);
+        insert.Parameters.AddWithValue(NpgsqlTypes.NpgsqlDbType.Integer, QueryStoreLogCadenceMinutes);
+        insert.Parameters.AddWithValue(NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Integer, serverIds.ToArray());
+        insert.Parameters.AddWithValue(NpgsqlTypes.NpgsqlDbType.Integer, (int)((endUtc - first).TotalMinutes / QueryStoreLogCadenceMinutes));
+        await insert.ExecuteNonQueryAsync(ct);
+    }
+
+    private QueryStoreIntervalLatest? _latest;
     private QueryStoreIntervalWide? _wide;
 
     private static void Assert(bool ok, string message)
@@ -114,13 +151,14 @@ internal sealed class DarlingSpeedBudgetState : IDarlingSeedPhases
     }
 
     /// <summary>
-    /// #11715: the service's own apply (<see cref="QueryStoreIntervalWide.ApplyBatchAsync"/>) for each raw Query Store batch the day holds, oldest first and one
-    /// transaction each, as the collector's COPY runs it. The wide table is written from raw only here, so it holds what a fill would, and the coverage
-    /// row's <c>applied_through</c> reaches the day's last batch.
+    /// #11715: the service's own applies for each raw Query Store batch the day holds, oldest first and one transaction each, as the collector's COPY runs them: the
+    /// latest-snapshot table (<see cref="QueryStoreIntervalLatest.ApplyBatchAsync"/>) and then the wide table (<see cref="QueryStoreIntervalWide.ApplyBatchAsync"/>).
+    /// Neither table is written from raw anywhere else, so each holds what a fill would, and each coverage row's <c>applied_through</c> reaches the day's last batch.
+    /// The latest table is what <c>RegressionSpans.CostFromLatest</c> starts a 24 hour regression read's baseline from, and what <c>PlanRegressionDaily</c> builds from.
     /// </summary>
-    private async Task ApplyQueryStoreWideAsync(NpgsqlConnection connection, DateTime dayStartUtc, DateTime dayEndUtc, CancellationToken ct)
+    private async Task ApplyQueryStoreIntervalsAsync(NpgsqlConnection connection, DateTime dayStartUtc, DateTime dayEndUtc, CancellationToken ct)
     {
-        if (_wide is null)
+        if (_wide is null || _latest is null)
         {
             return;
         }
@@ -145,16 +183,32 @@ internal sealed class DarlingSpeedBudgetState : IDarlingSeedPhases
         foreach (var (serverId, collectionTime, databases) in batches)
         {
             await using var transaction = await connection.BeginTransactionAsync(ct);
-            var result = await _wide.ApplyBatchAsync(connection, transaction, serverId, collectionTime, databases, skipApply: false, 0, ct);
-            Assert(result == QueryStoreIntervalWide.ApplyResult.Applied, $"The Query Store wide apply for server {serverId} at {collectionTime:o} was recorded as pending.");
+
+            var latestWatch = Stopwatch.StartNew();
+            var latestResult = await _latest.ApplyBatchAsync(connection, transaction, serverId, collectionTime, databases, skipApply: false, 0, ct);
+            AddTiming("query_store_latest_apply", latestWatch.Elapsed);
+            Assert(latestResult == QueryStoreIntervalLatest.ApplyResult.Applied, $"The Query Store latest apply for server {serverId} at {collectionTime:o} was recorded as pending.");
+
+            var wideWatch = Stopwatch.StartNew();
+            var wideResult = await _wide.ApplyBatchAsync(connection, transaction, serverId, collectionTime, databases, skipApply: false, 0, ct);
+            AddTiming("query_store_wide_apply", wideWatch.Elapsed);
+            Assert(wideResult == QueryStoreIntervalWide.ApplyResult.Applied, $"The Query Store wide apply for server {serverId} at {collectionTime:o} was recorded as pending.");
+
             await transaction.CommitAsync(ct);
         }
     }
 
+    private void AddTiming(string name, TimeSpan elapsed) =>
+        Timings[name] = Timings.TryGetValue(name, out var total) ? total + elapsed : elapsed;
+
     public async Task AfterDayAsync(string connectionString, DateTime dayStartUtc, DateTime dayEndUtc, CancellationToken ct)
     {
+        /* #11715: the day statements stamp whole seconds, so a bound with a fraction would put the day's first collection in the previous day's range. */
+        dayStartUtc = new DateTime(dayStartUtc.Ticks - dayStartUtc.Ticks % TimeSpan.TicksPerSecond, dayStartUtc.Kind);
+        dayEndUtc = new DateTime(dayEndUtc.Ticks - dayEndUtc.Ticks % TimeSpan.TicksPerSecond, dayEndUtc.Kind);
+
         await using var connection = await OpenAsync(connectionString, ct);
-        await ApplyQueryStoreWideAsync(connection, dayStartUtc, dayEndUtc, ct);
+        await ApplyQueryStoreIntervalsAsync(connection, dayStartUtc, dayEndUtc, ct);
 
         /* The next day's partitions, made at the close of this one: the pass makes today and three days ahead, so one pass at the start
            would leave the week's last days to DEFAULT. */
@@ -260,6 +314,14 @@ internal sealed class DarlingSpeedBudgetState : IDarlingSeedPhases
 
         await using (var connection = await OpenAsync(connectionString, ct))
         {
+            /* #11715: the builders and the wide table's apply have read every raw day by now, so the raw tables are cut to what a settled store holds. */
+            var retentionWatch = Stopwatch.StartNew();
+            await SettleRawRetentionAsync(connection, ct);
+            Timings["raw_retention"] = retentionWatch.Elapsed;
+        }
+
+        await using (var connection = await OpenAsync(connectionString, ct))
+        {
             /* #11715: every policy job runs once to completion before the VACUUM, so nothing the policies would do is left for the first-call pass. */
             var jobsWatch = Stopwatch.StartNew();
             await EnsureJobExecutionLoggingAsync(connection, ct);
@@ -272,6 +334,111 @@ internal sealed class DarlingSpeedBudgetState : IDarlingSeedPhases
 
             await MoveJobStartsPastThePassAsync(connection, ct);
         }
+    }
+
+    /// <summary>
+    /// #11715: the raw tables <see cref="TimescaleSupport.RawRelations"/> end the seed holding what a settled store holds, <see cref="TimescaleSupport.RawRetentionSpan"/>
+    /// of history, not the seed's whole week. The raw retention jobs are never on TimescaleDB's scheduler (#4299), so the policy jobs run after this
+    /// never touch them: the service drops raw chunks itself, in <see cref="DarlingWorker.TriggerRawPurgeCoreAsync"/>, once the hourly pass has run the retention sweep
+    /// (<see cref="TimescaleSupport.EnsureRetentionPoliciesAsync(NpgsqlConnection, ILogger?, TimescaleSupport.RetentionSweepPass, CancellationToken)"/>) and a
+    /// materialization-hole repair has stamped the postmaster start the trigger's epoch check reads. This runs those three in the service's order, each the
+    /// product's own entry point, and takes the purge's outcome from the record the trigger writes: a relation whose purge did not run throws with the outcome,
+    /// so a rollup that does not cover the seeded history is named instead of left in a store that reads on a shape the field never has.
+    /// </summary>
+    internal async Task SettleRawRetentionAsync(NpgsqlConnection connection, CancellationToken ct)
+    {
+        /* The start-path sweep first: it creates the three raw jobs the epoch stamp is written on (a stamp on a store with no job row writes nothing). */
+        await TimescaleSupport.EnsureRetentionPoliciesAsync(connection, _logger, TimescaleSupport.RetentionSweepPass.Startup, ct);
+
+        /* A rollup whose chunks go while the repair or the purge's gate reads it looks like one with a hole, so each sweep's armed jobs finish their first run first. */
+        await WaitForArmedRollupRetentionAsync(connection, PolicyJobLimit, ct);
+
+        long postmasterEpoch;
+        await using (var epochRead = new NpgsqlCommand(TimescaleSupport.PostmasterStartEpochMicrosecondsSql, connection))
+        {
+            postmasterEpoch = (long)(await epochRead.ExecuteScalarAsync(ct))!;
+        }
+
+        /* The service relaunches the repair every hour while a hole is left (a pass caps what it repairs, so a range it deferred is closed by the next one), and the
+           purge's hole scan holds the raw table until none is. The seed has no hour to wait, so it runs the same pass again at once, a few times at most. */
+        TimescaleSupport.MaterializationHoleRepairSummary summary;
+        var pass = 0;
+        do
+        {
+            summary = await TimescaleSupport.RepairMaterializationHolesAsync(connection, _logger, DateTime.UtcNow, ct);
+            pass++;
+        }
+        while (DarlingWorker.RepairEpochStampAllowed(summary) && summary.HolesFound > 0 && pass < MaxHoleRepairPasses);
+
+        if (!DarlingWorker.RepairEpochStampAllowed(summary))
+        {
+            throw new InvalidOperationException($"The materialization hole repair the raw purge waits on finished with {summary.Failures} failures, so its epoch is not stamped.");
+        }
+
+        foreach (var relation in TimescaleSupport.RawRelations)
+        {
+            await using var stamp = new NpgsqlCommand(TimescaleSupport.RawRepairEpochStampSql(relation), connection) { CommandTimeout = 0 };
+            stamp.Parameters.AddWithValue(postmasterEpoch);
+            await stamp.ExecuteNonQueryAsync(ct);
+        }
+
+        /* The hourly pass: the sweep, then the trigger that reads what the sweep measured. */
+        await TimescaleSupport.EnsureRetentionPoliciesAsync(connection, _logger, TimescaleSupport.RetentionSweepPass.Periodic, ct);
+        await WaitForArmedRollupRetentionAsync(connection, PolicyJobLimit, ct);
+        await DarlingWorker.TriggerRawPurgeCoreAsync(connection, _logger, ct);
+
+        var notRun = new List<string>();
+        foreach (var relation in TimescaleSupport.RawRelations)
+        {
+            var outcome = await TimescaleSupport.ReadRawLastPurgeOutcomeAsync(connection, relation, _logger, ct);
+            if (outcome?.Outcome != "ran")
+            {
+                notRun.Add($"{relation}: {outcome?.Outcome ?? "no record"}");
+                if (outcome?.Outcome == "hole")
+                {
+                    notRun.Add(await DescribeHolesAsync(connection, relation, ct));
+                }
+            }
+        }
+
+        if (notRun.Count > 0)
+        {
+            throw new InvalidOperationException(
+                $"The service's raw purge did not run for {string.Join("; ", notRun)}. The last of {pass} repair passes left {summary.HolesRemaining} holes remaining and {summary.HolesDeferred} deferred.");
+        }
+    }
+
+    /// <summary>
+    /// The rollups of <paramref name="relation"/> that hold a hole now in the range its purge gate scans (#11715): from its oldest chunk to the retention span before now,
+    /// the gate's own window. The gate scans a rollup it judged within that rollup's own retention from that horizon only, and this scans it from the oldest chunk, so
+    /// buckets the rollup's retention dropped are named here too. The purge's record says only "hole", so a failure that names no rollup and no range cannot be told from one that a second repair pass would close.
+    /// </summary>
+    private static async Task<string> DescribeHolesAsync(NpgsqlConnection connection, string relation, CancellationToken ct)
+    {
+        await using var floor = new NpgsqlCommand(
+            "SELECT min(c.range_start) AT TIME ZONE 'UTC' FROM timescaledb_information.chunks AS c WHERE c.hypertable_schema = 'collect' AND c.hypertable_name = $1", connection);
+        floor.Parameters.AddWithValue(relation);
+        if (await floor.ExecuteScalarAsync(ct) is not DateTime from)
+        {
+            return $"{relation} holds no chunk";
+        }
+
+        var to = DateTime.SpecifyKind(DateTime.UtcNow - TimescaleSupport.RawRetentionSpan, DateTimeKind.Unspecified);
+        from = DateTime.SpecifyKind(from, DateTimeKind.Unspecified);
+        var holey = new List<string>();
+        foreach (var target in TimescaleSupport.MaterializationHoleTargets.Where(t => string.Equals(t.Source, relation, StringComparison.Ordinal) && TimescaleSupport.HoldsRawPurge(t.View)))
+        {
+            var materialization = await TimescaleSupport.ResolveMaterializationAsync(connection, target.View, ct);
+            if (materialization is null || !await TimescaleSupport.HoleFreeThroughAsync(connection, target, materialization.Value, from, to, [], ct))
+            {
+                holey.Add(target.View);
+            }
+        }
+
+        var range = $"[{from:o}, {to:o})";
+        return holey.Count == 0
+            ? $"no rollup of {relation} holds a hole in {range} now"
+            : $"{string.Join(", ", holey)} hold a hole in {range}";
     }
 
     /// <summary>The eight Query Store read indexes the service builds in the background (#11715), by their catalog names.</summary>
@@ -425,8 +592,36 @@ internal sealed class DarlingSpeedBudgetState : IDarlingSeedPhases
     }
 
     /// <summary>
+    /// Waits until every armed retention job of the store schema has finished its first run (#11715). The sweep arms a rollup's retention job when its
+    /// consumers cover it, and TimescaleDB's scheduler starts a job that never ran within seconds of that, so <c>query_store_stats_interval_hourly</c>, whose
+    /// retention is shorter than the seeded Query Store history, loses its oldest chunks at any point of the steps after the sweep. The raw purge's gate
+    /// measures coverage and then scans for holes in two statements: chunks dropped between them read as a hole, where a measure taken after the drop judges the
+    /// rollup within its own retention. On a running store the jobs' first runs are long over when a purge is judged, because they follow the arm and
+    /// the next hourly pass is an hour away. After its first run a job is next due a day later, so none starts while the seed finishes.
+    /// The raw jobs are never scheduled, so they are not waited for.
+    /// </summary>
+    internal static async Task WaitForArmedRollupRetentionAsync(NpgsqlConnection connection, TimeSpan limit, CancellationToken ct)
+    {
+        var jobs = new List<int>();
+        await using (var read = new NpgsqlCommand(
+            $@"SELECT job_id FROM timescaledb_information.jobs
+               WHERE proc_name = 'policy_retention' AND hypertable_schema = '{PgSchemaGenerator.CollectSchema}' AND scheduled",
+            connection))
+        await using (var reader = await read.ExecuteReaderAsync(ct))
+        {
+            while (await reader.ReadAsync(ct))
+            {
+                jobs.Add(reader.GetInt32(0));
+            }
+        }
+
+        await WaitForSchedulerRunsAsync(connection, jobs, DateTime.MinValue, limit, ct);
+    }
+
+    /// <summary>
     /// Waits until <c>job_stats</c> shows, for every job, a run that started after <paramref name="startedAfter"/> and has finished. A job whose run
-    /// ended in anything but success is an error as soon as it is seen, as a failed <c>run_job</c> was.
+    /// ended in anything but success is an error as soon as it is seen, as a failed <c>run_job</c> was. TimescaleDB marks a run as failed when it starts and
+    /// corrects that when it ends, so only a run with a duration, which it has once it ended, is judged.
     /// </summary>
     private static async Task WaitForSchedulerRunsAsync(NpgsqlConnection connection, IReadOnlyList<int> jobs, DateTime startedAfter, TimeSpan limit, CancellationToken ct)
     {
@@ -436,7 +631,8 @@ internal sealed class DarlingSpeedBudgetState : IDarlingSeedPhases
         {
             await using (var poll = new NpgsqlCommand(
                 @"SELECT job_id, last_run_status FROM timescaledb_information.job_stats
-                  WHERE job_id = ANY($1) AND last_run_started_at::timestamp >= $2 AND job_status <> 'Running' AND last_run_status IS NOT NULL",
+                  WHERE job_id = ANY($1) AND last_run_started_at::timestamp >= $2 AND job_status <> 'Running' AND last_run_status IS NOT NULL
+                    AND last_run_duration IS NOT NULL",
                 connection))
             {
                 poll.Parameters.AddWithValue(waiting.ToArray());
