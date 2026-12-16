@@ -31,8 +31,30 @@ internal static class QueryStoreComparisonHourlyEdges
     /// ends at <c>hi</c> (inclusive); every other bound is an hour boundary, where a range ends exclusive and the next starts inclusive.</summary>
     internal readonly record struct WideRange(DateTime Start, bool StartInclusive, DateTime End, bool EndInclusive);
 
-    /// <summary><see cref="SummaryHours"/> come from the rollup, <see cref="WideRanges"/> (ascending, never touching) from the wide table.</summary>
-    internal sealed record Plan(IReadOnlyList<DateTime> SummaryHours, IReadOnlyList<WideRange> WideRanges);
+    /// <summary><see cref="SummaryHours"/> come from the hourly rollup, <see cref="SummaryDays"/> (whole UTC days, #11493) from the daily table, <see cref="WideRanges"/> (ascending, never touching) from the wide table.
+    /// A day's 24 hours are in neither <see cref="SummaryHours"/> nor the wide ranges.</summary>
+    internal sealed record Plan(IReadOnlyList<DateTime> SummaryHours, IReadOnlyList<WideRange> WideRanges, IReadOnlyList<DateTime>? SummaryDays = null);
+
+    /// <summary>
+    /// Moves the days the daily table holds out of <paramref name="plan"/>'s hours (#11493). A day is taken only when all 24 of its hours are in the plan's hours, so the
+    /// daily rows can only stand in for hours the hourly rollup answers for this window already, and the window's wide ranges are the plan's own. With no such day the plan is returned as it is.
+    /// </summary>
+    internal static Plan WithDays(Plan plan, IEnumerable<DateTime> validDays)
+    {
+        var hours = new HashSet<DateTime>(plan.SummaryHours.Select(FloorHour));
+        var days = new List<DateTime>();
+        foreach (var day in validDays.Select(d => d.Date).Distinct().OrderBy(d => d))
+        {
+            var dayHours = Enumerable.Range(0, 24).Select(i => DateTime.SpecifyKind(day.AddHours(i), DateTimeKind.Unspecified)).ToList();
+            if (dayHours.All(hours.Contains))
+            {
+                days.Add(DateTime.SpecifyKind(day, DateTimeKind.Unspecified));
+                dayHours.ForEach(h => hours.Remove(h));
+            }
+        }
+
+        return days.Count == 0 ? plan : new Plan(plan.SummaryHours.Where(h => hours.Contains(FloorHour(h))).ToList(), plan.WideRanges, days);
+    }
 
     /// <summary>The whole hour at or before <paramref name="value"/>, as an unspecified-kind time.</summary>
     internal static DateTime FloorHour(DateTime value) =>
@@ -125,9 +147,17 @@ ORDER BY h.hour";
         return version is int known && known >= QueryStoreComparisonHourly.Version;
     }
 
+    /// <summary>True when the store has the V365 daily table (#11493). An unknown version says no, and the read keeps to the hourly rollup.</summary>
+    private async Task<bool> ComparisonDailyTableAvailableAsync(CancellationToken cancellationToken)
+    {
+        var version = _cachedStoreSchemaVersion ??= await GetStoreSchemaVersionAsync(cancellationToken);
+        return version is int known && known >= QueryStoreComparisonDaily.Version;
+    }
+
     /// <summary>Reads the valid hours of one wide window in the caller's snapshot and segments the window. Null: read the window as today.</summary>
     internal static async Task<QueryStoreComparisonHourlyEdges.Plan?> ReadComparisonHourlyPlanAsync(
-        NpgsqlConnection connection, NpgsqlTransaction transaction, int serverId, DateTime lo, DateTime hi, TimeSpan edgeMargin, CancellationToken cancellationToken)
+        NpgsqlConnection connection, NpgsqlTransaction transaction, int serverId, DateTime lo, DateTime hi, TimeSpan edgeMargin, CancellationToken cancellationToken,
+        bool useDailyTable = false)
     {
         var first = QueryStoreComparisonHourlyEdges.FirstCandidateHour(lo);
         var last = QueryStoreComparisonHourlyEdges.EndCandidateHour(hi);
@@ -151,7 +181,16 @@ ORDER BY h.hour";
             }
         }
 
-        return QueryStoreComparisonHourlyEdges.Segment(lo, hi, hours);
+        var plan = QueryStoreComparisonHourlyEdges.Segment(lo, hi, hours);
+        if (plan is null || !useDailyTable)
+        {
+            return plan;
+        }
+
+        /* #11493: the whole UTC days the daily table holds exactly for this window, in the same snapshot. A day is read from it only when all its hours are hours this plan reads from the rollup. */
+        var days = await QueryStoreComparisonDaily.ReadValidDaysAsync(
+            connection, transaction, serverId, first, last, lo, hi, edgeMargin, ViewerCommandDeadlines.CurrentInteractiveReadSeconds, cancellationToken);
+        return QueryStoreComparisonHourlyEdges.WithDays(plan, days);
     }
 
     /// <summary>
@@ -161,7 +200,7 @@ ORDER BY h.hour";
     /// bound and the window's <c>hi</c> plus the slack as the upper (a short edge range then reads its own hour of the first-execution index, not the window's span, and still
     /// reads every row the unsegmented window reads, as no row's first execution is older than its collection minus the margin), arms two and three (#11531, the open interval at the end) are untouched, and from <c>top_current AS (</c> on, the text is
     /// <see cref="QueryStoreComparisonSql"/>'s byte for byte, the #5420 cut included. The rollup rows are aliased <c>query_store_stats</c>, so the self-statement key test applies.
-    /// Extra parameters from <c>$7</c>: per windows with a plan, its hours (a <c>timestamp[]</c>) then the interior bounds of its ranges, current window first. The returned
+    /// Extra parameters from <c>$7</c>: per windows with a plan, its hours (a <c>timestamp[]</c>, none when the daily table answers them all), its days (a <c>timestamp[]</c>, none without days) then the interior bounds of its ranges, current window first. The returned
     /// parameters are those, in order.
     /// </summary>
     internal static (string Sql, List<NpgsqlParameter> Parameters) QueryStoreComparisonHourlySql(
@@ -200,12 +239,27 @@ ORDER BY h.hour";
                 return (ComparisonWideWindowCte(name, lo, hi, margin), rawIds);
             }
 
-            var hoursParameter = next++;
-            parameters.Add(new NpgsqlParameter
+            int? hoursParameter = null;
+            if (plan.SummaryHours.Count > 0)
             {
-                NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Timestamp,
-                Value = plan.SummaryHours.Select(h => DateTime.SpecifyKind(h, DateTimeKind.Unspecified)).ToArray(),
-            });
+                hoursParameter = next++;
+                parameters.Add(new NpgsqlParameter
+                {
+                    NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Timestamp,
+                    Value = plan.SummaryHours.Select(h => DateTime.SpecifyKind(h, DateTimeKind.Unspecified)).ToArray(),
+                });
+            }
+
+            int? daysParameter = null;
+            if (plan.SummaryDays is { Count: > 0 } summaryDays)
+            {
+                daysParameter = next++;
+                parameters.Add(new NpgsqlParameter
+                {
+                    NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Timestamp,
+                    Value = summaryDays.Select(d => DateTime.SpecifyKind(d, DateTimeKind.Unspecified)).ToArray(),
+                });
+            }
 
             string Bound(DateTime value, bool atWindowEdge, string windowEdge)
             {
@@ -228,7 +282,7 @@ ORDER BY h.hour";
                 times.Add(($"collection_time {(range.StartInclusive ? ">=" : ">")} {start} AND collection_time {(range.EndInclusive ? "<=" : "<")} {end}", start));
             }
 
-            return (ComparisonWideWindowCte(name, lo, hi, margin, times), ComparisonHourlyIdsCte(idsName, name, hoursParameter));
+            return (ComparisonWideWindowCte(name, lo, hi, margin, times), ComparisonHourlyIdsCte(idsName, name, hoursParameter, daysParameter));
         }
 
         var rawCurrent = dev[currentAt..baselineAt].TrimEnd().TrimEnd(',');
@@ -251,10 +305,27 @@ ORDER BY h.hour";
     /// hour, so the hours' partials and the ranges' rows add up to the window's sums, and <c>MAX</c> of the per-hour <c>MAX</c> is the window's <c>MAX</c>.
     /// The rollup is aliased <c>query_store_stats</c> so the self-statement key test, which names that relation, applies.
     /// </summary>
-    private static string ComparisonHourlyIdsCte(string idsName, string dedupedName, int hoursParameter) => $$"""
+    private static string ComparisonHourlyIdsCte(string idsName, string dedupedName, int? hoursParameter, int? daysParameter)
+    {
+        /* The rollup arms are one SELECT each over the same columns: the hourly rollup for the hours, the daily table (#11493) for the whole days. Each is aliased query_store_stats so the self-statement key test applies. */
+        string Arm(string table, string column, int parameter) => $$"""
+                UNION ALL
+                SELECT query_store_stats.database_name, query_store_stats.query_hash, query_store_stats.query_id,
+                       query_store_stats.exec_count, query_store_stats.duration_weight, query_store_stats.cpu_weight, query_store_stats.reads_weight,
+                       query_store_stats.inline_text
+                FROM {{table}} AS query_store_stats
+                WHERE query_store_stats.server_id = $1
+                AND   query_store_stats.{{column}} = ANY(${{parameter}}::timestamp[])
+                AND   ($6::text[] IS NULL OR query_store_stats.database_name = ANY($6))
+                /*SELFKEY:stats*/
+""";
+
+        var hourArm = hoursParameter is { } h ? Arm("collect.query_store_comparison_hourly", "hour", h) : string.Empty;
+        var dayArm = daysParameter is { } d ? Arm("collect.query_store_comparison_daily", "day", d) : string.Empty;
+        return $$"""
         {{idsName}} AS (
-            /* #11493: the whole hours of the window come from the per-id hourly rollup, the rest from the wide table's rows. Both are (database, hash, query id) partials, so the sums
-               add up to the sums the wide rows give on their own: each wide row is in one hour, and the weights are integer-valued doubles from bigint sources, exact in any order. */
+            /* #11493: the whole days of the window come from the per-id daily table, the other whole hours from the per-id hourly rollup, the rest from the wide table's rows. All are (database, hash, query id) partials, so the sums
+               add up to the sums the wide rows give on their own: each wide row is in one hour and one day, and the weights are integer-valued doubles from bigint sources, exact in any order. */
             SELECT u.database_name, u.query_hash, u.query_id,
                    SUM(u.exec_count) AS exec_count,
                    SUM(u.duration_weight) AS duration_weight,
@@ -271,17 +342,11 @@ ORDER BY h.hour";
                 FROM {{dedupedName}} qs
                 WHERE qs.rn = 1
                 AND   qs.execution_count > 0
-                UNION ALL
-                SELECT query_store_stats.database_name, query_store_stats.query_hash, query_store_stats.query_id,
-                       query_store_stats.exec_count, query_store_stats.duration_weight, query_store_stats.cpu_weight, query_store_stats.reads_weight,
-                       query_store_stats.inline_text
-                FROM collect.query_store_comparison_hourly AS query_store_stats
-                WHERE query_store_stats.server_id = $1
-                AND   query_store_stats.hour = ANY(${{hoursParameter}}::timestamp[])
-                AND   ($6::text[] IS NULL OR query_store_stats.database_name = ANY($6))
-                /*SELFKEY:stats*/
+        {{hourArm}}
+        {{dayArm}}
             ) AS u
             GROUP BY u.database_name, u.query_hash, u.query_id
         )
         """;
+    }
 }

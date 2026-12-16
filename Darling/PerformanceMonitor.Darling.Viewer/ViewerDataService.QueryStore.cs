@@ -2019,14 +2019,16 @@ public sealed partial class ViewerDataService
             QueryStoreComparisonHourlyEdges.Plan? baselineHourly = null;
             if (await ComparisonHourlyRollupAvailableAsync(cancellationToken))
             {
+                /* #11493: on a store with the V365 daily table, the whole UTC days it holds exactly for a window are read from it, in this same snapshot, and their hours leave the hour list. */
+                var useDaily = await ComparisonDailyTableAvailableAsync(cancellationToken);
                 if (current.Wide)
                 {
-                    currentHourly = await ReadComparisonHourlyPlanAsync(connection, transaction, serverId, current.ReadStart, currentEnd, current.Margin, cancellationToken);
+                    currentHourly = await ReadComparisonHourlyPlanAsync(connection, transaction, serverId, current.ReadStart, currentEnd, current.Margin, cancellationToken, useDaily);
                 }
 
                 if (baseline.Wide)
                 {
-                    baselineHourly = await ReadComparisonHourlyPlanAsync(connection, transaction, serverId, baseline.ReadStart, baselineEnd, baseline.Margin, cancellationToken);
+                    baselineHourly = await ReadComparisonHourlyPlanAsync(connection, transaction, serverId, baseline.ReadStart, baselineEnd, baseline.Margin, cancellationToken, useDaily);
                 }
             }
 

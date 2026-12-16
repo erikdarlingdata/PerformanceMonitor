@@ -525,4 +525,75 @@ public sealed class QueryStoreComparisonHourlyReadLiveTests
         var afterBuild = await store.Viewer.GetQueryStoreComparisonAsync(ServerId, start, End, yesterday.From, yesterday.To, null, ct);
         Assert.Equal(701_000, afterBuild.Single(i => i.QueryText.EndsWith("extra 70003", StringComparison.Ordinal)).ExecutionCount);
     }
+
+    /// <summary>#11493: builds the days Sep 13 to Sep 19 of the daily table (every hour of them is built), as the compose tick does.</summary>
+    private static async Task BuildDaysAsync(Store store, CancellationToken ct)
+    {
+        for (var day = At(13, 0, 0); day < At(20, 0, 0); day = day.AddDays(1))
+        {
+            Assert.NotNull(await QueryStoreComparisonDaily.BuildDayAsync(store.Connection, day, SeedThrough.AddDays(1), ct));
+        }
+
+        await ExecAsync(store.Connection, "ANALYZE collect.query_store_comparison_daily", ct);
+    }
+
+    /// <summary>Reads the window with the daily table and with the interval table on one snapshot, asserts the same rows, and returns the daily plan and the rows.</summary>
+    private static async Task<(QueryStoreComparisonHourlyEdges.Plan Plan, List<Item> Rows)> DailyAndTableAsync(
+        Store store, DateTime start, DateTime end, CancellationToken ct)
+    {
+        var margin = QueryStoreIntervalWide.PurgeEdgeMargin;
+        await using var transaction = await store.Connection.BeginTransactionAsync(System.Data.IsolationLevel.RepeatableRead, ct);
+        var plan = await ViewerDataService.ReadComparisonHourlyPlanAsync(store.Connection, transaction, ServerId, start, end, margin, ct, useDailyTable: true);
+        Assert.NotNull(plan);
+        var (sql, extras) = ViewerDataService.QueryStoreComparisonHourlySql(true, margin, plan, false, margin, null);
+        var viaDaily = await RunAsync(store.Connection, transaction, sql, extras, start, end, start.AddDays(-30), start.AddDays(-29), null, keyTest: false, ct);
+        var viaTable = await RunAsync(store.Connection, transaction, ViewerDataService.QueryStoreComparisonTableSql(true, margin, false, margin), [], start, end, start.AddDays(-30), start.AddDays(-29), null, keyTest: false, ct);
+        await transaction.CommitAsync(ct);
+        Assert.True(viaDaily.Count > 50, "the check proves little with so few rows");
+        AssertSameRows("daily", "daily read vs table read", viaTable, viaDaily);
+        return (plan, viaDaily);
+    }
+
+    [Fact]
+    public async Task AMultiDayWindow_ReadsItsWholeDaysFromTheDailyTable_AndReturnsTheRowsOfTheTableRead()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var store = await Store.OpenAsync(ct);
+        await BuildDaysAsync(store, ct);
+
+        var (plan, _) = await DailyAndTableAsync(store, At(12, 6, 20), End, ct);
+        Assert.Equal(7, plan.SummaryDays!.Count);
+        Assert.DoesNotContain(plan.SummaryHours, h => h >= At(13, 0, 0) && h < At(20, 0, 0));
+
+        /* One tampered daily row shows in the read of the day it is in: the day is read from the daily table, not from its hours. */
+        await ExecAsync(store.Connection, "UPDATE collect.query_store_comparison_daily SET exec_count = exec_count + 1000 WHERE ctid = (SELECT ctid FROM collect.query_store_comparison_daily WHERE server_id = @server_id AND day = @day AND exec_count > 0 LIMIT 1)", ct, ("server_id", ServerId), ("day", At(15, 0, 0)));
+        var margin = QueryStoreIntervalWide.PurgeEdgeMargin;
+        var start = At(12, 6, 20);
+        await using var transaction = await store.Connection.BeginTransactionAsync(System.Data.IsolationLevel.RepeatableRead, ct);
+        var tamperedPlan = await ViewerDataService.ReadComparisonHourlyPlanAsync(store.Connection, transaction, ServerId, start, End, margin, ct, useDailyTable: true);
+        var (sql, extras) = ViewerDataService.QueryStoreComparisonHourlySql(true, margin, tamperedPlan, false, margin, null);
+        var daily = await RunAsync(store.Connection, transaction, sql, extras, start, End, start.AddDays(-30), start.AddDays(-29), null, keyTest: false, ct);
+        var table = await RunAsync(store.Connection, transaction, ViewerDataService.QueryStoreComparisonTableSql(true, margin, false, margin), [], start, End, start.AddDays(-30), start.AddDays(-29), null, keyTest: false, ct);
+        await transaction.CommitAsync(ct);
+        Assert.NotEqual(table.Sum(i => i.Exec), daily.Sum(i => i.Exec));
+    }
+
+    [Fact]
+    public async Task ALateRowInABuiltDay_SendsThatDayBackToTheHourlyAndWideReads_AndTheRowsStayTheTableReads()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var store = await Store.OpenAsync(ct);
+        await BuildDaysAsync(store, ct);
+
+        await WriteExtraAsync(store.Postgres, At(15, 9, 30), ExtraRow("dbA", 70101, "0xE0000101", At(15, 9, 0), At(15, 9, 30), 300_000), ct);
+        var (plan, _) = await DailyAndTableAsync(store, At(12, 6, 20), End, ct);
+        Assert.Equal(6, plan.SummaryDays!.Count);
+        Assert.DoesNotContain(At(15, 0, 0), plan.SummaryDays);
+        Assert.DoesNotContain(plan.SummaryHours, h => h >= At(15, 0, 0) && h < At(16, 0, 0) && h == At(15, 9, 0));
+
+        /* A day with one hour out of the hours table is read from the hours that are there, never from the day. */
+        await ExecAsync(store.Connection, "DELETE FROM collect.query_store_compose_stamp_hours WHERE hour = @hour", ct, ("hour", At(17, 5, 0)));
+        var (plan2, _) = await DailyAndTableAsync(store, At(12, 6, 20), End, ct);
+        Assert.DoesNotContain(At(17, 0, 0), plan2.SummaryDays!);
+    }
 }
