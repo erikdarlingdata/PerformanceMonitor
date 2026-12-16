@@ -2530,6 +2530,14 @@ HAVING bool_or(two_plans)";
                day from the day files; window 0's rows are the rows of this window's own statement. Its final ranking hold reads the texts by id,
                as the compare's does (#11484). A decline reads the keyed way below. */
             var textLookup = new PlanRegressionTextLookup { AfterCandidatesForTests = PlanRegressionTextsAfterCandidatesForTests };
+            LastPlanRegressionTextLookupForTests = textLookup;
+            /* The footer ranges that pick the text files and the derived files' bounds are read before any hold opens, as the compare reads them. */
+            if (plan.CutFilesFor(TextsTable, scan.ScanStart) is { Count: > 0 } textFiles)
+            {
+                await ArchiveIdBounds.ReadMissingAsync(_duckDb, textFiles, context.CancellationToken);
+            }
+
+            await WarmDerivedBoundsBeforeHoldsAsync(plan, context.CancellationToken);
             if (await ReadPlanRegressionPairByDaysAsync(context, plan, scan, scan, scan, textLookup) is { } byDays)
             {
                 ranked = byDays.Rows.Where(r => r.Window == 0).Select(r => r.Row).ToList();
