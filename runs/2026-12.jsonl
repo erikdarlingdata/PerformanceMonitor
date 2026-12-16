@@ -4163,3 +4163,5 @@
 {"kind":"classes","run_id":49724111417,"attempt":1,"created_at":"2026-12-16T05:10:02Z","classes_ran":null,"skipped_artifacts":0}
 {"run_id":49718931035,"attempt":2,"workflow":"PR CI","event":"pull_request","branch":"fix/11847-alert-sweep-stagger","head_sha":"258f38320fd225b72c5cb5cca6234031a5032851","pr":11851,"fork":false,"conclusion":"success","created_at":"2026-12-16T04:31:32Z","finished_at":"2026-12-16T05:22:36Z","failed_jobs":[],"failed":[],"logs":"none"}
 {"kind":"classes","run_id":49718931035,"attempt":2,"created_at":"2026-12-16T04:31:32Z","classes_ran":null,"skipped_artifacts":0}
+{"run_id":49726327826,"attempt":1,"workflow":"PR CI","event":"push","branch":"dev","head_sha":"5bfc62b5521aac74480f73af7fb68dca0f2fe221","pr":null,"fork":false,"conclusion":"success","created_at":"2026-12-16T05:25:32Z","finished_at":"2026-12-16T05:33:17Z","failed_jobs":[],"failed":[],"logs":"none"}
+{"kind":"classes","run_id":49726327826,"attempt":1,"created_at":"2026-12-16T05:25:32Z","classes_ran":null,"skipped_artifacts":0}
