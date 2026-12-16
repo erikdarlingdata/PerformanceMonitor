@@ -261,6 +261,62 @@ WHERE day <= $1 - interval '1 day';";
 DELETE FROM collect.query_store_comparison_daily_failures
 WHERE day <= $1 - interval '1 day';";
 
+    /// <summary>
+    /// The whole UTC days of <c>[$2, $3)</c> a reader may take from the day table for server <c>$1</c>, for a window whose first-execution bounds are <c>$4 - margin</c> and
+    /// <c>$5 + slack</c> (the bounds <c>QueryStoreComparisonHourlyEdges</c>'s hour test applies, #11493). Run it in the SAME snapshot as the read of the day rows,
+    /// because validity is a fact about the ledger at a moment. A day is returned when its 24 hours are in the hours table, every pair of the server in it has
+    /// <c>cmp_built_seq = late_seq</c>, the pairs still have the count and the sum the day was built from (no ledger row reads as 0 and 0: the day is complete and
+    /// empty for the server), and the day's first-execution range is inside the bounds (a NULL bound, a day with no rolled row, passes). The day lies wholly inside <c>[$2, $3)</c>.
+    /// </summary>
+    public static string ValidDaysSql(TimeSpan edgeMargin) => $@"
+WITH full_days AS
+(
+    SELECT g.day
+    FROM generate_series(date_trunc('day', $2::timestamp), date_trunc('day', $3::timestamp), interval '1 day') AS g (day)
+    WHERE g.day >= $2::timestamp
+      AND g.day + interval '1 day' <= $3::timestamp
+      AND (SELECT count(*) FROM collect.query_store_compose_stamp_hours AS h WHERE h.hour >= g.day AND h.hour < g.day + interval '1 day') = 24
+)
+SELECT d.day
+FROM full_days AS d
+CROSS JOIN LATERAL
+(
+    SELECT count(*)::integer AS pair_count, coalesce(sum(b.cmp_built_seq), 0)::bigint AS seq_sum,
+           count(*) FILTER (WHERE b.cmp_built_seq IS DISTINCT FROM b.late_seq) AS invalid
+    FROM collect.query_store_compose_stamp_built AS b
+    WHERE b.server_id = $1 AND b.hour >= d.day AND b.hour < d.day + interval '1 day'
+) AS cur
+LEFT JOIN collect.query_store_comparison_daily_built AS l ON l.day = d.day AND l.server_id = $1
+WHERE cur.invalid = 0
+  AND cur.pair_count = coalesce(l.pair_count, 0)
+  AND cur.seq_sum = coalesce(l.seq_sum, 0)
+  AND (l.fe_min IS NULL OR l.fe_min >= $4::timestamp - {QueryStoreIntervalWide.EdgeMarginSqlFor(edgeMargin)})
+  AND (l.fe_max IS NULL OR l.fe_max <= $5::timestamp + {QueryStoreIntervalWide.FirstExecUpperSlackSql})
+ORDER BY d.day;";
+
+    /// <summary>The days a reader may take for <paramref name="serverId"/> (<see cref="ValidDaysSql"/>), on <paramref name="connection"/> and its current transaction.</summary>
+    public static async Task<IReadOnlyList<DateTime>> ReadValidDaysAsync(
+        NpgsqlConnection connection, NpgsqlTransaction? transaction, int serverId, DateTime first, DateTime last, DateTime lo, DateTime hi, TimeSpan edgeMargin,
+        int commandTimeoutSeconds, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(connection);
+
+        var days = new List<DateTime>();
+        await using var command = new NpgsqlCommand(ValidDaysSql(edgeMargin), connection, transaction) { CommandTimeout = commandTimeoutSeconds };
+        command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Integer, Value = serverId });
+        command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = Unspecified(first) });
+        command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = Unspecified(last) });
+        command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = Unspecified(lo) });
+        command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = Unspecified(hi) });
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        while (await reader.ReadAsync(cancellationToken))
+        {
+            days.Add(reader.GetDateTime(0));
+        }
+
+        return days;
+    }
+
     /// <summary>One planned day build: <paramref name="Failures"/> its consecutive failed builds, <paramref name="Extended"/> true when the last was a statement timeout.</summary>
     public readonly record struct Build(DateTime Day, int Failures, bool Extended);
 
