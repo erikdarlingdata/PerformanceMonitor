@@ -36,12 +36,12 @@ namespace Darling.Tests;
 /* #1776 own-store: deliberately NOT [Collection("live-postgres")]: the test creates and drops its own database through ScratchPostgres. */
 public sealed class PlanRegressionRenumberedQueryIdLiveTests
 {
-    private const int ServerId = -10262001;
+    internal const int ServerId = -10262001;
 
     /// <summary>Day-aligned, so the window's exact start and the daily read's edge are the same instant.</summary>
-    private static readonly DateTime TimeRangeStart = new(2026, 9, 11, 0, 0, 0, DateTimeKind.Unspecified);
+    internal static readonly DateTime TimeRangeStart = new(2026, 9, 11, 0, 0, 0, DateTimeKind.Unspecified);
 
-    private static readonly DateTime WindowStart = TimeRangeStart.AddDays(-14);
+    internal static readonly DateTime WindowStart = TimeRangeStart.AddDays(-14);
 
     private static readonly DateTime T0 = TimeRangeStart.AddDays(-10);
 
@@ -365,10 +365,10 @@ public sealed class PlanRegressionRenumberedQueryIdLiveTests
     }
 
     /// <summary>The seed with each statement hash under <paramref name="prefix"/> (0xQA becomes prefix + "A"), or with query 300's statement hash NULL when it is null.</summary>
-    private static IReadOnlyList<(int Day, long Query, string? QueryHash, long Plan, string Hash, long Executions, long CpuUs)> Statements(string? prefix) =>
+    internal static IReadOnlyList<(int Day, long Query, string? QueryHash, long Plan, string Hash, long Executions, long CpuUs)> Statements(string? prefix) =>
         [.. Seeds.Select(s => s with { QueryHash = prefix is null && s.Query == 300 ? null : (prefix ?? "0xQ") + s.QueryHash![3..] })];
 
-    private static async Task SeedAndBuildAsync(
+    internal static async Task SeedAndBuildAsync(
         NpgsqlConnection connection, NpgsqlDataSource postgres,
         IReadOnlyList<(int Day, long Query, string? QueryHash, long Plan, string Hash, long Executions, long CpuUs)> seeds, CancellationToken ct)
     {
@@ -452,8 +452,13 @@ public sealed class PlanRegressionRenumberedQueryIdLiveTests
 
     /* ---- the reads, bound as the collectors bind them ---------------------------------------------------- */
 
-    private static async Task<List<string>> FactRowsAsync(NpgsqlConnection connection, string route, CancellationToken ct)
+    internal static async Task<List<string>> FactRowsAsync(NpgsqlConnection connection, string route, CancellationToken ct)
     {
+        if (route == "block")
+        {
+            return await BlockRowsAsync(connection, ct);
+        }
+
         if (route == "daily")
         {
             var days = await BuiltDaysAsync(connection, ct);
@@ -481,8 +486,54 @@ public sealed class PlanRegressionRenumberedQueryIdLiveTests
         return await RowsAsync(command, ct);
     }
 
+    /// <summary>
+    /// The fact's daily read over blocks (#9225, #11408): every whole block of the built days summed, then the read bound as the collector binds it, the
+    /// blocks it takes in $8 and the built days no block covers in $7. A block is built from the daily rows as they stand, so the hash it stores for a
+    /// plan key is the builder's own pick over the key's days.
+    /// </summary>
+    private static async Task<List<string>> BlockRowsAsync(NpgsqlConnection connection, CancellationToken ct)
+    {
+        var days = await BuiltDaysAsync(connection, ct);
+        Assert.NotEmpty(days);
+        var floor = PgFactCollector.PlanRegressionWindowFloor(WindowStart);
+        foreach (var start in days.Select(d => PlanRegressionBlock.BlockStart(d.Day)).Distinct())
+        {
+            await PlanRegressionBlock.BuildBlockAsync(connection, ServerId, start, TimeRangeStart, ct);
+        }
+
+        List<DateOnly> blocks, leftover;
+        await using (var transaction = await connection.BeginTransactionAsync(ct))
+        {
+            var valid = await PlanRegressionBlock.ReadValidBlocksAsync(connection, transaction, ServerId, floor, 60, null, _ => false, ct);
+            (blocks, leftover) = PlanRegressionBlock.Select(days, valid);
+        }
+
+        /* The route is only the block route when a block is taken: the block of the moving query's first days is one of them. */
+        Assert.Contains(DateOnly.FromDateTime(T0.AddDays(1)), blocks);
+
+        await using var command = new NpgsqlCommand(PgFactCollector.PlanRegressionDailyBlocksSql, connection);
+        command.Parameters.AddWithValue(ServerId);
+        command.Parameters.AddWithValue(NpgsqlDbType.Timestamp, floor);
+        command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Date, Value = days.Select(b => b.Day).ToArray() });
+        command.Parameters.AddWithValue(NpgsqlDbType.Timestamp, PgFactCollector.PlanRegressionLiveFloorWithWatermarks(floor, days));
+        command.Parameters.AddWithValue(NpgsqlDbType.Timestamp, floor.AddDays(-1));
+        command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Timestamp, Value = days.Select(b => b.ThroughOrDayEnd).ToArray() });
+        command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Date, Value = leftover.ToArray() });
+        command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Date, Value = blocks.ToArray() });
+        return await RowsAsync(command, ct);
+    }
+
     /// <summary>The drill-down for <paramref name="queries"/> of database qsA on one route, a line per row: the query, best_plan_id, the best and the latest plan hash.</summary>
-    private static async Task<string> DrillDownRowsAsync(NpgsqlDataSource postgres, string route, long[] queries, CancellationToken ct)
+    internal static async Task<string> DrillDownRowsAsync(NpgsqlDataSource postgres, string route, long[] queries, CancellationToken ct) =>
+        string.Join("\n", (await DrillDownItemsAsync(postgres, route, queries, ct))
+            .Select(r => string.Join("|",
+                r.GetProperty("query_id").GetInt64().ToString(CultureInfo.InvariantCulture),
+                r.GetProperty("best_plan_id").GetInt64().ToString(CultureInfo.InvariantCulture),
+                r.GetProperty("best_plan_hash").GetString(),
+                r.GetProperty("latest_plan_hash").GetString())));
+
+    /// <summary>The drill-down's <c>regressed_queries</c> rows for <paramref name="queries"/> of database qsA on one route, by query id.</summary>
+    internal static async Task<List<JsonElement>> DrillDownItemsAsync(NpgsqlDataSource postgres, string route, long[] queries, CancellationToken ct)
     {
         var context = new AnalysisContext
         {
@@ -507,14 +558,7 @@ public sealed class PlanRegressionRenumberedQueryIdLiveTests
 
         Assert.NotNull(finding.DrillDown);
         Assert.True(finding.DrillDown!.TryGetValue("regressed_queries", out var raw), "the drill-down returned no regressed_queries");
-        var rows = JsonSerializer.SerializeToElement(raw).EnumerateArray().ToList();
-        return string.Join("\n", rows
-            .OrderBy(r => r.GetProperty("query_id").GetInt64())
-            .Select(r => string.Join("|",
-                r.GetProperty("query_id").GetInt64().ToString(CultureInfo.InvariantCulture),
-                r.GetProperty("best_plan_id").GetInt64().ToString(CultureInfo.InvariantCulture),
-                r.GetProperty("best_plan_hash").GetString(),
-                r.GetProperty("latest_plan_hash").GetString())));
+        return [.. JsonSerializer.SerializeToElement(raw).EnumerateArray().OrderBy(r => r.GetProperty("query_id").GetInt64())];
     }
 
     private static async Task<List<PlanRegressionDaily.BuiltDay>> BuiltDaysAsync(NpgsqlConnection connection, CancellationToken ct)

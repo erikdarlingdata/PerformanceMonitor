@@ -32,12 +32,13 @@ namespace PerformanceMonitor.Darling.Storage;
 /// start less one day, so that instant must be at or after both the coverage claim's <c>filled_since</c> and the interval table's retention
 /// horizon (<see cref="QueryStoreIntervalPartitions.Latest"/>). A day whose source is partly gone keeps its build: built again, it would
 /// lose the rows the source no longer holds. A server with no coverage row keeps all its days. A day the rung leaves is not marked and keeps a NULL
-/// <c>query_hash</c>, and the daily read takes NULL as a key of its own: its rows are compared with each other only, never with a statement
-/// whose hash is known, until the day leaves the window.</para>
+/// <c>query_hash</c>, which the daily read takes as a statement whose hash is unknown: a query that has a plan key with a NULL hash is compared as one
+/// query by (database, query_id, replica) alone, with every statement hash its rows carry (#11408), until the day leaves the window.</para>
 ///
 /// <para><b>The unique keys do not change.</b> The hash is the statement of the row's (query_id, plan_id, plan hash). When one day holds that
-/// key under two statement hashes, or a NULL one beside a hash, the build writes one row with a NULL <c>query_hash</c>, the statement unknown,
-/// never the sums of two statements under one of them. The slice that tops up a partial day and the block keep that rule.</para>
+/// key under two statement hashes, or a NULL one beside a hash, the build writes one row with a NULL <c>query_hash</c>, never the sums of two
+/// statements under one of them. The read takes that NULL as one statement whose hash moves (#11408): a plan key belongs to one query in a Query
+/// Store generation, so a query with such a key is compared as one by (database, query_id, replica), as the raw and interval table reads compare it. The slice that tops up a partial day and the block keep that rule.</para>
 /// </summary>
 public static class PlanRegressionDailyQueryHash
 {
