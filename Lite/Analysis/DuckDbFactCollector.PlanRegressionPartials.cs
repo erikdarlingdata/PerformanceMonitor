@@ -144,7 +144,7 @@ public partial class DuckDbFactCollector
     }
 
     /// <summary>One partial row of a reader. With a <paramref name="pool"/> the row's strings are the store's shared instances.</summary>
-    private static BucketPartial ReadPartial(System.Data.Common.DbDataReader r, PlanRegressionStoreState? pool = null)
+    private static BucketPartial ReadPartial(System.Data.Common.DbDataReader r, PlanRegressionStoreState? pool = null, int keysAt = 1, int valuesAt = 7)
     {
         static long? L(System.Data.Common.DbDataReader x, int i) => x.IsDBNull(i) ? null : Convert.ToInt64(x.GetValue(i), CultureInfo.InvariantCulture);
         static double? D(System.Data.Common.DbDataReader x, int i) => x.IsDBNull(i) ? null : Convert.ToDouble(x.GetValue(i), CultureInfo.InvariantCulture);
@@ -155,10 +155,12 @@ public partial class DuckDbFactCollector
             return pool is null ? text : PlanRegressionStore.Intern(pool, text);
         }
 
+        /* The keys are six columns from keysAt (database, query id, role, query hash, plan id, plan hash) and the sums ten from valuesAt (execs to rc_num). */
+        var v = valuesAt;
         return new BucketPartial(
-            S(r, 1)!, Convert.ToInt64(r.GetValue(2), CultureInfo.InvariantCulture), S(r, 3), S(r, 4), L(r, 5), S(r, 6),
-            L(r, 7), D(r, 8), D(r, 9), r.IsDBNull(10) ? null : Convert.ToDateTime(r.GetValue(10), CultureInfo.InvariantCulture), r.IsDBNull(11) ? null : Convert.ToBoolean(r.GetValue(11)),
-            L(r, 12), L(r, 13), L(r, 14) ?? 0, L(r, 15) ?? 0, D(r, 16));
+            S(r, keysAt)!, Convert.ToInt64(r.GetValue(keysAt + 1), CultureInfo.InvariantCulture), S(r, keysAt + 2), S(r, keysAt + 3), L(r, keysAt + 4), S(r, keysAt + 5),
+            L(r, v), D(r, v + 1), D(r, v + 2), r.IsDBNull(v + 3) ? null : Convert.ToDateTime(r.GetValue(v + 3), CultureInfo.InvariantCulture), r.IsDBNull(v + 4) ? null : Convert.ToBoolean(r.GetValue(v + 4)),
+            L(r, v + 5), L(r, v + 6), L(r, v + 7) ?? 0, L(r, v + 8) ?? 0, D(r, v + 9));
     }
 
     private static void AppendS(IDuckDBAppenderRow row, string? v) { if (v is null) row.AppendNullValue(); else row.AppendValue(v); }
@@ -190,7 +192,7 @@ public partial class DuckDbFactCollector
     }
 
     /// <summary>Folds partial rows into <paramref name="map"/> by the plan_agg key; the aggregates are associative, so any grouping of the rows folds to the same row.</summary>
-    private static void MergeInto(Dictionary<(string, long, string?, long?, string?, string?), BucketPartial> map, List<BucketPartial> rows)
+    internal static void MergeInto(Dictionary<(string, long, string?, long?, string?, string?), BucketPartial> map, List<BucketPartial> rows)
     {
         static long? SumL(long? a, long? b) => a is null ? b : b is null ? a : a + b;
         static double? SumD(double? a, double? b) => a is null ? b : b is null ? a : a + b;
