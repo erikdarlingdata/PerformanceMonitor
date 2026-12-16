@@ -13,6 +13,7 @@ using System.Windows.Controls;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using Hardcodet.Wpf.TaskbarNotification;
+using PerformanceMonitor.Common;
 using PerformanceMonitor.Notifications;
 using PerformanceMonitorLite.Controls;
 using PerformanceMonitor.Ui;
@@ -236,11 +237,7 @@ public class SystemTrayService : IDisposable
     {
         string sentence = paused ? "Performance Monitor Lite (Paused)" : "Performance Monitor Lite";
 
-        if (!_pause.IsPaused)
-            return sentence;
-
-        string until = _pause.LocalUntil is { } end ? $"until {end:t}" : "until Lite restarts";
-        return $"{sentence} (Notifications paused {until})";
+        return _pause.TipNote("Lite") is { } note ? $"{sentence} ({note})" : sentence;
     }
 
     private void ExitApplication()

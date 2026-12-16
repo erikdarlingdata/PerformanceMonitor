@@ -1,17 +1,17 @@
 /*
  * Copyright (c) 2026 Erik Darling, Darling Data LLC
  *
- * This file is part of the SQL Server Performance Monitor Lite.
+ * This file is part of the SQL Server Performance Monitor.
  *
  * Licensed under the MIT License. See LICENSE file in the project root for full license information.
  */
 
 using System;
 
-namespace PerformanceMonitorLite.Services;
+namespace PerformanceMonitor.Common;
 
 /// <summary>
-/// #11889: the tray's "Pause notifications". It holds only tray toasts, in memory, so a restart ends it. The end is one read
+/// #11889: the tray's "Pause notifications", shared by Lite's and the Viewer's tray. It holds only tray toasts, in memory, so a restart ends it. The end is one read
 /// of the injected clock when the pause starts, and every later question compares against that same instant.
 /// </summary>
 public sealed class TrayNotificationPause
@@ -41,7 +41,7 @@ public sealed class TrayNotificationPause
         }
     }
 
-    /// <summary>The end of the pause in local time, or null while not paused or when it lasts until Lite restarts.</summary>
+    /// <summary>The end of the pause in local time, or null while not paused or when it lasts until the app restarts.</summary>
     public DateTimeOffset? LocalUntil
     {
         get
@@ -54,6 +54,19 @@ public sealed class TrayNotificationPause
                 return TimeZoneInfo.ConvertTime(_until.Value, _time.LocalTimeZone);
             }
         }
+    }
+
+    /// <summary>
+    /// The words the tray's tip adds while paused ("Notifications paused until 3:30 PM", or "until <paramref name="appName"/> restarts"),
+    /// or null while not paused. Both trays word it here so they cannot drift apart.
+    /// </summary>
+    public string? TipNote(string appName)
+    {
+        if (!IsPaused)
+            return null;
+
+        string until = LocalUntil is { } end ? $"until {end:t}" : $"until {appName} restarts";
+        return $"Notifications paused {until}";
     }
 
     /// <summary>How long is left, or null while not paused or when the pause has no end.</summary>
@@ -72,7 +85,7 @@ public sealed class TrayNotificationPause
         }
     }
 
-    /// <summary>Starts a pause for <paramref name="duration"/>, or until Lite restarts when it is null.</summary>
+    /// <summary>Starts a pause for <paramref name="duration"/>, or until the app restarts when it is null.</summary>
     public void Pause(TimeSpan? duration)
     {
         lock (_lock)

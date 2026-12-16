@@ -1,8 +1,13 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
+using System.Threading;
 using System.Threading.Tasks;
 using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Threading;
 using PerformanceMonitor.Alerting;
+using PerformanceMonitor.Common;
 using PerformanceMonitor.Notifications;
 using PerformanceMonitorLite.Services;
 using Xunit;
@@ -15,15 +20,53 @@ namespace PerformanceMonitorLite.Tests;
 /// </summary>
 public sealed class TrayNotificationPauseTests
 {
+    /// <summary>A clock the test moves. Its timers fire from <see cref="Advance"/> when their due time passes, so the pause's expiry timer is testable.</summary>
     private sealed class MovingClock : TimeProvider
     {
+        private sealed class FakeTimer(TimerCallback callback, object? state, DateTimeOffset due) : ITimer
+        {
+            public bool Disposed { get; private set; }
+            public DateTimeOffset Due { get; } = due;
+
+            public void Fire() => callback(state);
+
+            public bool Change(TimeSpan dueTime, TimeSpan period) => throw new NotSupportedException();
+
+            public void Dispose() => Disposed = true;
+
+            public ValueTask DisposeAsync()
+            {
+                Dispose();
+                return ValueTask.CompletedTask;
+            }
+        }
+
+        private readonly List<FakeTimer> _timers = [];
         private DateTimeOffset _now = new(2026, 12, 16, 12, 0, 0, TimeSpan.Zero);
 
         public override DateTimeOffset GetUtcNow() => _now;
 
         public override TimeZoneInfo LocalTimeZone => TimeZoneInfo.Utc;
 
-        public void Advance(TimeSpan by) => _now += by;
+        public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
+        {
+            var timer = new FakeTimer(callback, state, _now + dueTime);
+            _timers.Add(timer);
+            return timer;
+        }
+
+        public void Advance(TimeSpan by)
+        {
+            _now += by;
+            foreach (var timer in _timers.ToArray())
+            {
+                if (!timer.Disposed && timer.Due <= _now)
+                {
+                    timer.Dispose();
+                    timer.Fire();
+                }
+            }
+        }
 
         public DateTimeOffset Now => _now;
     }
@@ -106,6 +149,27 @@ public sealed class TrayNotificationPauseTests
             tray.NotificationPause.Resume();
 
             Assert.True(Shown(tray));
+            Assert.Equal(runningTip, tray.TrayIcon.ToolTipText);
+        });
+    }
+
+    [Fact]
+    public void APauseThatRunsOut_PutsTheTipAndTheResumeItemBack()
+    {
+        WithTray((tray, clock) =>
+        {
+            var resume = tray.TrayIcon!.ContextMenu!.Items.OfType<MenuItem>().Single(m => (string)m.Header == "Resume _Notifications");
+            string runningTip = tray.TrayIcon.ToolTipText;
+            Assert.Equal(Visibility.Collapsed, resume.Visibility);
+
+            tray.NotificationPause.Pause(TimeSpan.FromMinutes(30));
+            Assert.Equal(Visibility.Visible, resume.Visibility);
+            Assert.NotEqual(runningTip, tray.TrayIcon.ToolTipText);
+
+            clock.Advance(TimeSpan.FromMinutes(30));
+            Dispatcher.CurrentDispatcher.Invoke(() => { }, DispatcherPriority.Background);
+
+            Assert.Equal(Visibility.Collapsed, resume.Visibility);
             Assert.Equal(runningTip, tray.TrayIcon.ToolTipText);
         });
     }
