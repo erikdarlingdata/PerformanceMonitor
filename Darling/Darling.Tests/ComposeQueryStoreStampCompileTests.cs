@@ -123,14 +123,14 @@ public sealed class ComposeQueryStoreStampCompileTests
         Assert.Equal(3, arms.Length);
         foreach (var arm in arms)
         {
-            Assert.Contains("s.server_id = ANY(ARRAY(SELECT reg.server_id FROM collect.servers AS reg WHERE reg.server_name = ANY($3)))", arm, StringComparison.Ordinal);
+            Assert.Contains("f.server_id = ANY(ARRAY(SELECT reg.server_id FROM collect.servers AS reg WHERE reg.server_name = ANY($3)))", arm, StringComparison.Ordinal);
             Assert.Contains("f.database_name = ", arm, StringComparison.Ordinal);
             Assert.Contains("s.server_name = ", arm, StringComparison.Ordinal);
             Assert.DoesNotContain("f.server_name", arm, StringComparison.Ordinal);
         }
 
         /* #5582 part 3: the stale arm also scopes the LEDGER row, so a stale pair of a server out of scope costs no wide-table probe (found
-           on a live plan: the scope over the registry join alone is applied after the lateral). */
+           on a live plan: a scope on the fact row alone is applied after the lateral). The arms scope on the fact row, never the registry row (#11777). */
         Assert.Contains("AND b.server_id = ANY(ARRAY(SELECT reg.server_id FROM collect.servers AS reg WHERE reg.server_name = ANY($3)))", arms[1], StringComparison.Ordinal);
         Assert.DoesNotContain("b.server_id = ANY", arms[0], StringComparison.Ordinal);
         Assert.DoesNotContain("b.server_id = ANY", arms[2], StringComparison.Ordinal);
