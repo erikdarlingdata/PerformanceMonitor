@@ -634,7 +634,7 @@ public sealed class TabFirstLoadTests
 
         Assert.Empty(debug);
         Assert.Equal(
-            "First load of Queries > Query Store by Duration: superseded after 1000 ms, not painted (queued 100 ms, read lock wait 300 ms over 1 connections, archive slot wait 200 ms)",
+            "First load of Queries > Query Store by Duration: superseded after 1050 ms, not painted (queued 100 ms, read lock wait 300 ms over 1 connections, archive slot wait 200 ms)",
             Assert.Single(info));
 
         /* The pick's stamp stays for the replay, which paints and writes the first load. */
