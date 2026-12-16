@@ -124,7 +124,8 @@ public sealed class CustomAlertBacktestSetTests
         Assert.Equal(failAt, failed.FailedAtUtc);
         Assert.Equal(reference.QueriesRun, batched.QueriesRun);
         Assert.Equal(Fingerprint(reference), Fingerprint(batched));
-        Assert.Equal(101 + 96, fallbackReads); // b: 101 single reads (100 values and the failed one), a: one in three of its 288 steps
+        // b: 101 single reads (100 values and the failed one). a: one in three of each set's steps, whose sets are 8, five of 48 and 40.
+        Assert.Equal(101 + 3 + 5 * 16 + 14, fallbackReads);
     }
 
     [Fact]
