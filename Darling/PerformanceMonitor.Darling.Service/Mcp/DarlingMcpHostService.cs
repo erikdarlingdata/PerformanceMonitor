@@ -1070,7 +1070,8 @@ public sealed class DarlingMcpHostService : BackgroundService
                 frontDoor,
                 config.Mcp.AllowAgentMuteRules,
                 /* #9577: the hold on tool calls while the worker migrates. */
-                McpStoreReadyFilter.StoreReadyFor(frontDoor is not null, _processServices?.GetService<CollectorRuntimeState>(), StoreHealthWarmGate.Shared));
+                McpStoreReadyFilter.StoreReadyFor(frontDoor is not null, _processServices?.GetService<CollectorRuntimeState>(), StoreHealthWarmGate.Shared),
+                investigationEvents: config.Mcp.AllowEvents);
 
             _app = builder.Build();
 
@@ -1563,7 +1564,7 @@ public sealed class DarlingMcpHostService : BackgroundService
     /// A test that checks the resolved spelling on a box running other jobs passes a longer one, so a lookup slowed by the box is waited out
     /// instead of expiring and letting the call run as given. Lite's host has the same hook (#9375).</para>
     /// </summary>
-    internal static void ConfigureMcpServices(IServiceCollection services, DarlingPeerDirectory.Snapshot declaredPeers, ReadLatencyAccumulator? readLatency = null, ILogger? readLatencyLogger = null, SlowReadLog? slowReads = null, DarlingMcpWritePolicy.Effective writes = default, DarlingMcpAddServersPolicy? addServers = null, ReadAdmission? readAdmission = null, string? publicBaseUrl = null, DarlingMcpTokenSet? tokens = null, DarlingFrontDoorRouter? frontDoor = null, bool agentMuteRules = true, Func<bool>? storeReady = null, TimeSpan? databaseNameLookupDeadline = null)
+    internal static void ConfigureMcpServices(IServiceCollection services, DarlingPeerDirectory.Snapshot declaredPeers, ReadLatencyAccumulator? readLatency = null, ILogger? readLatencyLogger = null, SlowReadLog? slowReads = null, DarlingMcpWritePolicy.Effective writes = default, DarlingMcpAddServersPolicy? addServers = null, ReadAdmission? readAdmission = null, string? publicBaseUrl = null, DarlingMcpTokenSet? tokens = null, DarlingFrontDoorRouter? frontDoor = null, bool agentMuteRules = true, Func<bool>? storeReady = null, TimeSpan? databaseNameLookupDeadline = null, bool investigationEvents = false)
     {
         /* #6542: with named tokens served, the policy a tool sees is the one its request's token is served (the bearer gate stored
            the caller on the request), not the start-wide union. Without them it is the start's policy, a singleton, as before. */
@@ -1607,6 +1608,13 @@ public sealed class DarlingMcpHostService : BackgroundService
         /* #5793: the filter names a client that sent no client info by its User-Agent product token, read through the
            accessor. AddHttpContextAccessor is idempotent, so a host that already registers it is unchanged. */
         services.AddHttpContextAccessor();
+
+        /* #9259: the MCP Events extension, one event type (a new investigation request), poll delivery. Off unless mcp.allowEvents is on, and
+           then only for a caller the investigation tools are served to: a front door serves none (it forwards, and holds no journal). */
+        if (investigationEvents && frontDoor is null)
+        {
+            DarlingMcpInvestigationEvents.Register(services, sp => (perRequest && sp is not null ? PolicyOf(sp) : writes).Investigations);
+        }
 
         /* #9563: the same accessor, plus a context a running task pins (DarlingMcpTaskContext), so a task is served as its caller. Replace
            keeps the one registration the framework's request factory and every reader resolve. */

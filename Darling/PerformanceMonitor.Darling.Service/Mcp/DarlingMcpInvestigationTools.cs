@@ -66,13 +66,13 @@ public sealed partial class DarlingMcpInvestigationTools
     internal delegate Task<IReadOnlyList<InvestigationOpenedRow>> OpenedReader(
         DateTime sinceUtc, IReadOnlyCollection<int>? routeIds, int limit, CancellationToken cancellationToken);
 
-    private static InvestigationRequestStore Store(NpgsqlDataSource postgres) =>
+    internal static InvestigationRequestStore Store(NpgsqlDataSource postgres) =>
         new(postgres, ServiceCommandDeadlines.SerialLoopSeconds) { ReadServerIds = DarlingServerResolver.WebAllowedServerIds };
 
     private static readonly string[] HeldFilters = [InvestigationChangeWindows.HeldOnly, InvestigationChangeWindows.HeldExclude];
 
     /// <summary>#9485: a row as the list answers it, with held_by always present (null when the request was never held).</summary>
-    private static JsonNode WithHeldBy(InvestigationRequestRow row)
+    internal static JsonNode WithHeldBy(InvestigationRequestRow row)
     {
         var node = JsonSerializer.SerializeToNode(InvestigationToolCore.RequestPayload(row), McpHelpers.JsonOptions)!;
         if (node is JsonObject obj && !obj.ContainsKey("held_by"))
@@ -309,11 +309,16 @@ public sealed partial class DarlingMcpInvestigationTools
             new(DateTime.SpecifyKind(nowUtc, DateTimeKind.Utc),
                 rows.Where(r => r.CursorTimeUtc <= nowUtc).Select(r => r.CursorKey).ToHashSet());
 
+        /// <summary>#9259: a cursor that starts at <paramref name="watermarkUtc"/> and has answered <paramref name="answered"/> (an events poll bounded by maxAgeMs).</summary>
+        internal static WaitCursor At(DateTime watermarkUtc, IEnumerable<Guid>? answered = null) =>
+            new(DateTime.SpecifyKind(watermarkUtc, DateTimeKind.Utc), answered?.ToHashSet() ?? new HashSet<Guid>());
+
         /// <summary>
         /// The rows of a catch-up read (every request opened after <see cref="Watermark"/> minus the overlap, oldest first)
-        /// this cursor has not answered, at most <see cref="MaxWaitRows"/>, and the cursor past them.
+        /// this cursor has not answered, at most <paramref name="max"/> (<see cref="MaxWaitRows"/> unless an events poll asks for fewer),
+        /// and the cursor past them.
         /// </summary>
-        internal (IReadOnlyList<InvestigationOpenedRow> Fresh, WaitCursor Next) Advance(IReadOnlyList<InvestigationOpenedRow> rows)
+        internal (IReadOnlyList<InvestigationOpenedRow> Fresh, WaitCursor Next) Advance(IReadOnlyList<InvestigationOpenedRow> rows, int max = MaxWaitRows)
         {
             var fresh = new List<InvestigationOpenedRow>();
             var known = new List<InvestigationOpenedRow>();
@@ -323,7 +328,7 @@ public sealed partial class DarlingMcpInvestigationTools
                 {
                     known.Add(row);
                 }
-                else if (fresh.Count < MaxWaitRows)
+                else if (fresh.Count < max)
                 {
                     fresh.Add(row);
                     known.Add(row);
