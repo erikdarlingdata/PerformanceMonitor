@@ -126,8 +126,10 @@ public sealed class AzureSqlDatabaseCallSiteTests
         Assert.Contains("status.HasMsdbAccess, status.SqlEngineEdition,", mainWindow, StringComparison.Ordinal);
 
         var load = MethodBody("Lite/Controls/ServerTab.Refresh.cs", "Task<string?> RefreshVisibleTabAsync(");
-        var fallback = load.IndexOf("await RefreshEngineEditionAsync();", StringComparison.Ordinal);
-        Assert.True(fallback >= 0 && fallback < load.IndexOf("switch (MainTabControl.SelectedIndex)", StringComparison.Ordinal),
+        /* #11847: the edition fallback is one of the prelude's reads, and the prelude is awaited before the tab's loader is dispatched. */
+        var fallback = load.IndexOf("RefreshEngineEditionAsync,", StringComparison.Ordinal);
+        Assert.True(fallback >= 0 && fallback > load.IndexOf("await ReadTabPreludeAsync(", StringComparison.Ordinal)
+            && fallback < load.IndexOf("switch (MainTabControl.SelectedIndex)", StringComparison.Ordinal),
             "RefreshVisibleTabAsync must fill the edition in before it dispatches to any loader");
 
         var refresh = MethodBody("Lite/Controls/ServerTab.Refresh.cs", "Task RefreshEngineEditionAsync(");
