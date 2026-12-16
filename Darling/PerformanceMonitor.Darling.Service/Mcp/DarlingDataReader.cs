@@ -2654,9 +2654,10 @@ internal static partial class DarlingDataReader
     /// one-statement wide pass joins the winners to every raw row of the server in the window and keeps the winners' rows, so on the
     /// uncompressed chunks (a bitmap scan of the heap, which holds every server's rows) its cost follows the server's row count. $9 splits
     /// the window: rows before it (the compressed chunks, which hold no B-tree) keep today's join; rows from it on (the uncompressed
-    /// chunks, <see cref="SeekBoundary"/>) are read per winner through the index (a LATERAL, so each winner is an index range), and
-    /// a winner with a NULL database or object keeps the NULL-safe join there. The three arms are partial sums of disjoint rows, so the
-    /// outer group adds them up to the one-statement pass's own row: same sums, same extremes, same order.
+    /// chunks, <see cref="SeekBoundary"/>) are read per winner through the index (a LATERAL, so each winner is an index range). A winner
+    /// with a NULL database or object is read per winner through the index too, NULL-safely, in one of two arms that read nothing when no
+    /// winner has a NULL key. The arms are partial sums of disjoint rows, so the outer group adds them up to the one-statement pass's own
+    /// row: same sums, same extremes, same order.
     /// </summary>
     internal const string TopProceduresMidSeekWideSql = $"""
         /* #9280: the winners' wide rows, the uncompressed part by index seek (see TopProceduresWideSql for the columns). */
@@ -2738,28 +2739,55 @@ internal static partial class DarlingDataReader
             WHERE w.win_database_name IS NOT NULL
             AND   w.win_object_name IS NOT NULL
             UNION ALL
-            SELECT
-                database_name,
-                schema_name,
-                object_name,
-                object_type,
-                {TopProceduresWideAggregates},
-                MAX(w.rank_metric) AS seek_rank_metric,
-                MAX(w.rank_cpu) AS seek_rank_cpu
-            FROM procedure_stats
-            JOIN (SELECT * FROM winners WHERE win_database_name IS NULL OR win_object_name IS NULL) AS w
-                ON  COALESCE(object_name, '') = COALESCE(w.win_object_name, '')
-                AND database_name IS NOT DISTINCT FROM w.win_database_name
-                AND schema_name IS NOT DISTINCT FROM w.win_schema_name
-                AND object_name IS NOT DISTINCT FROM w.win_object_name
-            WHERE server_id = $1
-            AND   collection_time > $2
-            AND   collection_time <= $3
-            AND   collection_time >= $9
-            AND   ($5::text[] IS NULL OR database_name = ANY($5))
-            AND   ($6::text[] IS NULL OR database_name IS NULL OR database_name <> ALL($6))
-            AND   {TimescaleSupport.IntervalHonestSourceFilter}
-            GROUP BY database_name, schema_name, object_name, object_type
+            SELECT s.*, w.rank_metric AS seek_rank_metric, w.rank_cpu AS seek_rank_cpu
+            FROM winners AS w
+            CROSS JOIN LATERAL (
+                SELECT
+                    database_name,
+                    schema_name,
+                    object_name,
+                    object_type,
+                    {TopProceduresWideAggregates}
+                FROM procedure_stats
+                WHERE server_id = $1
+                AND   database_name IS NULL
+                AND   schema_name IS NOT DISTINCT FROM w.win_schema_name
+                AND   object_name IS NOT DISTINCT FROM w.win_object_name
+                AND   collection_time > $2
+                AND   collection_time <= $3
+                AND   collection_time >= $9
+                AND   ($5::text[] IS NULL OR database_name = ANY($5))
+                AND   ($6::text[] IS NULL OR database_name IS NULL OR database_name <> ALL($6))
+                AND   {TimescaleSupport.IntervalHonestSourceFilter}
+                GROUP BY database_name, schema_name, object_name, object_type
+            ) AS s
+            WHERE w.win_database_name IS NULL
+            UNION ALL
+            SELECT s.*, w.rank_metric AS seek_rank_metric, w.rank_cpu AS seek_rank_cpu
+            FROM winners AS w
+            CROSS JOIN LATERAL (
+                SELECT
+                    database_name,
+                    schema_name,
+                    object_name,
+                    object_type,
+                    {TopProceduresWideAggregates}
+                FROM procedure_stats
+                WHERE server_id = $1
+                AND   database_name = w.win_database_name
+                AND   ({DurationTrendRouting.ProcedureFullNameSql}) IS NULL
+                AND   object_name IS NULL
+                AND   schema_name IS NOT DISTINCT FROM w.win_schema_name
+                AND   collection_time > $2
+                AND   collection_time <= $3
+                AND   collection_time >= $9
+                AND   ($5::text[] IS NULL OR database_name = ANY($5))
+                AND   ($6::text[] IS NULL OR database_name IS NULL OR database_name <> ALL($6))
+                AND   {TimescaleSupport.IntervalHonestSourceFilter}
+                GROUP BY database_name, schema_name, object_name, object_type
+            ) AS s
+            WHERE w.win_database_name IS NOT NULL
+            AND   w.win_object_name IS NULL
         ) AS u
         GROUP BY database_name, schema_name, object_name, object_type
         ORDER BY MAX(seek_rank_metric) DESC NULLS LAST, MAX(seek_rank_cpu) DESC NULLS LAST, database_name, schema_name, object_name, object_type
