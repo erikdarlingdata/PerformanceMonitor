@@ -76,6 +76,7 @@ internal static class DarlingMcpInvestigationEvents
     /// </summary>
     internal static void Register(IServiceCollection services, Func<IServiceProvider?, bool> serves)
     {
+#pragma warning disable MCPEXP002 // McpServerRequestHandler is the SDK's experimental seam for a method it does not know, the one the Tasks extension uses
         services.Configure<McpServerOptions>(options =>
         {
             options.Capabilities ??= new ServerCapabilities();
@@ -116,6 +117,7 @@ internal static class DarlingMcpInvestigationEvents
                 },
             });
         });
+#pragma warning restore MCPEXP002
     }
 
     private static McpProtocolException NotFound() =>
