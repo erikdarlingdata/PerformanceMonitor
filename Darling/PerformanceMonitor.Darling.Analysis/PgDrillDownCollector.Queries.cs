@@ -934,7 +934,10 @@ plan_pairs AS
         SUM(execution_count) AS execs,
         SUM(avg_cpu_time_us * execution_count) AS cpu_us_sum,
         SUM(avg_duration_us * execution_count) AS dur_us_sum,
-        MAX(last_execution_time) AS last_exec
+        MAX(last_execution_time) AS last_exec,
+        -- #11408: the hash the parameter-sensitivity lookup reads, apart from the one the compare keys by (a moving query has a NULL one there):
+        -- the newest non-NULL hash of the pair by last run, then the hash as the tie-break, as the daily read takes it from the newest stored row.
+        (array_agg(query_hash ORDER BY last_execution_time DESC NULLS LAST, query_hash DESC) FILTER (WHERE query_hash IS NOT NULL))[1] AS lookup_hash
     FROM deduped
     WHERE rn = 1
     AND   query_plan_hash IS NOT NULL
@@ -968,7 +971,10 @@ plan_dedup AS
         SUM(p.execs) AS execs,
         SUM(p.cpu_us_sum)::DOUBLE PRECISION / NULLIF(SUM(p.execs), 0) AS cpu_per_exec,
         SUM(p.dur_us_sum)::DOUBLE PRECISION / NULLIF(SUM(p.execs), 0) AS dur_per_exec,
-        MAX(p.last_exec) AS last_exec
+        MAX(p.last_exec) AS last_exec,
+        -- #11408: the newest non-NULL lookup hash of the group's pairs by last run, then the hash as the tie-break: the hash the parameter-sensitivity
+        -- lookup reads for the plan the group stands for. A group of a hashed query carries its one hash.
+        (array_agg(p.lookup_hash ORDER BY p.last_exec DESC NULLS LAST, p.lookup_hash DESC) FILTER (WHERE p.lookup_hash IS NOT NULL))[1] AS lookup_hash
     FROM plan_pairs AS p
     LEFT JOIN moving AS m
       ON  m.mv_database_name = p.database_name
@@ -1004,7 +1010,9 @@ plan_dedup AS
         SUM(execution_count) AS execs,
         SUM(avg_cpu_time_us * execution_count) AS cpu_us_sum,
         SUM(avg_duration_us * execution_count) AS dur_us_sum,
-        MAX(last_execution_time) AS last_exec
+        MAX(last_execution_time) AS last_exec,
+        -- #11408: the hash the parameter-sensitivity lookup reads, as in the raw twin's plan_pairs.
+        (array_agg(query_hash ORDER BY last_execution_time DESC NULLS LAST, query_hash DESC) FILTER (WHERE query_hash IS NOT NULL))[1] AS lookup_hash
     FROM query_store_interval_latest
     WHERE server_id = $1
     AND   last_execution_time >= $2
@@ -1044,7 +1052,10 @@ plan_dedup AS
         SUM(p.execs) AS execs,
         SUM(p.cpu_us_sum)::DOUBLE PRECISION / NULLIF(SUM(p.execs), 0) AS cpu_per_exec,
         SUM(p.dur_us_sum)::DOUBLE PRECISION / NULLIF(SUM(p.execs), 0) AS dur_per_exec,
-        MAX(p.last_exec) AS last_exec
+        MAX(p.last_exec) AS last_exec,
+        -- #11408: the newest non-NULL lookup hash of the group's pairs by last run, then the hash as the tie-break: the hash the parameter-sensitivity
+        -- lookup reads for the plan the group stands for. A group of a hashed query carries its one hash.
+        (array_agg(p.lookup_hash ORDER BY p.last_exec DESC NULLS LAST, p.lookup_hash DESC) FILTER (WHERE p.lookup_hash IS NOT NULL))[1] AS lookup_hash
     FROM plan_pairs AS p
     LEFT JOIN moving AS m
       ON  m.mv_database_name = p.database_name
@@ -1122,7 +1133,8 @@ scored AS
             SELECT p.creation_time_local
             FROM psp_signature AS p
             WHERE p.database_name = l.database_name
-            AND   p.query_hash = l.query_hash
+            -- #11408: the lookup hash, not the one the compare keys by: a moving query has a NULL one there and keeps its flag.
+            AND   p.query_hash = l.lookup_hash
         ) AS parameter_sensitivity_creation_time_local
     FROM latest AS l
     JOIN cheapest AS b
