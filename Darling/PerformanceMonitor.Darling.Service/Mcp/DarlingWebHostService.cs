@@ -2225,7 +2225,7 @@ public sealed class DarlingWebHostService : BackgroundService
 
         /* #11848: the shell goes out with a modulepreload link per module in app.js's static import graph, ahead of the static file
            middleware below that would send the bare file. */
-        // DarlingWebModulePreload.Use(app);
+        DarlingWebModulePreload.Use(app);
 
         app.UseDefaultFiles();
 
