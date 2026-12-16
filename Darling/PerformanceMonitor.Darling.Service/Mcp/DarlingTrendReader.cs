@@ -656,21 +656,15 @@ internal static class DarlingTrendReader
     /// <para>$1 server_id, $2/$3 window (naive UTC), $4 the chosen databases (#5244: one text[], NULL = every database).</para>
     /// </summary>
     private const string FileIoRankedCte = """
-        ranked AS (
+        per_file AS (
+            /* #11777: one row per file first, so the grouping hashes and the series level below counts files without sorting
+               the window, which a COUNT(DISTINCT file_name) over the raw rows needs. */
             SELECT
                 database_name,
                 file_type,
-                CASE WHEN cardinality($4::text[]) = 1 THEN file_name END AS file_name,
-                COUNT(DISTINCT file_name) AS files,
-                CAST(SUM(delta_stall_read_ms + delta_stall_write_ms) AS bigint) AS stall_ms,
-                CAST(SUM(delta_reads + delta_writes) AS bigint) AS ops,
-                ROW_NUMBER() OVER (
-                    ORDER BY SUM(delta_stall_read_ms + delta_stall_write_ms) DESC,
-                             SUM(delta_reads + delta_writes) DESC,
-                             database_name,
-                             file_type,
-                             CASE WHEN cardinality($4::text[]) = 1 THEN file_name END
-                ) AS series_rank
+                file_name,
+                SUM(delta_stall_read_ms + delta_stall_write_ms) AS stall_ms,
+                SUM(delta_reads + delta_writes) AS ops
             FROM v_file_io_stats
             WHERE server_id = $1
             AND   collection_time > $2
@@ -680,6 +674,24 @@ internal static class DarlingTrendReader
             /* #3540: a restart row's delta is not knowable, and the trend below drops it — so it must not rank a
                series either, or a restart's garbage delta could chart a series ahead of the ones that worked. */
             AND   sample_interval_seconds IS DISTINCT FROM 0
+            GROUP BY database_name, file_type, file_name
+        ),
+        ranked AS (
+            SELECT
+                database_name,
+                file_type,
+                CASE WHEN cardinality($4::text[]) = 1 THEN file_name END AS file_name,
+                COUNT(file_name) AS files,
+                CAST(SUM(stall_ms) AS bigint) AS stall_ms,
+                CAST(SUM(ops) AS bigint) AS ops,
+                ROW_NUMBER() OVER (
+                    ORDER BY SUM(stall_ms) DESC,
+                             SUM(ops) DESC,
+                             database_name,
+                             file_type,
+                             CASE WHEN cardinality($4::text[]) = 1 THEN file_name END
+                ) AS series_rank
+            FROM per_file
             GROUP BY database_name, file_type, CASE WHEN cardinality($4::text[]) = 1 THEN file_name END
         )
         """;
