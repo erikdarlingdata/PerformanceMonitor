@@ -216,12 +216,56 @@ internal sealed class DarlingSpeedBudgetState : IDarlingSeedPhases
 
         /* #11715: the ledger rows the collector's COPY writes with each batch, here for the whole day at once and before the day's chunk can be compressed. */
         await QueryStatsLedgerSeed.RecountAsync(connection, dayStartUtc, dayEndUtc, ct);
+        /* #11775: the day's raw rows are stamped at the whole second of the day's start (the seed's TIMESTAMP literals carry no fraction), so the day's collections
+           begin at that whole second, before the sub-second start the store passes here. With the start as given, each day's first collection fell in the previous day's
+           range, before it was written, and had no summary row: a hole inside the window that the covered read does not see. */
+        await WriteCollectionSummariesAsync(connection, WholeSecond(dayStartUtc), WholeSecond(dayEndUtc), ct);
 
         /* #11715: the interval length a normal server holds, in the day's captures, before the day's chunk can be compressed. */
         await SetQueryStoreIntervalLengthAsync(connection, dayStartUtc, dayEndUtc, ct);
         await RefreshAggregatesAsync(connection, dayEndUtc, ct);
         await CompressByPolicyAsync(connection, dayEndUtc, ct);
     }
+
+    /// <summary>
+    /// #11775: the per-collection rows the collector writes in the same transaction as its raw batch, here for the collections in [<paramref name="fromUtc"/>, <paramref name="toUtc"/>):
+    /// <c>query_stats_collection</c> (<see cref="QueryStatsCollectionSummary.UpsertSql"/>'s aggregate) and <c>procedure_stats_totals</c> (<see cref="ProcedureStatsTotals.UpsertSql"/>'s).
+    /// The duration trends read these in place of the raw rows once they cover the window, so a seeded store without them made both tools read a whole day of raw rows
+    /// (360,000 buffers) that a running service's store does not. The rows go in in key order, as the collector appends them, because a hash aggregate's order scatters one
+    /// day's rows over the table's pages and the trends' index scan then pins a page per row (23,477 buffers for 16,437 rows at scale 0.03). A server's floor row is written only where the service finds a hole, so none is written here.
+    /// </summary>
+    internal static async Task WriteCollectionSummariesAsync(NpgsqlConnection connection, DateTime fromUtc, DateTime toUtc, CancellationToken ct)
+    {
+        foreach (var sql in new[]
+        {
+            """
+            INSERT INTO collect.query_stats_collection (server_id, collection_time, database_name, n, sum_elapsed, sum_exec, max_interval)
+            SELECT server_id, collection_time, database_name, COUNT(*), SUM(delta_elapsed_time)::bigint, SUM(delta_execution_count)::bigint, MAX(sample_interval_seconds)
+            FROM collect.query_stats
+            WHERE collection_time >= $1 AND collection_time < $2
+            GROUP BY server_id, collection_time, database_name
+            ORDER BY server_id, collection_time, database_name
+            ON CONFLICT DO NOTHING
+            """,
+            """
+            INSERT INTO collect.procedure_stats_totals (server_id, collection_time, database_name, total_elapsed_time, total_execution_count, row_count, max_sample_interval_seconds)
+            SELECT server_id, collection_time, database_name, SUM(delta_elapsed_time)::bigint, SUM(delta_execution_count)::bigint, COUNT(*), MAX(sample_interval_seconds)
+            FROM collect.procedure_stats
+            WHERE collection_time >= $1 AND collection_time < $2
+            GROUP BY server_id, collection_time, database_name
+            ORDER BY server_id, collection_time, database_name
+            ON CONFLICT DO NOTHING
+            """,
+        })
+        {
+            await using var insert = new NpgsqlCommand(sql, connection) { CommandTimeout = 0 };
+            insert.Parameters.AddWithValue(NpgsqlTypes.NpgsqlDbType.Timestamp, DateTime.SpecifyKind(fromUtc, DateTimeKind.Unspecified));
+            insert.Parameters.AddWithValue(NpgsqlTypes.NpgsqlDbType.Timestamp, DateTime.SpecifyKind(toUtc, DateTimeKind.Unspecified));
+            await insert.ExecuteNonQueryAsync(ct);
+        }
+    }
+
+    private static DateTime WholeSecond(DateTime value) => new(value.Ticks - value.Ticks % TimeSpan.TicksPerSecond, value.Kind);
 
     /// <summary>The Query Store interval length of a default server, in minutes.</summary>
     internal const int QueryStoreIntervalLengthMinutes = 60;
