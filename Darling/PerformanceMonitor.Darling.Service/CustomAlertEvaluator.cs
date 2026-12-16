@@ -16,6 +16,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Extensions.Logging;
 using Npgsql;
+using NpgsqlTypes;
 using PerformanceMonitor.Alerting;
 using PerformanceMonitor.Collectors;
 using PerformanceMonitor.Common;
@@ -585,13 +586,31 @@ public sealed class CustomAlertEvaluator
         ILogger? logger, CancellationToken cancellationToken, IReadOnlyList<string>? resolvedUnregistered = null,
         IReadOnlyList<int>? resolvedServerIds = null)
     {
+        var unregistered = resolvedUnregistered ?? await ComposeServerScope.FindUnregisteredAsync(pool, new[] { storageName }, cancellationToken, logger);
+        var compiled = CompileScalar(definition, storageName, nowUtc, rollups, coverage, unregistered, resolvedServerIds, logger);
+        if (compiled is null)
+        {
+            return null;
+        }
+
+        var scalar = compiled.FoldsAdHocHandles || compiled.ServerIdsParameter is { Value: null }
+            ? await ReadScalarInTransactionAsync(pool, compiled, composedQuerySeconds, cancellationToken)
+            : await ReadScalarAsync(pool.CreateCommand(compiled.Sql), compiled, composedQuerySeconds, cancellationToken);
+        return scalar is null or DBNull ? null : Convert.ToDouble(scalar, CultureInfo.InvariantCulture);
+    }
+
+    /// <summary>The rule's Scalar metric compiled for ONE server as of <paramref name="nowUtc"/>, with the registry ids bound when the caller
+    /// resolved them; null when it no longer compiles (logged). The one compile <see cref="EvaluateScalarNowAsync"/> and
+    /// <see cref="EvaluateScalarSetAsync"/> share, so the two read the same statement.</summary>
+    private static ComposeCompiled? CompileScalar(
+        CustomAlertRuleDefinition definition, string storageName, DateTime nowUtc, RollupAvailability rollups, RollupCoverage coverage,
+        IReadOnlyList<string> unregistered, IReadOnlyList<int>? resolvedServerIds, ILogger? logger)
+    {
         var start = nowUtc.AddHours(-definition.WindowHours);
-        var servers = new[] { storageName };
-        /* #5525: the compiler scopes by server_id; a storage name with no registry row keeps matching on the row's stored name. */
-        var unregistered = resolvedUnregistered ?? await ComposeServerScope.FindUnregisteredAsync(pool, servers, cancellationToken, logger);
-        /* #10279: the compiler scopes by the storage name's registry ids, so the planner knows them when it plans the fact scan. */
+        /* #5525: the compiler scopes by server_id; a storage name with no registry row keeps matching on the row's stored name.
+           #10279: the compiler scopes by the storage name's registry ids, so the planner knows them when it plans the fact scan. */
         var context = new ComposeRunContext(
-            servers, start, nowUtc, ComposeRunContext.NoVariables, rollups, nowUtc, coverage, UnregisteredServers: unregistered, ScopeByResolvedIds: true);
+            new[] { storageName }, start, nowUtc, ComposeRunContext.NoVariables, rollups, nowUtc, coverage, UnregisteredServers: unregistered, ScopeByResolvedIds: true);
 
         var (compiled, compileError) = ComposeCompiler.Compile(definition.Plan, context);
         if (compileError is not null || compiled is null)
@@ -608,10 +627,111 @@ public sealed class CustomAlertEvaluator
             ComposePanelRunner.BindServerIds(compiled, resolvedServerIds);
         }
 
-        var scalar = compiled.FoldsAdHocHandles || compiled.ServerIdsParameter is { Value: null }
-            ? await ReadScalarInTransactionAsync(pool, compiled, composedQuerySeconds, cancellationToken)
-            : await ReadScalarAsync(pool.CreateCommand(compiled.Sql), compiled, composedQuerySeconds, cancellationToken);
-        return scalar is null or DBNull ? null : Convert.ToDouble(scalar, CultureInfo.InvariantCulture);
+        return compiled;
+    }
+
+    /// <summary>
+    /// #11777: the values of <see cref="EvaluateScalarNowAsync"/> at many instants on ONE server, read in one statement per group of instants
+    /// whose compiled text and parameters differ only in the window's two bounds (the naive-UTC <c>$1</c> and <c>$2</c> of the compiler's
+    /// prelude). The group's statement unnests the bounds and runs the rule's own compiled statement once per pair under a LEFT JOIN LATERAL, so
+    /// each pair reads the same rows the single read does, and a pair with no row reads null as the single read does. An instant the set cannot
+    /// answer the same way is left out of the answer, and the caller reads it with <see cref="EvaluateScalarNowAsync"/>: one that does not
+    /// compile, one whose statement needs its own transaction (a folded ad hoc handle, or server ids no caller resolved), and one whose compiled
+    /// text or other parameters differ from every other instant's (a route that changes inside the span). The answer is keyed by the index into
+    /// <paramref name="nowTimes"/>. A failed or timed out statement throws, and the caller falls back to the single reads for the server.
+    /// </summary>
+    public static async Task<Dictionary<int, double?>> EvaluateScalarSetAsync(
+        NpgsqlDataSource pool, CustomAlertRuleDefinition definition, string storageName, IReadOnlyList<DateTime> nowTimes,
+        RollupAvailability rollups, RollupCoverage coverage, int composedQuerySeconds,
+        CancellationToken cancellationToken, IReadOnlyList<string> resolvedUnregistered, IReadOnlyList<int>? resolvedServerIds)
+    {
+        var groups = new Dictionary<string, (ComposeCompiled Compiled, List<int> Indexes)>(StringComparer.Ordinal);
+        for (var i = 0; i < nowTimes.Count; i++)
+        {
+            var compiled = CompileScalar(definition, storageName, nowTimes[i], rollups, coverage, resolvedUnregistered, resolvedServerIds, logger: null);
+            if (compiled is null || compiled.FoldsAdHocHandles || compiled.ServerIdsParameter is { Value: null }
+                || compiled.Parameters.Count < 2 || compiled.Parameters[0] is not NpgsqlParameter<DateTime> || compiled.Parameters[1] is not NpgsqlParameter<DateTime>)
+            {
+                continue;
+            }
+
+            var key = SetGroupKey(compiled);
+            if (groups.TryGetValue(key, out var group))
+            {
+                group.Indexes.Add(i);
+            }
+            else
+            {
+                groups[key] = (compiled, new List<int> { i });
+            }
+        }
+
+        var answers = new Dictionary<int, double?>();
+        foreach (var (compiled, indexes) in groups.Values)
+        {
+            if (indexes.Count < 2)
+            {
+                continue; // one instant is no cheaper as a set
+            }
+
+            var starts = new DateTime[indexes.Count];
+            var ends = new DateTime[indexes.Count];
+            for (var k = 0; k < indexes.Count; k++)
+            {
+                ends[k] = nowTimes[indexes[k]];
+                starts[k] = ends[k].AddHours(-definition.WindowHours);
+            }
+
+            var count = compiled.Parameters.Count;
+            /* $1 and $2 become the pair's columns and every later parameter moves down two places, so the rule's statement runs unchanged
+               apart from where its bounds come from; the three arrays are the last parameters. */
+            var body = System.Text.RegularExpressions.Regex.Replace(compiled.Sql, @"\$(\d+)", m =>
+            {
+                var n = int.Parse(m.Groups[1].Value, CultureInfo.InvariantCulture);
+                return n == 1 ? "t.s" : n == 2 ? "t.e" : "$" + (n - 2).ToString(CultureInfo.InvariantCulture);
+            });
+            var sql = $"SELECT t.i, q.*\nFROM unnest(${count - 1}::timestamp[], ${count}::timestamp[]) WITH ORDINALITY AS t(s, e, i)\nLEFT JOIN LATERAL (\n{body}\n) AS q ON true";
+            await using var command = pool.CreateCommand(sql);
+            command.CommandTimeout = composedQuerySeconds;
+            for (var k = 2; k < count; k++)
+            {
+                command.Parameters.Add(compiled.Parameters[k]);
+            }
+
+            command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Timestamp, Value = starts });
+            command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Timestamp, Value = ends });
+            var seen = new HashSet<long>();
+            await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+            while (await reader.ReadAsync(cancellationToken))
+            {
+                var ordinal = reader.GetInt64(0);
+                if (!seen.Add(ordinal))
+                {
+                    continue; // a single read takes the first row only
+                }
+
+                answers[indexes[(int)ordinal - 1]] = reader.IsDBNull(1) ? null : Convert.ToDouble(reader.GetValue(1), CultureInfo.InvariantCulture);
+            }
+        }
+
+        return answers;
+    }
+
+    /// <summary>The key two instants share when their compiled statements differ only in the window bounds: the text, then each later
+    /// parameter's type and value.</summary>
+    private static string SetGroupKey(ComposeCompiled compiled)
+    {
+        var key = new StringBuilder(compiled.Sql);
+        for (var k = 2; k < compiled.Parameters.Count; k++)
+        {
+            var parameter = compiled.Parameters[k];
+            key.Append('\u0001').Append(parameter.NpgsqlDbType).Append('=');
+            key.Append(parameter.Value is System.Collections.IEnumerable list and not string
+                ? string.Join("\u0002", list.Cast<object?>().Select(v => Convert.ToString(v, CultureInfo.InvariantCulture)))
+                : Convert.ToString(parameter.Value, CultureInfo.InvariantCulture));
+        }
+
+        return key.ToString();
     }
 
     /// <summary>

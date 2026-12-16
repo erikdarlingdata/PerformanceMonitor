@@ -764,7 +764,14 @@ public sealed class DarlingMcpCustomAlertTools
         [Description("The span to replay, in hours ending at as_of. Default 24; more than 168 (7 days) is refused.")] double? hours = null,
         [Description(McpHelpers.AsOfDescription)] string? as_of = null,
         ILogger? logger = null,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default) =>
+        BacktestCore(postgres, rule_id, definition, servers, hours, as_of, logger, cancellationToken, batchSteps: true);
+
+    /// <summary>The backtest. <paramref name="batchSteps"/> false reads every step on its own round trip, as before #11777: the tests'
+    /// reference for the answer the sets must give.</summary>
+    internal static async Task<string> BacktestCore(
+        NpgsqlDataSource postgres, long? rule_id, string? definition, string? servers, double? hours, string? as_of,
+        ILogger? logger, CancellationToken cancellationToken, bool batchSteps)
     {
         try
         {
@@ -917,7 +924,14 @@ public sealed class DarlingMcpCustomAlertTools
                     serverIdsByServer[target.ServerId]),
                 CustomAlertBacktest.MaxQueries,
                 CustomAlertBacktest.MaxElapsed,
-                cancellationToken);
+                cancellationToken,
+                /* #11777: a server's steps are read in sets, one round trip per set instead of one per step. A set that fails is read one
+                   step at a time (ReplayAsync), which is the path above. */
+                batchSteps
+                    ? (target, steps, ct) => CustomAlertEvaluator.EvaluateScalarSetAsync(
+                        postgres, def, target.StorageName, steps, rollups, coverage, composedSeconds, ct,
+                        unregisteredByServer[target.ServerId], serverIdsByServer[target.ServerId])
+                    : null);
 
             /* #7015: where the store's raw samples of the rule's source start, in the three window-floor keys the other
                windowed tools write. Probed on the collector table the rule's metric reads, once per replayed server. */

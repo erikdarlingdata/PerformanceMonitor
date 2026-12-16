@@ -250,6 +250,14 @@ public static class CustomAlertBacktest
     /// <summary>What one call did: every server's replay, the cap that stopped it (if any), the queries run and the time taken.</summary>
     public sealed record Run(IReadOnlyList<ServerReplay> Servers, StopCap StoppedBy, DateTime? StoppedAtUtc, int QueriesRun, long ElapsedMilliseconds);
 
+    /// <summary>#11777: the most steps of one server read in one set statement, so one statement stays short of the command
+    /// deadline and a time cap stops between sets that already ran, not in the middle of a server's whole span.</summary>
+    public const int MaxSetSteps = 48;
+
+    /// <summary>#11777: reads a server's steps in sets. It answers the steps it could read as a set (by index into the steps it was given)
+    /// and leaves the others out, which <see cref="ReplayAsync"/> then reads one at a time. It throws when a set fails.</summary>
+    public delegate Task<IReadOnlyDictionary<int, double?>> SampleSet(Target target, IReadOnlyList<DateTime> steps, CancellationToken cancellationToken);
+
     /// <summary>
     /// Runs the steps round-robin across the servers (every server's k-th step before any server's k+1-th), so a replay a cap
     /// stops has covered the same stretch of history on each server. <paramref name="sample"/> is one panel query: the rule's
@@ -257,13 +265,19 @@ public static class CustomAlertBacktest
     /// and as a cancellation on the query in flight; a query the time cap cancels is not counted as run. A query that
     /// throws anything else ends that server's replay (its earlier steps stay, <see cref="ServerReplay.FailureReason"/>
     /// says why) and the other servers carry on.
+    /// <para>#11777: with <paramref name="sampleSet"/> the round is a run of up to <see cref="MaxSetSteps"/> steps of each server, read in
+    /// one round trip instead of one per step. Every step still counts as one query against <paramref name="maxQueries"/>, a step the set
+    /// did not answer is read by <paramref name="sample"/> as before, and a set that throws sends that run, and every later one of that
+    /// server, to <paramref name="sample"/>, so a read that fails ends the server's replay at the same step it always did. A time cap that
+    /// cancels a set discards that run: its steps were not run.</para>
     /// </summary>
     public static async Task<Run> ReplayAsync(
         IReadOnlyList<ServerReplay> servers,
         Func<Target, DateTime, CancellationToken, Task<double?>> sample,
         int maxQueries,
         TimeSpan maxElapsed,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        SampleSet? sampleSet = null)
     {
         var watch = Stopwatch.StartNew();
         using var timeCap = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
@@ -271,12 +285,15 @@ public static class CustomAlertBacktest
 
         var queries = 0;
         var stop = StopCap.None;
-        var rounds = servers.Count == 0 ? 0 : servers.Max(s => s.Steps.Count);
-        for (var k = 0; k < rounds && stop == StopCap.None; k++)
+        var runLength = sampleSet is null ? 1 : MaxSetSteps;
+        var setFailed = new HashSet<ServerReplay>();
+        var rounds = servers.Count == 0 ? 0 : (servers.Max(s => s.Steps.Count) + runLength - 1) / runLength;
+        for (var round = 0; round < rounds && stop == StopCap.None; round++)
         {
             foreach (var server in servers)
             {
-                if (k >= server.Steps.Count || server.Failed)
+                var first = round * runLength;
+                if (first >= server.Steps.Count || server.Failed)
                 {
                     continue;
                 }
@@ -293,28 +310,76 @@ public static class CustomAlertBacktest
                     break;
                 }
 
-                double? value;
-                try
+                var count = Math.Min(Math.Min(runLength, server.Steps.Count - first), maxQueries - queries);
+                IReadOnlyDictionary<int, double?>? answered = null;
+                if (sampleSet is not null && count > 1 && !setFailed.Contains(server))
                 {
-                    value = await sample(server.Target, server.Steps[k], timeCap.Token);
-                }
-                catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested && timeCap.IsCancellationRequested)
-                {
-                    stop = StopCap.Time;
-                    break;
-                }
-                catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
-                {
-                    // One failed read (a statement_timeout, a 57014, a dropped connection) is that server's end, not the
-                    // call's: the live sweep guards each (rule, server) pass the same way (CustomAlertEvaluator), and
-                    // every step already replayed is the answer this call exists to give.
-                    queries++;
-                    server.Fail(server.Steps[k], ex.Message);
-                    continue;
+                    try
+                    {
+                        answered = await sampleSet(server.Target, server.Steps.Skip(first).Take(count).ToArray(), timeCap.Token);
+                    }
+                    catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested && timeCap.IsCancellationRequested)
+                    {
+                        stop = StopCap.Time;
+                        break;
+                    }
+                    catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
+                    {
+                        // The set is only a faster way to the same values: whatever stopped it, the steps are read one at a time,
+                        // which is where a failing read ends this server with the error it always gave.
+                        setFailed.Add(server);
+                    }
                 }
 
-                queries++;
-                server.Observe(server.Steps[k], value);
+                for (var j = 0; j < count; j++)
+                {
+                    var k = first + j;
+                    if (server.Failed)
+                    {
+                        break;
+                    }
+
+                    double? value;
+                    if (answered is not null && answered.TryGetValue(j, out var fromSet))
+                    {
+                        value = fromSet;
+                    }
+                    else
+                    {
+                        if (j > 0 && watch.Elapsed >= maxElapsed)
+                        {
+                            stop = StopCap.Time;
+                            break;
+                        }
+
+                        try
+                        {
+                            value = await sample(server.Target, server.Steps[k], timeCap.Token);
+                        }
+                        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested && timeCap.IsCancellationRequested)
+                        {
+                            stop = StopCap.Time;
+                            break;
+                        }
+                        catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
+                        {
+                            // One failed read (a statement_timeout, a 57014, a dropped connection) is that server's end, not the
+                            // call's: the live sweep guards each (rule, server) pass the same way (CustomAlertEvaluator), and
+                            // every step already replayed is the answer this call exists to give.
+                            queries++;
+                            server.Fail(server.Steps[k], ex.Message);
+                            continue;
+                        }
+                    }
+
+                    queries++;
+                    server.Observe(server.Steps[k], value);
+                }
+
+                if (stop != StopCap.None)
+                {
+                    break;
+                }
             }
         }
 
