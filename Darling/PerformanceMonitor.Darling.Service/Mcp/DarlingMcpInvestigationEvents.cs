@@ -222,7 +222,6 @@ internal static class DarlingMcpInvestigationEvents
         var now = utcNow();
         var truncated = false;
         DateTime? ageFloor = null;
-        DateTime? ageFloor = null;
         /* maxAgeMs: when the age floor is later than the cursor, the cursor starts at the floor and says so. The rows older than the
            floor the read meets are marked answered on that cursor, so an event already delivered does not come again on this poll or
            the next, and none older than the floor is sent. */
