@@ -436,6 +436,31 @@ public sealed class InvestigationRequestEventsLiveTests
         });
     }
 
+    /// <summary>#9259 review: the request-id filter of the shared list read. With two requests open, a read for either id alone
+    /// returns that one and not the other, and a read on another server is empty.</summary>
+    [Fact]
+    public async Task ListByIds_ReturnsOnlyTheRequestedIds_AndHonoursTheServerFilter()
+    {
+        await RunAsync(async (store, _, ct) =>
+        {
+            var first = (await store.OpenOrJoinAsync(Alert(T0, "High CPU"), ct)).RequestId!.Value;
+            _now = T0.AddSeconds(10);
+            var second = (await store.OpenOrJoinAsync(Alert(_now, "Blocking Detected") with { Family = "blocking" }, ct)).RequestId!.Value;
+            Assert.NotEqual(first, second);
+
+            /* The older request alone: with no id filter the list's newest-first LIMIT 1 would hand back the newer one. */
+            var onlyFirst = await store.ListByIdsAsync([first], null, ct);
+            var onlySecond = await store.ListByIdsAsync([second], null, ct);
+            var both = await store.ListByIdsAsync([first, second], null, ct);
+            var otherServer = await store.ListByIdsAsync([first, second], ServerId + 1, ct);
+
+            Assert.Equal(first, Assert.Single(onlyFirst).RequestId);
+            Assert.Equal(second, Assert.Single(onlySecond).RequestId);
+            Assert.Equal(2, both.Count);
+            Assert.Empty(otherServer);
+        });
+    }
+
     private static async Task<System.Text.Json.Nodes.JsonObject> PollEventsAsync(
         InvestigationRequestStore store, Func<DateTime> now, string? cursor, CancellationToken ct) =>
         (System.Text.Json.Nodes.JsonObject)await DarlingMcpInvestigationEvents.PollAsync(
