@@ -24,6 +24,7 @@ namespace Darling.Tests;
 /// server only) no longer hands every row of the server to the join. The bound is only a pre-filter: this holds the read to the rows the statement returned
 /// without it, with decoy rows that match the database of one target and the query id of another (the cross product the bound lets through and the join must drop).
 /// </summary>
+/* #1776 own-store: the test mints its own scratch store database through ScratchPostgres. */
 public sealed class ForcedPlansStatsBoundLiveTests
 {
     private const int ServerId = 117741;
