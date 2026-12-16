@@ -161,7 +161,8 @@ LIMIT 5";
     [Fact]
     public async Task TheFiguresRead_CarriesNoText_AndTheTextIsReadAtTheFiveNewestTimesAlone()
     {
-        /* The statements as Lite hands them to DuckDB, with their comments stripped. */
+        /* The statements as Lite hands them to DuckDB, with their comments stripped. The text read runs only when the figures read found a row. */
+        await SeedAsync();
         await EnrichAsync();
         Assert.True(_shippedSql is not null, "top_cpu_queries did not run");
         Assert.True(_shippedTextSql is not null, "top_cpu_text did not run");

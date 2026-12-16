@@ -103,6 +103,7 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 10, $10, 1, $11)";
 
     private async Task SeedStoreAsync()
     {
+        await _duckDb.InitializeFromTemplateAsync();
         /* A: two plans of different DOP, the parallel one older (archive), the serial one newest (hot). Its older text sorts above its newest. */
         await SeedAsync("DbA", "0xA", "A1", D(14, 10), 900_000, 8, D(1, 0), "A-zz old text");
         await SeedAsync("DbA", "0xA", "A2", D(18, 13), 900_000, 2, D(17, 0), "A-aa new text");
