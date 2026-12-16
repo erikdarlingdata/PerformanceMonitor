@@ -194,7 +194,7 @@ public sealed class ViewerDataStartBannerTests : IDisposable
 
         Assert.Equal(1, Matches(tab, $@"var floorTask = Timed\(timer, ""data start"", _dataService\.{probe}\(_server\.ServerId,\s*startUtc,\s*endUtc\)\);"));
         Assert.Equal(1, Matches(tab,
-            $@"UpdateTruncationBanner\({grid}TruncationBanner,\s*await DataStartOrNullAsync\(floorTask,\s*""{surface}""\),\s*startUtc{tail}\);(?:\s*await Update{grid}LeftOutBannerAsync\(read,\s*startUtc,\s*endUtc(?:,\s*timer)?\);)?\s*await Load{grid}SlicerAsync\(startUtc,\s*endUtc,\s*slicerTask(?:,\s*\(\) => Timed\(timer,\s*""slicer read \(retry\)"",[^;]*?\))?\);\s*\}}\s*catch\s*\{{[^}}]*\}}\s*await Refresh{grid}ComparisonAsync\(startUtc,\s*endUtc,\s*timer\);"));
+            $@"UpdateTruncationBanner\({grid}TruncationBanner,\s*await DataStartOrNullAsync\(floorTask,\s*""{surface}""\),\s*startUtc{tail}\);(?:\s*await Update{grid}LeftOutBannerAsync\(read,\s*startUtc,\s*endUtc(?:,\s*timer)?\);)?\s*await Load{grid}SlicerAsync\(startUtc,\s*endUtc,\s*slicerTask(?:,\s*\(\) => Timed\(timer,\s*""slicer read \(retry\)"",[^;]*?\))?\);\s*\}}\s*catch\s*\{{[^}}]*\}}\s*await Apply{grid}ComparisonAsync\(comparison\);"));
     }
 
     [Theory]
@@ -205,7 +205,7 @@ public sealed class ViewerDataStartBannerTests : IDisposable
 
         Assert.Equal(1, Matches(tab, $@"var floorTask = _dataService\.{probe}\(_server\.ServerId,\s*e\.StartUtc,\s*e\.EndUtc\);"));
         Assert.Equal(1, Matches(tab,
-            $@"UpdateTruncationBanner\({grid}TruncationBanner,\s*await DataStartOrNullAsync\(floorTask,\s*""{surface}""\),\s*e\.StartUtc{tail}\);(?:\s*await Update{grid}LeftOutBannerAsync\(read,\s*e\.StartUtc,\s*e\.EndUtc\);)?\s*await Refresh{grid}ComparisonAsync\(e\.StartUtc,\s*e\.EndUtc\);"));
+            $@"UpdateTruncationBanner\({grid}TruncationBanner,\s*await DataStartOrNullAsync\(floorTask,\s*""{surface}""\),\s*e\.StartUtc{tail}\);(?:\s*await Update{grid}LeftOutBannerAsync\(read,\s*e\.StartUtc,\s*e\.EndUtc\);)?\s*await Apply{grid}ComparisonAsync\(comparison\);"));
     }
 
     /* No read awaits its probe bare (a probe that throws would unwind the load past the slicer, or the rest of the tab),

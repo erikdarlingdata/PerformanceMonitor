@@ -7,6 +7,7 @@
  */
 
 using System;
+using System.Collections.Generic;
 using System.Linq;
 using System.Threading.Tasks;
 using System.Windows;
@@ -76,16 +77,7 @@ public partial class ViewerServerTab
         {
             /* The program writes the combo here, not the user: no reload from it. The inner-tab or sub-tab switch that called
                this loads the tab already, and a second load for the reset would be a wasted read. */
-            var wasSuppressed = _suppressCompareRefresh;
-            _suppressCompareRefresh = true;
-            try
-            {
-                CompareToCombo.SelectedIndex = 0; /* None: no comparison here */
-            }
-            finally
-            {
-                _suppressCompareRefresh = wasSuppressed;
-            }
+            SetCompareSelectionWithoutReload(0); /* None: no comparison here */
 
             CompareToCombo.IsEnabled = false;
             CompareToCombo.Opacity = 0.5;
@@ -143,19 +135,44 @@ public partial class ViewerServerTab
         }
     }
 
-    private async Task RefreshQueryStatsComparisonAsync(DateTime currentStart, DateTime currentEnd, ViewerLoadTimer? timer = null)
+    /// <summary>
+    /// #11493: a comparison read already under way, with the baseline it was started for. The Compare choice and the window are read
+    /// once, when the read starts, so the rows and the banner that follow name the same baseline even if the combo moves meanwhile.
+    /// </summary>
+    internal sealed record ComparisonRead<T>(DateTime BaselineFrom, DateTime BaselineTo, Task<List<T>> Read)
     {
-        var baseline = GetComparisonRange(currentStart, currentEnd);
-        if (baseline == null)
+        /// <summary>Awaits the read for its fault only, so a read nobody will apply (the grid beside it threw) is not left unobserved.</summary>
+        public Task Observe() => ViewerDataService.ObserveAsync(Read);
+    }
+
+    /// <summary>
+    /// #11493: starts the Top Queries comparison read, or returns null when Compare is None (no read starts). A load starts it beside the
+    /// grid and slicer reads, since nothing in it uses their answers, and applies it with <see cref="ApplyQueryStatsComparisonAsync"/>.
+    /// </summary>
+    private ComparisonRead<QueryStatsComparisonItem>? StartQueryStatsComparison(DateTime currentStart, DateTime currentEnd, ViewerLoadTimer? timer = null)
+    {
+        if (GetComparisonRange(currentStart, currentEnd) is not { } baseline)
+        {
+            return null;
+        }
+
+        var databases = SelectedDatabaseFilter;
+        return new ComparisonRead<QueryStatsComparisonItem>(baseline.From, baseline.To, Timed(timer, "comparison read",
+            QueriesReadsOverride?.QueryStatsComparison?.Invoke(currentStart, currentEnd, baseline.From, baseline.To)
+            ?? _dataService.GetQueryStatsComparisonAsync(_server.ServerId, currentStart, currentEnd, baseline.From, baseline.To, databaseNames: databases)));
+    }
+
+    private async Task ApplyQueryStatsComparisonAsync(ComparisonRead<QueryStatsComparisonItem>? comparison)
+    {
+        if (comparison == null)
         {
             SetComparisonMode(QueryStatsGrid, QueryStatsComparisonGrid, QueryStatsComparisonBanner, active: false, null);
             return;
         }
 
-        SetComparisonMode(QueryStatsGrid, QueryStatsComparisonGrid, QueryStatsComparisonBanner, active: true, baseline);
+        SetComparisonMode(QueryStatsGrid, QueryStatsComparisonGrid, QueryStatsComparisonBanner, active: true, (comparison.BaselineFrom, comparison.BaselineTo));
 
-        var items = await Timed(timer, "comparison read", _dataService.GetQueryStatsComparisonAsync(
-            _server.ServerId, currentStart, currentEnd, baseline.Value.From, baseline.Value.To, databaseNames: SelectedDatabaseFilter));
+        var items = await comparison.Read;
         /* Release walk V12d: a baseline period the store holds nothing for (Yesterday on a store a few hours old) says so. */
         QueryStatsComparisonBanner.Text = ComparisonBaselineNote.Banner(QueryStatsComparisonBanner.Text, items);
         QueryStatsComparisonGrid.ItemsSource = items
@@ -164,19 +181,31 @@ public partial class ViewerServerTab
             .ToList();
     }
 
-    private async Task RefreshProcStatsComparisonAsync(DateTime currentStart, DateTime currentEnd, ViewerLoadTimer? timer = null)
+    /// <summary>#11493: <see cref="StartQueryStatsComparison"/> for the Top Procedures grid.</summary>
+    private ComparisonRead<ProcedureStatsComparisonItem>? StartProcStatsComparison(DateTime currentStart, DateTime currentEnd, ViewerLoadTimer? timer = null)
     {
-        var baseline = GetComparisonRange(currentStart, currentEnd);
-        if (baseline == null)
+        if (GetComparisonRange(currentStart, currentEnd) is not { } baseline)
+        {
+            return null;
+        }
+
+        var databases = SelectedDatabaseFilter;
+        return new ComparisonRead<ProcedureStatsComparisonItem>(baseline.From, baseline.To, Timed(timer, "comparison read",
+            QueriesReadsOverride?.ProcStatsComparison?.Invoke(currentStart, currentEnd, baseline.From, baseline.To)
+            ?? _dataService.GetProcedureStatsComparisonAsync(_server.ServerId, currentStart, currentEnd, baseline.From, baseline.To, databaseNames: databases)));
+    }
+
+    private async Task ApplyProcStatsComparisonAsync(ComparisonRead<ProcedureStatsComparisonItem>? comparison)
+    {
+        if (comparison == null)
         {
             SetComparisonMode(ProcedureStatsGrid, ProcStatsComparisonGrid, ProcStatsComparisonBanner, active: false, null);
             return;
         }
 
-        SetComparisonMode(ProcedureStatsGrid, ProcStatsComparisonGrid, ProcStatsComparisonBanner, active: true, baseline);
+        SetComparisonMode(ProcedureStatsGrid, ProcStatsComparisonGrid, ProcStatsComparisonBanner, active: true, (comparison.BaselineFrom, comparison.BaselineTo));
 
-        var items = await Timed(timer, "comparison read", _dataService.GetProcedureStatsComparisonAsync(
-            _server.ServerId, currentStart, currentEnd, baseline.Value.From, baseline.Value.To, databaseNames: SelectedDatabaseFilter));
+        var items = await comparison.Read;
         /* Release walk V12d: a baseline period the store holds nothing for (Yesterday on a store a few hours old) says so. */
         ProcStatsComparisonBanner.Text = ComparisonBaselineNote.Banner(ProcStatsComparisonBanner.Text, items);
         ProcStatsComparisonGrid.ItemsSource = items
@@ -185,24 +214,54 @@ public partial class ViewerServerTab
             .ToList();
     }
 
-    private async Task RefreshQueryStoreComparisonAsync(DateTime currentStart, DateTime currentEnd, ViewerLoadTimer? timer = null)
+    /// <summary>#11493: <see cref="StartQueryStatsComparison"/> for the Query Store grid.</summary>
+    private ComparisonRead<QueryStatsComparisonItem>? StartQueryStoreComparison(DateTime currentStart, DateTime currentEnd, ViewerLoadTimer? timer = null)
     {
-        var baseline = GetComparisonRange(currentStart, currentEnd);
-        if (baseline == null)
+        if (GetComparisonRange(currentStart, currentEnd) is not { } baseline)
+        {
+            return null;
+        }
+
+        var databases = SelectedDatabaseFilter;
+        return new ComparisonRead<QueryStatsComparisonItem>(baseline.From, baseline.To, Timed(timer, "comparison read",
+            QueriesReadsOverride?.QueryStoreComparison?.Invoke(currentStart, currentEnd, baseline.From, baseline.To)
+            ?? _dataService.GetQueryStoreComparisonAsync(_server.ServerId, currentStart, currentEnd, baseline.From, baseline.To, databaseNames: databases)));
+    }
+
+    private async Task ApplyQueryStoreComparisonAsync(ComparisonRead<QueryStatsComparisonItem>? comparison)
+    {
+        if (comparison == null)
         {
             SetComparisonMode(QueryStoreGrid, QueryStoreComparisonGrid, QueryStoreComparisonBanner, active: false, null);
             return;
         }
 
-        SetComparisonMode(QueryStoreGrid, QueryStoreComparisonGrid, QueryStoreComparisonBanner, active: true, baseline);
+        SetComparisonMode(QueryStoreGrid, QueryStoreComparisonGrid, QueryStoreComparisonBanner, active: true, (comparison.BaselineFrom, comparison.BaselineTo));
 
-        var items = await Timed(timer, "comparison read", _dataService.GetQueryStoreComparisonAsync(
-            _server.ServerId, currentStart, currentEnd, baseline.Value.From, baseline.Value.To, databaseNames: SelectedDatabaseFilter));
+        var items = await comparison.Read;
         /* Release walk V12d: a baseline period the store holds nothing for (Yesterday on a store a few hours old) says so. */
         QueryStoreComparisonBanner.Text = ComparisonBaselineNote.Banner(QueryStoreComparisonBanner.Text, items);
         QueryStoreComparisonGrid.ItemsSource = items
             .OrderBy(x => x.SortGroup)
             .ThenByDescending(x => x.SortableDurationDelta)
             .ToList();
+    }
+
+    /// <summary>
+    /// #11493: writes the Compare combo as the program, not the user: no reload follows. The same step <see cref="UpdateCompareDropdownState"/>
+    /// takes for the reset to None, and what a test uses to pick a baseline without starting a load of the tab.
+    /// </summary>
+    internal void SetCompareSelectionWithoutReload(int selectedIndex)
+    {
+        var wasSuppressed = _suppressCompareRefresh;
+        _suppressCompareRefresh = true;
+        try
+        {
+            CompareToCombo.SelectedIndex = selectedIndex;
+        }
+        finally
+        {
+            _suppressCompareRefresh = wasSuppressed;
+        }
     }
 }
