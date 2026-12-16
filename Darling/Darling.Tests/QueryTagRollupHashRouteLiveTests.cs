@@ -1576,11 +1576,11 @@ WHERE server_id = 2 AND query_id IN (1, 2) AND collection_time >= TIMESTAMP '{At
         Assert.Equal(3, starts.Values.Distinct().Count());
         foreach (var (server, start) in starts)
         {
-            /* The routed fleet read starts each server on the hour, so the one-server read it is compared with starts there too. */
-            var own = await FleetFromAsync(a, new Dictionary<int, DateTime> { [server] = expectRouted ? QueryTagRollupHashRoute.CeilHour(start) : start }, ct);
-            Assert.False(own.UsedHashHourly, "a one-server read uses today's statement");
-            Assert.NotEmpty(own.Facts);
-            Assert.Equal(Canon(own.Facts), Canon(fleet.Facts.Where(f => f.ServerId == server)));
+            /* The routed fleet read starts each server on the hour, so the wide statement it is compared with starts there too. A one-server
+               read routes since #11774, so the reference is the plain statement itself. */
+            var own = await TodaysAsync(a, new Dictionary<int, DateTime> { [server] = expectRouted ? QueryTagRollupHashRoute.CeilHour(start) : start }, a.End, ct);
+            Assert.NotEmpty(own);
+            Assert.Equal(Canon(own), Canon(fleet.Facts.Where(f => f.ServerId == server)));
         }
     }
 
