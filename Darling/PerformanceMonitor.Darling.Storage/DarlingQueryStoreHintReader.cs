@@ -120,15 +120,20 @@ LIMIT {MaxHints}";
 
     /// <summary>
     /// How many hints each database's newest capture holds and how many of them fail, over the whole capture (no <see cref="MaxHints"/> cut).
-    /// Same parameters as <see cref="HintsSql"/>.
+    /// $1 server, $2 database array and $3 newest capture array (parallel, the <see cref="CapturesSql(DatabaseFilter)"/> rows, so the database
+    /// filter is already applied), $4 query_id or NULL.
+    /// <para>#11774: the hints share the marker row's collection_time (one pass stamps one time), so the rows are matched to each database's
+    /// newest capture by equality and <c>= ANY($3)</c> bounds the scan to the capture times themselves.</para>
     /// </summary>
-    public static string CountsSql(DatabaseFilter databases) => $@"
-WITH {Ctes(databases)}
-SELECT h.database_name, COUNT(*), COUNT(*) FILTER (WHERE {FailingPredicate})
-FROM hints AS h
-JOIN newest AS n ON n.database_name = h.database_name AND n.newest_capture = h.collection_time
+    public const string CountsSql = @"
+SELECT h.database_name, COUNT(*), COUNT(*) FILTER (WHERE " + FailingPredicate + @")
+FROM unnest($2::text[], $3::timestamp[]) AS n(database_name, newest_capture)
+JOIN collect.query_store_hints AS h ON h.database_name = n.database_name AND h.collection_time = n.newest_capture
+WHERE h.server_id = $1 AND h.collection_time = ANY($3::timestamp[]) AND h.query_hint_id IS NOT NULL
+AND   ($4::bigint IS NULL OR h.query_id = $4)
 GROUP BY h.database_name";
 
+    /// <summary>The window, hints, absence and newest-capture steps of <see cref="HintsSql"/>.</summary>
     internal static string Ctes(DatabaseFilter databases) => $@"win AS (
     SELECT database_name, collection_time, query_hint_id, query_id, query_hint_text, last_query_hint_failure_reason,
            query_hint_failure_count, source_desc
@@ -234,13 +239,12 @@ ORDER BY s.database_name, s.query_id, s.collection_time DESC, s.collection_id DE
         var counts = new Dictionary<string, (int Total, int Failing)>(StringComparer.Ordinal);
         if (captures.Count > 0)
         {
-            await using (var countCommand = postgres.CreateCommand(CountsSql(databases)))
+            await using (var countCommand = postgres.CreateCommand(CountsSql))
             {
                 countCommand.CommandTimeout = commandTimeoutSeconds;
                 countCommand.Parameters.AddWithValue(serverId);
-                countCommand.Parameters.AddWithValue(NpgsqlDbType.Timestamp, from);
-                countCommand.Parameters.AddWithValue(NpgsqlDbType.Timestamp, to);
-                countCommand.Parameters.Add(databases.Parameter());
+                countCommand.Parameters.AddWithValue(NpgsqlDbType.Array | NpgsqlDbType.Text, captures.Select(c => c.Database).ToArray());
+                countCommand.Parameters.AddWithValue(NpgsqlDbType.Array | NpgsqlDbType.Timestamp, captures.Select(c => DateTime.SpecifyKind(c.Newest, DateTimeKind.Unspecified)).ToArray());
                 countCommand.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Bigint, Value = queryId.HasValue ? queryId.Value : DBNull.Value });
                 await using var countReader = await countCommand.ExecuteReaderAsync(cancellationToken);
                 while (await countReader.ReadAsync(cancellationToken))

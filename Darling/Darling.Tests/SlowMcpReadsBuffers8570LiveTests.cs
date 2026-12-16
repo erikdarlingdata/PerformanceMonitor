@@ -140,8 +140,27 @@ CROSS JOIN generate_series(0, 399) AS r", ct);
         Assert.True(pages < onePass * 1.5, $"the statement read {pages} pages, one pass over the window reads {onePass}");
     }
 
+    /// <summary>The count statement as it was before #11774, kept here only so the seed is shown to hold the defect: $1 server, $2 start, $3 end, $4 database filter, $5 query_id, $6 plan_id.</summary>
+    private static readonly string OldCountsSql = $@"
+WITH newest AS (
+    SELECT database_name, MAX(collection_time) AS newest_capture
+    FROM collect.query_store_forced_plans
+    WHERE server_id = $1 AND collection_time > $2 AND collection_time <= $3{DatabaseFilter.All.Clause("database_name", 4)} AND plan_id IS NULL
+    GROUP BY database_name)
+SELECT p.database_name, COUNT(DISTINCT p.plan_id)
+FROM collect.query_store_forced_plans AS p
+JOIN newest AS n ON n.database_name = p.database_name AND p.collection_time >= n.newest_capture
+WHERE p.server_id = $1 AND p.collection_time <= $3 AND p.plan_id IS NOT NULL
+AND   ($5::bigint IS NULL OR p.query_id = $5) AND ($6::bigint IS NULL OR p.plan_id = $6){DatabaseFilter.All.Clause("p.database_name", 4)}
+GROUP BY p.database_name";
+
+    /// <summary>
+    /// #8570: the count reads the rows of each database's newest capture, not the whole window twice. #11774: it reads them by the capture times the caller
+    /// already found, so a table that holds far more rows before the window than in it costs the count nothing. The seed holds three databases of 20 forces
+    /// captured every 6 minutes for a day, and a month of hourly captures before the window; force 99 of db1 was removed halfway through the window.
+    /// </summary>
     [Fact]
-    public async Task ForcedPlanCounts_ReadTheRowsFromTheNewestMarkerOn_NotTheWholeWindowTwice()
+    public async Task ForcedPlanCounts_ReadOnlyTheRowsOfTheNewestCaptures_WhateverTheTableHoldsBeforeTheWindow()
     {
         var baseConnectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
         Assert.SkipWhen(string.IsNullOrEmpty(baseConnectionString), Skip);
@@ -151,31 +170,64 @@ CROSS JOIN generate_series(0, 399) AS r", ct);
         await using var connection = await OpenStoreAsync(scratch, ct);
 
         var end = LiveClock.AnchoredEnd();
-        /* Three databases of 20 forces each, captured every 6 minutes for 24 hours (240 captures: 15,000 rows). Force 99 of db1 was
-           forced for the first 120 captures and then removed, so it is in the window but not in the newest capture and is not counted. */
+        var endText = end.ToString("yyyy-MM-dd HH:mm:ss", System.Globalization.CultureInfo.InvariantCulture);
+        /* Force 99 of db1 was forced for the first 120 captures of the window and then removed, so it is in the window but not in the newest capture and is not counted. */
         await ExecuteAsync(connection, @"
 INSERT INTO query_store_forced_plans (collection_id, collection_time, server_id, server_name, database_name, plan_id, query_id, query_plan_hash, plan_forcing_type, force_failure_count)
 SELECT 770000000 + row_number() OVER (), c.ts::timestamp, " + ServerId + @", 'forced-8570', 'db' || d, f, d * 1000 + f, '0x' || md5('p' || f), 'MANUAL', 0
-FROM generate_series('" + end.ToString("yyyy-MM-dd HH:mm:ss", System.Globalization.CultureInfo.InvariantCulture) + @"'::timestamp - interval '24 hours', '" + end.ToString("yyyy-MM-dd HH:mm:ss", System.Globalization.CultureInfo.InvariantCulture) + @"'::timestamp - interval '1 minute', interval '6 minutes') WITH ORDINALITY AS c(ts, n)
+FROM generate_series('" + endText + @"'::timestamp - interval '24 hours', '" + endText + @"'::timestamp - interval '1 minute', interval '6 minutes') WITH ORDINALITY AS c(ts, n)
 CROSS JOIN generate_series(1, 3) AS d
 CROSS JOIN LATERAL (SELECT f FROM generate_series(1, 20) AS f UNION ALL SELECT NULL UNION ALL SELECT 99 WHERE d = 1 AND c.n <= 120) AS x(f)", ct);
+        /* A month of hourly captures before the window: rows the count has no use for. */
+        await ExecuteAsync(connection, @"
+INSERT INTO query_store_forced_plans (collection_id, collection_time, server_id, server_name, database_name, plan_id, query_id, query_plan_hash, plan_forcing_type, force_failure_count)
+SELECT 780000000 + row_number() OVER (), c.ts::timestamp, " + ServerId + @", 'forced-8570', 'db' || d, f, d * 1000 + f, '0x' || md5('p' || f), 'MANUAL', 0
+FROM generate_series('" + endText + @"'::timestamp - interval '31 days', '" + endText + @"'::timestamp - interval '25 hours', interval '1 hour') AS c(ts)
+CROSS JOIN generate_series(1, 3) AS d
+CROSS JOIN LATERAL (SELECT f FROM generate_series(1, 20) AS f UNION ALL SELECT NULL) AS x(f)", ct);
         await ExecuteAsync(connection, "VACUUM (ANALYZE) query_store_forced_plans", ct);
 
         var start = end.AddHours(-24);
-        var sql = DarlingForcedPlanStateReader.CountsSql(DatabaseFilter.All);
+        static DateTime Naive(DateTime t) => DateTime.SpecifyKind(t, DateTimeKind.Unspecified);
+
+        var captures = new System.Collections.Generic.List<(string Database, DateTime Newest)>();
+        await using (var command = new NpgsqlCommand(DarlingForcedPlanStateReader.CapturesSql(DatabaseFilter.All), connection))
+        {
+            command.Parameters.AddWithValue(ServerId);
+            command.Parameters.AddWithValue(NpgsqlDbType.Timestamp, Naive(start));
+            command.Parameters.AddWithValue(NpgsqlDbType.Timestamp, Naive(end));
+            command.Parameters.Add(DatabaseFilter.All.Parameter());
+            await using var reader = await command.ExecuteReaderAsync(ct);
+            while (await reader.ReadAsync(ct))
+                captures.Add((reader.GetString(0), reader.GetDateTime(1)));
+        }
+
+        Assert.Equal(3, captures.Count);
 
         NpgsqlCommand Bind(string text)
         {
             var command = new NpgsqlCommand(text, connection);
             command.Parameters.AddWithValue(ServerId);
-            command.Parameters.AddWithValue(NpgsqlDbType.Timestamp, DateTime.SpecifyKind(start, DateTimeKind.Unspecified));
-            command.Parameters.AddWithValue(NpgsqlDbType.Timestamp, DateTime.SpecifyKind(end, DateTimeKind.Unspecified));
+            command.Parameters.AddWithValue(NpgsqlDbType.Array | NpgsqlDbType.Text, captures.Select(c => c.Database).ToArray());
+            command.Parameters.AddWithValue(NpgsqlDbType.Array | NpgsqlDbType.Timestamp, captures.Select(c => Naive(c.Newest)).ToArray());
+            command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Bigint, Value = DBNull.Value });
+            command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Bigint, Value = DBNull.Value });
+            return command;
+        }
+
+        NpgsqlCommand BindOld(string text)
+        {
+            var command = new NpgsqlCommand(text, connection);
+            command.Parameters.AddWithValue(ServerId);
+            command.Parameters.AddWithValue(NpgsqlDbType.Timestamp, Naive(start));
+            command.Parameters.AddWithValue(NpgsqlDbType.Timestamp, Naive(end));
             command.Parameters.Add(DatabaseFilter.All.Parameter());
             command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Bigint, Value = DBNull.Value });
             command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Bigint, Value = DBNull.Value });
             return command;
         }
 
+        var sql = DarlingForcedPlanStateReader.CountsSql;
         await using (var counts = Bind(sql))
         await using (var reader = await counts.ExecuteReaderAsync(ct))
         {
@@ -185,12 +237,30 @@ CROSS JOIN LATERAL (SELECT f FROM generate_series(1, 20) AS f UNION ALL SELECT N
             Assert.Equal(new[] { ("db1", 20L), ("db2", 20L), ("db3", 20L) }, found.OrderBy(f => f.Item1, StringComparer.Ordinal).ToArray());
         }
 
-        await using var explain = Bind("EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) " + sql);
-        using var document = JsonDocument.Parse(Convert.ToString(await explain.ExecuteScalarAsync(ct), System.Globalization.CultureInfo.InvariantCulture)!);
-        var widest = WidestSortOrCteScan(document.RootElement[0].GetProperty("Plan"));
+        async Task<JsonDocument> ExplainAsync(NpgsqlCommand explain)
+        {
+            await using (explain)
+                return JsonDocument.Parse(Convert.ToString(await explain.ExecuteScalarAsync(ct), System.Globalization.CultureInfo.InvariantCulture)!);
+        }
 
-        /* Measured on this seed (15,000 rows) and on 440,000 rows: the old statement's CTE scan and sort carried every capture row of
-           the window (15,000 here, 432,000 there, 1,000 ms), the new one's largest sort or CTE scan is a few rows. */
+        using var explained = await ExplainAsync(Bind("EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) " + sql));
+        var pages = ExplainBuffers.DataPages(explained.RootElement[0].GetProperty("Plan"));
+        var widest = WidestSortOrCteScan(explained.RootElement[0].GetProperty("Plan"));
+        using var explainedOld = await ExplainAsync(BindOld("EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) " + OldCountsSql));
+        var oldPages = ExplainBuffers.DataPages(explainedOld.RootElement[0].GetProperty("Plan"));
+
+        /* One pass over every row the table holds for the server, read as a plain aggregate with no index to read it by. */
+        await ExecuteAsync(connection, "SET enable_indexscan = off; SET enable_bitmapscan = off; SET max_parallel_workers_per_gather = 0", ct);
+        long wholeTable;
+        await using (var reference = new NpgsqlCommand(
+            $"EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) SELECT count(DISTINCT plan_id) FROM collect.query_store_forced_plans WHERE server_id = {ServerId}", connection))
+            wholeTable = ExplainBuffers.DataPages(await reference.ExecuteScalarAsync(ct));
+        await ExecuteAsync(connection, "RESET enable_indexscan; RESET enable_bitmapscan; RESET max_parallel_workers_per_gather", ct);
+
+        /* The seed holds the defect: the statement before #11774 reads about as many pages as the whole table. */
+        Assert.True(oldPages * 2 > wholeTable, $"the statement before #11774 read {oldPages} pages of a table of {wholeTable}, so the seed does not show the defect");
+        Assert.True(pages * 10 < wholeTable, $"the count read {pages} pages of a table of {wholeTable} (the earlier statement read {oldPages})");
+        /* Its largest sort or CTE scan is a few rows, never the capture rows of the window. */
         Assert.True(widest < 1000, $"the statement sorted or scanned a CTE of {widest} rows");
     }
 

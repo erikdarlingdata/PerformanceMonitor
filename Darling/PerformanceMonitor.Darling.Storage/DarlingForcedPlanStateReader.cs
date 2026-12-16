@@ -199,6 +199,12 @@ JOIN collect.query_store_plan_map AS m
     /// time (the collector writes both at one time, so none in practice) keeps the old count as the fallback. The markers are also read only for
     /// databases that have a force row in the window: a database without a force never reaches <c>bounds</c>, <c>newest</c> or the absence step,
     /// and a store of hundreds of databases with a handful of forces read and sorted every database's markers for nothing.</para>
+    /// <para>#11774: the last absence (<c>absent</c>) is found without joining the markers to the force rows. <c>presence</c> numbers each database's
+    /// markers newest first (<c>mr</c>) and numbers the markers a gappy force is present at in the same order (<c>i</c>). Present at the markers
+    /// numbered 1, 2, 4 gives i = 1, 2, 3, so the first position where <c>mr</c> differs from <c>i</c> is the newest marker the force missed
+    /// (<c>miss_rank</c>), or one past its last present marker when every position matches, or the newest marker when it is present at none. The
+    /// marker with that number is <c>last_absent</c>. The numbering needs one marker row per database and time, which one collector pass gives
+    /// (each pass takes a later time than the one before it, and a write that fails before its first row is retried whole).</para>
     /// </summary>
     internal static string ForcesSql(DatabaseFilter databases, int maxForces) => $@"
 WITH plans AS NOT MATERIALIZED (
@@ -237,12 +243,21 @@ due AS (
     LEFT JOIN markers AS f ON f.database_name = b.database_name AND f.collection_time = b.first_row),
 gappy AS (
     SELECT database_name, plan_id FROM due WHERE markers_present <> markers_due),
+presence AS (
+    SELECT s.database_name, s.plan_id, s.mr,
+           ROW_NUMBER() OVER (PARTITION BY s.database_name, s.plan_id ORDER BY s.mr) AS i
+    FROM (SELECT DISTINCT x.database_name, x.plan_id, m.marker_total - m.marker_rank + 1 AS mr
+          FROM plans AS x
+          JOIN gappy AS g ON g.database_name = x.database_name AND g.plan_id = x.plan_id
+          JOIN markers AS m ON m.database_name = x.database_name AND m.collection_time = x.collection_time) AS s),
 absent AS (
-    SELECT g.database_name, g.plan_id, MAX(m.collection_time) AS last_absent
-    FROM gappy AS g
-    JOIN markers AS m ON m.database_name = g.database_name
-    WHERE NOT EXISTS (SELECT 1 FROM plans AS x WHERE x.database_name = g.database_name AND x.plan_id = g.plan_id AND x.collection_time = m.collection_time)
-    GROUP BY g.database_name, g.plan_id),
+    SELECT r.database_name, r.plan_id, m.collection_time AS last_absent
+    FROM (SELECT g.database_name, g.plan_id,
+                 COALESCE(MIN(p.i) FILTER (WHERE p.mr <> p.i), MAX(p.i) + 1, 1) AS miss_rank
+          FROM gappy AS g
+          LEFT JOIN presence AS p ON p.database_name = g.database_name AND p.plan_id = g.plan_id
+          GROUP BY g.database_name, g.plan_id) AS r
+    JOIN markers AS m ON m.database_name = r.database_name AND m.marker_total - m.marker_rank + 1 = r.miss_rank),
 firsts AS (
     SELECT x.database_name, x.plan_id, MIN(x.collection_time) AS first_seen
     FROM plans AS x
@@ -267,24 +282,21 @@ LIMIT {maxForces + 1}";
 
     /// <summary>
     /// How many forces each database's newest capture holds, over the whole set (no cap), so <c>captures[].forced_plan_count</c> stays the
-    /// database's real count when the read was cut. Same parameters as <see cref="ForcesSql(DatabaseFilter, int)"/>.
+    /// database's real count when the read was cut. $1 server, $2 database array and $3 newest capture array (parallel, the
+    /// <see cref="CapturesSql(DatabaseFilter)"/> rows, so the database filter is already applied), $4 query_id or NULL, $5 plan_id or NULL
+    /// (#6560). A database with no marker in the window has no count either way.
     /// <para>#8570: a force counts when its newest row of the window is at or after its database's newest marker, which is the same as
-    /// a row at or after that marker existing, so the count reads those rows only (the markers through their partial index, then the
-    /// rows from each marker on) and counts distinct plan ids. It used to build <c>BaseCtes</c>' newest-row-per-force step over the
-    /// whole window, which materialized every capture row of the window twice and sorted them to keep 300 (440,000 rows of 24 hours at one
-    /// capture a minute: 1,000 ms, against 120 ms). A database with no marker in the window has no count either way.</para>
+    /// a row at or after that marker existing, so the count reads those rows only and counts distinct plan ids.</para>
+    /// <para>#11774: the rows are matched to each database's newest capture by equality, because one collector pass stamps the marker row and its
+    /// plan rows with one collection_time, and the capture times the caller already read are passed in, so the statement does not find
+    /// the newest markers again. <c>= ANY($3)</c> on the scan bounds the read to the capture times themselves.</para>
     /// </summary>
-    public static string CountsSql(DatabaseFilter databases) => $@"
-WITH newest AS (
-    SELECT database_name, MAX(collection_time) AS newest_capture
-    FROM collect.query_store_forced_plans
-    WHERE server_id = $1 AND collection_time > $2 AND collection_time <= $3{databases.Clause("database_name", 4)} AND plan_id IS NULL
-    GROUP BY database_name)
+    public const string CountsSql = @"
 SELECT p.database_name, COUNT(DISTINCT p.plan_id)
-FROM collect.query_store_forced_plans AS p
-JOIN newest AS n ON n.database_name = p.database_name AND p.collection_time >= n.newest_capture
-WHERE p.server_id = $1 AND p.collection_time <= $3 AND p.plan_id IS NOT NULL
-AND   ($5::bigint IS NULL OR p.query_id = $5) AND ($6::bigint IS NULL OR p.plan_id = $6){databases.Clause("p.database_name", 4)}
+FROM unnest($2::text[], $3::timestamp[]) AS n(database_name, newest_capture)
+JOIN collect.query_store_forced_plans AS p ON p.database_name = n.database_name AND p.collection_time = n.newest_capture
+WHERE p.server_id = $1 AND p.collection_time = ANY($3::timestamp[]) AND p.plan_id IS NOT NULL
+AND   ($4::bigint IS NULL OR p.query_id = $4) AND ($5::bigint IS NULL OR p.plan_id = $5)
 GROUP BY p.database_name";
 
     /// <summary>Each database's newest marker row in the window. $1 server, $2 start, $3 end, $4 database filter.</summary>
@@ -560,13 +572,12 @@ LIMIT 50";
         var counts = new Dictionary<string, int>(StringComparer.Ordinal);
         if (captures.Count > 0)
         {
-            await using (var countCommand = postgres.CreateCommand(CountsSql(databases)))
+            await using (var countCommand = postgres.CreateCommand(CountsSql))
             {
                 countCommand.CommandTimeout = commandTimeoutSeconds;
                 countCommand.Parameters.AddWithValue(serverId);
-                countCommand.Parameters.AddWithValue(NpgsqlDbType.Timestamp, from);
-                countCommand.Parameters.AddWithValue(NpgsqlDbType.Timestamp, to);
-                countCommand.Parameters.Add(databases.Parameter());
+                countCommand.Parameters.AddWithValue(NpgsqlDbType.Array | NpgsqlDbType.Text, captures.Select(c => c.Database).ToArray());
+                countCommand.Parameters.AddWithValue(NpgsqlDbType.Array | NpgsqlDbType.Timestamp, captures.Select(c => DateTime.SpecifyKind(c.Newest, DateTimeKind.Unspecified)).ToArray());
                 countCommand.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Bigint, Value = queryId.HasValue ? queryId.Value : DBNull.Value });
                 countCommand.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Bigint, Value = planId.HasValue ? planId.Value : DBNull.Value });
                 await using var countReader = await countCommand.ExecuteReaderAsync(cancellationToken);
