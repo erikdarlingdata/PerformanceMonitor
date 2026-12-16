@@ -926,10 +926,7 @@ plan_pairs AS
         replica_role,
         query_plan_hash,
         plan_id,
-        -- #11408: query_hash is not in the grain, so a plan key (database, query_id, plan_id, replica, plan hash) is one row, as the fact's plan_agg
-        -- takes it: the one hash its rows carry, NULL when they carry two or more or a NULL one. The moving CTE below keys such a query by
-        -- (database, query_id, replica) alone.
-        CASE WHEN COUNT(query_hash) = COUNT(*) AND MIN(query_hash) = MAX(query_hash) THEN MIN(query_hash) END AS query_hash,
+        query_hash,
         any_value(query_text) AS query_text,
         SUM(execution_count) AS execs,
         SUM(avg_cpu_time_us * execution_count) AS cpu_us_sum,
@@ -938,44 +935,28 @@ plan_pairs AS
     FROM deduped
     WHERE rn = 1
     AND   query_plan_hash IS NOT NULL
-    GROUP BY database_name, query_id, replica_role, query_plan_hash, plan_id
-),
-moving AS
-(
-    -- #11408: the queries whose statement hash moves, as the fact's moving CTE reads them (PgFactCollector.QueryPerf.cs says why).
-    SELECT DISTINCT
-        database_name AS mv_database_name,
-        query_id AS mv_query_id,
-        replica_role AS mv_replica_role
-    FROM plan_pairs
-    WHERE query_hash IS NULL
+    GROUP BY database_name, query_id, query_hash, replica_role, query_plan_hash, plan_id
 ),
 plan_dedup AS
 (
     -- Per (query_id, plan hash), the weighted average of the pairs above, which is the direct execution_count-weighted average. MAX(plan_id) carries
     -- the most recently observed plan_id in the hash forward (newer plans are less likely evicted by
     -- Query Store retention; any plan_id sharing the hash forces the same execution shape).
-    -- #11408: a moving query has a NULL hash on every row, so it is one query. The join is an equality on database and query_id with the replica
-    -- NULL-safe as a filter, as in the fact's plan_dedup.
     SELECT
-        p.database_name,
-        p.query_id,
-        p.replica_role,
-        p.query_plan_hash,
-        MAX(p.plan_id) AS plan_id,
-        CASE WHEN m.mv_query_id IS NULL THEN p.query_hash END AS query_hash,
-        any_value(p.query_text) AS query_text,
-        SUM(p.execs) AS execs,
-        SUM(p.cpu_us_sum)::DOUBLE PRECISION / NULLIF(SUM(p.execs), 0) AS cpu_per_exec,
-        SUM(p.dur_us_sum)::DOUBLE PRECISION / NULLIF(SUM(p.execs), 0) AS dur_per_exec,
-        MAX(p.last_exec) AS last_exec
-    FROM plan_pairs AS p
-    LEFT JOIN moving AS m
-      ON  m.mv_database_name = p.database_name
-      AND m.mv_query_id = p.query_id
-      AND m.mv_replica_role IS NOT DISTINCT FROM p.replica_role
-    GROUP BY p.database_name, p.query_id, CASE WHEN m.mv_query_id IS NULL THEN p.query_hash END, p.replica_role, p.query_plan_hash
-    HAVING SUM(p.execs) >= 25
+        database_name,
+        query_id,
+        replica_role,
+        query_plan_hash,
+        MAX(plan_id) AS plan_id,
+        query_hash,
+        any_value(query_text) AS query_text,
+        SUM(execs) AS execs,
+        SUM(cpu_us_sum)::DOUBLE PRECISION / NULLIF(SUM(execs), 0) AS cpu_per_exec,
+        SUM(dur_us_sum)::DOUBLE PRECISION / NULLIF(SUM(execs), 0) AS dur_per_exec,
+        MAX(last_exec) AS last_exec
+    FROM plan_pairs
+    GROUP BY database_name, query_id, query_hash, replica_role, query_plan_hash
+    HAVING SUM(execs) >= 25
 ),
 ";
 
@@ -996,10 +977,7 @@ plan_dedup AS
         replica_role,
         query_plan_hash,
         plan_id,
-        -- #11408: query_hash is not in the grain, so a plan key (database, query_id, plan_id, replica, plan hash) is one row, as the fact's plan_agg
-        -- takes it: the one hash its rows carry, NULL when they carry two or more or a NULL one. The moving CTE below keys such a query by
-        -- (database, query_id, replica) alone.
-        CASE WHEN COUNT(query_hash) = COUNT(*) AND MIN(query_hash) = MAX(query_hash) THEN MIN(query_hash) END AS query_hash,
+        query_hash,
         any_value(query_text) AS query_text,
         SUM(execution_count) AS execs,
         SUM(avg_cpu_time_us * execution_count) AS cpu_us_sum,
@@ -1014,44 +992,28 @@ plan_dedup AS
     -- #10260: a NULL hash is not a plan to compare, as in the fact's plan_dedup (PgFactCollector.QueryPerf.cs).
     AND   query_plan_hash IS NOT NULL
     /*SEC*/
-    GROUP BY database_name, query_id, replica_role, query_plan_hash, plan_id
-),
-moving AS
-(
-    -- #11408: the queries whose statement hash moves, as the fact's moving CTE reads them (PgFactCollector.QueryPerf.cs says why).
-    SELECT DISTINCT
-        database_name AS mv_database_name,
-        query_id AS mv_query_id,
-        replica_role AS mv_replica_role
-    FROM plan_pairs
-    WHERE query_hash IS NULL
+    GROUP BY database_name, query_id, query_hash, replica_role, query_plan_hash, plan_id
 ),
 plan_dedup AS
 (
     -- Per (query_id, plan hash), the weighted average of the pairs above, which is the direct execution_count-weighted average. MAX(plan_id) carries
     -- the most recently observed plan_id in the hash forward (newer plans are less likely evicted by
     -- Query Store retention; any plan_id sharing the hash forces the same execution shape).
-    -- #11408: a moving query has a NULL hash on every row, so it is one query. The join is an equality on database and query_id with the replica
-    -- NULL-safe as a filter, as in the fact's plan_dedup.
     SELECT
-        p.database_name,
-        p.query_id,
-        p.replica_role,
-        p.query_plan_hash,
-        MAX(p.plan_id) AS plan_id,
-        CASE WHEN m.mv_query_id IS NULL THEN p.query_hash END AS query_hash,
-        any_value(p.query_text) AS query_text,
-        SUM(p.execs) AS execs,
-        SUM(p.cpu_us_sum)::DOUBLE PRECISION / NULLIF(SUM(p.execs), 0) AS cpu_per_exec,
-        SUM(p.dur_us_sum)::DOUBLE PRECISION / NULLIF(SUM(p.execs), 0) AS dur_per_exec,
-        MAX(p.last_exec) AS last_exec
-    FROM plan_pairs AS p
-    LEFT JOIN moving AS m
-      ON  m.mv_database_name = p.database_name
-      AND m.mv_query_id = p.query_id
-      AND m.mv_replica_role IS NOT DISTINCT FROM p.replica_role
-    GROUP BY p.database_name, p.query_id, CASE WHEN m.mv_query_id IS NULL THEN p.query_hash END, p.replica_role, p.query_plan_hash
-    HAVING SUM(p.execs) >= 25
+        database_name,
+        query_id,
+        replica_role,
+        query_plan_hash,
+        MAX(plan_id) AS plan_id,
+        query_hash,
+        any_value(query_text) AS query_text,
+        SUM(execs) AS execs,
+        SUM(cpu_us_sum)::DOUBLE PRECISION / NULLIF(SUM(execs), 0) AS cpu_per_exec,
+        SUM(dur_us_sum)::DOUBLE PRECISION / NULLIF(SUM(execs), 0) AS dur_per_exec,
+        MAX(last_exec) AS last_exec
+    FROM plan_pairs
+    GROUP BY database_name, query_id, query_hash, replica_role, query_plan_hash
+    HAVING SUM(execs) >= 25
 ),
 ";
 
@@ -1248,8 +1210,7 @@ ORDER BY " + PerformanceMonitor.Analysis.PlanRegressionRanking.OrderBySql + @", 
           AND m.plan_id = p.plan_id
     ) AS g
     WHERE g.query_plan_hash = g.best_plan_hash
-    -- #11408: a row with a NULL hash is a moving query, which takes every pair of its (database, query, replica).
-    AND   (g.row_query_hash IS NULL OR g.query_hash = g.row_query_hash)
+    AND   g.query_hash IS NOT DISTINCT FROM g.row_query_hash
     GROUP BY g.database_name, g.query_id, g.row_query_hash, g.replica_role
 )";
 
@@ -1338,13 +1299,12 @@ plan_pairs AS
     -- day not built is all live, and a built day keeps only its rows at or above its watermark ($10) live. Summed per
     -- (query_id, plan_id, plan hash), the only read of either source: plan_dedup recombines it per hash (sums recombine exactly),
     -- and the best plan's force target is picked from it (plan_pick), so the sources are read once for both.
-    -- #10262: per statement (query_hash), as the fact's plan_dedup keys it, once statement_split allows it, and #11408: the hash is the pick over a
-    -- plan key's rows, as the fact's plan_agg takes it, and a query whose key carries two hashes or a NULL one is one query (the moving CTE below). A
-    -- day built before the totals held the column and left unmarked by V330 carries a NULL query_hash.
+    -- #10262: per statement (query_hash) too, as the fact's plan_dedup keys it, once statement_split allows it. A day built before the totals
+    -- held the column and left unmarked by V330 carries a NULL query_hash, a key of its own.
     SELECT
         u.database_name,
         u.query_id,
-        CASE WHEN ss.split AND COUNT(u.query_hash) = COUNT(*) AND MIN(u.query_hash) = MAX(u.query_hash) THEN MIN(u.query_hash) END AS query_hash,
+        CASE WHEN ss.split THEN u.query_hash END AS query_hash,
         u.replica_role,
         u.query_plan_hash,
         u.plan_id,
@@ -1393,40 +1353,25 @@ plan_pairs AS
     -- #10260: a NULL hash is not a plan to compare, as in the fact's plan_dedup (PgFactCollector.QueryPerf.cs).
     WHERE u.query_plan_hash IS NOT NULL
     /*SEC*/
-    GROUP BY u.database_name, u.query_id, u.replica_role, u.query_plan_hash, u.plan_id, ss.split
-),
-moving AS
-(
-    -- #11408: the queries whose statement hash moves, as the fact's moving CTE reads them (PgFactCollector.QueryPerf.cs says why).
-    SELECT DISTINCT
-        database_name AS mv_database_name,
-        query_id AS mv_query_id,
-        replica_role AS mv_replica_role
-    FROM plan_pairs
-    WHERE query_hash IS NULL
+    GROUP BY u.database_name, u.query_id, CASE WHEN ss.split THEN u.query_hash END, u.replica_role, u.query_plan_hash, u.plan_id
 ),
 plan_dedup AS
 (
-    -- Per (query_id, statement hash, plan hash), the sum of the pairs above: MAX(plan_id) and MAX(last_exec) are unchanged. A moving query has a
-    -- NULL hash on every row (#11408), as in the fact's plan_dedup.
+    -- Per (query_id, statement hash, plan hash), the sum of the pairs above: MAX(plan_id) and MAX(last_exec) are unchanged.
     SELECT
-        p.database_name,
-        p.query_id,
-        CASE WHEN m.mv_query_id IS NULL THEN p.query_hash END AS query_hash,
-        p.replica_role,
-        p.query_plan_hash,
-        MAX(p.plan_id) AS plan_id,
-        SUM(p.execs) AS execs,
-        SUM(p.cpu_us_sum)::DOUBLE PRECISION / NULLIF(SUM(p.execs), 0) AS cpu_per_exec,
-        SUM(p.dur_us_sum)::DOUBLE PRECISION / NULLIF(SUM(p.execs), 0) AS dur_per_exec,
-        MAX(p.last_exec) AS last_exec
-    FROM plan_pairs AS p
-    LEFT JOIN moving AS m
-      ON  m.mv_database_name = p.database_name
-      AND m.mv_query_id = p.query_id
-      AND m.mv_replica_role IS NOT DISTINCT FROM p.replica_role
-    GROUP BY p.database_name, p.query_id, CASE WHEN m.mv_query_id IS NULL THEN p.query_hash END, p.replica_role, p.query_plan_hash
-    HAVING SUM(p.execs) >= 25
+        database_name,
+        query_id,
+        query_hash,
+        replica_role,
+        query_plan_hash,
+        MAX(plan_id) AS plan_id,
+        SUM(execs) AS execs,
+        SUM(cpu_us_sum)::DOUBLE PRECISION / NULLIF(SUM(execs), 0) AS cpu_per_exec,
+        SUM(dur_us_sum)::DOUBLE PRECISION / NULLIF(SUM(execs), 0) AS dur_per_exec,
+        MAX(last_exec) AS last_exec
+    FROM plan_pairs
+    GROUP BY database_name, query_id, query_hash, replica_role, query_plan_hash
+    HAVING SUM(execs) >= 25
 ),
 ";
 
