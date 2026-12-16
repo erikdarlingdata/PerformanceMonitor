@@ -41,7 +41,7 @@ public sealed class DarlingSeedSnapshotTests
     private static string Command(string mode)
     {
         var admin = new NpgsqlConnectionStringBuilder(Admin!);
-        return $"PM_FIRSTCALL_SEED_JOBS=1 PM_FIRSTCALL_PG_BIN='{RuntimeBin}' PM_FIRSTCALL_PG_PORT={admin.Port} PM_FIRSTCALL_PG_USER='{admin.Username}' PGPASSWORD='{admin.Password}' bash '{Script()}' {mode}";
+        return $"PM_FIRSTCALL_PG_BIN='{RuntimeBin}' PM_FIRSTCALL_PG_PORT={admin.Port} PM_FIRSTCALL_PG_USER='{admin.Username}' PGPASSWORD='{admin.Password}' bash '{Script()}' {mode}";
     }
 
     [Fact]

@@ -34,8 +34,9 @@ case "${mode}" in
     # The harness has made the empty database. The seeded store keeps the extension in the collect schema (the first schema of its search path), so it goes there first. The extension and the pre/post restore calls are TimescaleDB's documented logical restore.
     run psql "${conn[@]}" -d "${db}" -v ON_ERROR_STOP=1 -c "CREATE SCHEMA IF NOT EXISTS collect" -c "CREATE EXTENSION IF NOT EXISTS timescaledb SCHEMA collect" -c "SELECT timescaledb_pre_restore()"
     log="$(mktemp)"
+    # Serial on purpose: a parallel pg_restore loads TimescaleDB's catalog tables out of foreign key order (chunk before hypertable) and fails (measured on the test rig).
     # pg_restore reports the extension that already exists as an error and goes on: any other error line fails the restore.
-    run pg_restore "${conn[@]}" -j "${jobs}" --no-owner --no-privileges -d "${db}" "${target}" >"${log}" 2>&1 || true
+    run pg_restore "${conn[@]}" --no-owner --no-privileges -d "${db}" "${target}" >"${log}" 2>&1 || true
     if grep -i 'error' "${log}" | grep -v -i 'already exists' | grep -v -i 'errors ignored on restore' >/dev/null; then
       grep -i -B1 'error' "${log}" | head -n 40 >&2
       exit 1
