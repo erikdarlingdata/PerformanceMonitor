@@ -65,6 +65,8 @@ public sealed partial class DarlingSpeedBudgetStateTests
             await AssertDefaultPartitionsAreEmptyAsync(connection, ct);
             await AssertEveryClosedDayIsBuiltAsync(connection, fixture, ct);
             await AssertHourlyRollupsCoverEveryClosedHourAsync(connection, fixture, ct);
+            await AssertQueryStoreComposeRollupHoldsEveryClosedHourAsync(connection, fixture, ct);
+            await AssertQueryStoreEdgeMarginComesFromTheIntervalLengthAsync(connection, fixture, ct);
             await AssertPolicyJobsRanAndNoJobIsDueAsync(connection, fixture, ct);
             await AssertQueryStoreReadIndexesAreValidAsync(fixture, ct);
             await AssertEveryCollectionHasItsSummaryRowAsync(connection, ct);
@@ -174,6 +176,7 @@ public sealed partial class DarlingSpeedBudgetStateTests
                 await InsertDayAsync(connection, table, serverIds, dayStart, day, ct);
             }
 
+            await InsertQueryStoreHealthCaptureAsync(connection, dayStart, day, ct);
             await state.AfterDayAsync(owner, dayStart, dayStart.AddDays(1), ct);
         }
 
@@ -221,6 +224,16 @@ public sealed partial class DarlingSpeedBudgetStateTests
 
         return found.OrderBy(t => t, StringComparer.Ordinal).ToList();
     }
+
+    /// <summary>
+    /// One Query Store health capture at noon of the day for every database of every server the wide table holds so far, with no interval length, as
+    /// the seeder's generic fill leaves it. The seed's day step sets the length (#11715).
+    /// </summary>
+    private static Task InsertQueryStoreHealthCaptureAsync(NpgsqlConnection connection, DateTime dayStart, int day, CancellationToken ct) =>
+        ExecAsync(connection,
+            $@"INSERT INTO collect.query_store_health (config_id, capture_time, server_id, server_name, database_name)
+               SELECT {day} * 1000000 + row_number() OVER (ORDER BY d.server_id, d.database_name), {Literal(dayStart.AddHours(12))}, d.server_id, 'fixture', d.database_name
+               FROM (SELECT DISTINCT server_id, database_name FROM collect.query_store_interval_wide) AS d", ct);
 
     private static async Task<IReadOnlyList<int>> InsertServersAsync(NpgsqlConnection connection, CancellationToken ct)
     {
@@ -501,6 +514,52 @@ public sealed partial class DarlingSpeedBudgetStateTests
         }
 
         Assert.True(fixture.State.BuilderTicks.Count >= 10, $"Only {fixture.State.BuilderTicks.Count} builders ran.");
+    }
+
+    /// <summary>
+    /// #11715: the compose rollup holds every closed hour the service would build, comparison rows included. <see cref="QueryStoreComposeStamp.MaxBuildsPerTick"/>
+    /// caps a tick's plan and Deferred counts only the planned hours, so a builder loop that stopped when Deferred read 0 left all but one tick's hours
+    /// unbuilt, and the comparison reads took their slow paths. A plan made after the finish is empty, and more hours are built than one tick takes.
+    /// </summary>
+    private static async Task AssertQueryStoreComposeRollupHoldsEveryClosedHourAsync(NpgsqlConnection connection, Fixture fixture, CancellationToken ct)
+    {
+        var plan = await QueryStoreComposeStamp.PlanAsync(connection, fixture.End, DarlingRetention.QueryStoreIntervalWideRetentionDays, ct);
+        var left = plan.Builds.Concat(plan.ExtraBacklog ?? []).Select(b => b.Hour.ToString("yyyy-MM-dd HH", CultureInfo.InvariantCulture)).Distinct().ToList();
+        Assert.True(left.Count == 0, $"{left.Count} hours the compose rollup would still build after the finish (first {left.FirstOrDefault()}), {fixture.State.BuilderTicks["query_store_compose_stamp"]} ticks ran.");
+
+        await using var read = new NpgsqlCommand(
+            @"SELECT count(DISTINCT hour), count(*) FILTER (WHERE built_seq IS NOT DISTINCT FROM late_seq AND cmp_built_seq IS DISTINCT FROM late_seq)
+              FROM collect.query_store_compose_stamp_built", connection);
+        await using var reader = await read.ExecuteReaderAsync(ct);
+        await reader.ReadAsync(ct);
+        Assert.True(reader.GetInt64(0) > QueryStoreComposeStamp.MaxBuildsPerTick, $"Only {reader.GetInt64(0)} hours built, so the check proves nothing about the plan's cap.");
+        Assert.True(reader.GetInt64(1) == 0, $"{reader.GetInt64(1)} built (hour, server) pairs have their rollup rows built and trail the late sequence in the comparison table.");
+    }
+
+    /// <summary>
+    /// #11715: a read's edge margin comes from the Query Store interval length of the server's health captures, and falls back to the 26 hour
+    /// purge margin when a database has none. The seed gives every capture a 60 minute length, so the margin is the one a 60 minute server's read takes.
+    /// </summary>
+    private static async Task AssertQueryStoreEdgeMarginComesFromTheIntervalLengthAsync(NpgsqlConnection connection, Fixture fixture, CancellationToken ct)
+    {
+        var serverIds = new List<int>();
+        await using (var read = new NpgsqlCommand("SELECT DISTINCT server_id FROM collect.query_store_interval_wide ORDER BY server_id", connection))
+        await using (var reader = await read.ExecuteReaderAsync(ct))
+        {
+            while (await reader.ReadAsync(ct))
+            {
+                serverIds.Add(reader.GetInt32(0));
+            }
+        }
+
+        Assert.NotEmpty(serverIds);
+        var expected = QueryStoreIntervalWide.EdgeMarginFor(TimeSpan.FromMinutes(DarlingSpeedBudgetState.QueryStoreIntervalLengthMinutes));
+        Assert.True(expected < QueryStoreIntervalWide.PurgeEdgeMargin, "The margin of a 60 minute interval is not under the purge margin, so the check proves nothing.");
+        foreach (var serverId in serverIds)
+        {
+            var (margin, _) = await QueryStoreIntervalWide.ResolveEdgeMarginAndLongestSpanAsync(connection, serverId, fixture.End.AddDays(-1), fixture.End, 120, ct);
+            Assert.True(margin == expected, $"Server {serverId}'s edge margin is {margin.TotalMinutes:0} minutes, not the {expected.TotalMinutes:0} of a 60 minute interval.");
+        }
     }
 
     /// <summary>
