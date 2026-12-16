@@ -220,6 +220,39 @@ VALUES ($1,$2,$3,$4,$5,$6,$7,'Regular',$8,$9,$9,$10,$11,5000,7000,1,$12,0)",
         });
     }
 
+    /// <summary>
+    /// #11774: <c>captures[].forced_plan_count</c> counts the forces of each database's own newest capture, matched by the capture times the read already
+    /// found. A database whose newest capture is older than another's counts its own, a force that is only in an earlier capture does not count, and the
+    /// query and plan filters narrow the count as they narrow the list. DbA's newest capture is at T0+60m (plan 3 was only in the first, so it is not
+    /// counted), DbB's is at T0+30m (plan 6 was only in the first).
+    /// </summary>
+    [Fact]
+    public async Task TheCaptureCounts_AreEachDatabasesNewestCapture_AndFollowTheQueryAndPlanFilters()
+    {
+        await WithStoreAsync(async (rig, ct) =>
+        {
+            await CaptureAsync(rig.Connection, ct, "CountA", T0, (1, 101, 0, null), (2, 102, 0, null), (3, 103, 0, null));
+            await CaptureAsync(rig.Connection, ct, "CountA", T0.AddMinutes(30), (1, 101, 0, null), (2, 102, 0, null));
+            await CaptureAsync(rig.Connection, ct, "CountA", T0.AddMinutes(60), (1, 101, 0, null), (2, 102, 0, null), (4, 104, 0, null));
+            await CaptureAsync(rig.Connection, ct, "CountB", T0, (5, 105, 0, null), (6, 106, 0, null));
+            await CaptureAsync(rig.Connection, ct, "CountB", T0.AddMinutes(30), (5, 105, 0, null), (7, 107, 0, null));
+
+            async Task<Dictionary<string, int>> CountsAsync(DatabaseFilter databases, long? queryId, long? planId)
+            {
+                var read = await DarlingForcedPlanStateReader.ReadAsync(rig.Postgres, ServerId, databases, queryId, T0.AddHours(-1), AsOf, null, 30, planId, ct);
+                return read.Captures.ToDictionary(c => c.DatabaseName, c => c.ForcedPlanCount);
+            }
+
+            Assert.Equal(new Dictionary<string, int> { ["CountA"] = 3, ["CountB"] = 2 }, await CountsAsync(DatabaseFilter.All, null, null));
+            Assert.Equal(new Dictionary<string, int> { ["CountB"] = 2 }, await CountsAsync(DatabaseFilter.One("CountB"), null, null));
+            Assert.Equal(new Dictionary<string, int> { ["CountA"] = 1, ["CountB"] = 0 }, await CountsAsync(DatabaseFilter.All, 101, null));
+            Assert.Equal(new Dictionary<string, int> { ["CountA"] = 0, ["CountB"] = 1 }, await CountsAsync(DatabaseFilter.All, null, 7));
+            /* A force that is not in its database's newest capture counts for nothing, whichever filter names it. */
+            Assert.Equal(new Dictionary<string, int> { ["CountA"] = 0, ["CountB"] = 0 }, await CountsAsync(DatabaseFilter.All, 103, null));
+            return 0;
+        });
+    }
+
     [Fact]
     public async Task FirstSeen_IsTheFirstCaptureOfTheCurrentRun_AndAForceSetAgainStartsANewRun()
     {

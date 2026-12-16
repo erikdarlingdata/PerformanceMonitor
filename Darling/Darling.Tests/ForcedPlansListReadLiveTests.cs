@@ -161,6 +161,71 @@ LIMIT 2001";
         });
 
     /// <summary>
+    /// #11774: the last absence of a force with a gap is found by marker rank, and the first sighting is the first capture after it. Seven shapes over two
+    /// databases whose newest markers differ (DbF's newest capture is 30 minutes older than DbE's), each with its first sighting asserted and the whole reply
+    /// held to the old statement's: a gap in the middle, two gaps, a force missing from the newest capture but present before and after an earlier gap, a force
+    /// removed for a long stretch and set again, a force in every capture, a force first seen mid window, and the same gaps judged against the older database's own
+    /// markers. Minute m is the capture m minutes before DbE's newest.
+    /// </summary>
+    [Fact]
+    public Task TheFirstSightingOfAForceWithGaps_IsTheCaptureAfterItsNewestAbsence_AndTheReplyEqualsTheOldStatements() =>
+        WithSeedAsync(async (connection, serverId, from, to, ct) =>
+        {
+            const string e = "DbE", f = "DbF";
+            var collectionIds = CollectionIdGenerator.Next();
+            var newest = to.AddMinutes(-1);
+
+            async Task MarkersAsync(string db, int firstMinute, int lastMinute) =>
+                await ExecAsync(connection, ct,
+                    @"INSERT INTO collect.query_store_forced_plans (collection_id, collection_time, server_id, server_name, database_name)
+                      SELECT $1 + 90000000 + $5 * 1000 + m, $2 - m * interval '1 minute', $3, 'a11774', $4
+                      FROM generate_series($6, $7) m",
+                    collectionIds, newest, serverId, db, db == e ? 1 : 2, firstMinute, lastMinute);
+
+            async Task ForceAsync(string db, int plan, string presentWhen, int firstMinute, int lastMinute) =>
+                await ExecAsync(connection, ct,
+                    $@"INSERT INTO collect.query_store_forced_plans (collection_id, collection_time, server_id, server_name, database_name, plan_id, query_id, query_plan_hash, plan_forcing_type)
+                       SELECT $1 + 91000000 + $5 * 1000 + m, $2 - m * interval '1 minute', $3, 'a11774', $4, $5, $5 + 4000, '0xPH' || $5, 'MANUAL'
+                       FROM generate_series($6, $7) m WHERE {presentWhen}",
+                    collectionIds, newest, serverId, db, plan, firstMinute, lastMinute);
+
+            await MarkersAsync(e, 0, 59);
+            await MarkersAsync(f, 30, 89);
+            await ForceAsync(e, 2001, "m NOT BETWEEN 20 AND 25", 0, 59);                /* one gap: first seen is minute 19 */
+            await ForceAsync(e, 2002, "m NOT BETWEEN 10 AND 12 AND m NOT BETWEEN 30 AND 32", 0, 59); /* two gaps: minute 9 */
+            await ForceAsync(e, 2003, "m <> 0 AND m NOT BETWEEN 20 AND 25", 0, 59);     /* missing from the newest capture: REMOVED, no first sighting */
+            await ForceAsync(e, 2004, "m NOT BETWEEN 5 AND 39", 0, 59);                 /* removed for a long stretch and set again: minute 4 */
+            await ForceAsync(e, 2005, "true", 0, 59);                                   /* in every capture: minute 59 */
+            await ForceAsync(e, 2006, "m <= 29", 0, 29);                                /* first seen mid window: minute 29 */
+            await ForceAsync(f, 2101, "true", 30, 89);                                  /* the older database, every capture: minute 89 */
+            await ForceAsync(f, 2102, "m NOT BETWEEN 50 AND 55", 30, 89);               /* a gap judged against its own markers: minute 49 */
+            await ForceAsync(f, 2103, "m <> 30", 30, 89);                               /* missing from ITS newest capture: REMOVED */
+            await ExecAsync(connection, ct, "ANALYZE collect.query_store_forced_plans");
+
+            var expected = await RowsAsync(connection, OldSql, serverId, from, to, null, null, ct);
+            var actual = await RowsAsync(connection, DarlingForcedPlanStateReader.ForcesSql(DatabaseFilter.All, 2000), serverId, from, to, null, null, ct);
+            Assert.Equal(expected, actual);
+
+            string FirstSeen(string db, int plan)
+            {
+                var row = Assert.Single(actual, r => r.Split('|')[0] == db && r.Split('|')[1] == plan.ToString(CultureInfo.InvariantCulture));
+                return row.Split('|')[7];
+            }
+
+            string At(int minutes) => Convert.ToString(newest.AddMinutes(-minutes), CultureInfo.InvariantCulture)!;
+
+            Assert.Equal(At(19), FirstSeen(e, 2001));
+            Assert.Equal(At(9), FirstSeen(e, 2002));
+            Assert.Equal("<null>", FirstSeen(e, 2003));
+            Assert.Equal(At(4), FirstSeen(e, 2004));
+            Assert.Equal(At(59), FirstSeen(e, 2005));
+            Assert.Equal(At(29), FirstSeen(e, 2006));
+            Assert.Equal(At(89), FirstSeen(f, 2101));
+            Assert.Equal(At(49), FirstSeen(f, 2102));
+            Assert.Equal("<null>", FirstSeen(f, 2103));
+        });
+
+    /// <summary>
     /// #8570, the field cause: the force list is planned with nested loops off, so stale statistics on the window (a window past the end of the
     /// <c>collection_time</c> histogram is estimated at one row) cannot send it into nested loops over the window rows (33.5 s in the field, 45 ms with
     /// nested loops off). The setting is <c>SET LOCAL</c> in a read-only transaction of the read's own, so the pooled connection must come back as it was.
