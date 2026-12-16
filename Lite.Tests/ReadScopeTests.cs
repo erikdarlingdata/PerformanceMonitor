@@ -226,7 +226,7 @@ FROM range(1000000) a, range(1000000) b";
         await Task.Run(async () =>
         {
             ReadScope.Enter(cts.Token);
-            await runner.RequestAsync(new[] { new PerformanceMonitorLite.Models.ServerSummaryItem(), new PerformanceMonitorLite.Models.ServerSummaryItem() });
+            await runner.RequestAsync(new[] { new ServerSummaryItem(), new ServerSummaryItem() });
             /* The caller's own scope is untouched: the sweep's clear stayed inside the sweep. */
             Assert.True(ReadScope.IsCancelled);
         });
