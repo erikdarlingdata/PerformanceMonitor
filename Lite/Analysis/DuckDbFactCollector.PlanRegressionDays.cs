@@ -426,9 +426,9 @@ WHERE server_id = $1
             while (await reader.ReadAsync(token)) rows.Add(ReadPartial(reader, strings));
             return rows;
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or DuckDBException)
+        catch (Exception ex) when (!AnalysisAbandon.IsExpected(ex, token))
         {
-            /* The sweep deleted the file, or it is unreadable: the caller reads the day as intervals. */
+            /* The sweep deleted the file, or it is unreadable: the caller reads the day as intervals, and a real fault shows there too. */
             return null;
         }
     }
