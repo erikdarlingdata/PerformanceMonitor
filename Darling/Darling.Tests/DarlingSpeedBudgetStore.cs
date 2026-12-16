@@ -246,6 +246,14 @@ internal static partial class DarlingSpeedBudgetStore
                 tables = tables.Where(t => t.Name != "query_store_interval_wide").ToList();
             }
 
+            /* #11775: PM_SEED_ONLY=query_stats,procedure_stats seeds only the named collect tables (the day statements and the day steps over them), for a lab of one read:
+               the seed at scale 0.25 took 1,315 s. Unset, nothing changes. A store seeded this way is for a lab and is not the first-call pass's store. */
+            if (Environment.GetEnvironmentVariable("PM_SEED_ONLY") is { Length: > 0 } only)
+            {
+                var named = only.Split(',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries).ToHashSet(StringComparer.Ordinal);
+                tables = tables.Where(t => named.Contains(t.Name)).ToList();
+            }
+
             var cadences = await ReadCadencesAsync(dataSource, ct);
 
             if (phases is not null)

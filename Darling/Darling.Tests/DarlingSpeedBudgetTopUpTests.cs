@@ -105,6 +105,16 @@ public sealed class DarlingSpeedBudgetTopUpTests
             Assert.Equal(1L, Convert.ToInt64(sweep[0][0]));
             Assert.True(Convert.ToInt64(sweep[0][1]) > 0, "The sweep has no server verdict.");
 
+            /* #11775: the collector writes the summary rows beside each raw batch and the duration trends read them in place of the raw rows, so a collection copied to
+               now carries its row, or the trends would fall back to the raw rows for the whole window. */
+            foreach (var (raw, summary) in new[] { ("collect.query_stats", "collect.query_stats_collection"), ("collect.procedure_stats", "collect.procedure_stats_totals") })
+            {
+                var rawRows = Convert.ToInt64((await QueryAsync(cs, $"SELECT count(*) FROM {raw} WHERE collection_time = TIMESTAMP '{nowText}'"))[0][0]);
+                var summaryRows = Convert.ToInt64((await QueryAsync(cs, $"SELECT COALESCE(sum({(raw.EndsWith("query_stats", StringComparison.Ordinal) ? "n" : "row_count")}), 0) FROM {summary} WHERE collection_time = TIMESTAMP '{nowText}'"))[0][0]);
+                Assert.True(rawRows > 0, $"The top-up wrote no {raw} rows at now.");
+                Assert.Equal(rawRows, summaryRows);
+            }
+
             /* Within five minutes there is no second top-up, and past five minutes there is. */
             clock = clock.AddMinutes(4);
             Assert.False(await topUp.TopUpIfDueAsync(cs, seeded.EndUtc, ct));

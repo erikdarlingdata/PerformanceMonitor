@@ -91,6 +91,9 @@ internal sealed class DarlingSpeedBudgetTopUp
             RowsWritten[source.Table] = (RowsWritten.TryGetValue(source.Table, out var before) ? before : 0) + written;
         }
 
+        /* #11775: the collector writes each collection's summary rows with its batch; the duration trends read them in place of the raw rows. The range ends a millisecond on because a timestamp parameter keeps
+           microseconds only, so one tick would make [now, now) and match nothing. */
+        await DarlingSpeedBudgetState.WriteCollectionSummariesAsync(connection, now, now.AddMilliseconds(1), ct);
         await WriteStoreConnectionSampleAsync(connection, now, ct);
         await WriteFleetSweepAsync(connectionString, connection, now, ct);
         Runs++;
