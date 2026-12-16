@@ -274,7 +274,19 @@ internal sealed class DarlingSpeedBudgetState : IDarlingSeedPhases
                     {
                         var mat = await TimescaleSupport.ResolveMaterializationAsync(connection, target.View, ct);
                         var free = mat is not null && await TimescaleSupport.HoleFreeThroughAsync(connection, target, mat.Value, from, to, Array.Empty<(DateTime Start, DateTime End)>(), ct);
-                        detail.Add($"{target.View}={(free ? "free" : "HOLE")}");
+                        var holeHours = new List<string>();
+                        if (!free)
+                        {
+                            for (var h = from; h < to; h = h.AddHours(1))
+                            {
+                                if (!await TimescaleSupport.HoleFreeThroughAsync(connection, target, mat!.Value, h, h.AddHours(1) < to ? h.AddHours(1) : to, Array.Empty<(DateTime Start, DateTime End)>(), ct))
+                                {
+                                    holeHours.Add(h.ToString("MM-dd HH", CultureInfo.InvariantCulture));
+                                }
+                            }
+                        }
+
+                        detail.Add($"{target.View}={(free ? "free" : "HOLE " + string.Join(",", holeHours.Take(30)) + " (" + holeHours.Count + ")")}");
                     }
 
                     detail.Add($"scan {from:o} to {to:o}");
