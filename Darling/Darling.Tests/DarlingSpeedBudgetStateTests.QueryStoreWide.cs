@@ -180,6 +180,12 @@ public sealed partial class DarlingSpeedBudgetStateTests
 
                 var covered = await DarlingQueryStoreRegressionReader.GetTableCoverageAsync(data, busy.ServerId, windowStart, windowEnd, regressions.Spans!, DatabaseFilter.All, ct);
                 facts2.Add($"coverage baseline {covered.HasBaseline} recent {covered.HasRecent}, spans {regressions.Spans}");
+                var gapFloorDay = DateTime.SpecifyKind(seeded.StartUtc.AddDays(-DarlingSpeedBudgetStore.QueryStoreExtraDays).Date, DateTimeKind.Unspecified);
+                await using var gap = new NpgsqlCommand(QueryStoreIntervalWide.MaxCollectionGapSql, connection);
+                gap.Parameters.AddWithValue(busy.ServerId);
+                gap.Parameters.AddWithValue(NpgsqlTypes.NpgsqlDbType.Timestamp, gapFloorDay);
+                gap.Parameters.AddWithValue(NpgsqlTypes.NpgsqlDbType.Timestamp, gapFloorDay.AddDays(QueryStoreIntervalWide.GapCacheWindowDays));
+                facts2.Add($"largest query_store log gap in the three days from {gapFloorDay:o}: {await gap.ExecuteScalarAsync(ct)} s");
                 Assert.Fail($"the 24 hour regression read ({regressions.Source}) finds no query on the seeded store: " + string.Join("; ", facts2));
             }
         }

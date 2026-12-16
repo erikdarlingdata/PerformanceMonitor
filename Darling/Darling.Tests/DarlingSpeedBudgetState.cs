@@ -95,7 +95,34 @@ internal sealed class DarlingSpeedBudgetState : IDarlingSeedPhases
 
             _latest = latest;
             _wide = wide;
+
+            await WriteQueryStoreCollectionLogAsync(connection, serverIds, queryStoreStartUtc, endUtc, ct);
         }
+    }
+
+    /// <summary>The cadence of the Query Store collection log rows the seed writes, in minutes, well inside <see cref="QueryStoreIntervalWide.MaxBelowFloorCadence"/>.</summary>
+    internal const int QueryStoreLogCadenceMinutes = 15;
+
+    /// <summary>
+    /// #11715: the successful <c>query_store</c> runs the service logs for every collection, over the whole Query Store history from the midnight of its first day. A read that goes
+    /// below raw's floor (<c>QueryStoreIntervalWide.CadenceAllowsAsync</c>, for the wide and the latest table) asks the log for the largest gap in the three days from its table's
+    /// floor day, and answers raw's floor when that gap is over <see cref="QueryStoreIntervalWide.MaxBelowFloorCadence"/>. The seeder writes the generic log rows for the week only,
+    /// and the days before it hold none, so the gap from the floor day's midnight to the week's first row was days long and a 24 hour regression read took its baseline
+    /// from raw's few days, not from the interval tables' week.
+    /// </summary>
+    private static async Task WriteQueryStoreCollectionLogAsync(NpgsqlConnection connection, IReadOnlyList<int> serverIds, DateTime queryStoreStartUtc, DateTime endUtc, CancellationToken ct)
+    {
+        await using var insert = new NpgsqlCommand(
+            @"INSERT INTO collect.collection_log (log_id, collection_time, server_id, collector_name, status, rows_collected, duration_ms)
+              SELECT 9100000000000 + s.ord * 1000000 + n.i, $1 + n.i * ($2 * INTERVAL '1 minute'), s.server_id, 'query_store', 'SUCCESS', 3, 40
+              FROM unnest($3::integer[]) WITH ORDINALITY AS s(server_id, ord)
+              CROSS JOIN generate_series(0, $4::integer) AS n(i)", connection) { CommandTimeout = 0 };
+        var first = DateTime.SpecifyKind(queryStoreStartUtc.Date, DateTimeKind.Unspecified);
+        insert.Parameters.AddWithValue(NpgsqlTypes.NpgsqlDbType.Timestamp, first);
+        insert.Parameters.AddWithValue(NpgsqlTypes.NpgsqlDbType.Integer, QueryStoreLogCadenceMinutes);
+        insert.Parameters.AddWithValue(NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Integer, serverIds.ToArray());
+        insert.Parameters.AddWithValue(NpgsqlTypes.NpgsqlDbType.Integer, (int)((endUtc - first).TotalMinutes / QueryStoreLogCadenceMinutes));
+        await insert.ExecuteNonQueryAsync(ct);
     }
 
     private QueryStoreIntervalLatest? _latest;
