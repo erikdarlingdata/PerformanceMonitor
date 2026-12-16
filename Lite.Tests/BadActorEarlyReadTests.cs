@@ -372,10 +372,30 @@ public sealed class BadActorEarlyReadPassTests : IClassFixture<SharedDuckDbFixtu
         using (var seeder = new TestDataSeeder(_duckDb))
             await seeder.SeedEverythingOnFireServerAsync();
 
+        /* Six hashes that each ran a few hundred times at two seconds of CPU a run, so the pass has bad actors a finding names. */
+        using (var readLock = _duckDb.AcquireReadLock())
+        using (var connection = _duckDb.CreateConnection())
+        {
+            await connection.OpenAsync(TestContext.Current.CancellationToken);
+            using var cmd = connection.CreateCommand();
+            cmd.CommandText = @"
+INSERT INTO query_stats
+    (collection_id, collection_time, server_id, server_name, database_name, query_hash, query_plan_hash, plan_handle,
+     statement_start_offset, statement_end_offset, creation_time, max_dop, delta_execution_count, delta_worker_time,
+     delta_elapsed_time, delta_logical_reads, delta_spills, query_text)
+SELECT -900000000 - (h * 100 + m), $1 - to_minutes(m * 10 + 5), $2, $3, 'Db' || (h % 2), '0xH' || h, '0xP' || h,
+       CASE WHEN h < 4 THEN '0xHANDLE' || h END, 0, 100, $1 - to_days(3), 4, 100, 200000000, 300000000, 900000, 0, 'SELECT ' || h
+FROM range(0, 6) AS hh(h) CROSS JOIN range(0, 12) AS mm(m)";
+            cmd.Parameters.Add(new DuckDBParameter { Value = TestDataSeeder.TestPeriodEnd });
+            cmd.Parameters.Add(new DuckDBParameter { Value = TestDataSeeder.TestServerId });
+            cmd.Parameters.Add(new DuckDBParameter { Value = TestDataSeeder.TestServerName });
+            await cmd.ExecuteNonQueryAsync(TestContext.Current.CancellationToken);
+        }
+
         var without = await PassAsync(early: false);
         var with = await PassAsync(early: true);
 
-        Assert.Contains("BAD_ACTOR_", without, StringComparison.Ordinal);
+        Assert.Contains("bad_actor_query", without, StringComparison.Ordinal);
         Assert.Equal(without, with);
 
         if (Environment.GetEnvironmentVariable("PM_TIMING_HARNESS") != "1")
