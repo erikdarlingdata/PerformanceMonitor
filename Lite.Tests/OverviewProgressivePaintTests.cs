@@ -28,8 +28,8 @@ public sealed class OverviewProgressivePaintTests
         var drawn = new List<string>();
         var heldWaits = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
 
-        var waits = OverviewProgressivePaint.PaintWhenDoneAsync(default, () => drawn.Add("waits"), null, heldWaits.Task);
-        var cpu = OverviewProgressivePaint.PaintWhenDoneAsync(default, () => drawn.Add("cpu"), null, Task.FromResult(1));
+        var waits = OverviewProgressivePaint.PaintWhenDoneAsync([heldWaits.Task], () => drawn.Add("waits"), null, default);
+        var cpu = OverviewProgressivePaint.PaintWhenDoneAsync([Task.FromResult(1)], () => drawn.Add("cpu"), null, default);
 
         await cpu;
         Assert.Equal(["cpu"], drawn);
@@ -47,7 +47,7 @@ public sealed class OverviewProgressivePaintTests
         using var cancel = new CancellationTokenSource();
         var held = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
 
-        var lane = OverviewProgressivePaint.PaintWhenDoneAsync(cancel.Token, () => drawn.Add("late"), null, held.Task);
+        var lane = OverviewProgressivePaint.PaintWhenDoneAsync([held.Task], () => drawn.Add("late"), null, cancel.Token);
         cancel.Cancel();
         held.SetResult(1);
         await lane;
@@ -61,8 +61,9 @@ public sealed class OverviewProgressivePaintTests
         var drawn = new List<string>();
         Exception? reported = null;
 
-        await OverviewProgressivePaint.PaintWhenDoneAsync(default, () => drawn.Add("failed lane"), ex => reported = ex,
-            Task.FromException(new TimeoutException("the read missed its deadline")), Task.FromResult(1));
+        await OverviewProgressivePaint.PaintWhenDoneAsync(
+            [Task.FromException(new TimeoutException("the read missed its deadline")), Task.FromResult(1)],
+            () => drawn.Add("failed lane"), ex => reported = ex, default);
 
         Assert.Equal(["failed lane"], drawn);
         Assert.Equal("the read missed its deadline", reported?.Message);
@@ -75,8 +76,8 @@ public sealed class OverviewProgressivePaintTests
         var heldLaneRead = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
         var heldRefRead = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
 
-        var lane = OverviewProgressivePaint.PaintWhenDoneAsync(default, () => drawn.Add("lane"), null, heldLaneRead.Task);
-        var ghost = OverviewProgressivePaint.PaintWhenDoneAsync(default, () => drawn.Add("ghost"), null, lane, heldRefRead.Task);
+        var lane = OverviewProgressivePaint.PaintWhenDoneAsync([heldLaneRead.Task], () => drawn.Add("lane"), null, default);
+        var ghost = OverviewProgressivePaint.PaintWhenDoneAsync([lane, heldRefRead.Task], () => drawn.Add("ghost"), null, default);
 
         heldRefRead.SetResult(1);
         await Task.Yield();

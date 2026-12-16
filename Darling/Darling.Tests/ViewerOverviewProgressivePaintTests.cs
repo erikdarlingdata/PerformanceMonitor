@@ -28,8 +28,8 @@ public sealed class ViewerOverviewProgressivePaintTests
         var drawn = new List<string>();
         var heldWaits = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
 
-        var waits = OverviewProgressivePaint.PaintWhenDoneAsync(default, () => drawn.Add("waits"), null, heldWaits.Task);
-        var cpu = OverviewProgressivePaint.PaintWhenDoneAsync(default, () => drawn.Add("cpu"), null, Task.FromResult(1));
+        var waits = OverviewProgressivePaint.PaintWhenDoneAsync([heldWaits.Task], () => drawn.Add("waits"), null, default);
+        var cpu = OverviewProgressivePaint.PaintWhenDoneAsync([Task.FromResult(1)], () => drawn.Add("cpu"), null, default);
 
         await cpu;
         Assert.Equal(["cpu"], drawn);

@@ -237,7 +237,7 @@ public partial class CorrelatedTimelineLanesControl : UserControl
 
             // minAnomalyValue: absolute floor below which dots/arrows are suppressed even if outside band.
             // Prevents "1% CPU above 0.5% baseline" false alarms on idle servers.
-            var cpuPaint = OverviewProgressivePaint.PaintWhenDoneAsync(cancel, () =>
+            var cpuPaint = OverviewProgressivePaint.PaintWhenDoneAsync([cpuTask, cpuBaselineTask], () =>
             {
                 var cpuBaseline = cpuBaselineTask.IsCompletedSuccessfully ? cpuBaselineTask.Result : null;
                 if (cpuTask.IsCompletedSuccessfully)
@@ -256,9 +256,9 @@ public partial class CorrelatedTimelineLanesControl : UserControl
                 }
                 else
                     ShowFailed(CpuChart, "CPU %");
-            }, LogFetchFailed, cpuTask, cpuBaselineTask);
+            }, LogFetchFailed, cancel);
 
-            var waitPaint = OverviewProgressivePaint.PaintWhenDoneAsync(cancel, () =>
+            var waitPaint = OverviewProgressivePaint.PaintWhenDoneAsync([waitTask, waitBaselineTask], () =>
             {
                 var waitBaseline = waitBaselineTask.IsCompletedSuccessfully ? waitBaselineTask.Result : null;
                 if (waitTask.IsCompletedSuccessfully)
@@ -270,9 +270,9 @@ public partial class CorrelatedTimelineLanesControl : UserControl
                 }
                 else
                     ShowFailed(WaitStatsChart, "Wait ms/sec");
-            }, LogFetchFailed, waitTask, waitBaselineTask);
+            }, LogFetchFailed, cancel);
 
-            var blockingPaint = OverviewProgressivePaint.PaintWhenDoneAsync(cancel, () =>
+            var blockingPaint = OverviewProgressivePaint.PaintWhenDoneAsync([blockingTask, deadlockTask, blockingBaselineTask], () =>
             {
                 var blockingBaseline = blockingBaselineTask.IsCompletedSuccessfully ? blockingBaselineTask.Result : null;
                 var blockingData = blockingTask.IsCompletedSuccessfully
@@ -289,9 +289,9 @@ public partial class CorrelatedTimelineLanesControl : UserControl
                 /* The lane draws the series that read; a series that did not is not "no events", so the lane says so. */
                 if (!blockingTask.IsCompletedSuccessfully || !deadlockTask.IsCompletedSuccessfully)
                     MarkFailed(BlockingChart);
-            }, LogFetchFailed, blockingTask, deadlockTask, blockingBaselineTask);
+            }, LogFetchFailed, cancel);
 
-            var memoryPaint = OverviewProgressivePaint.PaintWhenDoneAsync(cancel, () =>
+            var memoryPaint = OverviewProgressivePaint.PaintWhenDoneAsync([memoryTask], () =>
             {
                 if (memoryTask.IsCompletedSuccessfully)
                 {
@@ -302,9 +302,9 @@ public partial class CorrelatedTimelineLanesControl : UserControl
                 }
                 else
                     ShowFailed(MemoryChart, "Memory MB");
-            }, LogFetchFailed, memoryTask);
+            }, LogFetchFailed, cancel);
 
-            var fileIoPaint = OverviewProgressivePaint.PaintWhenDoneAsync(cancel, () =>
+            var fileIoPaint = OverviewProgressivePaint.PaintWhenDoneAsync([fileIoTask, ioBaselineTask], () =>
             {
                 var ioBaseline = ioBaselineTask.IsCompletedSuccessfully ? ioBaselineTask.Result : null;
                 if (fileIoTask.IsCompletedSuccessfully)
@@ -324,7 +324,7 @@ public partial class CorrelatedTimelineLanesControl : UserControl
                 }
                 else
                     ShowFailed(FileIoChart, "I/O ms");
-            }, LogFetchFailed, fileIoTask, ioBaselineTask);
+            }, LogFetchFailed, cancel);
 
             await Task.WhenAll(cpuPaint, waitPaint, blockingPaint, memoryPaint, fileIoPaint);
 

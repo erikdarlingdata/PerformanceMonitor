@@ -7,6 +7,7 @@
  */
 
 using System;
+using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
 
@@ -25,7 +26,7 @@ public static class OverviewProgressivePaint
     /// <paramref name="onReadFailed"/> gets the first failure to log. When <paramref name="cancel"/> is cancelled by then, the pass
     /// has been superseded and nothing is drawn, so a late result never lands over the newer pass's chart.
     /// </summary>
-    public static async Task PaintWhenDoneAsync(CancellationToken cancel, Action paint, Action<Exception>? onReadFailed, params Task[] reads)
+    public static async Task PaintWhenDoneAsync(IReadOnlyCollection<Task> reads, Action paint, Action<Exception>? onReadFailed, CancellationToken cancel)
     {
         ArgumentNullException.ThrowIfNull(paint);
         ArgumentNullException.ThrowIfNull(reads);
