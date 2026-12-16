@@ -1,0 +1,162 @@
+/*
+ * Copyright (c) 2026 Erik Darling, Darling Data LLC
+ *
+ * This file is part of the SQL Server Performance Monitor.
+ *
+ * Licensed under the MIT License. See LICENSE file in the project root for full license information.
+ */
+
+using System;
+using System.Linq;
+using System.Threading;
+using System.Threading.Tasks;
+using Microsoft.Extensions.Logging.Abstractions;
+using Npgsql;
+using PerformanceMonitor.Darling.Service.Mcp;
+using PerformanceMonitor.Darling.Storage;
+using Xunit;
+
+namespace Darling.Tests;
+
+public sealed partial class DarlingSpeedBudgetStateTests
+{
+    /// <summary>
+    /// #11715: a settled store's Query Store reads answer from the interval table, because the service's own fill (<c>QueryStoreIntervalWide</c>, one apply per
+    /// collected batch) wrote its coverage ledger. The seed wrote the table directly and left <c>query_store_interval_wide_coverage</c> empty, so
+    /// <c>ResolveReadAsync</c> answered the raw tier for every read the harness times. After the seed's steps the busy server has a coverage row that starts at
+    /// the window's first hour, and the gate answers the table tier for the 24 hour window. The 7 day window needs clause 3 of the gate too, which a mature
+    /// store (a table kept 10 days, a coverage claim older than its floor) clears and a table that began with the window does not: its floor sits at the
+    /// window's start, so neither raw's floor nor the start less the purge edge margin is above it. The seed gives the Query Store family
+    /// <see cref="DarlingSpeedBudgetStore.QueryStoreExtraDays"/> more days and a coverage claim that old, and the server is not a young one for the gate.
+    /// </summary>
+    [Fact]
+    public async Task TheSeed_FillsTheQueryStoreWideTableThroughTheService_SoTheGateAnswersTheTableTier_For24Hours_And7Days()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        Assert.SkipWhen(string.IsNullOrWhiteSpace(BaseConnectionString), "Set DARLING_TEST_PG to a PostgreSQL connection string with TimescaleDB.");
+
+        var priorLogging = await PriorLoggingAsync(BaseConnectionString!, ct);
+        DarlingSeeded? seeded = null;
+        try
+        {
+            var end = DateTime.UtcNow;
+            seeded = await DarlingSpeedBudgetStore.SeedAsync(BaseConnectionString!, end, 0.01, new DarlingSpeedBudgetState(), ct);
+
+            var busy = seeded.Servers.First(s => s.Kind == DarlingSeededServerKind.Busy);
+            await using var connection = new NpgsqlConnection(seeded.ConnectionString);
+            await connection.OpenAsync(ct);
+
+            await using var coverage = new NpgsqlCommand(
+                "SELECT count(*), min(filled_since), max(applied_through) FROM collect.query_store_interval_wide_coverage WHERE server_id = $1", connection);
+            coverage.Parameters.AddWithValue(busy.ServerId);
+            await using var reader = await coverage.ExecuteReaderAsync(ct);
+            await reader.ReadAsync(ct);
+            var rows = reader.GetInt64(0);
+            var filledSince = reader.IsDBNull(1) ? (DateTime?)null : reader.GetDateTime(1);
+            await reader.CloseAsync();
+
+            await using var floorCommand = new NpgsqlCommand(QueryStoreIntervalWide.PlainTableFloorSql, connection);
+            floorCommand.Parameters.AddWithValue(busy.ServerId);
+            var tableFloor = await floorCommand.ExecuteScalarAsync(ct) is DateTime floor ? floor : (DateTime?)null;
+
+            var report = $"coverage rows {rows}, filled_since {filledSince:o}, table floor {tableFloor:o}, seed {seeded.StartUtc:o} to {seeded.EndUtc:o}";
+            Assert.True(rows == 1, report);
+            Assert.True(filledSince <= seeded.StartUtc.AddHours(1), report);
+
+            var windowEnd = seeded.EndUtc;
+            foreach (var window in new[] { TimeSpan.FromHours(24), TimeSpan.FromDays(7) })
+            {
+                var plan = await QueryStoreIntervalWide.ResolveReadAsync(
+                    connection, busy.ServerId, windowEnd - window, windowEnd, null, QueryStoreIntervalWide.TopMinWindow,
+                    120, NullLogger.Instance, QueryStoreIntervalWide.LegacyRows.Allow, ct);
+                Assert.True(plan.UseTable, $"the {window.TotalHours} h window answers raw (decision failed {plan.DecisionFailed} {plan.DecisionFault}): {report}");
+            }
+
+            /* A mature server for clause 3: its floor is further from its coverage claim than a young server's, so the gate does not lower the floor to the
+               whole table's, and the 7 day answer above is the mature store's own. */
+            Assert.True(filledSince is DateTime f && tableFloor is DateTime h && !QueryStoreIntervalWide.IsYoungFloor(f, h), "the seeded server is a young one for the gate: " + report);
+        }
+        finally
+        {
+            if (seeded is not null)
+            {
+                await DarlingSpeedBudgetStore.DropAsync(seeded, CancellationToken.None);
+            }
+
+            await RestoreLoggingAsync(BaseConnectionString!, priorLogging);
+        }
+    }
+
+    /// <summary>
+    /// #11715: the Query Store reads the first-call budget times answer data on the seeded store. The harness resolves the history and plan tools' query id and
+    /// database as ONE pair of query_store_stats that has a stored plan (the two columns resolved apart named a query of SeedDb001 in SeedDb000, which the
+    /// store never held, so history, plan and plan XML answered nothing). And the week's cumulative counters are the week's own, whatever days come before it,
+    /// so the 24 hour regression read still finds the regression the seeded rates make (the extra days once moved the week up their length, and the recent
+    /// day's rate fell under twice the baseline's).
+    /// </summary>
+    [Fact]
+    public async Task TheSeed_GivesTheQueryStoreToolsAQueryWithHistoryAndAPlan_AndThe24HourRegressionReadFindsRows()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        Assert.SkipWhen(string.IsNullOrWhiteSpace(BaseConnectionString), "Set DARLING_TEST_PG to a PostgreSQL connection string with TimescaleDB.");
+
+        var priorLogging = await PriorLoggingAsync(BaseConnectionString!, ct);
+        DarlingSeeded? seeded = null;
+        try
+        {
+            var end = DateTime.UtcNow;
+            seeded = await DarlingSpeedBudgetStore.SeedAsync(BaseConnectionString!, end, 0.01, new DarlingSpeedBudgetState(), ct);
+            var busy = seeded.Servers.First(s => s.Kind == DarlingSeededServerKind.Busy);
+
+            var facts = new DarlingFirstCallBudgetHarness.StoreFacts(seeded.ConnectionString);
+            await facts.LoadAsync(ct);
+            var windowEnd = seeded.EndUtc;
+            var windowStart = windowEnd.AddHours(-24);
+            await using var connection = new NpgsqlConnection(seeded.ConnectionString);
+            await connection.OpenAsync(ct);
+            foreach (var name in new[] { "get_query_store_query_history", "analyze_query_store_plan", "get_query_store_plan_xml" })
+            {
+                var tool = new DarlingFirstCallBudgetHarness.ToolSpec(name, [
+                    new DarlingFirstCallBudgetHarness.Param("database_name", "string", true, null, null),
+                    new DarlingFirstCallBudgetHarness.Param("query_id", "integer", true, null, null)]);
+                var (args, missing, _) = await DarlingFirstCallBudgetHarness.ResolveArgumentsAsync(tool, busy, windowEnd, facts, ct);
+                Assert.Empty(missing);
+                var database = args["database_name"]!.GetValue<string>();
+                var queryId = args["query_id"]!.GetValue<long>();
+
+                await using var history = new NpgsqlCommand(
+                    "SELECT count(*), count(*) FILTER (WHERE EXISTS (SELECT 1 FROM collect.query_store_plan_map m JOIN collect.query_plan_dim d ON d.digest = m.digest "
+                    + "WHERE m.server_id = s.server_id AND m.database_name = s.database_name AND m.plan_id = s.plan_id)) "
+                    + "FROM collect.query_store_stats s WHERE s.server_id = $1 AND s.database_name = $2 AND s.query_id = $3 AND s.collection_time >= $4 AND s.collection_time <= $5", connection);
+                history.Parameters.AddWithValue(busy.ServerId);
+                history.Parameters.AddWithValue(database);
+                history.Parameters.AddWithValue(queryId);
+                history.Parameters.AddWithValue(windowStart);
+                history.Parameters.AddWithValue(windowEnd);
+                await using var reader = await history.ExecuteReaderAsync(ct);
+                await reader.ReadAsync(ct);
+                var rows = reader.GetInt64(0);
+                var withPlan = reader.GetInt64(1);
+                await reader.CloseAsync();
+                Assert.True(rows > 0, $"{name}: query {queryId} of {database} has no history in the 24 hours before {windowEnd:o}");
+                Assert.True(withPlan > 0, $"{name}: query {queryId} of {database} has no stored plan for its plan ids in that window");
+            }
+
+            await using var data = NpgsqlDataSource.Create(seeded.ConnectionString);
+            var baselineStart = windowStart.AddDays(-DarlingQueryStoreRegressionReader.BaselineLookbackDays);
+            var dataStart = await DarlingMcpWindowNotice.Probe(data, "query_store_stats", busy.ServerName, baselineStart, windowEnd, ct);
+            var regressions = await DarlingQueryStoreRegressionReader.ReadWithSpansAsync(
+                data, busy.ServerId, windowStart, windowEnd, DatabaseFilter.All, 51, baselineStart, dataStart, ct);
+            Assert.True(regressions.Rows.Count > 0, $"the 24 hour regression read ({regressions.Source}) finds no query on the seeded store");
+        }
+        finally
+        {
+            if (seeded is not null)
+            {
+                await DarlingSpeedBudgetStore.DropAsync(seeded, CancellationToken.None);
+            }
+
+            await RestoreLoggingAsync(BaseConnectionString!, priorLogging);
+        }
+    }
+}

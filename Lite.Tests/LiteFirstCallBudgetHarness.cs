@@ -64,7 +64,32 @@ public sealed class LiteFirstCallBudgetHarness
     private static readonly TimeSpan ChildLimit = TimeSpan.FromMinutes(3);
 
     /// <summary>One tool's first call.</summary>
-    internal sealed record Row(string Tool, double Ms, string Status, long Bytes, string? Error, string? Note, bool Live = false, double WallMs = 0, double CopyMs = 0, double BootMs = 0, double SetupMs = 0);
+    internal sealed record Row(string Tool, double Ms, string Status, long Bytes, string? Error, string? Note, bool Live = false, double WallMs = 0, double CopyMs = 0, double BootMs = 0, double SetupMs = 0, Row? Retry = null);
+
+    /// <summary>One timing over the bar, or a call that failed (#11715). A live row is not held to the budget, so it is never re-timed.</summary>
+    internal static bool MissedOnce(Row r) => !r.Live && (r.Ms > BudgetMs || r.Status is "timeout" or "crashed" || r.Error is not null);
+
+    /// <summary>
+    /// A miss is a row over the bar on its first call AND on its one re-time (#11715): a single row can spike on a shared runner with no code change,
+    /// a slow read is slow every time. A row with no re-time is judged on its first call alone.
+    /// </summary>
+    internal static bool IsMiss(Row r) => MissedOnce(r) && (r.Retry is null || IsMiss(r.Retry));
+
+    /// <summary>
+    /// After the timed pass, times every row that missed once more (#11715), the same way it was timed the first time: <paramref name="again"/> returns a
+    /// fresh child on a fresh copy of the store with the same arguments, or null for a row it has no call for. A row under the bar is never re-timed.
+    /// </summary>
+    internal static async Task<List<Row>> RetimeMissesAsync(IReadOnlyList<Row> rows, Func<Row, Task<Row>?> again)
+    {
+        var result = new List<Row>(rows.Count);
+        foreach (var row in rows)
+        {
+            var retry = MissedOnce(row) ? again(row) : null;
+            result.Add(retry is null ? row : row with { Retry = await retry });
+        }
+
+        return result;
+    }
 
     /* ═══════════════════════════ the parent ═══════════════════════════ */
 
@@ -126,6 +151,11 @@ public sealed class LiteFirstCallBudgetHarness
                 throw;
             }
 
+            /* #11715: a tool that missed is timed once more, and misses only if it misses both times. */
+            var timed = await RetimeMissesAsync(rows, r => RunChildAsync(r.Tool, root, seeded, end, ct));
+            rows.Clear();
+            rows.AddRange(timed);
+            Console.WriteLine($"Re-timed {rows.Count(r => r.Retry is not null)} tools that missed the first time.");
             Report(rows, noRecipe, plan.Count, partial: false);
             var crashed = rows.Where(r => r.Status == "crashed").Select(r => $"{r.Tool}: {r.Error}").ToArray();
             Assert.True(noRecipe.Count == 0, "a served tool has a required parameter with no recipe in Recipes (add one, keyed by the parameter name):" + Environment.NewLine + string.Join(Environment.NewLine, noRecipe));
@@ -262,7 +292,7 @@ public sealed class LiteFirstCallBudgetHarness
     internal static void WriteReport(List<Row> rows, List<string> noRecipe, int planned, bool partial, string? outDir)
     {
         var sorted = rows.OrderByDescending(r => r.Ms).ToList();
-        bool Miss(Row r) => !r.Live && (r.Ms > BudgetMs || r.Status is "timeout" or "crashed" || r.Error is not null);
+        bool Miss(Row r) => IsMiss(r);
         var misses = sorted.Count(Miss);
         var live = sorted.Count(r => r.Live);
         var hollow = sorted.Where(IsHollow).Select(r => r.Tool).ToList();
@@ -275,7 +305,7 @@ public sealed class LiteFirstCallBudgetHarness
 
         table.AppendLine($"First call of each served Lite MCP read tool, fresh process, seeded 7-day store. Budget {BudgetMs:0} ms.");
         table.AppendLine();
-        table.AppendLine($"Tools called: {rows.Count}. Misses: {misses}. Live, not held to the budget: {live}. Tools with no recipe: {noRecipe.Count}. Answers with no data (Status empty, unavailable, not_collected, precondition or invalid, not counted as misses): {hollow.Count}.");
+        table.AppendLine($"Tools called: {rows.Count}. Misses: {misses}. Re-timed once because the first call missed: {rows.Count(r => r.Retry is not null)}. Live, not held to the budget: {live}. Tools with no recipe: {noRecipe.Count}. Answers with no data (Status empty, unavailable, not_collected, precondition or invalid, not counted as misses): {hollow.Count}.");
         if (hollow.Count > 0)
         {
             table.AppendLine();
@@ -288,6 +318,8 @@ public sealed class LiteFirstCallBudgetHarness
         foreach (var r in sorted)
         {
             var note = r.Error is not null ? r.Error : r.Note ?? "";
+            if (r.Retry is not null)
+                note = (note.Length > 0 ? note + ". " : "") + string.Create(CultureInfo.InvariantCulture, $"over the bar on the first call, re-timed once: {r.Retry.Ms:0} ms{(IsMiss(r.Retry) ? ", a miss both times" : ", under the bar, not a miss")}");
             table.AppendLine(string.Create(CultureInfo.InvariantCulture, $"| {r.Tool} | {r.Ms:0} | {r.WallMs:0} | {r.CopyMs:0} | {(r.Live ? "live, not held to the budget" : Miss(r) ? "MISS" : "ok")} | {r.Status} | {r.Bytes} | {note.Replace('|', '/').Replace('\n', ' ')} |"));
         }
 

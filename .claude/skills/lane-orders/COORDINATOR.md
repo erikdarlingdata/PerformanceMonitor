@@ -27,7 +27,7 @@ The coordinator fills these per wave, in every brief:
 - After a restart or a settings change, check that the effort level took effect: grep the first new lane transcript for `"effort":`. An environment setting can override the `effort:` in the agent file.
 - Paste into the brief the few lines a lane needs (an example, a ruling) instead of pointing it at a PR or file. A pointer costs every lane a read of 8-10k characters.
 - Label each issue the lane takes `in-progress` (`gh issue edit <n> --add-label in-progress`). Remove the label when the issue closes or the work stops.
-- Before dispatching several lanes for one issue, create its issue branch (`git -C <repo> push origin origin/dev:refs/heads/fix/<issue>-<slug>`) and name it in every brief, with the lane that writes the PR summary. Open a separate PR only for a part that must ship before the rest. An issue that is really several issues is split into issues first. Reviews of an issue PR built in waves: one round per wave on that wave's commits only, plus one final round on the whole PR.
+- Before dispatching several lanes for one issue, create its issue branch (`git -C <repo> push origin origin/dev:refs/heads/fix/<issue>-<slug>`) and name it in every brief, with the lane that writes the PR summary. Open a separate PR only for a part that must ship before the rest. When a part works on its own and CI is green, ready its PR. Later parts go in a new PR on a new branch, named in the brief. A measurement run never holds a draft. An issue that is really several issues is split into issues first. Reviews of an issue PR built in waves: one round per wave on that wave's commits only, plus one final round on the whole PR.
 
 ## At each report
 

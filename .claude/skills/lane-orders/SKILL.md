@@ -7,7 +7,7 @@ disable-model-invocation: false
 
 # Lane orders
 
-One lane works one issue, or a few small related ones, in its own worktree. An issue too big for one lane still gets one branch and one PR. These orders apply alongside the user's token guardrails, which win on conflict. The coordinator's dispatch and verification checklist is in `COORDINATOR.md` in this folder.
+One lane works one issue, or a few small related ones, in its own worktree. An issue too big for one lane still starts with one branch and one PR. A part that works on its own can merge first, and later parts then go in a new PR. These orders apply alongside the user's token guardrails, which win on conflict. The coordinator's dispatch and verification checklist is in `COORDINATOR.md` in this folder.
 
 The brief fills in `<LANE>`, `<ISSUES>`, `<DEADLINE>`, `<RIG_PORT>`, `<RIG_DIR>`, `<PG_RUNTIME_ZIP>`. If one is unfilled, don't invent a value. Skip the step that needs it and say so in the PR body.
 
@@ -91,7 +91,7 @@ Before you add a store migration, read `migrations.md` in this folder.
   - one line starting "Release note:" that says what changed for a user. A CI-only PR says "Release note: none (CI only)." and an internal one says "Release note: none (internal)."
 - A PR that adds more than 5 test methods net needs a `Tests added: <why>` line in its body or the test-count check fails (#11107). Branch protection does not require it, but merge flows treat a red test-count as blocking. A fix normally adds one behaviour test that fails on the old code.
 - Public text (PR bodies, issue comments, commit messages) never uses the words lane, coordinator, rig, brief, ruling, flake, verifier, wave, scratchpad, playwright or census (say "source check"). It has no em dashes and no semicolons. It names no server, and gives no field figure beyond what the issue says.
-- On a shared issue branch, open the PR only if `gh pr list --head <issue branch>` shows none. Otherwise add your part to its body under `## <your part>`: read the body right before you edit it, and edit once. Never open a second PR for one issue. Lanes that fix review findings push to the PR's own branch.
+- On a shared issue branch, open the PR only if `gh pr list --head <issue branch>` shows none. Otherwise add your part to its body under `## <your part>`: read the body right before you edit it, and edit once. Never open a second PR for one issue unless your brief names a new branch for your part. Lanes that fix review findings push to the PR's own branch.
 - Write the PR body in one Write, from the diff and your numbers. Never run the plain-English checker on it.
 - The PR body claims only what the code does. Check every sentence against the diff, the negative ones too. A change to a description must not read as a change to behavior. Name every user-visible change.
 - Don't mark it ready, don't merge, and don't enable auto-merge. The coordinator does that after verifying.
