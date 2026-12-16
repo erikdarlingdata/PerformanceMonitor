@@ -69,16 +69,19 @@ public sealed partial class PlanRegressionReducedSourceTests
 
         var byDays = new DuckDbFactCollector(store) { CostKeep = new PlanRegressionCostKeep() };
         var keyed = new DuckDbFactCollector(store) { CostKeep = new PlanRegressionCostKeep(), PlanRegressionByDaysOffForTests = true };
-        var returned = await AssertTheDaysReadEqualsTheKeyedReadAsync(store, byDays, keyed);
+        var (returned, _) = await AssertTheDaysReadEqualsTheKeyedReadAsync(store, byDays, keyed);
 
         Assert.True(returned.Count > 0, "no window returned a row, so the equality proves nothing");
         Assert.All(new long[] { 6, 7, 8, 9, 10, 11, 12 }, q => Assert.Contains(q, returned));
     }
 
-    private static async Task<HashSet<long>> AssertTheDaysReadEqualsTheKeyedReadAsync(DuckDbInitializer store, DuckDbFactCollector byDays, DuckDbFactCollector keyed)
+    /// <summary>Reads the pair by day and by key, asserts each window's rows are equal, and returns the queries the windows returned and the derived files the read by day opened (from <paramref name="tally"/>).</summary>
+    private static async Task<(HashSet<long> Queries, int FilesOpened)> AssertTheDaysReadEqualsTheKeyedReadAsync(
+        DuckDbInitializer store, DuckDbFactCollector byDays, DuckDbFactCollector keyed, QueryStoreReducedSource.ReadTally? tally = null)
     {
         var token = TestContext.Current.CancellationToken;
         Assert.True(await byDays.ReadPlanRegressionCostForBothAsync(Context(Now.AddHours(-2)), Context(Now)));
+        var opened = tally?.DerivedFilesRead ?? 0;
         Assert.True(await keyed.ReadPlanRegressionCostForBothAsync(Context(Now.AddHours(-2)), Context(Now)));
 
         var queries = new HashSet<long>();
@@ -93,7 +96,7 @@ public sealed partial class PlanRegressionReducedSourceTests
             Assert.Equal(fromKeyed, fromDays);
         }
 
-        return queries;
+        return (queries, opened);
     }
 
     /// <summary>
@@ -136,11 +139,7 @@ public sealed partial class PlanRegressionReducedSourceTests
         var byDays = new DuckDbFactCollector(store) { CostKeep = new PlanRegressionCostKeep(), PlanRegressionHoldTargetForTests = TimeSpan.FromMilliseconds(1) };
         var keyed = new DuckDbFactCollector(store) { CostKeep = new PlanRegressionCostKeep(), PlanRegressionByDaysOffForTests = true };
 
-        var tally = QueryStoreReducedSource.TallyForTests();
-        Assert.True(await byDays.ReadPlanRegressionCostForBothAsync(Context(Now.AddHours(-2)), Context(Now)));
-        var opened = tally.DerivedFilesRead;
-
-        var returned = await AssertTheDaysReadEqualsTheKeyedReadAsync(store, byDays, keyed);
+        var (returned, opened) = await AssertTheDaysReadEqualsTheKeyedReadAsync(store, byDays, keyed, QueryStoreReducedSource.TallyForTests());
         Assert.True(returned.Count > 0, "no window returned a row, so the equality proves nothing");
         Assert.True(byDays.PlanRegressionDayHoldsForTests >= 6, "the read did not split into a hold for each day");
         /* Four days, three files, each file holding one day: a hold opens the one file of its day, and the hold of the hot day opens none. A hold that
@@ -174,7 +173,7 @@ public sealed partial class PlanRegressionReducedSourceTests
         };
         var keyed = new DuckDbFactCollector(store) { CostKeep = new PlanRegressionCostKeep(), PlanRegressionByDaysOffForTests = true };
 
-        var returned = await AssertTheDaysReadEqualsTheKeyedReadAsync(store, byDays, keyed);
+        var (returned, _) = await AssertTheDaysReadEqualsTheKeyedReadAsync(store, byDays, keyed);
 
         Assert.True(holdsSeen >= 3, "the read ended before its second hold, so no reset came between two holds");
         Assert.Equal(0, byDays.PlanRegressionDayHoldsForTests);
