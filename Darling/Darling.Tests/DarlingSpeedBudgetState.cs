@@ -258,7 +258,29 @@ internal sealed class DarlingSpeedBudgetState : IDarlingSeedPhases
             var outcome = await TimescaleSupport.ReadRawLastPurgeOutcomeAsync(connection, relation, _logger, ct);
             if (outcome?.Outcome != "ran")
             {
-                notRun.Add($"{relation}: {outcome?.Outcome ?? "no record"}");
+                var detail = new List<string>();
+                if (outcome?.Outcome == "hole")
+                {
+                    DateTime from, to;
+                    await using (var range = new NpgsqlCommand($"SELECT (SELECT min(c.range_start) FROM timescaledb_information.chunks c WHERE c.hypertable_schema = 'collect' AND c.hypertable_name = '{relation}')::timestamp, (now() AT TIME ZONE 'UTC' - interval '4 days')", connection))
+                    await using (var rr = await range.ExecuteReaderAsync(ct))
+                    {
+                        await rr.ReadAsync(ct);
+                        from = rr.GetDateTime(0);
+                        to = rr.GetDateTime(1);
+                    }
+
+                    foreach (var target in TimescaleSupport.MaterializationHoleTargets.Where(t => t.Source == relation))
+                    {
+                        var mat = await TimescaleSupport.ResolveMaterializationAsync(connection, target.View, ct);
+                        var free = mat is not null && await TimescaleSupport.HoleFreeThroughAsync(connection, target, mat.Value, from, to, Array.Empty<(DateTime Start, DateTime End)>(), ct);
+                        detail.Add($"{target.View}={(free ? "free" : "HOLE")}");
+                    }
+
+                    detail.Add($"scan {from:o} to {to:o}");
+                }
+
+                notRun.Add($"{relation}: {outcome?.Outcome ?? "no record"} {string.Join(" ", detail)}");
             }
         }
 
