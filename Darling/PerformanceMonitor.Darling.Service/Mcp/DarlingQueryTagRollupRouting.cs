@@ -45,10 +45,22 @@ internal static class DarlingQueryTagRollupRouting
     /// holds one row per key per hour. The section says so as every hourly read does (<c>tier</c>, <c>window_end</c>, <c>window_edges_note</c>).
     /// A short window (1 or 2 hours, where the rollup's ceiling sits at or below the window start) and a one-server read keep raw.</para>
     /// </summary>
-    internal static async Task<(StatsRoute Plan, StatsRoute Procedures)> ChooseStatsRoutesAsync(
+    internal static Task<(StatsRoute Plan, StatsRoute Procedures)> ChooseStatsRoutesAsync(
         NpgsqlDataSource postgres, int[] serverIds, DateTime windowStart, DateTime windowEnd, CancellationToken cancellationToken)
+        => ChooseStatsRoutesAsync(postgres, serverIds, windowStart, windowEnd, null, cancellationToken);
+
+    /// <summary>
+    /// #11841: the routing with the rollup floors it reads named. <paramref name="scope"/> is <see cref="TimescaleSupport.QueryTagFloorViews"/>
+    /// for a caller that reads nothing of the coverage but these routes (<c>get_resource_use_by_tag</c>), so its first read on a cold store
+    /// waits on those floors and not on every rollup's. Null reads the all-views answer, for a caller that reads more of the coverage after the
+    /// routing (<c>get_who_drove_it</c> hands the same answer to the statement read, whose raw edges read the io children's floors).
+    /// </summary>
+    internal static async Task<(StatsRoute Plan, StatsRoute Procedures)> ChooseStatsRoutesAsync(
+        NpgsqlDataSource postgres, int[] serverIds, DateTime windowStart, DateTime windowEnd, IReadOnlyCollection<string>? scope, CancellationToken cancellationToken)
     {
-        var (rollups, coverage) = await ComposeStoreAvailability.GetRollupsAsync(postgres, cancellationToken);
+        var (rollups, coverage) = scope is null
+            ? await ComposeStoreAvailability.GetRollupsAsync(postgres, cancellationToken)
+            : await ComposeStoreAvailability.GetRollupsAsync(postgres, scope, cancellationToken);
         var now = DateTime.UtcNow;
 
         async Task<StatsRoute> RouteAsync(

@@ -115,7 +115,7 @@ public sealed class DarlingMcpQueryTagRollupTools
                carries effective_start / window_truncated, the hourly branch the served window_end. The routing lives in the reader, which judges
                the retention tier against the wall clock; this tool's only "now" is the as_of anchor (windowEnd). A read for more than one server
                takes the hourly rollup also inside raw retention when it serves most of the window (#6794, QueryTagFleetRoute). */
-            var (planRoute, procRoute) = await DarlingQueryTagRollupRouting.ChooseStatsRoutesAsync(postgres, serverIds, windowStart, windowEnd, cancellationToken);
+            var (planRoute, procRoute) = await DarlingQueryTagRollupRouting.ChooseStatsRoutesAsync(postgres, serverIds, windowStart, windowEnd, TimescaleSupport.QueryTagFloorViews, cancellationToken);
 
             /* #7374: every server is READ first, whatever its registry row says (a server_id re-pointed from SQL Server to PostgreSQL, or a
                restored database, still gets its data: the contract in DarlingEngineCapability). The sections are therefore built after the reads,
