@@ -2527,8 +2527,10 @@ HAVING bool_or(two_plans)";
         {
             Interlocked.Increment(ref _planRegressionCostStatementRuns);
             /* #11246: one window is the two-window read with the same window twice, which reads each interval once (its win 2 rows) and answers by
-               day from the day files; window 0's rows are the rows of this window's own statement. A decline reads the keyed way below. */
-            if (await ReadPlanRegressionPairByDaysAsync(context, plan, scan, scan, scan) is { } byDays)
+               day from the day files; window 0's rows are the rows of this window's own statement. Its final ranking hold reads the texts by id,
+               as the compare's does (#11484). A decline reads the keyed way below. */
+            var textLookup = new PlanRegressionTextLookup { AfterCandidatesForTests = PlanRegressionTextsAfterCandidatesForTests };
+            if (await ReadPlanRegressionPairByDaysAsync(context, plan, scan, scan, scan, textLookup) is { } byDays)
             {
                 ranked = byDays.Rows.Where(r => r.Window == 0).Select(r => r.Row).ToList();
                 time = byDays.Time;
