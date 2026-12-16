@@ -599,6 +599,13 @@ public class AnalysisContext
     /// <see cref="AnomalyReadBesideFamilies.Run"/> null, and the pass then runs the detector after collection.
     /// </summary>
     public AnomalyReadBesideFamilies? AnomalyReadBesideFamilies { get; set; }
+
+    /// <summary>
+    /// Told the (query hash, database) of every BAD_ACTOR fact the moment its collector has them (#11246), so an on-demand pass can start the
+    /// drill-down's one shared bad actor read beside the families that are still running. Null, the default, is every pass that does not
+    /// start it: the scheduled pass, the Recommendations tab and Darling. The callee only starts work and does not throw.
+    /// </summary>
+    public Action<IReadOnlyList<(string Hash, string Database)>>? BadActorFactsFound { get; set; }
 }
 
 /// <summary>

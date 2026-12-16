@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Threading;
 using System.Threading.Tasks;
 using DuckDB.NET.Data;
 using PerformanceMonitor.Analysis;
@@ -64,7 +65,7 @@ public partial class DrillDownCollector
         {
             try
             {
-                read.SetResult(await ReadBadActorBatchAsync(context, pairs));
+                read.SetResult(await ReadOnceAsync(context, reads, pairs));
             }
             catch (Exception ex) when (!AnalysisAbandon.IsExpected(ex, context.CancellationToken))
             {
@@ -81,18 +82,127 @@ public partial class DrillDownCollector
         return await read.Task;
     }
 
-    internal async Task<BadActorBatchRows> ReadBadActorBatchAsync(AnalysisContext context, List<(string Hash, string Database)> pairs)
+    /// <summary>
+    /// The pass's read for the pairs its findings name (#11246). An on-demand pass has started the read for its facts' hashes beside the fact
+    /// pass (<see cref="StartBadActorReadEarly"/>), and this takes it when it covers every hash a finding names, then reads the whole-history
+    /// handles for the findings' own pairs, which the early read left out. A read that failed, or one that missed a hash a finding names, is
+    /// replaced by the read the pass always made.
+    /// </summary>
+    private async Task<BadActorBatchRows?> ReadOnceAsync(AnalysisContext context, PassReads reads, List<(string Hash, string Database)> pairs)
     {
+        Task<BadActorBatchRows?>? early;
+        lock (reads)
+        {
+            early = reads.EarlyBadActorRead;
+            reads.EarlyBadActorRead = null;
+        }
+
+        var rows = early is null ? null : await early;
+        if (rows is null || !pairs.All(p => rows.Requested.Contains(p.Hash)))
+            return await ReadBadActorBatchAsync(context, pairs);
+
+        if (_planFetcher is not null && pairs.Any(p => rows.HandleFor(p.Hash, p.Database) is null))
+        {
+            var ct = context.CancellationToken;
+            using var readLock = _duckDb.AcquireReadLock(ct);
+            using var connection = _duckDb.CreateConnection();
+            await connection.OpenAsync(ct);
+            await AddMissingHandlesAsync(connection, context, rows, pairs, ct);
+        }
+
+        return rows;
+    }
+
+    /// <summary>
+    /// Starts the pass's bad actor read for the hashes of its BAD_ACTOR facts (#11246), beside the fact families still running, so the drill-down
+    /// finds it done. Only an on-demand pass calls it. The read runs on a pool thread of its own, since the store's read lock belongs to the thread
+    /// that took it. It ends with the pass's token or with <see cref="EndBadActorReadEarlyAsync"/>, never faults, and answers null when it fails,
+    /// which sends the drill-down to the read it always made. Findings can name fewer hashes than the facts (the severity gate), and each hash's
+    /// rows are its own, so the extra hashes change no finding's answer.
+    /// </summary>
+    internal void StartBadActorReadEarly(AnalysisContext context, IReadOnlyList<(string Hash, string Database)> facts)
+    {
+        var pairs = facts.Where(p => p.Hash.Length > 0).Distinct().ToList();
+        if (pairs.Count == 0) return;
+        var reads = s_passReads.GetOrCreateValue(context);
+        var cancel = CancellationTokenSource.CreateLinkedTokenSource(context.CancellationToken);
+        var token = cancel.Token;
+        var task = Task.Run<BadActorBatchRows?>(async () =>
+        {
+            try
+            {
+                return await ReadBadActorBatchAsync(context, pairs, token, deferMissing: true);
+            }
+            catch (Exception ex)
+            {
+                if (!token.IsCancellationRequested)
+                    AppLogger.Warn("DrillDownCollector", $"The early bad actor batch read failed ({ex.GetType().Name}: {ex.Message}); the drill-down reads it again");
+                return null;
+            }
+        });
+        CancellationTokenSource? previous;
+        lock (reads)
+        {
+            previous = reads.EarlyBadActorCancel;
+            reads.EarlyBadActorCancel = cancel;
+            reads.EarlyBadActorRead = task;
+        }
+
+        /* A context reused for a second pass cancels the first pass's read, which ends on its own and never faults. */
+        previous?.Cancel();
+        previous?.Dispose();
+    }
+
+    /// <summary>Ends the early bad actor read of this pass when the drill-down did not take it, and waits for it, so no read is left running when the pass ends (#11246).</summary>
+    internal async Task EndBadActorReadEarlyAsync(AnalysisContext context)
+    {
+        if (!s_passReads.TryGetValue(context, out var reads)) return;
+        CancellationTokenSource? cancel;
+        Task<BadActorBatchRows?>? read;
+        lock (reads)
+        {
+            cancel = reads.EarlyBadActorCancel;
+            read = reads.EarlyBadActorRead;
+            reads.EarlyBadActorCancel = null;
+            reads.EarlyBadActorRead = null;
+        }
+
+        if (cancel is null) return;
+        try
+        {
+            if (read is not null)
+            {
+                cancel.Cancel();
+                await read;
+            }
+        }
+        finally
+        {
+            cancel.Dispose();
+        }
+    }
+
+    /// <summary>
+    /// <paramref name="token"/> ends the read in place of the pass's own token (#11246: the early read is also ended when the pass leaves without a
+    /// drill-down). <paramref name="deferMissing"/> leaves out the last step, the whole-history handle lookup for the pairs with no handle in the
+    /// window: the early read covers every fact's hash, and only the hashes a finding names may widen to the whole history, so the drill-down runs
+    /// <see cref="AddMissingHandlesAsync"/> for its own pairs. Every other step reads each hash on its own, so a hash's rows do not depend on the
+    /// other hashes in the list.
+    /// </summary>
+    internal async Task<BadActorBatchRows> ReadBadActorBatchAsync(
+        AnalysisContext context, List<(string Hash, string Database)> pairs, System.Threading.CancellationToken? token = null, bool deferMissing = false)
+    {
+        var ct = token ?? context.CancellationToken;
         var hashes = pairs.Select(p => p.Hash).Distinct(StringComparer.Ordinal).ToList();
         var rows = new BadActorBatchRows();
         foreach (var hash in hashes) rows.Requested.Add(hash);
         var hashList = BadActorBatchSql.HashList(hashes);
 
         /* #11246: every row the read keeps is at or after the window start, so it opens only the archive files that can hold one. */
-        var plan = await _duckDb.PlanArchiveReadAsync(context.CancellationToken, new ArchiveWindow("query_stats", "collection_time", context.TimeRangeStart, PruneFiles: true));
-        using var readLock = _duckDb.AcquireReadLock(context.CancellationToken);
+        var plan = await _duckDb.PlanArchiveReadAsync(ct, new ArchiveWindow("query_stats", "collection_time", context.TimeRangeStart, PruneFiles: true));
+        using var readLock = _duckDb.AcquireReadLock(ct);
         using var connection = _duckDb.CreateConnection();
-        await connection.OpenAsync(context.CancellationToken);
+        await connection.OpenAsync(ct);
 
         /* #11246 pass 1: the figures and the times of the rows whose strings are wanted, from the numeric columns. Pass 2 reads the text and the
            handle at those times alone, so the string columns of every other row of the kept files are never decoded. A handle read to find
@@ -107,8 +217,8 @@ public partial class DrillDownCollector
             cmd.Parameters.Add(new DuckDBParameter { Value = context.TimeRangeStart });
             cmd.Parameters.Add(new DuckDBParameter { Value = context.TimeRangeEnd });
             StatementObserver?.Invoke("bad_actor_query", cmd.CommandText);
-            using var reader = await cmd.ExecuteReaderAsync(context.CancellationToken);
-            while (await reader.ReadAsync(context.CancellationToken))
+            using var reader = await cmd.ExecuteReaderAsync(ct);
+            while (await reader.ReadAsync(ct))
             {
                 var database = reader.IsDBNull(0) ? null : reader.GetString(0);
                 var hash = reader.GetString(1);
@@ -133,8 +243,8 @@ public partial class DrillDownCollector
                     BadActorBatchSql.TextAndHandlesAt(hashList, textAt.Select(t => t.At).Concat(handleAt.Select(h => h.At))), context.TimeRangeStart);
                 cmd.Parameters.Add(new DuckDBParameter { Value = context.ServerId });
                 StatementObserver?.Invoke("bad_actor_text", cmd.CommandText);
-                using var reader = await cmd.ExecuteReaderAsync(context.CancellationToken);
-                while (await reader.ReadAsync(context.CancellationToken))
+                using var reader = await cmd.ExecuteReaderAsync(ct);
+                while (await reader.ReadAsync(ct))
                 {
                     var key = (reader.IsDBNull(0) ? null : reader.GetString(0), reader.GetString(1), reader.GetDateTime(2));
                     var hasOffsets = !reader.IsDBNull(4) && !reader.IsDBNull(5);
@@ -186,8 +296,8 @@ public partial class DrillDownCollector
             older.Parameters.Add(new DuckDBParameter { Value = context.ServerId });
             older.Parameters.Add(new DuckDBParameter { Value = context.TimeRangeStart });
             StatementObserver?.Invoke("bad_actor_handles", older.CommandText);
-            using var olderReader = await older.ExecuteReaderAsync(context.CancellationToken);
-            while (await olderReader.ReadAsync(context.CancellationToken))
+            using var olderReader = await older.ExecuteReaderAsync(ct);
+            while (await olderReader.ReadAsync(ct))
             {
                 var handle = BadActorBatchRows.ReadHandle(olderReader, 0);
                 if (unresolved.Contains((handle.Database, handle.Hash))) rows.Handles.Add(handle);
@@ -196,17 +306,25 @@ public partial class DrillDownCollector
 
         /* A hash with no handle row in the window (every row there has none, or it has no row there) is looked up over the whole history, as the
            per-hash lookup does, for all such hashes in one read. Only a pass that fetches plans needs a handle. */
-        if (_planFetcher is null) return rows;
+        if (!deferMissing)
+            await AddMissingHandlesAsync(connection, context, rows, pairs, ct);
+        return rows;
+    }
+
+    /// <summary>The whole-history handle lookup of <see cref="ReadBadActorBatchAsync"/> for the <paramref name="pairs"/> that have no handle in <paramref name="rows"/>.</summary>
+    private async Task AddMissingHandlesAsync(
+        DuckDBConnection connection, AnalysisContext context, BadActorBatchRows rows, List<(string Hash, string Database)> pairs, System.Threading.CancellationToken ct)
+    {
+        if (_planFetcher is null) return;
         var missing = pairs.Where(p => rows.HandleFor(p.Hash, p.Database) is null).Select(p => p.Hash).Distinct(StringComparer.Ordinal).ToList();
-        if (missing.Count == 0) return rows;
+        if (missing.Count == 0) return;
 
         using var wide = connection.CreateCommand();
         wide.CommandText = BadActorBatchSql.Handles(BadActorBatchSql.HashList(missing), windowed: false);
         wide.Parameters.Add(new DuckDBParameter { Value = context.ServerId });
         StatementObserver?.Invoke("plan_handle_lookup", wide.CommandText);
-        using var wideReader = await wide.ExecuteReaderAsync(context.CancellationToken);
-        while (await wideReader.ReadAsync(context.CancellationToken))
+        using var wideReader = await wide.ExecuteReaderAsync(ct);
+        while (await wideReader.ReadAsync(ct))
             rows.Handles.Add(BadActorBatchRows.ReadHandle(wideReader, 0));
-        return rows;
     }
 }

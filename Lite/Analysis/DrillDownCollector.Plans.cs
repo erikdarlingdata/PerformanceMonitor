@@ -343,6 +343,12 @@ LIMIT 1";
 
         /// <summary>The pass's one bad actor read (#11246), started by the first finding that needs it. Guarded by a lock on this object.</summary>
         internal TaskCompletionSource<BadActorBatchRows?>? BadActorRead;
+
+        /// <summary>The bad actor read an on-demand pass started beside its fact families (#11246), for the hashes of its facts. Null when none was started or the drill-down took it. Guarded by a lock on this object.</summary>
+        internal Task<BadActorBatchRows?>? EarlyBadActorRead;
+
+        /// <summary>Ends <see cref="EarlyBadActorRead"/>. Guarded by a lock on this object.</summary>
+        internal System.Threading.CancellationTokenSource? EarlyBadActorCancel;
     }
 
     private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<AnalysisContext, PassReads> s_passReads = new();
