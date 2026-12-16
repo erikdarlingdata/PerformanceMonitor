@@ -713,6 +713,10 @@ internal sealed class DarlingSpeedBudgetState : IDarlingSeedPhases
         return ordered;
     }
 
+    /// <summary>How often and how long a refresh waits for the view's own refresh job to end: ten minutes in all (#11715).</summary>
+    private const int ConcurrentRefreshAttempts = 300;
+    private static readonly TimeSpan ConcurrentRefreshWait = TimeSpan.FromSeconds(2);
+
     /// <summary>
     /// Refreshes every continuous aggregate up to its refresh policy's <c>end_offset</c> before <paramref name="nowUtc"/>, the window the
     /// service's job refreshes at that time. The start is open: only the regions the day's inserts invalidated are rebuilt.
@@ -737,9 +741,21 @@ internal sealed class DarlingSpeedBudgetState : IDarlingSeedPhases
 
         foreach (var view in RefreshOrder(ends.Keys))
         {
-            await using var refresh = new NpgsqlCommand(
-                $"CALL refresh_continuous_aggregate('{PgSchemaGenerator.CollectSchema}.{view}', NULL, '{ends[view]}'::timestamp)", connection) { CommandTimeout = 0 };
-            await refresh.ExecuteNonQueryAsync(ct);
+            for (var attempt = 1; ; attempt++)
+            {
+                try
+                {
+                    await using var refresh = new NpgsqlCommand(
+                        $"CALL refresh_continuous_aggregate('{PgSchemaGenerator.CollectSchema}.{view}', NULL, '{ends[view]}'::timestamp)", connection) { CommandTimeout = 0 };
+                    await refresh.ExecuteNonQueryAsync(ct);
+                    break;
+                }
+                catch (PostgresException ex) when (ex.SqlState == PostgresErrorCodes.LockNotAvailable && attempt < ConcurrentRefreshAttempts)
+                {
+                    /* #11715: the view's own refresh job is running (55P03). The job covers its policy window only, so this refresh still has to run after it. */
+                    await Task.Delay(ConcurrentRefreshWait, ct);
+                }
+            }
         }
     }
 
