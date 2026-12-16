@@ -718,14 +718,16 @@ plan_agg AS
     -- and secondary workload would be indistinguishable in the output.
     -- The hash is in the grain too (#10260, the block comment above PlanRegressionSql says why): a plan_id that carries two hashes is two
     -- rows, each summed over its own intervals, and a NULL hash is a row of its own.
-    -- query_hash is in the grain (#10262): a query_id renumbered after a Query Store clear holds two statements, each its own query.
+    -- #11408: query_hash is not in the grain, so a plan key (database, query_id, plan_id, replica, plan hash) is one row. Its hash is the one
+    -- statement hash its rows carry, and NULL when they carry two or more, or a NULL one: the key is one statement whose hash moves, or an unknown
+    -- statement (the pick the daily builder uses). The suffix keys a query that has such a key by (database, query_id, replica) alone.
     SELECT
         database_name,
         query_id,
         plan_id,
         replica_role,
         query_plan_hash,
-        query_hash,
+        CASE WHEN COUNT(query_hash) = COUNT(*) AND MIN(query_hash) = MAX(query_hash) THEN MIN(query_hash) END AS query_hash,
         -- #8570: every sum in double precision, as the daily read takes them (PlanRegressionDailySql's plan_agg says why).
         SUM(execution_count::DOUBLE PRECISION) AS execs,
         SUM(avg_cpu_time_us::DOUBLE PRECISION * execution_count) / NULLIF(SUM(execution_count::DOUBLE PRECISION), 0) AS cpu_per_exec,
@@ -739,7 +741,7 @@ plan_agg AS
         bool_or(is_forced_plan) AS is_forced_plan,
         MAX(force_failure_count) AS force_failure_count
     FROM deduped
-    GROUP BY database_name, query_id, plan_id, replica_role, query_plan_hash, query_hash
+    GROUP BY database_name, query_id, plan_id, replica_role, query_plan_hash
 ),
 ";
 
@@ -780,14 +782,14 @@ WITH ";
     -- with enable_sort and enable_incremental_sort off (PlanRegressionTableReadSettingsSql): the planner estimates the (plan key, hash) groups
     -- far above the real count, costs the hash aggregate as spilling, and takes a sorted path (Merge Append, Incremental Sort and a
     -- GroupAggregate) whose ordered plan_agg turns the two candidate lookups into merge joins; with both sorts off it hashes.
-    -- query_hash is in the grain (#10262), as the raw twin's plan_agg has it.
+    -- #11408: the hash is a pick over the plan key's rows, as the raw twin's plan_agg takes it.
     SELECT
         database_name,
         query_id,
         plan_id,
         replica_role,
         query_plan_hash,
-        query_hash,
+        CASE WHEN COUNT(query_hash) = COUNT(*) AND MIN(query_hash) = MAX(query_hash) THEN MIN(query_hash) END AS query_hash,
         -- #8570: every sum in double precision, as the daily read takes them (PlanRegressionDailySql's plan_agg says why).
         SUM(execution_count::DOUBLE PRECISION) AS execs,
         SUM(avg_cpu_time_us::DOUBLE PRECISION * execution_count) / NULLIF(SUM(execution_count::DOUBLE PRECISION), 0) AS cpu_per_exec,
@@ -811,7 +813,7 @@ WITH ";
     AND   first_execution_time >= $4
 ";
 
-    private const string PlanRegressionTableTail = @"    GROUP BY database_name, query_id, plan_id, replica_role, query_plan_hash, query_hash
+    private const string PlanRegressionTableTail = @"    GROUP BY database_name, query_id, plan_id, replica_role, query_plan_hash
 ),
 ";
 
@@ -963,9 +965,10 @@ WITH statement_split AS
         -- The hash is in the grain (#10260), as the raw twin's plan_agg has it. Each row below is one plan_id and hash per built day, block or
         -- live group, so a plan_id that carries two hashes has a row per hash and each hash sums only its own rows.
         query_plan_hash,
-        -- query_hash is in the grain (#10262), as the raw twin's plan_agg has it, once statement_split allows it. A day or block built before the
-        -- store held the column and left unmarked by V330 carries a NULL query_hash, a key of its own.
-        CASE WHEN ss.split THEN query_hash END AS query_hash,
+        -- #11408: the hash is a pick over the plan key's rows, as the raw twin's plan_agg takes it, once statement_split allows it. A built day
+        -- or block row whose key saw two hashes, or whose day was built before the store held the column, carries a NULL query_hash, so the key's
+        -- pick is NULL and the query is keyed by (database, query_id, replica) alone below.
+        CASE WHEN ss.split AND COUNT(query_hash) = COUNT(*) AND MIN(query_hash) = MAX(query_hash) THEN MIN(query_hash) END AS query_hash,
         SUM(execs) AS execs,
         SUM(cpu_us_sum) / NULLIF(SUM(execs), 0) AS cpu_per_exec,
         SUM(dur_us_sum) / NULLIF(SUM(execs), 0) AS dur_per_exec,
@@ -1048,7 +1051,7 @@ WITH statement_split AS
         GROUP BY l.database_name, l.query_id, l.plan_id, l.replica_role, l.query_plan_hash, l.query_hash
     ) AS u
     CROSS JOIN statement_split AS ss
-    GROUP BY database_name, query_id, plan_id, replica_role, query_plan_hash, CASE WHEN ss.split THEN query_hash END
+    GROUP BY database_name, query_id, plan_id, replica_role, query_plan_hash, ss.split
 ),
 ";
 
@@ -1235,37 +1238,55 @@ WITH statement_split AS
     internal static readonly System.Threading.AsyncLocal<Action<IReadOnlyList<DateOnly>, IReadOnlyList<DateOnly>>?> TestOnlyBlockPlan = new();
 
     /// <summary>Everything from <c>plan_dedup</c> down, shared by both PLAN_REGRESSION reads.</summary>
-    private const string PlanRegressionSuffix = @"plan_dedup AS
+    private const string PlanRegressionSuffix = @"moving AS
+(
+    -- #11408: the queries whose statement hash moves. A plan key (database, query_id, plan_id, replica, plan hash) belongs to one query in a
+    -- Query Store generation, so a key whose rows carry two or more statement hashes, or a NULL one (plan_agg's pick is NULL then), is one
+    -- statement under a moving hash, and the query is compared as one by (database, query_id, replica) alone. A query_id renumbered after a
+    -- clear, a restore or a drop and recreate of a same-named database holds two statements that share no plan key, so each stays its own
+    -- query (#10262). The columns carry their own names, so the scope filter below stays unambiguous. The plan hash is not NULL, as in plan_dedup.
+    SELECT DISTINCT
+        database_name AS mv_database_name,
+        query_id AS mv_query_id,
+        replica_role AS mv_replica_role
+    FROM plan_agg
+    WHERE query_hash IS NULL
+    AND   query_plan_hash IS NOT NULL
+),
+plan_dedup AS
 (
     -- Collapse plan_ids that share a query_plan_hash (a recompile can produce an
     -- identical plan under a new plan_id); keep only plans with enough executions.
-    -- #10262: per statement (query_hash) too. Query Store numbers its query ids from 1 again after a clear, a restore or a drop and
-    -- recreate of a same-named database, so one query_id can hold two statements in the window, and their plans are never two plans of
-    -- one query. A NULL query_hash is a key of its own (GROUP BY puts NULLs together, and every join below is NULL-safe on it), so rows
-    -- with no statement hash are still compared, with each other only.
+    -- #10262: per statement (query_hash) too, and #11408: a moving query has a NULL hash on every row, so it is one query. A NULL hash is a
+    -- key of its own only for the rows of one query (GROUP BY puts NULLs together, and every join below is NULL-safe on it). The join to the
+    -- moving set is an equality on database and query_id with the replica NULL-safe as a filter, so it hashes.
     SELECT
-        database_name,
-        query_id,
-        query_hash,
-        replica_role,
-        query_plan_hash,
-        SUM(execs) AS execs,
-        SUM(cpu_per_exec * execs) / NULLIF(SUM(execs), 0) AS cpu_per_exec,
-        SUM(dur_per_exec * execs) / NULLIF(SUM(execs), 0) AS dur_per_exec,
+        a.database_name,
+        a.query_id,
+        CASE WHEN m.mv_query_id IS NULL THEN a.query_hash END AS query_hash,
+        a.replica_role,
+        a.query_plan_hash,
+        SUM(a.execs) AS execs,
+        SUM(a.cpu_per_exec * a.execs) / NULLIF(SUM(a.execs), 0) AS cpu_per_exec,
+        SUM(a.dur_per_exec * a.execs) / NULLIF(SUM(a.execs), 0) AS dur_per_exec,
         -- #5631: NULL when any plan_id of the hash group has no rows figure.
-        CASE WHEN COUNT(*) = COUNT(rows_per_exec)
-             THEN SUM(rows_per_exec * execs) / NULLIF(SUM(execs), 0)
+        CASE WHEN COUNT(*) = COUNT(a.rows_per_exec)
+             THEN SUM(a.rows_per_exec * a.execs) / NULLIF(SUM(a.execs), 0)
         END AS rows_per_exec,
-        MAX(last_exec) AS last_exec,
-        bool_or(is_forced_plan) AS is_forced_plan,
-        MAX(force_failure_count) AS force_failure_count
-    FROM plan_agg
+        MAX(a.last_exec) AS last_exec,
+        bool_or(a.is_forced_plan) AS is_forced_plan,
+        MAX(a.force_failure_count) AS force_failure_count
+    FROM plan_agg AS a
+    LEFT JOIN moving AS m
+      ON  m.mv_database_name = a.database_name
+      AND m.mv_query_id = a.query_id
+      AND m.mv_replica_role IS NOT DISTINCT FROM a.replica_role
     -- #10260: a NULL hash is not a plan to compare. A NULL group that ran 25 times could otherwise be the newest or the cheapest of the
     -- query, and the compare below needs two different hashes, so it would leave the query with no candidate.
-    WHERE query_plan_hash IS NOT NULL
+    WHERE a.query_plan_hash IS NOT NULL
     /*SEC*/
-    GROUP BY database_name, query_id, query_hash, replica_role, query_plan_hash
-    HAVING SUM(execs) >= 25
+    GROUP BY a.database_name, a.query_id, CASE WHEN m.mv_query_id IS NULL THEN a.query_hash END, a.replica_role, a.query_plan_hash
+    HAVING SUM(a.execs) >= 25
 ),
 ranked AS
 (
@@ -1372,6 +1393,9 @@ cand_plans AS
     -- reads one stored plan per id, so the two lookups below prefer a plan_id that no other hash group holds. COUNT of the hash column
     -- counts the groups that have a hash: a NULL group is not a plan to compare, so it does not make its plan_id shared. The count is over
     -- every statement of the query_id (#10262): the stored plan is one per plan_id, and a renumbered plan_id can stand for both statements.
+    -- #11408: a plan_id is one row per plan hash here, so a moving query's plan_id is never shared by its own statement hash. A candidate with a
+    -- NULL hash is exactly a moving query (a query with no moving plan key keeps a hash on every row), so the two lookups below take every
+    -- plan_agg row of its (database, query, replica) whatever hash the row carries.
     SELECT a.database_name, a.query_id, a.query_hash, a.replica_role, a.plan_id, a.query_plan_hash, a.execs, a.last_exec,
            COUNT(a.query_plan_hash) OVER (PARTITION BY a.database_name, a.query_id, a.replica_role, a.plan_id) AS plan_hashes
     FROM plan_agg AS a
@@ -1397,7 +1421,7 @@ latest_plan AS MATERIALIZED
     JOIN cand_plans AS a
       ON  a.database_name = c.database_name
       AND a.query_id = c.query_id
-      AND a.query_hash IS NOT DISTINCT FROM c.query_hash
+      AND (c.query_hash IS NULL OR a.query_hash = c.query_hash)
       AND a.replica_role IS NOT DISTINCT FROM c.replica_role
       AND a.query_plan_hash = c.latest_hash
     ORDER BY c.database_name, c.query_id, c.query_hash, c.replica_role, (a.plan_hashes > 1), a.last_exec DESC NULLS LAST, a.plan_id DESC
@@ -1410,7 +1434,7 @@ best_plan AS MATERIALIZED
     JOIN cand_plans AS a
       ON  a.database_name = c.database_name
       AND a.query_id = c.query_id
-      AND a.query_hash IS NOT DISTINCT FROM c.query_hash
+      AND (c.query_hash IS NULL OR a.query_hash = c.query_hash)
       AND a.replica_role IS NOT DISTINCT FROM c.replica_role
       AND a.query_plan_hash = c.best_hash
     ORDER BY c.database_name, c.query_id, c.query_hash, c.replica_role, (a.plan_hashes > 1), a.execs DESC, a.plan_id DESC
