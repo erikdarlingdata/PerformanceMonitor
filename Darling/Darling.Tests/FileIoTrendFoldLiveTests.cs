@@ -24,7 +24,7 @@ namespace Darling.Tests;
 /// two-column key, instead of putting window sums on every raw row and ranking every raw row. The rows must not move: this store holds
 /// the shapes that decide them (files that share a series and a collection, more series than are charted, a tie, a restart row, an idle
 /// row, a negative delta, an unrated row, a row with no database, a row with no file name, a row before the window), and every filter
-/// is compared, row for row, with the statement the read ran before.
+/// is compared, row for row, with a reference statement that ranks the raw rows.
 /// </summary>
 // #1776 own-store: this class mints its own scratch database through ScratchPostgres and never touches another test's rows.
 public sealed class FileIoTrendFoldLiveTests
@@ -35,7 +35,7 @@ public sealed class FileIoTrendFoldLiveTests
 
     private static string? BaseConnectionString => Environment.GetEnvironmentVariable("DARLING_TEST_PG");
 
-    /// <summary>The trend statement before this change, verbatim in what it computes: window sums on every raw row, then a dense rank.</summary>
+    /// <summary>The reference for the rows: the same trend computed with window sums on every raw row, then a dense rank.</summary>
     private const string WindowSumTrendSql = $"""
         WITH base AS (
             SELECT
@@ -99,8 +99,8 @@ public sealed class FileIoTrendFoldLiveTests
                 delta_stall_read_ms,
                 delta_stall_write_ms
             FROM ranked
-            /* The lookup this replaced matched on database_name = and file_type =, which a NULL never satisfies:
-               a row with no database or no file type ranked a series but charted nothing. */
+            /* A row with no database or no file type has no name to chart:
+               its series keeps its rank and charts nothing. */
             WHERE database_name IS NOT NULL
             AND   file_type IS NOT NULL
         ),

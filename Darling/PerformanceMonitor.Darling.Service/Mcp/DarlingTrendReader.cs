@@ -657,9 +657,8 @@ internal static class DarlingTrendReader
     /// </summary>
     private const string FileIoRankedCte = """
         per_file AS (
-            /* #11777: one row per file first. The old single level asked COUNT(DISTINCT file_name) of every row, which makes
-               PostgreSQL sort the whole window (each chunk's rows spilled to disk and merged) before it could count; per file the
-               grouping hashes, and the series level below counts the files without a sort. */
+            /* #11777: one row per file first, so the grouping hashes and the series level below counts files without sorting
+               the window, which a COUNT(DISTINCT file_name) over the raw rows needs. */
             SELECT
                 database_name,
                 file_type,
@@ -732,22 +731,17 @@ internal static class DarlingTrendReader
     /// the window did not ask for. $1 server_id, $2/$3 window (naive UTC), $4 the chosen databases (NULL = all), $5 how many
     /// ranked series keep their own line, $6 the bucket width in minutes.</para>
     ///
-    /// <para><b>No join of the whole window to a ranking built from it (#5425).</b> This statement used to join every row to the
-    /// <see cref="FileIoRankedCte"/> CTE. On a store whose statistics describe other rows (one store holds many
-    /// servers; an autoanalyze that ran while the table held another server's data) the planner estimates one row
-    /// for the window, picks a nested loop, and re-runs the whole ranking once per file I/O row: 84.6 s over a
-    /// week of the 609-series census shape (265,524 rows), against 0.6 s for the ranking alone. The statement then took the
-    /// totals as window sums over the one scan, which sorted every raw row twice (#11777). It now totals the series once in
-    /// <c>series</c> (a hash aggregate over the window, a few hundred rows) and joins the raw rows to that small ranking on
-    /// plain equality, so a bad estimate has at most the series count to multiply by and the join is a hash join. The join is
-    /// written as two arms because a single join with the file name inside it lets the planner fold the constant side into a
-    /// filter on the ranking, estimate one row and nested-loop the scan once per series.</para>
+    /// <para><b>The raw rows join a small ranking, once (#5425, #11777).</b> <c>series</c> totals each series with one hash
+    /// aggregate over the window, a few hundred rows, and <c>keyed</c> is read more than once, so PostgreSQL materializes it and
+    /// no plan can run the ranking again per file I/O row. That matters on a store whose statistics describe other rows (one store
+    /// holds many servers; an autoanalyze can run while the table holds another server's data): the planner estimates one row for
+    /// the window and picks a nested loop, and a nested loop over an inlined ranking repeats the whole ranking for each row.
+    /// <c>TrendStaleStatsLiveTests</c> holds the read to its deadline in that state. Window sums over the raw rows need no join, but
+    /// they sort every raw row twice.</para>
     /// </summary>
     public const string FileIoTrendSql = $"""
         WITH series AS (
-            /* #11777: the series totals come from one hash aggregate over the window, a few hundred rows. The old shape put the
-               totals on every raw row as a window sum and then ranked every raw row, which sorted two million rows twice (the
-               second sort spilled 190 MB) before anything was bucketed. */
+            /* #11777: the totals are grouped here, not put on every raw row as window sums, which sort the whole window. */
             SELECT
                 database_name,
                 file_type,
@@ -778,9 +772,8 @@ internal static class DarlingTrendReader
             FROM series
         ),
         keyed AS (
-            /* grp 1..$5 is a charted series, 0 is the "(other)" fold. The lookup this replaced matched on database_name = and
-               file_type =, which a NULL never satisfies: a row with no database or no file type ranked a series but charted
-               nothing, and it still takes its place in the ranking above. */
+            /* grp 1..$5 is a charted series, 0 is the "(other)" fold. A row with no database or no file type has no name to
+               chart: its series keeps its place in the ranking above and is left out here. */
             SELECT
                 database_name,
                 file_type,
@@ -793,8 +786,8 @@ internal static class DarlingTrendReader
         per_collection_grp AS (
             /* The fold happens here, per COLLECTION and before bucketing, on a two-column key (collection_time, grp) so the
                hash aggregate stays narrow. The two arms are the two grains of file_name: it is part of the series only when $4
-               holds exactly one database. Written as one join with the name test inside, the planner folds the constant side
-               into a filter on the ranking, estimates one row and runs the whole scan once per series (16 s on the lab store). */
+               holds exactly one database. One join with the name test inside it lets the planner turn the constant side into a
+               filter on the ranking, estimate one row and scan the window once per series. */
             SELECT
                 collection_time,
                 grp,
