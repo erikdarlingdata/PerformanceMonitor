@@ -299,7 +299,32 @@ GROUP BY CAST(first_execution_time AS DATE), server_id, database_name, query_id,
 
         Assert.Empty(FolderFiles());
 
-        /* The first day to build fails after its temp is written: the temp goes, and the other day builds. */
+        /* The first day to build fails after its temp is written and the pass is then cancelled before it reaches its own sweep: the failed day's
+           temp is gone because the day deleted it, and no file is current. */
+        using (var stop = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken))
+        {
+            var attempts = 0;
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => QueryStoreDayFiles.ReconcileAsync(
+                _archive, logger: null, stop.Token, limiter,
+                beforeMoveForTests: _ =>
+                {
+                    Interlocked.Increment(ref attempts);
+                    stop.Cancel();
+                    throw new IOException("simulated failure before the move");
+                }));
+            Assert.Equal(1, attempts);
+        }
+
+        Assert.Empty(FolderFiles());
+        Assert.Empty(QueryStoreDayFiles.CurrentDays(_archive));
+
+        var built = await QueryStoreDayFiles.ReconcileAsync(_archive, logger: null, TestContext.Current.CancellationToken, limiter);
+        Assert.Equal(2, built.Built);
+        Assert.Equal(0, built.Failed);
+
+        /* A day whose file is missing fails once while the other day's file stays where it is, and the next pass builds it. */
+        var newest = QueryStoreDayFiles.CurrentDays(_archive)[0];
+        File.Delete(newest.Path);
         var calls = 0;
         var failed = await QueryStoreDayFiles.ReconcileAsync(
             _archive, logger: null, TestContext.Current.CancellationToken, limiter,
@@ -311,8 +336,9 @@ GROUP BY CAST(first_execution_time AS DATE), server_id, database_name, query_id,
                 }
             });
 
-        Assert.Equal(1, failed.Built);
+        Assert.Equal(0, failed.Built);
         Assert.Equal(1, failed.Failed);
+        Assert.Equal(1, calls);
         Assert.DoesNotContain(FolderFiles(), f => f.EndsWith(QueryStoreDayFiles.TempSuffix, StringComparison.Ordinal));
         Assert.Equal([new DateOnly(2026, 1, 10)], QueryStoreDayFiles.CurrentDays(_archive).Select(d => d.Day).ToList());
 
