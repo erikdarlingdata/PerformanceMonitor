@@ -94,9 +94,9 @@ LIMIT 2001";
             var oldSort = await SortKilobytesAsync(connection, OldSql, serverId, from, to, ct);
             var newSort = await SortKilobytesAsync(connection, DarlingForcedPlanStateReader.ForcesSql(DatabaseFilter.All, 2000), serverId, from, to, ct);
             Assert.True(oldSort > 800, $"the seed's old sort held only {oldSort} kB, so it does not show the defect");
-            /* #11774: with about 1 force in 20 holding a gap, the absence step ranks only that force's rows, so the sort stays under a third of the old
+            /* #11774: with about 1 force in 20 holding a gap, the absence step ranks only that force's rows, so the sort stays under a quarter of the old
                statement's, which sorted every capture row of the window. */
-            Assert.True(newSort * 3 < oldSort, $"the force list sorted {newSort} kB: it sorts the window's capture rows again (the old statement sorted {oldSort} kB)");
+            Assert.True(newSort * 4 < oldSort, $"the force list sorted {newSort} kB: it sorts the window's capture rows again (the old statement sorted {oldSort} kB)");
         });
 
     /// <summary>
