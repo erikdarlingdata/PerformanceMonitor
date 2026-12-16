@@ -155,6 +155,91 @@ public partial class ServerTab : UserControl
     }
 
     /// <summary>
+    /// #11847: starts every part before awaiting any, so independent store reads overlap and the whole costs its slowest part. Each
+    /// part is an async method that reads and then paints, so each paints as its own read returns. A part that fails does not stop
+    /// the others: every part is awaited (none is left unobserved), and the first failure is rethrown after, as the caller's catch
+    /// expects. Painting stays on the caller's thread, because every part resumes on it. internal (not private) so the overlap is
+    /// pinned without a WPF control or a store.
+    /// </summary>
+    internal static async Task RunOverlappedAsync(params Func<Task>[] parts)
+    {
+        var started = new Task[parts.Length];
+        for (var i = 0; i < parts.Length; i++)
+        {
+            started[i] = parts[i]();
+        }
+
+        Exception? first = null;
+        foreach (var task in started)
+        {
+            try
+            {
+                await task;
+            }
+            catch (Exception ex)
+            {
+                first ??= ex;
+            }
+        }
+
+        if (first is not null)
+        {
+            System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(first).Throw();
+        }
+    }
+
+    /// <summary>
+    /// #11847: the small reads a pass makes before the tab's own: the engine facts (edition and version), the charts' data start, and
+    /// the collector runs when the tab words its empty states by them. They take nothing from each other and start together, with
+    /// one exception: the collector runs read nothing on an Azure SQL Database, and the engine facts are what say whether this is
+    /// one, so when the edition is still unknown they run after the engine facts. A superseded pass (<paramref name="ct"/>) does
+    /// not start that late read. The X axis start is read here, before the tab's loader draws any chart.
+    /// </summary>
+    internal static async Task ReadTabPreludeAsync(
+        Func<Task> readEngineFacts, Func<Task> readDataStart, Func<Task>? readCollectorRuns, bool collectorRunsNeedEngineFacts, CancellationToken ct)
+    {
+        if (readCollectorRuns is null || collectorRunsNeedEngineFacts)
+        {
+            await RunOverlappedAsync(readEngineFacts, readDataStart);
+            if (readCollectorRuns is not null && !ct.IsCancellationRequested)
+            {
+                await readCollectorRuns();
+            }
+
+            return;
+        }
+
+        await RunOverlappedAsync(readEngineFacts, readDataStart, readCollectorRuns);
+    }
+
+    /// <summary>
+    /// #11847: the Memory Overview's three reads. The summary read and the two trend reads take nothing from each other, so they
+    /// start together, and the summary paints when its read returns, the chart when both of its reads have. A failed read costs its
+    /// own part: the summary still paints when the chart's read failed.
+    /// </summary>
+    internal static Task LoadMemoryOverviewAsync<TStats, TTrend, TGrantTrend>(
+        Func<Task<TStats>> readStats, Func<Task<TTrend>> readTrend, Func<Task<TGrantTrend>> readGrantTrend,
+        Action<TStats> paintSummary, Action<TTrend, TGrantTrend> paintChart) =>
+        RunOverlappedAsync(
+            async () => paintSummary(await readStats()),
+            async () =>
+            {
+                var trendTask = readTrend();
+                var grantTrendTask = readGrantTrend();
+                await Task.WhenAll(trendTask, grantTrendTask);
+                paintChart(trendTask.Result, grantTrendTask.Result);
+            });
+
+    /// <summary>
+    /// #11847: the CPU tab's two sub-tabs. The utilization read and the CPU Scheduler sub-tab's loader (its own reads, its own
+    /// paint) start together, and the chart paints when its read returns. A failed utilization read does not stop the scheduler.
+    /// </summary>
+    internal static Task LoadCpuTabAsync<TCpu>(Func<Task<TCpu>> readCpu, Action<TCpu> paintCpu, Func<Task> loadScheduler) =>
+        RunOverlappedAsync(
+            async () => paintCpu(await readCpu()),
+            loadScheduler);
+
+    /// <summary>
     /// #11757: runs <paramref name="readTab"/>, then <paramref name="afterTab"/> unless the pass was superseded meanwhile, and returns
     /// the tab's result. What a pass reads for its surroundings (the picker's note) goes in <paramref name="afterTab"/>, so the
     /// tab's rows are not held back by it. internal (not private) so the order is pinned without a WPF control or a store.
@@ -500,18 +585,22 @@ public partial class ServerTab : UserControl
         var knownEdition = _engineEdition;
         var knownVersion = _sqlMajorVersion;
 
-        if (_engineEdition == CollectorEngineCapability.UnknownEngineEdition)
-        {
-            _engineEdition = await ResolveEngineEditionAsync(_engineEdition, () => Task.Run(() => _dataService.GetSqlEngineEditionAsync(_serverId)));
+        /* #11847: the edition and the version are two reads that take nothing from each other, so they start together. */
+        await RunOverlappedAsync(
+            async () =>
+            {
+                if (_engineEdition == CollectorEngineCapability.UnknownEngineEdition)
+                {
+                    _engineEdition = await ResolveEngineEditionAsync(_engineEdition, () => Task.Run(() => _dataService.GetSqlEngineEditionAsync(_serverId)));
 
-            /* The constructor decided the msdb warning from the connection check's edition, which was unknown. */
-            RunningJobsMsdbWarning.Visibility = RunningJobsMsdbWarningVisibility(_hasMsdbAccess, _isAzureSqlDatabase, _awsRdsKind);
-        }
-
-        /* The version is the other engine fact the plan-correction grids word themselves by, read from the same stored row. The grids
-           are worded after both reads: an Azure SQL Database or Managed Instance stores product version 12.0.x, so a tab opened while
-           its connection check failed would otherwise take the version alone for SQL Server 2014, and nothing re-words the grids later. */
-        await RefreshSqlMajorVersionAsync();
+                    /* The constructor decided the msdb warning from the connection check's edition, which was unknown. */
+                    RunningJobsMsdbWarning.Visibility = RunningJobsMsdbWarningVisibility(_hasMsdbAccess, _isAzureSqlDatabase, _awsRdsKind);
+                }
+            },
+            /* The version is the other engine fact the plan-correction grids word themselves by, read from the same stored row. The grids
+               are worded after both reads: an Azure SQL Database or Managed Instance stores product version 12.0.x, so a tab opened while
+               its connection check failed would otherwise take the version alone for SQL Server 2014, and nothing re-words the grids later. */
+            RefreshSqlMajorVersionAsync);
 
         if (_engineEdition != knownEdition || _sqlMajorVersion != knownVersion)
         {
@@ -553,19 +642,21 @@ public partial class ServerTab : UserControl
     private async System.Threading.Tasks.Task<string?> RefreshVisibleTabAsync(int hoursBack, DateTime? fromDate, DateTime? toDate, CancellationToken ct = default)
     {
         var passStartedAt = FirstLoad.Timestamp();
-        await RefreshEngineEditionAsync();
-        await RefreshServerDataStartAsync(hoursBack, fromDate);
+
+        /* #11847: the small reads before the tab's own (engine edition and version, the charts' data start, the collector runs)
+           start together, so the prelude costs its slowest read and not their sum. Collector runs wait for the engine facts only
+           when the edition is still unknown: an Azure SQL Database skips that read, and the edition read is what decides it. */
+        await ReadTabPreludeAsync(
+            RefreshEngineEditionAsync,
+            () => RefreshServerDataStartAsync(hoursBack, fromDate),
+            TabReadsCollectorRuns(MainTabControl.SelectedIndex) ? RefreshCollectorRunsAsync : null,
+            collectorRunsNeedEngineFacts: _engineEdition == CollectorEngineCapability.UnknownEngineEdition,
+            ct);
 
         /* #5371: the token is the pass's "a newer request superseded me" signal. The stage boundaries are where a superseded pass
            stops: it does not start a read for a tab nobody is looking at. #11847: the tab loaders below take no token, but the
            pass runs in a ReadScope on this token, so the read one of them is waiting on is interrupted too. */
         if (ct.IsCancellationRequested) return null;
-
-        if (TabReadsCollectorRuns(MainTabControl.SelectedIndex))
-        {
-            await RefreshCollectorRunsAsync();
-            if (ct.IsCancellationRequested) return null;
-        }
 
         /* #9232: the tab's reads are timed from here, once per tab (per Queries sub-tab), and logged when the first one completes.
            #9366: the logged total runs from the pick to the first drawn row, with the steps above and the wait before this pass split out. */
@@ -1132,11 +1223,12 @@ public partial class ServerTab : UserControl
     {
         try
         {
-            var cpuTask = Task.Run(() => _dataService.GetCpuUtilizationAsync(_serverId, hoursBack, fromDate, toDate, frame: CpuTimeFrame.Utc));
-            await cpuTask;
-            UpdateCpuChart(cpuTask.Result, hoursBack, fromDate, toDate);
-            /* #8169: CPU Scheduler is a sub-tab of CPU now; both sub-tabs load when CPU is shown, as in the Viewer. */
-            await RefreshCpuSchedulerAsync(hoursBack, fromDate, toDate);
+            /* #8169: CPU Scheduler is a sub-tab of CPU now; both sub-tabs load when CPU is shown, as in the Viewer. #11847: their reads
+               start together, each sub-tab paints when its own reads return. */
+            await LoadCpuTabAsync(
+                () => Task.Run(() => _dataService.GetCpuUtilizationAsync(_serverId, hoursBack, fromDate, toDate, frame: CpuTimeFrame.Utc)),
+                cpu => UpdateCpuChart(cpu, hoursBack, fromDate, toDate),
+                () => RefreshCpuSchedulerAsync(hoursBack, fromDate, toDate));
         }
         catch (Exception ex) when (!ReadScope.IsCancelled)
         {
@@ -1153,11 +1245,13 @@ public partial class ServerTab : UserControl
             switch (MemorySubTabControl.SelectedIndex)
             {
                 case 0: // Overview — memory stats + trend
-                    var memStats = await Task.Run(() => _dataService.GetLatestMemoryStatsAsync(_serverId));
-                    var memTrend = await Task.Run(() => _dataService.GetMemoryTrendAsync(_serverId, hoursBack, fromDate, toDate));
-                    var memGrantTrend = await Task.Run(() => _dataService.GetMemoryGrantTrendAsync(_serverId, hoursBack, fromDate, toDate));
-                    UpdateMemorySummary(memStats);
-                    UpdateMemoryChart(memTrend, memGrantTrend, hoursBack, fromDate, toDate);
+                    /* #11847: the three reads start together and each part paints when its reads return. */
+                    await LoadMemoryOverviewAsync(
+                        () => Task.Run(() => _dataService.GetLatestMemoryStatsAsync(_serverId)),
+                        () => Task.Run(() => _dataService.GetMemoryTrendAsync(_serverId, hoursBack, fromDate, toDate)),
+                        () => Task.Run(() => _dataService.GetMemoryGrantTrendAsync(_serverId, hoursBack, fromDate, toDate)),
+                        memStats => UpdateMemorySummary(memStats),
+                        (memTrend, memGrantTrend) => UpdateMemoryChart(memTrend, memGrantTrend, hoursBack, fromDate, toDate));
                     break;
                 case 1: // Memory Clerks
                     var clerkTypes = await Task.Run(() => _dataService.GetDistinctMemoryClerkTypesForPickerAsync(_serverId, hoursBack, fromDate, toDate));

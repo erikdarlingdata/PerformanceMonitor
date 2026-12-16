@@ -348,9 +348,13 @@ public sealed class EngineGapNoteTests
     public void TheCollectorHistory_IsReadOncePerTabRefresh_AndByTheConfigurationChangesRefreshButton()
     {
         var refresh = MethodBody("Lite/Controls/ServerTab.Refresh.cs", "Task<string?> RefreshVisibleTabAsync(");
-        var edition = refresh.IndexOf("RefreshEngineEditionAsync(", StringComparison.Ordinal);
-        var history = refresh.IndexOf("RefreshCollectorRunsAsync(", StringComparison.Ordinal);
-        Assert.True(edition >= 0 && history > edition, "RefreshVisibleTabAsync must read the collector history after the edition");
+        /* #11847: the edition, the data start and the collector history are the prelude's reads, started together. The history waits for
+           the edition only while the edition is unknown (OverlappedTabReadsTests pins that order by behaviour). */
+        var prelude = refresh.IndexOf("ReadTabPreludeAsync(", StringComparison.Ordinal);
+        var edition = refresh.IndexOf("RefreshEngineEditionAsync,", StringComparison.Ordinal);
+        var history = refresh.IndexOf("RefreshCollectorRunsAsync", StringComparison.Ordinal);
+        Assert.True(prelude >= 0 && edition > prelude && history > edition, "RefreshVisibleTabAsync must read the collector history in the prelude, beside the edition");
+        Assert.Contains("collectorRunsNeedEngineFacts: _engineEdition == CollectorEngineCapability.UnknownEngineEdition", refresh, StringComparison.Ordinal);
 
         Assert.Contains("RefreshCollectorRunsAsync(", MethodBody("Lite/Controls/ServerTab.ConfigChanges.cs", "void ConfigChangesRefresh_Click("), StringComparison.Ordinal);
     }
