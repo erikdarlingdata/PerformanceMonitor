@@ -137,65 +137,76 @@ LIMIT 5";
 
     private async Task CollectTopCpuQueries(AnalysisFinding finding, AnalysisContext context)
     {
-        var plan = await _duckDb.PlanArchiveReadAsync("query_stats", "collection_time", context.TimeRangeStart, context.CancellationToken);
+        /* #11246: every row either read below keeps is after the window start, so the plan opens only the archive files that can hold one. */
+        var plan = await _duckDb.PlanArchiveReadAsync(context.CancellationToken, new ArchiveWindow("query_stats", "collection_time", context.TimeRangeStart, PruneFiles: true));
         using var readLock = _duckDb.AcquireReadLock(context.CancellationToken);
         using var connection = _duckDb.CreateConnection();
         await connection.OpenAsync(context.CancellationToken);
 
-        /* #3648: max_dop here is sys.dm_exec_query_stats.max_dop — a PER-PLAN high-water mark since the
-           plan entered the cache, not a per-execution reading and not a per-statement one. This read
-           groups by (database, query_hash), so the old MAX(max_dop) folded every plan the statement
-           text had inside the window into one number and kept the largest: the highest DOP ANY plan for
-           the hash ever ran at, with nothing saying which plan, when, or whether that plan still exists.
-           Live consequence: a High CPU card read 16 for the #1 query on an instance whose MAXDOP had
-           been 1 across its whole 14-day config history and whose stored plan for that hash was serial
-           (NonParallelPlanReason="MaxDOPSetToOne") — a plan compiled before the pin, still cached with
-           its old counter. A reader recommended a MAXDOP 1 Query Store hint from the field and had to
-           retract it after reading the plan. The same card's row #3 said 1, honestly, for a hash with
-           one serial plan — so the field was self-consistent and wrong.
+        /* #3648: max_dop is sys.dm_exec_query_stats.max_dop, a per-plan high-water mark since the plan entered the cache. It is the NEWEST
+           row's reading (latest collection_time, then compile time, then CPU spent), the cross-plan maximum rides beside it as
+           max_dop_any_plan with max_dop_any_plan_last_seen and plan_count, and a NULL stays null, never 0. dop_note is the shared sentence
+           (PerformanceMonitor.Common.QueryDopProvenance).
+           #11246: two reads, not the one text Darling runs (DrillDownSql.TopCpuQueries). TopCpuSql.Figures ranks and cuts to five from
+           the numeric columns, and TopCpuSql.TextAt reads the text at the five groups' newest times alone. The text is the greatest at
+           the group's newest collection_time (the rule the bad actor detail has had since #11735), not the greatest over the window. */
+        var rows = new List<object?[]>();
+        using (var cmd = connection.CreateCommand())
+        {
+            cmd.CommandText = plan.Apply(TopCpuSql.Figures, context.TimeRangeStart);
+            cmd.Parameters.Add(new DuckDBParameter { Value = context.ServerId });
+            cmd.Parameters.Add(new DuckDBParameter { Value = context.TimeRangeStart });
+            cmd.Parameters.Add(new DuckDBParameter { Value = context.TimeRangeEnd });
+            StatementObserver?.Invoke("top_cpu_queries", cmd.CommandText);
+            using var reader = await cmd.ExecuteReaderAsync(context.CancellationToken);
+            while (await reader.ReadAsync(context.CancellationToken))
+            {
+                var row = new object?[reader.FieldCount];
+                for (var i = 0; i < row.Length; i++) row[i] = reader.IsDBNull(i) ? null : reader.GetValue(i);
+                rows.Add(row);
+            }
+        }
 
-           Now: max_dop is the NEWEST plan's reading (the row with the latest collection_time among the
-           rows that spent CPU in the window; ties broken by compile time, then by CPU spent), because
-           the card's question is what the query is doing to the CPU at this moment. The cross-plan
-           maximum survives as max_dop_any_plan with max_dop_any_plan_last_seen and plan_count beside
-           it — a history with provenance — and the reader coerces NULL to null, not 0: the DMV never
-           reports 0, so 0 was "no reading" rendered as a degree of parallelism. dop_note is the
-           shared sentence (PerformanceMonitor.Common.QueryDopProvenance) a renderer prints verbatim
-           when the history disagrees with the headline. New columns are appended after the old ones so
-           the existing ordinals are untouched. The text is DrillDownSql.TopCpuQueries, in
-           PerformanceMonitor.Common, the one read both apps run.
+        if (rows.Count == 0) return;
 
-           #3959: ranked and cut to five without the statement text, which is read afterwards for the
-           five that print. Most of the saving is Darling's, whose v_query_stats resolves text from a
-           dimension per row; here it stops every row's inline text riding through the window, and the
-           two SKUs keep one text of the read. */
-        using var cmd = connection.CreateCommand();
-        cmd.CommandText = DrillDownSql.TopCpuQueries;
-
-        cmd.Parameters.Add(new DuckDBParameter { Value = context.ServerId });
-        cmd.Parameters.Add(new DuckDBParameter { Value = context.TimeRangeStart });
-        cmd.Parameters.Add(new DuckDBParameter { Value = context.TimeRangeEnd });
+        var texts = new Dictionary<(string? Database, string? Hash, DateTime At), string>();
+        using (var cmd = connection.CreateCommand())
+        {
+            cmd.CommandText = plan.Apply(
+                TopCpuSql.TextAt(rows.Select(r => (string?)r[1]), rows.Select(r => Convert.ToDateTime(r[9]))), context.TimeRangeStart);
+            cmd.Parameters.Add(new DuckDBParameter { Value = context.ServerId });
+            StatementObserver?.Invoke("top_cpu_text", cmd.CommandText);
+            using var reader = await cmd.ExecuteReaderAsync(context.CancellationToken);
+            while (await reader.ReadAsync(context.CancellationToken))
+            {
+                if (reader.IsDBNull(3)) continue;
+                var key = (reader.IsDBNull(0) ? null : reader.GetString(0), reader.IsDBNull(1) ? null : reader.GetString(1), reader.GetDateTime(2));
+                var text = reader.GetString(3);
+                /* The greatest in code point order, as DuckDB's MAX compares bytes. */
+                if (!texts.TryGetValue(key, out var best) || BadActorBatchSql.CompareCodePoints(text, best) > 0)
+                    texts[key] = text;
+            }
+        }
 
         var items = new List<object>();
-        cmd.CommandText = plan.Apply(cmd.CommandText);
-        StatementObserver?.Invoke("top_cpu_queries", cmd.CommandText);
-        using var reader = await cmd.ExecuteReaderAsync(context.CancellationToken);
-        while (await reader.ReadAsync(context.CancellationToken))
+        foreach (var row in rows)
         {
-            var maxDop = reader.IsDBNull(4) ? (int?)null : Convert.ToInt32(reader.GetValue(4));
-            var planCount = reader.IsDBNull(7) ? 0L : Convert.ToInt64(reader.GetValue(7));
-            var maxDopAnyPlan = reader.IsDBNull(8) ? (int?)null : Convert.ToInt32(reader.GetValue(8));
-            var maxDopAnyPlanLastSeen = reader.IsDBNull(9) ? (DateTime?)null : reader.GetDateTime(9);
+            var maxDop = row[4] is null ? (int?)null : Convert.ToInt32(row[4]);
+            var planCount = row[6] is null ? 0L : Convert.ToInt64(row[6]);
+            var maxDopAnyPlan = row[7] is null ? (int?)null : Convert.ToInt32(row[7]);
+            var maxDopAnyPlanLastSeen = row[8] is null ? (DateTime?)null : Convert.ToDateTime(row[8]);
+            var database = (string?)row[0];
+            var hash = (string?)row[1];
             items.Add(new
             {
-                database = reader.IsDBNull(0) ? "" : reader.GetString(0),
-                query_hash = reader.IsDBNull(1) ? "" : reader.GetString(1),
-                total_cpu_ms = reader.IsDBNull(2) ? 0.0 : Convert.ToDouble(reader.GetValue(2)) / 1000.0,
-                execution_count = reader.IsDBNull(3) ? 0L : Convert.ToInt64(reader.GetValue(3)),
-                /* #3648: newest plan's reading, null when unknown — never 0. History fields follow. */
+                database = database ?? "",
+                query_hash = hash ?? "",
+                total_cpu_ms = row[2] is null ? 0.0 : Convert.ToDouble(row[2]) / 1000.0,
+                execution_count = row[3] is null ? 0L : Convert.ToInt64(row[3]),
+                /* #3648: newest plan's reading, null when unknown, never 0. History fields follow. */
                 max_dop = maxDop,
-                spills = reader.IsDBNull(5) ? 0L : Convert.ToInt64(reader.GetValue(5)),
-                query_text = reader.IsDBNull(6) ? "" : McpHelpers.StatementPreview(reader.GetString(6), 500),
+                spills = row[5] is null ? 0L : Convert.ToInt64(row[5]),
+                query_text = texts.TryGetValue((database, hash, Convert.ToDateTime(row[9])), out var queryText) ? McpHelpers.StatementPreview(queryText, 500) : "",
                 plan_count = planCount,
                 max_dop_any_plan = maxDopAnyPlan,
                 max_dop_any_plan_last_seen = McpHelpers.FormatUtcInstant(maxDopAnyPlanLastSeen),
@@ -209,7 +220,8 @@ LIMIT 5";
 
     private async Task CollectTopSpillingQueries(AnalysisFinding finding, AnalysisContext context)
     {
-        var plan = await _duckDb.PlanArchiveReadAsync("query_stats", "collection_time", context.TimeRangeStart, context.CancellationToken);
+        /* #11246: the one read below is bounded below by the window start, so the plan opens only the archive files that can hold a row at or after it. */
+        var plan = await _duckDb.PlanArchiveReadAsync(context.CancellationToken, new ArchiveWindow("query_stats", "collection_time", context.TimeRangeStart, PruneFiles: true));
         using var readLock = _duckDb.AcquireReadLock(context.CancellationToken);
         using var connection = _duckDb.CreateConnection();
         await connection.OpenAsync(context.CancellationToken);
@@ -232,7 +244,7 @@ LIMIT 5";
         cmd.Parameters.Add(new DuckDBParameter { Value = context.TimeRangeEnd });
 
         var items = new List<object>();
-        cmd.CommandText = plan.Apply(cmd.CommandText);
+        cmd.CommandText = plan.Apply(cmd.CommandText, context.TimeRangeStart);
         using var reader = await cmd.ExecuteReaderAsync(context.CancellationToken);
         while (await reader.ReadAsync(context.CancellationToken))
         {
@@ -259,7 +271,8 @@ LIMIT 5";
     /// </summary>
     private async Task CollectParameterSensitiveQueries(AnalysisFinding finding, AnalysisContext context)
     {
-        var plan = await _duckDb.PlanArchiveReadAsync("query_stats", "collection_time", context.TimeRangeStart, context.CancellationToken);
+        /* #11246: every query_stats read of this plan is bounded below by the window start, so it opens only the archive files that can hold a row at or after it. */
+        var plan = await _duckDb.PlanArchiveReadAsync(context.CancellationToken, new ArchiveWindow("query_stats", "collection_time", context.TimeRangeStart, PruneFiles: true));
         using var readLock = _duckDb.AcquireReadLock(context.CancellationToken);
         using var connection = _duckDb.CreateConnection();
         await connection.OpenAsync(context.CancellationToken);
@@ -365,7 +378,7 @@ ORDER BY worker_ratio DESC";
 
         var kept = new List<ParameterSensitivePlan>();
         /* Closed before the text read below: a connection runs one reader at a time. */
-        cmd.CommandText = plan.Apply(cmd.CommandText);
+        cmd.CommandText = plan.Apply(cmd.CommandText, context.TimeRangeStart);
         using (var reader = await cmd.ExecuteReaderAsync(context.CancellationToken))
         {
             while (await reader.ReadAsync(context.CancellationToken))
@@ -476,7 +489,7 @@ QUALIFY ROW_NUMBER() OVER
             cmd.Parameters.Add(new DuckDBParameter { Value = (object?)plan.QueryPlanHash ?? DBNull.Value });
         }
 
-        cmd.CommandText = archivePlan.Apply(ParameterSensitiveTextSql.Replace("{KEYS}", string.Join(" OR ", keys)));
+        cmd.CommandText = archivePlan.Apply(ParameterSensitiveTextSql.Replace("{KEYS}", string.Join(" OR ", keys)), context.TimeRangeStart);
 
         var text = new Dictionary<PlanKey, string>();
         using var reader = await cmd.ExecuteReaderAsync(context.CancellationToken);
@@ -1109,7 +1122,8 @@ ORDER BY " + PerformanceMonitor.Analysis.PlanRegressionRanking.OrderBySql + @", 
         var hashed = top.Where(c => c.QueryHash is not null).ToList();
         if (hashed.Count == 0) return cofired;
 
-        var plan = await _duckDb.PlanArchiveReadAsync("query_stats", "collection_time", context.TimeRangeStart, context.CancellationToken);
+        /* #11246: every query_stats read of this plan is bounded below by the window start, so it opens only the archive files that can hold a row at or after it. */
+        var plan = await _duckDb.PlanArchiveReadAsync(context.CancellationToken, new ArchiveWindow("query_stats", "collection_time", context.TimeRangeStart, PruneFiles: true));
         using var readLock = _duckDb.AcquireReadLock(context.CancellationToken);
         using var connection = _duckDb.CreateConnection();
         await connection.OpenAsync(context.CancellationToken);
@@ -1128,7 +1142,7 @@ CROSS JOIN svr";
         cmd.Parameters.Add(new DuckDBParameter { Value = PlanCreationClock.RoughBound(context.TimeRangeStart) });
         var scope = DuckDbFactCollector.DatabaseFilter(hashed.Select(c => c.DatabaseName).Distinct(StringComparer.Ordinal).ToList())
             + " AND query_hash IN (" + string.Join(", ", hashed.Select(c => DuckDbFactCollector.SqlStringConstant(c.QueryHash!)).Distinct()) + ")";
-        cmd.CommandText = plan.Apply(cmd.CommandText).Replace("/*DB*/", scope, StringComparison.Ordinal);
+        cmd.CommandText = plan.Apply(cmd.CommandText, context.TimeRangeStart).Replace("/*DB*/", scope, StringComparison.Ordinal);
         using var reader = await cmd.ExecuteReaderAsync(context.CancellationToken);
         while (await reader.ReadAsync(context.CancellationToken))
         {
@@ -1183,7 +1197,8 @@ CROSS JOIN svr";
     /// <summary>One hash's <see cref="DrillDownSql.BadActorDetail"/> row (the 14 columns), or null when it has none in the window.</summary>
     private async Task<object?[]?> ReadOneBadActorDetailAsync(AnalysisFinding finding, AnalysisContext context, string queryHash)
     {
-        var plan = await _duckDb.PlanArchiveReadAsync("query_stats", "collection_time", context.TimeRangeStart, context.CancellationToken);
+        /* #11246: every query_stats read of this plan is bounded below by the window start, so it opens only the archive files that can hold a row at or after it. */
+        var plan = await _duckDb.PlanArchiveReadAsync(context.CancellationToken, new ArchiveWindow("query_stats", "collection_time", context.TimeRangeStart, PruneFiles: true));
         using var readLock = _duckDb.AcquireReadLock(context.CancellationToken);
         using var connection = _duckDb.CreateConnection();
         await connection.OpenAsync(context.CancellationToken);
@@ -1205,7 +1220,7 @@ CROSS JOIN svr";
         cmd.Parameters.Add(new DuckDBParameter { Value = queryHash });
         cmd.Parameters.Add(new DuckDBParameter { Value = finding.DatabaseName ?? "" });
 
-        cmd.CommandText = plan.Apply(cmd.CommandText);
+        cmd.CommandText = plan.Apply(cmd.CommandText, context.TimeRangeStart);
         StatementObserver?.Invoke("bad_actor_query", cmd.CommandText);
         using var reader = await cmd.ExecuteReaderAsync(context.CancellationToken);
         return await reader.ReadAsync(context.CancellationToken) ? BadActorBatchRows.DetailColumns(reader) : null;

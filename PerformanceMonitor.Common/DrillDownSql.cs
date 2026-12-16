@@ -10,8 +10,8 @@ namespace PerformanceMonitor.Common;
 
 /// <summary>
 /// The two drill-down reads behind <c>analyze_server</c>'s top-CPU list and the BAD_ACTOR detail, written once for both
-/// stores (#8470). Lite's DuckDB drill-down collector and Darling's PostgreSQL one run this text as it stands over their own
-/// <c>v_query_stats</c>, binding <c>$1</c>..<c>$5</c> positionally. The text is dialect-neutral: <c>ROW_NUMBER() OVER</c>,
+/// stores (#8470). Darling's PostgreSQL drill-down collector runs both as they stand, and Lite's DuckDB one runs <see cref="BadActorDetail"/>
+/// (its batched form derives from it) but reads the top-CPU list in two statements of its own (#11246). Both bind <c>$1</c>..<c>$5</c> positionally. The text is dialect-neutral: <c>ROW_NUMBER() OVER</c>,
 /// <c>MAX() OVER</c>, <c>CASE</c> aggregates, <c>::BIGINT</c> and <c>::DOUBLE PRECISION</c> casts, and explicit
 /// <c>NULLS LAST</c> on every DESC tie-breaker, because DuckDB and Postgres default DESC null placement differently.
 ///
@@ -29,6 +29,8 @@ public static class DrillDownSql
     /// <c>$1</c> server_id, <c>$2</c> and <c>$3</c> the window. #3959: ranked and cut to five without the statement text,
     /// which the final SELECT reads for the five that print as the same <c>MAX(query_text)</c> over the same rows, equality
     /// first (the (server_id, query_hash, collection_time) index serves it) and NULL-safe only for a group with a NULL key.
+    /// Darling runs this text. Lite runs its own two statements (<c>TopCpuSql</c>, #11246) whose rows match it except that the text is the
+    /// greatest at the group's newest <c>collection_time</c>, not the greatest over the window.
     /// Ordinals: 0 database_name, 1 query_hash, 2 total_cpu_us, 3 exec_count, 4 max_dop, 5 spills, 6 query_text,
     /// 7 plan_count, 8 max_dop_any_plan, 9 max_dop_any_plan_last_seen.
     /// </summary>

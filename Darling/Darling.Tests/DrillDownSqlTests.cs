@@ -17,9 +17,9 @@ namespace Darling.Tests;
 /// <summary>
 /// #8470: the <c>top_cpu_queries</c> and <c>bad_actor_query</c> drill-down reads are written once, as
 /// <c>PerformanceMonitor.Common.DrillDownSql.TopCpuQueries</c> and <c>DrillDownSql.BadActorDetail</c>, and both
-/// collectors run that text. Darling's <see cref="PgDrillDownCollector.TopCpuQueriesSql"/> and
+/// Darling runs that text (Lite runs the bad actor one, and since #11246 reads the top CPU list in two statements of its own). Darling's <see cref="PgDrillDownCollector.TopCpuQueriesSql"/> and
 /// <see cref="PgDrillDownCollector.BadActorDetailSql"/> are that constant under the names the drill-down tests
-/// use; Lite's <c>CollectTopCpuQueries</c> and <c>CollectBadActorDetail</c> assign it to their command, which its
+/// use; Lite's <c>CollectBadActorDetail</c> assigns it to its command, which its
 /// half of <c>DrillDownDopProvenanceParityTests</c> resolves. The rules the text carries, the #3648 per-plan
 /// <c>max_dop</c> provenance and the #8317 <c>$5</c> database filter, are pinned here on the one text.
 /// </summary>

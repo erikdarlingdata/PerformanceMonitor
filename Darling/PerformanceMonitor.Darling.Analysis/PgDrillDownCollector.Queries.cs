@@ -183,7 +183,7 @@ LIMIT 5";
     /// reports 0, so 0 was "no reading" rendered as a degree of parallelism. <c>dop_note</c> is the shared
     /// sentence (<c>PerformanceMonitor.Common.QueryDopProvenance</c>) a renderer prints verbatim when the
     /// history disagrees with the headline. New columns are appended after the old ones so the existing
-    /// ordinals are untouched. The text is <see cref="DrillDownSql.TopCpuQueries"/>, the one read both apps run.</para>
+    /// ordinals are untouched. The text is <see cref="DrillDownSql.TopCpuQueries"/>. Lite reads the same figures in two statements of its own (#11246), and the two differ only in which text prints when one hash has several in the window.</para>
     ///
     /// <para>#3959: the ranking and the cut to five happen without the statement text, and <c>query_text</c> is
     /// read afterwards for the five that print. <c>v_query_stats</c> resolves text from the fleet-wide
