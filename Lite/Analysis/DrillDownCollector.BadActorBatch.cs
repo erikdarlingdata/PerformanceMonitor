@@ -93,7 +93,7 @@ public partial class DrillDownCollector
         Task<BadActorBatchRows?>? early;
         lock (reads)
         {
-            early = null;
+            early = reads.EarlyBadActorRead;
             reads.EarlyBadActorRead = null;
         }
 
