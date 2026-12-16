@@ -70,14 +70,6 @@ actual AS
 SELECT (SELECT count(*) FROM (SELECT * FROM expected EXCEPT ALL SELECT * FROM actual) AS a)
      + (SELECT count(*) FROM (SELECT * FROM actual EXCEPT ALL SELECT * FROM expected) AS b)", ct);
 
-    private static async Task CleanAsync(ScratchPostgres scratch, NpgsqlConnection connection, NpgsqlDataSource source, bool bodySucceeded)
-    {
-        await source.DisposeAsync();
-        await connection.DisposeAsync();
-        await LiveStoreCleanup.RunAsync(scratch.ConnectionString, bodySucceeded, async (_, _) => { });
-        await scratch.DisposeAsync();
-    }
-
     [Fact]
     public async Task ADaysRowsEqualTheSumOfItsHourlyRows_TheLedgerHoldsItsFingerprint_AndASecondTickLeavesThemAlone()
     {
@@ -122,7 +114,10 @@ WHERE l.day = TIMESTAMP '{At(day)}'
         }
         finally
         {
-            await CleanAsync(scratch, connection, source, bodySucceeded);
+            await source.DisposeAsync();
+            await connection.DisposeAsync();
+            await LiveStoreCleanup.RunAsync(scratch.ConnectionString, bodySucceeded, async (_, _) => { });
+            await scratch.DisposeAsync();
         }
     }
 
@@ -167,7 +162,10 @@ WHERE l.day = TIMESTAMP '{At(day)}'
         }
         finally
         {
-            await CleanAsync(scratch, connection, source, bodySucceeded);
+            await source.DisposeAsync();
+            await connection.DisposeAsync();
+            await LiveStoreCleanup.RunAsync(scratch.ConnectionString, bodySucceeded, async (_, _) => { });
+            await scratch.DisposeAsync();
         }
     }
 
@@ -191,7 +189,10 @@ WHERE l.day = TIMESTAMP '{At(day)}'
         }
         finally
         {
-            await CleanAsync(scratch, connection, source, bodySucceeded);
+            await source.DisposeAsync();
+            await connection.DisposeAsync();
+            await LiveStoreCleanup.RunAsync(scratch.ConnectionString, bodySucceeded, async (_, _) => { });
+            await scratch.DisposeAsync();
         }
     }
 
@@ -224,7 +225,10 @@ VALUES (TIMESTAMP '{At(day)}', 1, 'x', 60, TIMESTAMP '{At(day)}', TIMESTAMP '{At
         }
         finally
         {
-            await CleanAsync(scratch, connection, source, bodySucceeded);
+            await source.DisposeAsync();
+            await connection.DisposeAsync();
+            await LiveStoreCleanup.RunAsync(scratch.ConnectionString, bodySucceeded, async (_, _) => { });
+            await scratch.DisposeAsync();
         }
     }
 
