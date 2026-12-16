@@ -41,7 +41,8 @@ public sealed class ViewerOverviewBlockingLaneDataStartPinTests
 
         var whenAll = Between(refresh, "await Task.WhenAll(", ");");
         Assert.DoesNotContain("DataStart", whenAll, StringComparison.Ordinal);
-        Assert.Contains("blockingTask", whenAll, StringComparison.Ordinal);
+        /* #11847: the main WhenAll waits for the lane draws, and the blocking lane's draw is fed by blockingTask. */
+        Assert.Contains("blockingPaint", whenAll, StringComparison.Ordinal);
 
         var drawn = refresh.IndexOf("UpdateBlockingLane(blockingData", StringComparison.Ordinal);
         var note = refresh.IndexOf("await ShowBlockingLaneDataStartAsync(", StringComparison.Ordinal);
