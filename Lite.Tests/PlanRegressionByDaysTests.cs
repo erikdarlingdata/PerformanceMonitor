@@ -22,7 +22,8 @@ public sealed partial class PlanRegressionReducedSourceTests
     {
         var store = await NewStoreAsync();
         var cheapLast = Old.AddHours(3);
-        Row Cheap(long q, DateTime collected, long execs, DateTime lastExec) => new(_nextId++, collected, execs, q, q * 10 + 1, "0xCHEAP" + q, 20_000, 3, lastExec);
+        /* The older row of an interval costs 20,000 a run and the newer row more, so a read that takes the older row returns another plan cost. */
+        Row Cheap(long q, DateTime collected, long execs, DateTime lastExec, long cpu = 20_000) => new(_nextId++, collected, execs, q, q * 10 + 1, "0xCHEAP" + q, cpu, 3, lastExec);
 
         var rows = new List<Row>();
         SeedBase(rows);
@@ -38,8 +39,8 @@ public sealed partial class PlanRegressionReducedSourceTests
 
         /* A row collected after the earlier window's end: the earlier window's newest row of the interval is the first, the later window's the second. */
         rows.AddRange(Query(8));
-        rows.Add(Snapshot(8, 13, Now.AddHours(-3), Now.AddHours(-3), 300_000, 40));
-        rows.Add(Snapshot(8, 13, Now.AddHours(-1), Now.AddHours(-1), 300_000, 90));
+        rows.Add(Snapshot(8, 13, Now.AddHours(-3), Now.AddHours(-3), 150_000, 40));
+        rows.Add(Snapshot(8, 13, Now.AddHours(-1), Now.AddHours(-1), 600_000, 90));
 
         /* An interval with no first_execution_time, its older row archived and its newest hot. */
         rows.AddRange(Query(9));
@@ -60,10 +61,10 @@ public sealed partial class PlanRegressionReducedSourceTests
         await RefreshAsync(store);
         await ArchiveBeforeAsync(store, Now.AddDays(-1), "20260101_000000_query_store_stats.parquet");
 
-        Publish(store, [Cheap(6, cheapLast.AddMinutes(2), 70, cheapLast)]);
+        Publish(store, [Cheap(6, cheapLast.AddMinutes(2), 70, cheapLast, 90_000)]);
         await RefreshAsync(store);
         await ArchiveBeforeAsync(store, Now.AddDays(-1), "20260102_000000_query_store_stats.parquet");
-        Publish(store, [Cheap(7, Now.AddHours(-5), 80, cheapLast.AddMinutes(30)), Cheap(9, Now.AddHours(-5), 90, cheapLast.AddMinutes(30)) with { NullFirst = true }]);
+        Publish(store, [Cheap(7, Now.AddHours(-5), 80, cheapLast.AddMinutes(30), 70_000), Cheap(9, Now.AddHours(-5), 90, cheapLast.AddMinutes(30), 50_000) with { NullFirst = true }]);
         await RefreshAsync(store);
         await ReconcileAsync(store);
 
