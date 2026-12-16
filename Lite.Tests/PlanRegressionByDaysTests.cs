@@ -76,15 +76,6 @@ public sealed partial class PlanRegressionReducedSourceTests
 
         Assert.True(returned.Count > 0, "no window returned a row, so the equality proves nothing");
         Assert.All(new long[] { 6, 7, 8, 9, 10, 11, 12 }, q => Assert.Contains(q, returned));
-
-        /* #11484: a closed day comes from its day file, and with the files gone every day is read as intervals: the rows are the keyed read's either way. */
-        var withFiles = byDays.PlanRegressionDaysForTests;
-        Assert.True(withFiles.FromFiles > 0, $"no day was taken from a file ({withFiles})");
-        Directory.Delete(QueryStoreDayFiles.FolderFor(store.ArchivePath!), recursive: true);
-        var byDaysAgain = new DuckDbFactCollector(store) { CostKeep = new PlanRegressionCostKeep() };
-        var keyedAgain = new DuckDbFactCollector(store) { CostKeep = new PlanRegressionCostKeep(), PlanRegressionByDaysOffForTests = true };
-        await AssertTheDaysReadEqualsTheKeyedReadAsync(store, byDaysAgain, keyedAgain);
-        Assert.Equal(0, byDaysAgain.PlanRegressionDaysForTests.FromFiles);
     }
 
     /// <summary>Reads the pair by day and by key, asserts each window's rows are equal, and returns the queries the windows returned and the derived files the read by day opened (from <paramref name="tally"/>).</summary>
@@ -163,6 +154,37 @@ public sealed partial class PlanRegressionReducedSourceTests
         /* Four days, three files, each file holding one day: a hold opens the one file of its day, and the hold of the hot day opens none. A hold that
            opened every file would read 12. */
         Assert.Equal(3, opened);
+    }
+
+    /// <summary>
+    /// #11484, #11246: with every closed day in a day file, a compare of two windows and a read of one window return the rows the keyed read returns,
+    /// take days from files, take at most three holds and never run the keyed read.
+    /// </summary>
+    [Fact]
+    public async Task TheReadByDay_TakesClosedDaysFromTheDayFiles_AndReturnsTheKeyedRows()
+    {
+        var store = await StoreWithADayInEachFileAsync();
+        Assert.True(Directory.Exists(QueryStoreDayFiles.FolderFor(store.ArchivePath!)), "the store made no day files");
+        var byDays = new DuckDbFactCollector(store) { CostKeep = new PlanRegressionCostKeep() };
+        var keyed = new DuckDbFactCollector(store) { CostKeep = new PlanRegressionCostKeep(), PlanRegressionByDaysOffForTests = true };
+
+        var (returned, _) = await AssertTheDaysReadEqualsTheKeyedReadAsync(store, byDays, keyed);
+        Assert.True(returned.Count > 0, "no window returned a row, so the equality proves nothing");
+        Assert.True(byDays.PlanRegressionDaysForTests.FromFiles >= 1, $"no day was taken from a file {byDays.PlanRegressionDaysForTests}");
+        Assert.True(byDays.PlanRegressionDayHoldsForTests <= 3, $"{byDays.PlanRegressionDayHoldsForTests} holds");
+        Assert.Equal(0, byDays.KeyPassReadsForTests);
+
+        /* The one-window read goes by day as well. */
+        var oneWindow = new DuckDbFactCollector(store) { CostKeep = new PlanRegressionCostKeep() };
+        var oneKeyed = new DuckDbFactCollector(store) { CostKeep = new PlanRegressionCostKeep(), PlanRegressionByDaysOffForTests = true };
+        var context = Context(Now);
+        var plan = await store.PlanArchiveReadAsync("query_store_stats", "last_execution_time", context.TimeRangeStart.AddDays(-15), TestContext.Current.CancellationToken);
+        var (fromDays, _) = await oneWindow.ReadPlanRegressionCostAsync(context, plan);
+        var (fromKeyed, _) = await oneKeyed.ReadPlanRegressionCostAsync(context, plan);
+        Assert.NotEmpty(fromKeyed);
+        Assert.Equal(fromKeyed, fromDays);
+        Assert.True(oneWindow.PlanRegressionDaysForTests.FromFiles >= 1, $"the one-window read took no day from a file {oneWindow.PlanRegressionDaysForTests}");
+        Assert.True(oneWindow.PlanRegressionDayHoldsForTests <= 3, $"{oneWindow.PlanRegressionDayHoldsForTests} holds");
     }
 
     /// <summary>#11484: a reset between two holds ends the read by day, and the keyed read answers the full result.</summary>
