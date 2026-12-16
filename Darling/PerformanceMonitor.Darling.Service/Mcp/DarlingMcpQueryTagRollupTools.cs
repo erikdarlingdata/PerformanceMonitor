@@ -149,15 +149,18 @@ public sealed class DarlingMcpQueryTagRollupTools
                that finds its relation missing answers null here and is built as "unavailable" in AddAdditive. */
             async Task<List<QueryTagRollupFact>?> ReadAdditive(QueryTagRollupSection section, string sql, DateTime? ceiling)
             {
+                List<QueryTagRollupFact>? rows = null;
                 try
                 {
-                    return await DarlingQueryTagRollupReader.ReadFactsAsync(
+                    rows = await DarlingQueryTagRollupReader.ReadFactsAsync(
                         postgres, sql, section, serverIds, windowStart, windowEnd, ceiling, cancellationToken, McpCommandDeadlines.ReadSeconds);
                 }
                 catch (PostgresException ex) when (ex.SqlState == PostgresErrorCodes.UndefinedTable)
                 {
-                    return null;
+                    /* The relation is not in this store yet: rows stays null and AddAdditive builds the section unavailable. */
                 }
+
+                return rows;
             }
 
             void AddAdditive(QueryTagRollupSection section, string source, Dictionary<string, object?>? disclosure, List<QueryTagRollupFact>? facts)
@@ -408,14 +411,17 @@ public sealed class DarlingMcpQueryTagRollupTools
     private static async Task<(List<QueryTagDeadlockFact> Facts, bool ScanTruncated)?> ReadDeadlocksOrNullAsync(
         NpgsqlDataSource postgres, int[] serverIds, DateTime windowStart, DateTime windowEnd, ILogger? logger, CancellationToken cancellationToken)
     {
+        (List<QueryTagDeadlockFact> Facts, bool ScanTruncated)? read = null;
         try
         {
-            return await DarlingQueryTagRollupReader.ReadDeadlocksAsync(postgres, serverIds, windowStart, windowEnd, logger, cancellationToken, McpCommandDeadlines.ReadSeconds);
+            read = await DarlingQueryTagRollupReader.ReadDeadlocksAsync(postgres, serverIds, windowStart, windowEnd, logger, cancellationToken, McpCommandDeadlines.ReadSeconds);
         }
         catch (PostgresException ex) when (ex.SqlState == PostgresErrorCodes.UndefinedTable)
         {
-            return null;
+            /* The relation is not in this store yet: read stays null and the section is built unavailable. */
         }
+
+        return read;
     }
 
     /// <summary>
