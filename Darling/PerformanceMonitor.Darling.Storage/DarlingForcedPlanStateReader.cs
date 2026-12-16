@@ -297,8 +297,8 @@ LIMIT {maxForces + 1}";
     public const string CountsSql = @"
 SELECT p.database_name, COUNT(DISTINCT p.plan_id)
 FROM unnest($2::text[], $3::timestamp[]) AS n(database_name, newest_capture)
-JOIN collect.query_store_forced_plans AS p ON p.database_name = n.database_name AND p.collection_time >= n.newest_capture
-WHERE p.server_id = $1 AND p.plan_id IS NOT NULL
+JOIN collect.query_store_forced_plans AS p ON p.database_name = n.database_name AND p.collection_time = n.newest_capture
+WHERE p.server_id = $1 AND p.collection_time = ANY($3::timestamp[]) AND p.plan_id IS NOT NULL
 AND   ($4::bigint IS NULL OR p.query_id = $4) AND ($5::bigint IS NULL OR p.plan_id = $5)
 GROUP BY p.database_name";
 
