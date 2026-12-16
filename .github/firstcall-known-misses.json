@@ -15,6 +15,24 @@
   },
   {
    "job": "darling-first-call-budget",
+   "tool": "get_query_store_clutter",
+   "issue": 11774,
+   "note": "Query Store read over the 2 s bar on the seeded 7-day store, once the seed filled 9 days of Query Store history"
+  },
+  {
+   "job": "darling-first-call-budget",
+   "tool": "get_query_store_query_history",
+   "issue": 11774,
+   "note": "Query Store read over the 2 s bar on the seeded 7-day store, once the seed filled 9 days of Query Store history"
+  },
+  {
+   "job": "darling-first-call-budget",
+   "tool": "get_query_heatmap",
+   "issue": 11775,
+   "note": "The Web Queries page row asks for 10-minute bins, which read the whole day from raw rows. #11833 moves the page to the built 5-minute cells"
+  },
+  {
+   "job": "darling-first-call-budget",
    "tool": "get_query_store_regressions",
    "issue": 11774,
    "note": "Query Store read over the 2 s bar on the seeded 7-day store"

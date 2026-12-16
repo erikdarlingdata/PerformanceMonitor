@@ -240,28 +240,60 @@ SELECT EXISTS (
     /// <c>collection_time</c> read. <c>inside</c> is whether the job
     /// has a row between the narrowed edges, which is in the lookback for any clock. <c>edge_runs</c> are its run times
     /// outside them, which the caller judges by their UTC start.</para>
+    /// <para>The name and text tests run once per distinct job, step name, category, step flag and backup-text flag
+    /// (<c>k</c>), not once per history row, and the jobs they keep (<c>keep</c>) are joined back to the rows for their
+    /// run times. A job with no <c>job_id</c> is one job, and the join matches it by the flag <c>no_id</c>.</para>
     /// </summary>
     public const string AgentJobsSql = @"
+WITH k AS
+(
+    SELECT
+        jh.job_id,
+        jh.job_name,
+        jh.category_name,
+        jh.step_name,
+        (jh.step_id > 0) AS is_step,
+        (jh.message ILIKE '%BACKUP DATABASE%' OR jh.message ILIKE '%BACKUP LOG%') AS is_backup_text
+    FROM job_history AS jh
+    WHERE jh.server_id = $1
+    AND   jh.collection_time >= $4
+    AND   jh.collection_time <= $7
+    AND   jh.run_datetime > $2
+    AND   jh.run_datetime <= $3
+    GROUP BY jh.job_id, jh.job_name, jh.category_name, jh.step_name, (jh.step_id > 0),
+             (jh.message ILIKE '%BACKUP DATABASE%' OR jh.message ILIKE '%BACKUP LOG%')
+),
+keep AS
+(
+    SELECT
+        jh.job_id,
+        (jh.job_id IS NULL) AS no_id
+    FROM k AS jh
+    GROUP BY jh.job_id
+    HAVING bool_or(jh.is_step AND jh.is_backup_text)
+    OR     (NOT bool_or(coalesce(" + JobNameHoldsWord + @", false))
+            AND (bool_or(jh.is_step
+                         AND jh.step_name ILIKE ANY (ARRAY['%backup%', '%back up%'])
+                         AND NOT coalesce(" + StepNameHoldsWord + @", false))
+                 OR (bool_or(jh.job_name ILIKE ANY (ARRAY['%backup%', '%back up%'])
+                             OR jh.category_name ILIKE ANY (ARRAY['%backup%', '%back up%']))
+                     AND NOT bool_or(coalesce(jh.is_step
+                                              AND jh.step_name ILIKE ANY (ARRAY['%backup%', '%back up%'])
+                                              AND " + StepNameHoldsWord + @", false)))))
+)
 SELECT
     bool_or(jh.run_datetime > $5 AND jh.run_datetime <= $6) AS inside,
     coalesce(array_agg(DISTINCT jh.run_datetime) FILTER (WHERE jh.run_datetime <= $5 OR jh.run_datetime > $6), '{}') AS edge_runs
 FROM job_history AS jh
+JOIN keep
+  ON  keep.no_id = (jh.job_id IS NULL)
+  AND coalesce(keep.job_id, '') = coalesce(jh.job_id, '')
 WHERE jh.server_id = $1
 AND   jh.collection_time >= $4
 AND   jh.collection_time <= $7
 AND   jh.run_datetime > $2
 AND   jh.run_datetime <= $3
-GROUP BY jh.job_id
-HAVING bool_or(jh.step_id > 0 AND (jh.message ILIKE '%BACKUP DATABASE%' OR jh.message ILIKE '%BACKUP LOG%'))
-OR     (NOT bool_or(coalesce(" + JobNameHoldsWord + @", false))
-        AND (bool_or(jh.step_id > 0
-                     AND jh.step_name ILIKE ANY (ARRAY['%backup%', '%back up%'])
-                     AND NOT coalesce(" + StepNameHoldsWord + @", false))
-             OR (bool_or(jh.job_name ILIKE ANY (ARRAY['%backup%', '%back up%'])
-                         OR jh.category_name ILIKE ANY (ARRAY['%backup%', '%back up%']))
-                 AND NOT bool_or(coalesce(jh.step_id > 0
-                                          AND jh.step_name ILIKE ANY (ARRAY['%backup%', '%back up%'])
-                                          AND " + StepNameHoldsWord + @", false)))))";
+GROUP BY jh.job_id";
 
     /* The stems of the words that make a name not a backup's (#10632): a word counts when it starts with one, with no
        letter before it, so "OrderHistory" holds none, "sp_delete_backuphistory" holds "delete" (an underscore is no
