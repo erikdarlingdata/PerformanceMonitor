@@ -305,6 +305,7 @@ public sealed class FileIoTrendLab
         Assert.SkipUnless(scratch.TimescaleEnabled, "no timescale");
         await Exec(c, "SELECT _timescaledb_functions.stop_background_workers()", ct);
         await TimescaleSupport.ConvertToHypertablesAsync(c, null, ct);
+        await Exec(c, TimescaleSupport.EnableCompressionSql("file_io_stats"), ct);
         var end = DateTime.SpecifyKind(DateTime.UtcNow, DateTimeKind.Unspecified);
         end = new DateTime(end.Year, end.Month, end.Day, end.Hour, end.Minute, 0, DateTimeKind.Unspecified);
         var sw = Stopwatch.StartNew();
