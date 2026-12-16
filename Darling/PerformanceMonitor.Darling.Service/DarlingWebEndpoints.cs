@@ -628,12 +628,7 @@ internal static readonly IReadOnlySet<string> CancellationAllowlist = new HashSe
                 var stopwatch = Stopwatch.StartNew();
                 /* #11848: the spans of this request, written as a Server-Timing header just before the response starts (so the
                    headers are still open however the answer was built, on this request or on a shared read's detached copy). */
-                var timings = new ReadServerTiming();
-                context.Response.OnStarting(() =>
-                {
-                    context.Response.Headers["Server-Timing"] = timings.Format();
-                    return Task.CompletedTask;
-                });
+                var timings = ReadServerTiming.Attach(context.Response);
                 /* #5506 part 3: admission, after the scope and the band. A refused read answers 429 and records busy; a
                    browser that leaves the queue records cancelled; a queued read records its wait as one queue_wait
                    sample. The recorded elapsed time starts after admission (D1). */

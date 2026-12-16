@@ -10,6 +10,8 @@ using System;
 using System.Diagnostics;
 using System.Globalization;
 using System.Text;
+using System.Threading.Tasks;
+using Microsoft.AspNetCore.Http;
 
 namespace PerformanceMonitor.Darling.Service;
 
@@ -32,6 +34,19 @@ internal sealed class ReadServerTiming
     private bool _cacheHit;
     private double? _storeMs;
     private double? _sweepMs;
+
+    /// <summary>Starts timing a request and writes the header when <paramref name="response"/> is about to start.</summary>
+    public static ReadServerTiming Attach(HttpResponse response)
+    {
+        var timings = new ReadServerTiming();
+        response.OnStarting(static state =>
+        {
+            var (target, owner) = ((HttpResponse, ReadServerTiming))state;
+            target.Headers["Server-Timing"] = owner.Format();
+            return Task.CompletedTask;
+        }, (response, timings));
+        return timings;
+    }
 
     /// <summary>Starts a span. Pass the result to <see cref="Since"/> when it ends.</summary>
     public static long Begin() => Stopwatch.GetTimestamp();
