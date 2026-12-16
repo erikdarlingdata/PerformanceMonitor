@@ -189,4 +189,42 @@ WHERE h % 100 < {percent}
         Assert.Equal(counts[1], counts[0]);
         Assert.True(counts[0].FromFiles >= (deleteAFile ? 1 : 2), "the store has too few days from files for the case to prove anything");
     }
+
+    /// <summary>
+    /// #11246: an interval day older than both windows' scans is left out of the read when no row of it passes a window (its rows end before the earlier
+    /// scan start, in every derived file and the hot table), and read when one row of it does: the read's rows are the keyed read's either way. The day
+    /// has no day file, so it is an interval day. The late row is a better plan of a query on that old day (its first_execution_time), collected an hour ago.
+    /// </summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AnOldIntervalDay_IsLeftOutWhenNoRowOfItPassesAWindow_AndReadWhenOneDoes(bool lateRow)
+    {
+        var store = await StoreForDayCasesAsync();
+        var oldDay = Now.AddDays(-30);
+        var rows = Query(70);
+        rows.Add(new Row(_nextId++, oldDay.AddMinutes(1), 40, 70, 701, "0xCHEAP70", 20_000, 90, oldDay, First: oldDay));
+        Publish(store, rows);
+        await RefreshAsync(store);
+        await ArchiveBeforeAsync(store, Now.AddDays(-1), "20260104_000000_query_store_stats.parquet");
+        if (lateRow)
+        {
+            Publish(store, [new Row(_nextId++, Recent.AddMinutes(1), 400, 70, 703, "0xBETTER70", 5_000, 91, Recent, First: oldDay)]);
+            await RefreshAsync(store);
+            ArchiveInterval(store, 91, "20260105_000000_query_store_stats.parquet");
+        }
+
+        await store.CreateArchiveViewsAsync();
+        await ReconcileAsync(store);
+        var oldDayFile = QueryStoreDayFiles.CurrentDays(store.ArchivePath!).Where(d => d.Day == DateOnly.FromDateTime(oldDay)).ToList();
+        Assert.NotEmpty(oldDayFile);
+        File.Delete(oldDayFile[0].Path);
+
+        DuckDbFactCollector? byDays = null;
+        var (_, _, result) = await ReadByDaysAndByKeyAsync(store, twoWindows: true, configure: c => byDays = c);
+
+        var candidates = Assert.IsType<List<DuckDbFactCollector.PlanRegressionCandidate>>(result);
+        Assert.Equal(lateRow ? 5_000 : 20_000, Assert.Single(candidates, c => c.QueryId == 70).BestCpu);
+        Assert.Equal(lateRow ? 0 : 1, byDays!.PlanRegressionOldDaysLeftOutForTests);
+    }
 }

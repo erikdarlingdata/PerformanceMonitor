@@ -28,8 +28,12 @@ namespace PerformanceMonitorLite.Services;
 /// </summary>
 internal static class QueryStoreDayMap
 {
-    /// <summary>One server's Regular rows of one hour in one file. <see cref="Hour"/> is null for the rows with no <c>first_execution_time</c>.</summary>
-    internal readonly record struct Entry(int ServerId, DateTime? Hour, long Rows);
+    /// <summary>
+    /// One server's Regular rows of one hour in one file. <see cref="Hour"/> is null for the rows with no <c>first_execution_time</c>. <see cref="MaxLet"/>
+    /// is the newest <c>last_execution_time</c> of those rows, null when none has one (#11246): a day whose rows all end before a window's start passes
+    /// no row of it.
+    /// </summary>
+    internal readonly record struct Entry(int ServerId, DateTime? Hour, long Rows, DateTime? MaxLet = null);
 
     /// <summary>What one derived file holds.</summary>
     internal sealed class FileDays
@@ -83,7 +87,7 @@ internal static class QueryStoreDayMap
         var length = info.Length;
         var written = info.LastWriteTimeUtc;
         using var cmd = connection.CreateCommand();
-        cmd.CommandText = $@"SELECT server_id, date_trunc('hour', first_execution_time) AS hour, count(*)::BIGINT
+        cmd.CommandText = $@"SELECT server_id, date_trunc('hour', first_execution_time) AS hour, count(*)::BIGINT, max(last_execution_time)
 FROM read_parquet('{DuckDbInitializer.EscapeSqlPath(Slashed(readPath ?? path))}')
 WHERE execution_type_desc = 'Regular'
 GROUP BY server_id, hour";
@@ -95,7 +99,8 @@ GROUP BY server_id, hour";
                 entries.Add(new Entry(
                     Convert.ToInt32(reader.GetValue(0)),
                     reader.IsDBNull(1) ? null : Convert.ToDateTime(reader.GetValue(1)),
-                    Convert.ToInt64(reader.GetValue(2))));
+                    Convert.ToInt64(reader.GetValue(2)),
+                    reader.IsDBNull(3) ? null : Convert.ToDateTime(reader.GetValue(3))));
             }
         }
 
