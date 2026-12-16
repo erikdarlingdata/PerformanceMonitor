@@ -1,9 +1,11 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Linq;
 using System.Threading.Tasks;
 using PerformanceMonitorLite.Analysis;
 using PerformanceMonitorLite.Database;
+using PerformanceMonitorLite.Services;
 using Xunit;
 
 namespace Lite.Tests;
@@ -74,6 +76,15 @@ public sealed partial class PlanRegressionReducedSourceTests
 
         Assert.True(returned.Count > 0, "no window returned a row, so the equality proves nothing");
         Assert.All(new long[] { 6, 7, 8, 9, 10, 11, 12 }, q => Assert.Contains(q, returned));
+
+        /* #11484: a closed day comes from its day file, and with the files gone every day is read as intervals: the rows are the keyed read's either way. */
+        var withFiles = byDays.PlanRegressionDaysForTests;
+        Assert.True(withFiles.FromFiles > 0, $"no day was taken from a file ({withFiles})");
+        Directory.Delete(QueryStoreDayFiles.FolderFor(store.ArchivePath!), recursive: true);
+        var byDaysAgain = new DuckDbFactCollector(store) { CostKeep = new PlanRegressionCostKeep() };
+        var keyedAgain = new DuckDbFactCollector(store) { CostKeep = new PlanRegressionCostKeep(), PlanRegressionByDaysOffForTests = true };
+        await AssertTheDaysReadEqualsTheKeyedReadAsync(store, byDaysAgain, keyedAgain);
+        Assert.Equal(0, byDaysAgain.PlanRegressionDaysForTests.FromFiles);
     }
 
     /// <summary>Reads the pair by day and by key, asserts each window's rows are equal, and returns the queries the windows returned and the derived files the read by day opened (from <paramref name="tally"/>).</summary>
@@ -140,6 +151,9 @@ public sealed partial class PlanRegressionReducedSourceTests
     public async Task AHold_OpensOnlyTheDerivedFilesThatHoldItsDays()
     {
         var store = await StoreWithADayInEachFileAsync();
+        /* The hold's own files are the question here: the day files would take the closed days out of the holds. */
+        var dayFolder = QueryStoreDayFiles.FolderFor(store.ArchivePath!);
+        if (Directory.Exists(dayFolder)) Directory.Delete(dayFolder, recursive: true);
         var byDays = new DuckDbFactCollector(store) { CostKeep = new PlanRegressionCostKeep(), PlanRegressionHoldTargetForTests = TimeSpan.FromMilliseconds(1) };
         var keyed = new DuckDbFactCollector(store) { CostKeep = new PlanRegressionCostKeep(), PlanRegressionByDaysOffForTests = true };
 
