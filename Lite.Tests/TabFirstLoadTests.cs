@@ -595,4 +595,123 @@ public sealed class TabFirstLoadTests
 
         TabFirstLoad.RowsHanded();
     }
+
+    /// <summary>#11847: a switch under 500 ms goes to the quick (Debug) sink, and one at or over it goes to the Info sink, so the log stays small.</summary>
+    [Fact]
+    public async Task ATabSwitch_UnderTheThreshold_IsWrittenAtDebug_AndOneOverIt_AtInfo()
+    {
+        var info = new List<string>();
+        var debug = new List<string>();
+        var clock = new HandClock();
+        var log = new TabFirstLoad(info.Add, clock, writeQuick: debug.Add);
+
+        await log.RunAsync("tab 1", "Wait Stats", () => { clock.Advance(499); return Task.FromResult(0); });
+        await log.RunAsync("tab 4", "CPU", () => { clock.Advance(500); return Task.FromResult(0); });
+
+        Assert.Equal("First load of Wait Stats: 499 ms (before read 0 ms, read 499 ms, read lock wait 0 ms over 0 connections, draw 0 ms)", Assert.Single(debug));
+        Assert.StartsWith("First load of CPU: 500 ms", Assert.Single(info), StringComparison.Ordinal);
+    }
+
+    /// <summary>#11847: a load a newer request superseded never painted, and its line says so with the waits its reads had tallied.</summary>
+    [Fact]
+    public async Task ASupersededSwitch_WritesALine_NamingTheOutcome_AndTheWaitsItHad()
+    {
+        var info = new List<string>();
+        var debug = new List<string>();
+        var clock = new HandClock();
+        var log = new TabFirstLoad(info.Add, clock, () => { clock.Advance(50); return Task.CompletedTask; }, debug.Add, logUnpainted: true);
+
+        log.Pick("tab 2/4", LoadStarter.TabPick);
+        clock.Advance(100);
+        var passStarted = log.Timestamp();
+        await log.RunAsync("tab 2/4", StoreLabel, () =>
+        {
+            clock.Advance(900);
+            ReadLockWaitTally.Current!.RecordAcquire(LockTicks(300));
+            ReadLockWaitTally.Current!.RecordSlotWait(LockTicks(200));
+            return Task.FromResult(0);
+        }, abandoned: () => true, passStartedAt: passStarted);
+
+        Assert.Empty(debug);
+        Assert.Equal(
+            "First load of Queries > Query Store by Duration: superseded after 1000 ms, not painted (queued 100 ms, read lock wait 300 ms over 1 connections, archive slot wait 200 ms)",
+            Assert.Single(info));
+
+        /* The pick's stamp stays for the replay, which paints and writes the first load. */
+        await RunLoadAsync(log, clock, "tab 2/4", picked: null);
+        Assert.Equal(2, info.Count);
+        Assert.StartsWith("First load of", info[1], StringComparison.Ordinal);
+    }
+
+    /// <summary>#11847: a load a token cancelled (it throws) writes a cancelled line, and the exception still reaches the caller.</summary>
+    [Fact]
+    public async Task ACancelledSwitch_WritesACancelledLine_AndStillThrows()
+    {
+        var info = new List<string>();
+        var clock = new HandClock();
+        var log = new TabFirstLoad(info.Add, clock, logUnpainted: true);
+
+        await Assert.ThrowsAsync<OperationCanceledException>(() => log.RunAsync<int>("tab 4", "CPU", () =>
+        {
+            clock.Advance(700);
+            throw new OperationCanceledException();
+        }));
+
+        Assert.Equal("First load of CPU: cancelled after 700 ms, not painted (read lock wait 0 ms over 0 connections)", Assert.Single(info));
+    }
+
+    /// <summary>#11847: the unpainted line is opt-in, so a host that does not ask for it writes what it wrote before.</summary>
+    [Fact]
+    public async Task ASupersededSwitch_WritesNothing_WhenTheHostDidNotAskForUnpaintedLines()
+    {
+        var info = new List<string>();
+        var log = new TabFirstLoad(info.Add, new HandClock());
+
+        await log.RunAsync("tab 4", "CPU", () => Task.FromResult(0), abandoned: () => true);
+
+        Assert.Empty(info);
+    }
+
+    /// <summary>#11847: a load whose reads took archive slots names the wait for them as its own part, apart from the read lock wait.</summary>
+    [Fact]
+    public async Task APaintedSwitch_NamesTheArchiveSlotWait_AndATabWithNoSlotReadsHasNoSuchPart()
+    {
+        var lines = new List<string>();
+        var clock = new HandClock();
+        var log = NewLog(lines, clock);
+
+        await log.RunAsync("tab 2/0", "Queries > Active", () =>
+        {
+            clock.Advance(1000);
+            ReadLockWaitTally.Current!.RecordSlotWait(LockTicks(250));
+            ReadLockWaitTally.Current!.RecordSlotWait(LockTicks(150));
+            return Task.FromResult(0);
+        });
+        await log.RunAsync("tab 4", "CPU", () => { clock.Advance(10); return Task.FromResult(0); });
+
+        Assert.Contains("read lock wait 0 ms over 0 connections, archive slot wait 400 ms, draw 50 ms)", lines[0], StringComparison.Ordinal);
+        Assert.DoesNotContain("archive slot", lines[1], StringComparison.Ordinal);
+    }
+
+    /// <summary>#11847: the archive limiter adds the wait for a slot to the open tally, queued or not, so a tab switch can report it.</summary>
+    [Fact]
+    public async Task TheArchiveLimiter_RecordsEachSlotWait_OnTheOpenTally()
+    {
+        var limiter = new PerformanceMonitorLite.Services.ArchiveReadLimiter(1);
+        using var tally = ReadLockWaitTally.Begin();
+
+        using (await limiter.EnterAsync(TestContext.Current.CancellationToken))
+        {
+        }
+
+        var held = await limiter.EnterAsync(TestContext.Current.CancellationToken);
+        var queued = limiter.EnterAsync(TestContext.Current.CancellationToken);
+        Assert.False(queued.IsCompleted);
+        held.Dispose();
+        (await queued).Dispose();
+
+        Assert.Equal(3, tally.SlotReads);
+        Assert.True(tally.SlotWait >= TimeSpan.Zero);
+        Assert.Equal(TimeSpan.Zero, tally.LockWait);
+    }
 }
