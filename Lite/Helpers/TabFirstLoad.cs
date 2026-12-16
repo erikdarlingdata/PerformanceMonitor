@@ -123,11 +123,12 @@ internal sealed class TabFirstLoad
 
     /// <summary>
     /// Runs <paramref name="load"/>. The first time <paramref name="key"/> completes it writes
-    /// <c>First load of {label}: {ms} ms (queued .., before read .., read .., read lock wait .. over N connections, draw ..)</c>.
+    /// <c>First load of {label}: {ms} ms, first (queued .., before read .., read .., read lock wait .. over N connections, draw ..)</c>.
     /// A load whose read went through the tab's Query Store read gate (#11757) adds <c>gate wait .. ms</c> after the read lock wait, and its
     /// read part does not count that wait. A load whose grid was answered by a kept answer (#11757) adds <see cref="AnswerKeptPart"/> in the same place.
     /// A later run of the key that a <see cref="Pick"/> stamped (#11757) writes the same line as
-    /// <c>{starter} load of {label}: ...</c>, and a later run nobody picked (the timer's tick) writes nothing. A null key is not
+    /// <c>{starter} load of {label}: {ms} ms, repeat (...)</c> (#11847: the word after the total is <c>first</c> or <c>repeat</c> on every line, a
+    /// load that ended without painting included), and a later run nobody picked (the timer's tick) writes nothing. A null key is not
     /// tracked. <paramref name="abandoned"/> is asked once the load ends: true means a newer request superseded it, so it is
     /// neither counted nor logged, and its stamp stays for the replay. <paramref name="passStartedAt"/> is
     /// <see cref="Timestamp"/> from when the refresh pass started, so the steps before this call are told apart from the wait
@@ -193,12 +194,15 @@ internal sealed class TabFirstLoad
         if (_loaded.Add(key) || !firstLoad)
         {
             ForgetPick(key, picked);
-            var line = marks.Describe(Title(firstLoad, picked, label), picked?.Stamp, passStartedAt ?? readStarted, out var totalMs);
+            var line = marks.Describe(Title(firstLoad, picked, label), Kind(firstLoad), picked?.Stamp, passStartedAt ?? readStarted, out var totalMs);
             Emit(line, totalMs);
         }
 
         return result;
     }
+
+    /// <summary>#11847: the word a load line carries after its total, so a first open of a key is told from a later switch back to it.</summary>
+    private static string Kind(bool firstLoad) => firstLoad ? "first" : "repeat";
 
     private static string Title(bool firstLoad, (long Stamp, LoadStarter Starter)? picked, string label) =>
         firstLoad || picked is null ? $"First load of {label}" : $"{Words(picked.Value.Starter)} load of {label}";
@@ -214,7 +218,7 @@ internal sealed class TabFirstLoad
             return;
         }
 
-        var line = marks.DescribeUnpainted(Title(firstLoad, picked, label), outcome, picked?.Stamp, passStartedAt, out var totalMs);
+        var line = marks.DescribeUnpainted(Title(firstLoad, picked, label), Kind(firstLoad), outcome, picked?.Stamp, passStartedAt, out var totalMs);
         Emit(line, totalMs);
     }
 }
@@ -272,7 +276,7 @@ internal sealed class FirstLoadMarks
         _drawn = _time.GetTimestamp();
     }
 
-    internal string Describe(string title, long? picked, long passStarted, out long totalMs)
+    internal string Describe(string title, string kind, long? picked, long passStarted, out long totalMs)
     {
         /* A pick that came after the pass started (the user moved on while the steps ran) leaves nothing queued. */
         var start = picked ?? passStarted;
@@ -289,14 +293,14 @@ internal sealed class FirstLoadMarks
         var slot = _slotReads > 0 ? $"archive slot wait {(long)_slotWait.TotalMilliseconds} ms, " : "";
         totalMs = Ms(start, _drawn);
         return string.Create(CultureInfo.InvariantCulture,
-            $"{title}: {totalMs} ms ({queued}before read {Ms(beforePass, _readStarted)} ms, read {readMs} ms, read lock wait {(long)_lockWait.TotalMilliseconds} ms over {_connections} connections, {gate}{slot}{kept}draw {Ms(_handed, _drawn)} ms)");
+            $"{title}: {totalMs} ms, {kind} ({queued}before read {Ms(beforePass, _readStarted)} ms, read {readMs} ms, read lock wait {(long)_lockWait.TotalMilliseconds} ms over {_connections} connections, {gate}{slot}{kept}draw {Ms(_handed, _drawn)} ms)");
     }
 
     /// <summary>
     /// #11847: the line for a load that never painted. It runs from the pick (or the pass start) to now and carries the waits the reads
     /// had tallied by then, so a switch that was cut short still shows where its time went.
     /// </summary>
-    internal string DescribeUnpainted(string title, string outcome, long? picked, long passStarted, out long totalMs)
+    internal string DescribeUnpainted(string title, string kind, string outcome, long? picked, long passStarted, out long totalMs)
     {
         var start = picked ?? passStarted;
         var queued = picked is null ? "" : $"queued {Math.Max(0, Ms(start, passStarted))} ms, ";
@@ -304,7 +308,7 @@ internal sealed class FirstLoadMarks
         var slot = _tally.SlotReads > 0 ? $", archive slot wait {(long)_tally.SlotWait.TotalMilliseconds} ms" : "";
         totalMs = Ms(start, _time.GetTimestamp());
         return string.Create(CultureInfo.InvariantCulture,
-            $"{title}: {outcome} after {totalMs} ms, not painted ({queued}read lock wait {(long)_tally.LockWait.TotalMilliseconds} ms over {_tally.Connections} connections{gate}{slot})");
+            $"{title}: {outcome} after {totalMs} ms, not painted, {kind} ({queued}read lock wait {(long)_tally.LockWait.TotalMilliseconds} ms over {_tally.Connections} connections{gate}{slot})");
     }
 
     private long Ms(long from, long to) => (long)_time.GetElapsedTime(from, to).TotalMilliseconds;

@@ -52,7 +52,7 @@ public sealed class TabFirstLoadTests
 
         Assert.Equal(7, result);
         var line = Assert.Single(lines);
-        Assert.Equal("First load of Queries > Performance Trends: 1234 ms (before read 0 ms, read 1234 ms, read lock wait 0 ms over 0 connections, draw 0 ms)", line);
+        Assert.Equal("First load of Queries > Performance Trends: 1234 ms, first (before read 0 ms, read 1234 ms, read lock wait 0 ms over 0 connections, draw 0 ms)", line);
     }
 
     [Fact]
@@ -73,7 +73,7 @@ public sealed class TabFirstLoadTests
         await log.RunAsync("tab 2/1", "Active Queries", () => { clock.Advance(20); return Task.FromResult(0); });
 
         Assert.Equal(2, lines.Count);
-        Assert.StartsWith("First load of Active Queries: 20 ms (", lines[1]);
+        Assert.StartsWith("First load of Active Queries: 20 ms, first (", lines[1]);
     }
 
     [Fact]
@@ -87,7 +87,7 @@ public sealed class TabFirstLoadTests
         Assert.Empty(lines);
 
         await log.RunAsync("tab 4", "CPU", () => { clock.Advance(9); return Task.FromResult(0); }, abandoned: () => false);
-        Assert.StartsWith("First load of CPU: 9 ms (", Assert.Single(lines));
+        Assert.StartsWith("First load of CPU: 9 ms, first (", Assert.Single(lines));
     }
 
     [Fact]
@@ -180,7 +180,7 @@ public sealed class TabFirstLoadTests
         }, passStartedAt: passStarted);
 
         Assert.Equal(
-            "First load of Queries > Query Store by Duration: 1550 ms (queued 300 ms, before read 200 ms, read 1000 ms, read lock wait 400 ms over 2 connections, draw 50 ms)",
+            "First load of Queries > Query Store by Duration: 1550 ms, first (queued 300 ms, before read 200 ms, read 1000 ms, read lock wait 400 ms over 2 connections, draw 50 ms)",
             Assert.Single(lines));
     }
 
@@ -197,7 +197,7 @@ public sealed class TabFirstLoadTests
 
         await log.RunAsync("tab 4", "CPU", () => { clock.Advance(500); return Task.FromResult(0); }, passStartedAt: passStarted);
 
-        Assert.Equal("First load of CPU: 530 ms (queued 10 ms, before read 0 ms, read 500 ms, read lock wait 0 ms over 0 connections, draw 20 ms)", Assert.Single(lines));
+        Assert.Equal("First load of CPU: 530 ms, first (queued 10 ms, before read 0 ms, read 500 ms, read lock wait 0 ms over 0 connections, draw 20 ms)", Assert.Single(lines));
     }
 
     [Fact]
@@ -214,7 +214,7 @@ public sealed class TabFirstLoadTests
 
         await log.RunAsync("tab 2/4", "Query Store", () => { clock.Advance(10); return Task.FromResult(0); }, passStartedAt: log.Timestamp());
 
-        Assert.StartsWith("First load of Query Store: 110 ms (queued 100 ms,", Assert.Single(lines));
+        Assert.StartsWith("First load of Query Store: 110 ms, first (queued 100 ms,", Assert.Single(lines));
     }
 
     [Fact]
@@ -236,7 +236,7 @@ public sealed class TabFirstLoadTests
         clock.Advance(15);
         await log.RunAsync("tab 2/5", "Plan Corrections", () => { clock.Advance(60); return Task.FromResult(0); }, passStartedAt: secondStart);
 
-        Assert.Equal("First load of Plan Corrections: 1015 ms (queued 940 ms, before read 15 ms, read 60 ms, read lock wait 0 ms over 0 connections, draw 0 ms)", Assert.Single(lines));
+        Assert.Equal("First load of Plan Corrections: 1015 ms, first (queued 940 ms, before read 15 ms, read 60 ms, read lock wait 0 ms over 0 connections, draw 0 ms)", Assert.Single(lines));
     }
 
     private const string StoreLabel = "Queries > Query Store by Duration";
@@ -608,8 +608,34 @@ public sealed class TabFirstLoadTests
         await log.RunAsync("tab 1", "Wait Stats", () => { clock.Advance(499); return Task.FromResult(0); });
         await log.RunAsync("tab 4", "CPU", () => { clock.Advance(500); return Task.FromResult(0); });
 
-        Assert.Equal("First load of Wait Stats: 499 ms (before read 0 ms, read 499 ms, read lock wait 0 ms over 0 connections, draw 0 ms)", Assert.Single(debug));
+        Assert.Equal("First load of Wait Stats: 499 ms, first (before read 0 ms, read 499 ms, read lock wait 0 ms over 0 connections, draw 0 ms)", Assert.Single(debug));
         Assert.StartsWith("First load of CPU: 500 ms", Assert.Single(info), StringComparison.Ordinal);
+    }
+
+    /// <summary>#11847: every switch the user starts writes a line, the first open of a key marked <c>first</c> and each later one <c>repeat</c>, and
+    /// the timer's poll writes none. A repeat under the threshold goes to the quick sink, so the Info log stays small.</summary>
+    [Fact]
+    public async Task EveryPickOfATab_WritesALine_TheFirstMarkedFirstAndTheRestRepeat_AndATimerPollWritesNone()
+    {
+        var info = new List<string>();
+        var debug = new List<string>();
+        var clock = new HandClock();
+        var log = new TabFirstLoad(info.Add, clock, writeQuick: debug.Add);
+
+        log.Pick("tab 4", LoadStarter.TabPick);
+        await log.RunAsync("tab 4", "CPU", () => { clock.Advance(800); return Task.FromResult(0); });
+        log.Pick("tab 4", LoadStarter.TabPick);
+        await log.RunAsync("tab 4", "CPU", () => { clock.Advance(40); return Task.FromResult(0); });
+        await log.RunAsync("tab 4", "CPU", () => { clock.Advance(40); return Task.FromResult(0); }, timerPass: true);
+        log.Pick("tab 4", LoadStarter.TabPick);
+        await log.RunAsync("tab 4", "CPU", () => { clock.Advance(900); return Task.FromResult(0); });
+
+        Assert.Equal(new[]
+        {
+            "First load of CPU: 800 ms, first (before read 0 ms, read 800 ms, read lock wait 0 ms over 0 connections, draw 0 ms)",
+            "Tab pick load of CPU: 900 ms, repeat (queued 0 ms, before read 0 ms, read 900 ms, read lock wait 0 ms over 0 connections, draw 0 ms)",
+        }, info);
+        Assert.Equal("Tab pick load of CPU: 40 ms, repeat (queued 0 ms, before read 0 ms, read 40 ms, read lock wait 0 ms over 0 connections, draw 0 ms)", Assert.Single(debug));
     }
 
     /// <summary>#11847: a load a newer request superseded never painted, and its line says so with the waits its reads had tallied.</summary>
@@ -634,7 +660,7 @@ public sealed class TabFirstLoadTests
 
         Assert.Empty(debug);
         Assert.Equal(
-            "First load of Queries > Query Store by Duration: superseded after 1050 ms, not painted (queued 100 ms, read lock wait 300 ms over 1 connections, archive slot wait 200 ms)",
+            "First load of Queries > Query Store by Duration: superseded after 1050 ms, not painted, first (queued 100 ms, read lock wait 300 ms over 1 connections, archive slot wait 200 ms)",
             Assert.Single(info));
 
         /* The pick's stamp stays for the replay, which paints and writes the first load. */
@@ -657,7 +683,7 @@ public sealed class TabFirstLoadTests
             throw new OperationCanceledException();
         }));
 
-        Assert.Equal("First load of CPU: cancelled after 700 ms, not painted (read lock wait 0 ms over 0 connections)", Assert.Single(info));
+        Assert.Equal("First load of CPU: cancelled after 700 ms, not painted, first (read lock wait 0 ms over 0 connections)", Assert.Single(info));
     }
 
     /// <summary>#11847: the unpainted line is opt-in, so a host that does not ask for it writes what it wrote before.</summary>
