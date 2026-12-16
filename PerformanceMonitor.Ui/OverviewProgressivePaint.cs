@@ -40,9 +40,6 @@ public static class OverviewProgressivePaint
             onReadFailed?.Invoke(ex);
         }
 
-        if (cancel.IsCancellationRequested)
-            return;
-
         paint();
     }
 }
