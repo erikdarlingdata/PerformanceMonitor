@@ -129,6 +129,36 @@ public sealed class WebRefreshInPlaceTests
     }
 
     [Fact]
+    public void LoadingPanel_HoldsTheHeightOfItsViz_AndDropsItWhenItDraws()
+    {
+        // #11848 part B: a loading panel reserves its viz's height so the panels below it do not move as each lands.
+        if (!TryRun("loadingHeight", out var r)) return;
+        var loading = r.GetProperty("loading").EnumerateArray().Select(e => e.GetString()!).ToArray();
+        Assert.Equal(new[] { "panel-body loading-line", "panel-body loading-stat", "panel-body loading-table", "panel-body loading-bandlist", "panel-body" }, loading);
+        Assert.All(r.GetProperty("stillLoading").EnumerateArray(), e => Assert.Equal(0, e.GetInt32()));
+        Assert.All(r.GetProperty("drawn").EnumerateArray(), e => Assert.Equal("panel-body", e.GetString()));
+        Assert.Equal("panel-body loading-line", r.GetProperty("failedLoading").GetString());
+        Assert.Equal("panel-body", r.GetProperty("failedAfter").GetString());
+    }
+
+    [Fact]
+    public void ServerPoll_PanelsThatSettleInOneFrame_SwapInOneBatchWithOneLayout()
+    {
+        // #11848 part C: three panels answer together, so the page lays out once (keepScroll's forced layout), at the frame, not three times.
+        if (!TryRun("batchedSwap", out var r)) return;
+        Assert.All(r.GetProperty("liveText").EnumerateArray(), e => Assert.Contains("value-1", e.GetString()));
+        Assert.All(r.GetProperty("textBeforeFrame").EnumerateArray(), e => Assert.Contains("value-1", e.GetString()));
+        Assert.Equal(0, r.GetProperty("layoutsBeforeFrame").GetInt32());
+        Assert.Equal(1, r.GetProperty("framesRequested").GetInt32());
+        Assert.All(r.GetProperty("textAfterFrame").EnumerateArray(), e => Assert.Contains("value-2", e.GetString()));
+        Assert.Equal(1, r.GetProperty("layoutsAfterFrame").GetInt32());
+        Assert.True(r.GetProperty("sameElements").GetBoolean());
+        // a pass cancelled before its frame paints nothing and lays out nothing
+        Assert.All(r.GetProperty("textAfterCancelled").EnumerateArray(), e => Assert.Contains("value-2", e.GetString()));
+        Assert.Equal(0, r.GetProperty("layoutsForCancelled").GetInt32());
+    }
+
+    [Fact]
     public void WholeGridSwap_WhoseLastPanelToAnswerHidesItself_StillLands()
     {
         // #7934: hiding a panel changes its attributes only, so the swap's watcher must see attribute changes as well as children.

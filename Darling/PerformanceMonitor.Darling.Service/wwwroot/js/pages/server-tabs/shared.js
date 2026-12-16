@@ -7,7 +7,7 @@
  */
 
 import { el, ticksCarryUnit, noteStrip, readTool, readToolWithinKeptHistory, keptWindowStrip, windowFloorStrip, markPartialSubtitle, leftOutStrip, applyDataSubtitle, mount, clear, tagPill, truncate, loadingStrip, errorStrip, readErrorStrip, emptyStrip, disclosure, noticeStrip, captionStrip, chartNote, getPath, localTime, parseUtc, windowFromHours, dbScopeChip, sourceSpan, applySourceSubtitle, setQueryWaitFilter, waitIsLinked, fmtPlain, fmtMs } from "../../util.js";
-import { renderPanel, panelEmptyStrip, emptyHeadline, setPanelSignal, getPanelSignal, VIZ } from "../../panels.js";
+import { renderPanel, panelEmptyStrip, emptyHeadline, setPanelSignal, getPanelSignal, loadingBodyClass, VIZ } from "../../panels.js";
 import { estimatedPlotPx } from "../../trend-points.js";
 import { SNAPSHOT_LIST_CAP, snapshotTruncatedNote } from "../active-snapshots.js";
 import { skippedCycleCause, skippedCyclesNote } from "./skipped-cycles.js";
@@ -55,8 +55,9 @@ export function listCell(values) {
    "unfiltered" or "process-rows"): together they draw the database-scope chip while the page's database filter is active
    (#5245, dbScopeChip in util.js). A panel with no read of its own passes none and draws no chip. `control` (#5226) is a node
    drawn under the title, before the body: the ranking selector of the Top Queries card. */
-export function panelShell(title, subtitle, span = 2, read = null, dbScope = null, control = null, sourceKey = null) {
-  const body = el("div", { class: "panel-body" }, [loadingStrip()]);
+export function panelShell(title, subtitle, span = 2, read = null, dbScope = null, control = null, sourceKey = null, viz = null) {
+  /* #11848: `viz` ("line", "table", "stat" or "bandlist") holds the height the panel will draw while it loads (panels.js loadingBodyClass). */
+  const body = el("div", { class: loadingBodyClass({ viz }) }, [loadingStrip()]);
   /* #5701: `data-panel` (the read) and `data-title` are the hooks the web UI smoke check finds a panel by. */
   const panel = el("div", { class: "panel card" + (span === 2 ? " span-2" : ""), "data-panel": read || title, "data-title": title }, [
     el("h3", {}, [title, subtitle ? el("span", { class: "panel-sub", text: " " + subtitle }) : null, sourceSpan({ sourceKey }), dbScopeChip(read, dbScope)]),
@@ -134,7 +135,7 @@ export function fanout(read, params, specs, intro = null) {
       throw new Error("fanout(" + spec.title + "): a data panel must explain its own empty state.");
     }
   }
-  const shells = specs.map((s) => panelShell(s.title, s.subtitle, s.span ?? 2, read, s.dbScope, null, s.sourceKey));
+  const shells = specs.map((s) => panelShell(s.title, s.subtitle, s.span ?? 2, read, s.dbScope, null, s.sourceKey, s.viz));
   const keys = specs.map((s) => panelMemoryKey(read, params, s));
   specs.forEach((s, i) => {
     if (s.hideWhenNoRows && !panelHadRows.get(keys[i])) shells[i].panel.style.display = "none";
@@ -1209,7 +1210,7 @@ export function withPanelSignal(ctx) {
 export function serverTrendPanel(server, ctx, kind) {
   ctx = withPanelSignal(ctx);
   const spec = SERVER_TRENDS[kind];
-  const { panel, body } = panelShell(spec.title + " Trend", ctx.label, 2, "get_server_trend");
+  const { panel, body } = panelShell(spec.title + " Trend", ctx.label, 2, "get_server_trend", null, null, null, "line");
   (async () => {
     const res = await readToolWithinKeptHistory("get_server_trend", { server, metric: spec.metric, hours: ctx.hours }, ctx && ctx.signal, { plotPx: estimatedPlotPx() });
     if (res.kind === "aborted") return;
@@ -1294,7 +1295,7 @@ const SERIES_TRENDS = {
 export function seriesTrendPanel(server, ctx, kind) {
   ctx = withPanelSignal(ctx);
   const spec = SERIES_TRENDS[kind];
-  const { panel, body } = panelShell(spec.title, spec.subtitle + ", " + ctx.label, 2, "get_server_trend");
+  const { panel, body } = panelShell(spec.title, spec.subtitle + ", " + ctx.label, 2, "get_server_trend", null, null, null, "line");
   (async () => {
     const res = await readToolWithinKeptHistory("get_server_trend", { server, metric: kind, hours: ctx.hours }, ctx && ctx.signal, { plotPx: estimatedPlotPx() });
     if (res.kind === "aborted") return;

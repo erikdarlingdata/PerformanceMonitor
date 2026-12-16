@@ -425,6 +425,76 @@ try {
       out.loadingAfter = loadingStrips(live);
       out.readCalls = state.readCalls;
     },
+    /* #11848 part B: a panel that is loading holds the height of its viz (a class by kind, which app.css gives a min-height), and drops the class
+       the moment it draws, so an empty panel shrinks once. A panel with its own render function has no known height and gets no class. */
+    async loadingHeight() {
+      const panels = await load("panels.js");
+      const util = await load("util.js");
+      const bodyOf = (panel) => panel.byClass("panel-body")[0];
+      const g = gate();
+      state.readGate = g.p;
+      const kinds = ["line", "stat", "table", "bandlist"];
+      const built = kinds.map((viz) => panels.renderPanel({ read: "get_stub", params: { server: "SRV1" }, title: viz + " panel", viz }));
+      built.push(panels.renderPanel({ read: "get_stub", params: { server: "SRV1" }, title: "own", render: (d) => util.el("div", { text: d.value }) }));
+      out.loading = built.map((p) => bodyOf(p).className);
+      g.release();
+      await settle();
+      out.drawn = built.map((p) => bodyOf(p).className);
+      out.stillLoading = built.map((p) => loadingStrips(p));
+      /* an empty answer and a failed one drop the class too */
+      state.readGate = null;
+      state.readFail = true;
+      const failed = panels.renderPanel({ read: "get_stub", params: { server: "SRV1" }, title: "failed", viz: "line" });
+      out.failedLoading = bodyOf(failed).className;
+      await settle();
+      out.failedAfter = bodyOf(failed).className;
+    },
+    /* #11848 part C: the panels of one poll that settle within a frame swap in one batch, so the page lays out once, not once per panel
+       (keepScroll's forced layout reads offsetHeight). A pass cancelled before its frame paints nothing. */
+    async batchedSwap() {
+      const rip = await load("refresh-in-place.js");
+      const panels = await load("panels.js");
+      const util = await load("util.js");
+      let layouts = 0;
+      globalThis.document.documentElement = { get offsetHeight() { layouts++; return 0; } };
+      globalThis.scrollY = 120;
+      const frames = [];
+      globalThis.requestAnimationFrame = (fn) => frames.push(fn);
+      const runFrames = () => frames.splice(0).forEach((f) => f());
+      const titles = ["A", "B", "C"];
+      const build = () => titles.map((t) => panels.renderPanel({ read: "get_stub", params: { server: "SRV1" }, title: t, render: (d) => util.el("div", { class: "stub-result", text: d.value }) }));
+      const live = new FakeNode("div"); live.className = "panel-grid"; live.isRoot = true;
+      build().forEach((p) => live.appendChild(p));
+      await settle();
+      const livePanels = live.children.slice();
+      out.liveText = livePanels.map(text);
+      /* three panels answer together, the frame has not come yet */
+      state.readVersion = 2;
+      const g = gate();
+      state.readGate = g.p;
+      rip.refreshGridInPlace(live, build());
+      g.release();
+      await settle();
+      out.textBeforeFrame = livePanels.map(text);
+      out.layoutsBeforeFrame = layouts;
+      out.framesRequested = frames.length;
+      runFrames();
+      out.textAfterFrame = livePanels.map(text);
+      out.layoutsAfterFrame = layouts;
+      out.sameElements = live.children.every((c, i) => c === livePanels[i]);
+      /* a pass cancelled after its panels settled and before the frame paints nothing */
+      state.readVersion = 3;
+      const g2 = gate();
+      state.readGate = g2.p;
+      const cancel = rip.refreshGridInPlace(live, build());
+      g2.release();
+      await settle();
+      cancel();
+      const layoutsBefore = layouts;
+      runFrames();
+      out.textAfterCancelled = livePanels.map(text);
+      out.layoutsForCancelled = layouts - layoutsBefore;
+    },
   };
   if (!scenarios[scenario]) throw new Error("unknown scenario " + scenario);
   await scenarios[scenario]();
