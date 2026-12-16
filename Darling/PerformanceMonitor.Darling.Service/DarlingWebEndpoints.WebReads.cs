@@ -690,7 +690,7 @@ public static partial class DarlingWebEndpoints
     /// maps here too, for the same reason.</para>
     /// </summary>
     internal static IResult ToHttpResult(string result, string route, ILogger logger, long elapsedMs, CancellationToken requestAborted,
-        SensitiveStatements.JudgeBudget? sweepBudget = null, int? statusCode = null)
+        SensitiveStatements.JudgeBudget? sweepBudget = null, int? statusCode = null, ReadServerTiming? timings = null)
     {
         /* statusCode: the status a JSON passthrough body is answered with when the route decides it (a scoped web token's 403, whose
            body is the route's own fixed sentence); null answers 200. A refusal, an error and a plain sentence keep their own codes. */
@@ -705,7 +705,9 @@ public static partial class DarlingWebEndpoints
         }
 
         /* #4348: the statement filter's web sweep, over the body that is written; a body it cannot read is never written. */
+        var sweepStarted = ReadServerTiming.Begin();
         var swept = DarlingWebStatementSweep.Apply(result, sweepBudget);
+        timings?.NoteSweep(ReadServerTiming.Since(sweepStarted));
         if (swept.Refused) return DarlingWebStatementSweep.Refusal(route, logger, elapsedMs, requestAborted);
 
         return kind switch

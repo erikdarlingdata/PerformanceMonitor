@@ -626,6 +626,14 @@ internal static readonly IReadOnlySet<string> CancellationAllowlist = new HashSe
             app.MapGet("/api/read/" + name, async (HttpContext context) =>
             {
                 var stopwatch = Stopwatch.StartNew();
+                /* #11848: the spans of this request, written as a Server-Timing header just before the response starts (so the
+                   headers are still open however the answer was built, on this request or on a shared read's detached copy). */
+                var timings = new ReadServerTiming();
+                context.Response.OnStarting(() =>
+                {
+                    context.Response.Headers["Server-Timing"] = timings.Format();
+                    return Task.CompletedTask;
+                });
                 /* #5506 part 3: admission, after the scope and the band. A refused read answers 429 and records busy; a
                    browser that leaves the queue records cancelled; a queued read records its wait as one queue_wait
                    sample. The recorded elapsed time starts after admission (D1). */
@@ -657,6 +665,7 @@ internal static readonly IReadOnlySet<string> CancellationAllowlist = new HashSe
                 var serverHeld = ReadAdmission.IsServerHeldRead(name, Server(context), view);
                 if (allowedTagIds is null && readAdmission is { } admission && admission.IsCached(ReadSurface.Web, name, admissionBand, fleetRead, serverHeld))
                 {
+                    var cacheStarted = ReadServerTiming.Begin();
                     var cache = admission.Cache;
                     var ttl = ReadResultCache.TtlFor(name, admissionBand, fleetRead, view, serverHeld);
                     /* Round 2, L4: each value of a repeated name is passed apart (StringValues.ToString() joins them with a comma,
@@ -664,13 +673,15 @@ internal static readonly IReadOnlySet<string> CancellationAllowlist = new HashSe
                     var key = ReadCacheKey.ForWeb(name,
                         context.Request.Query.SelectMany(q => q.Value.Select(v => new KeyValuePair<string, string?>(q.Key, v))),
                         cache.Generation, cache, ttl, heldFromStore: ReadAdmission.FleetTtlApplies(name, fleetRead) || serverHeld);
-                    if (cache.TryGet(key, out var stored))
+                    var cacheHit = cache.TryGet(key, out var stored);
+                    timings.NoteCache(ReadServerTiming.Since(cacheStarted), cacheHit);
+                    if (cacheHit)
                     {
                         /* Round 2, L3: a hit runs no read, so it does not count as one in flight. */
                         readScope.Scope.Uncount();
                         admission.NoteCacheHit(ReadSurface.Web, name);
                         RecordWebReadLatency(readLatencyRecorder, name, ReadOutcome.CacheHit, stopwatch.ElapsedMilliseconds, context, readScope.Scope, WebReplyBytes(stored) ?? 0);
-                        return ToHttpResult(stored, DarlingWebFailureLog.RouteOf(context.Request), logger, stopwatch.ElapsedMilliseconds, context.RequestAborted, readSweepBudget);
+                        return ToHttpResult(stored, DarlingWebFailureLog.RouteOf(context.Request), logger, stopwatch.ElapsedMilliseconds, context.RequestAborted, readSweepBudget, timings: timings);
                     }
 
                     /* D6: the read runs once, under the flight's token, which is cancelled only when every caller waiting for it
@@ -704,7 +715,7 @@ internal static readonly IReadOnlySet<string> CancellationAllowlist = new HashSe
                         RecordWebReadLatency(readLatencyRecorder, name, joinedOutcome, joinedAt.ElapsedMilliseconds, context, readScope.Scope,
                             shared.Text is { } sharedText ? WebReplyBytes(sharedText) : null);
                         return shared.Text is { } text
-                            ? ToHttpResult(text, DarlingWebFailureLog.RouteOf(context.Request), logger, joinedAt.ElapsedMilliseconds, callerAborted, readSweepBudget)
+                            ? ToHttpResult(text, DarlingWebFailureLog.RouteOf(context.Request), logger, joinedAt.ElapsedMilliseconds, callerAborted, readSweepBudget, timings: timings)
                             : shared.Answer;
                     }
                     catch (Exception ex)
@@ -727,9 +738,15 @@ internal static readonly IReadOnlySet<string> CancellationAllowlist = new HashSe
                 async Task<WebReadAnswer> RunWebReadAsync(HttpContext context)
                 {
                     string result;
-                    using var ticket = readAdmission is null || !ReadAdmission.IsAdmitted(name)
+                    var admitStarted = ReadServerTiming.Begin();
+                    var admitted = readAdmission is not null && ReadAdmission.IsAdmitted(name);
+                    using var ticket = !admitted
                         ? ReadAdmissionTicket.Passed
-                        : await ReadScope.AdmitAsync(readAdmission, ReadSurface.Web, name, admissionBand, context.RequestAborted);
+                        : await ReadScope.AdmitAsync(readAdmission!, ReadSurface.Web, name, admissionBand, context.RequestAborted);
+                    if (admitted)
+                    {
+                        timings.NoteAdmit(ReadServerTiming.Since(admitStarted));
+                    }
                     if (ticket.Refusal is { } refusal)
                     {
                         RecordWebReadLatency(readLatencyRecorder, name, ReadOutcome.Busy, ticket.QueueMs ?? 0, context, readScope.Scope);
@@ -780,7 +797,7 @@ internal static readonly IReadOnlySet<string> CancellationAllowlist = new HashSe
                                     /* The fixed sentence, swept like every other answer, with the seat's 403; never the registry's names. */
                                     return new WebReadAnswer(ToHttpResult("""{"error":"Server data is unavailable to this token."}""",
                                         DarlingWebFailureLog.RouteOf(context.Request), logger, stopwatch.ElapsedMilliseconds,
-                                        context.RequestAborted, statusCode: StatusCodes.Status403Forbidden), null, ReadOutcome.Ok);
+                                        context.RequestAborted, statusCode: StatusCodes.Status403Forbidden, timings: timings), null, ReadOutcome.Ok);
                                 }
                             }
                         }
@@ -884,6 +901,8 @@ internal static readonly IReadOnlySet<string> CancellationAllowlist = new HashSe
                        a 57014 statement_timeout among them, and formatted it), and #11776's timed_out status answer
                        (a read the service's own deadline stopped, answered as a payload), which is a timeout with the
                        client timeout class as it is over MCP. */
+                    /* #11848: the read itself, from the end of admission to the tool's answer (the stopwatch restarted there). */
+                    timings.NoteStore(stopwatch.Elapsed.TotalMilliseconds);
                     var (resolvedOutcome, slowErrorClass) = WebReadVerdict(result, readScope.Fallback, context.RequestAborted);
                     /* #9433: the size of the reply, counted from the text the read holds. It is the tool's answer, before the statement
                        sweep: the sweep only ever shortens a body, and only when the statement filter withholds text. */
@@ -896,7 +915,7 @@ internal static readonly IReadOnlySet<string> CancellationAllowlist = new HashSe
                     ThrowIfCallerGone(result, context.RequestAborted);
                     var cacheable = resolvedOutcome == ReadOutcome.Ok && ClassifyToolResponse(result) == ToolResponseKind.JsonPassthrough
                         && ReadResultCache.IsCacheableText(result, gcf: false);
-                    return new WebReadAnswer(ToHttpResult(result, DarlingWebFailureLog.RouteOf(context.Request), logger, stopwatch.ElapsedMilliseconds, context.RequestAborted, readSweepBudget),
+                    return new WebReadAnswer(ToHttpResult(result, DarlingWebFailureLog.RouteOf(context.Request), logger, stopwatch.ElapsedMilliseconds, context.RequestAborted, readSweepBudget, timings: timings),
                         cacheable ? result : null, resolvedOutcome);
                 }
             });
