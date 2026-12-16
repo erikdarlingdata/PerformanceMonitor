@@ -39,9 +39,9 @@ public sealed class RollupCoverageProbePartsLiveTests
     private static NpgsqlException StatementTimeout() => new("the ceiling statement ran into its command timeout", new TimeoutException());
 
     /// <summary>
-    /// The io hourly view takes its floor from the chunk catalog (its oldest chunk holds a bucket at its range start), so its cached
-    /// ceiling is read right after, and that read times out. The probe still answers: the fresh ceiling read supplies the ceiling, and
-    /// the first High Impact read takes the hourly route and returns the hash that only the rollup holds.
+    /// The io hourly view takes its floor from the chunk catalog (its oldest chunk holds a bucket at its range start). Its ceiling comes from
+    /// the probe's one-statement watermark read, so the view's own ceiling read, which would time out here, is never sent (#11841). The
+    /// probe answers, and the first High Impact read takes the hourly route and returns the hash that only the rollup holds.
     /// </summary>
     [Fact]
     public Task ACeilingReadThatThrowsBesideACatalogFloor_DoesNotKeepTheFirstReadOffTheHourlyRoute() =>
@@ -67,10 +67,10 @@ public sealed class RollupCoverageProbePartsLiveTests
             {
                 var (rows, route) = await DarlingFinOpsHighImpactReader.ReadRoutedAsync(source, ServerId, 168, 60, ct, topN: 5);
 
-                Assert.Contains(IoView, ceilingReads);
+                Assert.DoesNotContain(IoView, ceilingReads);
                 Assert.DoesNotContain(IoView, measured);
                 Assert.True(route is not null,
-                    "the cached ceiling read beside the io hourly floor threw, and the probe failed with it: the first read took the raw statement");
+                    "the first read took the raw statement: the io hourly floor was lost");
                 Assert.Equal(5_000m, rows.Single(r => r.QueryHash == "0xWEEKOLD").TotalCpuMs);
             }
             finally
