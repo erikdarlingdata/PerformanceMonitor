@@ -622,33 +622,7 @@ ORDER BY worker_ratio DESC, database_name, query_hash, query_plan_hash";
             /* #9353: one lock acquisition and one connection per statement, not one across both. The two reads are independent
                facts, so a write that lands between them changes neither's meaning, and a housekeeping writer waiting on its 5 s
                budget now gets in between the statements instead of waiting out both. */
-            /* #11246: a pass someone waits on reads the failures beside the cost read, as a compare does (#9994): the two reads share nothing
-               (each takes its own connection and its own holds of the read lock, as the comment above says), so the failures read's time no
-               longer adds to the cost read's on the pass's longest collector. It runs on a thread of its own because the store's read lock
-               belongs to the thread that took it. The scheduled pass keeps the serial order its seams pin (#9353), and a window of a compare
-               takes its failures from the compare. */
-            Task<(List<PlanRegressionFailureRule.Failure> Rows, PlanRegressionStatementTime Time, Exception? Error)>? failuresBeside = null;
-            if (handed is null && context.FamilyParallelism > 1 && !_compareOverlaps.TryGetValue(context, out _))
-            {
-                System.Threading.Interlocked.Increment(ref _planRegressionFailureOwnReads);
-                failuresBeside = Task.Run(async () =>
-                {
-                    try
-                    {
-                        var (rows, time) = await ReadPlanRegressionFailuresInSlicesAsync(
-                            _duckDb, context, plan, PlanRegressionHoldTargetForTests, BetweenPlanRegressionFailureSlicesForTests,
-                            InPlanRegressionFailuresOwnHoldForTests);
-                        return (rows, time, (Exception?)null);
-                    }
-                    catch (Exception ex) when (!AnalysisAbandon.IsExpected(ex, context.CancellationToken))
-                    {
-                        /* Reported on the pass's own flow below: the collection failures of a collector are kept per flow, and this is not it. */
-                        return (new List<PlanRegressionFailureRule.Failure>(), default(PlanRegressionStatementTime), ex);
-                    }
-                });
-            }
-
-            if (handed is null && failuresBeside is null)
+            if (handed is null)
             {
                 /* #6267: the queries whose timeouts or errors rose. The cost read below counts Regular runs only, so a plan
                    that regresses into timeouts or errors is found here. A failed read costs the failure half only. #11484, #11656: the
@@ -670,8 +644,7 @@ ORDER BY worker_ratio DESC, database_name, query_hash, query_plan_hash";
                 failuresRead.Rows = failures.Count;
             }
 
-            /* Its seam says the lock was let go before the cost read asks for it, which a read beside the cost read cannot say. */
-            if (failuresBeside is null) AfterPlanRegressionFailuresReadForTests?.Invoke();
+            AfterPlanRegressionFailuresReadForTests?.Invoke();
 
             BeforePlanRegressionCostReadForTests?.Invoke(context);
 
@@ -680,27 +653,8 @@ ORDER BY worker_ratio DESC, database_name, query_hash, query_plan_hash";
             await WaitForCompareOverlapAsync(context);
 
             /* #9353: the cost statement is the pass's longest hold of the read lock, so it is read one database at a time. */
-            try
-            {
-                (candidates, costRead) = await ReadPlanRegressionCostAsync(context, plan, costWindow);
-            }
-            finally
-            {
-                /* No read of the pass outlives it: a cost read that ends in an exception still waits for the failures read, whose own
-                   exception is looked at here and rethrown by the await below only when the cost read had none. */
-                if (failuresBeside is not null)
-                    await failuresBeside.ContinueWith(static settled => { _ = settled.Exception; }, TaskScheduler.Default);
-            }
-
+            (candidates, costRead) = await ReadPlanRegressionCostAsync(context, plan, costWindow);
             costRead.Rows = candidates.Count;
-            if (failuresBeside is not null)
-            {
-                var (rows, time, error) = await failuresBeside;
-                if (error is not null) ReportCollectionFailure(error, context);
-                failures = rows;
-                failuresRead = time;
-                failuresRead.Rows = failures.Count;
-            }
 
             /* #9888: a read that found nothing raises no fact, so the reply carries the floor of its scan through the context. */
             if (candidates.Count == 0 && !costRead.FromKeep)
