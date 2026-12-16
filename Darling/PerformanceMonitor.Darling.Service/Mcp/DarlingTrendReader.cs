@@ -657,9 +657,8 @@ internal static class DarlingTrendReader
     /// </summary>
     private const string FileIoRankedCte = """
         per_file AS (
-            /* #11777: one row per file first. The old single level asked COUNT(DISTINCT file_name) of every row, which makes
-               PostgreSQL sort the whole window (each chunk's rows spilled to disk and merged) before it could count; per file the
-               grouping hashes, and the series level below counts the files without a sort. */
+            /* #11777: one row per file first, so the grouping hashes and the series level below counts files without sorting
+               the window, which a COUNT(DISTINCT file_name) over the raw rows needs. */
             SELECT
                 database_name,
                 file_type,
