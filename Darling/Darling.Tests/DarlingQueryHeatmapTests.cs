@@ -544,7 +544,7 @@ public sealed class DarlingQueryHeatmapLiveTests
 
             /* ── the caps and the bounds REFUSE out of range rather than quietly rewriting them ── */
             var refusedRows = await DarlingMcpQueryHeatmapTools.GetQueryHeatmap(postgres, ServerName, 24, null, null, 5, 5000);
-            Assert.Contains("exceeds maximum of 1000", refusedRows, StringComparison.Ordinal);
+            Assert.Contains("exceeds maximum of 2016", refusedRows, StringComparison.Ordinal);
 
             /* #3897: both are the shared refusal envelope — `invalid`, naming the parameter — not bare sentences. */
             var refusedBucket = await DarlingMcpQueryHeatmapTools.GetQueryHeatmap(postgres, ServerName, 24, null, null, 0);

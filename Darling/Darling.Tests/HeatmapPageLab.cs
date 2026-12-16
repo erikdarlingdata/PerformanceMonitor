@@ -7,6 +7,7 @@ using Npgsql;
 using PerformanceMonitor.Common;
 using PerformanceMonitor.Darling.Storage;
 using PerformanceMonitor.Darling.Service.Mcp;
+using PerformanceMonitor.Darling.Service;
 using Xunit;
 
 namespace Darling.Tests;
@@ -39,14 +40,24 @@ public sealed class HeatmapPageLab
 
             var end = DateTime.UtcNow;
             var start = end.AddHours(-24);
-            foreach (var (label, bucket, limit) in new[] { ("page", 10, 1000), ("direct", 5, 100) })
+            var (_, coverage) = await ComposeStoreAvailability.GetRollupsAsync(ds, ct);
+            foreach (var (label, bucket, limit) in new[] { ("old page", 10, 1000), ("new page", 5, 2016), ("old page", 10, 1000), ("new page", 5, 2016) })
             {
-                for (var i = 0; i < 2; i++)
+                long Blks()
                 {
-                    w.Restart();
-                    var json = await DarlingMcpQueryHeatmapTools.GetQueryHeatmap(ds, busy.ServerName, 24, null, DatabaseFilter.One(null), bucket, limit, null, false, null, ct);
-                    Console.WriteLine($"KEEP: {label} call {i} {w.ElapsedMilliseconds} ms, {json.Length} bytes, {json[..Math.Min(json.Length, 0)]}");
+                    using var c2 = ds.OpenConnection();
+                    using var q = new NpgsqlCommand("SELECT blks_read + blks_hit FROM pg_stat_database WHERE datname = current_database()", c2);
+                    return Convert.ToInt64(q.ExecuteScalar());
                 }
+
+                var b0 = Blks();
+                w.Restart();
+                var json = await DarlingMcpQueryHeatmapTools.GetQueryHeatmap(ds, busy.ServerName, 24, null, DatabaseFilter.One(null), bucket, limit, null, false, null, ct);
+                var ms = w.ElapsedMilliseconds;
+                var doc = System.Text.Json.JsonDocument.Parse(json);
+                var cells = doc.RootElement.TryGetProperty("cell_count", out var cc) ? cc.GetInt32() : -1;
+                var read = await DarlingQueryHeatmapReader.GetQueryHeatmapRoutedAsync(ds, coverage, busy.ServerId, HeatmapMetric.Duration, start, end, DatabaseFilter.One(null), bucket, limit + 1, 80, true, ct);
+                Console.WriteLine($"KEEP: {label} bin {bucket} limit {limit}: {ms} ms, {json.Length} bytes, cells {cells}, buffers touched (tool call plus reader call) {Blks() - b0}, reader: statements {read.Statements} builtHours {read.BuiltHours} rawReads {read.RawReads}");
             }
 
             var sql = DarlingQueryHeatmapReader.BuildQueryHeatmapSql(HeatmapMetric.Duration);

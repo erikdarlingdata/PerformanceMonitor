@@ -172,7 +172,7 @@ public sealed class DarlingFirstCallBudgetHarnessPages
         Add(queries, "get_query_store_top", "", Read("get_query_store_top", server, window, ("top", "20")));
         Add(queries, "get_query_store_regressions", "", Read("get_query_store_regressions", server, window, ("limit", "50")));
         Add(queries, "get_query_store_clutter", "", Read("get_query_store_clutter", server, window, ("limit", "50")));
-        Add(queries, "get_query_heatmap", "", Read("get_query_heatmap", server, window, ("limit", "1000"), ("bucket_minutes", "10")));
+        Add(queries, "get_query_heatmap", "", Read("get_query_heatmap", server, window, ("limit", "2016")));
         Add(queries, "get_plan_corrections", "", Read("get_plan_corrections", server, window, ("limit", "50")));
         Add(queries, "get_long_query_completions", "", Read("get_long_query_completions", server, window, ("limit", "30")));
 
@@ -424,10 +424,10 @@ public sealed class DarlingFirstCallBudgetHarnessPages
     }
 
     [Fact]
-    public void TheQueriesPlan_AsksTheHeatMapForTenMinuteBinsAndTheRateTrendsForTheirPlotPoints()
+    public void TheQueriesPlan_AsksTheHeatMapForFiveMinuteBinsAndTheRateTrendsForTheirPlotPoints()
     {
         var queries = Plan(Facts(), null).Where(r => r.Page == "Queries").ToList();
-        Assert.Contains(queries, r => r.Path == "/api/read/get_query_heatmap?server=Busy%201&hours=24&limit=1000&bucket_minutes=10");
+        Assert.Contains(queries, r => r.Path == "/api/read/get_query_heatmap?server=Busy%201&hours=24&limit=2016");
         Assert.Contains(queries, r => r.Path == "/api/read/get_query_duration_trend?server=Busy%201&hours=24&points=754");
         Assert.Contains(queries, r => r.Path == "/api/read/get_query_store_duration_trend?server=Busy%201&hours=24");
         Assert.Contains(queries, r => r.Path == "/api/read/get_top_queries_by_cpu?server=Busy%201&hours=24&top=20&detail=full");
