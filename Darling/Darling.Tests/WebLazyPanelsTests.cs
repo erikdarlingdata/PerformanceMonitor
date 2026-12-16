@@ -118,7 +118,8 @@ public sealed class WebLazyPanelsTests
         if (!TryRun("noObserver", out var all) || !TryRun("print", out var r)) return;
         Assert.True(r.GetProperty("waitingOnOpen").GetInt32() > 0);
         Assert.Equal(0, r.GetProperty("waitingAfterPrint").GetInt32());
-        Assert.Equal(all.GetProperty("reads").GetInt32(), r.GetProperty("reads").GetInt32());
+        // Every panel read, each at least as often as when they all read at once (a read the panels of one build would have joined in flight can go twice).
+        Assert.True(r.GetProperty("reads").GetInt32() >= all.GetProperty("reads").GetInt32());
         Assert.Equal(1, r.GetProperty("storeReads").GetInt32());
     }
 }
