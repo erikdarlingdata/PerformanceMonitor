@@ -160,7 +160,8 @@ LIMIT 500;";
 
     /// <summary>
     /// #11499: what each index weighed right after its latest recorded rebuild, read from the step details newest first (the first row that names an
-    /// index wins). An index whose rebuild no detail names (none yet, aged out of retention, or cut by <see cref="DetailBudget"/>) has no entry.
+    /// index wins). A rebuild that <see cref="DetailBudget"/> cut from its detail leaves the floor of the newest older row that names the index. An index
+    /// that none of the read rows names has no entry.
     /// </summary>
     internal static IReadOnlyDictionary<string, long> ParseFloors(IEnumerable<string> detailsNewestFirst)
     {

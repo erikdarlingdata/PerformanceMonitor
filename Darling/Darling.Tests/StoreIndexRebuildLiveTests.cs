@@ -433,7 +433,9 @@ public sealed class StoreIndexRebuildLiveTests
             var oidBefore = await ScalarAsync(connection, $"SELECT '{Index}'::regclass::oid::bigint", ct);
             Assert.True(size > 4 * TestThresholdBytes, $"the loop should leave a bloated index, it holds {size} bytes");
 
-            /* The last rebuild left the index 100 KB under today's size: it has grown by less than the threshold since. */
+            /* The last rebuild left the index 100 KB under today's size: it has grown by less than the threshold since. The older row's floor would
+               rebuild it, so the newest row has to win. */
+            await RecordARebuildAsync(connection, $"rebuilt ux_query_stats_host_hourly {size * 3}->{size / 4}", DateTime.UtcNow.AddHours(-10), ct);
             await RecordARebuildAsync(connection, $"rebuilt ux_query_stats_host_hourly {size * 3}->{size - 100 * 1024}", DateTime.UtcNow.AddHours(-5), ct);
 
             var result = await StoreIndexRebuild.RunAsync(dataSource, NullLogger.Instance, TestThresholdBytes, ct);
