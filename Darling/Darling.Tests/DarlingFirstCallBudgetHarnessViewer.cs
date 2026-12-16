@@ -409,8 +409,9 @@ public sealed class DarlingFirstCallBudgetHarnessViewer
         var end = DateTime.UtcNow.AddMinutes(-endAgoMinutes);
         var seedWatch = Stopwatch.StartNew();
         var state = new DarlingSpeedBudgetState();
-        var seeded = await DarlingSpeedBudgetStore.SeedAsync(admin!, end, scale, state, ct);
-        Console.WriteLine(FormattableString.Invariant($"Seeded {seeded.DatabaseName} at scale {scale} in {seedWatch.Elapsed.TotalSeconds:0} s."));
+        var seedOutcome = await DarlingSeedSnapshot.SeedOrRestoreAsync(admin!, end, scale, state, ct);
+        var seeded = seedOutcome.Seeded;
+        Console.WriteLine(FormattableString.Invariant($"Store {seedOutcome.Action} {seeded.DatabaseName} at scale {scale} in {seedWatch.Elapsed.TotalSeconds:0} s."));
 
         var bodySucceeded = false;
         try

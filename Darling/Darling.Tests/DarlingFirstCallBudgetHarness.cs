@@ -347,9 +347,11 @@ public sealed class DarlingFirstCallBudgetHarness
         var end = DateTime.UtcNow.AddMinutes(-endAgoMinutes);
         var seedWatch = Stopwatch.StartNew();
         var state = new DarlingSpeedBudgetState();
-        var seeded = await DarlingSpeedBudgetStore.SeedAsync(admin!, end, scale, state, ct);
+        /* #11715: a saved seed of this key is restored when the folder PM_FIRSTCALL_SEED_DIR holds one (DarlingSeedSnapshot), else the seed runs and is saved. */
+        var seedOutcome = await DarlingSeedSnapshot.SeedOrRestoreAsync(admin!, end, scale, state, ct);
+        var seeded = seedOutcome.Seeded;
         var phases = string.Join(", ", seeded.Timings.Concat(state.Timings).Select(t => FormattableString.Invariant($"{t.Key} {t.Value.TotalSeconds:0} s")));
-        Console.WriteLine(FormattableString.Invariant($"Seeded {seeded.DatabaseName} at scale {scale} in {seedWatch.Elapsed.TotalSeconds:0} s: {phases}"));
+        Console.WriteLine(FormattableString.Invariant($"Store {seedOutcome.Action} {seeded.DatabaseName} at scale {scale} in {seedWatch.Elapsed.TotalSeconds:0} s: {phases}"));
 
         /* #11777: once, after the seed and before the first cold step. The store login here is the one that seeded it (the admin login, on its own database). It never fails the run: a store that cannot be read says why, and every row carries that. */
         var capture = await DarlingFirstCallStatementCapture.PrepareAsync(seeded.ConnectionString, ct);
