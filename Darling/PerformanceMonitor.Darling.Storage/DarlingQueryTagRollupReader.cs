@@ -139,29 +139,15 @@ public static class DarlingQueryTagRollupReader
         NpgsqlConnection connection, Dictionary<int, DateTime> allowed, Dictionary<int, string> refused, DateTime windowStart, DateTime windowEnd, int readSeconds, CancellationToken cancellationToken)
     {
         var facts = new List<QueryTagRollupFact>();
-        /* #11774: a one-server read bounds first_execution_time by the server's own trusted margin (a few hours at a 60-minute interval,
-           the full 26 hours where the interval length cannot be trusted) instead of 26 hours, so the ranges at the window's edges do not
-           fetch a day of rows each. The other one-server Query Store reads do the same. A fleet read keeps the full margin. */
-        string? edgeMarginSql = null;
-        if (allowed.Count == 1)
-        {
-            var (serverId, readStart) = allowed.Single();
-            var margin = await QueryStoreIntervalWide.ResolveEdgeMarginAsync(connection, serverId, readStart, windowEnd, readSeconds, cancellationToken);
-            if (margin < QueryStoreIntervalWide.PurgeEdgeMargin)
-            {
-                edgeMarginSql = QueryStoreIntervalWide.EdgeMarginSqlFor(margin);
-            }
-        }
-
-        /* #6800 part 2: a read takes the hours the hourly builder has done from collect.query_store_hash_hourly and the rest from the
-           wide table (QueryTagRollupHashRoute). A store without the table, or no hour the table can answer yet: today's statement. A
-           one-server read is routed too (#11774) and keeps its true start. The route's two small reads and the statement share this snapshot. */
+        /* #6800 part 2: a fleet read takes the hours the hourly builder has done from collect.query_store_hash_hourly and the rest from the
+           wide table (QueryTagRollupHashRoute). One server, a store without the table, or no hour the table can answer yet: today's
+           statement. The route's two small reads and the statement share this snapshot. */
         var route = await QueryTagRollupHashRoute.TryPlanAsync(connection, allowed, windowStart, windowEnd, readSeconds, cancellationToken);
         try
         {
             await using var command = route is null
-                ? QueryStoreCommand(connection, allowed, windowEnd, readSeconds, edgeMarginSql)
-                : QueryTagRollupHashRoute.Command(connection, route, windowEnd, readSeconds, edgeMarginSql);
+                ? QueryStoreCommand(connection, allowed, windowEnd, readSeconds)
+                : QueryTagRollupHashRoute.Command(connection, route, windowEnd, readSeconds);
             facts.AddRange(await ReadFactsFromAsync(command, QueryTagRollupSection.QueryStore, cancellationToken));
         }
         catch (PostgresException ex) when (ex.SqlState == PostgresErrorCodes.UndefinedTable)
@@ -178,11 +164,10 @@ public static class DarlingQueryTagRollupReader
 
     /// <summary>The batched Query Store statement's command (<see cref="QueryTagRollupSql.QueryStoreSql"/>): the allowed servers and each one's
     /// read start as two parallel arrays, the window end, and the earliest read start.</summary>
-    private static NpgsqlCommand QueryStoreCommand(NpgsqlConnection connection, Dictionary<int, DateTime> allowed, DateTime windowEnd, int readSeconds, string? edgeMarginSql = null)
+    private static NpgsqlCommand QueryStoreCommand(NpgsqlConnection connection, Dictionary<int, DateTime> allowed, DateTime windowEnd, int readSeconds)
     {
         var ordered = allowed.OrderBy(a => a.Key).ToArray();
-        var command = new NpgsqlCommand(
-            edgeMarginSql is null ? QueryTagRollupSql.QueryStoreSql : QueryStoreIntervalWide.WithEdgeMargin(QueryTagRollupSql.QueryStoreSql, edgeMarginSql), connection);
+        var command = new NpgsqlCommand(QueryTagRollupSql.QueryStoreSql, connection);
         command.CommandTimeout = readSeconds;
         command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Integer, Value = ordered.Select(a => a.Key).ToArray() });
         command.Parameters.Add(new NpgsqlParameter
