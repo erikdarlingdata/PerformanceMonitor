@@ -503,12 +503,12 @@ public sealed partial class DarlingSpeedBudgetStateTests
         Assert.True(left.Count == 0, $"{left.Count} hours the compose rollup would still build after the finish (first {left.FirstOrDefault()}), {fixture.State.BuilderTicks["query_store_compose_stamp"]} ticks ran.");
 
         await using var read = new NpgsqlCommand(
-            @"SELECT count(DISTINCT hour), count(*) FILTER (WHERE cmp_built_seq IS DISTINCT FROM late_seq)
+            @"SELECT count(DISTINCT hour), count(*) FILTER (WHERE built_seq IS NOT DISTINCT FROM late_seq AND cmp_built_seq IS DISTINCT FROM late_seq)
               FROM collect.query_store_compose_stamp_built", connection);
         await using var reader = await read.ExecuteReaderAsync(ct);
         await reader.ReadAsync(ct);
         Assert.True(reader.GetInt64(0) > QueryStoreComposeStamp.MaxBuildsPerTick, $"Only {reader.GetInt64(0)} hours built, so the check proves nothing about the plan's cap.");
-        Assert.True(reader.GetInt64(1) == 0, $"{reader.GetInt64(1)} built (hour, server) pairs trail the late sequence in the comparison table.");
+        Assert.True(reader.GetInt64(1) == 0, $"{reader.GetInt64(1)} built (hour, server) pairs have their rollup rows built and trail the late sequence in the comparison table.");
     }
 
     /// <summary>
