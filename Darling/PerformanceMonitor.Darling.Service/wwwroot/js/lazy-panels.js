@@ -92,9 +92,22 @@ function showInPlace(group) {
   });
 }
 
-/* A wrapper with `display: contents` has no box of its own, so its first child stands for it. */
+/* The first node at or under `node` that has a box. A wrapper with `display: contents` has no box of its own, and a child the panel hid
+   (`display: none`, as the empty time-slicer panel of Top Queries and Top Procedures does, #7416) measures zero, as does everything under it.
+   Either one measured as the card would read as "at the top of the page" and the card would always count as near (#11848). */
+function boxed(node) {
+  if (node.getBoundingClientRect().height > 0) return node;
+  if (node.style && node.style.display === "none") return null;
+  for (const child of node.children || []) {
+    const found = boxed(child);
+    if (found) return found;
+  }
+  return null;
+}
+
+/* What stands for a panel's position: its first descendant with a box, the node itself when none has one. */
 function measurable(node) {
-  return node.style && node.style.display === "contents" && node.children && node.children[0] ? node.children[0] : node;
+  return boxed(node) || node;
 }
 
 function isNear(node) {

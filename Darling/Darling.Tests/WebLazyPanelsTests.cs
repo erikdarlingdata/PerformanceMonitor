@@ -93,6 +93,39 @@ public sealed class WebLazyPanelsTests
     }
 
     [Fact]
+    public void TopQueriesStrip_TakesTheTrendTheChartAnsweredInThisPass_AndAPollReadsAgain()
+    {
+        if (!TryRun("trendJoin", out var r)) return;
+        // The chart read the trend once on open. The Top Queries card comes in after it answered and its strip sends no second read.
+        Assert.Equal(1, r.GetProperty("trendAtOpen").GetInt32());
+        Assert.Equal(0, r.GetProperty("trendOnScroll").GetInt32());
+        // A new pass shares nothing with the last: the strip of a card read again by the poll asks for its own answer.
+        Assert.Equal(1, r.GetProperty("trendOnNewPass").GetInt32());
+    }
+
+    [Fact]
+    public void ACardWhoseFirstChildHasNoBox_IsNotNearWhileFarBelow_SoAPollLeavesItAlone()
+    {
+        if (!TryRun("hiddenFirstChild", out var r)) return;
+        var onOpen = r.GetProperty("madeOnOpen").EnumerateArray().Select(e => e.GetInt32()).ToArray();
+        var afterScroll = r.GetProperty("madeAfterScroll").EnumerateArray().Select(e => e.GetInt32()).ToArray();
+        var onPoll = r.GetProperty("madeOnPoll").EnumerateArray().Select(e => e.GetInt32()).ToArray();
+        var onReentry = r.GetProperty("madeOnReentry").EnumerateArray().Select(e => e.GetInt32()).ToArray();
+        // Cards 6 (hidden first child) and 7 (display: contents first child) wait on open, come in when scrolled to, and are 3600 and 4200 px down.
+        Assert.Equal(0, onOpen[6]);
+        Assert.Equal(0, onOpen[7]);
+        Assert.Equal(1, afterScroll[6]);
+        Assert.Equal(1, afterScroll[7]);
+        // Back at the top, the poll builds the cards near the viewport again and leaves these two (and every other far one) alone.
+        Assert.Equal(1, onPoll[0]);
+        Assert.Equal(0, onPoll[6]);
+        Assert.Equal(0, onPoll[7]);
+        // Each reads once when it comes back near.
+        Assert.Equal(1, onReentry[6]);
+        Assert.Equal(1, onReentry[7]);
+    }
+
+    [Fact]
     public void RangeChange_ReadsThePanelsInViewAtOnce_AndLeavesTheRestWaiting()
     {
         if (!TryRun("noObserver", out var all) || !TryRun("rangeChange", out var r)) return;

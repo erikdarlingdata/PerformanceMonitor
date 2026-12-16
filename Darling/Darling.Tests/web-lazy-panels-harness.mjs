@@ -76,10 +76,12 @@ const SERVER = "SRV1";
 const vp = { scroll: 0 };
 globalThis.innerHeight = 800;
 FakeNode.prototype.getBoundingClientRect = function () {
+  /* As in a browser, a node with no box of its own (display: none, or display: contents) measures all zeros (#11848). */
+  if (this.style.display === "none" || this.style.display === "contents") return { top: 0, bottom: 0, left: 0, right: 0, width: 0, height: 0 };
   let n = this;
   while (n.parent && n.parent.style.display === "contents") n = n.parent;
   const i = n.parent ? n.parent.children.indexOf(n) : 0;
-  return { top: i * 600 - vp.scroll, bottom: i * 600 + 500 - vp.scroll };
+  return { top: i * 600 - vp.scroll, bottom: i * 600 + 500 - vp.scroll, left: 0, right: 800, width: 800, height: 500 };
 };
 const nearRect = (n) => { const r = n.getBoundingClientRect(); return r.bottom >= -800 && r.top <= 1600; };
 const ios = [];
@@ -204,6 +206,67 @@ try {
       scrollPage(3000);
       await settle();
       out.readsOnSecondLook = reads.length - mark;
+    },
+    /* #11848: the time-slicer strip of Top Queries reads the trend the chart above it already read in this pass: it sends no second read while
+       the pass lasts, and a new pass (a poll) reads again. */
+    async trendJoin() {
+      installObserver();
+      draw(6);
+      await settle();
+      out.trendAtOpen = sent(0, "get_query_duration_trend");
+      let mark = reads.length;
+      scrollPage(3000);
+      await settle();
+      out.trendOnScroll = sent(mark, "get_query_duration_trend");
+      /* A poll with the chart far away and the card near: the card reads on its own, so the strip reads again for the new pass. */
+      mark = reads.length;
+      poll(6);
+      await settle();
+      out.trendOnNewPass = sent(mark, "get_query_duration_trend");
+    },
+    /* #11848: a card whose first child is hidden (the empty slicer panel) or has no box (display: contents) and that is far below the screen is
+       not near, so a poll leaves it alone and it reads once when it comes back. Eight cards on a build of their own, the last two the shape of
+       Top Procedures and Top Queries. */
+    async hiddenFirstChild() {
+      installObserver();
+      const made = new Array(8).fill(0);
+      const card = (i) => util.el("div", { class: "panel card" }, [util.el("p", {}, ["P" + i])]);
+      const shape = (i) => {
+        if (i === 6) {
+          const hidden = util.el("div", { class: "panel card span-2 slicer-panel" }, []);
+          hidden.style.display = "none";
+          const slot = util.el("div", {}, [hidden, card(i)]);
+          slot.style.display = "contents";
+          return slot;
+        }
+        if (i === 7) {
+          const inner = util.el("div", {}, [card(i)]);
+          inner.style.display = "contents";
+          const slot = util.el("div", {}, [inner]);
+          slot.style.display = "contents";
+          return slot;
+        }
+        return card(i);
+      };
+      const nodes = () => made.map((_, i) => lazy.lazyPanel({ title: "P" + i, viz: "table" }, () => { made[i]++; return shape(i); }));
+      const grid2 = new FakeNode("main");
+      grid2.isRoot = true;
+      util.mount(grid2, nodes());
+      let stop = lazy.watchLazyGrid(grid2);
+      await settle();
+      out.madeOnOpen = made.slice();
+      scrollPage(3600);
+      await settle();
+      out.madeAfterScroll = made.slice();
+      scrollPage(0);
+      const before = made.slice();
+      stop();
+      stop = lazy.refreshLazyGrid(grid2, nodes());
+      await settle();
+      out.madeOnPoll = made.map((n, i) => n - before[i]);
+      scrollPage(3600);
+      await settle();
+      out.madeOnReentry = made.map((n, i) => n - before[i] - out.madeOnPoll[i]);
     },
     /* A range change reads the panels in view at once and leaves the rest waiting. */
     async rangeChange() {
