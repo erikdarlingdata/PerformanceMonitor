@@ -160,7 +160,8 @@ public sealed class ViewerQueryTabLoadTests
     public void ComparisonReads_AreTimed_SoSlowLoadDoesNotCallThemClientWork(string read)
     {
         var source = Source("ViewerServerTab.QueriesComparison.cs");
-        Assert.Contains($"Timed(timer, \"comparison read\", _dataService.{read}(", source, StringComparison.Ordinal);
+        Assert.Contains("Timed(timer, \"comparison read\",", source, StringComparison.Ordinal);
+        Assert.Contains($"?? _dataService.{read}(", source, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -200,15 +201,15 @@ public sealed class ViewerQueryTabLoadTests
         Assert.Contains("await LoadTopQueriesAsync(startUtc, endUtc, timer);", queries, StringComparison.Ordinal);
         Assert.Contains("await LoadTopProceduresAsync(startUtc, endUtc, timer);", queries, StringComparison.Ordinal);
         Assert.Contains("await LoadQueryStoreAsync(startUtc, endUtc, timer);", queries, StringComparison.Ordinal);
-        Assert.Contains("await RefreshQueryStatsComparisonAsync(startUtc, endUtc, timer);", queries, StringComparison.Ordinal);
-        Assert.Contains("await RefreshProcStatsComparisonAsync(startUtc, endUtc, timer);", queries, StringComparison.Ordinal);
-        Assert.Contains("await RefreshQueryStoreComparisonAsync(startUtc, endUtc, timer);", queries, StringComparison.Ordinal);
+        Assert.Contains("var comparison = StartQueryStatsComparison(startUtc, endUtc, timer);", queries, StringComparison.Ordinal);
+        Assert.Contains("var comparison = StartProcStatsComparison(startUtc, endUtc, timer);", queries, StringComparison.Ordinal);
+        Assert.Contains("var comparison = StartQueryStoreComparison(startUtc, endUtc, timer);", queries, StringComparison.Ordinal);
 
         /* The paths that start outside a load never use a load's clock: the day-summary drill hands its loader a clock of its own, and the three slicer drags pass no timer to the comparison. */
         Assert.Contains("await LoadTopQueriesAsync(startUtc, endUtc, timer);", Source("ViewerServerTab.DailySummary.cs"), StringComparison.Ordinal);
-        Assert.Contains("await RefreshQueryStatsComparisonAsync(e.StartUtc, e.EndUtc);", queries, StringComparison.Ordinal);
-        Assert.Contains("await RefreshProcStatsComparisonAsync(e.StartUtc, e.EndUtc);", queries, StringComparison.Ordinal);
-        Assert.Contains("await RefreshQueryStoreComparisonAsync(e.StartUtc, e.EndUtc);", queries, StringComparison.Ordinal);
+        Assert.Contains("comparison = StartQueryStatsComparison(e.StartUtc, e.EndUtc);", queries, StringComparison.Ordinal);
+        Assert.Contains("comparison = StartProcStatsComparison(e.StartUtc, e.EndUtc);", queries, StringComparison.Ordinal);
+        Assert.Contains("comparison = StartQueryStoreComparison(e.StartUtc, e.EndUtc);", queries, StringComparison.Ordinal);
     }
 
     [Fact]
