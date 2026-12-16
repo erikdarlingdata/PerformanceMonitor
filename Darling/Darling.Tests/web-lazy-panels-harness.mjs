@@ -150,6 +150,7 @@ try {
       draw(6);
       await settle();
       out.reads = reads.length;
+      out.dbg = reads.map((r) => r.slice(0, 60));
       out.units = grid.children.length;
       out.waiting = waiting();
       out.storeReads = sent(0, STORE);
@@ -164,6 +165,7 @@ try {
       out.waitingOnOpen = waiting();
       out.storeReadsOnOpen = sent(0, STORE);
       out.margin = ios[0].init.rootMargin;
+      out.dbg = reads.map((r) => r.slice(0, 60));
       const before = reads.length;
       scrollPage(3000);
       await settle();
