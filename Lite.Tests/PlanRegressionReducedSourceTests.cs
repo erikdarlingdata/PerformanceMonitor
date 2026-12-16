@@ -52,7 +52,8 @@ public sealed partial class PlanRegressionReducedSourceTests : IDisposable
 
     private sealed record Row(
         long Id, DateTime CollectionTime, long? Executions, long QueryId, long PlanId, string Hash, long Cpu, long Interval, DateTime LastExecution,
-        string Database = "Db1", string? Role = null, DateTime? First = null, bool NullFirst = false, bool NullQueryHash = false);
+        string Database = "Db1", string? Role = null, DateTime? First = null, bool NullFirst = false, bool NullQueryHash = false,
+        string? QueryHash = null);
 
     private async Task<DuckDbInitializer> NewStoreAsync()
     {
@@ -105,7 +106,7 @@ VALUES ($1, $2, {serverId}, 'SRV', $3, $4, $5, 'Regular', $6, $7, 'SELECT 1', $1
                 foreach (var value in new object?[]
                          {
                              row.Id, row.CollectionTime, row.Database, row.QueryId, row.PlanId, row.NullFirst ? null : row.First ?? Now.AddDays(-20), row.LastExecution,
-                             row.Executions, row.Cpu + 20_000, row.Cpu, row.Hash, row.Interval, row.Role, row.NullQueryHash ? null : "0xH",
+                             row.Executions, row.Cpu + 20_000, row.Cpu, row.Hash, row.Interval, row.Role, row.NullQueryHash ? null : row.QueryHash ?? "0xH",
                          })
                 {
                     cmd.Parameters.Add(new DuckDBParameter { Value = value ?? DBNull.Value });

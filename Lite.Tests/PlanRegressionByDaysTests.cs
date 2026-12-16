@@ -296,6 +296,12 @@ public sealed partial class PlanRegressionReducedSourceTests
         rows.AddRange(Query(22, "Db2", role: "SECONDARY"));
         rows.AddRange(Query(22, "Db2", costly: 330_000, role: "PRIMARY"));
         rows.AddRange(Query(23).Select(r => r with { NullFirst = true }));
+
+        /* Query 40 regresses inside the first window: its cheap plan (days 9 and 8 back) and its costly plan (3 hours back, on day 6) were both collected
+           before the first window's end, over the execution and CPU floors. A third costly interval, collected after that end, is in the second window
+           alone, so the two windows return different figures for it. */
+        rows.AddRange(Query(40, latest: Now.AddHours(-3)));
+        rows.Add(new Row(_nextId++, Recent, 80, 40, 402, "0xCOSTLY40", 400_000, 33, Recent));
         List<Row> Place(IEnumerable<Row> source) => source.Select(r => r.NullFirst ? r : r with { First = Now.AddDays(r.Interval switch { 1 => -9, 2 => -8, _ => -6 }) }).ToList();
         var placed = Place(rows);
         Publish(store, placed.Where(r => r.Interval != 2));
@@ -356,6 +362,7 @@ public sealed partial class PlanRegressionReducedSourceTests
         }
 
         object rows = new();
+        var windowRows = new List<object>();
         foreach (var context in twoWindows ? new[] { Context(Now.AddHours(-2)), Context(Now) } : new[] { Context(Now) })
         {
             var plan = await store.PlanArchiveReadAsync(Table, "last_execution_time", context.TimeRangeStart.AddDays(-15), token);
@@ -367,12 +374,14 @@ public sealed partial class PlanRegressionReducedSourceTests
             }
 
             var (fromKeyed, _) = await keyed.ReadPlanRegressionCostAsync(context, plan);
-            /* The first window of a pair ends before the costly plans were collected and may return nothing: the second window's rows are the proof. */
-            if (context.TimeRangeEnd == Now) Assert.NotEmpty(fromKeyed);
+            /* Both windows hold a regression (query 40 is in both, with different figures), so a wrong first window cannot pass as two empty lists. */
+            Assert.NotEmpty(fromKeyed);
             Assert.Equal(fromKeyed, fromDays);
+            if (twoWindows) windowRows.Add(fromKeyed);
             rows = fromKeyed;
         }
 
+        if (twoWindows) Assert.NotEqual(windowRows[0], windowRows[1]);
         return (counts.FromFiles, counts.AsIntervals, rows);
     }
 
@@ -476,5 +485,34 @@ public sealed partial class PlanRegressionReducedSourceTests
         Assert.True(passed);
         Assert.NotEqual(withoutLate, rows);
         Assert.True(fromFiles < all, "the day the pass moved rows of was still taken from its old file");
+    }
+
+    /// <summary>
+    /// #11408, #11484: a query whose statement hash moves between a day the read takes from its file (day 8 back, hash 0xMOVED) and a day it reads as
+    /// intervals (the hot table, day 6 back, hash 0xH) is one query, with the keyed read's figures. The hash pick is taken over all of a plan key's
+    /// rows after the days are merged, never inside one day: a pick inside a day would rank the 0xH rows alone, without the interval of the file day.
+    /// </summary>
+    [Fact]
+    public async Task AQueryWhoseHashMovesBetweenAFileDayAndAnIntervalDay_IsOneQueryWithTheKeyedReadsFigures()
+    {
+        var store = await NewStoreAsync();
+        var rows = Query(41).Select(r => r with { First = Now.AddDays(r.Interval < 10 ? -9 : -6) }).ToList();
+        Publish(store, rows);
+        await RefreshAsync(store);
+        await ArchiveBeforeAsync(store, Now.AddDays(-1), "20260101_000000_query_store_stats.parquet");
+
+        /* The costly plan's third interval, in an archive file of its own on day 8 back, under a statement hash the hot rows do not carry. */
+        Publish(store, [new Row(_nextId++, Now.AddHours(-3), 90, 41, 412, "0xCOSTLY41", 200_000, 13, Now.AddHours(-3), First: Now.AddDays(-8), QueryHash: "0xMOVED")]);
+        await RefreshAsync(store);
+        ArchiveInterval(store, 13, "20260102_000000_query_store_stats.parquet");
+        await store.CreateArchiveViewsAsync();
+        await ReconcileAsync(store);
+
+        var (fromFiles, asIntervals, result) = await ReadByDaysAndByKeyAsync(store, twoWindows: false);
+
+        Assert.True(fromFiles >= 2, "the file days were not taken from their files");
+        Assert.True(asIntervals > 0, "the hot day was not read as intervals");
+        var candidates = Assert.IsType<List<DuckDbFactCollector.PlanRegressionCandidate>>(result);
+        Assert.Single(candidates, c => c.QueryId == 41);
     }
 }
