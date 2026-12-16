@@ -4326,6 +4326,10 @@ END $$;";
            batch fills both on the COPY's transaction. An older build never reads or writes either table, so rows it writes after a rollback have no catalog row, and the next batch of this build moves the
            server's covered_from past them: docs/darling/admin.md#rolling-back-to-an-older-build has the line. */
         new Migration(ProcedureNameCatalog.Version, "procedure-name-catalog", ProcedureNameCatalog.MigrationSql),
+        /* V365 (#11493): collect.query_store_comparison_daily (the whole-UTC-day sum of the comparison rollup's hourly rows), its (day, server_id) index, its ledger and its failure record. Three new empty tables and an
+           index on an empty table: nothing is scanned and no existing table is altered. An older build never reads or writes any of them, so a rollback reads nothing differently: the days a newer build leaves
+           stay valid or go invalid by the ledger's fingerprint, never by a build's version. */
+        new Migration(QueryStoreComparisonDaily.Version, "query-store-comparison-daily", QueryStoreComparisonDaily.MigrationSql),
     };
 
     /// <summary>

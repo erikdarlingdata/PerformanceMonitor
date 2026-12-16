@@ -1208,6 +1208,11 @@ ALTER TABLE IF EXISTS collect.query_store_compose_stamp_built DROP COLUMN IF EXI
         new(364, "hasProcedureNameCatalog",
             @"DROP TABLE IF EXISTS collect.procedure_name_catalog_coverage;
 DROP TABLE IF EXISTS collect.procedure_name_catalog;"),
+        // V365 (#11493): the comparison rollup's day table, its ledger and its failure record, the probe's sentinel (the (day, server_id) index). The rewind drops the three tables, so a re-run of V365 creates them again, empty.
+        new(365, "hasQueryStoreComparisonDaily",
+            @"DROP TABLE IF EXISTS collect.query_store_comparison_daily;
+DROP TABLE IF EXISTS collect.query_store_comparison_daily_built;
+DROP TABLE IF EXISTS collect.query_store_comparison_daily_failures;"),
     ];
 
     /// <summary>
