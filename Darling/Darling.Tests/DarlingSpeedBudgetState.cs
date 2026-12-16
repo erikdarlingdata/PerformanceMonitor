@@ -193,6 +193,14 @@ internal sealed class DarlingSpeedBudgetState : IDarlingSeedPhases
 
         await using (var connection = await OpenAsync(connectionString, ct))
         {
+            /* #11715: the builders and the wide table's apply have read every raw day by now, so the raw tables are cut to what a settled store holds. */
+            var retentionWatch = Stopwatch.StartNew();
+            await SettleRawRetentionAsync(connection, ct);
+            Timings["raw_retention"] = retentionWatch.Elapsed;
+        }
+
+        await using (var connection = await OpenAsync(connectionString, ct))
+        {
             /* #11715: every policy job runs once to completion before the VACUUM, so nothing the policies would do is left for the first-call pass. */
             var jobsWatch = Stopwatch.StartNew();
             await EnsureJobExecutionLoggingAsync(connection, ct);
@@ -204,6 +212,55 @@ internal sealed class DarlingSpeedBudgetState : IDarlingSeedPhases
             await vacuum.ExecuteNonQueryAsync(ct);
 
             await MoveJobStartsPastThePassAsync(connection, ct);
+        }
+    }
+
+    /// <summary>
+    /// #11715: the raw tables <see cref="TimescaleSupport.RawRelations"/> end the seed holding what a settled store holds, <see cref="TimescaleSupport.RawRetentionSpan"/>
+    /// of history, not the seed's whole week. The raw retention jobs are never on TimescaleDB's scheduler (#4299), so the policy jobs run after this
+    /// never touch them: the service drops raw chunks itself, in <see cref="DarlingWorker.TriggerRawPurgeCoreAsync"/>, once the hourly pass has run the retention sweep
+    /// (<see cref="TimescaleSupport.EnsureRetentionPoliciesAsync(NpgsqlConnection, ILogger?, TimescaleSupport.RetentionSweepPass, CancellationToken)"/>) and a
+    /// materialization-hole repair has stamped the postmaster start the trigger's epoch check reads. This runs those three in the service's order, each the
+    /// product's own entry point, and takes the purge's outcome from the record the trigger writes: a relation whose purge did not run throws with the outcome,
+    /// so a rollup that does not cover the seeded history is named instead of left in a store that reads on a shape the field never has.
+    /// </summary>
+    internal async Task SettleRawRetentionAsync(NpgsqlConnection connection, CancellationToken ct)
+    {
+        long postmasterEpoch;
+        await using (var epochRead = new NpgsqlCommand(TimescaleSupport.PostmasterStartEpochMicrosecondsSql, connection))
+        {
+            postmasterEpoch = (long)(await epochRead.ExecuteScalarAsync(ct))!;
+        }
+
+        var summary = await TimescaleSupport.RepairMaterializationHolesAsync(connection, _logger, DateTime.UtcNow, ct);
+        if (!DarlingWorker.RepairEpochStampAllowed(summary))
+        {
+            throw new InvalidOperationException($"The materialization hole repair the raw purge waits on finished with {summary.Failures} failures, so its epoch is not stamped.");
+        }
+
+        foreach (var relation in TimescaleSupport.RawRelations)
+        {
+            await using var stamp = new NpgsqlCommand(TimescaleSupport.RawRepairEpochStampSql(relation), connection) { CommandTimeout = 0 };
+            stamp.Parameters.AddWithValue(postmasterEpoch);
+            await stamp.ExecuteNonQueryAsync(ct);
+        }
+
+        await TimescaleSupport.EnsureRetentionPoliciesAsync(connection, _logger, TimescaleSupport.RetentionSweepPass.Periodic, ct);
+        await DarlingWorker.TriggerRawPurgeCoreAsync(connection, _logger, ct);
+
+        var notRun = new List<string>();
+        foreach (var relation in TimescaleSupport.RawRelations)
+        {
+            var outcome = await TimescaleSupport.ReadRawLastPurgeOutcomeAsync(connection, relation, _logger, ct);
+            if (outcome?.Outcome != "ran")
+            {
+                notRun.Add($"{relation}: {outcome?.Outcome ?? "no record"}");
+            }
+        }
+
+        if (notRun.Count > 0)
+        {
+            throw new InvalidOperationException("The service's raw purge did not run for " + string.Join(", ", notRun) + ".");
         }
     }
 
