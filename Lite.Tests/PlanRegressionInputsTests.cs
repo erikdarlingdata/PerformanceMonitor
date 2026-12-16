@@ -674,7 +674,7 @@ public sealed class PlanRegressionInputsTests : IClassFixture<SharedDuckDbFixtur
             Assert.Equal(0, fact.Metadata["cross_input_excluded_count"]);
             Assert.Equal(
                 [$"{ManifestsB}|", $"{RealRegression}|0xQH{RealRegression}"],
-                pass.PlanRegressionOffenders!.Select(o => $"{o.QueryId}|{o.QueryHash}").OrderByDescending(k => k, StringComparer.Ordinal));
+                pass.PlanRegressionOffenders!.Select(o => $"{o.QueryId}|{o.QueryHash}").OrderBy(k => k, StringComparer.Ordinal));
             Assert.Equal(["0xCHEAP85|0xCOSTLY88"], rows);
         }
     }
