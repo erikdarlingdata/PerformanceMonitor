@@ -94,6 +94,9 @@ public sealed partial class PlanRegressionReducedSourceTests
             Assert.True(daysTime.FromKeep);
             Assert.True(keyedTime.FromKeep);
             foreach (var row in fromKeyed) queries.Add(row.QueryId);
+            var onlyKeyed = fromKeyed.Except(fromDays).Select(r => $"keyed q{r.QueryId} latest {r.LatestCpu} best {r.BestCpu} factor {r.RegressionFactor} db {r.DatabaseName}");
+            var onlyDays = fromDays.Except(fromKeyed).Select(r => $"days q{r.QueryId} latest {r.LatestCpu} best {r.BestCpu} factor {r.RegressionFactor} db {r.DatabaseName}");
+            Assert.True(fromKeyed.SequenceEqual(fromDays), $"window ending {context.TimeRangeEnd:HH:mm}: {string.Join(" | ", onlyKeyed.Concat(onlyDays))}");
             Assert.Equal(fromKeyed, fromDays);
         }
 
