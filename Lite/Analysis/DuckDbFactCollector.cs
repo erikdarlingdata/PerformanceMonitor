@@ -333,12 +333,17 @@ public partial class DuckDbFactCollector : IFactCollector
 
         /* #11246: the plan regression collector is the pass's longest (its failures and cost reads, then its plan check), so it asks for a slot
            first. In the collectors' order it queued behind the fourteen before it, and the pass ended that long after its longest collector
-           could have. Only the order of the asks changes: each collector's lists are kept at its own index, so the facts and the failures are
-           merged in the collectors' order as before. */
-        foreach (var i in Enumerable.Range(0, collectors.Length).OrderBy(i => collectors[i].Name == nameof(CollectPlanRegressionFactsAsync) ? 0 : 1))
+           could have. The asks are made here, in that order, because the gate hands slots out in the order they were asked for, where a
+           thread pool that starts the collectors does not start them in any order. Only the order of the asks changes: each collector's
+           lists are kept at its own index, so the facts and the failures are merged in the collectors' order as before. */
+        var slots = new Task[collectors.Length];
+        var askOrder = Enumerable.Range(0, collectors.Length).OrderBy(i => collectors[i].Name == nameof(CollectPlanRegressionFactsAsync) ? 0 : 1).ToList();
+        foreach (var i in askOrder)
+            slots[i] = gate.WaitAsync(CancellationToken.None);
+        for (var i = 0; i < collectors.Length; i++)
         {
             var index = i;
-            tasks[index] = Task.Run(() => RunOne(index));
+            tasks[i] = Task.Run(() => RunOne(index));
         }
 
         /* The WhenAll task's own exception is looked at here: left alone it reaches the unobserved task handler at the next collection
@@ -364,7 +369,7 @@ public partial class DuckDbFactCollector : IFactCollector
 
         async Task RunOne(int index)
         {
-            await gate.WaitAsync(CancellationToken.None);
+            await slots[index];
             var finished = false;
             try
             {
