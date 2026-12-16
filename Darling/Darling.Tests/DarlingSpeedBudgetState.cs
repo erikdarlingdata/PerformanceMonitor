@@ -319,13 +319,50 @@ internal sealed class DarlingSpeedBudgetState : IDarlingSeedPhases
             if (outcome?.Outcome != "ran")
             {
                 notRun.Add($"{relation}: {outcome?.Outcome ?? "no record"}");
+                if (outcome?.Outcome == "hole")
+                {
+                    notRun.Add(await DescribeHolesAsync(connection, relation, ct));
+                }
             }
         }
 
         if (notRun.Count > 0)
         {
-            throw new InvalidOperationException("The service's raw purge did not run for " + string.Join(", ", notRun) + ".");
+            throw new InvalidOperationException(
+                $"The service's raw purge did not run for {string.Join("; ", notRun)}. The last of {pass} repair passes left {summary.HolesRemaining} holes remaining and {summary.HolesDeferred} deferred.");
         }
+    }
+
+    /// <summary>
+    /// The rollups of <paramref name="relation"/> that hold a hole now in the range its purge gate scans (#11715): from its oldest chunk to the retention span before now,
+    /// the gate's own window. The purge's record says only "hole", so a failure that names no rollup and no range cannot be told from one that a second repair pass would close.
+    /// </summary>
+    private static async Task<string> DescribeHolesAsync(NpgsqlConnection connection, string relation, CancellationToken ct)
+    {
+        await using var floor = new NpgsqlCommand(
+            "SELECT min(c.range_start) AT TIME ZONE 'UTC' FROM timescaledb_information.chunks AS c WHERE c.hypertable_schema = 'collect' AND c.hypertable_name = $1", connection);
+        floor.Parameters.AddWithValue(relation);
+        if (await floor.ExecuteScalarAsync(ct) is not DateTime from)
+        {
+            return $"{relation} holds no chunk";
+        }
+
+        var to = DateTime.SpecifyKind(DateTime.UtcNow - TimescaleSupport.RawRetentionSpan, DateTimeKind.Unspecified);
+        from = DateTime.SpecifyKind(from, DateTimeKind.Unspecified);
+        var holey = new List<string>();
+        foreach (var target in TimescaleSupport.MaterializationHoleTargets.Where(t => string.Equals(t.Source, relation, StringComparison.Ordinal) && TimescaleSupport.HoldsRawPurge(t.View)))
+        {
+            var materialization = await TimescaleSupport.ResolveMaterializationAsync(connection, target.View, ct);
+            if (materialization is null || !await TimescaleSupport.HoleFreeThroughAsync(connection, target, materialization.Value, from, to, [], ct))
+            {
+                holey.Add(target.View);
+            }
+        }
+
+        var range = $"[{from:o}, {to:o})";
+        return holey.Count == 0
+            ? $"no rollup of {relation} holds a hole in {range} now"
+            : $"{string.Join(", ", holey)} hold a hole in {range}";
     }
 
     /// <summary>The eight Query Store read indexes the service builds in the background (#11715), by their catalog names.</summary>
