@@ -651,7 +651,7 @@ public partial class MainWindow : Window
             /* #11847: the alert reads go through their own service, whose archive reads take the alert limiter's one slot, so the
                shared two stay for the tabs' reads. */
             _alertReadAdapter = new LiteAlertReadAdapter(
-                new LocalDataService(_databaseInitializer, ArchiveReadLimiter.Alerts),
+                LocalDataService.ForAlerts(_databaseInitializer),
                 serverId => ResolveCollectorCadenceForAlerts(serverId, "running_jobs"),
                 /* #1839: the same resolution for the blocking snapshot the total-wait gate reads. */
                 serverId => ResolveCollectorCadenceForAlerts(serverId, "dmv_blocking_snapshot"));
@@ -1412,8 +1412,8 @@ public partial class MainWindow : Window
             /* Alerts run over the WHOLE fleet, never the filtered view — a search box narrowing what's on
                screen must not silence alerts for the servers it hides. */
             /* #9084: a server whose collection is off is not swept: no alert is raised for it and no live msdb read goes to it. */
-            /* #11847: one server's check at a time, one sweep in flight (a round that ends during a sweep leaves one pending), not every
-               server's reads starting in the same millisecond. Not awaited here: a sweep of several servers must not hold the refresh. */
+            /* #11847: one sweep in flight (a round that ends during a sweep leaves one pending, latest wins), so a sweep never overlaps the next.
+               The servers' checks run together inside it. Not awaited here: a sweep must not hold the refresh. */
             _ = (_alertSweeps ??= new AlertSweepRunner(CheckPerformanceAlerts)).RequestAsync(DisabledServerGate.SummariesToSweep(summaries, servers));
         }
         catch (Exception ex)

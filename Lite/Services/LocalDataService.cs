@@ -48,6 +48,9 @@ public partial class LocalDataService
         _archiveReadLimiter = archiveReadLimiter;
     }
 
+    /// <summary>The service the alert adapter reads through (#11847): its archive reads wait on <see cref="ArchiveReadLimiter.Alerts"/>.</summary>
+    internal static LocalDataService ForAlerts(DuckDbInitializer duckDb) => new(duckDb, ArchiveReadLimiter.Alerts);
+
     /// <summary>
     /// The same service with its own write-lock waits (#5650), so a test can run both entry points in
     /// milliseconds instead of sleeping through the shipped 5 s and 30 s. Per instance, not per process:

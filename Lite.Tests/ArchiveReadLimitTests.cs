@@ -1083,13 +1083,13 @@ public sealed class ForcePlanArchiveReadLimitTests : IClassFixture<SharedDuckDbF
 
     /// <summary>
     /// #11847: the alert adapter's read waits for the ALERT limiter's slot, so it takes no slot of the shared limiter a tab's
-    /// read needs: a read takes one slot, and this one is held on the alert limiter. The service is built the way MainWindow
-    /// builds the adapter's.
+    /// read needs: a read takes one slot, and this one is held on the alert limiter. The service comes from the factory MainWindow
+    /// builds the adapter's with.
     /// </summary>
     [Fact]
     public async Task AnAlertAdapterRead_WaitsOnTheAlertLimiter_NotTheSharedOne()
     {
-        var adapter = new LiteAlertReadAdapter(new LocalDataService(_duckDb, ArchiveReadLimiter.Alerts));
+        var adapter = new LiteAlertReadAdapter(LocalDataService.ForAlerts(_duckDb));
 
         var held = await ArchiveReadLimiter.Alerts.EnterAsync(CancellationToken.None);
         Task read;

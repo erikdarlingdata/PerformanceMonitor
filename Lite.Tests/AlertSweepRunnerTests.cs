@@ -18,9 +18,10 @@ using Xunit;
 namespace PerformanceMonitorLite.Tests;
 
 /// <summary>
-/// #11847: the post-round alert checks run one server at a time, one sweep in flight, and a round that ends during a sweep
-/// leaves one pending sweep behind it. The checks here stand in for <c>CheckPerformanceAlerts</c>; each blocks on a gate the
-/// test opens, so a check that overlapped another would be seen.
+/// #11847: the post-round alert checks of one sweep run together, so a server that waits out a network timeout does not delay
+/// another server's alerts. One sweep is in flight, and a round that ends during a sweep leaves one pending sweep behind it.
+/// The checks here stand in for <c>CheckPerformanceAlerts</c>; each blocks on a gate the test opens, so a check that overlapped
+/// another sweep's would be seen.
 /// </summary>
 public sealed class AlertSweepRunnerTests
 {
@@ -52,22 +53,38 @@ public sealed class AlertSweepRunnerTests
     }
 
     [Fact]
-    public async Task TheSweep_NeverRunsTwoServersChecksAtOnce_AndRunsEveryServer()
+    public async Task ACheckThatNeverCompletes_DoesNotStopAnotherServersCheckFromStartingAndCompleting()
     {
-        var checks = new GatedChecks();
-        var runner = new AlertSweepRunner(checks.CheckAsync);
+        var finished = new ConcurrentQueue<int>();
+        var started = new ConcurrentQueue<int>();
+        var stuck = new TaskCompletionSource();
+        var runner = new AlertSweepRunner(async summary =>
+        {
+            started.Enqueue(summary.ServerId);
+            if (summary.ServerId == 1)
+            {
+                /* The unresponsive server: its live msdb read or alert delivery is waiting out a timeout. */
+                await stuck.Task;
+            }
 
-        var sweep = runner.RequestAsync(Servers(5));
+            finished.Enqueue(summary.ServerId);
+        });
 
-        await checks.StartedSignal.WaitAsync(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken);
-        await Task.Delay(200, TestContext.Current.CancellationToken);
-        Assert.Equal([1], checks.Started.ToArray());
+        var sweep = runner.RequestAsync(Servers(3));
 
-        checks.Release.Release(5);
+        var deadline = DateTime.UtcNow.AddSeconds(10);
+        while (finished.Count < 2 && DateTime.UtcNow < deadline)
+        {
+            await Task.Delay(10, TestContext.Current.CancellationToken);
+        }
+
+        Assert.Equal([1, 2, 3], started.ToArray());
+        Assert.Equal([2, 3], finished.OrderBy(id => id).ToArray());
+        Assert.False(sweep.IsCompleted, "the sweep ends when the stuck check does");
+
+        stuck.SetResult();
         await sweep.WaitAsync(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken);
-
-        Assert.Equal(1, checks.MaxRunning);
-        Assert.Equal([1, 2, 3, 4, 5], checks.Started.ToArray());
+        Assert.Equal([1, 2, 3], finished.OrderBy(id => id).ToArray());
     }
 
     [Fact]
@@ -78,19 +95,22 @@ public sealed class AlertSweepRunnerTests
 
         var sweep = runner.RequestAsync(Servers(2, firstId: 1));
         await checks.StartedSignal.WaitAsync(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken);
+        await checks.StartedSignal.WaitAsync(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken);
 
         /* Two more rounds end while the sweep runs. They return at once, start nothing, and between them leave one sweep. */
         Assert.True(runner.RequestAsync(Servers(2, firstId: 10)).IsCompleted);
         Assert.True(runner.RequestAsync(Servers(2, firstId: 20)).IsCompleted);
         await Task.Delay(200, TestContext.Current.CancellationToken);
-        Assert.Equal([1], checks.Started.ToArray());
+        Assert.Equal([1, 2], checks.Started.ToArray());
 
         checks.Release.Release(10);
         await sweep.WaitAsync(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken);
 
         /* The first sweep ran both its servers, then the newest pending list ran once, every server in it. */
         Assert.Equal([1, 2, 20, 21], checks.Started.ToArray());
-        Assert.Equal(1, checks.MaxRunning);
+
+        /* Two at a time is one sweep's width: the pending sweep never overlapped the one before it. */
+        Assert.Equal(2, checks.MaxRunning);
 
         /* Idle again: the next round starts a sweep of its own. */
         checks.Release.Release(10);
