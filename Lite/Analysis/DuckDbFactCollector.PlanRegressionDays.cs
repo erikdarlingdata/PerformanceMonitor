@@ -16,7 +16,7 @@ namespace PerformanceMonitorLite.Analysis;
 /// #11484: a compare's two-window read of Query Store by day of <c>first_execution_time</c> where the keyed read goes by database and key. The
 /// key of an interval holds its <c>first_execution_time</c>, so an interval is in exactly one day and a hold of whole days holds every row of
 /// each interval it reads. A hold opens only the derived files that hold its days (<see cref="QueryStoreDayMap"/>), reads the hot rows of
-/// those days, dedupes each interval and folds it to plan sums for each window, with the statements the bucket path folds with
+/// those days, dedupes each interval and folds it to plan sums for each window, with the statements of the cost read
 /// (<c>DayIvSql</c> and <c>DayPartialSelectSql</c>, one statement for both windows) over the reduced source in place of the raw view. The holds are
 /// made of whole days, planned one at a time: each is sized from the map's row counts against the compare's hold target at the larger of the fixed
 /// row price and the row price the last hold measured, and a day priced past the ceiling is split by hour. After the last hold the
@@ -98,8 +98,8 @@ public partial class DuckDbFactCollector
     query_plan_hash VARCHAR, execs BIGINT, cpu_num DOUBLE, dur_num DOUBLE, last_exec TIMESTAMP, forced BOOLEAN, fail BIGINT, text_id BIGINT, rc_count BIGINT, n BIGINT, rc_num DOUBLE)";
 
     /// <summary>
-    /// Reads the cost statement's rows for a compare's two windows by day (#11484): the rows <see cref="ReadPlanRegressionPairByBucketsAsync"/> and the
-    /// keyed read return. Returns null, and logs why, when it cannot answer and the keyed read must: the plan reads the hot table alone, a source has no
+    /// Reads the cost statement's rows for a compare's two windows by day (#11484): the rows the
+    /// keyed read returns. Returns null, and logs why, when it cannot answer and the keyed read must: the plan reads the hot table alone, a source has no
     /// derived file, a reset replaced the store's files between two holds, or a fault. A cancellation is not a fault. One line names the path that
     /// answered, its holds, its rows, its longest hold and the rows that hold was priced for.
     /// </summary>
@@ -171,8 +171,8 @@ public partial class DuckDbFactCollector
                 }
             }
 
-            var strings = BucketCache.State(duckDb);
-            var generation = BucketCache.GenerationOf(strings);
+            var strings = PlanRegressionStore.State(duckDb);
+            var generation = PlanRegressionStore.GenerationOf(strings);
             var holdNumber = 0;
 
             /* One hold of the store's read lock and one connection, of the kind the log names (hot count, day hold, ranking, ranking and texts). A hold
@@ -189,7 +189,7 @@ public partial class DuckDbFactCollector
                 var heldFrom = Stopwatch.GetTimestamp();
                 inHeldFrom = heldFrom;
                 time.Wait += Stopwatch.GetElapsedTime(waitFrom, heldFrom);
-                if (BucketCache.GenerationOf(strings) != generation) throw new DayReadDeclined("the store's generation changed (a reset or a restore)");
+                if (PlanRegressionStore.GenerationOf(strings) != generation) throw new DayReadDeclined("the store's generation changed (a reset or a restore)");
                 using var connection = duckDb.CreateConnection();
                 await connection.OpenAsync(token);
                 var rows = await body(connection);
@@ -267,7 +267,7 @@ GROUP BY 1";
                 return read;
             });
 
-            /* A day is taken from its file for a window only when every row of it passes the window (the bucket path's ClosedFor test) and the hot
+            /* A day is taken from its file for a window only when every row of it passes the window (<c>DayBounds.ClosedFor</c>) and the hot
                table holds no Regular row of it. A day with no row that passes a window is not read for it. A file day serves one window and not the
                other: each window's days left out of the interval read are in leftOut. */
             var sums = new[]
@@ -461,7 +461,7 @@ GROUP BY 1";
     /// partial sums the interval read gives (#11484). Null when the file is gone (quiet) or cannot be read (reported): the day is then read as intervals.
     /// </summary>
     private static async Task<List<BucketPartial>?> ReadDayFileRowsAsync(
-        DuckDBConnection connection, string path, AnalysisContext context, BucketStoreState strings, System.Threading.CancellationToken token)
+        DuckDBConnection connection, string path, AnalysisContext context, PlanRegressionStoreState strings, System.Threading.CancellationToken token)
     {
         /* The sweep deleted the file after the listing: planned and quiet, the day is read as intervals. */
         if (!File.Exists(path)) return null;
@@ -492,7 +492,7 @@ WHERE server_id = $1
     /// <summary>
     /// The intervals of one hold into e2iv, for both windows in one pass over the source (#11484): each interval's newest row inside the first window
     /// (<c>w0</c>) and inside the second (<c>w1</c>), by the order <see cref="QueryStoreIntervalNewestSql.NewestIntervalRowSql"/> gives the keyed read. A
-    /// row is read when either window passes it, and the filters of the bucket path's <c>IvSql</c> apply. The two windows overlap almost whole, so one
+    /// row is read when either window passes it, and the cost statement's own filters apply. The two windows overlap almost whole, so one
     /// pass reads each row once where one statement for each window read it twice. The bounds are the windows' union, for the scan's zone maps.
     /// </summary>
     private static string DayIvSql(string rangePredicate, string start0, string end0, string start1, string end1, string low, string high, string skip0, string skip1) => $@"
@@ -513,7 +513,7 @@ AND   ((last_execution_time >= {start0} AND collection_time <= {end0} AND {skip0
 GROUP BY database_name, query_id, plan_id, replica_role, runtime_stats_interval_id, first_execution_time";
 
     /// <summary>
-    /// The plan sums of e2iv by window and plan key (#11484), the columns <c>ReadPartial</c> reads with the window in place of the bucket. An interval
+    /// The plan sums of e2iv by window and plan key (#11484), the columns <c>ReadPartial</c> reads with the window in the first column. An interval
     /// whose newest rows of the two windows are the same row is one row of window 2, which belongs to both windows: it halves the rows that cross into
     /// .NET. An interval one window has no row for is a row of the other window alone. The sums are the sums <c>PartialSelectSql</c> gives.
     /// </summary>

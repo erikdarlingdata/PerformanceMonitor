@@ -473,12 +473,6 @@ ORDER BY worker_ratio DESC, database_name, query_hash, query_plan_hash";
         /// <summary>#9888: true when the rows came from the kept result of an earlier read, so no statement ran.</summary>
         public bool FromKeep;
 
-        /// <summary>#9994: true when a read through the kept buckets found more to build than a compare builds under its gate (the larger of one build hold's rows and the pre-fit hold budget) and returned no rows: the compare answers through the keyed read.</summary>
-        public bool BuildTooLarge;
-
-        /// <summary>#9994: why a read through the kept buckets returned no rows (a day past the row cap, the hold budget, an abandoned read, an edge cap), set with <see cref="BuildTooLarge"/> and logged.</summary>
-        public string? BucketLeftReason;
-
         /// <summary>#9957: on a read that ran the statement, how many reads the keep answered since the previous statement was stored (the hit rate, since a keep answer is too fast to log).</summary>
         public int KeepHitsSincePreviousStatement;
 
@@ -712,12 +706,6 @@ ORDER BY worker_ratio DESC, database_name, query_hash, query_plan_hash";
             context.PlanRegressionFailures = failures;
             /* #11246: the kept rows, the drill-down's reply. A pass that kept none hands over none: its drill-down reads, as it always did. */
             if (kept.Count > 0) PlanRegressionHandover.SetKept(context, kept);
-
-            /* #11561: a scheduled pass's own reads have ended without a fault or a cancel, and a pass that raised no fact is as clean as one
-               that did: the buckets of the compare of its window against the day before are built or refreshed on a thread of their own,
-               one group of days for each hold, so the pass never waits for them and no hold of theirs passes the one-hold ceiling. A window
-               of a compare, an on-demand read and a pass that faulted or was cancelled start none (PlanRegressionBuckets). */
-            if (!_compareOverlaps.TryGetValue(context, out _)) StartPlanRegressionBucketBuildAfterPass(context);
 
             if (offenderCount == 0 && failures.Count == 0) return;
 

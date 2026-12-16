@@ -201,11 +201,11 @@ public sealed partial class PlanRegressionReducedSourceTests
             {
                 holdsSeen = hold;
 
-                /* A reset bumps the store's generation: the stop and the resume are what it does to the kept buckets. */
+                /* A reset bumps the store's generation: the stop and the resume are what it does to the store. */
                 if (hold == 3)
                 {
-                    DuckDbFactCollector.BucketCache.StopForClose(store, TimeSpan.FromSeconds(5));
-                    DuckDbFactCollector.BucketCache.Resume(store);
+                    DuckDbFactCollector.PlanRegressionStore.Stop(store);
+                    DuckDbFactCollector.PlanRegressionStore.Resume(store);
                 }
 
                 return Task.CompletedTask;

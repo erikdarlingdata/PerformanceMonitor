@@ -15,30 +15,20 @@ using Xunit;
 
 namespace PerformanceMonitorLite.Tests;
 
-/// <summary>
-/// #9994: the once-a-minute process memory line keeps its three figures and their names, and names the plan regression bucket cache
-/// (kept partial rows, the cap and the rows priced at the measured bytes a row) when the store's figures were read.
-/// </summary>
+/// <summary>#9994: the once-a-minute process memory line keeps its three figures and their names, and names no plan regression bucket cache (there is none).</summary>
 public sealed class ProcessMemoryLineTests
 {
     [Fact]
-    public void TheLine_KeepsItsThreeFigures_NamesTheBucketCacheWhenItsFiguresWereRead_AndIsTodaysLineWhenTheyWereNot()
+    public void TheLine_KeepsItsThreeFigures_AndTheirNames()
     {
-        var withoutFigures = new CapturingLogger();
-        var withFigures = new CapturingLogger();
+        var logger = new CapturingLogger();
 
-        CollectionBackgroundService.WriteProcessMemoryLine(withoutFigures, 410, 520, 130, null);
-        CollectionBackgroundService.WriteProcessMemoryLine(withFigures, 410, 520, 130, (1_310_720, 2_621_440));
+        CollectionBackgroundService.WriteProcessMemoryLine(logger, 410, 520, 130);
 
-        var today = Assert.Single(withoutFigures.Entries);
-        Assert.Equal(LogLevel.Information, today.Level);
-        Assert.Equal("Process memory: WS=410 MiB, Private=520 MiB, GC heap=130 MiB", today.Message);
-        Assert.Equal(new[] { "WorkingSetMiB", "PrivateMiB", "GcMiB" }, today.Names);
-
-        var named = Assert.Single(withFigures.Entries);
-        Assert.Equal(LogLevel.Information, named.Level);
-        Assert.Equal("Process memory: WS=410 MiB, Private=520 MiB, GC heap=130 MiB, plan regression bucket cache 1310720 of 2621440 rows (about 250 MiB)", named.Message);
-        Assert.Equal(new[] { "WorkingSetMiB", "PrivateMiB", "GcMiB", "BucketKeptRows", "BucketMaxRows", "BucketMiB" }, named.Names);
+        var line = Assert.Single(logger.Entries);
+        Assert.Equal(LogLevel.Information, line.Level);
+        Assert.Equal("Process memory: WS=410 MiB, Private=520 MiB, GC heap=130 MiB", line.Message);
+        Assert.Equal(new[] { "WorkingSetMiB", "PrivateMiB", "GcMiB" }, line.Names);
     }
 
     private sealed class CapturingLogger : ILogger
