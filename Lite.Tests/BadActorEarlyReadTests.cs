@@ -355,7 +355,7 @@ public sealed class BadActorEarlyReadPassTests : IClassFixture<SharedDuckDbFixtu
             TestDataSeeder.TestPeriodEnd, onDemand: true);
         return string.Join("\n", findings.Select(f => f.RootFactKey + "|" + f.Severity.ToString("R", System.Globalization.CultureInfo.InvariantCulture) + "|" +
             /* The drill-down's keys in order, and the bad actor's block whole. The other blocks hold times read from the clock. */
-            string.Join(",", f.DrillDown?.Keys ?? []) + "|" +
+            string.Join(",", (IEnumerable<string>?)f.DrillDown?.Keys ?? []) + "|" +
             (f.DrillDown is { } d && d.TryGetValue("bad_actor_query", out var q) ? JsonSerializer.Serialize(q) : "none")));
     }
 
