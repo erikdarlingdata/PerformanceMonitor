@@ -31,8 +31,8 @@ case "${mode}" in
     run pg_dump "${conn[@]}" -Fd -j "${jobs}" -Z 1 --no-owner --no-privileges -f "${target}" "${db}"
     ;;
   restore)
-    # The harness has made the empty database. The extension and the pre/post restore calls are TimescaleDB's documented logical restore.
-    run psql "${conn[@]}" -d "${db}" -v ON_ERROR_STOP=1 -c "CREATE EXTENSION IF NOT EXISTS timescaledb" -c "SELECT timescaledb_pre_restore()"
+    # The harness has made the empty database. The seeded store keeps the extension in the collect schema (the first schema of its search path), so it goes there first. The extension and the pre/post restore calls are TimescaleDB's documented logical restore.
+    run psql "${conn[@]}" -d "${db}" -v ON_ERROR_STOP=1 -c "CREATE SCHEMA IF NOT EXISTS collect" -c "CREATE EXTENSION IF NOT EXISTS timescaledb SCHEMA collect" -c "SELECT timescaledb_pre_restore()"
     log="$(mktemp)"
     # pg_restore reports the extension that already exists as an error and goes on: any other error line fails the restore.
     run pg_restore "${conn[@]}" -j "${jobs}" --no-owner --no-privileges -d "${db}" "${target}" >"${log}" 2>&1 || true
