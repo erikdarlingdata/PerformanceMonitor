@@ -31,8 +31,6 @@ public sealed class QueryStoreHintsQueryTextLiveTests
 {
     private const int ServerId = 11775;
 
-    private static long s_collectionId = 11_775_000;
-
     private static string? BaseConnectionString => Environment.GetEnvironmentVariable("DARLING_TEST_PG");
 
     private static string Ts(DateTime value) => value.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture);
