@@ -12,8 +12,7 @@ namespace PerformanceMonitor.Darling.Storage;
 /// The one server-scope predicate the composer's fact reads and the hourly-edges count guard share (#5525), so the guard proves the
 /// rollup over exactly the rows the read takes. See the compiler's <c>ComposeCompiler.ServerScope</c> for the full semantics; this is
 /// its text, in two spellings of the same scope: <see cref="ResolvedPredicate"/>, which the product reads with (the read resolves
-/// the names to ids first, #10279), and <see cref="Predicate"/>, which resolves the names inside the statement. Both take an optional
-/// <c>namePrefix</c> for a relation whose server name is on another alias than its server id (the stamp relation, #11777).
+/// the names to ids first, #10279), and <see cref="Predicate"/>, which resolves the names inside the statement.
 /// </summary>
 public static class ServerScopeSql
 {
@@ -24,10 +23,10 @@ public static class ServerScopeSql
     /// Only parameter names reach the text; no value does. The ids come from an InitPlan, so the planner plans the fact scan without
     /// them: this is the spelling of a run that has not resolved its names, and the reference the resolved spelling is tested against.
     /// </summary>
-    public static string Predicate(string prefix, string namesParam, string? unregisteredParam, string? namePrefix = null)
+    public static string Predicate(string prefix, string namesParam, string? unregisteredParam)
     {
         var byId = $"{prefix}server_id = ANY(ARRAY(SELECT reg.server_id FROM {PgSchemaGenerator.CollectSchema}.servers AS reg WHERE reg.server_name = ANY({namesParam})))";
-        return unregisteredParam is null ? byId : $"({byId} OR {namePrefix ?? prefix}server_name = ANY({unregisteredParam}))";
+        return unregisteredParam is null ? byId : $"({byId} OR {prefix}server_name = ANY({unregisteredParam}))";
     }
 
     /// <summary>
@@ -38,10 +37,10 @@ public static class ServerScopeSql
     /// registered row (it never reads as the whole fleet); the unregistered arm is the same as in <see cref="Predicate"/>. Only
     /// parameter names reach the text; no value does.
     /// </summary>
-    public static string ResolvedPredicate(string prefix, string idsParam, string? unregisteredParam, string? namePrefix = null)
+    public static string ResolvedPredicate(string prefix, string idsParam, string? unregisteredParam)
     {
         var byId = $"{prefix}server_id = ANY({idsParam})";
-        return unregisteredParam is null ? byId : $"({byId} OR {namePrefix ?? prefix}server_name = ANY({unregisteredParam}))";
+        return unregisteredParam is null ? byId : $"({byId} OR {prefix}server_name = ANY({unregisteredParam}))";
     }
 
     /// <summary>

@@ -957,12 +957,13 @@ public static class ComposeCompiler
 
         /* The stamp relation's inputs: its partial columns, $stampThrough, and the server scope the three arms share, spelled on the
            fact row (`f.`, the rollup rows and the wide rows both carry server_id) and, for the stale arm's ledger probe, on the ledger
-           row (`b.`). Only the unregistered names read the registry row (`s.`), which carries the name. A server predicate on the
-           registry row lets the planner start from the registry and walk the stamp index once per ledger hour (#11777). */
+           row (`b.`). A server predicate on the registry row (`s.`) lets the planner start from the registry and walk the stamp index once
+           per ledger hour (#11777). The unregistered names take no part here: every arm joins the registry, so a name with no registry row
+           matches nothing, and an OR over the two rows would read every server's stamp rows of the window. */
         var stampRelation = stampPlan is null
             ? null
             : new StampRelation(stampPlan.Partials, stampThroughParam!,
-                AndScope(hasServerScope ? ServerScope("f.", serverScopeParam, unregisteredParam, authorizedParam, serverIdsParam, unregisteredPrefix: "s.") : null, splitRawParam is null ? null : $"f.server_id <> ALL({splitRawParam})"),
+                AndScope(hasServerScope ? ServerScope("f.", serverScopeParam, null, authorizedParam, serverIdsParam) : null, splitRawParam is null ? null : $"f.server_id <> ALL({splitRawParam})"),
                 AndScope(hasServerScope ? ServerScope("b.", serverScopeParam, null, authorizedParam, serverIdsParam) : null, splitRawParam is null ? null : $"b.server_id <> ALL({splitRawParam})"),
                 ReadsFleetRollup(plan, context, hasServerScope, splitRawParam is not null));
 
@@ -1616,8 +1617,8 @@ public static class ComposeCompiler
     ///
     /// <para><b>Stamp arms (#11777).</b> The stamp relation scopes its arms on the fact row (<c>f.</c>) and its ledger probe on the ledger row
     /// (<c>b.</c>), never on the registry row it joins for the name. A server predicate on the registry row, bound or through an InitPlan, lets
-    /// the planner start from the registry and walk the stamp index once per ledger hour. The unregistered names match the registry's
-    /// <c>server_name</c> (the stamp table has none), so <paramref name="unregisteredPrefix"/> puts that side on <c>s.</c>.</para>
+    /// the planner start from the registry and walk the stamp index once per ledger hour. The arms pass no <paramref name="unregisteredParam"/>:
+    /// each joins the registry, so a name with no registry row has no rows there.</para>
     ///
     /// <para><b>Semantics.</b> A scoped name means the server or servers the registry (<c>collect.servers</c>) holds under that name
     /// NOW, with all of their rows. The registry holds one current <c>server_name</c> per <c>server_id</c> (a re-connect rewrites it),
@@ -1630,13 +1631,12 @@ public static class ComposeCompiler
     /// names alone also match on the row's stored <c>server_name</c> through <paramref name="unregisteredParam"/>.</para>
     /// </summary>
     internal static string ServerScope(
-        string prefix, string? namesParam, string? unregisteredParam, string? authorizedParam = null, string? resolvedIdsParam = null,
-        string? unregisteredPrefix = null)
+        string prefix, string? namesParam, string? unregisteredParam, string? authorizedParam = null, string? resolvedIdsParam = null)
     {
         var requested = resolvedIdsParam is not null
-            ? ServerScopeSql.ResolvedPredicate(prefix, resolvedIdsParam, unregisteredParam, unregisteredPrefix)
+            ? ServerScopeSql.ResolvedPredicate(prefix, resolvedIdsParam, unregisteredParam)
             : namesParam is null ? null
-            : ServerScopeSql.Predicate(prefix, namesParam, unregisteredParam, unregisteredPrefix);
+            : ServerScopeSql.Predicate(prefix, namesParam, unregisteredParam);
         var authorized = authorizedParam is null ? null : $"{prefix}server_id = ANY({authorizedParam})";
         if (requested is null && authorized is null)
         {
@@ -2102,8 +2102,7 @@ public static class ComposeCompiler
     private sealed record StampPlan(IReadOnlyList<StampPartial> Partials, string PrimaryValue, string? OverlayValue);
 
     /// <summary>The names the stamp relation is spelled with: its partial columns, the bound <c>$stampThrough</c>, and the server
-    /// scope predicate over the fact alias <c>f</c> (the unregistered names over the registry alias <c>s</c>), and the same scope over the
-    /// ledger alias <c>b</c> (null for the fleet).</summary>
+    /// scope predicate over the fact alias <c>f</c>, and the same scope over the ledger alias <c>b</c> (null for the fleet).</summary>
     private sealed record StampRelation(IReadOnlyList<StampPartial> Partials, string ThroughParam, string? ScopeSql, string? LedgerScopeSql, bool Fleet = false);
 
     /// <summary>
