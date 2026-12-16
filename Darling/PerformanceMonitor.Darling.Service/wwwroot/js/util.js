@@ -1682,6 +1682,14 @@ export async function apiGet(path, signal) {
 /* The /api/read/ requests in flight right now, by path - see apiGetJoined. */
 const joinedReads = new Map();
 
+/* #11848: the three duration trends a Queries tab chart and the time-slicer strip over its Top card both read (#7941). A lazy card (lazy-panels.js)
+   loads after the chart answered, so the join above, which lasts only while a read is in flight, no longer meets them. These reads keep their
+   answer for the rest of the pass that asked: `passReads` holds it per pass signal (the batch's abort signal, a new one each build), by the same
+   key as joinedReads. A later caller of the same pass with the same path takes it without a request; a new pass has a new signal and reads
+   again, so nothing is shared across polls or range changes. Only a successful answer is kept, so a failed read is asked again. */
+const PASS_SHARED_READS = new Set(["get_query_duration_trend", "get_procedure_duration_trend", "get_query_store_duration_trend"]);
+const passReads = new WeakMap();
+
 /* #8452: the reads a tab issues that take seconds each on an ordinary store: the Queries tab's Query Store clutter, regressions,
    heatmap and plan corrections, 5 to 9 s apiece under ordinary load. A browser opens about six connections to one origin over
    HTTP/1.1, and the tab issues about eighteen reads at once, so with all four heavy reads sent together they held four
@@ -1803,9 +1811,10 @@ async function gatedFetchBody(path, signal, gate) {
  * older answer than it would have. Each caller classifies (so parses) the shared body for itself, so every panel owns
  * the rows it was handed. A caller's `signal` (#4191) cancels only that caller: it gets { kind: "aborted" } at once,
  * and the request itself is cancelled only when no caller is left waiting on it. A `gate` ("heavy", #8452 isHeavyPageRead, or "long", #8632 isLongTabRead) sends the
- * read through the read gate above, once per joined request rather than once per caller.
+ * read through the read gate above, once per joined request rather than once per caller. `passShare` (#11848, PASS_SHARED_READS) also keeps the
+ * successful answer for the caller's signal, so a caller of the same pass that asks after it landed takes it instead of sending the read again.
  */
-export async function apiGetJoined(path, signal, gate) {
+export async function apiGetJoined(path, signal, gate, passShare) {
   if (signal && signal.aborted) return { kind: "aborted" };
   const scope = pageReads;
   scope.n++;
@@ -1813,26 +1822,35 @@ export async function apiGetJoined(path, signal, gate) {
   let onAbort = null;
   /* The same path in two stores is two reads (#6840): the key carries the store the request will name. */
   const key = frontDoorOn && pickedStore ? pickedStore + "\n" + path : path;
+  const kept = passShare && signal ? passReads.get(signal) : null;
   try {
-    entry = joinedReads.get(key);
-    if (!entry) {
-      const controller = new AbortController();
-      const joined = { controller, waiters: 0, body: null };
-      joined.body = (gate ? gatedFetchBody(path, controller.signal, gate) : fetchBody(path, controller.signal)).finally(() => {
-        if (joinedReads.get(key) === joined) joinedReads.delete(key);
-      });
-      joinedReads.set(key, joined);
-      entry = joined;
-    }
+    let shared = kept ? kept.get(key) : null;
+    if (!shared) {
+      entry = joinedReads.get(key);
+      if (!entry) {
+        const controller = new AbortController();
+        const joined = { controller, waiters: 0, body: null };
+        joined.body = (gate ? gatedFetchBody(path, controller.signal, gate) : fetchBody(path, controller.signal)).finally(() => {
+          if (joinedReads.get(key) === joined) joinedReads.delete(key);
+        });
+        joinedReads.set(key, joined);
+        entry = joined;
+      }
 
-    entry.waiters++;
-    const cancelled = new Promise((resolve) => {
-      if (!signal) return;
-      onAbort = () => resolve(null);
-      signal.addEventListener("abort", onAbort, { once: true });
-    });
-    const shared = await Promise.race([entry.body, cancelled]);
-    if (!shared || shared.aborted) return { kind: "aborted" };
+      entry.waiters++;
+      const cancelled = new Promise((resolve) => {
+        if (!signal) return;
+        onAbort = () => resolve(null);
+        signal.addEventListener("abort", onAbort, { once: true });
+      });
+      shared = await Promise.race([entry.body, cancelled]);
+      if (!shared || shared.aborted) return { kind: "aborted" };
+      if (passShare && signal && shared.ok && !signal.aborted) {
+        let mine = passReads.get(signal);
+        if (!mine) passReads.set(signal, (mine = new Map()));
+        mine.set(key, shared);
+      }
+    }
     if (shared.transportError) return { kind: "error", message: shared.transportError };
     /* #7945: the answer's url rides along so a failure with no message of its own can name the path (noMessageText). */
     return await classifyResponse({ ok: shared.ok, status: shared.status, url: shared.url, text: async () => shared.raw, retryAfter: shared.retryAfter });
@@ -2296,7 +2314,7 @@ export function readTool(tool, params, signal, options) {
      a table, a stat or any other caller passes none and its read keeps the old budget, and so does a read of a level (withPlotPoints). */
   const plotPx = options && options.plotPx > 0 ? options.plotPx : 0;
   const sized = withPlotPoints(tool, plan.params, plotPx);
-  return apiGetJoined("/api/read/" + tool + buildQuery(withDatabaseFilter(tool, sized)), signal, isHeavyPageRead(tool) || !!(options && options.heavy) ? "heavy" : isLongTabRead(tool, params) ? "long" : null)
+  return apiGetJoined("/api/read/" + tool + buildQuery(withDatabaseFilter(tool, sized)), signal, isHeavyPageRead(tool) || !!(options && options.heavy) ? "heavy" : isLongTabRead(tool, params) ? "long" : null, PASS_SHARED_READS.has(tool))
     .then(localizeWindowNote)
     .then((res) => finishCustomRange(res, plan, bucketStarts))
     .then((res) => (selection && res && res.kind === "data" ? { ...res, data: trimToRange(res.data, selection.startMs, selection.endMs, 0, bucketStarts) } : res));

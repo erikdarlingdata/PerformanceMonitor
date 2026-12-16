@@ -643,7 +643,8 @@ function rankedSlicer(kind, cmp) {
   };
   /* #7941: a bucketed strip reads the same trend the tab's full-width chart draws (get_query_duration_trend, get_procedure_duration_trend), so it
      asks for the chart's plot budget (#7661). The two requests are then the same path, and apiGetJoined shares one answer between them instead of
-     the tool running twice per paint. */
+     the tool running twice per paint: while the chart's read is in flight, and (#11848, PASS_SHARED_READS) after it landed, for the rest of the
+     pass, because a lazy card's strip can load later than the chart above it. */
   readToolWithinKeptHistory(strip.tool, strip.params, signal, strip.bucketed ? { plotPx: estimatedPlotPx() } : undefined).then((res) => {
     if (res.kind === "empty") return hideEmpty();
     if (res.kind !== "data" || !res.data) return;
