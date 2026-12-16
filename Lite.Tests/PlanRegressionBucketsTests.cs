@@ -2287,4 +2287,52 @@ VALUES ({_nextId++}, {Ts(collected)}, {_active}, '{ServerName}', 'Db1', 1, 12, '
         Assert.Equal(await KeyedAsync(c), await ThroughBucketsAsync(c));
         Assert.False(Days().ContainsKey(lookaheadDay), "a compare that took the lookahead day from its hours built no day bucket for it");
     }
+
+    /// <summary>
+    /// #11408: query 9 runs its cheap plan under statement hash 0xQ9A on Mar 2 to 6 and Mar 10 and, once on Mar 8, under 0xQ9B (10 runs, below the floor), and its
+    /// costly plan only under 0xQ9B. The hash moves between days that fall in different buckets, so no bucket holds both, and keyed by hash neither statement holds a
+    /// pair. Query 10 is a steady statement, and query 11 a renumbered query_id: its cheap plan under one statement and its costly plan under another share no plan key.
+    /// </summary>
+    private void SeedMovingQueries()
+    {
+        const string Db = "Db1";
+        void Add(long query, long plan, string planHash, string statement, DateTime first, double cpu, bool few = false)
+        {
+            IEnumerable<string> rows = few
+                ? [Row(Db, query, plan, planHash, _nextInterval++, first, first.AddHours(1), first.AddHours(1).AddMinutes(1), 10, cpu)]
+                : Interval(Db, query, plan, planHash, first, cpu);
+            _statements.AddRange(rows.Select(r => r.Replace($"'0xQ{query}'", $"'{statement}'", StringComparison.Ordinal)));
+        }
+
+        foreach (var day in new[] { 2, 3, 4, 5, 6, 10 }) Add(9, 91, "0xCHEAP91", "0xQ9A", At(3, day, 10), 20_000);
+        Add(9, 91, "0xCHEAP91", "0xQ9B", At(3, 8, 10), 20_000, few: true);
+        foreach (var (day, hour) in new[] { (13, 10), (14, 2), (14, 10), (15, 2), (15, 10) }) Add(9, 92, "0xCOSTLY92", "0xQ9B", At(3, day, hour), 500_000);
+
+        SeedQuery(Db, 10);
+
+        foreach (var day in new[] { 2, 3, 4, 5, 6 }) Add(11, 111, "0xCHEAP111", "0xQ11A", At(3, day, 10), 20_000);
+        foreach (var (day, hour) in new[] { (13, 10), (14, 2), (14, 10), (15, 2), (15, 10) }) Add(11, 112, "0xCOSTLY112", "0xQ11B", At(3, day, hour), 500_000);
+        Flush();
+    }
+
+    [Fact]
+    public async Task AQueryWhoseStatementHashMovesBetweenDays_IsOneQuery_OnTheKeyedAndTheBucketReads_AndASteadyOrRenumberedQueryIsNot()
+    {
+        SeedMovingQueries();
+        var c = await CompareOfAsync(TimeSpan.Zero);
+
+        var keyed = await KeyedAsync(c);
+        var viaBuckets = await ThroughBucketsAsync(c);
+
+        Assert.Equal(keyed, viaBuckets);
+        /* Per window: the moving query once, with no statement hash, the steady one under its hash, and the renumbered query_id never. */
+        foreach (var window in new[] { 0, 1 })
+        {
+            var named = keyed.Where(r => r.Window == window).Select(r => $"{r.Row.Candidate.QueryId}|{r.Row.Candidate.QueryHash ?? "<null>"}").Order().ToArray();
+            Assert.True(named.Contains("9|<null>"), $"window {window} did not raise the moving query: " + string.Join(" ", named));
+            Assert.Single(named, n => n.StartsWith("9|", StringComparison.Ordinal));
+            Assert.Contains("10|0xQ10", named);
+            Assert.DoesNotContain(named, n => n.StartsWith("11|", StringComparison.Ordinal));
+        }
+    }
 }

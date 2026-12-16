@@ -721,12 +721,15 @@ plan_agg AS
     -- workload would be indistinguishable in the output.
     -- The hash is in the grain, as in the PLAN_REGRESSION fact (#10260): a plan_id can carry two hashes (Query Store renumbers its ids after a
     -- clear, a restore or a database recreate), and each hash is its own plan, costed on its own rows. plan_dedup sums the rows that share a hash.
-    -- #10262: the statement's query_hash is in the grain as well, as in the fact. After a renumbering one query_id can hold two statements, one per
-    -- generation, and their plans are plans of two queries, never two plans of one. A NULL query_hash is a key of its own.
+    -- #10262: the statement's query_hash separates the statements of a renumbered query_id, as in the fact.
+    -- #11408: it is not in this grain: one plan key (database, query_id, plan_id, replica, plan hash) is one row, and its hash is the one its rows
+    -- carry, NULL when they carry two or more or a NULL one (a statement whose hash moves). `moving` below reads those NULLs.
+    -- lookup_hash is the newest non-NULL hash of the key by last run, then the hash: the one the parameter-sensitivity lookup reads.
     SELECT
         database_name,
         query_id,
-        query_hash,
+        CASE WHEN COUNT(query_hash) = COUNT(*) AND MIN(query_hash) = MAX(query_hash) THEN MIN(query_hash) END AS query_hash,
+        arg_max(query_hash, (COALESCE(last_execution_time, '-infinity'), query_hash)) FILTER (WHERE query_hash IS NOT NULL) AS lookup_hash,
         plan_id,
         replica_role,
         query_plan_hash,
@@ -737,7 +740,20 @@ plan_agg AS
         MAX(last_execution_time) AS last_exec
     FROM deduped
     WHERE rn = 1
-    GROUP BY database_name, query_id, query_hash, plan_id, replica_role, query_plan_hash
+    GROUP BY database_name, query_id, plan_id, replica_role, query_plan_hash
+),
+moving AS
+(
+    -- #11408: the queries whose statement hash moves, as the fact's `moving` reads them: a plan key whose rows carry two or more hashes, or a NULL
+    -- one, is one statement under a moving hash, and the query is compared as one by (database, query_id, replica). A renumbered query_id holds
+    -- two statements that share no plan key, so each stays its own query (#10262).
+    SELECT DISTINCT
+        database_name AS mv_database_name,
+        query_id AS mv_query_id,
+        replica_role AS mv_replica_role
+    FROM plan_agg
+    WHERE query_hash IS NULL
+    AND   query_plan_hash IS NOT NULL
 ),
 plan_dedup AS
 (
@@ -745,22 +761,27 @@ plan_dedup AS
     -- forward — newer plans are less likely evicted by Query Store retention.
     -- Functionally any plan_id sharing the hash forces the same execution shape.
     SELECT
-        database_name,
-        query_id,
-        replica_role,
-        query_plan_hash,
-        MAX(plan_id) AS plan_id,
-        query_hash,
-        any_value(query_text) AS query_text,
-        SUM(execs) AS execs,
-        SUM(cpu_per_exec * execs) / NULLIF(SUM(execs), 0) AS cpu_per_exec,
-        SUM(dur_per_exec * execs) / NULLIF(SUM(execs), 0) AS dur_per_exec,
-        MAX(last_exec) AS last_exec
-    FROM plan_agg
+        a.database_name,
+        a.query_id,
+        a.replica_role,
+        a.query_plan_hash,
+        MAX(a.plan_id) AS plan_id,
+        CASE WHEN m.mv_query_id IS NULL THEN a.query_hash END AS query_hash,
+        arg_max(a.lookup_hash, (COALESCE(a.last_exec, '-infinity'), a.lookup_hash)) FILTER (WHERE a.lookup_hash IS NOT NULL) AS lookup_hash,
+        any_value(a.query_text) AS query_text,
+        SUM(a.execs) AS execs,
+        SUM(a.cpu_per_exec * a.execs) / NULLIF(SUM(a.execs), 0) AS cpu_per_exec,
+        SUM(a.dur_per_exec * a.execs) / NULLIF(SUM(a.execs), 0) AS dur_per_exec,
+        MAX(a.last_exec) AS last_exec
+    FROM plan_agg AS a
+    LEFT JOIN moving AS m
+      ON  m.mv_database_name = a.database_name
+      AND m.mv_query_id = a.query_id
+      AND m.mv_replica_role IS NOT DISTINCT FROM a.replica_role
     -- A group with no hash is not a plan (#10260, as in Darling's reads): it takes no rank and makes no pair.
-    WHERE query_plan_hash IS NOT NULL
-    GROUP BY database_name, query_id, query_hash, replica_role, query_plan_hash
-    HAVING SUM(execs) >= 25
+    WHERE a.query_plan_hash IS NOT NULL
+    GROUP BY a.database_name, a.query_id, CASE WHEN m.mv_query_id IS NULL THEN a.query_hash END, a.replica_role, a.query_plan_hash
+    HAVING SUM(a.execs) >= 25
 ),
 ranked AS
 (
@@ -784,6 +805,7 @@ compared AS
         l.database_name,
         l.query_id,
         l.query_hash,
+        l.lookup_hash,
         l.query_plan_hash AS latest_plan_hash,
         l.cpu_per_exec AS latest_cpu,
         l.dur_per_exec AS latest_dur,
@@ -818,7 +840,8 @@ compared AS
             SELECT MIN(p.creation_time)
             FROM psp_signature AS p
             WHERE p.database_name = l.database_name
-            AND   p.query_hash = l.query_hash
+            -- #11408: the lookup hash, not the one the compare keys by: a moving query has a NULL one there and keeps its flag.
+            AND   p.query_hash = l.lookup_hash
         ) AS psp_creation_time
     FROM ranked AS l
     JOIN ranked AS b
@@ -883,13 +906,17 @@ plan_pick AS
         SELECT
             a.database_name,
             a.query_id,
-            a.query_hash,
+            CASE WHEN m.mv_query_id IS NULL THEN a.query_hash END AS query_hash,
             a.replica_role,
             a.plan_id,
             a.query_plan_hash,
             a.last_exec,
             COUNT(a.query_plan_hash) OVER (PARTITION BY a.database_name, a.query_id, a.replica_role, a.plan_id) AS plan_hashes
         FROM plan_agg AS a
+        LEFT JOIN moving AS m
+          ON  m.mv_database_name = a.database_name
+          AND m.mv_query_id = a.query_id
+          AND m.mv_replica_role IS NOT DISTINCT FROM a.replica_role
         WHERE EXISTS (SELECT 1 FROM top_rows AS t
                       WHERE t.database_name = a.database_name
                       AND   t.query_id = a.query_id
