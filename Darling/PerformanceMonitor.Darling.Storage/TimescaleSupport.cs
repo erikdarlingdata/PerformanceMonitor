@@ -13663,6 +13663,22 @@ LEFT JOIN LATERAL (
         };
 
     /// <summary>
+    /// #11841: the floors the tag rollup routes read (<c>DarlingQueryTagRollupRouting.ChooseStatsRoutesAsync</c>): for the plan-cache and the
+    /// procedures section each, the tier router's legacy hourly and daily pair, the stitch's interval successor of each, and the io hourly
+    /// and io daily (<see cref="RollupCoverage.For"/>, <see cref="RollupCoverage.HourlyEndCeiling"/> and <see cref="RollupCoverage.FloorOf"/>
+    /// read no others for these four rollup tables' pairs). The wait and Query Store rollups are not read, so a first read waits on
+    /// twelve floors and not on every rollup's.
+    /// </summary>
+    public static IReadOnlyCollection<string> QueryTagFloorViews
+        => new[]
+        {
+            QueryStatsHourlyView, QueryStatsDailyView, QueryStatsIntervalHourlyView, QueryStatsIntervalDailyView,
+            QueryStatsIoHourlyView, QueryStatsIoDailyView,
+            ProcedureStatsHourlyView, ProcedureStatsDailyView, ProcedureStatsIntervalHourlyView, ProcedureStatsIntervalDailyView,
+            ProcedureStatsIoHourlyView, ProcedureStatsIoDailyView,
+        };
+
+    /// <summary>
     /// #10098: <see cref="DetectRollupCoverageAsync(NpgsqlDataSource, RollupAvailability, CancellationToken)"/> for a caller that
     /// reads the floors of <paramref name="inlineViews"/> only. A view outside the set that has no floor to serve is neither
     /// measured on the calling thread nor queued for the background drain: it stays cold, it is named in
@@ -13942,13 +13958,6 @@ LEFT JOIN LATERAL (
             served.Remove(view);
         }
 
-        foreach (var view in catalogHits.Keys.Where(v => !movedEarlier.ContainsKey(v)).ToArray())
-        {
-            var bucketWidth = RollupViews.First(r => r.View == view).BucketWidth;
-            var ceiling = await ReadCeilingCachedWithFloorAsync(dataSource, cache, view, bucketWidth, cancellationToken);
-            newEntries[view] = newEntries[view] with { Ceiling = ceiling };
-        }
-
         lock (cache.Lock)
         {
             ApplyRollupFloorMeasurements(cache.ByView, catalogHits, newEntries, availability);
@@ -14056,6 +14065,28 @@ LEFT JOIN LATERAL (
             catch (Exception ex) when (ex is not OperationCanceledException)
             {
                 LogRollupCeilingReadFailure(cache, now, ex);
+            }
+        }
+
+        /* #11841: the ceiling cached beside a floor read from the catalog is the one this probe's watermark statement just returned. It was
+           read here per view (one or two statements each, on a cold store about one per rollup) and then read again for every view in the
+           statement above, which is the answer reported. A view that statement did not return (it failed, or the view has no watermark)
+           is still read on its own, as before, so the cached ceiling is the one the per-view read gave. */
+        foreach (var view in catalogHits.Keys.Where(v => !movedEarlier.ContainsKey(v)).ToArray())
+        {
+            DateTime? ceiling = freshCeilings is not null && freshCeilings.TryGetValue(view, out var watermark)
+                ? watermark
+                : await ReadCeilingCachedWithFloorAsync(dataSource, cache, view, RollupViews.First(r => r.View == view).BucketWidth, cancellationToken);
+            var written = newEntries[view];
+            newEntries[view] = written with { Ceiling = ceiling };
+            withFloors[view] = withFloors[view] with { Ceiling = ceiling };
+            lock (cache.Lock)
+            {
+                /* Only the entry this probe wrote: another probe may have measured the view since. */
+                if (cache.ByView.TryGetValue(view, out var held) && held == written)
+                {
+                    cache.ByView[view] = newEntries[view];
+                }
             }
         }
 
