@@ -2837,34 +2837,19 @@ HAVING bool_or(two_plans)";
 
             Interlocked.Increment(ref _planRegressionCostStatementRuns);
             ComparePairReadInFlightForTests?.Invoke();
-            /* A server with buckets kept answers from them (PlanRegressionBuckets). A compare that finds none, or finds more missing than
-               it builds under its gate (the larger of one build hold's rows and the pre-fit hold budget), answers through the keyed read
-               below and starts the build of its buckets once it has answered, so the next compare finds them (#9994). */
-            var answeredFromBuckets = false;
             var answeredByDays = false;
             List<WindowedPlanRegression> rows = [];
             PlanRegressionStatementTime time = default;
 
             /* #11484: first the two windows are read by day of first_execution_time, a closed day from its day file and the rest as intervals, so a
-               hold opens only the derived files that hold its days. A read that cannot go by day (it logs why) falls to the buckets, then the keyed read. */
+               hold opens only the derived files that hold its days. A read that cannot go by day (it logs why) falls to the keyed read (#9994). */
             if (await ReadPlanRegressionPairByDaysAsync(first, plan, both, firstScan, secondScan, textLookup) is { } byDays)
             {
                 (rows, time) = byDays;
                 answeredByDays = true;
             }
-            else if (PlanRegressionBucketsKept(first))
-            {
-                (rows, time) = await ReadPlanRegressionPairByBucketsAsync(first, plan, both, firstScan, secondScan);
-                /* More missing than a compare builds under its gate: the read returned no rows, and this compare answers through the keyed read. */
-                answeredFromBuckets = !time.BuildTooLarge;
-            }
-            else
-            {
-                AppLogger.Info("DuckDbFactCollector", string.Create(System.Globalization.CultureInfo.InvariantCulture,
-                    $"Plan regression bucket read for server {first.ServerId}: no bucket is kept for the server, so the compare is answered through the keyed read"));
-            }
 
-            if (!answeredFromBuckets && !answeredByDays)
+            if (!answeredByDays)
             {
                 /* The two-plan keys, read once in the first hold and kept for this read alone (PlanRegressionKeyPass). */
                 var keyPass = new PlanRegressionKeyPass(firstScan, secondScan);
@@ -2901,8 +2886,6 @@ HAVING bool_or(two_plans)";
                         $"longest single read lock hold {Ms(time.Held)} ms{DescribeFirstBatch(time.FirstBatch)}{textLookup.Describe()}"));
             }
 
-            /* A read answered by days builds no buckets: their holds are the cost the day files remove. */
-            if (!answeredFromBuckets && !answeredByDays) StartPlanRegressionBucketBuildAfterAnswer(first, second);
             return true;
         }
         catch (Exception ex) when (!AnalysisAbandon.IsExpected(ex, first.CancellationToken))
