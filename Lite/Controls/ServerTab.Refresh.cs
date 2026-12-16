@@ -96,7 +96,7 @@ public partial class ServerTab : UserControl
                 }
             }
         }
-        catch (Exception ex)
+        catch (Exception ex) when (!ReadScope.IsCancelled)
         {
             AppLogger.Debug("ServerTab", $"[{_server.DisplayName}] server clock read failed, keeping the current clock: {ex.Message}");
         }
@@ -123,7 +123,7 @@ public partial class ServerTab : UserControl
             ServerDataStartUtc = await Task.Run(() => _dataService.GetServerDataStartAsync(_serverId, windowStartUtc));
             CorrelatedLanes.ServerDataStartUtc = ServerDataStartUtc;
         }
-        catch (Exception ex)
+        catch (Exception ex) when (!ReadScope.IsCancelled)
         {
             ServerDataStartUtc = null;
             CorrelatedLanes.ServerDataStartUtc = null;
@@ -144,7 +144,7 @@ public partial class ServerTab : UserControl
         {
             OldestRetainedUtc = await Task.Run(() => _dataService.GetOldestRetainedAsync(_serverId));
         }
-        catch (Exception ex)
+        catch (Exception ex) when (!ReadScope.IsCancelled)
         {
             OldestRetainedUtc = null;
             AppLogger.Debug("ServerTab", $"[{_server.DisplayName}] oldest retained read failed, the picker's note stays at the retention edge: {ex.Message}");
@@ -324,6 +324,11 @@ public partial class ServerTab : UserControl
            is the origin of this pass alone. A replay of a user's request finds it clear. */
         _passFromTimer = _timerPassStarting;
 
+        /* #11847: every store read this pass starts takes the pass's token (ReadScope), so a newer request that supersedes the pass
+           interrupts the read it is waiting on and the replay starts at once instead of queueing behind it. The change stays inside
+           this async method: the coordinator and the dispatcher handler that called it run outside the scope. */
+        ReadScope.Enter(ct);
+
         /* #5562: a live range slides and the collector's cadence can be edited, so the picker's text and notes are
            redrawn at the start of every pass. */
         RefreshRangeNotes();
@@ -391,7 +396,7 @@ public partial class ServerTab : UserControl
             if (status is not null)
                 ConnectionStatusText.Text = _awaitingFirstCollection && !status.StartsWith("Error", StringComparison.Ordinal) ? ConnectingStatusText : status;
         }
-        catch (Exception ex)
+        catch (Exception ex) when (!ReadScope.IsCancelled)
         {
             ConnectionStatusText.Text = $"Error: {DuckDbMemoryLimitSetting.Describe(ex)}";
             AppLogger.Info("ServerTab", $"[{_server.DisplayName}] RefreshAllDataAsync failed: {ex}");
@@ -479,7 +484,7 @@ public partial class ServerTab : UserControl
         {
             return await readStoredEdition();
         }
-        catch (Exception)
+        catch (Exception) when (!ReadScope.IsCancelled)
         {
             return CollectorEngineCapability.UnknownEngineEdition;
         }
@@ -551,8 +556,9 @@ public partial class ServerTab : UserControl
         await RefreshEngineEditionAsync();
         await RefreshServerDataStartAsync(hoursBack, fromDate);
 
-        /* #5371: the token is the pass's "a newer request superseded me" signal. The tab loaders below take none, so the
-           stage boundaries are where a superseded pass stops: it does not start a read for a tab nobody is looking at. */
+        /* #5371: the token is the pass's "a newer request superseded me" signal. The stage boundaries are where a superseded pass
+           stops: it does not start a read for a tab nobody is looking at. #11847: the tab loaders below take no token, but the
+           pass runs in a ReadScope on this token, so the read one of them is waiting on is interrupted too. */
         if (ct.IsCancellationRequested) return null;
 
         if (TabReadsCollectorRuns(MainTabControl.SelectedIndex))
@@ -624,7 +630,7 @@ public partial class ServerTab : UserControl
             var (blockingCount, deadlockCount, latestEventTime) = await Task.Run(() => _dataService.GetAlertCountsAsync(_serverId, hoursBack, fromDate, toDate));
             AlertCountsChanged?.Invoke(blockingCount, deadlockCount, latestEventTime);
         }
-        catch (Exception ex)
+        catch (Exception ex) when (!ReadScope.IsCancelled)
         {
             AppLogger.Info("ServerTab", $"[{_server.DisplayName}] RefreshAlertCountsAsync failed: {ex.Message}");
         }
@@ -661,7 +667,7 @@ public partial class ServerTab : UserControl
                 ? $"Collection Health ({denied} no permission)"
                 : "Collection Health";
         }
-        catch (Exception ex)
+        catch (Exception ex) when (!ReadScope.IsCancelled)
         {
             AppLogger.Info("ServerTab", $"[{_server.DisplayName}] RefreshPermissionDeniedBadgeAsync failed: {ex.Message}");
         }
@@ -679,7 +685,7 @@ public partial class ServerTab : UserControl
             PopulateWaitTypePicker(waitTypesTask.Result);
             await UpdateWaitStatsChartFromPickerAsync();
         }
-        catch (Exception ex)
+        catch (Exception ex) when (!ReadScope.IsCancelled)
         {
             AppLogger.Info("ServerTab", $"[{_server.DisplayName}] RefreshWaitStatsAsync failed: {ex.Message}");
         }
@@ -747,9 +753,11 @@ public partial class ServerTab : UserControl
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
             /* #11757: a newer request superseded this pass and its token stopped a read, in the gate's queue or in its statement; the replay
-               loads the tab, and this pass draws nothing. */
+               loads the tab, and this pass draws nothing. #11847: the stop reaches the first-load line, which says "cancelled" for a read
+               that was interrupted. */
+            throw;
         }
-        catch (Exception ex)
+        catch (Exception ex) when (!ReadScope.IsCancelled)
         {
             AppLogger.Info("ServerTab", $"[{_server.DisplayName}] RefreshQueryStoreByDurationAsync failed: {ex.Message}");
         }
@@ -843,7 +851,7 @@ public partial class ServerTab : UserControl
                     break;
             }
         }
-        catch (Exception ex)
+        catch (Exception ex) when (!ReadScope.IsCancelled)
         {
             AppLogger.Info("ServerTab", $"[{_server.DisplayName}] RefreshQueriesAsync failed: {ex.Message}");
         }
@@ -939,7 +947,7 @@ public partial class ServerTab : UserControl
             /* #5371: the pass was superseded and its token stopped the probe; that is not a failed probe to log and hide the banner for. */
             throw;
         }
-        catch (Exception ex)
+        catch (Exception ex) when (!ReadScope.IsCancelled)
         {
             AppLogger.Warn("ServerTab", $"{what} data-start probe failed, so no \"Showing since\" banner is shown: {ex.Message}");
             return null;
@@ -1112,7 +1120,7 @@ public partial class ServerTab : UserControl
             log(ex);
             return null;
         }
-        catch (Exception ex)
+        catch (Exception ex) when (!ReadScope.IsCancelled)
         {
             log(ex);
             return $"Overview lanes did not refresh: {ex.Message}";
@@ -1130,7 +1138,7 @@ public partial class ServerTab : UserControl
             /* #8169: CPU Scheduler is a sub-tab of CPU now; both sub-tabs load when CPU is shown, as in the Viewer. */
             await RefreshCpuSchedulerAsync(hoursBack, fromDate, toDate);
         }
-        catch (Exception ex)
+        catch (Exception ex) when (!ReadScope.IsCancelled)
         {
             AppLogger.Info("ServerTab", $"[{_server.DisplayName}] RefreshCpuAsync failed: {ex.Message}");
         }
@@ -1171,7 +1179,7 @@ public partial class ServerTab : UserControl
                     break;
             }
         }
-        catch (Exception ex)
+        catch (Exception ex) when (!ReadScope.IsCancelled)
         {
             AppLogger.Info("ServerTab", $"[{_server.DisplayName}] RefreshMemoryAsync failed: {ex.Message}");
         }
@@ -1193,7 +1201,7 @@ public partial class ServerTab : UserControl
             ShowEngineGap(FileIoNoDataMessage, "file_io_stats", fileIoTrendTask.Result.Count, engineAxisOnly: true);
             ShowEngineGap(FileIoThroughputNoDataMessage, "file_io_stats", fileIoThroughputTask.Result.Count, engineAxisOnly: true);
         }
-        catch (Exception ex)
+        catch (Exception ex) when (!ReadScope.IsCancelled)
         {
             AppLogger.Info("ServerTab", $"[{_server.DisplayName}] RefreshFileIoAsync failed: {ex.Message}");
         }
@@ -1219,7 +1227,7 @@ public partial class ServerTab : UserControl
             (TempDbFileIoNoDataMessage.Text, TempDbFileIoNoDataMessage.Visibility) =
                 TempDbFileIoGapState(_server.DisplayName, _isAzureSqlDatabase, tempDbFileIoTask.Result.Count);
         }
-        catch (Exception ex)
+        catch (Exception ex) when (!ReadScope.IsCancelled)
         {
             AppLogger.Info("ServerTab", $"[{_server.DisplayName}] RefreshTempDbAsync failed: {ex.Message}");
         }
@@ -1300,7 +1308,7 @@ public partial class ServerTab : UserControl
             /* Always keep alert badge current when Blocking tab is visible */
             await RefreshAlertCountsAsync();
         }
-        catch (Exception ex)
+        catch (Exception ex) when (!ReadScope.IsCancelled)
         {
             AppLogger.Info("ServerTab", $"[{_server.DisplayName}] RefreshBlockingAsync failed: {ex.Message}");
         }
@@ -1326,7 +1334,7 @@ public partial class ServerTab : UserControl
             else
                 BlockingSlicer.LoadData(data, "Blocking Events", slicerStart, slicerEnd, PerformanceMonitor.Common.SlicerBuckets.MinutesFor(slicerStart, slicerEnd));
         }
-        catch (Exception ex)
+        catch (Exception ex) when (!ReadScope.IsCancelled)
         {
             AppLogger.Info("ServerTab", $"[{_server.DisplayName}] LoadBlockingSlicerAsync failed: {ex.Message}");
         }
@@ -1347,7 +1355,7 @@ public partial class ServerTab : UserControl
             else
                 DeadlockSlicer.LoadData(data, "Deadlocks", slicerStart, slicerEnd, PerformanceMonitor.Common.SlicerBuckets.MinutesFor(slicerStart, slicerEnd));
         }
-        catch (Exception ex)
+        catch (Exception ex) when (!ReadScope.IsCancelled)
         {
             AppLogger.Info("ServerTab", $"[{_server.DisplayName}] LoadDeadlockSlicerAsync failed: {ex.Message}");
         }
@@ -1363,7 +1371,7 @@ public partial class ServerTab : UserControl
             PopulatePerfmonPicker(perfmonCountersTask.Result);
             await UpdatePerfmonChartFromPickerAsync();
         }
-        catch (Exception ex)
+        catch (Exception ex) when (!ReadScope.IsCancelled)
         {
             AppLogger.Info("ServerTab", $"[{_server.DisplayName}] RefreshPerfmonAsync failed: {ex.Message}");
         }
@@ -1412,7 +1420,7 @@ public partial class ServerTab : UserControl
                 ShowRunningJobsNotCurrent(lastGood);
             }
         }
-        catch (Exception ex)
+        catch (Exception ex) when (!ReadScope.IsCancelled)
         {
             AppLogger.Info("ServerTab", $"[{_server.DisplayName}] RefreshRunningJobsAsync failed: {ex.Message}");
         }
@@ -1460,7 +1468,7 @@ public partial class ServerTab : UserControl
             _traceFlagsFilterMgr!.UpdateData(traceFlagsTask.Result);
             ShowEngineGap(TraceFlagsNoDataMessage, "trace_flags", traceFlagsTask.Result.Count, keepsOwnEmptyText: true);
         }
-        catch (Exception ex)
+        catch (Exception ex) when (!ReadScope.IsCancelled)
         {
             AppLogger.Info("ServerTab", $"[{_server.DisplayName}] RefreshConfigurationAsync failed: {ex.Message}");
         }
@@ -1489,7 +1497,7 @@ public partial class ServerTab : UserControl
             {
                 try { return (SkippedCycleSummary?)await _dataService.GetSkippedCycleSummaryAsync(_serverId, cancellationToken: ct); }
                 catch (OperationCanceledException) { throw; }
-                catch (Exception ex)
+                catch (Exception ex) when (!ReadScope.IsCancelled)
                 {
                     AppLogger.Info("ServerTab", $"[{_server.DisplayName}] GetSkippedCycleSummaryAsync failed: {ex.Message}");
                     return null;
@@ -1527,9 +1535,11 @@ public partial class ServerTab : UserControl
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
-            /* #5371: a newer request superseded this pass and its token interrupted the Health or Log read; the replay loads the tab. */
+            /* #5371: a newer request superseded this pass and its token interrupted the Health or Log read; the replay loads the tab.
+               #11847: the stop reaches the first-load line, which says "cancelled" for a read that was interrupted. */
+            throw;
         }
-        catch (Exception ex)
+        catch (Exception ex) when (!ReadScope.IsCancelled)
         {
             AppLogger.Info("ServerTab", $"[{_server.DisplayName}] RefreshCollectionHealthAsync failed: {ex}");
         }
@@ -1549,7 +1559,7 @@ public partial class ServerTab : UserControl
             /* #5371: the pass was superseded and its read stopped on purpose; that is not a failed query to swallow into an empty list. */
             throw;
         }
-        catch (Exception ex)
+        catch (Exception ex) when (!ReadScope.IsCancelled)
         {
             AppLogger.Info("ServerTab", $"Trend query failed: {ex.Message}");
             return new List<T>();
@@ -1568,7 +1578,7 @@ public partial class ServerTab : UserControl
         {
             return await _dataService.GetBaselineDiscontinuitiesAsync(_serverId, hoursBack, fromDate, toDate);
         }
-        catch (Exception ex)
+        catch (Exception ex) when (!ReadScope.IsCancelled)
         {
             AppLogger.Info("ServerTab", $"Baseline-discontinuity read failed; trend charts drawn without markers: {ex.Message}");
             return Array.Empty<PerformanceMonitor.Collectors.BaselineDiscontinuity>();

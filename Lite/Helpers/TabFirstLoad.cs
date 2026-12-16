@@ -67,7 +67,7 @@ internal sealed class TabFirstLoad
     /// <param name="afterRender">Completes once the UI has had its next render pass, so rows handed to a grid are on screen.
     /// The server tab passes a Dispatcher pass at Loaded priority, which runs after the pending layout and render.</param>
     /// <param name="writeQuick">#11847: receives a line whose total is under <see cref="InfoThresholdMs"/>. Null sends every line to <paramref name="write"/>.</param>
-    /// <param name="logUnpainted">#11847: true writes a line for a load that ended without painting, because a newer request superseded it or it was cancelled.
+    /// <param name="logUnpainted">#11847: true writes a line for a load that ended without painting, because a newer request superseded it (its read finished) or its read was cancelled.
     /// False, the default, writes nothing for it, as before.</param>
     public TabFirstLoad(Action<string> write, TimeProvider? time = null, Func<Task>? afterRender = null, Action<string>? writeQuick = null, bool logUnpainted = false)
     {
@@ -129,8 +129,10 @@ internal sealed class TabFirstLoad
     /// A later run of the key that a <see cref="Pick"/> stamped (#11757) writes the same line as
     /// <c>{starter} load of {label}: {ms} ms, repeat (...)</c> (#11847: the word after the total is <c>first</c> or <c>repeat</c> on every line, a
     /// load that ended without painting included), and a later run nobody picked (the timer's tick) writes nothing. A null key is not
-    /// tracked. <paramref name="abandoned"/> is asked once the load ends: true means a newer request superseded it, so it is
-    /// neither counted nor logged, and its stamp stays for the replay. <paramref name="passStartedAt"/> is
+    /// tracked. <paramref name="abandoned"/> is asked once the load ends: true means a newer request superseded it, so it is never
+    /// counted as a paint and its stamp stays for the replay. With <c>logUnpainted</c> it writes one line, with no draw time, that says
+    /// <c>superseded</c> when the load's reads ran to their end, and <c>cancelled</c> when a read was interrupted (#11847: the load
+    /// threw <see cref="OperationCanceledException"/>). A load that threw for any other reason writes nothing. <paramref name="passStartedAt"/> is
     /// <see cref="Timestamp"/> from when the refresh pass started, so the steps before this call are told apart from the wait
     /// before the pass. <paramref name="timerPass"/> is true for a pass the timer's tick started (#11757): its load neither takes nor
     /// clears a stamp the user left, so the user's own load writes it, and it writes a line only for the key's first load.
@@ -162,15 +164,17 @@ internal sealed class TabFirstLoad
             }
             catch (Exception ex)
             {
-                /* #11847: a load a token cancelled never painted, and the line says so. */
+                /* #11847: a load a token cancelled never painted, and the line says so. An interrupted statement surfaces as an
+                   OperationCanceledException, which is the only exception that says "cancelled": a load whose reads all ran to their
+                   end says "superseded" below, and any other exception writes no line. */
                 if (ex is OperationCanceledException)
                 {
+                    /* Its pick stamp stays for the replay, as a superseded load's does: the replay is the load the user waits for. */
                     WriteUnpainted("cancelled", marks, label, firstLoad, picked, passStartedAt ?? readStarted);
                 }
-
-                /* A later load that threw leaves no stamp behind for the timer's next tick to be measured from. */
-                if (!firstLoad)
+                else if (!firstLoad)
                 {
+                    /* A later load that threw leaves no stamp behind for the timer's next tick to be measured from. */
                     ForgetPick(key, picked);
                 }
 

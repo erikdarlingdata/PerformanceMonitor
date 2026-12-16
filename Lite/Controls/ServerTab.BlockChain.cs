@@ -116,7 +116,7 @@ public partial class ServerTab : UserControl
                 control,
                 $"Block Chain: SPID {spid} on {_server.DisplayName}");
         }
-        catch (Exception ex)
+        catch (Exception ex) when (!ReadScope.IsCancelled)
         {
             MessageBox.Show(
                 Window.GetWindow(this)!,

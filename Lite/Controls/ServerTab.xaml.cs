@@ -656,7 +656,7 @@ public partial class ServerTab : UserControl
                neither the server's nor the mode's. */
             LiveSnapshotIndicator.Text = $"LIVE at {DisplayZone.Format(DateTime.UtcNow, GetPickerZone(), "HH:mm:ss")} ({results.Count} queries)";
         }
-        catch (Exception ex)
+        catch (Exception ex) when (!ReadScope.IsCancelled)
         {
             LiveSnapshotIndicator.Text = $"Error: {DuckDbMemoryLimitSetting.Describe(ex)}";
             AppLogger.Error("ServerTab", $"Live snapshot failed: {ex.Message}", ex);

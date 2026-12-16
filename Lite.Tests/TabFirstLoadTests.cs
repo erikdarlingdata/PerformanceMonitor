@@ -686,6 +686,33 @@ public sealed class TabFirstLoadTests
         Assert.Equal("First load of CPU: cancelled after 700 ms, not painted, first (read lock wait 0 ms over 0 connections)", Assert.Single(info));
     }
 
+    /// <summary>
+    /// #11847: a repeat load a read stop cancelled keeps the user's pick, so the replay writes the repeat line the user waited for. A load
+    /// that threw for another reason still forgets it.
+    /// </summary>
+    [Fact]
+    public async Task ACancelledRepeatSwitch_KeepsItsPick_ForTheReplay_AndAFailedOneForgetsIt()
+    {
+        var info = new List<string>();
+        var clock = new HandClock();
+        var log = new TabFirstLoad(info.Add, clock, () => { clock.Advance(50); return Task.CompletedTask; }, logUnpainted: true);
+        await RunLoadAsync(log, clock, "tab 4", picked: null);
+        info.Clear();
+
+        log.Pick("tab 4", LoadStarter.TabPick);
+        await Assert.ThrowsAsync<OperationCanceledException>(() => log.RunAsync<int>("tab 4", "CPU", () => throw new OperationCanceledException()));
+        Assert.Contains("cancelled after", Assert.Single(info), StringComparison.Ordinal);
+        await RunLoadAsync(log, clock, "tab 4", picked: null);
+        Assert.Equal(2, info.Count);
+        Assert.Contains(", repeat (", info[1], StringComparison.Ordinal);
+
+        info.Clear();
+        log.Pick("tab 4", LoadStarter.TabPick);
+        await Assert.ThrowsAsync<InvalidOperationException>(() => log.RunAsync<int>("tab 4", "CPU", () => throw new InvalidOperationException("failed")));
+        await RunLoadAsync(log, clock, "tab 4", picked: null);
+        Assert.Empty(info);
+    }
+
     /// <summary>#11847: the unpainted line is opt-in, so a host that does not ask for it writes what it wrote before.</summary>
     [Fact]
     public async Task ASupersededSwitch_WritesNothing_WhenTheHostDidNotAskForUnpaintedLines()

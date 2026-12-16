@@ -1513,7 +1513,7 @@ public partial class ServerTab : UserControl
                result just drawn: the notice names that chart's first column. */
             await RefreshQueryHeatmapBannerAsync(result, hoursBack, fromDate, toDate);
         }
-        catch (Exception ex)
+        catch (Exception ex) when (!ReadScope.IsCancelled)
         {
             AppLogger.Info("ServerTab", $"[{_server.DisplayName}] HeatmapMetric_SelectionChanged failed: {ex.Message}");
         }

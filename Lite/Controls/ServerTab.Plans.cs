@@ -69,7 +69,7 @@ public partial class ServerTab : UserControl
             if (SavePlanFile(plan, $"QueryPlan_{row.QueryHash}")) btn.Content = $"Saved ({source})";
             return;
         }
-        catch (Exception ex)
+        catch (Exception ex) when (!ReadScope.IsCancelled)
         {
             MessageBox.Show($"Could not get the plan for server {_server.DisplayName} from the collected data or the live plan cache: {DuckDbMemoryLimitSetting.Describe(ex)}. A plan that has left the plan cache can no longer be fetched.", "Error", MessageBoxButton.OK, MessageBoxImage.Error);
         }
@@ -123,7 +123,7 @@ public partial class ServerTab : UserControl
             if (SavePlanFile(plan, $"ProcPlan_{row.FullName}")) btn.Content = $"Saved ({source})";
             return;
         }
-        catch (Exception ex)
+        catch (Exception ex) when (!ReadScope.IsCancelled)
         {
             MessageBox.Show($"Could not get the plan for server {_server.DisplayName} from the collected data or the live plan cache: {DuckDbMemoryLimitSetting.Describe(ex)}. A plan that has left the plan cache can no longer be fetched.", "Error", MessageBoxButton.OK, MessageBoxImage.Error);
         }
@@ -269,7 +269,7 @@ public partial class ServerTab : UserControl
             {
                 plan = await (QueryStorePlanFetch ?? FetchQueryStorePlanFromServerAsync)(row);
             }
-            catch (Exception ex)
+            catch (Exception ex) when (!ReadScope.IsCancelled)
             {
                 PlanMessage($"Could not get the plan for server {_server.DisplayName} from Query Store: {DuckDbMemoryLimitSetting.Describe(ex)}.", "Error", MessageBoxImage.Error);
                 return;
@@ -322,7 +322,7 @@ public partial class ServerTab : UserControl
                 MessageBoxImage.Warning);
             return;
         }
-        catch (Exception ex)
+        catch (Exception ex) when (!ReadScope.IsCancelled)
         {
             viewer.Cleanup();
             MessageBox.Show(
@@ -622,7 +622,7 @@ public partial class ServerTab : UserControl
                 MessageBox.Show("The query was cancelled or timed out.",
                     "Cancelled", MessageBoxButton.OK, MessageBoxImage.Information);
             }
-            catch (Exception ex)
+            catch (Exception ex) when (!ReadScope.IsCancelled)
             {
                 if (_actualPlanRun.IsClosed) return;
                 MessageBox.Show($"Could not get the actual plan from server {_server.DisplayName}:\n\n{ex.Message}\n\nCheck that the query still runs on that server, then try Get Actual Plan again.",

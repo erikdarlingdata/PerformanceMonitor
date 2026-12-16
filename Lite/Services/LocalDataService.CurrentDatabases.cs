@@ -67,7 +67,7 @@ public partial class LocalDataService
 
             return names.Count == 0 ? null : names;
         }
-        catch (Exception ex)
+        catch (Exception ex) when (!ReadScope.IsCancelled)
         {
             /* #5633 review: keep the fail-open (a monitoring read never fails on this lookup), but a SQL or ordinal mistake here turns all of
                item 4 off, so say so, once per occurrence (Darling's CurrentDatabaseScope logs the same failure at Warning). */
@@ -229,7 +229,7 @@ AND   database_name <> ''";
 
             return DroppedFrom(lastSeen, anchor);
         }
-        catch (Exception ex)
+        catch (Exception ex) when (!ReadScope.IsCancelled)
         {
             /* #5633 review: keep the fail-open (a monitoring read never fails on this lookup), but a SQL or ordinal mistake here turns all of
                item 4 off, so say so, once per occurrence (Darling's CurrentDatabaseScope logs the same failure at Warning). */

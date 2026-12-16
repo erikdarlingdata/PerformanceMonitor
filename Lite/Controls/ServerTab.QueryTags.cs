@@ -40,7 +40,7 @@ public partial class ServerTab
             QueryTagFilterCombo.ItemsSource = choices;
             QueryTagFilterCombo.SelectedItem = choices.Contains(_queryTagChoice ?? QueryTagGrid.AllChoice) ? _queryTagChoice ?? QueryTagGrid.AllChoice : QueryTagGrid.AllChoice;
         }
-        catch (Exception ex)
+        catch (Exception ex) when (!ReadScope.IsCancelled)
         {
             AppLogger.Info("ServerTab", $"[{_server.DisplayName}] query tag list failed: {ex.Message}");
         }
