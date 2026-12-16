@@ -97,7 +97,7 @@ SELECT database_name, query_hash,
        SUM(delta_execution_count)::BIGINT AS exec_count,
        MAX(CASE WHEN newest_rn = 1 THEN max_dop END) AS max_dop,
        SUM(delta_spills)::BIGINT AS spills,
-       LEFT(MAX(CASE WHEN collection_time = newest_time THEN query_text END COLLATE "C"), 500) AS query_text,
+       LEFT(MAX(CASE WHEN collection_time = newest_time THEN query_text END COLLATE ""C""), 500) AS query_text,
        COUNT(DISTINCT query_plan_hash) AS plan_count,
        MAX(max_dop_any_plan) AS max_dop_any_plan,
        MAX(CASE WHEN max_dop = max_dop_any_plan THEN collection_time END) AS max_dop_any_plan_last_seen
