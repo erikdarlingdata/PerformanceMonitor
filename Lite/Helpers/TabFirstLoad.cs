@@ -53,7 +53,12 @@ internal sealed class TabFirstLoad
 
     private readonly HashSet<string> _loaded = new(StringComparer.Ordinal);
     private readonly Dictionary<string, (long Stamp, LoadStarter Starter)> _picked = new(StringComparer.Ordinal);
+    /// <summary>#11847: a load line that took this long or longer goes to the <c>write</c> sink (Info in the server tab), a faster one to the quick sink (Debug), so the log stays small.</summary>
+    internal const long InfoThresholdMs = 500;
+
     private readonly Action<string> _write;
+    private readonly Action<string>? _writeQuick;
+    private readonly bool _logUnpainted;
     private readonly TimeProvider _time;
     private readonly Func<Task> _afterRender;
 
@@ -61,9 +66,14 @@ internal sealed class TabFirstLoad
     /// <param name="time">The clock. A test moves it by hand.</param>
     /// <param name="afterRender">Completes once the UI has had its next render pass, so rows handed to a grid are on screen.
     /// The server tab passes a Dispatcher pass at Loaded priority, which runs after the pending layout and render.</param>
-    public TabFirstLoad(Action<string> write, TimeProvider? time = null, Func<Task>? afterRender = null)
+    /// <param name="writeQuick">#11847: receives a line whose total is under <see cref="InfoThresholdMs"/>. Null sends every line to <paramref name="write"/>.</param>
+    /// <param name="logUnpainted">#11847: true writes a line for a load that ended without painting, because a newer request superseded it or it was cancelled.
+    /// False, the default, writes nothing for it, as before.</param>
+    public TabFirstLoad(Action<string> write, TimeProvider? time = null, Func<Task>? afterRender = null, Action<string>? writeQuick = null, bool logUnpainted = false)
     {
         _write = write;
+        _writeQuick = writeQuick;
+        _logUnpainted = logUnpainted;
         _time = time ?? TimeProvider.System;
         _afterRender = afterRender ?? (() => Task.CompletedTask);
     }
@@ -149,8 +159,14 @@ internal sealed class TabFirstLoad
             {
                 result = await load();
             }
-            catch
+            catch (Exception ex)
             {
+                /* #11847: a load a token cancelled never painted, and the line says so. */
+                if (ex is OperationCanceledException)
+                {
+                    WriteUnpainted("cancelled", marks, label, firstLoad, picked, passStartedAt ?? readStarted);
+                }
+
                 /* A later load that threw leaves no stamp behind for the timer's next tick to be measured from. */
                 if (!firstLoad)
                 {
@@ -169,6 +185,7 @@ internal sealed class TabFirstLoad
 
         if (abandoned?.Invoke() == true)
         {
+            WriteUnpainted("superseded", marks, label, firstLoad, picked, passStartedAt ?? readStarted);
             return result;
         }
 
@@ -176,11 +193,29 @@ internal sealed class TabFirstLoad
         if (_loaded.Add(key) || !firstLoad)
         {
             ForgetPick(key, picked);
-            var title = firstLoad || picked is null ? $"First load of {label}" : $"{Words(picked.Value.Starter)} load of {label}";
-            _write(marks.Describe(title, picked?.Stamp, passStartedAt ?? readStarted));
+            var line = marks.Describe(Title(firstLoad, picked, label), picked?.Stamp, passStartedAt ?? readStarted, out var totalMs);
+            Emit(line, totalMs);
         }
 
         return result;
+    }
+
+    private static string Title(bool firstLoad, (long Stamp, LoadStarter Starter)? picked, string label) =>
+        firstLoad || picked is null ? $"First load of {label}" : $"{Words(picked.Value.Starter)} load of {label}";
+
+    /// <summary>#11847: a line at the level its total earns: Info over the threshold, Debug under it.</summary>
+    private void Emit(string line, long totalMs) => (totalMs >= InfoThresholdMs || _writeQuick is null ? _write : _writeQuick)(line);
+
+    /// <summary>#11847: the line for a load that ended without painting. Its pick stamp stays for the replay, as before.</summary>
+    private void WriteUnpainted(string outcome, FirstLoadMarks marks, string label, bool firstLoad, (long Stamp, LoadStarter Starter)? picked, long passStartedAt)
+    {
+        if (!_logUnpainted)
+        {
+            return;
+        }
+
+        var line = marks.DescribeUnpainted(Title(firstLoad, picked, label), outcome, picked?.Stamp, passStartedAt, out var totalMs);
+        Emit(line, totalMs);
     }
 }
 
@@ -196,6 +231,8 @@ internal sealed class FirstLoadMarks
     private TimeSpan _lockWait;
     private TimeSpan _gateWait;
     private int _gateReads;
+    private TimeSpan _slotWait;
+    private int _slotReads;
     private bool _answerKept;
     private int _connections;
     private Task? _drawnTask;
@@ -222,6 +259,8 @@ internal sealed class FirstLoadMarks
         _lockWait = _tally.LockWait;
         _gateWait = _tally.GateWait;
         _gateReads = _tally.GateReads;
+        _slotWait = _tally.SlotWait;
+        _slotReads = _tally.SlotReads;
         _answerKept = _tally.AnswerKept;
         _connections = _tally.Connections;
         _drawnTask = ObserveDrawnAsync();
@@ -233,7 +272,7 @@ internal sealed class FirstLoadMarks
         _drawn = _time.GetTimestamp();
     }
 
-    internal string Describe(string title, long? picked, long passStarted)
+    internal string Describe(string title, long? picked, long passStarted, out long totalMs)
     {
         /* A pick that came after the pass started (the user moved on while the steps ran) leaves nothing queued. */
         var start = picked ?? passStarted;
@@ -246,8 +285,26 @@ internal sealed class FirstLoadMarks
         var readMs = _gateReads > 0 ? Math.Max(0, Ms(_readStarted, _handed) - gateWaitMs) : Ms(_readStarted, _handed);
         /* #11757: a grid answered by the answer an earlier read kept names it as its own part, so a field check tells it from a read one. */
         var kept = _answerKept ? TabFirstLoad.AnswerKeptPart + ", " : "";
+        /* #11847: a read that took a slot of the shared archive limiter waited there before it asked for the read lock. A tab whose reads take none has no such part. */
+        var slot = _slotReads > 0 ? $"archive slot wait {(long)_slotWait.TotalMilliseconds} ms, " : "";
+        totalMs = Ms(start, _drawn);
         return string.Create(CultureInfo.InvariantCulture,
-            $"{title}: {Ms(start, _drawn)} ms ({queued}before read {Ms(beforePass, _readStarted)} ms, read {readMs} ms, read lock wait {(long)_lockWait.TotalMilliseconds} ms over {_connections} connections, {gate}{kept}draw {Ms(_handed, _drawn)} ms)");
+            $"{title}: {totalMs} ms ({queued}before read {Ms(beforePass, _readStarted)} ms, read {readMs} ms, read lock wait {(long)_lockWait.TotalMilliseconds} ms over {_connections} connections, {gate}{slot}{kept}draw {Ms(_handed, _drawn)} ms)");
+    }
+
+    /// <summary>
+    /// #11847: the line for a load that never painted. It runs from the pick (or the pass start) to now and carries the waits the reads
+    /// had tallied by then, so a switch that was cut short still shows where its time went.
+    /// </summary>
+    internal string DescribeUnpainted(string title, string outcome, long? picked, long passStarted, out long totalMs)
+    {
+        var start = picked ?? passStarted;
+        var queued = picked is null ? "" : $"queued {Math.Max(0, Ms(start, passStarted))} ms, ";
+        var gate = _tally.GateReads > 0 ? $", gate wait {(long)_tally.GateWait.TotalMilliseconds} ms" : "";
+        var slot = _tally.SlotReads > 0 ? $", archive slot wait {(long)_tally.SlotWait.TotalMilliseconds} ms" : "";
+        totalMs = Ms(start, _time.GetTimestamp());
+        return string.Create(CultureInfo.InvariantCulture,
+            $"{title}: {outcome} after {totalMs} ms, not painted ({queued}read lock wait {(long)_tally.LockWait.TotalMilliseconds} ms over {_tally.Connections} connections{gate}{slot})");
     }
 
     private long Ms(long from, long to) => (long)_time.GetElapsedTime(from, to).TotalMilliseconds;

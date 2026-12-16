@@ -521,7 +521,10 @@ public partial class ServerTab : UserControl
        after the layout and render the grid's new rows queued. */
     private TabFirstLoad FirstLoad => _tabFirstLoad ??= new TabFirstLoad(
         line => AppLogger.Info("ServerTab", $"[{_server.DisplayName}] {line}"),
-        afterRender: () => Dispatcher.InvokeAsync(static () => { }, System.Windows.Threading.DispatcherPriority.Loaded).Task);
+        afterRender: () => Dispatcher.InvokeAsync(static () => { }, System.Windows.Threading.DispatcherPriority.Loaded).Task,
+        /* #11847: Info only when the switch took TabFirstLoad.InfoThresholdMs or more, and a switch cut short is logged as well. */
+        writeQuick: line => AppLogger.Debug("ServerTab", $"[{_server.DisplayName}] {line}"),
+        logUnpainted: true);
 
     /// <summary>The key and label the tab now showing is tracked under by <see cref="TabFirstLoad"/>. A null key is not tracked.</summary>
     private (string? Key, string Label) CurrentFirstLoadKey()
