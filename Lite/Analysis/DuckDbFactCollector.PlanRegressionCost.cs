@@ -1365,42 +1365,6 @@ HAVING bool_or(two_plans)";
         return rows >= long.MaxValue ? long.MaxValue : (long)rows;
     }
 
-    /// <summary>
-    /// How many times <see cref="PlanRegressionStatementRowMicroseconds"/> a row is priced at in the first statement hold of a compare's
-    /// keyed read on a server this process has not read yet (#11484): 8. That first hold touches the source files for the first time,
-    /// and a row it reads costs several times what a row of a warm hold does, so a hold priced at the warm price ran far past its
-    /// target on a first compare after a start. Priced at 8 times the row price it ends inside <see cref="PlanRegressionOneHoldTolerance"/>
-    /// times the target when its rows cost up to about 12 times the warm price. The hold after it is sized by the sizer's fit of the hold
-    /// measured, as every hold after the first is. It is a price for the first hold only: a warm read pays nothing for it.
-    /// </summary>
-    internal const double PlanRegressionColdRowPriceFactor = 8.0;
-
-    private static readonly AsyncLocal<double?> s_coldRowPriceFactor = new();
-
-    /// <summary>
-    /// A test seam, per async flow: the factor a cold first hold's rows are priced at, in place of
-    /// <see cref="PlanRegressionColdRowPriceFactor"/>, so a test whose store holds a few rows can cut a cold first hold without
-    /// seeding a store of hundreds of thousands. Null for the constant, as in production.
-    /// </summary>
-    internal static void SetColdRowPriceFactorForTests(double? factor) => s_coldRowPriceFactor.Value = factor;
-
-    /// <summary>
-    /// How many rows the first statement hold of a compare's keyed read may take when the server is cold (#11484): the rows whose
-    /// statement, at <see cref="PlanRegressionColdRowPriceFactor"/> times the row price after the path's fixed cost
-    /// (<see cref="PlanRegressionStatementFixedCost"/>), is priced inside <paramref name="target"/> counted from the start of the hold.
-    /// Zero when even the fixed cost does not fit. The first batch takes the databases that fit it, or the smallest database whole when
-    /// none does (<see cref="PlanRegressionKeyedHoldSizer.TakeFirst"/>), and a database is the least a hold can read: a cut piece
-    /// scans every row of its database again, so a smaller key piece would not shorten the hold.
-    /// </summary>
-    internal static long ColdFirstBatchRows(TimeSpan heldSoFar, TimeSpan target)
-    {
-        var room = (target - heldSoFar).TotalMicroseconds - PlanRegressionStatementFixedCost.TotalMicroseconds;
-        var rowMicros = PlanRegressionStatementRowMicroseconds * Math.Max(1.0, s_coldRowPriceFactor.Value ?? PlanRegressionColdRowPriceFactor);
-        if (!(room > 0)) return 0;
-        var rows = room / rowMicros;
-        return rows >= long.MaxValue ? long.MaxValue : (long)rows;
-    }
-
     private static readonly AsyncLocal<Func<long, double>?> s_rowPrice = new();
 
     /// <summary>
@@ -2269,12 +2233,6 @@ HAVING bool_or(two_plans)";
                                     budget = Math.Min(budget, Math.Min(keyPassRows, fitCeilingRows));
                                 }
 
-                                /* #11484: the first keyed read of this server since the process started touches its source files for the
-                                   first time, and its rows cost several times the warm price. Its first hold is priced at the cold row
-                                   price (ColdFirstBatchRows), so it takes the databases that fit that or the smallest database whole,
-                                   and the sizer's fit takes over from the hold after it. A warm read is priced as before. */
-                                if (holdPrice!.IsCold(context.ServerId)) budget = Math.Min(budget, ColdFirstBatchRows(firstHeldBefore, target));
-
                                 sizer = new PlanRegressionKeyedHoldSizer(
                                     pending.Select(d => new PlanRegressionKeyedHoldSizer.Database(d.Name, d.Rows, keyPass.KeyCount(d.Name))),
                                     target, holdFixedCost, s_remainderCeiling.Value ?? RemainderCeiling(duckDb));
@@ -2419,7 +2377,6 @@ HAVING bool_or(two_plans)";
                     firstEstimatedHold = firstHeldBefore + EstimatedStatement(batchRows, firstPriceFactor, keyedBatch?.Keys ?? 0);
                     time.FirstBatch = new FirstBatchPricing(listedRows, firstEstimatedHold, held, firstPriceFactor);
                     ReportHold(batchRows, heldBefore, held, firstPriceFactor, firstHold: firstHoldSizedBy is null, noRoom: firstNoRoom, keys: keyedBatch?.Keys ?? 0);
-                    holdPrice?.NoteWarm(context.ServerId);
                 }
                 else ReportHold(batchRows, heldBefore, held, 1.0, firstHold: false, noRoom: false, keys: keyedBatch?.Keys ?? 0);
                 /* #11345: the compare's first statement hold, sized from the server's fit of this read, past the time that fit gives it:
