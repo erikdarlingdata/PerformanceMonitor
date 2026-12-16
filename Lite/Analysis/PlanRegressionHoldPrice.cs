@@ -53,6 +53,23 @@ internal sealed class PlanRegressionHoldPrice
         _agedAt = _time.GetTimestamp();
     }
 
+    private readonly System.Collections.Generic.HashSet<int> _warmServers = [];
+
+    /// <summary>
+    /// Whether no compare keyed read of <paramref name="serverId"/> has ended its first statement hold since this price was made, which
+    /// is since the process started: the first read of a server's source files costs more a row than a later one (#11484).
+    /// </summary>
+    internal bool IsCold(int serverId)
+    {
+        lock (_gate) return !_warmServers.Contains(serverId);
+    }
+
+    /// <summary>Notes that a compare keyed read of <paramref name="serverId"/> ended its first statement hold: its next one is warm.</summary>
+    internal void NoteWarm(int serverId)
+    {
+        lock (_gate) _warmServers.Add(serverId);
+    }
+
     /// <summary>The price the compare reads of <paramref name="store"/> share.</summary>
     internal static PlanRegressionHoldPrice For(DuckDbInitializer store) => s_prices.GetValue(store, static _ => new PlanRegressionHoldPrice());
 
