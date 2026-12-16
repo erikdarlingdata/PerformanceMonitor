@@ -18,6 +18,12 @@
    "tool": "compare_analysis",
    "issue": 9994,
    "note": "each of its two windows runs the whole plan regression cost read"
+  },
+  {
+   "job": "darling-first-call-budget-viewer",
+   "label": "Viewer Queries: GetQueryStoreComparisonAsync (compared to Yesterday)",
+   "issue": 11220,
+   "note": "Over the 6 s fail line at 24 hours on the seeded store, under it on a real store. A Query Store read from disk on a cold store, as the regressions read this issue tracks. The daily table of #11493 serves whole UTC days, and a 24 hour window holds none"
   }
  ]
 }

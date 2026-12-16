@@ -322,8 +322,8 @@ FROM generate_series(0, 19) AS g",
             Assert.False(root.TryGetProperty("cpu", out _));
             Assert.False(root.TryGetProperty("plan_risk", out _), root.ToString());
             Assert.Equal(1, root.GetProperty("storage").GetProperty("files_total").GetInt32());
-            Assert.True(planRisk.Ended.Task.IsCompleted);
-            Assert.True(await planRisk.Ended.Task);
+            /* The section stops waiting when its token is cancelled, so the held read can end just after the call answers. */
+            Assert.True(await planRisk.Ended.Task.WaitAsync(GiveUp, ct));
         });
     }
 

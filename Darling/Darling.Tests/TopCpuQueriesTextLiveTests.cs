@@ -72,9 +72,9 @@ public sealed class TopCpuQueriesTextLiveTests
     private const int RowsPerCrowdGroup = 3;
 
     /// <summary>
-    /// The pre-#3959 read with #11246's text rule (<c>newest_time</c> over the group, a window function) — the oracle the
-    /// shipped read must match row for row. It is the slow shape by construction (text resolved and sorted for every
-    /// window row), which is why it is the oracle and not the read. The text compares <c>COLLATE "C"</c>, as the shipped read does.
+    /// The pre-#3959 read with #11246's text rule (<c>newest_time</c> over the group, a window function) — the windowed statement
+    /// #11897 replaced, and the oracle the shipped read must match row for row. It is the slow shape by construction (two window functions and
+    /// text resolved and sorted for every window row), which is why it is the oracle and not the read. The text compares <c>COLLATE "C"</c>, as the shipped read does.
     /// </summary>
     private const string OracleSql = @"
 WITH windowed AS
@@ -89,7 +89,7 @@ WITH windowed AS
            MAX(max_dop) OVER (PARTITION BY database_name, query_hash) AS max_dop_any_plan,
            MAX(collection_time) OVER (PARTITION BY database_name, query_hash) AS newest_time
     FROM v_query_stats
-    WHERE server_id = $1 AND collection_time >= $2 AND collection_time <= $3
+    WHERE server_id = $1 AND collection_time > $2 AND collection_time <= $3
     AND   delta_worker_time > 0
 )
 SELECT database_name, query_hash,
@@ -175,18 +175,7 @@ LIMIT 5";
 
             for (var i = 0; i < oracle.Count; i++)
             {
-                var o = oracle[i];
-                var s = shipped[i];
-                Assert.Equal((string?)o[0] ?? "", s.GetProperty("database").GetString());
-                Assert.Equal((string?)o[1] ?? "", s.GetProperty("query_hash").GetString());
-                Assert.Equal(Convert.ToDouble(o[2], CultureInfo.InvariantCulture) / 1000.0, s.GetProperty("total_cpu_ms").GetDouble());
-                Assert.Equal(Convert.ToInt64(o[3], CultureInfo.InvariantCulture), s.GetProperty("execution_count").GetInt64());
-                Assert.Equal(Convert.ToInt32(o[4], CultureInfo.InvariantCulture), s.GetProperty("max_dop").GetInt32());
-                Assert.Equal(Convert.ToInt64(o[5], CultureInfo.InvariantCulture), s.GetProperty("spills").GetInt64());
-                Assert.Equal((string?)o[6] ?? "", s.GetProperty("query_text").GetString());
-                Assert.Equal(Convert.ToInt64(o[7], CultureInfo.InvariantCulture), s.GetProperty("plan_count").GetInt64());
-                Assert.Equal(Convert.ToInt32(o[8], CultureInfo.InvariantCulture), s.GetProperty("max_dop_any_plan").GetInt32());
-                Assert.Equal(DateTime.SpecifyKind((DateTime)o[9]!, DateTimeKind.Utc).ToString("o"), s.GetProperty("max_dop_any_plan_last_seen").GetString());
+                AssertSameAsOracle(oracle[i], shipped[i]);
             }
 
             /* The text cases, pinned by value as well as by agreement with the oracle, so an oracle that had
@@ -221,6 +210,184 @@ LIMIT 5";
         {
             await LiveStoreCleanup.RunAsync(connectionString!, bodySucceeded, DeleteTestRowsAsync);
         }
+    }
+
+    /// <summary>One printed row against the oracle's row, all ten columns. A NULL DOP or time must arrive as null, never 0 or a value of another row.</summary>
+    private static void AssertSameAsOracle(object?[] o, JsonElement s)
+    {
+        Assert.Equal((string?)o[0] ?? "", s.GetProperty("database").GetString());
+        Assert.Equal((string?)o[1] ?? "", s.GetProperty("query_hash").GetString());
+        Assert.Equal(Convert.ToDouble(o[2], CultureInfo.InvariantCulture) / 1000.0, s.GetProperty("total_cpu_ms").GetDouble());
+        Assert.Equal(Convert.ToInt64(o[3], CultureInfo.InvariantCulture), s.GetProperty("execution_count").GetInt64());
+        AssertNullableInt(o[4], s.GetProperty("max_dop"));
+        Assert.Equal(Convert.ToInt64(o[5], CultureInfo.InvariantCulture), s.GetProperty("spills").GetInt64());
+        Assert.Equal((string?)o[6] ?? "", s.GetProperty("query_text").GetString());
+        Assert.Equal(Convert.ToInt64(o[7], CultureInfo.InvariantCulture), s.GetProperty("plan_count").GetInt64());
+        AssertNullableInt(o[8], s.GetProperty("max_dop_any_plan"));
+        var lastSeen = s.GetProperty("max_dop_any_plan_last_seen");
+        if (o[9] is null)
+            Assert.Equal(JsonValueKind.Null, lastSeen.ValueKind);
+        else
+            Assert.Equal(DateTime.SpecifyKind((DateTime)o[9]!, DateTimeKind.Utc).ToString("o"), lastSeen.GetString());
+    }
+
+    private static void AssertNullableInt(object? expected, JsonElement actual)
+    {
+        if (expected is null)
+            Assert.Equal(JsonValueKind.Null, actual.ValueKind);
+        else
+            Assert.Equal(Convert.ToInt32(expected, CultureInfo.InvariantCulture), actual.GetInt32());
+    }
+
+    /// <summary>
+    /// #11897: the read ranks on CPU alone and reads every other figure for the five groups by key, so each of its per-group reads has to find
+    /// the group's rows however the key is NULL, and has to pick the same newest row the windowed oracle picks. The five printed groups:
+    /// <list type="bullet">
+    /// <item>A: a NULL database, whose newest row has a NULL max_dop above older rows that have one. It prints null, not an older row's reading.</item>
+    /// <item>B: a NULL hash, with no max_dop on any row, so the maximum and when it was last seen are null.</item>
+    /// <item>C: a newest row with a NULL max_dop, with a zero-CPU row newer still, a row exactly at the window start and a row before it.</item>
+    /// <item>D: four rows tied at the newest collection_time, told apart by compile time (a NULL one last), then by CPU spent, and a text tie at that time.</item>
+    /// <item>E: a NULL database and a NULL hash together, not to be mixed with A or B. Another server has rows under the same keys as A.</item>
+    /// </list>
+    /// A sixth group ranks below the cut. One row of B sits exactly at the window end, which the window keeps.
+    /// </summary>
+    [Fact]
+    public async Task TheDrillDown_ReturnsTheOraclesRows_ForNullKeysNullDopsTiesAndRowsItMustSkip_AgainstDevPostgres()
+    {
+        var connectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(connectionString),
+            "Set DARLING_TEST_PG to a Postgres connection string to run the live #11897 top-CPU ranking test.");
+
+        var ct = TestContext.Current.CancellationToken;
+        var bodySucceeded = false;
+
+        await using (var connection = new NpgsqlConnection(connectionString))
+        {
+            await connection.OpenAsync(ct);
+            await PgMigrations.MigrateAsync(connection, ct);
+        }
+
+        await using (var connection = await OpenWithSearchPathAsync(connectionString!, ct))
+        {
+            await DeleteTestRowsAsync(connection, ct);
+        }
+
+        try
+        {
+            var windowEnd = TruncateToSeconds(DateTime.SpecifyKind(LiveClock.Now(), DateTimeKind.Utc));
+            var windowStart = windowEnd.AddHours(-4);
+            var context = new AnalysisContext
+            {
+                ServerId = TestServerId,
+                ServerName = TestServerName,
+                TimeRangeStart = windowStart,
+                TimeRangeEnd = windowEnd,
+                ServerUtcOffset = TimeSpan.Zero,
+            };
+
+            await using (var connection = await OpenWithSearchPathAsync(connectionString!, ct))
+            {
+                await SeedRankingCasesAsync(connection, windowStart, windowEnd, ct);
+            }
+
+            await using var postgres = NpgsqlDataSource.Create(connectionString!);
+            var shipped = await DrillDownRowsAsync(postgres, context);
+
+            List<object?[]> oracle;
+            await using (var connection = await OpenWithSearchPathAsync(connectionString!, ct))
+            {
+                oracle = await ReadOracleAsync(connection, windowStart, windowEnd, ct);
+            }
+
+            Assert.Equal(5, oracle.Count);
+            Assert.Equal(oracle.Count, shipped.Count);
+            for (var i = 0; i < oracle.Count; i++)
+            {
+                AssertSameAsOracle(oracle[i], shipped[i]);
+            }
+
+            /* Pinned by value as well, so an oracle that had drifted with the read could not carry them both. */
+            JsonElement Group(string? database, string? hash) =>
+                shipped.Single(r => r.GetProperty("database").GetString() == (database ?? "") && r.GetProperty("query_hash").GetString() == (hash ?? ""));
+
+            var a = Group(null, "0xQH_N2_A");
+            Assert.Equal(JsonValueKind.Null, a.GetProperty("max_dop").ValueKind);
+            Assert.Equal(6, a.GetProperty("max_dop_any_plan").GetInt32());
+            Assert.Equal(3, a.GetProperty("execution_count").GetInt64() / 10);
+
+            var b = Group("N2Db", null);
+            Assert.Equal(JsonValueKind.Null, b.GetProperty("max_dop").ValueKind);
+            Assert.Equal(JsonValueKind.Null, b.GetProperty("max_dop_any_plan").ValueKind);
+            Assert.Equal(JsonValueKind.Null, b.GetProperty("max_dop_any_plan_last_seen").ValueKind);
+
+            var c = Group("N2Db", "0xQH_N2_C");
+            Assert.Equal(JsonValueKind.Null, c.GetProperty("max_dop").ValueKind);
+            Assert.Equal(8, c.GetProperty("max_dop_any_plan").GetInt32());
+
+            var d = Group("N2Db", "0xQH_N2_D");
+            Assert.Equal(7, d.GetProperty("max_dop").GetInt32());
+            Assert.Equal("a-text", d.GetProperty("query_text").GetString());
+
+            var e = Group(null, null);
+            Assert.Equal(5, e.GetProperty("max_dop_any_plan").GetInt32());
+
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(connectionString!, bodySucceeded, DeleteTestRowsAsync);
+        }
+    }
+
+    private static async Task SeedRankingCasesAsync(
+        NpgsqlConnection connection, DateTime windowStart, DateTime windowEnd, CancellationToken ct)
+    {
+        DateTime M(int minutes) => windowEnd.AddMinutes(-minutes);
+        var seq = 0;
+
+        async Task Row(DateTime at, string? database, string? hash, string plan, long cpu, long? dop, string? text,
+            DateTime? creation = null, bool nullCreation = false, int serverId = TestServerId)
+        {
+            seq++;
+            await InsertRowAsync(connection, serverId, at, database, hash, plan, cpu, dop, text, Digest(200, seq), ct,
+                creationTime: creation, nullCreationTime: nullCreation);
+        }
+
+        /* A: NULL database. The newest row has no max_dop, the older two do. */
+        await Row(M(10), null, "0xQH_N2_A", "0xPH_N2_A1", 3_000_000, null, "A text");
+        await Row(M(40), null, "0xQH_N2_A", "0xPH_N2_A2", 3_000_001, 4, "A text");
+        await Row(M(70), null, "0xQH_N2_A", "0xPH_N2_A1", 3_000_002, 6, "A text");
+        await Row(M(10), null, "0xQH_N2_A", "0xPH_N2_A1", 90_000_000, 77, "other server", serverId: OtherServerId);
+
+        /* B: NULL hash. No row has a max_dop. One row sits exactly at the window end. */
+        await Row(M(0), "N2Db", null, "0xPH_N2_B1", 2_900_000, null, "B text");
+        await Row(M(30), "N2Db", null, "0xPH_N2_B2", 2_900_001, null, "B text");
+        await Row(M(60), "N2Db", null, "0xPH_N2_B1", 2_900_002, null, "B text");
+
+        /* C: the newest row that spent CPU has no max_dop. Skipped: a newer row with no CPU, a row exactly at the window start, a row before it. */
+        await Row(M(5), "N2Db", "0xQH_N2_C", "0xPH_N2_C1", 0, 99, "C zero");
+        await Row(M(20), "N2Db", "0xQH_N2_C", "0xPH_N2_C1", 2_800_000, null, "C text");
+        await Row(M(50), "N2Db", "0xQH_N2_C", "0xPH_N2_C2", 2_800_001, 8, "C text");
+        await Row(M(80), "N2Db", "0xQH_N2_C", "0xPH_N2_C1", 2_800_002, 4, "C text");
+        await Row(windowStart, "N2Db", "0xQH_N2_C", "0xPH_N2_C3", 50_000_000, 99, "C start");
+        await Row(windowStart.AddMinutes(-1), "N2Db", "0xQH_N2_C", "0xPH_N2_C3", 50_000_000, 99, "C before");
+
+        /* D: four rows tied at one collection_time. Compile time first (the NULL one last), then CPU spent. */
+        var tie = M(30);
+        await Row(tie, "N2Db", "0xQH_N2_D", "0xPH_N2_D1", 2_700_000, 3, "B-text", creation: tie.AddDays(-10));
+        await Row(tie, "N2Db", "0xQH_N2_D", "0xPH_N2_D1", 2_700_001, 5, "a-text", creation: tie.AddDays(-5));
+        await Row(tie, "N2Db", "0xQH_N2_D", "0xPH_N2_D2", 2_700_500, 7, "C-text", creation: tie.AddDays(-5));
+        await Row(tie, "N2Db", "0xQH_N2_D", "0xPH_N2_D2", 2_800_000, 9, "Z-text", nullCreation: true);
+        await Row(M(90), "N2Db", "0xQH_N2_D", "0xPH_N2_D1", 2_700_002, 2, "D old");
+
+        /* E: both keys NULL. */
+        await Row(M(15), null, null, "0xPH_N2_E1", 2_500_000, 2, "E text");
+        await Row(M(45), null, null, "0xPH_N2_E2", 2_500_001, 5, "E text");
+        await Row(M(75), null, null, "0xPH_N2_E1", 2_500_002, 2, "E text");
+
+        /* Below the cut. */
+        await Row(M(25), "N2Db", "0xQH_N2_F", "0xPH_N2_F1", 1_000_000, 2, "F text");
+        await Row(M(55), "N2Db", "0xQH_N2_F", "0xPH_N2_F1", 1_000_001, 2, "F text");
     }
 
     private static async Task<double> RowsResolvedAgainstTheDimensionAsync(
@@ -345,7 +512,8 @@ LIMIT 5";
 
     private static async Task InsertRowAsync(
         NpgsqlConnection connection, int serverId, DateTime collectionTime, string? database, string? hash,
-        string planHash, long cpuUs, long maxDop, string? inlineText, byte[] digest, CancellationToken ct)
+        string planHash, long cpuUs, long? maxDop, string? inlineText, byte[] digest, CancellationToken ct,
+        DateTime? creationTime = null, bool nullCreationTime = false)
     {
         await using var cmd = new NpgsqlCommand(@"
 INSERT INTO query_stats
@@ -359,8 +527,12 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 10, $10, $11, $12, $13)", connection
         cmd.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Text, Value = (object?)database ?? DBNull.Value });
         cmd.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Text, Value = (object?)hash ?? DBNull.Value });
         cmd.Parameters.AddWithValue(planHash);
-        cmd.Parameters.AddWithValue(DateTime.SpecifyKind(collectionTime.AddDays(-1), DateTimeKind.Unspecified));
-        cmd.Parameters.AddWithValue(maxDop);
+        cmd.Parameters.Add(new NpgsqlParameter
+        {
+            NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Timestamp,
+            Value = nullCreationTime ? DBNull.Value : DateTime.SpecifyKind(creationTime ?? collectionTime.AddDays(-1), DateTimeKind.Unspecified)
+        });
+        cmd.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Bigint, Value = (object?)maxDop ?? DBNull.Value });
         cmd.Parameters.AddWithValue(cpuUs);
         cmd.Parameters.AddWithValue(cpuUs % 3);
         cmd.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Text, Value = (object?)inlineText ?? DBNull.Value });

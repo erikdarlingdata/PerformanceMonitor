@@ -5,8 +5,8 @@ using System.Linq;
 namespace PerformanceMonitorLite.Analysis;
 
 /// <summary>
-/// Lite's two statements for the <c>top_cpu_queries</c> drill-down (#11246). Darling runs <c>PerformanceMonitor.Common.DrillDownSql.TopCpuQueries</c>
-/// (one statement, two window functions, the text read by a correlated subquery), and both apps print the same rows and the same text: the greatest
+/// Lite's two statements for the <c>top_cpu_queries</c> drill-down (#11246). Darling runs <c>PgDrillDownCollector.TopCpuQueriesSql</c>
+/// (#11897: one statement that ranks on CPU alone and reads every other figure and the text for the five groups), and both apps print the same rows and the same text: the greatest
 /// <c>query_text</c> at the group's newest <c>collection_time</c>. Lite reads the figures first and the text of the five second,
 /// the shape <see cref="BadActorBatchSql"/> uses. The figures read touches numeric columns only, so no <c>query_text</c> is decoded for the rows of
 /// the window, and the text read decodes it for the rows at the five groups' newest times alone.
@@ -17,7 +17,7 @@ internal static class TopCpuSql
     /// Pass 1: the five (database, query_hash) groups that spent the most CPU in the window, with no text and no window function.
     /// <c>$1</c> server_id, <c>$2</c> and <c>$3</c> the window. The newest row of a group (#3648) is the largest struct of
     /// (collection_time, creation_time, delta_worker_time): DuckDB compares a NULL field as the greatest, so the <c>creation_time IS NOT NULL</c>
-    /// field before the compile time puts a NULL one last, as the shared text's <c>creation_time DESC NULLS LAST</c> does. The newest row's
+    /// field before the compile time puts a NULL one last, as Darling's <c>creation_time DESC NULLS LAST</c> does. The newest row's
     /// <c>max_dop</c> may be NULL and then stays NULL. The cross-plan maximum and when it was last seen come from one struct over the rows
     /// that have a <c>max_dop</c>. Ordinals: 0 database_name, 1 query_hash, 2 total_cpu_us, 3 exec_count, 4 max_dop, 5 spills, 6 plan_count,
     /// 7 max_dop_any_plan, 8 max_dop_any_plan_last_seen, 9 newest collection_time.
