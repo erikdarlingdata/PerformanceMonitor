@@ -386,7 +386,7 @@ INSERT INTO query_stats
      statement_start_offset, statement_end_offset, creation_time, max_dop, delta_execution_count, delta_worker_time,
      delta_elapsed_time, delta_logical_reads, delta_spills, query_text)
 SELECT -900000000 - (h * 100 + m), $1 - to_minutes(m * 10 + 5), $2, $3, 'Db' || (h % 2), '0xH' || h, '0xP' || h,
-       CASE WHEN h < 4 THEN '0xHANDLE' || h END, 0, 100, $1 - to_days(3), 4, 100, 200000000, 300000000, 900000, 0, 'SELECT ' || h
+       CASE WHEN h < 4 THEN '0xHANDLE' || h END, 0, 100, $1 - to_days(3), 4, 100, 200000000 + h * 20000000, 300000000, 900000, 0, 'SELECT ' || h
 FROM range(0, 6) AS hh(h) CROSS JOIN range(0, 12) AS mm(m)";
             cmd.Parameters.Add(new DuckDBParameter { Value = TestDataSeeder.TestPeriodEnd });
             cmd.Parameters.Add(new DuckDBParameter { Value = TestDataSeeder.TestServerId });
