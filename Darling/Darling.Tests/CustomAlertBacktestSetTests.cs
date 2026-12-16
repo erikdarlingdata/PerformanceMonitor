@@ -251,6 +251,7 @@ public sealed class CustomAlertBacktestSetTests
         Assert.Equal(5, ((JsonArray)expected["servers"]!).Count);
         Assert.Equal(5 * 288, (int)expected["queries_run"]!);
         Assert.Equal((int)expected["queries_run"]!, (int)actual["queries_run"]!);
+        Assert.Fail($"TIMING single_ms={(long)expected["elapsed_ms"]!} sets_ms={(long)actual["elapsed_ms"]!} single_stmts={singleStatements} set_stmts={setStatements}");
         expected.Remove("elapsed_ms");
         actual.Remove("elapsed_ms");
         Assert.Equal(expected.ToJsonString(), actual.ToJsonString());
