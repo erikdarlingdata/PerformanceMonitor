@@ -23,6 +23,8 @@ namespace Darling.Tests;
 /// readers of <see cref="ComposeStoreAvailability.GetRollupsAsync(NpgsqlDataSource, CancellationToken)"/>, and never serves a failed answer as a
 /// measured one. The first four tests run on fake probes and a fake clock, no store. The last runs the tag rollup routing on a real TimescaleDB
 /// store, scoped to the floors it reads and then over every view, and the routes must be the same.
+///
+/// <para><b>#1776 own-store</b>: the live test mints its own database through <see cref="ScratchPostgres"/> and works only inside it.</para>
 /// </summary>
 public sealed class ComposeStoreAvailabilityStaleServeTests
 {
