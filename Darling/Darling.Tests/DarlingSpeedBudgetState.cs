@@ -34,6 +34,9 @@ internal sealed class DarlingSpeedBudgetState : IDarlingSeedPhases
     /// <summary>The most ticks of one builder the finish runs. A builder that still reports work after this many is left to the first-call pass's note.</summary>
     private const int MaxTicksPerBuilder = 400;
 
+    /// <summary>The most passes of the materialization hole repair <see cref="SettleRawRetentionAsync"/> runs before it stamps the epoch.</summary>
+    private const int MaxHoleRepairPasses = 4;
+
     private readonly ILogger _logger;
 
     public DarlingSpeedBudgetState()
@@ -235,7 +238,17 @@ internal sealed class DarlingSpeedBudgetState : IDarlingSeedPhases
             postmasterEpoch = (long)(await epochRead.ExecuteScalarAsync(ct))!;
         }
 
-        var summary = await TimescaleSupport.RepairMaterializationHolesAsync(connection, _logger, DateTime.UtcNow, ct);
+        /* The service relaunches the repair every hour while a hole is left (a pass caps what it repairs, so a range it deferred is closed by the next one), and the
+           purge's hole scan holds the raw table until none is. The seed has no hour to wait, so it runs the same pass again at once, a few times at most. */
+        TimescaleSupport.MaterializationHoleRepairSummary summary;
+        var pass = 0;
+        do
+        {
+            summary = await TimescaleSupport.RepairMaterializationHolesAsync(connection, _logger, DateTime.UtcNow, ct);
+            pass++;
+        }
+        while (DarlingWorker.RepairEpochStampAllowed(summary) && summary.HolesFound > 0 && pass < MaxHoleRepairPasses);
+
         if (!DarlingWorker.RepairEpochStampAllowed(summary))
         {
             throw new InvalidOperationException($"The materialization hole repair the raw purge waits on finished with {summary.Failures} failures, so its epoch is not stamped.");
@@ -258,41 +271,7 @@ internal sealed class DarlingSpeedBudgetState : IDarlingSeedPhases
             var outcome = await TimescaleSupport.ReadRawLastPurgeOutcomeAsync(connection, relation, _logger, ct);
             if (outcome?.Outcome != "ran")
             {
-                var detail = new List<string>();
-                if (outcome?.Outcome == "hole")
-                {
-                    DateTime from, to;
-                    await using (var range = new NpgsqlCommand($"SELECT (SELECT min(c.range_start) FROM timescaledb_information.chunks c WHERE c.hypertable_schema = 'collect' AND c.hypertable_name = '{relation}')::timestamp, (now() AT TIME ZONE 'UTC' - interval '4 days')", connection))
-                    await using (var rr = await range.ExecuteReaderAsync(ct))
-                    {
-                        await rr.ReadAsync(ct);
-                        from = rr.GetDateTime(0);
-                        to = rr.GetDateTime(1);
-                    }
-
-                    foreach (var target in TimescaleSupport.MaterializationHoleTargets.Where(t => t.Source == relation))
-                    {
-                        var mat = await TimescaleSupport.ResolveMaterializationAsync(connection, target.View, ct);
-                        var free = mat is not null && await TimescaleSupport.HoleFreeThroughAsync(connection, target, mat.Value, from, to, Array.Empty<(DateTime Start, DateTime End)>(), ct);
-                        var holeHours = new List<string>();
-                        if (!free)
-                        {
-                            for (var h = from; h < to; h = h.AddHours(1))
-                            {
-                                if (!await TimescaleSupport.HoleFreeThroughAsync(connection, target, mat!.Value, h, h.AddHours(1) < to ? h.AddHours(1) : to, Array.Empty<(DateTime Start, DateTime End)>(), ct))
-                                {
-                                    holeHours.Add(h.ToString("MM-dd HH", CultureInfo.InvariantCulture));
-                                }
-                            }
-                        }
-
-                        detail.Add($"{target.View}={(free ? "free" : "HOLE " + string.Join(",", holeHours.Take(30)) + " (" + holeHours.Count + ")")}");
-                    }
-
-                    detail.Add($"scan {from:o} to {to:o}");
-                }
-
-                notRun.Add($"{relation}: {outcome?.Outcome ?? "no record"} {string.Join(" ", detail)}");
+                notRun.Add($"{relation}: {outcome?.Outcome ?? "no record"}");
             }
         }
 
