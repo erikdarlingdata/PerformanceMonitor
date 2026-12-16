@@ -505,13 +505,13 @@ GROUP BY 1";
     /// The plan sums of the day files in <paramref name="files"/> for each window, in one read (#11246): a file's <c>Served</c> says which windows take
     /// its rows. Each plan key's rows are folded in the engine to what <see cref="MergeInto"/> folds them to: the sums for execs, cpu_num, dur_num,
     /// rc_count, n and rc_num, the largest for last_exec, fail and text_id, and bool_or for forced, each skipping NULLs and NULL when every row is. The
-    /// key is <see cref="MergeInto"/>'s (a NULL is a key value, as in the dictionary). The files' rows are summed in file name order, the day order the
-    /// merge in .NET follows, so a DOUBLE sum adds in the order it added before. The files are on <paramref name="connection"/> with the replica scope
+    /// key is <see cref="MergeInto"/>'s (a NULL is a key value, as in the dictionary). The engine runs on one thread and adds the files' rows in the order
+    /// of <paramref name="files"/> (the day order the merge in .NET follows), so a DOUBLE sum adds in the order it added before. The files are on <paramref name="connection"/> with the replica scope
     /// filter the interval read applies. A fault is thrown: the caller reads each file by itself.
     /// </summary>
     internal static async Task<Dictionary<(string, long, string?, long?, string?, string?), BucketPartial>[]> ReadDayFileSumsAsync(
         DuckDBConnection connection, IReadOnlyList<(string Path, bool[] Served)> files, AnalysisContext context, PlanRegressionStoreState strings,
-        System.Threading.CancellationToken token, string doubleOrder = " ORDER BY filename")
+        System.Threading.CancellationToken token)
     {
         var sums = new[]
         {
@@ -529,8 +529,16 @@ GROUP BY 1";
         foreach (var win in windows)
         {
             var f = $"FILTER (WHERE {Filter(win)})";
-            blocks.Add($@"count(*) {f}, (sum(execs) {f})::BIGINT, sum(cpu_num{doubleOrder}) {f}, sum(dur_num{doubleOrder}) {f}, max(last_exec) {f}, bool_or(forced) {f},
-       max(fail) {f}, max(text_id) {f}, (sum(rc_count) {f})::BIGINT, (sum(n) {f})::BIGINT, sum(rc_num{doubleOrder}) {f}");
+            blocks.Add($@"count(*) {f}, (sum(execs) {f})::BIGINT, sum(cpu_num) {f}, sum(dur_num) {f}, max(last_exec) {f}, bool_or(forced) {f},
+       max(fail) {f}, max(text_id) {f}, (sum(rc_count) {f})::BIGINT, (sum(n) {f})::BIGINT, sum(rc_num) {f}");
+        }
+
+        /* One thread adds the rows in the order the files are listed, which is the day order the merge in .NET follows: a sum of DOUBLE values is
+           the sum the merge gives, to the last bit. Several threads add partial sums and combine them, which changes the last bits (#11246). */
+        using (var single = connection.CreateCommand())
+        {
+            single.CommandText = "SET threads = 1";
+            await single.ExecuteNonQueryAsync(token);
         }
 
         using var cmd = connection.CreateCommand();

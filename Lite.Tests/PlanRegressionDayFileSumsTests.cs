@@ -73,7 +73,7 @@ WHERE h % 100 < {percent}
         {
             /* The file names sort in day order, as the day files' names do. */
             var path = Path.Combine(folder, $"2026010{i + 1}.hash{i}.v1.parquet");
-            WriteSyntheticDayFile(connection, path, seed: i, keys: 3000, percent: i == 3 ? 5 : 60);
+            WriteSyntheticDayFile(connection, path, seed: i, keys: 30000, percent: i == 3 ? 5 : 60);
             files.Add((path, served[i]));
         }
 
