@@ -197,8 +197,8 @@ internal static class QueryStoreDayFiles
         ArgumentException.ThrowIfNullOrEmpty(archivePath);
         try
         {
-            return await RunPassAsync(archivePath, logger, cancellationToken, limiter ?? ArchiveReadLimiter.Shared,
-                today ?? DateOnly.FromDateTime(DateTime.UtcNow), beforeMoveForTests).ConfigureAwait(false);
+            return await RunPassAsync(archivePath, logger, limiter ?? ArchiveReadLimiter.Shared,
+                today ?? DateOnly.FromDateTime(DateTime.UtcNow), beforeMoveForTests, cancellationToken).ConfigureAwait(false);
         }
         catch (Exception ex) when (ex is not OperationCanceledException and not ArchiveService.SimulatedKillException)
         {
@@ -208,7 +208,7 @@ internal static class QueryStoreDayFiles
     }
 
     private static async Task<PassResult> RunPassAsync(
-        string archivePath, ILogger? logger, CancellationToken cancellationToken, ArchiveReadLimiter limiter, DateOnly today, Action<string>? beforeMoveForTests)
+        string archivePath, ILogger? logger, ArchiveReadLimiter limiter, DateOnly today, Action<string>? beforeMoveForTests, CancellationToken cancellationToken)
     {
         var watch = Stopwatch.StartNew();
         var (derived, missing) = ListDerived(archivePath);
