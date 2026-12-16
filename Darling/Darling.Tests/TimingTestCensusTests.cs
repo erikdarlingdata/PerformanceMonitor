@@ -54,6 +54,7 @@ public sealed class TimingTestCensusTests
         ["DarlingFirstCallBudgetHarnessPages.cs"] = Diagnostic + " (the page-read child times each first request and reports it against the budget as a MISS row, the same as the MCP reads)",
         ["DarlingFirstCallBudgetHarnessViewer.cs"] = Diagnostic + " (the Viewer read child times each first call and reports it against the budget as a MISS row, the same as the MCP reads)",
         ["DarlingSpeedBudgetStore.cs"] = Diagnostic + " (the seed records how long its inserts and phases took, and no test asserts on it)",
+        ["DarlingSeedSnapshot.cs"] = Diagnostic + " (the seed save and restore log how long the dump and the restore took, and no test asserts on it)",
         ["DarlingSpeedBudgetState.cs"] = Diagnostic + " (the seed records how long the policy jobs took, and no test asserts on it)",
         ["MoveDirectoryOnceReleasedTests.cs"] = "lower bound only: it asserts the retry waited its patience before giving up; load makes the wait longer, never shorter",
         ["PerDatabaseFaultPathSplitTests.cs"] = "the clock is a running slice the code under test reads; the test spins until it passes a minimum and asserts it keeps running and freezes when stopped, with no upper bound",
