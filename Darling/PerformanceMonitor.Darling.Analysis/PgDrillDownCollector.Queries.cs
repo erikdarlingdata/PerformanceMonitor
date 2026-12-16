@@ -183,15 +183,16 @@ LIMIT 5";
     /// reports 0, so 0 was "no reading" rendered as a degree of parallelism. <c>dop_note</c> is the shared
     /// sentence (<c>PerformanceMonitor.Common.QueryDopProvenance</c>) a renderer prints verbatim when the
     /// history disagrees with the headline. New columns are appended after the old ones so the existing
-    /// ordinals are untouched. The text is <see cref="DrillDownSql.TopCpuQueries"/>, the one read both apps run.</para>
+    /// ordinals are untouched. The text is <see cref="DrillDownSql.TopCpuQueries"/>. #11246: Lite reads the same figures in two statements of its own, and both apps print the
+    /// text at the group's newest <c>collection_time</c>, with ties going to the greatest text in code point order (Darling's text picks carry <c>COLLATE "C"</c>).</para>
     ///
     /// <para>#3959: the ranking and the cut to five happen without the statement text, and <c>query_text</c> is
     /// read afterwards for the five that print. <c>v_query_stats</c> resolves text from the fleet-wide
     /// <c>query_text_dim</c> for every row it returns, so projecting it inside the window resolved and sorted
-    /// the whole window's text to keep five. The printed value is the same <c>MAX(query_text)</c>, judged whole and then cut to 500 (#5320),
-    /// over the same rows.</para>
+    /// the whole window's text to keep five. The printed value is <c>MAX(query_text)</c> over the group's rows at its newest <c>collection_time</c> (#11246), judged whole
+    /// and then cut to 500 (#5320). The window's range predicates stay beside that time so TimescaleDB still drops chunks at plan time.</para>
     /// </summary>
-    public const string TopCpuQueriesSql = DrillDownSql.TopCpuQueries;
+    public static string TopCpuQueriesSql => TopCpuQueriesText;
 
     private async Task CollectTopCpuQueries(AnalysisFinding finding, AnalysisContext context)
     {

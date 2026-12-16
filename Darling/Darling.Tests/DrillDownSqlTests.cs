@@ -17,9 +17,9 @@ namespace Darling.Tests;
 /// <summary>
 /// #8470: the <c>top_cpu_queries</c> and <c>bad_actor_query</c> drill-down reads are written once, as
 /// <c>PerformanceMonitor.Common.DrillDownSql.TopCpuQueries</c> and <c>DrillDownSql.BadActorDetail</c>, and both
-/// collectors run that text. Darling's <see cref="PgDrillDownCollector.TopCpuQueriesSql"/> and
+/// Darling runs that text with the "C" collation on its text picks (Lite runs the bad actor one, and since #11246 reads the top CPU list in two statements of its own that print the same rows and text). Darling's <see cref="PgDrillDownCollector.TopCpuQueriesSql"/> and
 /// <see cref="PgDrillDownCollector.BadActorDetailSql"/> are that constant under the names the drill-down tests
-/// use; Lite's <c>CollectTopCpuQueries</c> and <c>CollectBadActorDetail</c> assign it to their command, which its
+/// use; Lite's <c>CollectBadActorDetail</c> assigns it to its command, which its
 /// half of <c>DrillDownDopProvenanceParityTests</c> resolves. The rules the text carries, the #3648 per-plan
 /// <c>max_dop</c> provenance and the #8317 <c>$5</c> database filter, are pinned here on the one text.
 /// </summary>
@@ -35,7 +35,8 @@ public sealed class DrillDownSqlTests
     [Fact]
     public void Darling_RunsTheCommonText_UnderItsOwnNames()
     {
-        Assert.Equal(PgDrillDownCollector.TopCpuQueriesSql, CommonText("TopCpuQueries"));
+        /* #11246: likewise the "C" collation on the two text picks of the top CPU read. */
+        Assert.Equal(PgDrillDownCollector.TopCpuQueriesSql.Replace("MAX(v.query_text COLLATE \"C\")", "MAX(v.query_text)", StringComparison.Ordinal), CommonText("TopCpuQueries"));
         /* #11735: the one change Darling makes to the bad actor text is the "C" collation on its text pick, which DuckDB has no name for. */
         Assert.Equal(PgDrillDownCollector.BadActorDetailSql.Replace(" END COLLATE \"C\")", " END)", StringComparison.Ordinal), CommonText("BadActorDetail"));
     }

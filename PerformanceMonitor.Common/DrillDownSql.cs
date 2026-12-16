@@ -10,8 +10,9 @@ namespace PerformanceMonitor.Common;
 
 /// <summary>
 /// The two drill-down reads behind <c>analyze_server</c>'s top-CPU list and the BAD_ACTOR detail, written once for both
-/// stores (#8470). Lite's DuckDB drill-down collector and Darling's PostgreSQL one run this text as it stands over their own
-/// <c>v_query_stats</c>, binding <c>$1</c>..<c>$5</c> positionally. The text is dialect-neutral: <c>ROW_NUMBER() OVER</c>,
+/// stores (#8470). Darling's PostgreSQL drill-down collector runs both (each with the <c>"C"</c> collation on its text pick), and Lite's DuckDB one
+/// runs <see cref="BadActorDetail"/> (its batched form derives from it) but reads the top-CPU list in two statements of its own (#11246), which
+/// print the same rows and the same text as <see cref="TopCpuQueries"/>. Both bind <c>$1</c>..<c>$5</c> positionally. The text is dialect-neutral: <c>ROW_NUMBER() OVER</c>,
 /// <c>MAX() OVER</c>, <c>CASE</c> aggregates, <c>::BIGINT</c> and <c>::DOUBLE PRECISION</c> casts, and explicit
 /// <c>NULLS LAST</c> on every DESC tie-breaker, because DuckDB and Postgres default DESC null placement differently.
 ///
@@ -27,8 +28,12 @@ public static class DrillDownSql
     /// <summary>
     /// The <c>top_cpu_queries</c> read: the five (database, query_hash) groups that spent the most CPU in the window.
     /// <c>$1</c> server_id, <c>$2</c> and <c>$3</c> the window. #3959: ranked and cut to five without the statement text,
-    /// which the final SELECT reads for the five that print as the same <c>MAX(query_text)</c> over the same rows, equality
-    /// first (the (server_id, query_hash, collection_time) index serves it) and NULL-safe only for a group with a NULL key.
+    /// which the final SELECT reads for the five that print, equality first (the (server_id, query_hash, collection_time) index
+    /// serves it) and NULL-safe only for a group with a NULL key. #11246: the text is the greatest <c>query_text</c> among the group's rows
+    /// at its newest <c>collection_time</c> in the window, not among every row of the window, so a hash that changed text prints its current
+    /// one, and a newest row with no text prints none (it never falls back to an older row). Ties at that time go to the greatest text in code
+    /// point order: Lite's two statements (<c>TopCpuSql</c>) compare bytes, and Darling's read adds <c>COLLATE "C"</c> to the pick (see
+    /// <c>PgDrillDownCollector.TopCpuQueriesSql</c>), as it does for <see cref="BadActorDetail"/>.
     /// Ordinals: 0 database_name, 1 query_hash, 2 total_cpu_us, 3 exec_count, 4 max_dop, 5 spills, 6 query_text,
     /// 7 plan_count, 8 max_dop_any_plan, 9 max_dop_any_plan_last_seen.
     /// </summary>
@@ -62,7 +67,8 @@ top_queries AS
            SUM(delta_spills)::BIGINT AS spills,
            COUNT(DISTINCT query_plan_hash) AS plan_count,
            MAX(max_dop_any_plan) AS max_dop_any_plan,
-           MAX(CASE WHEN max_dop = max_dop_any_plan THEN collection_time END) AS max_dop_any_plan_last_seen
+           MAX(CASE WHEN max_dop = max_dop_any_plan THEN collection_time END) AS max_dop_any_plan_last_seen,
+           MAX(collection_time) AS newest_time
     FROM windowed
     GROUP BY database_name, query_hash
     ORDER BY total_cpu_us DESC
@@ -73,10 +79,12 @@ SELECT t.database_name, t.query_hash,
        t.exec_count,
        t.max_dop,
        t.spills,
-       -- #3959: the same MAX over the same rows the single pass took it over (this group's window rows,
-       -- under the window's own filter). Equality first, which the (server_id, query_hash, collection_time)
-       -- index serves. GROUP BY puts a NULL key's rows in one group that equality cannot match, so only
-       -- a group with a NULL key reads them NULL-safe.
+       -- #3959: read for the five that print. #11246: only the rows at the group's newest collection_time
+       -- (the window's own filter still bounds the read, so TimescaleDB drops chunks at plan time), so a
+       -- newest row with no text prints none and the COALESCE below never reaches an older row's text.
+       -- Equality first, which the (server_id, query_hash, collection_time) index serves. GROUP BY puts a
+       -- NULL key's rows in one group that equality cannot match, so only a group with a NULL key reads
+       -- them NULL-safe.
        COALESCE
        (
            (
@@ -86,6 +94,7 @@ SELECT t.database_name, t.query_hash,
                AND   v.delta_worker_time > 0
                AND   v.database_name = t.database_name
                AND   v.query_hash = t.query_hash
+               AND   v.collection_time = t.newest_time
            ),
            CASE WHEN t.database_name IS NULL OR t.query_hash IS NULL THEN
            (
@@ -95,6 +104,7 @@ SELECT t.database_name, t.query_hash,
                AND   v.delta_worker_time > 0
                AND   v.database_name IS NOT DISTINCT FROM t.database_name
                AND   v.query_hash IS NOT DISTINCT FROM t.query_hash
+               AND   v.collection_time = t.newest_time
            )
            END
        ) AS query_text,

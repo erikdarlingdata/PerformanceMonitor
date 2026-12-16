@@ -15,9 +15,9 @@ namespace Darling.Tests;
 
 /// <summary>
 /// #3959's read shape, pinned without a store so it fails on every build, not only on a run that has
-/// <c>DARLING_TEST_PG</c>. The live half, which shows the rows are the old rows and the plan resolves text
-/// only for the printed groups, is <see cref="TopCpuQueriesTextLiveTests"/>. The text is byte-identical to
-/// Lite's (<see cref="DrillDownDopProvenanceParityTests"/>), so this pins both SKUs' read.
+/// <c>DARLING_TEST_PG</c>. The live half, which shows the rows match the oracle's and the plan resolves text
+/// only for the printed groups, is <see cref="TopCpuQueriesTextLiveTests"/>. #11246: the text is the group's text at its newest
+/// collection_time, as in Lite, and the live half pins that by value.
 /// </summary>
 public sealed class TopCpuQueriesTextShapeTests
 {
@@ -35,7 +35,6 @@ public sealed class TopCpuQueriesTextShapeTests
         Assert.DoesNotContain("query_text", sql[..cut], StringComparison.Ordinal);
 
         /* ...it is read after the cut: equality for a keyed group, NULL-safe for a group with a NULL key. */
-        Assert.Contains("SELECT MAX(v.query_text)", sql[cut..], StringComparison.Ordinal);
         Assert.Contains("v.query_hash = t.query_hash", sql[cut..], StringComparison.Ordinal);
         Assert.Contains("CASE WHEN t.database_name IS NULL OR t.query_hash IS NULL THEN", sql[cut..], StringComparison.Ordinal);
         Assert.Contains("v.query_hash IS NOT DISTINCT FROM t.query_hash", sql[cut..], StringComparison.Ordinal);

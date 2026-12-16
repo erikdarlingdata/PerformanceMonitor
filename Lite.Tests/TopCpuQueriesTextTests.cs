@@ -11,7 +11,6 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
 using System.Text.Json;
-using System.Text.RegularExpressions;
 using System.Threading.Tasks;
 using DuckDB.NET.Data;
 using PerformanceMonitor.Analysis;
@@ -25,18 +24,18 @@ namespace Lite.Tests;
 
 /// <summary>
 /// #3959, Lite's twin of Darling's <c>TopCpuQueriesTextLiveTests</c>: the top-CPU drill-down ranks and cuts to
-/// five without the statement text, then reads the text for the five that print. The SQL is the text both apps run
-/// (<c>PerformanceMonitor.Common.DrillDownSql</c>, held there by <c>DrillDownDopProvenanceParityTests</c>), so this
-/// proves the one text on DuckDB.
+/// five without the statement text, then reads the text for the five that print. Lite runs its own two statements
+/// (<c>TopCpuSql</c>, #11246), not the shared text Darling runs.
 ///
-/// <para>The oracle is the old SQL verbatim, and every column of every row must match it. The seed breaks a
-/// restriction that is almost right:
+/// <para>The oracle is the pre-#3959 SQL verbatim, and every column of every row but the text must match it. The text is the
+/// greatest at the group's newest collection_time (#11246), where the oracle's is the greatest over the window, so it is pinned
+/// by value here. Darling's shared statement prints the same text, which <c>TopCpuTwoPassTests</c> compares. The seed breaks a restriction that is almost right:
 /// <list type="bullet">
 /// <item>Three of the five printed groups have a NULL key, which GROUP BY groups and equality cannot match.</item>
 /// <item>A group's texts differ by row, so MAX has a choice to make.</item>
-/// <item>One group's newest row has no text.</item>
+/// <item>One group's newest row has no text, so it prints empty.</item>
 /// <item>One group's text runs past the 500-character cut.</item>
-/// <item>Trap rows carry a text that would win MAX but lie outside the read's own filter.</item>
+/// <item>Trap rows carry a text that would win the pick but lie outside the read's own filter.</item>
 /// </list></para>
 /// </summary>
 public sealed class TopCpuQueriesTextTests : IClassFixture<SharedDuckDbFixture>, IDisposable
@@ -101,9 +100,6 @@ LIMIT 5";
     private DuckDBConnection? _seedConn;
     private long _nextId = 1;
 
-    /// <summary>The statement the top-CPU drill-down handed DuckDB on its last run.</summary>
-    private string? _shippedSql;
-
     public TopCpuQueriesTextTests(SharedDuckDbFixture fixture)
     {
         fixture.ResetData();
@@ -141,38 +137,18 @@ LIMIT 5";
             Assert.Equal(Convert.ToInt64(o[3], CultureInfo.InvariantCulture), s.GetProperty("execution_count").GetInt64());
             Assert.Equal(Convert.ToInt32(o[4], CultureInfo.InvariantCulture), s.GetProperty("max_dop").GetInt32());
             Assert.Equal(Convert.ToInt64(o[5], CultureInfo.InvariantCulture), s.GetProperty("spills").GetInt64());
-            Assert.Equal((string?)o[6] ?? "", s.GetProperty("query_text").GetString());
             Assert.Equal(Convert.ToInt64(o[7], CultureInfo.InvariantCulture), s.GetProperty("plan_count").GetInt64());
             Assert.Equal(Convert.ToInt32(o[8], CultureInfo.InvariantCulture), s.GetProperty("max_dop_any_plan").GetInt32());
             Assert.Equal(DateTime.SpecifyKind((DateTime)o[9]!, DateTimeKind.Utc).ToString("o"), s.GetProperty("max_dop_any_plan_last_seen").GetString());
         }
 
-        /* The text cases, pinned by value as well as by agreement with the oracle. */
-        Assert.Equal(Text(0, 3), shipped[0].GetProperty("query_text").GetString());
-        Assert.Equal(Text(1, 3), shipped[1].GetProperty("query_text").GetString());
-        Assert.Equal(Text(2, 2), shipped[2].GetProperty("query_text").GetString());
-        Assert.Equal(Text(3, 3)[..500], shipped[3].GetProperty("query_text").GetString());
-        Assert.Equal(Text(4, 3), shipped[4].GetProperty("query_text").GetString());
-    }
-
-    [Fact]
-    public async Task TheShippedSql_ReadsTheTextAfterTheCut_NotInsideTheWindow()
-    {
-        /* The statement as Lite hands it to DuckDB, with its comments stripped. */
-        await EnrichAsync();
-        Assert.True(_shippedSql is not null, "top_cpu_queries did not run");
-        var sql = Regex.Replace(_shippedSql, @"--[^\r\n]*", string.Empty);
-
-        var cut = sql.IndexOf("LIMIT 5", StringComparison.Ordinal);
-        Assert.True(cut >= 0, "the cut to five should still be there");
-
-        /* Neither the window nor the ranking carries the text... */
-        Assert.DoesNotContain("query_text", sql[..cut], StringComparison.Ordinal);
-
-        /* ...it is read after the cut, over the same filter, with a NULL-safe path for a NULL key. */
-        Assert.Contains("SELECT MAX(v.query_text)", sql[cut..], StringComparison.Ordinal);
-        Assert.Contains("v.database_name IS NOT DISTINCT FROM t.database_name", sql[cut..], StringComparison.Ordinal);
-        Assert.Contains("v.query_hash IS NOT DISTINCT FROM t.query_hash", sql[cut..], StringComparison.Ordinal);
+        /* The text cases, pinned by value: the text of each group's newest row (row 0). Group 2's newest row has none, so it prints empty,
+           though older rows of the group have text. */
+        Assert.Equal(Text(0, 0), shipped[0].GetProperty("query_text").GetString());
+        Assert.Equal(Text(1, 0), shipped[1].GetProperty("query_text").GetString());
+        Assert.Equal("", shipped[2].GetProperty("query_text").GetString());
+        Assert.Equal(Text(3, 0)[..500], shipped[3].GetProperty("query_text").GetString());
+        Assert.Equal(Text(4, 0), shipped[4].GetProperty("query_text").GetString());
     }
 
     private async Task<List<JsonElement>> DrillDownRowsAsync()
@@ -184,7 +160,7 @@ LIMIT 5";
         return [.. JsonSerializer.SerializeToElement(raw).EnumerateArray()];
     }
 
-    /// <summary>Runs the top-CPU drill-down over the seed, keeping the statement Lite handed DuckDB in <see cref="_shippedSql"/>.</summary>
+    /// <summary>Runs the top-CPU drill-down over the seed.</summary>
     private async Task<AnalysisFinding> EnrichAsync()
     {
         var finding = new AnalysisFinding
@@ -197,13 +173,7 @@ LIMIT 5";
             Severity = 1.0,
         };
 
-        var collector = new DrillDownCollector(_duckDb)
-        {
-            StatementObserver = (key, sql) =>
-            {
-                if (key == "top_cpu_queries") _shippedSql = sql;
-            },
-        };
+        var collector = new DrillDownCollector(_duckDb);
         await collector.EnrichFindingsAsync([finding], Context());
         return finding;
     }
@@ -235,11 +205,10 @@ LIMIT 5";
         return rows;
     }
 
-    /* Printed group g (0..4): four rows inside the window over two plans, row k's text Text(g, k), which sorts
-       by k, so MAX wins on the group's LAST row. Group 2's last row has no text, so its winner is the row
-       before. Group 3's texts run past the 500-character cut. Group 4 has three traps carrying a text that
-       would win MAX: a zero-CPU row inside the window, a row before the window, and the same keys on another
-       server. Crowd group c: three rows at a CPU below every printed group. */
+    /* Printed group g (0..4): four rows inside the window over two plans, row k's text Text(g, k), row 0 the newest.
+       Group 2's newest row has no text, so it prints empty. Group 3's texts run past the 500-character cut. Group 4
+       has three traps carrying a text that would sort above the rest: a zero-CPU row after the group's newest time,
+       a row before the window, and the same keys on another server. Crowd group c: three rows at a CPU below every printed group. */
     private async Task SeedAsync()
     {
         for (var g = 0; g < Printed.Length; g++)
@@ -249,7 +218,7 @@ LIMIT 5";
             {
                 await InsertRowAsync(ServerId, WindowEnd.AddMinutes(-10 - (30 * k)), database, hash,
                     "0xPH_TC_" + g.ToString(CultureInfo.InvariantCulture) + "_" + (k % 2).ToString(CultureInfo.InvariantCulture),
-                    cpu + k, maxDop: 1 + k, text: g == 2 && k == RowsPerPrintedGroup - 1 ? null : Text(g, k));
+                    cpu + k, maxDop: 1 + k, text: g == 2 && k == 0 ? null : Text(g, k));
             }
         }
 
@@ -302,8 +271,7 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 1, 10, $10, $11, $12)";
         await cmd.ExecuteNonQueryAsync();
     }
 
-    /// <summary>Row <paramref name="row"/>'s text sorts by the row number, so MAX is the group's last row. Group
-    /// 3's run past the 500-character cut.</summary>
+    /// <summary>Row <paramref name="row"/>'s text sorts by the row number. Group 3's run past the 500-character cut.</summary>
     private static string Text(int group, int row)
     {
         var head = string.Create(CultureInfo.InvariantCulture, $"SELECT /* group {group:D3} row {row} */ col FROM dbo.TopCpu{group}");
