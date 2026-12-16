@@ -558,6 +558,63 @@ VALUES ({_nextId++}, {Ts(collected)}, {_seedServerId}, '{ServerName}', {Constant
     }
 
     /// <summary>
+    /// #11484: the first keyed read of a server since the process started prices its first statement hold at the cold row price, so
+    /// it reads the smallest database alone when no database fits that price, and a read after it, or of a server a read has warmed,
+    /// prices it as before. Three databases of eight rows, a cold row price no database fits, and every hold counted as 1 ms: the cold
+    /// read is two statement holds (the smallest database, then the other two) and the read of a warm server one. The cold price is the seam's
+    /// because the store holds a few rows, where the constant's price fits them all.
+    /// </summary>
+    [Fact]
+    public async Task TheFirstKeyedReadOfAServer_ReadsTheSmallestDatabaseInItsFirstHold_ButAWarmReadReadsEveryDatabase()
+    {
+        var statements = new List<string>();
+        for (var q = 1; q <= 3; q++)
+            statements.AddRange(Query("Db" + q, q, Shape.InBoth, 300_000));
+        Execute(statements);
+        var price = PlanRegressionHoldPrice.ReplaceForTests(_duckDb, new global::Lite.Tests.PlanRegressionHoldPriceTests.ManualTime());
+        DuckDbFactCollector.SetHoldFixedCostForTests(TimeSpan.Zero);
+        DuckDbFactCollector.SetRemainderCeilingForTests(TimeSpan.Zero);
+        DuckDbFactCollector.SetHoldTimeForTests((_, _) => TimeSpan.FromMilliseconds(1));
+        DuckDbFactCollector.SetColdRowPriceFactorForTests(1e12);
+
+        var holdsOfRead = new List<int>();
+        var coldAfterEach = new List<bool>();
+        try
+        {
+            for (var read = 0; read < 2; read++)
+            {
+                /* The second read is a fresh price with the server noted warm, so no fit learned by the first read sizes its first hold. */
+                if (read == 1)
+                {
+                    price = PlanRegressionHoldPrice.ReplaceForTests(_duckDb, new global::Lite.Tests.PlanRegressionHoldPriceTests.ManualTime());
+                    DuckDbFactCollector.PlanRegressionHoldFit.Forget(_duckDb, ServerId, DuckDbFactCollector.PlanRegressionFitRead.Compare);
+                    price.NoteWarm(ServerId);
+                }
+
+                var holds = 0;
+                var paired = Counted(_duckDb, DuckDbFactCollector.PlanRegressionComparePairHoldTarget, () => Interlocked.Increment(ref holds));
+                Assert.True(await paired.ReadPlanRegressionCostForBothAsync(Baseline(), Comparison()));
+                holdsOfRead.Add(holds);
+                coldAfterEach.Add(price.IsCold(ServerId));
+            }
+
+            /* Another server's first read is its own cold one. */
+            Assert.True(price.IsCold(OtherServerId));
+        }
+        finally
+        {
+            DuckDbFactCollector.SetHoldFixedCostForTests(null);
+            DuckDbFactCollector.SetRemainderCeilingForTests(null);
+            DuckDbFactCollector.SetHoldTimeForTests(null);
+            DuckDbFactCollector.SetColdRowPriceFactorForTests(null);
+            PlanRegressionHoldPrice.ReplaceForTests(_duckDb);
+        }
+
+        Assert.Equal(new[] { 2, 1 }, holdsOfRead);
+        Assert.Equal(new[] { false, false }, coldAfterEach);
+    }
+
+    /// <summary>
     /// On a host whose rows cost more than the row price, the holds after the first take the databases the measured rate fits inside
     /// the one-hold ceiling, not the row price's count: seven databases of eight rows, a row price of 1 us that fits every database
     /// in one hold at the compare's target, and a host whose every row costs 200 ms with no fixed cost a hold. The first hold has spent

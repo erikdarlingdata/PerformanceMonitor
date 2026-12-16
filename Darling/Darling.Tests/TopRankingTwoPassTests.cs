@@ -46,7 +46,7 @@ public sealed class TopRankingTwoPassTests
             .Select(n => new object[] { n });
 
     public static IEnumerable<object[]> RawThree() =>
-        new[] { "TopQueriesSql", "TopQueriesByHostObjectSql", "TopProceduresSql" }.Select(n => new object[] { n });
+        new[] { "TopQueriesSql", "TopQueriesByHostObjectSql" }.Select(n => new object[] { n });
 
     // ------------------------------------------------------------------ F11: the anchor
 
@@ -56,6 +56,13 @@ public sealed class TopRankingTwoPassTests
     {
         var sql = Sql(name);
         Assert.Single(Regex.Matches(sql, Regex.Escape(Anchor)));
+        if (name == "TopProceduresSql")
+        {
+            /* the one-pass statement ranks in its ORDER BY */
+            Assert.Contains("ORDER BY " + Anchor + " DESC NULLS LAST", sql, StringComparison.Ordinal);
+            return;
+        }
+
         Assert.Contains(Anchor + " AS rank_metric", sql, StringComparison.Ordinal);
         Assert.Single(Regex.Matches(sql, @"SUM\((?:CAST\()?\w+(?: AS double precision\))?\) AS rank_cpu"));
     }
@@ -82,7 +89,7 @@ public sealed class TopRankingTwoPassTests
     {
         ["TopQueriesSql"] = new[] { "win_database_name, win_query_hash, win_host_object_name", "r.database_name, r.query_hash, r.host_object_name" },
         ["TopQueriesByHostObjectSql"] = new[] { "win_database_name, win_host_object_name, win_group_hash", "r.database_name, r.host_object_name, r.query_hash" },
-        ["TopProceduresSql"] = new[] { "win_database_name, win_schema_name, win_object_name, win_object_type", "database_name, schema_name, object_name, object_type" },
+        ["TopProceduresSql"] = new[] { "database_name, schema_name, object_name, object_type" },
         ["TopQueriesHourlySql"] = new[] { "database_name, query_hash", "r.database_name, r.query_hash" },
         ["TopProceduresHourlySql"] = new[] { "database_name, schema_name, object_name", "r.database_name, r.schema_name, r.object_name" },
     };
@@ -100,11 +107,13 @@ public sealed class TopRankingTwoPassTests
         foreach (var ranking in Rankings(name))
         {
             var orders = RankingOrderBys(TopRankings.Apply(Sql(name), ranking, IsHourly(name)));
-            Assert.Equal(2, orders.Count);
+            Assert.Equal(KeyTails[name].Length, orders.Count);
             for (var i = 0; i < orders.Count; i++)
             {
                 var o = orders[i];
-                Assert.Matches(@"^(MAX\()?([rw]\.)?rank_metric(\))? DESC NULLS LAST, (MAX\()?([rw]\.)?rank_cpu(\))? DESC NULLS LAST, ", o);
+                Assert.Matches(name == "TopProceduresSql"
+                    ? @"^SUM\(\w+\) DESC NULLS LAST, SUM\(delta_worker_time\) DESC NULLS LAST, "
+                    : @"^(MAX\()?([rw]\.)?rank_metric(\))? DESC NULLS LAST, (MAX\()?([rw]\.)?rank_cpu(\))? DESC NULLS LAST, ", o);
                 Assert.EndsWith(", " + KeyTails[name][i], o, StringComparison.Ordinal);
                 foreach (var item in o.Split(", "))
                 {

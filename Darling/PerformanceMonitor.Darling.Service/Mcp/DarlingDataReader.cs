@@ -2504,41 +2504,30 @@ internal static partial class DarlingDataReader
     /// (no v_ view). $1 server_id, $2/$3 window (naive UTC), $4 top, $5 database list (NULL = all), $6 databases to leave out (NULL = none;
     /// #5633 review: the ones the server dropped, see CurrentDatabaseScope.NarrowAsync).
     /// </summary>
-    public const string TopProceduresSql = TopProceduresRawWinnersSql + "\n" + TopProceduresWideSql;
-
-    /// <summary>Pass 1 of <see cref="TopProceduresSql"/>: the winners ranked over raw <c>procedure_stats</c>.</summary>
-    private const string TopProceduresRawWinnersSql = $"""
-        WITH winners AS MATERIALIZED (
-            /* #5226 pass 1 of 2: rank every group of the window on NARROW columns. The wide row (forty
-               aggregates and the distinct-text count) forces a sort of wide rows when it shares the
-               GROUP BY that ranks, so the ranking runs here without it and pass 2 builds the wide row for the
-               winners only. Everything that decides which groups exist or survive is repeated from the shipped
-               statement unchanged: the window, the database filter and the interval filter, the grouping key,
-               and the HAVING predicate. The rank anchor below is the chosen ranking's sum (the
-               anchor TopRankings.Apply replaces, exactly once), rank_cpu the CPU tie-break. Both sort NULLS LAST
-               (PostgreSQL leads a DESC sort with NULL), and the group key ends the ORDER BY so the order is
-               total: ties no longer fall to plan order. */
-            SELECT
-                database_name AS win_database_name,
-                schema_name AS win_schema_name,
-                object_name AS win_object_name,
-                object_type AS win_object_type,
-                $RANK$ AS rank_metric,
-                SUM(delta_worker_time) AS rank_cpu
-            FROM procedure_stats
-            WHERE server_id = $1
-            AND   collection_time > $2
-            AND   collection_time <= $3
-            AND   ($5::text[] IS NULL OR database_name = ANY($5))
-            AND   ($6::text[] IS NULL OR database_name IS NULL OR database_name <> ALL($6))
-            /*TAG:object:database_name,schema_name,object_name*/
-            /* #4394: same first-collection exclusion as TopQueriesSql — see its note. */
-            AND   {TimescaleSupport.IntervalHonestSourceFilter}
-            GROUP BY database_name, schema_name, object_name, object_type
-            HAVING SUM(delta_execution_count) > 0 OR SUM(delta_elapsed_time) > 0
-            ORDER BY rank_metric DESC NULLS LAST, rank_cpu DESC NULLS LAST, win_database_name, win_schema_name, win_object_name, win_object_type
-            LIMIT $4
-        )
+    public const string TopProceduresSql = $"""
+        /* One pass over the window: the wide row of every group, the HAVING predicate, then the page's total order
+           and LIMIT. The rank anchor is the chosen ranking's sum (TopRankings.Apply replaces it, exactly once), the
+           CPU sum the tie-break. Both sort NULLS LAST (PostgreSQL leads a DESC sort with NULL), and the group key ends
+           the ORDER BY so the order is total. */
+        SELECT
+            database_name,
+            schema_name,
+            object_name,
+            object_type,
+            {TopProceduresWideAggregates}
+        FROM procedure_stats
+        WHERE server_id = $1
+        AND   collection_time > $2
+        AND   collection_time <= $3
+        AND   ($5::text[] IS NULL OR database_name = ANY($5))
+        AND   ($6::text[] IS NULL OR database_name IS NULL OR database_name <> ALL($6))
+        /*TAG:object:database_name,schema_name,object_name*/
+        /* #4394: same first-collection exclusion as TopQueriesSql — see its note. */
+        AND   {TimescaleSupport.IntervalHonestSourceFilter}
+        GROUP BY database_name, schema_name, object_name, object_type
+        HAVING SUM(delta_execution_count) > 0 OR SUM(delta_elapsed_time) > 0
+        ORDER BY $RANK$ DESC NULLS LAST, SUM(delta_worker_time) DESC NULLS LAST, database_name, schema_name, object_name, object_type
+        LIMIT $4
         """;
 
     /// <summary>
@@ -2625,12 +2614,12 @@ internal static partial class DarlingDataReader
         MAX(max_spills) AS max_spills
         """;
 
-    /// <summary>Pass 2 of <see cref="TopProceduresSql"/> and of <see cref="TopProceduresMidWinnersSql"/>: the wide row for the
+    /// <summary>The wide pass of <see cref="TopProceduresMidWinnersSql"/>: the wide row for the
     /// winners, from raw. On the mid route <c>win_object_type</c> does not exist, so the caller drops that one match line
     /// (<see cref="MidObjectTypeMatch"/>).</summary>
     private const string MidObjectTypeMatch = "AND object_type IS NOT DISTINCT FROM w.win_object_type";
     private const string TopProceduresWideSql = $"""
-        /* #5226 pass 2 of 2: the wide row for pass 1's winners, over the same window and filters, matched on the
+        /* The mid route's wide pass: the wide row for the winners, over the same window and filters, matched on the
            full key NULL-safely (any of the four can be NULL; a plain equality would drop that group). The
            COALESCE equality is only the hashable pre-filter (see TopQueriesSql); IS NOT DISTINCT FROM makes the
            match exact. This ORDER BY is the page's final order: the same keys as pass 1, group key last. */
