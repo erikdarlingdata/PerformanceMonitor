@@ -545,6 +545,9 @@ public sealed class QueryStoreDerivedFilesTests : IDisposable
         Assert.Equal(1, result.FilesImported);
         var source = Assert.Single(QueryStoreDerivedFiles.SourceFiles(_archive));
         Assert.Equal([QueryStoreDerivedFiles.DerivedNameFor(source)!], FolderFiles());
+
+        /* #11484: the imported day is closed and has its derived file, and the import builds no day file: the next archive pass does. */
+        Assert.False(Directory.Exists(QueryStoreDayFiles.FolderFor(_archive)), "the import built a day file");
     }
 
     private static (int Read, int Total, int Tmp, int Swap, int Replaced, int Tables) LayoutOf(ArchiveLayoutInfo info) =>

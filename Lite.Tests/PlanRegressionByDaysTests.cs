@@ -277,4 +277,203 @@ public sealed partial class PlanRegressionReducedSourceTests
         /* A hold that ran inside its price takes the price back to the fixed row price, and no lower. */
         Assert.Equal(rowMicros, DuckDbFactCollector.MeasuredRowMicros(rowMicros, rowMicros * 2, TimeSpan.FromMicroseconds(fixedMicros), firstHold.Rows, fixedMicros));
     }
+
+    private const int OtherServerId = ServerId + 1;
+
+    /// <summary>
+    /// A store with the cases a day sum can get wrong, in two archive files with a closed day in each (9 and 8 back) and the hot table on day 6: no
+    /// query_hash, one plan_id with two plan hashes, a replica role under a replica scope, no first_execution_time, a second server, and an interval
+    /// (query 1, collected 3 and 1 hours back) that day 8 holds in a third file, cut by the first window's end.
+    /// </summary>
+    private async Task<DuckDbInitializer> StoreForDayCasesAsync()
+    {
+        var store = await NewStoreAsync();
+        var rows = new List<Row>();
+        SeedBase(rows);
+        rows.AddRange(Query(20).Select(r => r with { NullQueryHash = true }));
+        rows.AddRange(Query(21));
+        rows.Add(new Row(_nextId++, Recent.AddMinutes(31), 60, 21, 212, "0xCOSTLY21B", 500_000, 13, Recent.AddMinutes(30)));
+        rows.AddRange(Query(22, "Db2", role: "SECONDARY"));
+        rows.AddRange(Query(22, "Db2", costly: 330_000, role: "PRIMARY"));
+        rows.AddRange(Query(23).Select(r => r with { NullFirst = true }));
+        List<Row> Place(IEnumerable<Row> source) => source.Select(r => r.NullFirst ? r : r with { First = Now.AddDays(r.Interval switch { 1 => -9, 2 => -8, _ => -6 }) }).ToList();
+        var placed = Place(rows);
+        Publish(store, placed.Where(r => r.Interval != 2));
+        Publish(store, Place(Query(30)).Where(r => r.Interval != 2), OtherServerId);
+        await RefreshAsync(store);
+        await ArchiveBeforeAsync(store, Now.AddDays(-1), "20260101_000000_query_store_stats.parquet");
+        Publish(store, placed.Where(r => r.Interval == 2));
+        await RefreshAsync(store);
+        await ArchiveBeforeAsync(store, Now.AddDays(-1), "20260102_000000_query_store_stats.parquet");
+
+        /* The two rows of one interval of query 1's costly plan: the earlier is inside the first window, the newer after its end. */
+        Publish(store,
+        [
+            new Row(_nextId++, Now.AddHours(-3), 40, 1, 12, "0xCOSTLY1", 150_000, 14, Now.AddHours(-3), First: Now.AddDays(-8)),
+            new Row(_nextId++, Now.AddHours(-1), 90, 1, 12, "0xCOSTLY1", 600_000, 14, Now.AddHours(-1), First: Now.AddDays(-8)),
+        ]);
+        await RefreshAsync(store);
+        ArchiveInterval(store, 14, "20260103_000000_query_store_stats.parquet");
+        await store.CreateArchiveViewsAsync();
+        await ReconcileAsync(store);
+        Assert.True(QueryStoreDayFiles.CurrentDays(store.ArchivePath!).Count >= 2, "the store made no day files");
+        return store;
+    }
+
+    /// <summary>A late row of query 1's costly plan, on day 9 back, collected after the first window's end and inside the second's.</summary>
+    private Row LateRowOfDayNine() => new(_nextId++, Recent.AddMinutes(6), 500, 1, 12, "0xCOSTLY1", 900_000, 50, Recent.AddMinutes(5), First: Now.AddDays(-9));
+
+    /// <summary>What the archive pass does with an interval's hot rows, as one step: they go to a new archive file, and leave the hot table and the newest tables.</summary>
+    private static void ArchiveInterval(DuckDbInitializer store, long interval, string name)
+    {
+        var path = Path.Combine(store.ArchivePath!, name).Replace("\\", "/");
+        Execute(store,
+            $"COPY (SELECT * FROM {Table} WHERE runtime_stats_interval_id = {interval}) TO '{DuckDbInitializer.EscapeSqlPath(path)}' (FORMAT PARQUET)",
+            $"DELETE FROM {Table} WHERE runtime_stats_interval_id = {interval}",
+            $"DELETE FROM {QueryStoreIntervalNewestSql.NewestTable} WHERE runtime_stats_interval_id = {interval}",
+            $"DELETE FROM {QueryStoreIntervalNewestSql.PendingTable} WHERE runtime_stats_interval_id = {interval}");
+        store.BumpArchiveViewGeneration();
+    }
+
+    /// <summary>
+    /// Reads one window or two by day and by key, asserts each window's rows are equal, and returns the days the read by day took from files and read
+    /// as intervals, and the rows of the second window.
+    /// </summary>
+    private static async Task<(int FromFiles, int AsIntervals, object Rows)> ReadByDaysAndByKeyAsync(
+        DuckDbInitializer store, bool twoWindows, Action<DuckDbFactCollector>? configure = null)
+    {
+        var token = TestContext.Current.CancellationToken;
+        var byDays = new DuckDbFactCollector(store) { CostKeep = new PlanRegressionCostKeep() };
+        var keyed = new DuckDbFactCollector(store) { CostKeep = new PlanRegressionCostKeep(), PlanRegressionByDaysOffForTests = true };
+        configure?.Invoke(byDays);
+        var counts = (FromFiles: 0, AsIntervals: 0);
+        if (twoWindows)
+        {
+            Assert.True(await byDays.ReadPlanRegressionCostForBothAsync(Context(Now.AddHours(-2)), Context(Now)));
+            Assert.True(byDays.PlanRegressionDayHoldsForTests > 0, "the read by day did not answer the pair");
+            counts = byDays.PlanRegressionDaysForTests;
+            Assert.True(await keyed.ReadPlanRegressionCostForBothAsync(Context(Now.AddHours(-2)), Context(Now)));
+        }
+
+        object rows = new();
+        foreach (var context in twoWindows ? new[] { Context(Now.AddHours(-2)), Context(Now) } : new[] { Context(Now) })
+        {
+            var plan = await store.PlanArchiveReadAsync(Table, "last_execution_time", context.TimeRangeStart.AddDays(-15), token);
+            var (fromDays, _) = await byDays.ReadPlanRegressionCostAsync(context, plan);
+            if (!twoWindows)
+            {
+                Assert.True(byDays.PlanRegressionDayHoldsForTests > 0, "the read by day did not answer");
+                counts = byDays.PlanRegressionDaysForTests;
+            }
+
+            var (fromKeyed, _) = await keyed.ReadPlanRegressionCostAsync(context, plan);
+            Assert.NotEmpty(fromKeyed);
+            Assert.Equal(fromKeyed, fromDays);
+            rows = fromKeyed;
+        }
+
+        return (counts.FromFiles, counts.AsIntervals, rows);
+    }
+
+    /// <summary>
+    /// #11484: with every closed day in a day file, with some, and with none, and with a late hot row on a day that has a file, a read of two windows
+    /// and of one returns the keyed read's rows, and the days it takes from files are the days that have a current file and no hot row.
+    /// </summary>
+    [Theory]
+    [InlineData("all", true, false)]
+    [InlineData("all", false, false)]
+    [InlineData("all", true, true)]
+    [InlineData("all", false, true)]
+    [InlineData("some", true, false)]
+    [InlineData("some", false, false)]
+    [InlineData("some", true, true)]
+    [InlineData("some", false, true)]
+    [InlineData("none", true, false)]
+    [InlineData("none", false, false)]
+    [InlineData("none", true, true)]
+    [InlineData("none", false, true)]
+    public async Task TheReadByDay_ReturnsTheKeyedRows_WhichDaysHaveFilesOrALateHotRow(string files, bool twoWindows, bool lateHotRow)
+    {
+        var store = await StoreForDayCasesAsync();
+        var (all, _, withoutLate) = await ReadByDaysAndByKeyAsync(store, twoWindows);
+        Assert.True(all >= 2, $"the store has {all} days from files, so a case with fewer proves nothing");
+
+        if (lateHotRow)
+        {
+            Publish(store, [LateRowOfDayNine()]);
+            await RefreshAsync(store);
+            await store.CreateArchiveViewsAsync();
+        }
+
+        if (files == "none") Directory.Delete(QueryStoreDayFiles.FolderFor(store.ArchivePath!), recursive: true);
+        else if (files == "some") File.Delete(QueryStoreDayFiles.CurrentDays(store.ArchivePath!)[0].Path);
+
+        var (fromFiles, asIntervals, rows) = await ReadByDaysAndByKeyAsync(store, twoWindows);
+        var expected = files == "none" ? 0 : all - (files == "some" ? 1 : 0) - (lateHotRow ? 1 : 0);
+        Assert.Equal(expected, fromFiles);
+        Assert.True(asIntervals > 0, "no day was read as intervals");
+        if (lateHotRow) Assert.NotEqual(withoutLate, rows);
+    }
+
+    /// <summary>
+    /// #11484: a day collected in part after the first window's end is read as intervals for that window and from its file for the other, so the two
+    /// windows return the keyed read's rows and the pair reads one day more as intervals than one window does.
+    /// </summary>
+    [Fact]
+    public async Task ADayCollectedInPartAfterTheFirstWindowsEnd_IsReadAsIntervalsForThatWindowAndFromItsFileForTheOther()
+    {
+        var store = await StoreForDayCasesAsync();
+        var (pairFiles, pairIntervals, _) = await ReadByDaysAndByKeyAsync(store, twoWindows: true);
+        var (oneFiles, oneIntervals, _) = await ReadByDaysAndByKeyAsync(store, twoWindows: false);
+
+        Assert.Equal(oneFiles, pairFiles);
+        Assert.Equal(oneIntervals + 1, pairIntervals);
+    }
+
+    /// <summary>#11484: a day file the sweep deleted after the read listed it is read as intervals, and the answer is the keyed read's.</summary>
+    [Fact]
+    public async Task ADayFileDeletedAfterTheListing_GivesTheFullAnswer()
+    {
+        var store = await StoreForDayCasesAsync();
+        var (all, _, _) = await ReadByDaysAndByKeyAsync(store, twoWindows: false);
+        var deleted = false;
+
+        var (fromFiles, _, _) = await ReadByDaysAndByKeyAsync(store, twoWindows: false, byDays => byDays.AfterDayFilesListedForTests = listed =>
+        {
+            if (deleted) return;
+            deleted = true;
+            File.Delete(listed[0].Path);
+        });
+
+        Assert.True(deleted);
+        Assert.Equal(all - 1, fromFiles);
+    }
+
+    /// <summary>
+    /// #11484: the archive pass moves a day's last hot rows into a new archive file between the read's listing of the day files and its check of the
+    /// hot table. The day's old file, listed before the pass, lacks those rows, and the hot check finds none, so a read that kept the listing took
+    /// the old file and returned the wrong rows. The files are listed again under the hold, and the day is read as intervals.
+    /// </summary>
+    [Fact]
+    public async Task AnArchivePassBetweenTheListingAndTheHotCheck_GivesTheFullAnswer()
+    {
+        var store = await StoreForDayCasesAsync();
+        var (all, _, withoutLate) = await ReadByDaysAndByKeyAsync(store, twoWindows: false);
+        Publish(store, [LateRowOfDayNine()]);
+        await RefreshAsync(store);
+        await store.CreateArchiveViewsAsync();
+        var passed = false;
+
+        var (fromFiles, _, rows) = await ReadByDaysAndByKeyAsync(store, twoWindows: false, byDays => byDays.AfterDayFilesListedForTests = _ =>
+        {
+            if (passed) return;
+            passed = true;
+            ArchiveInterval(store, 50, "20260104_000000_query_store_stats.parquet");
+            store.CreateArchiveViewsAsync().GetAwaiter().GetResult();
+        });
+
+        Assert.True(passed);
+        Assert.NotEqual(withoutLate, rows);
+        Assert.True(fromFiles < all, "the day the pass moved rows of was still taken from its old file");
+    }
 }

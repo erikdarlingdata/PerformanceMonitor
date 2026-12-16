@@ -98,6 +98,26 @@ public sealed class QueryStoreDerivedStartupTests : IDisposable
         return (step, log);
     }
 
+    /// <summary>#11484: an upgrade leaves every derived file current and no day file, and the startup step builds the day file instead of leaving it to the hourly pass.</summary>
+    [Fact]
+    public async Task AStoreWithCurrentDerivedFilesAndNoDayFile_GetsTheDayFile_FromTheStartupStep()
+    {
+        await _duckDb.InitializeFromTemplateAsync();
+        WriteQueryStoreSource();
+        var (first, _) = NewStep();
+        await first.Run(TestContext.Current.CancellationToken);
+        var dayFolder = QueryStoreDayFiles.FolderFor(_archiveDir);
+        Assert.NotEmpty(Directory.GetFiles(dayFolder, "*.parquet"));
+
+        /* The upgrade's state: the derived file is current, the day file is not there. */
+        Directory.Delete(dayFolder, recursive: true);
+        Assert.Equal(0, QueryStoreDerivedFiles.SourcesWithoutCurrentFile(_archiveDir));
+        var (second, _) = NewStep();
+        await second.Run(TestContext.Current.CancellationToken);
+
+        Assert.NotEmpty(Directory.GetFiles(dayFolder, "*.parquet"));
+    }
+
     [Fact]
     public async Task AStoreWithOnlyOlderFormatFiles_GetsCurrentFiles_FromTheStartupStep_WithOneInformationLine()
     {

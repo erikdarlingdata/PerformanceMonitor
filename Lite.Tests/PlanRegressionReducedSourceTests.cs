@@ -84,7 +84,7 @@ public sealed partial class PlanRegressionReducedSourceTests : IDisposable
         new(_nextId++, collected, execs, q, q * 10 + 2, "0xCOSTLY" + q, cpu, interval, lastExec, database);
 
     /// <summary>The collector's publish: stage the rows, then <c>Publish</c>, so the pending append runs as it does in production.</summary>
-    private static void Publish(DuckDbInitializer store, IEnumerable<Row> rows)
+    private static void Publish(DuckDbInitializer store, IEnumerable<Row> rows, int serverId = ServerId)
     {
         using var readLock = store.AcquireReadLock();
         using var connection = store.CreateConnection();
@@ -101,7 +101,7 @@ INSERT INTO {TextDimensionWriter.StageName(Table)}
     (collection_id, collection_time, server_id, server_name, database_name, query_id, plan_id, execution_type_desc,
      first_execution_time, last_execution_time, query_text, query_hash, execution_count, avg_duration_us, min_duration_us,
      max_duration_us, avg_cpu_time_us, query_plan_hash, is_forced_plan, force_failure_count, runtime_stats_interval_id, replica_role, avg_rowcount)
-VALUES ($1, $2, {ServerId}, 'SRV', $3, $4, $5, 'Regular', $6, $7, 'SELECT 1', $14, $8, $9, 1, 20, $10, $11, false, 0, $12, $13, 10)";
+VALUES ($1, $2, {serverId}, 'SRV', $3, $4, $5, 'Regular', $6, $7, 'SELECT 1', $14, $8, $9, 1, 20, $10, $11, false, 0, $12, $13, 10)";
                 foreach (var value in new object?[]
                          {
                              row.Id, row.CollectionTime, row.Database, row.QueryId, row.PlanId, row.NullFirst ? null : row.First ?? Now.AddDays(-20), row.LastExecution,

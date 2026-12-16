@@ -215,6 +215,13 @@ public partial class DuckDbFactCollector
             var hotDays = new HashSet<DateOnly>();
             await HoldAsync(0, async connection =>
             {
+                /* The listing above ran with no lock, and this hold's lock wait is the time an archive pass uses. The pass moves a day's last hot rows
+                   into a new archive file and deletes them under the write lock, so the hot check below finds no row of that day, and the day's old
+                   file, listed before the pass, lacks the moved rows. The files are listed again here, under the read lock the pass cannot be inside,
+                   and a day whose file is no longer listed (a new source has no derived file, or a day's name changed) is read as intervals (#11484). */
+                var relisted = new HashSet<string>(QueryStoreDayFiles.CurrentDays(duckDb.ArchivePath!).Select(d => d.Path), StringComparer.OrdinalIgnoreCase);
+                fileBounds.RemoveAll(f => !relisted.Contains(f.Path));
+
                 using var cmd = connection.CreateCommand();
                 cmd.CommandText = @"SELECT date_trunc('hour', first_execution_time), count(*)::BIGINT,
        count(*) FILTER (WHERE last_execution_time >= $2 AND collection_time <= $3)::BIGINT
