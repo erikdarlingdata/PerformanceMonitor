@@ -161,9 +161,9 @@ public sealed class FileIoTrendLab
         while (await r.ReadAsync(ct))
         {
             var line = r.GetString(0);
-            if (line.Contains("->") || line.Contains("Execution Time") || line.Contains("Sort Method") || line.Contains("Batches") || line.Contains("Workers Launched"))
+            if (line.Contains("->") || line.Contains("Execution Time") || line.Contains("Sort Method") || line.Contains("Batches") || line.Contains("Workers Launched") || line.Contains("Memory Usage"))
             {
-                if (n++ < 14) { log.AppendLine("PLAN " + name + ": " + (line.Length > 150 ? line[..150] : line)); }
+                if (n++ < 40) { log.AppendLine("PLAN " + name + ": " + (line.Length > 170 ? line[..170] : line)); }
             }
         }
     }
@@ -254,7 +254,7 @@ public sealed class FileIoTrendLab
             FROM base GROUP BY database_name, file_type, file_name
             HAVING COUNT(*) FILTER (WHERE active) > 0
         ),
-        ranked_series AS (
+        ranked_series AS MATERIALIZED (
             SELECT database_name, file_type, file_name,
                 DENSE_RANK() OVER (ORDER BY stall_ms DESC, ops DESC, database_name, file_type, file_name) AS series_rank
             FROM series
@@ -330,7 +330,7 @@ public sealed class FileIoTrendLab
             var times = new Dictionary<string, List<long>>();
             void Add(string k, long ms) { if (!times.TryGetValue(k, out var l)) { times[k] = l = []; } l.Add(ms); }
             var eq = new Dictionary<string, bool>();
-            for (var run = 0; run < 9; run++)
+            for (var run = 0; run < 7; run++)
             {
                 var a = await RunAsync(c, DarlingTrendReader.FileIoSeriesSql, start, end, false, null, ct); Add("series.dev", a.Ms);
                 var b = await RunAsync(c, SeriesTwoLevel, start, end, false, null, ct); Add("series.S2", b.Ms); eq["series.S2"] = b.Text == devSeriesText;
@@ -349,6 +349,7 @@ public sealed class FileIoTrendLab
             await ExplainAsync(c, "series.S2", SeriesTwoLevel, start, end, false, null, ct, log);
             await ExplainAsync(c, "trend.dev", DarlingTrendReader.FileIoTrendSql, start, end, true, null, ct, log);
             await ExplainAsync(c, "trend.T1", TrendRankedParam, start, end, true, ranked, ct, log);
+            await ExplainAsync(c, "trend.T2", TrendSelfMaterialized, start, end, true, null, ct, log);
         }
         catch (Exception ex)
         {
