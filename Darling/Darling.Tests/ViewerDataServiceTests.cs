@@ -741,6 +741,10 @@ public sealed class ViewerSchemaVersionGateTests
         var allTrue = Enumerable.Repeat((object)true, map.GetParameters().Length).ToArray();
         Assert.Equal(ViewerDataService.RequiredStoreSchemaVersion, (int)map.Invoke(null, allTrue)!);
 
+        /* #11493: a store that has every sentinel but V365's (the comparison day table's index) is a V364 store and maps to 364, not 365. */
+        var allButV365 = AllTrueExcept(map, "hasQueryStoreComparisonDaily");
+        Assert.Equal(364, (int)map.Invoke(null, allButV365)!);
+
         /* #11583: a store that has every sentinel but V364's (the procedure name catalog's coverage table) is a V363 store and maps to 363, not 364. */
         var allButV364 = AllTrueExcept(map, "hasProcedureNameCatalog");
         Assert.Equal(363, (int)map.Invoke(null, allButV364)!);

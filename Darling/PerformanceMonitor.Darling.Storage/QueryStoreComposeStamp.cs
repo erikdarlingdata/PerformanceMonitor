@@ -1635,6 +1635,9 @@ WHERE collection_time >= $1
         /* V221 (#6800): the day table's rows, ledger rows and failure records of every day whose whole day is below the floor, in the same transaction. */
         await QueryStoreHashDaily.GcAsync(connection, transaction, floor, cancellationToken);
 
+        /* V365 (#11493): the comparison day table's rows, ledger rows and failure records of every day whose whole day is below the floor, in the same transaction. */
+        await QueryStoreComparisonDaily.GcAsync(connection, transaction, floor, cancellationToken);
+
         await transaction.CommitAsync(cancellationToken);
         return expired.Count;
     }
@@ -2450,6 +2453,10 @@ WHERE collection_time >= $1
 
         /* V221 (#6800): the days whose 24 hours are built and valid, after the hours of this tick, newest first, at most QueryStoreHashDaily.MaxBuildsPerTick. */
         var days = await QueryStoreHashDaily.RunTickAsync(connection, nowUtc, logger, elapsed, options?.StoreNow, cancellationToken);
+
+        /* V365 (#11493): the comparison rollup's days, in the same tick after the hash days, at most QueryStoreComparisonDaily.MaxBuildsPerTick. Its count is not part of the tick's
+           result: a failure is logged and recorded by the step itself, and the hash days' counts stay what they were. */
+        await QueryStoreComparisonDaily.RunTickAsync(connection, nowUtc, logger, elapsed, options?.StoreNow, cancellationToken);
 
         /* An open writer of the wide table held hours back: at plan time (the hours it would defer never took a build slot) or at build
            time (it started between the plan and the build). Name it, once per tick, however many hours; the next tick retries. */
