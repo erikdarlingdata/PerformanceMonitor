@@ -139,9 +139,86 @@ FROM (
 WHERE e.est_reclaimable_bytes >= $2
 ORDER BY e.est_reclaimable_bytes DESC, e.index_name;";
 
+    /* #11499: the rebuilt sections of the step's stored details, newest row first. The step row is what already persists across a service restart. */
+    private const string RebuildDetailsSql = @"
+SELECT s.detail
+FROM collect.store_pass_steps AS s
+WHERE s.pass = $1
+  AND s.step = $2
+  AND s.detail LIKE '%rebuilt %'
+ORDER BY s.started_at DESC, s.step_id DESC
+LIMIT 500;";
+
+    /// <summary>The step's name in <c>collect.store_pass_steps</c>, which is where a pass finds what the last rebuild of an index left.</summary>
+    public const string StepName = "store_index_rebuild";
+
+    private static readonly System.Text.RegularExpressions.Regex RebuiltItem =
+        new(@"^(?<index>\S+) (?<before>\d+)->(?<after>\d+)$", System.Text.RegularExpressions.RegexOptions.CultureInvariant);
+
+    private static readonly System.Text.RegularExpressions.Regex MoreTail =
+        new(@"\s*\(\+\d+ more\)$", System.Text.RegularExpressions.RegexOptions.CultureInvariant);
+
+    /// <summary>
+    /// #11499: what each index weighed right after its latest recorded rebuild, read from the step details newest first (the first row that names an
+    /// index wins). A rebuild that <see cref="DetailBudget"/> cut from its detail leaves the floor of the newest older row that names the index. An index
+    /// that none of the read rows names has no entry.
+    /// </summary>
+    internal static IReadOnlyDictionary<string, long> ParseFloors(IEnumerable<string> detailsNewestFirst)
+    {
+        var floors = new Dictionary<string, long>(StringComparer.Ordinal);
+        foreach (var detail in detailsNewestFirst)
+        {
+            foreach (var section in detail.Split("; "))
+            {
+                if (!section.StartsWith("rebuilt ", StringComparison.Ordinal))
+                {
+                    continue;
+                }
+
+                var items = MoreTail.Replace(section["rebuilt ".Length..], string.Empty).Split(", ");
+                foreach (var item in items)
+                {
+                    var match = RebuiltItem.Match(item);
+                    if (match.Success
+                        && long.TryParse(match.Groups["after"].Value, NumberStyles.None, CultureInfo.InvariantCulture, out var after)
+                        && !floors.ContainsKey(match.Groups["index"].Value))
+                    {
+                        floors[match.Groups["index"].Value] = after;
+                    }
+                }
+            }
+        }
+
+        return floors;
+    }
+
+    /// <summary>
+    /// #11499: whether an index the estimate says would return <paramref name="thresholdBytes"/> is rebuilt. The size a rebuild left is the least the index
+    /// can weigh, so an index the rebuild could not shrink further is left until it has grown past that floor by the threshold. No recorded floor, or an
+    /// index now under it (dropped and created again under the same name), keeps the estimate's answer.
+    /// </summary>
+    internal static bool GrewPastFloor(long indexBytes, long? floorBytes, long thresholdBytes) =>
+        floorBytes is null || indexBytes < floorBytes.Value || indexBytes - floorBytes.Value >= thresholdBytes;
+
+    private static async Task<IReadOnlyDictionary<string, long>> ReadFloorsAsync(NpgsqlConnection connection, CancellationToken cancellationToken)
+    {
+        var details = new List<string>();
+        await using var read = new NpgsqlCommand(RebuildDetailsSql, connection) { CommandTimeout = CatalogCommandTimeoutSeconds };
+        read.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Text, Value = StorePassSteps.StoreMaintenancePass });
+        read.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Text, Value = StepName });
+        await using var reader = await read.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+        while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
+        {
+            details.Add(reader.GetString(0));
+        }
+
+        return ParseFloors(details);
+    }
+
     /// <summary>
     /// One pass: drops what a failed build left, then rebuilds each listed index that clears <paramref name="thresholdBytes"/>, one at a time.
-    /// Never throws for a failed rebuild: that is logged and counted, and the pass goes on to the next index.
+    /// An index the step's last recorded rebuild left at a size it has not grown past by the threshold is skipped (#11499). It is read from the step's
+    /// stored detail, so it survives a restart. Never throws for a failed rebuild: that is logged and counted, and the pass goes on to the next index.
     /// </summary>
     public static async Task<Result> RunAsync(
         NpgsqlDataSource dataSource, ILogger logger, long thresholdBytes, CancellationToken cancellationToken,
@@ -176,10 +253,19 @@ ORDER BY e.est_reclaimable_bytes DESC, e.index_name;";
         var failedNames = new List<string>();
         long bytesBefore = 0;
         long bytesAfter = 0;
-        foreach (var (table, index, _, reclaimable) in candidates)
+        IReadOnlyDictionary<string, long> floors = candidates.Count == 0 ? new Dictionary<string, long>() : await ReadFloorsAsync(connection, cancellationToken).ConfigureAwait(false);
+        foreach (var (table, index, indexBytes, reclaimable) in candidates)
         {
             if (!targets.Any(t => t.Table == table && t.Index == index))
             {
+                continue;
+            }
+
+            if (floors.TryGetValue(index, out var floor) && !GrewPastFloor(indexBytes, floor, thresholdBytes))
+            {
+                logger.LogInformation(
+                    "Store index rebuild: {Index} not rebuilt, it holds {Bytes} bytes and its last rebuild left {Floor}, under the {Threshold} it must grow past that (the estimate said {Reclaimable} would come back)",
+                    index, indexBytes, floor, thresholdBytes, reclaimable);
                 continue;
             }
 
