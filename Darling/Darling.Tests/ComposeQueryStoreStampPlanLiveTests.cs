@@ -21,6 +21,9 @@ using Xunit;
 
 namespace Darling.Tests;
 
+/* #1776 own-store: deliberately NOT [Collection("live-postgres")]. Every test reaches DARLING_TEST_PG only to CREATE and DROP its
+   own database through ScratchPostgres and works entirely inside it, so it never touches the shared database and cannot race the
+   live collection. */
 public sealed class ComposeQueryStoreStampPlanLiveTests
 {
     internal sealed record PlanNode(string Type, string? Relation, string? Index, long Loops, double Rows, string Conditions, int Depth, string Path, double Removed = 0);
@@ -205,10 +208,9 @@ public sealed class ComposeQueryStoreStampPlanLiveTests
     {
         Assert.SkipWhen(string.IsNullOrEmpty(ComposeStampLiveSupport.BaseConnectionString), ComposeStampLiveSupport.SkipReason);
         var ct = TestContext.Current.CancellationToken;
-        var scratch = await ScratchPostgres.CreateAsync(ComposeStampLiveSupport.BaseConnectionString!, ct);
-        var connection = new NpgsqlConnection(scratch.ConnectionString);
+        await using var scratch = await ScratchPostgres.CreateAsync(ComposeStampLiveSupport.BaseConnectionString!, ct);
+        await using var connection = new NpgsqlConnection(scratch.ConnectionString);
         await connection.OpenAsync(ct);
-        var source = NpgsqlDataSource.Create(scratch.ConnectionString);
         var bodySucceeded = false;
         try
         {
@@ -264,7 +266,7 @@ ORDER BY h.hour, s.i, k", ct);
         }
         finally
         {
-            await ComposeStampLiveSupport.CleanupAsync(scratch, connection, source, bodySucceeded);
+            await LiveStoreCleanup.RunAsync(scratch.ConnectionString, bodySucceeded, async (_, _) => { });
         }
     }
 }
