@@ -207,6 +207,23 @@ public sealed class CustomAlertBacktestSetTests
         var asOf = end.ToString("yyyy-MM-ddTHH:mm:ss", CultureInfo.InvariantCulture);
         var serverList = string.Join(",", names);
 
+        // The set itself answers every step it is given, with the single read's value (a failed set is silent in the replay, which reads on).
+        var (parsed, parseError) = CustomAlertRuleDefinition.TryParse(definition);
+        Assert.True(parsed is not null, parseError);
+        var (rollups, coverage) = await ComposeStoreAvailability.GetRollupsAsync(source, ct);
+        var composedSeconds = await McpCommandDeadlines.ResolveComposedQuerySecondsAsync(source, ct);
+        var probe = CustomAlertBacktest.StepTimes(end, TimeSpan.FromHours(24), TimeSpan.FromMinutes(5)).Take(CustomAlertBacktest.MaxSetSteps).ToArray();
+        var ids = await ComposeServerScope.ResolveServerIdsAsync(source, new[] { names[0] }, ct, null);
+        var answers = await CustomAlertEvaluator.EvaluateScalarSetAsync(
+            source, parsed!, names[0], probe, rollups, coverage, composedSeconds, Array.Empty<string>(), ids, ct);
+        Assert.Equal(probe.Length, answers.Count);
+        for (var i = 0; i < probe.Length; i++)
+        {
+            Assert.Equal(
+                await CustomAlertEvaluator.EvaluateScalarNowAsync(source, parsed!, names[0], probe[i], rollups, coverage, composedSeconds, null, ct, Array.Empty<string>(), ids),
+                answers[i]);
+        }
+
         string singleReads;
         long singleStatements;
         using (var counter = new NpgsqlCommandCounter(scratch.DatabaseName, "cpu_utilization_stats"))
