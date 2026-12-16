@@ -263,6 +263,75 @@ public sealed class QueryTagRollupLiveTests
         });
     }
 
+    /// <summary>
+    /// #11774: the sections' reads run together, not one after another. The blocking reports, the blocking snapshots and the deadlocks
+    /// each sit behind a table lock held here, and all three statements must be seen waiting on their lock at the same moment. Read one
+    /// after another, only the first would be issued. Once the locks go, the answer holds every section's rows as before.
+    /// </summary>
+    [Fact]
+    public async Task TheSectionReads_RunAtTheSameTime_AndTheAnswerKeepsEverySectionsRows()
+    {
+        await WithStoreAsync(async c =>
+        {
+            var a = await TagAsync(c, "A");
+            await MapAsync(c, ServerOne, "hash", "0xA1", a);
+            await PlanCacheAsync(c, ServerOne, "0xA1", 30, 4_000_000, 2);
+            await PlanCacheAsync(c, ServerOne, "0xFF", 30, 1_000_000, 1);
+            await QueryStoreAsync(c, ServerOne, "0xA1", 1, 4_000_000, 7);
+            await CoverQueryStoreAsync(c, ServerOne);
+            await DeadlockWithoutGraphAsync(c, ServerOne);
+
+            await using var holder = await c.Source.OpenConnectionAsync(c.Ct);
+            await using var hold = await holder.BeginTransactionAsync(c.Ct);
+            await ExecAsync(holder, "LOCK TABLE collect.blocked_process_reports, collect.dmv_blocking_snapshots, collect.deadlocks IN ACCESS EXCLUSIVE MODE", c.Ct);
+
+            var read = ReadAsync(c, "srv-one");
+            var waiting = new HashSet<string>();
+            try
+            {
+                /* A hang guard of 300 looks 100 ms apart: the three waits show within the first few, so no timing is asserted. */
+                for (var look = 0; look < 300 && waiting.Count < 3; look++)
+                {
+                    waiting.Clear();
+                    await using var probe = new NpgsqlCommand(
+                        "SELECT query FROM pg_stat_activity WHERE datname = current_database() AND pid <> pg_backend_pid() AND wait_event_type = 'Lock'", c.Store);
+                    await using var rows = await probe.ExecuteReaderAsync(c.Ct);
+                    while (await rows.ReadAsync(c.Ct))
+                    {
+                        var text = rows.GetString(0);
+                        foreach (var table in new[] { "collect.blocked_process_reports", "collect.dmv_blocking_snapshots", "collect.deadlocks" })
+                        {
+                            if (text.Contains(table, StringComparison.Ordinal))
+                            {
+                                waiting.Add(table);
+                            }
+                        }
+                    }
+
+                    if (waiting.Count < 3)
+                    {
+                        await Task.Delay(100, c.Ct);
+                    }
+                }
+            }
+            finally
+            {
+                await hold.RollbackAsync(c.Ct);
+            }
+
+            using var doc = await read;
+            Assert.True(waiting.Count == 3, "the three statements were not all waiting at once: " + string.Join(", ", waiting));
+
+            var plan = Section(doc, "plan_cache");
+            Assert.Equal(4_000, Figure(Row(plan, "A").GetProperty("own"), "cpu_ms"));
+            Assert.Equal(1_000, Figure(plan.GetProperty("untagged"), "cpu_ms"));
+            Assert.Equal(5_000, Figure(plan.GetProperty("total"), "cpu_ms"));
+            var qs = Section(doc, "query_store");
+            Assert.Equal(7, Figure(qs.GetProperty("total"), "executions"));
+            Assert.Equal(1, Figure(Section(doc, "deadlocks").GetProperty("total"), "deadlocks"));
+        });
+    }
+
     [Fact]
     public async Task AParentsSubtreeFigureIncludesItsChild_ButItsOwnFigureDoesNot()
     {
