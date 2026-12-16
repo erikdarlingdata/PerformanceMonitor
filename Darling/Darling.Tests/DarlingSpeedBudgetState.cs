@@ -78,8 +78,44 @@ internal sealed class DarlingSpeedBudgetState : IDarlingSeedPhases
 
         /* #11715: the ledger rows the collector's COPY writes with each batch, here for the whole day at once and before the day's chunk can be compressed. */
         await QueryStatsLedgerSeed.RecountAsync(connection, dayStartUtc, dayEndUtc, ct);
+        await WriteCollectionSummariesAsync(connection, dayStartUtc, dayEndUtc, ct);
         await RefreshAggregatesAsync(connection, dayEndUtc, ct);
         await CompressByPolicyAsync(connection, dayEndUtc, ct);
+    }
+
+    /// <summary>
+    /// #11775: the per-collection rows the collector writes in the same transaction as its raw batch, here for the collections in [<paramref name="fromUtc"/>, <paramref name="toUtc"/>):
+    /// <c>query_stats_collection</c> (<see cref="QueryStatsCollectionSummary.UpsertSql"/>'s aggregate) and <c>procedure_stats_totals</c> (<see cref="ProcedureStatsTotals.UpsertSql"/>'s).
+    /// The duration trends read these in place of the raw rows once they cover the window, so a seeded store without them made both tools read a whole day of raw rows
+    /// (360,000 buffers) that a running service's store does not. A server's floor row is written only where the service finds a hole, so none is written here.
+    /// </summary>
+    internal static async Task WriteCollectionSummariesAsync(NpgsqlConnection connection, DateTime fromUtc, DateTime toUtc, CancellationToken ct)
+    {
+        foreach (var sql in new[]
+        {
+            """
+            INSERT INTO collect.query_stats_collection (server_id, collection_time, database_name, n, sum_elapsed, sum_exec, max_interval)
+            SELECT server_id, collection_time, database_name, COUNT(*), SUM(delta_elapsed_time)::bigint, SUM(delta_execution_count)::bigint, MAX(sample_interval_seconds)
+            FROM collect.query_stats
+            WHERE collection_time >= $1 AND collection_time < $2
+            GROUP BY server_id, collection_time, database_name
+            ON CONFLICT DO NOTHING
+            """,
+            """
+            INSERT INTO collect.procedure_stats_totals (server_id, collection_time, database_name, total_elapsed_time, total_execution_count, row_count, max_sample_interval_seconds)
+            SELECT server_id, collection_time, database_name, SUM(delta_elapsed_time)::bigint, SUM(delta_execution_count)::bigint, COUNT(*), MAX(sample_interval_seconds)
+            FROM collect.procedure_stats
+            WHERE collection_time >= $1 AND collection_time < $2
+            GROUP BY server_id, collection_time, database_name
+            ON CONFLICT DO NOTHING
+            """,
+        })
+        {
+            await using var insert = new NpgsqlCommand(sql, connection) { CommandTimeout = 0 };
+            insert.Parameters.AddWithValue(NpgsqlTypes.NpgsqlDbType.Timestamp, DateTime.SpecifyKind(fromUtc, DateTimeKind.Unspecified));
+            insert.Parameters.AddWithValue(NpgsqlTypes.NpgsqlDbType.Timestamp, DateTime.SpecifyKind(toUtc, DateTimeKind.Unspecified));
+            await insert.ExecuteNonQueryAsync(ct);
+        }
     }
 
     public async Task FinishAsync(string connectionString, DateTime endUtc, CancellationToken ct)

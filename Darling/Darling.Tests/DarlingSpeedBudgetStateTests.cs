@@ -67,6 +67,7 @@ public sealed partial class DarlingSpeedBudgetStateTests
             await AssertHourlyRollupsCoverEveryClosedHourAsync(connection, fixture, ct);
             await AssertPolicyJobsRanAndNoJobIsDueAsync(connection, fixture, ct);
             await AssertQueryStoreReadIndexesAreValidAsync(fixture, ct);
+            await AssertEveryCollectionHasItsSummaryRowAsync(connection, ct);
             await AssertEveryPolicyJobHasASchedulerRunInItsHistoryAsync(connection, ct);
         }
         finally
@@ -112,6 +113,28 @@ public sealed partial class DarlingSpeedBudgetStateTests
         Assert.Equal(8, validity.Count);
         var notValid = validity.Where(v => !v.Value).Select(v => v.Key).ToList();
         Assert.True(notValid.Count == 0, "Query Store read indexes missing or not valid after the seed: " + string.Join(", ", notValid));
+    }
+
+    /// <summary>
+    /// #11775: the collector writes a summary row per (collection, database) beside every raw query_stats batch and a totals row beside every procedure_stats batch, and the
+    /// duration trends read those in place of the raw rows. A store the seed leaves without them makes both trends read a day of raw rows, which a running service's store
+    /// never has. Every raw collection has its row, and each table holds rows.
+    /// </summary>
+    private static async Task AssertEveryCollectionHasItsSummaryRowAsync(NpgsqlConnection connection, CancellationToken ct)
+    {
+        foreach (var (raw, summary) in new[] { ("collect.query_stats", "collect.query_stats_collection"), ("collect.procedure_stats", "collect.procedure_stats_totals") })
+        {
+            await using var read = new NpgsqlCommand(
+                $@"SELECT (SELECT count(*) FROM {raw}),
+                          (SELECT count(*) FROM {summary}),
+                          (SELECT count(*) FROM (SELECT DISTINCT server_id, collection_time, database_name FROM {raw}) r
+                           WHERE NOT EXISTS (SELECT 1 FROM {summary} s WHERE s.server_id = r.server_id AND s.collection_time = r.collection_time AND s.database_name IS NOT DISTINCT FROM r.database_name))", connection);
+            await using var reader = await read.ExecuteReaderAsync(ct);
+            await reader.ReadAsync(ct);
+            Assert.True(reader.GetInt64(0) > 0, $"{raw} holds no rows after the seed");
+            Assert.True(reader.GetInt64(1) > 0, $"{summary} holds no rows after the seed");
+            Assert.True(reader.GetInt64(2) == 0, $"{reader.GetInt64(2)} collections of {raw} have no row in {summary}");
+        }
     }
 
     private static async Task<Fixture> SeedAsync(ScratchPostgres scratch, CancellationToken ct)
