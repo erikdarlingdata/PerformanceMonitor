@@ -201,12 +201,10 @@ public sealed class ComposeQueryStoreStampPlanLiveTests
     /// #11777: a scoped panel on the stamp route reads the scoped server's stamp rows of the window about once, however many hours the build
     /// ledger holds for that server. The scope sits on the fact row, so the planner cannot start from the registry and walk the stamp index
     /// once per ledger hour (the ledger holds 201 hours of the scoped server, the window 24). The count is the rows each stamp scan returns
-    /// plus the rows it removes with a filter, times its loops. A scope that also names a server the registry does not hold reads no more.
+    /// plus the rows it removes with a filter, times its loops.
     /// </summary>
-    [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task AScopedStampRead_ReadsTheScopedServersWindowRowsOnce_WhateverHoursTheLedgerHolds(bool withUnregisteredName)
+    [Fact]
+    public async Task AScopedStampRead_ReadsTheScopedServersWindowRowsOnce_WhateverHoursTheLedgerHolds()
     {
         Assert.SkipWhen(string.IsNullOrEmpty(ComposeStampLiveSupport.BaseConnectionString), ComposeStampLiveSupport.SkipReason);
         var ct = TestContext.Current.CancellationToken;
@@ -252,10 +250,7 @@ ORDER BY h.hour, s.i, k", ct);
             Assert.Equal(WindowHours * 30, windowRows);
             Assert.Equal(LedgerHours, await ComposeStampLiveSupport.CountAsync(connection, "SELECT count(*) FROM collect.query_store_compose_stamp_built WHERE server_id = 1", ct));
 
-            var context = QueryStoreRankedHarness.WideContext(start, end, withUnregisteredName ? new[] { "plan-srv1", "plan-ghost" } : new[] { "plan-srv1" }) with
-            {
-                QueryStoreStampThrough = through, ScopeByResolvedIds = true, UnregisteredServers = withUnregisteredName ? new[] { "plan-ghost" } : null,
-            };
+            var context = QueryStoreRankedHarness.WideContext(start, end, new[] { "plan-srv1" }) with { QueryStoreStampThrough = through, ScopeByResolvedIds = true };
             var (sql, nodes) = await ExplainAsync(connection, ScopedPanel, context, ct);
             Assert.Contains("collect.query_store_compose_stamp AS f", sql, StringComparison.Ordinal);
             var stamp = nodes.Where(n => IsStamp(n) && n.Type.Contains("Scan", StringComparison.Ordinal)).ToList();

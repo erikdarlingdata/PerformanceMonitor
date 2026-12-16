@@ -959,7 +959,7 @@ public static class ComposeCompiler
            fact row (`f.`, the rollup rows and the wide rows both carry server_id) and, for the stale arm's ledger probe, on the ledger
            row (`b.`). A server predicate on the registry row (`s.`) lets the planner start from the registry and walk the stamp index once
            per ledger hour (#11777). The unregistered names take no part here: every arm joins the registry, so a name with no registry row
-           matches nothing, and an OR over the two rows would read every server's stamp rows of the window. */
+           matches nothing there. The outer fact predicate keeps them for the raw arm, which reads stored names. */
         var stampRelation = stampPlan is null
             ? null
             : new StampRelation(stampPlan.Partials, stampThroughParam!,
@@ -2306,9 +2306,9 @@ public static class ComposeCompiler
         var stale = $"SELECT {Head}{rowPartials} FROM "
             + $"(SELECT b.hour, array_agg(b.server_id) AS server_ids FROM {built} AS b "
             + $"WHERE b.hour >= date_trunc('hour', {wideStartParam}) AND b.hour < {through} AND b.built_seq IS DISTINCT FROM b.late_seq"
-            /* The server scope on the LEDGER row too (#5582 part 3, found on a live plan): spelled only over the registry join it is applied
+            /* The server scope on the LEDGER row too (#5582 part 3, found on a live plan): spelled only over the fact row it is applied
                after the lateral, so every stale pair of every server cost a wide-table probe and a scoped panel paid for servers it never
-               asked about. On b it is applied before the lateral; the scope over s stays for the unregistered-name spelling. */
+               asked about. On b it is applied before the lateral. */
             + (stamp.LedgerScopeSql is null ? string.Empty : " AND " + stamp.LedgerScopeSql)
             + " GROUP BY b.hour) AS sh "
             + $"CROSS JOIN LATERAL (SELECT w.* FROM {wide} AS w WHERE w.server_id = ANY(sh.server_ids) AND w.collection_time >= sh.hour AND w.collection_time < sh.hour + interval '1 hour' "
