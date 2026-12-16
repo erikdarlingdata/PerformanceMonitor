@@ -51,7 +51,8 @@ internal sealed class DarlingSpeedBudgetState : IDarlingSeedPhases
 
     /// <summary>
     /// How long a step of <see cref="FinishAsync"/> took that <c>DarlingSeeded.Timings</c> cannot name, because the store times <see cref="FinishAsync"/>
-    /// as one phase. <c>policy_jobs_run</c> is the single run of every TimescaleDB policy job.
+    /// as one phase. <c>policy_jobs_run</c> is the single run of every TimescaleDB policy job. <c>query_store_latest_apply</c> and <c>query_store_wide_apply</c>
+    /// are the time the two interval tables' applies took in all the days' batches, which run in <see cref="AfterDayAsync"/>.
     /// </summary>
     public Dictionary<string, TimeSpan> Timings { get; } = new(StringComparer.Ordinal);
 
@@ -82,16 +83,22 @@ internal sealed class DarlingSpeedBudgetState : IDarlingSeedPhases
         var serverIds = await ReadSqlServerIdsAsync(connection, ct);
         if (serverIds.Count > 0)
         {
+            /* The service prepares the latest table's claim and then the wide table's for every batch (DarlingCollectorRunner, one coverage row each), and the two
+               tables' claims are as old as each other here, so a read that needs both finds the same history behind each. */
+            var latest = new QueryStoreIntervalLatest(_logger, () => filledClockUtc);
             var wide = new QueryStoreIntervalWide(_logger, () => filledClockUtc);
             foreach (var serverId in serverIds)
             {
+                Assert(await latest.PrepareServerAsync(connection, serverId, 0, ct), $"The Query Store latest writer could not prepare server {serverId}.");
                 Assert(await wide.PrepareServerAsync(connection, serverId, 0, ct), $"The Query Store wide writer could not prepare server {serverId}.");
             }
 
+            _latest = latest;
             _wide = wide;
         }
     }
 
+    private QueryStoreIntervalLatest? _latest;
     private QueryStoreIntervalWide? _wide;
 
     private static void Assert(bool ok, string message)
@@ -117,13 +124,14 @@ internal sealed class DarlingSpeedBudgetState : IDarlingSeedPhases
     }
 
     /// <summary>
-    /// #11715: the service's own apply (<see cref="QueryStoreIntervalWide.ApplyBatchAsync"/>) for each raw Query Store batch the day holds, oldest first and one
-    /// transaction each, as the collector's COPY runs it. The wide table is written from raw only here, so it holds what a fill would, and the coverage
-    /// row's <c>applied_through</c> reaches the day's last batch.
+    /// #11715: the service's own applies for each raw Query Store batch the day holds, oldest first and one transaction each, as the collector's COPY runs them: the
+    /// latest-snapshot table (<see cref="QueryStoreIntervalLatest.ApplyBatchAsync"/>) and then the wide table (<see cref="QueryStoreIntervalWide.ApplyBatchAsync"/>).
+    /// Neither table is written from raw anywhere else, so each holds what a fill would, and each coverage row's <c>applied_through</c> reaches the day's last batch.
+    /// The latest table is what <c>RegressionSpans.CostFromLatest</c> starts a 24 hour regression read's baseline from, and what <c>PlanRegressionDaily</c> builds from.
     /// </summary>
-    private async Task ApplyQueryStoreWideAsync(NpgsqlConnection connection, DateTime dayStartUtc, DateTime dayEndUtc, CancellationToken ct)
+    private async Task ApplyQueryStoreIntervalsAsync(NpgsqlConnection connection, DateTime dayStartUtc, DateTime dayEndUtc, CancellationToken ct)
     {
-        if (_wide is null)
+        if (_wide is null || _latest is null)
         {
             return;
         }
@@ -148,11 +156,23 @@ internal sealed class DarlingSpeedBudgetState : IDarlingSeedPhases
         foreach (var (serverId, collectionTime, databases) in batches)
         {
             await using var transaction = await connection.BeginTransactionAsync(ct);
-            var result = await _wide.ApplyBatchAsync(connection, transaction, serverId, collectionTime, databases, skipApply: false, 0, ct);
-            Assert(result == QueryStoreIntervalWide.ApplyResult.Applied, $"The Query Store wide apply for server {serverId} at {collectionTime:o} was recorded as pending.");
+
+            var latestWatch = Stopwatch.StartNew();
+            var latestResult = await _latest.ApplyBatchAsync(connection, transaction, serverId, collectionTime, databases, skipApply: false, 0, ct);
+            AddTiming("query_store_latest_apply", latestWatch.Elapsed);
+            Assert(latestResult == QueryStoreIntervalLatest.ApplyResult.Applied, $"The Query Store latest apply for server {serverId} at {collectionTime:o} was recorded as pending.");
+
+            var wideWatch = Stopwatch.StartNew();
+            var wideResult = await _wide.ApplyBatchAsync(connection, transaction, serverId, collectionTime, databases, skipApply: false, 0, ct);
+            AddTiming("query_store_wide_apply", wideWatch.Elapsed);
+            Assert(wideResult == QueryStoreIntervalWide.ApplyResult.Applied, $"The Query Store wide apply for server {serverId} at {collectionTime:o} was recorded as pending.");
+
             await transaction.CommitAsync(ct);
         }
     }
+
+    private void AddTiming(string name, TimeSpan elapsed) =>
+        Timings[name] = Timings.TryGetValue(name, out var total) ? total + elapsed : elapsed;
 
     public async Task AfterDayAsync(string connectionString, DateTime dayStartUtc, DateTime dayEndUtc, CancellationToken ct)
     {
@@ -161,7 +181,7 @@ internal sealed class DarlingSpeedBudgetState : IDarlingSeedPhases
         dayEndUtc = new DateTime(dayEndUtc.Ticks - dayEndUtc.Ticks % TimeSpan.TicksPerSecond, dayEndUtc.Kind);
 
         await using var connection = await OpenAsync(connectionString, ct);
-        await ApplyQueryStoreWideAsync(connection, dayStartUtc, dayEndUtc, ct);
+        await ApplyQueryStoreIntervalsAsync(connection, dayStartUtc, dayEndUtc, ct);
 
         /* The next day's partitions, made at the close of this one: the pass makes today and three days ahead, so one pass at the start
            would leave the week's last days to DEFAULT. */
