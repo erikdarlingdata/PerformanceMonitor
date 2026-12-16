@@ -245,7 +245,7 @@ internal static class DarlingSeedSnapshot
         if (process.ExitCode != 0)
         {
             var text = await output + await errors;
-            throw new InvalidOperationException($"The seed save or restore command exited {process.ExitCode}: {text[..Math.Min(text.Length, 600)]}");
+            throw new InvalidOperationException($"The seed save or restore command exited {process.ExitCode}: {text[Math.Max(0, text.Length - 700)..]}");
         }
     }
 }
