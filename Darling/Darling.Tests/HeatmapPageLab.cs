@@ -39,6 +39,13 @@ public sealed class HeatmapPageLab
             }
 
             var end = DateTime.UtcNow;
+            for (var i = 0; i < 60; i++)
+            {
+                var tick = await QueryHeatmapHourly.RunTickAsync(ds, end, 7, Microsoft.Extensions.Logging.Abstractions.NullLogger.Instance, ct);
+                Console.WriteLine($"KEEP: tick {i} built {tick.HoursBuilt} failed {tick.Failed} deferred {tick.Deferred}");
+                if (tick.HoursBuilt == 0) break;
+            }
+
             var start = end.AddHours(-24);
             var (_, coverage) = await ComposeStoreAvailability.GetRollupsAsync(ds, ct);
             foreach (var (label, bucket, limit) in new[] { ("old page", 10, 1000), ("new page", 5, 2016), ("old page", 10, 1000), ("new page", 5, 2016) })
