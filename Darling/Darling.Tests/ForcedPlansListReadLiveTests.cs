@@ -78,7 +78,7 @@ LIMIT 2001";
 
     [Fact]
     public Task TheForceList_ReturnsTheOldStatementsRows_AndSortsLittle() =>
-        WithSeedAsync(async (connection, serverId, from, to, ct) =>
+        WithSeedAsync(fewGaps: true, body: async (connection, serverId, from, to, ct) =>
         {
             var expected = await RowsAsync(connection, OldSql, serverId, from, to, null, null, ct);
             var actual = await RowsAsync(connection, DarlingForcedPlanStateReader.ForcesSql(DatabaseFilter.All, 2000), serverId, from, to, null, null, ct);
@@ -94,9 +94,9 @@ LIMIT 2001";
             var oldSort = await SortKilobytesAsync(connection, OldSql, serverId, from, to, ct);
             var newSort = await SortKilobytesAsync(connection, DarlingForcedPlanStateReader.ForcesSql(DatabaseFilter.All, 2000), serverId, from, to, ct);
             Assert.True(oldSort > 800, $"the seed's old sort held only {oldSort} kB, so it does not show the defect");
-            /* #11774: the absence step ranks the rows of the forces with a gap (half of the forces here), so the sort is no longer a few kB, but it stays
-               below the old statement's, which sorted every capture row of the window. */
-            Assert.True(newSort < oldSort * 0.95, $"the force list sorted {newSort} kB: it sorts the window's capture rows again (the old statement sorted {oldSort} kB)");
+            /* #11774: with about 1 force in 20 holding a gap, the absence step ranks only that force's rows, so the sort stays under a third of the old
+               statement's, which sorted every capture row of the window. */
+            Assert.True(newSort * 3 < oldSort, $"the force list sorted {newSort} kB: it sorts the window's capture rows again (the old statement sorted {oldSort} kB)");
         });
 
     /// <summary>
@@ -321,12 +321,19 @@ LIMIT 2001";
     /// <summary>
     /// 40 forces over two databases (the first 20 in DbA), one capture a minute for 400 minutes, each capture a marker row per database. By plan number mod 4:
     /// 0 present in every capture, 1 first captured 100 minutes ago, 2 missing from the captures 50 to 60 minutes ago, 3 removed 20 minutes ago (its newest
-    /// row is the capture before). Every seventh force has a failure count and reason, which moves it up the order.
+    /// row is the capture before). Every seventh force has a failure count and reason, which moves it up the order. With <c>fewGaps</c> only plans 2 and 22 keep
+    /// the gap and the other mod-2 plans are present throughout, which is the shape of a real store where a gap is rare.
     /// </summary>
     private static Task WithSeedAsync(Func<NpgsqlConnection, int, DateTime, DateTime, CancellationToken, Task> body) =>
-        WithSeedAsync((connection, serverId, from, to, _, ct) => body(connection, serverId, from, to, ct));
+        WithSeedAsync(false, (connection, serverId, from, to, _, ct) => body(connection, serverId, from, to, ct));
 
-    private static async Task WithSeedAsync(Func<NpgsqlConnection, int, DateTime, DateTime, string, CancellationToken, Task> body)
+    private static Task WithSeedAsync(bool fewGaps, Func<NpgsqlConnection, int, DateTime, DateTime, CancellationToken, Task> body) =>
+        WithSeedAsync(fewGaps, (connection, serverId, from, to, _, ct) => body(connection, serverId, from, to, ct));
+
+    private static Task WithSeedAsync(Func<NpgsqlConnection, int, DateTime, DateTime, string, CancellationToken, Task> body) =>
+        WithSeedAsync(false, body);
+
+    private static async Task WithSeedAsync(bool fewGaps, Func<NpgsqlConnection, int, DateTime, DateTime, string, CancellationToken, Task> body)
     {
         var baseConnectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
         Assert.SkipWhen(string.IsNullOrEmpty(baseConnectionString), "Set DARLING_TEST_PG to run the live plan tests (each mints its own scratch database).");
@@ -352,9 +359,9 @@ LIMIT 2001";
                   FROM generate_series(1, $4) p CROSS JOIN generate_series(0, $5 - 1) m
                   WHERE CASE p % 4 WHEN 0 THEN true
                                    WHEN 1 THEN m <= 100
-                                   WHEN 2 THEN m < 50 OR m > 60
+                                   WHEN 2 THEN ($6 AND p NOT IN (2, 22)) OR m < 50 OR m > 60
                                    ELSE m >= 20 END",
-                CollectionIdGenerator.Next(), to.AddMinutes(-1), serverId, Forces, Captures);
+                CollectionIdGenerator.Next(), to.AddMinutes(-1), serverId, Forces, Captures, fewGaps);
             await ExecAsync(connection, ct,
                 @"INSERT INTO collect.query_store_forced_plans (collection_id, collection_time, server_id, server_name, database_name)
                   SELECT $1 + 9000000 + d * 100000 + m, $2 - m * interval '1 minute', $3, 'a8570', CASE WHEN d = 0 THEN 'DbA' ELSE 'DbB' END

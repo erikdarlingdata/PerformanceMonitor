@@ -123,8 +123,7 @@ LIMIT {MaxHints}";
     /// $1 server, $2 database array and $3 newest capture array (parallel, the <see cref="CapturesSql(DatabaseFilter)"/> rows, so the database
     /// filter is already applied), $4 query_id or NULL.
     /// <para>#11774: the hints share the marker row's collection_time (one pass stamps one time), so the rows are matched to each database's
-    /// newest capture by equality and <c>= ANY($3)</c> bounds the scan to the capture times themselves. The statement used to find the newest
-    /// markers again and then read every row of the window to match them.</para>
+    /// newest capture by equality and <c>= ANY($3)</c> bounds the scan to the capture times themselves.</para>
     /// </summary>
     public const string CountsSql = @"
 SELECT h.database_name, COUNT(*), COUNT(*) FILTER (WHERE " + FailingPredicate + @")
@@ -134,7 +133,7 @@ WHERE h.server_id = $1 AND h.collection_time = ANY($3::timestamp[]) AND h.query_
 AND   ($4::bigint IS NULL OR h.query_id = $4)
 GROUP BY h.database_name";
 
-    /// <summary>The window, hints, absence and newest-capture steps of <see cref="HintsSql"/> (the count no longer uses them, #11774).</summary>
+    /// <summary>The window, hints, absence and newest-capture steps of <see cref="HintsSql"/>.</summary>
     internal static string Ctes(DatabaseFilter databases) => $@"win AS (
     SELECT database_name, collection_time, query_hint_id, query_id, query_hint_text, last_query_hint_failure_reason,
            query_hint_failure_count, source_desc

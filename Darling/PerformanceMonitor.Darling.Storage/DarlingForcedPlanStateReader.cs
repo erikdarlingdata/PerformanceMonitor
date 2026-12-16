@@ -199,8 +199,7 @@ JOIN collect.query_store_plan_map AS m
     /// time (the collector writes both at one time, so none in practice) keeps the old count as the fallback. The markers are also read only for
     /// databases that have a force row in the window: a database without a force never reaches <c>bounds</c>, <c>newest</c> or the absence step,
     /// and a store of hundreds of databases with a handful of forces read and sorted every database's markers for nothing.</para>
-    /// <para>#11774: the last absence (<c>absent</c>) is found without joining the markers to the force rows, which planned as a merge anti join on
-    /// (database, time) with the plan id only as a filter and so multiplied the markers by the plan rows. <c>presence</c> numbers each database's
+    /// <para>#11774: the last absence (<c>absent</c>) is found without joining the markers to the force rows. <c>presence</c> numbers each database's
     /// markers newest first (<c>mr</c>) and numbers the markers a gappy force is present at in the same order (<c>i</c>). Present at the markers
     /// numbered 1, 2, 4 gives i = 1, 2, 3, so the first position where <c>mr</c> differs from <c>i</c> is the newest marker the force missed
     /// (<c>miss_rank</c>), or one past its last present marker when every position matches, or the newest marker when it is present at none. The
@@ -287,12 +286,10 @@ LIMIT {maxForces + 1}";
     /// <see cref="CapturesSql(DatabaseFilter)"/> rows, so the database filter is already applied), $4 query_id or NULL, $5 plan_id or NULL
     /// (#6560). A database with no marker in the window has no count either way.
     /// <para>#8570: a force counts when its newest row of the window is at or after its database's newest marker, which is the same as
-    /// a row at or after that marker existing, so the count reads those rows only and counts distinct plan ids. It used to build
-    /// <c>BaseCtes</c>' newest-row-per-force step over the whole window, which materialized and sorted every capture row of the window.</para>
-    /// <para>#11774: the rows are matched to each database's newest capture by equality, one collector pass stamps the marker row and its
+    /// a row at or after that marker existing, so the count reads those rows only and counts distinct plan ids.</para>
+    /// <para>#11774: the rows are matched to each database's newest capture by equality, because one collector pass stamps the marker row and its
     /// plan rows with one collection_time, and the capture times the caller already read are passed in, so the statement does not find
-    /// the newest markers again. The earlier form joined on <c>collection_time &gt;= newest</c> with only an upper bound, so it read every
-    /// row the table holds for the server up to the window's end. <c>= ANY($3)</c> on the scan bounds the read to the capture times themselves.</para>
+    /// the newest markers again. <c>= ANY($3)</c> on the scan bounds the read to the capture times themselves.</para>
     /// </summary>
     public const string CountsSql = @"
 SELECT p.database_name, COUNT(DISTINCT p.plan_id)
