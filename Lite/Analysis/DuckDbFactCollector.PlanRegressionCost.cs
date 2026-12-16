@@ -1310,13 +1310,32 @@ HAVING bool_or(two_plans)";
     internal const double PlanRegressionOneHoldTolerance = 1.5;
 
     /// <summary>
-    /// The time the cost statement is estimated to take over <paramref name="rows"/> source rows: the fixed cost and a cost for every row,
-    /// times <paramref name="priceFactor"/> (<see cref="PlanRegressionHoldPrice"/>: 1 or more, so the estimate is never below the
-    /// row price's).
+    /// What one key of a compare's keyed read is priced at in the cost statement, in microseconds (#11829): 150, measured on the
+    /// statement over a synthetic store with the rows held fixed and the keys varied, where 50 keys over 400,000 rows took 124 ms and
+    /// 7,000 keys took 1,239 ms. A key is a query with two plans: the statement joins the keys, ranks each one's plans and returns
+    /// candidates, so a hold that reads many keys costs far more than its rows say. The same synthetic store with the keys held fixed
+    /// and the rows varied rose by under a third as the rows grew eightfold, so the key count, not the row count, is the larger term.
+    /// It is added to the row price (<see cref="PlanRegressionStatementRowMicroseconds"/>), which is not changed.
     /// </summary>
-    internal static TimeSpan EstimatedStatement(long rows, double priceFactor = 1.0)
+    internal const double PlanRegressionStatementKeyMicroseconds = 150.0;
+
+    /// <summary>
+    /// The rows a statement over <paramref name="rows"/> source rows and <paramref name="keys"/> keys is priced as, at the row price
+    /// (#11829): its rows and, for every key, the rows that cost as much as the key does (<see cref="PlanRegressionStatementKeyMicroseconds"/>).
+    /// A first batch's budget (<see cref="FirstBatchRows"/>) is counted in these rows, so a database with many keys takes more of it.
+    /// </summary>
+    internal static long StatementPricedRows(long rows, long keys) =>
+        Math.Max(0, rows) + (long)Math.Ceiling(Math.Max(0, keys) * PlanRegressionStatementKeyMicroseconds / PlanRegressionStatementRowMicroseconds);
+
+    /// <summary>
+    /// The time the cost statement is estimated to take over <paramref name="rows"/> source rows and <paramref name="keys"/> keys: the
+    /// fixed cost, a cost for every row and a cost for every key (#11829), times <paramref name="priceFactor"/>
+    /// (<see cref="PlanRegressionHoldPrice"/>: 1 or more, so the estimate is never below the row price's). A read with no key has none.
+    /// </summary>
+    internal static TimeSpan EstimatedStatement(long rows, double priceFactor = 1.0, long keys = 0)
     {
-        var micros = (PlanRegressionStatementFixedCost.TotalMicroseconds + Math.Max(0, rows) * PlanRegressionStatementRowMicroseconds) * Math.Max(1.0, priceFactor);
+        var micros = (PlanRegressionStatementFixedCost.TotalMicroseconds + Math.Max(0, rows) * PlanRegressionStatementRowMicroseconds
+            + Math.Max(0, keys) * PlanRegressionStatementKeyMicroseconds) * Math.Max(1.0, priceFactor);
         return micros >= TimeSpan.MaxValue.TotalMicroseconds / 2 ? TimeSpan.MaxValue / 2 : TimeSpan.FromMicroseconds(micros);
     }
 
@@ -1325,19 +1344,21 @@ HAVING bool_or(two_plans)";
     /// expected to end within <see cref="PlanRegressionOneHoldTolerance"/> times <paramref name="target"/>: every database goes into
     /// the first hold, as one statement. The estimate is scaled by <paramref name="priceFactor"/>.
     /// </summary>
-    internal static bool FitsOneHold(long rows, TimeSpan heldSoFar, TimeSpan target, double priceFactor = 1.0) =>
-        heldSoFar + EstimatedStatement(rows, priceFactor) <= target * PlanRegressionOneHoldTolerance;
+    internal static bool FitsOneHold(long rows, TimeSpan heldSoFar, TimeSpan target, double priceFactor = 1.0, long keys = 0) =>
+        heldSoFar + EstimatedStatement(rows, priceFactor, keys) <= target * PlanRegressionOneHoldTolerance;
 
     /// <summary>
     /// How many rows the first batch may read when it runs under the hold that listed the databases (#9994). Every listed row when the
     /// whole read <see cref="FitsOneHold"/>. Otherwise the rows whose statement, scaled by <paramref name="priceFactor"/>, is expected
     /// to end inside <paramref name="target"/>, counted from the start of the hold. Zero when even the fixed cost does not fit. The
     /// batch takes the databases that fit these rows and skips the rest, or the smallest database alone when none fits
-    /// (<see cref="TakeBatch"/>).
+    /// (<see cref="TakeBatch"/>). A compare's keyed read passes <paramref name="listedKeys"/>, the keys of every listed database
+    /// (#11829): the read is priced with them, and the rows returned are priced rows (<see cref="StatementPricedRows"/>), which a
+    /// database counts as its rows and its keys' share.
     /// </summary>
-    internal static long FirstBatchRows(long listedRows, TimeSpan heldSoFar, TimeSpan target, double priceFactor = 1.0)
+    internal static long FirstBatchRows(long listedRows, TimeSpan heldSoFar, TimeSpan target, double priceFactor = 1.0, long listedKeys = 0)
     {
-        if (FitsOneHold(listedRows, heldSoFar, target, priceFactor)) return long.MaxValue;
+        if (FitsOneHold(listedRows, heldSoFar, target, priceFactor, listedKeys)) return long.MaxValue;
         var room = (target - heldSoFar).TotalMicroseconds / Math.Max(1.0, priceFactor) - PlanRegressionStatementFixedCost.TotalMicroseconds;
         if (!(room > 0)) return 0;
         var rows = room / PlanRegressionStatementRowMicroseconds;
@@ -2117,7 +2138,7 @@ HAVING bool_or(two_plans)";
            the list. A hold takes at least one database, so a
            later hold whose largest database alone is past what that rate allows runs past its target, as the hold after a first hold
            with no room does. */
-        void ReportHold(long rows, TimeSpan heldBefore, TimeSpan actual, double priceFactor, bool firstHold, bool noRoom)
+        void ReportHold(long rows, TimeSpan heldBefore, TimeSpan actual, double priceFactor, bool firstHold, bool noRoom, long keys = 0)
         {
             holds++;
             if (!firstBatchInListHold) return;
@@ -2126,10 +2147,10 @@ HAVING bool_or(two_plans)";
             var pastTarget = actual > target;
             /* A hold whose read faults or is cancelled throws before it is reported: it carries no time, so it neither raises the factor
                nor ends the run of overruns. */
-            holdPrice!.Note(EstimatedStatement(rows), actual - heldBefore, PlanRegressionHoldPrice.Overran(actual, target), firstHold, noRoom);
+            holdPrice!.Note(EstimatedStatement(rows, 1.0, keys), actual - heldBefore, PlanRegressionHoldPrice.Overran(actual, target), firstHold, noRoom);
             if (!pastTarget) return;
             overrunLines.Add(DescribeHoldPastTarget(
-                context.ServerName, context.ServerId, holds, rows, heldBefore + EstimatedStatement(rows, priceFactor), actual, target, priceFactor));
+                context.ServerName, context.ServerId, holds, rows, heldBefore + EstimatedStatement(rows, priceFactor, keys), actual, target, priceFactor));
             /* #11484: a hold that ran past three times its target says what it was priced at and what its rows cost. A target of zero (a
                test's way to put every hold past it) has no multiple to run past. */
             if (target > TimeSpan.Zero && actual > target * PlanRegressionFarPastTargetFactor)
@@ -2137,7 +2158,7 @@ HAVING bool_or(two_plans)";
                 var sized = pricedMicrosPerRow > 0;
                 var priced = sized
                     ? TimeSpan.FromMicroseconds(pricedFixedMicros + rows * pricedMicrosPerRow)
-                    : heldBefore + EstimatedStatement(rows, priceFactor);
+                    : heldBefore + EstimatedStatement(rows, priceFactor, keys);
                 var pricedRate = sized ? pricedMicrosPerRow : PlanRegressionStatementRowMicroseconds * Math.Max(1.0, priceFactor);
                 var actualRate = rows > 0 ? Math.Max(0, (actual - heldBefore).TotalMicroseconds) / rows : 0.0;
                 overrunLines.Add(DescribeHoldFarPastTarget(
@@ -2234,7 +2255,9 @@ HAVING bool_or(two_plans)";
                                 lowestHoldFixedCost = LowestHoldFixedCost(source);
                                 firstPriceFactor = holdPrice!.Factor;
                                 firstHeldBefore = s_firstHeldBefore.Value ?? (firstSetupTime > holdFixedCost ? firstSetupTime : holdFixedCost);
-                                budget = FirstBatchRows(listedRows, firstHeldBefore, target, firstPriceFactor);
+                                /* #11829: the keys the key pass found are known before this hold, so the first hold is priced with them as
+                                   well as with its rows: a hold of thousands of keys costs more than its rows say. */
+                                budget = FirstBatchRows(listedRows, firstHeldBefore, target, firstPriceFactor, pending.Sum(d => (long)keyPass.KeyCount(d.Name)));
                                 if (StoredFit() is { } storedFit)
                                 {
                                     var fitCeilingRows = FitCeilingRows(storedFit);
@@ -2252,10 +2275,10 @@ HAVING bool_or(two_plans)";
                                    and the sizer's fit takes over from the hold after it. A warm read is priced as before. */
                                 if (holdPrice!.IsCold(context.ServerId)) budget = Math.Min(budget, ColdFirstBatchRows(firstHeldBefore, target));
 
-                                firstNoRoom = NoDatabaseFits(pending, budget);
                                 sizer = new PlanRegressionKeyedHoldSizer(
                                     pending.Select(d => new PlanRegressionKeyedHoldSizer.Database(d.Name, d.Rows, keyPass.KeyCount(d.Name))),
                                     target, holdFixedCost, s_remainderCeiling.Value ?? RemainderCeiling(duckDb));
+                                firstNoRoom = sizer.NoDatabaseFitsFirst(budget);
                                 keyPassOnly = true;
                                 keyedFirstPriced = true;
                                 return new List<T>();
@@ -2393,12 +2416,12 @@ HAVING bool_or(two_plans)";
                        reported with the factor and the estimate it was sized at, and teaches the price as a first hold does. A first hold
                        the stored fit sized teaches it nothing (#11314). */
                     keyedFirstPriced = false;
-                    firstEstimatedHold = firstHeldBefore + EstimatedStatement(batchRows, firstPriceFactor);
+                    firstEstimatedHold = firstHeldBefore + EstimatedStatement(batchRows, firstPriceFactor, keyedBatch?.Keys ?? 0);
                     time.FirstBatch = new FirstBatchPricing(listedRows, firstEstimatedHold, held, firstPriceFactor);
-                    ReportHold(batchRows, heldBefore, held, firstPriceFactor, firstHold: firstHoldSizedBy is null, noRoom: firstNoRoom);
+                    ReportHold(batchRows, heldBefore, held, firstPriceFactor, firstHold: firstHoldSizedBy is null, noRoom: firstNoRoom, keys: keyedBatch?.Keys ?? 0);
                     holdPrice?.NoteWarm(context.ServerId);
                 }
-                else ReportHold(batchRows, heldBefore, held, 1.0, firstHold: false, noRoom: false);
+                else ReportHold(batchRows, heldBefore, held, 1.0, firstHold: false, noRoom: false, keys: keyedBatch?.Keys ?? 0);
                 /* #11345: the compare's first statement hold, sized from the server's fit of this read, past the time that fit gives it:
                    the host is slower than the fit says, as a cost read's first hold that overruns says of its fit. The hold's whole time
                    is compared with the floor and the rows at the rate times the margin, as the fit's own points are made. */
