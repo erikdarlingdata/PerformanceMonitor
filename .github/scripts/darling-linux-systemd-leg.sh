@@ -25,7 +25,8 @@ set -euo pipefail
 
 usage="usage: darling-linux-systemd-leg.sh <PerformanceMonitorDarling-linux-x64 tarball>"
 tarball="${1:?${usage}}"
-store_image="${STORE_IMAGE:-timescale/timescaledb:2.32.3-pg17}"
+# The pulled reference, from Docker Hub or its mirror when Hub refuses the pull (#11895).
+store_image="$(bash "$(dirname "${BASH_SOURCE[0]}")/pull-hub-image.sh" "${STORE_IMAGE:-timescale/timescaledb:2.32.3-pg17}")"
 store="${DARLING_SYSTEMD_STORE_NAME:-darling-systemd-store}"
 store_port="${DARLING_SYSTEMD_STORE_PORT:-55432}"
 health_port="${DARLING_SYSTEMD_HEALTH_PORT:-5154}"

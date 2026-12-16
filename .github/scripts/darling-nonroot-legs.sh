@@ -13,7 +13,8 @@ set -euo pipefail
 
 image="${1:?usage: darling-nonroot-legs.sh <image> <previous-image>}"
 previous="${2:?usage: darling-nonroot-legs.sh <image> <previous-image>}"
-store_image="${STORE_IMAGE:-timescale/timescaledb:2.32.3-pg17}"
+# The pulled reference, from Docker Hub or its mirror when Hub refuses the pull (#11895).
+store_image="$(bash "$(dirname "${BASH_SOURCE[0]}")/pull-hub-image.sh" "${STORE_IMAGE:-timescale/timescaledb:2.32.3-pg17}")"
 prefix="nonroot-$$"
 work="$(mktemp -d)"
 leg="setup"
