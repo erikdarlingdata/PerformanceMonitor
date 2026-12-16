@@ -159,6 +159,28 @@ public sealed class AnalyzeServerBesideEachOtherTests : IClassFixture<SharedDuck
         Assert.Equal(FailureLines(serialContext), FailureLines(parallelContext));
     }
 
+    /// <summary>
+    /// #11246: the plan regression collector is the pass's longest, so it asks for a slot first and the pass does not wait the other collectors'
+    /// time before it starts. With two slots the collectors that start first are the ones that asked first. In the collectors' order the
+    /// plan regression collector is the fifteenth of thirty-one to ask, so it starts after fourteen others have run in two slots.
+    /// </summary>
+    [Fact]
+    public async Task ThePlanRegressionCollector_StartsAmongTheFirstOfAnOnDemandPass()
+    {
+        await SeedAsync();
+
+        var started = new List<string>();
+        var facts = await new DuckDbFactCollector(_duckDb)
+        {
+            CollectorStartedForTests = (_, name) => { lock (started) started.Add(name); }
+        }.CollectFactsAsync(Window(familyParallelism: 2, detectorParallelism: 1));
+
+        var position = started.IndexOf(nameof(DuckDbFactCollector.CollectPlanRegressionFactsAsync));
+        Assert.True(position >= 0, "the plan regression collector never started");
+        Assert.True(position < 4, $"the plan regression collector started {position + 1}th of {started.Count}, behind collectors it need not wait for");
+        Assert.NotEmpty(facts);
+    }
+
     [Fact]
     public async Task TheAnomalyDetectors_RunBesideEachOther_AndReturnTheSerialPassesFactsInTheSerialOrder()
     {
