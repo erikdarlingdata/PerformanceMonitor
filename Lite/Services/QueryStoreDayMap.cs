@@ -45,9 +45,12 @@ internal static class QueryStoreDayMap
         internal long RowsIn(int serverId, bool timed, DateTime? from, DateTime? to, bool withNoHour) =>
             Entries.Where(e => e.ServerId == serverId && Matches(e, timed, from, to, withNoHour)).Sum(e => e.Rows);
 
-        /// <summary>True when the file holds a Regular row of <paramref name="serverId"/> in the range (<see cref="RowsIn"/>).</summary>
-        internal bool HoldsAny(int serverId, bool timed, DateTime? from, DateTime? to, bool withNoHour) =>
-            Entries.Any(e => e.ServerId == serverId && e.Rows > 0 && Matches(e, timed, from, to, withNoHour));
+        /// <summary>
+        /// True when the file holds a Regular row of <paramref name="serverId"/> in the range (<see cref="RowsIn"/>). An hour <paramref name="skipHour"/>
+        /// names (a day the read takes from its day file) does not count.
+        /// </summary>
+        internal bool HoldsAny(int serverId, bool timed, DateTime? from, DateTime? to, bool withNoHour, Func<DateTime, bool>? skipHour = null) =>
+            Entries.Any(e => e.ServerId == serverId && e.Rows > 0 && Matches(e, timed, from, to, withNoHour) && !(e.Hour is { } h && skipHour?.Invoke(h) == true));
 
         private static bool Matches(Entry e, bool timed, DateTime? from, DateTime? to, bool withNoHour) =>
             e.Hour is { } hour ? timed && (from is null || hour >= from) && (to is null || hour < to) : withNoHour;

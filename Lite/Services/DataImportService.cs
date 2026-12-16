@@ -293,7 +293,7 @@ SELECT
                without its file is read whole, so a failure here costs the compare read time and nothing else. */
             try
             {
-                var derived = await QueryStoreDerivedFiles.ReconcileAsync(_currentArchivePath, logger: null, CancellationToken.None);
+                var derived = await QueryStoreDerivedFiles.ReconcileAsync(_currentArchivePath, logger: null, CancellationToken.None, buildDayFiles: false);
                 if (derived.Built > 0 || derived.Swept > 0 || derived.Failed > 0)
                 {
                     AppLogger.Info("DataImport", $"Query Store derived files: built {derived.Built}, removed {derived.Swept}, failed {derived.Failed}");

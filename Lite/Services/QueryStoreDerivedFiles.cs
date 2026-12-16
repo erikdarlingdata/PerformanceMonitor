@@ -152,7 +152,7 @@ internal static class QueryStoreDerivedFiles
     /// </summary>
     internal static async Task<ReconcileResult> ReconcileAsync(
         string archivePath, ILogger? logger, CancellationToken cancellationToken, ArchiveReadLimiter? limiter = null,
-        Action<string>? beforeMoveForTests = null)
+        Action<string>? beforeMoveForTests = null, bool buildDayFiles = true)
     {
         ArgumentException.ThrowIfNullOrEmpty(archivePath);
 
@@ -223,9 +223,13 @@ internal static class QueryStoreDerivedFiles
                 logger?.LogInformation("Query Store derived files: built {Built}, removed {Swept}, failed {Failed} in {Elapsed} ms", built, swept, failed, watch.ElapsedMilliseconds);
             }
 
-            /* #11484: the day-sum files follow the derived files, under this gate. The pass takes no store lock, throws only a cancellation and
+            /* #11484: the day-sum files follow the derived files, under this gate, unless the caller builds none (an import builds the derived files
+               only: the next archive pass builds the days). The pass takes no store lock, throws only a cancellation and
                stops between days, so a cancelled pass keeps the derived files it just made. */
-            await QueryStoreDayFiles.ReconcileAsync(archivePath, logger, cancellationToken, limiter).ConfigureAwait(false);
+            if (buildDayFiles)
+            {
+                await QueryStoreDayFiles.ReconcileAsync(archivePath, logger, cancellationToken, limiter).ConfigureAwait(false);
+            }
 
             return new ReconcileResult(built, swept, failed);
         }

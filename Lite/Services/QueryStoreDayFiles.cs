@@ -77,6 +77,46 @@ internal static class QueryStoreDayFiles
 
     private sealed record DayPlan(DateOnly Day, string FileName, IReadOnlyList<string> DerivedPaths);
 
+    /// <summary>One day file's rows for one server: how many, the earliest <c>last_execution_time</c> (NULL when any is), the latest, and the newest <c>collection_time</c>.</summary>
+    internal readonly record struct DayBounds(long Rows, DateTime? MinLet, DateTime? MaxLet, DateTime? MaxCt)
+    {
+        /// <summary>True when every row of the day passes the window (the bucket path's closed test): no NULL <c>last_execution_time</c>, none before <paramref name="start"/>, none collected after <paramref name="end"/>.</summary>
+        internal bool ClosedFor(DateTime start, DateTime end) =>
+            Rows == 0 || (MinLet is { } min && min >= start && MaxCt is { } max && max <= end);
+
+        /// <summary>True when no row of the day passes a window that starts at <paramref name="start"/>: none has a <c>last_execution_time</c> that late.</summary>
+        internal bool OutsideOf(DateTime start) => Rows == 0 || (MaxLet is { } latest && latest < start);
+    }
+
+    /// <summary>
+    /// The bounds of <paramref name="serverId"/>'s rows in the day file at <paramref name="path"/>, read on <paramref name="connection"/> with no store
+    /// lock. Null when the file is gone or cannot be read (a pass swept it after the listing): its day is read as intervals.
+    /// </summary>
+    internal static async Task<DayBounds?> ReadBoundsAsync(DuckDBConnection connection, string path, int serverId, CancellationToken cancellationToken)
+    {
+        try
+        {
+            using var cmd = connection.CreateCommand();
+            cmd.CommandText = $@"SELECT count(*)::BIGINT, CASE WHEN count(min_let) < count(*) THEN NULL ELSE min(min_let) END, max(max_let), max(max_ct)
+FROM read_parquet('{DuckDbInitializer.EscapeSqlPath(path.Replace("\\", "/"))}')
+WHERE server_id = $1";
+            cmd.Parameters.Add(new DuckDBParameter { Value = serverId });
+            using var reader = await cmd.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+            if (!await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
+            {
+                return null;
+            }
+
+            static DateTime? T(System.Data.Common.DbDataReader r, int i) => r.IsDBNull(i) ? null : Convert.ToDateTime(r.GetValue(i), CultureInfo.InvariantCulture);
+            return new DayBounds(Convert.ToInt64(reader.GetValue(0), CultureInfo.InvariantCulture), T(reader, 1), T(reader, 2), T(reader, 3));
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or DuckDBException)
+        {
+            /* The file is gone or unreadable: the caller reads the day as intervals. */
+            return null;
+        }
+    }
+
     /// <summary>The folder the day files of <paramref name="archivePath"/> live in.</summary>
     internal static string FolderFor(string archivePath) => Path.Combine(archivePath, DirectoryName);
 
@@ -170,6 +210,27 @@ internal static class QueryStoreDayFiles
             })
             .ToList();
         return (days, null);
+    }
+
+    /// <summary>The newest closed days a start checks for a file: an upgrade leaves all of them without one.</summary>
+    internal const int StartupCheckedDays = 3;
+
+    /// <summary>
+    /// True when one of the newest <see cref="StartupCheckedDays"/> closed days (before <paramref name="today"/>, UTC) holds rows and has no file under its
+    /// current name (#11484). False while it cannot tell which days the derived files hold. Reads no file: it needs the day maps kept.
+    /// </summary>
+    internal static bool NewestClosedDayHasNoFile(string archivePath, DateOnly? today = null)
+    {
+        var (derived, missing) = ListDerived(archivePath);
+        var (days, unknown) = PlanDays(derived, missing);
+        if (unknown is not null)
+        {
+            return false;
+        }
+
+        var folder = FolderFor(archivePath);
+        var limit = today ?? DateOnly.FromDateTime(DateTime.UtcNow);
+        return days.Where(d => d.Day < limit).Take(StartupCheckedDays).Any(d => !File.Exists(Path.Combine(folder, d.FileName)));
     }
 
     private static string NameFor(DateOnly day, IEnumerable<string> derivedPaths)

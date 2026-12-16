@@ -88,6 +88,12 @@ public partial class DuckDbFactCollector
     /// <summary>A test seam: the holds the last read by day took when it answered.</summary>
     internal int PlanRegressionDayHoldsForTests { get; private set; }
 
+    /// <summary>A test seam: the days the last read by day took from day files, and the days it read as intervals.</summary>
+    internal (int FromFiles, int AsIntervals) PlanRegressionDaysForTests { get; private set; }
+
+    /// <summary>A test seam: runs after the read listed the day files and before it reads one, so a test can delete a file between the two.</summary>
+    internal Action<IReadOnlyList<(DateOnly Day, string Path)>>? AfterDayFilesListedForTests { get; set; }
+
     private const string DayPartialTableSql = @"CREATE OR REPLACE TEMP TABLE e2p (win INTEGER, database_name VARCHAR, query_id BIGINT, replica_role VARCHAR, query_hash VARCHAR, plan_id BIGINT,
     query_plan_hash VARCHAR, execs BIGINT, cpu_num DOUBLE, dur_num DOUBLE, last_exec TIMESTAMP, forced BOOLEAN, fail BIGINT, text_id BIGINT, rc_count BIGINT, n BIGINT, rc_num DOUBLE)";
 
@@ -108,8 +114,11 @@ public partial class DuckDbFactCollector
         var longest = TimeSpan.Zero;
         long longestRows = 0;
         var started = Stopwatch.GetTimestamp();
+        var daysFromFiles = 0;
+        var daysAsIntervals = 0;
+        var windowCount = firstScan == secondScan ? 1 : 2;
         string Line(string path) => string.Create(CultureInfo.InvariantCulture,
-            $"Plan regression by-day read for server {context.ServerId}: {path}, {holds} holds, {rowsRead} rows, longest hold {(long)longest.TotalMilliseconds} ms over {longestRows} priced rows, {(long)Stopwatch.GetElapsedTime(started).TotalMilliseconds} ms in all");
+            $"Plan regression by-day read for server {context.ServerId}: {path}, {windowCount} window(s), {daysFromFiles} days from files, {daysAsIntervals} days as intervals, {holds} holds, {rowsRead} rows, longest hold {(long)longest.TotalMilliseconds} ms over {longestRows} priced rows, {(long)Stopwatch.GetElapsedTime(started).TotalMilliseconds} ms in all");
 
         try
         {
@@ -185,13 +194,32 @@ public partial class DuckDbFactCollector
                 return held;
             }
 
+            /* No lock: the days that have a current day file, with this server's bounds of each (the file is read here and once more below for the days
+               taken). A file that is gone or fails to read leaves its day to the interval read. */
+            var listed = QueryStoreDayFiles.CurrentDays(duckDb.ArchivePath);
+            AfterDayFilesListedForTests?.Invoke(listed);
+            var fileBounds = new List<(DateOnly Day, string Path, QueryStoreDayFiles.DayBounds Bounds)>();
+            if (listed.Count > 0)
+            {
+                using var privateConnection = new DuckDBConnection("DataSource=:memory:");
+                await privateConnection.OpenAsync(token);
+                foreach (var (day, path) in listed)
+                {
+                    if (await QueryStoreDayFiles.ReadBoundsAsync(privateConnection, path, context.ServerId, token) is { } bounds) fileBounds.Add((day, path, bounds));
+                }
+            }
+
             /* The hot table's rows by hour, the one hold that lists them (the files' hours are known from the map): a day only the hot table holds has no
-               other count. */
+               other count. The days with any Regular hot row of the server are listed whatever the windows: a row a window excludes (collected after
+               its end) can still belong to the other window, and a row it passes changes the day's newest rows, so such a day is never taken from its file. */
+            var hotDays = new HashSet<DateOnly>();
             await HoldAsync(0, async connection =>
             {
                 using var cmd = connection.CreateCommand();
-                cmd.CommandText = @"SELECT date_trunc('hour', first_execution_time), count(*)::BIGINT FROM query_store_stats
-WHERE server_id = $1 AND execution_type_desc = 'Regular' AND last_execution_time >= $2 AND collection_time <= $3
+                cmd.CommandText = @"SELECT date_trunc('hour', first_execution_time), count(*)::BIGINT,
+       count(*) FILTER (WHERE last_execution_time >= $2 AND collection_time <= $3)::BIGINT
+FROM query_store_stats
+WHERE server_id = $1 AND execution_type_desc = 'Regular'
 GROUP BY 1";
                 cmd.Parameters.Add(new DuckDBParameter { Value = context.ServerId });
                 cmd.Parameters.Add(new DuckDBParameter { Value = both.ScanStart });
@@ -200,18 +228,73 @@ GROUP BY 1";
                 long read = 0;
                 while (await reader.ReadAsync(token))
                 {
-                    var count = Convert.ToInt64(reader.GetValue(1), CultureInfo.InvariantCulture);
+                    var total = Convert.ToInt64(reader.GetValue(1), CultureInfo.InvariantCulture);
+                    var count = Convert.ToInt64(reader.GetValue(2), CultureInfo.InvariantCulture);
                     read += count;
-                    if (reader.IsDBNull(0)) noHourRows += count;
-                    else
+                    if (reader.IsDBNull(0))
                     {
-                        var hour = Convert.ToDateTime(reader.GetValue(0), CultureInfo.InvariantCulture);
-                        hourRows[hour] = hourRows.GetValueOrDefault(hour) + count;
+                        noHourRows += count;
+                        continue;
                     }
+
+                    var hour = Convert.ToDateTime(reader.GetValue(0), CultureInfo.InvariantCulture);
+                    if (total > 0) hotDays.Add(DateOnly.FromDateTime(hour));
+                    if (count > 0) hourRows[hour] = hourRows.GetValueOrDefault(hour) + count;
                 }
 
                 return read;
             });
+
+            /* A day is taken from its file for a window only when every row of it passes the window (the bucket path's ClosedFor test) and the hot
+               table holds no Regular row of it. A day with no row that passes a window is not read for it. A file day serves one window and not the
+               other: each window's days left out of the interval read are in leftOut. */
+            var sums = new[]
+            {
+                new Dictionary<(string, long, string?, long?, string?, string?), BucketPartial>(),
+                new Dictionary<(string, long, string?, long?, string?, string?), BucketPartial>(),
+            };
+            var leftOut = new[] { new List<DateOnly>(), new List<DateOnly>() };
+            var leftOutOfBoth = new HashSet<DateOnly>();
+            if (fileBounds.Count > 0)
+            {
+                using var rowsConnection = new DuckDBConnection("DataSource=:memory:");
+                await rowsConnection.OpenAsync(token);
+                foreach (var (day, path, bounds) in fileBounds.OrderBy(f => f.Day))
+                {
+                    if (hotDays.Contains(day)) continue;
+                    var served = new bool[2];
+                    var skipped = new bool[2];
+                    for (var win = 0; win < 2; win++)
+                    {
+                        served[win] = bounds.ClosedFor(scans[win].ScanStart, scans[win].ScanEnd);
+                        skipped[win] = !served[win] && bounds.OutsideOf(scans[win].ScanStart);
+                    }
+
+                    if (!served.Any(x => x) && !skipped.All(x => x)) continue;
+                    List<BucketPartial>? rows = null;
+                    if (served.Any(x => x) && bounds.Rows > 0)
+                    {
+                        rows = await ReadDayFileRowsAsync(rowsConnection, path, context, strings, token);
+                        if (rows is null) continue;
+                    }
+
+                    for (var win = 0; win < 2; win++)
+                    {
+                        if (!served[win] && !skipped[win]) continue;
+                        leftOut[win].Add(day);
+                        if (served[win] && rows is not null) MergeInto(sums[win], rows);
+                    }
+
+                    if ((served[0] || skipped[0]) && (served[1] || skipped[1])) leftOutOfBoth.Add(day);
+                    if (served.Any(x => x)) daysFromFiles++;
+                }
+
+                /* A day the windows leave wholly out has no hour to price. */
+                foreach (var hour in hourRows.Keys.Where(h => leftOutOfBoth.Contains(DateOnly.FromDateTime(h))).ToList()) hourRows.Remove(hour);
+            }
+
+            daysAsIntervals = hourRows.Keys.Select(h => DateOnly.FromDateTime(h)).Distinct().Count();
+            PlanRegressionDaysForTests = (daysFromFiles, daysAsIntervals);
 
             /* The holds are planned one at a time: each is sized from the larger of the fixed row price and the row price the hold before it measured
                (its time less the fixed cost, over its priced rows), so a host whose rows cost more than the fixed price gets smaller holds from the
@@ -219,16 +302,11 @@ GROUP BY 1";
             var target = PlanRegressionHoldTargetForTests ?? PlanRegressionComparePairHoldTarget;
             var fixedMicros = PlanRegressionStatementFixedCost.TotalMicroseconds;
             var rowMicros = PlanRegressionStatementRowMicroseconds;
-            var sums = new[]
-            {
-                new Dictionary<(string, long, string?, long?, string?, string?), BucketPartial>(),
-                new Dictionary<(string, long, string?, long?, string?, string?), BucketPartial>(),
-            };
 
             async Task RunDayHoldAsync(PlanRegressionDayHold dayHold)
             {
                 var partials = new List<(int Win, BucketPartial Row)>();
-                var held = await HoldAsync(dayHold.Rows, connection => ReadDayHoldAsync(connection, context, plan, both, scans, sourceWindows, dayHold, partials));
+                var held = await HoldAsync(dayHold.Rows, connection => ReadDayHoldAsync(connection, context, plan, both, scans, sourceWindows, dayHold, partials, leftOut, leftOutOfBoth));
                 rowMicros = MeasuredRowMicros(PlanRegressionStatementRowMicroseconds, rowMicros, held, dayHold.Rows, fixedMicros);
 
                 /* A sum of win 2 is the sum of an interval both windows read as one row: it belongs to both. */
@@ -239,7 +317,8 @@ GROUP BY 1";
             var sortedHours = hourRows.OrderBy(h => h.Key).ToList();
             var nextHour = 0;
             DateTime? holdFrom = null;
-            while (true)
+            /* Every day left to the files: the interval read has no hour to read. */
+            while (sortedHours.Count > 0)
             {
                 var dayHold = NextDayHold(sortedHours, nextHour, holdFrom, fixedMicros, rowMicros, target, out nextHour);
                 await RunDayHoldAsync(dayHold);
@@ -326,16 +405,45 @@ GROUP BY 1";
     }
 
     /// <summary>
+    /// One day file's rows for the read's server on <paramref name="connection"/>, with the replica scope filter the interval read applies, as the
+    /// partial sums the interval read gives (#11484). Null when the file is gone or cannot be read: the day is then read as intervals.
+    /// </summary>
+    private static async Task<List<BucketPartial>?> ReadDayFileRowsAsync(
+        DuckDBConnection connection, string path, AnalysisContext context, BucketStoreState strings, System.Threading.CancellationToken token)
+    {
+        try
+        {
+            using var cmd = connection.CreateCommand();
+            cmd.Parameters.Add(new DuckDBParameter { Value = context.ServerId });
+            var text = $@"SELECT 0, database_name, query_id, replica_role, query_hash, plan_id, query_plan_hash, execs, cpu_num, dur_num, last_exec, forced, fail,
+       text_id, rc_count, n, rc_num
+FROM read_parquet('{DuckDbInitializer.EscapeSqlPath(path.Replace("\\", "/"))}')
+WHERE server_id = $1
+/*SEC*/";
+            cmd.CommandText = SecondaryReplicaScope.Apply(text, cmd, context, "PLAN_REGRESSION", "database_name", 2);
+            using var reader = await cmd.ExecuteReaderAsync(token);
+            var rows = new List<BucketPartial>();
+            while (await reader.ReadAsync(token)) rows.Add(ReadPartial(reader, strings));
+            return rows;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or DuckDBException)
+        {
+            /* The sweep deleted the file, or it is unreadable: the caller reads the day as intervals. */
+            return null;
+        }
+    }
+
+    /// <summary>
     /// The intervals of one hold into e2iv, for both windows in one pass over the source (#11484): each interval's newest row inside the first window
     /// (<c>w0</c>) and inside the second (<c>w1</c>), by the order <see cref="QueryStoreIntervalNewestSql.NewestIntervalRowSql"/> gives the keyed read. A
     /// row is read when either window passes it, and the filters of the bucket path's <c>IvSql</c> apply. The two windows overlap almost whole, so one
     /// pass reads each row once where one statement for each window read it twice. The bounds are the windows' union, for the scan's zone maps.
     /// </summary>
-    private static string DayIvSql(string rangePredicate, string start0, string end0, string start1, string end1, string low, string high) => $@"
+    private static string DayIvSql(string rangePredicate, string start0, string end0, string start1, string end1, string low, string high, string skip0, string skip1) => $@"
 CREATE OR REPLACE TEMP TABLE e2iv AS
 SELECT database_name, query_id, plan_id, replica_role, runtime_stats_interval_id, first_execution_time,
-       max({QueryStoreIntervalNewestSql.NewestIntervalRowSql}) FILTER (WHERE last_execution_time >= {start0} AND collection_time <= {end0}) AS w0,
-       max({QueryStoreIntervalNewestSql.NewestIntervalRowSql}) FILTER (WHERE last_execution_time >= {start1} AND collection_time <= {end1}) AS w1
+       max({QueryStoreIntervalNewestSql.NewestIntervalRowSql}) FILTER (WHERE last_execution_time >= {start0} AND collection_time <= {end0} AND {skip0}) AS w0,
+       max({QueryStoreIntervalNewestSql.NewestIntervalRowSql}) FILTER (WHERE last_execution_time >= {start1} AND collection_time <= {end1} AND {skip1}) AS w1
 FROM v_query_store_stats
 WHERE server_id = $1
 AND   execution_type_desc = 'Regular'
@@ -344,7 +452,7 @@ AND   query_id IS NOT NULL
 AND   ({rangePredicate})
 AND   last_execution_time >= {low}
 AND   collection_time <= {high}
-AND   ((last_execution_time >= {start0} AND collection_time <= {end0}) OR (last_execution_time >= {start1} AND collection_time <= {end1}))
+AND   ((last_execution_time >= {start0} AND collection_time <= {end0} AND {skip0}) OR (last_execution_time >= {start1} AND collection_time <= {end1} AND {skip1}))
 /*SEC*/
 GROUP BY database_name, query_id, plan_id, replica_role, runtime_stats_interval_id, first_execution_time";
 
@@ -375,13 +483,15 @@ GROUP BY win, database_name, query_id, replica_role, w.query_hash, plan_id, w.qu
     /// </summary>
     private async Task<long> ReadDayHoldAsync(
         DuckDBConnection connection, AnalysisContext context, ArchiveReadPlan plan, PlanRegressionCostWindow both, PlanRegressionCostWindow[] scans,
-        List<QueryStoreReducedSource.Window> sourceWindows, PlanRegressionDayHold hold, List<(int Win, BucketPartial Row)> sink)
+        List<QueryStoreReducedSource.Window> sourceWindows, PlanRegressionDayHold hold, List<(int Win, BucketPartial Row)> sink,
+        List<DateOnly>[] leftOut, HashSet<DateOnly> leftOutOfBoth)
     {
         var token = context.CancellationToken;
 
         /* The hold opens the files that hold its days and no other: a file the map does not know (one built since the read began) is opened. */
         bool HoldsDays(string derivedPath) =>
-            QueryStoreDayMap.TryGet(derivedPath) is not { } days || days.HoldsAny(context.ServerId, hold.Timed, hold.From, hold.To, hold.NoHour);
+            QueryStoreDayMap.TryGet(derivedPath) is not { } days
+            || days.HoldsAny(context.ServerId, hold.Timed, hold.From, hold.To, hold.NoHour, h => leftOutOfBoth.Contains(DateOnly.FromDateTime(h)));
 
         return await QueryStoreReducedSource.RunAsync(
             connection, _duckDb, plan, context.ServerId, sourceWindows,
@@ -406,7 +516,26 @@ GROUP BY win, database_name, query_id, replica_role, w.query_hash, plan_id, w.qu
                 var end1 = values.Add(scans[1].ScanEnd);
                 var low = values.Add(scans[0].ScanStart < scans[1].ScanStart ? scans[0].ScanStart : scans[1].ScanStart);
                 var high = values.Add(scans[0].ScanEnd > scans[1].ScanEnd ? scans[0].ScanEnd : scans[1].ScanEnd);
-                var text = DayIvSql(string.Join(" OR ", ranges.Select(r => $"({r})")), start0, end0, start1, end1, low, high)
+                /* The days a window takes from its files are not read for it: its filter leaves them out, and a row with no first_execution_time stays in. */
+                string LeftOutOf(List<DateOnly> days)
+                {
+                    if (days.Count == 0) return "true";
+                    var parts = new List<string>();
+                    var sorted = days.OrderBy(d => d).ToList();
+                    for (var i = 0; i < sorted.Count;)
+                    {
+                        var j = i;
+                        while (j + 1 < sorted.Count && sorted[j + 1] == sorted[j].AddDays(1)) j++;
+                        parts.Add($"(first_execution_time < {values.Add(sorted[i].ToDateTime(TimeOnly.MinValue))} OR first_execution_time >= {values.Add(sorted[j].AddDays(1).ToDateTime(TimeOnly.MinValue))})");
+                        i = j + 1;
+                    }
+
+                    return $"(first_execution_time IS NULL OR ({string.Join(" AND ", parts)}))";
+                }
+
+                var skip0 = LeftOutOf(leftOut[0]);
+                var skip1 = LeftOutOf(leftOut[1]);
+                var text = DayIvSql(string.Join(" OR ", ranges.Select(r => $"({r})")), start0, end0, start1, end1, low, high, skip0, skip1)
                     .Replace("v_query_store_stats", QueryStoreReducedSource.Marker, StringComparison.Ordinal);
                 using (var cmd = connection.CreateCommand())
                 {

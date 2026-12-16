@@ -2489,9 +2489,22 @@ HAVING bool_or(two_plans)";
         var ranked = keep.TryGet(key);
 
         var time = default(PlanRegressionStatementTime);
+        var fromKeep = ranked is not null;
         if (ranked is null)
         {
             Interlocked.Increment(ref _planRegressionCostStatementRuns);
+            /* #11246: one window is the two-window read with the same window twice, which reads each interval once (its win 2 rows) and answers by
+               day from the day files; window 0's rows are the rows of this window's own statement. A decline reads the keyed way below. */
+            if (await ReadPlanRegressionPairByDaysAsync(context, plan, scan, scan, scan) is { } byDays)
+            {
+                ranked = byDays.Rows.Where(r => r.Window == 0).Select(r => r.Row).ToList();
+                time = byDays.Time;
+                time.KeepHitsSincePreviousStatement = keep.Store(key, ranked);
+            }
+        }
+
+        if (ranked is null)
+        {
             (ranked, time) = await ReadPlanRegressionByDatabaseAsync(
                 _duckDb, context, plan,
                 (connection, databases, source) => ReadRankedPlanRegressionCandidatesAsync(connection, context, plan, PlanRegressionCostSql, databases, scan, source),
@@ -2500,7 +2513,7 @@ HAVING bool_or(two_plans)";
                 listPriceableCpu: PlanRegressionPriceableCpuMicroseconds);
             time.KeepHitsSincePreviousStatement = keep.Store(key, ranked);
         }
-        else
+        else if (fromKeep)
         {
             time.FromKeep = true;
         }
@@ -2786,9 +2799,18 @@ HAVING bool_or(two_plans)";
                it builds under its gate (the larger of one build hold's rows and the pre-fit hold budget), answers through the keyed read
                below and starts the build of its buckets once it has answered, so the next compare finds them (#9994). */
             var answeredFromBuckets = false;
+            var answeredByDays = false;
             List<WindowedPlanRegression> rows = [];
             PlanRegressionStatementTime time = default;
-            if (PlanRegressionBucketsKept(first))
+
+            /* #11484: first the two windows are read by day of first_execution_time, a closed day from its day file and the rest as intervals, so a
+               hold opens only the derived files that hold its days. A read that cannot go by day (it logs why) falls to the buckets, then the keyed read. */
+            if (await ReadPlanRegressionPairByDaysAsync(first, plan, both, firstScan, secondScan) is { } byDays)
+            {
+                (rows, time) = byDays;
+                answeredByDays = true;
+            }
+            else if (PlanRegressionBucketsKept(first))
             {
                 (rows, time) = await ReadPlanRegressionPairByBucketsAsync(first, plan, both, firstScan, secondScan);
                 /* More missing than a compare builds under its gate: the read returned no rows, and this compare answers through the keyed read. */
@@ -2798,15 +2820,6 @@ HAVING bool_or(two_plans)";
             {
                 AppLogger.Info("DuckDbFactCollector", string.Create(System.Globalization.CultureInfo.InvariantCulture,
                     $"Plan regression bucket read for server {first.ServerId}: no bucket is kept for the server, so the compare is answered through the keyed read"));
-            }
-
-            /* #11484: with no bucket to answer from, the two windows are read by day of first_execution_time, so a hold opens only the derived files
-               that hold its days. A read that cannot go by day (it logs why) falls through to the keyed read below. */
-            var answeredByDays = false;
-            if (!answeredFromBuckets && await ReadPlanRegressionPairByDaysAsync(first, plan, both, firstScan, secondScan) is { } byDays)
-            {
-                (rows, time) = byDays;
-                answeredByDays = true;
             }
 
             if (!answeredFromBuckets && !answeredByDays)
@@ -2846,7 +2859,8 @@ HAVING bool_or(two_plans)";
                         $"longest single read lock hold {Ms(time.Held)} ms{DescribeFirstBatch(time.FirstBatch)}{textLookup.Describe()}"));
             }
 
-            if (!answeredFromBuckets) StartPlanRegressionBucketBuildAfterAnswer(first, second);
+            /* A read answered by days builds no buckets: their holds are the cost the day files remove. */
+            if (!answeredFromBuckets && !answeredByDays) StartPlanRegressionBucketBuildAfterAnswer(first, second);
             return true;
         }
         catch (Exception ex) when (!AnalysisAbandon.IsExpected(ex, first.CancellationToken))
