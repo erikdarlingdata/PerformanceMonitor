@@ -955,15 +955,16 @@ public static class ComposeCompiler
             && !plan.UsesModuleJoin
             && string.Equals(plan.Measure.SourceTable, QueryStoreTable, StringComparison.Ordinal);
 
-        /* The stamp relation's inputs: its partial columns, $stampThrough, and the server scope spelled on the registry join the
-           three arms share (`s.`), because the rollup rows and the wide rows both carry server_id and the registry row carries the name.
-           A run that scopes by resolved ids reads them there, and on the ledger row (`b.`), through an InitPlan (see ServerScope); the
-           outer fact predicate keeps the bound array. */
+        /* The stamp relation's inputs: its partial columns, $stampThrough, and the server scope the three arms share, spelled on the
+           fact row (`f.`, the rollup rows and the wide rows both carry server_id) and, for the stale arm's ledger probe, on the ledger
+           row (`b.`). A server predicate on the registry row (`s.`) lets the planner start from the registry and walk the stamp index once
+           per ledger hour (#11777). The unregistered names take no part here: every arm joins the registry, so a name with no registry row
+           matches nothing there. The outer fact predicate keeps them for the raw arm, which reads stored names. */
         var stampRelation = stampPlan is null
             ? null
             : new StampRelation(stampPlan.Partials, stampThroughParam!,
-                AndScope(hasServerScope ? ServerScope("s.", serverScopeParam, unregisteredParam, authorizedParam, serverIdsParam, idsThroughInitPlan: true) : null, splitRawParam is null ? null : $"s.server_id <> ALL({splitRawParam})"),
-                AndScope(hasServerScope ? ServerScope("b.", serverScopeParam, null, authorizedParam, serverIdsParam, idsThroughInitPlan: true) : null, splitRawParam is null ? null : $"b.server_id <> ALL({splitRawParam})"),
+                AndScope(hasServerScope ? ServerScope("f.", serverScopeParam, null, authorizedParam, serverIdsParam) : null, splitRawParam is null ? null : $"f.server_id <> ALL({splitRawParam})"),
+                AndScope(hasServerScope ? ServerScope("b.", serverScopeParam, null, authorizedParam, serverIdsParam) : null, splitRawParam is null ? null : $"b.server_id <> ALL({splitRawParam})"),
                 ReadsFleetRollup(plan, context, hasServerScope, splitRawParam is not null));
 
         /* #9960: the module pre-aggregate, on every raw route that joins modules (raw and hourly-raw-edges, with either module CTE).
@@ -1614,12 +1615,10 @@ public static class ComposeCompiler
     /// That scope cites no names, so <paramref name="namesParam"/> is null for it, and a statement binds the names only where it reads
     /// the name-keyed module map.</para>
     ///
-    /// <para><b>Ids through an InitPlan.</b> The stamp relation's registry join and ledger probe pass <paramref name="idsThroughInitPlan"/>,
-    /// and the same ids are read as <see cref="ServerScopeSql.ResolvedInitPlanPredicate"/>: <c>&lt;prefix&gt;server_id = ANY(ARRAY(SELECT
-    /// unnest($ids)))</c>. A bound array there is planned by its length, and for one id the planner starts from the registry row and loops
-    /// an index scan of the stamp table once per ledger hour; read through an InitPlan the array's length is unknown to the planner, as the
-    /// registry sub-select's is, and it does not choose that loop per id and per ledger hour. The relation's outer fact predicate
-    /// (<c>f.</c>) keeps the bound array, whose length tells the planner how few servers the read takes.</para>
+    /// <para><b>Stamp arms (#11777).</b> The stamp relation scopes its arms on the fact row (<c>f.</c>) and its ledger probe on the ledger row
+    /// (<c>b.</c>), never on the registry row it joins for the name. A server predicate on the registry row, bound or through an InitPlan, lets
+    /// the planner start from the registry and walk the stamp index once per ledger hour. The arms pass no <paramref name="unregisteredParam"/>:
+    /// each joins the registry, so a name with no registry row has no rows there.</para>
     ///
     /// <para><b>Semantics.</b> A scoped name means the server or servers the registry (<c>collect.servers</c>) holds under that name
     /// NOW, with all of their rows. The registry holds one current <c>server_name</c> per <c>server_id</c> (a re-connect rewrites it),
@@ -1632,13 +1631,10 @@ public static class ComposeCompiler
     /// names alone also match on the row's stored <c>server_name</c> through <paramref name="unregisteredParam"/>.</para>
     /// </summary>
     internal static string ServerScope(
-        string prefix, string? namesParam, string? unregisteredParam, string? authorizedParam = null, string? resolvedIdsParam = null,
-        bool idsThroughInitPlan = false)
+        string prefix, string? namesParam, string? unregisteredParam, string? authorizedParam = null, string? resolvedIdsParam = null)
     {
         var requested = resolvedIdsParam is not null
-            ? idsThroughInitPlan
-                ? ServerScopeSql.ResolvedInitPlanPredicate(prefix, resolvedIdsParam, unregisteredParam)
-                : ServerScopeSql.ResolvedPredicate(prefix, resolvedIdsParam, unregisteredParam)
+            ? ServerScopeSql.ResolvedPredicate(prefix, resolvedIdsParam, unregisteredParam)
             : namesParam is null ? null
             : ServerScopeSql.Predicate(prefix, namesParam, unregisteredParam);
         var authorized = authorizedParam is null ? null : $"{prefix}server_id = ANY({authorizedParam})";
@@ -2106,7 +2102,7 @@ public static class ComposeCompiler
     private sealed record StampPlan(IReadOnlyList<StampPartial> Partials, string PrimaryValue, string? OverlayValue);
 
     /// <summary>The names the stamp relation is spelled with: its partial columns, the bound <c>$stampThrough</c>, and the server
-    /// scope predicate over the registry alias <c>s</c> (null for the fleet).</summary>
+    /// scope predicate over the fact alias <c>f</c>, and the same scope over the ledger alias <c>b</c> (null for the fleet).</summary>
     private sealed record StampRelation(IReadOnlyList<StampPartial> Partials, string ThroughParam, string? ScopeSql, string? LedgerScopeSql, bool Fleet = false);
 
     /// <summary>
@@ -2310,9 +2306,9 @@ public static class ComposeCompiler
         var stale = $"SELECT {Head}{rowPartials} FROM "
             + $"(SELECT b.hour, array_agg(b.server_id) AS server_ids FROM {built} AS b "
             + $"WHERE b.hour >= date_trunc('hour', {wideStartParam}) AND b.hour < {through} AND b.built_seq IS DISTINCT FROM b.late_seq"
-            /* The server scope on the LEDGER row too (#5582 part 3, found on a live plan): spelled only over the registry join it is applied
+            /* The server scope on the LEDGER row too (#5582 part 3, found on a live plan): spelled only over the fact row it is applied
                after the lateral, so every stale pair of every server cost a wide-table probe and a scoped panel paid for servers it never
-               asked about. On b it is applied before the lateral; the scope over s stays for the unregistered-name spelling. */
+               asked about. On b it is applied before the lateral. */
             + (stamp.LedgerScopeSql is null ? string.Empty : " AND " + stamp.LedgerScopeSql)
             + " GROUP BY b.hour) AS sh "
             + $"CROSS JOIN LATERAL (SELECT w.* FROM {wide} AS w WHERE w.server_id = ANY(sh.server_ids) AND w.collection_time >= sh.hour AND w.collection_time < sh.hour + interval '1 hour' "
