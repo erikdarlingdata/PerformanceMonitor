@@ -171,15 +171,33 @@ absent AS (
     /// The text of each listed query. $1 server, $2 start, $3 end, then two parallel arrays (database, query_id). The text dimension first
     /// and the newest inline text second, as the grid resolves it (the same fallback the plan-force pre-check reads); cut to
     /// <see cref="QueryTextChars"/> + 1 characters so the caller can tell a cut.
+    /// <para>#11774: the inline fallback is one read of <c>query_store_stats</c> for every query the dimension has no text for, not one read per
+    /// query. A query with no stored text anywhere (a hint set on a query the Query Store collector never captured) used to cost one walk of
+    /// every chunk of the window each, and on a compressed chunk each walk decompresses the chunk's batches before it can reject a row. The
+    /// one read joins the missing pairs to the rows, so a chunk is read once whatever the number of missing queries, and keeps the
+    /// per-query rule: the newest row of the window with text, ties broken by collection_id.</para>
     /// </summary>
     public const string QueryTextSql = @"
-SELECT k.database_name, k.query_id, LEFT(COALESCE(
-    (SELECT x.query_sql_text FROM query_store_text AS x WHERE x.server_id = $1 AND x.database_name = k.database_name AND x.query_id = k.query_id),
-    (SELECT s.query_text FROM query_store_stats AS s
-      WHERE s.server_id = $1 AND s.database_name = k.database_name AND s.query_id = k.query_id
-      AND s.collection_time > $2 AND s.collection_time <= $3 AND s.query_text IS NOT NULL
-      ORDER BY s.collection_time DESC, s.collection_id DESC LIMIT 1)), 1001)
-FROM unnest($4::text[], $5::bigint[]) AS k(database_name, query_id)";
+WITH k AS (
+    SELECT database_name, query_id FROM unnest($4::text[], $5::bigint[]) AS k(database_name, query_id)),
+dim AS (
+    SELECT k.database_name, k.query_id, x.query_sql_text
+    FROM k
+    JOIN query_store_text AS x ON x.server_id = $1 AND x.database_name = k.database_name AND x.query_id = k.query_id
+    WHERE x.query_sql_text IS NOT NULL),
+miss AS (
+    SELECT k.database_name, k.query_id FROM k
+    WHERE NOT EXISTS (SELECT 1 FROM dim AS d WHERE d.database_name = k.database_name AND d.query_id = k.query_id)),
+inl AS (
+    SELECT DISTINCT ON (s.database_name, s.query_id) s.database_name, s.query_id, s.query_text
+    FROM query_store_stats AS s
+    JOIN miss AS m ON m.database_name = s.database_name AND m.query_id = s.query_id
+    WHERE s.server_id = $1 AND s.collection_time > $2 AND s.collection_time <= $3 AND s.query_text IS NOT NULL
+    ORDER BY s.database_name, s.query_id, s.collection_time DESC, s.collection_id DESC)
+SELECT k.database_name, k.query_id, LEFT(COALESCE(d.query_sql_text, i.query_text), 1001)
+FROM k
+LEFT JOIN dim AS d ON d.database_name = k.database_name AND d.query_id = k.query_id
+LEFT JOIN inl AS i ON i.database_name = k.database_name AND i.query_id = k.query_id";
 
     /// <summary>Reads the hints of one server in the window <paramref name="start"/> to <paramref name="end"/> (UTC), optionally narrowed to databases and one query.</summary>
     public static async Task<QueryStoreHintRead> ReadAsync(
