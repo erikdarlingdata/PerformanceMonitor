@@ -219,8 +219,9 @@ public static partial class DarlingWebEndpoints
             ["get_memory_clerks"] = (c, pg, an) => DarlingMcpDataTools.GetMemoryClerks(pg, Server(c), c.RequestAborted),
             ["get_memory_stats"] = (c, pg, an) => DarlingMcpDataTools.GetMemoryStats(pg, Server(c), c.RequestAborted),
             ["get_perfmon_stats"] = (c, pg, an) => DarlingMcpDataTools.GetPerfmonStats(pg, Server(c), Str(c, "counter_name"), Str(c, "instance_name"), c.RequestAborted),
+            /* #11775: its own cell ceiling, not MaxRowLimit: the Web Queries page asks for a day of 5-minute bins, 288 columns by 7 rows. */
             ["get_query_heatmap"] = (c, pg, an) => DatabaseNames(c) is { } databases
-                ? DarlingMcpQueryHeatmapTools.GetQueryHeatmap(pg, Server(c), Hours(c, 24), Str(c, "metric"), databases, QueryInt(c, "bucket_minutes", null, 5), Rows(c, "limit", 500), as_of: AsOf(c), full_text: false, logger: logger, cancellationToken: c.RequestAborted)
+                ? DarlingMcpQueryHeatmapTools.GetQueryHeatmap(pg, Server(c), Hours(c, 24), Str(c, "metric"), databases, QueryInt(c, "bucket_minutes", null, 5), Math.Clamp(QueryInt(c, "limit", null, 500), 1, DarlingMcpQueryHeatmapTools.MaxCellLimit), as_of: AsOf(c), full_text: false, logger: logger, cancellationToken: c.RequestAborted)
                 : DatabaseNamesRefusal(c),
             /* #4198: full_text defaults false on the MCP signature (a 240-character preview keeps a busy
                production store's default call under the shared response budget), but the web viewer has

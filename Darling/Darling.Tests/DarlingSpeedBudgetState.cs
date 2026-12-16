@@ -31,7 +31,7 @@ namespace Darling.Tests;
 /// </summary>
 internal sealed class DarlingSpeedBudgetState : IDarlingSeedPhases
 {
-    /// <summary>The most ticks of one builder the finish runs. A builder that still reports work after this many is left to the first-call pass's note.</summary>
+    /// <summary>The most ticks of one builder the finish runs. A builder that still builds work after this many is stuck, and the finish fails naming it.</summary>
     private const int MaxTicksPerBuilder = 400;
 
     private readonly ILogger _logger;
@@ -162,8 +162,75 @@ internal sealed class DarlingSpeedBudgetState : IDarlingSeedPhases
 
         /* #11715: the ledger rows the collector's COPY writes with each batch, here for the whole day at once and before the day's chunk can be compressed. */
         await QueryStatsLedgerSeed.RecountAsync(connection, dayStartUtc, dayEndUtc, ct);
+        /* #11775: the day's raw rows are stamped at the whole second of the day's start (the seed's TIMESTAMP literals carry no fraction), so the day's collections
+           begin at that whole second, before the sub-second start the store passes here. With the start as given, each day's first collection fell in the previous day's
+           range, before it was written, and had no summary row: a hole inside the window that the covered read does not see. */
+        await WriteCollectionSummariesAsync(connection, WholeSecond(dayStartUtc), WholeSecond(dayEndUtc), ct);
+
+        /* #11715: the interval length a normal server holds, in the day's captures, before the day's chunk can be compressed. */
+        await SetQueryStoreIntervalLengthAsync(connection, dayStartUtc, dayEndUtc, ct);
         await RefreshAggregatesAsync(connection, dayEndUtc, ct);
         await CompressByPolicyAsync(connection, dayEndUtc, ct);
+    }
+
+    /// <summary>
+    /// #11775: the per-collection rows the collector writes in the same transaction as its raw batch, here for the collections in [<paramref name="fromUtc"/>, <paramref name="toUtc"/>):
+    /// <c>query_stats_collection</c> (<see cref="QueryStatsCollectionSummary.UpsertSql"/>'s aggregate) and <c>procedure_stats_totals</c> (<see cref="ProcedureStatsTotals.UpsertSql"/>'s).
+    /// The duration trends read these in place of the raw rows once they cover the window, so a seeded store without them made both tools read a whole day of raw rows
+    /// (360,000 buffers) that a running service's store does not. The rows go in in key order, as the collector appends them, because a hash aggregate's order scatters one
+    /// day's rows over the table's pages and the trends' index scan then pins a page per row (23,477 buffers for 16,437 rows at scale 0.03). A server's floor row is written only where the service finds a hole, so none is written here.
+    /// </summary>
+    internal static async Task WriteCollectionSummariesAsync(NpgsqlConnection connection, DateTime fromUtc, DateTime toUtc, CancellationToken ct)
+    {
+        foreach (var sql in new[]
+        {
+            """
+            INSERT INTO collect.query_stats_collection (server_id, collection_time, database_name, n, sum_elapsed, sum_exec, max_interval)
+            SELECT server_id, collection_time, database_name, COUNT(*), SUM(delta_elapsed_time)::bigint, SUM(delta_execution_count)::bigint, MAX(sample_interval_seconds)
+            FROM collect.query_stats
+            WHERE collection_time >= $1 AND collection_time < $2
+            GROUP BY server_id, collection_time, database_name
+            ORDER BY server_id, collection_time, database_name
+            ON CONFLICT DO NOTHING
+            """,
+            """
+            INSERT INTO collect.procedure_stats_totals (server_id, collection_time, database_name, total_elapsed_time, total_execution_count, row_count, max_sample_interval_seconds)
+            SELECT server_id, collection_time, database_name, SUM(delta_elapsed_time)::bigint, SUM(delta_execution_count)::bigint, COUNT(*), MAX(sample_interval_seconds)
+            FROM collect.procedure_stats
+            WHERE collection_time >= $1 AND collection_time < $2
+            GROUP BY server_id, collection_time, database_name
+            ORDER BY server_id, collection_time, database_name
+            ON CONFLICT DO NOTHING
+            """,
+        })
+        {
+            await using var insert = new NpgsqlCommand(sql, connection) { CommandTimeout = 0 };
+            insert.Parameters.AddWithValue(NpgsqlTypes.NpgsqlDbType.Timestamp, DateTime.SpecifyKind(fromUtc, DateTimeKind.Unspecified));
+            insert.Parameters.AddWithValue(NpgsqlTypes.NpgsqlDbType.Timestamp, DateTime.SpecifyKind(toUtc, DateTimeKind.Unspecified));
+            await insert.ExecuteNonQueryAsync(ct);
+        }
+    }
+
+    private static DateTime WholeSecond(DateTime value) => new(value.Ticks - value.Ticks % TimeSpan.TicksPerSecond, value.Kind);
+
+    /// <summary>The Query Store interval length of a default server, in minutes.</summary>
+    internal const int QueryStoreIntervalLengthMinutes = 60;
+
+    /// <summary>
+    /// #11715: the interval length every database's Query Store health capture of the day reports. <see cref="QueryStoreIntervalWide.ResolveEdgeMarginAsync"/>
+    /// takes the margin of a read's floor from the longest positive <c>interval_length_minutes</c> of <c>v_query_store_health</c>, and falls back to the
+    /// 26 hour <see cref="QueryStoreIntervalWide.PurgeEdgeMargin"/> when a database holds a NULL or zero length. The seeder fills the column from its
+    /// type, which is no length a server reports, so a read of the seeded store widened its floor to 26 hours where a 60 minute server's is one hour.
+    /// </summary>
+    private static async Task SetQueryStoreIntervalLengthAsync(NpgsqlConnection connection, DateTime dayStartUtc, DateTime dayEndUtc, CancellationToken ct)
+    {
+        await using var update = new NpgsqlCommand(
+            @"UPDATE collect.query_store_health SET interval_length_minutes = $1
+              WHERE capture_time >= $2 AND capture_time < $3 AND interval_length_minutes IS DISTINCT FROM $1", connection) { CommandTimeout = 0 };
+        update.Parameters.AddWithValue(NpgsqlTypes.NpgsqlDbType.Bigint, (long)QueryStoreIntervalLengthMinutes);
+        update.Parameters.AddWithValue(NpgsqlTypes.NpgsqlDbType.Timestamp, DateTime.SpecifyKind(dayStartUtc, DateTimeKind.Unspecified));
+        update.Parameters.AddWithValue(NpgsqlTypes.NpgsqlDbType.Timestamp, DateTime.SpecifyKind(dayEndUtc, DateTimeKind.Unspecified));
+        await update.ExecuteNonQueryAsync(ct);
     }
 
     public async Task FinishAsync(string connectionString, DateTime endUtc, CancellationToken ct)
@@ -513,7 +580,14 @@ internal sealed class DarlingSpeedBudgetState : IDarlingSeedPhases
         {
             await using var compress = new NpgsqlCommand("SELECT compress_chunk($1::regclass, if_not_compressed => true)", connection) { CommandTimeout = 0 };
             compress.Parameters.AddWithValue(chunk);
-            await compress.ExecuteNonQueryAsync(ct);
+            try
+            {
+                await compress.ExecuteNonQueryAsync(ct);
+            }
+            catch (PostgresException ex) when (ex.SqlState == PostgresErrorCodes.DuplicateObject)
+            {
+                /* #11715: a TimescaleDB job compressed the chunk while this call waited, and if_not_compressed had already passed. 42710 is the chunk being compressed, the state asked for. */
+            }
         }
     }
 
@@ -554,18 +628,23 @@ internal sealed class DarlingSpeedBudgetState : IDarlingSeedPhases
         });
         await LoopAsync("plan_regression_daily", async () =>
         {
+            /* #11715: Deferred is the plan's count less the started builds, and the plan is cut at MaxBuildsPerTick, so a tick that stops at its cap reports 0.
+               The loop runs until a tick builds nothing. */
             var tick = await PlanRegressionDaily.RunTickAsync(source, endUtc, _logger, ct);
-            return tick.Deferred > 0 && tick.Built > 0;
+            return tick.Built > 0;
         });
         await LoopAsync("query_store_compose_stamp", async () =>
         {
+            /* #11715: the plan holds at most MaxBuildsPerTick (6) hours and Deferred counts only those, so a tick at its cap reports 0 with hours left. The
+               hours left include the ones only the comparison table lacks (cmp_built_seq NULL or behind), which the plan takes as comparison-only builds. */
             var tick = await QueryStoreComposeStamp.RunTickAsync(source, endUtc, wideDays, _logger, ct);
-            return tick.Deferred > 0 && tick.BuiltStale + tick.BuiltMissing + tick.DaysBuilt + tick.BuiltBacklog > 0;
+            return tick.BuiltStale + tick.BuiltMissing + tick.DaysBuilt + tick.BuiltBacklog > 0;
         });
         await LoopAsync("query_store_top_daily", async () =>
         {
+            /* #11715: the plan is cut at MaxBuildsPerTick (60), so Deferred is 0 at the cap. */
             var tick = await QueryStoreTopDaily.RunTickAsync(source, endUtc, wideDays, _logger, ct);
-            return tick.Deferred > 0 && tick.Built > 0;
+            return tick.Built > 0;
         });
         await LoopAsync("object_executions_daily", async () =>
         {
@@ -593,19 +672,29 @@ internal sealed class DarlingSpeedBudgetState : IDarlingSeedPhases
         {
             var tick = await QueryStoreClosedDayRollup.RunTickAsync(
                 source, endUtc, wideDays, DarlingRetention.QueryStoreStatsPurgeRetentionDays(none), _logger, ct);
-            return tick.Deferred > 0 && tick.Built + tick.HoursBuilt > 0;
+            /* #11715: the plan is cut at MaxBuildsPerTick, so Deferred is 0 at the cap. */
+            return tick.Built + tick.HoursBuilt > 0;
         });
     }
 
     private async Task LoopAsync(string name, Func<Task<bool>> tickLeftWork)
     {
         var ticks = 0;
+        bool leftWork;
         do
         {
             ticks++;
+            leftWork = await tickLeftWork();
         }
-        while (await tickLeftWork() && ticks < MaxTicksPerBuilder);
+        while (leftWork && ticks < MaxTicksPerBuilder);
 
         BuilderTicks[name] = ticks;
+
+        /* #11715: a builder that still builds after MaxTicksPerBuilder ticks is stuck (a tick that builds the same item each time), and a seed that left
+           its rollup half built made the reads take slow paths no real store takes. */
+        if (leftWork)
+        {
+            throw new InvalidOperationException($"The {name} builder still built work after {MaxTicksPerBuilder} ticks, so the seed cannot finish it.");
+        }
     }
 }

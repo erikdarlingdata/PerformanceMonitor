@@ -47,6 +47,10 @@ public sealed class DarlingMcpQueryHeatmapTools
     /// for more of the window in the same cell count, or limit for more cells at this width.</summary>
     public const int DefaultCellLimit = 100;
 
+    /// <summary>#11775: the most cells a read may ask for, a whole day of 5-minute bins (288) by the viewer's seven magnitude rows (2,016). It is
+    /// above the shared row ceiling (<see cref="McpHelpers.MaxTop"/>, 1,000), which cannot hold that grid.</summary>
+    public const int MaxCellLimit = 1440 / DarlingQueryHeatmapReader.ViewerBucketMinutes * DarlingQueryHeatmapReader.BucketCount;
+
     /// <summary>The default <c>top_query_text</c> preview width, in characters (#4198). Shrinking this alone
     /// barely moves the total — seven-field JSON structure plus <see cref="DefaultCellLimit"/> already spends
     /// most of the budget — but it is still cut well below the old fixed 120, and <c>full_text</c> opts back
@@ -74,7 +78,7 @@ public sealed class DarlingMcpQueryHeatmapTools
         [Description("Which per-execution metric to bucket by: duration, cpu, logical_reads, logical_writes or execution_count. Default duration.")] string? metric = null,
         [Description("Limit to one database. Omit for all databases.")] string? database_name = null,
         [Description("Width of each time bin, in minutes. Default 5 - the desktop viewer's own bin width, so the two surfaces agree. Raise it to cover a longer window in fewer cells.")] int bucket_minutes = DarlingQueryHeatmapReader.ViewerBucketMinutes,
-        [Description("Maximum CELLS to return, most recent bins first. Default 100. A full day of 5-minute bins can reach 2,016 cells on a busy server; raise bucket_minutes rather than the cap to see the whole window.")] int limit = DefaultCellLimit,
+        [Description("Maximum CELLS to return, most recent bins first. Default 100, at most 2016 (a day of 5-minute bins by the seven magnitude buckets). A full day of 5-minute bins can reach 2,016 cells on a busy server, and a reply that large runs to hundreds of KB: raise bucket_minutes rather than the cap to see the whole window in a small reply.")] int limit = DefaultCellLimit,
         [Description(McpHelpers.AsOfDescription)] string? as_of = null,
         [Description("Return each cell's top query at full length instead of an 80-character preview. Default false.")] bool full_text = false,
         ILogger? logger = null,
@@ -127,7 +131,7 @@ public sealed class DarlingMcpQueryHeatmapTools
         /* #5562: stays at 168 h. This reads raw query_stats, which a TimescaleDB store drops at four days (TimescaleSupport.RawRetentionInterval), so a
            longer reach would be a window the table cannot fill, so this keeps the 168-hour overload (its WebReadReach row says the same). */
         var validation = DarlingReadWindow.Validate(hours_back, as_of, out var windowEnd)
-            ?? McpHelpers.ValidateTop(limit);
+            ?? McpHelpers.ValidateTop(limit, MaxCellLimit);
         if (validation != null) return validation;
 
         /* The bin-width bound. Refused out of range rather than clamped, for the same reason the row cap is: a

@@ -1217,7 +1217,7 @@ public sealed class McpQueryTools
         [Description("Which per-execution metric to bucket by: duration, cpu, logical_reads, logical_writes or execution_count. Default duration.")] string? metric = null,
         [Description("Limit to one database. Omit for all databases.")] string? database_name = null,
         [Description("Width of each time bin, in minutes. Default 5 - the desktop viewer's own bin width, so the two surfaces agree. Raise it to cover a longer window in fewer cells.")] int bucket_minutes = LocalDataService.ViewerHeatmapBucketMinutes,
-        [Description("Maximum CELLS to return, most recent bins first. Default 100. A full day of 5-minute bins can reach 2,016 cells on a busy server; raise bucket_minutes rather than the cap to see the whole window.")] int limit = DefaultHeatmapCellLimit,
+        [Description("Maximum CELLS to return, most recent bins first. Default 100, at most 2016 (a day of 5-minute bins by the seven magnitude buckets). A full day of 5-minute bins can reach 2,016 cells on a busy server, and a reply that large runs to hundreds of KB: raise bucket_minutes rather than the cap to see the whole window in a small reply.")] int limit = DefaultHeatmapCellLimit,
         [Description(McpHelpers.AsOfDescription)] string? as_of = null,
         [Description("Return each cell's top query at full length instead of an 80-character preview. Default false.")] bool full_text = false)
     {
@@ -1234,7 +1234,7 @@ public sealed class McpQueryTools
                 cell cap.
             */
             var validation = McpHelpers.ValidateWindow(hours_back, as_of, out var windowEnd)
-                ?? McpHelpers.ValidateTop(limit);
+                ?? McpHelpers.ValidateTop(limit, MaxHeatmapCellLimit);
             if (validation != null) return validation;
 
             /* The bin-width bound, refused rather than clamped, and built where the sentence is — Darling's
@@ -1372,6 +1372,11 @@ public sealed class McpQueryTools
     /// (<see cref="McpResponseBudget.DefaultBytes"/>) — so the cap had to fall regardless of the text width
     /// chosen. Darling twin: <c>DarlingMcpQueryHeatmapTools.DefaultCellLimit</c>.</summary>
     private const int DefaultHeatmapCellLimit = 100;
+
+    /// <summary>#11775: the most cells a read may ask for, a whole day of 5-minute bins (288) by the viewer's seven magnitude rows (2,016). It is
+    /// above the shared row ceiling (<see cref="McpHelpers.MaxTop"/>, 1,000), which cannot hold that grid. Darling twin:
+    /// <c>DarlingMcpQueryHeatmapTools.MaxCellLimit</c>.</summary>
+    private const int MaxHeatmapCellLimit = 1440 / LocalDataService.ViewerHeatmapBucketMinutes * HeatmapBucketCount;
 
     /// <summary>The default <c>top_query_text</c> preview width, in characters (#4198). Darling twin:
     /// <c>DarlingMcpQueryHeatmapTools.DefaultPreviewLength</c>.</summary>

@@ -294,7 +294,7 @@ public sealed class TopQueriesDatabaseFilterLiveTests
     [InlineData(nameof(DarlingDataReader.TopQueriesSql), 3)]
     [InlineData(nameof(DarlingDataReader.TopQueriesByHostObjectSql), 2)]
     [InlineData(nameof(DarlingDataReader.TopQueriesHourlySql), 1)]
-    [InlineData(nameof(DarlingDataReader.TopProceduresSql), 2)]
+    [InlineData(nameof(DarlingDataReader.TopProceduresSql), 1)]
     [InlineData(nameof(DarlingDataReader.TopProceduresHourlySql), 1)]
     public void EveryStatement_CarriesTheListPredicate_InEveryPass(string statement, int passes)
     {

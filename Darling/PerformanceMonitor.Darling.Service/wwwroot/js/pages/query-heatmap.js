@@ -14,7 +14,7 @@
 
 import { el, mount, axisTime, localTime } from "../util.js";
 import { renderPanel, gridTable, getPanelSignal, setPanelSignal } from "../panels.js";
-import { HEATMAP_METRICS, HEATMAP_SHADES, heatmapBinMinutes, buildHeatmap, heatmapDrillMs, heatmapCellText } from "./query-heatmap-model.js";
+import { HEATMAP_METRICS, HEATMAP_SHADES, heatmapBinMinutes, HEATMAP_CELL_LIMIT, buildHeatmap, heatmapDrillMs, heatmapCellText } from "./query-heatmap-model.js";
 
 /* The picks, at module scope so the 60 s rebuild of the tab (a new card every time) keeps them. `view` is null until the reader chooses;
    until then a phone-width window opens on the table. */
@@ -173,7 +173,7 @@ export function queryHeatmapCard({ server, hours, label, columns, emptyText, emp
     if (outer) outer.addEventListener("abort", () => mine.abort(), { once: true });
     const bin = heatmapBinMinutes(hours);
     /* Defaults are left out so the plain request is the one the table always sent: 5 minute bins, the duration metric. */
-    const params = { server, hours, limit: 1000 };
+    const params = { server, hours, limit: HEATMAP_CELL_LIMIT };
     if (bin !== 5) params.bucket_minutes = bin;
     if (pick.metric !== "duration") params.metric = pick.metric;
     const control = el("div", { class: "picker-row" }, [
