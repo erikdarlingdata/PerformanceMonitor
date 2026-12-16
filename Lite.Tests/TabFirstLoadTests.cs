@@ -632,7 +632,7 @@ public sealed class TabFirstLoadTests
 
         Assert.Equal(new[]
         {
-            "First load of CPU: 800 ms, first (before read 0 ms, read 800 ms, read lock wait 0 ms over 0 connections, draw 0 ms)",
+            "First load of CPU: 800 ms, first (queued 0 ms, before read 0 ms, read 800 ms, read lock wait 0 ms over 0 connections, draw 0 ms)",
             "Tab pick load of CPU: 900 ms, repeat (queued 0 ms, before read 0 ms, read 900 ms, read lock wait 0 ms over 0 connections, draw 0 ms)",
         }, info);
         Assert.Equal("Tab pick load of CPU: 40 ms, repeat (queued 0 ms, before read 0 ms, read 40 ms, read lock wait 0 ms over 0 connections, draw 0 ms)", Assert.Single(debug));
