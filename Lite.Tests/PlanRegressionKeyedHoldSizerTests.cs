@@ -227,4 +227,116 @@ public sealed class PlanRegressionKeyedHoldSizerTests
         Assert.Equal(expected.A, sizer.A, 6);
         Assert.Equal(expected.C, sizer.C, 6);
     }
+
+    /// <summary>What the first statement hold has spent before its statement in the cold-hold tests below.</summary>
+    private static readonly TimeSpan SpentBeforeTheStatement = TimeSpan.FromMilliseconds(100);
+
+    /// <summary>The compare's target and the line a hold priced from the list may run to (#9994).</summary>
+    private static readonly TimeSpan HoldTarget = TimeSpan.FromMilliseconds(1_300);
+
+    private static readonly TimeSpan HoldLine = HoldTarget * DuckDbFactCollector.PlanRegressionOneHoldTolerance;
+
+    /// <summary>A hold's time when its rows cost <paramref name="microsPerRow"/> after the statement's fixed cost.</summary>
+    private static TimeSpan HoldTime(long rows, double microsPerRow) =>
+        SpentBeforeTheStatement + DuckDbFactCollector.PlanRegressionStatementFixedCost + TimeSpan.FromMicroseconds(rows * microsPerRow);
+
+    /// <summary>The databases of a read whose rows all fit one hold at the warm price and run far past the line at a cold one.</summary>
+    private static PlanRegressionKeyedHoldSizer.Database[] SmallDatabases() =>
+    [
+        new("Alpha", 90_000, 40),
+        new("Bravo", 60_000, 40),
+        new("Charlie", 40_000, 40),
+        new("Delta", 30_000, 40),
+    ];
+
+    /// <summary>
+    /// #11484: the first hold of a server's first keyed read is priced at the cold row price. A read whose rows fit one hold at the warm
+    /// price takes every database in its first hold, and when its rows cost 7 times the warm price that hold runs past the line. The
+    /// cold price takes the one database that fits, and that hold stays inside the line at that rate. A warm read takes every database.
+    /// </summary>
+    [Fact]
+    public void AColdFirstHold_StaysInsideTheLineAtSeveralTimesTheWarmRowPrice_AWarmOneTakesEveryDatabase()
+    {
+        var databases = SmallDatabases();
+        var listed = databases.Sum(d => d.Rows);
+        var coldRate = DuckDbFactCollector.PlanRegressionStatementRowMicroseconds * 7;
+        var warmBudget = DuckDbFactCollector.FirstBatchRows(listed, SpentBeforeTheStatement, HoldTarget);
+        var coldBudget = Math.Min(warmBudget, DuckDbFactCollector.ColdFirstBatchRows(SpentBeforeTheStatement, HoldTarget));
+
+        var warm = Sizer(HoldTarget, TimeSpan.Zero, databases).TakeFirst(warmBudget);
+        var cold = Sizer(HoldTarget, TimeSpan.Zero, databases).TakeFirst(coldBudget);
+
+        Assert.Equal(listed, warm.DatabaseRows);
+        Assert.True(HoldTime(warm.DatabaseRows, coldRate) > HoldLine, "the warm price's hold would run past the line at a cold rate");
+        Assert.True(cold.DatabaseRows < warm.DatabaseRows);
+        Assert.True(HoldTime(cold.DatabaseRows, coldRate) <= HoldLine, $"the cold hold of {cold.DatabaseRows} rows runs {HoldTime(cold.DatabaseRows, coldRate)}");
+    }
+
+    /// <summary>
+    /// A database is the least a hold reads, so when the smallest database alone is past the cold price the first hold is that
+    /// database whole, as it is at the warm price (#11484): a cut piece scans the database's rows again, so no smaller hold exists.
+    /// </summary>
+    [Fact]
+    public void AColdFirstHold_WhenNoDatabaseFitsTheColdPrice_IsTheSmallestDatabaseWhole()
+    {
+        var databases = new PlanRegressionKeyedHoldSizer.Database[] { new("Big", 900_000, 40), new("Mid", 400_000, 40), new("Small", 300_000, 40) };
+        var coldBudget = DuckDbFactCollector.ColdFirstBatchRows(SpentBeforeTheStatement, HoldTarget);
+        Assert.True(coldBudget < 300_000);
+
+        var batch = Sizer(HoldTarget, TimeSpan.Zero, databases).TakeFirst(coldBudget);
+
+        var piece = Assert.Single(batch.Pieces);
+        Assert.Equal(("Small", true), (piece.Database, piece.Whole));
+    }
+
+    /// <summary>
+    /// The holds a read of <paramref name="databases"/> takes when its first hold takes <paramref name="firstBudget"/> rows and its rows
+    /// cost <paramref name="firstRate"/> in that hold and the warm price in every hold after it. Each hold's time is fed back to the
+    /// sizer, so the fit sees the slow first hold. The rest folds into one final hold inside a 1 s park tail, as in the product.
+    /// </summary>
+    private static List<long> HoldRows(PlanRegressionKeyedHoldSizer.Database[] databases, long firstBudget, double firstRate)
+    {
+        var sizer = new PlanRegressionKeyedHoldSizer(databases, HoldTarget, TimeSpan.Zero, TimeSpan.FromSeconds(1));
+        var rows = new List<long>();
+        var batch = sizer.TakeFirst(firstBudget);
+        for (var hold = 0; hold < 500; hold++)
+        {
+            rows.Add(batch.DatabaseRows);
+            var rate = hold == 0 ? firstRate : DuckDbFactCollector.PlanRegressionStatementRowMicroseconds;
+            sizer.Measured(HoldTime(batch.DatabaseRows, rate) - SpentBeforeTheStatement, TimeSpan.Zero);
+            if (!sizer.HasPending) return rows;
+            batch = sizer.TakeNext();
+        }
+
+        throw new Xunit.Sdk.XunitException("the read did not end");
+    }
+
+    /// <summary>
+    /// A slow first hold does not cut the holds after it into small pieces (#11484): a read of nine databases whose first hold ran at 7
+    /// times the warm price and whose later holds ran at it takes at most one hold more with the cold first hold than with the warm
+    /// price's first hold (which ran at the same cold rate and so ran far past the line), and the holds after the first stay as large
+    /// as the later holds of the read that never cut its first hold. A warm read's first hold is the same, hold for hold.
+    /// </summary>
+    [Fact]
+    public void ASlowColdFirstHold_AddsAtMostOneHoldToTheRead_AndLeavesTheLaterHoldsTheirSize()
+    {
+        var databases = Enumerable.Range(0, 9)
+            .Select(i => new PlanRegressionKeyedHoldSizer.Database("Db" + i, 400_000 - i * 30_000, 50))
+            .ToArray();
+        var listed = databases.Sum(d => d.Rows);
+        var coldRate = DuckDbFactCollector.PlanRegressionStatementRowMicroseconds * 7;
+        var warmBudget = DuckDbFactCollector.FirstBatchRows(listed, SpentBeforeTheStatement, HoldTarget);
+        var coldBudget = Math.Min(warmBudget, DuckDbFactCollector.ColdFirstBatchRows(SpentBeforeTheStatement, HoldTarget));
+
+        var dev = HoldRows(databases, warmBudget, coldRate);
+        var cold = HoldRows(databases, coldBudget, coldRate);
+        var warmRead = HoldRows(databases, warmBudget, DuckDbFactCollector.PlanRegressionStatementRowMicroseconds);
+
+        var message = $"dev {string.Join(",", dev)} cold {string.Join(",", cold)} warm {string.Join(",", warmRead)}";
+        Assert.True(cold.Count <= dev.Count + 1, message);
+        Assert.True(cold[0] == databases.Min(d => d.Rows), message);
+        /* The smallest hold after the first of the cold read is no smaller than a database, so a slow first hold made no tiny pieces. */
+        Assert.True(cold.Skip(1).All(r => r >= databases.Min(d => d.Rows) || r == cold[^1]), message);
+        Assert.True(warmRead.Count <= dev.Count, message);
+    }
 }
