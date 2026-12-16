@@ -259,8 +259,10 @@ public static class CustomAlertBacktest
     public delegate Task<IReadOnlyDictionary<int, double?>> SampleSet(Target target, IReadOnlyList<DateTime> steps, CancellationToken cancellationToken);
 
     /// <summary>
-    /// Runs the steps round-robin across the servers (every server's k-th step before any server's k+1-th), so a replay a cap
-    /// stops has covered the same stretch of history on each server. <paramref name="sample"/> is one panel query: the rule's
+    /// Runs the steps round-robin across the servers, so a replay a cap stops has covered about the same stretch of history on each
+    /// server. Without <paramref name="sampleSet"/> a round is one step per server (every server's k-th step before any server's
+    /// k+1-th). With it a round is a run of up to <see cref="MaxSetSteps"/> steps per server, so a cap can leave servers up to
+    /// <see cref="MaxSetSteps"/> - 1 steps apart. A replay no cap stops answers the same either way. <paramref name="sample"/> is one panel query: the rule's
     /// value on a server as of a step. The query cap is checked before each query, and the time cap both before each query
     /// and as a cancellation on the query in flight; a query the time cap cancels is not counted as run. A query that
     /// throws anything else ends that server's replay (its earlier steps stay, <see cref="ServerReplay.FailureReason"/>
