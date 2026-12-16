@@ -341,7 +341,8 @@ GROUP BY 1";
                         }
                         catch (Exception ex) when (!AnalysisAbandon.IsExpected(ex, token))
                         {
-                            AppLogger.Info("DuckDbFactCollector", $"One read of the day files' rows failed, so each file is read by itself: {ex.Message}");
+                            /* The fault is reported so the fallback is not silent. record: false leaves the family read, as the read's own catch does. */
+                            ReportCollectionFailure(ex, context, record: false);
                         }
                     }
                 }
