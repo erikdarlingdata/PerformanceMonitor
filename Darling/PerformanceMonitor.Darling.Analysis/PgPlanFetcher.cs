@@ -227,8 +227,8 @@ EXECUTE {quotedDbName}.sys.sp_executesql
             command.Parameters.Add(new SqlParameter("@stmt_start", SqlDbType.Int) { Value = statementStartOffset });
             command.Parameters.Add(new SqlParameter("@stmt_end", SqlDbType.Int) { Value = statementEndOffset });
 
-            var result = await command.ExecuteScalarAsync(cancellationToken);
-            return result is null or DBNull ? null : result.ToString();
+            // #11484: read in chunks, as the batch plan fetch above does (#9195).
+            return await LivePlanXmlRead.FirstValueAsync(command, cancellationToken);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
