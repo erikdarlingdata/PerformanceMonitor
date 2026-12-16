@@ -232,6 +232,7 @@ public sealed class DarlingMcpTrendToolsSurfaceAndSqlTests
            quadratic on stale row estimates, 84.6 s over a week of the 609-series census shape). So the same
            ordering, activity filter and restart filter are pinned in each, and the join is pinned absent. */
         var ranked = Cte(series, "ranked AS (");
+        var perFile = Cte(series, "per_file AS (");
         Assert.DoesNotContain("JOIN", trend, StringComparison.OrdinalIgnoreCase);
         Assert.Contains("ROW_NUMBER() OVER (", ranked, StringComparison.Ordinal);
         Assert.Contains("DENSE_RANK() OVER (", trend, StringComparison.Ordinal);
@@ -244,15 +245,15 @@ public sealed class DarlingMcpTrendToolsSurfaceAndSqlTests
         Assert.Contains("PARTITION BY database_name, file_type, file_name", trend, StringComparison.Ordinal);
         Assert.Contains("WHERE active_rows > 0", trendRanked, StringComparison.Ordinal);
         Assert.Contains("CASE WHEN cardinality($4::text[]) = 1 THEN file_name END AS file_name", trend, StringComparison.Ordinal);
-        Assert.Contains("FROM v_file_io_stats", ranked, StringComparison.Ordinal);
-        Assert.Contains("ORDER BY SUM(delta_stall_read_ms + delta_stall_write_ms) DESC,", ranked, StringComparison.Ordinal);
-        Assert.Contains("SUM(delta_reads + delta_writes) DESC,", ranked, StringComparison.Ordinal);
-        Assert.Contains("AND   (delta_reads > 0 OR delta_writes > 0)", ranked, StringComparison.Ordinal);
+        Assert.Contains("FROM v_file_io_stats", perFile, StringComparison.Ordinal);
+        Assert.Contains("ORDER BY SUM(stall_ms) DESC,", ranked, StringComparison.Ordinal);
+        Assert.Contains("SUM(ops) DESC,", ranked, StringComparison.Ordinal);
+        Assert.Contains("AND   (delta_reads > 0 OR delta_writes > 0)", perFile, StringComparison.Ordinal);
         /* A restart row ranks nothing: the trend drops it (#3540), so it must not chart a series ahead of the
            ones whose deltas were knowable. */
-        Assert.Contains("AND   sample_interval_seconds IS DISTINCT FROM 0", ranked, StringComparison.Ordinal);
-        Assert.Contains("AND   ($4::text[] IS NULL OR database_name = ANY($4))", ranked, StringComparison.Ordinal);
-        Assert.Contains("collection_time <= $3", ranked, StringComparison.Ordinal);
+        Assert.Contains("AND   sample_interval_seconds IS DISTINCT FROM 0", perFile, StringComparison.Ordinal);
+        Assert.Contains("AND   ($4::text[] IS NULL OR database_name = ANY($4))", perFile, StringComparison.Ordinal);
+        Assert.Contains("collection_time <= $3", perFile, StringComparison.Ordinal);
         /* The grain: (database, file type) unless a database is named, then its files. */
         Assert.Contains("CASE WHEN cardinality($4::text[]) = 1 THEN file_name END AS file_name", ranked, StringComparison.Ordinal);
         Assert.DoesNotContain("LIMIT", ranked, StringComparison.Ordinal);
