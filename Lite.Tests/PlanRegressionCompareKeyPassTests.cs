@@ -558,60 +558,78 @@ VALUES ({_nextId++}, {Ts(collected)}, {_seedServerId}, '{ServerName}', {Constant
     }
 
     /// <summary>
-    /// #11484: the first keyed read of a server since the process started prices its first statement hold at the cold row price, so
-    /// it reads the smallest database alone when no database fits that price, and a read after it, or of a server a read has warmed,
-    /// prices it as before. Three databases of eight rows, a cold row price no database fits, and every hold counted as 1 ms: the cold
-    /// read is two statement holds (the smallest database, then the other two) and the read of a warm server one. The cold price is the seam's
-    /// because the store holds a few rows, where the constant's price fits them all.
+    /// <paramref name="keys"/> queries of two plans in <paramref name="database"/>, in bulk: the shape of <see cref="Shape.InBoth"/>, a
+    /// cheap plan five days back and a costly one 30 hours back, each in two intervals collected twice, so the store holds eight rows a key.
+    /// </summary>
+    private void SeedKeys(string database, int firstQuery, int keys)
+    {
+        var rowsOfTheKeys = (long)keys * 8;
+        Execute(
+        [
+            $@"INSERT INTO query_store_stats (collection_id, collection_time, server_id, server_name, database_name, query_id, plan_id,
+     execution_type_desc, first_execution_time, last_execution_time, query_text, query_hash, execution_count, avg_cpu_time_us,
+     avg_duration_us, query_plan_hash, is_forced_plan, force_failure_count, runtime_stats_interval_id, interval_start_time_utc, avg_rowcount, replica_role)
+SELECT {_nextId} + ((a.q * 2 + p.plan) * 2 + iv.i) * 2 + c.c, last_exec + to_minutes((1 + c.c)::BIGINT), {_seedServerId}, '{ServerName}', {Constant(database)},
+     {firstQuery} + a.q, ({firstQuery} + a.q) * 10 + 1 + p.plan, 'Regular', last_exec - to_hours(1), last_exec, 'SELECT ' || ({firstQuery} + a.q),
+     '0xQ' || ({firstQuery} + a.q), 30 * (c.c + 1), CASE WHEN p.plan = 0 THEN 20000 ELSE 200000 + a.q END, CASE WHEN p.plan = 0 THEN 40000 ELSE 220000 + a.q END,
+     CASE WHEN p.plan = 0 THEN '0xCHEAP' ELSE '0xCOSTLY' END || (({firstQuery} + a.q) * 10 + 1 + p.plan), false, 0, iv.i + 1 + 10 * p.plan, last_exec - to_hours(1), 10, NULL
+FROM range({keys}) AS a(q), range(2) AS p(plan), range(2) AS iv(i), range(2) AS c(c),
+     LATERAL (SELECT (CASE WHEN p.plan = 0 THEN {Ts(Anchor.AddDays(-5))} ELSE {Ts(Anchor.AddHours(-30))} END) + to_minutes((iv.i * 10)::BIGINT) AS last_exec) AS t",
+        ]);
+        _nextId += rowsOfTheKeys * 2;
+    }
+
+    /// <summary>
+    /// #11829: a read whose rows alone fit one hold is split when its keys do not. A database of 9,000 queries with two plans and a
+    /// database of three hold 72,000 rows, which the row price takes in one statement, but the statement's cost grows with its keys,
+    /// so the key price puts it past the hold line and the read takes more than one statement. The rows are the statement's own, as
+    /// the compare of any read returns them.
     /// </summary>
     [Fact]
-    public async Task TheFirstKeyedReadOfAServer_ReadsTheSmallestDatabaseInItsFirstHold_ButAWarmReadReadsEveryDatabase()
+    public async Task AReadOfManyKeys_IsSplitIntoMoreThanOneStatement_WhereTheRowPriceTookItWhole_AndReturnsTheSameRows()
     {
-        var statements = new List<string>();
-        for (var q = 1; q <= 3; q++)
-            statements.AddRange(Query("Db" + q, q, Shape.InBoth, 300_000));
-        Execute(statements);
+        SeedKeys("Wide", 1_000, 9_000);
+        SeedKeys("Narrow", 100, 3);
         var price = PlanRegressionHoldPrice.ReplaceForTests(_duckDb, new global::Lite.Tests.PlanRegressionHoldPriceTests.ManualTime());
+        var statements = 0;
+        var paired = Counted(_duckDb, DuckDbFactCollector.PlanRegressionComparePairHoldTarget, () => Interlocked.Increment(ref statements));
         DuckDbFactCollector.SetHoldFixedCostForTests(TimeSpan.Zero);
         DuckDbFactCollector.SetRemainderCeilingForTests(TimeSpan.Zero);
+        DuckDbFactCollector.SetFirstHoldSpentForTests(TimeSpan.FromMilliseconds(700));
+        DuckDbFactCollector.SetKeyPassTimeForTests(TimeSpan.Zero);
+        DuckDbFactCollector.SetFirstHoldSetupForTests(TimeSpan.Zero);
         DuckDbFactCollector.SetHoldTimeForTests((_, _) => TimeSpan.FromMilliseconds(1));
-        DuckDbFactCollector.SetColdRowPriceFactorForTests(1e12);
-
-        var holdsOfRead = new List<int>();
-        var coldAfterEach = new List<bool>();
         try
         {
-            for (var read = 0; read < 2; read++)
-            {
-                /* The second read is a fresh price with the server noted warm, so no fit learned by the first read sizes its first hold. */
-                if (read == 1)
-                {
-                    price = PlanRegressionHoldPrice.ReplaceForTests(_duckDb, new global::Lite.Tests.PlanRegressionHoldPriceTests.ManualTime());
-                    DuckDbFactCollector.PlanRegressionHoldFit.Forget(_duckDb, ServerId, DuckDbFactCollector.PlanRegressionFitRead.Compare);
-                    price.NoteWarm(ServerId);
-                }
-
-                var holds = 0;
-                var paired = Counted(_duckDb, DuckDbFactCollector.PlanRegressionComparePairHoldTarget, () => Interlocked.Increment(ref holds));
-                Assert.True(await paired.ReadPlanRegressionCostForBothAsync(Baseline(), Comparison()));
-                holdsOfRead.Add(holds);
-                coldAfterEach.Add(price.IsCold(ServerId));
-            }
-
-            /* Another server's first read is its own cold one. */
-            Assert.True(price.IsCold(OtherServerId));
+            Assert.True(await paired.ReadPlanRegressionCostForBothAsync(Baseline(), Comparison()));
         }
         finally
         {
             DuckDbFactCollector.SetHoldFixedCostForTests(null);
             DuckDbFactCollector.SetRemainderCeilingForTests(null);
+            DuckDbFactCollector.SetFirstHoldSpentForTests(null);
+            DuckDbFactCollector.SetKeyPassTimeForTests(null);
+            DuckDbFactCollector.SetFirstHoldSetupForTests(null);
             DuckDbFactCollector.SetHoldTimeForTests(null);
-            DuckDbFactCollector.SetColdRowPriceFactorForTests(null);
             PlanRegressionHoldPrice.ReplaceForTests(_duckDb);
         }
 
-        Assert.Equal(new[] { 2, 1 }, holdsOfRead);
-        Assert.Equal(new[] { false, false }, coldAfterEach);
+        /* The rows alone: 72,000 rows and the held 700 ms put the whole read inside the line at the row price. */
+        Assert.True(
+            TimeSpan.FromMilliseconds(700) + DuckDbFactCollector.EstimatedStatement(9_003L * 8)
+            <= DuckDbFactCollector.PlanRegressionComparePairHoldTarget * DuckDbFactCollector.PlanRegressionOneHoldTolerance);
+        Assert.True(statements > 1, $"the read ran {statements} statement(s)");
+        Assert.Equal(1.0, price.Factor);
+        var token = TestContext.Current.CancellationToken;
+        foreach (var context in new[] { Baseline(), Comparison() })
+        {
+            var plan = await _duckDb.PlanArchiveReadAsync("query_store_stats", "last_execution_time", context.TimeRangeStart.AddDays(-15), token);
+            var (fromPair, pairTime) = await paired.ReadPlanRegressionCostAsync(context, plan);
+            var (own, _) = await new DuckDbFactCollector(_duckDb) { CostKeep = new PlanRegressionCostKeep() }.ReadPlanRegressionCostAsync(context, plan);
+            Assert.True(pairTime.FromKeep);
+            Assert.NotEmpty(own);
+            Assert.Equal(own, fromPair);
+        }
     }
 
     /// <summary>

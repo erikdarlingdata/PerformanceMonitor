@@ -178,15 +178,30 @@ internal sealed class PlanRegressionKeyedHoldSizer
         return Math.Min(Math.Max(1, Math.Min(Math.Max(fitting, floor), keysLeft)), keysLeft);
     }
 
+    /// <summary>The rows a database counts in the first hold's budget (#11829): its rows and its keys' share (<see cref="DuckDbFactCollector.StatementPricedRows"/>).</summary>
+    private static long FirstPricedRows(Entry entry) => DuckDbFactCollector.StatementPricedRows(entry.Rows, entry.KeysTotal);
+
+    /// <summary>
+    /// Whether a database does not fit the first hold's budgets: <paramref name="budgetRows"/> in priced rows, and <paramref name="rowsCap"/>
+    /// in the database's own rows (the cap a stored fit sets, which counts rows alone).
+    /// </summary>
+    private static bool PastFirstBudget(Entry entry, long budgetRows, long rowsCap) => FirstPricedRows(entry) > budgetRows || entry.Rows > rowsCap;
+
+    /// <summary>Whether no database fits the first hold's budgets (<see cref="TakeFirst"/>).</summary>
+    internal bool NoDatabaseFitsFirst(long budgetRows, long rowsCap = long.MaxValue) =>
+        _pending.Count > 0 && _pending.All(e => PastFirstBudget(e, budgetRows, rowsCap));
+
     /// <summary>
     /// The first hold's batch, sized by the rows its first-batch price allows (<see cref="DuckDbFactCollector.FirstBatchRows"/>): every
-    /// database whose rows still fit <paramref name="budgetRows"/>, largest first, skipping each that does not, or the smallest database
-    /// whole when none fits. A database is read whole in the first hold.
+    /// database whose priced rows (its rows and its keys' share, #11829) still fit <paramref name="budgetRows"/>, largest first, skipping
+    /// each that does not, or the database that counts least when none fits. A database is read whole in the first hold.
+    /// <paramref name="rowsCap"/> bounds the rows themselves, not their price, as a stored fit's cap does.
     /// </summary>
-    internal Batch TakeFirst(long budgetRows)
+    internal Batch TakeFirst(long budgetRows, long rowsCap = long.MaxValue)
     {
         var pieces = new List<Piece>();
         long rows = 0;
+        long priceRows = 0;
         var keys = 0;
         double priced = 0;
         void TakeWhole(Entry entry)
@@ -198,18 +213,21 @@ internal sealed class PlanRegressionKeyedHoldSizer
             _seen.Add(entry.Name);
         }
 
-        if (_pending.Count > 0 && _pending[^1].Rows > budgetRows)
+        if (NoDatabaseFitsFirst(budgetRows, rowsCap))
         {
-            var smallest = _pending[^1];
-            _pending.RemoveAt(_pending.Count - 1);
+            /* The last of the least, as the list's order puts the smallest database last. */
+            var least = _pending.Min(FirstPricedRows);
+            var smallest = _pending.Last(e => FirstPricedRows(e) == least);
+            _pending.Remove(smallest);
             TakeWhole(smallest);
         }
         else
         {
             for (var i = 0; i < _pending.Count;)
             {
-                if (_pending[i].Rows <= budgetRows - rows)
+                if (FirstPricedRows(_pending[i]) <= budgetRows - priceRows && _pending[i].Rows <= rowsCap - rows)
                 {
+                    priceRows += FirstPricedRows(_pending[i]);
                     TakeWhole(_pending[i]);
                     _pending.RemoveAt(i);
                 }
