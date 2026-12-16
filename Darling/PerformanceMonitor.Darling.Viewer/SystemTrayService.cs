@@ -7,12 +7,14 @@
  */
 
 using System;
+using System.Threading;
 using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using Hardcodet.Wpf.TaskbarNotification;
+using PerformanceMonitor.Common;
 using PerformanceMonitor.Notifications;
 using PerformanceMonitor.Ui;
 
@@ -22,8 +24,9 @@ namespace PerformanceMonitor.Darling.Viewer;
 /// The viewer's system-tray icon + minimize-to-tray behavior, ported from Lite's SystemTrayService and
 /// adapted for the headless viewer:
 /// <list type="bullet">
-/// <item>there is no in-process collector to pause, so the context menu is just Show Window / Exit (Lite's
-/// Pause/Resume item is dropped) — collection is the separate Darling service's job;</item>
+/// <item>there is no in-process collector to pause, so the context menu has no collection Pause/Resume item
+/// (Lite's) — collection is the separate Darling service's job. It does carry Pause Notifications (#11889), which holds only the
+/// tray toasts;</item>
 /// <item>minimize-to-tray reads a caller-supplied <c>Func&lt;bool&gt;</c> (the live
 /// <see cref="ViewerAppSettings.MinimizeToTray"/> value) instead of Lite's <c>App.MinimizeToTray</c> static;</item>
 /// <item>the snoozable toast takes a persist-snooze callback (the viewer writes the mute rule straight to
@@ -42,6 +45,12 @@ public sealed class SystemTrayService : IDisposable
     private readonly Func<bool> _minimizeToTrayEnabled;
     private bool _disposed;
 
+    /* #11889: the tray's own Pause notifications state, in memory only. The timer fires at the pause's end to put the tip back. */
+    private readonly TimeProvider _time;
+    private readonly TrayNotificationPause _pause;
+    private MenuItem? _resumeNotificationsItem;
+    private ITimer? _pauseExpiryTimer;
+
     /// <param name="mainWindow">The window whose minimize is intercepted and hidden to the tray.</param>
     /// <param name="restoreWindow">
     /// The window's own WPF restore (the viewer's <c>MainWindow.SurfaceWindow</c>, shared with the
@@ -49,13 +58,19 @@ public sealed class SystemTrayService : IDisposable
     /// never a raw Win32 ShowWindow, or a tray-hidden window comes back blank (Lite #1050).
     /// </param>
     /// <param name="minimizeToTrayEnabled">Reads the live Minimize-to-tray setting each time the window minimizes.</param>
-    public SystemTrayService(Window mainWindow, Action restoreWindow, Func<bool> minimizeToTrayEnabled)
+    public SystemTrayService(Window mainWindow, Action restoreWindow, Func<bool> minimizeToTrayEnabled, TimeProvider? time = null)
     {
         _mainWindow = mainWindow ?? throw new ArgumentNullException(nameof(mainWindow));
         _restoreWindow = restoreWindow ?? throw new ArgumentNullException(nameof(restoreWindow));
         _minimizeToTrayEnabled = minimizeToTrayEnabled ?? throw new ArgumentNullException(nameof(minimizeToTrayEnabled));
+        _time = time ?? TimeProvider.System;
+        _pause = new TrayNotificationPause(_time);
+        _pause.Changed += OnNotificationPauseChanged;
         ThemeManager.ThemeChanged += OnThemeChanged;
     }
+
+    /// <summary>The pause of tray toasts the tray menu starts and ends (#11889).</summary>
+    internal TrayNotificationPause NotificationPause => _pause;
 
     /// <summary>The tray icon this service built, for tests that read what the shell is given. Null before <see cref="Initialize"/>.</summary>
     internal TaskbarIcon? TrayIcon => _trayIcon;
@@ -112,14 +127,27 @@ public sealed class SystemTrayService : IDisposable
            Windows 11 leaves the icon's notification-area button without a name for a screen reader to announce or UI
            Automation to find it by. With the flag on, a styled TrayToolTip popup would open beside the shell's own tip.
            So the icon has no TrayToolTip. */
-        _trayIcon.ToolTipText = TooltipText;
+        _trayIcon.ToolTipText = TooltipSentence();
 
-        /* Build context menu — Show Window / Exit. The viewer has no in-process collection to pause. */
+        /* Build context menu: Show Window / Pause Notifications / Exit. The viewer has no in-process collection to pause. */
         var contextMenu = new ContextMenu();
 
         var showItem = new MenuItem { Header = "_Show Window", Icon = new TextBlock { Text = "📊", Background = Brushes.Transparent } };
         showItem.Click += (s, e) => _restoreWindow();
         contextMenu.Items.Add(showItem);
+
+        /* #11889: Pause notifications holds only tray toasts for a set time. Resume shows only while one is on. */
+        var pauseNotificationsItem = new MenuItem { Header = "Pause _Notifications", Icon = new TextBlock { Text = "🔕", Background = Brushes.Transparent } };
+        pauseNotificationsItem.Items.Add(PauseChoice("_30 minutes", TimeSpan.FromMinutes(30)));
+        pauseNotificationsItem.Items.Add(PauseChoice("_1 hour", TimeSpan.FromHours(1)));
+        pauseNotificationsItem.Items.Add(PauseChoice("_4 hours", TimeSpan.FromHours(4)));
+        pauseNotificationsItem.Items.Add(PauseChoice("Until the Viewer _restarts", null));
+        contextMenu.Items.Add(pauseNotificationsItem);
+
+        _resumeNotificationsItem = new MenuItem { Header = "Resume _Notifications", Icon = new TextBlock { Text = "🔔", Background = Brushes.Transparent } };
+        _resumeNotificationsItem.Click += (s, e) => _pause.Resume();
+        _resumeNotificationsItem.Visibility = _pause.IsPaused ? Visibility.Visible : Visibility.Collapsed;
+        contextMenu.Items.Add(_resumeNotificationsItem);
 
         contextMenu.Items.Add(new Separator());
 
@@ -128,6 +156,51 @@ public sealed class SystemTrayService : IDisposable
         contextMenu.Items.Add(exitItem);
 
         _trayIcon.ContextMenu = contextMenu;
+    }
+
+    private MenuItem PauseChoice(string header, TimeSpan? duration)
+    {
+        var item = new MenuItem { Header = header };
+        item.Click += (s, e) => _pause.Pause(duration);
+        return item;
+    }
+
+    /// <summary>The sentence the icon's tip shows and the shell names the icon with. While toasts are paused it says so and until when (#11889).</summary>
+    private string TooltipSentence() =>
+        _pause.TipNote("the Viewer") is { } note ? $"{TooltipText} ({note})" : TooltipText;
+
+    /// <summary>
+    /// #11889: a pause started or ended from the menu. Moves the tip and the Resume item, and arms one timer for the pause's
+    /// end so the tip reverts then. A held toast is dropped, never replayed.
+    /// </summary>
+    private void OnNotificationPauseChanged(object? sender, EventArgs e)
+    {
+        _pauseExpiryTimer?.Dispose();
+        _pauseExpiryTimer = null;
+
+        if (_pause.Remaining is { } remaining)
+        {
+            _pauseExpiryTimer = _time.CreateTimer(
+                _ => _mainWindow.Dispatcher.InvokeAsync(RefreshNotificationPauseWording),
+                null, remaining, Timeout.InfiniteTimeSpan);
+        }
+
+        RefreshNotificationPauseWording();
+    }
+
+    private void RefreshNotificationPauseWording()
+    {
+        if (_trayIcon == null)
+        {
+            return;
+        }
+
+        _trayIcon.ToolTipText = TooltipSentence();
+
+        if (_resumeNotificationsItem != null)
+        {
+            _resumeNotificationsItem.Visibility = _pause.IsPaused ? Visibility.Visible : Visibility.Collapsed;
+        }
     }
 
     private void MainWindow_StateChanged(object? sender, EventArgs e)
@@ -147,9 +220,21 @@ public sealed class SystemTrayService : IDisposable
     /// Shows a plain balloon notification from the system tray icon. No-op if the tray icon hasn't been
     /// initialized.
     /// </summary>
-    public void ShowNotification(string title, string message, BalloonIcon icon)
+    public void ShowNotification(string title, string message, BalloonIcon icon) =>
+        Toast(() => _trayIcon?.ShowBalloonTip(title, message, icon));
+
+    /// <summary>
+    /// #11889: the one place every tray toast passes through. While notifications are paused the toast is dropped, and the
+    /// alert it came from stays in the alert history either way.
+    /// </summary>
+    internal void Toast(Action show)
     {
-        _trayIcon?.ShowBalloonTip(title, message, icon);
+        if (_pause.IsPaused)
+        {
+            return;
+        }
+
+        show();
     }
 
     /// <summary>
@@ -158,18 +243,19 @@ public sealed class SystemTrayService : IDisposable
     /// Windows balloon. Pass <see cref="ToastSeverity.Success"/> for a green-check "resolved" accent.
     /// No-op if the tray icon hasn't been initialized.
     /// </summary>
-    public void ShowStyledNotification(string title, string message, ToastSeverity severity)
-    {
-        if (_trayIcon == null)
+    public void ShowStyledNotification(string title, string message, ToastSeverity severity) =>
+        Toast(() =>
         {
-            return;
-        }
+            if (_trayIcon == null)
+            {
+                return;
+            }
 
-        var trayIcon = _trayIcon;
-        var balloon = new StyledBalloon(title, message, severity);
-        trayIcon.ShowCustomBalloon(balloon, System.Windows.Controls.Primitives.PopupAnimation.Slide, StyledToastTimeoutMs);
-        HoldWhileRead(balloon, trayIcon, StyledToastTimeoutMs);
-    }
+            var trayIcon = _trayIcon;
+            var balloon = new StyledBalloon(title, message, severity);
+            trayIcon.ShowCustomBalloon(balloon, System.Windows.Controls.Primitives.PopupAnimation.Slide, StyledToastTimeoutMs);
+            HoldWhileRead(balloon, trayIcon, StyledToastTimeoutMs);
+        });
 
     /// <summary>
     /// Shows a custom interactive balloon with snooze buttons. The <paramref name="onSnooze"/> callback
@@ -180,18 +266,19 @@ public sealed class SystemTrayService : IDisposable
         string title,
         string message,
         BalloonIcon icon,
-        Func<TimeSpan, Task> onSnooze)
-    {
-        if (_trayIcon == null)
+        Func<TimeSpan, Task> onSnooze) =>
+        Toast(() =>
         {
-            return;
-        }
+            if (_trayIcon == null)
+            {
+                return;
+            }
 
-        var trayIcon = _trayIcon;
-        var balloon = new SnoozeBalloon(title, message, icon, onSnooze, () => trayIcon.CloseBalloon());
-        trayIcon.ShowCustomBalloon(balloon, System.Windows.Controls.Primitives.PopupAnimation.Slide, SnoozeToastTimeoutMs);
-        HoldWhileRead(balloon, trayIcon, SnoozeToastTimeoutMs);
-    }
+            var trayIcon = _trayIcon;
+            var balloon = new SnoozeBalloon(title, message, icon, onSnooze, () => trayIcon.CloseBalloon());
+            trayIcon.ShowCustomBalloon(balloon, System.Windows.Controls.Primitives.PopupAnimation.Slide, SnoozeToastTimeoutMs);
+            HoldWhileRead(balloon, trayIcon, SnoozeToastTimeoutMs);
+        });
 
     /// <summary>How long a plain (cleared or resolved) card stays, and how long a snoozable one stays, without a reader on it.</summary>
     private const int StyledToastTimeoutMs = 10000;
@@ -223,6 +310,9 @@ public sealed class SystemTrayService : IDisposable
 
         ThemeManager.ThemeChanged -= OnThemeChanged;
         _mainWindow.StateChanged -= MainWindow_StateChanged;
+        _pause.Changed -= OnNotificationPauseChanged;
+        _pauseExpiryTimer?.Dispose();
+        _pauseExpiryTimer = null;
 
         if (_trayIcon != null)
         {
