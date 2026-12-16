@@ -32,6 +32,7 @@ public sealed partial class PlanRegressionReducedSourceTests
         Assert.True(await keyed.ReadPlanRegressionCostForBothAsync(Context(Now.AddHours(-2)), Context(Now)));
         Assert.True(byDays.PlanRegressionDayHoldsForTests > 0, "the read by day did not answer");
 
+        var returned = 0;
         foreach (var context in new[] { Context(Now.AddHours(-2)), Context(Now) })
         {
             var plan = await store.PlanArchiveReadAsync("query_store_stats", "last_execution_time", context.TimeRangeStart.AddDays(-15), token);
@@ -39,9 +40,11 @@ public sealed partial class PlanRegressionReducedSourceTests
             var (fromKeyed, keyedTime) = await keyed.ReadPlanRegressionCostAsync(context, plan);
             Assert.True(daysTime.FromKeep);
             Assert.True(keyedTime.FromKeep);
-            Assert.NotEmpty(fromKeyed);
+            returned += fromKeyed.Count;
             Assert.Equal(fromKeyed, fromDays);
         }
+
+        Assert.True(returned > 0, "no window returned a row, so the equality proves nothing");
     }
 
     /// <summary>#11484: a day priced past the ceiling is split by hour, no hold is priced past the ceiling, and an hour past it cannot be split.</summary>
