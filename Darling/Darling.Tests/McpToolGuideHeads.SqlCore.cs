@@ -55,7 +55,7 @@ public sealed class McpToolGuideHeadsSqlCoreTests
         ("analyze_server", "remediation_command is advisory, never auto-executed"),
         ("compare_analysis", ">= 2 x hours_back, else refused"),
         ("compare_analysis", "N=1 vs N=1: never proves causation"),
-        ("compare_analysis", "unavailable = BOTH windows had zero facts"),
+        ("compare_analysis", "unavailable = BOTH windows end with zero facts"),
         ("compare_analysis", "coverage_caveat flags a partly-collected side"),
         ("compare_analysis", "band_source/band_rules say which"),
         ("get_analysis_facts", "WITHOUT graph traversal: facts, not findings"),

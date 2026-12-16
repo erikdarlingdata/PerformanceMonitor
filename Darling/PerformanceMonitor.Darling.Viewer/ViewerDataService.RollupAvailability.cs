@@ -190,4 +190,9 @@ public sealed partial class ViewerDataService
 /// </summary>
 public sealed record ViewerRoutedRead<TRow>(
     List<TRow> Rows, string Tier, string? HourlyEdgesNote, bool IoRoute = false, DateTime? HourlyFirstBucket = null,
-    IReadOnlyList<string>? LeftOutDatabases = null);
+    IReadOnlyList<string>? LeftOutDatabases = null)
+{
+    /// <summary>#11807: true when the hourly Top Procedures page took the whole days of its window from the io daily rollup. Internal: a test
+    /// reads it, and no grid or banner carries it.</summary>
+    internal bool ServedByDailyMid { get; init; }
+}

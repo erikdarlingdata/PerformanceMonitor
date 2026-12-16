@@ -397,10 +397,16 @@ ORDER BY lower(database_name), database_name";
         FinOpsRecommendation? computeCpuRow = null;
         int? computeCpuTarget = null;
 
+        /* #11777: rules 2, 3 and 12 share one utilization read, started by the first rule that asks. Each awaits it inside
+           its own try block, so a failed read still reports under all three rule labels. */
+        Task<UtilizationEfficiencyDto?>? utilizationRead = null;
+        Task<UtilizationEfficiencyDto?> ReadUtilizationAsync() => utilizationRead ??=
+            DarlingFinOpsUtilizationReader.GetUtilizationEfficiencyAsync(dataSource, serverId, commandTimeoutSeconds, cancellationToken);
+
         // 2. CPU right-sizing (collected utilization efficiency).
         try
         {
-            var util = await DarlingFinOpsUtilizationReader.GetUtilizationEfficiencyAsync(dataSource, serverId, commandTimeoutSeconds, cancellationToken);
+            var util = await ReadUtilizationAsync();
             computeCpuRow = cpu24HourWatched && !isAgSecondary ? FinOpsRecommendationFigures.CpuRightSizing(util, monthlyCost) : null;
             if (computeCpuRow != null)
             {
@@ -417,7 +423,7 @@ ORDER BY lower(database_name), database_name";
         // 3. Memory right-sizing (7-day P95 Total Server Memory vs physical RAM).
         try
         {
-            var util = await DarlingFinOpsUtilizationReader.GetUtilizationEfficiencyAsync(dataSource, serverId, commandTimeoutSeconds, cancellationToken);
+            var util = await ReadUtilizationAsync();
             /* No memory advice on an Azure SQL Database (engine_edition 5): its memory comes with its service objective
                and cannot be resized on its own. util.PhysicalMemoryMb is the database's own memory limit there
                (memory_stats, filled from committed_target_kb), not the host's, so the skip is not about a wrong
@@ -520,7 +526,7 @@ ORDER BY lower(database_name), database_name";
         // 12. VM right-sizing — prescriptive core/memory targets (collected 7-day P95 CPU + memory).
         try
         {
-            var vmUtil = await DarlingFinOpsUtilizationReader.GetUtilizationEfficiencyAsync(dataSource, serverId, commandTimeoutSeconds, cancellationToken);
+            var vmUtil = await ReadUtilizationAsync();
             if (isAgSecondary)
             {
                 recommendations.AddRange(FinOpsRecommendationFigures.VmRightSizing(0m, "", 0, 0, 0, 0, "", monthlyCost, includeCpuRow: false, isAgSecondary: true));

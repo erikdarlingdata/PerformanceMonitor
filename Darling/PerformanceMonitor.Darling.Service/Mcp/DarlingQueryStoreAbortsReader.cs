@@ -55,18 +55,52 @@ internal static class DarlingQueryStoreAbortsReader
         """;
 
     /// <summary>The raw dedupe: <c>DarlingDataReader.QueryStoreTopSql</c>'s own, with no outcome filter (the denominator needs the Regular rows).
-    /// <para>#10417: <c>failing</c> first finds the (database, query id) pairs with an Aborted or Exception row in the window, and the dedupe
-    /// numbers the rows of those pairs only, not every row of the server in the window. The tail keeps a pair only when its deduped rows
-    /// hold a failed run, so a pair with no failed row is never read: it could not pass the tail. Each pair keeps all its rows, the Regular
-    /// ones too, because they are the denominator. The join is NULL-safe (a NULL database or query id joins its own kind), as the tail's GROUP BY
-    /// treats NULL keys as one group. The COALESCE join also matches a NULL database name to '' and a NULL query id to -1. That only adds
-    /// groups with no failed row, which the tail's HAVING drops.</para></summary>
+    /// <para>#11774: two phases over the raw window. Phase 1 (<c>failing</c>) dedupes the Aborted and Exception rows only, <c>groups</c> sums their runs
+    /// per (database, query id, query hash) as the tail's <c>failed_runs</c>, <c>elig</c> drops the monitor's own statements by the tail's test,
+    /// and <c>thr</c> is the <c>$4</c>-th largest <c>failed_runs</c> (0 when fewer groups, or when a group has a NULL key). <c>cand</c> keeps the
+    /// pairs at or above it, ties included, so the tail's share tie-break stays exact. Phase 2 (<c>deduped</c>) numbers every row, the Regular
+    /// ones too (the denominator), of the candidate pairs only, through one join. The join is NULL-safe: a NULL database or query id joins its own
+    /// kind. The COALESCE also matches a NULL database name to '' and a NULL query id to -1, which only adds whole groups the tail ranks as it does
+    /// over the full window.</para></summary>
     private const string RawPrefix = $$"""
         WITH failing AS MATERIALIZED (
-            SELECT DISTINCT database_name AS failing_database_name, query_id AS failing_query_id
+            SELECT
+                database_name, query_id, query_hash, execution_count,
+                ROW_NUMBER() OVER
+                (
+                    PARTITION BY database_name, query_id, plan_id, runtime_stats_interval_id, first_execution_time, execution_type_desc, replica_role
+                    ORDER BY collection_time DESC, execution_count DESC
+                ) AS rn
             FROM query_store_stats
         {{RawWindowWhere}}
             AND   execution_type_desc IN ('Aborted', 'Exception')
+        ),
+        groups AS MATERIALIZED (
+            SELECT database_name, query_id, query_hash, CAST(COALESCE(SUM(execution_count), 0) AS bigint) AS failed_runs
+            FROM failing
+            WHERE rn = 1
+            GROUP BY database_name, query_id, query_hash
+            HAVING COALESCE(SUM(execution_count), 0) > 0
+        ),
+        elig AS MATERIALIZED (
+            SELECT g.database_name, g.query_id, g.query_hash, g.failed_runs
+            FROM groups AS g
+            WHERE NOT EXISTS (SELECT 1 FROM query_store_text AS x
+                              WHERE x.server_id = $1
+                              AND   x.database_name = g.database_name
+                              AND   x.query_id = g.query_id
+                              AND   {{QueryStoreSelfStatement.SelfOfStoredText}})
+        ),
+        thr AS (
+            SELECT CASE
+                       WHEN EXISTS (SELECT 1 FROM groups WHERE database_name IS NULL OR query_id IS NULL) THEN 0
+                       ELSE COALESCE((SELECT e.failed_runs FROM elig AS e ORDER BY e.failed_runs DESC OFFSET ($4 - 1) LIMIT 1), 0)
+                   END AS t
+        ),
+        cand AS MATERIALIZED (
+            SELECT DISTINCT e.database_name AS cand_database_name, e.query_id AS cand_query_id
+            FROM elig AS e
+            WHERE e.failed_runs >= (SELECT t FROM thr)
         ),
         deduped AS (
             SELECT
@@ -77,9 +111,9 @@ internal static class DarlingQueryStoreAbortsReader
                     ORDER BY collection_time DESC, execution_count DESC
                 ) AS rn
             FROM query_store_stats
-            JOIN failing
-              ON COALESCE(failing_database_name, '') = COALESCE(database_name, '')
-             AND COALESCE(failing_query_id, -1) = COALESCE(query_id, -1)
+            JOIN cand
+              ON COALESCE(cand_database_name, '') = COALESCE(database_name, '')
+             AND COALESCE(cand_query_id, -1) = COALESCE(query_id, -1)
         {{RawWindowWhere}}
         ),
         """;

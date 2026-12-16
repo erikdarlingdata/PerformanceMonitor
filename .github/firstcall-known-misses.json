@@ -129,6 +129,12 @@
   },
   {
    "job": "darling-first-call-budget",
+   "tool": "get_store_table_health",
+   "issue": 11777,
+   "note": "Near the 2 s bar: 1.4 to 2.8 s across five runs at scale 0.01 and 1.8 s at 1.0, a miss on both the first call and the re-time in one run"
+  },
+  {
+   "job": "darling-first-call-budget",
    "tool": "compare_analysis",
    "issue": 11777,
    "note": "over the bar, and answers unavailable at full scale, the misleading reply is #11813"

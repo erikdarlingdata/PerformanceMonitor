@@ -52,10 +52,9 @@ public sealed class DailySummaryRangeReadLiveTests
                 await AssertSameAsync(connection, oldSql, newSql, read, ServerA, start, end, ct);
             }
 
-            /* The open day's raw hashes: RA (a restart row and a credited row), RC (NULL interval), RD (NULL interval and a restart row) are credited, RB (restart
-               rows only) is not, and the NULL hash adds nothing. The rollup holds one hash that day, so the larger count is the raw one. */
+            /* Raw's 00:00 hour holds RA, RC and RD credited, RB restart-only and a NULL hash. The rollup holds 01:00 with 0xH1, so the day counts 4. */
             var counts = await CountsAsync(connection, newSql, read, ServerA, today.AddDays(-12), today.AddDays(1), ct);
-            Assert.Equal(3L, counts[today]);
+            Assert.Equal(4L, counts[today]);
 
             Assert.Empty(await QueryStatsIoDailyCountLiveTests.ReadStoredAsync(connection, ct));
             var pass = await QueryStatsIoDailyCount.RunPassAsync(source, null, ct);
@@ -86,10 +85,10 @@ public sealed class DailySummaryRangeReadLiveTests
             Assert.Equal(today, bounds.RawFloor);
             Assert.Equal(await ScalarAsync(connection, "SELECT " + QueryStatsIoDailyCount.ReadBoundarySql(), ct), bounds.ReadBoundary);
 
-            /* RE has one credited raw row on the day before the floor: the rollup holds that day, so raw is not read for it. RA to RD sit in the floor day's first
-               hour, so a floor one hour late would drop all of them and leave the rollup's one hash. */
+            /* The floor day counts raw's RA, RC and RD in its first hour and the rollup's 0xH1 at 01:00. RE, a credited raw row on the day before the floor, is
+               not read: the rollup holds that day. */
             var counts = await CountsAsync(connection, newSql, read, ServerA, today.AddDays(-12), today.AddDays(1), ct);
-            Assert.Equal(3L, counts[today]);
+            Assert.Equal(4L, counts[today]);
             Assert.Equal(1L, counts[today.AddDays(-1)]);
 
             await AssertSameAsync(connection, oldSql, newSql, read, ServerA, today.AddDays(-12), today.AddDays(1), ct);

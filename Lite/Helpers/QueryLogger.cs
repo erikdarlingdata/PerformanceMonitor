@@ -98,6 +98,13 @@ public static class QueryLogger
     }
 
     /// <summary>
+    /// Test seam (#11777): called with the context name of every timed read that starts inside the setting async flow, so a
+    /// test counts how many times a read ran, or fails it, without a hook on the DuckDB driver. Per flow, so a test running
+    /// beside it sees none of its reads. Null in the app.
+    /// </summary>
+    internal static AsyncLocal<Action<string>?> QueryStartedForTests { get; } = new();
+
+    /// <summary>
     /// Creates a query execution context for timing queries.
     /// </summary>
     public static QueryExecutionContext StartQuery(
@@ -106,6 +113,7 @@ public static class QueryLogger
         string? source = null,
         string? serverName = null)
     {
+        QueryStartedForTests.Value?.Invoke(context);
         return new QueryExecutionContext(context, queryText, source, serverName);
     }
 
