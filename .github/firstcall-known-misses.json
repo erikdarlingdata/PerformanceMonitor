@@ -14,12 +14,6 @@
    "note": "Query Store read over the 6 s fail line on the seeded 7-day store, the same read as the web Queries tab"
   },
   {
-   "job": "darling-first-call-budget",
-   "tool": "get_top_procedures_by_cpu",
-   "issue": 11775,
-   "note": "query_stats or procedure_stats read over the 6 s fail line on the seeded 7-day store"
-  },
-  {
    "job": "lite-first-call-budget",
    "tool": "compare_analysis",
    "issue": 9994,
