@@ -144,7 +144,7 @@ public sealed class ComposeStoreAvailabilityStaleServeTests
         /* Both callers found the answer old, and neither waits for the probe the first started and the gate still holds. */
         Assert.True(first.IsCompletedSuccessfully, "the caller after the interval waited for the probe");
         Assert.True(second.IsCompletedSuccessfully, "the second caller waited for the probe");
-        Assert.Equal(old.Rollups, first.Result.Rollups);
+        Assert.Equal(old.Rollups, (await first).Rollups);
         Assert.Equal(2, probe.Calls);
 
         /* A reader that needs the measured answer is not served the old one: it waits for the probe that is running. */
@@ -155,7 +155,7 @@ public sealed class ComposeStoreAvailabilityStaleServeTests
 
         var after = ComposeStoreAvailability.GetRollupsAsync(pool, probe.Run, null, clock.Read, CancellationToken.None);
         Assert.True(after.IsCompletedSuccessfully);
-        Assert.Equal(RollupAvailability.None, after.Result.Rollups);
+        Assert.Equal(RollupAvailability.None, (await after).Rollups);
         Assert.Equal(2, probe.Calls);
     }
 
