@@ -267,7 +267,7 @@ public static class CustomAlertBacktest
     /// at once, and a heavy one never bets the remaining time on one set.</summary>
     public static int NextSetSteps(TimeSpan costPerStep, TimeSpan remaining)
     {
-        if (costPerStep <= TimeSpan.MaxValue)
+        if (true)
         {
             return MaxSetSteps;
         }
