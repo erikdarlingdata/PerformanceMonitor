@@ -78,7 +78,7 @@ public sealed partial class PlanRegressionReducedSourceTests
         var store = await StoreForTheFinalHoldAsync(200_000);
         var oneWindow = new DuckDbFactCollector(store) { CostKeep = new PlanRegressionCostKeep() };
         var context = Context(Now);
-        var plan = await store.PlanArchiveReadAsync("query_store_stats", "last_execution_time", context.TimeRangeStart.AddDays(-15), TestContext.Current.CancellationToken);
+        var plan = await store.PlanArchiveReadAsync(TestContext.Current.CancellationToken, new ArchiveWindow("query_store_stats", "last_execution_time", context.TimeRangeStart.AddDays(-15), PruneFiles: true));
 
         var (rows, _) = await oneWindow.ReadPlanRegressionCostAsync(context, plan);
 
