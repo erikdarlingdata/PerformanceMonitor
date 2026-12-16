@@ -71,7 +71,7 @@ public sealed class DarlingFirstCallBudgetHarness
     internal sealed record Row(
         string Tool, string Label, double Ms, string Status, long Bytes, string? Error, string? Note, bool ArraysEmpty,
         List<string>? Fallbacks = null, DateTime? StartedUtc = null, DateTime? EndedUtc = null, List<string>? Jobs = null, string? Page = null,
-        Row? Retry = null, List<string>? Autovacuum = null);
+        Row? Retry = null, List<string>? Autovacuum = null, DarlingFirstCallStatementCapture.Capture? Statements = null);
 
     /// <summary>One parameter of a served tool's input schema.</summary>
     internal sealed record Param(string Name, string Type, bool Required, string? FirstEnum, double? Maximum);
@@ -282,6 +282,22 @@ public sealed class DarlingFirstCallBudgetHarness
 
         foreach (var n in noRecipe) text.AppendLine($"| {n} | | NO RECIPE | | | |");
 
+        /* #11777: the statements behind each miss, first call and re-time. Only misses: the JSON carries the capture of every row. */
+        foreach (var r in sorted.Where(IsMiss))
+        {
+            if (r.Statements is { } first)
+            {
+                text.AppendLine();
+                text.Append(DarlingFirstCallStatementCapture.RenderMarkdown(r.Label, first));
+            }
+
+            if (r.Retry?.Statements is { } again)
+            {
+                text.AppendLine();
+                text.Append(DarlingFirstCallStatementCapture.RenderMarkdown(r.Label + " (re-time)", again));
+            }
+        }
+
         var json = JsonSerializer.Serialize(new
         {
             budget_ms = BudgetMs,
@@ -302,6 +318,7 @@ public sealed class DarlingFirstCallBudgetHarness
                 r.Label, r.Tool, r.Page, ms = Math.Round(r.Ms, 1), r.Status, r.Bytes, r.Error, r.Note, miss = IsMiss(r), hollow = HollowReason(r),
                 expected_empty = HollowReason(r) is not null && ExpectedEmpty.TryGetValue(r.Tool, out _) ? ExpectedEmpty[r.Tool] : null,
                 r.Fallbacks, jobs = r.Jobs, autovacuum = r.Autovacuum, retry_ms = r.Retry is null ? (double?)null : Math.Round(r.Retry.Ms, 1), retry_status = r.Retry?.Status,
+                statements = r.Statements, retry_statements = r.Retry?.Statements,
             }),
         }, JsonOptions);
         return (text.ToString(), json);
@@ -333,6 +350,10 @@ public sealed class DarlingFirstCallBudgetHarness
         var seeded = await DarlingSpeedBudgetStore.SeedAsync(admin!, end, scale, state, ct);
         var phases = string.Join(", ", seeded.Timings.Concat(state.Timings).Select(t => FormattableString.Invariant($"{t.Key} {t.Value.TotalSeconds:0} s")));
         Console.WriteLine(FormattableString.Invariant($"Seeded {seeded.DatabaseName} at scale {scale} in {seedWatch.Elapsed.TotalSeconds:0} s: {phases}"));
+
+        /* #11777: once, after the seed and before the first cold step. The store login here is the one that seeded it (the admin login, on its own database). It never fails the run: a store that cannot be read says why, and every row carries that. */
+        var capture = await DarlingFirstCallStatementCapture.PrepareAsync(seeded.ConnectionString, ct);
+        Console.WriteLine(capture.Ready ? "Statement capture: ready (pg_stat_statements, save off, track_planning on)." : "Statement capture: not ready, " + capture.Reason + ".");
 
         var passStartedUtc = DateTime.UtcNow;
         var bodySucceeded = false;
@@ -382,8 +403,8 @@ public sealed class DarlingFirstCallBudgetHarness
                         Console.WriteLine(FormattableString.Invariant($"Top-up {topUp.Runs} before {label} took {topUpWatch.Elapsed.TotalSeconds:0.0} s, {topUp.RowsWritten.Count} tables."));
                     }
 
-                    await RunColdStepAsync(restart, seeded.ConnectionString, ct);
-                    return await RunChildAsync(tool.Name, label, args, fallbacks, seeded.ConnectionString, root, ct);
+                    return await RunCapturedCallAsync(restart, seeded.ConnectionString, capture,
+                        () => RunChildAsync(tool.Name, label, args, fallbacks, seeded.ConnectionString, root, ct), ct);
                 }
 
                 var row = await TimeOnce();
@@ -400,7 +421,7 @@ public sealed class DarlingFirstCallBudgetHarness
             }
 
             /* #11715 phase 3: the reads behind the first open of the Web pages, one cold start each, held to the same budget. */
-            rows.AddRange(await DarlingFirstCallBudgetHarnessPages.RunAsync(seeded, end, restart, root, only, topUp, again, ct));
+            rows.AddRange(await DarlingFirstCallBudgetHarnessPages.RunAsync(seeded, end, restart, root, only, topUp, again, capture, ct));
 
             /* #11715: a row that missed is timed once more, and misses only if it misses both times. */
             var timed = await RetimeMissesAsync(rows, r => again.TryGetValue(r.Label, out var call) ? call() : null);
@@ -1051,6 +1072,29 @@ public sealed class DarlingFirstCallBudgetHarness
         }
     }
 
+    /// <summary>
+    /// One timed call and the statements behind it (#11777). A cold run restarts the store first, and the restart empties the counters
+    /// (<see cref="DarlingFirstCallStatementCapture.PrepareAsync"/> turned the save off). A warm run empties them with a reset BEFORE the call.
+    /// Nothing of the capture runs between the cold step and the call, and the read runs here in the parent after the child has exited (or was
+    /// stopped at its time limit), so it is outside the child's stopwatch and sees none of the next call's statements: the next call starts with
+    /// its own restart or reset. A call that timed out is read too. <paramref name="runChild"/> is the child run, MCP tool or Web page.
+    /// </summary>
+    internal static async Task<Row> RunCapturedCallAsync(
+        string? restart, string store, DarlingFirstCallStatementCapture.Readiness prepared, Func<Task<Row>> runChild, CancellationToken ct)
+    {
+        var reason = prepared.Reason;
+        if (!string.IsNullOrWhiteSpace(restart))
+            await RunColdStepAsync(restart, store, ct);
+        else if (prepared.Ready && await DarlingFirstCallStatementCapture.ResetAsync(store, ct) is { Ready: false } notReset)
+            reason = notReset.Reason;
+
+        var row = await runChild();
+        var statements = prepared.Ready && reason is null
+            ? await DarlingFirstCallStatementCapture.ReadAsync(store, DarlingFirstCallStatementCapture.DefaultTop, ct)
+            : DarlingFirstCallStatementCapture.Capture.NotCaptured(reason ?? "not ready");
+        return row with { Statements = statements };
+    }
+
     /// <summary><paramref name="childMethod"/> and <paramref name="extraEnv"/> let the Web page reads (#11715 phase 3) start their own child body in this same executable.</summary>
     internal static async Task<Row> RunChildAsync(
         string tool, string label, Dictionary<string, JsonNode?> args, List<string> fallbacks, string store, string root, CancellationToken ct,
@@ -1304,6 +1348,34 @@ public sealed class DarlingFirstCallBudgetHarness
         Assert.Equal(1, doc.RootElement.GetProperty("misses").GetInt32());
         Assert.Equal(2, doc.RootElement.GetProperty("hollow").GetInt32());
         Assert.False(doc.RootElement.GetProperty("warm").GetBoolean());
+    }
+
+    /// <summary>#11777: the JSON carries the statements of every row and of each re-time, and the Markdown prints them only for a row that missed.</summary>
+    [Fact]
+    public void TheReport_CarriesTheStatementsOfEveryRowInJson_AndPrintsThemOnlyForAMiss()
+    {
+        static DarlingFirstCallStatementCapture.Capture Seen(string query) => new(true, null,
+            new DarlingFirstCallStatementCapture.Totals(1, 2, 0.5, 3.5, 4, 5),
+            [new DarlingFirstCallStatementCapture.StatementRow(7, 2, 0.5, 3.5, 9, 4, 5, query)]);
+
+        var slow = new Row("get_slow", "get_slow", 2500, "data", 10, null, null, false, Statements: Seen("SELECT slow_first"),
+            Retry: new Row("get_slow", "get_slow", 2600, "data", 10, null, null, false, Statements: Seen("SELECT slow_retry")));
+        var spiked = new Row("get_spiked", "get_spiked", 2500, "data", 10, null, null, false, Statements: Seen("SELECT spiked_first"),
+            Retry: new Row("get_spiked", "get_spiked", 100, "data", 10, null, null, false, Statements: Seen("SELECT spiked_retry")));
+        var fast = new Row("get_fast", "get_fast", 50, "data", 10, null, null, false, Statements: Seen("SELECT fast_one"));
+        var (markdown, json) = BuildReport([slow, spiked, fast], [], [], cold: true, 0.01, "owner");
+
+        Assert.Contains("SELECT slow_first", markdown, StringComparison.Ordinal);
+        Assert.Contains("SELECT slow_retry", markdown, StringComparison.Ordinal);
+        Assert.DoesNotContain("SELECT spiked_first", markdown, StringComparison.Ordinal);
+        Assert.DoesNotContain("SELECT fast_one", markdown, StringComparison.Ordinal);
+
+        using var doc = JsonDocument.Parse(json);
+        var byLabel = doc.RootElement.GetProperty("rows").EnumerateArray().ToDictionary(r => r.GetProperty("Label").GetString()!);
+        Assert.Equal("SELECT fast_one", byLabel["get_fast"].GetProperty("statements").GetProperty("top")[0].GetProperty("query").GetString());
+        Assert.Equal(JsonValueKind.Null, byLabel["get_fast"].GetProperty("retry_statements").ValueKind);
+        Assert.Equal("SELECT spiked_retry", byLabel["get_spiked"].GetProperty("retry_statements").GetProperty("top")[0].GetProperty("query").GetString());
+        Assert.True(byLabel["get_slow"].GetProperty("statements").GetProperty("captured").GetBoolean());
     }
 
     /// <summary>#11715: one row can spike on a shared runner, so a miss must be over the bar on its first call and on its one re-time. Rows under the bar are never re-timed.</summary>
