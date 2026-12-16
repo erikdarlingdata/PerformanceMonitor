@@ -122,7 +122,7 @@ public partial class LocalDataService
                 var connection = _duckDb.CreateConnection();
                 await connection.OpenAsync(cancellationToken);
                 ConnectionOpened?.Invoke(connection);
-                return new LockedConnection(connection, readLock, CommandCreated, ReadScope.Current);
+                return new LockedConnection(connection, readLock, CommandCreated, cancellationToken);
             }
         }
         catch

@@ -257,6 +257,159 @@ FROM range(1000000) a, range(1000000) b";
         Assert.Contains(AppLogger.DrainBufferedLines(), l => l.Contains("Trend query failed", StringComparison.Ordinal));
     }
 
+    /// <summary>
+    /// A read that passes a token of its own keeps only that one: the scope it runs in is not what interrupts its statement. On the
+    /// first review round's code the statement took the scope as well, so cancelling the pass's scope stopped a read that had its own
+    /// token and had not been cancelled.
+    /// </summary>
+    [Fact]
+    public async Task ARead_WithItsOwnToken_InACancelledScope_IsNotInterrupted_ButItsOwnTokenStillStopsIt()
+    {
+        var slow = new LocalDataService(_duckDb) { CollectionHealthSqlOverride = NeverFinishesSql };
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        slow.CommandCreated = () => started.TrySetResult();
+        using var scope = new CancellationTokenSource();
+        using var own = new CancellationTokenSource();
+
+        var read = Task.Run(async () =>
+        {
+            ReadScope.Enter(scope.Token);
+            return await slow.GetCollectionHealthAsync(ServerId, cancellationToken: own.Token);
+        });
+        await started.Task.WaitAsync(Bound);
+        await Task.Delay(500);
+
+        await scope.CancelAsync();
+        await Task.Delay(1000);
+        Assert.False(read.IsCompleted, "the scope's cancel must not interrupt a read that passed its own token");
+
+        await own.CancelAsync();
+        var finished = await Task.WhenAny(read, Task.Delay(Bound));
+        Assert.Same(read, finished);
+        Assert.NotNull(await Record.ExceptionAsync(() => read));
+        AssertLockIsFree();
+    }
+
+    /// <summary>
+    /// An <c>async void</c> handler a pass raises synchronously (the slicer strip's carried selection) starts in the pass's scope. When
+    /// the pass is superseded its read is cancelled, and that cancel must not leave the handler: an exception out of an
+    /// <c>async void</c> method is posted to the dispatcher, which shows the app's error dialog. The handlers here have the shape of
+    /// the tab's, a posted exception is recorded by the context the handler started on, and nothing may be posted.
+    /// </summary>
+    [Fact]
+    public async Task AnAsyncVoidHandler_StartedInAScope_WhoseReadIsCancelled_PostsNothingToTheDispatcher()
+    {
+        using var scope = new CancellationTokenSource();
+        var context = new RecordingContext();
+        var handlerDone = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var logged = new List<Exception>();
+
+        async void Handler()
+        {
+            await ReadScope.RunHandlerAsync(async () =>
+            {
+                try
+                {
+                    await Task.Delay(Timeout.Infinite, ReadScope.Current);
+                }
+                finally
+                {
+                    handlerDone.TrySetResult();
+                }
+            }, logged.Add);
+        }
+
+        await Task.Run(() =>
+        {
+            var previous = SynchronizationContext.Current;
+            SynchronizationContext.SetSynchronizationContext(context);
+            try
+            {
+                ReadScope.Enter(scope.Token);
+                Handler();
+            }
+            finally
+            {
+                SynchronizationContext.SetSynchronizationContext(previous);
+            }
+        });
+        await scope.CancelAsync();
+        await handlerDone.Task.WaitAsync(Bound);
+        await Task.Delay(200);
+
+        Assert.Empty(context.Posted);
+        Assert.Empty(logged);
+    }
+
+    /// <summary>The harness above sees an escape: a handler that lets the cancel through the old filtered catch posts it to the context.</summary>
+    [Fact]
+    public async Task AnAsyncVoidHandler_WithTheFilteredCatchOnly_PostsTheCancelToTheDispatcher()
+    {
+        using var scope = new CancellationTokenSource();
+        var context = new RecordingContext();
+        var handlerDone = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        async void Handler()
+        {
+            try
+            {
+                await Task.Delay(Timeout.Infinite, ReadScope.Current);
+            }
+            catch (Exception) when (!ReadScope.IsCancelled)
+            {
+            }
+            finally
+            {
+                handlerDone.TrySetResult();
+            }
+        }
+
+        await Task.Run(() =>
+        {
+            var previous = SynchronizationContext.Current;
+            SynchronizationContext.SetSynchronizationContext(context);
+            try
+            {
+                ReadScope.Enter(scope.Token);
+                Handler();
+            }
+            finally
+            {
+                SynchronizationContext.SetSynchronizationContext(previous);
+            }
+        });
+        await scope.CancelAsync();
+        await handlerDone.Task.WaitAsync(Bound);
+        await Task.Delay(200);
+
+        Assert.Single(context.Posted);
+        Assert.IsAssignableFrom<OperationCanceledException>(context.Posted[0]);
+    }
+
+    /// <summary>A context that records what an <c>async void</c> method posts instead of running it.</summary>
+    private sealed class RecordingContext : SynchronizationContext
+    {
+        private readonly object _gate = new();
+        private readonly List<Exception> _posted = new();
+
+        public IReadOnlyList<Exception> Posted
+        {
+            get { lock (_gate) { return _posted.ToList(); } }
+        }
+
+        public override void Post(SendOrPostCallback d, object? state)
+        {
+            try
+            {
+                d(state);
+            }
+            catch (Exception ex)
+            {
+                lock (_gate) { _posted.Add(ex); }
+            }
+        }
+    }
+
     private void AssertLockIsFree()
     {
         /* A write lock is only granted when no reader holds the lock, so getting one proves the read gave its lock back. */

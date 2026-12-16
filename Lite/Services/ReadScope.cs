@@ -6,7 +6,9 @@
  * Licensed under the MIT License. See LICENSE file in the project root for full license information.
  */
 
+using System;
 using System.Threading;
+using System.Threading.Tasks;
 
 namespace PerformanceMonitorLite.Services;
 
@@ -40,4 +42,29 @@ internal static class ReadScope
 
     /// <summary>The token a read uses: its own when it has one, otherwise the scope's.</summary>
     internal static CancellationToken Effective(CancellationToken own) => own.CanBeCanceled ? own : Ambient.Value;
+
+    /// <summary>
+    /// The body of an <c>async void</c> event handler that can run inside a pass's scope. A handler a pass raises synchronously (the
+    /// slicer strip's carried selection) starts in the pass's scope, so when the pass is superseded its read is cancelled. A cancel
+    /// that leaves an <c>async void</c> method is rethrown on the dispatcher and shows the app's error dialog, so here it ends the
+    /// handler quietly (the replay reloads what it was reading). Any other failure is logged unless the scope was cancelled: then it
+    /// is the residue of the stop (#11847).
+    /// </summary>
+    internal static async Task RunHandlerAsync(Func<Task> body, Action<Exception> logFailure)
+    {
+        try
+        {
+            await body();
+        }
+        catch (OperationCanceledException)
+        {
+        }
+        catch (Exception ex)
+        {
+            if (!IsCancelled)
+            {
+                logFailure(ex);
+            }
+        }
+    }
 }
