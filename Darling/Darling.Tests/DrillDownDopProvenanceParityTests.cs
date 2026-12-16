@@ -14,11 +14,12 @@ using Xunit;
 namespace Darling.Tests;
 
 /// <summary>
-/// Darling's half of the cross-SKU text guard for #3648: the <c>top_cpu_queries</c> and <c>bad_actor_query</c>
+/// Darling's half of the cross-SKU text guard for #3648: the <c>bad_actor_query</c>
 /// drill-down SQL is one text, <c>PerformanceMonitor.Common.DrillDownSql</c> (#8470), that Darling's
-/// <see cref="PgDrillDownCollector.TopCpuQueriesSql"/> and <see cref="PgDrillDownCollector.BadActorDetailSql"/> are
-/// (<c>DrillDownSqlTests</c> holds them to it) and that Lite's two drill-down methods hand DuckDB when they run (Lite's
-/// <c>DrillDownDopProvenanceParityTests</c> watches them). This class pins what the text Darling runs must carry: the
+/// <see cref="PgDrillDownCollector.BadActorDetailSql"/> is
+/// (<c>DrillDownSqlTests</c> holds it to it) and that Lite's drill-down method hands DuckDB when it runs (Lite's
+/// <c>DrillDownDopProvenanceParityTests</c> watches it). The top CPU list is not shared since #11897: its provenance is
+/// held by the live tests of <c>TopCpuQueriesTextLiveTests</c> against the old windowed statement. This class pins what the text Darling runs must carry: the
 /// per-plan provenance shape rather than the old hash-folded <c>MAX(max_dop)</c>, and no zero stand-in for an unknown
 /// DOP. That the readers keep that null is observed on the running collectors, in <c>DrillDownDopProvenanceLiveTests</c>
 /// here and in Lite's parity class.
@@ -34,13 +35,11 @@ public sealed class DrillDownDopProvenanceParityTests
 {
     private static string DarlingText(string name) => name switch
     {
-        nameof(PgDrillDownCollector.TopCpuQueriesSql) => PgDrillDownCollector.TopCpuQueriesSql,
         nameof(PgDrillDownCollector.BadActorDetailSql) => PgDrillDownCollector.BadActorDetailSql,
         _ => throw new ArgumentOutOfRangeException(nameof(name), name, "not a PgDrillDownCollector drill-down text"),
     };
 
     [Theory]
-    [InlineData(nameof(PgDrillDownCollector.TopCpuQueriesSql))]
     [InlineData(nameof(PgDrillDownCollector.BadActorDetailSql))]
     public void TheDrillDownSql_CarriesThePerPlanProvenanceShape_NotTheHashFoldedMaximum(string name)
     {
@@ -66,7 +65,6 @@ public sealed class DrillDownDopProvenanceParityTests
     }
 
     [Theory]
-    [InlineData(nameof(PgDrillDownCollector.TopCpuQueriesSql))]
     [InlineData(nameof(PgDrillDownCollector.BadActorDetailSql))]
     public void TheText_LeavesAnUnknownDopNull_ForTheReaderToKeepNull(string name)
     {
