@@ -438,7 +438,7 @@ public sealed class ServerPageTabsTests
         Assert.Contains("database_name: query.database_name,", region, StringComparison.Ordinal);
 
         /* The Queries tab reaches it, and get_wait_types stays unread for the reason waitsPanel gives. */
-        Assert.Contains("topQueriesPanel(server, ctx),", js, StringComparison.Ordinal);
+        Assert.Contains("() => topQueriesPanel(server, ctx)", js, StringComparison.Ordinal);
         Assert.DoesNotContain("\"get_wait_types\"", js, StringComparison.Ordinal);
     }
 

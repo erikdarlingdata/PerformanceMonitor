@@ -69,6 +69,8 @@ function readPanels() {
 async function settle(page) {
   await page.waitForFunction(
     () => {
+      /* #11848: a panel far down the page reads when it comes near, and this check looks at every panel: the page's print hook reads the rest. */
+      window.dispatchEvent(new Event("beforeprint"));
       const main = document.querySelector("#main");
       /* A panel that answered "not collected" and asked to be hidden (Instance CPU on a PostgreSQL server that is not Aurora,
          panels.js hideWhenNotCollected) keeps its loading strip inside a hidden card: not a panel still loading. */

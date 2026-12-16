@@ -213,7 +213,7 @@ const isError = (n) => hasClass(n, "strip") && hasClass(n, "error") && !isRefres
 /** Whether a panel has drawn: no loading strip is left anywhere inside it. A hidden element is skipped: a panel that does not
  *  apply to this server (`hideWhenNotCollected`, the Instance CPU panel on PostgreSQL that is not Aurora) hides itself and leaves
  *  its loading strip behind, and waiting on that strip would hold every poll of the page forever. */
-function settled(n) {
+export function settled(n) {
   if (n.hidden === true) return true;
   if (isLoading(n)) return false;
   return Array.from(n.children || []).every(settled);
@@ -260,16 +260,19 @@ export function refreshGridInPlace(live, staged) {
     const unchanged = () => live.children.length === liveUnits.length && liveUnits.every((u, i) => live.children[i] === u);
     cancels.push(whenSettled(staged, () => { if (unchanged()) keepScroll(() => mount(live, staged)); }));
   } else {
-    staged.forEach((fresh, i) => {
-      let job = null;
-      const stop = whenSettled([fresh], () => { job = queueSwap(live, liveUnits[i], fresh); });
-      /* A newer render cancels the pass: a swap still waiting for its frame is dropped with it (#11848). */
-      cancels.push(() => { stop(); dropSwap(job); });
-    });
+    staged.forEach((fresh, i) => cancels.push(refreshUnit(live, liveUnits[i], fresh)));
   }
   return () => {
     cancels.forEach((c) => c());
   };
+}
+
+/** Swap the unit `fresh` (reading off screen) into `live` over `old` once it has drawn. Returns a cancel function: a newer render cancels the
+ *  pass, and a swap still waiting for its frame is dropped with it (#11848). lazy-panels.js uses it for a panel that reads when it comes into view. */
+export function refreshUnit(live, old, fresh) {
+  let job = null;
+  const stop = whenSettled([fresh], () => { job = queueSwap(live, old, fresh); });
+  return () => { stop(); dropSwap(job); };
 }
 
 /* #11848: the panels of one poll answer within a frame of each other, and a swap for each used to run keepScroll, whose forced layout

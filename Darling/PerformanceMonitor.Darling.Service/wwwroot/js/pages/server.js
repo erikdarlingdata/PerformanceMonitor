@@ -46,6 +46,7 @@
  */
 
 import { keepScroll, refreshGridInPlace, replaceNodes } from "../refresh-in-place.js";
+import { hasLazyPanels, refreshLazyGrid, watchLazyGrid } from "../lazy-panels.js";
 import { keepLonePanelsWide } from "../panel-layout.js";
 import { el, mount, apiGet, apiGetFleet, setChartDataStart, onPageLeave, bandClass, loadingStrip, noticeStrip, setActiveRange, setActiveDatabaseFilter, localTime, localizeIsoText, storeHash, clampTileDetails } from "../util.js";
 import { getDatabaseFilter, hasDatabaseFilter, isRememberedPostgres, rememberEngine, rememberedServerId, rememberServerId } from "../viewer-local.js";
@@ -653,7 +654,15 @@ function redrawPanels() {
   /* #6793: the batch's signal rides in the tab's ctx too, for the tab files that read `ctx.signal` (the memory-grant charts, the overview strips,
      the recommendations list, the clerk and named trend draws). Without it each of them read on no signal on this page. */
   const nodes = current.tab.build(current.server, { ...rangeContext(), offline: serverIsOffline(current.server), aurora: serverIsAurora(current.server), signal: panelAbort.signal });
-  if (inPlace) cancelRefresh = refreshGridInPlace(gridNode, nodes);
+  /* #11848: a tab drawn from placeholders (lazy-panels.js) starts a panel's read when the panel comes within a screen height of the viewport.
+     The first draw of the grid, and a range, filter or tab change, start the ones near at once and the rest as they come near. */
+  if (hasLazyPanels(nodes)) {
+    if (inPlace) cancelRefresh = refreshLazyGrid(gridNode, nodes);
+    else {
+      mount(gridNode, nodes);
+      cancelRefresh = watchLazyGrid(gridNode);
+    }
+  } else if (inPlace) cancelRefresh = refreshGridInPlace(gridNode, nodes);
   else mount(gridNode, nodes);
 }
 
