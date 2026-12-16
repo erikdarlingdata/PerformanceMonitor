@@ -17,8 +17,9 @@ namespace PerformanceMonitorLite.Analysis;
 /// key of an interval holds its <c>first_execution_time</c>, so an interval is in exactly one day and a hold of whole days holds every row of
 /// each interval it reads. A hold opens only the derived files that hold its days (<see cref="QueryStoreDayMap"/>), reads the hot rows of
 /// those days, dedupes each interval and folds it to plan sums for each window, with the statements the bucket path folds with
-/// (<c>IvSql</c> and <c>PartialSelectSql</c>) over the reduced source in place of the raw view. The holds are made of whole days sized
-/// from the map's row counts against the compare's hold target, and a day priced past the ceiling is split by hour. After the last hold the
+/// (<c>DayIvSql</c> and <c>DayPartialSelectSql</c>, one statement for both windows) over the reduced source in place of the raw view. The holds are
+/// made of whole days, planned one at a time: each is sized from the map's row counts against the compare's hold target at the larger of the fixed
+/// row price and the row price the last hold measured, and a day priced past the ceiling is split by hour. After the last hold the
 /// sums are merged with no store lock held, and the statement's own tail ranks them (<c>BuildMergedSql</c>) in one short hold that also reads
 /// the candidates' texts by id. The rows are the rows the keyed read returns, in its order.
 /// </summary>
@@ -31,67 +32,55 @@ public partial class DuckDbFactCollector
     private sealed class DayReadDeclined(string reason) : Exception(reason);
 
     /// <summary>
-    /// The holds of a read by day, from the rows each hour holds (<paramref name="hourRows"/>, the derived files' and the hot table's) and the
-    /// rows with no first_execution_time. A day is one unit when its rows are priced inside the ceiling, else its hours are, and units that follow one another
-    /// share a hold while the hold's rows are priced inside <paramref name="target"/>. The holds' ranges tile the whole axis (the first is open below
-    /// and the last open above), so a row the counts missed is still read, only unpriced. Null with a reason when a unit alone is priced past the ceiling:
-    /// an hour or the rows with no first_execution_time cannot be split, so the keyed read answers.
+    /// The next hold of a read by day (#11484), from the hours not yet read: <paramref name="hours"/> are the rows each hour holds (the derived files'
+    /// and the hot table's) in order, <paramref name="start"/> is the first one not read, and <paramref name="from"/> is the previous hold's end (null
+    /// for the first hold, which is open below). A day is one unit when its remaining rows are priced inside the ceiling at <paramref name="rowMicros"/>,
+    /// else its hours are, and units that follow one another share the hold while its rows are priced inside <paramref name="target"/>. A day that
+    /// the hold began to split stays split to the hold's end. The first unit always goes in: an hour priced past the ceiling cannot be split, and runs as
+    /// a hold of its own, because the keyed read costs far more than one long hold. The hold ends where the next unit begins, which is the next hold's
+    /// start, so the holds' ranges tile the whole axis (the last is open above) and a row the counts missed is still read, only unpriced.
+    /// <paramref name="next"/> is the index of the first hour the hold leaves.
     /// </summary>
-    internal static List<PlanRegressionDayHold>? PlanDayHolds(
-        IReadOnlyDictionary<DateTime, long> hourRows, long noHourRows, double fixedMicros, double rowMicros, TimeSpan target, out string reason)
+    internal static PlanRegressionDayHold NextDayHold(
+        IReadOnlyList<KeyValuePair<DateTime, long>> hours, int start, DateTime? from, double fixedMicros, double rowMicros, TimeSpan target, out int next)
     {
-        reason = "";
-        var ceiling = PlanRegressionOneSampleHoldCeiling(target);
         long RowsFor(TimeSpan limit) => (long)Math.Max(1, Math.Floor((limit.TotalMicroseconds - fixedMicros) / rowMicros));
         var targetRows = RowsFor(target);
-        var ceilingRows = RowsFor(ceiling);
+        var ceilingRows = RowsFor(PlanRegressionOneSampleHoldCeiling(target));
 
-        var units = new List<(DateTime From, long Rows)>();
-        foreach (var day in hourRows.GroupBy(h => h.Key.Date).OrderBy(g => g.Key))
+        var rows = 0L;
+        var index = start;
+        DateTime? to = null;
+        while (index < hours.Count)
         {
-            var rows = day.Sum(h => h.Value);
-            if (rows <= ceilingRows) units.Add((day.Key, rows));
-            else units.AddRange(day.OrderBy(h => h.Key).Select(h => (h.Key, h.Value)));
-        }
+            var day = hours[index].Key.Date;
+            var dayEnd = index;
+            var dayRows = 0L;
+            while (dayEnd < hours.Count && hours[dayEnd].Key.Date == day) dayRows += hours[dayEnd++].Value;
 
-        if (units.Any(u => u.Rows > ceilingRows) || noHourRows > ceilingRows)
-        {
-            reason = "an hour, or the rows with no first_execution_time, is priced past the ceiling";
-            return null;
-        }
-
-        var packs = new List<List<(DateTime From, long Rows)>>();
-        List<(DateTime From, long Rows)>? current = null;
-        var currentRows = 0L;
-        foreach (var unit in units)
-        {
-            if (current is null || currentRows + unit.Rows > targetRows)
+            /* A day the hold already took hours of is split to the end: its rest as a day would end before the hours already read. */
+            var whole = dayRows <= ceilingRows && !(index > start && hours[index - 1].Key.Date == day);
+            var unitRows = whole ? dayRows : hours[index].Value;
+            if (index > start && rows + unitRows > targetRows)
             {
-                current = [];
-                currentRows = 0;
-                packs.Add(current);
+                to = whole ? day : hours[index].Key;
+                break;
             }
 
-            current.Add(unit);
-            currentRows += unit.Rows;
+            rows += unitRows;
+            index = whole ? dayEnd : index + 1;
         }
 
-        var holds = new List<PlanRegressionDayHold>();
-        if (noHourRows > 0) holds.Add(new PlanRegressionDayHold(null, null, false, true, noHourRows));
-        if (packs.Count == 0)
-        {
-            holds.Add(new PlanRegressionDayHold(null, null, true, false, 0));
-            return holds;
-        }
-
-        for (var i = 0; i < packs.Count; i++)
-        {
-            holds.Add(new PlanRegressionDayHold(
-                i == 0 ? null : packs[i][0].From, i == packs.Count - 1 ? null : packs[i + 1][0].From, true, false, packs[i].Sum(u => u.Rows)));
-        }
-
-        return holds;
+        next = index;
+        return new PlanRegressionDayHold(from, to, true, false, rows);
     }
+
+    /// <summary>
+    /// The row price the next hold is sized from (#11484): the larger of <paramref name="floorMicros"/> and the price a row of the hold that ran last
+    /// measured, its time less the fixed cost over its priced rows. A hold with no priced rows measures nothing, and the price stays.
+    /// </summary>
+    internal static double MeasuredRowMicros(double floorMicros, double previousMicros, TimeSpan held, long rows, double fixedMicros) =>
+        rows > 0 ? Math.Max(floorMicros, (held.TotalMicroseconds - fixedMicros) / rows) : previousMicros;
 
     /// <summary>A test seam: true sends every compare to the keyed read, for the tests that read the keyed read's holds.</summary>
     internal bool PlanRegressionByDaysOffForTests { get; set; }
@@ -105,8 +94,8 @@ public partial class DuckDbFactCollector
     /// <summary>
     /// Reads the cost statement's rows for a compare's two windows by day (#11484): the rows <see cref="ReadPlanRegressionPairByBucketsAsync"/> and the
     /// keyed read return. Returns null, and logs why, when it cannot answer and the keyed read must: the plan reads the hot table alone, a source has no
-    /// derived file, a hold cannot be priced, a reset replaced the store's files between two holds, or a fault. A cancellation is not a fault. One line
-    /// names the path that answered, its holds, its rows and its longest hold.
+    /// derived file, a reset replaced the store's files between two holds, or a fault. A cancellation is not a fault. One line names the path that
+    /// answered, its holds, its rows, its longest hold and the rows that hold was priced for.
     /// </summary>
     internal async Task<(List<WindowedPlanRegression> Rows, PlanRegressionStatementTime Time)?> ReadPlanRegressionPairByDaysAsync(
         AnalysisContext context, ArchiveReadPlan plan, PlanRegressionCostWindow both, PlanRegressionCostWindow firstScan, PlanRegressionCostWindow secondScan)
@@ -117,9 +106,10 @@ public partial class DuckDbFactCollector
         var holds = 0;
         long rowsRead = 0;
         var longest = TimeSpan.Zero;
+        long longestRows = 0;
         var started = Stopwatch.GetTimestamp();
         string Line(string path) => string.Create(CultureInfo.InvariantCulture,
-            $"Plan regression by-day read for server {context.ServerId}: {path}, {holds} holds, {rowsRead} rows, longest hold {(long)longest.TotalMilliseconds} ms, {(long)Stopwatch.GetElapsedTime(started).TotalMilliseconds} ms in all");
+            $"Plan regression by-day read for server {context.ServerId}: {path}, {holds} holds, {rowsRead} rows, longest hold {(long)longest.TotalMilliseconds} ms over {longestRows} priced rows, {(long)Stopwatch.GetElapsedTime(started).TotalMilliseconds} ms in all");
 
         try
         {
@@ -170,7 +160,7 @@ public partial class DuckDbFactCollector
 
             /* One hold of the store's read lock and one connection. A hold that finds the store's generation changed since the read began (a reset
                or a restore replaced the files) ends the read: the keyed read answers. */
-            async Task HoldAsync(Func<DuckDBConnection, Task<long>> body)
+            async Task<TimeSpan> HoldAsync(long pricedRows, Func<DuckDBConnection, Task<long>> body)
             {
                 if (BucketCompareBetweenHoldsForTests is { } between) await between(++holdNumber, token);
                 token.ThrowIfCancellationRequested();
@@ -184,14 +174,20 @@ public partial class DuckDbFactCollector
                 var rows = await body(connection);
                 var held = Stopwatch.GetElapsedTime(heldFrom);
                 time.Statement += held;
-                if (held > longest) longest = held;
+                if (held > longest)
+                {
+                    longest = held;
+                    longestRows = pricedRows;
+                }
+
                 holds++;
                 rowsRead += rows;
+                return held;
             }
 
             /* The hot table's rows by hour, the one hold that lists them (the files' hours are known from the map): a day only the hot table holds has no
                other count. */
-            await HoldAsync(async connection =>
+            await HoldAsync(0, async connection =>
             {
                 using var cmd = connection.CreateCommand();
                 cmd.CommandText = @"SELECT date_trunc('hour', first_execution_time), count(*)::BIGINT FROM query_store_stats
@@ -217,26 +213,43 @@ GROUP BY 1";
                 return read;
             });
 
+            /* The holds are planned one at a time: each is sized from the larger of the fixed row price and the row price the hold before it measured
+               (its time less the fixed cost, over its priced rows), so a host whose rows cost more than the fixed price gets smaller holds from the
+               second hold on and a hold that ran past its price is not repeated. */
             var target = PlanRegressionHoldTargetForTests ?? PlanRegressionComparePairHoldTarget;
-            var dayHolds = PlanDayHolds(
-                hourRows, noHourRows, PlanRegressionStatementFixedCost.TotalMicroseconds, PlanRegressionStatementRowMicroseconds, target, out var priceReason)
-                ?? throw new DayReadDeclined(priceReason);
-
+            var fixedMicros = PlanRegressionStatementFixedCost.TotalMicroseconds;
+            var rowMicros = PlanRegressionStatementRowMicroseconds;
             var sums = new[]
             {
                 new Dictionary<(string, long, string?, long?, string?, string?), BucketPartial>(),
                 new Dictionary<(string, long, string?, long?, string?, string?), BucketPartial>(),
             };
-            foreach (var dayHold in dayHolds)
+
+            async Task RunDayHoldAsync(PlanRegressionDayHold dayHold)
             {
                 var partials = new List<(int Win, BucketPartial Row)>();
-                await HoldAsync(connection => ReadDayHoldAsync(connection, context, plan, both, scans, sourceWindows, dayHold, partials));
-                foreach (var win in new[] { 0, 1 }) MergeInto(sums[win], partials.Where(p => p.Win == win).Select(p => p.Row).ToList());
+                var held = await HoldAsync(dayHold.Rows, connection => ReadDayHoldAsync(connection, context, plan, both, scans, sourceWindows, dayHold, partials));
+                rowMicros = MeasuredRowMicros(PlanRegressionStatementRowMicroseconds, rowMicros, held, dayHold.Rows, fixedMicros);
+
+                /* A sum of win 2 is the sum of an interval both windows read as one row: it belongs to both. */
+                foreach (var win in new[] { 0, 1 }) MergeInto(sums[win], partials.Where(p => p.Win == win || p.Win == 2).Select(p => p.Row).ToList());
+            }
+
+            if (noHourRows > 0) await RunDayHoldAsync(new PlanRegressionDayHold(null, null, false, true, noHourRows));
+            var sortedHours = hourRows.OrderBy(h => h.Key).ToList();
+            var nextHour = 0;
+            DateTime? holdFrom = null;
+            while (true)
+            {
+                var dayHold = NextDayHold(sortedHours, nextHour, holdFrom, fixedMicros, rowMicros, target, out nextHour);
+                await RunDayHoldAsync(dayHold);
+                if (dayHold.To is not { } holdTo) break;
+                holdFrom = holdTo;
             }
 
             /* No lock is held here: the sums of every hold are one row for each plan key and window. The statement's own tail ranks them in one hold. */
             var result = new List<WindowedPlanRegression>();
-            await HoldAsync(async connection =>
+            await HoldAsync(0, async connection =>
             {
                 using (var begin = connection.CreateCommand())
                 {
@@ -309,9 +322,52 @@ GROUP BY 1";
     }
 
     /// <summary>
+    /// The intervals of one hold into e2iv, for both windows in one pass over the source (#11484): each interval's newest row inside the first window
+    /// (<c>w0</c>) and inside the second (<c>w1</c>), by the order <see cref="QueryStoreIntervalNewestSql.NewestIntervalRowSql"/> gives the keyed read. A
+    /// row is read when either window passes it, and the filters of the bucket path's <c>IvSql</c> apply. The two windows overlap almost whole, so one
+    /// pass reads each row once where one statement for each window read it twice. The bounds are the windows' union, for the scan's zone maps.
+    /// </summary>
+    private static string DayIvSql(string rangePredicate, string start0, string end0, string start1, string end1, string low, string high) => $@"
+CREATE OR REPLACE TEMP TABLE e2iv AS
+SELECT database_name, query_id, plan_id, replica_role, runtime_stats_interval_id, first_execution_time,
+       max({QueryStoreIntervalNewestSql.NewestIntervalRowSql}) FILTER (WHERE last_execution_time >= {start0} AND collection_time <= {end0}) AS w0,
+       max({QueryStoreIntervalNewestSql.NewestIntervalRowSql}) FILTER (WHERE last_execution_time >= {start1} AND collection_time <= {end1}) AS w1
+FROM v_query_store_stats
+WHERE server_id = $1
+AND   execution_type_desc = 'Regular'
+AND   database_name IS NOT NULL
+AND   query_id IS NOT NULL
+AND   ({rangePredicate})
+AND   last_execution_time >= {low}
+AND   collection_time <= {high}
+AND   ((last_execution_time >= {start0} AND collection_time <= {end0}) OR (last_execution_time >= {start1} AND collection_time <= {end1}))
+/*SEC*/
+GROUP BY database_name, query_id, plan_id, replica_role, runtime_stats_interval_id, first_execution_time";
+
+    /// <summary>
+    /// The plan sums of e2iv by window and plan key (#11484), the columns <c>ReadPartial</c> reads with the window in place of the bucket. An interval
+    /// whose newest rows of the two windows are the same row is one row of window 2, which belongs to both windows: it halves the rows that cross into
+    /// .NET. An interval one window has no row for is a row of the other window alone. The sums are the sums <c>PartialSelectSql</c> gives.
+    /// </summary>
+    private const string DayPartialSelectSql = @"
+SELECT win, database_name, query_id, replica_role, w.query_hash, plan_id, w.query_plan_hash,
+       SUM(w.execution_count)::BIGINT, SUM(w.avg_cpu_time_us * w.execution_count)::DOUBLE, SUM(w.avg_duration_us * w.execution_count)::DOUBLE,
+       MAX(w.last_execution_time), bool_or(w.is_forced_plan), MAX(w.force_failure_count)::BIGINT, MAX(w.collection_id)::BIGINT,
+       COUNT(w.avg_rowcount)::BIGINT, COUNT(*)::BIGINT, SUM(w.avg_rowcount * w.execution_count)::DOUBLE
+FROM
+(
+    SELECT 2 AS win, database_name, query_id, plan_id, replica_role, w0 AS w FROM e2iv WHERE w0 IS NOT NULL AND w1 IS NOT DISTINCT FROM w0
+    UNION ALL
+    SELECT 0, database_name, query_id, plan_id, replica_role, w0 FROM e2iv WHERE w0 IS NOT NULL AND w1 IS DISTINCT FROM w0
+    UNION ALL
+    SELECT 1, database_name, query_id, plan_id, replica_role, w1 FROM e2iv WHERE w1 IS NOT NULL AND w0 IS DISTINCT FROM w1
+)
+GROUP BY win, database_name, query_id, replica_role, w.query_hash, plan_id, w.query_plan_hash";
+
+    /// <summary>
     /// One hold of the read by day, on the hold's connection: builds the reduced source for both windows over the derived files that hold the
-    /// hold's days, then for each window folds the intervals of the hold's range to plan sums (<c>IvSql</c>, <c>PartialSelectSql</c>). Returns the
-    /// intervals read.
+    /// hold's days, then folds the intervals of the hold's range to plan sums for each window in one pass (<see cref="DayIvSql"/>,
+    /// <see cref="DayPartialSelectSql"/>). Returns the intervals read.
     /// </summary>
     private async Task<long> ReadDayHoldAsync(
         DuckDBConnection connection, AnalysisContext context, ArchiveReadPlan plan, PlanRegressionCostWindow both, PlanRegressionCostWindow[] scans,
@@ -327,51 +383,46 @@ GROUP BY 1";
             connection, _duckDb, plan, context.ServerId, sourceWindows,
             async source =>
             {
-                long intervals = 0;
-                for (var win = 0; win < scans.Length; win++)
+                var values = new SqlParams();
+                var ranges = new List<string>();
+                if (hold.Timed)
                 {
-                    var values = new SqlParams();
-                    var ranges = new List<string>();
-                    if (hold.Timed)
-                    {
-                        var bounds = new List<string>();
-                        if (hold.From is { } from) bounds.Add($"first_execution_time >= {values.Add(from)}");
-                        if (hold.To is { } to) bounds.Add($"first_execution_time < {values.Add(to)}");
-                        ranges.Add(bounds.Count == 0 ? "true" : string.Join(" AND ", bounds));
-                    }
-
-                    if (hold.NoHour) ranges.Add("first_execution_time IS NULL");
-                    var filter = $"AND last_execution_time >= {values.Add(scans[win].ScanStart)} AND collection_time <= {values.Add(scans[win].ScanEnd)}";
-                    var text = IvSql(string.Join(" OR ", ranges.Select(r => $"({r})")), BucketHours, filter)
-                        .Replace("v_query_store_stats", QueryStoreReducedSource.Marker, StringComparison.Ordinal);
-                    using (var cmd = connection.CreateCommand())
-                    {
-                        cmd.Parameters.Add(new DuckDBParameter { Value = context.ServerId });
-                        foreach (var value in values.Values) cmd.Parameters.Add(new DuckDBParameter { Value = value });
-                        text = SecondaryReplicaScope.Apply(text, cmd, context, "PLAN_REGRESSION", "database_name", 2 + values.Values.Count);
-                        text = source.Apply(cmd, text);
-                        cmd.CommandText = plan.Apply(text, both.ScanStart);
-                        await cmd.ExecuteNonQueryAsync(token);
-                    }
-
-                    using (var count = connection.CreateCommand())
-                    {
-                        count.CommandText = "SELECT count(*)::BIGINT FROM e2iv";
-                        intervals += Convert.ToInt64(await count.ExecuteScalarAsync(token), CultureInfo.InvariantCulture);
-                    }
-
-                    using (var part = connection.CreateCommand())
-                    {
-                        part.CommandText = PartialSelectSql;
-                        using var reader = await part.ExecuteReaderAsync(token);
-                        while (await reader.ReadAsync(token)) sink.Add((win, ReadPartial(reader)));
-                    }
-
-                    using var drop = connection.CreateCommand();
-                    drop.CommandText = "DROP TABLE IF EXISTS e2iv";
-                    await drop.ExecuteNonQueryAsync(token);
+                    var bounds = new List<string>();
+                    if (hold.From is { } from) bounds.Add($"first_execution_time >= {values.Add(from)}");
+                    if (hold.To is { } to) bounds.Add($"first_execution_time < {values.Add(to)}");
+                    ranges.Add(bounds.Count == 0 ? "true" : string.Join(" AND ", bounds));
                 }
 
+                if (hold.NoHour) ranges.Add("first_execution_time IS NULL");
+                var start0 = values.Add(scans[0].ScanStart);
+                var end0 = values.Add(scans[0].ScanEnd);
+                var start1 = values.Add(scans[1].ScanStart);
+                var end1 = values.Add(scans[1].ScanEnd);
+                var low = values.Add(scans[0].ScanStart < scans[1].ScanStart ? scans[0].ScanStart : scans[1].ScanStart);
+                var high = values.Add(scans[0].ScanEnd > scans[1].ScanEnd ? scans[0].ScanEnd : scans[1].ScanEnd);
+                var text = DayIvSql(string.Join(" OR ", ranges.Select(r => $"({r})")), start0, end0, start1, end1, low, high)
+                    .Replace("v_query_store_stats", QueryStoreReducedSource.Marker, StringComparison.Ordinal);
+                using (var cmd = connection.CreateCommand())
+                {
+                    cmd.Parameters.Add(new DuckDBParameter { Value = context.ServerId });
+                    foreach (var value in values.Values) cmd.Parameters.Add(new DuckDBParameter { Value = value });
+                    text = SecondaryReplicaScope.Apply(text, cmd, context, "PLAN_REGRESSION", "database_name", 2 + values.Values.Count);
+                    text = source.Apply(cmd, text);
+                    cmd.CommandText = plan.Apply(text, both.ScanStart);
+                    await cmd.ExecuteNonQueryAsync(token);
+                }
+
+                long intervals;
+                using (var count = connection.CreateCommand())
+                {
+                    count.CommandText = "SELECT count(*)::BIGINT FROM e2iv";
+                    intervals = Convert.ToInt64(await count.ExecuteScalarAsync(token), CultureInfo.InvariantCulture);
+                }
+
+                using var part = connection.CreateCommand();
+                part.CommandText = DayPartialSelectSql;
+                using var reader = await part.ExecuteReaderAsync(token);
+                while (await reader.ReadAsync(token)) sink.Add((Convert.ToInt32(reader.GetValue(0), CultureInfo.InvariantCulture), ReadPartial(reader)));
                 return intervals;
             },
             token, QueryStoreReducedSource.Kind.PlanRegressionCost, HoldsDays);

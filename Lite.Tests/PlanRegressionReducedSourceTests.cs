@@ -52,7 +52,7 @@ public sealed partial class PlanRegressionReducedSourceTests : IDisposable
 
     private sealed record Row(
         long Id, DateTime CollectionTime, long? Executions, long QueryId, long PlanId, string Hash, long Cpu, long Interval, DateTime LastExecution,
-        string Database = "Db1", string? Role = null);
+        string Database = "Db1", string? Role = null, DateTime? First = null, bool NullFirst = false, bool NullQueryHash = false);
 
     private async Task<DuckDbInitializer> NewStoreAsync()
     {
@@ -101,11 +101,11 @@ INSERT INTO {TextDimensionWriter.StageName(Table)}
     (collection_id, collection_time, server_id, server_name, database_name, query_id, plan_id, execution_type_desc,
      first_execution_time, last_execution_time, query_text, query_hash, execution_count, avg_duration_us, min_duration_us,
      max_duration_us, avg_cpu_time_us, query_plan_hash, is_forced_plan, force_failure_count, runtime_stats_interval_id, replica_role, avg_rowcount)
-VALUES ($1, $2, {ServerId}, 'SRV', $3, $4, $5, 'Regular', $6, $7, 'SELECT 1', '0xH', $8, $9, 1, 20, $10, $11, false, 0, $12, $13, 10)";
+VALUES ($1, $2, {ServerId}, 'SRV', $3, $4, $5, 'Regular', $6, $7, 'SELECT 1', $14, $8, $9, 1, 20, $10, $11, false, 0, $12, $13, 10)";
                 foreach (var value in new object?[]
                          {
-                             row.Id, row.CollectionTime, row.Database, row.QueryId, row.PlanId, Now.AddDays(-20), row.LastExecution, row.Executions,
-                             row.Cpu + 20_000, row.Cpu, row.Hash, row.Interval, row.Role,
+                             row.Id, row.CollectionTime, row.Database, row.QueryId, row.PlanId, row.NullFirst ? null : row.First ?? Now.AddDays(-20), row.LastExecution,
+                             row.Executions, row.Cpu + 20_000, row.Cpu, row.Hash, row.Interval, row.Role, row.NullQueryHash ? null : "0xH",
                          })
                 {
                     cmd.Parameters.Add(new DuckDBParameter { Value = value ?? DBNull.Value });
