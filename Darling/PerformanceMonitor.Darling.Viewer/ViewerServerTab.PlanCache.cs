@@ -44,12 +44,13 @@ public partial class ViewerServerTab
     /// totals read concurrently, then the chart and summary strip render. Called from
     /// <see cref="LoadMemoryAsync"/> (the Memory tab loads all its sub-tabs on activation).
     /// </summary>
-    private async Task LoadPlanCacheAsync(ViewerLoadTimer? timer = null)
+    private async Task LoadPlanCacheAsync(ViewerLoadTimer? timer = null, int readsBeside = 0)
     {
         var (startUtc, endUtc) = GetWindowUtc();
         var reads = MemoryReads;
 
-        using var readFanOut = ViewerReadFanOut.Of(3);
+        /* #11847: readsBeside counts the reads another sub-tab's loader has in flight with these (the Memory tab starts them together). */
+        using var readFanOut = ViewerReadFanOut.Of(3 + readsBeside);
 
         /* #9112: each read is named on the load's clock (Memory's, which calls this), the draws are named client steps. */
         var trendTask = Timed(timer, "Plan Cache trend read", reads.PlanCacheTrend(startUtc, endUtc));

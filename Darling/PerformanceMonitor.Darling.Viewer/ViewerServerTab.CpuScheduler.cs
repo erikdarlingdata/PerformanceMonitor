@@ -77,7 +77,8 @@ public partial class ViewerServerTab
     {
         var (startUtc, endUtc) = GetWindowUtc();
 
-        using var readFanOut = ViewerReadFanOut.Of(2);
+        /* #11847: three reads are in flight: these two and the CPU utilization read LoadCpuAsync starts beside them. */
+        using var readFanOut = ViewerReadFanOut.Of(3);
 
         /* #9112: both reads are named on the load's clock, the chart and grid builds are named client steps. */
         var reads = CpuReads;

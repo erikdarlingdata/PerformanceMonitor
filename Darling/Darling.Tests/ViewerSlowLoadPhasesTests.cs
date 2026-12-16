@@ -231,6 +231,106 @@ public sealed class ViewerSlowLoadPhasesTests
         AssertClientWorkIsOnlyTheDraws(line);
     }
 
+    [Fact]
+    public void CpuTab_StartsTheSchedulerReads_BeforeTheUtilizationReadReturns()
+    {
+        /* #11847: the utilization read and the CPU Scheduler pair take nothing from each other. The utilization read here blocks until the
+           test lets it go, and the scheduler's two reads must have started by then (the old order started them only after it returned). */
+        var utilizationRelease = new TaskCompletionSource<List<CpuUtilizationSample>>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var trendStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var snapshotStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var startedBeforeRelease = false;
+        RunThemed(async () =>
+        {
+            var tab = new ViewerServerTab(
+                new ViewerDataService(FailsAtOnceStore()),
+                new DarlingServer(1, "cpu-overlap", "cpu-overlap", true, null));
+            tab.CpuReadsOverride = new ViewerServerTab.CpuTabReads(
+                (_, _) => utilizationRelease.Task,
+                (_, _) =>
+                {
+                    trendStarted.TrySetResult();
+                    return Task.FromResult(new List<CpuSchedulerTrendPoint>());
+                },
+                (_, _) =>
+                {
+                    snapshotStarted.TrySetResult();
+                    return Task.FromResult<CpuSchedulerSnapshot?>(null);
+                });
+            var window = new Window { Content = tab, Width = 1600, Height = 900 };
+            StaTestThread.ShowOffScreen(window);
+            try
+            {
+                var load = tab.LoadInnerTabAsync(InnerTabIndexOf(tab, "CPU"), new ViewerLoadTimer(0));
+                var both = Task.WhenAll(trendStarted.Task, snapshotStarted.Task);
+                startedBeforeRelease = await Task.WhenAny(both, Task.Delay(TimeSpan.FromSeconds(10))) == both;
+                utilizationRelease.TrySetResult(new List<CpuUtilizationSample>());
+                await load;
+            }
+            finally
+            {
+                window.Close();
+            }
+        });
+
+        Assert.True(startedBeforeRelease, "the CPU Scheduler reads did not start while the utilization read was still out");
+    }
+
+    [Fact]
+    public void MemoryTab_StartsTheResourceSemaphoreReads_BeforeThePlanCacheReadReturns()
+    {
+        /* #11847: the Plan Cache and Resource Semaphore sub-tabs take nothing from each other. The Plan Cache trend read here blocks until the
+           test lets it go, and the Resource Semaphore pair must have started by then (the old order started them only after Plan Cache finished). */
+        var planCacheRelease = new TaskCompletionSource<List<PlanCacheTrendPoint>>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var windowStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var latestStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var startedBeforeRelease = false;
+        RunThemed(async () =>
+        {
+            var tab = new ViewerServerTab(
+                new ViewerDataService(FailsAtOnceStore()),
+                new DarlingServer(1, "memory-overlap", "memory-overlap", true, null));
+            tab.MemoryReadsOverride = new ViewerServerTab.MemoryTabReads(
+                () => Task.FromResult<MemoryStatsRow?>(null),
+                (_, _) => Task.FromResult(new List<MemoryTrendPoint>()),
+                (_, _) => Task.FromResult(new List<MemoryGrantTrendPoint>()),
+                (_, _) => Task.FromResult(new List<string>()),
+                (_, _) => Task.FromResult(new List<MemoryGrantChartPoint>()),
+                (_, _) => Task.FromResult((DateTime?)null),
+                (_, _) => Task.FromResult(new List<MemoryPressureEventRow>()),
+                (_, _, _) => Task.FromResult(new Dictionary<string, List<MemoryClerkTrendPoint>>()),
+                (_, _) => planCacheRelease.Task,
+                (_, _) => Task.FromResult(new List<PlanCacheGroupRow>()),
+                (_, _) => Task.FromResult(new PlanCacheSummary(0, 0, null)),
+                (_, _) =>
+                {
+                    windowStarted.TrySetResult();
+                    return Task.FromResult(new List<MemoryGrantWindowRow>());
+                },
+                (_, _) =>
+                {
+                    latestStarted.TrySetResult();
+                    return Task.FromResult(new List<ResourceSemaphoreRow>());
+                });
+            var window = new Window { Content = tab, Width = 1600, Height = 900 };
+            StaTestThread.ShowOffScreen(window);
+            try
+            {
+                var load = tab.LoadInnerTabAsync(InnerTabIndexOf(tab, "Memory"), new ViewerLoadTimer(0));
+                var both = Task.WhenAll(windowStarted.Task, latestStarted.Task);
+                startedBeforeRelease = await Task.WhenAny(both, Task.Delay(TimeSpan.FromSeconds(10))) == both;
+                planCacheRelease.TrySetResult(new List<PlanCacheTrendPoint>());
+                await load;
+            }
+            finally
+            {
+                window.Close();
+            }
+        });
+
+        Assert.True(startedBeforeRelease, "the Resource Semaphore reads did not start while the Plan Cache read was still out");
+    }
+
     /// <summary>Loads one inner tab of a server tab whose reads <paramref name="seam"/> has replaced, on a clock that always writes its line, and returns the line.</summary>
     private static string LoadTabAndReadTheLine(DarlingServer server, Action<ViewerServerTab> seam, Func<ViewerServerTab, int> tabIndex)
     {

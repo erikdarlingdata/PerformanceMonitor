@@ -154,18 +154,34 @@ public partial class ViewerServerTab : IDisposable
     private async Task LoadCpuAsync(ViewerLoadTimer? timer = null)
     {
         var (startUtc, endUtc) = GetWindowUtc();
-        var samples = await Timed(timer, "CPU read", CpuReads.Utilization(startUtc, endUtc));
-        /* The read is start-only server-side; bound the end for a custom range so a window that ends in
-           the past doesn't trail to the newest sample. sample_time is de-skewed to naive UTC (matching endUtc). */
-        if (IsCustomRange)
+        /* #11847: the utilization read and the CPU Scheduler sub-tab's two reads take nothing from each other, so all three start
+           together and the tab costs its slowest read, not their sum. Three reads are in flight: the scope names that for this
+           read's deadline and is released before the scheduler declares its own width (which counts the utilization read too). */
+        Task<List<CpuUtilizationSample>> samplesTask;
+        using (ViewerReadFanOut.Of(3))
         {
-            samples = samples.Where(s => s.SampleTime <= endUtc).ToList();
+            samplesTask = Timed(timer, "CPU read", CpuReads.Utilization(startUtc, endUtc));
         }
-        ClientStep(timer, "CPU chart draw", () => RenderCpuChart(samples, startUtc, endUtc));
 
         /* The CPU tab is a sub-TabControl (CPU Utilization + CPU Scheduler); load the scheduler sub-tab in
            the same pass — the CPU tab's full-refresh branch, mirroring the Memory tab's all-sub-tabs load. */
-        await LoadCpuSchedulerAsync(timer);
+        var schedulerTask = LoadCpuSchedulerAsync(timer);
+
+        /* The chart draws when its own read returns and the scheduler draws in its own loader. WhenAll awaits both, so a failed read
+           does not leave the other task unobserved (with the store down both fail, and an unobserved one logs as an Error, #5022). */
+        await Task.WhenAll(DrawCpuChartAsync(), schedulerTask);
+
+        async Task DrawCpuChartAsync()
+        {
+            var samples = await samplesTask;
+            /* The read is start-only server-side; bound the end for a custom range so a window that ends in
+               the past doesn't trail to the newest sample. sample_time is de-skewed to naive UTC (matching endUtc). */
+            if (IsCustomRange)
+            {
+                samples = samples.Where(s => s.SampleTime <= endUtc).ToList();
+            }
+            ClientStep(timer, "CPU chart draw", () => RenderCpuChart(samples, startUtc, endUtc));
+        }
     }
 
     /// <summary>Loads the tempdb tab: usage/size trend and per-file I/O latency, read concurrently.</summary>

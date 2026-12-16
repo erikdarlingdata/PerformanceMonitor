@@ -125,12 +125,13 @@ public sealed record PgExtensionCensusGridRow(
 public partial class ViewerServerTab
 {
     /// <summary>Loads the Resource Semaphore sub-tab: the window aggregate and the newest snapshot, read concurrently.</summary>
-    private async Task LoadResourceSemaphoreAsync(ViewerLoadTimer? timer = null)
+    private async Task LoadResourceSemaphoreAsync(ViewerLoadTimer? timer = null, int readsBeside = 0)
     {
         var (startUtc, endUtc) = GetWindowUtc();
         var reads = MemoryReads;
 
-        using var readFanOut = ViewerReadFanOut.Of(2);
+        /* #11847: readsBeside counts the reads another sub-tab's loader has in flight with these (the Memory tab starts them together). */
+        using var readFanOut = ViewerReadFanOut.Of(2 + readsBeside);
         /* #9112: both reads are named on the load's clock (Memory's, which calls this), the grid builds are named client steps. */
         var windowTask = Timed(timer, "Resource Semaphore window read", reads.SemaphoreWindow(startUtc, endUtc));
         var latestTask = Timed(timer, "Resource Semaphore snapshot read", reads.SemaphoreLatest(startUtc, endUtc));

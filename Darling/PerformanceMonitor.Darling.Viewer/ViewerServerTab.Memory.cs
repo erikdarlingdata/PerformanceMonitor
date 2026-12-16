@@ -128,14 +128,19 @@ public partial class ViewerServerTab
         await ShowMemoryPressureEventsDataStartAsync(MemoryPressureEventsTruncationBanner, pressureDataStartTask, startUtc, pressureTask.Result);
         await Timed(timer, "Memory pressure events engine gap read", ShowEngineGapAsync(MemoryPressureEventsNoDataMessage, "memory_pressure_events", pressureTask.Result.Count));
         ClientStep(timer, "Memory clerk picker build", () => PopulateMemoryClerkPicker(clerkTypesTask.Result));
-        await UpdateMemoryClerksChartFromPickerAsync(timer);
 
-        /* Plan Cache sub-tab (under Memory, matching the Dashboard's Memory > Plan Cache): loaded in the
-           same pass as the other Memory sub-tabs (the Memory tab's full-refresh branch). */
-        await LoadPlanCacheAsync(timer);
+        /* #11847: the clerk chart (one read, from the picker just built), the Plan Cache sub-tab (under Memory, matching the Dashboard's
+           Memory > Plan Cache) and the Resource Semaphore sub-tab (#6388) take nothing from each other, so their six reads start together
+           and the tail costs its slowest read, not their sum. The clerk chart's read is created inside a scope of its own that names
+           all six; the two sub-tabs name them as their own width plus the reads beside them. WhenAll awaits all three, so a failed one
+           leaves no other unobserved. */
+        Task clerksChartTask;
+        using (ViewerReadFanOut.Of(6))
+        {
+            clerksChartTask = UpdateMemoryClerksChartFromPickerAsync(timer);
+        }
 
-        /* #6388: the Resource Semaphore sub-tab loads in the same pass. */
-        await LoadResourceSemaphoreAsync(timer);
+        await Task.WhenAll(clerksChartTask, LoadPlanCacheAsync(timer, readsBeside: 3), LoadResourceSemaphoreAsync(timer, readsBeside: 4));
     }
 
     /// <summary>#9112: the Memory tab's store reads, its nested Plan Cache and Resource Semaphore sub-tabs' included, so a test can hand the tab
