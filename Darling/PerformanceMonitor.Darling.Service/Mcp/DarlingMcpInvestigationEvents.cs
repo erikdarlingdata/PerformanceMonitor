@@ -245,7 +245,7 @@ internal static class DarlingMcpInvestigationEvents
         if (opened.Count > 0)
         {
             int? serverId = serverName is null ? null : await resolveServer(serverName, cancellationToken);
-            var found = (await rows(opened.Select(r => r.RequestId).Distinct().ToArray(), null, cancellationToken))
+            var found = (await rows(opened.Select(r => r.RequestId).Distinct().ToArray(), serverId, cancellationToken))
                 .ToDictionary(r => r.RequestId);
             var matched = opened.Where(r => found.ContainsKey(r.RequestId)).ToList();
             if (matched.Count > 0)
