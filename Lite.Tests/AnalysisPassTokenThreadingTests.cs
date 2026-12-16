@@ -250,8 +250,12 @@ public sealed class AnalysisPassTokenThreadingTests
            37 since #9994: the background plan-regression bucket build is one more; it lets the abandonment through and
            logs any other fault, so the buckets built so far stay kept and no fault reaches the pass.
            38 since #11406: the first-row stamp the query and procedure families take at the start of their own reads is one
-           more (one helper); it lets the abandonment through and reports any other fault without marking a family unread, since it only withholds a claim. */
-        Assert.Equal(38, AnalysisSources()
+           more (one helper); it lets the abandonment through and reports any other fault without marking a family unread, since it only withholds a claim.
+           39 since #11484: the compare's read by day replaces its two catches with this one; it lets the abandonment through, answers a planned
+           decline with an Info line, and reports any other fault without marking the family unread, since the keyed read still answers.
+           40 since #11484: the read of a day file's rows lets the abandonment through and takes any other fault as a file it cannot read, so
+           the day is read as intervals. */
+        Assert.Equal(40, AnalysisSources()
             .Where(s => Path.GetFileName(s.File).StartsWith("DuckDbFactCollector.", StringComparison.Ordinal))
             .SelectMany(s => s.Code)
             .Count(line => classified.IsMatch(line)));

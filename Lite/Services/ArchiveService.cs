@@ -2692,6 +2692,15 @@ COPY (
         {
             var warmed = await QueryStoreDerivedFiles.WarmBoundsAsync(_archivePath, _logger, cancellationToken).ConfigureAwait(false);
             _logger?.LogDebug("Query Store derived file bounds read for {Files} file(s) at startup", warmed);
+
+            /* #11484: every derived file current is not every day file current: an upgrade leaves no day file until a pass builds them, and the
+               hourly pass is an hour away. The day maps are warm here, so the check reads no file. */
+            if (!ran && QueryStoreDayFiles.NewestClosedDayHasNoFile(_archivePath))
+            {
+                _logger?.LogDebug("A newest closed day has no Query Store day file; running the startup pass");
+                await ReconcileQueryStoreDerivedFilesAsync(cancellationToken).ConfigureAwait(false);
+                ran = true;
+            }
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {

@@ -450,6 +450,10 @@ public sealed class QueryStoreDerivedFilesTests : IDisposable
 
         Assert.Equal(3, built.Built);
         Assert.Equal(3, FolderFiles().Count);
+
+        /* #11484: the pass also wrote the day-sum file of the one day the sources hold, in qs_plan_days: a folder in no listing either. */
+        var dayFiles = Directory.GetFiles(QueryStoreDayFiles.FolderFor(_archive)).Select(f => Path.GetFileName(f)).Order(StringComparer.Ordinal).ToList();
+        Assert.NotEmpty(dayFiles);
         Assert.Equal(without.Length, with.Length);
         for (var i = 0; i < without.Length; i++)
         {
@@ -460,6 +464,7 @@ public sealed class QueryStoreDerivedFilesTests : IDisposable
         var deleted = new RetentionService(_archive).CleanupOldArchives();
         Assert.Equal(1, deleted);
         Assert.Equal(3, FolderFiles().Count);
+        Assert.Equal(dayFiles, Directory.GetFiles(QueryStoreDayFiles.FolderFor(_archive)).Select(f => Path.GetFileName(f)).Order(StringComparer.Ordinal).ToList());
         Assert.Equal(2, SourceCount());
 
         /* An import copies the source archive's top level, and a derived folder inside it goes nowhere. */
@@ -467,6 +472,7 @@ public sealed class QueryStoreDerivedFilesTests : IDisposable
         var copied = new DataImportService(_duckDb, destination).CopyParquetFiles(_tempDir);
         Assert.Equal(2, copied);
         Assert.False(Directory.Exists(Path.Combine(destination, QueryStoreDerivedFiles.DirectoryName)));
+        Assert.False(Directory.Exists(Path.Combine(destination, QueryStoreDayFiles.DirectoryName)));
         Assert.Equal(2, Directory.GetFiles(destination).Length);
     }
 
@@ -539,6 +545,9 @@ public sealed class QueryStoreDerivedFilesTests : IDisposable
         Assert.Equal(1, result.FilesImported);
         var source = Assert.Single(QueryStoreDerivedFiles.SourceFiles(_archive));
         Assert.Equal([QueryStoreDerivedFiles.DerivedNameFor(source)!], FolderFiles());
+
+        /* #11484: the imported day is closed and has its derived file, and the import builds no day file: the next archive pass does. */
+        Assert.False(Directory.Exists(QueryStoreDayFiles.FolderFor(_archive)), "the import built a day file");
     }
 
     private static (int Read, int Total, int Tmp, int Swap, int Replaced, int Tables) LayoutOf(ArchiveLayoutInfo info) =>

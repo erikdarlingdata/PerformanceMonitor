@@ -98,6 +98,26 @@ public sealed class QueryStoreDerivedStartupTests : IDisposable
         return (step, log);
     }
 
+    /// <summary>#11484: an upgrade leaves every derived file current and no day file, and the startup step builds the day file instead of leaving it to the hourly pass.</summary>
+    [Fact]
+    public async Task AStoreWithCurrentDerivedFilesAndNoDayFile_GetsTheDayFile_FromTheStartupStep()
+    {
+        await _duckDb.InitializeFromTemplateAsync();
+        WriteQueryStoreSource();
+        var (first, _) = NewStep();
+        await first.Run(TestContext.Current.CancellationToken);
+        var dayFolder = QueryStoreDayFiles.FolderFor(_archiveDir);
+        Assert.NotEmpty(Directory.GetFiles(dayFolder, "*.parquet"));
+
+        /* The upgrade's state: the derived file is current, the day file is not there. */
+        Directory.Delete(dayFolder, recursive: true);
+        Assert.Equal(0, QueryStoreDerivedFiles.SourcesWithoutCurrentFile(_archiveDir));
+        var (second, _) = NewStep();
+        await second.Run(TestContext.Current.CancellationToken);
+
+        Assert.NotEmpty(Directory.GetFiles(dayFolder, "*.parquet"));
+    }
+
     [Fact]
     public async Task AStoreWithOnlyOlderFormatFiles_GetsCurrentFiles_FromTheStartupStep_WithOneInformationLine()
     {
@@ -111,7 +131,11 @@ public sealed class QueryStoreDerivedStartupTests : IDisposable
         var current = Path.Combine(QueryStoreDerivedFiles.FolderFor(_archiveDir), QueryStoreDerivedFiles.DerivedNameFor(source)!);
         Assert.True(File.Exists(current), "the startup step builds the current format's file");
         Assert.False(File.Exists(older), "the older format's file is swept by the same pass");
-        var line = Assert.Single(log.Messages(LogLevel.Information));
+        /* #11484: the day-sum pass that follows the derived files logs its own one line, so the pass is two lines and one of each. */
+        var lines = log.Messages(LogLevel.Information).ToList();
+        Assert.Equal(2, lines.Count);
+        Assert.Single(lines, m => m.StartsWith("Query Store day files", StringComparison.Ordinal));
+        var line = Assert.Single(lines, m => m.StartsWith("Query Store derived files", StringComparison.Ordinal));
         Assert.Contains("built 1", line, StringComparison.Ordinal);
         Assert.Contains(" ms", line, StringComparison.Ordinal);
     }
@@ -170,7 +194,8 @@ public sealed class QueryStoreDerivedStartupTests : IDisposable
         await step.Run(TestContext.Current.CancellationToken);
 
         Assert.False(File.Exists(current));
-        Assert.Single(log.Messages(LogLevel.Information));
+        /* The first run's two lines (the derived files and the day files) and nothing from the second. */
+        Assert.Equal(2, log.Messages(LogLevel.Information).Count());
     }
 
     [Fact]

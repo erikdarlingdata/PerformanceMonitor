@@ -129,6 +129,11 @@ public class ArchivableTableBareReadSweepTests
            which the same probe compares, and the picked archive files are compared by name, length and last write), and a hot delete that keeps
            the newest row lowers the count. The rows of the answer itself come from the read's own relation, which reads the archive too. */
         [("LocalDataService.QueryStoreKeptAnswer.cs", "query_store_stats")] = 1,
+
+        /* #11484: the compare's read by day counts the hot table's rows by hour in its first hold, to price the holds. The archive's hours are
+           known from each derived file's day map, so only the hot table is counted here, on purpose. The rows the holds fold come from the
+           reduced source, which reads the archive. */
+        [("DuckDbFactCollector.PlanRegressionDays.cs", "query_store_stats")] = 1,
         [("RemoteCollectorService.QueryStoreBackfill.cs", "database_states")] = 3,
         [("RemoteCollectorService.cs", "collection_log")] = 1,
 

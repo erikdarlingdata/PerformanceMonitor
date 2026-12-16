@@ -706,12 +706,25 @@ WHERE NOT regexp_matches(lower(COALESCE(t.query_text, '')), '" + PerformanceMoni
         DuckDBConnection connection, AnalysisContext context, ArchiveReadPlan plan, DuckDBCommand cmd, PlanRegressionCostWindow both,
         QueryStoreReducedSource? source, string filter, string? keysSql, IReadOnlyList<ArchiveFileStamp> keptFiles, PlanRegressionTextLookup lookup)
     {
-        var token = context.CancellationToken;
         var (head, tail) = SplitAtTexts(cmd.CommandText);
         head = SecondaryReplicaScope.Apply(head, cmd, context, "PLAN_REGRESSION", "database_name", 8);
         if (source is not null) head = source.Apply(cmd, head);
         head = WriteDatabasesAndKeys(plan.Apply(head, both.ScanStart), filter, keysSql);
+        return await ReadCandidatesThenTextsAsync(connection, context, cmd, head, tail, keptFiles, lookup);
+    }
 
+    /// <summary>
+    /// The two steps of the text read by id (#11672), on one connection that holds the store's read lock: <paramref name="head"/> (the statement
+    /// through <c>candidates</c>) is written into a temp table by <paramref name="cmd"/>, the ids of the candidates' texts are read from it, and
+    /// <paramref name="tail"/> (the <c>texts</c> step and the final select) runs over that table with <c>texts</c> reading the hot table and the
+    /// <paramref name="keptFiles"/> whose footer range can hold an id. The keyed read and the read by day (#11484) both end here, so the
+    /// final statement of each reads the same files for the same ids. The temp table is dropped before the call returns, on every exit.
+    /// </summary>
+    internal static async Task<List<WindowedPlanRegression>> ReadCandidatesThenTextsAsync(
+        DuckDBConnection connection, AnalysisContext context, DuckDBCommand cmd, string head, string tail,
+        IReadOnlyList<ArchiveFileStamp> keptFiles, PlanRegressionTextLookup lookup)
+    {
+        var token = context.CancellationToken;
         var candidates = TempCandidatesPrefix + Guid.NewGuid().ToString("N");
         try
         {
@@ -2509,9 +2522,32 @@ HAVING bool_or(two_plans)";
         var ranked = keep.TryGet(key);
 
         var time = default(PlanRegressionStatementTime);
+        var fromKeep = ranked is not null;
         if (ranked is null)
         {
             Interlocked.Increment(ref _planRegressionCostStatementRuns);
+            /* #11246: one window is the two-window read with the same window twice, which reads each interval once (its win 2 rows) and answers by
+               day from the day files; window 0's rows are the rows of this window's own statement. Its final ranking hold reads the texts by id,
+               as the compare's does (#11484). A decline reads the keyed way below. */
+            var textLookup = new PlanRegressionTextLookup { AfterCandidatesForTests = PlanRegressionTextsAfterCandidatesForTests };
+            LastPlanRegressionTextLookupForTests = textLookup;
+            /* The footer ranges that pick the text files and the derived files' bounds are read before any hold opens, as the compare reads them. */
+            if (plan.CutFilesFor(TextsTable, scan.ScanStart) is { Count: > 0 } textFiles)
+            {
+                await ArchiveIdBounds.ReadMissingAsync(_duckDb, textFiles, context.CancellationToken);
+            }
+
+            await WarmDerivedBoundsBeforeHoldsAsync(plan, context.CancellationToken);
+            if (await ReadPlanRegressionPairByDaysAsync(context, plan, scan, scan, scan, textLookup) is { } byDays)
+            {
+                ranked = byDays.Rows.Where(r => r.Window == 0).Select(r => r.Row).ToList();
+                time = byDays.Time;
+                time.KeepHitsSincePreviousStatement = keep.Store(key, ranked);
+            }
+        }
+
+        if (ranked is null)
+        {
             (ranked, time) = await ReadPlanRegressionByDatabaseAsync(
                 _duckDb, context, plan,
                 (connection, databases, source) => ReadRankedPlanRegressionCandidatesAsync(connection, context, plan, PlanRegressionCostSql, databases, scan, source),
@@ -2520,7 +2556,7 @@ HAVING bool_or(two_plans)";
                 listPriceableCpu: PlanRegressionPriceableCpuMicroseconds);
             time.KeepHitsSincePreviousStatement = keep.Store(key, ranked);
         }
-        else
+        else if (fromKeep)
         {
             time.FromKeep = true;
         }
@@ -2720,6 +2756,12 @@ HAVING bool_or(two_plans)";
     /// </summary>
     internal int ComparePairReadGateHoldersForTests => s_pairReadGates.TryGetValue(_duckDb, out var gate) ? 1 - gate.CurrentCount : 0;
 
+    /// <summary>A test seam: what the last compare's holds looked up for their texts by id (#11672, #11484), by the keyed read or by the read by day.</summary>
+    internal PlanRegressionTextLookup? LastPlanRegressionTextLookupForTests { get; private set; }
+
+    /// <summary>A test seam: runs on a hold's connection with the read lock held, after the candidates are in their temp table and before the texts are read (#11672, #11484).</summary>
+    internal Action<DuckDBConnection>? PlanRegressionTextsAfterCandidatesForTests { get; set; }
+
     /// <summary>A test seam: how many times the last compare's read of both windows ran its key pass (#9994), whatever its holds.</summary>
     internal int KeyPassReadsForTests { get; private set; }
 
@@ -2756,7 +2798,8 @@ HAVING bool_or(two_plans)";
             var plan = await _duckDb.PlanArchiveReadAsync(first.CancellationToken, new ArchiveWindow("query_store_stats", "last_execution_time", both.ScanStart, PruneFiles: true));
             /* #11672: the footer ranges of the files the plan kept, read once for each file stamp before any hold opens, so the holds
                choose the files their text read opens from ranges already kept. */
-            var textLookup = new PlanRegressionTextLookup();
+            var textLookup = new PlanRegressionTextLookup { AfterCandidatesForTests = PlanRegressionTextsAfterCandidatesForTests };
+            LastPlanRegressionTextLookupForTests = textLookup;
             if (plan.CutFilesFor(TextsTable, both.ScanStart) is { Count: > 0 } textFiles)
             {
                 await ArchiveIdBounds.ReadMissingAsync(_duckDb, textFiles, first.CancellationToken);
@@ -2806,9 +2849,18 @@ HAVING bool_or(two_plans)";
                it builds under its gate (the larger of one build hold's rows and the pre-fit hold budget), answers through the keyed read
                below and starts the build of its buckets once it has answered, so the next compare finds them (#9994). */
             var answeredFromBuckets = false;
+            var answeredByDays = false;
             List<WindowedPlanRegression> rows = [];
             PlanRegressionStatementTime time = default;
-            if (PlanRegressionBucketsKept(first))
+
+            /* #11484: first the two windows are read by day of first_execution_time, a closed day from its day file and the rest as intervals, so a
+               hold opens only the derived files that hold its days. A read that cannot go by day (it logs why) falls to the buckets, then the keyed read. */
+            if (await ReadPlanRegressionPairByDaysAsync(first, plan, both, firstScan, secondScan, textLookup) is { } byDays)
+            {
+                (rows, time) = byDays;
+                answeredByDays = true;
+            }
+            else if (PlanRegressionBucketsKept(first))
             {
                 (rows, time) = await ReadPlanRegressionPairByBucketsAsync(first, plan, both, firstScan, secondScan);
                 /* More missing than a compare builds under its gate: the read returned no rows, and this compare answers through the keyed read. */
@@ -2820,7 +2872,7 @@ HAVING bool_or(two_plans)";
                     $"Plan regression bucket read for server {first.ServerId}: no bucket is kept for the server, so the compare is answered through the keyed read"));
             }
 
-            if (!answeredFromBuckets)
+            if (!answeredFromBuckets && !answeredByDays)
             {
                 /* The two-plan keys, read once in the first hold and kept for this read alone (PlanRegressionKeyPass). */
                 var keyPass = new PlanRegressionKeyPass(firstScan, secondScan);
@@ -2857,7 +2909,8 @@ HAVING bool_or(two_plans)";
                         $"longest single read lock hold {Ms(time.Held)} ms{DescribeFirstBatch(time.FirstBatch)}{textLookup.Describe()}"));
             }
 
-            if (!answeredFromBuckets) StartPlanRegressionBucketBuildAfterAnswer(first, second);
+            /* A read answered by days builds no buckets: their holds are the cost the day files remove. */
+            if (!answeredFromBuckets && !answeredByDays) StartPlanRegressionBucketBuildAfterAnswer(first, second);
             return true;
         }
         catch (Exception ex) when (!AnalysisAbandon.IsExpected(ex, first.CancellationToken))

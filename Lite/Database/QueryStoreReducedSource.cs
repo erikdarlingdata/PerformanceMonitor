@@ -161,6 +161,9 @@ internal sealed class QueryStoreReducedSource
 
         /// <summary>The bounds aggregates run over a derived file (#11245): one for each file and kind whose bounds were not kept.</summary>
         internal int BoundsReads;
+
+        /// <summary>The derived files a source's statements open (#11484): the files the source lists, each counted for each statement that reads it. A hold of the compare's read by day lists only the files that hold its days.</summary>
+        internal int DerivedFilesRead;
     }
 
     private static readonly AsyncLocal<ReadTally?> s_tally = new();
@@ -188,7 +191,8 @@ internal sealed class QueryStoreReducedSource
     /// </summary>
     internal static async Task<T> RunAsync<T>(
         DuckDBConnection connection, DuckDbInitializer duckDb, ArchiveReadPlan plan, int serverId, IReadOnlyList<Window> windows,
-        Func<QueryStoreReducedSource, Task<T>> run, CancellationToken cancellationToken, Kind kind = Kind.PlanRegressionCost)
+        Func<QueryStoreReducedSource, Task<T>> run, CancellationToken cancellationToken, Kind kind = Kind.PlanRegressionCost,
+        Func<string, bool>? derivedFileFilter = null)
     {
         await ExecuteAsync(connection, "BEGIN TRANSACTION", cancellationToken);
         try
@@ -204,7 +208,7 @@ internal sealed class QueryStoreReducedSource
                     Thread.Sleep(1);
                 }
             }
-            var source = await BuildAsync(connection, duckDb, plan, serverId, windows, kind, cancellationToken);
+            var source = await BuildAsync(connection, duckDb, plan, serverId, windows, kind, cancellationToken, derivedFileFilter);
             var result = await run(source);
             await ExecuteAsync(connection, "COMMIT", cancellationToken);
             return result;
@@ -249,7 +253,7 @@ internal sealed class QueryStoreReducedSource
 
     private static async Task<QueryStoreReducedSource> BuildAsync(
         DuckDBConnection connection, DuckDbInitializer duckDb, ArchiveReadPlan plan, int serverId,
-        IReadOnlyList<Window> windows, Kind kind, CancellationToken cancellationToken)
+        IReadOnlyList<Window> windows, Kind kind, CancellationToken cancellationToken, Func<string, bool>? derivedFileFilter = null)
     {
         /* #11245: the newest table holds Regular rows only, so the regressions read takes its hot part raw. */
         var ready = kind == Kind.PlanRegressionCost && await IsReadyAsync(connection, cancellationToken);
@@ -296,6 +300,9 @@ internal sealed class QueryStoreReducedSource
                 var derivedPath = name is null ? null : Path.Combine(folder, name);
                 if (derivedPath is not null && File.Exists(derivedPath))
                 {
+                    /* #11484: the by-day read names the derived files that hold its days. A file it leaves out is not unmatched: it holds none of
+                       the hold's rows, so no source is read in its place. The filter is asked here, in the hold, of the files this hold lists. */
+                    if (derivedFileFilter is not null && !derivedFileFilter(derivedPath)) continue;
                     derived.Add(Slashed(derivedPath));
                     bySource[Slashed(Path.GetFullPath(derivedPath))] = Slashed(source);
                 }
@@ -515,6 +522,15 @@ FROM read_parquet('{DuckDbInitializer.EscapeSqlPath(path)}'){(kind != Kind.PlanR
         KeepBounds(BoundsKey(Slashed(path), Kind.PlanRegressionCost), length, written, regular);
     }
 
+    /// <summary>The bounds kept for <paramref name="path"/> and <paramref name="kind"/> at the file's current length and write time, or null when none are kept (#11484).</summary>
+    internal static DerivedBounds? KeptBoundsOf(string path, Kind kind)
+    {
+        var info = new FileInfo(path);
+        return s_bounds.TryGetValue(BoundsKey(Slashed(path), kind), out var kept) && kept.Length == info.Length && kept.Written == info.LastWriteTimeUtc
+            ? kept.Bounds
+            : null;
+    }
+
     /// <summary>The bounds kept for <paramref name="path"/> and <paramref name="kind"/>, whatever the file's length and write time (a test seam).</summary>
     internal static DerivedBounds? KeptBoundsForTests(string path, Kind kind) =>
         s_bounds.TryGetValue(BoundsKey(Slashed(path), kind), out var kept) ? kept.Bounds : null;
@@ -649,6 +665,7 @@ FROM read_parquet('{DuckDbInitializer.EscapeSqlPath(path)}'){(kind != Kind.PlanR
         if (s_tally.Value is { } tally && !_hotOnly && _derived.Count > 0)
         {
             Interlocked.Add(ref tally.DerivedFileReads, StatementsOf(sql));
+            Interlocked.Add(ref tally.DerivedFilesRead, _derived.Count * StatementsOf(sql));
         }
 
         var source = "(\n" + string.Join("\nUNION ALL BY NAME\n", branches) + "\n)";
