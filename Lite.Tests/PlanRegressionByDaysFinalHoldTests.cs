@@ -68,6 +68,28 @@ public sealed partial class PlanRegressionReducedSourceTests
         Assert.True(lookup.FilesRead < lookup.FilesKept, $"the final step read {lookup.FilesRead} of {lookup.FilesKept} files for {lookup.Ids} ids");
     }
 
+    /// <summary>
+    /// #11246: a one-window read that no compare ran before also opens only the files that can hold its candidates' ids: it reads the footer ranges
+    /// itself. Without them every archive file is opened inside the final hold.
+    /// </summary>
+    [Fact]
+    public async Task AOneWindowReadWithNoCompareBefore_ReadsTheTextsOnlyFromTheFilesThatHoldTheCandidatesIds()
+    {
+        var store = await StoreForTheFinalHoldAsync(200_000);
+        var oneWindow = new DuckDbFactCollector(store) { CostKeep = new PlanRegressionCostKeep() };
+        var context = Context(Now);
+        var plan = await store.PlanArchiveReadAsync(TestContext.Current.CancellationToken, new ArchiveWindow("query_store_stats", "last_execution_time", context.TimeRangeStart.AddDays(-15), PruneFiles: true));
+
+        var (rows, _) = await oneWindow.ReadPlanRegressionCostAsync(context, plan);
+
+        Assert.NotEmpty(rows);
+        var lookup = oneWindow.LastPlanRegressionTextLookupForTests;
+        Assert.NotNull(lookup);
+        Assert.Equal(1, lookup.Holds);
+        Assert.True(lookup.FilesKept > 1, "the plan kept no archive file for the texts");
+        Assert.True(lookup.FilesRead < lookup.FilesKept, $"the final step read {lookup.FilesRead} of {lookup.FilesKept} files for {lookup.Ids} ids");
+    }
+
     /// <summary>#11484: a read with no candidate reads no archive file for texts, and its answer is empty.</summary>
     [Fact]
     public async Task TheFinalHold_WithNoCandidate_ReadsNoArchiveFile_AndAnswersEmpty()
