@@ -174,7 +174,8 @@ internal sealed class DarlingSpeedBudgetState : IDarlingSeedPhases
     /// #11775: the per-collection rows the collector writes in the same transaction as its raw batch, here for the collections in [<paramref name="fromUtc"/>, <paramref name="toUtc"/>):
     /// <c>query_stats_collection</c> (<see cref="QueryStatsCollectionSummary.UpsertSql"/>'s aggregate) and <c>procedure_stats_totals</c> (<see cref="ProcedureStatsTotals.UpsertSql"/>'s).
     /// The duration trends read these in place of the raw rows once they cover the window, so a seeded store without them made both tools read a whole day of raw rows
-    /// (360,000 buffers) that a running service's store does not. A server's floor row is written only where the service finds a hole, so none is written here.
+    /// (360,000 buffers) that a running service's store does not. The rows go in in key order, as the collector appends them, because a hash aggregate's order scatters one
+    /// day's rows over the table's pages and the trends' index scan then pins a page per row (23,477 buffers for 16,437 rows at scale 0.03). A server's floor row is written only where the service finds a hole, so none is written here.
     /// </summary>
     internal static async Task WriteCollectionSummariesAsync(NpgsqlConnection connection, DateTime fromUtc, DateTime toUtc, CancellationToken ct)
     {
@@ -186,6 +187,7 @@ internal sealed class DarlingSpeedBudgetState : IDarlingSeedPhases
             FROM collect.query_stats
             WHERE collection_time >= $1 AND collection_time < $2
             GROUP BY server_id, collection_time, database_name
+            ORDER BY server_id, collection_time, database_name
             ON CONFLICT DO NOTHING
             """,
             """
@@ -194,6 +196,7 @@ internal sealed class DarlingSpeedBudgetState : IDarlingSeedPhases
             FROM collect.procedure_stats
             WHERE collection_time >= $1 AND collection_time < $2
             GROUP BY server_id, collection_time, database_name
+            ORDER BY server_id, collection_time, database_name
             ON CONFLICT DO NOTHING
             """,
         })
