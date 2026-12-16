@@ -33,15 +33,19 @@ namespace Darling.Tests;
 /// text dimension. The planner resolved text for every row the window read and carried it through the
 /// <c>ROW_NUMBER</c> sort, to print <c>LEFT(MAX(query_text), 500)</c> for five groups.</para>
 ///
-/// <para>Two halves, both live. The shipped read must return exactly what the old one returned, every column
-/// of every row in order. The oracle is the old SQL verbatim, and the seed is built to break a restriction that
-/// is almost right:
+/// <para>Two halves, both live. The shipped read must return exactly what the oracle returns, every column
+/// of every row in order. The oracle is the old single-pass SQL with #11246's text rule (the greatest text at the
+/// group's newest collection_time) written as a window function, and the seed is built to break a restriction
+/// that is almost right:
 /// <list type="bullet">
 /// <item>Three of the five printed groups have a NULL key: NULL database, NULL hash, both NULL. GROUP BY
 /// groups them, and equality matches none of them.</item>
-/// <item>One printed group's winning text is the inline legacy text beside a digest, which the view's COALESCE
+/// <item>Every printed group changed text inside the window, and the greatest text sorts to its OLDEST row, so
+/// the old whole-window maximum prints a different text than the newest time does.</item>
+/// <item>One printed group's newest text is the inline legacy text beside a digest, which the view's COALESCE
 /// prefers.</item>
-/// <item>One printed group has a digest with no dimension row yet.</item>
+/// <item>One printed group (a NULL key one) has a digest with no dimension row yet at its NEWEST row, so it
+/// prints no text and never falls back to an older row's.</item>
 /// <item>One printed group has a text past the 500-character cut.</item>
 /// <item>Trap rows carry a text that would win MAX but lies outside the read's own filter: zero CPU, before the
 /// window, another server.</item>
@@ -68,9 +72,9 @@ public sealed class TopCpuQueriesTextLiveTests
     private const int RowsPerCrowdGroup = 3;
 
     /// <summary>
-    /// The pre-#3959 read, verbatim — the oracle the shipped read must match row for row. It is the slow shape by
-    /// construction (text resolved and sorted for every window row), which is why it is the oracle and not the
-    /// read.
+    /// The pre-#3959 read with #11246's text rule (<c>newest_time</c> over the group, a window function) — the oracle the
+    /// shipped read must match row for row. It is the slow shape by construction (text resolved and sorted for every
+    /// window row), which is why it is the oracle and not the read. The text compares <c>COLLATE "C"</c>, as the shipped read does.
     /// </summary>
     private const string OracleSql = @"
 WITH windowed AS
@@ -82,7 +86,8 @@ WITH windowed AS
                PARTITION BY database_name, query_hash
                ORDER BY collection_time DESC, creation_time DESC NULLS LAST, delta_worker_time DESC NULLS LAST
            ) AS newest_rn,
-           MAX(max_dop) OVER (PARTITION BY database_name, query_hash) AS max_dop_any_plan
+           MAX(max_dop) OVER (PARTITION BY database_name, query_hash) AS max_dop_any_plan,
+           MAX(collection_time) OVER (PARTITION BY database_name, query_hash) AS newest_time
     FROM v_query_stats
     WHERE server_id = $1 AND collection_time >= $2 AND collection_time <= $3
     AND   delta_worker_time > 0
@@ -92,7 +97,7 @@ SELECT database_name, query_hash,
        SUM(delta_execution_count)::BIGINT AS exec_count,
        MAX(CASE WHEN newest_rn = 1 THEN max_dop END) AS max_dop,
        SUM(delta_spills)::BIGINT AS spills,
-       LEFT(MAX(query_text), 500) AS query_text,
+       LEFT(MAX(CASE WHEN collection_time = newest_time THEN query_text END COLLATE "C"), 500) AS query_text,
        COUNT(DISTINCT query_plan_hash) AS plan_count,
        MAX(max_dop_any_plan) AS max_dop_any_plan,
        MAX(CASE WHEN max_dop = max_dop_any_plan THEN collection_time END) AS max_dop_any_plan_last_seen
@@ -186,11 +191,11 @@ LIMIT 5";
 
             /* The text cases, pinned by value as well as by agreement with the oracle, so an oracle that had
                drifted with the read could not carry them both. */
-            Assert.Equal(DimText(0, 3), shipped[0].GetProperty("query_text").GetString());
+            Assert.Equal(DimText(0, 0), shipped[0].GetProperty("query_text").GetString());
             Assert.Equal(InlineText(1), shipped[1].GetProperty("query_text").GetString());
-            Assert.Equal(DimText(2, 2), shipped[2].GetProperty("query_text").GetString());
-            Assert.Equal(DimText(3, 3)[..500], shipped[3].GetProperty("query_text").GetString());
-            Assert.Equal(DimText(4, 3), shipped[4].GetProperty("query_text").GetString());
+            Assert.Equal("", shipped[2].GetProperty("query_text").GetString());
+            Assert.Equal(DimText(3, 0)[..500], shipped[3].GetProperty("query_text").GetString());
+            Assert.Equal(DimText(4, 0), shipped[4].GetProperty("query_text").GetString());
 
             /* The read shape: rows resolved against the text dimension. The shipped read resolves the printed
                groups' rows; the old one resolved every window row it read. */
@@ -284,12 +289,13 @@ LIMIT 5";
 
     /* ── The seed ──────────────────────────────────────────────────────────────────────────────────────
        Printed group g (0..4): four rows inside the window over two plans, row k pointing at dimension text
-       DimText(g, k), which sorts by k, so MAX wins on the group's LAST row. Group 1's third row also carries
-       inline legacy text, which the view's COALESCE prefers and which sorts above every dimension text ('W' >
-       'S'). Group 2's last row points at a digest with no dimension row, so its winner is the row before. Group
-       3's texts run past the 500-character cut. Group 4 has three traps whose text would win MAX: a zero-CPU row
-       inside the window, a row before the window, and the same keys on another server. Crowd group c: three
-       rows at a CPU below every printed group. */
+       DimText(g, k), which sorts by k, and row k sits k half hours before the newest, so the whole-window MAX
+       wins on the group's OLDEST row (k = 3) and the newest time's text is row 0's. Group 1's newest row also
+       carries inline legacy text, which the view's COALESCE prefers. Group 2's newest row points at a digest with
+       no dimension row, so it prints no text although three older rows have one. Group 3's texts run past the
+       500-character cut. Group 4 has three traps: a zero-CPU row inside the window that is NEWER than the newest
+       row that spent CPU, a row before the window, and the same keys on another server, each with a text above
+       every other. Crowd group c: three rows at a CPU below every printed group. */
 
     private static async Task SeedAsync(
         NpgsqlConnection connection, DateTime windowStart, DateTime windowEnd, CancellationToken ct)
@@ -299,7 +305,7 @@ LIMIT 5";
             var (database, hash, cpu) = Printed[g];
             for (var k = 0; k < RowsPerPrintedGroup; k++)
             {
-                var missingDimRow = g == 2 && k == RowsPerPrintedGroup - 1;
+                var missingDimRow = g == 2 && k == 0;
                 if (!missingDimRow)
                 {
                     await InsertDimRowAsync(connection, Digest(g, k), DimText(g, k), ct);
@@ -308,7 +314,7 @@ LIMIT 5";
                 await InsertRowAsync(connection, TestServerId, windowEnd.AddMinutes(-10 - (30 * k)), database, hash,
                     planHash: "0xPH_TC_" + g.ToString(CultureInfo.InvariantCulture) + "_" + (k % 2).ToString(CultureInfo.InvariantCulture),
                     cpuUs: cpu + k, maxDop: 1 + k,
-                    inlineText: g == 1 && k == 2 ? InlineText(g) : null,
+                    inlineText: g == 1 && k == 0 ? InlineText(g) : null,
                     digest: Digest(g, k), ct);
             }
         }
@@ -380,11 +386,11 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 10, $10, $11, $12, $13)", connection
 
     private static byte[] TrapDigest => Digest(-1, -1);
 
-    /// <summary>Sorts above every other text in the seed, so it wins MAX if any trap row is read.</summary>
+    /// <summary>Sorts above every other text in the seed, so it wins if any trap row is read.</summary>
     private const string TrapText = "zzz /* a row outside the read's own filter */";
 
-    /// <summary>Row <paramref name="row"/>'s text sorts by the row number, so MAX is the group's last row.
-    /// Group 3's run past the 500-character cut.</summary>
+    /// <summary>Row <paramref name="row"/>'s text sorts by the row number, so MAX over the window is the group's
+    /// oldest row, row 3, and the newest row, row 0, sorts lowest. Group 3's run past the 500-character cut.</summary>
     private static string DimText(int group, int row)
     {
         var head = string.Create(CultureInfo.InvariantCulture, $"SELECT /* group {group:D3} row {row} */ col FROM dbo.TopCpu{group}");

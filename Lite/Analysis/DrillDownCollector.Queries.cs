@@ -147,9 +147,9 @@ LIMIT 5";
            row's reading (latest collection_time, then compile time, then CPU spent), the cross-plan maximum rides beside it as
            max_dop_any_plan with max_dop_any_plan_last_seen and plan_count, and a NULL stays null, never 0. dop_note is the shared sentence
            (PerformanceMonitor.Common.QueryDopProvenance).
-           #11246: two reads, not the one text Darling runs (DrillDownSql.TopCpuQueries). TopCpuSql.Figures ranks and cuts to five from
-           the numeric columns, and TopCpuSql.TextAt reads the text at the five groups' newest times alone. The text is the greatest at
-           the group's newest collection_time (the rule the bad actor detail has had since #11735), not the greatest over the window. */
+           #11246: two reads, where Darling runs the one text DrillDownSql.TopCpuQueries. TopCpuSql.Figures ranks and cuts to five from
+           the numeric columns, and TopCpuSql.TextAt reads the text at the five groups' newest times alone. Both apps print the greatest
+           text at the group's newest collection_time (the rule the bad actor detail has had since #11735). */
         var rows = new List<object?[]>();
         using (var cmd = connection.CreateCommand())
         {

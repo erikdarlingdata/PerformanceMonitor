@@ -6,7 +6,8 @@ namespace PerformanceMonitorLite.Analysis;
 
 /// <summary>
 /// Lite's two statements for the <c>top_cpu_queries</c> drill-down (#11246). Darling runs <c>PerformanceMonitor.Common.DrillDownSql.TopCpuQueries</c>
-/// (one statement, two window functions, the text read by a correlated subquery); Lite reads the figures first and the text of the five second,
+/// (one statement, two window functions, the text read by a correlated subquery), and both apps print the same rows and the same text: the greatest
+/// <c>query_text</c> at the group's newest <c>collection_time</c>. Lite reads the figures first and the text of the five second,
 /// the shape <see cref="BadActorBatchSql"/> uses. The figures read touches numeric columns only, so no <c>query_text</c> is decoded for the rows of
 /// the window, and the text read decodes it for the rows at the five groups' newest times alone.
 /// </summary>

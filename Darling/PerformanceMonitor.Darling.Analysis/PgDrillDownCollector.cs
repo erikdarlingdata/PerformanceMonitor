@@ -100,6 +100,21 @@ public sealed partial class PgDrillDownCollector : IDrillDownCollector
     /// </summary>
     public static readonly string BadActorDetailSql = WithCodePointTextPick(DrillDownSql.BadActorDetail);
 
+    /// <summary>
+    /// #11246: <see cref="DrillDownSql.TopCpuQueries"/> with <c>COLLATE "C"</c> on both text picks, for the same reason and in the same place as
+    /// <see cref="BadActorDetailSql"/>: a tie at the group's newest <c>collection_time</c> goes to the greatest text in code point order, as Lite's
+    /// read does, and not in the order of the database's collation. Declared here, before <see cref="AllSql"/>, for the initializer order noted there.
+    /// </summary>
+    private static readonly string TopCpuQueriesText = WithCodePointTopCpuTextPick(DrillDownSql.TopCpuQueries);
+
+    private static string WithCodePointTopCpuTextPick(string shared)
+    {
+        const string from = "SELECT MAX(v.query_text)";
+        if (shared.Split(from).Length != 3)
+            throw new InvalidOperationException("The shared top CPU text changed: it no longer has exactly two text picks spelled '" + from + "', so the code point collation cannot be added.");
+        return shared.Replace(from, "SELECT MAX(v.query_text COLLATE \"C\")", StringComparison.Ordinal);
+    }
+
     private static string WithCodePointTextPick(string shared)
     {
         const string from = "MAX(CASE WHEN collection_time = newest_time THEN query_text END)";

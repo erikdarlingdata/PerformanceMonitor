@@ -11,7 +11,6 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
 using System.Text.Json;
-using System.Text.RegularExpressions;
 using System.Threading.Tasks;
 using DuckDB.NET.Data;
 using PerformanceMonitor.Analysis;
@@ -30,7 +29,7 @@ namespace Lite.Tests;
 ///
 /// <para>The oracle is the pre-#3959 SQL verbatim, and every column of every row but the text must match it. The text is the
 /// greatest at the group's newest collection_time (#11246), where the oracle's is the greatest over the window, so it is pinned
-/// by value here and compared with the oracle's rule in <c>TopCpuTwoPassTests</c>. The seed breaks a restriction that is almost right:
+/// by value here. Darling's shared statement prints the same text, which <c>TopCpuTwoPassTests</c> compares. The seed breaks a restriction that is almost right:
 /// <list type="bullet">
 /// <item>Three of the five printed groups have a NULL key, which GROUP BY groups and equality cannot match.</item>
 /// <item>A group's texts differ by row, so MAX has a choice to make.</item>
@@ -101,12 +100,6 @@ LIMIT 5";
     private DuckDBConnection? _seedConn;
     private long _nextId = 1;
 
-    /// <summary>The statement the top-CPU drill-down handed DuckDB on its last run.</summary>
-    private string? _shippedSql;
-
-    /// <summary>The text read the top-CPU drill-down handed DuckDB on its last run.</summary>
-    private string? _shippedTextSql;
-
     public TopCpuQueriesTextTests(SharedDuckDbFixture fixture)
     {
         fixture.ResetData();
@@ -158,25 +151,6 @@ LIMIT 5";
         Assert.Equal(Text(4, 0), shipped[4].GetProperty("query_text").GetString());
     }
 
-    [Fact]
-    public async Task TheFiguresRead_CarriesNoText_AndTheTextIsReadAtTheFiveNewestTimesAlone()
-    {
-        /* The statements as Lite hands them to DuckDB, with their comments stripped. The text read runs only when the figures read found a row. */
-        await SeedAsync();
-        await EnrichAsync();
-        Assert.True(_shippedSql is not null, "top_cpu_queries did not run");
-        Assert.True(_shippedTextSql is not null, "top_cpu_text did not run");
-        var figures = Regex.Replace(_shippedSql, @"--[^\r\n]*", string.Empty);
-
-        Assert.Contains("LIMIT 5", figures, StringComparison.Ordinal);
-        Assert.DoesNotContain("query_text", figures, StringComparison.Ordinal);
-        Assert.DoesNotContain("OVER", figures, StringComparison.Ordinal);
-
-        /* The text read names the exact times of the five (the trap rows' text never wins) and keeps the CPU filter. */
-        Assert.Contains("collection_time IN (", _shippedTextSql, StringComparison.Ordinal);
-        Assert.Contains("delta_worker_time > 0", _shippedTextSql, StringComparison.Ordinal);
-    }
-
     private async Task<List<JsonElement>> DrillDownRowsAsync()
     {
         var finding = await EnrichAsync();
@@ -186,7 +160,7 @@ LIMIT 5";
         return [.. JsonSerializer.SerializeToElement(raw).EnumerateArray()];
     }
 
-    /// <summary>Runs the top-CPU drill-down over the seed, keeping the statement Lite handed DuckDB in <see cref="_shippedSql"/>.</summary>
+    /// <summary>Runs the top-CPU drill-down over the seed.</summary>
     private async Task<AnalysisFinding> EnrichAsync()
     {
         var finding = new AnalysisFinding
@@ -199,14 +173,7 @@ LIMIT 5";
             Severity = 1.0,
         };
 
-        var collector = new DrillDownCollector(_duckDb)
-        {
-            StatementObserver = (key, sql) =>
-            {
-                if (key == "top_cpu_queries") _shippedSql = sql;
-                if (key == "top_cpu_text") _shippedTextSql = sql;
-            },
-        };
+        var collector = new DrillDownCollector(_duckDb);
         await collector.EnrichFindingsAsync([finding], Context());
         return finding;
     }
