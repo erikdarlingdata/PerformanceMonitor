@@ -98,9 +98,13 @@ const printListeners = [];
 globalThis.addEventListener = (t, f) => { if (t === "beforeprint") printListeners.push(f); };
 
 const reads = [];
+let tagListReads = 0;
 globalThis.fetch = async (url) => {
   const u = String(url);
-  if (u.startsWith("/api/read/")) reads.push(u.slice("/api/read/".length));
+  /* The tag list every tag picker shares is not a panel's read: it is read again when a picker comes in after the first answer, where the
+     panels of one build that all draw together join one in-flight read. It is counted apart so the panels' reads are what is compared. */
+  if (u.startsWith("/api/read/list_query_tags")) tagListReads++;
+  else if (u.startsWith("/api/read/")) reads.push(u.slice("/api/read/".length));
   const body = u === "/api/session" ? { can_edit: false } : { status: "unavailable", message: "n/a" };
   return { ok: true, status: 200, headers: { get: () => null }, text: async () => JSON.stringify(body) };
 };
@@ -150,7 +154,6 @@ try {
       draw(6);
       await settle();
       out.reads = reads.length;
-      out.dbg = reads.map((r) => r.slice(0, 60));
       out.units = grid.children.length;
       out.waiting = waiting();
       out.storeReads = sent(0, STORE);
@@ -161,11 +164,11 @@ try {
       draw(6);
       await settle();
       out.readsOnOpen = reads.length;
+      out.tagListReadsOnOpen = tagListReads;
       out.units = grid.children.length;
       out.waitingOnOpen = waiting();
       out.storeReadsOnOpen = sent(0, STORE);
       out.margin = ios[0].init.rootMargin;
-      out.dbg = reads.map((r) => r.slice(0, 60));
       const before = reads.length;
       scrollPage(3000);
       await settle();
