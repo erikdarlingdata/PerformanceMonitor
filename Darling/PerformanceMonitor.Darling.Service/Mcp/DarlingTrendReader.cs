@@ -735,9 +735,10 @@ internal static class DarlingTrendReader
     /// aggregate over the window, a few hundred rows, and <c>keyed</c> is read more than once, so PostgreSQL materializes it and
     /// no plan can run the ranking again per file I/O row. That matters on a store whose statistics describe other rows (one store
     /// holds many servers; an autoanalyze can run while the table holds another server's data): the planner estimates one row for
-    /// the window and picks a nested loop, and a nested loop over an inlined ranking repeats the whole ranking for each row.
-    /// <c>TrendStaleStatsLiveTests</c> holds the read to its deadline in that state. Window sums over the raw rows need no join, but
-    /// they sort every raw row twice.</para>
+    /// the window and picks a nested loop, and a nested loop over an inlined ranking repeats the whole ranking for each row. A nested
+    /// loop over the materialized ranking still compares every raw row with every series, so the read runs under
+    /// <see cref="FileIoTrendJoinSettingSql"/>, which leaves it a hash join. <c>TrendStaleStatsLiveTests</c> runs the read in that
+    /// state. Window sums over the raw rows need no join, but they sort every raw row twice.</para>
     /// </summary>
     public const string FileIoTrendSql = $"""
         WITH series AS (
@@ -898,6 +899,13 @@ internal static class DarlingTrendReader
         return items;
     }
 
+    /// <summary>
+    /// #5425, #11777: the setting <see cref="FileIoTrendSql"/> runs under. Both of its joins are plain equalities over one scan of the
+    /// window, so a hash join is right at every size, and stale statistics are the only reason the planner picks a nested loop. SET
+    /// LOCAL lasts to the end of the transaction, which holds this one SELECT, so no other statement on the pooled connection inherits it.
+    /// </summary>
+    internal const string FileIoTrendJoinSettingSql = "SET LOCAL enable_nestloop = off";
+
     /// <summary>Runs <see cref="FileIoTrendSql"/>: the top <paramref name="chartedSeries"/> series and the
     /// "(other)" fold, bucketed at <paramref name="bucketMinutes"/>.</summary>
     public static async Task<List<FileIoPoint>> GetFileIoTrendAsync(
@@ -905,7 +913,15 @@ internal static class DarlingTrendReader
         int chartedSeries, int bucketMinutes, CancellationToken cancellationToken = default)
     {
         var items = new List<FileIoPoint>();
-        await using var command = postgres.CreateCommand(FileIoTrendSql);
+        await using var connection = await postgres.OpenConnectionAsync(cancellationToken);
+        await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
+        await using (var setting = new NpgsqlCommand(FileIoTrendJoinSettingSql, connection, transaction))
+        {
+            setting.CommandTimeout = McpCommandDeadlines.ReadSeconds;
+            await setting.ExecuteNonQueryAsync(cancellationToken);
+        }
+
+        await using var command = new NpgsqlCommand(FileIoTrendSql, connection, transaction);
         command.CommandTimeout = McpCommandDeadlines.ReadSeconds;
         DarlingMcpReadParameters.AddWindow(command, serverId, startUtc, endUtc);
         command.Parameters.Add(databases.Parameter());
