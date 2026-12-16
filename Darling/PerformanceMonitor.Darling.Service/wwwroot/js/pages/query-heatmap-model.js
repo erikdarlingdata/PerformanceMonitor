@@ -18,13 +18,18 @@ export const HEATMAP_METRICS = [
   { value: "execution_count", label: "Execution Count", top: "the most-executed queries" },
 ];
 
-/* The Viewer draws 5-minute columns. A 24 hour window at 5 minutes is 288 columns by up to 7 rows, past the 1000 cells one read
-   returns (the read keeps the NEWEST bins and drops the oldest), so a longer window widens the bin to stay near 144 columns. Always
-   a multiple of 5 so a bin edge is a clock edge, and never past the read's one-day limit. */
+/* The Viewer draws 5-minute columns, and so does a window of a day or less (#11775): 288 columns by 7 rows is the 2016 cells the read's
+   ceiling allows (HEATMAP_CELL_LIMIT), and only a 5-minute read is served from the built hourly cells; any other width reads the whole
+   window from the raw rows, a far slower first call. A longer window widens the bin to stay near 144
+   columns (the read keeps the NEWEST cells and drops the oldest past the cap). Always a multiple of 5 so a bin edge is a clock edge, and
+   never past the read's one-day limit. */
 export const HEATMAP_TARGET_COLUMNS = 144;
+export const HEATMAP_DAY_COLUMNS = 288;
+export const HEATMAP_CELL_LIMIT = 2016;
 export function heatmapBinMinutes(hours) {
   const h = Number.isFinite(hours) && hours > 0 ? hours : 24;
-  const wanted = Math.ceil((h * 60) / HEATMAP_TARGET_COLUMNS / 5) * 5;
+  const columns = h <= 24 ? HEATMAP_DAY_COLUMNS : HEATMAP_TARGET_COLUMNS;
+  const wanted = Math.ceil((h * 60) / columns / 5) * 5;
   return Math.min(1440, Math.max(5, wanted));
 }
 

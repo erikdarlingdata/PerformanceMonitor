@@ -83,15 +83,15 @@ public sealed class WebQueryHeatmapBehaviourTests
     }
 
     /// <summary>
-    /// The bin is the Viewer's 5 minutes up to 12 hours, then widens so a window stays near 144 columns (the read keeps 1000 cells, newest
-    /// first). The metric picker is the Viewer's, minus logical reads.
+    /// The bin is the Viewer's 5 minutes up to a day (#11775: 288 columns by 7 rows, the 2016 cells the read allows, served from the
+    /// built hourly cells), then widens so a window stays near 144 columns (the read keeps the newest cells first). The metric picker is the Viewer's, minus logical reads.
     /// </summary>
     [Fact]
     public void TheBinWidthWidensWithTheWindow_AndTheMetricsAreTheViewersWithoutLogicalReads()
     {
         var r = Run("model");
 
-        Assert.Equal(new[] { 5, 5, 10, 70, 1440 }, r.GetProperty("bins").EnumerateArray().Select(e => e.GetInt32()).ToArray());
+        Assert.Equal(new[] { 5, 5, 5, 70, 1440 }, r.GetProperty("bins").EnumerateArray().Select(e => e.GetInt32()).ToArray());
         Assert.Equal(new[] { "duration", "cpu", "logical_writes", "execution_count" }, r.GetProperty("metrics").EnumerateArray().Select(e => e.GetString()).ToArray());
     }
 
