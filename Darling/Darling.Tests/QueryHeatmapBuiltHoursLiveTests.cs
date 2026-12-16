@@ -641,6 +641,12 @@ FROM query_stats WHERE server_id = $1 LIMIT 1", connection);
 
         Assert.Equal(await ToolAsync(pg, end, 24, Bin, DarlingMcpQueryHeatmapTools.MaxCellLimit, DatabaseFilter.One(null), bound: false, ct), page);
 
+        /* The /api/read/get_query_heatmap row clamps limit to 1..MaxCellLimit: limit=2016 reaches the tool as 2016 and the reply is the tool's own, not a 1000-cell cut. */
+        var context = new Microsoft.AspNetCore.Http.DefaultHttpContext();
+        context.Request.QueryString = new Microsoft.AspNetCore.Http.QueryString(
+            "?server_name=" + Uri.EscapeDataString(ServerName) + "&hours=24&bucket_minutes=5&limit=2016&as_of=" + Uri.EscapeDataString(AsOf(end)));
+        Assert.Equal(page, await DarlingWebEndpoints.BuildReadDispatch()["get_query_heatmap"](context, pg, null!));
+
         var read = await ReadAsync(pg, HeatmapMetric.Duration, start, end, DatabaseFilter.One(null), Bin, DarlingMcpQueryHeatmapTools.MaxCellLimit + 1, 80, bound: true, ct);
         Assert.Equal(1, read.Statements);
         Assert.True(read.BuiltHours >= 22, $"built hours {read.BuiltHours}");

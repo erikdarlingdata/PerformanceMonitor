@@ -304,6 +304,26 @@ public sealed class QueryHeatmapToolTests : IClassFixture<SharedDuckDbFixture>, 
         Assert.Contains("Invalid as_of", badAnchor, StringComparison.Ordinal);
     }
 
+    /// <summary>#11775: a full day of 5-minute bins by the seven magnitude rows is 2,016 cells, above the shared 1,000 row ceiling, and Darling's
+    /// twin serves it. Lite takes the same ceiling and refuses one past it naming 2016.</summary>
+    [Fact]
+    public async Task LimitUpTo2016_IsServed_AndOneMoreIsRefusedNaming2016()
+    {
+        var service = new LocalDataService(_duckDb);
+        await SeedAsync(Truncate(DateTime.UtcNow).AddMinutes(-30), "0xANY", deltaExec: 3, deltaElapsed: 60_000);
+
+        var served = Root(await McpQueryTools.GetQueryHeatmap(service, _serverManager, ServerName, 24, null, null, 5, 1500));
+        Assert.Equal(JsonValueKind.Array, served.GetProperty("cells").ValueKind);
+        Assert.True(served.GetProperty("cells").GetArrayLength() > 0);
+
+        var top = Root(await McpQueryTools.GetQueryHeatmap(service, _serverManager, ServerName, 24, null, null, 5, 2016));
+        Assert.Equal(JsonValueKind.Array, top.GetProperty("cells").ValueKind);
+
+        var refused = await McpQueryTools.GetQueryHeatmap(service, _serverManager, ServerName, 24, null, null, 5, 2017);
+        Assert.True(McpHelpers.IsRefusalEnvelope(refused));
+        Assert.Contains("exceeds maximum of 2016", McpHelpers.ErrorMessageOf(refused), StringComparison.Ordinal);
+    }
+
     [Fact]
     public async Task OutOfRangeKnobs_AreRefused_NotSilentlyClamped()
     {
@@ -312,7 +332,7 @@ public sealed class QueryHeatmapToolTests : IClassFixture<SharedDuckDbFixture>, 
 
         var tooManyCells = await McpQueryTools.GetQueryHeatmap(service, _serverManager, ServerName, 24, null, null, 5, 5000);
         Assert.Contains("exceeds maximum of", tooManyCells, StringComparison.Ordinal);
-        Assert.Contains("1000", tooManyCells, StringComparison.Ordinal);
+        Assert.Contains("2016", tooManyCells, StringComparison.Ordinal);
 
         /* #3897: the shared refusal envelope — `invalid`, naming the parameter — not a bare sentence. */
         var zeroBucket = await McpQueryTools.GetQueryHeatmap(service, _serverManager, ServerName, 24, null, null, 0);
