@@ -97,13 +97,48 @@ internal static partial class DarlingDataReader
              {DatabaseFilter.ExcludeClause("database_name", 8)}
               /*TAG:hash:query_hash*/";
 
-        var head = $@"WITH units AS MATERIALIZED (
-            /* #9164: the whole hours of the window, from the hourly host rollup. */
+        /* The columns the ranking reads: the narrow units carry these and nothing else. */
+        var rankNames = new[] { "total_executions", "total_cpu_us", "total_elapsed_us", "total_reads", "max_dop" };
+        var rankColumns = string.Join(", ", rankNames);
+        var rankEdgeSelect = string.Join(",\n                ", values.Where(c => rankNames.Contains(c.Name)).Select(c => $"CAST(({c.Aggregate}) AS {c.Type}) AS {c.Name}"));
+
+        var head = $@"WITH units_n AS NOT MATERIALIZED (
+            /* The ranking input: the whole hours from the hourly host rollup and the raw edges, with only the columns the ranking reads. */
+            SELECT database_name, query_hash, host_object_name, {rankColumns}
+            FROM collect.query_stats_host_hourly
+            WHERE server_id = $1
+            AND   bucket >= $9
+            AND   bucket < $10{unitFilters}
+            UNION ALL
+            SELECT database_name, query_hash, host_object_name,
+                {rankEdgeSelect}
+            FROM query_stats
+            WHERE server_id = $1
+            AND   ((collection_time > $2 AND collection_time < $9) OR (collection_time >= $10 AND collection_time <= $3)){unitFilters}
+            GROUP BY database_name, query_hash, host_object_name
+        ),
+        winners AS MATERIALIZED (
+            /* Pass 1 of the raw statement over the narrow units: the same groups, the same two HAVING predicates, the same parallelism floor
+               and the same total order, summed from the honest-row sums the units carry. */
+            SELECT
+                {winSelect},
+                $RANK$ AS rank_metric,
+                SUM(total_cpu_us) AS rank_cpu
+            FROM units_n
+            GROUP BY {groupBy}
+            HAVING (SUM(total_executions) > 0 OR SUM(total_elapsed_us) > 0)
+            AND COALESCE(MAX(max_dop), 0) >= $6
+            ORDER BY rank_metric DESC NULLS LAST, rank_cpu DESC NULLS LAST, {winOrder}
+            LIMIT $7
+        ),
+        units AS MATERIALIZED (
+            /* #9164: the whole hours of the window, from the hourly host rollup, wide, for the keys the winners can match only. */
             SELECT database_name, query_hash, host_object_name, {unitColumns}
             FROM collect.query_stats_host_hourly
             WHERE server_id = $1
             AND   bucket >= $9
             AND   bucket < $10{unitFilters}
+            AND   ({restartPick})
             UNION ALL
             /* The edges: (start, MidStart) and [MidEnd, end] of the raw table. */
             SELECT database_name, query_hash, host_object_name,
@@ -111,21 +146,8 @@ internal static partial class DarlingDataReader
             FROM query_stats
             WHERE server_id = $1
             AND   ((collection_time > $2 AND collection_time < $9) OR (collection_time >= $10 AND collection_time <= $3)){unitFilters}
+            AND   ({restartPick})
             GROUP BY database_name, query_hash, host_object_name
-        ),
-        winners AS MATERIALIZED (
-            /* Pass 1 of the raw statement over the units: the same groups, the same two HAVING predicates, the same parallelism floor
-               and the same total order, summed from the honest-row sums the units carry. */
-            SELECT
-                {winSelect},
-                $RANK$ AS rank_metric,
-                SUM(total_cpu_us) AS rank_cpu
-            FROM units
-            GROUP BY {groupBy}
-            HAVING (SUM(total_executions) > 0 OR SUM(total_elapsed_us) > 0)
-            AND COALESCE(MAX(max_dop), 0) >= $6
-            ORDER BY rank_metric DESC NULLS LAST, rank_cpu DESC NULLS LAST, {winOrder}
-            LIMIT $7
         ),
         restart_units AS MATERIALIZED (
             /* The hour ledger counts only interval-honest rows, so a late batch of restart rows (interval 0) leaves a built hour 'complete'
