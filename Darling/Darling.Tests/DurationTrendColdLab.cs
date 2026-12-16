@@ -61,6 +61,8 @@ public sealed class DurationTrendColdLab
             Say(string.Create(CultureInfo.InvariantCulture, $"{label} stmt calls={r.GetInt64(0)} ms={r.GetValue(1)} hit={r.GetInt64(2)} read={r.GetInt64(3)} :: {r.GetString(4)}"));
         }
 
+        await r.DisposeAsync();
+
         await using var total = new NpgsqlCommand(
             "SELECT COALESCE(sum(calls),0), COALESCE(sum(total_exec_time),0)::int, COALESCE(sum(shared_blks_read),0) FROM pg_stat_statements WHERE dbid = (SELECT oid FROM pg_database WHERE datname = current_database()) AND query NOT ILIKE '%pg_stat_statements%'", c);
         await using var tr = await total.ExecuteReaderAsync(ct);
