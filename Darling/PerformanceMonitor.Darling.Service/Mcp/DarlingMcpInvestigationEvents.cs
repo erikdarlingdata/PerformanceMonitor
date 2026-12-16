@@ -222,15 +222,15 @@ internal static class DarlingMcpInvestigationEvents
         var now = utcNow();
         var truncated = false;
         DateTime? ageFloor = null;
-        /* maxAgeMs: when the age floor is later than the cursor, the cursor starts at the floor and says so. Every row the cursor has
-           answered is at or before its watermark, so older than the floor, and the read below drops every row older than the floor:
-           an event already delivered does not come again and none older than the floor is sent. */
+        DateTime? ageFloor = null;
+        /* maxAgeMs: when the age floor is later than the cursor, the cursor starts at the floor and says so. The rows older than the
+           floor the read meets are marked answered on that cursor, so an event already delivered does not come again on this poll or
+           the next, and none older than the floor is sent. */
         if (cursor is not null && args["maxAgeMs"] is JsonValue ageValue && ageValue.TryGetValue<long>(out var ageMs) && ageMs > 0)
         {
             var floor = now - TimeSpan.FromMilliseconds(Math.Min(ageMs, MaxAgeMs));
             if (cursor.Watermark < floor)
             {
-                cursor = DarlingMcpInvestigationTools.WaitCursor.At(floor);
                 ageFloor = floor;
                 truncated = true;
             }
@@ -245,10 +245,10 @@ internal static class DarlingMcpInvestigationEvents
         }
         else
         {
-            seen = await read(cursor.Watermark - DarlingMcpInvestigationTools.CursorOverlap, null, DarlingMcpInvestigationTools.WaitReadLimit, cancellationToken);
+            seen = await read((ageFloor ?? cursor.Watermark) - DarlingMcpInvestigationTools.CursorOverlap, null, DarlingMcpInvestigationTools.WaitReadLimit, cancellationToken);
             if (ageFloor is { } cut)
             {
-                seen = seen.Where(r => r.CursorTimeUtc >= cut).ToList();
+                cursor = DarlingMcpInvestigationTools.WaitCursor.At(cut, seen.Where(r => r.CursorTimeUtc < cut).Select(r => r.CursorKey));
             }
 
             (fresh, cursor) = cursor.Advance(seen, max);

@@ -309,8 +309,9 @@ public sealed partial class DarlingMcpInvestigationTools
             new(DateTime.SpecifyKind(nowUtc, DateTimeKind.Utc),
                 rows.Where(r => r.CursorTimeUtc <= nowUtc).Select(r => r.CursorKey).ToHashSet());
 
-        /// <summary>#9259: a cursor that has answered nothing and starts at <paramref name="watermarkUtc"/> (an events poll bounded by maxAgeMs).</summary>
-        internal static WaitCursor At(DateTime watermarkUtc) => new(DateTime.SpecifyKind(watermarkUtc, DateTimeKind.Utc), new HashSet<Guid>());
+        /// <summary>#9259: a cursor that starts at <paramref name="watermarkUtc"/> and has answered <paramref name="answered"/> (an events poll bounded by maxAgeMs).</summary>
+        internal static WaitCursor At(DateTime watermarkUtc, IEnumerable<Guid>? answered = null) =>
+            new(DateTime.SpecifyKind(watermarkUtc, DateTimeKind.Utc), answered?.ToHashSet() ?? new HashSet<Guid>());
 
         /// <summary>
         /// The rows of a catch-up read (every request opened after <see cref="Watermark"/> minus the overlap, oldest first)
