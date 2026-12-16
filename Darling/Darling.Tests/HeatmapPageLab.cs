@@ -22,7 +22,7 @@ public sealed class HeatmapPageLab
         var ct = CancellationToken.None;
         var scale = double.Parse(Environment.GetEnvironmentVariable("PM_HEATLAB_SCALE") ?? "0.3", System.Globalization.CultureInfo.InvariantCulture);
         var w = Stopwatch.StartNew();
-        var seeded = await DarlingSpeedBudgetStore.SeedAsync(admin!, DateTime.UtcNow, scale, phases: null, ct);
+        var seeded = await DarlingSpeedBudgetStore.SeedAsync(admin!, DateTime.UtcNow, scale, new DarlingSpeedBudgetState(), ct);
         Console.WriteLine($"KEEP: seeded in {w.Elapsed.TotalSeconds:0}s qs rows {seeded.RowsByTable["query_stats"]}");
         try
         {
@@ -39,13 +39,6 @@ public sealed class HeatmapPageLab
             }
 
             var end = DateTime.UtcNow;
-            for (var i = 0; i < 60; i++)
-            {
-                var tick = await QueryHeatmapHourly.RunTickAsync(ds, end, 7, Microsoft.Extensions.Logging.Abstractions.NullLogger.Instance, ct);
-                Console.WriteLine($"KEEP: tick {i} built {tick.HoursBuilt} failed {tick.Failed} deferred {tick.Deferred}");
-                if (tick.HoursBuilt == 0) break;
-            }
-
             var start = end.AddHours(-24);
             var (_, coverage) = await ComposeStoreAvailability.GetRollupsAsync(ds, ct);
             foreach (var (label, bucket, limit) in new[] { ("old page", 10, 1000), ("new page", 5, 2016), ("old page", 10, 1000), ("new page", 5, 2016) })
