@@ -65,6 +65,22 @@ public sealed partial class DarlingSpeedBudgetStateTests
             Assert.True(rows == 1, report);
             Assert.True(filledSince <= seeded.StartUtc.AddHours(1), report);
 
+            /* The service fills the latest-snapshot table beside the wide one for every batch. A 24 hour regression read starts its cost baseline from it
+               (RegressionSpans.CostFromLatest), and PlanRegressionDaily builds from it, so its claim is as old as the wide table's and nothing is left pending. */
+            await using var latestCoverage = new NpgsqlCommand(
+                $@"SELECT count(*), min(filled_since), max(applied_through),
+                          (SELECT count(*) FROM collect.{QueryStoreIntervalLatest.TableName} WHERE server_id = $1),
+                          (SELECT count(*) FROM collect.{QueryStoreIntervalLatest.PendingTableName} WHERE server_id = $1)
+                   FROM collect.{QueryStoreIntervalLatest.CoverageTableName} WHERE server_id = $1", connection);
+            latestCoverage.Parameters.AddWithValue(busy.ServerId);
+            await using var latestReader = await latestCoverage.ExecuteReaderAsync(ct);
+            await latestReader.ReadAsync(ct);
+            var latestReport = $"latest coverage rows {latestReader.GetInt64(0)}, filled_since {(latestReader.IsDBNull(1) ? "-" : latestReader.GetDateTime(1).ToString("o"))}, "
+                + $"applied_through {(latestReader.IsDBNull(2) ? "-" : latestReader.GetDateTime(2).ToString("o"))}, table rows {latestReader.GetInt64(3)}, pending {latestReader.GetInt64(4)}; wide filled_since {filledSince:o}";
+            Assert.True(latestReader.GetInt64(0) == 1 && !latestReader.IsDBNull(1) && latestReader.GetDateTime(1) == filledSince, latestReport);
+            Assert.True(latestReader.GetInt64(3) > 0 && latestReader.GetInt64(4) == 0, latestReport);
+            await latestReader.CloseAsync();
+
             var windowEnd = seeded.EndUtc;
             foreach (var window in new[] { TimeSpan.FromHours(24), TimeSpan.FromDays(7) })
             {
@@ -197,7 +213,8 @@ public sealed partial class DarlingSpeedBudgetStateTests
         try
         {
             var end = DateTime.UtcNow;
-            seeded = await DarlingSpeedBudgetStore.SeedAsync(BaseConnectionString!, end, 0.01, new DarlingSpeedBudgetState(), ct);
+            var state = new DarlingSpeedBudgetState();
+            seeded = await DarlingSpeedBudgetStore.SeedAsync(BaseConnectionString!, end, 0.01, state, ct);
             var busy = seeded.Servers.First(s => s.Kind == DarlingSeededServerKind.Busy);
             await using var connection = new NpgsqlConnection(seeded.ConnectionString);
             await connection.OpenAsync(ct);
@@ -206,7 +223,8 @@ public sealed partial class DarlingSpeedBudgetStateTests
             var reportPath = Environment.GetEnvironmentVariable("PM_RETENTION_REPORT");
             if (!string.IsNullOrEmpty(reportPath))
             {
-                await System.IO.File.WriteAllTextAsync(reportPath, report, ct);
+                var timings = string.Concat(state.Timings.Select(t => string.Create(CultureInfo.InvariantCulture, $"step {t.Key}: {t.Value.TotalSeconds:0.0} s\n")));
+                await System.IO.File.WriteAllTextAsync(reportPath, report + timings, ct);
             }
 
             /* One chunk of the three raw tables is a day (their chunk interval), and the purge keeps a chunk until its end is past the span. */
@@ -256,6 +274,15 @@ public sealed partial class DarlingSpeedBudgetStateTests
             await using var reader = await oldest.ExecuteReaderAsync(ct);
             await reader.ReadAsync(ct);
             lines.Append(CultureInfo.InvariantCulture, $"raw {table}: oldest {(reader.IsDBNull(0) ? "none" : reader.GetDateTime(0).ToString("o", CultureInfo.InvariantCulture))}, rows {reader.GetInt64(1)}\n");
+        }
+
+        await using (var latest = new NpgsqlCommand(
+            $@"SELECT count(*), min(first_execution_time), max(first_execution_time), (SELECT min(filled_since) FROM collect.{QueryStoreIntervalLatest.CoverageTableName}) FROM collect.{QueryStoreIntervalLatest.TableName}", connection))
+        await using (var latestReader = await latest.ExecuteReaderAsync(ct))
+        {
+            await latestReader.ReadAsync(ct);
+            lines.Append(CultureInfo.InvariantCulture,
+                $"latest table: rows {latestReader.GetInt64(0)}, first_execution_time {(latestReader.IsDBNull(1) ? "none" : latestReader.GetDateTime(1).ToString("o", CultureInfo.InvariantCulture))} to {(latestReader.IsDBNull(2) ? "none" : latestReader.GetDateTime(2).ToString("o", CultureInfo.InvariantCulture))}, coverage filled_since {(latestReader.IsDBNull(3) ? "none" : latestReader.GetDateTime(3).ToString("o", CultureInfo.InvariantCulture))}\n");
         }
 
         await using var jobs = new NpgsqlCommand(
