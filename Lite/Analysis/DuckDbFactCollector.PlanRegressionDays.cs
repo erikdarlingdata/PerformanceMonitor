@@ -458,11 +458,13 @@ GROUP BY 1";
 
     /// <summary>
     /// One day file's rows for the read's server on <paramref name="connection"/>, with the replica scope filter the interval read applies, as the
-    /// partial sums the interval read gives (#11484). Null when the file is gone or cannot be read: the day is then read as intervals.
+    /// partial sums the interval read gives (#11484). Null when the file is gone (quiet) or cannot be read (reported): the day is then read as intervals.
     /// </summary>
     private static async Task<List<BucketPartial>?> ReadDayFileRowsAsync(
         DuckDBConnection connection, string path, AnalysisContext context, BucketStoreState strings, System.Threading.CancellationToken token)
     {
+        /* The sweep deleted the file after the listing: planned and quiet, the day is read as intervals. */
+        if (!File.Exists(path)) return null;
         try
         {
             using var cmd = connection.CreateCommand();
@@ -480,7 +482,9 @@ WHERE server_id = $1
         }
         catch (Exception ex) when (!AnalysisAbandon.IsExpected(ex, token))
         {
-            /* The sweep deleted the file, or it is unreadable: the caller reads the day as intervals, and a real fault shows there too. */
+            /* The file is there and cannot be read: the caller reads the day as intervals, and the fault is reported here so the fallback is not silent.
+               record: false leaves the family read, as the read's own catch does (#11484). */
+            ReportCollectionFailure(ex, context, record: false);
             return null;
         }
     }

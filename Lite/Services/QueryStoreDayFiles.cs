@@ -90,10 +90,12 @@ internal static class QueryStoreDayFiles
 
     /// <summary>
     /// The bounds of <paramref name="serverId"/>'s rows in the day file at <paramref name="path"/>, read on <paramref name="connection"/> with no store
-    /// lock. Null when the file is gone or cannot be read (a pass swept it after the listing): its day is read as intervals.
+    /// lock. Null when the file is gone (a pass swept it after the listing, quiet) or cannot be read (logged): its day is read as intervals.
     /// </summary>
     internal static async Task<DayBounds?> ReadBoundsAsync(DuckDBConnection connection, string path, int serverId, CancellationToken cancellationToken)
     {
+        /* A pass swept the file after the listing: planned and quiet. */
+        if (!File.Exists(path)) return null;
         try
         {
             using var cmd = connection.CreateCommand();
@@ -112,7 +114,8 @@ WHERE server_id = $1";
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or DuckDBException)
         {
-            /* The file is gone or unreadable: the caller reads the day as intervals. */
+            /* The file is there and cannot be read: the caller reads the day as intervals, and the log says why that day is slow. */
+            AppLogger.Warn(nameof(QueryStoreDayFiles), $"Could not read the bounds of the day file {Path.GetFileName(path)}; a compare reads that day's intervals: {ex.Message}");
             return null;
         }
     }
