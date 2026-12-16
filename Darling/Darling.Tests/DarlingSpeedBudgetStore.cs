@@ -36,6 +36,31 @@ internal static partial class DarlingSpeedBudgetStore
     /// <summary>Days the store holds.</summary>
     internal const int Days = 7;
 
+    /// <summary>
+    /// #11715: the days of Query Store history held before the seeded week. The budget measures a mature store, whose Query Store wide table keeps
+    /// <see cref="QueryStoreIntervalPartitions.WideHorizonDays"/> (10) days, so the 7 day window clears clause 3 of <see cref="QueryStoreIntervalWide.UseTable"/>:
+    /// the window's start less <see cref="QueryStoreIntervalWide.PurgeEdgeMargin"/> (about 27 hours) must sit at or above the table's floor. A table that
+    /// began with the window has its floor at the window's start, so the 7 day window reads raw. Two days put the floor 9 days back, inside the horizon
+    /// and about 20 hours clear of the clause. Only <see cref="QueryStoreFamily"/> holds them: a field store holds each table to its own retention, and
+    /// the other reads must not slow down for history their tables would not hold.
+    /// </summary>
+    internal const int QueryStoreExtraDays = 2;
+
+    /// <summary>
+    /// #11715: how far before the Query Store history the wide table's fill began, as the writer's clock the seed prepares the server at. A mature
+    /// server's coverage claim (<c>filled_since</c>) is older than the table's floor, because the purge has cut the oldest intervals since. With the
+    /// claim at the history's own start the floor sits within <see cref="QueryStoreIntervalWide.YoungFloorSpan"/> (about 51 hours) of it, which is a young
+    /// server (<see cref="QueryStoreIntervalWide.IsYoungFloor"/>): clause 3 then lowers the floor by the whole table's. Three days put the claim past that span.
+    /// </summary>
+    internal const int QueryStoreFilledBeforeDays = 3;
+
+    /// <summary>
+    /// The seeded tables the longer Query Store span covers: the raw rows the wide table's fill reads. With the service-state steps the wide table is
+    /// filled from them, so it follows. Without them the seed writes it directly and it takes the span as well.
+    /// </summary>
+    private static bool QueryStoreFamily(string table, bool filledByService) =>
+        table == "query_store_stats" || (!filledByService && table == "query_store_interval_wide");
+
     /// <summary>Insert statements in flight at once.</summary>
     private const int Connections = 4;
 
@@ -89,9 +114,10 @@ internal static partial class DarlingSpeedBudgetStore
     /// <summary>Events a day, by server kind, for the three blocking tables: busy, blocking, then the two quiet servers (plan section 6).</summary>
     private static readonly IReadOnlyDictionary<string, int[]> EventsPerDay = new Dictionary<string, int[]>(StringComparer.Ordinal)
     {
-        // busy, blocking, quiet 1, quiet 2
+        // busy, blocking, quiet 1, quiet 2. The busy server's deadlocks are two a day, not one: a day's events start at its midnight, so one a day put the newest one exactly 24 hours
+        // before the seed's end and a 24-hour trend window read just after it found none (the Viewer and web Overview deadlock trends answered hollow, #11715).
         ["blocked_process_reports"] = [2, 100, 3, 7],
-        ["deadlocks"] = [1, 100, 0, 2],
+        ["deadlocks"] = [2, 100, 0, 2],
         ["dmv_blocking_snapshots"] = [1, 10, 1, 0],
     };
 
@@ -212,12 +238,22 @@ internal static partial class DarlingSpeedBudgetStore
 
             await using var dataSource = NpgsqlDataSource.Create(connectionString);
             var tables = await ReadCatalogAsync(dataSource, ct);
+
+            /* #11715: with the service-state steps the Query Store wide table is written from the raw rows by the service's own fill (DarlingSpeedBudgetState), so it
+               holds what a fill produces and the coverage ledger covers it. Without them nothing fills it, and the seed writes it directly. */
+            if (phases is not null)
+            {
+                tables = tables.Where(t => t.Name != "query_store_interval_wide").ToList();
+            }
+
             var cadences = await ReadCadencesAsync(dataSource, ct);
 
             if (phases is not null)
             {
                 await TimedAsync(timings, "BeforeInsertsAsync", () => phases.BeforeInsertsAsync(connectionString, start, end, ct));
             }
+
+            var filledByService = phases is not null;
 
             await WriteDimensionsAsync(dataSource, servers, end, rows, ct);
             await WriteInventoryAsync(dataSource, servers, start, end, rows, ct);
@@ -226,11 +262,31 @@ internal static partial class DarlingSpeedBudgetStore
             await WriteSqlServerEventsAsync(dataSource, servers, start, end, scale, rows, ct);
 
             var insertWatch = Stopwatch.StartNew();
+            var collectorNames = cadences.Keys.OrderBy(k => k, StringComparer.Ordinal).ToArray();
+            var queryStoreTables = tables.Where(t => QueryStoreFamily(t.Name, filledByService)).ToList();
+
+            /* #11715: the Query Store history before the week, written first and closed by the same day steps, so the wide table is filled and the chunks
+               compressed as they would be. Their day index is 0 (BuildDayStatements), so the week's rows keep the counters they had without them. */
+            for (var day = -QueryStoreExtraDays; day < 0; day++)
+            {
+                var dayStart = start.AddDays(day);
+                var dayEnd = dayStart.AddDays(1);
+                var statements = BuildDayStatements(queryStoreTables, servers, cadences, scale, dayStart, day, collectorNames, filledByService);
+                await RunStatementsAsync(dataSource, statements, rows, ct);
+
+                if (phases is not null)
+                {
+                    insertWatch.Stop();
+                    await TimedAsync(timings, "AfterDayAsync", () => phases.AfterDayAsync(connectionString, dayStart, dayEnd, ct));
+                    insertWatch.Start();
+                }
+            }
+
             for (var day = 0; day < Days; day++)
             {
                 var dayStart = start.AddDays(day);
                 var dayEnd = dayStart.AddDays(1);
-                var statements = BuildDayStatements(tables, servers, cadences, scale, dayStart, day, cadences.Keys.OrderBy(k => k, StringComparer.Ordinal).ToArray());
+                var statements = BuildDayStatements(tables, servers, cadences, scale, dayStart, day, collectorNames, filledByService);
                 await RunStatementsAsync(dataSource, statements, rows, ct);
 
                 if (phases is not null)
@@ -426,7 +482,7 @@ internal static partial class DarlingSpeedBudgetStore
 
     private static List<Statement> BuildDayStatements(
         IReadOnlyList<SeedTable> tables, IReadOnlyList<DarlingSeededServer> servers, IReadOnlyDictionary<string, int> cadences,
-        double scale, DateTime dayStart, int dayIndex, string[] collectorNames)
+        double scale, DateTime dayStart, int dayIndex, string[] collectorNames, bool filledByService)
     {
         var statements = new List<Statement>();
         foreach (var table in tables)
@@ -445,7 +501,10 @@ internal static partial class DarlingSpeedBudgetStore
                     continue;
                 }
 
-                statements.Add(new Statement(table.Name, InsertSql(table, server, plan, dayStart, dayIndex, collectorNames)));
+                /* #11715: the week keeps its own day index, so its cumulative counters (ord) and the rates the regression reads compare are the week's as they
+                   were before the extra days. A day before the week has a negative index and takes 0: its counters start from the bottom, as the week's first day's do. */
+                var index = QueryStoreFamily(table.Name, filledByService) ? Math.Max(dayIndex, 0) : dayIndex;
+                statements.Add(new Statement(table.Name, InsertSql(table, server, plan, dayStart, index, collectorNames)));
             }
         }
 
