@@ -731,52 +731,38 @@ internal static class DarlingTrendReader
     /// the window did not ask for. $1 server_id, $2/$3 window (naive UTC), $4 the chosen databases (NULL = all), $5 how many
     /// ranked series keep their own line, $6 the bucket width in minutes.</para>
     ///
-    /// <para><b>No join to the ranking (#5425).</b> This statement used to join every row to the
-    /// <see cref="FileIoRankedCte"/> CTE. On a store whose statistics describe other rows (one store holds many
-    /// servers; an autoanalyze that ran while the table held another server's data) the planner estimates one row
-    /// for the window, picks a nested loop, and re-runs the whole ranking once per file I/O row: 84.6 s over a
-    /// week of the 609-series census shape (265,524 rows), against 0.6 s for the ranking alone. The series totals
-    /// are now window sums over the one scan (<c>totalled</c>), and <c>ranked</c> numbers the series with the same
-    /// ORDER BY the series statement uses; there is no join left for a bad estimate to turn quadratic.</para>
+    /// <para><b>The raw rows join a small ranking, once (#5425, #11777).</b> <c>series</c> totals each series with one hash
+    /// aggregate over the window, a few hundred rows, and <c>keyed</c> is read more than once, so PostgreSQL materializes it and
+    /// no plan can run the ranking again per file I/O row. That matters on a store whose statistics describe other rows (one store
+    /// holds many servers; an autoanalyze can run while the table holds another server's data): the planner estimates one row for
+    /// the window and picks a nested loop, and a nested loop over an inlined ranking repeats the whole ranking for each row. A nested
+    /// loop over the materialized ranking still compares every raw row with every series, so the read runs under
+    /// <see cref="FileIoTrendJoinSettingSql"/>, which leaves it a hash join. <c>TrendStaleStatsLiveTests</c> runs the read in that
+    /// state. Window sums over the raw rows need no join, but they sort every raw row twice.</para>
     /// </summary>
     public const string FileIoTrendSql = $"""
-        WITH base AS (
+        WITH series AS (
+            /* #11777: the totals are grouped here, not put on every raw row as window sums, which sort the whole window. */
             SELECT
-                collection_time,
                 database_name,
                 file_type,
                 CASE WHEN cardinality($4::text[]) = 1 THEN file_name END AS file_name,
-                delta_reads,
-                delta_writes,
-                delta_stall_read_ms,
-                delta_stall_write_ms,
-                (delta_reads > 0 OR delta_writes > 0) AS active
+                SUM(delta_stall_read_ms + delta_stall_write_ms) FILTER (WHERE delta_reads > 0 OR delta_writes > 0) AS stall_ms,
+                SUM(delta_reads + delta_writes) FILTER (WHERE delta_reads > 0 OR delta_writes > 0) AS ops
             FROM v_file_io_stats
             WHERE server_id = $1
             AND   collection_time > $2
             AND   collection_time <= $3
             AND   ($4::text[] IS NULL OR database_name = ANY($4))
             AND   sample_interval_seconds IS DISTINCT FROM 0
+            GROUP BY database_name, file_type, CASE WHEN cardinality($4::text[]) = 1 THEN file_name END
+            HAVING COUNT(*) FILTER (WHERE delta_reads > 0 OR delta_writes > 0) > 0
         ),
-        totalled AS (
+        ranked_series AS (
             SELECT
-                base.*,
-                SUM(delta_stall_read_ms + delta_stall_write_ms) FILTER (WHERE active) OVER series AS stall_ms,
-                SUM(delta_reads + delta_writes) FILTER (WHERE active) OVER series AS ops,
-                COUNT(*) FILTER (WHERE active) OVER series AS active_rows
-            FROM base
-            WINDOW series AS (PARTITION BY database_name, file_type, file_name)
-        ),
-        ranked AS (
-            SELECT
-                collection_time,
                 database_name,
                 file_type,
                 file_name,
-                delta_reads,
-                delta_writes,
-                delta_stall_read_ms,
-                delta_stall_write_ms,
                 DENSE_RANK() OVER (
                     ORDER BY stall_ms DESC,
                              ops DESC,
@@ -784,41 +770,90 @@ internal static class DarlingTrendReader
                              file_type,
                              file_name
                 ) AS series_rank
-            FROM totalled
-            WHERE active_rows > 0
+            FROM series
         ),
-        labelled AS (
+        keyed AS (
+            /* grp 1..$5 is a charted series, 0 is the "(other)" fold. A row with no database or no file type has no name to
+               chart: its series keeps its place in the ranking above and is left out here. */
             SELECT
-                collection_time,
-                CASE WHEN series_rank <= $5 THEN database_name ELSE '(other)' END AS database_name,
-                CASE WHEN series_rank <= $5 THEN file_type ELSE '(other)' END AS file_type,
-                CASE
-                    WHEN series_rank <= $5 THEN file_name
-                    WHEN cardinality($4::text[]) = 1 THEN '(other)'
-                    ELSE NULL
-                END AS file_name,
-                delta_reads,
-                delta_writes,
-                delta_stall_read_ms,
-                delta_stall_write_ms
-            FROM ranked
-            /* The lookup this replaced matched on database_name = and file_type =, which a NULL never satisfies:
-               a row with no database or no file type ranked a series but charted nothing. */
-            WHERE database_name IS NOT NULL
-            AND   file_type IS NOT NULL
-        ),
-        per_collection AS (
-            SELECT
-                collection_time,
                 database_name,
                 file_type,
                 file_name,
-                SUM(delta_reads) AS reads,
-                SUM(delta_writes) AS writes,
-                SUM(CAST(delta_stall_read_ms AS double precision)) AS stall_read_ms,
-                SUM(CAST(delta_stall_write_ms AS double precision)) AS stall_write_ms
-            FROM labelled
-            GROUP BY collection_time, database_name, file_type, file_name
+                CASE WHEN series_rank <= $5 THEN series_rank ELSE 0 END AS grp
+            FROM ranked_series
+            WHERE database_name IS NOT NULL
+            AND   file_type IS NOT NULL
+        ),
+        per_collection_grp AS (
+            /* The fold happens here, per COLLECTION and before bucketing, on a two-column key (collection_time, grp) so the
+               hash aggregate stays narrow. The two arms are the two grains of file_name: it is part of the series only when $4
+               holds exactly one database. One join with the name test inside it lets the planner turn the constant side into a
+               filter on the ranking, estimate one row and scan the window once per series. */
+            SELECT
+                collection_time,
+                grp,
+                SUM(reads) AS reads,
+                SUM(writes) AS writes,
+                SUM(stall_read_ms) AS stall_read_ms,
+                SUM(stall_write_ms) AS stall_write_ms
+            FROM (
+                SELECT
+                    b.collection_time,
+                    k.grp,
+                    b.delta_reads AS reads,
+                    b.delta_writes AS writes,
+                    CAST(b.delta_stall_read_ms AS double precision) AS stall_read_ms,
+                    CAST(b.delta_stall_write_ms AS double precision) AS stall_write_ms
+                FROM v_file_io_stats AS b
+                JOIN keyed AS k
+                  ON  k.database_name = b.database_name
+                  AND k.file_type = b.file_type
+                WHERE cardinality($4::text[]) IS DISTINCT FROM 1
+                AND   b.server_id = $1
+                AND   b.collection_time > $2
+                AND   b.collection_time <= $3
+                AND   ($4::text[] IS NULL OR b.database_name = ANY($4))
+                AND   b.sample_interval_seconds IS DISTINCT FROM 0
+                UNION ALL
+                SELECT
+                    b.collection_time,
+                    k.grp,
+                    b.delta_reads,
+                    b.delta_writes,
+                    CAST(b.delta_stall_read_ms AS double precision),
+                    CAST(b.delta_stall_write_ms AS double precision)
+                FROM v_file_io_stats AS b
+                JOIN keyed AS k
+                  ON  k.database_name = b.database_name
+                  AND k.file_type = b.file_type
+                  AND COALESCE('v' || k.file_name, 'n') = COALESCE('v' || b.file_name, 'n')
+                WHERE cardinality($4::text[]) = 1
+                AND   b.server_id = $1
+                AND   b.collection_time > $2
+                AND   b.collection_time <= $3
+                AND   b.database_name = ANY($4)
+                AND   b.sample_interval_seconds IS DISTINCT FROM 0
+            ) AS u
+            GROUP BY collection_time, grp
+        ),
+        per_collection AS (
+            SELECT
+                g.collection_time,
+                COALESCE(k.database_name, '(other)') AS database_name,
+                COALESCE(k.file_type, '(other)') AS file_type,
+                CASE
+                    WHEN g.grp > 0 THEN k.file_name
+                    WHEN cardinality($4::text[]) = 1 THEN '(other)'
+                    ELSE NULL
+                END AS file_name,
+                g.reads,
+                g.writes,
+                g.stall_read_ms,
+                g.stall_write_ms
+            FROM per_collection_grp AS g
+            LEFT JOIN keyed AS k
+              ON  k.grp = g.grp
+              AND g.grp > 0
         )
         SELECT
             GREATEST(date_bin(CAST($6 AS integer) * INTERVAL '1 minute', collection_time, {TrendBucketSql.OriginSql}), $2) AS bucket_start,
@@ -864,6 +899,13 @@ internal static class DarlingTrendReader
         return items;
     }
 
+    /// <summary>
+    /// #5425, #11777: the setting <see cref="FileIoTrendSql"/> runs under. Both of its joins are plain equalities over one scan of the
+    /// window, so a hash join is right at every size, and stale statistics are the only reason the planner picks a nested loop. SET
+    /// LOCAL lasts to the end of the transaction, which holds this one SELECT, so no other statement on the pooled connection inherits it.
+    /// </summary>
+    internal const string FileIoTrendJoinSettingSql = "SET LOCAL enable_nestloop = off";
+
     /// <summary>Runs <see cref="FileIoTrendSql"/>: the top <paramref name="chartedSeries"/> series and the
     /// "(other)" fold, bucketed at <paramref name="bucketMinutes"/>.</summary>
     public static async Task<List<FileIoPoint>> GetFileIoTrendAsync(
@@ -871,7 +913,15 @@ internal static class DarlingTrendReader
         int chartedSeries, int bucketMinutes, CancellationToken cancellationToken = default)
     {
         var items = new List<FileIoPoint>();
-        await using var command = postgres.CreateCommand(FileIoTrendSql);
+        await using var connection = await postgres.OpenConnectionAsync(cancellationToken);
+        await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
+        await using (var setting = new NpgsqlCommand(FileIoTrendJoinSettingSql, connection, transaction))
+        {
+            setting.CommandTimeout = McpCommandDeadlines.ReadSeconds;
+            await setting.ExecuteNonQueryAsync(cancellationToken);
+        }
+
+        await using var command = new NpgsqlCommand(FileIoTrendSql, connection, transaction);
         command.CommandTimeout = McpCommandDeadlines.ReadSeconds;
         DarlingMcpReadParameters.AddWindow(command, serverId, startUtc, endUtc);
         command.Parameters.Add(databases.Parameter());
