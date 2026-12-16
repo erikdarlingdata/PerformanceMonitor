@@ -1783,6 +1783,8 @@ HAVING bool_or(two_plans)";
         PlanRegressionKeyedHoldSizer? sizer = null;
         PlanRegressionKeyedHoldSizer.Batch? keyedBatch = null;
         long? holdRowsCap = null;
+        /* #11829: the most rows the first batch of a keyed read takes when the server's stored fit caps it, beside the price's budget. */
+        var firstRowsCap = long.MaxValue;
         var keyedFixedMicros = 0.0;
         var keyedRateMicrosPerRow = 0.0;
         /* #11484: the slowest time per row any hold of this read has measured, the statement's own (StatementMicrosPerRow) at the lower
@@ -2070,7 +2072,7 @@ HAVING bool_or(two_plans)";
                 /* #11484: the first batch is the databases the first-batch price fits, whole, and every later one is the sizer's: whole
                    databases while they fit the hold's room, else the keys of the head database in key order. The key pass keeps only
                    the keys of a piece a hold cuts, so the statement reads them and no other key of that database. */
-                var next = first ? sizer.TakeFirst(budget) : sizer.TakeNext(holdRowsCap);
+                var next = first ? sizer.TakeFirst(budget, firstRowsCap) : sizer.TakeNext(holdRowsCap);
                 keyedBatch = next;
                 keyPass!.SelectKeys(next.Pieces.Where(p => !p.Whole).Select(p => (p.Database, p.FirstKey, p.KeyCount)).ToList() is { Count: > 0 } cut ? cut : null);
                 if (!first)
@@ -2230,13 +2232,14 @@ HAVING bool_or(two_plans)";
                                     var roomMicros = PlanRegressionOneHoldCeiling.TotalMicroseconds - firstSetupTime.TotalMicroseconds * PlanRegressionFirstHoldSetupMargin;
                                     var fitsRows = roomMicros > 0 && statementMicrosPerRow > 0 ? roomMicros / statementMicrosPerRow : 0;
                                     var keyPassRows = fitsRows >= long.MaxValue ? long.MaxValue : (long)fitsRows;
-                                    budget = Math.Min(budget, Math.Min(keyPassRows, fitCeilingRows));
+                                    /* The fit's cap counts rows alone, so it bounds the rows of the first batch beside its price. */
+                                    firstRowsCap = Math.Min(keyPassRows, fitCeilingRows);
                                 }
 
                                 sizer = new PlanRegressionKeyedHoldSizer(
                                     pending.Select(d => new PlanRegressionKeyedHoldSizer.Database(d.Name, d.Rows, keyPass.KeyCount(d.Name))),
                                     target, holdFixedCost, s_remainderCeiling.Value ?? RemainderCeiling(duckDb));
-                                firstNoRoom = sizer.NoDatabaseFitsFirst(budget);
+                                firstNoRoom = sizer.NoDatabaseFitsFirst(budget, firstRowsCap);
                                 keyPassOnly = true;
                                 keyedFirstPriced = true;
                                 return new List<T>();
