@@ -1680,7 +1680,7 @@ public sealed partial class DarlingWorker
     {
         try
         {
-            await PassSteps.StepAsync(StorePassSteps.StoreMaintenancePass, "store_index_rebuild", async () =>
+            await PassSteps.StepAsync(StorePassSteps.StoreMaintenancePass, StoreIndexRebuild.StepName, async () =>
             {
                 var result = default(StoreIndexRebuild.Result);
                 var ran = await _queryStatsCatchUp.TryRunExclusiveAsync(
