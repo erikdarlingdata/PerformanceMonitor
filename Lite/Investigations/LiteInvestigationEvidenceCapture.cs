@@ -288,17 +288,25 @@ WITH deduped AS (
 ), plan_hashes AS (
     -- One row per (plan_id, hash) (#10260, Darling's read): Query Store reuses a plan_id after a clear, a restore or a database recreate renumbers its ids, so one plan_id can name two
     -- plans, each with its own cost. hashes_of_plan_id counts the hashes the plan_id carries in the query (a NULL hash names no plan), for the pick of a plan_id below.
-    -- #10262: the statement's query_hash is in the grain too, so the two statements a renumbered query_id can hold are two queries. A NULL query_hash is a key of its own.
-    -- hashes_of_plan_id is not per statement: a stored plan is one per plan_id, so an id both statements hold is shared.
-    SELECT database_name, query_id, query_hash, plan_id, query_plan_hash,
+    -- #10262: the two statements a renumbered query_id can hold are never two plans of one query, and #11408: a plan key (query, plan_id, plan hash) is one row,
+    -- whose hash is the one its rows carry and NULL when they carry two or more or a NULL one, so one statement whose hash moves is one query. hash_groups keys such a
+    -- query by (database, query_id) alone. hashes_of_plan_id is not per statement: a stored plan is one per plan_id, so an id both statements hold is shared.
+    SELECT database_name, query_id, plan_id, query_plan_hash,
+           CASE WHEN COUNT(query_hash) = COUNT(*) AND MIN(query_hash) = MAX(query_hash) THEN MIN(query_hash) END AS query_hash,
            SUM(execution_count) AS executions,
            CAST(SUM(avg_cpu_time_us * execution_count) AS DOUBLE) / NULLIF(SUM(execution_count), 0) AS cpu_per_exec_us,
            MAX(last_execution_time) AS last_execution_time,
            COALESCE(SUM(execution_count) FILTER (WHERE last_execution_time >= $3), 0) AS window_executions,
            COUNT(query_plan_hash) OVER (PARTITION BY database_name, query_id, plan_id) AS hashes_of_plan_id
     FROM deduped
-    GROUP BY database_name, query_id, query_hash, plan_id, query_plan_hash
+    GROUP BY database_name, query_id, plan_id, query_plan_hash
     HAVING SUM(execution_count) > 0
+), moving AS (
+    -- #11408: the queries whose statement hash moves, as the fact's `moving` reads them. This read keys a query by (database, query_id), with no replica.
+    SELECT DISTINCT database_name AS mv_database_name, query_id AS mv_query_id
+    FROM plan_hashes
+    WHERE query_hash IS NULL
+      AND query_plan_hash IS NOT NULL
 ), hash_groups AS (
     -- The fact's plan_dedup grain: one group per (database, query, hash) over its plan_ids. A group is eligible to be compared when it has a hash and at least 25 executions, the
     -- fact's floor, so a one-execution group, and a group of rows with no hash, never take the newest or the cheapest rank: the target is the pair the PLAN_REGRESSION detector
@@ -306,15 +314,18 @@ WITH deduped AS (
     -- which say whether the query ran at all.
     -- plan_id is the group's pick: an id that carries one hash in the query comes first, so an id another hash group also holds is picked only when the group has no other, then the
     -- newest row (a NULL time is the oldest), then the larger id.
-    SELECT database_name, query_id, query_hash, query_plan_hash,
-           SUM(executions) AS executions,
-           SUM(cpu_per_exec_us * executions) / NULLIF(SUM(executions), 0) AS cpu_per_exec_us,
-           MAX(last_execution_time) AS last_execution_time,
-           SUM(window_executions) AS window_executions,
-           arg_max(plan_id, (hashes_of_plan_id <= 1, COALESCE(last_execution_time, '-infinity'), plan_id)) AS plan_id,
-           (query_plan_hash IS NOT NULL AND SUM(executions) >= 25) AS eligible
-    FROM plan_hashes
-    GROUP BY database_name, query_id, query_hash, query_plan_hash
+    SELECT h.database_name, h.query_id, CASE WHEN m.mv_query_id IS NULL THEN h.query_hash END AS query_hash, h.query_plan_hash,
+           SUM(h.executions) AS executions,
+           SUM(h.cpu_per_exec_us * h.executions) / NULLIF(SUM(h.executions), 0) AS cpu_per_exec_us,
+           MAX(h.last_execution_time) AS last_execution_time,
+           SUM(h.window_executions) AS window_executions,
+           arg_max(h.plan_id, (h.hashes_of_plan_id <= 1, COALESCE(h.last_execution_time, '-infinity'), h.plan_id)) AS plan_id,
+           (h.query_plan_hash IS NOT NULL AND SUM(h.executions) >= 25) AS eligible
+    FROM plan_hashes AS h
+    LEFT JOIN moving AS m
+      ON  m.mv_database_name = h.database_name
+      AND m.mv_query_id = h.query_id
+    GROUP BY h.database_name, h.query_id, CASE WHEN m.mv_query_id IS NULL THEN h.query_hash END, h.query_plan_hash
 ), ranked AS (
     SELECT h.*,
            ROW_NUMBER() OVER (PARTITION BY database_name, query_id, query_hash, eligible ORDER BY last_execution_time DESC NULLS LAST, query_plan_hash DESC) AS newest,
