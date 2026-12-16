@@ -26,6 +26,9 @@ namespace Darling.Tests;
 /// </summary>
 public sealed class ComposeStoreAvailabilityStaleServeTests
 {
+    /// <summary>The server <see cref="DailySummaryColdFloorProbeLiveTests.SeedAsync"/> registers.</summary>
+    private const int SeededServerId = -100981;
+
     private static readonly DateTime T0 = new(2026, 12, 1, 12, 0, 0, DateTimeKind.Utc);
 
     private sealed class Clock
@@ -65,12 +68,39 @@ public sealed class ComposeStoreAvailabilityStaleServeTests
             }
         }
 
+        private readonly Dictionary<int, TaskCompletionSource> _reached = new();
+
+        /// <summary>Completes when the probe has been called <paramref name="call"/> + 1 times.</summary>
+        public Task Reached(int call)
+        {
+            lock (_gates)
+            {
+                if (_gates.Count > call)
+                {
+                    return Task.CompletedTask;
+                }
+
+                if (!_reached.TryGetValue(call, out var source))
+                {
+                    source = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                    _reached[call] = source;
+                }
+
+                return source.Task;
+            }
+        }
+
         public Task<(RollupAvailability Rollups, RollupCoverage Coverage)> Run(NpgsqlDataSource pool, CancellationToken token)
         {
             lock (_gates)
             {
                 var gate = new TaskCompletionSource<(RollupAvailability Rollups, RollupCoverage Coverage)>(TaskCreationOptions.RunContinuationsAsynchronously);
                 _gates.Add(gate);
+                if (_reached.TryGetValue(_gates.Count - 1, out var source))
+                {
+                    source.TrySetResult();
+                }
+
                 return gate.Task;
             }
         }
@@ -168,12 +198,7 @@ public sealed class ComposeStoreAvailabilityStaleServeTests
         probe.Fail(1);
 
         /* The refresh failed. The measured reader gets a probe of its own and the answer of that, not the raw fallback the failure left. */
-        await Task.WhenAny(measured, Task.Delay(Timeout.Infinite, TestContext.Current.CancellationToken).ContinueWith(_ => { }, TaskScheduler.Default));
-        while (probe.Calls < 3)
-        {
-            await Task.Yield();
-        }
-
+        await probe.Reached(2);
         probe.Finish(2, good);
         Assert.Equal(RollupAvailability.All, (await measured).Rollups);
     }
@@ -227,9 +252,9 @@ public sealed class ComposeStoreAvailabilityStaleServeTests
             foreach (var start in windows)
             {
                 var scoped = await DarlingQueryTagRollupRouting.ChooseStatsRoutesAsync(
-                    scopedPool, new[] { DailySummaryColdFloorProbeLiveTests.SeededServerId }, start, end, TimescaleSupport.QueryTagFloorViews, ct);
+                    scopedPool, new[] { SeededServerId }, start, end, TimescaleSupport.QueryTagFloorViews, ct);
                 var all = await DarlingQueryTagRollupRouting.ChooseStatsRoutesAsync(
-                    allPool, new[] { DailySummaryColdFloorProbeLiveTests.SeededServerId }, start, end, ct);
+                    allPool, new[] { SeededServerId }, start, end, ct);
 
                 Assert.Equal(Describe(all.Plan), Describe(scoped.Plan));
                 Assert.Equal(Describe(all.Procedures), Describe(scoped.Procedures));
