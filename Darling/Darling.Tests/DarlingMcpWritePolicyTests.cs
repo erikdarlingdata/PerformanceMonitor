@@ -578,7 +578,7 @@ public sealed class DarlingMcpWritePolicyTests
         DarlingMcpHostService.ConfigureMcpServices(
             builder.Services, DarlingPeerDirectory.Snapshot.Empty, writes: writes,
             addServers: new DarlingMcpAddServersPolicy(mcp.AllowWindowsAuthOverUnverifiedTls), tokens: tokens,
-            agentMuteRules: mcp.AllowAgentMuteRules, frontDoor: frontDoor);
+            agentMuteRules: mcp.AllowAgentMuteRules, frontDoor: frontDoor, investigationEvents: mcp.AllowEvents);
 
         /* #11112: a case adds its own registrations (a skill of its own) beside the host's. */
         configure?.Invoke(builder.Services);

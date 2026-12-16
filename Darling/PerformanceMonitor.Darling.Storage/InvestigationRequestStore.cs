@@ -539,6 +539,7 @@ FROM (
     WHERE ($3::integer IS NULL OR r.server_id = $3)
       AND ($4::text IS NULL OR r.family = $4)
       AND ($6::integer[] IS NULL OR r.server_id = ANY($6))
+      AND ($8::uuid[] IS NULL OR r.request_id = ANY($8))
       AND ($7::text IS NULL
            OR ($7 = '{InvestigationChangeWindows.HeldOnly}' AND r.held_window_id IS NOT NULL AND r.hold_released_at IS NULL)
            OR ($7 = '{InvestigationChangeWindows.HeldExclude}' AND (r.held_window_id IS NULL OR r.hold_released_at IS NOT NULL)))
@@ -1474,14 +1475,33 @@ ON CONFLICT (once_key) WHERE once_key IS NOT NULL DO NOTHING";
     /// <see cref="InvestigationChangeWindows.HeldExclude"/> (everything else, a released hold included) or null (both). Each row
     /// carries <see cref="InvestigationRequestRow.HeldBy"/>.
     /// </summary>
-    public async Task<IReadOnlyList<InvestigationRequestRow>> ListAsync(
-        string? state, int? serverId, string? family, int limit, string? held, CancellationToken cancellationToken = default)
+    public Task<IReadOnlyList<InvestigationRequestRow>> ListAsync(
+        string? state, int? serverId, string? family, int limit, string? held, CancellationToken cancellationToken = default) =>
+        ListCoreAsync(state, serverId, family, limit, held, null, cancellationToken);
+
+    /// <summary>
+    /// #9259: the rows <see cref="ListAsync(string?, int?, string?, int, string?, CancellationToken)"/> would answer for these
+    /// <paramref name="requestIds"/>, in the list's own shape and state computation (an id the reader may not see, or one on another
+    /// server than <paramref name="serverId"/>, is left out). Newest first, like the list. Writes nothing.
+    /// </summary>
+    public Task<IReadOnlyList<InvestigationRequestRow>> ListByIdsAsync(
+        IReadOnlyCollection<Guid> requestIds, int? serverId, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(requestIds);
+        return requestIds.Count == 0
+            ? Task.FromResult<IReadOnlyList<InvestigationRequestRow>>([])
+            : ListCoreAsync(null, serverId, null, requestIds.Count, null, requestIds, cancellationToken);
+    }
+
+    private async Task<IReadOnlyList<InvestigationRequestRow>> ListCoreAsync(
+        string? state, int? serverId, string? family, int limit, string? held, IReadOnlyCollection<Guid>? requestIds, CancellationToken cancellationToken)
     {
         ArgumentOutOfRangeException.ThrowIfLessThan(limit, 1);
         await using var connection = await _dataSource.OpenConnectionAsync(cancellationToken);
         await using var command = Command(connection, null, ListSql,
             P(Now()), PNullable(state), new NpgsqlParameter<int?> { TypedValue = serverId, NpgsqlDbType = NpgsqlDbType.Integer },
-            PNullable(family), P(limit), ReadServerScopeParameter(), PNullable(held));
+            PNullable(family), P(limit), ReadServerScopeParameter(), PNullable(held),
+            new NpgsqlParameter<Guid[]?> { TypedValue = requestIds is { Count: > 0 } ? requestIds.ToArray() : null, NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Uuid });
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
         var rows = new List<InvestigationRequestRow>();
         while (await reader.ReadAsync(cancellationToken))

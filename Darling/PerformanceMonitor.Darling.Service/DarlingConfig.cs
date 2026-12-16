@@ -1859,6 +1859,16 @@ public sealed class McpConfig
     public bool AllowAgentMuteRules { get; set; } = true;
 
     /// <summary>
+    /// Default OFF (#9259). Serves one MCP Events extension event type (beta), <c>investigation_request.opened</c>, so a client that
+    /// subscribes to MCP events is woken when a new investigation request is filed instead of long-polling
+    /// <c>wait_for_investigation_requests</c>. Poll delivery only, on the MCP route, behind the MCP token. Has no effect unless
+    /// <see cref="AllowInvestigations"/> (or an agent token) serves the investigation tools: a caller without them sees no event type.
+    /// File-only and restart-only, like it.
+    /// </summary>
+    [JsonPropertyName("allowEvents")]
+    public bool AllowEvents { get; set; }
+
+    /// <summary>
     /// Default OFF. A loopback-only MCP server needs a bearer token like an exposed one: with no
     /// <see cref="McpNetworkConfig.EncryptedToken"/> or <see cref="McpNetworkConfig.Token"/>, an enabled MCP server does not
     /// start, and the log names the settings to add. On, a loopback-only server with no token serves local clients
