@@ -1762,6 +1762,10 @@ SELECT
         return await probe.ExecuteScalarAsync(cancellationToken) is true;
     }
 
+    /// <summary>The line a continuous aggregate pass logs when its broken connection cannot be reopened (#11885).</summary>
+    private const string AggregateSweepReopenFailedTemplate =
+        "The continuous aggregate sweep's connection broke and could not be reopened, so the views after it are skipped until the next start retries them (#11885): {Message}";
+
     /// <summary>
     /// #6705: <see cref="RecordBlockedBaselineSupplyFloorAsync"/>, failure-isolated. A failed comment write must not skip the
     /// backfill that follows it (it would fail again on every start and the baseline would never be backfilled); it logs and the
@@ -1778,6 +1782,9 @@ SELECT
             logger?.LogWarning(
                 "Could not record where the {View} supply begins -- the Blocking baseline counts quiet days it cannot back until this succeeds: {Message}",
                 BlockedProcessBaselineView, ex.Message);
+
+            /* #11885: the same failure can have closed the connection the caller goes on with. */
+            await ReopenBrokenConnectionAsync(connection, logger, cancellationToken, AggregateSweepReopenFailedTemplate);
         }
     }
 
@@ -7971,140 +7978,194 @@ WITH NO DATA";
         var ready = 0;
         foreach (var (createSql, view, policyFor) in aggregates)
         {
-            try
+            bool? createsBlockedBaseline = null;
+            bool? createsRefillTarget = null;
+            var connectionLost = false;
+            for (var attempt = 1; ; attempt++)
             {
-                /* #6705: was the blocking baseline absent before this CREATE? The plain fallback view was dropped above, so
-                   a relation that exists here is a real aggregate. Read before the CREATE, as IF NOT EXISTS says nothing. */
-                var createsBlockedBaseline = false;
-                if (view == BlockedProcessBaselineView)
-                {
-                    using var exists = new NpgsqlCommand(BaselineRelationExistsSql(view), connection) { CommandTimeout = SetupTimeoutSeconds };
-                    createsBlockedBaseline = await exists.ExecuteScalarAsync(cancellationToken) is false;
-                }
-
-                /* #10320: is a backfill target absent before this CREATE? The sweep then builds it WITH NO DATA, and a raw table that
-                   still holds rows gets a refill marker the housekeeping pass works off (RefillRebuiltRollupsAsync). */
-                var refillTarget = RebuiltRollupRefillTargetFor(view);
-                var createsRefillTarget = false;
-                if (refillTarget is not null)
-                {
-                    using var exists = new NpgsqlCommand(BaselineRelationExistsSql(view), connection) { CommandTimeout = SetupTimeoutSeconds };
-                    createsRefillTarget = await exists.ExecuteScalarAsync(cancellationToken) is false;
-                }
-
-                using (var create = new NpgsqlCommand(createSql, connection) { CommandTimeout = SetupTimeoutSeconds })
-                {
-                    await create.ExecuteNonQueryAsync(cancellationToken);
-                }
-
-                /* Isolated from the policy attach below: a failed marker write leaves the refill to --backfill-rollups, never the rollup without its policy. */
                 try
                 {
-                    /* #10335: a legacy Query Store hourly this store froze (#10227) is not refreshed, so it gets no marker. Read after the
-                       CREATE: the recreated view has no policy, so a store whose copy is whole reads Frozen. */
-                    if (createsRefillTarget && await RawHoldsRowsAsync(connection, refillTarget!.RawTable, cancellationToken)
-                        && !(IsLegacyQueryStoreHourly(view)
-                            && await ReadLegacyQueryStoreHourlyFreezeAsync(connection, DateTime.UtcNow, cancellationToken) == LegacyQueryStoreFreeze.Frozen))
+                    /* #6705: was the blocking baseline absent before this CREATE? The plain fallback view was dropped above, so
+                       a relation that exists here is a real aggregate. Read before the CREATE, as IF NOT EXISTS says nothing. */
+                    if (createsBlockedBaseline is null)
                     {
-                        await MarkRebuiltRollupAsync(connection, view, cancellationToken);
-                        logger?.LogInformation(
-                            "TimescaleDB: {View} was built WITH NO DATA while {RawTable} holds rows; the housekeeping pass refills it from its source.",
-                            view, refillTarget.RawTable);
+                        /* Assigned after the read, so a read that throws leaves it null for the second try to read again. */
+                        var absent = false;
+                        if (view == BlockedProcessBaselineView)
+                        {
+                            using var exists = new NpgsqlCommand(BaselineRelationExistsSql(view), connection) { CommandTimeout = SetupTimeoutSeconds };
+                            absent = await exists.ExecuteScalarAsync(cancellationToken) is false;
+                        }
+
+                        createsBlockedBaseline = absent;
                     }
+
+                    /* #10320: is a backfill target absent before this CREATE? The sweep then builds it WITH NO DATA, and a raw table that
+                       still holds rows gets a refill marker the housekeeping pass works off (RefillRebuiltRollupsAsync). */
+                    var refillTarget = RebuiltRollupRefillTargetFor(view);
+                    /* #11885: both answers are read once and kept across the second try below. The first try may have created the view
+                       before it failed, so a second read would say "already there" and drop the marker and the floor. */
+                    if (createsRefillTarget is null)
+                    {
+                        var absent = false;
+                        if (refillTarget is not null)
+                        {
+                            using var exists = new NpgsqlCommand(BaselineRelationExistsSql(view), connection) { CommandTimeout = SetupTimeoutSeconds };
+                            absent = await exists.ExecuteScalarAsync(cancellationToken) is false;
+                        }
+
+                        createsRefillTarget = absent;
+                    }
+
+                    using (var create = new NpgsqlCommand(createSql, connection) { CommandTimeout = SetupTimeoutSeconds })
+                    {
+                        await create.ExecuteNonQueryAsync(cancellationToken);
+                    }
+
+                    /* Isolated from the policy attach below: a failed marker write leaves the refill to --backfill-rollups, never the rollup without its policy. */
+                    try
+                    {
+                        /* #10335: a legacy Query Store hourly this store froze (#10227) is not refreshed, so it gets no marker. Read after the
+                           CREATE: the recreated view has no policy, so a store whose copy is whole reads Frozen. */
+                        if (createsRefillTarget == true && await RawHoldsRowsAsync(connection, refillTarget!.RawTable, cancellationToken)
+                            && !(IsLegacyQueryStoreHourly(view)
+                                && await ReadLegacyQueryStoreHourlyFreezeAsync(connection, DateTime.UtcNow, cancellationToken) == LegacyQueryStoreFreeze.Frozen))
+                        {
+                            await MarkRebuiltRollupAsync(connection, view, cancellationToken);
+                            logger?.LogInformation(
+                                "TimescaleDB: {View} was built WITH NO DATA while {RawTable} holds rows; the housekeeping pass refills it from its source.",
+                                view, refillTarget.RawTable);
+                        }
+
+                        /* The marker is written once: a second try after a later step failed must not write it again. */
+                        createsRefillTarget = false;
+                    }
+                    catch (Exception ex) when (ex is not OperationCanceledException)
+                    {
+                        logger?.LogWarning(
+                            "Could not write the refill marker for {View}; its older days wait for --backfill-rollups: {Message}",
+                            view, ex.Message);
+
+                        /* #11885: the same failure can have closed the connection, and the steps below still have to attach the policy. */
+                        await ReopenBrokenConnectionAsync(connection, logger, cancellationToken, AggregateSweepReopenFailedTemplate);
+                    }
+
+                    /* #6705: the floor is written on the pass that CREATES the baseline, before its refresh policy can materialize
+                       anything. Written only at backfill time, a service that stopped between this CREATE and the backfill left the
+                       policy to materialize the last day first, so the backfill saw a non-empty materialization and recorded
+                       nothing. A fresh store (raw empty) records nothing: its aggregate will hold everything raw ever gets. */
+                    if (createsBlockedBaseline == true && await RawHoldsRowsAsync(connection, SourceTableFor(view), cancellationToken))
+                    {
+                        await TryRecordBlockedBaselineSupplyFloorAsync(connection, logger, cancellationToken);
+                    }
+
+                    createsBlockedBaseline = false;
+
+                    /* #3893: an off-grid aggregate's materialization width is set HERE, after its CREATE and BEFORE
+                       its policy exists, because nothing later would be early enough. #3620's width ensure runs in
+                       the aggregate-compression step, a later convergence stage, and walks the compression targets
+                       only; the policy's first run is the seven-day backfill and creates the materialization's first
+                       chunks at whatever width the hypertable has at that moment. Catalog-gated, so a settled start
+                       calls nothing. See SetOffGridMaterializationChunkIntervalSql. */
+                    await EnsureOffGridMaterializationChunkIntervalAsync(connection, view, cancellationToken);
+
+                    /* #4503: a fresh migrate gets the SAME kept-index shape an upgraded store reaches through
+                       V152's DO block — the CREATE INDEX statements ride right after this view's own CREATE,
+                       idempotent by a catalog read rather than IF NOT EXISTS (an unnamed CREATE INDEX has no
+                       name to guard with one), so every start after the first is a read with no write. */
+                    if (QueryStoreRollupKeptIndexesSql.TryGetValue(view, out var keptIndexesSql))
+                    {
+                        /* #9343: these blocks open with SET LOCAL lock_timeout (shared with V246, V284, V291 and V292, which run them
+                           inside their own migration transaction). On this plain connection that statement is outside any transaction,
+                           PostgreSQL warns "SET LOCAL can only be used in transaction blocks" for it: a fresh-store setup on PostgreSQL 17.12 raised it
+                           three times, once per block. Measured on 17.12 and 18.7: the lock timeout still held for the later statements of the SAME command,
+                           so a build did give up at the set value, but the setting is gone for the next command. The transaction gives the blocks the scope
+                           they were written for and ends the warning. */
+                        await ExecuteInTransactionAsync(connection, keptIndexesSql, cancellationToken);
+                    }
+
+                    /* #9149: the plan cache hourly rollups' covering hash indexes, a catalog read when they are there. */
+                    if (QueryStatsHourlyCoveringIndexSql.TryGetValue(view, out var coveringIndexSql))
+                    {
+                        using var coveringIndex = new NpgsqlCommand(coveringIndexSql, connection) { CommandTimeout = SetupTimeoutSeconds };
+                        await coveringIndex.ExecuteNonQueryAsync(cancellationToken);
+                    }
+
+                    if (policyFor is null)
+                    {
+                        /* #3653 LC: FrozenRollupAggregates carries no policy builder for this view. Detach
+                           whatever refresh policy an existing store still has on it from before the freeze —
+                           if_exists, so a store that never had one, or has already lost it, changes nothing — and
+                           never attach one. */
+                        using var removePolicy = new NpgsqlCommand(RemoveFrozenRollupRefreshPolicySql(view), connection) { CommandTimeout = SetupTimeoutSeconds };
+                        await removePolicy.ExecuteNonQueryAsync(cancellationToken);
+                    }
+                    else if (IsLegacyQueryStoreHourly(view)
+                        && !AttachesLegacyQueryStoreHourlyPolicy(await FreezeLegacyQueryStoreHourlyAsync(connection, logger, DateTime.UtcNow, cancellationToken)))
+                    {
+                        /* #10227: this store is at the legacy Query Store hourly's freeze point, and the call above detached its
+                           refresh policy, or the call could not read the store and left the policy as it is. Nothing attaches one
+                           either way. A store that has not reached the freeze point falls through to the policy below, unchanged. */
+                    }
+                    else
+                    {
+                        /* Built HERE, not in the array above, so RefreshPhaseMinutesFor's throw for an hourly view
+                           missing from HourlyRefreshPhaseOrder costs that one aggregate and names it in the warning
+                           below, instead of taking the whole sweep down before the first CREATE runs. */
+                        var policySql = policyFor();
+                        using var policy = new NpgsqlCommand(policySql, connection) { CommandTimeout = SetupTimeoutSeconds };
+                        await policy.ExecuteNonQueryAsync(cancellationToken);
+                    }
+
+                    ready++;
+                    if (attempt > 1)
+                    {
+                        logger?.LogInformation(
+                            "TimescaleDB: {View} setup failed on the first try and worked on the second (#11885).",
+                            view);
+                    }
+
+                    break;
                 }
                 catch (Exception ex) when (ex is not OperationCanceledException)
                 {
-                    logger?.LogWarning(
-                        "Could not write the refill marker for {View}; its older days wait for --backfill-rollups: {Message}",
-                        view, ex.Message);
-                }
+                    /* #11885: a statement that fails with SQLSTATE class XX or 53 makes Npgsql close the connection, and every later view
+                       then failed with "Connection is not open" until the next service start. The connection is reopened before anything
+                       else runs, and a class XX error (an internal TimescaleDB error such as the invalidation watermark one) gets one more
+                       try on the open connection: every step above is idempotent, and the two "creates" answers are kept from the first try. */
+                    var reopened = await ReopenBrokenConnectionAsync(
+                        connection, logger, cancellationToken, AggregateSweepReopenFailedTemplate);
+                    if (reopened && attempt == 1 && ex is PostgresException { SqlState: { } sqlState } && sqlState.StartsWith("XX", StringComparison.Ordinal))
+                    {
+                        continue;
+                    }
 
-                /* #6705: the floor is written on the pass that CREATES the baseline, before its refresh policy can materialize
-                   anything. Written only at backfill time, a service that stopped between this CREATE and the backfill left the
-                   policy to materialize the last day first, so the backfill saw a non-empty materialization and recorded
-                   nothing. A fresh store (raw empty) records nothing: its aggregate will hold everything raw ever gets. */
-                if (createsBlockedBaseline && await RawHoldsRowsAsync(connection, SourceTableFor(view), cancellationToken))
-                {
-                    await TryRecordBlockedBaselineSupplyFloorAsync(connection, logger, cancellationToken);
-                }
+                    connectionLost = !reopened;
 
-                /* #3893: an off-grid aggregate's materialization width is set HERE, after its CREATE and BEFORE
-                   its policy exists, because nothing later would be early enough. #3620's width ensure runs in
-                   the aggregate-compression step, a later convergence stage, and walks the compression targets
-                   only; the policy's first run is the seven-day backfill and creates the materialization's first
-                   chunks at whatever width the hypertable has at that moment. Catalog-gated, so a settled start
-                   calls nothing. See SetOffGridMaterializationChunkIntervalSql. */
-                await EnsureOffGridMaterializationChunkIntervalAsync(connection, view, cancellationToken);
+                    /* A frozen rollup (policyFor is null) has no raw-scan fallback to name: on an existing store its
+                       CREATE is a no-op and the throw is the policy detach, so the view keeps serving composer
+                       queries on its pre-freeze refresh schedule until a later start's retry detaches it. The same
+                       catch also sees a failed CREATE (a fresh store) or width step, so the line names both steps
+                       rather than claiming the view exists. */
+                    if (IsFrozenRollupAggregate(view))
+                    {
+                        logger?.LogWarning(
+                            "Could not create frozen rollup {View} or detach its refresh policy; a later start retries it, and until then it keeps any refresh policy it had: {Message}",
+                            view, ex.Message);
+                    }
+                    else
+                    {
+                        logger?.LogWarning(
+                            "Continuous aggregate {View} setup failed — composer queries fall back to raw scans: {Message}",
+                            view, ex.Message);
+                    }
 
-                /* #4503: a fresh migrate gets the SAME kept-index shape an upgraded store reaches through
-                   V152's DO block — the CREATE INDEX statements ride right after this view's own CREATE,
-                   idempotent by a catalog read rather than IF NOT EXISTS (an unnamed CREATE INDEX has no
-                   name to guard with one), so every start after the first is a read with no write. */
-                if (QueryStoreRollupKeptIndexesSql.TryGetValue(view, out var keptIndexesSql))
-                {
-                    /* #9343: these blocks open with SET LOCAL lock_timeout (shared with V246, V284, V291 and V292, which run them
-                       inside their own migration transaction). On this plain connection that statement is outside any transaction,
-                       PostgreSQL warns "SET LOCAL can only be used in transaction blocks" for it: a fresh-store setup on PostgreSQL 17.12 raised it
-                       three times, once per block. Measured on 17.12 and 18.7: the lock timeout still held for the later statements of the SAME command,
-                       so a build did give up at the set value, but the setting is gone for the next command. The transaction gives the blocks the scope
-                       they were written for and ends the warning. */
-                    await ExecuteInTransactionAsync(connection, keptIndexesSql, cancellationToken);
+                    break;
                 }
-
-                /* #9149: the plan cache hourly rollups' covering hash indexes, a catalog read when they are there. */
-                if (QueryStatsHourlyCoveringIndexSql.TryGetValue(view, out var coveringIndexSql))
-                {
-                    using var coveringIndex = new NpgsqlCommand(coveringIndexSql, connection) { CommandTimeout = SetupTimeoutSeconds };
-                    await coveringIndex.ExecuteNonQueryAsync(cancellationToken);
-                }
-
-                if (policyFor is null)
-                {
-                    /* #3653 LC: FrozenRollupAggregates carries no policy builder for this view. Detach
-                       whatever refresh policy an existing store still has on it from before the freeze —
-                       if_exists, so a store that never had one, or has already lost it, changes nothing — and
-                       never attach one. */
-                    using var removePolicy = new NpgsqlCommand(RemoveFrozenRollupRefreshPolicySql(view), connection) { CommandTimeout = SetupTimeoutSeconds };
-                    await removePolicy.ExecuteNonQueryAsync(cancellationToken);
-                }
-                else if (IsLegacyQueryStoreHourly(view)
-                    && !AttachesLegacyQueryStoreHourlyPolicy(await FreezeLegacyQueryStoreHourlyAsync(connection, logger, DateTime.UtcNow, cancellationToken)))
-                {
-                    /* #10227: this store is at the legacy Query Store hourly's freeze point, and the call above detached its
-                       refresh policy, or the call could not read the store and left the policy as it is. Nothing attaches one
-                       either way. A store that has not reached the freeze point falls through to the policy below, unchanged. */
-                }
-                else
-                {
-                    /* Built HERE, not in the array above, so RefreshPhaseMinutesFor's throw for an hourly view
-                       missing from HourlyRefreshPhaseOrder costs that one aggregate and names it in the warning
-                       below, instead of taking the whole sweep down before the first CREATE runs. */
-                    var policySql = policyFor();
-                    using var policy = new NpgsqlCommand(policySql, connection) { CommandTimeout = SetupTimeoutSeconds };
-                    await policy.ExecuteNonQueryAsync(cancellationToken);
-                }
-
-                ready++;
             }
-            catch (Exception ex) when (ex is not OperationCanceledException)
+            if (connectionLost)
             {
-                /* A frozen rollup (policyFor is null) has no raw-scan fallback to name: on an existing store its
-                   CREATE is a no-op and the throw is the policy detach, so the view keeps serving composer
-                   queries on its pre-freeze refresh schedule until a later start's retry detaches it. The same
-                   catch also sees a failed CREATE (a fresh store) or width step, so the line names both steps
-                   rather than claiming the view exists. */
-                if (IsFrozenRollupAggregate(view))
-                {
-                    logger?.LogWarning(
-                        "Could not create frozen rollup {View} or detach its refresh policy; a later start retries it, and until then it keeps any refresh policy it had: {Message}",
-                        view, ex.Message);
-                }
-                else
-                {
-                    logger?.LogWarning(
-                        "Continuous aggregate {View} setup failed — composer queries fall back to raw scans: {Message}",
-                        view, ex.Message);
-                }
+                break;
             }
         }
 
