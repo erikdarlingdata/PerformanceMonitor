@@ -703,7 +703,7 @@ public sealed class PlanRegressionInputsTests : IClassFixture<SharedDuckDbFixtur
 
         Assert.Equal(Fillers + 1, fact.Metadata["cross_input_excluded_count"]);
         Assert.Equal([$"{RealRegression}|0xQH{RealRegression}"], pass.PlanRegressionOffenders!.Select(o => $"{o.QueryId}|{o.QueryHash}"));
-        Assert.Empty((await DrillDownRowsAsync(pass)).Where(r => r.GetProperty("query_id").GetInt64() == ManifestsB));
+        Assert.DoesNotContain(await DrillDownRowsAsync(pass), r => r.GetProperty("query_id").GetInt64() == ManifestsB);
     }
 
     /// <summary>A query hash <see cref="SeedPlanAsync"/> writes as NULL, as a statement the read cannot tell apart.</summary>
