@@ -679,8 +679,9 @@ public sealed class CustomAlertEvaluator
             var ends = new DateTime[indexes.Count];
             for (var k = 0; k < indexes.Count; k++)
             {
-                ends[k] = nowTimes[indexes[k]];
-                starts[k] = ends[k].AddHours(-definition.WindowHours);
+                /* naive UTC, as the compiler binds the single read's bounds */
+                ends[k] = DateTime.SpecifyKind(nowTimes[indexes[k]], DateTimeKind.Unspecified);
+                starts[k] = DateTime.SpecifyKind(nowTimes[indexes[k]].AddHours(-definition.WindowHours), DateTimeKind.Unspecified);
             }
 
             var count = compiled.Parameters.Count;
