@@ -7,6 +7,7 @@
  */
 
 using System;
+using System.Threading;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
@@ -34,21 +35,33 @@ public class SystemTrayService : IDisposable
     private readonly TrayChannelGate _gate = new(message => AppLogger.Warn("Tray", message));
     private MenuItem? _pauseResumeItem;
 
+    /* #11889: the tray's own Pause notifications state, in memory only. The timer fires at the pause's end to put the tip back. */
+    private readonly TimeProvider _time;
+    private readonly TrayNotificationPause _pause;
+    private MenuItem? _resumeNotificationsItem;
+    private ITimer? _pauseExpiryTimer;
+
     /// <param name="restoreWindow">
     /// The window's own WPF restore (e.g. <c>MainWindow.RestoreFromTray</c>). The tray must restore
     /// through WPF's <see cref="Window.Show"/> path, never a raw Win32 ShowWindow, or a tray-hidden
     /// window comes back blank (#1050).
     /// </param>
-    public SystemTrayService(Window mainWindow, Action restoreWindow, CollectionBackgroundService? backgroundService = null)
+    public SystemTrayService(Window mainWindow, Action restoreWindow, CollectionBackgroundService? backgroundService = null, TimeProvider? time = null)
     {
         _mainWindow = mainWindow;
         _restoreWindow = restoreWindow ?? throw new ArgumentNullException(nameof(restoreWindow));
         _backgroundService = backgroundService;
+        _time = time ?? TimeProvider.System;
+        _pause = new TrayNotificationPause(_time);
+        _pause.Changed += OnNotificationPauseChanged;
         ThemeManager.ThemeChanged += OnThemeChanged;
     }
 
     /// <summary>The tray icon this service built, for tests that read what the shell is given. Null before <see cref="Initialize"/>.</summary>
     internal TaskbarIcon? TrayIcon => _trayIcon;
+
+    /// <summary>The pause of tray toasts the tray menu starts and ends (#11889).</summary>
+    internal TrayNotificationPause NotificationPause => _pause;
 
     /// <summary>
     /// Initializes the system tray icon with context menu. Safe to call again: it disposes the old icon and
@@ -124,6 +137,19 @@ public class SystemTrayService : IDisposable
         _pauseResumeItem.Click += (s, e) => ToggleCollection();
         contextMenu.Items.Add(_pauseResumeItem);
 
+        /* #11889: Pause notifications holds only tray toasts for a set time. Resume shows only while one is on. */
+        var pauseNotificationsItem = new MenuItem { Header = "Pause _Notifications", Icon = new TextBlock { Text = "🔕", Background = Brushes.Transparent } };
+        pauseNotificationsItem.Items.Add(PauseChoice("_30 minutes", TimeSpan.FromMinutes(30)));
+        pauseNotificationsItem.Items.Add(PauseChoice("_1 hour", TimeSpan.FromHours(1)));
+        pauseNotificationsItem.Items.Add(PauseChoice("_4 hours", TimeSpan.FromHours(4)));
+        pauseNotificationsItem.Items.Add(PauseChoice("Until Lite _restarts", null));
+        contextMenu.Items.Add(pauseNotificationsItem);
+
+        _resumeNotificationsItem = new MenuItem { Header = "Resume _Notifications", Icon = new TextBlock { Text = "🔔", Background = Brushes.Transparent } };
+        _resumeNotificationsItem.Click += (s, e) => _pause.Resume();
+        _resumeNotificationsItem.Visibility = _pause.IsPaused ? Visibility.Visible : Visibility.Collapsed;
+        contextMenu.Items.Add(_resumeNotificationsItem);
+
         contextMenu.Items.Add(new Separator());
 
         var exitItem = new MenuItem { Header = "E_xit", Icon = new TextBlock { Text = "✕", Background = Brushes.Transparent } };
@@ -131,6 +157,42 @@ public class SystemTrayService : IDisposable
         contextMenu.Items.Add(exitItem);
 
         _trayIcon.ContextMenu = contextMenu;
+    }
+
+    private MenuItem PauseChoice(string header, TimeSpan? duration)
+    {
+        var item = new MenuItem { Header = header };
+        item.Click += (s, e) => _pause.Pause(duration);
+        return item;
+    }
+
+    /// <summary>
+    /// #11889: a pause started or ended from the menu. Moves the tip and the Resume item, and arms one timer for the pause's
+    /// end so the tip reverts then. A held toast is dropped, never replayed.
+    /// </summary>
+    private void OnNotificationPauseChanged(object? sender, EventArgs e)
+    {
+        _pauseExpiryTimer?.Dispose();
+        _pauseExpiryTimer = null;
+
+        if (_pause.Remaining is { } remaining)
+        {
+            _pauseExpiryTimer = _time.CreateTimer(
+                _ => _mainWindow.Dispatcher.InvokeAsync(RefreshNotificationPauseWording),
+                null, remaining, Timeout.InfiniteTimeSpan);
+        }
+
+        RefreshNotificationPauseWording();
+    }
+
+    private void RefreshNotificationPauseWording()
+    {
+        if (_trayIcon == null) return;
+
+        _trayIcon.ToolTipText = TooltipSentence(_backgroundService?.IsPaused == true);
+
+        if (_resumeNotificationsItem != null)
+            _resumeNotificationsItem.Visibility = _pause.IsPaused ? Visibility.Visible : Visibility.Collapsed;
     }
 
     private void MainWindow_StateChanged(object? sender, EventArgs e)
@@ -169,9 +231,17 @@ public class SystemTrayService : IDisposable
         _trayIcon.ToolTipText = TooltipSentence(paused);
     }
 
-    /// <summary>The sentence the icon's tip shows and the shell names the icon with.</summary>
-    private static string TooltipSentence(bool paused) =>
-        paused ? "Performance Monitor Lite (Paused)" : "Performance Monitor Lite";
+    /// <summary>The sentence the icon's tip shows and the shell names the icon with. While toasts are paused it says so and until when (#11889).</summary>
+    private string TooltipSentence(bool paused)
+    {
+        string sentence = paused ? "Performance Monitor Lite (Paused)" : "Performance Monitor Lite";
+
+        if (!_pause.IsPaused)
+            return sentence;
+
+        string until = _pause.LocalUntil is { } end ? $"until {end:t}" : "until Lite restarts";
+        return $"{sentence} (Notifications paused {until})";
+    }
 
     private void ExitApplication()
     {
@@ -183,7 +253,7 @@ public class SystemTrayService : IDisposable
     /// is unavailable (#9142). Never throws.
     /// </summary>
     public bool ShowNotification(string title, string message, BalloonIcon icon) =>
-        _gate.Run(() =>
+        Toast(() =>
         {
             if (_trayIcon == null)
                 return false;
@@ -199,7 +269,7 @@ public class SystemTrayService : IDisposable
     /// No-op if the tray icon hasn't been initialized.
     /// </summary>
     public bool ShowStyledNotification(string title, string message, ToastSeverity severity) =>
-        _gate.Run(() =>
+        Toast(() =>
         {
             if (_trayIcon == null)
                 return false;
@@ -223,7 +293,7 @@ public class SystemTrayService : IDisposable
         string serverName,
         string metricName,
         MuteRuleService muteRuleService) =>
-        _gate.Run(() =>
+        Toast(() =>
         {
             if (_trayIcon == null)
                 return false;
@@ -234,6 +304,12 @@ public class SystemTrayService : IDisposable
             HoldWhileRead(balloon, trayIcon, SnoozeToastTimeoutMs);
             return true;
         });
+
+    /// <summary>
+    /// #11889: the one place every tray toast passes through. While notifications are paused the toast is dropped (false, like
+    /// an unavailable tray) and the caller still records and routes the alert. Otherwise the gate runs it (#9142).
+    /// </summary>
+    internal bool Toast(Func<bool> show) => !_pause.IsPaused && _gate.Run(show);
 
     /// <summary>How long a plain (cleared or resolved) card stays, and how long a snoozable one stays, without a reader on it.</summary>
     private const int StyledToastTimeoutMs = 10000;
@@ -265,6 +341,13 @@ public class SystemTrayService : IDisposable
     protected virtual void Dispose(bool disposing)
     {
         if (_disposed) return;
+
+        if (disposing)
+        {
+            _pause.Changed -= OnNotificationPauseChanged;
+            _pauseExpiryTimer?.Dispose();
+            _pauseExpiryTimer = null;
+        }
 
         if (disposing && _trayIcon != null)
         {
