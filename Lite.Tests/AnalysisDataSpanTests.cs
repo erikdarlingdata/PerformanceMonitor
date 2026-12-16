@@ -224,7 +224,12 @@ VALUES
             var raw = new Regex($@"\bFROM\s+{Regex.Escape(table)}\b");
             foreach (var file in sources)
             {
-                foreach (Match match in raw.Matches(File.ReadAllText(file)))
+                var matches = raw.Matches(File.ReadAllText(file));
+                /* #11484: the compare's read by day lists the hot table's hours with one raw read on purpose, because the archived rows are
+                   counted from each derived file's day map. ArchivableTableBareReadSweepTests lists the same read. Only that one match is
+                   exempt, so a second raw read in the file still fails. */
+                var allowed = Path.GetFileName(file) == "DuckDbFactCollector.PlanRegressionDays.cs" && table == "query_store_stats" ? 1 : 0;
+                foreach (var match in matches.Cast<Match>().Skip(allowed))
                 {
                     offenders.Add($"{Path.GetFileName(file)}: {match.Value}");
                 }

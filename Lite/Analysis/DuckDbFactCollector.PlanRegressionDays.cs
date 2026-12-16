@@ -309,14 +309,18 @@ GROUP BY 1";
             AppLogger.Info("DuckDbFactCollector", Line("answered by days"));
             return (result, time);
         }
-        catch (DayReadDeclined declined)
-        {
-            AppLogger.Info("DuckDbFactCollector", Line($"not used ({declined.Message}), the keyed read answers"));
-            return null;
-        }
         catch (Exception ex) when (!AnalysisAbandon.IsExpected(ex, token))
         {
-            AppLogger.Warn("DuckDbFactCollector", Line($"faulted ({ex.GetType().Name}: {ex.Message}), the keyed read answers"));
+            if (ex is DayReadDeclined declined)
+            {
+                /* A decline is planned (#11484): it is logged and reports no failure, the keyed read answers. */
+                AppLogger.Info("DuckDbFactCollector", Line($"not used ({declined.Message}), the keyed read answers"));
+                return null;
+            }
+
+            /* record: false reports the fault without marking the family unread, as the compare's two-window cost read does: the keyed read
+               still answers. The reporter logs the exception, so no line is written here (#11484). */
+            ReportCollectionFailure(ex, context, record: false);
             return null;
         }
     }
