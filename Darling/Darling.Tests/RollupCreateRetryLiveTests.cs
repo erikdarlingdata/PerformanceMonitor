@@ -56,6 +56,29 @@ public sealed class RollupCreateRetryLiveTests
             Assert.DoesNotContain(logger.Lines, line => line.Contains("Connection is not open", StringComparison.Ordinal));
         });
 
+    /// <summary>The refill marker and the Blocking baseline's floor are written in steps that hide their own failure. One that closes the
+    /// connection must not cost the view its refresh policy, so every view still counts as ready.</summary>
+    [Fact]
+    public Task AClassXxFailureInAStepThatHidesIt_StillAttachesEveryPolicy()
+        => RunAsync(failures: 0, async (connection, logger, ready, ct) =>
+        {
+            Assert.Equal(System.Data.ConnectionState.Open, connection.State);
+            Assert.Empty(await MissingAsync(connection, ct));
+            Assert.Equal(AllViews().Count, ready);
+            var warnings = logger.Lines.Where(line => line.StartsWith("Warning:", StringComparison.Ordinal)).ToList();
+            Assert.Equal(2, warnings.Count);
+            Assert.Contains(warnings, line => line.Contains("refill marker for " + CpuHourlyRollup.SqlServerView, StringComparison.Ordinal));
+            Assert.Contains(warnings, line => line.Contains("where the " + BrokenView + " supply begins", StringComparison.Ordinal));
+        },
+        "INSERT INTO collect.cpu_utilization_stats (collection_id, collection_time, server_id, server_name, sample_time, sqlserver_cpu_utilization, other_process_cpu_utilization) "
+            + "VALUES (1, (now() AT TIME ZONE 'UTC') - interval '1 day', 7, 'srv-7', (now() AT TIME ZONE 'UTC') - interval '1 day', 10, 0)",
+        "INSERT INTO collect.blocked_process_reports (blocked_report_id, collection_time, server_id, server_name, event_time, database_name, blocked_spid, blocking_spid, wait_time_ms) "
+            + "VALUES (1, (now() AT TIME ZONE 'UTC') - interval '1 day', 7, 'srv-7', (now() AT TIME ZONE 'UTC') - interval '1 day', 'db', 51, 52, 10)",
+        "CREATE FUNCTION public.inject_11885_marker() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'marker write fails' USING ERRCODE = 'XX000'; END $$",
+        "CREATE TRIGGER inject_11885_marker BEFORE INSERT ON collect.collector_state FOR EACH ROW WHEN (NEW.collector_name = 'rebuilt_rollup_refill') EXECUTE FUNCTION public.inject_11885_marker()",
+        "CREATE FUNCTION public.inject_11885_floor() RETURNS event_trigger LANGUAGE plpgsql AS $$ BEGIN IF current_query() LIKE 'COMMENT ON VIEW collect." + BrokenView + " %' THEN RAISE EXCEPTION 'floor write fails' USING ERRCODE = 'XX000'; END IF; END $$",
+        "CREATE EVENT TRIGGER inject_11885_floor ON ddl_command_start WHEN TAG IN ('COMMENT') EXECUTE FUNCTION public.inject_11885_floor()");
+
     private static List<string> AllViews()
         => TimescaleSupport.HourlyAggregates.Select(a => a.View)
             .Concat(TimescaleSupport.DailyAggregates.Select(a => a.View))
@@ -82,9 +105,9 @@ public sealed class RollupCreateRetryLiveTests
     /// <summary>
     /// Builds a scratch store with TimescaleDB, installs a <c>to_regclass</c> that fails the existence read of <see cref="BrokenView"/> with an XX error
     /// for the first <paramref name="failures"/> tries (a sequence counts them, because a counter row would roll back with the failed
-    /// statement), runs the sweep and hands the result to <paramref name="assert"/>.
+    /// statement), runs <paramref name="setup"/> and the sweep, and hands the result to <paramref name="assert"/>.
     /// </summary>
-    private static async Task RunAsync(int failures, Func<NpgsqlConnection, CapturingTestLogger, int, CancellationToken, Task> assert)
+    private static async Task RunAsync(int failures, Func<NpgsqlConnection, CapturingTestLogger, int, CancellationToken, Task> assert, params string[] setup)
     {
         var baseConnectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
         Assert.SkipWhen(string.IsNullOrEmpty(baseConnectionString),
@@ -123,7 +146,7 @@ BEGIN
 END $$",
             "DO $$ BEGIN EXECUTE format('ALTER DATABASE %I SET search_path = public, pg_catalog', current_database()); END $$",
             "SET search_path = public, pg_catalog",
-        })
+        }.Concat(setup))
         {
             await using var create = new NpgsqlCommand(sql, connection);
             await create.ExecuteNonQueryAsync(ct);

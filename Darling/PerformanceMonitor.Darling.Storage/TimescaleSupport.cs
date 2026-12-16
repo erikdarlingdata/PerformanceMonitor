@@ -1762,6 +1762,10 @@ SELECT
         return await probe.ExecuteScalarAsync(cancellationToken) is true;
     }
 
+    /// <summary>The line a continuous aggregate pass logs when its broken connection cannot be reopened (#11885).</summary>
+    private const string AggregateSweepReopenFailedTemplate =
+        "The continuous aggregate sweep's connection broke and could not be reopened, so the views after it are skipped until the next start retries them (#11885): {Message}";
+
     /// <summary>
     /// #6705: <see cref="RecordBlockedBaselineSupplyFloorAsync"/>, failure-isolated. A failed comment write must not skip the
     /// backfill that follows it (it would fail again on every start and the baseline would never be backfilled); it logs and the
@@ -1778,6 +1782,9 @@ SELECT
             logger?.LogWarning(
                 "Could not record where the {View} supply begins -- the Blocking baseline counts quiet days it cannot back until this succeeds: {Message}",
                 BlockedProcessBaselineView, ex.Message);
+
+            /* #11885: the same failure can have closed the connection the caller goes on with. */
+            await ReopenBrokenConnectionAsync(connection, logger, cancellationToken, AggregateSweepReopenFailedTemplate);
         }
     }
 
@@ -8038,6 +8045,9 @@ WITH NO DATA";
                         logger?.LogWarning(
                             "Could not write the refill marker for {View}; its older days wait for --backfill-rollups: {Message}",
                             view, ex.Message);
+
+                        /* #11885: the same failure can have closed the connection, and the steps below still have to attach the policy. */
+                        await ReopenBrokenConnectionAsync(connection, logger, cancellationToken, AggregateSweepReopenFailedTemplate);
                     }
 
                     /* #6705: the floor is written on the pass that CREATES the baseline, before its refresh policy can materialize
@@ -8124,8 +8134,7 @@ WITH NO DATA";
                        else runs, and a class XX error (an internal TimescaleDB error such as the invalidation watermark one) gets one more
                        try on the open connection: every step above is idempotent, and the two "creates" answers are kept from the first try. */
                     var reopened = await ReopenBrokenConnectionAsync(
-                        connection, logger, cancellationToken,
-                        "The continuous aggregate sweep's connection broke and could not be reopened, so the views after it are skipped until the next start retries them (#11885): {Message}");
+                        connection, logger, cancellationToken, AggregateSweepReopenFailedTemplate);
                     if (reopened && attempt == 1 && ex is PostgresException { SqlState: { } sqlState } && sqlState.StartsWith("XX", StringComparison.Ordinal))
                     {
                         continue;
