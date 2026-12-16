@@ -621,9 +621,8 @@ FROM query_stats WHERE server_id = $1 LIMIT 1", connection);
     });
 
     /// <summary>
-    /// #11775: the Web Queries page asks for a day at 5-minute bins and 2016 cells (288 columns by 7 rows), the grid it draws, and that read takes its whole hours from
-    /// the hourly cell table. The cap used to stop at 1000 cells, so the page asked for 10-minute bins to fit the day, a width the table does not hold, and the whole
-    /// day was read from the raw rows. The page's request is answered with more than 1000 cells, its whole hours come from the table, and the reply is the whole-window reply.
+    /// #11775: a day request at 5-minute bins and 2016 cells (the Web Queries page's 288 columns by 7 rows) is answered with more than 1000 cells,
+    /// reads its whole hours from the hourly cell table, and gives the whole-window reply. A 10-minute request over the same day reads none.
     /// </summary>
     [Fact]
     public Task TheWebPagesDayRequest_FiveMinuteBinsAt2016Cells_IsAnsweredFromTheBuiltHours() => RunAsync(async (connection, pg, a, ct) =>
@@ -647,7 +646,7 @@ FROM query_stats WHERE server_id = $1 LIMIT 1", connection);
         Assert.True(read.BuiltHours >= 22, $"built hours {read.BuiltHours}");
         Assert.True(read.RawReads <= 2, $"raw statements {read.RawReads}");
 
-        /* The width the page used to ask for is not the table's, so the same day reads no built hour. */
+        /* A 10-minute width is not the table's, so the same day reads no built hour. */
         var tenMinutes = await ReadAsync(pg, HeatmapMetric.Duration, start, end, DatabaseFilter.One(null), 10, 1001, 80, bound: true, ct);
         Assert.Equal(0, tenMinutes.BuiltHours);
     });

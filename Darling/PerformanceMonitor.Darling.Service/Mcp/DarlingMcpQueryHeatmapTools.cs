@@ -47,9 +47,8 @@ public sealed class DarlingMcpQueryHeatmapTools
     /// for more of the window in the same cell count, or limit for more cells at this width.</summary>
     public const int DefaultCellLimit = 100;
 
-    /// <summary>#11775: the most cells a read may ask for, a whole day of 5-minute bins (288) by the viewer's seven magnitude rows (2,016). The shared
-    /// row ceiling (<see cref="McpHelpers.MaxTop"/>, 1,000) cannot hold that grid, so the Web Queries page had to ask for 10-minute bins to fit the day,
-    /// and only a 5-minute read is served from the hourly cell table (<see cref="DarlingQueryHeatmapReader.ViewerBucketMinutes"/>).</summary>
+    /// <summary>#11775: the most cells a read may ask for, a whole day of 5-minute bins (288) by the viewer's seven magnitude rows (2,016). It is
+    /// above the shared row ceiling (<see cref="McpHelpers.MaxTop"/>, 1,000), which cannot hold that grid.</summary>
     public const int MaxCellLimit = 1440 / DarlingQueryHeatmapReader.ViewerBucketMinutes * DarlingQueryHeatmapReader.BucketCount;
 
     /// <summary>The default <c>top_query_text</c> preview width, in characters (#4198). Shrinking this alone
