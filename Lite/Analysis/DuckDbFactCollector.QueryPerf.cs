@@ -627,25 +627,13 @@ ORDER BY worker_ratio DESC, database_name, query_hash, query_plan_hash";
                longer adds to the cost read's on the pass's longest collector. It runs on a thread of its own because the store's read lock
                belongs to the thread that took it. The scheduled pass keeps the serial order its seams pin (#9353), and a window of a compare
                takes its failures from the compare. */
-            Task<(List<PlanRegressionFailureRule.Failure> Rows, PlanRegressionStatementTime Time, Exception? Error)>? failuresBeside = null;
+            Task<(List<PlanRegressionFailureRule.Failure> Rows, PlanRegressionStatementTime Time)>? failuresBeside = null;
             if (handed is null && context.FamilyParallelism > 1 && !_compareOverlaps.TryGetValue(context, out _))
             {
                 System.Threading.Interlocked.Increment(ref _planRegressionFailureOwnReads);
-                failuresBeside = Task.Run(async () =>
-                {
-                    try
-                    {
-                        var (rows, time) = await ReadPlanRegressionFailuresInSlicesAsync(
-                            _duckDb, context, plan, PlanRegressionHoldTargetForTests, BetweenPlanRegressionFailureSlicesForTests,
-                            InPlanRegressionFailuresOwnHoldForTests);
-                        return (rows, time, (Exception?)null);
-                    }
-                    catch (Exception ex) when (!AnalysisAbandon.IsExpected(ex, context.CancellationToken))
-                    {
-                        /* Reported on the pass's own flow below: the collection failures of a collector are kept per flow, and this is not it. */
-                        return (new List<PlanRegressionFailureRule.Failure>(), default(PlanRegressionStatementTime), ex);
-                    }
-                });
+                failuresBeside = Task.Run(() => ReadPlanRegressionFailuresInSlicesAsync(
+                    _duckDb, context, plan, PlanRegressionHoldTargetForTests, BetweenPlanRegressionFailureSlicesForTests,
+                    InPlanRegressionFailuresOwnHoldForTests));
             }
 
             if (handed is null && failuresBeside is null)
@@ -695,10 +683,16 @@ ORDER BY worker_ratio DESC, database_name, query_hash, query_plan_hash";
             costRead.Rows = candidates.Count;
             if (failuresBeside is not null)
             {
-                var (rows, time, error) = await failuresBeside;
-                if (error is not null) ReportCollectionFailure(error, context);
-                failures = rows;
-                failuresRead = time;
+                /* The failures read's own fault costs the failure half only, as the serial read's does, and is reported on the pass's own flow. */
+                try
+                {
+                    (failures, failuresRead) = await failuresBeside;
+                }
+                catch (Exception ex) when (!AnalysisAbandon.IsExpected(ex, context.CancellationToken))
+                {
+                    ReportCollectionFailure(ex, context);
+                }
+
                 failuresRead.Rows = failures.Count;
             }
 
