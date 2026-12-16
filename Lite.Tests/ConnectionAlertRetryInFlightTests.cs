@@ -450,7 +450,7 @@ public sealed class ConnectionAlertRetryInFlightTests
     [Fact]
     public void TheAvailabilityGroupSweep_IsLaunchedOnlyForAServerTheRegistryStillHolds()
     {
-        var alerts = CodeOf(AlertEngineSource(), "private async void CheckPerformanceAlerts(ServerSummaryItem summary)");
+        var alerts = CodeOf(AlertEngineSource(), "private async Task CheckPerformanceAlerts(ServerSummaryItem summary)");
 
         /* A summary the timer copied before a server was removed reaches this method after the removal's Forget. The
            live lookup is null for it, and the launch must stand on that: the sweep reads its generation on its first

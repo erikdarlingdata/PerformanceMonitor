@@ -172,6 +172,8 @@ public partial class MainWindow : Window
     private readonly DispatcherTimer _statusTimer;
     /* #10946: whether the status timer's tick runs the Overview refresh. */
     private readonly OverviewRefreshGate _overviewRefreshGate = new();
+    /* #11847: the post-round alert checks, in sequence. Created on first use, on the UI thread. */
+    private AlertSweepRunner? _alertSweeps;
 
     /* #8533: the collection label's own tick. Its age is worded to the second and a cycle ends once a minute, so the 30 second
        status timer alone would repaint it at the same two points of every cycle. StartCollectionStatus starts it. */
@@ -646,8 +648,10 @@ public partial class MainWindow : Window
             /* #1812: the adapter's snapshot-freshness bound needs the server's EFFECTIVE running_jobs
                cadence. The adapter keys servers by the deterministic int hash; ScheduleManager keys by
                the connection GUID — the same hash-match FetchFailedJobsForAlertAsync already does. */
+            /* #11847: the alert reads go through their own service, whose archive reads take the alert limiter's one slot, so the
+               shared two stay for the tabs' reads. */
             _alertReadAdapter = new LiteAlertReadAdapter(
-                _dataService,
+                LocalDataService.ForAlerts(_databaseInitializer),
                 serverId => ResolveCollectorCadenceForAlerts(serverId, "running_jobs"),
                 /* #1839: the same resolution for the blocking snapshot the total-wait gate reads. */
                 serverId => ResolveCollectorCadenceForAlerts(serverId, "dmv_blocking_snapshot"));
@@ -1408,10 +1412,9 @@ public partial class MainWindow : Window
             /* Alerts run over the WHOLE fleet, never the filtered view — a search box narrowing what's on
                screen must not silence alerts for the servers it hides. */
             /* #9084: a server whose collection is off is not swept: no alert is raised for it and no live msdb read goes to it. */
-            foreach (var summary in DisabledServerGate.SummariesToSweep(summaries, servers))
-            {
-                CheckPerformanceAlerts(summary);
-            }
+            /* #11847: one sweep in flight (a round that ends during a sweep leaves one pending, latest wins), so a sweep never overlaps the next.
+               The servers' checks run together inside it. Not awaited here: a sweep must not hold the refresh. */
+            _ = (_alertSweeps ??= new AlertSweepRunner(CheckPerformanceAlerts)).RequestAsync(DisabledServerGate.SummariesToSweep(summaries, servers));
         }
         catch (Exception ex)
         {

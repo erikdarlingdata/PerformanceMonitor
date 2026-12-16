@@ -77,7 +77,7 @@ public partial class MainWindow : Window
     /// (<see cref="AlertStateService.ShouldShowAlerts"/>) and the #754/#749 server-tab badge
     /// writes fed by the engine's sweep result.
     /// </summary>
-    private async void CheckPerformanceAlerts(ServerSummaryItem summary)
+    private async Task CheckPerformanceAlerts(ServerSummaryItem summary)
     {
         /* Alerts off or the engine not wired yet — leave badge state untouched. The tray is not part of the test: a headless
            start, and a start whose tray icon could not be created, have none, and the engine's other channels still deliver
@@ -191,13 +191,13 @@ public partial class MainWindow : Window
         {
             /* The app is closing and the engine stopped because it was asked to: that is not a failed sweep.
                Nothing is logged as an error and the badges stay as they were, the same as the early return for a
-               sweep the master switch skipped. This is an async void method, so the cancel must not leave it. */
+               sweep the master switch skipped. The sweep runner (#11847) awaits this check, so the cancel must not leave it. */
             return;
         }
         catch (Exception ex)
         {
             /* The engine absorbs per-check failures itself; this catches the truly unexpected so
-               an async-void sweep can never take down the dispatcher. Badges stay untouched. The exception
+               a sweep can never take down the dispatcher or stop the servers after this one. Badges stay untouched. The exception
                is written on the first failure of a streak only: a fault that persists lands here for every
                server on every sweep. */
             _sweepFailures.Failed("Alerts", summary.ServerId, $"Alert sweep failed for {summary.DisplayName}: {ex.Message}", ex);
