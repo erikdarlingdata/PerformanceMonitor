@@ -300,7 +300,7 @@ public sealed class BadActorFactsFoundTests : IClassFixture<SharedDuckDbFixture>
             CollectorStartedForTests = (_, name) =>
             {
                 if (name == "CollectPlanRegressionFactsAsync")
-                    told.Wait();
+                    told.Wait(TestContext.Current.CancellationToken);
             },
         };
 
