@@ -26,6 +26,7 @@ namespace Darling.Tests;
 /// <see cref="CustomAlertBacktest.MaxSetSteps"/> steps) instead of one round trip per step. The pure half: the loop's caps and its fallback to the
 /// single reads. The live half: the same answer as the single reads on a seeded store, in far fewer statements.
 /// </summary>
+/* #1776 own-store: the live test mints its own scratch store database through ScratchPostgres. */
 public sealed class CustomAlertBacktestSetTests
 {
     private const string DefinitionJson =
@@ -170,7 +171,7 @@ public sealed class CustomAlertBacktestSetTests
         await using var scratch = await ScratchPostgres.CreateAsync(connectionString!, ct);
         await using var source = NpgsqlDataSource.Create(scratch.ConnectionString);
         var end = DateTime.SpecifyKind(DateTime.UtcNow.AddMinutes(-1), DateTimeKind.Utc);
-        var names = new[] { "bt-set-01", "bt-set-02", "bt-set-03", "bt-set-04", "bt-set-05" };
+        var names = new[] { "bt_set_ash", "bt_set_birch", "bt_set_cedar", "bt_set_dogwood", "bt_set_elm" };
         for (var i = 0; i < names.Length; i++)
         {
             await using (var insert = source.CreateCommand("INSERT INTO servers (server_id, server_name, display_name) VALUES ($1, $2, $2)"))
