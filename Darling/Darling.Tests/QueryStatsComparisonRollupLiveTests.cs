@@ -34,7 +34,7 @@ public sealed class QueryStatsComparisonRollupLiveTests
     private const int ServerId = -119521;
     private const string ServerName = "query-comparison-rollup";
 
-    private static readonly DateTime Hour = FloorToHour(DateTime.UtcNow);
+    private static readonly DateTime Hour = FloorToHour(LiveClock.NowNotAfterReal());
 
     private static DateTime FloorToHour(DateTime t) => new(t.Year, t.Month, t.Day, t.Hour, 0, 0, DateTimeKind.Unspecified);
 
@@ -117,6 +117,40 @@ public sealed class QueryStatsComparisonRollupLiveTests
             var routed = Rows(await viewer.GetQueryStatsComparisonAsync(ServerId, Current.Start, Current.End, baseline.Start, baseline.End, cancellationToken: ct));
             Assert.Equal(expected.Where(r => r.BaselineExec > 0).Select(r => r.Key).Order(), routed.Where(r => r.BaselineExec > 0).Select(r => r.Key).Order());
             Assert.Equal(expected, routed);
+        });
+
+    [Fact]
+    public Task Comparison_WhenTheStartHourIsOlderThanRaw_TakesThatWholeHourFromTheRollup() =>
+        WithStoreAsync(async (scratch, connection, ct) =>
+        {
+            /* #11963: a window starting past raw retention reads the hour its start falls in whole from the rollup, since raw cannot hold the early
+               minutes of it. Raw is not purged here, so the raw statement over the hour's own start is the oracle for what the rollup holds. */
+            var older = Hour.AddDays(-6);
+            var current = (Start: older.AddMinutes(17), End: older.AddHours(8).AddMinutes(33));
+            var baseline = (Start: older.AddDays(-1).AddMinutes(17), End: older.AddDays(-1).AddHours(8).AddMinutes(33));
+            await using (var seed = new NpgsqlCommand($"""
+                INSERT INTO collect.query_stats
+                    (collection_id, collection_time, server_id, server_name, database_name, query_hash, query_text, delta_execution_count, delta_worker_time,
+                     delta_elapsed_time, delta_logical_reads, delta_logical_writes, delta_physical_reads, sample_interval_seconds)
+                SELECT {ServerId}::bigint * 1000000 + row_number() OVER (ORDER BY t, k), t, {ServerId}, '{ServerName}', 'DbA', '0xH' || k, 'SELECT ' || k,
+                       1 + k + extract(minute FROM t)::int % 3, 1000 * (1 + k), 900 * (k + 1), 100, 0, k + 1, 300
+                FROM generate_series($1::timestamp, $2::timestamp, interval '5 minutes') AS t, generate_series(0, 2) AS k
+                """, connection))
+            {
+                seed.Parameters.AddWithValue(NpgsqlDbType.Timestamp, older.AddDays(-1).AddHours(-1));
+                seed.Parameters.AddWithValue(NpgsqlDbType.Timestamp, older.AddHours(10));
+                Assert.True(await seed.ExecuteNonQueryAsync(ct) > 500);
+            }
+
+            await RefreshRangeAsync(connection, Hour.AddDays(-8), ct);
+
+            await using var viewer = new ViewerDataService(scratch.ConnectionString);
+            Assert.Equal(older, (await viewer.PlanQueryStatsComparisonWindowAsync(current.Start, current.End, ct)).Whole!.Value.Start);
+
+            var asAsked = await RawAsync(connection, current, baseline, ct);
+            var wholeHour = await RawAsync(connection, (older.AddSeconds(-1), current.End), (older.AddDays(-1).AddSeconds(-1), baseline.End), ct);
+            Assert.NotEqual(asAsked, wholeHour);
+            Assert.Equal(wholeHour, Rows(await viewer.GetQueryStatsComparisonAsync(ServerId, current.Start, current.End, baseline.Start, baseline.End, cancellationToken: ct)));
         });
 
     private sealed record Row(string Database, string Hash, string Text, long Exec, double Duration, double Cpu, double Reads,
@@ -241,6 +275,17 @@ public sealed class QueryStatsComparisonRollupLiveTests
         {
             await using var refresh = new NpgsqlCommand($"CALL refresh_continuous_aggregate('collect.{view}'::regclass, $1::timestamp, $2::timestamp)", connection);
             refresh.Parameters.AddWithValue(NpgsqlDbType.Timestamp, Hour.AddHours(-32));
+            refresh.Parameters.AddWithValue(NpgsqlDbType.Timestamp, Hour);
+            await refresh.ExecuteNonQueryAsync(ct);
+        }
+    }
+
+    private static async Task RefreshRangeAsync(NpgsqlConnection connection, DateTime from, CancellationToken ct)
+    {
+        foreach (var view in new[] { TimescaleSupport.QueryStatsIntervalHourlyView, TimescaleSupport.QueryStatsIoHourlyView })
+        {
+            await using var refresh = new NpgsqlCommand($"CALL refresh_continuous_aggregate('collect.{view}'::regclass, $1::timestamp, $2::timestamp)", connection);
+            refresh.Parameters.AddWithValue(NpgsqlDbType.Timestamp, from);
             refresh.Parameters.AddWithValue(NpgsqlDbType.Timestamp, Hour);
             await refresh.ExecuteNonQueryAsync(ct);
         }
