@@ -552,6 +552,8 @@ a:hover { text-decoration: underline; }
   text-overflow: ellipsis;
 }
 .metric-chip .detail.wrap { white-space: normal; overflow-wrap: anywhere; }
+/* #12019: the server page's header tiles before the card arrives (fleet.js metricBandsPending): they hold the tiles' place and draw nothing. */
+.metric-bands.pending { visibility: hidden; }
 .metric-chip .sev-badge {
   font-size: 0.58rem;
   font-weight: 700;

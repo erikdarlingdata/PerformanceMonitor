@@ -53,7 +53,7 @@ import { getDatabaseFilter, hasDatabaseFilter, isRememberedPostgres, rememberEng
 import { databaseFilterControl, databaseFilterUnavailable, closeDatabaseFilter } from "./database-filter.js";
 import { setPanelSignal } from "../panels.js";
 import { serverTabsFor, isPostgresTarget, findServerTab, tabNote, tabAlwaysHasNote } from "./server-tabs.js";
-import { metricBands } from "./fleet.js";
+import { metricBands, metricBandsPending } from "./fleet.js";
 import { timeRangePicker, DEFAULT_REACH_HOURS } from "../time-range-picker.js";
 import { serverCatalog, collectorIntervalFromCatalog, readsReachHours, offerReach } from "../page-range.js";
 import { browserZone, resolveSpec, relativeSpec, fixedSpec, specName, wholeHours, readWindow, reachText, ROLLING_PRESETS, MINIMUM_SPAN_MS } from "../time-range.js";
@@ -354,7 +354,9 @@ export function renderServer(main, server, tabId, opts) {
   const title = el("h2", { text: server });
   const badgeSlot = el("span", { class: "server-band" });
   const engineSlot = el("span", { class: "server-engine" });
-  const whySlot = el("div", { class: "server-why" });
+  /* #12019: the tiles under the title arrive with the fleet card and pushed the tab bar, the notes and every panel down by their height. A server this page has
+     no card for yet holds their place until the card lands (fillServerHead), so the grid's offset is the same before and after it. */
+  const whySlot = el("div", { class: "server-why" }, lastCard.has(server) ? [] : [metricBandsPending()]);
   /* The database filter's button (#5245): placed once the card is known, because the card says which engine this is and which
      id the choice is stored under. */
   const dbSlot = el("span", { class: "db-filter-slot" });
@@ -425,6 +427,7 @@ export function renderServer(main, server, tabId, opts) {
          so the page says so and reads nothing, rather than drawing panels under a header it cannot fill. */
       if (found && (found.kind === "none" || found.kind === "ambiguous")) {
         lastCard.delete(server);
+        fillServerHead(title, dot, badgeSlot, engineSlot, whySlot, null, null);
         showUnknownServer(tabsSlot, gridNode, dot, unknownServerText(server, found));
         beforeCard = false;
         return;
@@ -866,7 +869,12 @@ function unknownServerText(name, found) {
  * sentence the fleet page shows, and the engine is the token the store recorded. A server outside the ranking
  * gets the chips and no sentence, because inventing one here is the second derivation this comment refuses. */
 export function fillServerHead(title, dot, badgeSlot, engineSlot, whySlot, card, reason) {
-  if (!card) return;
+  if (!card) {
+    /* #12019: a fleet read that gave no card ends the wait for the tiles, so the held place goes. A card already drawn there stays. */
+    const held = whySlot.firstChild;
+    if (held && held.classList && held.classList.contains("pending")) mount(whySlot, []);
+    return;
+  }
 
   /* The title names the server the way the sidebar, the fleet cards and every other page do: by display name.
      The route, the sidebar link and every /api/read call keep the KEY (for an Azure SQL Database that is
