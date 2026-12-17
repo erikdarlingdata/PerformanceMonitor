@@ -579,6 +579,30 @@ ORDER BY worker_ratio DESC, database_name, query_hash, query_plan_hash";
     }
 
     /// <summary>
+    /// #9994: the slow line's account of the failures read. A window whose failures came from the compare's one read of both windows
+    /// ran no statement for them, so the line says it waited for that read and leaves the read's own time to the compare's line.
+    /// </summary>
+    internal static string DescribeFailuresRead(PlanRegressionStatementTime failures)
+    {
+        static long Ms(TimeSpan t) => (long)t.TotalMilliseconds;
+        return failures.WaitedForCompareFailures is { } waited
+            ? string.Create(CultureInfo.InvariantCulture, $"failures taken from the compare's one read of both windows for {failures.Rows} rows (waited {Ms(waited)} ms for it)")
+            : string.Create(CultureInfo.InvariantCulture, $"failures read {Ms(failures.Statement)} ms for {failures.Rows} rows (read lock wait {Ms(failures.Wait)} ms)");
+    }
+
+    /// <summary>#9888: the reply's sentence for a cost read that found no candidate: the statement still scanned the window, and that is its time.</summary>
+    private static string PlanRegressionCostFloorNote(PlanRegressionStatementTime cost) =>
+        string.Create(CultureInfo.InvariantCulture,
+            $"The plan regression cost read found no candidate and its scan of the archive window took {cost.Statement.TotalMilliseconds:0} ms, a floor that stays on a server with nothing to price.");
+
+    /// <summary>#9888: what the cost read did beyond its time: the rows left out by the cap, an answer from the kept result, or a read that found nothing.</summary>
+    private static string DescribeCostRead(PlanRegressionStatementTime cost) =>
+        (cost.FromKeep ? " answered from an earlier read" : "")
+        + (cost.KeepHitsSincePreviousStatement > 0 ? $" (the keep answered {cost.KeepHitsSincePreviousStatement} reads since the previous statement)" : "")
+        + (cost.LeftOut > 0 ? $", {cost.LeftOut} left out past the cap of {PlanRegressionCostCap}" : "")
+        + (cost.Rows == 0 && !cost.FromKeep ? " (found no candidate, so this is the floor of the statement's scan)" : "");
+
+    /// <summary>
     /// Detects plan regressions: a query whose currently-active plan has per-execution
     /// cost >= 2x the best plan that query is known to perform well with. Emits one
     /// aggregate PLAN_REGRESSION fact. Sourced from Query Store (v_query_store_stats);
