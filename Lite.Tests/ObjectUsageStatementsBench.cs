@@ -103,8 +103,21 @@ public sealed class ObjectUsageStatementsBench : IDisposable
             ("OLD", OldSql),
             ("NEW", LocalDataService.ObjectUsageStatementsSql),
         };
+        var only = Environment.GetEnvironmentVariable("BENCH_ONLY");
+        if (only is not null)
+        {
+            variants = variants.Where(v => only.Split(',').Contains(v.Name)).ToArray();
+        }
+
+        if (Environment.GetEnvironmentVariable("BENCH_THREADS") is { } threads)
+        {
+            await ExecAsync(conn, "SET threads TO " + threads);
+        }
+
         foreach (var (name, sql) in variants)
         {
+            try
+            {
             var times = new System.Collections.Generic.List<double>();
             var rows = 0;
             for (var i = 0; i < 4; i++)
@@ -126,10 +139,14 @@ public sealed class ObjectUsageStatementsBench : IDisposable
             }
 
             Log($"{name} rows {rows} wall s: {string.Join(" ", times.Select(t => t.ToString("F2")))}");
+            }
+            catch (Exception ex) { Log($"{name} EXCEPTION {ex.Message[..Math.Min(300, ex.Message.Length)].Replace("\n", " ")}"); }
         }
 
         foreach (var (name, sql) in variants)
         {
+            try
+            {
             var explain = new StringBuilder();
             using var cmd = conn.CreateCommand();
             cmd.CommandText = "EXPLAIN ANALYZE " + sql.Replace("$1", "7").Replace("$2", "'Sales'").Replace("$3", $"TIMESTAMP '{start:yyyy-MM-dd HH:mm:ss}'");
@@ -143,6 +160,8 @@ public sealed class ObjectUsageStatementsBench : IDisposable
             }
 
             File.WriteAllText(Out + "." + name + ".explain", explain.ToString());
+            }
+            catch (Exception ex) { Log($"{name} EXPLAIN EXCEPTION {ex.Message[..Math.Min(300, ex.Message.Length)].Replace("\n", " ")}"); }
         }
     }
 
