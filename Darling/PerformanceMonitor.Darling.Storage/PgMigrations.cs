@@ -4330,6 +4330,8 @@ END $$;";
            index on an empty table: nothing is scanned and no existing table is altered. An older build never reads or writes any of them, so a rollback reads nothing differently: the days a newer build leaves
            stay valid or go invalid by the ledger's fingerprint, never by a build's version. */
         new Migration(QueryStoreComparisonDaily.Version, "query-store-comparison-daily", QueryStoreComparisonDaily.MigrationSql),
+        /* V366 (#12021): collect.servers.is_in_recovery, one nullable column, no default and no backfill. An older build never reads or writes it, so a rollback reads nothing differently. */
+        new Migration(ServersIsInRecovery.Version, "servers-is-in-recovery", ServersIsInRecovery.MigrationSql),
     };
 
     /// <summary>
