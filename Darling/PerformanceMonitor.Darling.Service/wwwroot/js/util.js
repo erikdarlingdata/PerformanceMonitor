@@ -1703,12 +1703,15 @@ const HEAVY_PAGE_READS = new Set(["get_query_store_clutter", "get_query_store_re
    they go two at a time, in the order asked. */
 const HEAVY_READ_CAP = 2;
 /* #8632, #8681: the Queries tab's other data reads. Every data read the tab makes goes through the gate, under one cap on the connections
-   the gate holds, GATED_READ_CAP. It stays below the six a browser opens, so two are always free for the page's own reads. A read marked
+   the gate holds, GATED_READ_CAP. It stays below the six a browser opens, for the page's own reads. A read marked
    `options.heavy` also counts against HEAVY_READ_CAP, and one that is next in line but not allowed yet does not hold back one behind it
-   that is. */
+   that is.
+   #11999: the cap is five, the Queries tab's five long Query Store reads (top, clutter, regressions, heatmap, plan corrections) asked together, which
+   leaves one of the six connections for the page's short reads (ping, store size, alert badge) while no sidebar fleet read is out. The sidebar's fleet
+   reads go outside this gate: while one is out, all six can be busy and the short reads wait for the first to end. */
 const LONG_TAB_READS = new Set(["get_query_duration_trend", "get_procedure_duration_trend", "get_query_store_duration_trend", "get_active_queries", "get_query_store_top"]);
 const LONG_TOP_READS = new Set(["get_top_queries_by_cpu", "get_top_procedures_by_cpu"]);
-const GATED_READ_CAP = 4;
+const GATED_READ_CAP = 5;
 let heavyInFlight = 0;
 let gatedInFlight = 0;
 const gateWaiting = [];
@@ -1901,9 +1904,47 @@ export async function apiGetFleetShell(store) {
   return readFleet(store, true);
 }
 
+/* #11998: the shell's fleet reads (one per store, the sidebar's) are not the page's reads, so they are not in the page's read count: a page
+   settles when its own reads end, however long the sidebar's slowest store takes. The page's own fleet read (apiGetFleet, which may join
+   the shell's request) still counts. */
+
+/* #11998: a browser opens six connections to one origin over HTTP/1.1. The sidebar sends one fleet read per store at once, so three stores hold
+   three of the six, and with a page's own three reads (Store Health sends three at open) none is left for the alert badge, the store size and the
+   ping, which then wait for the first read to end. At most SHELL_FLEET_CAP of the sidebar's fleet reads are in flight; the rest wait in the order asked. */
+const SHELL_FLEET_CAP = 2;
+let shellFleetInFlight = 0;
+const shellFleetWaiting = [];
+
+/* A request that waits for a slot can be sent at once, past the cap, by sendNow (#11998): a page's own read of that store joins the request,
+   and it must not wait behind two other stores' reads before its own is sent. That request never took a slot, so it frees none. */
+function withShellFleetSlot(send) {
+  const entry = {};
+  const run = (async () => {
+    let tookSlot = true;
+    if (shellFleetInFlight >= SHELL_FLEET_CAP) tookSlot = await new Promise((resolve) => { entry.go = resolve; shellFleetWaiting.push(entry); });
+    else shellFleetInFlight++;
+    try {
+      return await send();
+    } finally {
+      if (tookSlot) {
+        const next = shellFleetWaiting.shift();
+        if (next) next.go(true);
+        else shellFleetInFlight--;
+      }
+    }
+  })();
+  run.sendNow = () => {
+    const at = shellFleetWaiting.indexOf(entry);
+    if (at < 0) return;
+    shellFleetWaiting.splice(at, 1);
+    entry.go(false);
+  };
+  return run;
+}
+
 async function readFleet(store, shell) {
   const scope = pageReads;
-  scope.n++;
+  if (!shell) scope.n++;
   try {
     /* #6840: `store` reads another store's roll-up (the front door's fleet page and sidebar read every store); with none it
        is the current store's, and without a front door the one key and the one request it always was. */
@@ -1915,13 +1956,24 @@ async function readFleet(store, shell) {
       if (!request && kept && Date.now() - kept.at <= SHELL_FLEET_SHARE_MS) request = kept.request;
     }
     if (!request) {
-      request = fetchBody("/api/fleet", undefined, frontDoorOn ? key : undefined).finally(() => {
-        if (fleetRequests.get(key) === request) fleetRequests.delete(key);
-      });
+      if (shell) {
+        const slot = withShellFleetSlot(() => fetchBody("/api/fleet", undefined, frontDoorOn ? key : undefined));
+        request = slot.finally(() => {
+          if (fleetRequests.get(key) === request) fleetRequests.delete(key);
+        });
+        request.sendNow = slot.sendNow;
+      } else {
+        request = fetchBody("/api/fleet", undefined, frontDoorOn ? key : undefined).finally(() => {
+          if (fleetRequests.get(key) === request) fleetRequests.delete(key);
+        });
+      }
       request.startedAt = Date.now();
       fleetRequests.set(key, request);
     }
     if (shell) shellFleets.set(key, { request, at: request.startedAt ?? Date.now() });
+    /* #11998: the page's read joins the sidebar's request for this store, which may still wait for a slot: send it now, so the page is not
+       behind two other stores' reads. One request per store stays the rule, nothing is fetched twice. */
+    if (!shell && request.sendNow) request.sendNow();
 
     const shared = await request;
     if (shell && !shared.ok && shellFleets.get(key)?.request === request) shellFleets.delete(key);
@@ -1930,7 +1982,7 @@ async function readFleet(store, shell) {
     if (res.kind === "data") stampFleetWindow(res.data);
     return res;
   } finally {
-    scope.n--;
+    if (!shell) scope.n--;
   }
 }
 
