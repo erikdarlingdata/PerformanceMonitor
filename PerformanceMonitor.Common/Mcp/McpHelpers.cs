@@ -358,10 +358,14 @@ internal static class McpHelpers
             return Refusal("baseline_hours_back", $"hours_back {hoursBack} leaves no room for a baseline window that does not overlap the comparison window inside the {MaxHoursBack}-hour limit (it needs {resolved} hours back). Use an hours_back of {MaxHoursBack / 2} or less.");
         }
 
-        var validation = ValidateHoursBack(resolved);
-        if (validation != null)
+        /* #11911: an explicit baseline outside 1-MaxHoursBack is refused under ITS name. ValidateHoursBack(resolved) named hours_back with the
+           baseline's value, so a caller who passed hours_back 168 and baseline_hours_back 336 was told hours_back 336 was too long. A baseline
+           of MaxHoursBack hours is the furthest back there is, so it leaves a compared window of at most half that. */
+        if (baselineHoursBack is { } passed && (passed <= 0 || passed > MaxHoursBack))
         {
-            return validation;
+            return Refusal("baseline_hours_back", passed <= 0
+                ? $"Invalid baseline_hours_back value '{passed}'. Must be a positive integer (1-{MaxHoursBack})."
+                : $"baseline_hours_back value '{passed}' exceeds maximum of {MaxHoursBack} hours{DescribeCeiling(MaxHoursBack)}. The baseline window must end inside that, so hours_back can be at most {MaxHoursBack / 2}. Use a smaller baseline_hours_back.");
         }
 
         if (resolved < 2 * hoursBack)
