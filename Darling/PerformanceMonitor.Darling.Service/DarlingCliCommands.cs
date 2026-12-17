@@ -74,6 +74,34 @@ public static partial class DarlingCliCommands
         string.Equals(arg, "--test-connection", StringComparison.OrdinalIgnoreCase)
         || string.Equals(arg, "--validate-config", StringComparison.OrdinalIgnoreCase);
 
+    /// <summary>The config path <c>--validate-config</c> and <c>--test-connection</c> take (#12001): the arguments after the verb are
+    /// either a bare path, as before, or <c>--config &lt;path&gt;</c> like most other verbs. No argument is no path (the usual resolution).
+    /// A <c>--config</c> with nothing after it is an error, never a path named "--config".</summary>
+    public static bool TryReadValidateConfigPath(string[] argsAfterVerb, out string? configPath, out string? errorMessage)
+    {
+        configPath = null;
+        errorMessage = null;
+        if (argsAfterVerb.Length == 0)
+        {
+            return true;
+        }
+
+        if (!string.Equals(argsAfterVerb[0], "--config", StringComparison.OrdinalIgnoreCase))
+        {
+            configPath = argsAfterVerb[0];
+            return true;
+        }
+
+        if (argsAfterVerb.Length < 2 || argsAfterVerb[1].StartsWith('-'))
+        {
+            errorMessage = "--config needs a path: --validate-config [--config <path to darling.json>]";
+            return false;
+        }
+
+        configPath = argsAfterVerb[1];
+        return true;
+    }
+
     /// <summary>The verb <see cref="CheckSettingsAsync"/> handles — the store host profile + per-setting
     /// verdict table (#4214).</summary>
     public static bool IsCheckSettingsVerb(string arg) =>
@@ -831,6 +859,7 @@ public static partial class DarlingCliCommands
         "  " + entryPoint + " --edit-server <server name> --set <field>=<value> [--set ...] [--config <path>]   Change a registered server's settings in the store (connection, TLS, authentication, name, cost, enabled). A password is never an argument: the verb asks for it when the change needs it. Run it with no arguments for the fields." + Environment.NewLine +
         "  " + entryPoint + " --add-server, --add-servers   Register monitored server(s) from a JSON array on stdin (the add_servers shape) or one server from flags (--host, --name, --auth, --username, --engine, --database; a SQL login is asked for its password, hidden); the running service picks them up without a restart." + Environment.NewLine +
         "  " + entryPoint + " --set-login-password --username <login> [--dry-run] [--config <path>]   Save one password, read from stdin, for every server that uses the login, disabled servers included (after a store move or a password key reset). --dry-run lists what would change." + Environment.NewLine +
+        "  " + entryPoint + " --reset-password-key [--config <path>]   Mark the current password key replaced, so the next service start makes a new one (with a passwordKey setting, put the new key in its source instead). Saved passwords sealed to the old key must then be entered again. Key files are never touched here." + Environment.NewLine +
         "  " + entryPoint + " --add-alert-source <name> [--config <path>]      Make a source for external alerts: a login that can send alerts and do nothing else. Prints its connection string ONCE; Darling keeps no copy. <name> is 2-31 characters: a letter, then lower-case letters, digits or underscores." + Environment.NewLine +
         "  " + entryPoint + " --rotate-alert-source <name> [--config <path>]   Give a source a new password and print its connection string once. The old password stops working." + Environment.NewLine +
         "  " + entryPoint + " --remove-alert-source <name> [--config <path>]   Drop a source's login and remove it, along with any alerts of its that are still queued. Alerts it already sent stay in the history." + Environment.NewLine +
@@ -7929,6 +7958,14 @@ public static partial class DarlingCliCommands
                 }
             }
 
+            /* #12001: a skipped server is not compared with what the entry carries, so a password typed for it was never checked or saved.
+               The line says so and names the verbs that change a server or a login's password. The exit code is unchanged. */
+            if (results.EnumerateArray().Any(r => r.TryGetProperty("status", out var duplicateStatus) && duplicateStatus.GetString() == "duplicate"))
+            {
+                lines.Add("    A skipped server was left as it is: nothing was changed and the password given for it was not checked. "
+                    + "Use --edit-server to change a monitored server, or --set-login-password to change the password of a login it uses.");
+            }
+
             var added = root.TryGetProperty("added", out var a) ? a.GetInt32() : 0;
             var skipped = root.TryGetProperty("skipped", out var k) ? k.GetInt32() : 0;
             var collided = root.TryGetProperty("collided", out var c) ? c.GetInt32() : 0;
@@ -9862,6 +9899,15 @@ ORDER BY rt.server_id NULLS FIRST, server_label, rt.server_id";
         if (PerServerRetentionRefusal(column == CollectorScheduleColumn.RetentionDays, clearsValue, serverName) is { } perServerRefusal)
         {
             error.WriteLine(perServerRefusal);
+            return CollectorToggleExitCode.UsageOrConfig;
+        }
+
+        /* #12001: the executor words a value that is not a number for its args_json, which the command line does not have, so the verb
+           words it for the command line first. */
+        if (!clearsValue && !int.TryParse(valueWord, NumberStyles.Integer, CultureInfo.InvariantCulture, out _))
+        {
+            error.WriteLine($"{verb} needs a whole number of {(frequency ? "minutes" : "days")}, or default to clear it: '{valueWord}' is not one.");
+            output.WriteLine(CollectorColumnUsageText(column));
             return CollectorToggleExitCode.UsageOrConfig;
         }
 

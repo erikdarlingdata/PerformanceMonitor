@@ -282,6 +282,12 @@ LIMIT 1";
         var read = await DarlingIdentityCapacityReader.ReadNewestScansAsync(
             _dataSource, serverId, DatabaseFilter.All, nowUtc.AddHours(-168), nowUtc,
             ViewerCommandDeadlines.CurrentInteractiveReadSeconds, ViewerStoreLogger.Instance, cancellationToken);
+        return IdentityCapacityCardFrom(read);
+    }
+
+    /// <summary>The card chip of one server's newest identity scans (#6875): the part of <see cref="GetIdentityCapacityCardAsync"/> after the read, shared with the fleet read (#11968).</summary>
+    internal static IdentityCapacityCard? IdentityCapacityCardFrom(IdentityCapacityRead read)
+    {
         var bands = read.Columns.Select(c => c.CountedBand).Where(b => b is IdentityCapacityMath.BandWarning or IdentityCapacityMath.BandCritical).ToList();
         /* #8818: a column at the critical band outranks a fuller one at warning, so the tile names the column that bands the server. */
         var worst = read.Columns.Where(c => c.CountedBand is IdentityCapacityMath.BandWarning or IdentityCapacityMath.BandCritical)

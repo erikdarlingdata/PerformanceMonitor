@@ -3866,7 +3866,8 @@ else {
     $startupRemedy = Get-DarlingStartupRemedy $ready.State $problemLines.Count $serviceName
     Write-Host ''
 }
-Write-Host "Primary log: $serviceLogDirectory\darling-service_yyyyMMdd.log"
+# #12001: the service names its log file with the host's local date, so print today's file name, not the pattern.
+Write-Host ("Primary log: $serviceLogDirectory\darling-service_{0}.log" -f (Get-Date).ToString('yyyyMMdd'))
 
 # -- 5a. Re-reconcile the firewall on an UPGRADE (#2436) -------------------------------------------
 # The 4c call ran with the service stopped, which on a managed install means the store was down too - it is

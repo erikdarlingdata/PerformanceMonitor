@@ -252,22 +252,76 @@ ORDER BY n.alert_id NULLS LAST";
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
         while (await reader.ReadAsync(cancellationToken))
         {
-            newest = reader.GetDateTime(0);
-            oldest = reader.GetDateTime(1);
-            captures = checked((int)reader.GetInt64(2));
-            if (reader.IsDBNull(3))
-                continue; // the marker row: a capture with no alert
-            var hasTwo = captures >= 2;
-            int? OptInt(int i) => reader.IsDBNull(i) ? null : reader.GetInt32(i);
-            string? OptText(int i) => reader.IsDBNull(i) ? null : reader.GetString(i);
-            DateTime? OptTime(int i) => reader.IsDBNull(i) ? null : reader.GetDateTime(i);
-            var count = OptInt(15);
-            alerts.Add(new AgentAlertFact(
-                reader.GetInt32(3), OptText(4), reader.IsDBNull(5) ? null : reader.GetBoolean(5), OptText(6), OptInt(7), OptInt(8),
-                OptText(9), OptText(10), OptText(11), OptInt(12), OptTime(13), OptTime(14), count, OptTime(16),
-                OptInt(17), OptInt(18), OptText(19), AgentAlertStatus.Fired(OptInt(20), count, hasTwo)));
+            ReadRow(reader, 0, ref newest, ref oldest, ref captures, alerts);
         }
 
         return new AgentAlertRead(alerts, newest, oldest, captures);
+    }
+
+    /// <summary>
+    /// #11968: <see cref="AlertsSql"/> for every id in $4, one lateral probe per id, so each server's read is the statement and the index read it was and its
+    /// rows are the same rows, each led by the server id. $2 start, $3 end. A server with no capture in the window has no row.
+    /// </summary>
+    public static readonly string FleetAlertsSql =
+        "SELECT s.server_id, x.* FROM unnest($4::int[]) AS s(server_id) CROSS JOIN LATERAL (" + AlertsSql.Replace("$1", "s.server_id") + ") AS x";
+
+    /// <summary>
+    /// #11968: <see cref="ReadAsync"/> for every id in <paramref name="serverIds"/> in one statement. A server with no capture in the window has no entry, where
+    /// the per-server read answers it with <see cref="AgentAlertRead.HasCapture"/> false.
+    /// </summary>
+    public static async Task<Dictionary<int, AgentAlertRead>> ReadFleetAsync(
+        NpgsqlDataSource postgres, IReadOnlyList<int> serverIds, DateTime start, DateTime end,
+        int commandTimeoutSeconds = StorageCommandDeadlines.McpReadSeconds,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(postgres);
+        var reads = new Dictionary<int, AgentAlertRead>();
+        var ids = serverIds.Distinct().ToArray();
+        if (ids.Length == 0)
+            return reads;
+
+        await using var command = postgres.CreateCommand(FleetAlertsSql);
+        command.CommandTimeout = commandTimeoutSeconds;
+        command.Parameters.AddWithValue(0); // $1 is spelled s.server_id in the statement
+        command.Parameters.AddWithValue(NpgsqlDbType.Timestamp, DateTime.SpecifyKind(start, DateTimeKind.Unspecified));
+        command.Parameters.AddWithValue(NpgsqlDbType.Timestamp, DateTime.SpecifyKind(end, DateTimeKind.Unspecified));
+        command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Integer, Value = ids });
+
+        var partial = new Dictionary<int, (DateTime? Newest, DateTime? Oldest, int Captures, List<AgentAlertFact> Alerts)>();
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        while (await reader.ReadAsync(cancellationToken))
+        {
+            var serverId = reader.GetInt32(0);
+            if (!partial.TryGetValue(serverId, out var row))
+                row = (null, null, 0, new List<AgentAlertFact>());
+
+            var (newest, oldest, captures, alerts) = row;
+            ReadRow(reader, 1, ref newest, ref oldest, ref captures, alerts);
+            partial[serverId] = (newest, oldest, captures, alerts);
+        }
+
+        foreach (var (serverId, row) in partial)
+            reads[serverId] = new AgentAlertRead(row.Alerts, row.Newest, row.Oldest, row.Captures);
+
+        return reads;
+    }
+
+    /// <summary>One <see cref="AlertsSql"/> row. <paramref name="o"/> is the ordinal of its first column (1 under the fleet read).</summary>
+    private static void ReadRow(NpgsqlDataReader reader, int o, ref DateTime? newest, ref DateTime? oldest, ref int captures, List<AgentAlertFact> alerts)
+    {
+        newest = reader.GetDateTime(o);
+        oldest = reader.GetDateTime(o + 1);
+        captures = checked((int)reader.GetInt64(o + 2));
+        if (reader.IsDBNull(o + 3))
+            return; // the marker row: a capture with no alert
+        var hasTwo = captures >= 2;
+        int? OptInt(int i) => reader.IsDBNull(o + i) ? null : reader.GetInt32(o + i);
+        string? OptText(int i) => reader.IsDBNull(o + i) ? null : reader.GetString(o + i);
+        DateTime? OptTime(int i) => reader.IsDBNull(o + i) ? null : reader.GetDateTime(o + i);
+        var count = OptInt(15);
+        alerts.Add(new AgentAlertFact(
+            reader.GetInt32(o + 3), OptText(4), reader.IsDBNull(o + 5) ? null : reader.GetBoolean(o + 5), OptText(6), OptInt(7), OptInt(8),
+            OptText(9), OptText(10), OptText(11), OptInt(12), OptTime(13), OptTime(14), count, OptTime(16),
+            OptInt(17), OptInt(18), OptText(19), AgentAlertStatus.Fired(OptInt(20), count, hasTwo)));
     }
 }

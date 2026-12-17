@@ -254,6 +254,151 @@ ORDER BY lower(d.database_name), d.database_name";
         return Assemble(scanned, columns, null, null, gone);
     }
 
+    /// <summary>
+    /// #11968: <see cref="ScanSql"/> for every id in $5 in one statement: the per-server statement run once per id as a lateral probe, so each server's scan
+    /// is the index read it was and the rows are the same rows, each led by its server id. $2 start, $3 end, $4 the database filter (all).
+    /// </summary>
+    public static readonly string FleetScanSql =
+        "SELECT s.server_id, x.* FROM unnest($5::int[]) AS s(server_id) CROSS JOIN LATERAL (" + ScanSql(DatabaseFilter.All).Replace("$1", "s.server_id") + ") AS x";
+
+    /// <summary>
+    /// #11968: the newest <c>database_states</c> snapshot at or before $3 (newer than $2) of every id in $1, every database of it with its state: the one
+    /// snapshot <see cref="CurrentDatabaseScope.ReadSnapshotAsync"/> and <see cref="CurrentDatabaseScope.ReadNotOnlineAsync"/> each read for one server.
+    /// The window bound is repeated on the outer read: a column compared with a subquery that correlates on the lateral's server id gives the planner
+    /// nothing to exclude a chunk by, so every compressed chunk of <c>database_states</c> was read and the statement timed out on a store with long history.
+    /// With the plain bound beside it only the chunks inside the window are read, and the rows are the same rows.
+    /// </summary>
+    public const string FleetSnapshotSql = @"
+SELECT s.server_id, d.database_name, d.collection_time, d.state_desc
+FROM unnest($1::int[]) AS s(server_id)
+CROSS JOIN LATERAL
+(
+    SELECT database_name, collection_time, state_desc
+    FROM database_states
+    WHERE server_id = s.server_id
+    AND   collection_time > $2
+    AND   collection_time <= $3
+    AND   collection_time = (SELECT MAX(collection_time) FROM database_states WHERE server_id = s.server_id AND collection_time > $2 AND collection_time <= $3)
+) AS d";
+
+    /// <summary>
+    /// #11968: <see cref="ReadNewestScansAsync"/> for every server in <paramref name="serverIds"/> (every database), from one scan statement, one snapshot
+    /// statement over the servers that have a scanned database, and one exclusions read when any column came back, in place of those three reads per
+    /// server. Each answer equals the per-server one: the scan rows, the dropped and offline omissions and the exclusion marks go through the same code.
+    /// A failed snapshot read leaves nothing out, as it does per server. A server with no scanned database has an empty answer.
+    /// </summary>
+    public static async Task<Dictionary<int, IdentityCapacityRead>> ReadNewestScansFleetAsync(
+        NpgsqlDataSource postgres, IReadOnlyList<int> serverIds, DateTime start, DateTime end,
+        int commandTimeoutSeconds = StorageCommandDeadlines.McpReadSeconds,
+        ILogger? logger = null,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(postgres);
+        var ids = serverIds.Distinct().ToArray();
+        var scans = ids.ToDictionary(id => id, _ => (Scanned: new Dictionary<string, DateTime>(StringComparer.Ordinal), Columns: new List<IdentityColumnFact>()));
+        if (ids.Length == 0)
+            return new Dictionary<int, IdentityCapacityRead>();
+
+        await using (var command = postgres.CreateCommand(FleetScanSql))
+        {
+            command.CommandTimeout = commandTimeoutSeconds;
+            command.Parameters.AddWithValue(0); // $1 is spelled s.server_id in the statement: the placeholder keeps $2 to $5 where ScanSql has them
+            command.Parameters.AddWithValue(NpgsqlDbType.Timestamp, DateTime.SpecifyKind(start, DateTimeKind.Unspecified));
+            command.Parameters.AddWithValue(NpgsqlDbType.Timestamp, DateTime.SpecifyKind(end, DateTimeKind.Unspecified));
+            command.Parameters.Add(DatabaseFilter.All.Parameter());
+            command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Integer, Value = ids });
+            await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+            while (await reader.ReadAsync(cancellationToken))
+            {
+                var (scanned, columns) = scans[reader.GetInt32(0)];
+                ReadScanRow(reader, 1, scanned, columns);
+            }
+        }
+
+        var withScans = ids.Where(id => scans[id].Scanned.Count > 0).ToArray();
+        var snapshots = await ReadFleetSnapshotsAsync(postgres, withScans, end, commandTimeoutSeconds, logger, cancellationToken);
+        var exclusions = withScans.Any(id => scans[id].Columns.Count > 0)
+            ? await IdentityCapacityExclusionStore.ReadAsync(postgres, null, commandTimeoutSeconds, cancellationToken)
+            : new List<IdentityCapacityExclusion>();
+
+        var answers = new Dictionary<int, IdentityCapacityRead>(ids.Length);
+        foreach (var id in ids)
+        {
+            var (scanned, columns) = scans[id];
+            snapshots.TryGetValue(id, out var snapshot);
+            var gone = OmitGone(scanned, columns, snapshot.Current, snapshot.NotOnline);
+            if (columns.Count > 0)
+            {
+                for (var i = 0; i < columns.Count; i++)
+                {
+                    var c = columns[i];
+                    if (IdentityCapacityExclusionStore.Find(exclusions, id, c.DatabaseName, c.SchemaName, c.TableName, c.ColumnName) is { } exclusion)
+                        columns[i] = c with { Exclusion = exclusion };
+                }
+            }
+
+            answers[id] = Assemble(scanned, columns, null, null, gone);
+        }
+
+        return answers;
+    }
+
+    /// <summary>The newest snapshot of each server in <paramref name="ids"/> as <see cref="CurrentDatabaseScope.ReadSnapshotAsync"/> and <see cref="CurrentDatabaseScope.ReadNotOnlineAsync"/> shape it. A failed read is an empty answer: nothing is left out.</summary>
+    private static async Task<Dictionary<int, (CurrentDatabaseScope.Snapshot? Current, CurrentDatabaseScope.NotOnlineStates? NotOnline)>> ReadFleetSnapshotsAsync(
+        NpgsqlDataSource postgres, int[] ids, DateTime end, int commandTimeoutSeconds, ILogger? logger, CancellationToken cancellationToken)
+    {
+        var answers = new Dictionary<int, (CurrentDatabaseScope.Snapshot?, CurrentDatabaseScope.NotOnlineStates?)>();
+        if (ids.Length == 0)
+            return answers;
+
+        var rows = new Dictionary<int, (HashSet<string> Names, HashSet<string> NotOnline, HashSet<string> Offline, DateTime TakenAt)>();
+        try
+        {
+            await using var command = postgres.CreateCommand(FleetSnapshotSql);
+            command.CommandTimeout = commandTimeoutSeconds;
+            command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Integer, Value = ids });
+            command.Parameters.AddWithValue(NpgsqlDbType.Timestamp, DateTime.SpecifyKind(end - CurrentDatabaseScope.SnapshotHorizon, DateTimeKind.Unspecified));
+            command.Parameters.AddWithValue(NpgsqlDbType.Timestamp, DateTime.SpecifyKind(end, DateTimeKind.Unspecified));
+            await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+            while (await reader.ReadAsync(cancellationToken))
+            {
+                if (reader.IsDBNull(1))
+                    continue;
+
+                var serverId = reader.GetInt32(0);
+                if (!rows.TryGetValue(serverId, out var row))
+                    rows[serverId] = row = (new HashSet<string>(StringComparer.Ordinal), new HashSet<string>(StringComparer.Ordinal), new HashSet<string>(StringComparer.Ordinal), default);
+
+                var name = reader.GetString(1);
+                row.Names.Add(name);
+                if (!reader.IsDBNull(3) && !string.Equals(reader.GetString(3), "ONLINE", StringComparison.Ordinal))
+                {
+                    row.NotOnline.Add(name);
+                    if (string.Equals(reader.GetString(3), CurrentDatabaseScope.OfflineState, StringComparison.Ordinal))
+                        row.Offline.Add(name);
+                }
+
+                rows[serverId] = (row.Names, row.NotOnline, row.Offline, reader.GetDateTime(2));
+            }
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            logger?.LogWarning("DarlingIdentityCapacityReader: the fleet database_states snapshot read failed, so no dropped or offline database is left out: {Message}", ex.Message);
+            return answers;
+        }
+
+        foreach (var (serverId, row) in rows)
+        {
+            var current = new CurrentDatabaseScope.Snapshot(row.Names, row.TakenAt);
+            var notOnline = row.NotOnline.Count == 0
+                ? null
+                : new CurrentDatabaseScope.NotOnlineStates(new CurrentDatabaseScope.Snapshot(row.NotOnline, row.TakenAt), row.Offline.Count == 0 ? null : new CurrentDatabaseScope.Snapshot(row.Offline, row.TakenAt));
+            answers[serverId] = (current, notOnline);
+        }
+
+        return answers;
+    }
+
     /// <summary>Reads the newest scan of every database with a marker in the window <paramref name="start"/> to <paramref name="end"/> (UTC), and the databases still waiting or skipped on purpose.</summary>
     public static async Task<IdentityCapacityRead> ReadAsync(
         NpgsqlDataSource postgres, int serverId, DatabaseFilter databases, DateTime start, DateTime end,
@@ -400,21 +545,27 @@ ORDER BY lower(d.database_name), d.database_name";
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
         while (await reader.ReadAsync(cancellationToken))
         {
-            var database = reader.GetString(0);
-            var scannedAt = reader.GetDateTime(1);
-            scanned[database] = scannedAt;
-            if (reader.IsDBNull(4))
-                continue; // the marker alone: scanned, no column above 10 percent
-
-            string? Text(int i) => reader.IsDBNull(i) ? null : reader.GetString(i);
-            BigInteger? Big(int i) => reader.IsDBNull(i) ? null : BigInteger.Parse(reader.GetString(i), CultureInfo.InvariantCulture);
-            columns.Add(new IdentityColumnFact(
-                database, Text(2), Text(3), Text(4), Text(5), reader.IsDBNull(6) ? null : reader.GetInt32(6),
-                Big(7), Big(8), Big(9), reader.IsDBNull(10) ? null : reader.GetDouble(10), scannedAt,
-                Big(12), reader.IsDBNull(11) ? null : reader.GetDateTime(11)));
+            ReadScanRow(reader, 0, scanned, columns);
         }
 
         return (scanned, columns);
+    }
+
+    /// <summary>One <see cref="ScanSql"/> row into the scanned databases and the columns. <paramref name="offset"/> is the ordinal of its first column (1 under the fleet read, which leads with the server id).</summary>
+    private static void ReadScanRow(NpgsqlDataReader reader, int offset, Dictionary<string, DateTime> scanned, List<IdentityColumnFact> columns)
+    {
+        var database = reader.GetString(offset);
+        var scannedAt = reader.GetDateTime(offset + 1);
+        scanned[database] = scannedAt;
+        if (reader.IsDBNull(offset + 4))
+            return; // the marker alone: scanned, no column above 10 percent
+
+        string? Text(int i) => reader.IsDBNull(offset + i) ? null : reader.GetString(offset + i);
+        BigInteger? Big(int i) => reader.IsDBNull(offset + i) ? null : BigInteger.Parse(reader.GetString(offset + i), CultureInfo.InvariantCulture);
+        columns.Add(new IdentityColumnFact(
+            database, Text(2), Text(3), Text(4), Text(5), reader.IsDBNull(offset + 6) ? null : reader.GetInt32(offset + 6),
+            Big(7), Big(8), Big(9), reader.IsDBNull(offset + 10) ? null : reader.GetDouble(offset + 10), scannedAt,
+            Big(12), reader.IsDBNull(offset + 11) ? null : reader.GetDateTime(offset + 11)));
     }
 
     private static IdentityCapacityRead Assemble(
