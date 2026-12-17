@@ -129,4 +129,14 @@ out.held = { sent: [...sent] };
 for (const tool of HEAVY) await land(tool);
 await Promise.all(fourth);
 
+/* 6. #11999: the Queries tab's five long reads (the Query Store top list and the four Query Store panels) are asked in one tick and all five are sent
+   at once, with none of them landed. */
+sent = [];
+const FIVE = ["get_query_store_top", ...HEAVY];
+const fifth = FIVE.map((tool) => readTool(tool, params));
+await settle();
+out.five = { sent: [...sent] };
+for (const tool of FIVE) await land(tool);
+await Promise.all(fifth);
+
 console.log(JSON.stringify(out));

@@ -49,7 +49,7 @@ To make a rollback point:
    (Get-Service 'PerformanceMonitor Darling').WaitForStatus('Stopped', [TimeSpan]::FromSeconds(120))
    ```
 
-3. If a `postgres.exe` from the data directory still runs, the service did not start it. Stop it with `pg_ctl.exe -D "C:\ProgramData\PerformanceMonitorDarling\pg" stop -m fast`. The program is in `pg-runtime\pgsql\bin` in the install folder.
+3. If a `postgres.exe` from the data directory still runs, the service did not start it, or it has no record of starting it. (A server the service started and then lost its own process to is taken over and stopped by the next start. The upgrade and uninstall scripts also stop a leftover server from this install's own runtime.) Stop it with `pg_ctl.exe -D "C:\ProgramData\PerformanceMonitorDarling\pg" stop -m fast`. The program is in `pg-runtime\pgsql\bin` in the install folder.
 4. Copy the store root and `darling.json`. Use `/COPYALL` so that the owners and access lists travel with the files.
 
    ```powershell

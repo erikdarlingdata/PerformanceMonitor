@@ -472,29 +472,49 @@ VALUES ($1, $2, $2, TRUE, 15, $3, $3)", connection))
         var storedByTheWholePass = await StoredFindingCountAsync(connection, ct);
         Assert.True(storedByTheWholePass > 0);
 
-        /* Each table is locked as the pass's own collection returns, so the first read of it after the collection waits.
-           A read whose turn comes after the pass end has fired is not started, and is named too. */
-        var cases = new (string Table, string[] LeftOut)[]
+        /* The configuration table is locked as the pass's own collection returns, so the first read of it after the collection waits.
+           #12014: the prior weeks' findings and the mute rules are read from the start of the pass, so their tables are locked
+           before it. A configuration check held at the pass end leaves the mute rules read answered, so the findings stay. */
+        var cases = new (string Table, string[] LeftOut, bool LockBeforeThePass, bool ShowsFindings)[]
         {
-            ("server_config", [StageTimeBudget.ConfigChangeCheck, StageTimeBudget.RecurrenceLabels, StageTimeBudget.MuteFilter]),
-            ("analysis_findings", [StageTimeBudget.RecurrenceLabels, StageTimeBudget.MuteFilter]),
-            ("analysis_muted", [StageTimeBudget.MuteFilter])
+            ("server_config", [StageTimeBudget.ConfigChangeCheck], false, true),
+            ("analysis_findings", [StageTimeBudget.RecurrenceLabels], true, true),
+            ("analysis_muted", [StageTimeBudget.MuteFilter], true, false)
         };
-        foreach (var (table, leftOut) in cases)
+        foreach (var (table, leftOut, lockBeforeThePass, showsFindings) in cases)
         {
             using var passEnd = new CancellationTokenSource();
             var cut = Pass(incidentStart, ct);
             cut.PassEndDeadline = passEnd.Token;
             cut.PassEndBudget = StageTimeBudget.OnDemandPassEnd;
+            cut.ReadTimeline = new ReadTimeline(AnalysisPassClock.Start().StartTimestamp);
             var held = new HeldTable(scratch.ConnectionString, table);
             await using (held)
             {
                 /* #11734: the on-demand pass starts the attribution beside the collection, so the seam holds its first read until the collection has returned and the table is locked. */
                 var locked = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-                collector!.After = async () => { await held.LockAsync(); locked.TrySetResult(); };
-                service.ConfigChangeAttributionStartedForTests = token => locked.Task.WaitAsync(token);
-                var cutRun = service.AnalyzeAsync(cut);
+                if (lockBeforeThePass)
+                {
+                    await held.LockAsync();
+                    service.ConfigChangeAttributionStartedForTests = null;
+                }
+                else
+                {
+                    collector!.After = async () => { await held.LockAsync(); locked.TrySetResult(); };
+                    service.ConfigChangeAttributionStartedForTests = token => locked.Task.WaitAsync(token);
+                }
+
+                var phases = new AnalysisPhaseSplit();
+                var cutRun = service.AnalyzeAsync(cut, false, phases);
                 await WaitForWaitersAsync(connection, atLeast: 1, ct);
+                if (lockBeforeThePass)
+                    await AnalyzeServerEndReadsBesideGateLiveTests.WaitForPhaseAsync(phases, table == "analysis_findings" ? "graph" : "prior occurrences", ct);
+
+                /* The pass end stops any of the two reads started with the pass that is still out, so each one this case does not hold ends first. */
+                if (table != "analysis_findings")
+                    await AnalyzeServerEndReadsBesideGateLiveTests.WaitUntilReadEndedAsync(service, "prior occurrences", ct);
+                if (table != "analysis_muted")
+                    await AnalyzeServerEndReadsBesideGateLiveTests.WaitUntilReadEndedAsync(service, "mute rules", ct);
                 Assert.False(cutRun.IsCompleted);
                 passEnd.Cancel();
 
@@ -506,9 +526,10 @@ VALUES ($1, $2, $2, TRUE, 15, $3, $3)", connection))
                 Assert.Equal(leftOut, service.LastStageCuts.Reads);
                 Assert.Equal(StageTimeBudget.OnDemandPassEnd, service.LastStageCuts.ReadBudget);
 
-                /* A pass that could not read the mute rules shows no finding, says it has no answer and stores nothing. */
-                Assert.Empty(cutFindings);
-                Assert.True(service.LastStageCuts.EndedWithoutAnAnswer);
+                /* A pass that could not read the mute rules shows no finding, says it has no answer and stores nothing. A pass that
+                   left out something else shows what it has and stores nothing. */
+                Assert.Equal(showsFindings, cutFindings.Count > 0);
+                Assert.Equal(!showsFindings, service.LastStageCuts.EndedWithoutAnAnswer);
                 Assert.Empty(cut.FamiliesLeftOutForTime);
                 Assert.Empty(cut.DetectorsLeftOutForTime);
                 Assert.Null(service.EndedEarlyAs);

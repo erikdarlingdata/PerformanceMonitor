@@ -1,0 +1,144 @@
+name: Desktop upgrade
+
+# #12003: release-checklist step 8 (the desktop upgrade test) as a job, for Lite and the Darling Viewer. It installs the latest
+# release's Setup.exe silently, starts the new build over the running app (the handoff prompt is read with UI Automation and
+# answered Yes), starts the new exe and the old exe a second time (no prompt, the extra process exits), and runs the new
+# Setup.exe over the running old version. The Viewer steps run with Lite left running, and Lite's PID must not change.
+# Test-DesktopUpgrade.ps1 has the steps. Screenshots of each step, the Setup logs and results.md are the `desktop-upgrade` artifact.
+#
+# The old build is the latest published release (never the nightly tag). The new build is:
+#   * workflow_call (nightly.yml): the `windows-release-assets` artifact the nightly build job uploaded.
+#   * pull_request (this workflow or its script changed): the public `nightly` release. A workflow file that is not on the
+#     default branch cannot be dispatched, so the pull request's own run is how a change here is proved.
+#
+# The nightly ships the Viewer Setup.exe but no Lite Setup.exe. This job packs one from the nightly's Lite zip the way build.yml's
+# release pack does (same pack id, exe and channel, the same pinned vpk). It stays in this job's artifact and is never a release
+# asset, so the nightly release page still offers Lite only as the zip.
+#
+# Not covered, and kept by the hand-run test at the cut: the elevated case, Help > About and download-and-restart (the nightly is
+# not on the release feed), and the tray state on a real signed-in desktop.
+on:
+  # The nightly runs it as a reusable workflow (nightly.yml, outside publish's needs).
+  workflow_call:
+  pull_request:
+    paths:
+      - '.github/workflows/desktop-upgrade.yml'
+      - '.github/scripts/desktop-upgrade/**'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: desktop-upgrade-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  upgrade:
+    name: Desktop upgrade (Lite and Viewer)
+    # GitHub's Windows runners give the job an interactive desktop session, so windows exist and UI Automation reads them.
+    runs-on: windows-latest
+    timeout-minutes: 30
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Setup .NET 10.0
+        uses: ./.github/actions/setup-pinned-dotnet
+
+      # nightly.yml's build job uploaded the new build as this artifact (the zips, the Viewer Setup.exe, SHA256SUMS.txt).
+      - name: Fetch the new build (this nightly run)
+        if: github.event_name != 'pull_request'
+        uses: actions/download-artifact@v8
+        with:
+          name: windows-release-assets
+          path: new-assets
+
+      # A pull request has no nightly run to read, so it tests against the build the public nightly release carries.
+      - name: Fetch the new build (the nightly release)
+        if: github.event_name == 'pull_request'
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path new-assets | Out-Null
+          gh release download nightly --repo "$env:GITHUB_REPOSITORY" --dir new-assets --pattern 'PerformanceMonitorLite-*.zip' --pattern 'PerformanceMonitorDarling-*.zip' --pattern 'PerformanceMonitorDarlingViewer-*-Setup.exe' --pattern 'SHA256SUMS.txt'
+          if ($LASTEXITCODE -ne 0) { throw "gh release download nightly failed (exit $LASTEXITCODE)" }
+          Get-ChildItem new-assets | ForEach-Object { Write-Host ("{0}  {1:N0} bytes" -f $_.Name, $_.Length) }
+
+      # The latest published release: `gh release view` with no tag skips drafts and prereleases, so it never answers `nightly`.
+      - name: Fetch the old build (the latest release)
+        shell: pwsh
+        run: |
+          $tag = gh release view --repo "$env:GITHUB_REPOSITORY" --json tagName --jq .tagName
+          if ($LASTEXITCODE -ne 0 -or -not $tag) { throw "Cannot read the latest release (gh exit $LASTEXITCODE)" }
+          Write-Host "Old build: release $tag"
+          New-Item -ItemType Directory -Force -Path old-assets | Out-Null
+          gh release download $tag --repo "$env:GITHUB_REPOSITORY" --dir old-assets --pattern 'PerformanceMonitorLite-lite-Setup.exe' --pattern 'PerformanceMonitorDarlingViewer-darlingviewer-Setup.exe'
+          if ($LASTEXITCODE -ne 0) { throw "gh release download $tag failed (exit $LASTEXITCODE)" }
+          # The release's SHA256SUMS.txt lists the zips, the msi and the Export zips but not the two Velopack Setup.exe files, so the
+          # check is against the sha256 digest GitHub records for each uploaded asset.
+          $assets = gh release view $tag --repo "$env:GITHUB_REPOSITORY" --json assets | ConvertFrom-Json
+          foreach ($name in 'PerformanceMonitorLite-lite-Setup.exe', 'PerformanceMonitorDarlingViewer-darlingviewer-Setup.exe') {
+            $asset = $assets.assets | Where-Object { $_.name -eq $name } | Select-Object -First 1
+            if (-not $asset -or $asset.digest -notmatch '^sha256:(?<h>[0-9a-f]{64})$') { throw "$name has no sha256 digest on release $tag (digest: '$($asset.digest)')" }
+            $want = $Matches['h']
+            $have = (Get-FileHash "old-assets/$name" -Algorithm SHA256).Hash.ToLowerInvariant()
+            if ($want -ne $have) { throw "$name does not match release $tag's recorded digest (listed $want, downloaded $have)" }
+            Write-Host "$name matches the release's sha256 digest ($have). Authenticode: $((Get-AuthenticodeSignature "old-assets/$name").Status)"
+          }
+
+      # Unpacks the new Lite and Viewer exes (the apps the test starts by path) and packs the new Lite Setup.exe.
+      - name: Unpack the new build and pack the Lite Setup.exe
+        shell: pwsh
+        run: |
+          Add-Type -AssemblyName System.IO.Compression.FileSystem
+          $liteZip = Get-ChildItem new-assets/PerformanceMonitorLite-*.zip | Select-Object -First 1
+          $darlingZip = Get-ChildItem new-assets/PerformanceMonitorDarling-*.zip | Where-Object { $_.Name -notmatch '^PerformanceMonitorDarling(Viewer|Export)-' } | Select-Object -First 1
+          $viewerSetup = Get-ChildItem new-assets/PerformanceMonitorDarlingViewer-*-Setup.exe | Select-Object -First 1
+          foreach ($f in $liteZip, $darlingZip, $viewerSetup) { if (-not $f) { throw 'The new build is missing the Lite zip, the Darling zip or the Viewer Setup.exe' } }
+          $version = [regex]::Match($liteZip.Name, '^PerformanceMonitorLite-(.+)\.zip$').Groups[1].Value
+          Write-Host "New build version: $version"
+
+          New-Item -ItemType Directory -Force -Path new/lite, new/viewer | Out-Null
+          [IO.Compression.ZipFile]::ExtractToDirectory($liteZip.FullName, (Resolve-Path new/lite).Path)
+
+          # Only the viewer\ folder of the Darling zip: the rest of it is the service and the bundled PostgreSQL.
+          $viewerOut = (Resolve-Path new/viewer).Path
+          $zip = [IO.Compression.ZipFile]::OpenRead($darlingZip.FullName)
+          try {
+            foreach ($e in $zip.Entries) {
+              $rel = $e.FullName -replace '\\', '/'
+              if (-not $rel.StartsWith('viewer/') -or $rel.EndsWith('/')) { continue }
+              $dest = Join-Path $viewerOut $rel.Substring('viewer/'.Length)
+              New-Item -ItemType Directory -Force -Path (Split-Path $dest) | Out-Null
+              [IO.Compression.ZipFileExtensions]::ExtractToFile($e, $dest, $true)
+            }
+          } finally { $zip.Dispose() }
+          foreach ($exe in 'new/lite/PerformanceMonitorLite.exe', 'new/viewer/PerformanceMonitor.Darling.Viewer.exe') {
+            if (-not (Test-Path $exe)) { throw "$exe is missing after unpacking" }
+          }
+          Copy-Item $viewerSetup.FullName new/PerformanceMonitorDarlingViewer-darlingviewer-Setup.exe
+
+          # Same pack as build.yml's release path (pack id, exe, channel, title, authors) from the nightly's self-contained Lite publish,
+          # with the same vpk pin (keep in sync with build.yml and the Velopack PackageVersion in Directory.Packages.props).
+          dotnet tool install -g vpk --version 1.2.161
+          vpk pack -u PerformanceMonitorLite -v $version -p new/lite -e PerformanceMonitorLite.exe -o new/velopack-lite --channel lite --packTitle "Performance Monitor Lite" --packAuthors "Darling Data, LLC"
+          if ($LASTEXITCODE -ne 0) { throw "vpk pack for channel 'lite' failed (exit $LASTEXITCODE)." }
+          Copy-Item new/velopack-lite/PerformanceMonitorLite-lite-Setup.exe new/PerformanceMonitorLite-lite-Setup.exe
+
+      - name: Run the desktop upgrade test
+        shell: pwsh
+        run: ./.github/scripts/desktop-upgrade/Test-DesktopUpgrade.ps1 -OldDir old-assets -NewDir new -OutDir desktop-upgrade-out
+
+      # The screenshots of each step, the Setup logs and results.md, plus the Lite Setup.exe this job packed (never a release asset).
+      - name: Upload the evidence
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: desktop-upgrade
+          path: |
+            desktop-upgrade-out/
+            new/PerformanceMonitorLite-lite-Setup.exe
+          if-no-files-found: warn
+          retention-days: 7

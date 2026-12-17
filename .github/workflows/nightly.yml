@@ -2554,6 +2554,17 @@ jobs:
     if: (needs.check.outputs.has_changes == 'true' || inputs.from_schedule != true) && inputs.map_only != true && inputs.firstcall_job_only != true
     uses: ./.github/workflows/wpf-smoke.yml
 
+  # #12003: the desktop upgrade test (desktop-upgrade.yml, release-checklist step 8): the latest release's Lite and Viewer
+  # Setup.exe installed silently, then this nightly's build over the running apps (the handoff prompt, the repeat starts, the new
+  # Setup.exe over the old version). It waits on build because it takes the build's `windows-release-assets` artifact. Gated like
+  # the other jobs here and NOT in publish's needs, for the same reason as the web UI smoke above: a red reports, it does not stop
+  # the nightly. Its screenshots and logs are the run's `desktop-upgrade` artifact.
+  desktop-upgrade:
+    name: Desktop upgrade (Lite and Viewer)
+    needs: [check, build]
+    if: (needs.check.outputs.has_changes == 'true' || inputs.from_schedule != true) && inputs.map_only != true
+    uses: ./.github/workflows/desktop-upgrade.yml
+
   # ── Linux artifact + container image (#1804) ─────────────────────────────────────────────────────
   # Runs in parallel with the windows build job — it shares only the check job's nightly stamp,
   # not any windows artifact. Publishes the linux-x64 service tar.gz with its own checksum file

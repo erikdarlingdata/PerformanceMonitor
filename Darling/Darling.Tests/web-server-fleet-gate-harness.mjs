@@ -81,6 +81,7 @@ globalThis.setInterval = () => 1;
 
 /* ── the scripted fetch ── */
 const STORES = ["alpha", "bravo", "charlie"];
+const SHELL_READS = new Set(["/api/read/get_alert_badge_summary", "/api/read/get_store_host"]);
 const state = { holdFleet: new Map(), fleetFail: new Set(), serverIn: "alpha" };
 const log = []; /* { kind: "fleet" | "read" | "catalog" | "other", store, url } in the order they were sent */
 const reply = (status, body) => ({ ok: status >= 200 && status < 300, status, url: "", headers: { get: () => null }, json: async () => body, text: async () => JSON.stringify(body) });
@@ -102,6 +103,8 @@ globalThis.fetch = async (url, init = {}) => {
     return reply(200, { total_servers: 1, critical_count: 0, warning_count: 0, offline_count: 0, offline_servers: 0, tags: [], worst_servers: [],
       additional_problem_count: 0, generated_at: "2026-11-11T12:00:00Z", cards });
   }
+  /* The alert badge and the store size are the shell's own reads: they start at once and say nothing about the server page's reads. */
+  if (SHELL_READS.has(path0)) { log.push({ kind: "shell", store, url: u }); return reply(200, {}); }
   if (path0.startsWith("/api/read/")) { log.push({ kind: "read", store, url: u }); return reply(200, {}); }
   if (path0 === "/api/catalog") { log.push({ kind: "catalog", store, url: u }); return reply(200, { tools: [] }); }
   log.push({ kind: "other", store, url: u });

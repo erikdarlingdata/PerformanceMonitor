@@ -111,7 +111,7 @@ public sealed class DarlingMcpStoreHostTools
         + "store's file is read on every call. A handshake result is kept for 10 minutes per store connection, so the "
         + "store's log does not record a failed TLS handshake on every call, and a changed certificate shows within that time. "
         + "postgres_owner says who owns the PostgreSQL "
-        + "process: owner is started_by_this_service (stopping the service stops PostgreSQL), adopted_running (it leaves PostgreSQL running), "
+        + "process: owner is started_by_this_service (stopping the service stops PostgreSQL), adopted_and_owned (an earlier run of the service started PostgreSQL and is gone, and stopping the service stops it), adopted_running (it leaves PostgreSQL running), "
         + "not_managed or not_yet_known (still starting), with the sentence in on_service_stop. "
         + "growth_forecast says how long the data volume's free space lasts: growth_bytes_per_day_7d is the store's average "
         + "daily growth over the last 7 full days (the same daily history get_store_metrics returns as daily_growth), free_floor_percent "

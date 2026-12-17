@@ -91,6 +91,20 @@ public sealed partial class DarlingWorker
             throw new InvalidOperationException("postgres.connectionString could not be used: " + unusableStoreString);
         }
 
+        /* #12010: a store the service does not own (compose, or any PostgreSQL the operator runs) keeps the
+           TimescaleDB extension at the version it was created with after an image bump. The managed runtime moves
+           its own store's extension before the store opens (#3908), so this is the external store's counterpart.
+           It runs here because the update has to be the first statement of a fresh session, so before the data
+           source below and the migration ladder open theirs. A failure is one Warning and the start goes on.
+           The compose store runs on Linux: the method uses Npgsql only, and its class carries the platform
+           attribute for its managed-runtime members. */
+        if (!config.Postgres.Managed)
+        {
+#pragma warning disable CA1416
+            await DarlingStoreUpgrade.UpdateExternalStoreTimescaleAsync(storeConnectionString, _logger, stoppingToken);
+#pragma warning restore CA1416
+        }
+
         DarlingSelfAlertEvaluator.CollectionGapReport? collectionGapReport = null;
         await using var postgres = PostgresTlsChainPolicy.CreateDataSource(
             DarlingStoreConnection.PinSessionTimeZoneUtc(

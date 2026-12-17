@@ -1843,7 +1843,7 @@ public partial class MainWindow : Window
         var reads = new FleetOverviewLoad.Reads(
             () => service.GetDeadlockRateThresholdsAsync(),
             () => service.GetBlockingBandThresholdsAsync(),
-            /* #11968: every card from one fleet read, not one summary read per server. The facts that read leaves off come from Extras, per server, after the cards show. */
+            /* #11968: every card from one fleet read, not one summary read per server. The facts that read leaves off come from Extras, each read for the whole fleet beside it. */
             async (fleetServers, deadlockTiers, blockingTiers) =>
             {
                 var read = await service.GetServerSummariesAsync(fleetServers, nowUtc, deadlockTiers);
@@ -1857,7 +1857,12 @@ public partial class MainWindow : Window
 
                 return new FleetOverviewLoad.FleetCards(read.Cards, read.Whole);
             },
-            card => service.ReadSummaryExtrasAsync(card, nowUtc),
+            [
+                new FleetOverviewLoad.ExtrasPart("extras identity capacity", ids => service.ReadIdentityCapacityExtraAsync(ids.Select(s => s.ServerId).ToList(), nowUtc)),
+                new FleetOverviewLoad.ExtrasPart("extras database states", ids => service.ReadDatabaseStatesExtraAsync(ids.Select(s => s.ServerId).ToList(), nowUtc)),
+                new FleetOverviewLoad.ExtrasPart("extras agent alerts", ids => service.ReadAgentAlertGapsExtraAsync(ids.Select(s => s.ServerId).ToList(), nowUtc)),
+                new FleetOverviewLoad.ExtrasPart("extras database protection", ids => service.ReadDatabaseProtectionExtraAsync(ids.Select(s => s.ServerId).ToList(), nowUtc)),
+            ],
             async (server, deadlockTiers, blockingTiers) =>
             {
                 var summary = await service.GetServerSummaryAsync(server.ServerId, server.DisplayName, deadlockTiers);
