@@ -1101,20 +1101,27 @@ public sealed class DarlingAnalysisService
             // #9879: on an on-demand pass the read stops at the pass's last instant. A pass that could not finish it labels
             // nothing and names the labels as left out.
             var priorOccurrences = PriorOccurrenceRead.Empty;
+            bool labelled;
             if (passEndReads is not null)
             {
                 /* #12014: the read was started with the pass. An answer that has arrived labels the stories, one the pass's last instant
                    stopped labels nothing and is named, and neither decides the mute rules' answer. */
                 var prior = await passEndReads.Prior;
+                labelled = prior.Done;
                 if (prior.Done)
-                    RecurrenceLabeler.Label(stories, facts, prior.Answer!);
+                    priorOccurrences = prior.Answer!;
                 else
                     NameReadLeftOut(context, StageTimeBudget.RecurrenceLabels);
             }
-            else if (await StageDeadline.RunUnownedAsync(context, StageTimeBudget.RecurrenceLabels, async () =>
+            else
+            {
+                labelled = await StageDeadline.RunUnownedAsync(context, StageTimeBudget.RecurrenceLabels, async () =>
                 {
                     priorOccurrences = await _findingStore.GetPriorOccurrencesAsync(context, context.TimeRangeEnd);
-                }))
+                });
+            }
+
+            if (labelled)
             {
                 RecurrenceLabeler.Label(stories, facts, priorOccurrences);
             }
