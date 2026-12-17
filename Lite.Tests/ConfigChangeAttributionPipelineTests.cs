@@ -557,6 +557,29 @@ public sealed class ConfigChangeAttributionPipelineTests : IClassFixture<SharedD
     }
 
     /// <summary>
+    /// #11985: an on-demand pass reads the plan regression rows of its own window and of the attribution's two windows in one read. The findings it
+    /// returns, the attribution's card among them, are the findings it returns when the three windows are read in two reads. A store with no archive
+    /// answers by key, which ends the shared read, so the pass is not left waiting for a read that took nothing.
+    /// </summary>
+    [Fact]
+    public async Task TheFindingsAnOnDemandPassReturns_AreTheSameWhetherItsPlanRegressionReadIsSharedOrNot()
+    {
+        await PlantObservedChangeAsync();
+        var token = TestContext.Current.CancellationToken;
+
+        var shared = await new AnalysisService(_duckDb).AnalyzeAsync(_serverId, "TestServer", asOfUtc: PassEnd, onDemand: true).WaitAsync(HangGuard, token);
+        var apart = await new AnalysisService(_duckDb) { SharesPlanRegressionReadWithAttribution = false }
+            .AnalyzeAsync(_serverId, "TestServer", asOfUtc: PassEnd, onDemand: true).WaitAsync(HangGuard, token);
+
+        static string Line(AnalysisFinding f) => string.Create(CultureInfo.InvariantCulture,
+            $"{f.Category} | {f.StoryPath} | severity {f.Severity:R} | confidence {f.Confidence:R} | root {f.RootFactKey} {f.RootFactValue:R} | {f.StoryText}");
+        var sharedCard = Assert.Single(shared, f => f.RootFactKey == ConfigChangeAttribution.FactKey);
+        var apartCard = Assert.Single(apart, f => f.RootFactKey == ConfigChangeAttribution.FactKey);
+        Assert.Equal(Describe(apartCard), Describe(sharedCard));
+        Assert.Equal(apart.Select(Line).OrderBy(l => l, StringComparer.Ordinal), shared.Select(Line).OrderBy(l => l, StringComparer.Ordinal));
+    }
+
+    /// <summary>
     /// #11734: the pass someone waits on starts the attribution beside its fact pass. The fact pass is held after its first collector, and
     /// the attribution's before window reads its own first collector while the fact pass is held: started after scoring, the way a
     /// scheduled pass starts it, no read of the attribution could happen until the held pass went on.
