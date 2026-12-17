@@ -2981,30 +2981,100 @@ internal static partial class DarlingDataReader
             return new TopProceduresReadResult(hourlyRows, RetentionTier.Hourly, firstBucket, ceiling, IoRoute: ioRoute) { ServedByDailyMid = dailyMid };
         }
 
-        /* The two detail timestamps are stored on the monitored server's own clock; they are converted to naive
-           UTC per row through the server's clock, as every other server-local column on the MCP surface is. */
-        var clock = await DarlingServerClockReader.ReadAsync(postgres, serverId, cancellationToken);
-
         /* #9147: a raw window whose whole hours the interval-honest hourly rollup has settled ranks those hours from the rollup
            and reads raw only for the edges, then builds the winners' rows from raw as before. The totals are the raw totals:
            the rollup sums the same deltas under the same interval filter. A winner that holds two object types (the rollup ranks
            without object_type) reads the raw statement instead, so the page is the raw page. */
         var mid = tier == RetentionTier.Raw ? PlanProceduresHourlyMid(rollups, coverage, ranking, startUtc, endUtc) : null;
-        if (mid is not null && await ProceduresMidHasNoHoleAsync(postgres, serverId, mid, cancellationToken))
+
+        /* The two detail timestamps are stored on the monitored server's own clock; they are converted to naive
+           UTC per row through the server's clock, as every other server-local column on the MCP surface is. */
+        ServerClock clock;
+        List<TopProcedureRow>? midRows = null;
+        if (mid is null)
         {
-            var (chosenSql, seekFrom) = await ChooseProceduresMidSqlAsync(postgres, ranking, mid, DateTime.UtcNow, cancellationToken);
-            var midSql = QueryTagReadJoin.Apply(chosenSql, serverId, tags);
-            var midRows = await ReadTopProcedureRowsAsync(postgres, midSql, serverId, startUtc, endUtc, top, databases, mid, clock, cancellationToken, seekFrom);
-            if (midRows.Select(r => (r.DatabaseName, r.SchemaName, r.ObjectName)).Distinct().Count() == midRows.Count)
-            {
-                return new TopProceduresReadResult(midRows, RetentionTier.Raw, RawForced: rawForced, RetentionNotice: retentionNotice) { ServedByHourlyMid = true };
-            }
+            clock = await DarlingServerClockReader.ReadAsync(postgres, serverId, cancellationToken);
+        }
+        else
+        {
+            (clock, midRows) = await ReadProceduresMidBesideHoleCheckAsync(postgres, serverId, startUtc, endUtc, top, databases, ranking, mid, tags, cancellationToken);
+        }
+
+        if (midRows is not null && midRows.Select(r => (r.DatabaseName, r.SchemaName, r.ObjectName)).Distinct().Count() == midRows.Count)
+        {
+            return new TopProceduresReadResult(midRows, RetentionTier.Raw, RawForced: rawForced, RetentionNotice: retentionNotice) { ServedByHourlyMid = true };
         }
 
         var rows = await ReadTopProcedureRowsAsync(
             postgres, QueryTagReadJoin.Apply(TopRankings.Apply(TopProceduresSql, ranking, hourly: false), serverId, tags),
             serverId, startUtc, endUtc, top, databases, mid: null, clock, cancellationToken);
         return new TopProceduresReadResult(rows, RetentionTier.Raw, RawForced: rawForced, RetentionNotice: retentionNotice);
+    }
+
+    /// <summary>
+    /// #11988: the mid route's reads with the hole check beside them. The check starts first and is not awaited. The clock read and the name
+    /// index probe run together, then the mid statement starts, and the check's answer is awaited last: it decides only whether the mid rows are
+    /// used. No hole returns the mid rows. A hole cancels the mid statement, waits for it to end and returns null rows, so the caller reads
+    /// raw, and the cancelled statement's own outcome (its cancellation or a fault) is not surfaced. A fault in the check, in the clock read
+    /// or in the probe surfaces as before, and every task started here has ended on every exit, so no connection is left running.
+    /// </summary>
+    private static async Task<(ServerClock Clock, List<TopProcedureRow>? MidRows)> ReadProceduresMidBesideHoleCheckAsync(
+        NpgsqlDataSource postgres, int serverId, DateTime startUtc, DateTime endUtc, int top, DatabaseFilter databases, TopRanking ranking,
+        HourlyMid mid, QueryTagFilter? tags, CancellationToken cancellationToken)
+    {
+        using var scope = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        using var midScope = CancellationTokenSource.CreateLinkedTokenSource(scope.Token);
+        var holeCheck = ProceduresMidHasNoHoleAsync(postgres, serverId, mid, scope.Token);
+        Task<ServerClock>? clockRead = null;
+        Task<(string Sql, DateTime? SeekFrom)>? probe = null;
+        Task<List<TopProcedureRow>>? midRead = null;
+        try
+        {
+            clockRead = DarlingServerClockReader.ReadAsync(postgres, serverId, scope.Token);
+            probe = ChooseProceduresMidSqlAsync(postgres, ranking, mid, DateTime.UtcNow, scope.Token);
+            await Task.WhenAll(clockRead, probe);
+            var clock = await clockRead;
+            var (chosenSql, seekFrom) = await probe;
+
+            var midSql = QueryTagReadJoin.Apply(chosenSql, serverId, tags);
+            midRead = ReadTopProcedureRowsAsync(postgres, midSql, serverId, startUtc, endUtc, top, databases, mid, clock, midScope.Token, seekFrom);
+            if (await holeCheck)
+            {
+                return (clock, await midRead);
+            }
+
+            await midScope.CancelAsync();
+            await EndQuietlyAsync(midRead);
+            return (clock, null);
+        }
+        catch
+        {
+            await scope.CancelAsync();
+            await EndQuietlyAsync(holeCheck);
+            await EndQuietlyAsync(clockRead);
+            await EndQuietlyAsync(probe);
+            await EndQuietlyAsync(midRead);
+            throw;
+        }
+    }
+
+    /// <summary>#11988: waits for a started task to end and drops its outcome, so a task whose result is not used is never left running or unobserved.</summary>
+    private static async Task EndQuietlyAsync(Task? task)
+    {
+        if (task is null)
+        {
+            return;
+        }
+
+        try
+        {
+            await task;
+        }
+#pragma warning disable CA1031 // the outcome of a task that is being abandoned is not the answer: the caller's own exception or the raw read answers
+        catch (Exception)
+#pragma warning restore CA1031
+        {
+        }
     }
 
     /// <summary>The FROM-item placeholder of <see cref="TopProceduresMidWinnersSql"/>.</summary>
