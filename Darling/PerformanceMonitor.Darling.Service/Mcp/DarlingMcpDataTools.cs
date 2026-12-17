@@ -2732,7 +2732,7 @@ ORDER BY server_name";
                        mean "when this process came up", and a second clock for one fact would put two
                        near-identical stamps on one payload whose skew a reader would have to explain
                        away. Round-trip "o", matching every other stamp on this response. */
-                    started_at = alertReads.CountingSinceUtc.ToString("o"),
+                    started_at = McpHelpers.FormatUtcInstant(alertReads.CountingSinceUtc),
                     /* The rung this BUILD expects - the compiled constant, never a literal, so the field
                        moves with every future migration by construction. Deliberately NOT the store's
                        migrated rung: that is a store read with its own failure modes, and the pair
@@ -2768,7 +2768,7 @@ ORDER BY server_name";
                        precision guarantees for no reason. The partial rows (collectors that need a look)
                        are the exception: they write whole-second, truncated times, which nothing reads
                        below a second. */
-                    last_failure_at = alertReads.LastFailureAtUtc?.ToString("o"),
+                    last_failure_at = McpHelpers.FormatUtcInstant(alertReads.LastFailureAtUtc),
                     last_failure_read = alertReads.LastFailureRead,
                     /* The classification term. The name says WHICH read went blind; this says whose deadline
                        ended it — at or about DarlingAlertReadAdapter.AlertPassCommandTimeoutSeconds means
@@ -2794,7 +2794,7 @@ ORDER BY server_name";
                     /* The fleet count's own currency and identity terms, and the only attributable read
                        name on the block — a failure recorded under a null key belongs to the fleet bucket
                        by construction, where the instance-wide newest below may be on any server. */
-                    fleet_last_failure_at = alertReads.FleetLastFailureAtUtc?.ToString("o"),
+                    fleet_last_failure_at = McpHelpers.FormatUtcInstant(alertReads.FleetLastFailureAtUtc),
                     fleet_last_failure_read = alertReads.FleetLastFailureRead,
                     /* Read against what the named read actually is rather than against the alert pass's
                        deadline: the store background-job health reads in this set swallow their own faults
@@ -2806,12 +2806,12 @@ ORDER BY server_name";
                        it makes no claim about scope: it may name a read on a server the caller did not ask
                        about, which is why the fleet trio is reported separately rather than inferred from
                        this one. */
-                    instance_last_failure_at = alertReads.InstanceLastFailureAtUtc?.ToString("o"),
+                    instance_last_failure_at = McpHelpers.FormatUtcInstant(alertReads.InstanceLastFailureAtUtc),
                     instance_last_failure_read = alertReads.InstanceLastFailureRead,
                     instance_last_failure_elapsed_ms = alertReads.InstanceLastFailureElapsedMs,
                     /* The floor under the zero. A restart resets these counts, so counting_since is what
                        says whether a zero covers weeks or ninety seconds. */
-                    counting_since = alertReads.CountingSinceUtc.ToString("o"),
+                    counting_since = McpHelpers.FormatUtcInstant(alertReads.CountingSinceUtc),
                     /* #3848: the second population, and on this SKU it is where most of what the counts
                        above used to hold now lands — reads that crossed the 10 s deadline once and
                        succeeded on the single retry two seconds later. The write bands' cost, counted
@@ -3268,7 +3268,7 @@ ORDER BY server_name";
                 ? "time_zone_id is null: a pre-2022 engine (CURRENT_TIMEZONE_ID() is SQL Server 2022+ / Azure SQL only), so only the offset in force at captured_at is known."
                 : "time_zone_id is the engine's own zone (CURRENT_TIMEZONE_ID()); utc_offset_minutes is the offset that zone had at captured_at.",
             /* #11197: the instance start, in UTC and null when it cannot be placed (see startedUtc above). It is the same key in Lite's tool. */
-            sqlserver_start_time = startedUtc?.ToString("o")
+            sqlserver_start_time = McpHelpers.FormatUtcInstant(startedUtc)
         };
 
         if (!ServerHardwareScope.HardwareIsTheHosts(row.EngineEdition))

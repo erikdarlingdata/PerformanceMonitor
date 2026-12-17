@@ -152,7 +152,7 @@ public sealed class DarlingMcpDefaultTraceTools
                 var category = DefaultTraceEventSignificance.Classify(r.EventName);
                 return new
                 {
-                    event_time = r.EventTimeUtc?.ToString("o"),
+                    event_time = McpHelpers.FormatUtcInstant(r.EventTimeUtc),
                     category = category.ToString(),
                     event_name = r.EventName,
                     event_class = r.EventClass,

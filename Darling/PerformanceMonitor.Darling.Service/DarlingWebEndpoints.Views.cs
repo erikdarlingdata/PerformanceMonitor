@@ -1690,8 +1690,8 @@ public static partial class DarlingWebEndpoints
         ["description"] = view.Description,
         ["definition"] = JsonNode.Parse(view.DefinitionJson),
         ["version"] = view.Version,
-        ["created_at"] = view.CreatedAt,
-        ["updated_at"] = view.UpdatedAt,
+        ["created_at"] = McpHelpers.FormatUtcInstant(view.CreatedAt),
+        ["updated_at"] = McpHelpers.FormatUtcInstant(view.UpdatedAt),
         ["updated_by"] = view.UpdatedBy,
         ["folder"] = view.Folder,
         ["personal"] = view.Personal,
@@ -1719,7 +1719,7 @@ public static partial class DarlingWebEndpoints
                 ["name"] = view.Name,
                 ["description"] = view.Description,
                 ["version"] = view.Version,
-                ["updated_at"] = view.UpdatedAt,
+                ["updated_at"] = McpHelpers.FormatUtcInstant(view.UpdatedAt),
                 ["updated_by"] = view.UpdatedBy,
                 ["kind"] = view.Kind ?? "dashboard",
                 ["folder"] = view.Folder,
@@ -1868,10 +1868,17 @@ public static partial class DarlingWebEndpoints
     /// <see cref="Mcp.DarlingMcpCustomAlertTools"/>'s (definition embedded as JSON, plus the <c>enabled</c>
     /// column alert rules carry), so the web GET/POST/PUT and the MCP get/create/update return the same rule
     /// shape.</summary>
-    internal static JsonObject BuildFullRuleNode(CustomAlertRule rule) =>
-        JsonSerializer.SerializeToNode(new CustomAlertRuleImage(rule.Id, rule.Name, rule.Description, JsonNode.Parse(rule.DefinitionJson),
+    internal static JsonObject BuildFullRuleNode(CustomAlertRule rule)
+    {
+        var node = JsonSerializer.SerializeToNode(new CustomAlertRuleImage(rule.Id, rule.Name, rule.Description, JsonNode.Parse(rule.DefinitionJson),
             rule.Enabled, rule.Version, rule.CreatedAt, rule.UpdatedAt, rule.UpdatedBy,
             CustomAlertExpiry.Format(rule.ExpiresAtUtc), rule.IsExpiredAt(DateTime.UtcNow)))!.AsObject();
+        /* #11922: the store's created_at and updated_at are UTC, and the image type writes them without a zone. The image itself is left as it
+           is (the agent change log compares it), so the wire node carries the Z. */
+        node["created_at"] = McpHelpers.FormatUtcInstant(rule.CreatedAt);
+        node["updated_at"] = McpHelpers.FormatUtcInstant(rule.UpdatedAt);
+        return node;
+    }
 
     /// <summary>The bare-array list wire shape (no definition body), carrying <c>enabled</c> so the list can
     /// badge a paused rule without fetching each full definition — plus <c>last_fired</c> (#3360), the naive-UTC
@@ -1890,9 +1897,9 @@ public static partial class DarlingWebEndpoints
                 ["description"] = rule.Description,
                 ["enabled"] = rule.Enabled,
                 ["version"] = rule.Version,
-                ["updated_at"] = rule.UpdatedAt,
+                ["updated_at"] = McpHelpers.FormatUtcInstant(rule.UpdatedAt),
                 ["updated_by"] = rule.UpdatedBy,
-                ["last_fired"] = rule.LastFired,
+                ["last_fired"] = McpHelpers.FormatUtcInstant(rule.LastFired),
                 ["expires_at_utc"] = CustomAlertExpiry.Format(rule.ExpiresAtUtc),
                 ["expired"] = rule.IsExpiredAt(DateTime.UtcNow),
             });

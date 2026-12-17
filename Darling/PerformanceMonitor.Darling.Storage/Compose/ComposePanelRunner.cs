@@ -1524,7 +1524,7 @@ internal static class ComposePanelRunner
                 var row = new JsonObject();
                 for (var i = 0; i < reader.FieldCount; i++)
                 {
-                    row[reader.GetName(i)] = reader.IsDBNull(i) ? null : DbValueToJson(reader.GetValue(i));
+                    row[reader.GetName(i)] = reader.IsDBNull(i) ? null : BucketAwareJson(reader.GetName(i), reader.GetValue(i));
                 }
 
                 rows.Add(row);
@@ -1738,6 +1738,13 @@ FROM prior");
             throw new ComposeStatementClientTimeoutException(ex);
         }
     }
+
+    /// <summary>#11922: a row's <c>bucket</c> is the date_bin of a collection time, a UTC instant, so it carries the Z like the window's own
+    /// instants. Any other time column keeps <see cref="DbValueToJson"/>'s bare text: its zone depends on the source.</summary>
+    internal static JsonValue? BucketAwareJson(string column, object value) =>
+        value is DateTime at && string.Equals(column, "bucket", StringComparison.Ordinal)
+            ? JsonValue.Create(McpHelpers.FormatUtcInstant(at))
+            : DbValueToJson(value);
 
     internal static JsonValue? DbValueToJson(object value) => value switch
     {
