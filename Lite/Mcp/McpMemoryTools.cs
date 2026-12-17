@@ -300,7 +300,7 @@ public sealed class McpMemoryTools
                 },
                 events = rows.Select(r => new
                 {
-                    sample_time = McpHelpers.FormatUtcInstant(r.SampleTime),
+                    sample_time = r.SampleTime.ToString("o"),
                     memory_notification = r.MemoryNotification,
                     memory_indicators_process = r.MemoryIndicatorsProcess,
                     memory_indicators_system = r.MemoryIndicatorsSystem,

@@ -381,16 +381,6 @@ internal static class TrendPayloads
     public const string CpuServerClockNote =
         "sample_time is the monitored server's local clock and carries no zone, so it is not UTC. get_server_properties has its utc_offset_minutes.";
 
-    /// <summary>
-    /// #11913: the basis note any read carries beside a field on the monitored server's wall clock (#11487 did it for
-    /// <c>get_cpu_utilization</c>). <see cref="CpuServerClockNote"/> is this sentence for <c>sample_time</c>.
-    /// </summary>
-    public static string ServerClockNote(string field) =>
-        field + " is the monitored server's local clock and carries no zone, so it is not UTC. get_server_properties has its utc_offset_minutes.";
-
-    /// <summary>The <c>time_basis</c> value for a field on the monitored server's wall clock.</summary>
-    public const string ServerLocalBasis = "server_local";
-
     /// <summary>Said on <c>get_cpu_utilization</c> when any bucket has no host figure (#7682): the null fields are not zeros.</summary>
     public const string HostCpuUnavailableNote =
         "other_process_cpu, total_cpu, idle_cpu and peak_total_cpu are null for buckets where the server cannot report host CPU (SQL Server on Linux before 2025 CU1). Only sql_server_cpu is measured there; null is not 0.";

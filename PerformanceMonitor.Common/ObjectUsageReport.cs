@@ -1087,10 +1087,7 @@ public static class ObjectUsageReport
         return string.Join(" ", parts);
     }
 
-    /* #11913: every instant this report prints is UTC (a server-local stamp goes through side.ToUtc first, the covered bounds and
-       collection times are the store's own UTC). A value read back from the store has Kind=Unspecified, and a plain "o" printed no
-       Z beside window_start_utc, which has one. */
-    private static string? Iso(DateTime? value) => McpHelpers.FormatUtcInstant(value);
+    private static string? Iso(DateTime? value) => value?.ToString("o", CultureInfo.InvariantCulture);
 
     private static DateTime? Newest(DateTime? a, DateTime? b) => ObjectUsageWindow.Newest(a, b);
 
