@@ -166,6 +166,9 @@ public sealed class AnalyzeServerEndReadsBesideGateLiveTests
                 var pass = service.AnalyzeAsync(context, false, phases);
                 await WaitForWaitersAsync(watcher, atLeast: 1, ct);
                 await WaitForPhaseAsync(phases, "graph", ct);
+
+                /* The mute rules read is free: it must have answered before the instant, or the pass would rightly show nothing. */
+                await WaitUntilReadEndedAsync(service, "mute rules", ct);
                 Assert.False(pass.IsCompleted);
                 passEnd.Cancel();
 
@@ -226,7 +229,8 @@ public sealed class AnalyzeServerEndReadsBesideGateLiveTests
             /* A family is held, so both reads finish while the fact pass is still out. The instant then passes, and the family ends. */
             var pass = service.AnalyzeAsync(context);
             await families.HeldReadStarted.Task.WaitAsync(TimeBudgetStore.Limit, ct);
-            await WaitUntilBothReadsEndedAsync(service, ct);
+            await WaitUntilReadEndedAsync(service, "prior occurrences", ct);
+            await WaitUntilReadEndedAsync(service, "mute rules", ct);
 
             passEnd.Cancel();
             families.Release.TrySetResult();
@@ -237,15 +241,15 @@ public sealed class AnalyzeServerEndReadsBesideGateLiveTests
         });
     }
 
-    private static async Task WaitUntilBothReadsEndedAsync(DarlingAnalysisService service, CancellationToken ct)
+    /// <summary>A finished read keeps a fixed elapsed time on the timeline: two snapshots apart that agree say it has ended.</summary>
+    private static async Task WaitUntilReadEndedAsync(DarlingAnalysisService service, string name, CancellationToken ct)
     {
-        /* A finished read keeps a fixed elapsed time: two snapshots apart that agree say it has ended. */
         while (true)
         {
-            var first = (Beside(service, "prior occurrences")!.ElapsedMs, Beside(service, "mute rules")!.ElapsedMs);
+            var first = Beside(service, name)?.ElapsedMs;
             await Task.Delay(50, ct).WaitAsync(TimeBudgetStore.Limit, ct);
-            var second = (Beside(service, "prior occurrences")!.ElapsedMs, Beside(service, "mute rules")!.ElapsedMs);
-            if (first == second)
+            var second = Beside(service, name)?.ElapsedMs;
+            if (first is not null && first == second)
                 return;
         }
     }
