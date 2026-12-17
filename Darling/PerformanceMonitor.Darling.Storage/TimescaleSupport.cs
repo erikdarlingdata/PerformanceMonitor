@@ -22310,7 +22310,8 @@ public sealed class RollupCoverage
         var from = StitchedRelationSql(legacy, "f", windowStartUtc, tier);
         var relations = new List<string>();
         var boundaries = new List<DateTime?>();
-        const string collect = "FROM collect.";
+        /* One relation reads "collect.R AS f", a split "(SELECT ... FROM collect.A WHERE bucket < T UNION ALL SELECT ... FROM collect.B WHERE bucket >= T) AS f". */
+        const string collect = "collect.";
         const string stamp = "TIMESTAMP '";
         for (var at = from.IndexOf(collect, StringComparison.Ordinal); at >= 0; at = from.IndexOf(collect, at + collect.Length, StringComparison.Ordinal))
         {
