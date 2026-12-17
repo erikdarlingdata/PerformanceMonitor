@@ -444,6 +444,37 @@ ORDER BY lower(c.database_name), c.database_name";
         new(() => FinOpsIoHourlyRoute.ResolveAsync(dataSource, serverId, rollups, coverage, cutoffUtc, cancellationToken));
 
     /// <summary>
+    /// The relations the CPU half of one database-resources answer reads (#11918): <paramref name="RowsTier"/> for the per-database rows,
+    /// <paramref name="TopTier"/> for the two top lists, and <paramref name="WholeHours"/> the io hourly route either takes when its tier is raw.
+    /// <paramref name="TopRollup"/> is the query-grain rollup the top lists read on a rollup tier, as the SQL names it. The I/O half is always
+    /// raw <c>file_io_stats</c> and is not part of this.
+    /// </summary>
+    public sealed record CpuReadRoute(RetentionTier RowsTier, RetentionTier TopTier, FinOpsIoHourlyRoute.Route? WholeHours, string TopRollup);
+
+    /// <summary>
+    /// The tiers and route <see cref="GetDatabaseResourceUsageAsync"/> and <see cref="GetTopResourceConsumersAsync"/> take for the same arguments,
+    /// so a caller can say which relation answered. It resolves the tiers exactly as those two do and shares <paramref name="sharedRoute"/>.
+    /// </summary>
+    public static async Task<CpuReadRoute> ResolveCpuReadRouteAsync(
+        RollupAvailability rollups, RollupCoverage coverage, DateTime cutoffUtc, Lazy<Task<FinOpsIoHourlyRoute.Route?>> sharedRoute)
+    {
+        var now = DateTime.UtcNow;
+        var rowsTier = RetentionTierRouter.Resolve(
+            now, cutoffUtc, rollups.DbGrainHourly, rollups.DbGrainDaily,
+            coverage.For(TimescaleSupport.QueryStatsDbHourlyView, TimescaleSupport.QueryStatsDbDailyView));
+        var topTier = RetentionTierRouter.Resolve(
+            now, cutoffUtc, rollups.QueryGrainHourly, rollups.QueryGrainDaily,
+            coverage.For(TimescaleSupport.QueryStatsHourlyView, TimescaleSupport.QueryStatsDailyView));
+        var route = rowsTier == RetentionTier.Raw || topTier == RetentionTier.Raw ? await sharedRoute.Value : null;
+        var topRollup = topTier == RetentionTier.Hourly
+            ? coverage.IoServedHourlyFor(TimescaleSupport.QueryStatsHourlyView, cutoffUtc)
+            : topTier == RetentionTier.Daily
+                ? coverage.IoServedDailyFor(TimescaleSupport.QueryStatsDailyView, cutoffUtc)
+                : "";
+        return new CpuReadRoute(rowsTier, topTier, route, topRollup);
+    }
+
+    /// <summary>
     /// Per-database resource usage for the window starting at <paramref name="cutoffUtc"/>. #11777: a window the retention router sends to raw
     /// reads its whole hours from the io hourly rollup, the route the top consumers read takes. The tier comes from the database-grain pair and the
     /// route from the caller's rollups and coverage. <paramref name="sharedRoute"/> is that route, resolved once for a caller that also reads the top

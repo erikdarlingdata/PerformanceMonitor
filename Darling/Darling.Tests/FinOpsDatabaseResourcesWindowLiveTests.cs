@@ -1,0 +1,155 @@
+/*
+ * Copyright (c) 2026 Erik Darling, Darling Data LLC
+ *
+ * This file is part of the SQL Server Performance Monitor.
+ *
+ * Licensed under the MIT License. See LICENSE file in the project root for full license information.
+ */
+
+using System;
+using System.Globalization;
+using System.Linq;
+using System.Text.Json;
+using System.Threading;
+using System.Threading.Tasks;
+using Npgsql;
+using PerformanceMonitor.Darling.Service.Mcp;
+using PerformanceMonitor.Darling.Storage;
+using Xunit;
+
+namespace Darling.Tests;
+
+/// <summary>
+/// #11918: the window fields of get_finops database_resources describe the tiers that answered. The CPU half reads the hourly rollup past raw
+/// retention and the I/O half is always raw file_io_stats, so a 168 hour read says which half starts late and names the CPU route.
+/// Each test mints a scratch store (the continuous aggregates must never be inherited).
+/// </summary>
+public sealed class FinOpsDatabaseResourcesWindowLiveTests
+{
+    private const int ServerId = -1191801;
+    private const string ServerName = "a11918-resources";
+    private const string DbA = "SalesDb";
+    private const string DbB = "ReportDb";
+    private const int Hours = 168;
+
+    /// <summary>Seeds statement rows every 20 minutes from <paramref name="statementsFrom"/> to three hours ago and one I/O row per database at <paramref name="ioFrom"/>, then refreshes the hourly rollups.</summary>
+    private static async Task<(JsonDocument Finops, JsonDocument CpuByDatabase, DateTime StatementsFrom, DateTime IoFrom)> ReadAsync(
+        double statementsFromHoursBack, double ioFromHoursBack, CancellationToken ct)
+    {
+        var baseConnectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(baseConnectionString), "Set DARLING_TEST_PG to a Postgres connection string (with TimescaleDB installed) to run the live database_resources window tests.");
+
+        await using var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct);
+        await using var connection = new NpgsqlConnection(scratch.ConnectionString);
+        await connection.OpenAsync(ct);
+        await PgMigrations.MigrateAsync(connection, ct);
+        Assert.SkipWhen(!await LiveTimescaleProbe.TryEnableAsync(scratch.ConnectionString, ct), "The hourly rollups are TimescaleDB continuous aggregates.");
+        await TimescaleSupport.ConvertToHypertablesAsync(connection, null, ct);
+        await using (var stop = new NpgsqlCommand("SELECT _timescaledb_functions.stop_background_workers()", connection))
+        {
+            await stop.ExecuteNonQueryAsync(ct);
+        }
+
+        await DarlingMcpTestData.RegisterServerAsync(connection, ServerId, ServerName, ct);
+        var now = DarlingMcpTestData.Naive(DateTime.UtcNow);
+        var top = new DateTime(now.Year, now.Month, now.Day, now.Hour, 0, 0, DateTimeKind.Unspecified);
+        var statementsFrom = now.AddHours(-statementsFromHoursBack);
+        var ioFrom = now.AddHours(-ioFromHoursBack);
+        var rows = (int)((top.AddHours(-3) - statementsFrom).TotalMinutes / 20);
+        var databases = new[] { DbA, DbB };
+        for (var i = 0; i < databases.Length; i++)
+        {
+            await DarlingMcpTestData.ExecAsync(connection, ct,
+                @"INSERT INTO collect.query_stats (collection_id, collection_time, server_id, server_name, database_name, query_hash, query_plan_hash, sql_handle, plan_handle,
+                                                   query_text, delta_execution_count, delta_worker_time, delta_elapsed_time, sample_interval_seconds)
+                  SELECT $1 + g, $2 + g * INTERVAL '20 minutes', $3, $4, $5, $6, '0xPLAN', $7, '0xP', 'SELECT 1', 3, $8, $8 * 2, 300
+                  FROM generate_series(0, $9) AS g",
+                CollectionIdGenerator.Next() + (i + 1) * 10_000_000L, statementsFrom, ServerId, ServerName, databases[i], "0xQ" + i, "0xH" + i, (long)(i + 1) * 1_000_000L, rows - 1);
+            await DarlingMcpTestData.ExecAsync(connection, ct,
+                @"INSERT INTO collect.file_io_stats (collection_id, collection_time, server_id, server_name, database_name, file_name,
+                    file_type, physical_name, size_mb, delta_reads, delta_writes, delta_read_bytes, delta_write_bytes,
+                    delta_stall_read_ms, delta_stall_write_ms)
+                  VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15)",
+                CollectionIdGenerator.Next(), ioFrom, ServerId, ServerName, databases[i], "f" + i + ".mdf", "ROWS", "D:\\data\\f" + i + ".mdf",
+                100m, 10L, 10L, 1_054_000L * (i + 1), 3_333_333L, 120L, 30L);
+        }
+
+        await TimescaleSupport.EnsureContinuousAggregatesAsync(connection, null, ct);
+        foreach (var view in new[] { TimescaleSupport.QueryStatsDbHourlyView, TimescaleSupport.QueryStatsHourlyView, TimescaleSupport.QueryStatsIoHourlyView })
+        {
+            await using var refresh = new NpgsqlCommand($"CALL refresh_continuous_aggregate('collect.{view}'::regclass, $1::timestamp, $2::timestamp)", connection);
+            refresh.Parameters.AddWithValue(statementsFrom.AddHours(-2));
+            refresh.Parameters.AddWithValue(top.AddHours(-2));
+            await refresh.ExecuteNonQueryAsync(ct);
+        }
+
+        await using var postgres = NpgsqlDataSource.Create(scratch.ConnectionString);
+        var finops = JsonDocument.Parse(await DarlingMcpFinOpsTools.GetFinOps(postgres, "database_resources", ServerName, Hours, 10, cancellationToken: ct));
+        var cpu = JsonDocument.Parse(await DarlingMcpWhoDroveItTools.GetCpuByDatabaseCore(postgres, ServerName, Hours, 20, null, ct));
+        return (finops, cpu, statementsFrom, ioFrom);
+    }
+
+    private static DateTime Start(JsonElement root) =>
+        DateTimeOffset.Parse(root.GetProperty("effective_start").GetString()!, CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal).UtcDateTime;
+
+    /// <summary>The rollup and the raw I/O both cover the whole window: the reply says so, names the route, and its per-database CPU is get_cpu_by_database's.</summary>
+    [Fact]
+    public async Task ARollupCoveredWindow_IsWhole_NamesItsRoute_AndMatchesGetCpuByDatabase()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var (finops, cpu, _, _) = await ReadAsync(statementsFromHoursBack: Hours - 1, ioFromHoursBack: Hours - 1, ct);
+        using (finops)
+        using (cpu)
+        {
+            var root = finops.RootElement;
+            Assert.False(root.GetProperty("window_truncated").GetBoolean());
+            Assert.Equal(JsonValueKind.Null, root.GetProperty("truncation_note").ValueKind);
+            Assert.Contains("hourly rollup", root.GetProperty("cpu_source").GetString(), StringComparison.Ordinal);
+            Assert.Equal("collect.file_io_stats", root.GetProperty("io_source").GetString());
+            Assert.True(Math.Abs((Start(root) - DateTime.UtcNow.AddHours(-Hours)).TotalMinutes) < 90);
+
+            foreach (var db in new[] { DbA, DbB })
+            {
+                var finopsCpu = root.GetProperty("rows").EnumerateArray().Single(r => r.GetProperty("database_name").GetString() == db).GetProperty("cpu_time_ms").GetDouble();
+                var byDatabase = cpu.RootElement.GetProperty("databases").EnumerateArray().Single(r => r.GetProperty("database_name").GetString() == db).GetProperty("cpu_ms").GetDouble();
+                Assert.Equal(byDatabase, finopsCpu, 1.0);
+            }
+        }
+    }
+
+    /// <summary>The rollup is short too: the reply is truncated, starts where the CPU figures start, and names the CPU half and not the I/O half.</summary>
+    [Fact]
+    public async Task AShortRollup_Truncates_AtTheFirstHourTheCpuFiguresInclude_AndNamesTheCpuHalf()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var (finops, _, statementsFrom, _) = await ReadAsync(statementsFromHoursBack: 100, ioFromHoursBack: Hours - 1, ct);
+        using (finops)
+        {
+            var root = finops.RootElement;
+            Assert.True(root.GetProperty("window_truncated").GetBoolean());
+            var start = Start(root);
+            Assert.InRange((statementsFrom - start).TotalMinutes, -1, 60);
+            var note = root.GetProperty("truncation_note").GetString()!;
+            Assert.Contains("rollup of query_stats", note, StringComparison.Ordinal);
+            Assert.DoesNotContain("file_io_stats", note, StringComparison.Ordinal);
+        }
+    }
+
+    /// <summary>The rollup covers the window and only the raw I/O is short: the reply starts where the I/O starts and names the I/O half, not the CPU half.</summary>
+    [Fact]
+    public async Task OnlyShortIo_Truncates_AtTheFirstIoRow_AndNamesTheIoHalf()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var (finops, _, _, ioFrom) = await ReadAsync(statementsFromHoursBack: Hours - 1, ioFromHoursBack: 40, ct);
+        using (finops)
+        {
+            var root = finops.RootElement;
+            Assert.True(root.GetProperty("window_truncated").GetBoolean());
+            Assert.InRange(Math.Abs((Start(root) - ioFrom).TotalMinutes), 0, 2);
+            var note = root.GetProperty("truncation_note").GetString()!;
+            Assert.Contains("file_io_stats", note, StringComparison.Ordinal);
+            Assert.DoesNotContain("rollup of query_stats", note, StringComparison.Ordinal);
+            Assert.Contains("hourly rollup", root.GetProperty("cpu_source").GetString(), StringComparison.Ordinal);
+        }
+    }
+}
