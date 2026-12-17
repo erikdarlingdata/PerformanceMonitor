@@ -101,19 +101,20 @@ LIMIT 1";
     /// a three-part name. $1 server_id, $2 database_name, $3 the window start (naive UTC).
     ///
     /// <para>#11909: a Query Store <c>query_id</c> has one text, so the text is read and tested once per (database, query), not once per
-    /// interval row. <c>texts</c> is the one pass that reads the text column, grouped to one text per (database, query). <c>kept</c> tests
-    /// the database's name and the text mention on those groups only. The dedupe window then carries no text and sees only the kept
-    /// groups' rows, and the text rejoins the grouped result. Before, every interval row of every database on the server (millions over 90 days)
-    /// was lowered and searched, and the rows that passed carried their full text through the dedupe window. The result is the same rows
-    /// where a (database, query) keeps one text across the window, which Query Store guarantees for a live database.</para>
+    /// interval row. <c>picks</c> is a pass over narrow columns only: each (database, query)'s newest collected row in the window.
+    /// <c>texts</c> reads the text of those rows alone, so the archive's text column is skipped for every other row. <c>kept</c> tests the
+    /// database's name and the text mention on those groups. The dedupe window then carries no text and sees only the kept groups' rows, and
+    /// the text rejoins the grouped result. Before, every interval row of every database on the server (millions over 90 days) had its text
+    /// decoded, lowered and searched, and the rows that passed carried their full text through the dedupe window. The result is the same
+    /// rows where a (database, query) keeps one text across the window. A group whose newest row has no text takes no text from an older row.</para>
     /// </summary>
     internal const string ObjectUsageStatementsSql = @"
-WITH texts AS
+WITH picks AS
 (
     SELECT
         database_name,
         query_id,
-        any_value(query_text) AS query_text
+        MAX(collection_id) AS collection_id
     FROM v_query_store_stats
     WHERE server_id = $1
     AND   database_name IS NOT NULL
@@ -122,6 +123,22 @@ WITH texts AS
     GROUP BY
         database_name,
         query_id
+),
+texts AS
+(
+    SELECT
+        p.database_name,
+        p.query_id,
+        MAX(s.query_text) AS query_text
+    FROM picks AS p
+    JOIN v_query_store_stats AS s
+      ON  s.collection_id = p.collection_id
+      AND s.database_name = p.database_name
+      AND s.query_id IS NOT DISTINCT FROM p.query_id
+    WHERE s.server_id = $1
+    GROUP BY
+        p.database_name,
+        p.query_id
 ),
 kept AS
 (
