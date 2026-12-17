@@ -1,7 +1,7 @@
 /* Runs the shipped Query Heatmap grid (wwwroot/js/pages/query-heatmap.js and query-heatmap-model.js, #6293) with the real util.js on a
    small fake DOM and prints one line of JSON. WebQueryHeatmapBehaviourTests starts it as
        node web-query-heatmap-harness.mjs <path to wwwroot/js> <scenario>
-   Stand-ins: the DOM, panels.js (its table is a marker, its renderPanel is unused here) and charts.js (openServerTabAt records its calls). */
+   Stand-ins: the DOM, panels.js (its table is a marker, its renderPanel records the descriptor) and charts.js (openServerTabAt records its calls). */
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -30,8 +30,14 @@ try {
   fs.writeFileSync(path.join(scratch, "package.json"), '{ "type": "module" }');
   fs.writeFileSync(path.join(scratch, "panels.js"),
     'import { el } from "./util.js";\n' +
-    'export const renderPanel = () => null; export const getPanelSignal = () => null; export const setPanelSignal = () => {};\n' +
-    'export const gridTable = (rows) => el("div", { class: "stub-table", "data-rows": String(rows.length) });\n');
+    'export const renderPanel = (desc) => { (globalThis.__panels = globalThis.__panels || []).push(desc); return null; }; export const getPanelSignal = () => null; export const setPanelSignal = () => {};\n' +
+    'export const gridTable = (rows) => el("div", { class: "stub-table", "data-rows": String(rows.length), "data-texts": rows.map((r) => r.top_query_text).join("|") });\n');
+  /* #12018: the follow-up reads go through util.js's readTool, which the pending scenario answers from globalThis.__read. */
+  const utilPath = path.join(scratch, "util.js");
+  const utilSource = fs.readFileSync(utilPath, "utf8");
+  if (!utilSource.includes("export function readTool(tool, params, signal, options) {")) throw new Error("readTool moved in util.js");
+  fs.writeFileSync(utilPath, utilSource.replace("export function readTool(tool, params, signal, options) {", "export function readToolReal(tool, params, signal, options) {") +
+    "\nexport function readTool(tool, params, signal, options) { return globalThis.__read ? globalThis.__read(tool, params, signal) : readToolReal(tool, params, signal, options); }\n");
   fs.writeFileSync(path.join(scratch, "charts.js"),
     'export const calls = []; export const CHART_MENU_LABELS = { atQueries: "Show Active Queries at This Time" };\n' +
     'export async function openServerTabAt(server, tMs, item) { calls.push({ server, tMs, item }); return null; }\n');
@@ -88,6 +94,98 @@ try {
     out.tableRows = tableView.every((n) => n.className === "stub-table")[0].getAttribute("data-rows");
     toggle.fire("click");
     out.gridBack = !gridView.hidden;
+  } else if (scenario === "pending") {
+    /* #12018: the first read leaves out the texts of cells that need a lookup. The grid paints from it, a hover fills a pending cell from one read of
+       its hour, and Show as table makes one full read. */
+    const reads = [];
+    const full = [
+      { time_bucket: "2026-10-21T14:00:00.0000000", bucket_index: 1, top_query_hash: "0xA1", top_query_text: "SELECT whole text of A" },
+      { time_bucket: "2026-10-21T14:05:00.0000000", bucket_index: 2, top_query_hash: "0xB2", top_query_text: "SELECT whole text of B" },
+      { time_bucket: "2026-10-21T15:00:00.0000000", bucket_index: 3, top_query_hash: "0xC3", top_query_text: "SELECT whole text of C" },
+    ];
+    globalThis.__read = async (tool, params) => {
+      reads.push({ tool, params });
+      if (globalThis.__readDelay) await new Promise((r) => setTimeout(r, globalThis.__readDelay));
+      const hourly = params.hours === 1 && params.texts_on_demand !== true;
+      const end = Date.parse(params.as_of);
+      const rows = full.filter((c) => !hourly || (Date.parse(c.time_bucket + "Z") >= end - 3600000 && Date.parse(c.time_bucket + "Z") < end));
+      return { kind: "data", data: { cells: rows.map((c) => ({ ...c, query_count: 1, top_query_text_truncated: true })) } };
+    };
+    const pend = (time, bucket, hash) => ({ time_bucket: time + ":00.0000000", bucket_index: bucket, bucket_label: "b" + bucket, query_count: 7, top_query_hash: hash, top_query_text: "", top_query_text_truncated: false, top_query_text_pending: true });
+    const pdata = { metric: "duration", bucket_minutes: 5, hours_back: 24, window_start: "2026-10-20T16:00:00.0000000Z", window_end: "2026-10-21T16:00:00.0000000Z",
+      magnitude_buckets: labels, cell_count: 4, truncated: false,
+      cells: [pend("2026-10-21T14:00", 1, "0xA1"), pend("2026-10-21T14:05", 2, "0xB2"), pend("2026-10-21T15:00", 3, "0xC3"), cell("2026-10-21T14:10", 1, 2)] };
+    const body = page.renderHeatmapBody(pdata, { server: "SRV1", columns: [], desc: { emptyText: "none" } });
+    const tds = body.every((n) => n.tag === "td" && n.className.includes("qh-band"));
+    const detailText = body.every((n) => n.className === "qh-detail-text")[0];
+    const toggle = body.every((n) => n.tag === "button" && n.className.includes("qh-toggle"))[0];
+    const tableView = body.every((n) => n.className === "qh-table")[0];
+    const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+    const tdOf = (hash) => tds.find((t) => t.getAttribute("title").includes(hash));
+    out.cellsPainted = tds.length;
+    out.readsAtPaint = reads.length;
+    out.titleBeforeRead = tdOf("0xA1").getAttribute("title");
+    tdOf("0xA1").fire("mouseenter");
+    out.hoverAtOnce = detailText.textContent;
+    out.readsAtOnce = reads.length;
+    await wait(400);
+    out.hoverFilled = detailText.textContent;
+    out.readsAfterA = reads.length;
+    out.hourRead = reads.map((r) => ({ hours: r.params.hours, as_of: r.params.as_of, metric: r.params.metric, bucket_minutes: r.params.bucket_minutes, ton: r.params.texts_on_demand === true }));
+    tdOf("0xA1").fire("mouseleave");
+    tdOf("0xB2").fire("mouseenter");
+    out.hoverBAtOnce = detailText.textContent;
+    await wait(400);
+    out.hoverBFilled = detailText.textContent;
+    out.readsAfterB = reads.length;
+    tdOf("0xB2").fire("mouseleave");
+    /* A hover that leaves before the delay makes no read. */
+    tdOf("0xC3").fire("mouseenter");
+    tdOf("0xC3").fire("mouseleave");
+    await wait(400);
+    out.readsAfterQuickPass = reads.length;
+    tdOf("0xC3").fire("click");
+    await wait(50);
+    out.selectedFilled = detailText.textContent;
+    out.readsAfterC = reads.length;
+    out.tableBuiltBeforeToggle = tableView.every((n) => n.className === "stub-table").length;
+    toggle.fire("click");
+    await wait(50);
+    const stub = tableView.every((n) => n.className === "stub-table")[0];
+    out.tableRows = stub ? stub.getAttribute("data-rows") : null;
+    out.tableTexts = stub ? stub.getAttribute("data-texts") : null;
+    out.readsAfterTable = reads.length;
+    const last = reads[reads.length - 1].params;
+    out.tableRead = { hours: last.hours, as_of: last.as_of, limit: last.limit, metric: last.metric, bucket_minutes: last.bucket_minutes, ton: last.texts_on_demand === true };
+    toggle.fire("click"); toggle.fire("click");
+    out.readsAfterToggles = reads.length;
+    /* A cell whose text no row answers keeps its hash. */
+    const orphan = { ...pdata, cells: [pend("2026-10-21T10:00", 1, "0xFF")] };
+    const body2 = page.renderHeatmapBody(orphan, { server: "SRV1", columns: [], desc: { emptyText: "none" } });
+    const td2 = body2.every((n) => n.tag === "td" && n.className.includes("qh-band"))[0];
+    const detail2 = body2.every((n) => n.className === "qh-detail-text")[0];
+    td2.fire("mouseenter");
+    await wait(400);
+    out.orphanLine = detail2.textContent;
+    /* A grid drawn again before its read answers is not filled by the old answer. */
+    const body3 = page.renderHeatmapBody(pdata, { server: "SRV1", columns: [], desc: { emptyText: "none" } });
+    const td3 = body3.every((n) => n.tag === "td" && n.className.includes("qh-band")).find((t) => t.getAttribute("title").includes("0xA1"));
+    const detail3 = body3.every((n) => n.className === "qh-detail-text")[0];
+    globalThis.__readDelay = 300;
+    td3.fire("mouseenter");
+    await wait(220);
+    page.renderHeatmapBody(pdata, { server: "SRV1", columns: [], desc: { emptyText: "none" } });
+    await wait(500);
+    out.staleLine = detail3.textContent;
+  } else if (scenario === "firstRead") {
+    /* #12018: a card that opens on the grid leaves the texts out of its first read, and one that opens on the table (a phone-width window) asks for them. */
+    const asked = (narrow) => {
+      globalThis.window = { matchMedia: () => ({ matches: narrow }) };
+      page.queryHeatmapCard({ server: "SRV1", hours: 24, label: "24 hours", columns: [], emptyText: "none" });
+      return globalThis.__panels[globalThis.__panels.length - 1].params.texts_on_demand === true;
+    };
+    out.gridAsksOnDemand = asked(false);
+    out.tableAsksOnDemand = asked(true);
   } else if (scenario === "caption") {
     /* #6353: the legend's order sentence, per metric the control offers. */
     out.captions = {};

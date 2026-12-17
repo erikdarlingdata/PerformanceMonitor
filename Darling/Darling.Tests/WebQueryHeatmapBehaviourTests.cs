@@ -275,4 +275,60 @@ public sealed class WebQueryHeatmapBehaviourTests
         Assert.Equal(0, r.GetProperty("toggle").GetInt32());
         Assert.True(r.GetProperty("tableShown").GetBoolean());
     }
+
+    /// <summary>#12018: a card that opens on its table prints every text, so its one read asks for them. Only a card that opens on the grid leaves them out.</summary>
+    [Fact]
+    public void TheFirstRead_LeavesTheTextsOut_OnlyWhenTheCardOpensOnTheGrid()
+    {
+        var r = Run("firstRead");
+
+        Assert.True(r.GetProperty("gridAsksOnDemand").GetBoolean());
+        Assert.False(r.GetProperty("tableAsksOnDemand").GetBoolean());
+    }
+
+    /// <summary>
+    /// #12018: the first read leaves the texts of long cells out. The grid paints from it with no further read, a hover on a pending cell shows the bin, count and hash
+    /// at once and fills the text from one read of the hour that holds the cell (a second cell of that hour makes no read, a hover that leaves before the delay makes none),
+    /// a selected cell reads its own hour, a cell no row answers keeps its hash, a grid drawn again is not filled by the old answer, and Show as table makes one full read
+    /// of the painted window and as_of and shows the table with the texts.
+    /// </summary>
+    [Fact]
+    public void ThePendingCells_PaintFromTheFirstRead_AndTheirTextsComeOnHoverAndOnTheTable()
+    {
+        var r = Run("pending");
+
+        Assert.Equal(4, r.GetProperty("cellsPainted").GetInt32());
+        Assert.Equal(0, r.GetProperty("readsAtPaint").GetInt32());
+        Assert.EndsWith("Query hash 0xA1", r.GetProperty("titleBeforeRead").GetString());
+        Assert.EndsWith("Query hash 0xA1", r.GetProperty("hoverAtOnce").GetString());
+        Assert.Equal(0, r.GetProperty("readsAtOnce").GetInt32());
+        Assert.EndsWith("SELECT whole text of A", r.GetProperty("hoverFilled").GetString());
+        Assert.Equal(1, r.GetProperty("readsAfterA").GetInt32());
+        var hour = r.GetProperty("hourRead")[0];
+        Assert.Equal(1, hour.GetProperty("hours").GetInt32());
+        Assert.Equal("2026-10-21T15:00:00.000Z", hour.GetProperty("as_of").GetString());
+        Assert.Equal("duration", hour.GetProperty("metric").GetString());
+        Assert.Equal(5, hour.GetProperty("bucket_minutes").GetInt32());
+        Assert.False(hour.GetProperty("ton").GetBoolean());
+
+        Assert.EndsWith("SELECT whole text of B", r.GetProperty("hoverBAtOnce").GetString());
+        Assert.Equal(1, r.GetProperty("readsAfterB").GetInt32());
+        Assert.Equal(1, r.GetProperty("readsAfterQuickPass").GetInt32());
+        Assert.EndsWith("SELECT whole text of C", r.GetProperty("selectedFilled").GetString());
+        Assert.Equal(2, r.GetProperty("readsAfterC").GetInt32());
+
+        Assert.Equal(0, r.GetProperty("tableBuiltBeforeToggle").GetInt32());
+        Assert.Equal("4", r.GetProperty("tableRows").GetString());
+        Assert.Equal("SELECT whole text of A|SELECT whole text of B|SELECT whole text of C|SELECT 1", r.GetProperty("tableTexts").GetString());
+        Assert.Equal(3, r.GetProperty("readsAfterTable").GetInt32());
+        var table = r.GetProperty("tableRead");
+        Assert.Equal(24, table.GetProperty("hours").GetInt32());
+        Assert.Equal("2026-10-21T16:00:00.0000000Z", table.GetProperty("as_of").GetString());
+        Assert.Equal(2016, table.GetProperty("limit").GetInt32());
+        Assert.False(table.GetProperty("ton").GetBoolean());
+        Assert.Equal(3, r.GetProperty("readsAfterToggles").GetInt32());
+
+        Assert.EndsWith("Query hash 0xFF", r.GetProperty("orphanLine").GetString());
+        Assert.EndsWith("Query hash 0xA1", r.GetProperty("staleLine").GetString());
+    }
 }

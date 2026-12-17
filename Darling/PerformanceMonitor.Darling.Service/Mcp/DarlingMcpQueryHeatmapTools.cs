@@ -106,9 +106,10 @@ public sealed class DarlingMcpQueryHeatmapTools
         bool full_text,
         ILogger? logger,
         CancellationToken cancellationToken,
-        bool fitBudget = false)
+        bool fitBudget = false,
+        bool textsOnDemand = false)
         => GetQueryHeatmap(
-            postgres, server_name, hours_back, metric, databaseFilter, bucket_minutes, limit, as_of, full_text, logger, boundTheRead: true, cancellationToken, fitBudget);
+            postgres, server_name, hours_back, metric, databaseFilter, bucket_minutes, limit, as_of, full_text, logger, boundTheRead: true, cancellationToken, fitBudget, textsOnDemand);
 
     /// <summary><see cref="GetQueryHeatmap(NpgsqlDataSource, string?, int, string?, DatabaseFilter, int, int, string?, bool, ILogger?, CancellationToken)"/> with the choice
     /// of reading the whole window at once (<paramref name="boundTheRead"/> false), which is the oracle the tests compare the bounded read to (#9965).</summary>
@@ -125,7 +126,8 @@ public sealed class DarlingMcpQueryHeatmapTools
         ILogger? logger,
         bool boundTheRead,
         CancellationToken cancellationToken,
-        bool fitBudget = false)
+        bool fitBudget = false,
+        bool textsOnDemand = false)
     {
         var (resolved, error) = await DarlingServerResolver.ResolveOrErrorAsync(postgres, server_name, cancellationToken);
         if (error != null) return error;
@@ -261,7 +263,18 @@ public sealed class DarlingMcpQueryHeatmapTools
                     first_time_bin = McpHelpers.FormatUtcInstant(shown[0].TimeBucket),
                     last_time_bin = McpHelpers.FormatUtcInstant(shown[^1].TimeBucket),
                     truncated,
-                    cells = shown.Select(c => new
+                    /* #12018: the web page's first read (textsOnDemand) names which cells still wait for their text. The MCP reply and the default web read carry no such key. */
+                    cells = textsOnDemand ? shown.Select(c => (object)new
+                    {
+                        time_bucket = McpHelpers.FormatUtcInstant(c.TimeBucket),
+                        bucket_index = c.BucketIndex,
+                        bucket_label = labels[Math.Clamp(c.BucketIndex, 0, DarlingQueryHeatmapReader.BucketCount - 1)],
+                        query_count = c.QueryCount,
+                        top_query_hash = c.TopQueryHash,
+                        top_query_text = c.TopQueryText,
+                        top_query_text_truncated = c.TopQueryTextTruncated,
+                        top_query_text_pending = c.TopQueryTextPending,
+                    }) : shown.Select(c => (object)new
                     {
                         time_bucket = McpHelpers.FormatUtcInstant(c.TimeBucket),
                         bucket_index = c.BucketIndex,
@@ -292,7 +305,7 @@ public sealed class DarlingMcpQueryHeatmapTools
                the web page keeps every cell, so those two read every text. */
             var read = await DarlingQueryHeatmapReader.GetQueryHeatmapRoutedAsync(
                 postgres, coverage, resolved.ServerId, parsedMetric, start, end, databaseFilter, bucket_minutes, limit + 1, previewLength, boundTheRead, hooks: null,
-                replyCut: fitBudget && !full_text ? answered => Cut(answered).Shown : null, cancellationToken);
+                replyCut: fitBudget && !full_text ? answered => Cut(answered).Shown : null, cancellationToken, deferWholeTexts: textsOnDemand && !full_text);
             var rows = read.Rows;
 
             if (rows.Count == 0)
