@@ -195,12 +195,16 @@ SELECT /* PerformanceMonitorLite */
     /// #6254: the connection string for the server's Query Store replica, null when none is set. The same secret resolution as
     /// <see cref="ResolveConnectionString"/>; the builder is <see cref="MonitoredServerConnection.BuildQueryStoreReplicaConnectionString"/>.
     /// </summary>
-    public static string? ResolveQueryStoreReplicaConnectionString(MonitoredServer config, bool isAzureSqlDatabase, ILogger? logger = null) =>
+    public static string? ResolveQueryStoreReplicaConnectionString(
+        MonitoredServer config, bool isAzureSqlDatabase, ILogger? logger = null, IPasswordKeyRing? ring = null) =>
         /* The builder takes the replica from the identity the password seal opens with and resolves the password itself (a stored
            reference only when darling.json declares it), and returns null for an Azure SQL Database. */
-        MonitoredServerConnection.BuildQueryStoreReplicaConnectionString(config, isAzureSqlDatabase);
+        MonitoredServerConnection.BuildQueryStoreReplicaConnectionString(config, isAzureSqlDatabase, ring);
 
-    public static string ResolveConnectionString(MonitoredServer config, ILogger? logger = null)
+    /// <param name="ring">The key a saved password opens with. Null is the process's <see cref="DarlingPasswordKey.Current"/>, which the
+    /// service sets at its start. A command line verb passes the ring it opened from the key file (#12008), because nothing sets
+    /// <c>Current</c> in that process.</param>
+    public static string ResolveConnectionString(MonitoredServer config, ILogger? logger = null, IPasswordKeyRing? ring = null)
     {
         string? password = null;
         if (config.RequiresResolvedSecret)
@@ -210,7 +214,7 @@ SELECT /* PerformanceMonitorLite */
             /* #5366: one dispatch on every platform. A reference or a sealed value resolves anywhere; an old-format
                DPAPI value opens only on Windows and says so on any other platform. The password slot takes the same
                env:/file: references as everywhere else (#1804); a literal still works and still warns below. */
-            password = DarlingSecrets.ResolvePassword(config, out var usedPlaintext);
+            password = DarlingSecrets.ResolvePassword(config, out var usedPlaintext, ring);
 
             if (usedPlaintext)
             {
@@ -548,14 +552,15 @@ SELECT pg_catalog.current_setting('performance_monitor.is_aurora', true)";
     }
 
     /// <summary>Connects, probes, and returns the runtime state for one configured server.</summary>
-    public static async Task<ServerRuntime> ConnectAsync(MonitoredServer config, ILogger? logger, CancellationToken cancellationToken)
+    public static async Task<ServerRuntime> ConnectAsync(
+        MonitoredServer config, ILogger? logger, CancellationToken cancellationToken, IPasswordKeyRing? ring = null)
     {
         if (config.IsPostgres)
         {
-            return await ConnectPostgresAsync(config, logger, cancellationToken);
+            return await ConnectPostgresAsync(config, logger, cancellationToken, ring);
         }
 
-        var connectionString = ResolveConnectionString(config, logger);
+        var connectionString = ResolveConnectionString(config, logger, ring);
         var storageName = config.StorageName;
 
         using var connection = new SqlConnection(connectionString);
@@ -627,10 +632,10 @@ SELECT pg_catalog.current_setting('performance_monitor.is_aurora', true)";
     /// T-SQL definition away from this target regardless of their values.</para>
     /// </summary>
     private static Task<ServerRuntime> ConnectPostgresAsync(
-        MonitoredServer config, ILogger? logger, CancellationToken cancellationToken) =>
-        ConnectPostgresAsync(config, ResolveConnectionString(config, logger), logger, cancellationToken);
+        MonitoredServer config, ILogger? logger, CancellationToken cancellationToken, IPasswordKeyRing? ring) =>
+        ConnectPostgresAsync(config, ResolveConnectionString(config, logger, ring), logger, cancellationToken);
 
-    /// <summary><see cref="ConnectPostgresAsync(MonitoredServer, ILogger?, CancellationToken)"/> over a connection
+    /// <summary><see cref="ConnectPostgresAsync(MonitoredServer, ILogger?, CancellationToken, IPasswordKeyRing?)"/> over a connection
     /// string already resolved from <paramref name="config"/>; a test passes one without the pin, as a pooler that
     /// drops the startup options would leave it (#6143).</summary>
     internal static async Task<ServerRuntime> ConnectPostgresAsync(
@@ -827,7 +832,7 @@ FROM pg_catalog.pg_control_system() AS s";
     /// </summary>
     public static async Task<ConnectionProbeResult> ProbeAsync(
         MonitoredServer config, ILogger? logger, CancellationToken cancellationToken, bool runsAsConsoleUser = false,
-        IReadOnlyList<string>? columnStatsDatabases = null)
+        IReadOnlyList<string>? columnStatsDatabases = null, IPasswordKeyRing? ring = null)
     {
         if (config is null)
         {
@@ -836,11 +841,11 @@ FROM pg_catalog.pg_control_system() AS s";
 
         try
         {
-            var runtime = await ConnectAsync(config, logger, cancellationToken);
+            var runtime = await ConnectAsync(config, logger, cancellationToken, ring);
             var isPostgres = runtime.Target.Engine == CollectorTargetEngine.PostgreSql;
             /* #6254: a server with a Query Store replica is tested on both connections, so a replica that cannot be reached shows now
                and not as a collection that quietly reads the primary. Its failure is a warning: the primary answered. */
-            var (replicaHost, replicaError, replicaErrorKind) = await ProbeQueryStoreReplicaAsync(config, runtime.Target.IsAzureSqlDb, logger, cancellationToken);
+            var (replicaHost, replicaError, replicaErrorKind) = await ProbeQueryStoreReplicaAsync(config, runtime.Target.IsAzureSqlDb, logger, cancellationToken, ring: ring);
             /* #6459: an Azure SQL Database has no readable-replica Query Store read, so the setting is saved and never used. The
                replica is not opened (nothing to test), and the result says so, so the operator is told at save time and not left
                to notice that read_source never fills in. */
@@ -1077,7 +1082,7 @@ FROM pg_catalog.pg_control_system() AS s";
     /// </summary>
     internal static async Task<(string? Host, string? Error, string? ErrorKind)> ProbeQueryStoreReplicaAsync(
         MonitoredServer config, bool isAzureSqlDatabase, ILogger? logger, CancellationToken cancellationToken,
-        Func<string, System.Data.Common.DbConnection>? createConnection = null)
+        Func<string, System.Data.Common.DbConnection>? createConnection = null, IPasswordKeyRing? ring = null)
     {
         if (config.IsPostgres || isAzureSqlDatabase
             || PerformanceMonitor.Darling.Storage.QueryStoreReplicaSetting.Normalize(config.ConnectionIdentity.QueryStoreReplica) is not { } host)
@@ -1087,7 +1092,7 @@ FROM pg_catalog.pg_control_system() AS s";
 
         try
         {
-            var connectionString = ResolveQueryStoreReplicaConnectionString(config, isAzureSqlDatabase, logger);
+            var connectionString = ResolveQueryStoreReplicaConnectionString(config, isAzureSqlDatabase, logger, ring);
             if (connectionString is null)
             {
                 return (null, null, null);

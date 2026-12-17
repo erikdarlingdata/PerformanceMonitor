@@ -7,6 +7,8 @@
  */
 
 using System;
+using System.Collections.Generic;
+using System.Linq;
 using System.Security.Cryptography;
 using System.Threading;
 using System.Threading.Tasks;
@@ -188,6 +190,26 @@ internal static class DarlingCliSealKey
             }
         }
     }
+
+    /// <summary>The sentence a command line verb's FAIL line carries when it could not read the password key (#12008). Worded for both
+    /// platforms: an elevated prompt is an Administrator prompt on Windows, and root or the service's own account on Linux.</summary>
+    internal const string CommandLineKeyUnreadableReason =
+        "This command could not read the password key, so it cannot open the saved password for this server. "
+        + "Run it from an elevated prompt (an Administrator prompt on Windows, or as root or the service's own account on Linux), "
+        + "or check the 'passwordKey' setting if the key is kept outside the credentials directory.";
+
+    /// <summary>
+    /// The ring a command line verb opens the saved passwords of monitored servers with (#12008). Nothing sets
+    /// <see cref="DarlingPasswordKey.Current"/> in a command line process (only the service's start does), so the verb reads the key file
+    /// itself, read only, as <see cref="TryOpenFileRing"/> does. Null when none of <paramref name="servers"/> holds a sealed password, so
+    /// the key file is not touched for a configuration that has no use for it. When the key cannot be read it is a ring that refuses with
+    /// <see cref="CommandLineKeyUnreadableReason"/>, so the failure names this command and not the service's start.
+    /// </summary>
+    internal static IPasswordKeyRing? OpenRingForSavedPasswords(
+        IEnumerable<MonitoredServer> servers, DarlingConfig config, string? configPath, ILogger? logger) =>
+        servers.Any(s => s.RequiresResolvedSecret && !string.IsNullOrWhiteSpace(s.EncryptedPassword) && PasswordSeal.IsSealed(s.EncryptedPassword))
+            ? TryOpenFileRing(config, configPath, logger) ?? DarlingPasswordKey.Refusing(CommandLineKeyUnreadableReason)
+            : null;
 
     private static Decision Refused(string reason) => new(DarlingPasswordKey.Refusing(reason), null);
 
