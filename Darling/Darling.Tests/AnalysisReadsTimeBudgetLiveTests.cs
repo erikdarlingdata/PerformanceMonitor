@@ -81,8 +81,17 @@ internal sealed class TimeBudgetFamilies(Func<AnalysisContext, bool> holds, bool
             QuickReadsBesideTheHeldOneFinished.TrySetResult();
     }
 
+    /// <summary>Set when the fact pass starts (#11989), so a test can tell a pass that had not started from one that had.</summary>
+    public TaskCompletionSource FactPassStarted { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+    /// <summary>The separately monitored databases the context held when the fact pass started (#11989). Null when the context held none.</summary>
+    public IReadOnlyList<string>? SeparatelyMonitoredWhenTheFactPassStarted { get; private set; }
+
     public async Task<List<Fact>> CollectFactsAsync(AnalysisContext context)
     {
+        SeparatelyMonitoredWhenTheFactPassStarted = context.SeparatelyMonitoredDatabases;
+        FactPassStarted.TrySetResult();
+
         var families = new List<Func<AnalysisContext, List<Fact>, Task>>
         {
             CollectQuickThingFactsAsync,
