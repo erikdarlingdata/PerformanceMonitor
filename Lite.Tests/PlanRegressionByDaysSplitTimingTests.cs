@@ -119,6 +119,13 @@ public sealed class PlanRegressionByDaysSplitTimingTests : IDisposable
         await _store.CreateArchiveViewsAsync();
         await QueryStoreIntervalNewest.RefreshAsync(_store, TimeSpan.FromSeconds(120), null, TestContext.Current.CancellationToken);
         var reconcile = await QueryStoreDerivedFiles.ReconcileAsync(_store.ArchivePath, null, TestContext.Current.CancellationToken);
+        var drop = EnvInt("PM_QS_DROP_DAY_FILES", 0);
+        foreach (var (day, path) in QueryStoreDayFiles.CurrentDays(_store.ArchivePath!).OrderByDescending(x => x.Day).Take(drop).ToList())
+        {
+            File.Delete(path);
+            Keep($"dropped the day file of {day}");
+        }
+
         Keep($"seed: {days} days, {keys} keys, hot hours {hotHours}, archive files {Directory.GetFiles(archive, "*.parquet").Length}, day files {QueryStoreDayFiles.CurrentDays(_store.ArchivePath!).Count}");
         _ = reconcile;
         return now;
@@ -139,7 +146,8 @@ SELECT CAST({d} AS BIGINT) * 1000000000 + (h * 4 + c) * 10000000 + p, ts, {Serve
        2000 + (p * 37) % 3000, 100 + (p % 40), '0xPLAN' || p, false, 0
 FROM (SELECT p, h, c, TIMESTAMP '{dayText}' + to_hours(h) + to_minutes(c * 15) AS ts
       FROM range(0, {keys}) AS pp(p) CROSS JOIN range(0, 24) AS hh(h) CROSS JOIN range(0, 4) AS cc(c)
-      WHERE ((p * 7 + h * 13 + {d}) % 24) < 6 AND (c = (p + h) % 4 OR ((p + c) % 5) < 2)) s
+      WHERE ((p * 7 + h * 13 + {d}) % 24) < 6 AND (c = (p + h) % 4 OR ((p + c) % 5) < 2)
+      AND NOT ((p // 3 + 1) % 250 = 0 AND ((p % 3 = 0 AND {d} >= {days - 2}) OR (p % 3 = 1) OR (p % 3 = 2 AND {d} < {days - 2})))) s
 WHERE ts <= TIMESTAMP '{dataEnd}'";
 
     private static AnalysisContext Context(DateTime end, int hours) => new()
@@ -165,16 +173,6 @@ WHERE ts <= TIMESTAMP '{dataEnd}'";
         var token = TestContext.Current.CancellationToken;
         var now = await SeedAsync(EnvInt("PM_QS_DAYS", 18), EnvInt("PM_QS_KEYS", 46_600), EnvInt("PM_QS_HOT_HOURS", 6));
         var store = _store!;
-
-        var drop = EnvInt("PM_QS_DROP_DAY_FILES", 0);
-        if (drop > 0)
-        {
-            foreach (var (day, path) in QueryStoreDayFiles.CurrentDays(store.ArchivePath!).OrderByDescending(x => x.Day).Take(drop).ToList())
-            {
-                File.Delete(path);
-                Keep($"dropped the day file of {day}");
-            }
-        }
 
         var first = Context(now, 24);
         var second = Context(now, 48);
