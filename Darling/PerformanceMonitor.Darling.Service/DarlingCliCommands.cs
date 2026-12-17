@@ -901,9 +901,12 @@ public static partial class DarlingCliCommands
             cancellationToken);
 
     /// <summary>The verb's body, with how the service's registered account is found passed in so a test names one without registering a service (#8006).</summary>
+    /// <param name="probeAsConsole">A test seam for the in-process probe, given the ring the verb opened (#12008). Null probes with
+    /// <see cref="DarlingServerConnector.ProbeAsync"/>.</param>
     internal static async Task<int> ValidateConfigAsync(
         string? configPath, TextWriter output, TextWriter error,
-        Func<string, SecurityIdentifier?> registeredServiceAccount, CancellationToken cancellationToken)
+        Func<string, SecurityIdentifier?> registeredServiceAccount, CancellationToken cancellationToken,
+        Func<MonitoredServer, IPasswordKeyRing?, CancellationToken, Task<ConnectionProbeResult>>? probeAsConsole = null)
     {
         DarlingConfig config;
         try
@@ -1009,12 +1012,18 @@ public static partial class DarlingCliCommands
             serviceTester = new DarlingServiceConnectionTest.LazyStoreServiceConnectionTester(testerConnectionString);
         }
 
+        /* #12008: nothing sets the process-wide key in a command line process, so a saved password opens only with the ring read here, once,
+           from the key file. A server with no saved password never reads the file. */
+        var ring = DarlingCliSealKey.OpenRingForSavedPasswords(targets, config, DarlingConfig.ResolveConfigPath(configPath), null);
+
         bool allReachable;
         try
         {
             allReachable = await ProbeTargetsAsync(
                 targets, output, serviceTester,
-                (server, token) => DarlingServerConnector.ProbeAsync(server, null, token, runsAsConsoleUser: true),
+                (server, token) => probeAsConsole is null
+                    ? DarlingServerConnector.ProbeAsync(server, null, token, runsAsConsoleUser: true, ring: ring)
+                    : probeAsConsole(server, ring, token),
                 OperatingSystem.IsWindows(), DarlingServiceConnectionTest.ConsoleIdentity(), cancellationToken);
         }
         finally
@@ -10126,22 +10135,33 @@ ORDER BY rt.server_id NULLS FIRST, server_label, rt.server_id";
     /// <param name="rest">The arguments AFTER the verb itself.</param>
     public static Task<int> DropXeSessionsAsync(
         string[] rest, TextWriter output, TextWriter error, CancellationToken cancellationToken) =>
-        DropXeSessionsAsync(rest, ConnectXeSessionCleanupTargetAsync, output, error, cancellationToken);
+        DropXeSessionsCoreAsync(rest, ConnectXeSessionCleanupTargetAsync, output, error, cancellationToken);
 
     /// <summary>The connector the public verb uses: the shared server connector, wrapped as the cleanup target, with the servers
     /// the verb resolved the target in so the target knows the other registrations of an Azure SQL Database server. Throws when
     /// the server cannot be reached.</summary>
     private static async Task<IXeSessionCleanupTarget> ConnectXeSessionCleanupTargetAsync(
-        MonitoredServer server, IReadOnlyList<MonitoredServer> registry, XeCleanupStoreFacts facts, CancellationToken cancellationToken)
+        MonitoredServer server, IReadOnlyList<MonitoredServer> registry, XeCleanupStoreFacts facts, IPasswordKeyRing? ring, CancellationToken cancellationToken)
     {
-        var runtime = await DarlingServerConnector.ConnectAsync(server, logger: null, cancellationToken);
+        var runtime = await DarlingServerConnector.ConnectAsync(server, logger: null, cancellationToken, ring);
         return new SqlServerXeSessionCleanupTarget(runtime, sessionNames: null, registry, facts);
     }
 
     /// <summary>The verb with the connection injected, so a test drives the connect-and-drop path without a SQL Server.</summary>
-    internal static async Task<int> DropXeSessionsAsync(
+    internal static Task<int> DropXeSessionsAsync(
         string[] rest,
         Func<MonitoredServer, IReadOnlyList<MonitoredServer>, XeCleanupStoreFacts, CancellationToken, Task<IXeSessionCleanupTarget>> connect,
+        TextWriter output,
+        TextWriter error,
+        CancellationToken cancellationToken,
+        Func<DarlingConfig, CancellationToken, Task<XeCleanupStoreFacts>>? readStoreFacts = null) =>
+        DropXeSessionsCoreAsync(rest, (server, registry, facts, _, token) => connect(server, registry, facts, token), output, error, cancellationToken, readStoreFacts);
+
+    /// <summary>The verb's body. <paramref name="connect"/> is given the ring the saved password opens with, read from the key file here
+    /// because nothing sets the process-wide key in a command line process (#12008). Null when the server holds no sealed password.</summary>
+    internal static async Task<int> DropXeSessionsCoreAsync(
+        string[] rest,
+        Func<MonitoredServer, IReadOnlyList<MonitoredServer>, XeCleanupStoreFacts, IPasswordKeyRing?, CancellationToken, Task<IXeSessionCleanupTarget>> connect,
         TextWriter output,
         TextWriter error,
         CancellationToken cancellationToken,
@@ -10234,7 +10254,8 @@ ORDER BY rt.server_id NULLS FIRST, server_label, rt.server_id";
         IXeSessionCleanupTarget target;
         try
         {
-            target = await connect(server, targets, facts, cancellationToken);
+            var ring = DarlingCliSealKey.OpenRingForSavedPasswords([server], config, DarlingConfig.ResolveConfigPath(configPath), null);
+            target = await connect(server, targets, facts, ring, cancellationToken);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {

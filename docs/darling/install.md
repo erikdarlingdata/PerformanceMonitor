@@ -166,6 +166,8 @@ A `Configuration is invalid:` block lists literal problems for each field. Fix t
 
 This command connects as you, the console user, and not as the service account. For `"auth": "integrated"` servers, a `[PASS]` proves reachability and a well-formed config. The grants that matter at runtime belong to the service account. The per-server connect lines in step 7 are the real proof.
 
+A server whose SQL password is saved in the store (added in the web dashboard, through MCP or in the Viewer) is opened with the password key file, which the command reads itself. Run the command from an elevated prompt (an Administrator prompt on Windows, or as root or the service's own account on Linux). From a console that cannot read the key, that server's line says the command could not read the password key, and the command exits with code `1`. `--drop-xe-sessions` reads the key the same way.
+
 ## Step 6: Install the service
 
 The easy way is to double-click `Install-Darling.cmd` in the install folder. It asks Windows for administrator rights and runs the script with the execution policy bypassed for that one run only. The policy of your machine does not change, and there is nothing to unblock. Any arguments pass through (`Install-Darling.cmd -Network`).
