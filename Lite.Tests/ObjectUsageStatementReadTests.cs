@@ -106,10 +106,11 @@ GROUP BY
             _nextId--, at, ServerId, database, queryId, executions, intervalId, intervalStart, text, viaDimension);
     }
 
-    private async Task<(DuckDbInitializer Store, DuckDBConnection Connection)> OpenAsync(Action<DuckDBConnection> seed, int archiveOlderThanDays)
+    private string StorePath => Path.Combine(_root, "monitor.duckdb");
+
+    /// <summary>Seeds the store, archives what is older than <paramref name="archiveOlderThanDays"/> days into a parquet file, and opens a plain connection to read it.</summary>
+    private async Task<DuckDBConnection> SeedAndArchiveAsync(DuckDbInitializer store, Action<DuckDBConnection> seed, int archiveOlderThanDays)
     {
-        Directory.CreateDirectory(_root);
-        var store = new DuckDbInitializer(Path.Combine(_root, "monitor.duckdb"));
         await store.InitializeFromTemplateAsync();
         using (store.AcquireReadLock())
         using (var seedConnection = store.CreateConnection())
@@ -124,9 +125,9 @@ GROUP BY
         };
         await archive.ArchiveOldDataAsync(hotDataHours: archiveOlderThanDays * 24);
 
-        var connection = new DuckDBConnection($"Data Source={Path.Combine(_root, "monitor.duckdb")}");
+        var connection = new DuckDBConnection($"Data Source={StorePath}");
         await connection.OpenAsync();
-        return (store, connection);
+        return connection;
     }
 
     [Fact]
@@ -141,7 +142,10 @@ GROUP BY
             "select 1 from dbo.nothing",
         };
 
-        var (store, connection) = await OpenAsync(
+        Directory.CreateDirectory(_root);
+        using var store = new DuckDbInitializer(StorePath);
+        using var connection = await SeedAndArchiveAsync(
+            store,
             c =>
             {
                 /* Each statement has an old interval (it ends up in the archive file) and a recent one (hot), the open interval collected twice, and its
@@ -155,7 +159,7 @@ GROUP BY
                     Snapshot(c, _end.AddDays(-2).AddMinutes(i + 20), "Other", queryId, 200 + i, 5, texts[i], viaDimension);
                 }
 
-                /* The database's own statements, one with a NULL query_id, with and without text, and a statement of another server. */
+                /* The database's own statements, one with a NULL query_id, with and without text. */
                 Snapshot(c, _end.AddDays(-12), "Sales", 90, 300, 7, "select 1 from dbo.own", true);
                 Snapshot(c, _end.AddDays(-2), "Sales", null, 301, 3, null, false);
                 Snapshot(c, _end.AddDays(-2), "Sales", null, 301, 6, null, false);
@@ -163,26 +167,26 @@ GROUP BY
                 Snapshot(c, _end.AddDays(-2), "Sales", 91, 303, 2, null, false);
             },
             archiveOlderThanDays: 5);
-        using (store)
-        using (connection)
-        {
-            var windowStart = _end.AddDays(-30);
-            var found = 0;
-            foreach (var name in new[] { "Sales", "sa_es", "Sa%", "SA.es", "sa(ES", @"sa\ES", "[sa_es]", "Caf\u00e9", "a.b", "nomatch" })
-            {
-                found += await StoreQueryDifferential.AssertSameRowsAsync(
-                    connection, OldSql, LocalDataService.ObjectUsageStatementsSql, new object?[] { ServerId, name, windowStart },
-                    new StoreDifferentialOptions { Unordered = true }, ct);
-            }
 
-            Assert.True(found > 10, "the seed must return rows for the names, or the comparison is vacuous");
+        var windowStart = _end.AddDays(-30);
+        var found = 0;
+        foreach (var name in new[] { "Sales", "sa_es", "Sa%", "SA.es", "sa(ES", @"sa\ES", "[sa_es]", "Caf\u00e9", "a.b", "nomatch" })
+        {
+            found += await StoreQueryDifferential.AssertSameRowsAsync(
+                connection, OldSql, LocalDataService.ObjectUsageStatementsSql, new object?[] { ServerId, name, windowStart },
+                new StoreDifferentialOptions { Unordered = true }, ct);
         }
+
+        Assert.True(found > 10, "the seed must return rows for the names, or the comparison is vacuous");
     }
 
     [Fact]
     public async Task AStatementThatMentionsTheNameInOnlySomeSnapshots_IsFoundWhicheverBranchHoldsTheText_AndCountsEverySnapshot()
     {
-        var (store, connection) = await OpenAsync(
+        Directory.CreateDirectory(_root);
+        using var store = new DuckDbInitializer(StorePath);
+        using var connection = await SeedAndArchiveAsync(
+            store,
             c =>
             {
                 /* The mention is in the archived snapshot only: the hot one has no text (a key set built from the hot rows would miss it). */
@@ -199,33 +203,30 @@ GROUP BY
                 Snapshot(c, _end.AddDays(-2), "Sales", 4, 203, 9, null, false);
             },
             archiveOlderThanDays: 5);
-        using (store)
-        using (connection)
-        {
-            var data = new LocalDataService(store);
-            using var read = await data.OpenConnectionAsync();
-            using var command = read.CreateCommand();
-            command.CommandText = LocalDataService.ObjectUsageStatementsSql;
-            command.Parameters.Add(new DuckDBParameter { Value = ServerId });
-            command.Parameters.Add(new DuckDBParameter { Value = "Sales" });
-            command.Parameters.Add(new DuckDBParameter { Value = _end.AddDays(-30) });
-            var rows = new List<(string Database, long Executions, string? Text)>();
-            using (var reader = await command.ExecuteReaderAsync(TestContext.Current.CancellationToken))
-            {
-                while (await reader.ReadAsync(TestContext.Current.CancellationToken))
-                {
-                    rows.Add((reader.GetString(0), reader.GetInt64(1), reader.IsDBNull(3) ? null : reader.GetString(3)));
-                }
-            }
 
-            Assert.Equal(
-                new[]
-                {
-                    ("Sales", 9L, (string?)null),
-                    ("Other", 12L, "select 1 from Sales.dbo.vArchived"),
-                    ("Other", 14L, "select 1 from [SALES].dbo.vHot"),
-                },
-                rows.OrderBy(r => r.Executions).Select(r => (r.Database, r.Executions, r.Text)).ToArray());
+        var data = new LocalDataService(store);
+        using var read = await data.OpenConnectionAsync();
+        using var command = read.CreateCommand();
+        command.CommandText = LocalDataService.ObjectUsageStatementsSql;
+        command.Parameters.Add(new DuckDBParameter { Value = ServerId });
+        command.Parameters.Add(new DuckDBParameter { Value = "Sales" });
+        command.Parameters.Add(new DuckDBParameter { Value = _end.AddDays(-30) });
+        var rows = new List<(string Database, long Executions, string? Text)>();
+        using (var reader = await command.ExecuteReaderAsync(TestContext.Current.CancellationToken))
+        {
+            while (await reader.ReadAsync(TestContext.Current.CancellationToken))
+            {
+                rows.Add((reader.GetString(0), reader.GetInt64(1), reader.IsDBNull(3) ? null : reader.GetString(3)));
+            }
         }
+
+        Assert.Equal(
+            new[]
+            {
+                ("Sales", 9L, (string?)null),
+                ("Other", 12L, "select 1 from Sales.dbo.vArchived"),
+                ("Other", 14L, "select 1 from [SALES].dbo.vHot"),
+            },
+            rows.OrderBy(r => r.Executions).Select(r => (r.Database, r.Executions, r.Text)).ToArray());
     }
 }

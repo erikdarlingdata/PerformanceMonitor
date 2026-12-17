@@ -27,6 +27,7 @@ namespace PerformanceMonitorLite.Tests;
 /// dimension, the older days in parquet archive files carrying the text inline), then profiles the statement SQL and its variants.
 /// Skipped unless PM_STMT_HARNESS=1. Writes its report to the file named by PM_STMT_OUT.
 /// </summary>
+[Collection("timing")]
 public sealed class ObjectUsageStatementHarness
 {
     private static int Env(string name, int fallback) =>
