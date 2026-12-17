@@ -159,7 +159,7 @@ FROM generate_series(0, $5::int - 1) AS g(bin) CROSS JOIN generate_series(0, 6) 
         Assert.All(full.Rows, c => Assert.NotEqual("", c.TopQueryText));
         Assert.All(full.Rows.Where(c => NamedHashes.Contains(c.TopQueryHash)), c => Assert.Equal(SensitiveStatements.PlaceholderText, c.TopQueryText));
         Assert.All(full.Rows.Where(c => !NamedHashes.Contains(c.TopQueryHash) && !ShortHashes.Contains(c.TopQueryHash)),
-            c => Assert.Equal(c.TopQueryText.Length, PreviewLength));
+            c => Assert.Equal(PreviewLength, c.TopQueryText.Length));
     });
 
     /// <summary>
