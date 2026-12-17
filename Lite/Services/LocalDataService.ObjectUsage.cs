@@ -139,7 +139,7 @@ GROUP BY
     /// Reads the names the window's Query Store statements referenced that can be objects of <paramref name="databaseName"/> (#8784 part 2),
     /// parsing the stored text here at read time: Lite keeps its text for its whole retention, so it needs no summary. Lite keeps no object
     /// list, so a statement that does not parse is counted and not searched. The covered days are <paramref name="executions"/>' (the same
-    /// stored rows). With <paramref name="phases"/> the call's time is split into the statement read and the statement parse (#9885): the parse
+    /// stored rows). With <paramref name="phases"/> the call's time is split into the statement open, execute and fetch and the statement parse (#9885, #11909): the parse
     /// is the time inside <see cref="ObjectReferenceAggregator.Add"/>, a hash lookup on a statement seen before and a parse on one that is new. A test passes its own
     /// <paramref name="scanCache"/> to count the parses.
     /// </summary>
@@ -152,7 +152,7 @@ GROUP BY
 
         var aggregator = new ObjectReferenceAggregator(cache: scanCache ?? ObjectUsageScanCache);
         var readStarted = System.Diagnostics.Stopwatch.GetTimestamp();
-        long parseTicks = 0;
+        long parseTicks = 0, executeTicks = 0, fetchTicks = 0;
         using (var connection = await OpenConnectionAsync())
         using (var command = connection.CreateCommand())
         {
@@ -160,8 +160,14 @@ GROUP BY
             command.Parameters.Add(new DuckDBParameter { Value = serverId });
             command.Parameters.Add(new DuckDBParameter { Value = databaseName });
             command.Parameters.Add(new DuckDBParameter { Value = DateTime.SpecifyKind(windowStartUtc, DateTimeKind.Unspecified) });
+            /* #11909: execute is ExecuteReaderAsync to the first ReadAsync returning (the engine runs the statement, the dedup and the
+               aggregate before it hands over a row), fetch is the rest of the loop: the column reads and ReadAsync for each row, less the parse. */
+            var executeStarted = System.Diagnostics.Stopwatch.GetTimestamp();
             using var reader = await command.ExecuteReaderAsync();
-            while (await reader.ReadAsync())
+            var hasRow = await reader.ReadAsync();
+            var fetchStarted = System.Diagnostics.Stopwatch.GetTimestamp();
+            executeTicks = fetchStarted - executeStarted;
+            while (hasRow)
             {
                 var database = reader.GetString(0);
                 var text = reader.IsDBNull(3) ? null : reader.GetString(3);
@@ -170,12 +176,18 @@ GROUP BY
                 var parseStarted = System.Diagnostics.Stopwatch.GetTimestamp();
                 aggregator.Add(database, text, executionCount, last);
                 parseTicks += System.Diagnostics.Stopwatch.GetTimestamp() - parseStarted;
+                hasRow = await reader.ReadAsync();
             }
+
+            fetchTicks = System.Diagnostics.Stopwatch.GetTimestamp() - fetchStarted - parseTicks;
         }
 
         if (phases is not null)
         {
-            phases.Add("statement read", System.Diagnostics.Stopwatch.GetTimestamp() - readStarted - parseTicks);
+            /* "statement open" is what the read spent outside the reader: the connection's open and the disposal of the reader, command and connection. */
+            phases.Add("statement open", System.Diagnostics.Stopwatch.GetTimestamp() - readStarted - executeTicks - fetchTicks - parseTicks);
+            phases.Add("statement execute", executeTicks);
+            phases.Add("statement fetch", fetchTicks);
             phases.Add("statement parse", parseTicks);
         }
 
@@ -220,70 +232,95 @@ GROUP BY
             unparsed);
     }
 
-    /// <summary>Reads the module executions for one database over the window, from the stored Query Store rows.</summary>
-    public async Task<ObjectExecutionWindow> GetObjectExecutionsAsync(int serverId, string databaseName, DateTime windowStartUtc)
+    /// <summary>
+    /// Reads the module executions for one database over the window, from the stored Query Store rows. With <paramref name="phases"/> the
+    /// call's time is split (#11909) into "executions execute" (the module read's ExecuteReaderAsync to its first ReadAsync returning),
+    /// "executions fetch" (the rest of that loop) and "executions" (the rest of the call: the open, the span read and the capture mode read).
+    /// </summary>
+    internal async Task<ObjectExecutionWindow> GetObjectExecutionsAsync(int serverId, string databaseName, DateTime windowStartUtc, ReadPhaseSplit? phases = null)
     {
-        var start = DateTime.SpecifyKind(windowStartUtc, DateTimeKind.Unspecified);
-        using var connection = await OpenConnectionAsync();
-
-        DateTime? from = null;
-        DateTime? to = null;
-        int? daysWithData = null;
-        using (var span = connection.CreateCommand())
+        var callStarted = System.Diagnostics.Stopwatch.GetTimestamp();
+        long executeTicks = 0, fetchTicks = 0;
+        try
         {
-            span.CommandText = ObjectUsageExecutionSpanSql;
-            span.Parameters.Add(new DuckDBParameter { Value = serverId });
-            span.Parameters.Add(new DuckDBParameter { Value = databaseName });
-            span.Parameters.Add(new DuckDBParameter { Value = start });
-            using var reader = await span.ExecuteReaderAsync();
-            if (await reader.ReadAsync())
+            var start = DateTime.SpecifyKind(windowStartUtc, DateTimeKind.Unspecified);
+            using var connection = await OpenConnectionAsync();
+
+            DateTime? from = null;
+            DateTime? to = null;
+            int? daysWithData = null;
+            using (var span = connection.CreateCommand())
             {
-                daysWithData = reader.IsDBNull(2) ? 0 : Convert.ToInt32(reader.GetValue(2), System.Globalization.CultureInfo.InvariantCulture);
-                if (!reader.IsDBNull(0))
+                span.CommandText = ObjectUsageExecutionSpanSql;
+                span.Parameters.Add(new DuckDBParameter { Value = serverId });
+                span.Parameters.Add(new DuckDBParameter { Value = databaseName });
+                span.Parameters.Add(new DuckDBParameter { Value = start });
+                using var reader = await span.ExecuteReaderAsync();
+                if (await reader.ReadAsync())
                 {
-                    from = reader.GetDateTime(0);
-                    to = reader.IsDBNull(1) ? null : reader.GetDateTime(1);
+                    daysWithData = reader.IsDBNull(2) ? 0 : Convert.ToInt32(reader.GetValue(2), System.Globalization.CultureInfo.InvariantCulture);
+                    if (!reader.IsDBNull(0))
+                    {
+                        from = reader.GetDateTime(0);
+                        to = reader.IsDBNull(1) ? null : reader.GetDateTime(1);
+                    }
                 }
             }
-        }
 
-        var modules = new List<ObjectExecutionTotals>();
-        using (var command = connection.CreateCommand())
-        {
-            command.CommandText = ObjectUsageExecutionsSql;
-            command.Parameters.Add(new DuckDBParameter { Value = serverId });
-            command.Parameters.Add(new DuckDBParameter { Value = databaseName });
-            command.Parameters.Add(new DuckDBParameter { Value = start });
-            using var reader = await command.ExecuteReaderAsync();
-            while (await reader.ReadAsync())
+            var modules = new List<ObjectExecutionTotals>();
+            using (var command = connection.CreateCommand())
             {
-                modules.Add(new ObjectExecutionTotals(
-                    reader.GetString(0),
-                    reader.IsDBNull(1) ? 0 : Convert.ToInt64(reader.GetValue(1), System.Globalization.CultureInfo.InvariantCulture),
-                    reader.IsDBNull(2) ? null : reader.GetDateTime(2)));
+                command.CommandText = ObjectUsageExecutionsSql;
+                command.Parameters.Add(new DuckDBParameter { Value = serverId });
+                command.Parameters.Add(new DuckDBParameter { Value = databaseName });
+                command.Parameters.Add(new DuckDBParameter { Value = start });
+                var executeStarted = System.Diagnostics.Stopwatch.GetTimestamp();
+                using var reader = await command.ExecuteReaderAsync();
+                var hasRow = await reader.ReadAsync();
+                var fetchStarted = System.Diagnostics.Stopwatch.GetTimestamp();
+                executeTicks = fetchStarted - executeStarted;
+                while (hasRow)
+                {
+                    modules.Add(new ObjectExecutionTotals(
+                        reader.GetString(0),
+                        reader.IsDBNull(1) ? 0 : Convert.ToInt64(reader.GetValue(1), System.Globalization.CultureInfo.InvariantCulture),
+                        reader.IsDBNull(2) ? null : reader.GetDateTime(2)));
+                    hasRow = await reader.ReadAsync();
+                }
+
+                fetchTicks = System.Diagnostics.Stopwatch.GetTimestamp() - fetchStarted;
+            }
+
+            string? captureMode = null;
+            using (var mode = connection.CreateCommand())
+            {
+                mode.CommandText = ObjectUsageCaptureModeSql;
+                mode.Parameters.Add(new DuckDBParameter { Value = serverId });
+                mode.Parameters.Add(new DuckDBParameter { Value = databaseName });
+                mode.Parameters.Add(new DuckDBParameter { Value = start });
+                using var reader = await mode.ExecuteReaderAsync();
+                if (await reader.ReadAsync() && !reader.IsDBNull(0))
+                {
+                    captureMode = reader.GetString(0);
+                }
+            }
+
+            return new ObjectExecutionWindow(
+                from,
+                to,
+                "Lite's stored Query Store rows, the newest snapshot of each interval summed.",
+                modules,
+                daysWithData,
+                captureMode);
+        }
+        finally
+        {
+            if (phases is not null)
+            {
+                phases.Add("executions execute", executeTicks);
+                phases.Add("executions fetch", fetchTicks);
+                phases.Add("executions", System.Diagnostics.Stopwatch.GetTimestamp() - callStarted - executeTicks - fetchTicks);
             }
         }
-
-        string? captureMode = null;
-        using (var mode = connection.CreateCommand())
-        {
-            mode.CommandText = ObjectUsageCaptureModeSql;
-            mode.Parameters.Add(new DuckDBParameter { Value = serverId });
-            mode.Parameters.Add(new DuckDBParameter { Value = databaseName });
-            mode.Parameters.Add(new DuckDBParameter { Value = start });
-            using var reader = await mode.ExecuteReaderAsync();
-            if (await reader.ReadAsync() && !reader.IsDBNull(0))
-            {
-                captureMode = reader.GetString(0);
-            }
-        }
-
-        return new ObjectExecutionWindow(
-            from,
-            to,
-            "Lite's stored Query Store rows, the newest snapshot of each interval summed.",
-            modules,
-            daysWithData,
-            captureMode);
     }
 }

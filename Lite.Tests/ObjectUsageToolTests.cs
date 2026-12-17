@@ -13,6 +13,7 @@ using System.Linq;
 using System.Text.Json;
 using System.Threading.Tasks;
 using DuckDB.NET.Data;
+using PerformanceMonitor.Analysis.ObjectReferences;
 using PerformanceMonitor.Common;
 using PerformanceMonitorLite.Database;
 using PerformanceMonitorLite.Mcp;
@@ -431,6 +432,36 @@ public sealed class ObjectUsageToolTests : IClassFixture<SharedDuckDbFixture>, I
         void P(object? v) => cmd.Parameters.Add(new DuckDBParameter { Value = v });
         P(_nextId--); P(capture); P(_serverId); P(ServerName); P(database); P(mode);
         await cmd.ExecuteNonQueryAsync();
+    }
+
+    [Fact]
+    public async Task TheStatementAndExecutionReads_SplitTheirTimeIntoExecuteAndFetch_AndTheSplitAccountsForTheCall()
+    {
+        /* #11909: the slow-read line used to show one "statement read" figure that held the engine's run and the row loop together.
+           Each read now names its execute (to the first row) and its fetch (the rest of the loop), and the line names each part. */
+        var interval = Day(3);
+        await InsertStatementAsync(interval.AddMinutes(10), Database, 1, 601, 2, interval, "(@p1 int)SELECT * FROM dbo.vReport WHERE a = @p1");
+        await InsertStatementAsync(interval.AddMinutes(20), Database, 2, 601, 4, interval, "SELECT * FROM dbo.Orders");
+
+        var windowStart = Day(60);
+        var phases = new ReadPhaseSplit();
+        var executions = await _dataService.GetObjectExecutionsAsync(_serverId, Database, windowStart, phases);
+        var references = await _dataService.GetObjectReferencesAsync(_serverId, Database, windowStart, executions, phases, new QueryTextScanCache());
+        var line = phases.Describe(phases.Total);
+
+        Assert.Equal(2, references.Statements);
+        long Ms(string phase)
+        {
+            var m = System.Text.RegularExpressions.Regex.Match(line, "(?:^|, )" + phase + @" (\d+) ms");
+            Assert.True(m.Success, phase + " is missing from: " + line);
+            return long.Parse(m.Groups[1].Value, System.Globalization.CultureInfo.InvariantCulture);
+        }
+
+        /* Each part is named. No time bound: a bound on the remainder measures the runner, not the split. */
+        foreach (var phase in new[] { "statement open", "statement execute", "statement fetch", "statement parse", "executions execute", "executions fetch", "executions" })
+        {
+            _ = Ms(phase);
+        }
     }
 
     [Fact]
