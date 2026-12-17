@@ -96,6 +96,9 @@ let longQueriesIncludeMonitor = false;
 /* #11930: the "what a point covers" note under the Queries tab's trend charts. The lazy placeholder of each trend and the panel it becomes
    both take it from here, so the box that holds the place is as tall as the one that replaces it. */
 const QUERIES_TREND_NOTE = "summed";
+/* #11930: "grid" is a loading height kind (panels.js LOADING_CLASS, the ranked grid's scroll area), not a viz a descriptor or a stored view can name,
+   so it is not in the shipped vocabulary. Top Queries' placeholder and the card it becomes (sql-queries.js topQueriesCard) both hold it. */
+const TOP_QUERIES_LOADING_VIZ = "grid";
 /* #7410: the two Index Bloat panels read one tool whose note is a long paragraph (population counts, accuracy figures, the exact-measurement
    command). The page says one sentence and keeps the tool's own text one click away. Its empty reply is not shortened: it warns that the
    daily collector may not have run in a short window, and the page does not drop that. */
@@ -663,7 +666,7 @@ export const SERVER_TABS = [
       /* #2520: the same table this tab always had, now with the drill-down attached. The CPU tab keeps the
          plain table — the drill-down belongs where the second question gets asked, and two of these would
          mean two fetches of get_top_queries_by_cpu for one page's worth of the same twenty rows. */
-      lazyPanel({ title: "Top Queries", viz: "grid" }, () => topQueriesPanel(server, ctx)),
+      lazyPanel({ title: "Top Queries", viz: TOP_QUERIES_LOADING_VIZ }, () => topQueriesPanel(server, ctx)),
       /* #4231: same `truncation_note` disclosure as the CPU tab's plain tables. */
       lazyPanel({ title: "Top Procedures", viz: "table" }, () => rankedCard("procedures", (ranking, picker, w, onRow) =>
         tablePanel(
