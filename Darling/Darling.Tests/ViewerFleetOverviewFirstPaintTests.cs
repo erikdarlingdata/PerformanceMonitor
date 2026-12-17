@@ -78,7 +78,7 @@ public sealed class ViewerFleetOverviewFirstPaintTests
         var first = painted.Snapshot()[0];
         Assert.Equal(Names, first.Select(c => c.DisplayName));
         Assert.All(first, c => Assert.True(c.IsLoading));
-        Assert.All(first, c => Assert.Equal("Loading…", c.StatusDisplay));
+        Assert.All(first, c => Assert.Equal("Loading…", c.StatusLine));
         Assert.Empty(finished);
 
         foreach (var server in servers)

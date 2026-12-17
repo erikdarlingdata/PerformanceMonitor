@@ -1422,18 +1422,24 @@ public sealed class ServerSummaryItem
     public ServerCollectionStatus CardStatus =>
         ServerCollectionStatusRules.Classify(IsOnline, CollectionStale, AwaitingFirstCollection);
 
-    public string StatusDisplay => IsLoading ? "Loading…" : CardStatus.Word();
+    public string StatusDisplay => CardStatus.Word();
 
     /// <summary>#11954: true on the card painted from the server list before this server's own summary read has returned. It names the
     /// server and reads Loading; the read's own card replaces it, and the metric rows stay hidden until then.</summary>
     public bool IsLoading { get; init; }
+
+    /// <summary>The words the card's status line shows: "Loading…" on a card painted before its read returned (#11954), else <see cref="StatusDisplay"/>.</summary>
+    public string StatusLine => IsLoading ? "Loading…" : StatusDisplay;
+
+    /// <summary>The colour of the card's status dot and line: grey while the card is loading, else <see cref="StatusBrush"/>.</summary>
+    public SolidColorBrush StatusLineBrush => IsLoading ? MakeBrush("#888888") : StatusBrush;
 
     /* The palette stays here rather than moving to the rules class: these are the viewer's dark-theme hexes,
        and the sidebar dot paints the same states from the THEME dictionaries instead (a DynamicResource, so
        it follows the light / cool-breeze themes the cards do not). The states agree; only the colour source
        differs, and ViewerSidebarDotRendersTheCardStatusTests pins that every state the card paints has a
        trigger on the dot. */
-    public SolidColorBrush StatusBrush => MakeBrush(IsLoading ? "#888888" : CardStatus switch
+    public SolidColorBrush StatusBrush => MakeBrush(CardStatus switch
     {
         ServerCollectionStatus.Stale => "#FFD54F",  // amber — stale collection
         ServerCollectionStatus.Online => "#81C784",
