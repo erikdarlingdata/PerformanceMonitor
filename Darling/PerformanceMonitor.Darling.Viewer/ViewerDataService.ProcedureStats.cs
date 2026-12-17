@@ -880,9 +880,9 @@ public sealed partial class ViewerDataService
     /// <summary>
     /// #11963: the representative statement of each shown procedure when the rollup answered the comparison, in its own read. The rollup keeps no
     /// <c>sql_handle</c>, so each procedure's newest handle comes from its newest raw row in the one day before $5 (an index seek per procedure through
-    /// <see cref="ProcedureStatsNameIndex"/>, newest first), and the text of those handles comes from one scan of that day of <c>v_query_stats</c>, narrowed
-    /// to the handles by a hash semi-join, the newest row with text winning (the pick of <see cref="ProcedureStatsComparisonSql"/>'s texts, over a day and
-    /// not the two windows: a procedure with no raw row and text in that day shows none). A key with a NULL part matches no row and shows none.
+    /// <see cref="ProcedureStatsNameIndex"/>, newest first), and each handle's newest row with text comes from one scan of that day of <c>query_stats</c>. The
+    /// text is resolved after that pick, for the picked rows only: <c>v_query_stats</c> would look every scanned row up in <c>query_text_dim</c> first.
+    /// The pick is the one of <see cref="ProcedureStatsComparisonSql"/>'s texts, over a day and not the two windows: a procedure with no raw row and text in that day shows none. A key with a NULL part matches no row and shows none.
     /// $1 server_id, $2/$3/$4 parallel database, schema and object names, $5 the end the day is counted back from, answered as (ordinal, query_text).
     /// </summary>
     internal const string ProcedureComparisonTextSql = """
@@ -902,17 +902,18 @@ public sealed partial class ViewerDataService
             ) AS h
         ),
         texts AS (
-            SELECT DISTINCT ON (v.sql_handle) v.sql_handle, v.query_text
-            FROM v_query_stats AS v
-            WHERE v.server_id = $1
-            AND   v.collection_time > $5::timestamp - INTERVAL '1 day' AND v.collection_time <= $5
-            AND   v.sql_handle IN (SELECT sql_handle FROM keys)
-            AND   v.query_text IS NOT NULL
-            ORDER BY v.sql_handle, v.collection_time DESC, v.collection_id DESC
+            SELECT DISTINCT ON (qs.sql_handle) qs.sql_handle, qs.query_text, qs.query_text_digest
+            FROM query_stats AS qs
+            WHERE qs.server_id = $1
+            AND   qs.collection_time > $5::timestamp - INTERVAL '1 day' AND qs.collection_time <= $5
+            AND   qs.sql_handle IN (SELECT sql_handle FROM keys)
+            AND   (qs.query_text IS NOT NULL OR qs.query_text_digest IS NOT NULL)
+            ORDER BY qs.sql_handle, qs.collection_time DESC, qs.collection_id DESC
         )
-        SELECT keys.ord, texts.query_text
+        SELECT keys.ord, COALESCE(texts.query_text, d.query_text) AS query_text
         FROM keys
         JOIN texts ON texts.sql_handle = keys.sql_handle
+        LEFT JOIN query_text_dim AS d ON d.digest = texts.query_text_digest
         """;
 
     /// <summary>One <see cref="ProcedureComparisonTextSql"/> round trip: the text per shown procedure, in the same order, "" where none.</summary>

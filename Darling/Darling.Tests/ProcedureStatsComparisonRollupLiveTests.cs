@@ -60,6 +60,7 @@ public sealed class ProcedureStatsComparisonRollupLiveTests
             Assert.Contains(expected, r => r.Object == "" && r.Database == "DbB");
             Assert.DoesNotContain(expected, r => r.Object == "usp_restart");
             Assert.Contains(expected, r => r.Object == "usp_0" && r.Text == "SELECT proc 0");
+            Assert.Contains(expected, r => r.Object == "usp_1" && r.Text == "SELECT proc 1");
             Assert.True(expected.Count is > 90 and <= 200, $"the raw statement answered {expected.Count} rows");
 
             var routed = Rows(await viewer.GetProcedureStatsComparisonAsync(ServerId, Current.Start, Current.End, Baseline.Start, Baseline.End, cancellationToken: ct));
@@ -267,11 +268,19 @@ public sealed class ProcedureStatsComparisonRollupLiveTests
             Assert.Equal(4, await restarts.ExecuteNonQueryAsync(ct));
         }
 
+        /* The collector keeps a text in query_text_dim and its digest on the row, so one procedure's text is stored that way. */
+        await using (var dim = new NpgsqlCommand(
+            "INSERT INTO collect.query_text_dim (digest, query_text, last_seen) VALUES (sha256(convert_to('SELECT proc 1', 'UTF8')), 'SELECT proc 1', timezone('UTC', now()))", connection))
+        {
+            Assert.Equal(1, await dim.ExecuteNonQueryAsync(ct));
+        }
+
         await using var texts = new NpgsqlCommand($"""
             INSERT INTO collect.query_stats
-                (collection_id, collection_time, server_id, server_name, database_name, query_hash, sql_handle, query_text, delta_execution_count, delta_worker_time,
+                (collection_id, collection_time, server_id, server_name, database_name, query_hash, sql_handle, query_text, query_text_digest, delta_execution_count, delta_worker_time,
                  delta_elapsed_time, delta_logical_reads, delta_logical_writes, delta_physical_reads, sample_interval_seconds)
-            SELECT {ServerId}::bigint * 1000000 + 950000 + k, $1::timestamp, {ServerId}, '{ServerName}', 'DbA', '0xQ' || k, '0xS' || k, 'SELECT proc ' || k, 1, 1, 1, 1, 0, 0, 300
+            SELECT {ServerId}::bigint * 1000000 + 950000 + k, $1::timestamp, {ServerId}, '{ServerName}', 'DbA', '0xQ' || k, '0xS' || k,
+                   CASE WHEN k <> 1 THEN 'SELECT proc ' || k END, CASE WHEN k = 1 THEN sha256(convert_to('SELECT proc 1', 'UTF8')) END, 1, 1, 1, 1, 0, 0, 300
             FROM generate_series(0, 2) AS k
             """, connection);
         texts.Parameters.AddWithValue(NpgsqlDbType.Timestamp, Hour.AddHours(-5));
