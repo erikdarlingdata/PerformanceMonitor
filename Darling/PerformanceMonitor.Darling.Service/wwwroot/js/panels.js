@@ -201,15 +201,18 @@ export function applySourceWording(desc, data, panel) {
    above lands (the Queries tab has 18). The class is by the kind of viz: CSS sets the `min-height` (app.css `.loading-line` and the
    others). It is dropped by mountLoaded the moment the panel draws its data, its empty line or its error, so an empty panel shrinks once,
    as it always has. A panel with its own `render` function has no known height and gets no class. */
-const LOADING_CLASS = { line: "loading-line", stat: "loading-stat", table: "loading-table", bandlist: "loading-bandlist", grid: "loading-grid" };
+const LOADING_CLASS = { line: "loading-line", stat: "loading-stat", table: "loading-table", bandlist: "loading-bandlist", grid: "loading-grid", heatmap: "loading-heatmap" };
 
 /** The class a loading panel body carries for the height its viz will take: a viz name from the table above, else "" (nothing reserved).
  *  #11930: a line chart whose answer draws the "what a point covers" note under it (`noteKind`) also holds that note's line, so the
  *  loaded chart is not taller than the box that held its place. */
 export function loadingClass(desc) {
-  if (typeof desc.render === "function") return "";
-  const kind = LOADING_CLASS[desc.viz] || "";
-  return kind && desc.viz === "line" && desc.noteKind ? kind + " loading-note" : kind;
+  /* #11981: `loadingViz` names the height a panel holds while it loads when that is not its `viz`: "grid" for a table that fills the
+     scroll area of a ranked grid, "heatmap" for the Query Heatmap, whose own `render` function would otherwise reserve nothing. */
+  if (!desc.loadingViz && typeof desc.render === "function") return "";
+  const viz = desc.loadingViz || desc.viz;
+  const kind = LOADING_CLASS[viz] || "";
+  return kind && viz === "line" && desc.noteKind ? kind + " loading-note" : kind;
 }
 
 /** The `class` of a panel body while it loads: "panel-body", plus the height class for its viz. */

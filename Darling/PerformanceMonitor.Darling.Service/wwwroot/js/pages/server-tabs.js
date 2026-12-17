@@ -97,8 +97,11 @@ let longQueriesIncludeMonitor = false;
    both take it from here, so the box that holds the place is as tall as the one that replaces it. */
 const QUERIES_TREND_NOTE = "summed";
 /* #11930: "grid" is a loading height kind (panels.js LOADING_CLASS, the ranked grid's scroll area), not a viz a descriptor or a stored view can name,
-   so it is not in the shipped vocabulary. Top Queries' placeholder and the card it becomes (sql-queries.js topQueriesCard) both hold it. */
-const TOP_QUERIES_LOADING_VIZ = "grid";
+   so it is not in the shipped vocabulary. Top Queries' placeholder and the card it becomes (sql-queries.js topQueriesCard) both hold it.
+   #11981: so do the Query Store clutter, Long Query Completions and Plan Corrections tables, which fill the same scroll area on a busy server,
+   and the Query Heatmap holds "heatmap" (app.css `.loading-heatmap`). A table that ends empty or failed drops the height. */
+const GRID_LOADING_VIZ = "grid";
+const HEATMAP_LOADING_VIZ = "heatmap";
 /* #7410: the two Index Bloat panels read one tool whose note is a long paragraph (population counts, accuracy figures, the exact-measurement
    command). The page says one sentence and keeps the tool's own text one click away. Its empty reply is not shortened: it warns that the
    daily collector may not have run in a short window, and the page does not drop that. */
@@ -666,7 +669,7 @@ export const SERVER_TABS = [
       /* #2520: the same table this tab always had, now with the drill-down attached. The CPU tab keeps the
          plain table — the drill-down belongs where the second question gets asked, and two of these would
          mean two fetches of get_top_queries_by_cpu for one page's worth of the same twenty rows. */
-      lazyPanel({ title: "Top Queries", viz: TOP_QUERIES_LOADING_VIZ }, () => topQueriesPanel(server, ctx)),
+      lazyPanel({ title: "Top Queries", viz: GRID_LOADING_VIZ }, () => topQueriesPanel(server, ctx)),
       /* #4231: same `truncation_note` disclosure as the CPU tab's plain tables. */
       lazyPanel({ title: "Top Procedures", viz: "table" }, () => rankedCard("procedures", (ranking, picker, w, onRow) =>
         tablePanel(
@@ -753,11 +756,12 @@ export const SERVER_TABS = [
          database. Each shows the payload's own note as its notice — the wait block because the proxy is the
          NON-sleep QDS types only and a reader who takes it for the whole of Query Store's cost is reading it
          wrong, the clerk because its absence is a RANK (outside the collector's top 25) and not a zero. */
-      ...lazyPanels([{ title: "Query Store Clutter", viz: "table" }, { title: "Query Store Overhead (per server)", viz: "table" }, { title: "Query Store Memory Clerk", viz: "stat", span: 1 }], () => fanout("get_query_store_clutter", { server, hours: ctx.hours, limit: 50 }, [
+      ...lazyPanels([{ title: "Query Store Clutter", viz: GRID_LOADING_VIZ }, { title: "Query Store Overhead (per server)", viz: "table" }, { title: "Query Store Memory Clerk", viz: "stat", span: 1 }], () => fanout("get_query_store_clutter", { server, hours: ctx.hours, limit: 50 }, [
         {
           title: "Query Store Clutter",
           subtitle: ctx.label + ", per database, worst first",
           viz: "table",
+          loadingViz: GRID_LOADING_VIZ,
           rowsKey: "databases",
           floorKey: "window",
           /* #9382: the window block carries a span per arm. This panel's plan churn is the arm that can be cut here, so a cut wait arm draws nothing. */
@@ -804,7 +808,7 @@ export const SERVER_TABS = [
       /* #2484, #6293: the Query Heatmap, drawn as the Viewer draws it: a colour grid of query counts by time and
          magnitude bucket, with a metric picker and a "Show as table" switch to the table of the same cells (the
          earlier #2484 design kept the plot desktop-only; that is overruled). The card is in pages/query-heatmap.js. */
-      lazyPanel({ title: "Query Heatmap", viz: "table" }, () => queryHeatmapCard({
+      lazyPanel({ title: "Query Heatmap", viz: HEATMAP_LOADING_VIZ, pickerReserve: true }, () => queryHeatmapCard({
         server,
         hours: ctx.hours,
         label: ctx.label,
@@ -814,7 +818,7 @@ export const SERVER_TABS = [
         emptyText:
           "No query ran in this window. A quiet server looks like this, and so does a database filter that matches nothing.",
       })),
-      lazyPanel({ title: "Long Query Completions", viz: "table" }, () => tagFilteredCard("longqueries", (picker, redraw) => {
+      lazyPanel({ title: "Long Query Completions", viz: GRID_LOADING_VIZ, pickerReserve: true }, () => tagFilteredCard("longqueries", (picker, redraw) => {
         /* #7416 item 11: the monitor's own statements are left out by default (on an idle server every long completion is
            the monitor's). This switch sends include_monitor so a slow collector run can still be looked at. The pick lives
            at module scope so the 60 s rebuild keeps it. */
@@ -841,17 +845,24 @@ export const SERVER_TABS = [
           null,
           null,
           LONG_QUERY_GROUPS,
-          picker
+          picker,
+          null,
+          null,
+          false,
+          null,
+          false,
+          { loadingViz: GRID_LOADING_VIZ }
         );
       })),
       /* One read, two panels. get_plan_corrections returns both arrays, and automatic_tuning comes from an
          unconditional latest-snapshot query that ignores hours/limit entirely — so the second fetch was paying
          for the recommendations work twice to render a slice that never varied with the window. */
-      ...lazyPanels([{ title: "Plan Corrections", viz: "table" }, { title: "Automatic Tuning", viz: "table", span: 1 }], () => fanout("get_plan_corrections", { server, hours: ctx.hours, limit: 50 }, [
+      ...lazyPanels([{ title: "Plan Corrections", viz: GRID_LOADING_VIZ }, { title: "Automatic Tuning", viz: "table", span: 1 }], () => fanout("get_plan_corrections", { server, hours: ctx.hours, limit: 50 }, [
         {
           title: "Plan Corrections",
           subtitle: ctx.label,
           viz: "table",
+          loadingViz: GRID_LOADING_VIZ,
           rowsKey: "recommendations",
           columns: PLAN_CORRECTION_COLUMNS,
           groups: PLAN_CORRECTION_GROUPS.groups,

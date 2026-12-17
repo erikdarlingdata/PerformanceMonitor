@@ -433,6 +433,10 @@ a:hover { text-decoration: underline; }
 .panel-body.loading-line.loading-note:has(> :is(.strip.loading, .strip.busy-retry)), .panel-body.hold-line.hold-note { min-height: calc(300px + 1.531rem + 17.4px); }
 /* #11930: the ranked grids (Top Queries) scroll inside .table-wrap at max(18rem, 70vh), so a loading one holds that scroll area and the rows landing do not grow the page. */
 .panel-body.loading-grid:has(> :is(.strip.loading, .strip.busy-retry)) { min-height: max(18rem, 70vh); }
+/* #11981: the Query Heatmap's grid view, from the top of its body: the Show-as-table bar (a 29 px button and a 0.4rem margin), the legend (one 0.75rem line at 1.45 and a
+   0.4rem margin), the 7 bucket rows (22 px cells and a 1 px spacing, one more spacing above) under a 0.65rem tick row at 1.45 and its spacing, and the detail line
+   (2.4rem and a 0.4rem margin). The loading box and an empty heatmap that opted in with `holdHeight` take that whole height. */
+.panel-body.loading-heatmap:has(> :is(.strip.loading, .strip.busy-retry)), .panel-body.hold-heatmap { min-height: calc(192px + 5.63rem); }
 /* #11930: an empty table that opted in (Active Queries) keeps the loading table's height, with its note inside the box. */
 .panel-body.hold-table { min-height: 10rem; }
 /* #11930: the stand-in for the picker row under a panel title while the panel is not drawn yet: the row's height (a 29 px control). */
