@@ -169,6 +169,29 @@ public sealed class WebRefreshInPlaceTests
     }
 
     [Fact]
+    public void QueriesTab_LazyPlaceholders_HoldWhatTheirPanelsShellHolds()
+    {
+        // #11930: the Queries tab shows a lazyPanels placeholder first, so each placeholder must be as tall as the shell the panel draws
+        // when it comes near: the same loading class (the viz height and a trend's note line), and Active Queries' picker row.
+        if (!TryRun("queriesLazyShells", out var r)) return;
+        Assert.Equal(0, r.GetProperty("stillPlaceholders").GetInt32());
+        var panels = r.GetProperty("panels").EnumerateArray().ToArray();
+        Assert.Equal(5, panels.Length);
+        foreach (var p in panels)
+        {
+            var title = p.GetProperty("title").GetString();
+            var placeholder = p.GetProperty("placeholder");
+            var realized = p.GetProperty("realized");
+            Assert.True(placeholder.GetProperty("body").GetString() == realized.GetProperty("body").GetString(),
+                title + ": placeholder body '" + placeholder.GetProperty("body").GetString() + "' but the panel's is '" + realized.GetProperty("body").GetString() + "'");
+            Assert.Equal(realized.GetProperty("picker").GetBoolean(), placeholder.GetProperty("picker").GetBoolean());
+        }
+        // Active Queries' card draws a picker row under its title; the other four draw none
+        Assert.True(panels[0].GetProperty("placeholder").GetProperty("picker").GetBoolean());
+        Assert.All(panels.Skip(1), p => Assert.False(p.GetProperty("placeholder").GetProperty("picker").GetBoolean()));
+    }
+
+    [Fact]
     public void ServerPage_BeforeTheCardArrives_HoldsTheTabBarSlotAndTheNoteOfATabThatAlwaysHasOne()
     {
         // #11930: the tab bar appeared 0.7 s after the panels and pushed the grid down.

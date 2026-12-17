@@ -93,6 +93,9 @@ let longQueriesIncludeMonitor = false;
  * The tab registry, in the order the desktop viewer presents them. `build(server, ctx)` returns the tab's nodes;
  * `ctx` is `{ hours, label }` — the page's time range and its human label.
  */
+/* #11930: the "what a point covers" note under the Queries tab's trend charts. The lazy placeholder of each trend and the panel it becomes
+   both take it from here, so the box that holds the place is as tall as the one that replaces it. */
+const QUERIES_TREND_NOTE = "summed";
 /* #7410: the two Index Bloat panels read one tool whose note is a long paragraph (population counts, accuracy figures, the exact-measurement
    command). The page says one sentence and keeps the tool's own text one click away. Its empty reply is not shortened: it warns that the
    daily collector may not have run in a short window, and the page does not drop that. */
@@ -585,12 +588,12 @@ export const SERVER_TABS = [
     note: "Plan analysis, cached-plan retrieval and actual-plan re-execution are in the desktop viewer, not on this page.",
     noteInfo: "They need a plan renderer and a connection back to the monitored server. Apart from the Active Queries live read (Run live now, for accounts that can edit; otherwise use the viewer's Current Active Queries), this page only shows collected data.",
     build: (server, ctx) => [
-      lazyPanel({ title: "Active Queries", viz: "table" }, () => activeQueriesPanel(server, ctx)),
+      lazyPanel({ title: "Active Queries", viz: "table", pickerReserve: true }, () => activeQueriesPanel(server, ctx)),
       /* #2484: the viewer's Performance Trends tab is four charts over three reads. Duration and the
          execution rate come from ONE payload -- via fanout, not two linePanel() calls, because the tab must not
          fetch the same read twice. They get separate charts rather than separate series because ms/sec and
          executions/sec are two units, and one y-domain cannot hold both honestly. */
-      ...lazyPanels([{ title: "Query Duration Trend", viz: "line" }, { title: "Executions per Second", viz: "line" }], () => fanout("get_query_duration_trend", { server, hours: ctx.hours }, [
+      ...lazyPanels([{ title: "Query Duration Trend", viz: "line", noteKind: QUERIES_TREND_NOTE }, { title: "Executions per Second", viz: "line", noteKind: QUERIES_TREND_NOTE }], () => fanout("get_query_duration_trend", { server, hours: ctx.hours }, [
         {
           title: "Query Duration Trend",
           subtitle: ctx.label,
@@ -602,7 +605,7 @@ export const SERVER_TABS = [
           span: 2,
           /* #7692: rows exist only where queries ran, so the gap rule needs the reply's bucket. */
           bucketKey: "bucket_minutes",
-          noteKind: "summed",
+          noteKind: QUERIES_TREND_NOTE,
           emptyText: "No query duration samples in this window.",
           /* #11930: an empty trend keeps the chart's reserved height, so the panels below do not move up when one of these ends empty. */
           holdHeight: true,
@@ -616,12 +619,12 @@ export const SERVER_TABS = [
           series: EXECUTION_RATE_SERIES,
           span: 2,
           bucketKey: "bucket_minutes",
-          noteKind: "summed",
+          noteKind: QUERIES_TREND_NOTE,
           emptyText: "No query executions recorded in this window.",
           holdHeight: true,
         },
       ])),
-      lazyPanel({ title: "Procedure Duration Trend", viz: "line" }, () => linePanel(
+      lazyPanel({ title: "Procedure Duration Trend", viz: "line", noteKind: QUERIES_TREND_NOTE }, () => linePanel(
         "Procedure Duration Trend",
         "get_procedure_duration_trend",
         { server, hours: ctx.hours },
@@ -633,7 +636,7 @@ export const SERVER_TABS = [
           format: "ms",
           span: 2,
           bucketKey: "bucket_minutes",
-          noteKind: "summed",
+          noteKind: QUERIES_TREND_NOTE,
           emptyText:
             "No stored-procedure activity in this window. A server that runs no stored procedures shows nothing here.",
           holdHeight: true,
@@ -660,7 +663,7 @@ export const SERVER_TABS = [
       /* #2520: the same table this tab always had, now with the drill-down attached. The CPU tab keeps the
          plain table — the drill-down belongs where the second question gets asked, and two of these would
          mean two fetches of get_top_queries_by_cpu for one page's worth of the same twenty rows. */
-      lazyPanel({ title: "Top Queries", viz: "table" }, () => topQueriesPanel(server, ctx)),
+      lazyPanel({ title: "Top Queries", viz: "grid" }, () => topQueriesPanel(server, ctx)),
       /* #4231: same `truncation_note` disclosure as the CPU tab's plain tables. */
       lazyPanel({ title: "Top Procedures", viz: "table" }, () => rankedCard("procedures", (ranking, picker, w, onRow) =>
         tablePanel(

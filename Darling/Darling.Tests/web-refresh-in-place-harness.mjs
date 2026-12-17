@@ -538,6 +538,29 @@ try {
       await settle();
       out.replacedByGrid = slot.children.length === 1 && slot.children[0] === grid;
     },
+    /* #11930: the Queries tab wraps its panels in lazyPanels, so the box a reader sees first is the placeholder (lazy-panels.js), not the shell
+       the panel draws once it comes near. The real tab is built, its placeholders put on a grid that sits in view, and each is swapped for its
+       panel through the shipped watchLazyGrid. Each panel's placeholder body must carry the class its realized shell's body carries (the viz
+       height and the note line of a trend), and Active Queries' placeholder holds the picker row its card draws under the title. */
+    async queriesLazyShells() {
+      globalThis.IntersectionObserver = class { observe() {} unobserve() {} disconnect() {} };
+      FakeNode.prototype.getBoundingClientRect = () => ({ top: 0, bottom: 100, height: 100 });
+      globalThis.innerHeight = 800;
+      const real = await load("pages/server-tabs-real.js");
+      const lazy = await load("lazy-panels.js");
+      const tab = real.findServerTab("queries", real.SERVER_TABS);
+      const built = tab.build("SRV1", { hours: 24, label: "last 24 hours", offline: false, aurora: false }).flat();
+      const asked = ["Active Queries", "Query Duration Trend", "Executions per Second", "Procedure Duration Trend", "Top Queries"];
+      const grid = new FakeNode("div");
+      built.forEach((n) => grid.appendChild(n));
+      const first = (n, cls) => n.byClass(cls)[0] || null;
+      const shellOf = (n) => ({ body: first(n, "panel-body") ? first(n, "panel-body").className : null, picker: !!first(n, "picker-row-reserve") });
+      const holes = built.map((n, i) => ({ i, title: n.getAttribute("data-title") })).filter((x) => asked.includes(x.title));
+      const before = holes.map((h) => ({ title: h.title, ...shellOf(built[h.i]) }));
+      lazy.watchLazyGrid(grid);
+      out.stillPlaceholders = grid.children.filter((n) => built.includes(n)).length;
+      out.panels = holes.map((h, k) => ({ title: h.title, placeholder: before[k], realized: shellOf(grid.children[h.i]) }));
+    },
     /* #11930: the slot above the panels holds the tab bar's place before the fleet card arrives, with the note's line for a tab that always has one. */
     async subtabSlot() {
       const real = await load("pages/server-tabs-real.js");
