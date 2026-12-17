@@ -945,7 +945,7 @@ public class AnalysisService
         DateTime baselineStart, DateTime baselineEnd,
         DateTime comparisonStart, DateTime comparisonEnd,
         CancellationToken cancellationToken = default, bool interactive = false, bool windowsEndAtClock = false, bool overlapWindows = false) =>
-        ComparePeriodsSharingAsync(serverId, serverName, baselineStart, baselineEnd, comparisonStart, comparisonEnd, cancellationToken, interactive, windowsEndAtClock, overlapWindows, null);
+        ComparePeriodsSharingAsync(serverId, serverName, baselineStart, baselineEnd, comparisonStart, comparisonEnd, interactive, windowsEndAtClock, overlapWindows, null, cancellationToken);
 
     /// <summary>
     /// <see cref="ComparePeriodsAsync"/> with the plan regression read an on-demand pass shares (#11985): <paramref name="sharedRead"/> is the pass's, and
@@ -955,7 +955,7 @@ public class AnalysisService
         int serverId, string serverName,
         DateTime baselineStart, DateTime baselineEnd,
         DateTime comparisonStart, DateTime comparisonEnd,
-        CancellationToken cancellationToken, bool interactive, bool windowsEndAtClock, bool overlapWindows, DuckDbFactCollector.PlanRegressionSharedRead? sharedRead)
+        bool interactive, bool windowsEndAtClock, bool overlapWindows, DuckDbFactCollector.PlanRegressionSharedRead? sharedRead, CancellationToken cancellationToken)
     {
         /* #9195: one allowance for the whole call, so the two windows together make at most 3 fetches in 3 s. */
         var allowance = interactive ? new InteractivePlanFetchAllowance(total: InteractivePlanFetchTime) : null;
@@ -1377,8 +1377,8 @@ ORDER BY event_time";
                 context.ServerId, context.ServerName,
                 windows.BeforeStart, windows.BeforeEnd,
                 windows.AfterStart, windows.AfterEnd,
-                context.CancellationToken, interactive: false, windowsEndAtClock: false, overlapWindows: context.OverlapAttributionWindows,
-                sharedRead: _collector.SharedPlanRegressionReadOf(context));
+                interactive: false, windowsEndAtClock: false, overlapWindows: context.OverlapAttributionWindows,
+                sharedRead: _collector.SharedPlanRegressionReadOf(context), cancellationToken: context.CancellationToken);
 
             /* Both coverages null is ComparePeriodsAsync's own catch (collection threw); an empty compare
                over OBSERVED windows is the "nothing moved" answer and is banded like any other. */
