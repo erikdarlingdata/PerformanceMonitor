@@ -659,7 +659,7 @@ public sealed class ComposeHourlyRawEdgesGuardLiveTests
         Assert.True(HasHashCoveringIndexOnlyScan(plan), "the narrow read still uses a hash covering index: " + Summary(plan));
     }
 
-    /// <summary>Forty hashes over six middle hours on four databases, the io hourly and its child refreshed, and every table analyzed.</summary>
+    /// <summary>Forty hashes over six middle hours on four databases, the io hourly and its child refreshed, and every table vacuumed and analyzed.</summary>
     private static async Task SeedBulkHashesAsync(Store store)
     {
         var h1 = store.Layout.H1;
@@ -673,8 +673,11 @@ public sealed class ComposeHourlyRawEdgesGuardLiveTests
 
         await store.RefreshAsync(TimescaleSupport.QueryStatsIoHourlyView);
         await store.RefreshAsync(IoHourlySampleCounts.QueryStatsView);
-        await using var analyze = new NpgsqlCommand("ANALYZE", store.Connection);
-        await analyze.ExecuteNonQueryAsync(store.Ct);
+
+        /* VACUUM, not only ANALYZE: an index-only scan is costed by the share of heap pages the visibility map marks all-visible, and a freshly
+           refreshed chunk has none, so it would plan a plain Index Scan. A closed, vacuumed day (the case #11932 measured) has them all. */
+        await using var vacuum = new NpgsqlCommand("VACUUM (ANALYZE)", store.Connection);
+        await vacuum.ExecuteNonQueryAsync(store.Ct);
     }
 
     /// <summary>The hourly-raw-edges statement for a panel, compiled the way the runner compiles it, over the io hourly's candidate.</summary>
