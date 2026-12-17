@@ -874,9 +874,6 @@ public sealed class ConsumedTimestampFrameDisciplineTests
             "plan_cache_stats", 1,
             "Lite get_plan_cache_bloat, and the only offending field with NO Darling counterpart: Darling's "
             + "plan-cache tool does not emit it, so this one is Lite-side only"),
-        (SiteLabel.DeSkewedAtRead, "Lite/Mcp/McpObjectStatsTools.cs", "last_user_access", "index_object_stats", 1,
-            "Lite get_index_usage, same shape as Darling's and same absence of a UTC neighbour; de-skewed at "
-            + "the read by #3206"),
         (SiteLabel.DeSkewedAtRead, "Lite/Mcp/McpPvsTools.cs", "aborted_version_cleaner_start_time", "pvs_stats", 1,
             "Lite get_pvs_stats; de-skewed at the read by #3206"),
         (SiteLabel.DeSkewedAtRead, "Lite/Mcp/McpPvsTools.cs", "aborted_version_cleaner_end_time", "pvs_stats", 1,
@@ -1208,12 +1205,8 @@ public sealed class ConsumedTimestampFrameDisciplineTests
     private static readonly (string File, string Column, int Sites)[] DeclinedAmbiguousMcpSites =
     [
         ("Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpPgCpuUtilizationTools.cs", "sample_time", 1),
-        ("Lite/Mcp/McpBlockingTools.cs", "event_time", 2),
-        ("Lite/Mcp/McpDefaultTraceTools.cs", "event_time", 1),
         ("Lite/Mcp/McpHealthParserTools.cs", "event_time", 9),
         ("Lite/Mcp/McpLongQueryTools.cs", "event_time", 1),
-        ("Lite/Mcp/McpMemoryTools.cs", "sample_time", 1),
-        ("Lite/Mcp/McpQueryTools.cs", "last_execution_time", 1),
     ];
 
     /// <summary>Payload field names that carry a ServerLocal frame: the ServerLocal census columns, plus
@@ -1508,6 +1501,8 @@ public sealed class ConsumedTimestampFrameDisciplineTests
         ("GhostX", "TimeWindows.GhostX(d.CollectionTime, days, zone) in Lite's Overview lanes (#4766) - moves a "
             + "comparison row's naive-UTC instant onto the current axis by a day count, so it converts an instant "
             + "and does not word one"),
+        ("FormatUtcInstant", "McpHelpers.FormatUtcInstant(r.SampleTime) in Lite get_memory_pressure_events (#11913) - prints a stored "
+            + "UTC instant with its Z, setting the kind and never shifting the value, so it words the instant and does not render it for a frame"),
         ("FromOADate", "DateTime.FromOADate(row.SampleTimeUtc.ToOADate()) in Lite's CPU chart hover (#4766) - the round "
             + "trip the hover reads a plotted X back through, so the set of points to word without a UTC offset is keyed "
             + "exactly as the hover looks it up; it turns an instant into a lookup key and does not word it"),
@@ -1781,8 +1776,6 @@ public sealed class ConsumedTimestampFrameDisciplineTests
                 "UtcOrNull(r.BlockingLastBatchCompleted)"),
             ("start_time", "Lite/Mcp/McpJobTools.cs",
                 "serverClock.ToUtc(r.StartTime)"),
-            ("last_user_access", "Lite/Mcp/McpObjectStatsTools.cs",
-                "r.LastUserAccess is { } lastAccess ? serverClock.ToUtc(lastAccess)"),
             ("aborted_version_cleaner_start_time", "Lite/Mcp/McpPvsTools.cs",
                 "UtcOrNull(r.AbortedCleanerStartTime)"),
             ("aborted_version_cleaner_end_time", "Lite/Mcp/McpPvsTools.cs",

@@ -342,7 +342,8 @@ internal static class ComposePanelRunner
 
     internal static async Task<ComposeRunOutcome> RunComposedPanelCoreAsync(
         ComposeRunHost host, NpgsqlDataSource postgres, JsonObject body, int clientDeadlineHeadroomSeconds, bool remapClientTimeout, bool includeDataStartFields, System.Threading.CancellationToken cancellationToken,
-        ILogger? logger = null, Action<Exception>? onRunException = null, IReadOnlyList<int>? authorizedServerIds = null, DateTime? nowUtc = null)
+        ILogger? logger = null, Action<Exception>? onRunException = null, IReadOnlyList<int>? authorizedServerIds = null, DateTime? nowUtc = null,
+        int? responseByteBudget = null)
     {
         if (body["panel"] is not JsonObject panel)
         {
@@ -731,6 +732,13 @@ internal static class ComposePanelRunner
                 payload["warnings"] = list;
             }
 
+            /* #11920: the MCP reply is held to its byte budget, as every other windowed read is. The web page and the Viewer pass no budget and
+               keep every row. */
+            if (responseByteBudget is int budget)
+            {
+                ApplyResponseBudget(payload, plan.Mode, budget);
+            }
+
             return ComposeRunOutcome.Ok(payload);
         }
         catch (PostgresException ex)
@@ -752,6 +760,27 @@ internal static class ComposePanelRunner
             onRunException?.Invoke(ex);
             return FromRunException(ex, remapClientTimeout);
         }
+    }
+
+    /// <summary>
+    /// #11920: cuts a panel's <c>rows</c> to the rows that fit <paramref name="budgetBytes"/> once the whole reply is counted, and says so:
+    /// <c>budget_truncated</c> true and a <c>budget_note</c> naming how to narrow the panel. A panel that fits is left exactly as it is and
+    /// carries neither key. A time series keeps its NEWEST rows (still oldest first), as the row cap does, and any other panel keeps its
+    /// first rows (a ranked panel loses its lightest). The row cap's own <c>notice</c> is untouched, so a panel can carry both sentences.
+    /// </summary>
+    internal static void ApplyResponseBudget(JsonObject payload, PanelMode mode, int budgetBytes)
+    {
+        if (System.Text.Encoding.UTF8.GetByteCount(payload.ToJsonString(McpHelpers.JsonOptions)) <= budgetBytes)
+        {
+            return;
+        }
+
+        var timeSeries = mode is PanelMode.TimeSeries or PanelMode.RankedTimeSeries;
+        const string timeSeriesRemedy = "Narrow the window (a smaller 'hours', or 'windowStart' and 'windowEnd' for the part you need), use a coarser timeBucket, add a filter, or lower topN to see the rest.";
+        const string otherRemedy = "Add a filter or lower topN, or narrow the window, to see the rest.";
+        McpResponseBudget.CapArray(
+            payload, "rows", timeSeries ? "newest rows kept, oldest first" : "ranked order", "rows",
+            _ => timeSeries ? timeSeriesRemedy : otherRemedy, budgetBytes, "budget_truncated", "budget_note", null, keepNewest: timeSeries);
     }
 
     /// <summary>The #4605 minimum window: below this, the wide table's own gate round trips
