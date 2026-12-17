@@ -426,7 +426,17 @@ a:hover { text-decoration: underline; }
    move down each time one above lands. panels.js puts the class on the body by viz kind and takes it off when the panel draws, so an empty
    panel shrinks once. The :has guard makes the height hold only while a loading line is the body's child, for a panel whose own code
    (the server-tab shells) fills the body without taking the class off. */
-.panel-body.loading-line:has(> :is(.strip.loading, .strip.busy-retry)) { min-height: 300px; }
+/* #11930: a drawn line chart is its 300 px plot, the legend under it (0.4rem margin, one 0.78rem line at the page's 1.45 line height) and, for a trend
+   that says what a point covers (noteKind), the 12 px note line. The loading box and an empty one held by `holdHeight` (panels.js holdBodyClass) take
+   that whole height, so the chart that lands is not taller than the box it replaces. */
+.panel-body.loading-line:has(> :is(.strip.loading, .strip.busy-retry)), .panel-body.hold-line { min-height: calc(300px + 1.531rem); }
+.panel-body.loading-line.loading-note:has(> :is(.strip.loading, .strip.busy-retry)), .panel-body.hold-line.hold-note { min-height: calc(300px + 1.531rem + 17.4px); }
+/* #11930: the ranked grids (Top Queries) scroll inside .table-wrap at max(18rem, 70vh), so a loading one holds that scroll area and the rows landing do not grow the page. */
+.panel-body.loading-grid:has(> :is(.strip.loading, .strip.busy-retry)) { min-height: max(18rem, 70vh); }
+/* #11930: an empty table that opted in (Active Queries) keeps the loading table's height, with its note inside the box. */
+.panel-body.hold-table { min-height: 10rem; }
+/* #11930: the stand-in for the picker row under a panel title while the panel is not drawn yet: the row's height (a 29 px control). */
+.picker-row-reserve { min-height: 29px; }
 .panel-body.loading-stat:has(> :is(.strip.loading, .strip.busy-retry)) { min-height: 4.5rem; }
 .panel-body.loading-table:has(> :is(.strip.loading, .strip.busy-retry)) { min-height: 10rem; }
 .panel-body.loading-bandlist:has(> :is(.strip.loading, .strip.busy-retry)) { min-height: 6rem; }
@@ -1503,6 +1513,11 @@ pre.code {
 .subtab:hover { color: var(--fg); background: rgba(127, 127, 127, 0.08); }
 .subtab.active { color: var(--fg); font-weight: 600; border-bottom-color: var(--accent); }
 .subtab:focus-visible { outline: 2px solid var(--muted); outline-offset: -2px; }
+/* #11930: the slot holds a loading line until the fleet card names the engine and so the tabs. It reserves one tab row (2 x 0.45rem padding and a 0.85rem line at
+   1.45, a 1px rule, a 1rem margin) so the panels do not move down when the bar appears, and the tab's note line (a .strip.source: 2 x 0.6rem padding and a
+   0.7225rem line at 1.45) for a tab whose note is always there (server.js tabAlwaysHasNote). */
+.subtabs-slot { min-height: calc(2.1325rem + 1px + 1rem); }
+.subtabs-slot.with-note { min-height: calc(2.1325rem + 1px + 1rem + 2.2476rem); }
 
 /* The tab's honesty note sits between the tab strip and the panels — it describes what this tab does NOT do,
    so it belongs above the panels it qualifies rather than buried under them. */

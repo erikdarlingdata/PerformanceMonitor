@@ -142,6 +142,69 @@ public sealed class WebRefreshInPlaceTests
     }
 
     [Fact]
+    public void TrendPanel_HoldsItsDrawnHeight_AndAnEmptyOneKeepsItWhenAskedTo()
+    {
+        // #11930: the Queries tab's charts reserve plot, legend and note line, and an empty or failed one that opts in keeps the box.
+        if (!TryRun("holdHeight", out var r)) return;
+        Assert.Equal("panel-body loading-line loading-note", r.GetProperty("loadingNote").GetString());
+        Assert.Equal("panel-body loading-line", r.GetProperty("loadingPlain").GetString());
+        // an empty answer: held for the three that ask (two trends, one table), dropped for the two that do not
+        var held = r.GetProperty("emptyEnvelope").EnumerateArray().Select(e => e.GetString()).ToArray();
+        Assert.Equal(new[] { "panel-body hold-line hold-note", "panel-body", "panel-body hold-line", "panel-body hold-table", "panel-body" }, held);
+        // a trend that comes back as data with no points draws its own empty line, and is held the same way
+        var emptyLine = r.GetProperty("emptyLine").EnumerateArray().Select(e => e.GetString()).ToArray();
+        Assert.Equal(new[] { "panel-body hold-line hold-note", "panel-body" }, emptyLine);
+        Assert.Equal("panel-body hold-line hold-note", r.GetProperty("failedHeld").GetString());
+    }
+
+    [Fact]
+    public void ActiveQueries_WhileItsSnapshotListIsRead_HoldsAPlaceholderCardNotALoadingLine()
+    {
+        // #11930: the card that replaces the loading line is much taller than it, so the slot holds a card of the grid's reserved size.
+        if (!TryRun("activeQueriesPlaceholder", out var r)) return;
+        Assert.True(r.GetProperty("firstChildIsPlaceholder").GetBoolean());
+        Assert.Equal(0, r.GetProperty("loadingLinesBefore").GetInt32());
+        Assert.Equal(1, r.GetProperty("plainHasLoadingLine").GetInt32());
+        Assert.True(r.GetProperty("replacedByGrid").GetBoolean());
+    }
+
+    [Fact]
+    public void QueriesTab_LazyPlaceholders_HoldWhatTheirPanelsShellHolds()
+    {
+        // #11930: the Queries tab shows a lazyPanels placeholder first, so each placeholder must be as tall as the shell the panel draws
+        // when it comes near: the same loading class (the viz height and a trend's note line), and Active Queries' picker row.
+        if (!TryRun("queriesLazyShells", out var r)) return;
+        Assert.Equal(0, r.GetProperty("stillPlaceholders").GetInt32());
+        var panels = r.GetProperty("panels").EnumerateArray().ToArray();
+        Assert.Equal(5, panels.Length);
+        foreach (var p in panels)
+        {
+            var title = p.GetProperty("title").GetString();
+            var placeholder = p.GetProperty("placeholder");
+            var realized = p.GetProperty("realized");
+            Assert.True(placeholder.GetProperty("body").GetString() == realized.GetProperty("body").GetString(),
+                title + ": placeholder body '" + placeholder.GetProperty("body").GetString() + "' but the panel's is '" + realized.GetProperty("body").GetString() + "'");
+            Assert.Equal(realized.GetProperty("picker").GetBoolean(), placeholder.GetProperty("picker").GetBoolean());
+        }
+        // Active Queries' card draws a picker row under its title; the other four draw none
+        Assert.True(panels[0].GetProperty("placeholder").GetProperty("picker").GetBoolean());
+        Assert.All(panels.Skip(1), p => Assert.False(p.GetProperty("placeholder").GetProperty("picker").GetBoolean()));
+    }
+
+    [Fact]
+    public void ServerPage_BeforeTheCardArrives_HoldsTheTabBarSlotAndTheNoteOfATabThatAlwaysHasOne()
+    {
+        // #11930: the tab bar appeared 0.7 s after the panels and pushed the grid down.
+        if (!TryRun("subtabSlot", out var r)) return;
+        Assert.True(r.GetProperty("queriesHasNote").GetBoolean());
+        Assert.False(r.GetProperty("overviewHasNote").GetBoolean());
+        Assert.False(r.GetProperty("unknownHasNote").GetBoolean());
+        Assert.False(r.GetProperty("mixedHasNote").GetBoolean());
+        Assert.Equal("subtabs-slot with-note", r.GetProperty("notedSlot").GetString());
+        Assert.Equal("subtabs-slot", r.GetProperty("plainSlot").GetString());
+    }
+
+    [Fact]
     public void ServerPoll_PanelsThatSettleInOneFrame_SwapInOneBatchWithOneLayout()
     {
         // #11848 part C: three panels answer together, so the page lays out once (keepScroll's forced layout), at the frame, not three times.

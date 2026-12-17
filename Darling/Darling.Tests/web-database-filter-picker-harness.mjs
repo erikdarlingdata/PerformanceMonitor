@@ -104,7 +104,8 @@ try {
       "export function serverTabsFor(card) { return card && card.is_postgres === true ? POSTGRES_TABS : SERVER_TABS; }\n" +
       "export function isPostgresTarget(card) { return !!card && card.is_postgres === true; }\n" +
       "export function findServerTab(id, tabs) { const r = tabs || SERVER_TABS; return r.find((t) => t.id === id) || r[0]; }\n" +
-      "export function tabNote() { return null; }\n"
+      "export function tabNote() { return null; }\n" +
+      "export function tabAlwaysHasNote() { return false; }\n"
   );
 
   const names = (n, prefix = "db") => Array.from({ length: n }, (_, i) => prefix + String(i).padStart(2, "0"));
@@ -143,7 +144,8 @@ try {
           "export function serverTabsFor() { return TABS; }\n" +
           "export function isPostgresTarget() { return false; }\n" +
           "export function findServerTab(id, tabs) { const r = tabs || TABS; return r.find((t) => t.id === id) || r[0]; }\n" +
-          "export function tabNote() { return null; }\n"
+          "export function tabNote() { return null; }\n" +
+          "export function tabAlwaysHasNote() { return false; }\n"
       );
       const { page } = await open();
       const strips = page.every((n) => n.tag === "nav" && n.attrs["aria-label"] === "Server sections");
