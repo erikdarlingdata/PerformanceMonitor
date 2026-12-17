@@ -373,7 +373,7 @@ public sealed class DarlingMcpPgTableBloatTools
                     mods_since_analyze_pct_of_rows = r.LiveTuples > 0
                         ? Math.Round((double)r.ModsSinceAnalyze / r.LiveTuples * 100, 1)
                         : (double?)null,
-                    last_analyzed = r.LastAnalyzed?.ToString("o"),
+                    last_analyzed = McpHelpers.FormatUtcInstant(r.LastAnalyzed),
                     fillfactor = r.FillFactor,
                     fillfactor_note = r.FillFactor < 100
                         ? "This table has a non-default fillfactor, so it reserves free space for HOT updates. "

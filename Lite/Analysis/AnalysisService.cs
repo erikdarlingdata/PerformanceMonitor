@@ -209,6 +209,9 @@ public class AnalysisService
     /// <summary>A test seam: the collector, for the hooks a test holds a step on (#9994).</summary>
     internal DuckDbFactCollector CollectorForTests => _collector;
 
+    /// <summary>A test seam: the anomaly detector, for the hooks a test holds a step on (#11908).</summary>
+    internal AnomalyDetector AnomalyDetectorForTests => _anomalyDetector;
+
     /// <summary>A test seam: how many times this service's collector ran the plan regression cost statement (#9994).</summary>
     internal int PlanRegressionCostStatementRunsForTests => _collector.PlanRegressionCostStatementRunsForTests;
 
@@ -512,17 +515,7 @@ public class AnalysisService
             context.CancellationToken.ThrowIfCancellationRequested();
 
             // 1.5. Detect anomalies (compare analysis window against baseline)
-            List<Fact> anomalies;
-            if (context.AnomalyReadBesideFamilies is { Run: { } anomalyRead })
-            {
-                /* #11246: the collector started the detector beside its own collectors and waited for it to settle, so this only returns its
-                   facts, which follow the collectors' as they do when the detector runs after collection. */
-                anomalies = await anomalyRead;
-            }
-            else
-            {
-                anomalies = await _anomalyDetector.DetectAnomaliesAsync(context);
-            }
+            var anomalies = await TakeAnomaliesAsync(context);
 
             facts.AddRange(anomalies);
             phases.Mark(context.AnomalyReadBesideFamilies?.Run is null ? "anomaly detector" : "anomaly detector (after the fact pass)");
@@ -723,6 +716,15 @@ public class AnalysisService
     }
 
     /// <summary>
+    /// The anomaly detector's facts for a pass whose fact collection has ended (#11246, #11908). When the collector started the detector
+    /// beside its own collectors it also waited for it to settle, so this only returns its facts, which follow the collectors' as they do
+    /// when the detector runs after collection. A failure of the read is thrown here, where the detector's own would be. When no collector
+    /// started one (a pass at width 1, or a window with no observed time that the caller gates) the detector runs now.
+    /// </summary>
+    private Task<List<Fact>> TakeAnomaliesAsync(AnalysisContext context) =>
+        context.AnomalyReadBesideFamilies is { Run: { } anomalyRead } ? anomalyRead : _anomalyDetector.DetectAnomaliesAsync(context);
+
+    /// <summary>
     /// Runs the collect + detect + score pipeline without graph traversal.
     /// Returns raw scored facts with amplifier details for direct inspection, together with the
     /// window's observed coverage (#3538 A2) — returned rather than parked on a property because this
@@ -747,6 +749,10 @@ public class AnalysisService
     /// the way the pass gates it: it does not run over a window the collector never observed, because a
     /// deviation is measured against the window's own rate, and an unobserved window has none — the
     /// callers' unobserved envelope keeps describing exactly the point-in-time facts it names.</para>
+    ///
+    /// <para>#11908: the detector's read starts beside the fact collectors, as <c>analyze_server</c>'s does (#11246), so the read pays the
+    /// longer of the two and not their sum. The facts, their order and the collection caveats are the ones the detector gave when it ran
+    /// after collection.</para>
     /// </summary>
     public async Task<(List<Fact> Facts, WindowCoverage? Coverage, CollectionCaveatState Caveats)> CollectAndScoreFactsAsync(
         int serverId, string serverName, int hoursBack = 4, DateTime? asOfUtc = null, CancellationToken cancellationToken = default)
@@ -766,7 +772,12 @@ public class AnalysisService
             /* #9195: get_analysis_facts is an interactive read. The plan check answers from what the background pass cached and
                fetches at most the allowance's few plans (3 fetches, 3 s). */
             InteractiveRead = true,
-            InteractiveFetches = new InteractivePlanFetchAllowance()
+            InteractiveFetches = new InteractivePlanFetchAllowance(),
+            /* #11908: the detector's read starts beside the collectors, as analyze_server's does (#11246). The collector starts it only on
+               a pass wider than 1, so both widths are set the way the on-demand pass sets them. */
+            FamilyParallelism = DuckDbFactCollector.MaxFamilyParallelism,
+            DetectorParallelism = AnomalyDetector.MaxDetectorParallelism,
+            AnomalyReadBesideFamilies = new AnomalyReadBesideFamilies(_anomalyDetector.DetectAnomaliesAsync)
         };
         var readStarted = System.Diagnostics.Stopwatch.GetTimestamp();
         /* #9195: the read lock wait of every store read this call makes, for the slow-read line. */
@@ -787,13 +798,15 @@ public class AnalysisService
             {
                 /* Same detector, same context, same position as the pass (#3691). A collector that
                    observed the window but emitted no fact does not short-circuit this: the detector reads
-                   the store on its own and its facts are part of what this read shows. */
+                   the store on its own and its facts are part of what this read shows. #11908: the collector
+                   started the detector beside its own reads, so this times only what the read waited for after them. */
                 var detectorStarted = System.Diagnostics.Stopwatch.GetTimestamp();
-                var anomalies = await _anomalyDetector.DetectAnomaliesAsync(context);
+                var anomalies = await TakeAnomaliesAsync(context);
                 facts.AddRange(anomalies);
                 detectorTime = System.Diagnostics.Stopwatch.GetElapsedTime(detectorStarted);
             }
-            ReportSlowFactsRead(serverName, serverId, System.Diagnostics.Stopwatch.GetElapsedTime(readStarted), scopeTime, passTime, detectorTime, lockWaits, context.InteractiveFetches, profiles);
+            ReportSlowFactsRead(serverName, serverId, System.Diagnostics.Stopwatch.GetElapsedTime(readStarted), scopeTime, passTime, detectorTime, lockWaits, context.InteractiveFetches, profiles,
+                detectorBeside: context.AnomalyReadBesideFamilies?.Run is not null);
             if (facts.Count == 0) return (facts, context.Coverage, CollectionCaveatState.From(context));
             _scorer.ScoreAll(facts);
             return (facts, context.Coverage, CollectionCaveatState.From(context));
@@ -826,14 +839,17 @@ public class AnalysisService
     /// </summary>
     private static void ReportSlowFactsRead(
         string serverName, int serverId, TimeSpan total, TimeSpan scope, TimeSpan pass, TimeSpan detector, ReadLockWaitTally lockWaits,
-        InteractivePlanFetchAllowance? planFetches, DuckDbProfileTrail profiles)
+        InteractivePlanFetchAllowance? planFetches, DuckDbProfileTrail profiles, bool detectorBeside = false)
     {
         if (total <= ReadLockWaitTally.SlowReadThreshold) return;
 
         static long Ms(TimeSpan t) => (long)t.TotalMilliseconds;
+        /* #11908: a detector that ran beside the fact pass overlaps it, so its time is the wait after the pass and the line says so: the
+           four figures still add up to the total, and the reader does not take the detector's own read time for the wait. */
+        var detectorLabel = detectorBeside ? "anomaly detector after the fact pass (it ran beside the pass)" : "anomaly detector";
         AppLogger.Info("AnalysisService",
             $"Analysis facts read took {Ms(total)} ms for {serverName} (server {serverId}): secondary replica scope {Ms(scope)} ms, " +
-            $"fact pass {Ms(pass)} ms, anomaly detector {Ms(detector)} ms, other {Ms(total - scope - pass - detector)} ms, " +
+            $"fact pass {Ms(pass)} ms, {detectorLabel} {Ms(detector)} ms, other {Ms(total - scope - pass - detector)} ms, " +
             $"plan fetches {planFetches?.Fetches ?? 0} in {Ms(planFetches?.FetchTime ?? TimeSpan.Zero)} ms (inside the fact pass), " +
             $"{lockWaits.DescribeLockWait()} (inside those){profiles.Describe()}");
     }

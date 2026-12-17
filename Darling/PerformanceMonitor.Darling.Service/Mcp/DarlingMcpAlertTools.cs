@@ -1420,7 +1420,7 @@ public sealed partial class DarlingMcpAlertTools
     /// <summary>The per-rule shape get_mute_rules returns AND create_mute_rule echoes back for the stored rule.</summary>
     /// <summary>The mute rule's wire shape, and the image the Level 2 mute tools journal: <see cref="MuteRuleImage"/> (#5917), one type for both.</summary>
     internal static MuteRuleImage BuildMuteRulePayload(MuteRule r) => new(
-        r.Id, r.Enabled, r.CreatedAtUtc.ToString("o"), r.ExpiresAtUtc?.ToString("o"), r.StartsAtUtc?.ToString("o"), r.Reason, r.ServerName, r.ServerId, r.MetricName,
+        r.Id, r.Enabled, McpHelpers.FormatUtcInstant(r.CreatedAtUtc), McpHelpers.FormatUtcInstant(r.ExpiresAtUtc), McpHelpers.FormatUtcInstant(r.StartsAtUtc), r.Reason, r.ServerName, r.ServerId, r.MetricName,
         r.ExternalSource, r.DatabasePattern, r.QueryTextPattern, r.WaitTypePattern, r.JobNamePattern, r.ClientAppPattern,
         r.IsRecurring && r.RecurDays is not null ? MuteRecurrence.DayNames(r.RecurDays).ToArray() : null,
         r.RecurStartTime is { } recurStart ? MuteRecurrence.FormatTime(recurStart) : null,
@@ -2736,8 +2736,8 @@ public sealed partial class DarlingMcpAlertTools
         Add("client_app_pattern", rule.ClientAppPattern);
         Add("external_source", rule.ExternalSource);
         Add("reason", rule.Reason);
-        Add("starts_at", rule.StartsAtUtc?.ToString("o"));
-        Add("expires_at", rule.ExpiresAtUtc?.ToString("o"));
+        Add("starts_at", McpHelpers.FormatUtcInstant(rule.StartsAtUtc));
+        Add("expires_at", McpHelpers.FormatUtcInstant(rule.ExpiresAtUtc));
         if (rule.IsDigestAction)
         {
             Add("action", MuteRuleActions.Digest);

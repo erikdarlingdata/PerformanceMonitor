@@ -814,44 +814,12 @@ public sealed class ConsumedTimestampFrameDisciplineTests
            are relabelled here rather than deleted. The one still unmarked is a Lite-only surface with no
            Darling counterpart, and #3206's own census missed it for exactly that reason: it enumerated
            Darling's emissions and intersected with Lite, which cannot see a Lite-only tool. ── */
-        (SiteLabel.DeSkewedAtRead, "Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpBlockingTools.cs",
-            "blocked_last_tran_started", "blocked_process_reports+dmv_blocking_snapshots", 1,
-            "get_blocking; the same payload's event_time is UTC on both arms; de-skewed at the read by #3206"),
-        (SiteLabel.DeSkewedAtRead, "Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpBlockingTools.cs",
-            "blocking_last_tran_started", "blocked_process_reports+dmv_blocking_snapshots", 1,
-            "get_blocking; on a DMV-fallback row the two frames are mixed within one row; de-skewed at the read by #3206"),
-        (SiteLabel.DeSkewedAtRead, "Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpBlockingTools.cs",
-            "blocked_last_batch_started", "blocked_process_reports", 1, "get_blocking; de-skewed at the read by #3206"),
-        (SiteLabel.DeSkewedAtRead, "Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpBlockingTools.cs",
-            "blocking_last_batch_started", "blocked_process_reports", 1, "get_blocking; de-skewed at the read by #3206"),
-        (SiteLabel.DeSkewedAtRead, "Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpBlockingTools.cs",
-            "blocked_last_batch_completed", "blocked_process_reports", 1, "get_blocking; de-skewed at the read by #3206"),
-        (SiteLabel.DeSkewedAtRead, "Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpBlockingTools.cs",
-            "blocking_last_batch_completed", "blocked_process_reports", 1, "get_blocking; de-skewed at the read by #3206"),
-        (SiteLabel.DeSkewedAtRead, "Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpBlockingTools.cs",
-            "blocking_login_time", "dmv_blocking_snapshots", 1, "get_blocking (#5632); de-skewed at the read"),
-        (SiteLabel.DeSkewedAtRead, "Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpBlockingTools.cs",
-            "blocking_last_request_end_time", "dmv_blocking_snapshots", 1, "get_blocking (#5632); de-skewed at the read"),
-        (SiteLabel.DeSkewedAtRead, "Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpJobTools.cs",
-            "start_time", "running_jobs", 1,
-            "get_running_jobs; captured_at (collection_time before #3653) in the same object is UTC, so a job started seconds ago "
-            + "reads as a four-hour runner — a long-running-job alert's exact signature; de-skewed at the read by #3206"),
-        (SiteLabel.DeSkewedAtRead, "Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpObjectStatsTools.cs",
-            "last_user_access", "index_object_stats", 1,
-            "get_index_usage, and the only offending payload with NO UTC field beside it, so nothing in the "
-            + "object contradicted the wrong reading; de-skewed at the read by #3206"),
         /* #11469: Darling's get_pvs_stats cleaner times print through McpHelpers.FormatUtcInstant off the *Utc
            properties the reader already converted, so no ToString("o") emission is left here to inventory. Lite's
            four stay below: they still reach the payload through UtcOrNull. */
-        (SiteLabel.DeSkewedAtRead, "Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpDataTools.cs",
-            "sqlserver_start_time", "index_object_stats+server_properties", 1,
-            "get_server_properties (#11197); converted through the snapshot's own zone, else offset, in ServerPropertiesPayload, and null when the row has neither"),
         (SiteLabel.DeSkewedAtRead, "Lite/Mcp/McpServerInfoTools.cs",
             "sqlserver_start_time", "index_object_stats+server_properties", 1,
             "Lite get_server_properties (#11197); converted through the snapshot's own zone, else offset, in ServerPropertiesPayload, and null when the row has neither"),
-        (SiteLabel.DeSkewedAtRead, "Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpSessionTools.cs",
-            "tran_start_time", "query_snapshots", 1,
-            "get_active_queries (#10350); converted per row through the server's clock at the read (DarlingSessionReader)"),
         (SiteLabel.DeSkewedAtRead, "Lite/Mcp/McpBlockingTools.cs",
             "blocked_last_tran_started", "blocked_process_reports+dmv_blocking_snapshots", 1, "Lite get_blocking; de-skewed at the read by #3206"),
         (SiteLabel.DeSkewedAtRead, "Lite/Mcp/McpBlockingTools.cs",
@@ -886,11 +854,6 @@ public sealed class ConsumedTimestampFrameDisciplineTests
             "Lite get_active_queries (#10350); de-skewed at the read through the server's clock"),
 
         /* ── MCP payloads that are CORRECT because the read converts first (#3202, #1262) ── */
-        (SiteLabel.DeSkewedAtRead, "Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpDefaultTraceTools.cs",
-            "event_time", "default_trace_events", 1,
-            "#3202: the read projects event_time_local and DarlingDefaultTraceReader converts each row to UTC "
-            + "in C# (#4793); the payload stamps that converted value, so the field name is the column's while "
-            + "the value is not"),
         /* #3960 REMOVED this row (get_cpu_utilization's sample_time, cpu_utilization_stats, DarlingMcpDataTools.cs):
            the SQL still de-skews sample_time exactly as before (CpuUtilizationBucketedSql wraps CpuUtilizationSql
            unchanged), but the JSON emission moved from an inline `sample_time = g.Key.ToString("o")` projection into
@@ -1060,7 +1023,7 @@ public sealed class ConsumedTimestampFrameDisciplineTests
        at cb208f6a4: 130 MCP source files across both SKUs, 131 ToString("o") sites over 27 files in
        Darling's Mcp/ alone, and 459 production .cs files across the Darling viewer and Lite. */
     private const int MinimumMcpFiles = 100;
-    private const int MinimumMcpEmissionSites = 80; /* #11469: reads that print a UTC instant moved to McpHelpers.FormatUtcInstant, so fewer ToString("o") sites remain (96 after that move). */
+    private const int MinimumMcpEmissionSites = 30; /* #11469, #11922: reads that print a UTC instant moved to McpHelpers.FormatUtcInstant, so fewer ToString("o") sites remain (96 after the first move, 43 after the second, 33 after the sweep, where the rest are UTC values already of Kind Utc). */
     private const int MinimumRenderFiles = 380;
 
     /* The render sites the scan JUDGES - resolved to one frame and compared against their renderer.
@@ -1133,7 +1096,7 @@ public sealed class ConsumedTimestampFrameDisciplineTests
 
         Assert.True(files.Length >= MinimumMcpFiles, $"only {files.Length} MCP files scanned — check the globs");
         Assert.True(emissions >= MinimumMcpEmissionSites, $"only {emissions} ToString(\"o\") sites in Darling's Mcp/");
-        Assert.True(darlingEmissionFiles.Count >= 20, $"only {darlingEmissionFiles.Count} Darling Mcp/ files emit one");
+        Assert.True(darlingEmissionFiles.Count >= 5, $"only {darlingEmissionFiles.Count} Darling Mcp/ files emit one");
 
         var register = FrameRegister();
         var found = new Dictionary<(string File, string Column, string Tables), int>();
@@ -1204,7 +1167,6 @@ public sealed class ConsumedTimestampFrameDisciplineTests
     /// </summary>
     private static readonly (string File, string Column, int Sites)[] DeclinedAmbiguousMcpSites =
     [
-        ("Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpPgCpuUtilizationTools.cs", "sample_time", 1),
         ("Lite/Mcp/McpHealthParserTools.cs", "event_time", 9),
         ("Lite/Mcp/McpLongQueryTools.cs", "event_time", 1),
     ];
@@ -1734,30 +1696,6 @@ public sealed class ConsumedTimestampFrameDisciplineTests
                TrendPayloads.CpuUtilization builder, which the DeSkewedAtRead inventory above can no longer see
                (see that array's own #3960 comment). Keeping this row would assert "sample_time" is still a
                DeSkewedAtRead column, which is no longer true of the CENSUS even though it stays true of the SQL. */
-            ("event_time", "Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingDefaultTraceReader.cs",
-                "clock.ToUtc(reader.GetDateTime(0))"),
-            ("blocked_last_tran_started", "Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingBlockingReader.cs",
-                "BlockedLastTranStartedUtc = DarlingServerClockReader.ToUtc(clock, reader, 25),"),
-            ("blocking_last_tran_started", "Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingBlockingReader.cs",
-                "BlockingLastTranStartedUtc = DarlingServerClockReader.ToUtc(clock, reader, 26),"),
-            ("blocked_last_batch_started", "Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingBlockingReader.cs",
-                "BlockedLastBatchStartedUtc = DarlingServerClockReader.ToUtc(clock, reader, 27),"),
-            ("blocking_last_batch_started", "Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingBlockingReader.cs",
-                "BlockingLastBatchStartedUtc = DarlingServerClockReader.ToUtc(clock, reader, 28),"),
-            ("blocked_last_batch_completed", "Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingBlockingReader.cs",
-                "BlockedLastBatchCompletedUtc = DarlingServerClockReader.ToUtc(clock, reader, 29),"),
-            ("blocking_last_batch_completed", "Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingBlockingReader.cs",
-                "BlockingLastBatchCompletedUtc = DarlingServerClockReader.ToUtc(clock, reader, 30),"),
-            ("blocking_login_time", "Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingBlockingReader.cs",
-                "BlockingLoginTimeUtc = DarlingServerClockReader.ToUtc(clock, reader, 20),"),
-            ("blocking_last_request_end_time", "Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingBlockingReader.cs",
-                "BlockingLastRequestEndTimeUtc = DarlingServerClockReader.ToUtc(clock, reader, 21),"),
-            ("start_time", "Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingJobReader.cs",
-                "clock.ToUtc(reader.GetDateTime(4))"),
-            ("last_user_access", "Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingObjectStatsReader.cs",
-                "DarlingServerClockReader.ToUtc(clock, reader, 12),"),
-            ("tran_start_time", "Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingSessionReader.cs",
-                "TranStartTimeUtc = DarlingServerClockReader.ToUtc(clock, reader, 34),"),
             ("blocking_login_time", "Lite/Mcp/McpBlockingTools.cs",
                 "UtcOrNull(r.BlockingLoginTime)"),
             ("blocking_last_request_end_time", "Lite/Mcp/McpBlockingTools.cs",
@@ -1786,8 +1724,6 @@ public sealed class ConsumedTimestampFrameDisciplineTests
                 "UtcOrNull(r.OffrowCleanerEndTime)"),
             ("tran_start_time", "Lite/Mcp/McpSessionTools.cs",
                 "UtcOrNull(r.TranStartTime)"),
-            ("sqlserver_start_time", "Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpDataTools.cs",
-                "ServerClock.Resolve(row.TimeZoneId, row.UtcOffsetMinutes).ToUtc(started)"),
             ("sqlserver_start_time", "Lite/Mcp/McpServerInfoTools.cs",
                 "ServerClock.Resolve(row.TimeZoneId, row.UtcOffsetMinutes).ToUtc(started)"),
         };
@@ -1819,6 +1755,28 @@ public sealed class ConsumedTimestampFrameDisciplineTests
         foreach (var index in new[] { 8, 9, 10, 11 })
         {
             Assert.Contains($"DarlingServerClockReader.ToUtc(clock, reader, {index}),", pvsReader, StringComparison.Ordinal);
+        }
+
+        /* #11922: Darling's payload sites that print through McpHelpers.FormatUtcInstant off a *Utc property left the emission inventory,
+           but each reader still converts through the server's clock, so the conversion is held here instead of in the counted rows. */
+        foreach (var (readerFile, conversion) in new (string ReaderFile, string Conversion)[]
+        {
+            ("Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingDefaultTraceReader.cs", "clock.ToUtc(reader.GetDateTime(0))"),
+            ("Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingBlockingReader.cs", "BlockedLastTranStartedUtc = DarlingServerClockReader.ToUtc(clock, reader, 25),"),
+            ("Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingBlockingReader.cs", "BlockingLastTranStartedUtc = DarlingServerClockReader.ToUtc(clock, reader, 26),"),
+            ("Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingBlockingReader.cs", "BlockedLastBatchStartedUtc = DarlingServerClockReader.ToUtc(clock, reader, 27),"),
+            ("Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingBlockingReader.cs", "BlockingLastBatchStartedUtc = DarlingServerClockReader.ToUtc(clock, reader, 28),"),
+            ("Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingBlockingReader.cs", "BlockedLastBatchCompletedUtc = DarlingServerClockReader.ToUtc(clock, reader, 29),"),
+            ("Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingBlockingReader.cs", "BlockingLastBatchCompletedUtc = DarlingServerClockReader.ToUtc(clock, reader, 30),"),
+            ("Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingBlockingReader.cs", "BlockingLoginTimeUtc = DarlingServerClockReader.ToUtc(clock, reader, 20),"),
+            ("Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingBlockingReader.cs", "BlockingLastRequestEndTimeUtc = DarlingServerClockReader.ToUtc(clock, reader, 21),"),
+            ("Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingJobReader.cs", "clock.ToUtc(reader.GetDateTime(4))"),
+            ("Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingObjectStatsReader.cs", "DarlingServerClockReader.ToUtc(clock, reader, 12),"),
+            ("Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingSessionReader.cs", "TranStartTimeUtc = DarlingServerClockReader.ToUtc(clock, reader, 34),"),
+            ("Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpDataTools.cs", "ServerClock.Resolve(row.TimeZoneId, row.UtcOffsetMinutes).ToUtc(started)"),
+        })
+        {
+            Assert.Contains(conversion, SourceText(RepoPath(readerFile)), StringComparison.Ordinal);
         }
 
         foreach (var (column, readerFile, conversion) in evidence)

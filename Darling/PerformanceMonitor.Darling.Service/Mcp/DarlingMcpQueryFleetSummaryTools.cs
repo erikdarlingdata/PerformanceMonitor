@@ -1197,7 +1197,7 @@ public sealed class DarlingMcpQueryFleetSummaryTools
                     hours_read = qsHours,
                     cut_to_7_days = qsCut,
                     note = qsNote,
-                    unserved_before = qsUnservedBefore?.ToString("o", CultureInfo.InvariantCulture),
+                    unserved_before = McpHelpers.FormatUtcInstant(qsUnservedBefore),
                     rows = qsRows.Count,
                 },
                 server_database_pairs = pairs,
@@ -1218,8 +1218,8 @@ public sealed class DarlingMcpQueryFleetSummaryTools
                     elapsed_ms = Math.Round(r.ElapsedUs / 1000.0, 2),
                     avg_cpu_ms = Math.Round(r.Executions > 0 ? r.CpuUs / 1000.0 / r.Executions : 0, 2),
                     avg_elapsed_ms = Math.Round(r.Executions > 0 ? r.ElapsedUs / 1000.0 / r.Executions : 0, 2),
-                    first_hour = r.First.ToString("o", CultureInfo.InvariantCulture),
-                    last_hour = r.Last.ToString("o", CultureInfo.InvariantCulture),
+                    first_hour = McpHelpers.FormatUtcInstant(r.First),
+                    last_hour = McpHelpers.FormatUtcInstant(r.Last),
                 }),
             }, McpHelpers.JsonOptions)!.AsObject();
 

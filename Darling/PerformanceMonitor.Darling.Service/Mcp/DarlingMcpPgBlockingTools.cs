@@ -211,8 +211,8 @@ public sealed class DarlingMcpPgBlockingTools
                     pct_of_captures_with_blocking = 0,
                     worst_chain_victims = 0,
                     cycles_sampled = 0,
-                    first_capture_at = captures.FirstCaptureAt,
-                    last_capture_at = captures.LastCaptureAt,
+                    first_capture_at = McpHelpers.FormatUtcInstant(captures.FirstCaptureAt),
+                    last_capture_at = McpHelpers.FormatUtcInstant(captures.LastCaptureAt),
                     finding = NoBlockingFinding(captures.CapturesTotal),
                 }, McpHelpers.JsonOptions), emptyNotice), cancellationToken, startUtc);
             }

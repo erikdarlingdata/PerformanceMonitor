@@ -475,7 +475,7 @@ public sealed class ViewerOverviewExplainsItselfTests
     [Fact]
     public void TheCardStatus_IsBoundToTheTooltip_AndIsHoverable()
     {
-        var at = Xaml.IndexOf("Text=\"{Binding StatusDisplay}\"", StringComparison.Ordinal);
+        var at = Xaml.IndexOf("Text=\"{Binding StatusLine}\"", StringComparison.Ordinal);
         Assert.True(at > 0, "the Overview card's status TextBlock is gone — find where it moved before editing this test");
 
         var element = Xaml[at..(Xaml.IndexOf("/>", at, StringComparison.Ordinal) + 2)];
