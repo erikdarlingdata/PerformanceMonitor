@@ -1997,6 +1997,17 @@ jobs:
     if: (needs.check.outputs.has_changes == 'true' || inputs.from_schedule != true) && inputs.map_only != true && inputs.firstcall_job_only != true
     uses: ./.github/workflows/darling-upgrade-shapes.yml
 
+  # #12000: the Darling zip installed on a runner against a live SQL Server Express (darling-installed-package.yml, the same
+  # workflow a pull request touching it runs): collection, settings that survive a restart and a kill, the command line, secrets
+  # in files, the Exporter against the store, and uninstall with and without the purge. Gated like the other jobs here. It is NOT
+  # in publish's needs: a SQL Server download or a hosted-image change must not stop a nightly from publishing, and the job's own
+  # red status is the signal.
+  darling-installed-package:
+    name: Darling installed package
+    needs: check
+    if: (needs.check.outputs.has_changes == 'true' || inputs.from_schedule != true) && inputs.map_only != true && inputs.firstcall_job_only != true
+    uses: ./.github/workflows/darling-installed-package.yml
+
   # #5701: the Darling web UI smoke check (darling-ui-smoke.yml, the same workflow a pull request touching the web
   # files runs): the service on a throwaway seeded store, every page loaded in Chrome. Gated like the other jobs
   # here. It is NOT in publish's needs: a UI-check red must report, not stop a nightly from publishing. Its failing
