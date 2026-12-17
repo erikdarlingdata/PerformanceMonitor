@@ -108,7 +108,7 @@ public sealed class FleetReadGroupsTests
         var a = new ParkedGroup();
         var b = new ParkedGroup();
         var c = new ParkedGroup();
-        using var cts = new CancellationTokenSource();
+        using var cts = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
 
         var run = DarlingFleetReader.RunGroupsAsync(a.RunAsync, b.RunAsync, c.RunAsync, cts.Token);
         await Task.WhenAll(a.Started, b.Started, c.Started);
