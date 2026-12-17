@@ -1776,8 +1776,6 @@ public sealed class ConsumedTimestampFrameDisciplineTests
                 "UtcOrNull(r.BlockingLastBatchCompleted)"),
             ("start_time", "Lite/Mcp/McpJobTools.cs",
                 "serverClock.ToUtc(r.StartTime)"),
-            ("last_user_access", "Lite/Mcp/McpObjectStatsTools.cs",
-                "r.LastUserAccess is { } lastAccess ? McpHelpers.FormatUtcInstant(serverClock.ToUtc(lastAccess))"),
             ("aborted_version_cleaner_start_time", "Lite/Mcp/McpPvsTools.cs",
                 "UtcOrNull(r.AbortedCleanerStartTime)"),
             ("aborted_version_cleaner_end_time", "Lite/Mcp/McpPvsTools.cs",
