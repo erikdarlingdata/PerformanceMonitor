@@ -1186,7 +1186,18 @@
                                                      Collectors are the enrichment rows; Memory / Blocking gain
                                                      resource-semaphore + duration detail. Last Collect keeps
                                                      its neutral footer row (no dot). -->
+                                                <!-- #11954: a card painted from the server list before its own read returned shows its name and
+                                                     "Loading…", and no metric rows until the read's card replaces it. -->
                                                 <Grid>
+                                                    <Grid.Style>
+                                                        <Style TargetType="Grid">
+                                                            <Style.Triggers>
+                                                                <DataTrigger Binding="{Binding IsLoading}" Value="True">
+                                                                    <Setter Property="Visibility" Value="Collapsed"/>
+                                                                </DataTrigger>
+                                                            </Style.Triggers>
+                                                        </Style>
+                                                    </Grid.Style>
                                                     <Grid.ColumnDefinitions>
                                                         <ColumnDefinition Width="Auto"/>
                                                         <ColumnDefinition Width="Auto"/>
