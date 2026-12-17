@@ -50,8 +50,9 @@ New-Item -ItemType Directory -Force -Path $cliDir | Out-Null
 
 function Say([string]$t) { Write-Host ''; Write-Host "##### $t" }
 
-function Check([string]$what, [bool]$ok, [string]$detail = '') {
-    if ($ok) { Write-Host "  [PASS] $what" }
+function Check([string]$what, [object]$ok, [string]$detail = '') {
+    # A -match against a list returns the matching items: any item counts as true, none as false.
+    if ([bool]$ok) { Write-Host "  [PASS] $what" }
     else {
         Write-Host "  [FAIL] $what $detail"
         $script:failures.Add("$what $detail")
@@ -183,8 +184,8 @@ function Install-Package {
     $cfg = [ordered]@{
         postgres = @{ managed = $true; port = $pgPort }
         servers  = @(@{ name = 'ci-sql'; host = '127.0.0.1'; auth = 'sql'; username = 'darling_ci'; encryptedPassword = $sqlBlob; trustServerCertificate = $true; excludedDatabases = @() })
-        web      = @{ enabled = $true; port = $webPort; network = @{ encryptedToken = $webBlob } }
-        mcp      = @{ enabled = $true; port = $mcpPort; network = @{ encryptedToken = $mcpBlob } }
+        web      = @{ enabled = $true; port = $webPort; allowAdminWrites = $true; network = @{ encryptedToken = $webBlob } }
+        mcp      = @{ enabled = $true; port = $mcpPort; allowWrites = $true; allowServerAdmin = $true; network = @{ encryptedToken = $mcpBlob } }
     }
     $cfg | ConvertTo-Json -Depth 8 | Set-Content -Path $cfgPath -Encoding utf8
 
@@ -252,7 +253,7 @@ function Open-Web {
 
 function Invoke-Web([string]$method, [string]$path, $body = $null) {
     $p = @{ Uri = "http://127.0.0.1:$webPort$path"; Method = $method; WebSession = $script:webSession; SkipHttpErrorCheck = $true }
-    if ($null -ne $body) { $p.Body = ($body | ConvertTo-Json -Depth 8 -Compress); $p.ContentType = 'application/json' }
+    if ($null -ne $body) { $p.Body = (ConvertTo-Json -InputObject $body -Depth 8 -Compress); $p.ContentType = 'application/json' }
     $r = Invoke-WebRequest @p
     [pscustomobject]@{ Status = [int]$r.StatusCode; Body = [string]$r.Content }
 }
@@ -311,7 +312,7 @@ function Write-Settings {
     Check 'web create mute rule' ($w.Status -ge 200 -and $w.Status -lt 300) "($($w.Status) $($w.Body))"
     $w = Invoke-Web POST '/api/notification-routes' @{ metric_match = 'performance'; generic_webhook_url = 'http://127.0.0.1:9099/ci-route' }
     Check 'web create notification route' ($w.Status -ge 200 -and $w.Status -lt 300) "($($w.Status) $($w.Body))"
-    $w = Invoke-Web POST '/api/servers' @{ host = '127.0.0.1'; display_name = 'ci-web-server'; database = 'tempdb'; auth = 'SQL'; username = 'darling_ci'; password = $script:secrets['sql-login-password']; trust_server_certificate = $true }
+    $w = Invoke-Web POST '/api/servers' @(@{ host = '127.0.0.1'; display_name = 'ci-web-server'; database = 'tempdb'; auth = 'SQL'; username = 'darling_ci'; password = $script:secrets['sql-login-password']; trust_server_certificate = $true })
     Check 'web add server' ($w.Status -ge 200 -and $w.Status -lt 300) "($($w.Status) $(Mask $w.Body))"
     $w = Invoke-Web POST '/api/mute-rules' @{ reason = 'x'; expires_at = '2020-01-01T00:00:00Z' }
     Check 'web refuses a mute rule that expired already' ($w.Status -ge 400 -and $w.Status -lt 500) "($($w.Status))"
