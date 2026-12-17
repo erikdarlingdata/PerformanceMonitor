@@ -155,6 +155,31 @@ public partial class DuckDbFactCollector : IFactCollector
 
     private async Task<List<Fact>> RunFactPassAsync(AnalysisContext context, CompareOverlap? overlap)
     {
+        if (overlap is not null || context.FamilyParallelism <= 1) return await RunFactPassCoreAsync(context, overlap);
+
+        /* #11246: the plan regression read plans its archive read from the span of the query store archive's last_execution_time, which one read of every
+           archive file's footers gives and the store keeps for the archive's generation (GetArchiveSpanAsync). The span does not depend on the server, the
+           window or anything a family learns, so an on-demand pass asks for it here, beside the families that run first, and the plan regression read finds
+           it kept (or joins the read in flight). The read ends with the pass: this cancels it and waits for it on every exit. A pass that is not on-demand
+           and a compare's windows read it when they plan, as they did. */
+        using var warmCancel = System.Threading.CancellationTokenSource.CreateLinkedTokenSource(context.CancellationToken);
+        var warmToken = warmCancel.Token;
+        var warm = Task.Run(() => _duckDb.GetArchiveSpanAsync("query_store_stats", "last_execution_time", warmToken));
+        try
+        {
+            return await RunFactPassCoreAsync(context, overlap);
+        }
+        finally
+        {
+            warmCancel.Cancel();
+            /* Waits for the read to end and looks at its fault, so it is never an unobserved task exception. It throws nothing over the pass's own
+               outcome: the plan regression read reads the span itself when none is kept, and reports a fault of that read. */
+            await warm.ContinueWith(static settled => { _ = settled.Exception; }, TaskScheduler.Default);
+        }
+    }
+
+    private async Task<List<Fact>> RunFactPassCoreAsync(AnalysisContext context, CompareOverlap? overlap)
+    {
         var facts = new List<Fact>();
 
         /* #3691: the denominator for the collection caveat, stamped before any family runs so a pass that

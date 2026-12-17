@@ -2522,6 +2522,7 @@ HAVING bool_or(two_plans)";
         var ranked = keep.TryGet(key);
 
         var time = default(PlanRegressionStatementTime);
+        var beforeRead = TimeSpan.Zero;
         var fromKeep = ranked is not null;
         if (ranked is null)
         {
@@ -2532,12 +2533,14 @@ HAVING bool_or(two_plans)";
             var textLookup = new PlanRegressionTextLookup { AfterCandidatesForTests = PlanRegressionTextsAfterCandidatesForTests };
             LastPlanRegressionTextLookupForTests = textLookup;
             /* The footer ranges that pick the text files and the derived files' bounds are read before any hold opens, as the compare reads them. */
+            var beforeReadFrom = Stopwatch.GetTimestamp();
             if (plan.CutFilesFor(TextsTable, scan.ScanStart) is { Count: > 0 } textFiles)
             {
                 await ArchiveIdBounds.ReadMissingAsync(_duckDb, textFiles, context.CancellationToken);
             }
 
             await WarmDerivedBoundsBeforeHoldsAsync(plan, context.CancellationToken);
+            beforeRead = Stopwatch.GetElapsedTime(beforeReadFrom);
             if (await ReadPlanRegressionPairByDaysAsync(context, plan, scan, scan, scan, textLookup) is { } byDays)
             {
                 ranked = byDays.Rows.Where(r => r.Window == 0).Select(r => r.Row).ToList();
@@ -2563,6 +2566,7 @@ HAVING bool_or(two_plans)";
 
         var ordered = InRankOrder(ranked, r => r.Key).ToList();
         time.LeftOut = Math.Max(0, ordered.Count - cap);
+        time.BeforeRead = beforeRead;
         return (ordered.Take(cap).Select(r => r.Candidate).ToList(), time);
     }
 

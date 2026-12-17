@@ -514,8 +514,8 @@ internal sealed class DarlingFrontDoorWebProxy
                 }
 
                 /* #11931: a store writes Server-Timing on its /api/read/* answers (#11848). It goes to the browser as the store wrote it,
-                   plus fd: the time from the front door taking the request to the store's answer headers, so the hop shows beside the
-                   store's own total. A store that wrote none (a page before sign-in, another route, an older build) adds nothing. */
+                   plus fd: the time from just before the call to the store (after the store is resolved and the body is read, and counting a sign-in
+                   and the one 401 retry) to the store's answer headers, so the hop shows beside the store's own total. A store that wrote none (a page before sign-in, another route, an older build) adds nothing. */
                 if (response.Headers.TryGetValues("Server-Timing", out var serverTiming))
                 {
                     var fdMs = Stopwatch.GetElapsedTime(started).TotalMilliseconds;

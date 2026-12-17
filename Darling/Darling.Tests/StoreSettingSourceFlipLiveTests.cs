@@ -28,6 +28,8 @@ namespace Darling.Tests;
 /// as values, so no server setting is changed and no pair depends on how a backend reports a source.
 /// #11217: the same holds for <c>pending_restart</c> read differently by another connection with no reload between: the recorder writes a row for it only
 /// when the server has loaded its configuration since the setting's last row, and the read leaves out stored rows that no reload separates.
+/// #11928: the read lists a row that moves <c>pending_restart</c> alone only when the flag turns on after a reload for a setting the command line does not fix,
+/// so the two rows a managed store writes at every service start never push a real change off the page. The flag of a real change is a field of its own row.
 /// </summary>
 public sealed class StoreSettingSourceFlipLiveTests
 {
@@ -187,15 +189,15 @@ public sealed class StoreSettingSourceFlipLiveTests
             /* The baseline gives the read a state to report, so it answers with rows and not with "no baseline yet". */
             await StoreSettingChanges.CaptureAsync(capture, Reading("off", "session", null, null, false), ct);
 
-            /* Three real changes, the oldest rows of the window: a value change, a default to configuration file source change, and a pending_restart
-               toggle with the value unchanged. */
+            /* Three real changes, the oldest rows of the window: a value change, a default to configuration file source change, and a value change
+               that leaves a restart pending (#11928: the flag alone would not be listed, the flag beside a value change is). */
             await ExecAsync(source, @"
 INSERT INTO collect.store_setting_changes
     (seen_at, setting_name, old_value, new_value, old_source, new_source, old_sourcefile, new_sourcefile, old_sourceline, new_sourceline, old_pending_restart, new_pending_restart)
 VALUES
     (timezone('UTC', now()) - interval '51 hours', 'real_value', '4096', '8192', 'configuration file', 'configuration file', '/pg/postgresql.conf', '/pg/postgresql.auto.conf', 3, 1, false, false),
     (timezone('UTC', now()) - interval '50 hours', 'real_source', 'off', 'off', 'default', 'configuration file', NULL, '/pg/postgresql.auto.conf', NULL, 2, false, false),
-    (timezone('UTC', now()) - interval '49 hours', 'real_restart', 'on', 'on', 'configuration file', 'configuration file', '/pg/postgresql.conf', '/pg/postgresql.conf', 4, 4, false, true)", ct);
+    (timezone('UTC', now()) - interval '49 hours', 'real_restart', 'on', 'off', 'configuration file', 'configuration file', '/pg/postgresql.conf', '/pg/postgresql.conf', 4, 4, false, true)", ct);
 
             /* A thousand flips of one setting between session and override, each newer than the real changes: one a minute for the last 1,000 minutes. */
             await ExecAsync(source, @"
@@ -216,7 +218,7 @@ FROM generate_series(1, 1000) AS g", ct);
             Assert.Equal(new[] { "real_restart", "real_source", "real_value" }, rows.Select(r => r.GetProperty("setting_name").GetString()).ToArray());
             Assert.Equal("value", string.Join(",", rows[2].GetProperty("changed").EnumerateArray().Select(e => e.GetString())));
             Assert.Equal("source", string.Join(",", rows[1].GetProperty("changed").EnumerateArray().Select(e => e.GetString())));
-            Assert.Equal("pending_restart", string.Join(",", rows[0].GetProperty("changed").EnumerateArray().Select(e => e.GetString())));
+            Assert.Equal("value,pending_restart", string.Join(",", rows[0].GetProperty("changed").EnumerateArray().Select(e => e.GetString())));
 
             /* The flipping setting alone has nothing left to list, and the limit is never spent on it. */
             var flipsOnly = await ReadAsync(source, "transaction_read_only", ct);
@@ -305,6 +307,10 @@ FROM generate_series(1, 1000) AS g", ct);
             Assert.Equal(1, second.Changes);
             Assert.Equal(0, (await StoreSettingChanges.CaptureAsync(capture, Reading("off", "configuration file", "/pg/postgresql.conf", 3, true), ct)).Changes);
             Assert.Equal(2L, await CountRowsAsync(source, ct));
+
+            /* #11928: the second row clears the flag, which is not a change to the setting, and the row that turned it on is 399 days old, outside the
+               default week, so the read has nothing to list. */
+            Assert.Equal("empty", (await ReadAsync(source, Setting, ct)).GetProperty("status").GetString());
             ok = true;
         }
         finally
@@ -389,6 +395,46 @@ VALUES
             var after = await ReadAsync(source, "work_mem", ct);
             var rows = after.GetProperty("changes").EnumerateArray().ToArray();
             Assert.Equal(new[] { "pending_restart", "value" }, rows.Select(Changed).ToArray());
+            ok = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(scratch.ConnectionString, ok, static (_, _) => Task.CompletedTask);
+        }
+    }
+    /// <summary>
+    /// #11928: a managed store writes two rows for a setting the command line fixes at every service start, the flag on after the start and off after the
+    /// next reload, with the value and source unchanged. Neither is listed, and the real change stored before them is the only row. A flag that turns on after a
+    /// reload for a setting the command line does not fix is still listed, and its clearing is not.
+    /// </summary>
+    [Fact]
+    public async Task TheRead_ListsNoPendingRestartFlipsOfACommandLineSetting_OrTheirClearing_AndTheRealChangeIsTheOnlyRow()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var (scratch, source, capture) = await StartAsync(ct);
+        await using var _ = scratch;
+        await using var __ = source;
+        await using var ___ = capture;
+        var ok = false;
+        try
+        {
+            await StoreSettingChanges.CaptureAsync(capture, Reading("off", "configuration file", "/pg/postgresql.conf", 3, false), ct);
+
+            await ExecAsync(source, @"
+INSERT INTO collect.store_setting_changes
+    (seen_at, conf_load_time, setting_name, old_value, new_value, old_source, new_source, old_pending_restart, new_pending_restart)
+VALUES
+    (timezone('UTC', now()) - interval '5 days', timezone('UTC', now()) - interval '5 days 1 hour', 'work_mem', '4096', '8192', 'configuration file', 'configuration file', false, false),
+    (timezone('UTC', now()) - interval '4 days', timezone('UTC', now()) - interval '4 days 1 minute', 'listen_addresses', '*', '*', 'command line', 'command line', false, true),
+    (timezone('UTC', now()) - interval '3 days', timezone('UTC', now()) - interval '3 days 1 minute', 'listen_addresses', '*', '*', 'command line', 'command line', true, false),
+    (timezone('UTC', now()) - interval '2 days', timezone('UTC', now()) - interval '2 days 1 minute', 'shared_buffers', '16384', '16384', 'configuration file', 'configuration file', false, true),
+    (timezone('UTC', now()) - interval '1 day', timezone('UTC', now()) - interval '1 day 1 minute', 'shared_buffers', '16384', '16384', 'configuration file', 'configuration file', true, false)", ct);
+
+            var read = await ReadAsync(source, null, ct);
+            var rows = read.GetProperty("changes").EnumerateArray().ToArray();
+            Assert.Equal(new[] { "shared_buffers", "work_mem" }, rows.Select(r => r.GetProperty("setting_name").GetString()).ToArray());
+            Assert.Equal(new[] { "pending_restart", "value" }, rows.Select(Changed).ToArray());
+            Assert.Equal("empty", (await ReadAsync(source, "listen_addresses", ct)).GetProperty("status").GetString());
             ok = true;
         }
         finally

@@ -1033,20 +1033,42 @@ public sealed record ComparisonResult(
         ? "no row has a direction in this reply, so rows are in key order and the last keys come off first"
         : "the lowest-ranked: stable rows come last";
 
-    public object SummaryPayload() => new
+    /// <summary>
+    /// The summary block of a comparison reply. <paramref name="cuts"/> is what the time budget left out (#11923): a comparison that left a
+    /// family out is partial, so <c>coverage_caveat</c> is true whatever the windows' own coverage, and the block counts the families that run
+    /// under the time budget: <c>budgeted_families_compared</c> (null when the read did not count them) and <c>budgeted_families_left_out</c>.
+    /// On PostgreSQL other families run outside the budget and are not in either count. Every other count stays a number in every case, so
+    /// the summary always agrees with <c>families[]</c>, <c>facts[]</c> and <c>plan_cache_churn</c>. A reply with no cut (or no budget)
+    /// keeps the keys and bytes it always had.
+    /// </summary>
+    public object SummaryPayload(ComparisonFamilyCuts? cuts = null)
     {
-        worse = Worse,
-        better = Better,
-        stable = Stable,
-        not_compared = NotComparedRows,
-        new_issues = NewIssues,
-        resolved_issues = ResolvedIssues,
-        families_worse = FamiliesWorse,
-        families_better = FamiliesBetter,
-        families_stable = FamiliesStable,
-        plan_cache_churn_appeared = Churn.Appeared.Count,
-        plan_cache_churn_disappeared = Churn.Disappeared.Count,
-        /* True on every verdict row too; surfaced here so a reader of the summary alone sees it. */
-        coverage_caveat = CoverageCaveat
-    };
+        var cut = cuts is { Any: true };
+
+        var summary = new Dictionary<string, object?>
+        {
+            ["worse"] = Worse,
+            ["better"] = Better,
+            ["stable"] = Stable,
+            ["not_compared"] = NotComparedRows,
+            ["new_issues"] = NewIssues,
+            ["resolved_issues"] = ResolvedIssues,
+            ["families_worse"] = FamiliesWorse,
+            ["families_better"] = FamiliesBetter,
+            ["families_stable"] = FamiliesStable,
+            ["plan_cache_churn_appeared"] = Churn.Appeared.Count,
+            ["plan_cache_churn_disappeared"] = Churn.Disappeared.Count,
+            /* True on every verdict row too; surfaced here so a reader of the summary alone sees it. A family left out for time
+               makes the whole comparison partial (#11923). */
+            ["coverage_caveat"] = CoverageCaveat || cut,
+        };
+
+        if (cut)
+        {
+            summary["budgeted_families_compared"] = cuts!.FamiliesUnderBudget > 0 ? Math.Max(0, cuts.FamiliesUnderBudget - cuts.Families.Count) : null;
+            summary["budgeted_families_left_out"] = cuts.Families.Count;
+        }
+
+        return summary;
+    }
 }
