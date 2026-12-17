@@ -55,7 +55,7 @@ public sealed class QueryStoreSliceTieBreakSourceTests
         (Path.Combine("Lite", "Analysis", "DuckDbFactCollector.PlanRegressionCost.cs"), 0), // #9195: the newest snapshot per interval is an arg_max pick now, no ROW_NUMBER site
         /* #8784: get_object_usage sums module executions over the stored Query Store rows, newest snapshot per interval. #8784 part 2: and
            reads each statement's text with its executions the same way, for the view usage read. */
-        (Path.Combine("Lite", "Services", "LocalDataService.ObjectUsage.cs"), 2),
+        (Path.Combine("Lite", "Services", "LocalDataService.ObjectUsage.cs"), 1), // #11909: the statement read's newest snapshot per interval is an arg_max pick now
     ];
 
     [Fact]
@@ -101,7 +101,8 @@ public sealed class QueryStoreSliceTieBreakSourceTests
         /* 9 -> 8 with #9195: one site is now the arg_max pick. 8 -> 9 with #8784 part 2 (its statement text read). */
         /* 9 -> 8 with #9195: the plan regression cost read's newest snapshot per interval is an arg_max pick. */
         /* 8 -> 7 with #11695: the strip's newest snapshot per interval is an arg_max pick. */
-        Assert.Equal(7, total);
+        /* 7 -> 6 with #11909: get_object_usage's statement read picks the newest snapshot per interval by arg_max. */
+        Assert.Equal(6, total);
     }
 
     /// <summary>

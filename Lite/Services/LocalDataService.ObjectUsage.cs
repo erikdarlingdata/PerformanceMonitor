@@ -99,35 +99,43 @@ LIMIT 1";
     /// same newest-snapshot-per-interval dedup as <see cref="ObjectUsageExecutionsSql"/>) with its text. The database's own statements, and
     /// those of any other database on the server whose text mentions the database's name, since a view can be read from another database by
     /// a three-part name. $1 server_id, $2 database_name, $3 the window start (naive UTC).
+    /// #11909: the newest snapshot of each interval is picked on the narrow columns, and the text is read and tested for the winners only.
+    /// The text test (a lower() and a contains() over a text of several KB) used to run on every snapshot of the window, and the window
+    /// function carried the text through its sort. A statement text is the same in every snapshot of one interval, so testing the
+    /// winner tests the interval. The pick is the grid's (#9195): arg_max on (collection_time, execution_count), a NULL count lowest,
+    /// and the winners read back by a join on (collection_id, collection_time).
     /// </summary>
     internal const string ObjectUsageStatementsSql = @"
-WITH deduped AS
+WITH latest AS
 (
     SELECT
-        database_name,
-        query_id,
-        query_text,
-        execution_count,
-        last_execution_time,
-        ROW_NUMBER() OVER
-        (
-            PARTITION BY database_name, query_id, plan_id, runtime_stats_interval_id, first_execution_time, execution_type_desc, replica_role
-            ORDER BY collection_time DESC, execution_count DESC
-        ) AS rn
+        arg_max(collection_id, (collection_time, COALESCE(execution_count, -1))) AS latest_id,
+        MAX(collection_time) AS latest_time
     FROM v_query_store_stats
     WHERE server_id = $1
-    AND   (database_name = $2 OR contains(lower(query_text), lower($2)))
     AND   COALESCE(interval_start_time_utc, collection_time) >= $3
     AND   collection_time >= $3 - INTERVAL '1 day'
+    GROUP BY
+        database_name,
+        query_id,
+        plan_id,
+        runtime_stats_interval_id,
+        first_execution_time,
+        execution_type_desc,
+        replica_role
 )
 SELECT
     database_name,
     CAST(SUM(execution_count) AS BIGINT),
     MAX(last_execution_time),
     MAX(query_text)
-FROM deduped
-WHERE rn = 1
+FROM v_query_store_stats
+INNER JOIN latest ON latest.latest_id = collection_id AND latest.latest_time = collection_time
+WHERE server_id = $1
+AND   COALESCE(interval_start_time_utc, collection_time) >= $3
+AND   collection_time >= $3 - INTERVAL '1 day'
 AND   database_name IS NOT NULL
+AND   (database_name = $2 OR contains(lower(query_text), lower($2)))
 GROUP BY
     database_name,
     query_id";

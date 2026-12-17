@@ -105,8 +105,8 @@ public sealed class ObjectUsageStatementHarness
             var windowStart = DateTime.SpecifyKind(end.AddDays(-windowDays), DateTimeKind.Unspecified);
             var variants = new (string Name, string Sql)[]
             {
-                ("OLD", LocalDataService.ObjectUsageStatementsSql),
-                ("NEW", NewSql),
+                ("OLD", OldSql),
+                ("NEW", LocalDataService.ObjectUsageStatementsSql),
             };
             var threads = Env("PM_STMT_THREADS", 0);
             var answers = new Dictionary<string, List<string>>();
@@ -114,7 +114,7 @@ public sealed class ObjectUsageStatementHarness
             {
                 var times = new List<double>();
                 long rows = 0;
-                for (var i = 0; i < 5; i++)
+                for (var i = 0; i < Env("PM_STMT_TRIES", 3); i++)
                 {
                     using var conn = await data.OpenConnectionAsync();
                     if (threads > 0)
@@ -146,7 +146,7 @@ public sealed class ObjectUsageStatementHarness
                     answers[name] = lines;
                 }
 
-                Say($"{name}: execute ms {string.Join(", ", times.Select(t => t.ToString("0")))} (median {times.OrderBy(t => t).ElementAt(2):0}), rows {rows}");
+                Say($"{name}: execute ms {string.Join(", ", times.Select(t => t.ToString("0")))} (median {times.OrderBy(t => t).ElementAt(times.Count / 2):0}), rows {rows}");
             }
 
             var same = answers["OLD"].SequenceEqual(answers["NEW"]);
@@ -166,7 +166,7 @@ public sealed class ObjectUsageStatementHarness
                 Exec("PRAGMA enable_profiling = 'json'");
                 Exec("PRAGMA profiling_output = '" + profilePath + "'");
                 using var query = conn.CreateCommand();
-                query.CommandText = Environment.GetEnvironmentVariable("PM_STMT_PROFILE") == "OLD" ? LocalDataService.ObjectUsageStatementsSql : NewSql;
+                query.CommandText = Environment.GetEnvironmentVariable("PM_STMT_PROFILE") == "OLD" ? OldSql : LocalDataService.ObjectUsageStatementsSql;
                 query.Parameters.Add(new DuckDBParameter { Value = serverId });
                 query.Parameters.Add(new DuckDBParameter { Value = "Db0" });
                 query.Parameters.Add(new DuckDBParameter { Value = windowStart });
@@ -195,31 +195,35 @@ public sealed class ObjectUsageStatementHarness
         }
     }
 
-    /// <summary>The candidate: one newest row per interval and plan by an aggregate, the text test on those rows only.</summary>
-    private const string NewSql = @"
-WITH newest AS
+    /// <summary>The statement read before #11909 (taken from origin/dev at c236b42ed's successor), for the timing and the row comparison.</summary>
+    private const string OldSql = @"
+WITH deduped AS
 (
     SELECT
         database_name,
         query_id,
-        arg_max(execution_count, (collection_time, execution_count)) AS execution_count,
-        arg_max(last_execution_time, (collection_time, execution_count)) AS last_execution_time,
-        MAX(query_text) AS query_text
+        query_text,
+        execution_count,
+        last_execution_time,
+        ROW_NUMBER() OVER
+        (
+            PARTITION BY database_name, query_id, plan_id, runtime_stats_interval_id, first_execution_time, execution_type_desc, replica_role
+            ORDER BY collection_time DESC, execution_count DESC
+        ) AS rn
     FROM v_query_store_stats
     WHERE server_id = $1
+    AND   (database_name = $2 OR contains(lower(query_text), lower($2)))
     AND   COALESCE(interval_start_time_utc, collection_time) >= $3
     AND   collection_time >= $3 - INTERVAL '1 day'
-    GROUP BY
-        database_name, query_id, plan_id, runtime_stats_interval_id, first_execution_time, execution_type_desc, replica_role
 )
 SELECT
     database_name,
     CAST(SUM(execution_count) AS BIGINT),
     MAX(last_execution_time),
     MAX(query_text)
-FROM newest
-WHERE database_name IS NOT NULL
-AND   (database_name = $2 OR contains(lower(query_text), lower($2)))
+FROM deduped
+WHERE rn = 1
+AND   database_name IS NOT NULL
 GROUP BY
     database_name,
     query_id";
