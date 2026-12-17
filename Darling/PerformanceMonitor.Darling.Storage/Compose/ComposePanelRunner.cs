@@ -767,12 +767,27 @@ internal static class ComposePanelRunner
     /// <c>budget_truncated</c> true and a <c>budget_note</c> naming how to narrow the panel. A panel that fits is left exactly as it is and
     /// carries neither key. A time series keeps its NEWEST rows (still oldest first), as the row cap does, and any other panel keeps its
     /// first rows (a ranked panel loses its lightest). The row cap's own <c>notice</c> is untouched, so a panel can carry both sentences.
+    /// <para>#11949: the <c>annotations</c> overlays count toward the budget too (up to 5 sources of 200 events). When the reply without rows
+    /// already takes more than half the budget, the overlays are cut first to that half: the same newest events per source for every source
+    /// (still oldest first, a sparse source keeps all of its own), so one noisy source cannot crowd out the others. The note then says the
+    /// overlays were cut and how to narrow them, beside the rows' sentence when the rows were cut as well.</para>
     /// </summary>
     internal static void ApplyResponseBudget(JsonObject payload, PanelMode mode, int budgetBytes)
     {
-        if (System.Text.Encoding.UTF8.GetByteCount(payload.ToJsonString(McpHelpers.JsonOptions)) <= budgetBytes)
+        if (BudgetBytes(payload) <= budgetBytes)
         {
             return;
+        }
+
+        var overlayNote = CutAnnotationsToShare(payload, budgetBytes);
+        if (overlayNote is not null)
+        {
+            payload["budget_truncated"] = true;
+            payload["budget_note"] = "TRUNCATED: " + overlayNote;
+            if (BudgetBytes(payload) <= budgetBytes)
+            {
+                return;
+            }
         }
 
         var timeSeries = mode is PanelMode.TimeSeries or PanelMode.RankedTimeSeries;
@@ -780,7 +795,99 @@ internal static class ComposePanelRunner
         const string otherRemedy = "Add a filter or lower topN, or narrow the window, to see the rest.";
         McpResponseBudget.CapArray(
             payload, "rows", timeSeries ? "newest rows kept, oldest first" : "ranked order", "rows",
-            _ => timeSeries ? timeSeriesRemedy : otherRemedy, budgetBytes, "budget_truncated", "budget_note", null, keepNewest: timeSeries);
+            _ => (timeSeries ? timeSeriesRemedy : otherRemedy) + (overlayNote is null ? "" : " " + overlayNote),
+            budgetBytes, "budget_truncated", "budget_note", null, keepNewest: timeSeries);
+
+        /* #11964: with 0 or 1 rows CapArray cannot cut (RowsThatFit returns early), so it wrote budget_truncated false and a null note over the
+           overlay sentence. The overlays were cut, so the reply says so. When it did cut rows, its note already carries the overlay sentence. */
+        if (overlayNote is not null && payload["budget_truncated"]?.GetValue<bool>() != true)
+        {
+            payload["budget_truncated"] = true;
+            payload["budget_note"] = "TRUNCATED: " + overlayNote;
+        }
+    }
+
+    private static int BudgetBytes(JsonObject payload) =>
+        System.Text.Encoding.UTF8.GetByteCount(payload.ToJsonString(McpHelpers.JsonOptions));
+
+    /// <summary>
+    /// #11949: cuts <c>annotations</c> so the reply with no rows takes at most half of <paramref name="budgetBytes"/>, leaving the rows the
+    /// other half. Every source keeps its newest <c>k</c> events, the same <c>k</c> for all, the largest that fits (found by bisection over
+    /// the whole reply as it is written). Returns the sentence that says so, or null when the overlays already fit that half and are left as
+    /// they are.
+    /// </summary>
+    private static string? CutAnnotationsToShare(JsonObject payload, int budgetBytes)
+    {
+        if (payload["annotations"] is not JsonArray overlays || overlays.Count == 0)
+        {
+            return null;
+        }
+
+        var sources = overlays.Select(o => (Node: o as JsonObject, Events: (o as JsonObject)?["events"] as JsonArray)).ToList();
+        var totalEvents = sources.Sum(s => s.Events?.Count ?? 0);
+        var longest = sources.Max(s => s.Events?.Count ?? 0);
+        var share = budgetBytes / 2;
+
+        JsonArray Newest(int k)
+        {
+            var cut = new JsonArray();
+            foreach (var (node, events) in sources)
+            {
+                if (node is null || events is null)
+                {
+                    cut.Add(node?.DeepClone());
+                    continue;
+                }
+
+                var copy = new JsonObject();
+                foreach (var (name, value) in node)
+                {
+                    copy[name] = name == "events"
+                        ? new JsonArray(events.Skip(Math.Max(0, events.Count - k)).Select(e => e?.DeepClone()).ToArray())
+                        : value?.DeepClone();
+                }
+
+                cut.Add(copy);
+            }
+
+            return cut;
+        }
+
+        int BytesWithNoRows(int k)
+        {
+            var probe = new JsonObject();
+            foreach (var (name, value) in payload)
+            {
+                probe[name] = name == "rows" ? new JsonArray() : name == "annotations" ? Newest(k) : value?.DeepClone();
+            }
+
+            return BudgetBytes(probe);
+        }
+
+        if (BytesWithNoRows(longest) <= share)
+        {
+            return null;
+        }
+
+        var low = 0;
+        var high = longest - 1;
+        while (low < high)
+        {
+            var mid = (low + high + 1) / 2;
+            if (BytesWithNoRows(mid) <= share)
+            {
+                low = mid;
+            }
+            else
+            {
+                high = mid - 1;
+            }
+        }
+
+        payload["annotations"] = Newest(low);
+        var kept = sources.Sum(s => Math.Min(s.Events?.Count ?? 0, low));
+        return string.Create(CultureInfo.InvariantCulture,
+            $"The annotation overlays were cut to the newest {low:#,0} events per source ({kept:#,0} of {totalEvents:#,0} events kept) to fit the {budgetBytes:#,0}-byte response budget. Ask for fewer annotation sources, or narrow the window, to see the rest.");
     }
 
     /// <summary>The #4605 minimum window: below this, the wide table's own gate round trips
