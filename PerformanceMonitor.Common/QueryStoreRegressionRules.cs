@@ -101,6 +101,35 @@ public static class QueryStoreRegressionRules
         "Its per-hour rates divide by the hours it holds.";
 
     /// <summary>
+    /// #11924: how far past <c>baseline_start</c> the data may start before the regressions read calls its window truncated, the one
+    /// rule for Darling and Lite, live and <c>as_of</c>, whatever <c>hours_back</c> is. The shared ninety minutes serve reads of raw series
+    /// and trend buckets. This read's baseline is a fixed span compared per hour, and its coarsest source is an hourly rollup, whose first
+    /// complete bucket starts at most one hour after a start that falls mid-hour. A gap past one hour is missing baseline, so it is
+    /// said, and the note names it (<see cref="GapSentence"/>).
+    /// </summary>
+    public static readonly TimeSpan WindowFloorSlack = TimeSpan.FromHours(1);
+
+    /// <summary>
+    /// #11924: the sentence a truncated regressions note carries to name the gap: how much of the baseline, from its start, holds no data.
+    /// </summary>
+    public static string GapSentence(DateTime effectiveStart, DateTime baselineStart)
+    {
+        var gap = effectiveStart - baselineStart;
+        if (gap < TimeSpan.Zero)
+        {
+            gap = TimeSpan.Zero;
+        }
+
+        var minutes = (long)Math.Round(gap.TotalMinutes);
+        var text = minutes < 120
+            ? $"{minutes} minutes"
+            : minutes < 48 * 60
+                ? $"{minutes / 60} hours {minutes % 60} minutes"
+                : $"{minutes / (24 * 60)} days {minutes % (24 * 60) / 60} hours";
+        return $"The data starts {text} after baseline_start, so the baseline is that much shorter than the window it names.";
+    }
+
+    /// <summary>
     /// The closing sentence(s) of the regressions read's <c>truncation_note</c> for a store whose data starts at
     /// <paramref name="effectiveStart"/> (#6750), by one comparison for Darling and Lite. <paramref name="baselineEnd"/> is the
     /// recent window's start, where the baseline ends. Before it, the baseline holds part of its span

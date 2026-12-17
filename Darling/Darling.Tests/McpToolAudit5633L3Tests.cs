@@ -96,6 +96,28 @@ public sealed class McpToolAudit5633L3Tests
         Assert.Contains($"{2 * hoursBack}", message, StringComparison.Ordinal);
     }
 
+    /// <summary>#11911: a baseline past the 168-hour limit is refused under its own name, with its own value and the pair's limit, and an hours_back past the limit still names hours_back.</summary>
+    [Theory]
+    [InlineData(168, 336)]
+    [InlineData(4, 169)]
+    [InlineData(4, 0)]
+    public void ValidateBaselineWindow_ABaselineOutsideTheLimit_NamesBaselineHoursBack(int hoursBack, int baseline)
+    {
+        var refusal = McpHelpers.ValidateBaselineWindow(hoursBack, baseline, out _);
+
+        Assert.NotNull(refusal);
+        var message = McpHelpers.ErrorMessageOf(refusal);
+        Assert.Equal("baseline_hours_back", System.Text.Json.JsonDocument.Parse(refusal).RootElement.GetProperty("hints").GetProperty("parameter").GetString());
+        Assert.Contains($"baseline_hours_back value '{baseline}'", message.Replace("Invalid baseline_hours_back value", "baseline_hours_back value"), StringComparison.Ordinal);
+        Assert.DoesNotContain("hours_back value", message.Replace("baseline_hours_back value", string.Empty), StringComparison.Ordinal);
+        Assert.Contains("168", message, StringComparison.Ordinal);
+        if (baseline > 168)
+            Assert.Contains("84", message, StringComparison.Ordinal);
+
+        var hoursBackRefusal = McpHelpers.ValidateHoursBack(200);
+        Assert.Equal("hours_back", System.Text.Json.JsonDocument.Parse(hoursBackRefusal!).RootElement.GetProperty("hints").GetProperty("parameter").GetString());
+    }
+
     [Fact]
     public void ValidateBaselineWindow_OmittedBaseline_PastHalfTheCeiling_IsRefusedWithTheRealReason()
     {

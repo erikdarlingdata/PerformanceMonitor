@@ -547,7 +547,7 @@ public sealed class McpAnalysisTools
         ServerManager serverManager,
         [Description("Server name or display name.")] string? server_name = null,
         [Description("Hours back for the comparison (recent) period. Default 4.")] int hours_back = 4,
-        [Description("Baseline start, hours back from the comparison's end. Default hours_back + 24; at least 2 x hours_back.")] int? baseline_hours_back = null,
+        [Description("Baseline start, hours back from the comparison's end. Default hours_back + 24; at least 2 x hours_back and at most 168 (so hours_back is at most 84).")] int? baseline_hours_back = null,
         [Description(McpHelpers.AsOfDescription)] string? as_of = null,
         CancellationToken cancellationToken = default)
     {
@@ -1115,7 +1115,7 @@ public sealed class McpAnalysisTools
                     return new
                     {
                         finding_id = f.FindingId,
-                        analysis_time = f.AnalysisTime.ToString("o"),
+                        analysis_time = McpHelpers.FormatUtcInstant(f.AnalysisTime),
                         severity = Math.Round(f.Severity, 2),
                         confidence = Math.Round(f.Confidence, 2),
                         // #3538 A6: what the number rests on. Corroboration-derived since this change
@@ -1138,8 +1138,8 @@ public sealed class McpAnalysisTools
                         // #2000 occurrence stats: the collapsed timeline. severity above is the
                         // LATEST occurrence's; peak_severity is the highest any occurrence reached.
                         occurrences = g.Occurrences,
-                        first_seen = g.FirstSeen.ToString("o"),
-                        last_seen = g.LastSeen.ToString("o"),
+                        first_seen = McpHelpers.FormatUtcInstant(g.FirstSeen),
+                        last_seen = McpHelpers.FormatUtcInstant(g.LastSeen),
                         peak_severity = Math.Round(g.PeakSeverity, 2),
                         // #3653 item 3 (Q3): the recurrence label, read off the representative's frozen text — the
                         // analysis pass wrote it there (RecurrenceLabeler) because the row has no metadata column,
@@ -1153,8 +1153,8 @@ public sealed class McpAnalysisTools
                         // Spans the whole group: earliest analyzed-window start to latest end.
                         time_range = new
                         {
-                            start = g.TimeRangeStart?.ToString("o"),
-                            end = g.TimeRangeEnd?.ToString("o")
+                            start = McpHelpers.FormatUtcInstant(g.TimeRangeStart),
+                            end = McpHelpers.FormatUtcInstant(g.TimeRangeEnd)
                         },
                         // #4198: investigation/remediation are free prose, repeated on every finding —
                         // previewed by default (full_text opts back in); headline stays whole.

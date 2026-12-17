@@ -325,7 +325,7 @@ public sealed class McpObjectStatsTools
                 user_lookups = r.UserLookups,
                 total_reads = r.TotalReads,
                 user_updates = r.UserUpdates,
-                last_user_access = r.LastUserAccess is { } lastAccess ? serverClock.ToUtc(lastAccess).ToString("o") : null
+                last_user_access = r.LastUserAccess is { } lastAccess ? McpHelpers.FormatUtcInstant(serverClock.ToUtc(lastAccess)) : null
             });
 
             return JsonSerializer.Serialize(new

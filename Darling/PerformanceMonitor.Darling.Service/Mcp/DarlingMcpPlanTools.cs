@@ -167,7 +167,21 @@ public sealed class DarlingMcpPlanTools
             // #4530/#4597: one store read per call so rule 38 can see the server's edition/MAXDOP, and the
             // Server Context card can see cost threshold/max memory/database.
             var metadata = await DarlingServerMetadataReader.ReadAsync(postgres, resolved.ServerId, database_name, cancellationToken);
-            return AnalyzeFilteredPlan(xml, resolved.DisplayName, "query_store", identifier, analyzerConfig, metadata, cancellationToken);
+            /* #11919: the statement's query_hash is the collected row's, never the hash the plan XML carries, so every
+               plan of one query_id reports one hash and a row without a hash reports null. The read is time-bounded, and when it
+               fails the plan is still analysed: the XML's hash then passes the same plan-hash guard as every other source (as in Lite). */
+            KnownQueryHash? queryHash;
+            try
+            {
+                queryHash = new KnownQueryHash(await DarlingStoredPlanReader.ReadQueryStoreQueryHashAsync(
+                    postgres, resolved.ServerId, database_name, query_id, read.PlanId, cancellationToken: cancellationToken));
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                queryHash = null;
+            }
+
+            return AnalyzeFilteredPlan(xml, resolved.DisplayName, "query_store", identifier, analyzerConfig, metadata, cancellationToken, queryHash);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
@@ -405,12 +419,13 @@ public sealed class DarlingMcpPlanTools
         string? identifier,
         AnalyzerConfig? analyzerConfig,
         ServerMetadata? metadata,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        KnownQueryHash? queryHash = null)
     {
         xml = SensitiveStatements.Xml(xml) ?? SensitiveStatements.PlaceholderText;
         if (xml == SensitiveStatements.PlaceholderText)
             return McpHelpers.Status("unavailable", WithheldPlanMessage);
-        return McpPlanAnalysisFormatter.BuildAnalysisResult(xml, serverName, source, identifier, analyzerConfig, metadata, cancellationToken);
+        return McpPlanAnalysisFormatter.BuildAnalysisResult(xml, serverName, source, identifier, analyzerConfig, metadata, queryHash, cancellationToken);
     }
 
     private static readonly JsonSerializerOptions ReproJson = new() { DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull };
