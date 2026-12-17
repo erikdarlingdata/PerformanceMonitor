@@ -78,14 +78,14 @@ public sealed class DarlingMcpQueryHeatmapTools
         [Description("Which per-execution metric to bucket by: duration, cpu, logical_reads, logical_writes or execution_count. Default duration.")] string? metric = null,
         [Description("Limit to one database. Omit for all databases.")] string? database_name = null,
         [Description("Width of each time bin, in minutes. Default 5 - the desktop viewer's own bin width, so the two surfaces agree. Raise it to cover a longer window in fewer cells.")] int bucket_minutes = DarlingQueryHeatmapReader.ViewerBucketMinutes,
-        [Description("Maximum CELLS to return, most recent bins first. Default 100, at most 2016 (a day of 5-minute bins by the seven magnitude buckets). A full day of 5-minute bins can reach 2,016 cells on a busy server, and a reply that large runs to hundreds of KB: raise bucket_minutes rather than the cap to see the whole window in a small reply.")] int limit = DefaultCellLimit,
+        [Description("Maximum CELLS to return, most recent bins first. Default 100, at most 2016 (a day of 5-minute bins by the seven magnitude buckets). A full day of 5-minute bins can reach 2,016 cells on a busy server, and a reply past the 32 KB response budget keeps the newest whole bins and says so (budget_truncated, budget_note), unless full_text is true: raise bucket_minutes rather than the cap to see the whole window in a small reply.")] int limit = DefaultCellLimit,
         [Description(McpHelpers.AsOfDescription)] string? as_of = null,
         [Description("Return each cell's top query at full length instead of an 80-character preview. Default false.")] bool full_text = false,
         ILogger? logger = null,
         CancellationToken cancellationToken = default)
         => GetQueryHeatmap(
             postgres, server_name, hours_back, metric, DatabaseFilter.One(database_name), bucket_minutes, limit, as_of, full_text,
-            logger, cancellationToken);
+            logger, cancellationToken, fitBudget: true);
 
     /// <summary>
     /// #5245: the get_query_heatmap read over a LIST of databases. The MCP tool passes <see cref="DatabaseFilter.One"/> of its one <c>database_name</c>; a
@@ -105,9 +105,10 @@ public sealed class DarlingMcpQueryHeatmapTools
         string? as_of,
         bool full_text,
         ILogger? logger,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        bool fitBudget = false)
         => GetQueryHeatmap(
-            postgres, server_name, hours_back, metric, databaseFilter, bucket_minutes, limit, as_of, full_text, logger, boundTheRead: true, cancellationToken);
+            postgres, server_name, hours_back, metric, databaseFilter, bucket_minutes, limit, as_of, full_text, logger, boundTheRead: true, cancellationToken, fitBudget);
 
     /// <summary><see cref="GetQueryHeatmap(NpgsqlDataSource, string?, int, string?, DatabaseFilter, int, int, string?, bool, ILogger?, CancellationToken)"/> with the choice
     /// of reading the whole window at once (<paramref name="boundTheRead"/> false), which is the oracle the tests compare the bounded read to (#9965).</summary>
@@ -123,7 +124,8 @@ public sealed class DarlingMcpQueryHeatmapTools
         bool full_text,
         ILogger? logger,
         bool boundTheRead,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        bool fitBudget = false)
     {
         var (resolved, error) = await DarlingServerResolver.ResolveOrErrorAsync(postgres, server_name, cancellationToken);
         if (error != null) return error;
@@ -223,7 +225,7 @@ public sealed class DarlingMcpQueryHeatmapTools
 
             var labels = DarlingQueryHeatmapReader.BucketLabels[parsedMetric];
 
-            var json = JsonSerializer.Serialize(new
+            string Reply(IReadOnlyList<DarlingQueryHeatmapReader.HeatmapCellRow> shown) => JsonSerializer.Serialize(new
             {
                 server = resolved.DisplayName,
                 hours_back,
@@ -256,15 +258,15 @@ public sealed class DarlingMcpQueryHeatmapTools
                 rollup_from = read.Rollup is null ? null : DateTime.SpecifyKind(read.Rollup.FromUtc, DateTimeKind.Utc).ToString("o"),
                 rollup_to = read.Rollup is null ? null : DateTime.SpecifyKind(read.Rollup.ToUtc, DateTimeKind.Utc).ToString("o"),
                 precision_note = read.Rollup is null ? null : RollupPrecisionNote,
-                time_bin_count = cells.Select(c => c.TimeBucket).Distinct().Count(),
-                cell_count = cells.Count,
+                time_bin_count = shown.Select(c => c.TimeBucket).Distinct().Count(),
+                cell_count = shown.Count,
                 /* Which slice of [window_start, window_end] actually came back. When truncated is true the
                    read dropped the OLDEST bins, not the least interesting cells, so these two are the only
                    way to see how much of the window is missing. */
-                first_time_bin = cells[0].TimeBucket.ToString("o"),
-                last_time_bin = cells[^1].TimeBucket.ToString("o"),
+                first_time_bin = shown[0].TimeBucket.ToString("o"),
+                last_time_bin = shown[^1].TimeBucket.ToString("o"),
                 truncated,
-                cells = cells.Select(c => new
+                cells = shown.Select(c => new
                 {
                     time_bucket = c.TimeBucket.ToString("o"),
                     bucket_index = c.BucketIndex,
@@ -279,6 +281,16 @@ public sealed class DarlingMcpQueryHeatmapTools
                     top_query_text_truncated = c.TopQueryTextTruncated,
                 }),
             }, McpHelpers.JsonOptions);
+
+            /* #11910: a raised limit (up to 2,016 cells) answered about 400 KB with no word of the response budget every other read keeps.
+               The newest whole bins that fit the budget are kept and the reply says so (budget_truncated, budget_note, with the bucket_minutes that
+               fits the window). A reply inside the budget carries neither key. full_text opts out of the budget (see the #4198 pin), because it is
+               the caller's explicit ask for the whole statement and a cut grid would not hold the text it was asked for. Lite's twin does the same.
+               Only the MCP tool asks for the cut (fitBudget): the web Query Heatmap page reads this same method at 2,016 cells for a day of 5-minute
+               bins and draws the whole grid, so its reads stay whole (#11921). */
+            var json = full_text || !fitBudget
+                ? Reply(cells)
+                : McpResponseBudget.CapBinnedGrid(cells, c => c.TimeBucket, Reply, hours_back);
 
             /* A failed probe costs the notice, never the cells (see DarlingMcpWindowNotice.ReadAsync). */
             return notice.IsUnavailable ? DarlingMcpWindowNotice.WithoutKeys(json) : json;

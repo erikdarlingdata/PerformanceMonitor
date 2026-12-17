@@ -1219,7 +1219,7 @@ public sealed class McpQueryTools
         [Description("Which per-execution metric to bucket by: duration, cpu, logical_reads, logical_writes or execution_count. Default duration.")] string? metric = null,
         [Description("Limit to one database. Omit for all databases.")] string? database_name = null,
         [Description("Width of each time bin, in minutes. Default 5 - the desktop viewer's own bin width, so the two surfaces agree. Raise it to cover a longer window in fewer cells.")] int bucket_minutes = LocalDataService.ViewerHeatmapBucketMinutes,
-        [Description("Maximum CELLS to return, most recent bins first. Default 100, at most 2016 (a day of 5-minute bins by the seven magnitude buckets). A full day of 5-minute bins can reach 2,016 cells on a busy server, and a reply that large runs to hundreds of KB: raise bucket_minutes rather than the cap to see the whole window in a small reply.")] int limit = DefaultHeatmapCellLimit,
+        [Description("Maximum CELLS to return, most recent bins first. Default 100, at most 2016 (a day of 5-minute bins by the seven magnitude buckets). A full day of 5-minute bins can reach 2,016 cells on a busy server, and a reply past the 32 KB response budget keeps the newest whole bins and says so (budget_truncated, budget_note), unless full_text is true: raise bucket_minutes rather than the cap to see the whole window in a small reply.")] int limit = DefaultHeatmapCellLimit,
         [Description(McpHelpers.AsOfDescription)] string? as_of = null,
         [Description("Return each cell's top query at full length instead of an 80-character preview. Default false.")] bool full_text = false)
     {
@@ -1311,7 +1311,7 @@ public sealed class McpQueryTools
 
             var labels = LocalDataService.HeatmapBucketLabelsFor(parsedMetric);
 
-            return JsonSerializer.Serialize(new
+            string Reply(IReadOnlyList<QueryHeatmapCellRow> shown) => JsonSerializer.Serialize(new
             {
                 server = resolved.DisplayName,
                 hours_back,
@@ -1338,15 +1338,15 @@ public sealed class McpQueryTools
                    CPU are milliseconds, the other three are counts. */
                 magnitude_buckets = labels.Select((label, index) => new { bucket_index = index, label }),
                 coverage_note = QueryStatsCoverage.StoredRowsNote,
-                time_bin_count = cells.Select(c => c.TimeBucket).Distinct().Count(),
-                cell_count = cells.Count,
+                time_bin_count = shown.Select(c => c.TimeBucket).Distinct().Count(),
+                cell_count = shown.Count,
                 /* Which slice of [window_start, window_end] actually came back. When truncated is true the
                    read dropped the OLDEST bins, not the least interesting cells, so these two are the only
                    way to see how much of the window is missing. */
-                first_time_bin = cells[0].TimeBucket.ToString("o"),
-                last_time_bin = cells[^1].TimeBucket.ToString("o"),
+                first_time_bin = shown[0].TimeBucket.ToString("o"),
+                last_time_bin = shown[^1].TimeBucket.ToString("o"),
                 truncated,
-                cells = cells.Select(c => new
+                cells = shown.Select(c => new
                 {
                     time_bucket = c.TimeBucket.ToString("o"),
                     bucket_index = c.BucketIndex,
@@ -1361,6 +1361,14 @@ public sealed class McpQueryTools
                     top_query_text_truncated = c.TopQueryTextTruncated,
                 }),
             }, McpHelpers.JsonOptions);
+
+            /* #11910: a raised limit (up to 2,016 cells) answered about 400 KB with no word of the response budget every other read keeps.
+               The newest whole bins that fit the budget are kept and the reply says so (budget_truncated, budget_note, with the bucket_minutes that
+               fits the window). A reply inside the budget carries neither key. full_text opts out of the budget, as on Darling's twin, because
+               it is the caller's explicit ask for the whole statement and a cut grid would not hold the text it was asked for. */
+            return full_text
+                ? Reply(cells)
+                : McpResponseBudget.CapBinnedGrid(cells, c => c.TimeBucket, Reply, hours_back);
         }
         catch (Exception ex)
         {

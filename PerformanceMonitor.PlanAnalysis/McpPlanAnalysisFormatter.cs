@@ -481,13 +481,16 @@ public static class McpPlanAnalysisFormatter
     /// warning and the analyzer's), is its own group, so each entry keeps the one <c>source</c> it reports. The groups keep
     /// the order of each group's first copy in <paramref name="ordered"/>.
     /// </summary>
-    internal static List<WarningGroup> GroupWarnings(IReadOnlyList<PlanWarning> ordered)
+    internal static List<WarningGroup> GroupWarnings(IReadOnlyList<PlanWarning> ordered, bool byOriginNodes = true)
     {
         var groups = new List<WarningGroup>();
         var at = new Dictionary<(PlanWarningSource Source, PlanWarningSeverity Severity, string Type, string Message, string Nodes), int>();
         foreach (var w in ordered)
         {
-            var key = (w.Source, w.Severity, w.WarningType, w.Message, string.Join(",", w.OriginNodeIds.Distinct().OrderBy(id => id)));
+            /* #11912: a drill-down's list spans every statement of the plan, where a node id names a different node in
+               each statement, so it groups on type and text alone (byOriginNodes false). The plan tools keep the nodes. */
+            var key = (w.Source, w.Severity, w.WarningType, w.Message,
+                byOriginNodes ? string.Join(",", w.OriginNodeIds.Distinct().OrderBy(id => id)) : "");
             if (at.TryGetValue(key, out var index))
             {
                 groups[index] = groups[index] with { Count = groups[index].Count + 1 };
@@ -500,6 +503,35 @@ public static class McpPlanAnalysisFormatter
         }
 
         return groups;
+    }
+
+    /// <summary>
+    /// The warning fields of the plan analysis an <c>analyze_server</c> drill-down attaches to a bad actor finding (#11912),
+    /// built through <see cref="GroupWarnings"/> so it reports a repeated finding the way the plan tools do: one entry per source,
+    /// severity, type and text with a <c>count</c>, most severe first. <c>warning_count</c> counts the groups,
+    /// <c>total_warning_occurrences</c> every copy and <c>critical_count</c> the Critical groups, as the plan tools count them.
+    /// The list holds at most <paramref name="cap"/> groups, and <c>warnings_left_off</c> is how many groups it does not hold
+    /// (0 when none), so <c>warning_count</c> always equals the list length plus <c>warnings_left_off</c>. Shared by Lite and Darling.
+    /// </summary>
+    public static IReadOnlyDictionary<string, object?> DrillDownWarnings(IReadOnlyList<PlanWarning> warnings, int cap, int messageChars)
+    {
+        var groups = GroupWarnings(warnings.OrderByDescending(w => w.Severity).ToList(), byOriginNodes: false);
+        var kept = groups.Take(cap).ToList();
+        return new Dictionary<string, object?>
+        {
+            ["warning_count"] = groups.Count,
+            ["total_warning_occurrences"] = warnings.Count,
+            ["critical_count"] = groups.Count(g => g.First.Severity == PlanWarningSeverity.Critical),
+            ["warnings"] = kept.Select(g => (object)new
+            {
+                severity = g.First.Severity.ToString(),
+                type = g.First.WarningType,
+                message = McpHelpers.Truncate(g.First.Message, messageChars),
+                source = g.First.Source.ToString(),
+                count = g.Count
+            }).ToList(),
+            ["warnings_left_off"] = groups.Count - kept.Count
+        };
     }
 
     /// <summary>
