@@ -659,6 +659,80 @@ public sealed class ComposeHourlyRawEdgesGuardLiveTests
         Assert.True(HasHashCoveringIndexOnlyScan(plan), "the narrow read still uses a hash covering index: " + Summary(plan));
     }
 
+    [Fact]
+    public async Task Lane11932Experiment()
+    {
+        await using var store = await StoreAsync();
+        await SeedMixedAsync(store);
+        var h1 = store.Layout.H1;
+        await using (var insert = new NpgsqlCommand(@"
+INSERT INTO collect.query_stats
+    (collection_id, collection_time, server_id, server_name, database_name, query_hash, sql_handle,
+     delta_worker_time, delta_elapsed_time, delta_execution_count, sample_interval_seconds)
+SELECT $3 + row_number() OVER (), h + (g % 50) * interval '1 minute', sv.id, sv.name, 'Db' || (g % 20), 'HX' || g, '0xS' || g,
+       (g * 7 + extract(hour FROM h))::bigint, (g * 13)::bigint, 1 + g % 5, 300
+FROM generate_series($1::timestamp, $2::timestamp, interval '1 hour') AS h, generate_series(1, 20000) AS g,
+     (VALUES (-47001, 'EdgesServerA'), (-47002, 'EdgesServerB')) AS sv(id, name)", store.Connection))
+        {
+            insert.CommandTimeout = 600;
+            insert.Parameters.AddWithValue(DateTime.SpecifyKind(h1, DateTimeKind.Unspecified));
+            insert.Parameters.AddWithValue(DateTime.SpecifyKind(store.Layout.H2.AddHours(-1), DateTimeKind.Unspecified));
+            insert.Parameters.AddWithValue(Interlocked.Add(ref s_collectionId, 100_000_000));
+            await insert.ExecuteNonQueryAsync(store.Ct);
+        }
+
+        await store.RefreshAsync(TimescaleSupport.QueryStatsIoHourlyView);
+        await store.RefreshAsync(IoHourlySampleCounts.QueryStatsView);
+        await using (var vacuum = new NpgsqlCommand("VACUUM (ANALYZE)", store.Connection) { CommandTimeout = 600 })
+        {
+            await vacuum.ExecuteNonQueryAsync(store.Ct);
+        }
+
+        var compiled = await CompileHybridAsync(store, PanelByDatabaseAndHash, scope: null);
+        var control = compiled.Sql.Replace("AND mid.sample_count IS NOT NULL ", "", StringComparison.Ordinal);
+        var lines = new System.Collections.Generic.List<string>();
+        var filter = new System.Text.RegularExpressions.Regex(@"(Scan|Heap Fetches|Execution Time|Planning Time|Workers Launched)");
+        foreach (var (name, sql) in new[] { ("dev", control), ("mine", compiled.Sql) })
+        {
+            await using var connection = await store.DataSource.OpenConnectionAsync(store.Ct);
+            await using var explain = new NpgsqlCommand("EXPLAIN (ANALYZE, BUFFERS) " + sql, connection);
+            foreach (var parameter in compiled.Parameters)
+            {
+                explain.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = parameter.NpgsqlDbType, Value = parameter.Value });
+            }
+
+            await using var reader = await explain.ExecuteReaderAsync(store.Ct);
+            var taken = 0;
+            while (await reader.ReadAsync(store.Ct))
+            {
+                var line = reader.GetString(0).Trim();
+                if (filter.IsMatch(line) && taken++ < 14)
+                {
+                    lines.Add(name + ": " + line[..Math.Min(150, line.Length)]);
+                }
+            }
+        }
+
+        var times = new System.Collections.Generic.Dictionary<string, System.Collections.Generic.List<long>> { ["dev"] = new(), ["mine"] = new() };
+        for (var run = 0; run < 9; run++)
+        {
+            foreach (var (name, sql) in new[] { ("dev", control), ("mine", compiled.Sql) })
+            {
+                var watch = System.Diagnostics.Stopwatch.StartNew();
+                await RowsAsync(store, sql, compiled);
+                times[name].Add(watch.ElapsedMilliseconds);
+            }
+        }
+
+        foreach (var (name, list) in times)
+        {
+            lines.Add($"{name} ms: {string.Join(",", list)} median {list.OrderBy(x => x).ElementAt(list.Count / 2)}");
+        }
+
+        System.IO.File.WriteAllLines(System.IO.Path.Combine(AppContext.BaseDirectory, "lane11932-out.txt"), lines);
+        System.IO.File.WriteAllText(System.IO.Path.Combine(AppContext.BaseDirectory, "lane11932-sql.txt"), compiled.Sql);
+    }
+
     /// <summary>Forty hashes over six middle hours on four databases, the io hourly and its child refreshed, and every table vacuumed and analyzed.</summary>
     private static async Task SeedBulkHashesAsync(Store store)
     {
