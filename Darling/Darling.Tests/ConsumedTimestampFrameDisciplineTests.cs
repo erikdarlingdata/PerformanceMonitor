@@ -1701,30 +1701,6 @@ public sealed class ConsumedTimestampFrameDisciplineTests
                TrendPayloads.CpuUtilization builder, which the DeSkewedAtRead inventory above can no longer see
                (see that array's own #3960 comment). Keeping this row would assert "sample_time" is still a
                DeSkewedAtRead column, which is no longer true of the CENSUS even though it stays true of the SQL. */
-            ("event_time", "Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingDefaultTraceReader.cs",
-                "clock.ToUtc(reader.GetDateTime(0))"),
-            ("blocked_last_tran_started", "Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingBlockingReader.cs",
-                "BlockedLastTranStartedUtc = DarlingServerClockReader.ToUtc(clock, reader, 25),"),
-            ("blocking_last_tran_started", "Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingBlockingReader.cs",
-                "BlockingLastTranStartedUtc = DarlingServerClockReader.ToUtc(clock, reader, 26),"),
-            ("blocked_last_batch_started", "Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingBlockingReader.cs",
-                "BlockedLastBatchStartedUtc = DarlingServerClockReader.ToUtc(clock, reader, 27),"),
-            ("blocking_last_batch_started", "Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingBlockingReader.cs",
-                "BlockingLastBatchStartedUtc = DarlingServerClockReader.ToUtc(clock, reader, 28),"),
-            ("blocked_last_batch_completed", "Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingBlockingReader.cs",
-                "BlockedLastBatchCompletedUtc = DarlingServerClockReader.ToUtc(clock, reader, 29),"),
-            ("blocking_last_batch_completed", "Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingBlockingReader.cs",
-                "BlockingLastBatchCompletedUtc = DarlingServerClockReader.ToUtc(clock, reader, 30),"),
-            ("blocking_login_time", "Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingBlockingReader.cs",
-                "BlockingLoginTimeUtc = DarlingServerClockReader.ToUtc(clock, reader, 20),"),
-            ("blocking_last_request_end_time", "Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingBlockingReader.cs",
-                "BlockingLastRequestEndTimeUtc = DarlingServerClockReader.ToUtc(clock, reader, 21),"),
-            ("start_time", "Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingJobReader.cs",
-                "clock.ToUtc(reader.GetDateTime(4))"),
-            ("last_user_access", "Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingObjectStatsReader.cs",
-                "DarlingServerClockReader.ToUtc(clock, reader, 12),"),
-            ("tran_start_time", "Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingSessionReader.cs",
-                "TranStartTimeUtc = DarlingServerClockReader.ToUtc(clock, reader, 34),"),
             ("blocking_login_time", "Lite/Mcp/McpBlockingTools.cs",
                 "UtcOrNull(r.BlockingLoginTime)"),
             ("blocking_last_request_end_time", "Lite/Mcp/McpBlockingTools.cs",
@@ -1755,8 +1731,6 @@ public sealed class ConsumedTimestampFrameDisciplineTests
                 "UtcOrNull(r.OffrowCleanerEndTime)"),
             ("tran_start_time", "Lite/Mcp/McpSessionTools.cs",
                 "UtcOrNull(r.TranStartTime)"),
-            ("sqlserver_start_time", "Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpDataTools.cs",
-                "ServerClock.Resolve(row.TimeZoneId, row.UtcOffsetMinutes).ToUtc(started)"),
             ("sqlserver_start_time", "Lite/Mcp/McpServerInfoTools.cs",
                 "ServerClock.Resolve(row.TimeZoneId, row.UtcOffsetMinutes).ToUtc(started)"),
         };
@@ -1788,6 +1762,28 @@ public sealed class ConsumedTimestampFrameDisciplineTests
         foreach (var index in new[] { 8, 9, 10, 11 })
         {
             Assert.Contains($"DarlingServerClockReader.ToUtc(clock, reader, {index}),", pvsReader, StringComparison.Ordinal);
+        }
+
+        /* #11922: Darling's payload sites that print through McpHelpers.FormatUtcInstant off a *Utc property left the emission inventory,
+           but each reader still converts through the server's clock, so the conversion is held here instead of in the counted rows. */
+        foreach (var (readerFile, conversion) in new (string ReaderFile, string Conversion)[]
+        {
+            ("Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingDefaultTraceReader.cs", "clock.ToUtc(reader.GetDateTime(0))"),
+            ("Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingBlockingReader.cs", "BlockedLastTranStartedUtc = DarlingServerClockReader.ToUtc(clock, reader, 25),"),
+            ("Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingBlockingReader.cs", "BlockingLastTranStartedUtc = DarlingServerClockReader.ToUtc(clock, reader, 26),"),
+            ("Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingBlockingReader.cs", "BlockedLastBatchStartedUtc = DarlingServerClockReader.ToUtc(clock, reader, 27),"),
+            ("Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingBlockingReader.cs", "BlockingLastBatchStartedUtc = DarlingServerClockReader.ToUtc(clock, reader, 28),"),
+            ("Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingBlockingReader.cs", "BlockedLastBatchCompletedUtc = DarlingServerClockReader.ToUtc(clock, reader, 29),"),
+            ("Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingBlockingReader.cs", "BlockingLastBatchCompletedUtc = DarlingServerClockReader.ToUtc(clock, reader, 30),"),
+            ("Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingBlockingReader.cs", "BlockingLoginTimeUtc = DarlingServerClockReader.ToUtc(clock, reader, 20),"),
+            ("Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingBlockingReader.cs", "BlockingLastRequestEndTimeUtc = DarlingServerClockReader.ToUtc(clock, reader, 21),"),
+            ("Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingJobReader.cs", "clock.ToUtc(reader.GetDateTime(4))"),
+            ("Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingObjectStatsReader.cs", "DarlingServerClockReader.ToUtc(clock, reader, 12),"),
+            ("Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingSessionReader.cs", "TranStartTimeUtc = DarlingServerClockReader.ToUtc(clock, reader, 34),"),
+            ("Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpDataTools.cs", "ServerClock.Resolve(row.TimeZoneId, row.UtcOffsetMinutes).ToUtc(started)"),
+        })
+        {
+            Assert.Contains(conversion, SourceText(RepoPath(readerFile)), StringComparison.Ordinal);
         }
 
         foreach (var (column, readerFile, conversion) in evidence)
