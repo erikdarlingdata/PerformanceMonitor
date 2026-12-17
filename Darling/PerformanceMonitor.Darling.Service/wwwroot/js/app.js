@@ -404,8 +404,8 @@ let lastStoreFleets = null;
 
 async function refreshStoreSidebar() {
   const list = frontDoorStores();
-  /* #11998: the alert badge, the store size and the ping do not need a fleet roll-up, so they start with the page's own reads. They used to
-     start after the slowest store's fleet read had landed (the Promise.all below), 3 to 7 s into a first open on a busy store. */
+  /* #11998: the alert badge, the store size and the ping do not need a fleet roll-up, so they start with the page's own reads and do
+     not wait for the slowest store's fleet read (the Promise.all below). */
   refreshAttention(readTool).then(() => paintSidebar());
   refreshStatusExtras();
   /* #11998: only two of the fleet reads run at once, the rest wait in the order asked, so the current store's read is asked first and is

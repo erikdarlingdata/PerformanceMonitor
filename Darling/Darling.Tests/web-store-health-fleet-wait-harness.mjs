@@ -25,10 +25,10 @@ globalThis.sessionStorage = storage;
 globalThis.document = { createElement: () => ({ style: {}, dataset: {}, classList: { add() {}, remove() {} }, appendChild() {} }), createTextNode: (t) => ({ text: t }), querySelectorAll: () => [] };
 
 const CONNECTIONS = 6;
-const STORES = ["use1", "use2", "use3"];
-/* How long each read takes once it has a connection, in ms. */
-const FLEET = { use1: 5500, use2: 3000, use3: 700 };
-const OTHER = { get_store_table_health_tables: 2400, get_store_table_health_indexes: 2500, get_store_maintenance_readiness: 300, get_alert_badge_summary: 50, get_store_host: 280, "/api/ping": 30 };
+const STORES = ["store-a", "store-b", "store-c"];
+/* How long each read takes once it has a connection, in ms: made-up round numbers, with one fleet read far longer than the page's own reads. */
+const FLEET = { "store-a": 8000, "store-b": 4000, "store-c": 1000 };
+const OTHER = { get_store_table_health_tables: 2000, get_store_table_health_indexes: 3000, get_store_maintenance_readiness: 500, get_alert_badge_summary: 100, get_store_host: 200, "/api/ping": 50 };
 
 let now = 0;
 const waiting = [];
@@ -65,7 +65,7 @@ const settle = async () => {
 
 const util = await import(pathToFileURL(path.join(jsDir, "util.js")).href);
 util.setFrontDoor(true);
-util.setStore("use1");
+util.setStore(STORES[0]);
 
 const full = fs.readFileSync(path.join(jsDir, "app.js"), "utf8").replace(/\r\n/g, "\n");
 const sidebarStart = full.indexOf("let lastStoreFleets");
