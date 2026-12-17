@@ -66,7 +66,7 @@ public sealed class QueryStatsComparisonRollupLiveTests
             var routed = Rows(await viewer.GetQueryStatsComparisonAsync(ServerId, Current.Start, Current.End, Baseline.Start, Baseline.End, cancellationToken: ct));
             Assert.Equal(expected, routed);
 
-            var dbA = Rows(await viewer.GetQueryStatsComparisonAsync(ServerId, Current.Start, Current.End, Baseline.Start, Baseline.End, ["DbA"], ct));
+            var dbA = Rows(await viewer.GetQueryStatsComparisonAsync(ServerId, Current.Start, Current.End, Baseline.Start, Baseline.End, ["DbA"], cancellationToken: ct));
             Assert.Equal(await RawAsync(connection, Current, Baseline, ct, ["DbA"]), dbA);
             Assert.NotEqual(expected, dbA);
 

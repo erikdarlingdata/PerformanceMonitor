@@ -1446,8 +1446,8 @@ public sealed partial class ViewerDataService
         DateTime currentStart, DateTime currentEnd,
         DateTime baselineStart, DateTime baselineEnd,
         IReadOnlyList<string>? databaseNames = null,
-        CancellationToken cancellationToken = default,
-        Action<string>? sourceNote = null)
+        Action<string>? sourceNote = null,
+        CancellationToken cancellationToken = default)
     {
         var current = await PlanQueryStatsComparisonWindowAsync(currentStart, currentEnd, cancellationToken);
         var baseline = await PlanQueryStatsComparisonWindowAsync(baselineStart, baselineEnd, cancellationToken);
