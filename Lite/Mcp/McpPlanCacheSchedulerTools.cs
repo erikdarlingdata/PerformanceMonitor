@@ -58,6 +58,10 @@ public sealed class McpPlanCacheSchedulerTools
                 server = resolved.DisplayName,
                 captured_at = McpHelpers.FormatUtcInstant(capturedAt),
                 age_seconds = McpLatestSnapshotStamp.AgeSeconds(capturedAt, windowEnd),
+                /* #11913: the plan creation stamp below is the monitored server's own clock, as the CPU read's stamp is (#11487).
+                   It stays zone-less, and the reply says so. */
+                time_basis = TrendPayloads.ServerLocalBasis,
+                time_basis_note = TrendPayloads.PlanCacheServerClockNote,
                 summary = new
                 {
                     total_plans = summary.TotalPlans,
