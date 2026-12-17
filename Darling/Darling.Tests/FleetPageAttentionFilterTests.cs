@@ -292,7 +292,7 @@ public sealed class FleetPageAttentionFilterTests
            the import), so the fix covers both surfaces and they cannot drift. */
         var server = ReadRepoFileLf(Path.Combine(
             "Darling", "PerformanceMonitor.Darling.Service", "wwwroot", "js", "pages", "server.js"));
-        Assert.Contains("import { metricBands }", server, StringComparison.Ordinal);
+        Assert.Contains("import { metricBands, metricBandsPending }", server, StringComparison.Ordinal);
         Assert.Contains("metricBands(card)", server, StringComparison.Ordinal);
     }
 
