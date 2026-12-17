@@ -200,13 +200,7 @@ public sealed class DarlingMcpCollectorReadinessTools
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
         while (await reader.ReadAsync(cancellationToken))
         {
-            servers.Add(new CollectorFleetLiveness.ServerFacts(
-                reader.GetInt32(0), reader.GetString(1), reader.IsDBNull(2) ? null : reader.GetString(2),
-                reader.IsDBNull(3) ? CollectorEngineCapability.UnknownEngineEdition : reader.GetInt32(3),
-                reader.IsDBNull(4) ? null : reader.GetString(4),
-                CollectorEngineCapability.AwsRdsKindOf(
-                    !reader.IsDBNull(5) && reader.GetBoolean(5), !reader.IsDBNull(6) && reader.GetBoolean(6)),
-                reader.IsDBNull(7) ? 0 : reader.GetInt32(7)));
+            servers.Add(DarlingMcpDataTools.ReadServerFacts(reader));
         }
 
         return servers;

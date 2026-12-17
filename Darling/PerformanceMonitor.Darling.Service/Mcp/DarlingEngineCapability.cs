@@ -79,9 +79,13 @@ WHERE server_id = $1";
         string? engineKind;
         AwsRdsKind awsRdsKind;
         int sqlMajorVersion;
+        int postgresMajorVersion;
+        bool? postgresIsInRecovery;
         try
         {
-            (engineEdition, engineKind, awsRdsKind, sqlMajorVersion) = await ReadServerEngineAsync(postgres, serverId, cancellationToken);
+            /* #12033: the stored PostgreSQL major and role ride the same read, so a read replica's writer-only collectors answer not_collected
+               here as they do in collection health. A NULL role (never probed) makes no claim. */
+            (engineEdition, engineKind, awsRdsKind, sqlMajorVersion, postgresMajorVersion, postgresIsInRecovery) = await ReadServerEngineGateFactsAsync(postgres, serverId, cancellationToken);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
@@ -91,7 +95,7 @@ WHERE server_id = $1";
         /* #8913: an Aurora server's stored extension census says whether it offers the optional extension this collector reads. Asked only
            for the two collectors that can use the answer, on an Aurora target, so no other read pays for it. */
         var notOffered = await NotOfferedExtensionsAsync(postgres, serverId, engineKind, collectorName, cancellationToken);
-        var engineEnvelope = Envelope(serverName, engineEdition, engineKind, collectorName, awsRdsKind, notOffered, sqlMajorVersion);
+        var engineEnvelope = Envelope(serverName, engineEdition, engineKind, collectorName, awsRdsKind, notOffered, sqlMajorVersion, postgresMajorVersion, postgresIsInRecovery);
         if (engineEnvelope is not null || !IsReadableSecondaryGated(collectorName))
         {
             return engineEnvelope;
@@ -119,11 +123,11 @@ WHERE server_id = $1";
     }
 
     /// <summary>
-    /// #7374: the engine facts of several servers in ONE registry read, the columns <see cref="ServerEngineSql"/> reads for one. $1 the
-    /// server ids.
+    /// #7374: the engine facts of several servers in ONE registry read, the columns <see cref="ServerEngineGateSql"/> reads for one (#12033: with
+    /// the stored PostgreSQL role). $1 the server ids.
     /// </summary>
     public const string ServersEngineSql = @"
-SELECT server_id, sql_engine_edition, engine_kind, is_aws_rds, is_aws_rds_web_or_express, sql_major_version, postgres_major_version
+SELECT server_id, sql_engine_edition, engine_kind, is_aws_rds, is_aws_rds_web_or_express, sql_major_version, postgres_major_version, is_in_recovery
 FROM servers
 WHERE server_id = ANY($1)";
 
@@ -186,7 +190,9 @@ WHERE server_id = ANY($1)";
             var kind = reader.IsDBNull(2) ? null : reader.GetString(2);
             var awsRdsKind = CollectorEngineCapability.AwsRdsKindOf(!reader.IsDBNull(3) && reader.GetBoolean(3), !reader.IsDBNull(4) && reader.GetBoolean(4));
             var sqlMajorVersion = reader.IsDBNull(5) ? 0 : reader.GetInt32(5);
-            if (NotCollectedMessage(names[serverId], edition, kind, collectorName, awsRdsKind, sqlMajorVersion: sqlMajorVersion) is { } message)
+            var postgresMajorVersion = reader.IsDBNull(6) ? 0 : reader.GetInt32(6);
+            bool? postgresIsInRecovery = reader.IsDBNull(7) ? null : reader.GetBoolean(7);
+            if (NotCollectedMessage(names[serverId], edition, kind, collectorName, awsRdsKind, sqlMajorVersion: sqlMajorVersion, postgresMajorVersion: postgresMajorVersion, postgresIsInRecovery: postgresIsInRecovery) is { } message)
             {
                 reasons[serverId] = message;
             }
@@ -315,9 +321,9 @@ WHERE server_id = ANY($1)";
     /// </summary>
     private static string? Envelope(
         string serverName, int engineEdition, string? engineKind, string collectorName, AwsRdsKind awsRdsKind,
-        System.Collections.Generic.IReadOnlyCollection<string>? extensionsNotOffered = null, int sqlMajorVersion = 0)
+        System.Collections.Generic.IReadOnlyCollection<string>? extensionsNotOffered = null, int sqlMajorVersion = 0, int postgresMajorVersion = 0, bool? postgresIsInRecovery = null)
     {
-        var message = NotCollectedMessage(serverName, engineEdition, engineKind, collectorName, awsRdsKind, extensionsNotOffered, sqlMajorVersion);
+        var message = NotCollectedMessage(serverName, engineEdition, engineKind, collectorName, awsRdsKind, extensionsNotOffered, sqlMajorVersion, postgresMajorVersion, postgresIsInRecovery);
         return message is null ? null : McpHelpers.Status("not_collected", message);
     }
 
@@ -343,9 +349,9 @@ WHERE server_id = ANY($1)";
     /// </summary>
     internal static string? NotCollectedMessage(
         string serverName, int engineEdition, string? engineKind, string collectorName, AwsRdsKind awsRdsKind,
-        System.Collections.Generic.IReadOnlyCollection<string>? extensionsNotOffered = null, int sqlMajorVersion = 0)
+        System.Collections.Generic.IReadOnlyCollection<string>? extensionsNotOffered = null, int sqlMajorVersion = 0, int postgresMajorVersion = 0, bool? postgresIsInRecovery = null)
     {
-        var message = CollectorEngineCapability.NotCollectedMessage(serverName, engineEdition, engineKind, collectorName, awsRdsKind, extensionsNotOffered, sqlMajorVersion);
+        var message = CollectorEngineCapability.NotCollectedMessage(serverName, engineEdition, engineKind, collectorName, awsRdsKind, extensionsNotOffered, sqlMajorVersion, postgresMajorVersion, postgresIsInRecovery);
         return message is not null && MonitoredEngineKind.IsPostgres(engineKind) && PostgresReadFor.TryGetValue(collectorName, out var read)
             ? $"{message} For a PostgreSQL target, {read.Read} reads {read.Answers}."
             : message;
@@ -435,12 +441,13 @@ ORDER BY server_name";
         string? first = null;
         foreach (var (serverId, serverName) in servers)
         {
-            /* The same answer NotCollectedStatusAsync gives one server; a registry read that fails makes no claim. */
+            /* The same answer NotCollectedStatusAsync gives one server; a registry read that fails makes no claim. #12033: the stored PostgreSQL
+               major and role ride the same read, so a fleet of read replicas answers not_collected for a writer-only collector as each does alone. */
             string? envelope;
             try
             {
-                var (engineEdition, engineKind, awsRdsKind, sqlMajorVersion) = await ReadServerEngineAsync(postgres, serverId, cancellationToken);
-                envelope = NotCollectedMessage(serverName, engineEdition, engineKind, collectorName, awsRdsKind, sqlMajorVersion: sqlMajorVersion);
+                var (engineEdition, engineKind, awsRdsKind, sqlMajorVersion, postgresMajorVersion, postgresIsInRecovery) = await ReadServerEngineGateFactsAsync(postgres, serverId, cancellationToken);
+                envelope = NotCollectedMessage(serverName, engineEdition, engineKind, collectorName, awsRdsKind, sqlMajorVersion: sqlMajorVersion, postgresMajorVersion: postgresMajorVersion, postgresIsInRecovery: postgresIsInRecovery);
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {

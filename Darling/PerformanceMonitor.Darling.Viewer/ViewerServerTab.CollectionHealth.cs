@@ -122,7 +122,11 @@ public partial class ViewerServerTab
 
     /// <summary>#12027: the stored role of a PostgreSQL target, which a failover changes. Null for any other engine, for a role no connect has reported, and when the read fails, so none of them makes a claim.</summary>
     private Task<bool?> ReadPostgresRoleAsync() =>
-        _server.IsPostgres ? _dataService.GetPostgresIsInRecoveryAsync(_server.ServerId) : Task.FromResult<bool?>(null);
+        PostgresRoleReadOverride is { } read ? read()
+        : _server.IsPostgres ? _dataService.GetPostgresIsInRecoveryAsync(_server.ServerId) : Task.FromResult<bool?>(null);
+
+    /// <summary>A test's stand-in for the stored role read, so a test sets the role a load sees; null in the product.</summary>
+    internal Func<Task<bool?>>? PostgresRoleReadOverride { get; set; }
 
     /// <summary>
     /// #8101: one connection failure that reached several collectors in one cycle is worded once above the grid, in the display

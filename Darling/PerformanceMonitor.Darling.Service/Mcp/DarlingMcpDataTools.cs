@@ -2179,12 +2179,27 @@ public sealed class DarlingMcpDataTools
             : GetCollectionHealthCoreAsync(postgres, server_name, full_detail, uncutText: false, logger, cancellationToken);
 
     /// <summary>The enabled servers and the engine facts the fleet liveness read needs to say which servers a collector does not apply to
-    /// (the same columns <see cref="DarlingEngineCapability.ServerEngineSql"/> reads, for every enabled server at once).</summary>
+    /// (the same columns <see cref="DarlingEngineCapability.ServerEngineSql"/> reads, for every enabled server at once, plus the stored PostgreSQL role, V366 #12033).</summary>
     internal const string FleetServersSql = @"
-SELECT server_id, server_name, display_name, sql_engine_edition, engine_kind, is_aws_rds, is_aws_rds_web_or_express, sql_major_version, postgres_major_version
+SELECT server_id, server_name, display_name, sql_engine_edition, engine_kind, is_aws_rds, is_aws_rds_web_or_express, sql_major_version, postgres_major_version, is_in_recovery
 FROM servers
 WHERE is_enabled
 ORDER BY server_name";
+
+    /// <summary>
+    /// #12033: one <see cref="FleetServersSql"/> row as the liveness facts, with the stored PostgreSQL major and role so a read replica's writer-only
+    /// collectors land under not_applicable and not under no_run_in_window. A NULL major is 0 and a NULL role is null, neither of which makes a claim.
+    /// </summary>
+    internal static CollectorFleetLiveness.ServerFacts ReadServerFacts(NpgsqlDataReader reader) =>
+        new(
+            reader.GetInt32(0), reader.GetString(1), reader.IsDBNull(2) ? null : reader.GetString(2),
+            reader.IsDBNull(3) ? CollectorEngineCapability.UnknownEngineEdition : reader.GetInt32(3),
+            reader.IsDBNull(4) ? null : reader.GetString(4),
+            CollectorEngineCapability.AwsRdsKindOf(
+                !reader.IsDBNull(5) && reader.GetBoolean(5), !reader.IsDBNull(6) && reader.GetBoolean(6)),
+            reader.IsDBNull(7) ? 0 : reader.GetInt32(7),
+            PostgresMajorVersion: reader.IsDBNull(8) ? 0 : reader.GetInt32(8),
+            IsInRecovery: reader.IsDBNull(9) ? null : reader.GetBoolean(9));
 
     /// <summary>
     /// #6074: <c>get_collection_health</c> with <c>server_name</c> "*": one collector's liveness on every enabled server in one call, built by
@@ -2214,13 +2229,7 @@ ORDER BY server_name";
                 await using var reader = await command.ExecuteReaderAsync(cancellationToken);
                 while (await reader.ReadAsync(cancellationToken))
                 {
-                    servers.Add(new CollectorFleetLiveness.ServerFacts(
-                        reader.GetInt32(0), reader.GetString(1), reader.IsDBNull(2) ? null : reader.GetString(2),
-                        reader.IsDBNull(3) ? CollectorEngineCapability.UnknownEngineEdition : reader.GetInt32(3),
-                        reader.IsDBNull(4) ? null : reader.GetString(4),
-                        CollectorEngineCapability.AwsRdsKindOf(
-                            !reader.IsDBNull(5) && reader.GetBoolean(5), !reader.IsDBNull(6) && reader.GetBoolean(6)),
-                        reader.IsDBNull(7) ? 0 : reader.GetInt32(7)));
+                    servers.Add(ReadServerFacts(reader));
                 }
             }
 
@@ -2278,7 +2287,7 @@ ORDER BY server_name";
                 var ran = runs.Select(r => r.ServerId).ToHashSet();
                 var asked = servers
                     .Where(s => !ran.Contains(s.ServerId)
-                        && CollectorEngineCapability.NotCollectedMessage(s.ServerName, s.EngineEdition, s.EngineKind, collector, s.AwsRdsKind, sqlMajorVersion: s.SqlMajorVersion) is null)
+                        && CollectorEngineCapability.NotCollectedMessage(s.ServerName, s.EngineEdition, s.EngineKind, collector, s.AwsRdsKind, sqlMajorVersion: s.SqlMajorVersion, postgresMajorVersion: s.PostgresMajorVersion, postgresIsInRecovery: s.IsInRecovery) is null)
                     .ToList();
                 noRunReasons = await DarlingGatedCollectorRows.QueryStoreSecondaryFleetMessagesAsync(postgres, asked, cancellationToken);
             }

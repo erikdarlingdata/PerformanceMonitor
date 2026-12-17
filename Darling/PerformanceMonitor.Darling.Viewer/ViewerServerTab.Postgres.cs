@@ -157,7 +157,7 @@ public partial class ViewerServerTab
     /// </summary>
     private string PanelNote(string collectorName, int rowCount, string healthyEmptyText)
     {
-        var gap = PgCollectorGap(collectorName);
+        var gap = PgCollectorGap(collectorName, rowCount);
 
         return EmptyNote(gap, _pgOffline, rowCount, healthyEmptyText);
     }
@@ -168,7 +168,7 @@ public partial class ViewerServerTab
     /// </summary>
     private PanelNoteText PanelNoteParts(string collectorName, int rowCount, string shortText, string fullText, ClearedRows? cleared = null)
     {
-        var gap = PgCollectorGap(collectorName);
+        var gap = PgCollectorGap(collectorName, rowCount + (cleared?.Count ?? 0));
 
         return EmptyNoteParts(gap, _pgOffline, rowCount, shortText, fullText, cleared);
     }
@@ -279,6 +279,9 @@ public partial class ViewerServerTab
             _extensionsNotOffered = notOffered;
         }
 
+        /* #12033: the stored role, read with each PostgreSQL tab load because a failover moves it, so a read replica's writer-only panels say so. */
+        _postgresIsInRecovery = await Timed(timer, "PostgreSQL role read", ReadPostgresRoleAsync());
+
         try
         {
             var freshness = await Timed(timer, "server collection state read", _dataService.GetServerCollectionStateAsync());
@@ -293,15 +296,38 @@ public partial class ViewerServerTab
         }
     }
 
-    /// <summary>True when a panel's collector cannot run here — used to skip the read entirely rather than
-    /// spend a round trip proving a permanent gap is still permanent.</summary>
-    private bool PgCollectorIsGatedOff(string collectorName) => PgCollectorGap(collectorName) is not null;
+    /// <summary>True when a panel's collector cannot run here whatever the server's role — used to skip the read entirely rather than
+    /// spend a round trip proving a permanent gap is still permanent. The role is not asked (#12033): a failover moves it, so a panel
+    /// whose collector the role alone gates off still reads, and <see cref="PgCollectorGap"/> says the role only when nothing is stored.</summary>
+    private bool PgCollectorIsGatedOff(string collectorName) => PgCollectorEngineGap(collectorName) is not null;
 
-    /// <summary>The sentence for a collector this target can never run: the engine's gap, else (#8918) the PostgreSQL version's, else null.</summary>
-    private string? PgCollectorGap(string collectorName) =>
+    /// <summary>The sentence for a collector this target can never run: the engine's gap, else (#8918) the PostgreSQL version's, else null.
+    /// The server's role is left out (#12033).</summary>
+    private string? PgCollectorEngineGap(string collectorName) =>
         CollectorEngineCapability.NotCollectedMessage(
             _server.DisplayName, _server.EngineEdition, _server.EngineKind, collectorName, awsRdsKind: AwsRdsKind.None, _extensionsNotOffered)
         ?? ViewerDataService.PostgresVersionGap(_server, collectorName);
+
+    /// <summary>#12033: the sentence for a collector only the stored role gates off (a read replica), or null when the role does not, or when an
+    /// engine or version gap already speaks (<see cref="PgCollectorEngineGap"/>).</summary>
+    private string? PgCollectorReplicaGap(string collectorName) =>
+        PgCollectorEngineGap(collectorName) is null
+            ? CollectorEngineCapability.NotCollectedMessage(
+                _server.DisplayName, _server.EngineEdition, _server.EngineKind, collectorName, awsRdsKind: AwsRdsKind.None, _extensionsNotOffered,
+                postgresIsInRecovery: _postgresIsInRecovery)
+            : null;
+
+    /// <summary>The sentence a panel with <paramref name="storedRows"/> rows says about its collector: an engine or version gap always, the read
+    /// replica sentence only when the panel has no rows (#12033).</summary>
+    private string? PgCollectorGap(string collectorName, int storedRows) =>
+        PanelGap(PgCollectorEngineGap(collectorName), PgCollectorReplicaGap(collectorName), storedRows);
+
+    /// <summary>
+    /// #12033: the gap a panel states. An engine or version gap is permanent and speaks first. The role is not: a failover moves it, and
+    /// rows stored while the server was a writer stay true, so the replica sentence is the empty-state note and never hides rows.
+    /// </summary>
+    internal static string? PanelGap(string? engineGap, string? replicaGap, int storedRows) =>
+        engineGap ?? (storedRows == 0 ? replicaGap : null);
 
     // ─────────────────────────────────────────────────────────────────────────────────────────────
     // Tab loaders
@@ -322,7 +348,7 @@ public partial class ViewerServerTab
             _server.ServerId, startUtc, endUtc, collectors.Select(c => c.Name).ToList()));
 
         PgCollectorHealthGrid.ItemsSource =
-            ViewerDataService.BuildPostgresCollectorHealth(_server, collectors, facts, _extensionsNotOffered);
+            ViewerDataService.BuildPostgresCollectorHealth(_server, collectors, facts, _extensionsNotOffered, _postgresIsInRecovery);
 
         /* #3691 part a2: the persisted analysis collection caveats, as on the SQL Server Collection Health tab. */
         var caveats = await Timed(timer, "collection caveats read", _dataService.GetCollectionCaveatsAsync(_server.ServerId));
@@ -1580,7 +1606,8 @@ public partial class ViewerServerTab
         PgTableBloatNote.Text = PgCollectorIsGatedOff("pg_table_bloat_stats")
             ? PanelNote("pg_table_bloat_stats", 0, string.Empty)
             : bloatRows.Count == 0
-                ? storageEmpty.TableBloat
+                /* #12033: the replica sentence is this panel's empty-state note, and only when no rows are stored: a failover moves the role. */
+                ? PanelGap(null, PgCollectorReplicaGap("pg_table_bloat_stats"), bloatRows.Count) ?? storageEmpty.TableBloat
                 : suppressed == 0
                     ? "Bloat figures are ESTIMATES computed from column-width statistics - the table itself "
                       + "is never read. Confirm one with pgstattuple before rewriting anything."
@@ -1595,7 +1622,7 @@ public partial class ViewerServerTab
         PgIndexUsageNote.Text = PgCollectorIsGatedOff("pg_index_usage_stats")
             ? PanelNote("pg_index_usage_stats", 0, string.Empty)
             : indexes.Count == 0
-                ? storageEmpty.IndexUsage
+                ? PanelGap(null, PgCollectorReplicaGap("pg_index_usage_stats"), indexes.Count) ?? storageEmpty.IndexUsage
                 : "Scans are cumulative since each database's statistics were last reset. An index with no "
                   + "scans is a CANDIDATE, never a conclusion: check the Can It Go? column, and widen the "
                   + "window past the slowest scheduled job you have before acting - a monthly report looks "
@@ -1752,6 +1779,14 @@ public partial class ViewerServerTab
         var rows = page.Rows;
 
         ClientStep(timer, "PostgreSQL index bloat grid build", () => PgIndexBloatGrid.ItemsSource = PgDisplay.IndexBloatRows(rows));
+
+        /* #12033: this collector runs on the writer only, and the role moves on a failover, so the read above always runs and the replica
+           sentence is the note only when no rows are stored. The coverage census below says nothing a replica's empty panel needs. */
+        if (PanelGap(null, PgCollectorReplicaGap("pg_index_bloat"), rows.Count) is { } replicaNote)
+        {
+            PgIndexBloatNote.Text = replicaNote;
+            return;
+        }
 
         /* The SAME classifier the MCP tool calls, deliberately (#3278). The panel and the tool answering
            the same question differently is how a defect gets fixed in one surface and left in the other,
