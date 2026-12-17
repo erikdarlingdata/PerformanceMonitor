@@ -200,4 +200,12 @@ FROM generate_series(0, $5::int - 1) AS g(bin) CROSS JOIN generate_series(0, 6) 
         Assert.Contains(cells, c => NamedHashes.Contains(c.GetProperty("top_query_hash").GetString()!));
         Assert.DoesNotContain(StatementScrubCanary.UriSecretPartial, json, StringComparison.Ordinal);
     });
+
+    [Fact]
+    public Task TmpDiag() => RunAsync(0, async (pg, anchor, ct) =>
+    {
+        var json = await DarlingMcpQueryHeatmapTools.GetQueryHeatmap(
+            pg, ServerName, 24, null, DatabaseFilter.One(null), Bin, 100, null, false, null, true, ct, fitBudget: true);
+        Assert.Fail(json.Length > 700 ? json[..700] : json);
+    });
 }
