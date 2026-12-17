@@ -393,7 +393,7 @@ export function renderServer(main, server, tabId, opts) {
   let painted = null;
   /* The offline state the painted panels were built with (ctx.offline), so a fresh card that flips it repaints them. */
   let paintedOffline = false;
-  /* #8554: true while the panels on screen were started before the card arrived (#11969: the tab bar is drawn for the default set then too). */
+  /* #8554: true while the panels and the tab bar on screen are the default set's, drawn before the card arrived (#11969). */
   let beforeCard = false;
   if (remembered) {
     fillServerHead(title, dot, badgeSlot, engineSlot, whySlot, remembered.card, remembered.reason);
@@ -534,10 +534,9 @@ function mayStartBeforeCard(server, tabId) {
   return !tabId || serverTabsFor(null).some((t) => t.id === tabId);
 }
 
-/** Start the tab's panels on the default tab set for a server with no card yet, and draw the tab bar and its note for that same set (#11969).
- *  The bar waited for the card, so it showed a one-row slot and grew to its two rows when a store's slowest roll-up came in, which moved
- *  every panel down by a row. The panels already start on this set, so the bar of the set draws with them: a card that agrees changes
- *  nothing on screen, and one that does not swaps the bar and the panels together. Returns the registry the panels were built from. */
+/** Draw the tab bar, its note and the tab's panels on the default tab set for a server with no card yet (#8554, #11969). A card that
+ *  agrees changes nothing on screen, and one that does not swaps the bar and the panels together. Returns the registry the panels
+ *  were built from. */
 function startPanelsBeforeCard(server, tabId, tabsSlot) {
   return paintTabs(tabsSlot, server, tabId, null);
 }
