@@ -172,13 +172,9 @@ public partial class DuckDbFactCollector : IFactCollector
         finally
         {
             warmCancel.Cancel();
-            try
-            {
-                await warm;
-            }
-            catch (Exception ex) when (AnalysisAbandon.IsExpected(ex, warmToken))
-            {
-            }
+            /* Waits for the read to end and looks at its fault, so it is never an unobserved task exception. It throws nothing over the pass's own
+               outcome: the plan regression read reads the span itself when none is kept, and reports a fault of that read. */
+            await warm.ContinueWith(static settled => { _ = settled.Exception; }, TaskScheduler.Default);
         }
     }
 

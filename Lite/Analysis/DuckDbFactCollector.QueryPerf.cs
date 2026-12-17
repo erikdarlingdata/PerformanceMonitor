@@ -501,10 +501,10 @@ ORDER BY worker_ratio DESC, database_name, query_hash, query_plan_hash";
 
     /// <summary>
     /// #11246: how the plan regression pass's own time divides, on the thread that runs it: the window it resolved for the cost read, the
-    /// failures read (own time, or the wait for the read that ran beside the cost read), the cost read as a whole, and the plan check. What the
-    /// slow line cannot name is the rest of the pass's time.
+    /// failures (<c>FailuresPart</c> says whether the pass read them itself, waited for the read beside its cost read, or waited for a compare's
+    /// one read of both windows), the cost read as a whole, and the plan check. What the slow line cannot name is the rest of the pass's time.
     /// </summary>
-    internal readonly record struct PlanRegressionPassParts(TimeSpan WindowResolve, TimeSpan Failures, bool FailuresBeside, TimeSpan CostWall);
+    internal readonly record struct PlanRegressionPassParts(TimeSpan WindowResolve, TimeSpan Failures, string FailuresPart, TimeSpan CostWall);
 
     /// <summary>
     /// #9994: the first hold of a compare's two-window read as priced and as it ran: the rows the database list returned (what the
@@ -572,7 +572,7 @@ ORDER BY worker_ratio DESC, database_name, query_hash, query_plan_hash";
         static long Ms(TimeSpan t) => (long)t.TotalMilliseconds;
         return string.Create(CultureInfo.InvariantCulture,
             $", pass thread: window resolve {Ms(parts.WindowResolve)} ms, " +
-            $"{(parts.FailuresBeside ? "wait for the failures read beside the cost read" : "failures read")} {Ms(parts.Failures)} ms, " +
+            $"{parts.FailuresPart} {Ms(parts.Failures)} ms, " +
             $"cost read in all {Ms(parts.CostWall)} ms (before its holds {Ms(cost.BeforeRead)} ms" +
             $"{(cost.OutsideHolds > TimeSpan.Zero ? $", outside its holds {Ms(cost.OutsideHolds)} ms of which day files prepared {Ms(cost.DayFilesPrepare)} ms and summed {Ms(cost.DayFileSums)} ms" : "")}), " +
             $"unaccounted {Ms(unaccounted)} ms");
@@ -655,6 +655,7 @@ ORDER BY worker_ratio DESC, database_name, query_hash, query_plan_hash";
             {
                 failures = handed.Value.Rows;
                 failuresRead.WaitedForCompareFailures = handed.Value.Waited;
+                failuresWall = handed.Value.Waited;
                 failuresRead.Rows = failures.Count;
             }
 
@@ -742,7 +743,12 @@ ORDER BY worker_ratio DESC, database_name, query_hash, query_plan_hash";
             ReportSlowPlanRegressionPass(
                 context, Stopwatch.GetElapsedTime(passStarted), archivePlanTime, plan.DescribeArchiveFiles(), failuresRead, costRead,
                 Stopwatch.GetElapsedTime(verifyStarted), verification.PlanFetches, profiles,
-                new PlanRegressionPassParts(windowResolveTime, failuresWall, handed is null && context.FamilyParallelism > 1, costWall));
+                new PlanRegressionPassParts(
+                    windowResolveTime, failuresWall,
+                    handed is not null ? "wait for the compare's failures"
+                        : context.FamilyParallelism > 1 ? "wait for the failures read beside the cost read"
+                        : "failures read",
+                    costWall));
             var kept = verification.Kept;
 
             var offenderCount = kept.Count;
