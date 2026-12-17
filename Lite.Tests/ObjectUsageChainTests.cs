@@ -319,6 +319,44 @@ public sealed class ObjectUsageChainTests : IClassFixture<SharedDuckDbFixture>, 
         }
     }
 
+    /// <summary>#11909: the store's oldest snapshots predate the chain, so a window that reaches them has no facts row at its baseline. It reads the
+    /// chain from the first facts row and folds only the stretch before it, and its answer is the full fold's.</summary>
+    [Theory]
+    [InlineData(70)]
+    [InlineData(30)]
+    public async Task AWindowThatReachesSnapshotsOlderThanTheChain_ReadsTheChainAndFoldsOnlyTheStretchBeforeIt(int chainStartsDaysAgo)
+    {
+        var rows = ObjectUsageChainHistory.Generate();
+        var chainStart = Start(chainStartsDaysAgo);
+        await SeedAsync(rows: rows.Where(r => r.CollectionTime >= chainStart));
+        await new ObjectUsageChainBuilder(_duckDb, () => Now).BuildPairAsync(_serverId, Database, int.MaxValue, CancellationToken.None);
+        await SeedAsync(rows: rows.Where(r => r.CollectionTime < chainStart), firstId: -500000);
+
+        var mixed = 0;
+        foreach (var daysBack in new[] { 1, 7, 15, chainStartsDaysAgo - 1, chainStartsDaysAgo + 1, 75, 82, 90, 99, 100, 120 })
+        {
+            var full = await _dataService.GetObjectUsageWindowFullAsync(_serverId, Database, Start(daysBack));
+            var (persisted, reason) = await _dataService.TryReadObjectUsageChainAsync(_serverId, Database, Start(daysBack));
+            if (persisted is null)
+            {
+                Assert.False(string.IsNullOrEmpty(reason), $"a window of {daysBack} days fell back with no reason");
+            }
+            else
+            {
+                Assert.Equal(Json(full), Json(persisted));
+                Assert.Equal(full.Objects.Select(o => o.ObjectId), persisted.Objects.Select(o => o.ObjectId));
+                Assert.Equal(full.CoveredFrom < chainStart, reason is not null);
+                mixed += reason is null ? 0 : 1;
+            }
+
+            Assert.Equal(Json(full), Json(await _dataService.GetObjectUsageWindowAsync(_serverId, Database, Start(daysBack))));
+        }
+
+        Assert.True(mixed >= 3, $"only {mixed} windows read the chain after folding the stretch before it");
+        var tool = await _dataService.GetObjectUsageTablesAsync(_serverId, Database, Start(90));
+        Assert.StartsWith("chain and fold: ", tool.AnsweredFrom);
+    }
+
     [Fact]
     public async Task AChainBehindTheNewestSnapshot_TakesTheFold_UntilThePassCatchesUp()
     {

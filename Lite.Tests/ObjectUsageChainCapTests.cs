@@ -165,11 +165,14 @@ public sealed class ObjectUsageChainCapTests : IClassFixture<SharedDuckDbFixture
             Assert.Equal(Json(full), Json(await _dataService.GetObjectUsageWindowAsync(_serverId, Database, Start(daysBack))));
         }
 
-        /* A window inside the kept chain reads from it, and one that starts before it folds. */
-        Assert.NotNull((await _dataService.TryReadObjectUsageChainAsync(_serverId, Database, Start(7))).Result);
+        /* A window inside the kept chain reads from it, and one that starts before it reads the chain and folds only the stretch before it (#11909). */
+        var (inside, insideReason) = await _dataService.TryReadObjectUsageChainAsync(_serverId, Database, Start(7));
+        Assert.NotNull(inside);
+        Assert.Null(insideReason);
         var (outside, outsideReason) = await _dataService.TryReadObjectUsageChainAsync(_serverId, Database, Start(90));
-        Assert.Null(outside);
-        Assert.False(string.IsNullOrEmpty(outsideReason));
+        Assert.NotNull(outside);
+        Assert.StartsWith("the chain starts at ", outsideReason);
+        Assert.Equal(Json(await _dataService.GetObjectUsageWindowFullAsync(_serverId, Database, Start(90))), Json(outside!));
         Assert.Equal(expected7, await ToolAsync(7));
         Assert.Equal(expected90, await ToolAsync(90));
     }
@@ -380,15 +383,17 @@ public sealed class ObjectUsageChainCapTests : IClassFixture<SharedDuckDbFixture
                 await ScalarAsync($"SELECT count(*) FROM object_usage_snapshots WHERE database_name = '{database}'"));
         }
 
-        /* A 7 day read comes from the chain and is the fold's, a 90 day read starts before the kept chain and folds, and the tool answers the same. */
+        /* A 7 day read comes from the chain and is the fold's, a 90 day read starts before the kept chain and reads the chain after a fold of the
+           stretch before it (#11909), and the tool answers the same. */
         foreach (var database in databases)
         {
             var week = await _dataService.TryReadObjectUsageChainAsync(_serverId, database, Start(7));
             Assert.NotNull(week.Result);
             Assert.Equal(Json(await _dataService.GetObjectUsageWindowFullAsync(_serverId, database, Start(7))), Json(week.Result));
             var (quarter, reason) = await _dataService.TryReadObjectUsageChainAsync(_serverId, database, Start(90));
-            Assert.Null(quarter);
-            Assert.False(string.IsNullOrEmpty(reason));
+            Assert.NotNull(quarter);
+            Assert.StartsWith("the chain starts at ", reason);
+            Assert.Equal(Json(await _dataService.GetObjectUsageWindowFullAsync(_serverId, database, Start(90))), Json(quarter!));
             Assert.Equal(expected[(database, 7)], await ToolAsync(database, 7));
             Assert.Equal(expected[(database, 90)], await ToolAsync(database, 90));
         }
