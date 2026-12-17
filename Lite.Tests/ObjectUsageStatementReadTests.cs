@@ -1,0 +1,232 @@
+/*
+ * Copyright (c) 2026 Erik Darling, Darling Data LLC
+ *
+ * This file is part of the SQL Server Performance Monitor Lite.
+ *
+ * Licensed under the MIT License. See LICENSE file in the project root for full license information.
+ */
+
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.IO;
+using System.Linq;
+using System.Threading.Tasks;
+using DuckDB.NET.Data;
+using PerformanceMonitorLite.Database;
+using PerformanceMonitorLite.Services;
+using Xunit;
+
+namespace PerformanceMonitorLite.Tests;
+
+/// <summary>
+/// #11909: the statement read under <c>get_object_usage</c> tests the database name against each statement's distinct texts and then reads the
+/// snapshots without their text. These tests run it on a store whose snapshots sit in the hot table (some with the text inline, some through the
+/// text dimension) and in a parquet archive file, which is every place the text can be.
+/// </summary>
+public sealed class ObjectUsageStatementReadTests : IDisposable
+{
+    private const int ServerId = 4244;
+
+    private readonly string _root = Path.Combine(Path.GetTempPath(), "pm-objstmt-" + Guid.NewGuid().ToString("N")[..8]);
+    private readonly DateTime _end = DateTime.SpecifyKind(DateTime.UtcNow, DateTimeKind.Unspecified);
+    private long _nextId = -1;
+
+    public void Dispose()
+    {
+        try { Directory.Delete(_root, recursive: true); } catch (IOException) { /* temp */ }
+    }
+
+    /// <summary>
+    /// The statement read before #11909 (<c>git show 512703911:Lite/Services/LocalDataService.ObjectUsage.cs</c>, PR for #11909). Its last three
+    /// columns carry the names the new read gives them, because the comparison matches column names.
+    /// </summary>
+    private const string OldSql = @"
+WITH deduped AS
+(
+    SELECT
+        database_name,
+        query_id,
+        query_text,
+        execution_count,
+        last_execution_time,
+        ROW_NUMBER() OVER
+        (
+            PARTITION BY database_name, query_id, plan_id, runtime_stats_interval_id, first_execution_time, execution_type_desc, replica_role
+            ORDER BY collection_time DESC, execution_count DESC
+        ) AS rn
+    FROM v_query_store_stats
+    WHERE server_id = $1
+    AND   (database_name = $2 OR regexp_matches(query_text, $2, 'il'))
+    AND   COALESCE(interval_start_time_utc, collection_time) >= $3
+    AND   collection_time >= $3 - INTERVAL '1 day'
+)
+SELECT
+    database_name,
+    CAST(SUM(execution_count) AS BIGINT) AS executions,
+    MAX(last_execution_time) AS last_execution_time,
+    MAX(query_text) AS query_text
+FROM deduped
+WHERE rn = 1
+AND   database_name IS NOT NULL
+GROUP BY
+    database_name,
+    query_id";
+
+    private static void Run(DuckDBConnection connection, string sql, params object?[] values)
+    {
+        using var command = connection.CreateCommand();
+        command.CommandText = sql;
+        foreach (var value in values)
+        {
+            command.Parameters.Add(new DuckDBParameter { Value = value ?? DBNull.Value });
+        }
+
+        command.ExecuteNonQuery();
+    }
+
+    /// <summary>One snapshot. The text is inline, or (with <paramref name="viaDimension"/>) held once in the dimension and referenced by its digest.</summary>
+    private void Snapshot(
+        DuckDBConnection connection, DateTime at, string database, long? queryId, long intervalId, long executions, string? text, bool viaDimension)
+    {
+        if (viaDimension && text is not null)
+        {
+            Run(connection, "INSERT INTO query_text_dim (digest, query_text) SELECT unhex(sha256($1)), $1 WHERE NOT EXISTS (SELECT 1 FROM query_text_dim WHERE digest = unhex(sha256($1)))", text);
+        }
+
+        var intervalStart = new DateTime(at.Year, at.Month, at.Day, at.Hour, 0, 0, DateTimeKind.Unspecified);
+        Run(
+            connection,
+            @"INSERT INTO query_store_stats
+                (collection_id, collection_time, server_id, server_name, database_name, query_id, plan_id, execution_type_desc, module_name,
+                 execution_count, last_execution_time, runtime_stats_interval_id, interval_start_time_utc, first_execution_time, query_text, query_text_digest)
+              SELECT $1, $2, $3, 'S', $4, CAST($5 AS BIGINT), 1, 'Regular', 'Adhoc', $6, $2, $7, $8, $8,
+                     CASE WHEN $10 THEN NULL ELSE CAST($9 AS VARCHAR) END,
+                     CASE WHEN $10 AND $9 IS NOT NULL THEN unhex(sha256($9)) END",
+            _nextId--, at, ServerId, database, queryId, executions, intervalId, intervalStart, text, viaDimension);
+    }
+
+    private string StorePath => Path.Combine(_root, "monitor.duckdb");
+
+    /// <summary>Seeds the store, archives what is older than <paramref name="archiveOlderThanDays"/> days into a parquet file, and opens a plain connection to read it.</summary>
+    private async Task<DuckDBConnection> SeedAndArchiveAsync(DuckDbInitializer store, Action<DuckDBConnection> seed, int archiveOlderThanDays)
+    {
+        await store.InitializeFromTemplateAsync();
+        using (store.AcquireReadLock())
+        using (var seedConnection = store.CreateConnection())
+        {
+            seedConnection.Open();
+            seed(seedConnection);
+        }
+
+        var archive = new ArchiveService(store, store.ArchivePath)
+        {
+            TimestampForTests = _end.AddDays(-archiveOlderThanDays).ToString("yyyyMMdd_HHmm", CultureInfo.InvariantCulture),
+        };
+        await archive.ArchiveOldDataAsync(hotDataHours: archiveOlderThanDays * 24);
+
+        var connection = new DuckDBConnection($"Data Source={StorePath}");
+        await connection.OpenAsync();
+        return connection;
+    }
+
+    [Fact]
+    public async Task TheDistinctTextRead_ReturnsTheRowsThePerSnapshotTextTestDid_ForNamesWithRegexAndLikeCharacters()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var texts = new[]
+        {
+            "select 1 from Sa_es.dbo.v", "select 1 from SA_ES.dbo.v", "select 1 from [sa_ES].dbo.v", "select 1 from SaXes.dbo.v",
+            "select 1 from Sa%.dbo.v", "select 1 from [sa%x].dbo.v", "select 1 from Sales.dbo.v", "select 1 from Sa.es.dbo.v", "select 1 from [SA.ES].dbo.v",
+            "select 1 from Sa(es.dbo.v", "select 1 from SA(ES.dbo.v", @"select 1 from Sa\es.dbo.v", "select 1 from [Caf\u00e9].dbo.v", "select 1 from [CAF\u00c9].dbo.v",
+            "select 1 from dbo.nothing",
+        };
+
+        Directory.CreateDirectory(_root);
+        using var store = new DuckDbInitializer(StorePath);
+        using var connection = await SeedAndArchiveAsync(
+            store,
+            c =>
+            {
+                /* Each statement has an old interval (it ends up in the archive file) and a recent one (hot), the open interval collected twice, and its
+                   text inline or through the dimension, so every branch of the view holds some of the texts. */
+                for (var i = 0; i < texts.Length; i++)
+                {
+                    var queryId = i + 1;
+                    var viaDimension = i % 2 == 0;
+                    Snapshot(c, _end.AddDays(-12).AddMinutes(i), "Other", queryId, 100 + i, 4, texts[i], viaDimension);
+                    Snapshot(c, _end.AddDays(-2).AddMinutes(i), "Other", queryId, 200 + i, 2, texts[i], viaDimension);
+                    Snapshot(c, _end.AddDays(-2).AddMinutes(i + 20), "Other", queryId, 200 + i, 5, texts[i], viaDimension);
+                }
+
+                /* The database's own statements, one with a NULL query_id, with and without text. */
+                Snapshot(c, _end.AddDays(-12), "Sales", 90, 300, 7, "select 1 from dbo.own", true);
+                Snapshot(c, _end.AddDays(-2), "Sales", null, 301, 3, null, false);
+                Snapshot(c, _end.AddDays(-2), "Sales", null, 301, 6, null, false);
+                Snapshot(c, _end.AddDays(-2), "Other", null, 302, 1, "select 1 from Sales.dbo.nullid", false);
+                Snapshot(c, _end.AddDays(-2), "Sales", 91, 303, 2, null, false);
+            },
+            archiveOlderThanDays: 5);
+
+        var windowStart = _end.AddDays(-30);
+        var found = 0;
+        foreach (var name in new[] { "Sales", "sa_es", "Sa%", "SA.es", "sa(ES", @"sa\ES", "[sa_es]", "Caf\u00e9", "a.b", "nomatch" })
+        {
+            found += await StoreQueryDifferential.AssertSameRowsAsync(
+                connection, OldSql, LocalDataService.ObjectUsageStatementsSql, new object?[] { ServerId, name, windowStart },
+                new StoreDifferentialOptions { Unordered = true }, ct);
+        }
+
+        Assert.True(found > 10, "the seed must return rows for the names, or the comparison is vacuous");
+    }
+
+    [Fact]
+    public async Task AStatementThatMentionsTheNameInOnlySomeSnapshots_IsFoundWhicheverBranchHoldsTheText_AndCountsEverySnapshot()
+    {
+        Directory.CreateDirectory(_root);
+        using var store = new DuckDbInitializer(StorePath);
+        using var connection = await SeedAndArchiveAsync(
+            store,
+            c =>
+            {
+                /* The mention is in the archived snapshot only: the hot one has no text (a key set built from the hot rows would miss it). */
+                Snapshot(c, _end.AddDays(-12), "Other", 1, 100, 5, "select 1 from Sales.dbo.vArchived", false);
+                Snapshot(c, _end.AddDays(-2), "Other", 1, 200, 7, null, false);
+
+                /* The mention is in the hot snapshot only (through the dimension): the archived one has no text (a key set built from the archive would miss it). */
+                Snapshot(c, _end.AddDays(-12), "Other", 2, 101, 3, null, false);
+                Snapshot(c, _end.AddDays(-2), "Other", 2, 201, 11, "select 1 from [SALES].dbo.vHot", true);
+
+                /* A statement that never mentions the name, and a statement of the database itself that has no text at all. */
+                Snapshot(c, _end.AddDays(-12), "Other", 3, 102, 100, "select 1 from dbo.vNothing", false);
+                Snapshot(c, _end.AddDays(-2), "Other", 3, 202, 100, "select 1 from dbo.vNothing", false);
+                Snapshot(c, _end.AddDays(-2), "Sales", 4, 203, 9, null, false);
+            },
+            archiveOlderThanDays: 5);
+
+        var data = new LocalDataService(store);
+        using var read = await data.OpenConnectionAsync();
+        using var command = read.CreateCommand();
+        command.CommandText = LocalDataService.ObjectUsageStatementsSql;
+        command.Parameters.Add(new DuckDBParameter { Value = ServerId });
+        command.Parameters.Add(new DuckDBParameter { Value = "Sales" });
+        command.Parameters.Add(new DuckDBParameter { Value = _end.AddDays(-30) });
+        var rows = new List<(string Database, long Executions, string? Text)>();
+        using (var reader = await command.ExecuteReaderAsync(TestContext.Current.CancellationToken))
+        {
+            while (await reader.ReadAsync(TestContext.Current.CancellationToken))
+            {
+                rows.Add((reader.GetString(0), reader.GetInt64(1), reader.IsDBNull(3) ? null : reader.GetString(3)));
+            }
+        }
+
+        Assert.Equal(
+            new[]
+            {
+                ("Sales", 9L, (string?)null),
+                ("Other", 12L, "select 1 from Sales.dbo.vArchived"),
+                ("Other", 14L, "select 1 from [SALES].dbo.vHot"),
+            },
+            rows.OrderBy(r => r.Executions).Select(r => (r.Database, r.Executions, r.Text)).ToArray());
+    }
+}
