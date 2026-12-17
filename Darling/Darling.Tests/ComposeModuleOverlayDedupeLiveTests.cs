@@ -155,7 +155,7 @@ public sealed class ComposeModuleOverlayDedupeLiveTests
             var row = new JsonObject();
             for (var c = 0; c < reader.FieldCount; c++)
             {
-                row[reader.GetName(c)] = reader.IsDBNull(c) ? null : DarlingWebEndpoints.DbValueToJson(reader.GetValue(c));
+                row[reader.GetName(c)] = reader.IsDBNull(c) ? null : ComposePanelRunner.BucketAwareJson(reader.GetName(c), reader.GetValue(c));
             }
 
             rows.Add(row);

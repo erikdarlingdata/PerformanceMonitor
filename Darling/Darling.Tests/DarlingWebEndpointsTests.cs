@@ -822,7 +822,8 @@ public sealed class DarlingWebEndpointsTests
 
         var fired = Assert.IsType<JsonObject>(array[0]);
         Assert.True(fired.ContainsKey("last_fired"));
-        Assert.Equal(firedAt, fired["last_fired"]!.GetValue<DateTime>());
+        /* #11922: the instant is text that ends in Z, so a client reads it as UTC. */
+        Assert.Equal(firedAt.ToString("o"), fired["last_fired"]!.GetValue<string>());
 
         // The key is ALWAYS present (a stable wire shape) — a never-fired rule carries JSON null, not an absent key.
         var never = Assert.IsType<JsonObject>(array[1]);

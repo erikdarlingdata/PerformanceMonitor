@@ -107,8 +107,8 @@ internal static class DarlingCollectionCaveatReader
             {
                 ["family"] = c.Family,
                 ["reason"] = c.Reason,
-                ["first_seen_utc"] = c.FirstSeenUtc.ToString("o"),
-                ["last_seen_utc"] = c.LastSeenUtc.ToString("o"),
+                ["first_seen_utc"] = McpHelpers.FormatUtcInstant(c.FirstSeenUtc),
+                ["last_seen_utc"] = McpHelpers.FormatUtcInstant(c.LastSeenUtc),
             });
         }
 

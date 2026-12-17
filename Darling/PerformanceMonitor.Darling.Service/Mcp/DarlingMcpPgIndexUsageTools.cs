@@ -390,7 +390,7 @@ public sealed class DarlingMcpPgIndexUsageTools
                 /* NULL on PostgreSQL 15 and below, where the server does not record it at all, and on 16+
                    for an index never scanned since the reset. The note says which rather than letting a
                    null be read as either. */
-                last_scan = r.LastScan?.ToString("o"),
+                last_scan = McpHelpers.FormatUtcInstant(r.LastScan),
                 last_scan_note = r.LastScan is null
                     ? "No last-scan timestamp. On PostgreSQL 16+ this means the index has not been scanned "
                     + "since the statistics were last reset; on 15 and below the server does not record "
@@ -399,7 +399,7 @@ public sealed class DarlingMcpPgIndexUsageTools
                 /* The denominator for the lifetime counter. NULL means no reset was RECORDED, which is not the
                    same as never reset (#7456): crash recovery and an immediate shutdown discard every counter
                    without writing a stats_reset, and from PostgreSQL 15 the column then stays NULL. */
-                stats_reset = r.StatsReset?.ToString("o"),
+                stats_reset = McpHelpers.FormatUtcInstant(r.StatsReset),
                 stats_reset_note = StatsResetNote(r),
                 stats_were_reset_in_window = r.StatsWereResetInWindow,
                 is_unique = r.IsUnique,

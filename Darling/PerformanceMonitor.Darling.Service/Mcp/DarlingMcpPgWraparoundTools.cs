@@ -180,7 +180,7 @@ public sealed class DarlingMcpPgWraparoundTools
                             r.PctTowardEmergencyVacuum,
                             r.PctTowardMultixactWraparound,
                             r.PctTowardMultixactEmergency),
-                        measured_at = r.MeasuredAt,
+                        measured_at = McpHelpers.FormatUtcInstant(r.MeasuredAt),
                         /* Transaction IDs. */
                         frozen_xid_age = r.FrozenXidAge,
                         xids_remaining = r.XidsRemaining,

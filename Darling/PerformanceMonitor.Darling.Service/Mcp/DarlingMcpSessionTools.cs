@@ -303,7 +303,7 @@ public sealed class DarlingMcpSessionTools
                 open_transaction_count = r.OpenTransactionCount > 0 ? r.OpenTransactionCount : (int?)null,
                 tempdb_current_mb = r.TempdbCurrentMb is > 0 ? r.TempdbCurrentMb : (double?)null,
                 tran_log_used_mb = r.TranLogUsedMb is > 0 ? r.TranLogUsedMb : (double?)null,
-                tran_start_time = r.TranStartTimeUtc?.ToString("o"),
+                tran_start_time = McpHelpers.FormatUtcInstant(r.TranStartTimeUtc),
                 percent_complete = r.PercentComplete > 0 ? r.PercentComplete : null,
                 query_hash = string.IsNullOrEmpty(r.QueryHash) ? null : r.QueryHash,
                 /* #5228: the plan key and its presence flags. request_id completes the row's natural key

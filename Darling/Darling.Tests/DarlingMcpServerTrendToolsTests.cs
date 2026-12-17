@@ -296,6 +296,8 @@ VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15)",
             Assert.Equal(2, wps.Length);
             Assert.All(wps, wp => Assert.Equal(1000.0, wp.GetProperty("wait_time_ms_per_second").GetDouble(), 2));
             Assert.Equal(0, waits.GetProperty("discontinuities").GetArrayLength());
+            /* #11922: a point's time is a UTC instant, so it ends in Z like effective_start does. */
+            Assert.All(wps, wp => Assert.EndsWith("Z", wp.GetProperty("time").GetString(), StringComparison.Ordinal));
 
             // cpu_scheduler: runnable 4 then 6, blocked 6, queued 3.
             var cpu = JsonDocument.Parse(await DarlingMcpServerTrendTools.GetServerTrend(postgres, "cpu_scheduler", ServerName, 1, asOf)).RootElement;
@@ -331,6 +333,7 @@ VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15)",
             var pps = plan.GetProperty("trend").EnumerateArray().ToArray();
             Assert.Equal([450.0, 451.0], pps.Select(p => p.GetProperty("single_use_mb").GetDouble()).ToArray());
             Assert.All(pps, pp => Assert.Equal(550.0, pp.GetProperty("multi_use_mb").GetDouble(), 2));
+            Assert.All(pps, pp => Assert.EndsWith("Z", pp.GetProperty("time").GetString(), StringComparison.Ordinal));
 
             // A window with nothing in it, on a server that HAS collected, says empty.
             var quiet = await DarlingMcpServerTrendTools.GetServerTrend(postgres, "plan_cache", ServerName, 1, end.AddDays(-3).ToString("o", System.Globalization.CultureInfo.InvariantCulture));

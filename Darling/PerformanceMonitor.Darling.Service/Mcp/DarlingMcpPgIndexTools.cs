@@ -254,14 +254,14 @@ public sealed class DarlingMcpPgIndexTools
                    labelled row rather than that row's own timestamp, which would read as the age of a
                    measurement that does not exist - see PgIndexBloatRow.MeasuredAt, which the grid binds
                    to as well so the two surfaces cannot disagree about it. */
-                measured_at = r.MeasuredAt?.ToString("o"),
+                measured_at = McpHelpers.FormatUtcInstant(r.MeasuredAt),
 
                 /* PROVENANCE, not outcome. A null avg_leaf_density on an 'estimated' row means this index
                    was never walked; on a 'measured' row it means the walk found no leaf pages. Those two
                    readings lead an operator to opposite conclusions, so the row says which it is instead
                    of leaving it to be inferred from a null. */
                 measurement_kind = r.MeasurementKind,
-                estimated_at = r.EstimatedAt?.ToString("o"),
+                estimated_at = McpHelpers.FormatUtcInstant(r.EstimatedAt),
 
                 /* The estimate and every input it rests on, so the number can be argued with rather than
                    believed - and so a later change to the width model can be checked against history. */
