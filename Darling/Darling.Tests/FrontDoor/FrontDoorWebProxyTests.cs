@@ -573,6 +573,41 @@ public sealed class FrontDoorWebProxyTests
         Assert.Equal("slow down", (string?)Json(body)["error"]);
     }
 
+    /// <summary>#11931: a store's Server-Timing (#11848) reaches the browser as the store wrote it, with the front door's own hop added
+    /// as <c>fd</c>.</summary>
+    [Fact(Timeout = 60_000)]
+    public async Task AForwardedRead_WhoseStoreWroteServerTiming_CarriesTheStoresMetricsAndFd()
+    {
+        var (a, b, door) = await TwoStoresAsync(TestContext.Current.CancellationToken);
+        await using var _a = a;
+        await using var _b = b;
+        await using var _door = door;
+        a.ServerTiming = "cache;desc=\"miss\";dur=0.4, store;dur=12.5, total;dur=13.7";
+
+        var (response, _) = await door.SendAsync(door.Request(HttpMethod.Get, "/api/read/fleet", store: "use1"));
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        var header = string.Join(", ", response.Headers.GetValues("Server-Timing"));
+        Assert.Matches(
+            "^cache;desc=\"miss\";dur=0\\.4, store;dur=12\\.5, total;dur=13\\.7, fd;dur=[0-9]+\\.[0-9]$", header);
+    }
+
+    /// <summary>#11931: a store that wrote no Server-Timing (a page before sign-in, another route, an older build) adds none at the
+    /// front door.</summary>
+    [Fact(Timeout = 60_000)]
+    public async Task AForwardedRead_WhoseStoreWroteNoServerTiming_CarriesNone()
+    {
+        var (a, b, door) = await TwoStoresAsync(TestContext.Current.CancellationToken);
+        await using var _a = a;
+        await using var _b = b;
+        await using var _door = door;
+
+        var (response, _) = await door.SendAsync(door.Request(HttpMethod.Get, "/api/read/fleet", store: "use1"));
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        Assert.False(response.Headers.Contains("Server-Timing"));
+    }
+
     [Fact(Timeout = 60_000)]
     public async Task ASlowStore_Gives504_NamingTheStore()
     {

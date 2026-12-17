@@ -225,28 +225,40 @@ internal static class DarlingWhoDroveItReader
     }
 
     /// <summary>
-    /// The newest raw text of each statement on the page, by hash (#11470). $1 server_id, $2/$3 window, $4 hashes. <c>narrow</c> reads the window's raw rows of
-    /// the page's hashes as key columns and the text digest only, keeping a row that has inline text or whose digest has text in <c>query_text_dim</c> (a
-    /// one-column presence set read from the index), so the <c>DISTINCT ON</c> sort carries no text. <c>winners</c> keeps the newest row of each
-    /// (database, hash) by <c>collection_time DESC, collection_id DESC</c>. The final select then fetches the inline text of each winner with one probe by
-    /// (server, hash, time, id, database) and falls back to the dimension text of its digest. The final <c>ORDER BY</c> is kept: the reader stores rows
-    /// into a dictionary keyed by the COALESCEd database, so a NULL and an empty database name share a key and the later row (NULL sorts last) wins.
+    /// The newest raw text of each (database, hash) pair on the page (#11470, #11915). $1 server_id, $2/$3 window, $4 hashes, $5 databases (the pair's
+    /// database, '' for a NULL one). <c>probe</c> is the pairs, plus a NULL-database twin of an empty-name pair, because the page keys a NULL and an
+    /// empty database name together and the reader's dictionary keeps the later row (NULL sorts last). <c>winners</c> takes each probe's newest
+    /// text-bearing row, a row with inline text or whose digest has text in <c>query_text_dim</c> (a correlated primary key probe: the digest is the key, so the scalar subquery returns one row or none, and an EXISTS would be hashed over the whole dimension), by a backward scan of
+    /// idx_query_stats_server_hash_time (server_id, query_hash, collection_time DESC) with <c>LIMIT 1</c>, ordered <c>collection_time DESC,
+    /// collection_id DESC</c>: the cost follows the number of pairs, not the executions the hash has in the window. The final select then fetches the
+    /// inline text of each winner with one probe by (server, hash, time, id, database) and falls back to the dimension text of its digest. The final
+    /// <c>ORDER BY</c> is kept for the same dictionary reason.
     /// </summary>
     internal const string StatementTextSql = """
-        WITH narrow AS MATERIALIZED (
-            SELECT q.database_name, q.query_hash, q.collection_time, q.collection_id, q.query_text_digest
-            FROM collect.query_stats AS q
-            LEFT JOIN (SELECT digest FROM query_text_dim WHERE query_text IS NOT NULL) AS dn ON dn.digest = q.query_text_digest
-            WHERE q.server_id = $1
-            AND   q.query_hash = ANY($4)
-            AND   q.collection_time > $2
-            AND   q.collection_time <= $3
-            AND   (q.query_text IS NOT NULL OR dn.digest IS NOT NULL)
+        WITH probe AS (
+            SELECT p.database_name, p.query_hash
+            FROM unnest($5::text[], $4::text[]) AS p(database_name, query_hash)
+            UNION ALL
+            SELECT NULL::text, p.query_hash
+            FROM unnest($5::text[], $4::text[]) AS p(database_name, query_hash)
+            WHERE p.database_name = ''
         ),
         winners AS (
-            SELECT DISTINCT ON (database_name, query_hash) database_name, query_hash, collection_time, collection_id, query_text_digest
-            FROM narrow
-            ORDER BY database_name, query_hash, collection_time DESC, collection_id DESC
+            SELECT p.database_name, p.query_hash, n.collection_time, n.collection_id, n.query_text_digest
+            FROM probe AS p
+            CROSS JOIN LATERAL (
+                SELECT q.collection_time, q.collection_id, q.query_text_digest
+                FROM collect.query_stats AS q
+                WHERE q.server_id = $1
+                AND   q.query_hash = p.query_hash
+                AND   q.database_name IS NOT DISTINCT FROM p.database_name
+                AND   q.collection_time > $2
+                AND   q.collection_time <= $3
+                AND   (q.query_text IS NOT NULL
+                       OR (SELECT dn.query_text IS NOT NULL FROM query_text_dim AS dn WHERE dn.digest = q.query_text_digest))
+                ORDER BY q.collection_time DESC, q.collection_id DESC
+                LIMIT 1
+            ) AS n
         )
         SELECT COALESCE(w.database_name, '') AS database_name,
                w.query_hash AS query_hash,
@@ -427,18 +439,19 @@ internal static class DarlingWhoDroveItReader
         return rows;
     }
 
-    /// <summary>The newest raw statement text per (database, hash), for the hashes asked; a hash the raw tier no longer holds has none.</summary>
+    /// <summary>The newest raw statement text per (database, hash), for the pairs asked (database '' for a NULL one); a pair the raw tier no longer holds has none.</summary>
     internal static async Task<Dictionary<(string Database, string Hash), string>> ReadStatementTextAsync(
-        NpgsqlDataSource postgres, int serverId, DateTime startUtc, DateTime endUtc, string[] hashes, CancellationToken cancellationToken)
+        NpgsqlDataSource postgres, int serverId, DateTime startUtc, DateTime endUtc, (string Database, string Hash)[] pairs, CancellationToken cancellationToken)
     {
         var texts = new Dictionary<(string, string), string>();
-        if (hashes.Length == 0)
+        if (pairs.Length == 0)
         {
             return texts;
         }
 
         await using var command = WindowCommand(postgres, StatementTextSql, serverId, startUtc, endUtc);
-        command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, Value = hashes });
+        command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, Value = pairs.Select(p => p.Hash).ToArray() });
+        command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, Value = pairs.Select(p => p.Database).ToArray() });
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
         while (await reader.ReadAsync(cancellationToken))
         {
