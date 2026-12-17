@@ -715,7 +715,7 @@ public sealed class WebDataStartNoteTests
 
         /* #4966: the empty envelope carries the note too, drawn above its message, and a read's answer is composed in the
            browser's zone for the envelope as it is for rows. #8577: a pinned read's window strip leads them. */
-        Assert.Contains("mountLoaded(body, [kept, readPinStrip(desc, res), windowFloorStrip(res.data, desc), leftOutStrip(res.data, desc), panelEmptyStrip(desc, res)]);", panels, StringComparison.Ordinal);
+        Assert.Contains("mountLoaded(body, [kept, readPinStrip(desc, res), windowFloorStrip(res.data, desc), leftOutStrip(res.data, desc), panelEmptyStrip(desc, res)], desc, true);", panels, StringComparison.Ordinal);
 
         /* The strip is a grid's. No line path asks for it. */
         Assert.DoesNotContain("windowFloorStrip(trend", tabs, StringComparison.Ordinal);
