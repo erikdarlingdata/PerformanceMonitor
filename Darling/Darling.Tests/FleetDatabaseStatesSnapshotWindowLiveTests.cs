@@ -48,9 +48,10 @@ public sealed class FleetDatabaseStatesSnapshotWindowLiveTests
         await using var connection = new NpgsqlConnection(scratch.ConnectionString);
         await connection.OpenAsync(ct);
         await PgMigrations.MigrateAsync(connection, ct);
+        Assert.SkipWhen(!await DatabaseStatesOldChunks.PrepareAsync(connection, ct), "These tests need TimescaleDB.");
         var now = LiveClock.Now();
         var start = now - CurrentDatabaseScope.SnapshotHorizon;
-        await DatabaseStatesOldChunks.SeedAndCompressAsync(connection, [WithRecent, OnlyOld, AlsoRecent], now, ct);
+        await DatabaseStatesOldChunks.SeedAndCompressAsync(connection, [WithRecent, OnlyOld, AlsoRecent], now, true, ct);
         await DatabaseStatesOldChunks.SeedRecentAsync(connection, [WithRecent, AlsoRecent], now, ct);
 
         var ids = new[] { WithRecent, OnlyOld, AlsoRecent };
@@ -74,9 +75,10 @@ public sealed class FleetDatabaseStatesSnapshotWindowLiveTests
         await using var connection = new NpgsqlConnection(scratch.ConnectionString);
         await connection.OpenAsync(ct);
         await PgMigrations.MigrateAsync(connection, ct);
+        Assert.SkipWhen(!await DatabaseStatesOldChunks.PrepareAsync(connection, ct), "These tests need TimescaleDB.");
         var now = LiveClock.Now();
         var start = now - CurrentDatabaseScope.SnapshotHorizon;
-        await DatabaseStatesOldChunks.SeedAndCompressAsync(connection, [WithRecent, OnlyOld, AlsoRecent], now, ct);
+        await DatabaseStatesOldChunks.SeedAndCompressAsync(connection, [WithRecent, OnlyOld, AlsoRecent], now, true, ct);
         await DatabaseStatesOldChunks.SeedRecentAsync(connection, [WithRecent, AlsoRecent], now, ct);
 
         var fleet = new List<(int Server, string Database, DateTime At, string State)>();
@@ -175,8 +177,26 @@ internal static class DatabaseStatesOldChunks
     /// <summary>The days back, from <c>now</c>, each seeded old snapshot sits: spread over several weeks so the history spans several chunks.</summary>
     private static readonly int[] OldDaysBack = [60, 53, 46, 39, 32, 25, 18, 11, 9];
 
+    /// <summary>TimescaleDB on and the tables as hypertables, before any row is written. False where the cluster has no TimescaleDB.</summary>
+    internal static async Task<bool> PrepareAsync(NpgsqlConnection connection, CancellationToken ct)
+    {
+        if (!await TimescaleSupport.TryEnableAsync(connection, null, ct))
+        {
+            return false;
+        }
+
+        await TimescaleSupport.ConvertToHypertablesAsync(connection, null, ct);
+        foreach (var sql in new[] { "SELECT _timescaledb_functions.stop_background_workers()", "SET TIME ZONE 'UTC'" })
+        {
+            await using var command = new NpgsqlCommand(sql, connection);
+            await command.ExecuteNonQueryAsync(ct);
+        }
+
+        return true;
+    }
+
     /// <summary>Snapshots of two databases per server for every <see cref="OldDaysBack"/> day, then every chunk older than the horizon compressed.</summary>
-    internal static async Task SeedAndCompressAsync(NpgsqlConnection connection, int[] ids, DateTime now, CancellationToken ct)
+    internal static async Task SeedAndCompressAsync(NpgsqlConnection connection, int[] ids, DateTime now, bool compress, CancellationToken ct)
     {
         foreach (var server in ids)
         {
@@ -197,11 +217,16 @@ internal static class DatabaseStatesOldChunks
             }
         }
 
+        if (!compress)
+        {
+            return;
+        }
+
         await TimescaleSupport.ApplyCompressionPolicyAsync(connection, null, ct);
-        await using var compress = new NpgsqlCommand(
+        await using var compression = new NpgsqlCommand(
             "SELECT count(compress_chunk(c, if_not_compressed => true)) FROM show_chunks('collect.database_states', older_than => $1::timestamp) AS c", connection) { CommandTimeout = 300 };
-        compress.Parameters.AddWithValue(NpgsqlDbType.Timestamp, DateTime.SpecifyKind(now.AddHours(-12), DateTimeKind.Unspecified));
-        await compress.ExecuteNonQueryAsync(ct);
+        compression.Parameters.AddWithValue(NpgsqlDbType.Timestamp, DateTime.SpecifyKind(now.AddHours(-12), DateTimeKind.Unspecified));
+        await compression.ExecuteNonQueryAsync(ct);
     }
 
     /// <summary>Two snapshots inside the window for each server, the newer one with a database that is not online.</summary>

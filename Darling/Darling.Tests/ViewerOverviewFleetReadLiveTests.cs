@@ -53,7 +53,9 @@ public sealed class ViewerOverviewFleetReadLiveTests
             await using var connection = new NpgsqlConnection(scratch.ConnectionString);
             await connection.OpenAsync(ct);
             await PgMigrations.MigrateAsync(connection, ct);
-            await SeedAsync(connection, ct);
+            /* #11968: the history behind the snapshot window is compressed where the cluster has TimescaleDB, and plain rows where it has not. */
+            var timescale = await DatabaseStatesOldChunks.PrepareAsync(connection, ct);
+            await SeedAsync(connection, timescale, ct);
 
             await using var viewer = new ViewerDataService(scratch.ConnectionString);
             var servers = Ids.Select(id => new DarlingServer(id, "s" + id, "s" + id, true, null)).ToList();
@@ -140,7 +142,7 @@ public sealed class ViewerOverviewFleetReadLiveTests
     private static Task ExecAsync(NpgsqlConnection connection, CancellationToken ct, string sql, params object?[] args) =>
         DarlingMcpTestData.ExecAsync(connection, ct, sql, args.Select(a => a ?? DBNull.Value).ToArray());
 
-    private static async Task SeedAsync(NpgsqlConnection connection, CancellationToken ct)
+    private static async Task SeedAsync(NpgsqlConnection connection, bool timescale, CancellationToken ct)
     {
         foreach (var id in Ids)
         {
@@ -206,7 +208,7 @@ public sealed class ViewerOverviewFleetReadLiveTests
         await SeedExtrasAsync(connection, ct);
 
         /* #11968: weeks of compressed database_states history older than the snapshot window, behind the servers the identity read judges by that snapshot. */
-        await DatabaseStatesOldChunks.SeedAndCompressAsync(connection, [DmvOnly, Busy], LiveClock.NowNotAfterReal(), ct);
+        await DatabaseStatesOldChunks.SeedAndCompressAsync(connection, [DmvOnly, Busy], LiveClock.NowNotAfterReal(), timescale, ct);
 
         /* A PostgreSQL target: instance CPU with no capacity sample, and a deadlock counter that steps up. */
         await ExecAsync(connection, ct,
