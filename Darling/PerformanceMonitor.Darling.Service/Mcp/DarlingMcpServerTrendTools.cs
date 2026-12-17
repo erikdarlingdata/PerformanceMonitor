@@ -561,6 +561,6 @@ public sealed class DarlingMcpServerTrendTools
         return Math.Round(value, places);
     }
 
-    private static string Stamp(DateTime value) =>
-        DateTime.SpecifyKind(value, DateTimeKind.Unspecified).ToString("o", CultureInfo.InvariantCulture);
+    /* #11922: the store's collection_time is UTC, so a point's time carries the Z like every other instant in the reply. */
+    private static string Stamp(DateTime value) => McpHelpers.FormatUtcInstant(value);
 }

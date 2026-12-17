@@ -379,7 +379,7 @@ public sealed class DarlingMcpObjectStatsTools
                 user_lookups = r.UserLookups,
                 total_reads = r.TotalReads,
                 user_updates = r.UserUpdates,
-                last_user_access = r.LastUserAccessUtc?.ToString("o")
+                last_user_access = McpHelpers.FormatUtcInstant(r.LastUserAccessUtc)
             });
 
             return JsonSerializer.Serialize(new

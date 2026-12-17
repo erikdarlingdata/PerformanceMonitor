@@ -120,7 +120,7 @@ public sealed class DarlingMcpPgAutovacuumTools
             {
                 database = r.DatabaseName,
                 table = $"{r.SchemaName}.{r.TableName}",
-                last_measured_at = r.MeasuredAt,
+                last_measured_at = McpHelpers.FormatUtcInstant(r.MeasuredAt),
                 last_dead_tuples = r.DeadTuples,
             }).ToList();
             var clearedNote = cleared.Count == 0
@@ -231,7 +231,7 @@ public sealed class DarlingMcpPgAutovacuumTools
                     dead_tuple_change = growing is null ? null : (long?)(r.DeadTuples - r.FirstDeadTuples),
                     /* The window the growth claim is measured over, so a caller can see how much history
                        stands behind it — and that null growth means one sample, not missing data. */
-                    first_seen_at = r.FirstSeenAt,
+                    first_seen_at = McpHelpers.FormatUtcInstant(r.FirstSeenAt),
                     live_tuples = r.LiveTuples,
                     /* The analyze half. Stale statistics produce bad row estimates and bad plans, which is
                        a different symptom from bloat and gets missed because both come from one process. */
@@ -248,15 +248,15 @@ public sealed class DarlingMcpPgAutovacuumTools
                     autovacuum_disabled = r.AutovacuumDisabled,
                     total_bytes = r.TotalBytes >= 0 ? r.TotalBytes : (long?)null,
                     total_gb = r.TotalBytes >= 0 ? Math.Round(r.TotalBytes / 1024.0 / 1024.0 / 1024.0, 2) : (double?)null,
-                    last_autovacuum = r.LastAutovacuum,
-                    last_vacuum = r.LastVacuum,
-                    last_autoanalyze = r.LastAutoanalyze,
-                    last_analyze = r.LastAnalyze,
+                    last_autovacuum = McpHelpers.FormatUtcInstant(r.LastAutovacuum),
+                    last_vacuum = McpHelpers.FormatUtcInstant(r.LastVacuum),
+                    last_autoanalyze = McpHelpers.FormatUtcInstant(r.LastAutoanalyze),
+                    last_analyze = McpHelpers.FormatUtcInstant(r.LastAnalyze),
                     autovacuum_count = r.AutovacuumCount,
                     /* Never autovacuumed AND past threshold is the strongest single signal that something
                        is preventing it, rather than that it has not got round to this table yet. */
                     never_autovacuumed = r.LastAutovacuum is null && r.AutovacuumCount == 0,
-                    measured_at = r.MeasuredAt,
+                    measured_at = McpHelpers.FormatUtcInstant(r.MeasuredAt),
                     /* #3603: what this table's runs COST, from the log. Null when the window holds no run
                        event for it — run_history_note at the top says what that can mean. */
                     recent_runs = RecentRuns(tableRuns),

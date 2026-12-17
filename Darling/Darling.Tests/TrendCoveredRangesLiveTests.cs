@@ -119,6 +119,10 @@ public sealed class TrendCoveredRangesLiveTests
                 var range = Assert.Single(covered.EnumerateArray());
                 Assert.Equal(now.AddMinutes(-50), TimeOf(range, "start"));
                 Assert.Equal(now.AddMinutes(-2), TimeOf(range, "end"));
+                /* #11922: the trend's points and both ends of a covered range are UTC instants, so each ends in Z. */
+                Assert.EndsWith("Z", range.GetProperty("start").GetString(), StringComparison.Ordinal);
+                Assert.EndsWith("Z", range.GetProperty("end").GetString(), StringComparison.Ordinal);
+                Assert.All(root.GetProperty("trend").EnumerateArray(), p => Assert.EndsWith("Z", p.GetProperty("time").GetString(), StringComparison.Ordinal));
             }
         });
     }

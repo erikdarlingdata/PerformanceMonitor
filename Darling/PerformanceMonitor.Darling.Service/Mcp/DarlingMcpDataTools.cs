@@ -2136,7 +2136,7 @@ public sealed class DarlingMcpDataTools
                     : connectDownSince.HasValue
                         ? ServerHealthClassifier.UnreachableReason(connectDownSince.Value, s.LastConnectError)
                         : null,
-                connect_down_since = s.IsEnabled ? connectDownSince?.ToString("o") : null,
+                connect_down_since = s.IsEnabled ? McpHelpers.FormatUtcInstant(connectDownSince) : null,
                 last_connect_error = s.IsEnabled && connectDownSince.HasValue ? s.LastConnectError : null,
                 read_only = s.ServerName.EndsWith(":RO", StringComparison.Ordinal),
                 last_collection = McpHelpers.FormatUtcInstant(s.LastCollection),
@@ -2226,6 +2226,17 @@ ORDER BY server_name";
 
             if (servers.Count == 0)
                 return McpHelpers.Status("unavailable", "No enabled server is registered, so there is no fleet to report on.");
+
+            /* #11926: the one collector whose band reads its cadence here is judged at the cadence the per-server rows use, a per-server
+               or fleet schedule override first. One read of every schedule row, resolved per server in memory, only for that collector, so no other
+               fleet answer pays a read. A failed read fails the tool: the shipped cadence would give a band the one-server read does not. */
+            if (string.Equals(collector, CollectorHealthClassifier.PgCpuUtilizationCollectorName, StringComparison.Ordinal))
+            {
+                var overrides = await DarlingDataReader.ReadScheduleOverridesAsync(postgres, serverId: null, cancellationToken, throwOnFailure: true);
+                servers = servers
+                    .Select(s => s with { FrequencyMinutes = DarlingDataReader.ResolveScheduledFrequency(collector, s.ServerId, overrides) })
+                    .ToList();
+            }
 
             var runs = new List<CollectorFleetLiveness.RunFacts>();
             await using (var command = postgres.CreateCommand(CollectorFleetLiveness.LivenessSql("collection_log")))
@@ -2732,7 +2743,7 @@ ORDER BY server_name";
                        mean "when this process came up", and a second clock for one fact would put two
                        near-identical stamps on one payload whose skew a reader would have to explain
                        away. Round-trip "o", matching every other stamp on this response. */
-                    started_at = alertReads.CountingSinceUtc.ToString("o"),
+                    started_at = McpHelpers.FormatUtcInstant(alertReads.CountingSinceUtc),
                     /* The rung this BUILD expects - the compiled constant, never a literal, so the field
                        moves with every future migration by construction. Deliberately NOT the store's
                        migrated rung: that is a store read with its own failure modes, and the pair
@@ -2768,7 +2779,7 @@ ORDER BY server_name";
                        precision guarantees for no reason. The partial rows (collectors that need a look)
                        are the exception: they write whole-second, truncated times, which nothing reads
                        below a second. */
-                    last_failure_at = alertReads.LastFailureAtUtc?.ToString("o"),
+                    last_failure_at = McpHelpers.FormatUtcInstant(alertReads.LastFailureAtUtc),
                     last_failure_read = alertReads.LastFailureRead,
                     /* The classification term. The name says WHICH read went blind; this says whose deadline
                        ended it — at or about DarlingAlertReadAdapter.AlertPassCommandTimeoutSeconds means
@@ -2794,7 +2805,7 @@ ORDER BY server_name";
                     /* The fleet count's own currency and identity terms, and the only attributable read
                        name on the block — a failure recorded under a null key belongs to the fleet bucket
                        by construction, where the instance-wide newest below may be on any server. */
-                    fleet_last_failure_at = alertReads.FleetLastFailureAtUtc?.ToString("o"),
+                    fleet_last_failure_at = McpHelpers.FormatUtcInstant(alertReads.FleetLastFailureAtUtc),
                     fleet_last_failure_read = alertReads.FleetLastFailureRead,
                     /* Read against what the named read actually is rather than against the alert pass's
                        deadline: the store background-job health reads in this set swallow their own faults
@@ -2806,12 +2817,12 @@ ORDER BY server_name";
                        it makes no claim about scope: it may name a read on a server the caller did not ask
                        about, which is why the fleet trio is reported separately rather than inferred from
                        this one. */
-                    instance_last_failure_at = alertReads.InstanceLastFailureAtUtc?.ToString("o"),
+                    instance_last_failure_at = McpHelpers.FormatUtcInstant(alertReads.InstanceLastFailureAtUtc),
                     instance_last_failure_read = alertReads.InstanceLastFailureRead,
                     instance_last_failure_elapsed_ms = alertReads.InstanceLastFailureElapsedMs,
                     /* The floor under the zero. A restart resets these counts, so counting_since is what
                        says whether a zero covers weeks or ninety seconds. */
-                    counting_since = alertReads.CountingSinceUtc.ToString("o"),
+                    counting_since = McpHelpers.FormatUtcInstant(alertReads.CountingSinceUtc),
                     /* #3848: the second population, and on this SKU it is where most of what the counts
                        above used to hold now lands — reads that crossed the 10 s deadline once and
                        succeeded on the single retry two seconds later. The write bands' cost, counted
@@ -3268,7 +3279,7 @@ ORDER BY server_name";
                 ? "time_zone_id is null: a pre-2022 engine (CURRENT_TIMEZONE_ID() is SQL Server 2022+ / Azure SQL only), so only the offset in force at captured_at is known."
                 : "time_zone_id is the engine's own zone (CURRENT_TIMEZONE_ID()); utc_offset_minutes is the offset that zone had at captured_at.",
             /* #11197: the instance start, in UTC and null when it cannot be placed (see startedUtc above). It is the same key in Lite's tool. */
-            sqlserver_start_time = startedUtc?.ToString("o")
+            sqlserver_start_time = McpHelpers.FormatUtcInstant(startedUtc)
         };
 
         if (!ServerHardwareScope.HardwareIsTheHosts(row.EngineEdition))
@@ -4273,7 +4284,7 @@ ORDER BY server_name";
                 */
                 blocking_duration = blocking.Select(b => new
                 {
-                    time = b.Time.ToString("o"),
+                    time = McpHelpers.FormatUtcInstant(b.Time),
                     event_count = b.EventCount,
                     total_duration_ms = b.TotalDurationMs,
                     max_duration_ms = b.MaxDurationMs,
@@ -4281,7 +4292,7 @@ ORDER BY server_name";
                 }),
                 deadlock_severity = deadlocks.Select(d => new
                 {
-                    time = d.Time.ToString("o"),
+                    time = McpHelpers.FormatUtcInstant(d.Time),
                     victim_count = d.VictimCount,
                     /* Every process's wait, not just the victims' -- the Dashboard analyzer's semantics. */
                     total_wait_ms = d.TotalWaitMs,

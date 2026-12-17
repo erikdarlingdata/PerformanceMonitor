@@ -5545,14 +5545,21 @@ FROM config.config_collector_schedules";
     internal static void ApplyScheduledFrequency(
         CollectorHealth row, int serverId, IReadOnlyList<ScheduleOverride> overrides)
     {
-        if (!CollectorScheduleDefaults.All.ContainsKey(row.CollectorName))
+        if (ResolveScheduledFrequency(row.CollectorName, serverId, overrides) is { } minutes)
         {
-            return;
+            row.EffectiveFrequencyMinutes = minutes;
         }
-
-        row.EffectiveFrequencyMinutes = CollectorScheduleDefaults.EffectiveRecurringIntervalMinutes(
-            StoreConfigProvider.ResolveSchedule(row.CollectorName, serverId, overrides).FrequencyMinutes);
     }
+
+    /// <summary>
+    /// The interval <see cref="ApplyScheduledFrequency"/> stamps, or null for a name the catalog does not know. The fleet liveness form
+    /// (#11926) passes it to <see cref="CollectorFleetLiveness"/> too, so its stale cutoff is the one-server rows' and not the shipped cadence's.
+    /// </summary>
+    internal static int? ResolveScheduledFrequency(string collectorName, int serverId, IReadOnlyList<ScheduleOverride> overrides) =>
+        CollectorScheduleDefaults.All.ContainsKey(collectorName)
+            ? CollectorScheduleDefaults.EffectiveRecurringIntervalMinutes(
+                StoreConfigProvider.ResolveSchedule(collectorName, serverId, overrides).FrequencyMinutes)
+            : null;
 
     /// <summary>One completed per-server collection-health read (#3856): the rows
     /// <see cref="GetCollectionHealthAsync"/> produced and the <c>nowUtc</c> the scan was started with — both
@@ -7315,7 +7322,8 @@ internal sealed class CollectorHealth
     /// bands EXTENSION_MISSING, and <see cref="SuccessCount"/> otherwise.
     /// </summary>
     internal long LadderSuccessCount => CollectorHealthClassifier.SuccessCountForLadder(
-        TotalRuns, SuccessCount, ExtensionMissingCount, LastRunTime, LastNonSkipTime, LastProductiveTime);
+        TotalRuns, SuccessCount, ExtensionMissingCount, LastRunTime, LastNonSkipTime, LastProductiveTime,
+        CollectorName, HoursSinceLastSuccess, FrequencyMinutes);
 
     /// <summary>
     /// The row's band: the shared ladder's verdict, with #3819's regression FLOOR applied over it —
