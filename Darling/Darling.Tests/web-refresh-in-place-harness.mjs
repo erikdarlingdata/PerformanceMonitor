@@ -72,7 +72,7 @@ globalThis.scrollTo = (x, y) => { scrolledTo = y; };
 const [jsDir, scenario] = process.argv.slice(-2);
 
 /* ── the scripted fetch: each route has a version the scenario bumps, and a gate that holds the answer until released ── */
-const state = { fleetVersion: 1, readVersion: 1, fleetFail: false, readFail: false, readBody: null, fleetGate: null, readGate: null, fleetCalls: 0, readCalls: 0, online: true, busyOnce: false };
+const state = { fleetVersion: 1, readVersion: 1, fleetFail: false, readFail: false, readBody: null, fleetGate: null, readGate: null, fleetCalls: 0, readCalls: 0, online: true, busyOnce: false, reads: [], held: [], heldGate: null };
 const reply = (status, body) => ({ status, ok: status >= 200 && status < 300, text: async () => JSON.stringify(body) });
 /* The service refusing a read as busy: HTTP 429 with a Retry-After header of one second. */
 const busyReply = () => ({ ...reply(429, { error: "busy" }), headers: { get: (k) => (String(k).toLowerCase() === "retry-after" ? "1" : null) } });
@@ -93,6 +93,12 @@ globalThis.fetch = async (url) => {
     if (state.readFail) return reply(500, { error: "read down" });
     if (state.readBody) return reply(200, state.readBody);
     return reply(200, { value: "value-" + state.readVersion });
+  }
+  /* #11970: every other tool read is logged by name, and the names in `state.held` wait for `state.heldGate`. */
+  const m = /^\/api\/read\/([^?]+)/.exec(u);
+  if (m) {
+    state.reads.push(m[1]);
+    if (state.held.includes(m[1]) && state.heldGate) await state.heldGate;
   }
   return reply(200, {});
 };
@@ -560,6 +566,43 @@ try {
       lazy.watchLazyGrid(grid);
       out.stillPlaceholders = grid.children.filter((n) => built.includes(n)).length;
       out.panels = holes.map((h, k) => ({ title: h.title, placeholder: before[k], realized: shellOf(grid.children[h.i]) }));
+    },
+    /* #11970: the Queries tab is built and its panels are all in view. The first two Query Store reads (clutter and regressions) are held and never
+       answer. The heatmap's and the plan corrections' reads must still be sent: a panel in view does not wait for another panel's slow read. */
+    async queriesFirstOpenReads() {
+      globalThis.IntersectionObserver = class { observe() {} unobserve() {} disconnect() {} };
+      FakeNode.prototype.getBoundingClientRect = () => ({ top: 0, bottom: 100, height: 100 });
+      globalThis.innerHeight = 800;
+      const real = await load("pages/server-tabs-real.js");
+      const lazy = await load("lazy-panels.js");
+      const tab = real.findServerTab("queries", real.SERVER_TABS);
+      const built = tab.build("SRV1", { hours: 24, label: "last 24 hours", offline: false, aurora: false }).flat();
+      const grid = new FakeNode("div");
+      built.forEach((n) => grid.appendChild(n));
+      state.held = ["get_query_store_clutter", "get_query_store_regressions"];
+      state.heldGate = gate().p;
+      lazy.watchLazyGrid(grid);
+      await settle();
+      out.reads = state.reads.slice();
+    },
+    /* #11969: a first open of a server whose fleet read is slow. The tab bar of the default set is on the page before the card arrives, and
+       the card's arrival leaves it as it was, so the slot is as tall at the first paint as at the last. */
+    async subtabStripBeforeCard() {
+      const server = await load("pages/server.js");
+      const g = gate();
+      state.fleetGate = g.p;
+      const main = root();
+      server.renderServer(main, "SRV1", "cpu", {});
+      await settle();
+      const shape = () => {
+        const slot = main.byClass("subtabs-slot")[0];
+        return { slotClass: slot.className, bars: slot.byClass("subtabs").length, tabs: slot.byClass("subtab").map((t) => t.textContent), loading: slot.byClass("loading").length };
+      };
+      out.before = shape();
+      out.fleetCallsBefore = state.fleetCalls;
+      g.release();
+      await settle();
+      out.after = shape();
     },
     /* #11930: the slot above the panels holds the tab bar's place before the fleet card arrives, with the note's line for a tab that always has one. */
     async subtabSlot() {

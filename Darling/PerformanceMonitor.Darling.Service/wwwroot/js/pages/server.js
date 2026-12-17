@@ -393,7 +393,7 @@ export function renderServer(main, server, tabId, opts) {
   let painted = null;
   /* The offline state the painted panels were built with (ctx.offline), so a fresh card that flips it repaints them. */
   let paintedOffline = false;
-  /* #8554: true while the panels on screen were started before the card arrived and the tab bar is not drawn yet. */
+  /* #8554: true while the panels and the tab bar on screen are the default set's, drawn before the card arrived (#11969). */
   let beforeCard = false;
   if (remembered) {
     fillServerHead(title, dot, badgeSlot, engineSlot, whySlot, remembered.card, remembered.reason);
@@ -404,7 +404,7 @@ export function renderServer(main, server, tabId, opts) {
     /* The fleet roll-up of a big store takes a second or more, and the panels' reads need only the route's server. The card says
        which tab set the server has, so the reads start on the SQL Server tabs, the set an unclaimed server has always had, and the
        card's arrival below keeps those panels when it agrees, or draws the right set when it does not. */
-    painted = startPanelsBeforeCard(server, tabId);
+    painted = startPanelsBeforeCard(server, tabId, tabsSlot);
     beforeCard = true;
   }
 
@@ -487,7 +487,7 @@ export function renderServer(main, server, tabId, opts) {
         painted = paintTabsKeeping(keep && !painted, tabsSlot, server, tabId, card, inPlace);
         paintedOffline = serverIsOffline(server);
       } else if (beforeCard) {
-        /* The card agrees with the set the panels were started on (#8554): draw the tab bar and notes around them, and read nothing again.
+        /* The card agrees with the set the panels were started on (#8554): draw the tab bar and notes again for the card, and read nothing again.
            #9220: a card that says the server is offline agrees too, unless the tab words something by it (readsOffline), so a stale server's
            first visit no longer aborts the reads in flight and sends each of them again. */
         painted = paintTabsKeeping(true, tabsSlot, server, tabId, card, inPlace);
@@ -534,17 +534,11 @@ function mayStartBeforeCard(server, tabId) {
   return !tabId || serverTabsFor(null).some((t) => t.id === tabId);
 }
 
-/** Start the tab's panels on the default tab set for a server with no card yet. The tab bar and its notes wait for the card, which
- *  says whether this is the set to show. Returns the registry the panels were built from, as paintTabs does. */
-function startPanelsBeforeCard(server, tabId) {
-  const tabs = serverTabsFor(null);
-  const tab = findServerTab(tabId, tabs);
-  current = { server, tab };
-  gridKey = server + "|" + (tabId || "");
-  /* The previous server's note slot is gone from the page: the notes draw with the tab bar, once the card is in. */
-  tabNoteSlot = null;
-  redrawPanels();
-  return tabs;
+/** Draw the tab bar, its note and the tab's panels on the default tab set for a server with no card yet (#8554, #11969). A card that
+ *  agrees changes nothing on screen, and one that does not swaps the bar and the panels together. Returns the registry the panels
+ *  were built from. */
+function startPanelsBeforeCard(server, tabId, tabsSlot) {
+  return paintTabs(tabsSlot, server, tabId, null);
 }
 
 /* paintTabs, leaving the panels the previous render drew in place when `keep`. The flag is raised only for this one

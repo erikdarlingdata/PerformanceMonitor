@@ -192,6 +192,32 @@ public sealed class WebRefreshInPlaceTests
     }
 
     [Fact]
+    public void QueriesTab_FirstOpen_AHeldQueryStoreReadDoesNotHoldBackTheHeatmapOrPlanCorrectionsReads()
+    {
+        // #11970: with clutter and regressions still out, the heatmap's and the plan corrections' panels (both in view) sent no read until one ended.
+        if (!TryRun("queriesFirstOpenReads", out var r)) return;
+        var reads = r.GetProperty("reads").EnumerateArray().Select(x => x.GetString()).ToArray();
+        Assert.Contains("get_query_store_clutter", reads);
+        Assert.Contains("get_query_store_regressions", reads);
+        Assert.Contains("get_query_heatmap", reads);
+        Assert.Contains("get_plan_corrections", reads);
+    }
+
+    [Fact]
+    public void ServerPage_FirstOpen_DrawsTheTabBarBeforeTheFleetCardArrives_AndTheCardLeavesItAsItWas()
+    {
+        // #11969: the strip showed a one-row loading slot until the slowest fleet roll-up landed, then grew to its two rows and moved the panels.
+        if (!TryRun("subtabStripBeforeCard", out var r)) return;
+        var before = r.GetProperty("before");
+        var after = r.GetProperty("after");
+        Assert.Equal(1, before.GetProperty("bars").GetInt32());
+        Assert.Equal(0, before.GetProperty("loading").GetInt32());
+        Assert.Equal(before.GetProperty("slotClass").GetString(), after.GetProperty("slotClass").GetString());
+        Assert.Equal(before.GetProperty("tabs").GetRawText(), after.GetProperty("tabs").GetRawText());
+        Assert.Equal(1, after.GetProperty("bars").GetInt32());
+    }
+
+    [Fact]
     public void ServerPage_BeforeTheCardArrives_HoldsTheTabBarSlotAndTheNoteOfATabThatAlwaysHasOne()
     {
         // #11930: the tab bar appeared 0.7 s after the panels and pushed the grid down.

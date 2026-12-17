@@ -73,11 +73,12 @@ public sealed class WebQueriesPageReadsBehaviourTests
     }
 
     [Fact]
-    public void TheSlowReadsHoldFewerConnectionsThanTheBrowserHas_AndTheHeavyOnesStayAtTwo()
+    public void TheSlowReadsHoldFewerConnectionsThanTheBrowserHas_AndTheQueryStoreOnesAreTheFourPanelsOnly()
     {
         var visit = Run().GetProperty("pageReadsAfterTheTab");
         Assert.True(visit.GetProperty("maxGatedInFlight").GetInt32() <= 4);
-        Assert.True(visit.GetProperty("maxHeavyInFlight").GetInt32() <= 2);
+        /* #11970: the four Query Store reads are one per panel and none waits for another, so up to four run side by side inside the gated four. */
+        Assert.True(visit.GetProperty("maxHeavyInFlight").GetInt32() <= 4);
     }
 
     [Fact]
