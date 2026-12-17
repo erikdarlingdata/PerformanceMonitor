@@ -94,7 +94,8 @@ public sealed class ViewerOverviewFleetReadLiveTests
             Assert.NotNull(fleet.Cards[Busy].TotalThreads);
 
             /* The extras seeds reach the read too: a server with a column near its limit, one with a deviating database, one with an alert nobody hears. */
-            Assert.NotNull(fleet.Cards[DmvOnly].IdentityCapacity);
+            var perServerIdentity = await viewer.GetIdentityCapacityCardAsync(DmvOnly, now, ct);
+            Assert.True(fleet.Cards[DmvOnly].IdentityCapacity is not null, "per-server: " + perServerIdentity?.ColumnsAtBar);
             Assert.Equal(1, fleet.Cards[DmvOnly].IdentityCapacity!.ColumnsAtBar);
             Assert.Equal(["Orders"], fleet.Cards[DmvOnly].DatabaseStates!.Deviations.Select(d => d.Database));
             Assert.NotEmpty(fleet.Cards[Busy].AgentAlertGaps);
