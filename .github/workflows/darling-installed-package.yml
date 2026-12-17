@@ -101,7 +101,7 @@ jobs:
             -Workspace '${{ github.workspace }}' `
             -ZipPath '${{ github.workspace }}\releases\PerformanceMonitorDarling-ci.zip' `
             -ExporterDir '${{ github.workspace }}\publish\DarlingExport' `
-            -Sabotage "$env:SABOTAGE"
+            -Sabotage "row-count"
 
       # The script writes copies of the service logs with every password and token it made replaced before it ends.
       - name: Upload the service logs without secrets
