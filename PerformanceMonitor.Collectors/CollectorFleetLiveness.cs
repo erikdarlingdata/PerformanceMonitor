@@ -214,7 +214,7 @@ ORDER BY a.server_id";
             var hoursSinceLastSuccess = run.LastNonSkipUtc is { } lastNonSkip ? (windowEndUtc - lastNonSkip).TotalHours : 999;
             /* The cadence is the server's resolved one (a per-server or fleet schedule override first), the value the one-server rows
                pass, so the stale cutoff is the same on both forms. A caller that does not resolve it leaves FrequencyMinutes null and gets the shipped cadence. */
-            var frequencyMinutes = server.FrequencyMinutes
+            var frequencyMinutes = (int?)null
                 ?? (CollectorScheduleDefaults.All.TryGetValue(collectorName, out var schedule)
                     ? CollectorScheduleDefaults.EffectiveRecurringIntervalMinutes(schedule.FrequencyMinutes)
                     : 0);
