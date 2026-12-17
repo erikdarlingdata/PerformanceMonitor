@@ -8,6 +8,7 @@
 
 using System;
 using System.Text.Json.Nodes;
+using PerformanceMonitor.Analysis.Baselines;
 using PerformanceMonitor.Darling.Remediation;
 using PerformanceMonitor.Darling.Service.Mcp;
 using PerformanceMonitor.Common;
