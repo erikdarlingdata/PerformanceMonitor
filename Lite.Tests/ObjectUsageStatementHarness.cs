@@ -108,6 +108,7 @@ public sealed class ObjectUsageStatementHarness
             {
                 ("OLD", OldSql),
                 ("NEW1", New1Sql),
+                ("NEW2", New2Sql),
             }.Where(v => only is null || v.Name == "OLD" || only.Split(',').Contains(v.Name)).ToArray();
             var threads = Env("PM_STMT_THREADS", 0);
             var answers = new Dictionary<string, List<string>>();
@@ -255,6 +256,67 @@ wanted AS
     FROM texts
     WHERE database_name = $2
     OR    contains(lower(query_text), lower($2))
+),
+deduped AS
+(
+    SELECT
+        s.database_name,
+        s.query_id,
+        s.execution_count,
+        s.last_execution_time,
+        ROW_NUMBER() OVER
+        (
+            PARTITION BY s.database_name, s.query_id, s.plan_id, s.runtime_stats_interval_id, s.first_execution_time, s.execution_type_desc, s.replica_role
+            ORDER BY s.collection_time DESC, s.execution_count DESC
+        ) AS rn
+    FROM v_query_store_stats AS s
+    JOIN wanted AS w
+      ON  w.database_name = s.database_name
+      AND w.query_id IS NOT DISTINCT FROM s.query_id
+    WHERE s.server_id = $1
+    AND   COALESCE(s.interval_start_time_utc, s.collection_time) >= $3
+    AND   s.collection_time >= $3 - INTERVAL '1 day'
+)
+SELECT
+    d.database_name,
+    CAST(SUM(d.execution_count) AS BIGINT),
+    MAX(d.last_execution_time),
+    ANY_VALUE(w.query_text)
+FROM deduped AS d
+JOIN wanted AS w
+  ON  w.database_name = d.database_name
+  AND w.query_id IS NOT DISTINCT FROM d.query_id
+WHERE d.rn = 1
+GROUP BY
+    d.database_name,
+    d.query_id";
+
+    /// <summary>Every distinct text of a key tested once (keyed on the text hash), then the snapshots read without their text.</summary>
+    private const string New2Sql = @"
+WITH texts AS
+(
+    SELECT
+        database_name,
+        query_id,
+        any_value(query_text) AS query_text
+    FROM v_query_store_stats
+    WHERE server_id = $1
+    AND   COALESCE(interval_start_time_utc, collection_time) >= $3
+    AND   collection_time >= $3 - INTERVAL '1 day'
+    GROUP BY
+        database_name,
+        query_id,
+        hash(query_text)
+),
+wanted AS
+(
+    SELECT database_name, query_id, any_value(query_text) AS query_text
+    FROM texts
+    WHERE database_name = $2
+    OR    contains(lower(query_text), lower($2))
+    GROUP BY
+        database_name,
+        query_id
 ),
 deduped AS
 (
