@@ -676,7 +676,7 @@ public sealed class McpQueryTools
                 avg_logical_writes = Math.Round(r.AvgLogicalWrites, 2),
                 avg_physical_reads = Math.Round(r.AvgPhysicalReads, 2),
                 avg_rowcount = Math.Round(r.AvgRowcount, 2),
-                last_execution_time = r.LastExecutionTime?.ToString("o"),
+                last_execution_time = McpHelpers.FormatUtcInstant(r.LastExecutionTime),
                 query_text = full_text ? r.QueryText : McpHelpers.TruncateStatement(r.QueryText, QueryTextPreviewLength),
                 query_text_truncated = !full_text && r.QueryText != null && r.QueryText.Length > QueryTextPreviewLength
             });
@@ -992,7 +992,7 @@ public sealed class McpQueryTools
         };
         AddGroup(row, "aborted", r.Aborted, r.RegressionReason.Contains("timeouts", StringComparison.Ordinal));
         AddGroup(row, "exception", r.Exception, r.RegressionReason.Contains("errors", StringComparison.Ordinal));
-        row["last_execution_time"] = r.LastExecutionTime?.ToString("o");
+        row["last_execution_time"] = McpHelpers.FormatUtcInstant(r.LastExecutionTime);
         row["query_text"] = full_text ? r.QueryTextSample : McpHelpers.TruncateStatement(r.QueryTextSample, RegressionsQueryTextPreviewLength);
         row["query_text_truncated"] = !full_text && r.QueryTextSample.Length > RegressionsQueryTextPreviewLength;
         /* #10861 item A: a group that HAS a recent plan names it whether or not values came out of it (Lite stores no plan text, and the
@@ -1341,12 +1341,12 @@ public sealed class McpQueryTools
                 /* Which slice of [window_start, window_end] actually came back. When truncated is true the
                    read dropped the OLDEST bins, not the least interesting cells, so these two are the only
                    way to see how much of the window is missing. */
-                first_time_bin = cells[0].TimeBucket.ToString("o"),
-                last_time_bin = cells[^1].TimeBucket.ToString("o"),
+                first_time_bin = McpHelpers.FormatUtcInstant(cells[0].TimeBucket),
+                last_time_bin = McpHelpers.FormatUtcInstant(cells[^1].TimeBucket),
                 truncated,
                 cells = cells.Select(c => new
                 {
-                    time_bucket = c.TimeBucket.ToString("o"),
+                    time_bucket = McpHelpers.FormatUtcInstant(c.TimeBucket),
                     bucket_index = c.BucketIndex,
                     bucket_label = labels[Math.Clamp(c.BucketIndex, 0, HeatmapBucketCount - 1)],
                     /* Distinct queries in the cell, NOT executions — a cell of 40 is forty different queries
