@@ -276,6 +276,8 @@ CROSS JOIN LATERAL
     SELECT database_name, collection_time, state_desc
     FROM database_states
     WHERE server_id = s.server_id
+    AND   collection_time > $2
+    AND   collection_time <= $3
     AND   collection_time = (SELECT MAX(collection_time) FROM database_states WHERE server_id = s.server_id AND collection_time > $2 AND collection_time <= $3)
 ) AS d";
 
