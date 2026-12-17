@@ -72,7 +72,7 @@ globalThis.scrollTo = (x, y) => { scrolledTo = y; };
 const [jsDir, scenario] = process.argv.slice(-2);
 
 /* ── the scripted fetch: each route has a version the scenario bumps, and a gate that holds the answer until released ── */
-const state = { fleetVersion: 1, readVersion: 1, fleetFail: false, readFail: false, fleetGate: null, readGate: null, fleetCalls: 0, readCalls: 0, online: true, busyOnce: false };
+const state = { fleetVersion: 1, readVersion: 1, fleetFail: false, readFail: false, readBody: null, fleetGate: null, readGate: null, fleetCalls: 0, readCalls: 0, online: true, busyOnce: false };
 const reply = (status, body) => ({ status, ok: status >= 200 && status < 300, text: async () => JSON.stringify(body) });
 /* The service refusing a read as busy: HTTP 429 with a Retry-After header of one second. */
 const busyReply = () => ({ ...reply(429, { error: "busy" }), headers: { get: (k) => (String(k).toLowerCase() === "retry-after" ? "1" : null) } });
@@ -91,6 +91,7 @@ globalThis.fetch = async (url) => {
     if (state.readGate) await state.readGate;
     if (state.busyOnce) { state.busyOnce = false; return busyReply(); }
     if (state.readFail) return reply(500, { error: "read down" });
+    if (state.readBody) return reply(200, state.readBody);
     return reply(200, { value: "value-" + state.readVersion });
   }
   return reply(200, {});
@@ -103,6 +104,8 @@ const out = {};
 try {
   fs.cpSync(jsDir, scratch, { recursive: true });
   fs.writeFileSync(path.join(scratch, "package.json"), '{ "type": "module" }');
+  /* #11930: the real tab registry, kept beside the stub the scenarios below swap in for it, for the one scenario that asks it which tabs carry a note. */
+  fs.copyFileSync(path.join(jsDir, "pages", "server-tabs.js"), path.join(scratch, "pages", "server-tabs-real.js"));
   fs.writeFileSync(
     path.join(scratch, "pages", "server-tabs.js"),
     'import { el } from "../util.js";\nimport { renderPanel } from "../panels.js";\n' +
@@ -111,7 +114,8 @@ try {
       "export function serverTabsFor(card) { return card && card.is_postgres === true ? POSTGRES_TABS : SERVER_TABS; }\n" +
       "export function isPostgresTarget(card) { return !!card && card.is_postgres === true; }\n" +
       "export function findServerTab(id, tabs) { const r = tabs || SERVER_TABS; return r.find((t) => t.id === id) || r[0]; }\n" +
-      "export function tabNote() { return null; }\n"
+      "export function tabNote() { return null; }\n" +
+      "export function tabAlwaysHasNote(id) { return id === 'cpu'; }\n"
   );
   const load = (rel) => import(pathToFileURL(path.join(scratch, rel)).href);
   const root = () => { const n = new FakeNode("main"); n.isRoot = true; return n; };
@@ -494,6 +498,59 @@ try {
       runFrames();
       out.textAfterCancelled = livePanels.map(text);
       out.layoutsForCancelled = layouts - layoutsBefore;
+    },
+    /* #11930: a trend chart reserves the height it draws (the plot, the legend and, when it says what a point covers, the note line), and the
+       Queries tab's trend panels keep that height when they end empty, so the panels below do not move. A table that opts in keeps its own. */
+    async holdHeight() {
+      const panels = await load("panels.js");
+      const bodyOf = (panel) => panel.byClass("panel-body")[0];
+      const line = (extra) => panels.renderPanel({ read: "get_stub", params: { server: "SRV1" }, title: "trend", viz: "line", rowsKey: "trend", xKey: "time", series: [{ key: "value", label: "v" }], emptyText: "No points.", ...extra });
+      const table = (extra) => panels.renderPanel({ read: "get_stub", params: { server: "SRV1" }, title: "grid", viz: "table", rowsKey: "rows", columns: [{ key: "a", label: "A" }], emptyText: "No rows.", ...extra });
+      out.loadingNote = bodyOf(line({ noteKind: "summed" })).className;
+      out.loadingPlain = bodyOf(line({})).className;
+      state.readBody = { status: "empty", message: "Query Store is off." };
+      const built = [line({ noteKind: "summed", holdHeight: true }), line({ noteKind: "summed" }), line({ holdHeight: true }), table({ holdHeight: true }), table({})];
+      await settle();
+      out.emptyEnvelope = built.map((p) => bodyOf(p).className);
+      state.readBody = { trend: [] };
+      const noPoints = line({ noteKind: "summed", holdHeight: true });
+      const noPointsPlain = line({ noteKind: "summed" });
+      await settle();
+      out.emptyLine = [bodyOf(noPoints).className, bodyOf(noPointsPlain).className];
+      state.readBody = null;
+      state.readFail = true;
+      const failed = line({ noteKind: "summed", holdHeight: true });
+      await settle();
+      out.failedHeld = bodyOf(failed).className;
+    },
+    /* #11930: while Active Queries reads its snapshot list the slot holds the placeholder card handed to it, not a loading line, and the grid replaces it. */
+    async activeQueriesPlaceholder() {
+      const snapshots = await load("pages/active-snapshots.js");
+      const util = await load("util.js");
+      const placeholder = util.el("div", { class: "panel card", text: "placeholder" });
+      const grid = util.el("div", { class: "panel card", text: "grid" });
+      const slot = snapshots.activeQueriesSnapshotSlot("SRV1", { hours: 1 }, "", {}, () => grid, () => placeholder);
+      out.firstChildIsPlaceholder = slot.children[0] === placeholder;
+      out.loadingLinesBefore = loadingStrips(slot);
+      const plain = snapshots.activeQueriesSnapshotSlot("SRV1", { hours: 1 }, "", {}, () => grid);
+      out.plainHasLoadingLine = loadingStrips(plain);
+      await settle();
+      out.replacedByGrid = slot.children.length === 1 && slot.children[0] === grid;
+    },
+    /* #11930: the slot above the panels holds the tab bar's place before the fleet card arrives, with the note's line for a tab that always has one. */
+    async subtabSlot() {
+      const real = await load("pages/server-tabs-real.js");
+      out.queriesHasNote = real.tabAlwaysHasNote("queries");
+      out.overviewHasNote = real.tabAlwaysHasNote("overview");
+      out.unknownHasNote = real.tabAlwaysHasNote("no-such-tab");
+      out.mixedHasNote = real.tabAlwaysHasNote("activity");
+      const server = await load("pages/server.js");
+      const noted = root();
+      server.renderServer(noted, "SRV1", "cpu", {});
+      out.notedSlot = noted.byClass("subtabs-slot")[0].className;
+      const plain = root();
+      server.renderServer(plain, "SRV1", "other", {});
+      out.plainSlot = plain.byClass("subtabs-slot")[0].className;
     },
   };
   if (!scenarios[scenario]) throw new Error("unknown scenario " + scenario);

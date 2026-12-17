@@ -52,7 +52,7 @@ import { el, mount, apiGet, apiGetFleet, setChartDataStart, onPageLeave, bandCla
 import { getDatabaseFilter, hasDatabaseFilter, isRememberedPostgres, rememberEngine, rememberedServerId, rememberServerId } from "../viewer-local.js";
 import { databaseFilterControl, databaseFilterUnavailable, closeDatabaseFilter } from "./database-filter.js";
 import { setPanelSignal } from "../panels.js";
-import { serverTabsFor, isPostgresTarget, findServerTab, tabNote } from "./server-tabs.js";
+import { serverTabsFor, isPostgresTarget, findServerTab, tabNote, tabAlwaysHasNote } from "./server-tabs.js";
 import { metricBands } from "./fleet.js";
 import { timeRangePicker, DEFAULT_REACH_HOURS } from "../time-range-picker.js";
 import { serverCatalog, collectorIntervalFromCatalog, readsReachHours, offerReach } from "../page-range.js";
@@ -369,7 +369,8 @@ export function renderServer(main, server, tabId, opts) {
   ]);
 
   /* The bar and the note share one slot because both are decided by the same card. */
-  const tabsSlot = el("div", { class: "subtabs-slot" }, [loadingStrip()]);
+  /* #11930: the slot holds the tab bar's height (and the tab note's, for a tab that always has one) while the card that names the tabs is awaited. */
+  const tabsSlot = el("div", { class: "subtabs-slot" + (tabAlwaysHasNote(tabId) ? " with-note" : "") }, [loadingStrip()]);
   /* The notice for a carried-over range this tab reads only part of (reachNoteText), between the tab bar and the panels. */
   reachSlot = el("div", { class: "reach-note-slot" });
   if (!keep && !inPlace) {
