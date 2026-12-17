@@ -2393,7 +2393,8 @@ FROM (
         NpgsqlConnection connection, int serverId, DateTime startUtc, DateTime endUtc,
         IReadOnlyList<string> separate, CancellationToken cancellationToken)
     {
-        await using var command = new NpgsqlCommand(AzureMasterBlockingBandSql(endUtc - startUtc <= TimeSpan.FromHours(1)), connection)
+        var sql = AzureMasterBlockingBandSql(endUtc - startUtc <= TimeSpan.FromHours(1));
+        await using var command = new NpgsqlCommand(sql, connection)
         { CommandTimeout = McpCommandDeadlines.ReadSeconds };
         AddTimestamp(command, startUtc);
         AddTimestamp(command, endUtc);

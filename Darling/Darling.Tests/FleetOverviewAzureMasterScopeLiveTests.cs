@@ -72,8 +72,8 @@ public sealed class FleetOverviewAzureMasterScopeLiveTests
 
     /// <summary>
     /// #12020: the three groups of reads each hold one pooled connection at a time, the Azure master step included. A pool of one
-    /// connection shows it: a step that asked for a second while it held the first would wait out the pool timeout and fall
-    /// back to the unscoped counts.
+    /// connection shows it: a step that asked for a second while it held the first would wait out the pool timeout, and
+    /// the read would fail.
     /// </summary>
     [Fact]
     public async Task EveryReadHoldsOneConnection_SoAPoolOfOneStillAnswersScoped()
