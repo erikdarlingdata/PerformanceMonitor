@@ -1703,11 +1703,12 @@ const HEAVY_PAGE_READS = new Set(["get_query_store_clutter", "get_query_store_re
    they go two at a time, in the order asked. */
 const HEAVY_READ_CAP = 2;
 /* #8632, #8681: the Queries tab's other data reads. Every data read the tab makes goes through the gate, under one cap on the connections
-   the gate holds, GATED_READ_CAP. It stays below the six a browser opens, so one is always free for the page's own reads. A read marked
+   the gate holds, GATED_READ_CAP. It stays below the six a browser opens, for the page's own reads. A read marked
    `options.heavy` also counts against HEAVY_READ_CAP, and one that is next in line but not allowed yet does not hold back one behind it
    that is.
    #11999: the cap is five, the Queries tab's five long Query Store reads (top, clutter, regressions, heatmap, plan corrections) asked together, which
-   leaves one of the six connections for the page's ping, store size and alert badge. They are short reads and go one after another through it. */
+   leaves one of the six connections for the page's short reads (ping, store size, alert badge) while no sidebar fleet read is out. The sidebar's fleet
+   reads go outside this gate: while one is out, all six can be busy and the short reads wait for the first to end. */
 const LONG_TAB_READS = new Set(["get_query_duration_trend", "get_procedure_duration_trend", "get_query_store_duration_trend", "get_active_queries", "get_query_store_top"]);
 const LONG_TOP_READS = new Set(["get_top_queries_by_cpu", "get_top_procedures_by_cpu"]);
 const GATED_READ_CAP = 5;

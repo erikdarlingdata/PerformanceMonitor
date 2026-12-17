@@ -828,7 +828,7 @@ function refreshShell() {
    discard an in-progress edit, or waste a read against a page opened to read once), and neither is a page whose
    own last render's reads are still outstanding (#4191): a poll landing mid-load would fire every one of its
    panel reads a second time on top of the first, which is exactly what doubled audit_config on the Config tab.
-   #7935: the shell's reads (the sidebar's fleet read, the view list, the AG probe) count in the same read count, so
+   #7935: the shell's reads (the view list, the AG probe; not the sidebar's fleet reads, #11998) count in the same read count, so
    each caller asks hasInFlightReads() BEFORE refreshShell() starts this tick's reads, and the answer reflects only
    what the PREVIOUS render left running. The page then renders in the same pass as the shell, and its /api/fleet
    joins the sidebar's request (#3895) instead of following it a tick later as a second roll-up. The
