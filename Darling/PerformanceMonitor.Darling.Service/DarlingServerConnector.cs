@@ -1,4 +1,4 @@
-/*
+﻿/*
  * Copyright (c) 2026 Erik Darling, Darling Data LLC
  *
  * This file is part of the SQL Server Performance Monitor.
@@ -841,7 +841,7 @@ FROM pg_catalog.pg_control_system() AS s";
 
         try
         {
-            var runtime = await ConnectAsync(config, logger, cancellationToken, ring);
+            var runtime = await ConnectAsync(config, logger, cancellationToken, null);
             var isPostgres = runtime.Target.Engine == CollectorTargetEngine.PostgreSql;
             /* #6254: a server with a Query Store replica is tested on both connections, so a replica that cannot be reached shows now
                and not as a collection that quietly reads the primary. Its failure is a warning: the primary answered. */
