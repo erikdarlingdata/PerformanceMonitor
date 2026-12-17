@@ -67,6 +67,13 @@ FROM generate_series(1, 2) s, generate_series(0, 287) sl, generate_series(1, 40)
             await ExecAsync(connection, $"SELECT set_chunk_time_interval('collect.{table}', interval '1 day')", ct);
             await ExecAsync(connection, TimescaleSupport.EnableCompressionSql("collect." + table), ct);
 
+            /* The indexes the start path builds: TimescaleDB derives the entries a chunk carries by default from them, and the explicit list
+               must name each of those again or the newer chunk loses it. */
+            foreach (var statement in PgTableTuning.Statements.Where(s => s.StartsWith("CREATE INDEX", StringComparison.Ordinal) && s.Contains($"collect.{table} ", StringComparison.Ordinal)))
+            {
+                await ExecAsync(connection, statement, ct);
+            }
+
             var older = DateTime.SpecifyKind(DateTime.UtcNow.Date.AddDays(-5), DateTimeKind.Unspecified);
             var newer = older.AddDays(1);
             await ExecAsync(connection, seed, ct, 1L, older, true);
