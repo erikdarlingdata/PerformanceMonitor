@@ -149,7 +149,7 @@ public sealed class ExtensionMissingAfterEmptySuccessBandTests
             w.Successes, w.Errors, w.ExtensionMissing, w.LastRun, w.LastNonSkip, w.LastProductive);
         var servers = new List<CollectorFleetLiveness.ServerFacts>
         {
-            new(1, "pg-1", null, 0, MonitoredEngineKind.Postgres, AwsRdsKind.None),
+            new(1, "pg-1", null, 0, MonitoredEngineKind.AuroraPostgres, AwsRdsKind.None),
         };
 
         var json = CollectorFleetLiveness.Build(collector, 24, now.AddHours(-24), now, servers, [run]);
