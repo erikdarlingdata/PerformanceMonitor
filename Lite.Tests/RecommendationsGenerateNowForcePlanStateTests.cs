@@ -152,7 +152,7 @@ public sealed class RecommendationsGenerateNowForcePlanStateTests : IClassFixtur
     [Fact]
     public void AFailedLoad_ShowsTheFailedNotice_NotTheAllClear()
     {
-        var emptyStore = new DuckDbInitializer(Path.Combine(_tempDir, "no-tables.duckdb"));
+        using var emptyStore = new DuckDbInitializer(Path.Combine(_tempDir, "no-tables.duckdb"));
 
         var (failed, allClear) = StaTestThread.Run(() => WithTheme(() =>
         {
