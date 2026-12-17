@@ -791,6 +791,8 @@ GROUP BY win, database_name, query_id, replica_role, w.query_hash, plan_id, w.qu
                 if (DayPrePassForTests is { } prePass)
                 {
                     /* #9994 experiment: the narrow pass that finds the queries with two plans or more, over this hold's range. */
+                    try
+                    {
                     var timed = Stopwatch.GetTimestamp();
                     var preText = $"SELECT count(*)::BIGINT FROM (SELECT 1 FROM v_query_store_stats WHERE server_id = $1 AND execution_type_desc = 'Regular' AND ({rangeText}) GROUP BY database_name, query_id, replica_role HAVING count(DISTINCT query_plan_hash) >= 2)"
                         .Replace("v_query_store_stats", QueryStoreReducedSource.Marker, StringComparison.Ordinal);
@@ -801,6 +803,12 @@ GROUP BY win, database_name, query_id, replica_role, w.query_hash, plan_id, w.qu
                     pre.CommandText = plan.Apply(preText, both.ScanStart);
                     var multi = Convert.ToInt64(await pre.ExecuteScalarAsync(token), CultureInfo.InvariantCulture);
                     prePass(multi, Stopwatch.GetElapsedTime(timed));
+                    }
+                    catch (Exception ex) when (ex is not OperationCanceledException)
+                    {
+                        var msg = ex.Message.Replace('\n', ' ').Replace('\r', ' ');
+                        StepTimingForTests?.Invoke(("prepass error " + msg[..Math.Min(170, msg.Length)], TimeSpan.Zero));
+                    }
                 }
 
                 var text = DayIvSql(rangeText, start0, end0, start1, end1, low, high, skip0, skip1)
