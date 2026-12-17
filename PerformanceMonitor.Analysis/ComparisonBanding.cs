@@ -1042,8 +1042,8 @@ public sealed record ComparisonResult(
     /// </summary>
     public object SummaryPayload(ComparisonFamilyCuts? cuts = null)
     {
-        var cut = cuts is { Any: true };
-        var nothingCompared = cuts is { EveryFamilyLeftOut: true };
+        var cut = false;
+        var nothingCompared = false;
         object? Count(int value) => nothingCompared ? null : value;
 
         var summary = new Dictionary<string, object?>
