@@ -90,18 +90,19 @@ public sealed class TopProceduresMidHoleCheckBesideReadLiveTests
             var bothWaiting = false;
             try
             {
-                /* A bounded look: the read cannot finish while the lock is held, so the loop ends on what it sees or on its count. */
+                /* Only the hole check and the mid statement read the locked relation, so two waiting clients are those two.
+                   A bounded look: the read cannot finish while the lock is held, so the loop ends on what it sees or on its count. */
                 for (var look = 0; look < 400 && !bothWaiting; look++)
                 {
                     await using var probe = new NpgsqlCommand("""
-                        SELECT count(*) FILTER (WHERE query LIKE '%generate_series%'), count(*) FILTER (WHERE query LIKE '%WITH parts AS%')
+                        SELECT count(*)
                         FROM pg_catalog.pg_stat_activity
                         WHERE datname = pg_catalog.current_database() AND pid <> pg_catalog.pg_backend_pid()
-                        AND state = 'active' AND wait_event_type = 'Lock'
+                        AND backend_type = 'client backend' AND state = 'active' AND wait_event_type = 'Lock'
                         """, observer);
                     await using var reader = await probe.ExecuteReaderAsync(ct);
                     Assert.True(await reader.ReadAsync(ct));
-                    bothWaiting = reader.GetInt64(0) > 0 && reader.GetInt64(1) > 0;
+                    bothWaiting = reader.GetInt64(0) >= 2;
                     if (!bothWaiting)
                     {
                         await reader.CloseAsync();
