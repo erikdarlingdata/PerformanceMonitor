@@ -797,6 +797,14 @@ internal static class ComposePanelRunner
             payload, "rows", timeSeries ? "newest rows kept, oldest first" : "ranked order", "rows",
             _ => (timeSeries ? timeSeriesRemedy : otherRemedy) + (overlayNote is null ? "" : " " + overlayNote),
             budgetBytes, "budget_truncated", "budget_note", null, keepNewest: timeSeries);
+
+        /* #11964: with 0 or 1 rows CapArray cannot cut (RowsThatFit returns early), so it wrote budget_truncated false and a null note over the
+           overlay sentence. The overlays were cut, so the reply says so. When it did cut rows, its note already carries the overlay sentence. */
+        if (overlayNote is not null && payload["budget_truncated"]?.GetValue<bool>() != true)
+        {
+            payload["budget_truncated"] = true;
+            payload["budget_note"] = "TRUNCATED: " + overlayNote;
+        }
     }
 
     private static int BudgetBytes(JsonObject payload) =>
