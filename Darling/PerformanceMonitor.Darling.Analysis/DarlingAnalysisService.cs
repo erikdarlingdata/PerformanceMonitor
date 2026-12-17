@@ -1274,13 +1274,13 @@ public sealed class DarlingAnalysisService
         }
         finally
         {
-            /* #5824: stamped here, not after collection, so a pass that ran past its budget or failed, and then finished,
-               still reports the read time. The worker reads it only once this pass's task has completed
-               (DarlingWorker.PlanRegressionReadOfFinishedPass): a pass the sweep stopped waiting for has not reached this line. */
             /* #12014: the reads started with the pass end on every way out, ahead of the timeline line below so it shows their real end. */
             if (passEndReads is not null)
                 await EndPassEndReadsAsync(passEndReads);
 
+            /* #5824: stamped here, not after collection, so a pass that ran past its budget or failed, and then finished,
+               still reports the read time. The worker reads it only once this pass's task has completed
+               (DarlingWorker.PlanRegressionReadOfFinishedPass): a pass the sweep stopped waiting for has not reached this line. */
             LastPlanRegressionReadMs = context.PlanRegressionReadMs;
             /* #9879: read here so every way out of the pass reports it, the early returns over an unobserved window included. */
             LastPassLeftOutForTime = context.LeftOutForTime;

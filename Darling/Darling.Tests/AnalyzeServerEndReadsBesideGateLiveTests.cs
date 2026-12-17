@@ -242,12 +242,14 @@ public sealed class AnalyzeServerEndReadsBesideGateLiveTests
     }
 
     /// <summary>A finished read keeps a fixed elapsed time on the timeline: two snapshots apart that agree say it has ended.</summary>
-    private static async Task WaitUntilReadEndedAsync(DarlingAnalysisService service, string name, CancellationToken ct)
+    internal static async Task WaitUntilReadEndedAsync(DarlingAnalysisService service, string name, CancellationToken ct)
     {
+        using var limit = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        limit.CancelAfter(TimeBudgetStore.Limit);
         while (true)
         {
             var first = Beside(service, name)?.ElapsedMs;
-            await Task.Delay(50, ct).WaitAsync(TimeBudgetStore.Limit, ct);
+            await Task.Delay(50, limit.Token);
             var second = Beside(service, name)?.ElapsedMs;
             if (first is not null && first == second)
                 return;

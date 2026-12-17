@@ -487,6 +487,7 @@ VALUES ($1, $2, $2, TRUE, 15, $3, $3)", connection))
             var cut = Pass(incidentStart, ct);
             cut.PassEndDeadline = passEnd.Token;
             cut.PassEndBudget = StageTimeBudget.OnDemandPassEnd;
+            cut.ReadTimeline = new ReadTimeline(AnalysisPassClock.Start().StartTimestamp);
             var held = new HeldTable(scratch.ConnectionString, table);
             await using (held)
             {
@@ -508,6 +509,12 @@ VALUES ($1, $2, $2, TRUE, 15, $3, $3)", connection))
                 await WaitForWaitersAsync(connection, atLeast: 1, ct);
                 if (lockBeforeThePass)
                     await AnalyzeServerEndReadsBesideGateLiveTests.WaitForPhaseAsync(phases, table == "analysis_findings" ? "graph" : "prior occurrences", ct);
+
+                /* The pass end stops any of the two reads started with the pass that is still out, so each one this case does not hold ends first. */
+                if (table != "analysis_findings")
+                    await AnalyzeServerEndReadsBesideGateLiveTests.WaitUntilReadEndedAsync(service, "prior occurrences", ct);
+                if (table != "analysis_muted")
+                    await AnalyzeServerEndReadsBesideGateLiveTests.WaitUntilReadEndedAsync(service, "mute rules", ct);
                 Assert.False(cutRun.IsCompleted);
                 passEnd.Cancel();
 
