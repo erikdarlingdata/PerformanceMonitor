@@ -287,10 +287,15 @@ public static partial class DarlingWebEndpoints
     internal static Task<ReadAdmissionTicket> AdmitWebRouteAsync(ReadAdmission? admission, string route, string band, HttpContext context,
         ReadLatencyRecorder? recorder = null, ReadScope? scope = null)
     {
+        /* #12020: every dedicated web route sends Server-Timing as /api/read/* does. The header is attached before admission so
+           admit and total cover the wait; the route's own run adds store (WebRouteRun). A route with no admission has no admit part. */
+        var timings = ServerTimingOf(context);
         if (admission is null)
         {
             return Task.FromResult(ReadAdmissionTicket.Passed);
         }
+
+        var admitStarted = ReadServerTiming.Begin();
 
         /* Not async (round 1, L4): AdmitAsync sets the nesting marker in the CALLER's flow, and an async method undoes
            every AsyncLocal it sets when it returns, so a read nested under this route would take a second slot (a
@@ -300,6 +305,7 @@ public static partial class DarlingWebEndpoints
         async Task<ReadAdmissionTicket> RecordAsync(Task<ReadAdmissionTicket> admitting)
         {
             var ticket = await admitting;
+            timings.NoteAdmit(ReadServerTiming.Since(admitStarted));
             if (ticket.Refusal is not null)
             {
                 RecordWebRouteSample(recorder, route, ReadOutcome.Busy, ticket.QueueMs ?? 0, band, scope, context);
@@ -317,6 +323,22 @@ public static partial class DarlingWebEndpoints
 
             return ticket;
         }
+    }
+
+    private const string ServerTimingItemKey = "PerformanceMonitor.ReadServerTiming";
+
+    /// <summary>#12020: the Server-Timing spans of this request, attached to the response on first use and found again by the route's
+    /// <see cref="WebRouteRun"/>, so the admission and the run write one header.</summary>
+    internal static ReadServerTiming ServerTimingOf(HttpContext context)
+    {
+        if (context.Items.TryGetValue(ServerTimingItemKey, out var existing) && existing is ReadServerTiming found)
+        {
+            return found;
+        }
+
+        var timings = ReadServerTiming.Attach(context.Response);
+        context.Items[ServerTimingItemKey] = timings;
+        return timings;
     }
 
     /// <summary>#5506 part 3: one sample of a dedicated web read route under the <c>web</c> surface. Never throws into the
@@ -381,6 +403,7 @@ public static partial class DarlingWebEndpoints
         private readonly HttpContext _context;
         private readonly ReadScope _scope;
         private readonly Stopwatch _stopwatch = Stopwatch.StartNew();
+        private readonly ReadServerTiming _timings;
         private ReadOutcome? _outcome;
         private int _recorded;
 
@@ -391,6 +414,12 @@ public static partial class DarlingWebEndpoints
             _band = band;
             _context = context;
             _scope = scope;
+            _timings = ServerTimingOf(context);
+
+            /* #12020: a route recorded here offers its slow runs to the slow-read log under its own name, as /api/read/* does, with the
+               statements it ran named in the row. The scope holds no caller text: a statement is its label and a hash. */
+            scope.CaptureStatements = true;
+            scope.RecordsTo(recorder?.SlowReads, ReadSurface.Web, WebReadCaller(context));
         }
 
         /// <summary>The outcome the route answered with.</summary>
@@ -406,8 +435,14 @@ public static partial class DarlingWebEndpoints
                 return;
             }
 
-            var outcome = _outcome ?? (_context.RequestAborted.IsCancellationRequested ? ReadOutcome.Cancelled : ReadOutcome.Error);
-            RecordWebRouteSample(_recorder, _route, ReadScope.Resolve(outcome, _scope.Fallback), _stopwatch.ElapsedMilliseconds, _band, _scope, _context);
+            var outcome = ReadScope.Resolve(_outcome ?? (_context.RequestAborted.IsCancellationRequested ? ReadOutcome.Cancelled : ReadOutcome.Error), _scope.Fallback);
+            var elapsedMs = _stopwatch.ElapsedMilliseconds;
+            _timings.NoteStore(_stopwatch.Elapsed.TotalMilliseconds);
+            RecordWebRouteSample(_recorder, _route, outcome, elapsedMs, _band, _scope, _context);
+            if (_recorder is not null)
+            {
+                OfferWebSlowRead(_recorder, _scope, _route, outcome, elapsedMs, _context, outcome == ReadOutcome.Error ? "route_error" : SlowReadLog.ErrorClassOf(outcome));
+            }
         }
     }
 
