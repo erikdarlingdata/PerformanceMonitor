@@ -106,7 +106,7 @@ public sealed class McpResponseBudget11920LiveTests
                fit the budget, so what is kept is part of the newest bucket alone, not all of it and not an older bucket. */
             var rows = root.GetProperty("rows").EnumerateArray().ToList();
             Assert.InRange(rows.Count, 1, 599);
-            var buckets = rows.Select(r => DateTime.Parse(r.GetProperty("bucket").GetString()!, System.Globalization.CultureInfo.InvariantCulture)).ToList();
+            var buckets = rows.Select(r => DateTime.Parse(r.GetProperty("bucket").GetString()!, System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.AdjustToUniversal)).ToList();
             Assert.Equal(buckets.OrderBy(b => b), buckets);
             Assert.Equal(buckets.Max(), buckets[^1]);
             Assert.Single(buckets.Distinct());
