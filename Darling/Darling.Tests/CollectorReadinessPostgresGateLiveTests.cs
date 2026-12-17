@@ -58,6 +58,10 @@ public sealed class CollectorReadinessPostgresGateLiveTests
         Assert.Contains("pg_io_stats", oldWriter);
         Assert.All(WriterOnly, name => Assert.DoesNotContain(name, oldWriter));
 
+        /* A major the sweep does not name is still a known role: a replica on 18 skips the four, and a writer on 18 skips nothing. */
+        Assert.Equal(reader.OrderBy(n => n), Gated(18, true).OrderBy(n => n));
+        Assert.All(WriterOnly.Append("pg_io_stats"), name => Assert.DoesNotContain(name, Gated(18, false)));
+
         /* Nothing reported yet: the collectors stay due. */
         var unknown = Gated(0, null);
         Assert.DoesNotContain("pg_io_stats", unknown);

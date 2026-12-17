@@ -651,6 +651,12 @@ public static class CollectorEngineCapability
         }
 
         var shapes = TargetsWithEngineKind(engineKind).ToList();
+        /* The sweep names no major past 17 one by one: 99 stands for every newer one, so a replica on 18 still matches a shape. */
+        if (postgresMajorVersion > NewestSupportedPostgresMajorVersion)
+        {
+            postgresMajorVersion = PostgresMajorVersionSweep[^1];
+        }
+
         bool Runs(int major, bool? role) => shapes.Any(t =>
             (major <= 0 || t.PostgresMajorVersion == major) && (role is null || t.IsInRecovery == role) && CollectorCatalog.AppliesTo(definition, t));
 
