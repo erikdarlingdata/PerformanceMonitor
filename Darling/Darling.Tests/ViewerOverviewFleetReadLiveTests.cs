@@ -228,8 +228,8 @@ public sealed class ViewerOverviewFleetReadLiveTests
         foreach (var (minutes, database, state) in new[] { (30.0, "Sales", "ONLINE"), (30.0, "Orders", "OFFLINE"), (15.0, "Sales", "ONLINE"), (15.0, "Orders", "OFFLINE") })
         {
             await ExecAsync(connection, ct,
-                "INSERT INTO database_states (collection_id, collection_time, server_id, server_name, database_name, database_id, state_desc, is_in_standby) VALUES ($1,$2,$3,'s',$4,5,$5,FALSE)",
-                CollectionIdGenerator.Next(), Ago(minutes), DmvOnly, database, state);
+                "INSERT INTO database_states (collection_id, collection_time, server_id, server_name, database_name, database_id, state_desc, is_in_standby) VALUES ($1,$2,$3,'s',$4,$6,$5,FALSE)",
+                CollectionIdGenerator.Next(), Ago(minutes), DmvOnly, database, state, database == "Sales" ? 5 : 6);
         }
 
         /* Identity capacity, scanned a day ago: a column at the critical band, one in a database the snapshot records OFFLINE and one in a database it no
