@@ -796,6 +796,16 @@ public sealed class DarlingManagedPostgres
 
     private bool _startedByThisProcess;
 
+    /// <summary>#12009: this service found a postmaster already running that it recorded starting in an earlier run, whose
+    /// starting process is gone, so it stops it at shutdown. Separate from <see cref="_startedByThisProcess"/>, which other code
+    /// reads as "the listen and ssl options of this start applied to the running server", and that is not true of an
+    /// adopted one.</summary>
+    private bool _stopsAdoptedServer;
+
+    /// <summary>Test-only seam (#12009): the process recorded as the one that started the server, in place of this process.
+    /// A live test sets a process that has exited, which is what a service process that died leaves in the record.</summary>
+    internal DarlingPostmasterOwnership.ProcessIdentity? TestOnlyStarterIdentity { get; set; }
+
     /// <summary>Test-only seam (#11691): how often a start that outlasted pg_ctl's wait looks at the postmaster it left
     /// running. Two seconds in production.</summary>
     internal TimeSpan TestOnlyRecoveryPollInterval { get; set; } = TimeSpan.FromSeconds(2);
@@ -845,6 +855,80 @@ public sealed class DarlingManagedPostgres
 
     /// <summary>True when THIS process started the server — the only case shutdown may stop it.</summary>
     public bool StartedByThisProcess => _startedByThisProcess;
+
+    /// <summary>True when the server was already running and this service took over its stop (#12009): it recorded starting that
+    /// postmaster in an earlier run and the process that started it is gone. Shutdown then stops it too.</summary>
+    public bool OwnsAdoptedServer => _stopsAdoptedServer;
+
+    /// <summary>
+    /// #12009: the one decision of whether a postmaster found already running is this service's own to stop, from the record and
+    /// the processes now running, logged in one line. Never throws: any failure to read a fact is "not provably ours".
+    /// </summary>
+    private void ResolveAdoptedOwnership()
+    {
+        var verdict = DarlingPostmasterOwnership.Verdict.UnreadableRecord;
+        var recordPath = DarlingPostmasterOwnership.RecordPathFor(_dataDirectory);
+        try
+        {
+            var record = DarlingPostmasterOwnership.ReadRecord(recordPath);
+            var livePid = DarlingStoreUpgrade.FindLivePostmaster(_dataDirectory);
+            var live = livePid is null ? DarlingPostmasterOwnership.ProcessProbe.Absent : DarlingPostmasterOwnership.Probe(livePid.Value);
+            var starter = record.Kind == DarlingPostmasterOwnership.RecordKind.Present
+                ? DarlingPostmasterOwnership.Probe(record.Owner.ProcessId)
+                : DarlingPostmasterOwnership.ProcessProbe.Absent;
+            verdict = DarlingPostmasterOwnership.Decide(record, livePid, live, starter);
+
+            if (verdict == DarlingPostmasterOwnership.Verdict.Owned)
+            {
+                _stopsAdoptedServer = true;
+
+                /* This process is now the one that started it as far as the next start can tell. Left naming the dead process,
+                   a second service process beside this one would find the same record, see its starter gone and stop the
+                   server under this one. */
+                DarlingPostmasterOwnership.WriteRecord(
+                    recordPath, record.Postmaster, TestOnlyStarterIdentity ?? DarlingPostmasterOwnership.CurrentProcess());
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException or System.ComponentModel.Win32Exception)
+        {
+            if (!_stopsAdoptedServer)
+            {
+                verdict = DarlingPostmasterOwnership.Verdict.UnreadableRecord;
+            }
+
+            _logger.LogWarning("The postmaster owner record could not be read or updated: {Message}", ex.Message);
+        }
+
+        _logger.LogInformation("{Decision}", DarlingPostmasterOwnership.Describe(verdict, _dataDirectory));
+    }
+
+    /// <summary>
+    /// #12009: records the postmaster this process just started (or is waiting on) and this process as its starter, so a later
+    /// start can tell that postmaster from an unrelated one and take over its stop if this process dies. A failure is a warning:
+    /// the server runs either way, and the next start then treats it as it always has.
+    /// </summary>
+    private void RecordOwnedPostmaster()
+    {
+        try
+        {
+            var pid = DarlingStoreUpgrade.FindLivePostmaster(_dataDirectory);
+            var probe = pid is null ? DarlingPostmasterOwnership.ProcessProbe.Absent : DarlingPostmasterOwnership.Probe(pid.Value);
+            if (pid is null || probe.Kind != DarlingPostmasterOwnership.ProbeKind.Present)
+            {
+                _logger.LogWarning("The postmaster owner record was not written: the postmaster on {DataDirectory} could not be identified.", _dataDirectory);
+                return;
+            }
+
+            DarlingPostmasterOwnership.WriteRecord(
+                DarlingPostmasterOwnership.RecordPathFor(_dataDirectory),
+                new DarlingPostmasterOwnership.ProcessIdentity(pid.Value, probe.StartUtcTicks),
+                TestOnlyStarterIdentity ?? DarlingPostmasterOwnership.CurrentProcess());
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException or System.ComponentModel.Win32Exception)
+        {
+            _logger.LogWarning("The postmaster owner record was not written: {Message}", ex.Message);
+        }
+    }
 
     /// <summary>
     /// What this start's store-runtime reconcile did (#1706) — carried out of the bootstrap so the worker
@@ -3609,10 +3693,14 @@ FROM (
         if (alreadyRunning)
         {
             /* Already running — a previous service crash's surviving postmaster, or an operator
-               started it by hand. Use it, never stop it (the flag stays false). */
-            _logger.LogInformation(
-                "Managed Postgres is already running for {DataDirectory} — connecting to it (this service did not start it and will not stop it)",
-                _dataDirectory);
+               started it by hand. Use it. _startedByThisProcess stays false (it also says whether the listen and ssl
+               options applied to this server). Whether this service stops it at shutdown is the separate
+               _stopsAdoptedServer, set only for the postmaster this service itself recorded starting, whose starter
+               is gone (#12009). A re-entry on an instance that already owns the server decides nothing again. */
+            if (!_startedByThisProcess && !_stopsAdoptedServer)
+            {
+                ResolveAdoptedOwnership();
+            }
         }
         else
         {
@@ -3655,6 +3743,7 @@ FROM (
             }
 
             _startedByThisProcess = true;
+            RecordOwnedPostmaster();
 
             /* Guarded — Legacy and PendingVerify never ran EnsureManagedConfReadyAsync above, so
                darling-managed.conf may not exist yet on this start. Copying a missing file would throw and take
@@ -3959,12 +4048,14 @@ FROM (
     /// </summary>
     public async Task StopIfStartedByThisProcessAsync()
     {
-        if (!_startedByThisProcess)
+        /* #12009: also the server this service took over from an earlier run of itself (_stopsAdoptedServer). */
+        if (!_startedByThisProcess && !_stopsAdoptedServer)
         {
             return;
         }
 
         _startedByThisProcess = false;
+        _stopsAdoptedServer = false;
         try
         {
             var binDirectory = Path.Combine(_runtimeRoot, "pgsql", "bin");
@@ -3978,6 +4069,16 @@ FROM (
             if (exitCode == 0)
             {
                 _logger.LogInformation("Managed Postgres stopped (fast shutdown)");
+
+                /* The record names a postmaster that is gone: nothing is left for a later start to take over. */
+                try
+                {
+                    File.Delete(DarlingPostmasterOwnership.RecordPathFor(_dataDirectory));
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                {
+                    _logger.LogDebug("The postmaster owner record could not be removed: {Message}", ex.Message);
+                }
             }
             else
             {
@@ -5525,7 +5626,16 @@ FROM (
                still starting, this process owns it and waits for it. No live starting postmaster: the failure below, as before. */
             if (await WaitForRecoveringPostmasterAsync(
                     _dataDirectory, _serverLogPath, _logger, PgCtlWaitSeconds, TestOnlyRecoveryPollInterval, TestOnlyRecoveryLogInterval,
-                    owned => _startedByThisProcess = owned, cancellationToken))
+                    owned =>
+                    {
+                        _startedByThisProcess = owned;
+                        if (owned)
+                        {
+                            /* Recorded before the wait, which can run for half an hour: a service that dies in it leaves this postmaster (#12009). */
+                            RecordOwnedPostmaster();
+                        }
+                    },
+                    cancellationToken))
             {
                 _logger.LogInformation("Managed Postgres started");
                 return;
