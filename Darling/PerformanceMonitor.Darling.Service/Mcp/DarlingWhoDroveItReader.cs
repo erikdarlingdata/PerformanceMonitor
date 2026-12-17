@@ -228,7 +228,7 @@ internal static class DarlingWhoDroveItReader
     /// The newest raw text of each (database, hash) pair on the page (#11470, #11915). $1 server_id, $2/$3 window, $4 hashes, $5 databases (the pair's
     /// database, '' for a NULL one). <c>probe</c> is the pairs, plus a NULL-database twin of an empty-name pair, because the page keys a NULL and an
     /// empty database name together and the reader's dictionary keeps the later row (NULL sorts last). <c>winners</c> takes each probe's newest
-    /// text-bearing row, a row with inline text or whose digest has text in <c>query_text_dim</c>, by a backward scan of
+    /// text-bearing row, a row with inline text or whose digest has text in <c>query_text_dim</c> (a correlated primary key probe: the digest is the key, so the scalar subquery returns one row or none, and an EXISTS would be hashed over the whole dimension), by a backward scan of
     /// idx_query_stats_server_hash_time (server_id, query_hash, collection_time DESC) with <c>LIMIT 1</c>, ordered <c>collection_time DESC,
     /// collection_id DESC</c>: the cost follows the number of pairs, not the executions the hash has in the window. The final select then fetches the
     /// inline text of each winner with one probe by (server, hash, time, id, database) and falls back to the dimension text of its digest. The final
@@ -255,7 +255,7 @@ internal static class DarlingWhoDroveItReader
                 AND   q.collection_time > $2
                 AND   q.collection_time <= $3
                 AND   (q.query_text IS NOT NULL
-                       OR EXISTS (SELECT 1 FROM query_text_dim AS dn WHERE dn.digest = q.query_text_digest AND dn.query_text IS NOT NULL))
+                       OR (SELECT dn.query_text IS NOT NULL FROM query_text_dim AS dn WHERE dn.digest = q.query_text_digest))
                 ORDER BY q.collection_time DESC, q.collection_id DESC
                 LIMIT 1
             ) AS n
