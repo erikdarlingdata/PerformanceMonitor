@@ -813,8 +813,8 @@ VALUES ($1,$2,$3,'query_stats',$4,12,'SUCCESS',0)",
         var rows = await ShippedRowsMatchingTheReferenceAsync(postgres, ct, start, End, "0xC1", "0xC2", "0xC3");
         Assert.Equal(new[]
         {
-            "|0xC3|SELECT null database, old",
             "|0xC3|SELECT empty database, new",
+            "|0xC3|SELECT null database, old",
             "ReportDb|0xC1|SELECT report, higher id",
             "SalesDb|0xC1|SELECT sales, newest with text",
             "SalesDb|0xC2|SELECT from dim, old chunk",

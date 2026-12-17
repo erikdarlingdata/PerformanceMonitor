@@ -101,8 +101,8 @@ public sealed class TmpExplain11915
             {
                 var plan = await Plan(sql, shaped);
                 sb.AppendLine($"== {name} round {round}");
-                if (round == 2) { foreach (var l in plan) sb.AppendLine(l); }
-                else { sb.AppendLine(plan.First(l => l.StartsWith("Execution Time")) + " | " + string.Join(" ", plan.Where(l => l.Contains("Buffers:")).Take(1))); }
+                if (round == 2 && name == "NEW") { foreach (var l in plan) sb.AppendLine(l); }
+                else { sb.AppendLine(plan.First(l => l.StartsWith("Planning")) + " | " + plan.First(l => l.StartsWith("Execution Time")) + " | " + string.Join(" ", plan.Where(l => l.Contains("Buffers:")).Take(1))); }
             }
         }
 
