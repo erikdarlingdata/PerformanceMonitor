@@ -174,123 +174,138 @@ public sealed class DarlingMcpQueryHeatmapTools
             /* #8570: a bin of 60 minutes or more reads whole hours from the hourly rollup (duration and cpu only), and the hours it has not built yet, and the
                partial hours at the window's edges, from the raw rows. The store's measured coverage decides; a store with no rollup reads raw as before. */
             var (_, coverage) = await ComposeStoreAvailability.GetRollupsAsync(postgres, cancellationToken);
-            var read = await DarlingQueryHeatmapReader.GetQueryHeatmapRoutedAsync(
-                postgres, coverage, resolved.ServerId, parsedMetric, start, end, databaseFilter, bucket_minutes, limit + 1, previewLength, boundTheRead, cancellationToken);
-            var rows = read.Rows;
-
-            /* #4966: where this server's query_stats start, read ahead of the empty answers, which carry it too: an empty grid
-               over a window the table does not reach back to is not a report that nothing ran. A window of 90 minutes or
-               less that answered cells is covered without a probe. Unfiltered by database_name (the floor is a property of
-               the table). */
-            var notice = await DarlingMcpWindowNotice.ReadAsync(
-                () => read.Rollup is null
+            /* #11967: the plan and the window notice come before the read, because the cut a reply makes on the cells (Cut below) is sized with the notice's keys and the
+               source, and the read runs that cut on the cells' previews to complete the text of the cells the reply keeps only. The notice here is the one of an answer with
+               cells, as the window notice was when the read had answered some; an empty answer asks again below. */
+            var plan = DarlingQueryHeatmapReader.PlanRollup(coverage, parsedMetric, bucket_minutes, start, end);
+            var source = DarlingQueryHeatmapReader.SourceOf(plan);
+            Task<McpWindowNotice> ReadNoticeAsync(bool emptyAnswer) => DarlingMcpWindowNotice.ReadAsync(
+                () => plan is null
                     ? DarlingMcpWindowNotice.Probe(postgres, "query_stats", resolved.ServerName, start, end, cancellationToken)
                     /* #8570: the rollup reaches further back than raw, so the floor is the earliest of the sources the read used. */
-                    : DarlingMcpWindowNotice.Probe(postgres, DarlingQueryHeatmapReader.NoticeSources(coverage, read.Rollup, start), resolved.ServerName, start, end, cancellationToken),
-                start, end, "query_stats", emptyAnswer: rows.Count == 0, logger: logger, cancellationToken: cancellationToken);
+                    : DarlingMcpWindowNotice.Probe(postgres, DarlingQueryHeatmapReader.NoticeSources(coverage, plan, start), resolved.ServerName, start, end, cancellationToken),
+                start, end, "query_stats", emptyAnswer: emptyAnswer, logger: logger, cancellationToken: cancellationToken);
+            var notice = await ReadNoticeAsync(emptyAnswer: false);
+
+            var labels = DarlingQueryHeatmapReader.BucketLabels[parsedMetric];
+
+            /* The reply for the cells a read answered (limit + 1 of them, newest bin first): the over-fetch trimmed, the partial oldest column dropped, the cells in reading
+               order, and the budget cut. Shown is the cells the reply carries. */
+            (string Json, IReadOnlyList<DarlingQueryHeatmapReader.HeatmapCellRow> Shown) Cut(IReadOnlyList<DarlingQueryHeatmapReader.HeatmapCellRow> answered)
+            {
+                var truncated = answered.Count > limit;
+                var cells = answered.Take(limit).ToList();
+
+                if (truncated)
+                {
+                    /*
+                        The rows arrive newest-bin-first so the cap keeps the RECENT end of the window, which is
+                        what anyone looking at an incident wants. The cost is that the cap can land in the middle
+                        of the oldest bin it reached, handing back a column missing its low buckets — and a column
+                        with holes reads as "nothing fast ran then" rather than "we stopped looking", which is the
+                        kind of quiet wrong answer a grid makes very easy to believe. So the partial column goes.
+                        Kept when it is the ONLY column (a cap below one bin's seven cells has nothing to fall
+                        back to); `truncated` and last_time_bin still say what happened.
+                    */
+                    var oldestReached = cells[^1].TimeBucket;
+                    var wholeColumns = cells.Where(c => c.TimeBucket > oldestReached).ToList();
+                    if (wholeColumns.Count > 0) cells = wholeColumns;
+                }
+
+                /*
+                    Back into reading order: time ascending, and buckets ascending WITHIN each bin. A plain
+                    Reverse() would hand back the bins in the right order with each bin's buckets upside down,
+                    because the SQL sorts time DESC and bucket ASC. The DESC exists only so the cap cuts the
+                    right end of the window; it should not leak into the shape of the grid.
+                */
+                cells = cells.OrderBy(c => c.TimeBucket).ThenBy(c => c.BucketIndex).ToList();
+
+                string Reply(IReadOnlyList<DarlingQueryHeatmapReader.HeatmapCellRow> shown) => JsonSerializer.Serialize(new
+                {
+                    server = resolved.DisplayName,
+                    hours_back,
+                    /* The window floor, always present (false and null when the table covered the window). No effective_hours_back:
+                       this payload carries a page `truncated`, and the census holds that key apart for the window floor. */
+                    effective_start = notice.EffectiveStart,
+                    window_truncated = notice.WindowTruncated,
+                    truncation_note = notice.TruncationNote,
+                    metric = DarlingQueryHeatmapReader.MetricName(parsedMetric),
+                    metric_unit = DarlingQueryHeatmapReader.MetricUnit(parsedMetric),
+                    database_name = databaseFilter.Describe(),
+                    /* The window that was QUERIED, anchored or not — the caller reads the bins against it. */
+                    window_start = McpHelpers.FormatUtcInstant(start),
+                    window_end = McpHelpers.FormatUtcInstant(end),
+                    bucket_minutes,
+                    /* The same bin width the desktop viewer hardcodes, so the two surfaces cannot disagree
+                       about the same server over the same window. */
+                    bucket_minutes_matches_desktop_viewer = bucket_minutes == DarlingQueryHeatmapReader.ViewerBucketMinutes,
+                    /* Echoed rather than left implicit in the cell-level flags alone (#4198): a caller who never
+                       looks at an individual cell still learns, from this one field, that a second call with
+                       full_text=true gets more than what came back. */
+                    full_text,
+                    /* A bare bucket_index is unreadable, and the labels differ by metric family: duration and
+                       CPU are milliseconds, the other three are counts. */
+                    magnitude_buckets = labels.Select((label, index) => new { bucket_index = index, label }),
+                    coverage_note = QueryStatsCoverage.StoredRowsNote,
+                    /* #8570: which store read answered. "hourly_rollup" means whole hours from the hourly rollup (rollup_from to rollup_to, the end
+                       excluded) with the rest of the window raw, and a cell counts each query's hourly average. "raw" is every collection sample. */
+                    source,
+                    rollup_from = plan is null ? null : DateTime.SpecifyKind(plan.FromUtc, DateTimeKind.Utc).ToString("o"),
+                    rollup_to = plan is null ? null : DateTime.SpecifyKind(plan.ToUtc, DateTimeKind.Utc).ToString("o"),
+                    precision_note = plan is null ? null : RollupPrecisionNote,
+                    time_bin_count = shown.Select(c => c.TimeBucket).Distinct().Count(),
+                    cell_count = shown.Count,
+                    /* Which slice of [window_start, window_end] actually came back. When truncated is true the
+                       read dropped the OLDEST bins, not the least interesting cells, so these two are the only
+                       way to see how much of the window is missing. */
+                    first_time_bin = McpHelpers.FormatUtcInstant(shown[0].TimeBucket),
+                    last_time_bin = McpHelpers.FormatUtcInstant(shown[^1].TimeBucket),
+                    truncated,
+                    cells = shown.Select(c => new
+                    {
+                        time_bucket = McpHelpers.FormatUtcInstant(c.TimeBucket),
+                        bucket_index = c.BucketIndex,
+                        bucket_label = labels[Math.Clamp(c.BucketIndex, 0, DarlingQueryHeatmapReader.BucketCount - 1)],
+                        /* Distinct queries in the cell, NOT executions — a cell of 40 is forty different queries
+                           that ran at that speed, which is a different finding from one query running 40 times. */
+                        query_count = c.QueryCount,
+                        top_query_hash = c.TopQueryHash,
+                        top_query_text = c.TopQueryText,
+                        /* #4198: honest about the preview it just spent bytes on. True whenever the stored
+                           statement is longer than this call's preview width, at either preview length. */
+                        top_query_text_truncated = c.TopQueryTextTruncated,
+                    }),
+                }, McpHelpers.JsonOptions);
+
+                /* #11910: a raised limit (up to 2,016 cells) answered about 400 KB with no word of the response budget every other read keeps.
+                   The newest whole bins that fit the budget are kept and the reply says so (budget_truncated, budget_note, with the bucket_minutes that
+                   fits the window). A reply inside the budget carries neither key. full_text opts out of the budget (see the #4198 pin), because it is
+                   the caller's explicit ask for the whole statement and a cut grid would not hold the text it was asked for. Lite's twin does the same.
+                   Only the MCP tool asks for the cut (fitBudget): the web Query Heatmap page reads this same method at 2,016 cells for a day of 5-minute
+                   bins and draws the whole grid, so its reads stay whole (#11921). */
+                return full_text || !fitBudget
+                    ? (Reply(cells), cells)
+                    : McpResponseBudget.CapBinnedGridKept(cells, c => c.TimeBucket, Reply, hours_back);
+            }
+
+            /* #11967: the MCP tool's cut runs on the cells' previews first, and only the cells it keeps have their whole text read. full_text opts out of the cut, and
+               the web page keeps every cell, so those two read every text. */
+            var read = await DarlingQueryHeatmapReader.GetQueryHeatmapRoutedAsync(
+                postgres, coverage, resolved.ServerId, parsedMetric, start, end, databaseFilter, bucket_minutes, limit + 1, previewLength, boundTheRead, hooks: null,
+                replyCut: fitBudget && !full_text ? answered => Cut(answered).Shown : null, cancellationToken);
+            var rows = read.Rows;
 
             if (rows.Count == 0)
+            {
+                notice = await ReadNoticeAsync(emptyAnswer: true);
                 /* #7167: an offline server's empty grid answers unavailable, as Lite's twin does. */
                 return await DarlingServerOfflineNote.EmptyAsync(
                     postgres, resolved.ServerId, resolved.DisplayName, end,
                     await EmptyAsync(postgres, resolved.DisplayName, resolved.ServerId, start, end, hours_back, notice, databaseFilter, cancellationToken: cancellationToken),
                     cancellationToken, start);
-
-            var truncated = rows.Count > limit;
-            var cells = rows.Take(limit).ToList();
-
-            if (truncated)
-            {
-                /*
-                    The rows arrive newest-bin-first so the cap keeps the RECENT end of the window, which is
-                    what anyone looking at an incident wants. The cost is that the cap can land in the middle
-                    of the oldest bin it reached, handing back a column missing its low buckets — and a column
-                    with holes reads as "nothing fast ran then" rather than "we stopped looking", which is the
-                    kind of quiet wrong answer a grid makes very easy to believe. So the partial column goes.
-                    Kept when it is the ONLY column (a cap below one bin's seven cells has nothing to fall
-                    back to); `truncated` and last_time_bin still say what happened.
-                */
-                var oldestReached = cells[^1].TimeBucket;
-                var wholeColumns = cells.Where(c => c.TimeBucket > oldestReached).ToList();
-                if (wholeColumns.Count > 0) cells = wholeColumns;
             }
 
-            /*
-                Back into reading order: time ascending, and buckets ascending WITHIN each bin. A plain
-                Reverse() would hand back the bins in the right order with each bin's buckets upside down,
-                because the SQL sorts time DESC and bucket ASC. The DESC exists only so the cap cuts the
-                right end of the window; it should not leak into the shape of the grid.
-            */
-            cells = cells.OrderBy(c => c.TimeBucket).ThenBy(c => c.BucketIndex).ToList();
-
-            var labels = DarlingQueryHeatmapReader.BucketLabels[parsedMetric];
-
-            string Reply(IReadOnlyList<DarlingQueryHeatmapReader.HeatmapCellRow> shown) => JsonSerializer.Serialize(new
-            {
-                server = resolved.DisplayName,
-                hours_back,
-                /* The window floor, always present (false and null when the table covered the window). No effective_hours_back:
-                   this payload carries a page `truncated`, and the census holds that key apart for the window floor. */
-                effective_start = notice.EffectiveStart,
-                window_truncated = notice.WindowTruncated,
-                truncation_note = notice.TruncationNote,
-                metric = DarlingQueryHeatmapReader.MetricName(parsedMetric),
-                metric_unit = DarlingQueryHeatmapReader.MetricUnit(parsedMetric),
-                database_name = databaseFilter.Describe(),
-                /* The window that was QUERIED, anchored or not — the caller reads the bins against it. */
-                window_start = McpHelpers.FormatUtcInstant(start),
-                window_end = McpHelpers.FormatUtcInstant(end),
-                bucket_minutes,
-                /* The same bin width the desktop viewer hardcodes, so the two surfaces cannot disagree
-                   about the same server over the same window. */
-                bucket_minutes_matches_desktop_viewer = bucket_minutes == DarlingQueryHeatmapReader.ViewerBucketMinutes,
-                /* Echoed rather than left implicit in the cell-level flags alone (#4198): a caller who never
-                   looks at an individual cell still learns, from this one field, that a second call with
-                   full_text=true gets more than what came back. */
-                full_text,
-                /* A bare bucket_index is unreadable, and the labels differ by metric family: duration and
-                   CPU are milliseconds, the other three are counts. */
-                magnitude_buckets = labels.Select((label, index) => new { bucket_index = index, label }),
-                coverage_note = QueryStatsCoverage.StoredRowsNote,
-                /* #8570: which store read answered. "hourly_rollup" means whole hours from the hourly rollup (rollup_from to rollup_to, the end
-                   excluded) with the rest of the window raw, and a cell counts each query's hourly average. "raw" is every collection sample. */
-                source = read.Source,
-                rollup_from = read.Rollup is null ? null : DateTime.SpecifyKind(read.Rollup.FromUtc, DateTimeKind.Utc).ToString("o"),
-                rollup_to = read.Rollup is null ? null : DateTime.SpecifyKind(read.Rollup.ToUtc, DateTimeKind.Utc).ToString("o"),
-                precision_note = read.Rollup is null ? null : RollupPrecisionNote,
-                time_bin_count = shown.Select(c => c.TimeBucket).Distinct().Count(),
-                cell_count = shown.Count,
-                /* Which slice of [window_start, window_end] actually came back. When truncated is true the
-                   read dropped the OLDEST bins, not the least interesting cells, so these two are the only
-                   way to see how much of the window is missing. */
-                first_time_bin = McpHelpers.FormatUtcInstant(shown[0].TimeBucket),
-                last_time_bin = McpHelpers.FormatUtcInstant(shown[^1].TimeBucket),
-                truncated,
-                cells = shown.Select(c => new
-                {
-                    time_bucket = McpHelpers.FormatUtcInstant(c.TimeBucket),
-                    bucket_index = c.BucketIndex,
-                    bucket_label = labels[Math.Clamp(c.BucketIndex, 0, DarlingQueryHeatmapReader.BucketCount - 1)],
-                    /* Distinct queries in the cell, NOT executions — a cell of 40 is forty different queries
-                       that ran at that speed, which is a different finding from one query running 40 times. */
-                    query_count = c.QueryCount,
-                    top_query_hash = c.TopQueryHash,
-                    top_query_text = c.TopQueryText,
-                    /* #4198: honest about the preview it just spent bytes on. True whenever the stored
-                       statement is longer than this call's preview width, at either preview length. */
-                    top_query_text_truncated = c.TopQueryTextTruncated,
-                }),
-            }, McpHelpers.JsonOptions);
-
-            /* #11910: a raised limit (up to 2,016 cells) answered about 400 KB with no word of the response budget every other read keeps.
-               The newest whole bins that fit the budget are kept and the reply says so (budget_truncated, budget_note, with the bucket_minutes that
-               fits the window). A reply inside the budget carries neither key. full_text opts out of the budget (see the #4198 pin), because it is
-               the caller's explicit ask for the whole statement and a cut grid would not hold the text it was asked for. Lite's twin does the same.
-               Only the MCP tool asks for the cut (fitBudget): the web Query Heatmap page reads this same method at 2,016 cells for a day of 5-minute
-               bins and draws the whole grid, so its reads stay whole (#11921). */
-            var json = full_text || !fitBudget
-                ? Reply(cells)
-                : McpResponseBudget.CapBinnedGrid(cells, c => c.TimeBucket, Reply, hours_back);
+            var json = Cut(rows).Json;
 
             /* A failed probe costs the notice, never the cells (see DarlingMcpWindowNotice.ReadAsync). */
             return notice.IsUnavailable ? DarlingMcpWindowNotice.WithoutKeys(json) : json;
