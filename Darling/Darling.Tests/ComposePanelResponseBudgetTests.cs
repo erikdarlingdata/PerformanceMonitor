@@ -159,6 +159,21 @@ public sealed class ComposePanelResponseBudgetTests
     }
 
     [Fact]
+    public void OneRowOverTheBudget_AfterTheOverlaysWereCut_KeepsBudgetTruncatedAndTheOverlaySentence()
+    {
+        /* #11964: one 20 KB row cannot be cut (nothing to bisect), so CapArray used to write budget_truncated false over the overlay sentence. */
+        var row = new JsonObject { ["label"] = "row-0000", ["pad"] = new string('p', 20_000) };
+        var payload = Payload(new JsonArray(row), Overlays(4, 200));
+        Assert.True(Bytes(payload) > Budget);
+
+        ComposePanelRunner.ApplyResponseBudget(payload, PanelMode.TimeSeries, Budget);
+
+        Assert.Single((JsonArray)payload["rows"]!);
+        Assert.True((bool)payload["budget_truncated"]!);
+        Assert.Contains("annotation overlays were cut to the newest", (string)payload["budget_note"]!, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void RowsOverTheBudget_WithSmallOverlays_LeavesTheOverlaysWhole()
     {
         var overlays = Overlays(2, 10);
