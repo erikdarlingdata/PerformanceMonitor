@@ -19,7 +19,7 @@ namespace Darling.Tests;
 /// #8452: the web read layer under a Queries tab load, run in Node against a recording fetch whose answers land only when the
 /// harness says so. The tab's four Query Store reads take seconds each, and sent together they held four of the browser's
 /// connections to the origin while the page's own reads (store size, alert badge) and the tab's small reads queued behind them.
-/// The page holds at most four gated reads at once; a read nothing gates is sent at once; a finished read hands its slot to the
+/// The page holds at most five gated reads at once (#11999); a read nothing gates is sent at once; a finished read hands its slot to the
 /// next gated one waiting, in the order asked; the Query Store reads are not held back for one another (#11970); a read marked
 /// <c>options.heavy</c> (the Overview's, #8554) has its own cap of two, and one whose caller left while it waited is never sent;
 /// and two callers of one read share one request and one slot. No clock is read on either side. Behavior only; the layer's source is not
@@ -71,10 +71,11 @@ public sealed class WebHeavyReadGateBehaviourTests
         var load = Run().GetProperty("load");
         /* #11970: the four Query Store reads are one per panel and each panel sends its read when it is in view, so none waits for another
            (they took two rounds under a cap of two). #8681: the Query Store top list and the active-query snapshots go through the gate
-           too, so with the four Query Store reads holding its four slots they wait for a slot. The reads nothing gates go at once. */
+           too. #11999: the gate holds five, so the top list goes with the four Query Store reads and the active-query snapshots wait for a slot.
+           The reads nothing gates go at once. */
         Assert.Equal(Heavy, Strings(load.GetProperty("heavySent")));
         Assert.Equal(
-            new[] { "get_store_host", "get_alert_history", "get_top_queries_by_cpu", "get_long_query_completions" }.OrderBy(x => x, System.StringComparer.Ordinal),
+            new[] { "get_store_host", "get_alert_history", "get_top_queries_by_cpu", "get_long_query_completions", "get_query_store_top" }.OrderBy(x => x, System.StringComparer.Ordinal),
             Strings(load.GetProperty("otherSent")).OrderBy(x => x, System.StringComparer.Ordinal));
         Assert.All(Strings(load.GetProperty("kinds")), kind => Assert.Equal("data", kind));
     }
@@ -83,11 +84,9 @@ public sealed class WebHeavyReadGateBehaviourTests
     public void AFinishedRead_HandsItsSlotToTheNextGatedReadWaiting_InTheOrderAsked()
     {
         var root = Run();
+        Assert.DoesNotContain("get_active_queries", Strings(root.GetProperty("load").GetProperty("sent")));
         var afterFirst = Strings(root.GetProperty("afterFirstLands").GetProperty("sent"));
-        Assert.Contains("get_query_store_top", afterFirst);
-        Assert.DoesNotContain("get_active_queries", afterFirst);
-        var afterSecond = Strings(root.GetProperty("afterSecondLands").GetProperty("sent"));
-        Assert.Contains("get_active_queries", afterSecond);
+        Assert.Contains("get_active_queries", afterFirst);
     }
 
     [Fact]
@@ -106,6 +105,14 @@ public sealed class WebHeavyReadGateBehaviourTests
     {
         var joined = Run().GetProperty("joined");
         Assert.Equal(new[] { Heavy[0], Heavy[1], Heavy[2] }, Strings(joined.GetProperty("sent")));
+    }
+
+    [Fact]
+    public void TheFiveLongQueryStoreReads_AreAllSentTogether_WhenAskedInOneTick()
+    {
+        // #11999: the plan corrections read waited for a slot under a cap of four.
+        var five = Run().GetProperty("five");
+        Assert.Equal(new[] { "get_query_store_top" }.Concat(Heavy), Strings(five.GetProperty("sent")));
     }
 
     [Fact]

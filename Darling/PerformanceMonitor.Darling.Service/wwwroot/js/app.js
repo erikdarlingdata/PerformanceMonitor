@@ -404,12 +404,19 @@ let lastStoreFleets = null;
 
 async function refreshStoreSidebar() {
   const list = frontDoorStores();
-  const groups = await Promise.all(list.map(async (s) => ({ store: s, res: await apiGetFleetShell(s.name) })));
+  /* #11998: the alert badge, the store size and the ping do not need a fleet roll-up, so they start with the page's own reads and do
+     not wait for the slowest store's fleet read (the Promise.all below). */
+  refreshAttention(readTool).then(() => paintSidebar());
+  refreshStatusExtras();
+  /* #11998: only two of the fleet reads run at once, the rest wait in the order asked, so the current store's read is asked first and is
+     never the one that waits (the page and the status bar read its roll-up). The stores are still drawn in the list's order. */
+  const current = currentStore();
+  const reads = new Map([...list.filter((s) => s.name === current), ...list.filter((s) => s.name !== current)].map((s) => [s, apiGetFleetShell(s.name)]));
+  const groups = await Promise.all(list.map(async (s) => ({ store: s, res: await reads.get(s) })));
   lastStoreFleets = groups;
   const own = groups.find((g) => g.store.name === currentStore());
   lastSidebarFleet = own && own.res.kind === "data" ? own.res : null;
-  if (lastSidebarFleet) refreshAttention(readTool).then(() => paintSidebar());
-  else updateStatusBar(null);
+  if (!lastSidebarFleet) updateStatusBar(null);
   paintSidebar();
 }
 
@@ -440,7 +447,8 @@ function paintSidebar() {
   if (frontDoor()) {
     if (!lastStoreFleets) return;
     paintStoreServerLists(serverList, lastStoreFleets, currentRoute().name === "server" ? currentRoute().param : null, currentStore());
-    updateStatusBar(lastSidebarFleet ? lastSidebarFleet.data : null);
+    /* The extras (size, ping) were started with the refresh above, so a repaint does not ask for them again. */
+    updateStatusBar(lastSidebarFleet ? lastSidebarFleet.data : null, false);
     return;
   }
   const res = lastSidebarFleet;
@@ -589,7 +597,8 @@ async function refreshStatusExtras() {
   statusSeat = seatLabel(session);
   statusBuild = session && typeof session.build === "string" && session.build !== "" ? session.build : null;
   statusCollection = state;
-  renderStatusBar();
+  /* #11998: they can land before the first fleet roll-up, when there is no bar to draw yet (it would flash "Fleet unavailable"). */
+  if (statusFleet) renderStatusBar();
 }
 
 /* The quiet build item, last on the bar so it sits in the same place on every page. */
@@ -664,10 +673,10 @@ function notePageUpdated(ms) {
   if (statusFleet) renderStatusBar();
 }
 
-function updateStatusBar(d) {
+function updateStatusBar(d, withExtras = true) {
   statusFleet = d || null;
   renderStatusBar();
-  if (d) refreshStatusExtras();
+  if (d && withExtras) refreshStatusExtras();
 }
 
 /* ─────────────────────────── refresh loop ─────────────────────────── */
@@ -819,7 +828,7 @@ function refreshShell() {
    discard an in-progress edit, or waste a read against a page opened to read once), and neither is a page whose
    own last render's reads are still outstanding (#4191): a poll landing mid-load would fire every one of its
    panel reads a second time on top of the first, which is exactly what doubled audit_config on the Config tab.
-   #7935: the shell's reads (the sidebar's fleet read, the view list, the AG probe) count in the same read count, so
+   #7935: the shell's reads (the view list, the AG probe; not the sidebar's fleet reads, #11998) count in the same read count, so
    each caller asks hasInFlightReads() BEFORE refreshShell() starts this tick's reads, and the answer reflects only
    what the PREVIOUS render left running. The page then renders in the same pass as the shell, and its /api/fleet
    joins the sidebar's request (#3895) instead of following it a tick later as a second roll-up. The
