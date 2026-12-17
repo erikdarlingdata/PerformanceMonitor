@@ -74,16 +74,18 @@ jobs:
           if ($LASTEXITCODE -ne 0 -or -not $tag) { throw "Cannot read the latest release (gh exit $LASTEXITCODE)" }
           Write-Host "Old build: release $tag"
           New-Item -ItemType Directory -Force -Path old-assets | Out-Null
-          gh release download $tag --repo "$env:GITHUB_REPOSITORY" --dir old-assets --pattern 'PerformanceMonitorLite-lite-Setup.exe' --pattern 'PerformanceMonitorDarlingViewer-darlingviewer-Setup.exe' --pattern 'SHA256SUMS.txt'
+          gh release download $tag --repo "$env:GITHUB_REPOSITORY" --dir old-assets --pattern 'PerformanceMonitorLite-lite-Setup.exe' --pattern 'PerformanceMonitorDarlingViewer-darlingviewer-Setup.exe'
           if ($LASTEXITCODE -ne 0) { throw "gh release download $tag failed (exit $LASTEXITCODE)" }
-          $sums = Get-Content old-assets/SHA256SUMS.txt
+          # The release's SHA256SUMS.txt lists the zips, the msi and the Export zips but not the two Velopack Setup.exe files, so the
+          # check is against the sha256 digest GitHub records for each uploaded asset.
+          $assets = gh release view $tag --repo "$env:GITHUB_REPOSITORY" --json assets | ConvertFrom-Json
           foreach ($name in 'PerformanceMonitorLite-lite-Setup.exe', 'PerformanceMonitorDarlingViewer-darlingviewer-Setup.exe') {
-            $line = $sums | Where-Object { $_ -match ('\s' + [regex]::Escape($name) + '$') } | Select-Object -First 1
-            if (-not $line) { throw "$name is not listed in release $tag's SHA256SUMS.txt" }
-            $want = ($line -split '\s+')[0].ToLowerInvariant()
+            $asset = $assets.assets | Where-Object { $_.name -eq $name } | Select-Object -First 1
+            if (-not $asset -or $asset.digest -notmatch '^sha256:(?<h>[0-9a-f]{64})$') { throw "$name has no sha256 digest on release $tag (digest: '$($asset.digest)')" }
+            $want = $Matches['h']
             $have = (Get-FileHash "old-assets/$name" -Algorithm SHA256).Hash.ToLowerInvariant()
-            if ($want -ne $have) { throw "$name does not match release $tag's SHA256SUMS.txt (listed $want, downloaded $have)" }
-            Write-Host "$name verified against SHA256SUMS.txt ($have)"
+            if ($want -ne $have) { throw "$name does not match release $tag's recorded digest (listed $want, downloaded $have)" }
+            Write-Host "$name matches the release's sha256 digest ($have). Authenticode: $((Get-AuthenticodeSignature "old-assets/$name").Status)"
           }
 
       # Unpacks the new Lite and Viewer exes (the apps the test starts by path) and packs the new Lite Setup.exe.
