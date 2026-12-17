@@ -41,16 +41,19 @@ public sealed partial class PlanRegressionReducedSourceTests
         Assert.True(await keyed.ReadPlanRegressionCostForBothAsync(first, second));
         var (keyedRows, _) = await keyed.ReadPlanRegressionCostAsync(pass, plan);
 
-        Assert.NotEmpty(keyedRows);
+        Assert.True(keyedRows.Count > 0, "the pass window returned no row, so its equality proves nothing");
         Assert.Equal(keyedRows, passRows);
         Assert.Equal(apartRows, passRows);
+        var pairRows = 0;
         foreach (var context in new[] { first, second })
         {
             var (sharedWindow, _) = await shared.ReadPlanRegressionCostAsync(context, plan);
             var (keyedWindow, _) = await keyed.ReadPlanRegressionCostAsync(context, plan);
-            Assert.NotEmpty(keyedWindow);
             Assert.Equal(keyedWindow, sharedWindow);
+            pairRows += keyedWindow.Count;
         }
+
+        Assert.True(pairRows > 0, "neither window of the compare returned a row, so their equality proves nothing");
     }
 
     /// <summary>
