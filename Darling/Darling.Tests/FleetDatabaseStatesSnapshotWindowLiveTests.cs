@@ -258,7 +258,7 @@ internal static class DatabaseStatesOldChunks
     {
         var names = new HashSet<string>(StringComparer.Ordinal);
         await using var probe = new NpgsqlCommand("SELECT to_jsonb(c)::text FROM _timescaledb_catalog.chunk AS c LIMIT 1", connection);
-        throw new InvalidOperationException("PROBE " + await probe.ExecuteScalarAsync(ct));
+        if (names.Count == 0) throw new InvalidOperationException("PROBE " + await probe.ExecuteScalarAsync(ct));
         return names;
     }
 }
