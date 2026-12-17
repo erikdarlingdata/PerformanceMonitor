@@ -1198,8 +1198,7 @@ public sealed class AddServerCommandTests : IDisposable
                     return code;
                 }
 
-                Assert.SkipWhen(!store.SaveCredential("probe", "u", "p"), "This session cannot write to Windows Credential Manager.");
-                store.DeleteCredential("probe");
+                CredentialManagerSession.SkipWhenNoLogonSession(store);
 
                 Assert.Equal(0, await Add("first-value"));
                 Assert.Equal(("monitor", "first-value"), credentials.GetCredential(id!));
@@ -1210,7 +1209,6 @@ public sealed class AddServerCommandTests : IDisposable
             {
                 if (id is not null)
                     store.DeleteCredential(id);
-                store.DeleteCredential("probe");
             }
         }
     }
