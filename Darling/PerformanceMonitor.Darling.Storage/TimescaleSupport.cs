@@ -420,7 +420,7 @@ public static partial class TimescaleSupport
     /// batch spans the whole hash range, so the read decompresses every batch of the window. Sorted by hash within each server's rows, a
     /// batch carries a narrow hash range, and the auto-created min/max sparse index on <c>query_hash</c> lets the read skip the batches
     /// outside it; measured in a lab, this order cut the cold read's block reads by 82 percent with the same rows. The sparse
-    /// index is left to TimescaleDB: a bloom filter on an orderby column is refused. The segmentby stays <c>server_id</c>.
+    /// index is left to TimescaleDB: a bloom filter on one orderby column alone is refused. The segmentby stays <c>server_id</c>.
     /// Spelled as <see cref="CompressionEnabledStateSql"/> spells the hypertable's orderby (<see cref="CompressionOrderByFor"/>).
     /// </summary>
     public const string QueryStatsOrderBy = "query_hash, collection_time DESC";
@@ -15680,9 +15680,144 @@ LEFT JOIN LATERAL (
             }
         }
 
+        if (!skipEnable)
+        {
+            await ConvergeRestartRowSparseIndexAsync(connection, logger, cancellationToken);
+        }
+
         logger?.LogInformation(
             "TimescaleDB: compression policy ({Days}d) in place on {Applied}/{Total} collector table(s); {AlreadyEnabled} already had compression enabled with the shipped segmentby, so no ALTER was issued for them (#3817 — that statement takes an AccessExclusiveLock even when it changes nothing)",
             CompressAfterDays, applied, HypertableTables.Count, enabledAlready);
+        return applied;
+    }
+
+    /// <summary>
+    /// #11955: the TimescaleDB release from which the lists below work. An explicit <c>timescaledb.sparse_index</c> list exists from 2.22, blooms
+    /// over several columns from 2.26, and 2.27 changed how those are stored, so it does not read the ones 2.26 wrote.
+    /// </summary>
+    public static readonly Version RestartRowSparseIndexMinVersion = new(2, 27);
+
+    /// <summary>
+    /// #11955: the per-batch sparse entries <c>collect.query_stats</c> compresses with. <c>minmax(sample_interval_seconds)</c> lets a read of the
+    /// restart rows (the value 0, the least the column holds) skip a batch that has none instead of decompressing it. An explicit list replaces the
+    /// entries TimescaleDB derives from the table's indexes, so the bloom from <c>idx_query_stats_server_hash_time</c> is named again here.
+    /// <see cref="ConvergeRestartRowSparseIndexAsync"/> looks only for the minmax entry, so a later change to this list, or to
+    /// <see cref="ProcedureStatsSparseIndex"/>, needs its own step to reach a store that already has it.
+    /// </summary>
+    public const string QueryStatsSparseIndex = "minmax(sample_interval_seconds), bloom(query_hash, collection_time)";
+
+    /// <summary>
+    /// #11955: <c>collect.procedure_stats</c>'s list, for the reason <see cref="QueryStatsSparseIndex"/> gives, with the two blooms TimescaleDB
+    /// derives from the procedure name index named again.
+    /// </summary>
+    public const string ProcedureStatsSparseIndex = "minmax(sample_interval_seconds), bloom(database_name), bloom(database_name, collection_time)";
+
+    /// <summary>The sparse-entry list <paramref name="table"/> wants (#11955), or <c>null</c> for a table with none.</summary>
+    public static string? RestartRowSparseIndexFor(string table)
+    {
+        var bare = table.AsSpan(table.LastIndexOf('.') + 1);
+        if (bare.Equals(QueryStatsTable, StringComparison.Ordinal))
+        {
+            return QueryStatsSparseIndex;
+        }
+
+        return bare.Equals("procedure_stats", StringComparison.Ordinal) ? ProcedureStatsSparseIndex : null;
+    }
+
+    /// <summary>
+    /// #11955: the statement that gives <paramref name="table"/> its sparse-entry list. The segmentby and orderby are stated as the enable
+    /// statement states them (the sparse list needs an orderby, and a table with none of its own compresses on the time descending, which is
+    /// what it is stated as), so neither changes. New settings apply to chunks compressed after the statement; a chunk already compressed
+    /// keeps the entries it has until retention drops it.
+    /// </summary>
+    public static string RestartRowSparseIndexSql(string table)
+    {
+        var bare = table.Substring(table.LastIndexOf('.') + 1);
+        var orderBy = CompressionOrderByFor(bare) ?? "collection_time DESC";
+        return $"ALTER TABLE collect.{bare} SET (timescaledb.compress, timescaledb.compress_segmentby = '{CompressionSegmentByFor(bare)}', "
+            + $"timescaledb.compress_orderby = '{orderBy}', timescaledb.sparse_index = '{RestartRowSparseIndexFor(bare)}')";
+    }
+
+    /// <summary>
+    /// #11955: the <c>collect</c> hypertables of <see cref="RestartRowSparseIndexFor"/> whose settings already carry the restart-row entry.
+    /// TimescaleDB keeps a hypertable's explicit entries in <c>_timescaledb_catalog.compression_settings.index</c> (a chunk has a row of its
+    /// own, with the entries it was compressed with), which only releases from <see cref="RestartRowSparseIndexMinVersion"/> have, so the
+    /// caller reads the version first.
+    /// </summary>
+    public const string RestartRowSparseIndexStateSql = @"
+SELECT h.hypertable_name,
+       EXISTS (
+           SELECT 1
+           FROM _timescaledb_catalog.compression_settings AS cs
+           CROSS JOIN LATERAL jsonb_array_elements(cs.index) AS e
+           WHERE cs.relid = format('%I.%I', h.hypertable_schema, h.hypertable_name)::regclass
+           AND   e->>'type' = 'minmax'
+           AND   e->>'column' = 'sample_interval_seconds') AS carried
+FROM timescaledb_information.hypertables AS h
+WHERE h.hypertable_schema = 'collect'
+AND   h.compression_enabled
+AND   h.hypertable_name = ANY($1)";
+
+    /// <summary>
+    /// #11955: gives <c>query_stats</c> and <c>procedure_stats</c> the restart-row sparse entry (<see cref="QueryStatsSparseIndex"/>) on a
+    /// TimescaleDB that takes one (<see cref="RestartRowSparseIndexMinVersion"/>), once. A store on an older release, a plain PostgreSQL store
+    /// (no extension version, no compressed hypertables) and a table already carrying the entry are left alone, so the statement, which takes
+    /// an AccessExclusiveLock as every settings ALTER does, runs once per table and not on each hourly pass. A busy table is tried again on the
+    /// next pass. Chunks already compressed are not touched. Returns how many tables the statement was applied to.
+    /// </summary>
+    public static async Task<int> ConvergeRestartRowSparseIndexAsync(NpgsqlConnection connection, ILogger? logger, CancellationToken cancellationToken = default)
+    {
+        if (connection is null)
+        {
+            throw new ArgumentNullException(nameof(connection));
+        }
+
+        var version = await ReadTimescaleVersionAsync(connection, logger, cancellationToken);
+        if (version is null || version < RestartRowSparseIndexMinVersion)
+        {
+            return 0;
+        }
+
+        var tables = new[] { QueryStatsTable, "procedure_stats" };
+        var carried = new HashSet<string>(StringComparer.Ordinal);
+        var enabled = new HashSet<string>(StringComparer.Ordinal);
+        try
+        {
+            using var probe = new NpgsqlCommand(RestartRowSparseIndexStateSql, connection) { CommandTimeout = SetupTimeoutSeconds };
+            probe.Parameters.AddWithValue(NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Text, tables);
+            await using var reader = await probe.ExecuteReaderAsync(cancellationToken);
+            while (await reader.ReadAsync(cancellationToken))
+            {
+                enabled.Add(reader.GetString(0));
+                if (!reader.IsDBNull(1) && reader.GetBoolean(1))
+                {
+                    carried.Add(reader.GetString(0));
+                }
+            }
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            logger?.LogDebug("TimescaleDB: could not read the compression sparse entries of query_stats and procedure_stats (#11955), so the next pass reads them again: {Message}", ex.Message);
+            return 0;
+        }
+
+        var applied = 0;
+        foreach (var table in tables)
+        {
+            if (!enabled.Contains(table) || carried.Contains(table))
+            {
+                continue;
+            }
+
+            var outcome = await TryRunBoundedDdlAsync(
+                connection, new[] { RestartRowSparseIndexSql(table) }, logger,
+                $"the sparse entry on collect.{table}'s restart-row column (#11955)", cancellationToken);
+            if (outcome == BoundedDdlOutcome.Applied)
+            {
+                applied++;
+            }
+        }
+
         return applied;
     }
 
@@ -22348,7 +22483,7 @@ public sealed class RollupCoverage
     }
 
     /// <summary>
-    /// #10226: the successor hourly a legacy hourly's stitch reads:<paramref name="successorHourly"/>, or its io hourly (<see cref="TimescaleSupport.IoSuccessorOf"/>)
+    /// #10226: the successor hourly a legacy hourly's stitch reads: <paramref name="successorHourly"/>, or its io hourly (<see cref="TimescaleSupport.IoSuccessorOf"/>)
     /// when the interval hourly holds no row and the io hourly does. A store that took the interval rollups and their freeze in one upgrade has an interval
     /// hourly that never filled, so its legacy hourly stitches to the io hourly that carries the hours after it, as <see cref="DailyStitchSuccessor"/> does
     /// for the dailies.
