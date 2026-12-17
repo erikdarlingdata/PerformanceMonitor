@@ -217,8 +217,8 @@ public partial class RecommendationsTab : UserControl
         catch (Exception ex)
         {
             AppLogger.Error("Recommendations", $"Failed to load recommendations: {ex.Message}", ex);
-            // Fall back to the empty state rather than leaving the spinner up.
-            ApplyViewModel(LiteRecommendationsViewModel.FromItems(Array.Empty<LiteRecommendationItem>()));
+            // The failed notice replaces the spinner. The empty state is the all-clear, which a failed read cannot give (#11994).
+            ApplyViewModel(LiteRecommendationsViewModel.Failed());
         }
         finally
         {
@@ -300,10 +300,11 @@ public partial class RecommendationsTab : UserControl
             }
 
             /* #11994: a pass that ended on a fault returned no finding, so mapping the empty list below would render the all-clear.
-               The cards on screen stay as they were and the status says the generate failed. */
+               The failed notice takes the spinner's place. */
             if (analysisService.LastPassFaulted)
             {
                 StatusText.Text = "Generate failed. See log.";
+                ApplyViewModel(LiteRecommendationsViewModel.Failed());
                 return;
             }
 
@@ -332,7 +333,7 @@ public partial class RecommendationsTab : UserControl
         {
             AppLogger.Error("Recommendations", $"Failed to generate recommendations: {ex.Message}", ex);
             StatusText.Text = "Generate failed. See log.";
-            ApplyViewModel(LiteRecommendationsViewModel.FromItems(Array.Empty<LiteRecommendationItem>()));
+            ApplyViewModel(LiteRecommendationsViewModel.Failed());
         }
         finally
         {
@@ -430,6 +431,7 @@ public partial class RecommendationsTab : UserControl
         var replicaNote = vm.State is LiteRecommendationsState.Loaded or LiteRecommendationsState.Empty ? vm.ReplicaNote : null;
         ReplicaNoteText.Text = replicaNote ?? string.Empty;
         ReplicaNoteText.Visibility = replicaNote is null ? Visibility.Collapsed : Visibility.Visible;
+        FailedMessage.Visibility = vm.State is LiteRecommendationsState.Failed ? Visibility.Visible : Visibility.Collapsed;
 
         switch (vm.State)
         {
@@ -457,6 +459,14 @@ public partial class RecommendationsTab : UserControl
                 InsufficientDataMessage.Visibility = Visibility.Collapsed;
                 WindowEmptyMessage.Text = vm.WindowEmptyMessage;
                 WindowEmptyMessage.Visibility = Visibility.Visible;
+                break;
+
+            case LiteRecommendationsState.Failed:
+                LoadingOverlay.IsLoading = false;
+                SectionsScroll.Visibility = Visibility.Collapsed;
+                EmptyMessage.Visibility = Visibility.Collapsed;
+                InsufficientDataMessage.Visibility = Visibility.Collapsed;
+                WindowEmptyMessage.Visibility = Visibility.Collapsed;
                 break;
 
             case LiteRecommendationsState.Empty:

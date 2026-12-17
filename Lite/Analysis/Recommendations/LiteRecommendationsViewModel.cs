@@ -39,6 +39,9 @@ public enum LiteRecommendationsState
     /// </summary>
     WindowEmpty,
 
+    /// <summary>The read or the analysis failed (#11994), so there is no answer: a notice is shown, never the all-clear.</summary>
+    Failed,
+
     /// <summary>The read completed and produced zero recommendations — the all-clear.</summary>
     Empty,
 
@@ -277,6 +280,10 @@ public sealed class LiteRecommendationsViewModel
     /// <summary>Builds the loading-state view-model (no data yet, read in flight).</summary>
     public static LiteRecommendationsViewModel Loading() =>
         new(Array.Empty<LiteRecommendationSectionViewModel>(), LiteRecommendationsState.Loading, string.Empty);
+
+    /// <summary>Builds the failed-state view-model (#11994): the load or the analysis ended on an error, so nothing is known.</summary>
+    public static LiteRecommendationsViewModel Failed() =>
+        new(Array.Empty<LiteRecommendationSectionViewModel>(), LiteRecommendationsState.Failed, string.Empty);
 
     /// <summary>
     /// Builds the insufficient-data-state view-model from the engine's message (or the default when
