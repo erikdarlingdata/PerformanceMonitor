@@ -96,7 +96,7 @@ public sealed class ViewerOverviewFleetReadLiveTests
             /* The extras seeds reach the read too: a server with a column near its limit, one with a deviating database, one with an alert nobody hears. */
             Assert.NotNull(fleet.Cards[DmvOnly].IdentityCapacity);
             Assert.Equal(1, fleet.Cards[DmvOnly].IdentityCapacity!.ColumnsAtBar);
-            Assert.Equal(["Orders"], fleet.Cards[DmvOnly].DatabaseStates!.Deviations.Select(d => d.Database));
+            Assert.Equal(["Broken"], fleet.Cards[DmvOnly].DatabaseStates!.Deviations.Select(d => d.Database));
             Assert.NotEmpty(fleet.Cards[Busy].AgentAlertGaps);
             Assert.Null(fleet.Cards[NeverCollected].IdentityCapacity);
             Assert.False(fleet.Cards[PgTarget].DatabaseStates!.Collected);
@@ -217,14 +217,14 @@ public sealed class ViewerOverviewFleetReadLiveTests
 
     private static async Task SeedExtrasAsync(NpgsqlConnection connection, CancellationToken ct)
     {
-        /* Database states: two snapshots, one database that deviates in both (OFFLINE, no expected state) and one that does not. The PostgreSQL target has none. */
+        /* Database states: two snapshots, one database that deviates in both (SUSPECT, no expected state), one OFFLINE that does not deviate and one that is fine. The PostgreSQL target has none. */
         /* One snapshot is one instant for every database in it. */
         var snapshotAt = new Dictionary<double, DateTime> { [30.0] = Ago(30), [15.0] = Ago(15) };
-        foreach (var (minutes, database, state) in new[] { (30.0, "Sales", "ONLINE"), (30.0, "Orders", "OFFLINE"), (15.0, "Sales", "ONLINE"), (15.0, "Orders", "OFFLINE") })
+        foreach (var (minutes, database, state) in new[] { (30.0, "Sales", "ONLINE"), (30.0, "Orders", "OFFLINE"), (15.0, "Sales", "ONLINE"), (15.0, "Orders", "OFFLINE"), (30.0, "Broken", "SUSPECT"), (15.0, "Broken", "SUSPECT") })
         {
             await ExecAsync(connection, ct,
                 "INSERT INTO database_states (collection_id, collection_time, server_id, server_name, database_name, database_id, state_desc, is_in_standby) VALUES ($1,$2,$3,'s',$4,$6,$5,FALSE)",
-                CollectionIdGenerator.Next(), snapshotAt[minutes], DmvOnly, database, state, database == "Sales" ? 5 : 6);
+                CollectionIdGenerator.Next(), snapshotAt[minutes], DmvOnly, database, state, database == "Sales" ? 5 : database == "Orders" ? 6 : 7);
         }
 
         /* Identity capacity, scanned a day ago: a column at the critical band, one in a database the snapshot records OFFLINE and one in a database it no
