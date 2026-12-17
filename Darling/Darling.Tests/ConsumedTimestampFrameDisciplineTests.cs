@@ -1063,7 +1063,7 @@ public sealed class ConsumedTimestampFrameDisciplineTests
        at cb208f6a4: 130 MCP source files across both SKUs, 131 ToString("o") sites over 27 files in
        Darling's Mcp/ alone, and 459 production .cs files across the Darling viewer and Lite. */
     private const int MinimumMcpFiles = 100;
-    private const int MinimumMcpEmissionSites = 80; /* #11469: reads that print a UTC instant moved to McpHelpers.FormatUtcInstant, so fewer ToString("o") sites remain (96 after that move). */
+    private const int MinimumMcpEmissionSites = 30; /* #11469, #11922: reads that print a UTC instant moved to McpHelpers.FormatUtcInstant, so fewer ToString("o") sites remain (96 after the first move, 43 after the second). */
     private const int MinimumRenderFiles = 380;
 
     /* The render sites the scan JUDGES - resolved to one frame and compared against their renderer.
@@ -1136,7 +1136,7 @@ public sealed class ConsumedTimestampFrameDisciplineTests
 
         Assert.True(files.Length >= MinimumMcpFiles, $"only {files.Length} MCP files scanned — check the globs");
         Assert.True(emissions >= MinimumMcpEmissionSites, $"only {emissions} ToString(\"o\") sites in Darling's Mcp/");
-        Assert.True(darlingEmissionFiles.Count >= 20, $"only {darlingEmissionFiles.Count} Darling Mcp/ files emit one");
+        Assert.True(darlingEmissionFiles.Count >= 8, $"only {darlingEmissionFiles.Count} Darling Mcp/ files emit one");
 
         var register = FrameRegister();
         var found = new Dictionary<(string File, string Column, string Tables), int>();

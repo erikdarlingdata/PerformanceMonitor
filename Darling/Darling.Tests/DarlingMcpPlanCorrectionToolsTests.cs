@@ -131,8 +131,8 @@ public sealed class DarlingMcpPlanCorrectionToolsTests
 
         var row = array[0]!.AsObject();
         Assert.Equal("db", (string?)row["database_name"]);
-        Assert.Equal(newest.ToString("o"), (string?)row["last_seen"]);
-        Assert.Equal(oldest.ToString("o"), (string?)row["first_seen"]);
+        Assert.Equal(McpHelpers.FormatUtcInstant(newest), (string?)row["last_seen"]);
+        Assert.Equal(McpHelpers.FormatUtcInstant(oldest), (string?)row["first_seen"]);
         Assert.Equal(17L, (long?)row["capture_count"]);
     }
 

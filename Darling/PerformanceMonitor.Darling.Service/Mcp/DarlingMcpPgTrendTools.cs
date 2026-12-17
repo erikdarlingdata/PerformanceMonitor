@@ -801,7 +801,7 @@ public sealed class DarlingMcpPgTrendTools
                 worst_interval_cache_hit_pct = worst is not null
                     ? Math.Round(worst.WorstCacheHitPct!.Value, 2)
                     : (double?)null,
-                worst_interval_at = worst?.WorstCacheHitAt,
+                worst_interval_at = McpHelpers.FormatUtcInstant(worst?.WorstCacheHitAt),
                 /* Max over the RATED intervals — each bucket's own peak (#3897); null only if no interval could be
                    rated (#3653, unreachable today). */
                 peak_temp_bytes_per_second = points.Max(p => p.PeakTempBytesPerSecond) is { } peakTemp ? Math.Round(peakTemp, 1) : (double?)null,

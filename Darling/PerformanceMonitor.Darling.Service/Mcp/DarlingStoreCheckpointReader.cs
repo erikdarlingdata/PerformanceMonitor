@@ -251,8 +251,8 @@ SELECT pg_catalog.to_regclass('collect.store_checkpoints') IS NOT NULL,
             rows.Add(new Checkpoint
             {
                 Kind = reader.GetString(0),
-                StartedAt = DateTime.SpecifyKind(reader.GetDateTime(1), DateTimeKind.Unspecified),
-                EndedAt = reader.IsDBNull(2) ? null : DateTime.SpecifyKind(reader.GetDateTime(2), DateTimeKind.Unspecified),
+                StartedAt = DateTime.SpecifyKind(reader.GetDateTime(1), DateTimeKind.Utc),
+                EndedAt = reader.IsDBNull(2) ? null : DateTime.SpecifyKind(reader.GetDateTime(2), DateTimeKind.Utc),
                 Reason = reader.IsDBNull(3) ? null : reader.GetString(3),
                 Flags = reader.IsDBNull(4) ? null : reader.GetString(4),
                 BuffersWritten = reader.IsDBNull(5) ? null : reader.GetInt32(5),
