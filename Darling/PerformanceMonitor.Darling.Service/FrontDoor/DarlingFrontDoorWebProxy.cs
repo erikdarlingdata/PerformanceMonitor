@@ -10,6 +10,7 @@ using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Net.Http;
@@ -45,7 +46,8 @@ namespace PerformanceMonitor.Darling.Service.FrontDoor;
 /// <para><b>What crosses.</b> Out: <c>Accept</c>, <c>Accept-Language</c>, <c>Content-Type</c>, the body, and the store's own session
 /// cookie from <see cref="DarlingFrontDoorWebSession"/>. Nothing else is copied, so the browser's cookie, <c>Authorization</c>,
 /// <c>Origin</c>, <c>Referer</c>, <c>X-Forwarded-*</c> and <c>X-Darling-Store</c> never reach a store, and <c>Host</c> is the store's
-/// own. Back: the status, <c>Content-Type</c>, <c>Retry-After</c> and the body, streamed. A store's <c>Set-Cookie</c> and its security
+/// own. Back: the status, <c>Content-Type</c>, <c>Retry-After</c>, <c>Server-Timing</c> (the store's, plus an <c>fd</c> metric for the
+/// hop, only when the store wrote one) and the body, streamed. A store's <c>Set-Cookie</c> and its security
 /// headers are dropped: a browser never holds a store's session, and the front door's own headers are the ones on every answer. An
 /// answer whose type is not JSON is sent as a download (<see cref="CopyContentType"/>), so it never opens as a page on the front
 /// door's address.</para>
@@ -509,6 +511,16 @@ internal sealed class DarlingFrontDoorWebProxy
                 if (response.Headers.TryGetValues("Retry-After", out var retryAfter))
                 {
                     context.Response.Headers.RetryAfter = retryAfter.ToArray();
+                }
+
+                /* #11931: a store writes Server-Timing on its /api/read/* answers (#11848). It goes to the browser as the store wrote it,
+                   plus fd: the time from the front door taking the request to the store's answer headers, so the hop shows beside the
+                   store's own total. A store that wrote none (a page before sign-in, another route, an older build) adds nothing. */
+                if (response.Headers.TryGetValues("Server-Timing", out var serverTiming))
+                {
+                    var fdMs = Stopwatch.GetElapsedTime(started).TotalMilliseconds;
+                    context.Response.Headers["Server-Timing"] =
+                        string.Join(", ", serverTiming) + ", fd;dur=" + fdMs.ToString("0.0", CultureInfo.InvariantCulture);
                 }
 
                 await response.Content.CopyToAsync(context.Response.Body, ct);
