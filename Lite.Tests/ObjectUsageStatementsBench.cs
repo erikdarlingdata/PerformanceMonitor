@@ -102,6 +102,7 @@ public sealed class ObjectUsageStatementsBench : IDisposable
         {
             ("OLD", OldSql),
             ("NEW", LocalDataService.ObjectUsageStatementsSql),
+            ("NEWEQ", LocalDataService.ObjectUsageStatementsSql.Replace("k.query_id IS NOT DISTINCT FROM s.query_id", "k.query_id = s.query_id").Replace("k.query_id IS NOT DISTINCT FROM g.query_id", "k.query_id = g.query_id")),
         };
         var only = Environment.GetEnvironmentVariable("BENCH_ONLY");
         if (only is not null)
@@ -118,6 +119,15 @@ public sealed class ObjectUsageStatementsBench : IDisposable
         {
             try
             {
+            using (var pc = conn.CreateCommand())
+            {
+                pc.CommandText = "EXPLAIN " + sql.Replace("$1", "7").Replace("$2", "'Sales'").Replace("$3", $"TIMESTAMP '{start:yyyy-MM-dd HH:mm:ss}'");
+                using var pr = await pc.ExecuteReaderAsync();
+                var plan = new StringBuilder();
+                while (await pr.ReadAsync()) { for (var i = 0; i < pr.FieldCount; i++) { plan.AppendLine(pr.GetValue(i)?.ToString()); } }
+                File.WriteAllText(Out + "." + name + ".plan", plan.ToString());
+            }
+
             var times = new System.Collections.Generic.List<double>();
             var rows = 0;
             for (var i = 0; i < 4; i++)
