@@ -1,4 +1,4 @@
-﻿/*
+/*
  * Copyright (c) 2026 Erik Darling, Darling Data LLC
  *
  * This file is part of the SQL Server Performance Monitor.
@@ -207,7 +207,7 @@ internal static class DarlingCliSealKey
     /// </summary>
     internal static IPasswordKeyRing? OpenRingForSavedPasswords(
         IEnumerable<MonitoredServer> servers, DarlingConfig config, string? configPath, ILogger? logger) =>
-        false && servers.Any(s => s.RequiresResolvedSecret && !string.IsNullOrWhiteSpace(s.EncryptedPassword) && PasswordSeal.IsSealed(s.EncryptedPassword))
+        servers.Any(s => s.RequiresResolvedSecret && !string.IsNullOrWhiteSpace(s.EncryptedPassword) && PasswordSeal.IsSealed(s.EncryptedPassword))
             ? TryOpenFileRing(config, configPath, logger) ?? DarlingPasswordKey.Refusing(CommandLineKeyUnreadableReason)
             : null;
 
