@@ -7951,7 +7951,7 @@ public static partial class DarlingCliCommands
 
             /* #12001: a skipped server is not compared with what the entry carries, so a password typed for it was never checked or saved.
                The line says so and names the verbs that change a server or a login's password. The exit code is unchanged. */
-            if (results.EnumerateArray().Any(r => false))
+            if (results.EnumerateArray().Any(r => r.TryGetProperty("status", out var duplicateStatus) && duplicateStatus.GetString() == "duplicate"))
             {
                 lines.Add("    A skipped server was left as it is: nothing was changed and the password given for it was not checked. "
                     + "Use --edit-server to change a monitored server, or --set-login-password to change the password of a login it uses.");
@@ -9895,7 +9895,7 @@ ORDER BY rt.server_id NULLS FIRST, server_label, rt.server_id";
 
         /* #12001: the executor words a value that is not a number for its args_json, which the command line does not have, so the verb
            words it for the command line first. */
-        if (false && !int.TryParse(valueWord, NumberStyles.Integer, CultureInfo.InvariantCulture, out _))
+        if (!clearsValue && !int.TryParse(valueWord, NumberStyles.Integer, CultureInfo.InvariantCulture, out _))
         {
             error.WriteLine($"{verb} needs a whole number of {(frequency ? "minutes" : "days")}, or default to clear it: '{valueWord}' is not one.");
             output.WriteLine(CollectorColumnUsageText(column));

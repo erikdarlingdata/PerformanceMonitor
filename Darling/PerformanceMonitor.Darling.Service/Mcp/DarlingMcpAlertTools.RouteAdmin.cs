@@ -808,7 +808,7 @@ public sealed partial class DarlingMcpAlertTools
             customNames = rules.Select(r => CustomAlertEvaluator.MetricNameFor(r.Id)).ToList();
         }
 
-        return null;
+        return NotificationRouteKinds.UnknownMetricNote(match, customNames);
     }
 
     private const string SeveritiesHelp = "critical, warning or both; both is the default and takes every alert. An alert that is not Critical counts as Warning, except a recovery delivered as an alert of its own (Server Restored, AG Replica Reconnected), which is routed at the tier of the firing it closes. A route whose filter excludes an alert does not match it, and matching goes on to the next route and ends at the default channels";
