@@ -95,7 +95,7 @@ public sealed class ViewerOverviewFleetReadLiveTests
 
             /* The extras seeds reach the read too: a server with a column near its limit, one with a deviating database, one with an alert nobody hears. */
             var perServerIdentity = await viewer.GetIdentityCapacityCardAsync(DmvOnly, now, ct);
-            Assert.True(fleet.Cards[DmvOnly].IdentityCapacity is not null, "per-server: " + perServerIdentity?.ColumnsAtBar + " rows " + await ExecScalarAsync(connection, ct, "SELECT count(*) || ' ' || count(percent_used) || ' ' || coalesce(max(percent_used)::text,'-') FROM collect.identity_capacity WHERE server_id = " + DmvOnly) + " bands " + string.Join(",", (await DarlingIdentityCapacityReader.ReadNewestScansAsync(NpgsqlDataSource.Create(scratch.ConnectionString), DmvOnly, DatabaseFilter.All, now.AddHours(-168), now, 30, null, ct)).Columns.Select(c => c.DatabaseName + c.Band + c.PercentUsed)));
+            Assert.True(fleet.Cards[DmvOnly].IdentityCapacity is not null, "per-server: " + perServerIdentity?.ColumnsAtBar + " rows " + await ExecScalarAsync(connection, ct, "SELECT count(*) || ' ' || count(percent_used) || ' ' || coalesce(max(percent_used)::text,'-') FROM collect.identity_capacity WHERE server_id = " + DmvOnly) + " read " + System.Text.Json.JsonSerializer.Serialize((await DarlingIdentityCapacityReader.ReadNewestScansAsync(NpgsqlDataSource.Create(scratch.ConnectionString), DmvOnly, DatabaseFilter.All, now.AddHours(-168), now, 30, null, ct)) is var r ? new { cols = r.Columns.Select(c => c.DatabaseName + c.Band), dbs = r.Databases.Select(d => d.DatabaseName), om = r.Omitted } : null));
             Assert.Equal(1, fleet.Cards[DmvOnly].IdentityCapacity!.ColumnsAtBar);
             Assert.Equal(["Orders"], fleet.Cards[DmvOnly].DatabaseStates!.Deviations.Select(d => d.Database));
             Assert.NotEmpty(fleet.Cards[Busy].AgentAlertGaps);
@@ -238,7 +238,7 @@ public sealed class ViewerOverviewFleetReadLiveTests
         {
             var at = Ago(24 * 60.0);
             await ExecAsync(connection, ct,
-                "INSERT INTO collect.identity_capacity (collection_id, collection_time, server_id, server_name, database_name, column_name) VALUES ($1,$2,$3,'s',$4,NULL)",
+                "INSERT INTO collect.identity_capacity (collection_id, collection_time, server_id, server_name, database_name, column_name, skip_reason) VALUES ($1,$2,$3,'s',$4,NULL,NULL)",
                 CollectionIdGenerator.Next(), at, DmvOnly, database);
             if (percent > 0)
             {
