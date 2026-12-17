@@ -388,6 +388,9 @@ internal static class TrendPayloads
     public static string ServerClockNote(string field) =>
         field + " is the monitored server's local clock and carries no zone, so it is not UTC. get_server_properties has its utc_offset_minutes.";
 
+    /// <summary>What <c>get_plan_cache_bloat</c> says of <c>oldest_plan_create_time</c> (#11913): the DMV's creation_time, on the monitored server's clock.</summary>
+    public static readonly string PlanCacheServerClockNote = ServerClockNote("oldest_plan_create_time");
+
     /// <summary>The <c>time_basis</c> value for a field on the monitored server's wall clock.</summary>
     public const string ServerLocalBasis = "server_local";
 

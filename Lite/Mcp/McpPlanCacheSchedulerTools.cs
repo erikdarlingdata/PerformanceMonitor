@@ -58,10 +58,10 @@ public sealed class McpPlanCacheSchedulerTools
                 server = resolved.DisplayName,
                 captured_at = McpHelpers.FormatUtcInstant(capturedAt),
                 age_seconds = McpLatestSnapshotStamp.AgeSeconds(capturedAt, windowEnd),
-                /* #11913: oldest_plan_create_time is sys.dm_exec_query_stats.creation_time, the monitored server's own clock, as
-                   get_cpu_utilization's sample_time is (#11487). It stays zone-less, and the reply says so. */
+                /* #11913: the plan creation stamp below is the monitored server's own clock, as the CPU read's stamp is (#11487).
+                   It stays zone-less, and the reply says so. */
                 time_basis = TrendPayloads.ServerLocalBasis,
-                time_basis_note = TrendPayloads.ServerClockNote("oldest_plan_create_time"),
+                time_basis_note = TrendPayloads.PlanCacheServerClockNote,
                 summary = new
                 {
                     total_plans = summary.TotalPlans,
