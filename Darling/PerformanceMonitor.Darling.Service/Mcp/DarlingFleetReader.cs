@@ -1047,7 +1047,7 @@ AND   s.server_id <> 0";
                 }
 
                 /* After the failure is kept, so the siblings' own cancel exceptions find the slot taken. */
-                // mutation
+                await linked.CancelAsync();
                 return default!;
             }
         }
