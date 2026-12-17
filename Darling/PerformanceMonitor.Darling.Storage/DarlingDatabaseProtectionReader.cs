@@ -138,6 +138,27 @@ ORDER BY lower(r.database_name), r.database_name";
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(postgres);
+        var (databases, newest) = await ReadNewestCaptureRowsAsync(postgres, serverId, start, end, commandTimeoutSeconds, cancellationToken);
+        if (databases.Count == 0)
+        {
+            return new DatabaseProtectionRead(databases, newest);
+        }
+
+        var excluded = await ReadExcludedAsync(postgres, serverId, commandTimeoutSeconds, cancellationToken);
+        return new DatabaseProtectionRead(WithoutExcluded(databases, excluded), newest);
+    }
+
+    /// <summary>
+    /// The newest capture's rows of one server as stored (<see cref="NewestCaptureSql"/>), before the Excluded Databases list is applied. The one read
+    /// <see cref="ReadAsync"/> makes of the capture, so a caller that read every server's list once (<see cref="ReadFleetExcludedAsync"/>) applies it
+    /// with <see cref="WithoutExcluded"/> and gets what <see cref="ReadAsync"/> returns (#11968).
+    /// </summary>
+    public static async Task<(List<DatabaseProtectionFact> Databases, DateTime? NewestCapture)> ReadNewestCaptureRowsAsync(
+        NpgsqlDataSource postgres, int serverId, DateTime start, DateTime end,
+        int commandTimeoutSeconds = StorageCommandDeadlines.McpReadSeconds,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(postgres);
         DateTime? newest = null;
         var databases = new List<DatabaseProtectionFact>();
         await using (var command = postgres.CreateCommand(NewestCaptureSql))
@@ -163,13 +184,7 @@ ORDER BY lower(r.database_name), r.database_name";
             }
         }
 
-        if (databases.Count == 0)
-        {
-            return new DatabaseProtectionRead(databases, newest);
-        }
-
-        var excluded = await ReadExcludedAsync(postgres, serverId, commandTimeoutSeconds, cancellationToken);
-        return new DatabaseProtectionRead(WithoutExcluded(databases, excluded), newest);
+        return (databases, newest);
     }
 
     /// <summary>

@@ -74,6 +74,34 @@ public sealed partial class ViewerDataService
     }
 
     /// <summary>
+    /// #11968: <see cref="GetAgentAlertGapsAsync"/> for every id in <paramref name="serverIds"/> from one capture read and one coverage read over every server,
+    /// each answer the per-server one. A server with no capture inside the window has no gaps and makes no claim.
+    /// </summary>
+    internal async Task<Dictionary<int, IReadOnlyList<AgentAlertGap>>> GetAgentAlertGapsFleetAsync(
+        IReadOnlyList<int> serverIds, DateTime nowUtc, CancellationToken cancellationToken = default)
+    {
+        var reads = await DarlingAgentAlertReader.ReadFleetAsync(
+            _dataSource, serverIds, nowUtc - DarlingAgentAlertReader.FreshCaptureWindow, nowUtc,
+            ViewerCommandDeadlines.CurrentInteractiveReadSeconds, cancellationToken);
+        var gaps = serverIds.Distinct().ToDictionary(id => id, _ => (IReadOnlyList<AgentAlertGap>)Array.Empty<AgentAlertGap>());
+        if (reads.Count == 0)
+        {
+            return gaps;
+        }
+
+        /* #11361: the one resolver every surface uses, asked once for every server. It judges each server by its own registry row and the mute rules, as
+           the per-server ask does, so a server's answer does not depend on the others asked. */
+        var covered = await SevereErrorCoverage.ReadCoveredServerIdsAsync(
+            _dataSource, nowUtc, null, ViewerCommandDeadlines.CurrentInteractiveReadSeconds, cancellationToken);
+        foreach (var (serverId, read) in reads.Where(r => r.Value.HasCapture))
+        {
+            gaps[serverId] = AgentAlertStatus.Evaluate(read.Alerts, covered.Contains(serverId)).Gaps;
+        }
+
+        return gaps;
+    }
+
+    /// <summary>
     /// The overdue full backups, log backups and CHECKDBs of one server for the fleet card's chip (#6873): the value ("3 overdue") and the
     /// facts in words, both null when nothing is overdue. The judgment is <see cref="DatabaseProtectionBands.OverdueFacts"/>, the one the
     /// alerts, the web card and <c>get_database_protection</c> use, over the newest capture inside <see cref="DatabaseProtectionBands.CaptureFreshness"/>.
@@ -94,15 +122,22 @@ public sealed partial class ViewerDataService
             /* #7611: each database against its own ages, as the alerts and the tool judge it. */
             var resolver = await DatabaseProtectionThresholdSettings.ReadAsync(
                 _dataSource, serverId, ViewerCommandDeadlines.CurrentInteractiveReadSeconds, cancellationToken);
-            var overdue = DatabaseProtectionBands.OverdueFacts(read.Databases, DateTime.SpecifyKind(read.NewestCapture.Value, DateTimeKind.Utc), resolver.ForDatabase);
-            return overdue.Count == 0
-                ? (null, null, 0)
-                : (DatabaseProtectionBands.ChipValue(overdue), DatabaseProtectionBands.ChipDetail(overdue), overdue.Count);
+            return ProtectionChipOf(read.Databases, read.NewestCapture.Value, resolver);
         }
         catch (PostgresException ex) when (ex.SqlState == PostgresErrorCodes.UndefinedTable)
         {
             return (null, null, 0);
         }
+    }
+
+    /// <summary>The chip one server's capture gives under its resolver: the one judgment both the per-server read and the fleet read (#11968) end in.</summary>
+    internal static (string? Value, string? Detail, int Count) ProtectionChipOf(
+        IReadOnlyList<DatabaseProtectionFact> databases, DateTime newestCapture, DatabaseProtectionThresholdResolver resolver)
+    {
+        var overdue = DatabaseProtectionBands.OverdueFacts(databases, DateTime.SpecifyKind(newestCapture, DateTimeKind.Utc), resolver.ForDatabase);
+        return overdue.Count == 0
+            ? (null, null, 0)
+            : (DatabaseProtectionBands.ChipValue(overdue), DatabaseProtectionBands.ChipDetail(overdue), overdue.Count);
     }
 
     /// <summary>

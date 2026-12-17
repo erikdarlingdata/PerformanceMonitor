@@ -164,6 +164,60 @@ ORDER BY d.database_name";
         return new DatabaseStateRead(collected, deviations, collected ? newest : null);
     }
 
+    /// <summary>
+    /// #11968: <see cref="SinceSql"/> for every id in $1, one lateral probe per id, so each server's read is the statement and the index read it was and
+    /// its rows are the same rows, each led by the server id. A server always has at least one row (the NULL-name row carrying the times). $2 the floor.
+    /// </summary>
+    public static readonly string FleetSinceSql =
+        "SELECT s.server_id, x.database_name, x.eff, x.expected_state, x.last_alerted_state, x.previous_collection_time, x.newest_collection_time "
+        + "FROM unnest($1::int[]) AS s(server_id) CROSS JOIN LATERAL (" + SinceSql.Replace("$1", "s.server_id") + ") AS x ORDER BY s.server_id, x.database_name";
+
+    /// <summary>
+    /// #11968: <see cref="ReadAsync"/> for every id in <paramref name="serverIds"/> in one statement, an answer per id equal to the per-server one, so a server with
+    /// no snapshot is <see cref="DatabaseStateRead.Collected"/> false here too.
+    /// </summary>
+    public static async Task<Dictionary<int, DatabaseStateRead>> ReadFleetAsync(
+        NpgsqlConnection connection, IReadOnlyList<int> serverIds, DateTime nowUtc, int commandTimeoutSeconds, CancellationToken cancellationToken)
+    {
+        var ids = serverIds.Distinct().ToArray();
+        var found = ids.ToDictionary(id => id, _ => (Deviations: new List<DatabaseStateDeviation>(), Collected: false, Newest: (DateTime?)null));
+        if (ids.Length == 0)
+        {
+            return new Dictionary<int, DatabaseStateRead>();
+        }
+
+        using var command = new NpgsqlCommand(FleetSinceSql, connection) { CommandTimeout = commandTimeoutSeconds };
+        command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Integer, Value = ids });
+        command.Parameters.Add(new NpgsqlParameter
+        {
+            NpgsqlDbType = NpgsqlDbType.Timestamp,
+            Value = DateTime.SpecifyKind(nowUtc - Freshness, DateTimeKind.Unspecified)
+        });
+        using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        while (await reader.ReadAsync(cancellationToken))
+        {
+            var serverId = reader.GetInt32(0);
+            var row = found[serverId];
+            if (!reader.IsDBNull(5) && !reader.IsDBNull(6))
+            {
+                row.Collected = true;
+                row.Newest = DateTime.SpecifyKind(reader.GetDateTime(6), DateTimeKind.Utc);
+            }
+
+            if (!reader.IsDBNull(1))
+            {
+                row.Deviations.Add(new DatabaseStateDeviation(
+                    reader.GetString(1),
+                    reader.IsDBNull(2) ? string.Empty : reader.GetString(2),
+                    reader.IsDBNull(3) ? string.Empty : reader.GetString(3)));
+            }
+
+            found[serverId] = row;
+        }
+
+        return found.ToDictionary(p => p.Key, p => new DatabaseStateRead(p.Value.Collected, p.Value.Deviations, p.Value.Collected ? p.Value.Newest : null));
+    }
+
     /// <summary>Which of the deviations the alert grades Critical (<see cref="DatabaseStateTokens.SeverityFor"/>), in the order the read returned them.</summary>
     public static IReadOnlyList<DatabaseStateDeviation> Critical(IReadOnlyList<DatabaseStateDeviation> deviations) =>
         deviations.Where(d => DatabaseStateTokens.SeverityFor(d.State) == AlertSeverityLevel.Critical).ToList();
