@@ -68,6 +68,8 @@ public sealed class McpAnalysisTools
             /* #5558: databases left to the primary because this node holds only a secondary copy of them in an
                availability group; the set THIS pass used. Null when none, and then the field is simply null. */
             var secondaryReplicaNote = analysisService.LastSecondaryReplicaNote;
+            /* #11994: whether this pass ended on a fault, read with the pass's other answers. */
+            var passFaulted = analysisService.LastPassFaulted;
 
             /* #2506: whether this run's findings reached the store, and why not when they did not.
                Reported rather than left to the documentation because the caller cannot otherwise tell:
@@ -107,6 +109,15 @@ public sealed class McpAnalysisTools
                         persistence_note = persistenceNote,
                         secondary_replica_note = secondaryReplicaNote
                     }, McpHelpers.JsonOptions));
+            }
+
+            if (passFaulted)
+            {
+                /* #11994: a pass that ended on a fault returned no finding, and the arms above are the answers that already cover an
+                   early end (insufficient data, an unobserved window). Past them the empty list is not a measurement, so the reply is the
+                   failure status and never the all-clear below. The error text is not put on the wire: the pass logged it. */
+                return McpHelpers.FormatError("analyze_server", new InvalidOperationException(
+                    "the analysis failed part way, so it has no answer. No findings here does not mean the server is healthy. The application log has the error."));
             }
 
             /* #3538 A2: how much of the window the collector actually observed. Every rate in this pass

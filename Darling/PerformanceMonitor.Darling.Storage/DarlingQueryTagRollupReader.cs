@@ -256,6 +256,9 @@ public static class DarlingQueryTagRollupReader
         return await ReadFactsFromAsync(command, section, cancellationToken);
     }
 
+    /// <summary>#11988: the most per-server hole checks <see cref="ReadRawOrMidFactsAsync"/> runs at once, one pooled connection each.</summary>
+    private const int HoleCheckParallelism = 4;
+
     /// <summary>
     /// #11982: a plan-cache or procedures section the route left on raw. A server whose io rollup holds every whole hour of the window
     /// (<see cref="QueryTagRollupIoMid.Plan"/> for the hours, <see cref="TimescaleSupport.RollupServerHoleFreeAsync"/> for the server, the hole
@@ -273,13 +276,24 @@ public static class DarlingQueryTagRollupReader
             return await ReadFactsAsync(postgres, rawSql, section, serverIds, startUtc, endUtc, null, cancellationToken, readSeconds);
         }
 
+        /* #11988: the per-server hole checks run side by side, at most HoleCheckParallelism at once, so a fleet call pays about one round trip
+           per HoleCheckParallelism servers. Each answer lands at its own server's index, so the two lists keep the order of serverIds. A fault
+           or a cancellation stops the checks not yet started and waits for the ones running. */
+        var holeFree = new bool[serverIds.Length];
+        await Parallel.ForEachAsync(
+            Enumerable.Range(0, serverIds.Length),
+            new ParallelOptions { MaxDegreeOfParallelism = HoleCheckParallelism, CancellationToken = cancellationToken },
+            async (i, token) =>
+            {
+                holeFree[i] = await TimescaleSupport.RollupServerHoleFreeAsync(
+                    postgres, ioView, serverIds[i], mid.MidStart, mid.MidEnd, fromRawFloor: false, token);
+            });
+
         var built = new List<int>();
         var rest = new List<int>();
-        foreach (var serverId in serverIds)
+        for (var i = 0; i < serverIds.Length; i++)
         {
-            var holeFree = await TimescaleSupport.RollupServerHoleFreeAsync(
-                postgres, ioView, serverId, mid.MidStart, mid.MidEnd, fromRawFloor: false, cancellationToken);
-            (holeFree ? built : rest).Add(serverId);
+            (holeFree[i] ? built : rest).Add(serverIds[i]);
         }
 
         var facts = new List<QueryTagRollupFact>();

@@ -532,9 +532,13 @@ public sealed class DarlingAnalysisService
         /* #11356: the two scope reads (the separately monitored databases, the secondary replica copies) read different tables and neither
            uses the other's answer, so they run side by side. A failure still comes out of the first of them in this order, as it did when
            they ran one after the other. */
+        /* #11989: the stored engine edition read behind the first one feeds only the fact pass, not the engine resolution or the history
+           gate. An on-demand pass starts the two scope reads here and applies them to the context after the engine and history gate
+           step, so the gate does not wait for them. The scheduled pass (the one caller that persists caveats) keeps them in front, as
+           it keeps its other serial reads (#11734). */
         IReadOnlyList<string>? separatelyMonitored = null;
-        IReadOnlySet<string> secondaryReplicas = null!;
-        await RecordStepAsync(readTimeline, "scope reads", async () =>
+        IReadOnlySet<string>? secondaryReplicas = null;
+        var scopeReads = RecordStepAsync(readTimeline, "scope reads", async () =>
         {
             var scope = ScopeForAsync(serverId, cancellationToken);
             var secondary = SecondaryScopeForAsync(serverId, timeRangeEnd, cancellationToken);
@@ -542,6 +546,8 @@ public sealed class DarlingAnalysisService
             separatelyMonitored = scope.Result;
             secondaryReplicas = secondary.Result;
         });
+        if (persistCollectionCaveats)
+            await scopeReads;
 
         var context = new AnalysisContext
         {
@@ -586,7 +592,15 @@ public sealed class DarlingAnalysisService
             ShutdownToken = shutdownToken
         };
 
-        return await AnalyzeAsync(context, persistCollectionCaveats, phases);
+        /* #11989: an on-demand pass hands the scope reads to the pass, which applies them to the context before the first family. */
+        return await RunPassAsync(
+            context, persistCollectionCaveats, phases,
+            persistCollectionCaveats ? null : async () =>
+            {
+                await scopeReads;
+                context.SeparatelyMonitoredDatabases = separatelyMonitored;
+                context.SecondaryReplicaDatabases = secondaryReplicas;
+            });
     }
 
     /// <summary>The prefix step that resolves the engine and measures the history the pass gates on (#11356).</summary>
@@ -613,10 +627,27 @@ public sealed class DarlingAnalysisService
     /// <summary>
     /// Runs the full analysis pipeline with a specific context.
     /// </summary>
-    public async Task<List<AnalysisFinding>> AnalyzeAsync(AnalysisContext context, bool persistCollectionCaveats = false, AnalysisPhaseSplit? phases = null)
+    public Task<List<AnalysisFinding>> AnalyzeAsync(AnalysisContext context, bool persistCollectionCaveats = false, AnalysisPhaseSplit? phases = null) =>
+        RunPassAsync(context, persistCollectionCaveats, phases, applyScopeReads: null);
+
+    /// <summary>
+    /// The pass. <paramref name="applyScopeReads"/> is the on-demand pass's scope reads, started before the pass and still running
+    /// (#11989): it waits for them and puts their answers on the context. It runs on every exit, after the engine and history
+    /// gate step and before anything reads the scope, so no started read outlives the pass. Null when the context already holds them.
+    /// </summary>
+    private async Task<List<AnalysisFinding>> RunPassAsync(
+        AnalysisContext context, bool persistCollectionCaveats, AnalysisPhaseSplit? phases, Func<Task>? applyScopeReads)
     {
         if (IsAnalyzing)
+        {
+            if (applyScopeReads is not null)
+            {
+                try { await applyScopeReads(); }
+                catch (Exception) { /* #11989: a pass that does not run has no use for the answers, and no read is left running. */ }
+            }
+
             return [];
+        }
 
         IsAnalyzing = true;
         phases ??= new AnalysisPhaseSplit();
@@ -663,28 +694,63 @@ public sealed class DarlingAnalysisService
             var dataSpanIsExact = true;
             RetentionBoundary? replayBoundary = null;
             context.ReadTimeline?.Started(ReadTimeline.PrefixStage, EngineAndGateStep);
-            var openingReadsFinished = await StageDeadline.RunUnownedAsync(context, StageTimeBudget.OpeningReads, async () =>
+            bool openingReadsFinished;
+            try
+            {
+                openingReadsFinished = await StageDeadline.RunUnownedAsync(context, StageTimeBudget.OpeningReads, async () =>
                 {
                     (engine, engineKind) = await ResolveEngineAsync(context.ServerId, context.CancellationToken);
 
-                    // 0. Check minimum data span — total history, not the analysis window.
-                    // A server with 100h of total history can be analyzed over a 4h window.
-                    /* #11356: a pass reads the recent range first, and the full history only when that range does not reach the minimum.
-                       On a pass dataSpanHours is then the span inside the range, not the total: the one place a passing pass shows the
-                       figure is the window-empty answer below, which reads the exact total itself. */
-                    (dataSpanHours, dataSpanIsExact) = await ReadHistoryGateAsync(engine, context.ServerId, context.TimeRangeEnd, context.CancellationToken);
-                    if (!AnalysisHistoryGate.HasEnoughHistory(dataSpanHours, MinimumDataHours)
-                        && await WindowEndsBeforeTheOldestRowAsync(engineKind, context))
+                    /* #11989: a replay's retention read needs the coverage table the engine names and nothing the gate answers, so it starts
+                       here beside the gate and its answer is used only once the gate has passed. The gate's own window check reads the same
+                       boundary, so it takes this read's answer and this step sends one retention read on a replay. The scheduled pass keeps
+                       its reads in turn. */
+                    var replayRead = context.AsOfUtc is not null && !persistCollectionCaveats
+                        ? ReadRetentionBoundaryAsync(CoverageTableFor(engineKind), context.ServerId, context.CancellationToken)
+                        : null;
+                    try
                     {
-                        /* No upper bound: every row the store holds. */
-                        dataSpanHours = await GetTotalDataSpanHoursAsync(engine, context.ServerId, DateTime.MaxValue, context.CancellationToken);
-                    }
+                        // 0. Check minimum data span — total history, not the analysis window.
+                        // A server with 100h of total history can be analyzed over a 4h window.
+                        /* #11356: a pass reads the recent range first, and the full history only when that range does not reach the minimum.
+                           On a pass dataSpanHours is then the span inside the range, not the total: the one place a passing pass shows the
+                           figure is the window-empty answer below, which reads the exact total itself. */
+                        (dataSpanHours, dataSpanIsExact) = await ReadHistoryGateAsync(engine, context.ServerId, context.TimeRangeEnd, context.CancellationToken);
+                        if (!AnalysisHistoryGate.HasEnoughHistory(dataSpanHours, MinimumDataHours)
+                            && await WindowEndsBeforeTheOldestRowAsync(engineKind, context, replayRead))
+                        {
+                            /* No upper bound: every row the store holds. */
+                            dataSpanHours = await GetTotalDataSpanHoursAsync(engine, context.ServerId, DateTime.MaxValue, context.CancellationToken);
+                        }
 
-                    /* #9218: the oldest row the store keeps, for a replay with enough history (read below). */
-                    if (context.AsOfUtc is not null && AnalysisHistoryGate.HasEnoughHistory(dataSpanHours, MinimumDataHours))
-                        replayBoundary = await ReadRetentionBoundaryAsync(CoverageTableFor(engineKind), context.ServerId, context.CancellationToken);
+                        /* #9218: the oldest row the store keeps, for a replay with enough history (read below). */
+                        if (replayRead is not null && AnalysisHistoryGate.HasEnoughHistory(dataSpanHours, MinimumDataHours))
+                            replayBoundary = await replayRead;
+                        else if (replayRead is null && context.AsOfUtc is not null && AnalysisHistoryGate.HasEnoughHistory(dataSpanHours, MinimumDataHours))
+                            replayBoundary = await ReadRetentionBoundaryAsync(CoverageTableFor(engineKind), context.ServerId, context.CancellationToken);
+                    }
+                    finally
+                    {
+                        /* #11989: the read ends on every way out of the step (insufficient history, the deadline, a fault). Its own failure
+                           is not reported here: the exception already leaving the step, or the answer the pass is about to give, comes first. */
+                        if (replayRead is not null)
+                        {
+                            try { await replayRead; }
+                            catch (Exception) { /* see above */ }
+                        }
+                    }
                 });
-            context.ReadTimeline?.Finished(ReadTimeline.PrefixStage, EngineAndGateStep, stoppedAtDeadline: !openingReadsFinished);
+                /* #11989: the step ends here, so its recorded time is its own and not the wait for the scope reads below. */
+                context.ReadTimeline?.Finished(ReadTimeline.PrefixStage, EngineAndGateStep, stoppedAtDeadline: !openingReadsFinished);
+            }
+            finally
+            {
+                /* #11989: the scope reads started before the pass end here, on every exit of the step. A failure of theirs comes out
+                   ahead of the step's own, as it did when they ran first. */
+                if (applyScopeReads is not null)
+                    await applyScopeReads();
+                LastSecondaryReplicaNote = AgReplicaScope.SkippedNote(context.SecondaryReplicaDatabases); /* #5558 */
+            }
             if (!openingReadsFinished)
             {
                 LastAnalysisTime = DateTime.UtcNow;
@@ -2690,8 +2756,8 @@ WHERE server_id = $1";
     /// or the server was not monitored yet. The history gate then measures all the history the store holds, so the pass goes
     /// on to the empty-window answer, which says which of the two it was.
     /// </summary>
-    private async Task<bool> WindowEndsBeforeTheOldestRowAsync(string? engineKind, AnalysisContext context)
-        => await ReadRetentionBoundaryAsync(CoverageTableFor(engineKind), context.ServerId, context.CancellationToken) is { } boundary
+    private async Task<bool> WindowEndsBeforeTheOldestRowAsync(string? engineKind, AnalysisContext context, Task<RetentionBoundary?>? startedRead = null)
+        => await (startedRead ?? ReadRetentionBoundaryAsync(CoverageTableFor(engineKind), context.ServerId, context.CancellationToken)) is { } boundary
            && context.TimeRangeEnd < boundary.OldestRowUtc;
 
     /// <summary>
