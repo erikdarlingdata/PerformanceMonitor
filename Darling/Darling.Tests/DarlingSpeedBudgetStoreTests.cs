@@ -124,7 +124,7 @@ public sealed class DarlingSpeedBudgetStoreTests : IClassFixture<DarlingSpeedBud
             Assert.Equal(6L, Convert.ToInt64(Assert.Single(width)[0]));
 
             /* A day holds four 6 hour chunks, so the week holds at least 28 and none is a daily chunk. */
-            var chunks = await CountAsync(seeded, $"SELECT count(*) FROM timescaledb_information.chunks WHERE hypertable_schema = 'collect' AND hypertable_name = '{table}'");
+            var chunks = await CountAsync(seeded, $"SELECT count(*) FROM _timescaledb_catalog.chunk c JOIN _timescaledb_catalog.hypertable h ON h.id = c.hypertable_id WHERE h.schema_name = 'collect' AND h.table_name = '{table}' AND NOT c.dropped");
             Assert.True(chunks >= 28, $"{table} holds {chunks} chunks for a week of 6 hour chunks.");
 
             /* The week only: the Query Store tables also hold the days before it. */
