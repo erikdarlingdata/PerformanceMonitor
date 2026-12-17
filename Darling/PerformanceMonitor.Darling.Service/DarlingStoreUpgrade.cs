@@ -2444,8 +2444,6 @@ internal sealed class DarlingStoreUpgrade
         string storeConnectionString, ILogger logger, CancellationToken cancellationToken,
         Func<string, string, CancellationToken, Task>? update = null)
     {
-        await Task.CompletedTask;
-        if (update is not null) { return; }
         string? installed = null;
         string? runtime = null;
         try
