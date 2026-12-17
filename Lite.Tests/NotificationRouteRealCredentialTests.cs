@@ -45,11 +45,14 @@ public sealed class NotificationRouteRealCredentialTests : IDisposable
 
     public NotificationRouteRealCredentialTests()
     {
+        /* #11906: first, so a session with no logon session (error 1312) skips before anything is created to clean up. */
+        _credentials = NewCredentialStore();
+        CredentialManagerSession.SkipWhenNoLogonSession(_credentials);
+
         _tempDir = Path.Combine(Path.GetTempPath(), "NotificationRouteRealCredentialTests_" + Guid.NewGuid().ToString("N")[..8]);
         Directory.CreateDirectory(_tempDir);
         _initializer = new DuckDbInitializer(Path.Combine(_tempDir, "lite.duckdb"));
         _initializer.InitializeAsync().GetAwaiter().GetResult();
-        _credentials = NewCredentialStore();
         _store = new DuckDbNotificationRouteStore(
             _initializer,
             () => new[] { 7101, 7102 },

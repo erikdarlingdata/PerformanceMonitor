@@ -35,7 +35,12 @@ public sealed class McpTokenIsolationTests : IDisposable
     private readonly string _tokenPrefix = CredentialManagerMcpTokenVault.CredentialPrefix + Tag;
     private readonly string _folder = Path.Combine(Path.GetTempPath(), "lite-mcp-isolation-" + Guid.NewGuid().ToString("N"));
 
-    public McpTokenIsolationTests() => Directory.CreateDirectory(_folder);
+    public McpTokenIsolationTests()
+    {
+        /* #11906: a session with no logon session (error 1312) skips here, before the folder exists. */
+        CredentialManagerSession.SkipWhenNoLogonSession(new CredentialStore(_prefix, "Performance Monitor Lite test"));
+        Directory.CreateDirectory(_folder);
+    }
 
     public void Dispose()
     {
