@@ -120,6 +120,11 @@ LIMIT 5";
             }
 
             facts.AddRange(found);
+
+            /* #11246: the pass's hashes are known here, seconds before the drill-down asks for them. The read is bounded by this collector's own
+               LIMIT 5 and its one fact per hash, so it names at most five hashes. */
+            if (found.Count > 0 && context.FamilyParallelism > 1)
+                context.BadActorFactsFound?.Invoke(found.Select(f => (Hash: f.Key[BadActorFactKeyPrefix.Length..], Database: f.DatabaseName ?? "")).ToList());
         }
         catch (Exception ex) when (!AnalysisAbandon.IsExpected(ex, context.CancellationToken))
         {
@@ -129,6 +134,8 @@ LIMIT 5";
             ReportCollectionFailure(ex, context);
         }
     }
+
+    private const string BadActorFactKeyPrefix = "BAD_ACTOR_";
 
     /// <summary>
     /// Collects active query snapshot facts: long-running queries, blocked sessions, high DOP.
