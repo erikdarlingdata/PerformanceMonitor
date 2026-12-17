@@ -2902,7 +2902,7 @@ namespace PerformanceMonitor.Common
                last success is stale. Within the stale threshold the ordinary ladder keeps its WARNING regression floor.
                Every other collector keeps #9101: a lost extension after stored rows is a regression that stays loud. */
             var productiveAllowed = string.Equals(collectorName, PgCpuUtilizationCollectorName, StringComparison.Ordinal)
-                && false && hoursSinceLastSuccess > StaleThresholdHours(frequencyMinutes);
+                && hoursSinceLastSuccess > StaleThresholdHours(frequencyMinutes);
             if (lastProductiveTimeUtc is not null && !productiveAllowed)
             {
                 return false;
