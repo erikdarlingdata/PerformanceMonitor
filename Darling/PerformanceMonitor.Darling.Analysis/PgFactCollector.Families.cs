@@ -348,15 +348,21 @@ public sealed partial class PgFactCollector
                         continue;
 
                     var run = keptSlotRuns[index] = RunFamily(index);
+                    StopStartingWhenFailed(run); /* a family that fails as it is called stops the starts before the next one is called */
                     await run.ContinueWith(static _ => { }, TaskScheduler.Default);
-                    if (run.IsFaulted || run.IsCanceled)
-                        Volatile.Write(ref stopStarting, 1);
+                    StopStartingWhenFailed(run);
                 }
             }
             finally
             {
                 gate.Release();
             }
+        }
+
+        void StopStartingWhenFailed(Task run)
+        {
+            if (run.IsFaulted || run.IsCanceled)
+                Volatile.Write(ref stopStarting, 1);
         }
 
         async Task RunFamily(int index)
