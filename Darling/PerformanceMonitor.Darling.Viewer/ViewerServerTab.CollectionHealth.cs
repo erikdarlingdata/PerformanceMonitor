@@ -85,8 +85,6 @@ public partial class ViewerServerTab
         var notOfferedTask = MonitoredEngineKind.IsAurora(_server.EngineKind)
             ? _dataService.GetExtensionsNotOfferedAsync(_server.ServerId)
             : Task.FromResult<System.Collections.Generic.IReadOnlyCollection<string>?>(_extensionsNotOffered);
-        /* #12027: a PostgreSQL target's stored role starts beside the reads and is awaited once they are in. It is one keyed row and a failed read is no claim. */
-        var roleTask = ReadPostgresRoleAsync();
         /* #8549: each read is booked by name (Track hands the task back unchanged), so a slow Collection Health says which read it was. */
         _ = timer?.Track("health summary read", healthTask);
         _ = timer?.Track("collection log data start read", dataStartTask);
@@ -100,6 +98,9 @@ public partial class ViewerServerTab
         readFanOut.Release();
 
         _extensionsNotOffered = notOfferedTask.Result;
+        /* #12027: a PostgreSQL target's stored role is one keyed row, read on its own after the width above ends, so it adds no lane to the reads priced there. */
+        var roleTask = ReadPostgresRoleAsync();
+        _ = timer?.Track("postgres role read", roleTask);
         _postgresIsInRecovery = await roleTask;
 
         ApplyEngineGate(

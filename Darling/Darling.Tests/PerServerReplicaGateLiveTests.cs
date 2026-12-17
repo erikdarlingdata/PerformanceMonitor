@@ -17,6 +17,7 @@ using PerformanceMonitor.Collectors;
 using PerformanceMonitor.Common;
 using PerformanceMonitor.Darling.Service.Mcp;
 using PerformanceMonitor.Darling.Storage;
+using PerformanceMonitor.Darling.Viewer;
 using Xunit;
 
 namespace Darling.Tests;
@@ -57,6 +58,10 @@ public sealed class PerServerReplicaGateLiveTests
                 await LogAsync(connection, name, ct);
             }
 
+            /* The Viewer's own read of the same column feeds its Collection Health gate. */
+            await using var viewer = new ViewerDataService(scratch.ConnectionString);
+            Assert.True(await viewer.GetPostgresIsInRecoveryAsync(ServerId, ct));
+
             foreach (var full in new[] { false, true })
             {
                 var replica = await NotCollectedAsync(postgres, full, ct);
@@ -74,10 +79,12 @@ public sealed class PerServerReplicaGateLiveTests
             await ExecuteAsync(connection, "UPDATE servers SET is_in_recovery = FALSE WHERE server_id = 12027001", ct);
             var promoted = await NotCollectedAsync(postgres, false, ct);
             Assert.All(WriterOnly, name => Assert.DoesNotContain(name, promoted.Keys));
+            Assert.False(await viewer.GetPostgresIsInRecoveryAsync(ServerId, ct));
 
             await ExecuteAsync(connection, "UPDATE servers SET is_in_recovery = NULL WHERE server_id = 12027001", ct);
             var unreported = await NotCollectedAsync(postgres, false, ct);
             Assert.All(WriterOnly, name => Assert.DoesNotContain(name, unreported.Keys));
+            Assert.Null(await viewer.GetPostgresIsInRecoveryAsync(ServerId, ct));
 
             bodySucceeded = true;
         }
