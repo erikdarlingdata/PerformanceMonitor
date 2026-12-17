@@ -106,8 +106,10 @@ public sealed class ObjectUsageStatementHarness
             var variants = new (string Name, string Sql)[]
             {
                 ("OLD", LocalDataService.ObjectUsageStatementsSql),
-                ("NOTEXT", NoText),
+                ("NEW", NewSql),
             };
+            var threads = Env("PM_STMT_THREADS", 0);
+            var answers = new Dictionary<string, List<string>>();
             foreach (var (name, sql) in variants)
             {
                 var times = new List<double>();
@@ -115,6 +117,13 @@ public sealed class ObjectUsageStatementHarness
                 for (var i = 0; i < 5; i++)
                 {
                     using var conn = await data.OpenConnectionAsync();
+                    if (threads > 0)
+                    {
+                        using var t = conn.CreateCommand();
+                        t.CommandText = "SET threads TO " + threads;
+                        t.ExecuteNonQuery();
+                    }
+
                     using var cmd = conn.CreateCommand();
                     cmd.CommandText = sql;
                     cmd.Parameters.Add(new DuckDBParameter { Value = serverId });
@@ -125,11 +134,23 @@ public sealed class ObjectUsageStatementHarness
                     var has = await reader.ReadAsync();
                     times.Add(sw.Elapsed.TotalMilliseconds);
                     rows = 0;
-                    while (has) { rows++; has = await reader.ReadAsync(); }
+                    var lines = new List<string>();
+                    while (has)
+                    {
+                        rows++;
+                        lines.Add(string.Join("|", Enumerable.Range(0, 4).Select(n => reader.IsDBNull(n) ? "<null>" : Convert.ToString(reader.GetValue(n), CultureInfo.InvariantCulture))));
+                        has = await reader.ReadAsync();
+                    }
+
+                    lines.Sort(StringComparer.Ordinal);
+                    answers[name] = lines;
                 }
 
                 Say($"{name}: execute ms {string.Join(", ", times.Select(t => t.ToString("0")))} (median {times.OrderBy(t => t).ElementAt(2):0}), rows {rows}");
             }
+
+            var same = answers["OLD"].SequenceEqual(answers["NEW"]);
+            Say("OLD and NEW rows: " + (same ? "IDENTICAL (" + answers["OLD"].Count + " rows)" : "DIFFER, first old-only " + answers["OLD"].Except(answers["NEW"]).FirstOrDefault()?[..Math.Min(120, answers["OLD"].Except(answers["NEW"]).First().Length)] + " first new-only " + answers["NEW"].Except(answers["OLD"]).FirstOrDefault()?[..Math.Min(120, answers["NEW"].Except(answers["OLD"]).First().Length)]));
 
             /* The profile of the old read: operator, time and cardinality, flattened from DuckDB's JSON. */
             var profilePath = Path.Combine(root, "profile.json").Replace('\\', '/');
@@ -145,7 +166,7 @@ public sealed class ObjectUsageStatementHarness
                 Exec("PRAGMA enable_profiling = 'json'");
                 Exec("PRAGMA profiling_output = '" + profilePath + "'");
                 using var query = conn.CreateCommand();
-                query.CommandText = LocalDataService.ObjectUsageStatementsSql;
+                query.CommandText = Environment.GetEnvironmentVariable("PM_STMT_PROFILE") == "OLD" ? LocalDataService.ObjectUsageStatementsSql : NewSql;
                 query.Parameters.Add(new DuckDBParameter { Value = serverId });
                 query.Parameters.Add(new DuckDBParameter { Value = "Db0" });
                 query.Parameters.Add(new DuckDBParameter { Value = windowStart });
@@ -174,30 +195,39 @@ public sealed class ObjectUsageStatementHarness
         }
     }
 
-    /// <summary>The same read with no text in it: what the dedup and the aggregate cost on their own.</summary>
-    private const string NoText = @"
-WITH deduped AS
+    /// <summary>The candidate: one newest row per interval and plan by an aggregate, the text test on those rows only.</summary>
+    private const string NewSql = @"
+WITH newest AS
 (
     SELECT
-        database_name, query_id, execution_count, last_execution_time,
-        ROW_NUMBER() OVER
-        (
-            PARTITION BY database_name, query_id, plan_id, runtime_stats_interval_id, first_execution_time, execution_type_desc, replica_role
-            ORDER BY collection_time DESC, execution_count DESC
-        ) AS rn
+        database_name,
+        query_id,
+        arg_max(execution_count, (collection_time, execution_count)) AS execution_count,
+        arg_max(last_execution_time, (collection_time, execution_count)) AS last_execution_time,
+        MAX(query_text) AS query_text
     FROM v_query_store_stats
     WHERE server_id = $1
-    AND   database_name = $2
     AND   COALESCE(interval_start_time_utc, collection_time) >= $3
     AND   collection_time >= $3 - INTERVAL '1 day'
+    GROUP BY
+        database_name, query_id, plan_id, runtime_stats_interval_id, first_execution_time, execution_type_desc, replica_role
 )
-SELECT database_name, CAST(SUM(execution_count) AS BIGINT), MAX(last_execution_time), 'x'
-FROM deduped WHERE rn = 1 AND database_name IS NOT NULL GROUP BY database_name, query_id";
+SELECT
+    database_name,
+    CAST(SUM(execution_count) AS BIGINT),
+    MAX(last_execution_time),
+    MAX(query_text)
+FROM newest
+WHERE database_name IS NOT NULL
+AND   (database_name = $2 OR contains(lower(query_text), lower($2)))
+GROUP BY
+    database_name,
+    query_id";
 
     private static void Flatten(JsonElement node, int depth, Action<string> say)
     {
         if (node.ValueKind != JsonValueKind.Object) return;
-        var label = new[] { "operator_type", "operator_name", "name", "query_name" }
+        var label = new[] { "operator_type", "operator_name", "name" }
             .Select(k => node.TryGetProperty(k, out var v) ? v.ToString() : null).FirstOrDefault(s => !string.IsNullOrEmpty(s)) ?? "?";
         var parts = new List<string>();
         foreach (var k in new[] { "latency", "operator_timing", "operator_cardinality", "cpu_time", "cumulative_cardinality", "rows_returned", "result_set_size" })
