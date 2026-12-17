@@ -2861,7 +2861,8 @@ namespace PerformanceMonitor.Common
         ///
         /// <para><b>Disjoint from both regressions.</b> <see cref="RegressedFromProductive"/> and
         /// <see cref="ProducedThenStopped"/> need a productive run inside the window and this needs none, so a
-        /// collector that stored rows and then lost its extension keeps its band. A success after the skips is
+        /// collector that stored rows and then lost its extension keeps its band. The one exception is <c>pg_cpu_utilization</c> (#11926): Performance Insights off is the operator's setting,
+        /// so once its last success is past the STALE cutoff the stored rows no longer keep the band. A success after the skips is
         /// the newest non-skip run, so it counts as a success.</para>
         /// </summary>
         /// <param name="totalRuns">Every run in the window.</param>
@@ -2870,20 +2871,39 @@ namespace PerformanceMonitor.Common
         /// <param name="lastRunTimeUtc">The newest run of any status (<c>last_run_time</c>).</param>
         /// <param name="lastNonSkipTimeUtc">The newest run that was not a named skip (<c>last_non_skip_time</c>).</param>
         /// <param name="lastProductiveTimeUtc">The newest run that stored rows (<c>last_productive_time</c>).</param>
+        /// <param name="collectorName">The collector the window belongs to. Only <c>pg_cpu_utilization</c>
+        /// reads it (#11926).</param>
+        /// <param name="hoursSinceLastSuccess">The caller's elapsed hours since the newest success, read only for
+        /// <c>pg_cpu_utilization</c>.</param>
+        /// <param name="frequencyMinutes">The collector's cadence, read only for <c>pg_cpu_utilization</c>.</param>
         public static bool EmptySuccessesBeforeExtensionMissing(
             long totalRuns,
             long successCount,
             long extensionMissingCount,
             DateTime? lastRunTimeUtc,
             DateTime? lastNonSkipTimeUtc,
-            DateTime? lastProductiveTimeUtc)
+            DateTime? lastProductiveTimeUtc,
+            string? collectorName,
+            double hoursSinceLastSuccess,
+            int frequencyMinutes)
         {
             if (successCount <= 0 || extensionMissingCount <= 0 || totalRuns != successCount + extensionMissingCount)
             {
                 return false;
             }
 
-            if (lastProductiveTimeUtc is not null || lastRunTimeUtc is null || lastNonSkipTimeUtc is null)
+            if (lastRunTimeUtc is null || lastNonSkipTimeUtc is null)
+            {
+                return false;
+            }
+
+            /* #11926. The one collector whose setting the skip message names: Performance Insights off is an operator's
+               choice, so a window of successes (stored rows or not) then only EXTENSION_MISSING is the setup state once the
+               last success is stale. Within the stale threshold the ordinary ladder keeps its WARNING regression floor.
+               Every other collector keeps #9101: a lost extension after stored rows is a regression that stays loud. */
+            var productiveAllowed = string.Equals(collectorName, PgCpuUtilizationCollectorName, StringComparison.Ordinal)
+                && hoursSinceLastSuccess > StaleThresholdHours(frequencyMinutes);
+            if (lastProductiveTimeUtc is not null && !productiveAllowed)
             {
                 return false;
             }
@@ -2892,13 +2912,17 @@ namespace PerformanceMonitor.Common
             return lastRunTimeUtc.Value > lastNonSkipTimeUtc.Value;
         }
 
+        /// <summary>The collector #11926 reads as a setup state when its last success is stale: Performance Insights off.</summary>
+        public const string PgCpuUtilizationCollectorName = "pg_cpu_utilization";
+
         /// <summary>
         /// The success count <see cref="Classify"/> is given (#9101): zero when
         /// <see cref="EmptySuccessesBeforeExtensionMissing"/> holds, so the ladder reads the window as the skip
         /// alone and returns <see cref="ExtensionMissing"/>, and <paramref name="successCount"/> otherwise.
         /// Resolved by the caller, like the cadence, so the ladder stays a function of run-class counts. Every
         /// surface passes this to <see cref="Classify"/> and <see cref="RecoveryCouldChangeBand"/>, and keeps
-        /// reporting the raw count.
+        /// reporting the raw count. The last three parameters are the #11926 collector rule, see
+        /// <see cref="EmptySuccessesBeforeExtensionMissing"/>.
         /// </summary>
         public static long SuccessCountForLadder(
             long totalRuns,
@@ -2906,9 +2930,13 @@ namespace PerformanceMonitor.Common
             long extensionMissingCount,
             DateTime? lastRunTimeUtc,
             DateTime? lastNonSkipTimeUtc,
-            DateTime? lastProductiveTimeUtc) =>
+            DateTime? lastProductiveTimeUtc,
+            string? collectorName,
+            double hoursSinceLastSuccess,
+            int frequencyMinutes = 0) =>
             EmptySuccessesBeforeExtensionMissing(
-                totalRuns, successCount, extensionMissingCount, lastRunTimeUtc, lastNonSkipTimeUtc, lastProductiveTimeUtc)
+                totalRuns, successCount, extensionMissingCount, lastRunTimeUtc, lastNonSkipTimeUtc, lastProductiveTimeUtc,
+                collectorName, hoursSinceLastSuccess, frequencyMinutes)
                 ? 0
                 : successCount;
 
