@@ -415,6 +415,8 @@ The project name is `performancemonitor-darling` in every release, so the new fo
    docker compose exec store psql -U darling -d darling -c "SET search_path = collect, config, public; SELECT max(version) FROM darling_schema_version"
    ```
 
+   When the new store image carries a newer TimescaleDB, the service updates the store's TimescaleDB extension on its first start, before its migrations, and logs one Information line with both versions. If it cannot (a managed cloud PostgreSQL whose role does not own the extension, for example), it logs one Warning that begins `Could not update the store's TimescaleDB extension` and the start goes on. The store keeps working only while the image still ships the old version's library, so on that Warning run `ALTER EXTENSION timescaledb UPDATE` as the first statement of a fresh `psql -X` session, as the extension's owner.
+
    The first start of 3.15.0 over 3.14.0 creates this install's own attention Extended Events session, `PerformanceMonitor_Darling_<id>_Attention`, on each monitored server, because 3.14.0 has none. It logs one Information line for each server, and no Warning:
 
    ```text
