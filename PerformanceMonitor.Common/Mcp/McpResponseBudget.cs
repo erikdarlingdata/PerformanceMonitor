@@ -288,6 +288,15 @@ public static class McpResponseBudget
     public static string CapBinnedGrid<TCell>(
         IReadOnlyList<TCell> cells, Func<TCell, DateTime> binOf, Func<IReadOnlyList<TCell>, string> serialize,
         double windowHours, int budgetBytes = DefaultBytes)
+        => CapBinnedGridKept(cells, binOf, serialize, windowHours, budgetBytes).Json;
+
+    /// <summary>
+    /// <see cref="CapBinnedGrid"/> that also returns the cells the reply carries (#11967), so a caller can run the cut on a grid whose text is not
+    /// complete yet and learn which cells it keeps before it completes them. <c>Kept</c> is <paramref name="cells"/> itself when nothing was cut.
+    /// </summary>
+    public static (string Json, IReadOnlyList<TCell> Kept) CapBinnedGridKept<TCell>(
+        IReadOnlyList<TCell> cells, Func<TCell, DateTime> binOf, Func<IReadOnlyList<TCell>, string> serialize,
+        double windowHours, int budgetBytes = DefaultBytes)
     {
         ArgumentNullException.ThrowIfNull(cells);
         ArgumentNullException.ThrowIfNull(binOf);
@@ -314,6 +323,13 @@ public static class McpResponseBudget
             return node.ToJsonString(McpHelpers.JsonOptions);
         }
 
-        return FitPrefix(bins.Count, Reply, budgetBytes).Json;
+        var fit = FitPrefix(bins.Count, Reply, budgetBytes);
+        if (fit.Count >= bins.Count)
+        {
+            return (fit.Json, cells);
+        }
+
+        var oldestKeptBin = bins[bins.Count - fit.Count];
+        return (fit.Json, cells.Where(cell => binOf(cell) >= oldestKeptBin).ToList());
     }
 }
