@@ -920,6 +920,38 @@ internal static class DarlingStoredPlanReader
     }
 
     /// <summary>
+    /// #11919: the query_hash the collector stored on the newest row of one Query Store plan (rows without a hash are skipped), or null when
+    /// no row of the plan carries one. A plan_id belongs to one query_id, and a query_id has one query_hash, so every plan of a query reads the
+    /// same value here. Keyed like <see cref="QueryStorePlanCandidatesSql"/> (server, database, query_id, plan_id), so the same index answers it.
+    /// $1 server_id, $2 database_name, $3 query_id, $4 plan_id.
+    /// </summary>
+    public const string QueryStoreQueryHashSql = """
+        SELECT query_hash
+        FROM query_store_stats
+        WHERE server_id = $1
+        AND   database_name = $2
+        AND   query_id = $3
+        AND   plan_id = $4
+        AND   query_hash IS NOT NULL
+        ORDER BY collection_time DESC
+        LIMIT 1
+        """;
+
+    /// <summary>#11919: the collected query_hash of a Query Store plan (<see cref="QueryStoreQueryHashSql"/>), null when no row carries one.</summary>
+    public static async Task<string?> ReadQueryStoreQueryHashAsync(
+        NpgsqlDataSource postgres, int serverId, string databaseName, long queryId, long planId, CancellationToken cancellationToken = default)
+    {
+        await using var command = postgres.CreateCommand(QueryStoreQueryHashSql);
+        command.CommandTimeout = McpCommandDeadlines.ReadSeconds;
+        command.Parameters.Add(new NpgsqlParameter<int> { TypedValue = serverId });
+        command.Parameters.Add(new NpgsqlParameter<string> { TypedValue = databaseName ?? "" });
+        command.Parameters.Add(new NpgsqlParameter<long> { TypedValue = queryId });
+        command.Parameters.Add(new NpgsqlParameter<long> { TypedValue = planId });
+        var hash = await command.ExecuteScalarAsync(cancellationToken);
+        return hash is string s && !string.IsNullOrWhiteSpace(s) ? s : null;
+    }
+
+    /// <summary>
     /// The stored Query Store execution plan for a query, or null when none was captured for the key. See
     /// <see cref="ResolveQueryStorePlanAsync"/> for how the plan is found; this keeps only the text.
     /// </summary>

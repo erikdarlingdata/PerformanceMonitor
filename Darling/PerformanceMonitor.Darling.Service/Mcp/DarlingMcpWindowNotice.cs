@@ -75,7 +75,7 @@ internal static class DarlingMcpWindowNotice
     /// </summary>
     internal static McpWindowNotice Build(
         DateTime? floor, DateTime requestedStart, string table, string? tail = null, bool emptyAnswer = false, bool listOnly = false,
-        bool storeSubject = false, Func<DateTime, string?>? tailFor = null, RetentionBoundary? retentionRemoved = null)
+        bool storeSubject = false, Func<DateTime, string?>? tailFor = null, RetentionBoundary? retentionRemoved = null, TimeSpan? slack = null)
     {
         if (storeSubject)
         {
@@ -103,7 +103,7 @@ internal static class DarlingMcpWindowNotice
                         : retentionRemoved.Describe()));
         }
 
-        var truncated = RawWindowFloor.IsTruncated(floor, requestedStart);
+        var truncated = RawWindowFloor.IsTruncated(floor, requestedStart, slack ?? DurationTrendRouting.TruncationSlack);
         var effectiveStart = RawWindowFloor.EffectiveStart(floor, requestedStart);
         tail = tailFor?.Invoke(effectiveStart) ?? tail;
         return new McpWindowNotice(
@@ -155,13 +155,13 @@ internal static class DarlingMcpWindowNotice
     internal static async Task<McpWindowNotice> ReadAsync(
         Func<Task<DateTime?>> probe, DateTime requestedStart, DateTime windowEnd, string table, string? tail = null, bool emptyAnswer = false,
         bool listOnly = false, Func<DateTime, string?>? tailFor = null, RetentionBoundary? retentionRemoved = null, ILogger? logger = null,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default, TimeSpan? slack = null)
     {
         ArgumentNullException.ThrowIfNull(probe);
         try
         {
-            var floor = emptyAnswer || listOnly || windowEnd - requestedStart > DurationTrendRouting.TruncationSlack ? await probe() : null;
-            return Build(floor, requestedStart, table, tail, emptyAnswer, listOnly, tailFor: tailFor, retentionRemoved: retentionRemoved);
+            var floor = emptyAnswer || listOnly || windowEnd - requestedStart > (slack ?? DurationTrendRouting.TruncationSlack) ? await probe() : null;
+            return Build(floor, requestedStart, table, tail, emptyAnswer, listOnly, tailFor: tailFor, retentionRemoved: retentionRemoved, slack: slack);
         }
         catch (Exception ex) when (!(ex is OperationCanceledException && cancellationToken.IsCancellationRequested))
         {

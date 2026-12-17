@@ -121,6 +121,22 @@ public static class McpPlanAnalysisFormatter
     public const string MissingIndexCaveat = "Missing-index requests are weak evidence: uses are plan-cache-bounded and \"impact\" is one operator's estimated cost. A request corroborates a measured-slow plan; it never drives a finding. Any new index can regress other statements and adds write cost: test it.";
 
     /// <summary>
+    /// #11919: the <c>query_hash</c> a statement reports. A collected row's hash wins when the caller has one
+    /// (<paramref name="known"/>, null Value when the row has none). Otherwise the plan XML's hash, except that a hash
+    /// equal to the statement's own <c>query_plan_hash</c> is the plan hash in the query hash's place (a statement text
+    /// and a plan shape do not hash alike), so it reads null and never reaches the reply as a query hash.
+    /// </summary>
+    internal static string? StatementQueryHash(PlanStatement statement, KnownQueryHash? known)
+    {
+        if (known != null)
+            return string.IsNullOrWhiteSpace(known.Value) ? null : known.Value;
+        return !string.IsNullOrEmpty(statement.QueryHash)
+            && string.Equals(statement.QueryHash, statement.QueryPlanHash, StringComparison.OrdinalIgnoreCase)
+                ? null
+                : statement.QueryHash;
+    }
+
+    /// <summary>
     /// Parses plan XML, runs the analyzer, and builds a structured JSON result.
     /// </summary>
     public static string BuildAnalysisResult(
@@ -171,6 +187,23 @@ public static class McpPlanAnalysisFormatter
         string? identifier,
         AnalyzerConfig? config,
         ServerMetadata? serverMetadata,
+        CancellationToken cancellationToken = default) =>
+        BuildAnalysisResult(xml, serverName, source, identifier, config, serverMetadata, queryHash: null, cancellationToken);
+
+    /// <summary>
+    /// #11919: the form for a plan whose collected row names the statement's query hash (a Query Store query is one
+    /// statement). <paramref name="queryHash"/> non-null replaces every statement's <c>query_hash</c> with its
+    /// <see cref="KnownQueryHash.Value"/>, null when the row has none, so every plan of one query_id reports one hash and
+    /// the hash a plan's XML carries is never read. A null <paramref name="queryHash"/> reads the plan XML.
+    /// </summary>
+    public static string BuildAnalysisResult(
+        string xml,
+        string? serverName,
+        string source,
+        string? identifier,
+        AnalyzerConfig? config,
+        ServerMetadata? serverMetadata,
+        KnownQueryHash? queryHash,
         CancellationToken cancellationToken = default)
     {
         var plan = ShowPlanParser.Parse(xml, cancellationToken);
@@ -311,7 +344,7 @@ public static class McpPlanAnalysisFormatter
                     compile_cpu_ms = s.CompileCPUMs,
                     compile_memory_kb = s.CompileMemoryKB,
                     cardinality_model = s.CardinalityEstimationModelVersion,
-                    query_hash = s.QueryHash,
+                    query_hash = StatementQueryHash(s, queryHash),
                     query_plan_hash = s.QueryPlanHash,
                     has_actual_stats = hasActuals,
                     /* #11486: one entry per group of copies. count is the number of copies, always present (1 for a
@@ -647,3 +680,10 @@ public static class McpPlanAnalysisFormatter
         node.PhysicalOp == "Parallelism"
         || node.LogicalOp is "Gather Streams" or "Distribute Streams" or "Repartition Streams";
 }
+
+/// <summary>
+/// #11919: the query hash a collected row holds for a plan's query, handed to
+/// <see cref="McpPlanAnalysisFormatter.BuildAnalysisResult(string, string?, string, string?, AnalyzerConfig?, ServerMetadata?, KnownQueryHash?, System.Threading.CancellationToken)"/>.
+/// <see cref="Value"/> is null when the row carries none, which the reply reports as null.
+/// </summary>
+public sealed record KnownQueryHash(string? Value);

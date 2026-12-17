@@ -839,8 +839,10 @@ public sealed class McpQueryTools
             var notice = await phases.TimeAsync("window notice", () => WindowNoticeAsync(
                 () => Task.FromResult(floor),
                 baselineStart, windowEnd, "query_store_stats",
-                tailFor: effectiveStart => QueryStoreRegressionRules.TailFor(effectiveStart, windowStart),
-                emptyAnswer: rows.Count == 0));
+                tailFor: effectiveStart => QueryStoreRegressionRules.GapSentence(effectiveStart, baselineStart) + " " + QueryStoreRegressionRules.TailFor(effectiveStart, windowStart),
+                emptyAnswer: rows.Count == 0,
+                /* #11924: one slack for every window length, live and as_of, as Darling's twin reads. */
+                slack: QueryStoreRegressionRules.WindowFloorSlack));
 
             if (rows.Count == 0)
                 return McpHelpers.WithDatabasesLeftOut(
@@ -1756,8 +1758,8 @@ public sealed class McpQueryTools
     /// grid that filled its row cap dropped rows for certain, so its banner is not judged here (it shows whenever the
     /// oldest row it shows is later than the window's start).
     /// </summary>
-    internal static bool IsWindowTruncated(DateTime? floor, DateTime requestedStart) =>
-        floor is DateTime f && f > requestedStart + TruncationSlack;
+    internal static bool IsWindowTruncated(DateTime? floor, DateTime requestedStart, TimeSpan? slack = null) =>
+        floor is DateTime f && f > requestedStart + (slack ?? TruncationSlack);
 
     /// <summary>
     /// #4966: whether a window can ever get a coverage note from the probe at all. The probe's answer is null, the
@@ -1804,7 +1806,7 @@ public sealed class McpQueryTools
     /// </summary>
     internal static McpWindowNotice WindowNotice(
         DateTime? floor, DateTime requestedStart, string table, string? tail = null, bool emptyAnswer = false, bool listOnly = false,
-        Func<DateTime, string?>? tailFor = null)
+        Func<DateTime, string?>? tailFor = null, TimeSpan? slack = null)
     {
         if (floor is null && listOnly)
         {
@@ -1825,7 +1827,7 @@ public sealed class McpQueryTools
                     + "The window may reach further back than the store retains, this server may have been monitored for less time than that, or collection may have stopped; get_collection_health shows which.");
         }
 
-        var truncated = IsWindowTruncated(floor, requestedStart);
+        var truncated = IsWindowTruncated(floor, requestedStart, slack);
         var effectiveStart = EffectiveWindowStart(floor, requestedStart);
         tail = tailFor?.Invoke(effectiveStart) ?? tail;
         return new McpWindowNotice(
@@ -1851,10 +1853,10 @@ public sealed class McpQueryTools
     /// </summary>
     internal static async Task<McpWindowNotice> WindowNoticeAsync(
         Func<Task<DateTime?>> probe, DateTime requestedStart, DateTime windowEnd, string table, string? tail = null, bool emptyAnswer = false, bool listOnly = false,
-        Func<DateTime, string?>? tailFor = null) =>
+        Func<DateTime, string?>? tailFor = null, TimeSpan? slack = null) =>
         WindowNotice(
-            emptyAnswer || listOnly || CanWindowBeTruncated(requestedStart, windowEnd) ? await probe() : null,
-            requestedStart, table, tail, emptyAnswer, listOnly, tailFor);
+            emptyAnswer || listOnly || windowEnd - requestedStart > (slack ?? TruncationSlack) ? await probe() : null,
+            requestedStart, table, tail, emptyAnswer, listOnly, tailFor, slack);
 
     /// <summary>
     /// #4966: <see cref="WindowNoticeAsync"/> for an EVENT list (deadlocks, blocked process reports, long query
