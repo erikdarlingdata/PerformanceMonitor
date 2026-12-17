@@ -110,7 +110,7 @@ public partial class DuckDbFactCollector
     /// answered, its holds, its rows, its longest hold and the rows that hold was priced for.
     /// </summary>
     internal async Task<(List<WindowedPlanRegression> Rows, PlanRegressionStatementTime Time)?> ReadPlanRegressionPairByDaysAsync(
-        AnalysisContext context, ArchiveReadPlan plan, PlanRegressionCostWindow both, PlanRegressionCostWindow firstScan, PlanRegressionCostWindow secondScan,
+        AnalysisContext context, ArchiveReadPlan plan, PlanRegressionCostWindow both, IReadOnlyList<PlanRegressionCostWindow> scans,
         PlanRegressionTextLookup textLookup)
     {
         var duckDb = _duckDb;
@@ -124,7 +124,9 @@ public partial class DuckDbFactCollector
         var started = Stopwatch.GetTimestamp();
         var daysFromFiles = 0;
         var daysAsIntervals = 0;
-        var windowCount = firstScan == secondScan ? 1 : 2;
+        /* #11985: any number of windows, each read as its own window 0, 1, 2 and so on in the order given; the distinct ones are named in the log line. */
+        var count = scans.Count;
+        var windowCount = scans.Distinct().Count();
 
         /* The hold the read is in (#11484): its kind from the moment it asks for the store's lock, and the instant it got the lock (0 while it waits). The
            line a cancelled read writes names them, so a hold that kept the lock past the caller's timeout is in the log. */
@@ -161,7 +163,6 @@ public partial class DuckDbFactCollector
             await QueryStoreDayMap.EnsureAsync(derivedPaths, token);
             if (derivedPaths.Any(p => !QueryStoreDayMap.IsKept(p))) throw new DayReadDeclined("a derived file has no day map");
 
-            var scans = new[] { firstScan, secondScan };
             var sourceWindows = scans.Select(w => new QueryStoreReducedSource.Window(w.ScanStart, w.ScanEnd)).ToList();
             var hourRows = new Dictionary<DateTime, long>();
             long noHourRows = 0;
@@ -294,12 +295,8 @@ GROUP BY 1";
             /* A day is taken from its file for a window only when every row of it passes the window (<c>DayBounds.ClosedFor</c>) and the hot
                table holds no Regular row of it. A day with no row that passes a window is not read for it. A file day serves one window and not the
                other: each window's days left out of the interval read are in leftOut. */
-            var sums = new[]
-            {
-                new Dictionary<(string, long, string?, long?, string?, string?), BucketPartial>(),
-                new Dictionary<(string, long, string?, long?, string?, string?), BucketPartial>(),
-            };
-            var leftOut = new[] { new List<DateOnly>(), new List<DateOnly>() };
+            var sums = Enumerable.Range(0, count).Select(_ => new Dictionary<(string, long, string?, long?, string?, string?), BucketPartial>()).ToArray();
+            var leftOut = Enumerable.Range(0, count).Select(_ => new List<DateOnly>()).ToArray();
             var leftOutOfBoth = new HashSet<DateOnly>();
             if (fileBounds.Count > 0)
             {
@@ -311,9 +308,9 @@ GROUP BY 1";
                 foreach (var (day, path, bounds) in fileBounds.OrderBy(f => f.Day))
                 {
                     if (hotDays.Contains(day)) continue;
-                    var served = new bool[2];
-                    var skipped = new bool[2];
-                    for (var win = 0; win < 2; win++)
+                    var served = new bool[count];
+                    var skipped = new bool[count];
+                    for (var win = 0; win < count; win++)
                     {
                         served[win] = bounds.ClosedFor(scans[win].ScanStart, scans[win].ScanEnd);
                         skipped[win] = !served[win] && bounds.OutsideOf(scans[win].ScanStart);
@@ -360,21 +357,20 @@ GROUP BY 1";
                         else if (!oneRead.Contains(path)) continue;
                     }
 
-                    for (var win = 0; win < 2; win++)
+                    for (var win = 0; win < count; win++)
                     {
                         if (!served[win] && !skipped[win]) continue;
                         leftOut[win].Add(day);
                         if (served[win] && rows is not null) MergeInto(sums[win], rows);
                     }
 
-                    if ((served[0] || skipped[0]) && (served[1] || skipped[1])) leftOutOfBoth.Add(day);
+                    if (Enumerable.Range(0, count).All(win => served[win] || skipped[win])) leftOutOfBoth.Add(day);
                     if (served.Any(x => x)) daysFromFiles++;
                 }
 
                 if (oneReadSums is not null)
                 {
-                    sums[0] = oneReadSums[0];
-                    sums[1] = oneReadSums[1];
+                    for (var win = 0; win < count; win++) sums[win] = oneReadSums[win];
                 }
 
                 time.DayFileSums = Stopwatch.GetElapsedTime(sumsStarted);
@@ -386,7 +382,7 @@ GROUP BY 1";
             /* A day no row of which passes either window is not read (#11246): every row of it ends before the earlier scan start (the newest
                last_execution_time of its rows in every derived file is known and earlier), and the hot table holds no passing row of it. Its rows pass
                nothing, so the read's rows are the same, and its files are not opened for it nor its rows priced. An unknown newest reads the day. */
-            var earliestStart = scans[0].ScanStart < scans[1].ScanStart ? scans[0].ScanStart : scans[1].ScanStart;
+            var earliestStart = scans.Min(w => w.ScanStart);
             var oldDays = hourRows.Keys.Select(h => DateOnly.FromDateTime(h)).Distinct()
                 .Where(d => !hotPassingDays.Contains(d) && !newestUnknown.Contains(d) && newestOfDay.TryGetValue(d, out var newest) && newest < earliestStart).ToList();
             foreach (var oldDay in oldDays) leftOutOfBoth.Add(oldDay);
@@ -409,8 +405,8 @@ GROUP BY 1";
                 var held = await HoldAsync("day hold", dayHold.Rows, connection => ReadDayHoldAsync(connection, context, plan, both, scans, sourceWindows, dayHold, partials, leftOut, leftOutOfBoth));
                 rowMicros = MeasuredRowMicros(PlanRegressionStatementRowMicroseconds, rowMicros, held, dayHold.Rows, fixedMicros);
 
-                /* A sum of win 2 is the sum of an interval both windows read as one row: it belongs to both. */
-                foreach (var win in new[] { 0, 1 }) MergeInto(sums[win], partials.Where(p => p.Win == win || p.Win == 2).Select(p => p.Row).ToList());
+                /* #11985: a sum's win is the set of windows (bit k is window k) that read its intervals as one row: it belongs to each of them. */
+                for (var win = 0; win < count; win++) MergeInto(sums[win], partials.Where(p => ((p.Win >> win) & 1) != 0).Select(p => p.Row).ToList());
             }
 
             if (noHourRows > 0) await RunDayHoldAsync(new PlanRegressionDayHold(null, null, false, true, noHourRows));
@@ -448,7 +444,7 @@ GROUP BY 1";
                 long merged = 0;
                 using (var appender = connection.CreateAppender("temp", "main", "e2p"))
                 {
-                    for (var win = 0; win < 2; win++)
+                    for (var win = 0; win < count; win++)
                     {
                         foreach (var piece in sums[win].Values)
                         {
@@ -549,12 +545,10 @@ GROUP BY 1";
         DuckDBConnection connection, IReadOnlyList<(string Path, bool[] Served)> files, AnalysisContext context, PlanRegressionStoreState strings,
         System.Threading.CancellationToken token)
     {
-        var sums = new[]
-        {
-            new Dictionary<(string, long, string?, long?, string?, string?), BucketPartial>(),
-            new Dictionary<(string, long, string?, long?, string?, string?), BucketPartial>(),
-        };
-        var windows = Enumerable.Range(0, 2).Where(w => files.Any(f => f.Served[w])).ToList();
+        /* #11985: as many windows as the files' Served flags name (two when there is no file to say). */
+        var windowTotal = files.Count == 0 ? 2 : files[0].Served.Length;
+        var sums = Enumerable.Range(0, windowTotal).Select(_ => new Dictionary<(string, long, string?, long?, string?, string?), BucketPartial>()).ToArray();
+        var windows = Enumerable.Range(0, windowTotal).Where(w => files.Any(f => f.Served[w])).ToList();
         if (windows.Count == 0) return sums;
         string Name(string path) => DuckDbInitializer.EscapeSqlPath(path.Replace("\\", "/"));
         string Filter(int win) => files.All(f => f.Served[win])
@@ -651,16 +645,19 @@ WHERE server_id = $1
     }
 
     /// <summary>
-    /// The intervals of one hold into e2iv, for both windows in one pass over the source (#11484): each interval's newest row inside the first window
-    /// (<c>w0</c>) and inside the second (<c>w1</c>), by the order <see cref="QueryStoreIntervalNewestSql.NewestIntervalRowSql"/> gives the keyed read. A
-    /// row is read when either window passes it, and the cost statement's own filters apply. The two windows overlap almost whole, so one
-    /// pass reads each row once where one statement for each window read it twice. The bounds are the windows' union, for the scan's zone maps.
+    /// The intervals of one hold into e2iv, for every window in one pass over the source (#11484, #11985): each interval's newest row inside window k
+    /// (<c>wk</c>), by the order <see cref="QueryStoreIntervalNewestSql.NewestIntervalRowSql"/> gives the keyed read. A row is read when any window passes
+    /// it, and the cost statement's own filters apply. The windows overlap almost whole, so one pass reads each row once where one statement for each
+    /// window read it once each. The bounds are the windows' union, for the scan's zone maps.
     /// </summary>
-    private static string DayIvSql(string rangePredicate, string start0, string end0, string start1, string end1, string low, string high, string skip0, string skip1) => $@"
+    private static string DayIvSql(string rangePredicate, IReadOnlyList<(string Start, string End, string Skip)> windows, string low, string high)
+    {
+        var tests = windows.Select(w => $"(last_execution_time >= {w.Start} AND collection_time <= {w.End} AND {w.Skip})").ToList();
+        var newest = string.Join(",\n       ", tests.Select((t, k) => $"max({QueryStoreIntervalNewestSql.NewestIntervalRowSql}) FILTER (WHERE {t}) AS w{k}"));
+        return $@"
 CREATE OR REPLACE TEMP TABLE e2iv AS
 SELECT database_name, query_id, plan_id, replica_role, runtime_stats_interval_id, first_execution_time,
-       max({QueryStoreIntervalNewestSql.NewestIntervalRowSql}) FILTER (WHERE last_execution_time >= {start0} AND collection_time <= {end0} AND {skip0}) AS w0,
-       max({QueryStoreIntervalNewestSql.NewestIntervalRowSql}) FILTER (WHERE last_execution_time >= {start1} AND collection_time <= {end1} AND {skip1}) AS w1
+       {newest}
 FROM v_query_store_stats
 WHERE server_id = $1
 AND   execution_type_desc = 'Regular'
@@ -669,37 +666,47 @@ AND   query_id IS NOT NULL
 AND   ({rangePredicate})
 AND   last_execution_time >= {low}
 AND   collection_time <= {high}
-AND   ((last_execution_time >= {start0} AND collection_time <= {end0} AND {skip0}) OR (last_execution_time >= {start1} AND collection_time <= {end1} AND {skip1}))
+AND   ({string.Join(" OR ", tests)})
 /*SEC*/
 GROUP BY database_name, query_id, plan_id, replica_role, runtime_stats_interval_id, first_execution_time";
+    }
 
     /// <summary>
-    /// The plan sums of e2iv by window and plan key (#11484), the columns <c>ReadPartial</c> reads with the window in the first column. An interval
-    /// whose newest rows of the two windows are the same row is one row of window 2, which belongs to both windows: it halves the rows that cross into
-    /// .NET. An interval one window has no row for is a row of the other window alone. The sums are the sums <c>PartialSelectSql</c> gives.
+    /// The plan sums of e2iv by window set and plan key (#11484, #11985), the columns <c>ReadPartial</c> reads with the window set in the first column:
+    /// bit k is window k. An interval whose newest rows of several windows are the same row is one row of the set of those windows, which belongs to each:
+    /// it cuts the rows that cross into .NET. An interval one window has no row for is a row of the others alone. The sums are the sums
+    /// <c>PartialSelectSql</c> gives.
     /// </summary>
-    private const string DayPartialSelectSql = @"
+    private static string DayPartialSelectSql(int windows)
+    {
+        var branches = new List<string>();
+        for (var k = 0; k < windows; k++)
+        {
+            var set = (1 << k).ToString(CultureInfo.InvariantCulture);
+            for (var j = k + 1; j < windows; j++) set += $" + CASE WHEN w{j} IS NOT DISTINCT FROM w{k} THEN {1 << j} ELSE 0 END";
+            var earlier = string.Concat(Enumerable.Range(0, k).Select(j => $" AND w{j} IS DISTINCT FROM w{k}"));
+            branches.Add($"SELECT {set} AS win, database_name, query_id, plan_id, replica_role, w{k} AS w FROM e2iv WHERE w{k} IS NOT NULL{earlier}");
+        }
+
+        return $@"
 SELECT win, database_name, query_id, replica_role, w.query_hash, plan_id, w.query_plan_hash,
        SUM(w.execution_count)::BIGINT, SUM(w.avg_cpu_time_us * w.execution_count)::DOUBLE, SUM(w.avg_duration_us * w.execution_count)::DOUBLE,
        MAX(w.last_execution_time), bool_or(w.is_forced_plan), MAX(w.force_failure_count)::BIGINT, MAX(w.collection_id)::BIGINT,
        COUNT(w.avg_rowcount)::BIGINT, COUNT(*)::BIGINT, SUM(w.avg_rowcount * w.execution_count)::DOUBLE
 FROM
 (
-    SELECT 2 AS win, database_name, query_id, plan_id, replica_role, w0 AS w FROM e2iv WHERE w0 IS NOT NULL AND w1 IS NOT DISTINCT FROM w0
-    UNION ALL
-    SELECT 0, database_name, query_id, plan_id, replica_role, w0 FROM e2iv WHERE w0 IS NOT NULL AND w1 IS DISTINCT FROM w0
-    UNION ALL
-    SELECT 1, database_name, query_id, plan_id, replica_role, w1 FROM e2iv WHERE w1 IS NOT NULL AND w0 IS DISTINCT FROM w1
+    {string.Join("\n    UNION ALL\n    ", branches)}
 )
 GROUP BY win, database_name, query_id, replica_role, w.query_hash, plan_id, w.query_plan_hash";
+    }
 
     /// <summary>
-    /// One hold of the read by day, on the hold's connection: builds the reduced source for both windows over the derived files that hold the
+    /// One hold of the read by day, on the hold's connection: builds the reduced source for every window over the derived files that hold the
     /// hold's days, then folds the intervals of the hold's range to plan sums for each window in one pass (<see cref="DayIvSql"/>,
     /// <see cref="DayPartialSelectSql"/>). Returns the intervals read.
     /// </summary>
     private async Task<long> ReadDayHoldAsync(
-        DuckDBConnection connection, AnalysisContext context, ArchiveReadPlan plan, PlanRegressionCostWindow both, PlanRegressionCostWindow[] scans,
+        DuckDBConnection connection, AnalysisContext context, ArchiveReadPlan plan, PlanRegressionCostWindow both, IReadOnlyList<PlanRegressionCostWindow> scans,
         List<QueryStoreReducedSource.Window> sourceWindows, PlanRegressionDayHold hold, List<(int Win, BucketPartial Row)> sink,
         List<DateOnly>[] leftOut, HashSet<DateOnly> leftOutOfBoth)
     {
@@ -727,12 +734,10 @@ GROUP BY win, database_name, query_id, replica_role, w.query_hash, plan_id, w.qu
                 }
 
                 if (hold.NoHour) ranges.Add("first_execution_time IS NULL");
-                var start0 = values.Add(scans[0].ScanStart);
-                var end0 = values.Add(scans[0].ScanEnd);
-                var start1 = values.Add(scans[1].ScanStart);
-                var end1 = values.Add(scans[1].ScanEnd);
-                var low = values.Add(scans[0].ScanStart < scans[1].ScanStart ? scans[0].ScanStart : scans[1].ScanStart);
-                var high = values.Add(scans[0].ScanEnd > scans[1].ScanEnd ? scans[0].ScanEnd : scans[1].ScanEnd);
+                var starts = scans.Select(w => values.Add(w.ScanStart)).ToList();
+                var ends = scans.Select(w => values.Add(w.ScanEnd)).ToList();
+                var low = values.Add(scans.Min(w => w.ScanStart));
+                var high = values.Add(scans.Max(w => w.ScanEnd));
                 /* The days a window takes from its files are not read for it: its filter leaves them out, and a row with no first_execution_time stays in. */
                 string LeftOutOf(List<DateOnly> days)
                 {
@@ -750,9 +755,8 @@ GROUP BY win, database_name, query_id, replica_role, w.query_hash, plan_id, w.qu
                     return $"(first_execution_time IS NULL OR ({string.Join(" AND ", parts)}))";
                 }
 
-                var skip0 = LeftOutOf(leftOut[0]);
-                var skip1 = LeftOutOf(leftOut[1]);
-                var text = DayIvSql(string.Join(" OR ", ranges.Select(r => $"({r})")), start0, end0, start1, end1, low, high, skip0, skip1)
+                var windows = scans.Select((_, k) => (starts[k], ends[k], LeftOutOf(leftOut[k]))).ToList();
+                var text = DayIvSql(string.Join(" OR ", ranges.Select(r => $"({r})")), windows, low, high)
                     .Replace("v_query_store_stats", QueryStoreReducedSource.Marker, StringComparison.Ordinal);
                 using (var cmd = connection.CreateCommand())
                 {
@@ -772,7 +776,7 @@ GROUP BY win, database_name, query_id, replica_role, w.query_hash, plan_id, w.qu
                 }
 
                 using var part = connection.CreateCommand();
-                part.CommandText = DayPartialSelectSql;
+                part.CommandText = DayPartialSelectSql(scans.Count);
                 using var reader = await part.ExecuteReaderAsync(token);
                 while (await reader.ReadAsync(token)) sink.Add((Convert.ToInt32(reader.GetValue(0), CultureInfo.InvariantCulture), ReadPartial(reader)));
                 return intervals;

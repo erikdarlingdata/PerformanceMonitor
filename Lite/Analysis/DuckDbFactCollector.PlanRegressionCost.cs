@@ -2524,7 +2524,27 @@ HAVING bool_or(two_plans)";
         var time = default(PlanRegressionStatementTime);
         var beforeRead = TimeSpan.Zero;
         var fromKeep = ranked is not null;
-        if (ranked is null)
+        var keyedOnly = false;
+        if (ranked is null && SharedPlanRegressionReadOf(context) is { } shared && shared.IsMain(context))
+        {
+            /* #11985: an on-demand pass's attribution reads its two windows by day, and takes this window as a third in the same read when it can. The
+               rows are the ones this window's own read would return, so they are kept as that read's are. A read that did not take this window, or took
+               another one (the newest collection moved between the two resolves), leaves this read to run as before. A read by day that declined or
+               faulted leaves the keyed read, as this window's own read by day does. */
+            var outcome = await shared.Outcome.WaitAsync(context.CancellationToken);
+            if (outcome is { Kind: SharedReadKind.Answered, Rows: { } sharedRows } && outcome.Scan == scan)
+            {
+                ranked = sharedRows;
+                time = outcome.Time;
+                time.KeepHitsSincePreviousStatement = keep.Store(key, ranked);
+            }
+            else if (outcome.Kind == SharedReadKind.Keyed)
+            {
+                keyedOnly = true;
+            }
+        }
+
+        if (ranked is null && !keyedOnly)
         {
             Interlocked.Increment(ref _planRegressionCostStatementRuns);
             /* #11246: one window is the two-window read with the same window twice, which reads each interval once (its win 2 rows) and answers by
@@ -2541,7 +2561,7 @@ HAVING bool_or(two_plans)";
 
             await WarmDerivedBoundsBeforeHoldsAsync(plan, context.CancellationToken);
             beforeRead = Stopwatch.GetElapsedTime(beforeReadFrom);
-            if (await ReadPlanRegressionPairByDaysAsync(context, plan, scan, scan, scan, textLookup) is { } byDays)
+            if (await ReadPlanRegressionPairByDaysAsync(context, plan, scan, [scan, scan], textLookup) is { } byDays)
             {
                 ranked = byDays.Rows.Where(r => r.Window == 0).Select(r => r.Row).ToList();
                 time = byDays.Time;
@@ -2601,6 +2621,8 @@ HAVING bool_or(two_plans)";
         {
             /* A read that ends before it has read the failures leaves each window to read its own. */
             overlap?.NoFailuresRead();
+            /* #11985: and a read that ends before it has answered for the pass's window leaves the pass to read its own. */
+            SharedPlanRegressionReadOf(first)?.NotShared();
         }
     }
 
@@ -2795,9 +2817,17 @@ HAVING bool_or(two_plans)";
 
             ComparePairReadStepReachedForTests?.Invoke(ComparePairReadStep.KeepChecked);
 
-            var both = new PlanRegressionCostWindow(
-                firstScan.ScanStart < secondScan.ScanStart ? firstScan.ScanStart : secondScan.ScanStart,
-                firstScan.ScanEnd > secondScan.ScanEnd ? firstScan.ScanEnd : secondScan.ScanEnd);
+            /* #11985: a call that also reads the pass's own window takes it as a third window of the read by day, so the archive is read once for the call. */
+            var scans = new List<PlanRegressionCostWindow> { firstScan, secondScan };
+            var shared = SharedPlanRegressionReadOf(first);
+            PlanRegressionCostWindow? mainScan = null;
+            if (shared is not null && await ResolveSharedMainWindowAsync(shared, first, firstKey) is { } resolvedMain)
+            {
+                mainScan = resolvedMain;
+                scans.Add(resolvedMain);
+            }
+
+            var both = new PlanRegressionCostWindow(scans.Min(w => w.ScanStart), scans.Max(w => w.ScanEnd));
             ComparePairReadStepReachedForTests?.Invoke(ComparePairReadStep.ArchiveReadStarted);
             var plan = await _duckDb.PlanArchiveReadAsync(first.CancellationToken, new ArchiveWindow("query_store_stats", "last_execution_time", both.ScanStart, PruneFiles: true));
             /* #11672: the footer ranges of the files the plan kept, read once for each file stamp before any hold opens, so the holds
@@ -2855,10 +2885,15 @@ HAVING bool_or(two_plans)";
 
             /* #11484: first the two windows are read by day of first_execution_time, a closed day from its day file and the rest as intervals, so a
                hold opens only the derived files that hold its days. A read that cannot go by day (it logs why) falls to the keyed read (#9994). */
-            if (await ReadPlanRegressionPairByDaysAsync(first, plan, both, firstScan, secondScan, textLookup) is { } byDays)
+            if (await ReadPlanRegressionPairByDaysAsync(first, plan, both, scans, textLookup) is { } byDays)
             {
                 (rows, time) = byDays;
                 answeredByDays = true;
+            }
+            else if (mainScan is { } declinedFor)
+            {
+                /* The pass's collector reads its own window keyed now, beside this read's keyed read of the two. */
+                shared!.Keyed(declinedFor);
             }
 
             if (!answeredByDays)
@@ -2881,6 +2916,8 @@ HAVING bool_or(two_plans)";
             var firstRows = rows.Where(r => r.Window == 0).Select(r => r.Row).ToList();
             var secondRows = rows.Where(r => r.Window == 1).Select(r => r.Row).ToList();
             keep.Store(firstKey, firstRows, secondKey, secondRows);
+            if (answeredByDays && mainScan is { } answeredFor)
+                shared!.Answered(answeredFor, rows.Where(r => r.Window == 2).Select(r => r.Row).ToList(), time);
             AfterComparePairCostKeptForTests?.Invoke();
 
             var failuresTime = failuresRead is null ? TimeSpan.Zero : await failuresRead.WaitAsync(first.CancellationToken);

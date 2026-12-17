@@ -198,6 +198,12 @@ public class AnalysisService
     internal bool OverlapsCompareSteps { get; init; } = true;
 
     /// <summary>
+    /// A test seam (#11985): false makes an on-demand pass and its config-change attribution read the plan regression cost rows of the pass's
+    /// window and of the attribution's two windows in two reads, as they did before one read took all three. True in production.
+    /// </summary>
+    internal bool SharesPlanRegressionReadWithAttribution { get; init; } = true;
+
+    /// <summary>
     /// A test seam: the wall clock of the one plan fetch allowance an interactive <see cref="ComparePeriodsAsync"/> makes. The default is
     /// the production clock, 3 s, which a slow or busy machine can spend before a compare's second fetch starts (#10077).
     /// </summary>
@@ -391,7 +397,12 @@ public class AnalysisService
                step 2.5, where the serial pass builds it. The scheduled pass keeps the serial attribution. Every exit before step 2.5's
                append ends the started work in the finally. */
             if (context.OverlapAttributionWindows)
-                attributionBeside = StartAttributionBesideFacts(context);
+            {
+                /* #11985: the attribution's compare reads the plan regression rows of its two windows, and takes this pass's window as a third in
+                   the same read, which this pass's own collector then takes its rows from. */
+                var sharedRead = SharesPlanRegressionReadWithAttribution ? _collector.BeginSharedPlanRegressionRead(context) : null;
+                attributionBeside = StartAttributionBesideFacts(context, sharedRead);
+            }
 
             // 1. Collect facts from DuckDB
             var facts = await _collector.CollectFactsAsync(context);
@@ -929,11 +940,22 @@ public class AnalysisService
     [System.Diagnostics.CodeAnalysis.SuppressMessage("Design", "CA1068:CancellationToken parameters must come last",
         Justification = "The token stays where it was: callers pass it positionally, and a bool ahead of it would turn that " +
                         "argument into a compile error at each of them. Appending the flag is the edit that cannot rebind a call.")]
-    public async Task<(List<Fact> BaselineFacts, List<Fact> ComparisonFacts, WindowCoverage? BaselineCoverage, WindowCoverage? ComparisonCoverage, IReadOnlyDictionary<string, BaselineBucket> Dispersion, IReadOnlySet<string>? BaselineSecondaries, IReadOnlySet<string>? ComparisonSecondaries)> ComparePeriodsAsync(
+    public Task<(List<Fact> BaselineFacts, List<Fact> ComparisonFacts, WindowCoverage? BaselineCoverage, WindowCoverage? ComparisonCoverage, IReadOnlyDictionary<string, BaselineBucket> Dispersion, IReadOnlySet<string>? BaselineSecondaries, IReadOnlySet<string>? ComparisonSecondaries)> ComparePeriodsAsync(
         int serverId, string serverName,
         DateTime baselineStart, DateTime baselineEnd,
         DateTime comparisonStart, DateTime comparisonEnd,
-        CancellationToken cancellationToken = default, bool interactive = false, bool windowsEndAtClock = false, bool overlapWindows = false)
+        CancellationToken cancellationToken = default, bool interactive = false, bool windowsEndAtClock = false, bool overlapWindows = false) =>
+        ComparePeriodsSharingAsync(serverId, serverName, baselineStart, baselineEnd, comparisonStart, comparisonEnd, cancellationToken, interactive, windowsEndAtClock, overlapWindows, null);
+
+    /// <summary>
+    /// <see cref="ComparePeriodsAsync"/> with the plan regression read an on-demand pass shares (#11985): <paramref name="sharedRead"/> is the pass's, and
+    /// the compare's read takes the pass's window as a third window and hands its rows over. Null reads the two windows alone.
+    /// </summary>
+    internal async Task<(List<Fact> BaselineFacts, List<Fact> ComparisonFacts, WindowCoverage? BaselineCoverage, WindowCoverage? ComparisonCoverage, IReadOnlyDictionary<string, BaselineBucket> Dispersion, IReadOnlySet<string>? BaselineSecondaries, IReadOnlySet<string>? ComparisonSecondaries)> ComparePeriodsSharingAsync(
+        int serverId, string serverName,
+        DateTime baselineStart, DateTime baselineEnd,
+        DateTime comparisonStart, DateTime comparisonEnd,
+        CancellationToken cancellationToken, bool interactive, bool windowsEndAtClock, bool overlapWindows, DuckDbFactCollector.PlanRegressionSharedRead? sharedRead)
     {
         /* #9195: one allowance for the whole call, so the two windows together make at most 3 fetches in 3 s. */
         var allowance = interactive ? new InteractivePlanFetchAllowance(total: InteractivePlanFetchTime) : null;
@@ -964,6 +986,13 @@ public class AnalysisService
         };
         baselineContext.SeparatelyMonitoredDatabases ??= ResolveSeparatelyMonitoredDatabases(serverId);
         comparisonContext.SeparatelyMonitoredDatabases = baselineContext.SeparatelyMonitoredDatabases;
+        if (sharedRead is not null)
+        {
+            /* #11985: with no paired cost read there is no read to take the pass's window, so the pass reads its own. */
+            if (PairsCompareCostReads) _collector.JoinSharedPlanRegressionRead(sharedRead, baselineContext, comparisonContext);
+            else sharedRead.NotShared();
+        }
+
         /* #5558: NOT copied across like the list above: the two windows can straddle a failover, and each window
            uses the role at its own end. */
         await SecondaryReplicaScope.EnsureAsync(_duckDb, baselineContext);
@@ -1344,11 +1373,12 @@ ORDER BY event_time";
             var windows = ConfigChangeAttribution.WindowsFor(anchorTime, context.TimeRangeEnd);
 
             context.CancellationToken.ThrowIfCancellationRequested();
-            var (before, after, beforeCoverage, afterCoverage, dispersion, _, _) = await ComparePeriodsAsync(
+            var (before, after, beforeCoverage, afterCoverage, dispersion, _, _) = await ComparePeriodsSharingAsync(
                 context.ServerId, context.ServerName,
                 windows.BeforeStart, windows.BeforeEnd,
                 windows.AfterStart, windows.AfterEnd,
-                context.CancellationToken, overlapWindows: context.OverlapAttributionWindows);
+                context.CancellationToken, interactive: false, windowsEndAtClock: false, overlapWindows: context.OverlapAttributionWindows,
+                sharedRead: _collector.SharedPlanRegressionReadOf(context));
 
             /* Both coverages null is ComparePeriodsAsync's own catch (collection threw); an empty compare
                over OBSERVED windows is the "nothing moved" answer and is banded like any other. */
@@ -1386,7 +1416,7 @@ ORDER BY event_time";
     /// that took it. The work runs over a context that carries only what the attribution reads (server, window, a token linked to the
     /// pass's), so the pass can cancel it on any exit before the card is appended.
     /// </summary>
-    private (Task<Fact?> Work, CancellationTokenSource Cancel) StartAttributionBesideFacts(AnalysisContext context)
+    private (Task<Fact?> Work, CancellationTokenSource Cancel) StartAttributionBesideFacts(AnalysisContext context, DuckDbFactCollector.PlanRegressionSharedRead? sharedRead)
     {
         var cancel = CancellationTokenSource.CreateLinkedTokenSource(context.CancellationToken);
         var own = new AnalysisContext
@@ -1398,7 +1428,19 @@ ORDER BY event_time";
             CancellationToken = cancel.Token,
             OverlapAttributionWindows = true
         };
-        return (Task.Run(() => BuildConfigChangeFactAsync(own)), cancel);
+        if (sharedRead is not null) _collector.JoinSharedPlanRegressionRead(sharedRead, own);
+        return (Task.Run(async () =>
+        {
+            try
+            {
+                return await BuildConfigChangeFactAsync(own);
+            }
+            finally
+            {
+                /* #11985: an attribution that ends without a compare that took the pass's window (no change in it, a fault, an end) leaves the pass to read its own. */
+                sharedRead?.NotShared();
+            }
+        }), cancel);
     }
 
     /// <summary>
