@@ -63,6 +63,7 @@ public static class FamilyTimeBudget
 
         var reply = payload as JsonObject ?? JsonSerializer.SerializeToNode(payload, options)!.AsObject();
         var seconds = Math.Round((budget ?? OnDemand).TotalSeconds, 1);
+        var timings = timeline?.Snapshot();
         reply["families_left_out"] = new JsonArray(leftOut.Select(family =>
         {
             var entry = new JsonObject
@@ -74,9 +75,17 @@ public static class FamilyTimeBudget
             };
 
             /* #11356: whether the read had started when the budget ended: false is a family that never had a slot, true one
-               the deadline stopped part way. Absent when the reply has no timeline to say. */
-            if (timeline?.WasStarted(ReadTimeline.FamilyStage, family) is { } started)
-                entry["started"] = started;
+               the deadline stopped part way. Absent when the reply has no timeline to say. #11977: a family that started says
+               when (start_ms, from the call's start) and how long it had run when the budget ended (elapsed_ms). */
+            if (timings?.FirstOrDefault(t => t.Stage == ReadTimeline.FamilyStage && t.Name == family) is { } timing)
+            {
+                entry["started"] = timing.Started;
+                if (timing is { Started: true, StartOffsetMs: { } startMs, ElapsedMs: { } elapsedMs })
+                {
+                    entry["start_ms"] = startMs;
+                    entry["elapsed_ms"] = elapsedMs;
+                }
+            }
             return (JsonNode)entry;
         }).ToArray());
         return reply;

@@ -1690,33 +1690,17 @@ const joinedReads = new Map();
 const PASS_SHARED_READS = new Set(["get_query_duration_trend", "get_procedure_duration_trend", "get_query_store_duration_trend"]);
 const passReads = new WeakMap();
 
-/* #8452: the reads a tab issues that take seconds each on an ordinary store: the Queries tab's Query Store clutter, regressions,
-   heatmap and plan corrections, 5 to 9 s apiece under ordinary load. A browser opens about six connections to one origin over
-   HTTP/1.1, and the tab issues about eighteen reads at once, so with all four heavy reads sent together they held four
-   connections for their whole run and every later request on the page queued behind them: the tab's small reads, and the
-   page's own ping, store size and alert badge, which have nothing to do with the tab. At most HEAVY_READ_CAP of these are in
-   flight at once per page; the rest wait their turn here, in the order asked, and every other read is sent at once. A heavy
-   read whose caller aborts while it waits is dropped without a request. The four took two rounds, so the slowest of them landed
-   later than it would alone, while nothing else on the page waited on them. (#11970: the two rounds also made a panel in view wait
-   for an earlier panel's read, so the four now go under the combined cap below and not under HEAVY_READ_CAP.) The server's own long-read limit is per store, across
-   every visitor; this one is the page's share of it.
-   The connection hold is an HTTP/1.1 matter: the plain-HTTP listeners (loopback, and the network listener without a certificate)
-   and a front door reached over plain HTTP. Over TLS the browser negotiates HTTP/2, one connection carries every request as its
-   own stream, and the gate changes nothing there but how many of the four heavy reads run side by side.
-
-   #8554: a caller can send a read through the same gate with `options.heavy` (readTool). The Overview does for the reads that took
-   4 to 10 s each on a server's first visit, all four ending within 300 ms of one another: the daily summary range, the baseline
-   read and the three 24 h trends. The service's read path gives them nothing to wait on together but the store itself (no per-server
-   lock, no shared connection, and its own long-read limit is per process, not per page), so four cold scans at once share the store's
-   disk and CPU and the slowest read holds the others back. Sent two at a time, in the order asked (the trends the strips draw from
-   first, the baseline and the daily summary last), the strips paint after the first rounds and the slow reads no longer sit on the
-   browser's connections beside the page's own. */
+/* #8452: the page's read gate. A browser opens about six connections to one origin over HTTP/1.1, so long reads sent all at once
+   would hold them and queue the page's own ping, store size and alert badge. The gate keeps at most GATED_READ_CAP long reads in
+   flight per page. The rest wait in the order asked, and one whose caller aborts while it waits is dropped without a request. Over
+   HTTP/2 one connection carries every request, so there the gate only limits how many run side by side. The server's own long-read
+   limit is per store, across every visitor; this one is the page's share of it.
+   These are the Queries tab's four Query Store reads, one per panel. They take the combined cap only (#11970), so a panel in view
+   does not wait for another panel's read while a slot is free. */
 const HEAVY_PAGE_READS = new Set(["get_query_store_clutter", "get_query_store_regressions", "get_query_heatmap", "get_plan_corrections"]);
-/* #11970: the cap of two applies to the reads a caller marks `options.heavy` (the Overview's, #8554), not to the four Query Store reads above.
-   Those four are one read per panel, and each panel sends its read only when it is within a screen of the viewport (lazy-panels.js, #11848),
-   so with the cap of two the heatmap and the plan corrections panels, in view, sat waiting for the clutter and regressions reads to end
-   (the heatmap started 2 ms after clutter ended). The four now share the gate's combined cap (GATED_READ_CAP) with the other long reads
-   of the tab, which is what keeps the browser's connections free (#8681) and the page's share of the store small. */
+/* #8554: the tighter cap inside the gate, for reads a caller marks `options.heavy` (readTool), such as the Overview's 24 h trends,
+   baseline and daily summary. Cold, they scan enough that four at once share the store's disk and CPU and hold each other back, so
+   they go two at a time, in the order asked. */
 const HEAVY_READ_CAP = 2;
 /* #8632: the Queries tab's other long reads. On a server's first visit the three duration trends and the two top lists at
    detail=full took 3 to 6 s each, were sent at once with the rest of the tab, and held five of the browser's six connections
@@ -1736,9 +1720,7 @@ let heavyInFlight = 0;
 let gatedInFlight = 0;
 const gateWaiting = [];
 
-/** True for a read the page sends through the read gate (#8452): the Queries tab's four Query Store reads. The gate keeps
- *  them from holding the browser's connections over HTTP/1.1; over HTTP/2 it only limits how many of them run side by side.
- *  They take the gate's combined cap with the tab's other long reads, not the tighter `options.heavy` cap (#11970). */
+/** True for the Queries tab's four Query Store reads, which go through the read gate under its combined cap (#8452, #11970). */
 export function isHeavyPageRead(tool) {
   return HEAVY_PAGE_READS.has(tool);
 }
