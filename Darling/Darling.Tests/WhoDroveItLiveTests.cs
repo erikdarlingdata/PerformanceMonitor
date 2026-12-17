@@ -15,6 +15,7 @@ using System.Text;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
+using Microsoft.Extensions.Logging.Abstractions;
 using Npgsql;
 using NpgsqlTypes;
 using PerformanceMonitor.Collectors;
@@ -627,14 +628,48 @@ VALUES ($1,$2,$3,'query_stats',$4,12,'SUCCESS',0)",
         return rows.ToArray();
     }
 
-    /// <summary>The shipped statement's rows, after checking the reference statement returns exactly the same rows in the same order.</summary>
+    /// <summary>
+    /// The shipped statement's rows, after checking the reference statement returns exactly the same rows in the same order. The shipped statement is asked
+    /// for every (database, hash) pair the raw rows of the hashes hold in any window (the page asks for its own pairs), text-bearing or not.
+    /// </summary>
     private static async Task<string[]> ShippedRowsMatchingTheReferenceAsync(
         NpgsqlDataSource postgres, CancellationToken ct, DateTime start, DateTime end, params string[] hashes)
     {
+        var pairs = new List<(string Database, string Hash)>();
+        await using (var command = postgres.CreateCommand(
+            "SELECT DISTINCT COALESCE(database_name, ''), query_hash FROM collect.query_stats WHERE server_id = $1 AND query_hash = ANY($2)"))
+        {
+            command.Parameters.Add(new NpgsqlParameter { Value = ServerId });
+            command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, Value = hashes });
+            await using var reader = await command.ExecuteReaderAsync(ct);
+            while (await reader.ReadAsync(ct))
+            {
+                pairs.Add((reader.GetString(0), reader.GetString(1)));
+            }
+        }
+
         var reference = await StatementTextRowsAsync(postgres, ct, ReferenceStatementTextSql, start, end, hashes);
-        var shipped = await StatementTextRowsAsync(postgres, ct, DarlingWhoDroveItReader.StatementTextSql, start, end, hashes);
+        var shipped = await ShippedRowsAsync(postgres, ct, start, end, pairs.ToArray());
         Assert.Equal(reference, shipped);
         return shipped;
+    }
+
+    /// <summary>The rows of the shipped statement for the pairs, as "database|hash|text" in the order it returns them.</summary>
+    private static async Task<string[]> ShippedRowsAsync(
+        NpgsqlDataSource postgres, CancellationToken ct, DateTime start, DateTime end, (string Database, string Hash)[] pairs)
+    {
+        await using var command = postgres.CreateCommand(DarlingWhoDroveItReader.StatementTextSql);
+        DarlingMcpReadParameters.AddWindow(command, ServerId, start, end);
+        command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, Value = pairs.Select(p => p.Hash).ToArray() });
+        command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, Value = pairs.Select(p => p.Database).ToArray() });
+        var rows = new List<string>();
+        await using var reader = await command.ExecuteReaderAsync(ct);
+        while (await reader.ReadAsync(ct))
+        {
+            rows.Add(reader.GetString(0) + "|" + reader.GetString(1) + "|" + (reader.IsDBNull(2) ? "<null>" : reader.GetString(2)));
+        }
+
+        return rows.ToArray();
     }
 
     [Fact]
@@ -646,7 +681,7 @@ VALUES ($1,$2,$3,'query_stats',$4,12,'SUCCESS',0)",
         await RawTextRowAsync(postgres, ct, CollectionIdGenerator.Next(), DbA, "0xT1", t.AddMinutes(-10), "SELECT middle", null);
         var rows = await ShippedRowsMatchingTheReferenceAsync(postgres, ct, End.AddHours(-6), End, "0xT1");
         Assert.Equal(new[] { "SalesDb|0xT1|SELECT newest" }, rows);
-        var texts = await DarlingWhoDroveItReader.ReadStatementTextAsync(postgres, ServerId, End.AddHours(-6), End, new[] { "0xT1" }, ct);
+        var texts = await DarlingWhoDroveItReader.ReadStatementTextAsync(postgres, ServerId, End.AddHours(-6), End, new[] { (DbA, "0xT1") }, ct);
         Assert.Equal("SELECT newest", texts[(DbA, "0xT1")]);
     });
 
@@ -695,7 +730,7 @@ VALUES ($1,$2,$3,'query_stats',$4,12,'SUCCESS',0)",
         await RawTextRowAsync(postgres, ct, CollectionIdGenerator.Next(), DbA, "0xT6", t, "SELECT with database", null);
         var rows = await ShippedRowsMatchingTheReferenceAsync(postgres, ct, End.AddHours(-6), End, "0xT6");
         Assert.Equal(new[] { "SalesDb|0xT6|SELECT with database", "|0xT6|SELECT no database" }, rows);
-        var texts = await DarlingWhoDroveItReader.ReadStatementTextAsync(postgres, ServerId, End.AddHours(-6), End, new[] { "0xT6" }, ct);
+        var texts = await DarlingWhoDroveItReader.ReadStatementTextAsync(postgres, ServerId, End.AddHours(-6), End, new[] { ("", "0xT6"), (DbA, "0xT6") }, ct);
         Assert.Equal("SELECT no database", texts[("", "0xT6")]);
     });
 
@@ -718,7 +753,7 @@ VALUES ($1,$2,$3,'query_stats',$4,12,'SUCCESS',0)",
         await RawTextRowAsync(postgres, ct, CollectionIdGenerator.Next(), DbA, "0xT8", t.AddMinutes(-5), null, "digest-without-dim");
         var rows = await ShippedRowsMatchingTheReferenceAsync(postgres, ct, End.AddHours(-6), End, "0xT8");
         Assert.Empty(rows);
-        var texts = await DarlingWhoDroveItReader.ReadStatementTextAsync(postgres, ServerId, End.AddHours(-6), End, new[] { "0xT8" }, ct);
+        var texts = await DarlingWhoDroveItReader.ReadStatementTextAsync(postgres, ServerId, End.AddHours(-6), End, new[] { (DbA, "0xT8") }, ct);
         Assert.Empty(texts);
     });
 
@@ -735,5 +770,63 @@ VALUES ($1,$2,$3,'query_stats',$4,12,'SUCCESS',0)",
         await RawTextRowAsync(postgres, ct, CollectionIdGenerator.Next(), DbA, "0xT11", start, "SELECT only at start, outside", null);
         var rows = await ShippedRowsMatchingTheReferenceAsync(postgres, ct, start, End, "0xT9", "0xT10", "0xT11");
         Assert.Equal(new[] { "SalesDb|0xT10|SELECT at end, inside", "SalesDb|0xT9|SELECT inside" }, rows);
+    });
+
+    [Fact]
+    public Task StatementText_ManyRowsPerPairAcrossChunks_SomeWithoutText_PicksTheNewestTextBearingRowOfEachPair() => RunAsync(async (postgres, ct) =>
+    {
+        var start = End.AddDays(-6);
+        /* The store as the service runs it: query_stats a hypertable on 6 hour chunks with the tuning pass's (server, hash, time) index. */
+        await using (var tuning = await postgres.OpenConnectionAsync(ct))
+        {
+            await TimescaleSupport.ConvertToHypertablesAsync(tuning, NullLogger.Instance, ct);
+            await DarlingMcpTestData.ExecAsync(tuning, ct, "SELECT set_chunk_time_interval('collect.query_stats', interval '6 hours')");
+            await PgTableTuning.ApplyAsync(tuning, NullLogger.Instance, ct);
+        }
+
+        await DimTextAsync(postgres, ct, "dim-c2", "SELECT from dim, old chunk");
+        /* 0xC1 in SalesDb: rows in an old and a recent chunk. The newest row has no text anywhere and the one before it has inline text, so that one wins. */
+        await RawTextRowAsync(postgres, ct, CollectionIdGenerator.Next(), DbA, "0xC1", End.AddDays(-5), "SELECT sales, oldest", null);
+        await RawTextRowAsync(postgres, ct, CollectionIdGenerator.Next(), DbA, "0xC1", End.AddMinutes(-30), null, "digest-without-dim");
+        await RawTextRowAsync(postgres, ct, CollectionIdGenerator.Next(), DbA, "0xC1", End.AddHours(-3), "SELECT sales, newest with text", null);
+        await RawTextRowAsync(postgres, ct, CollectionIdGenerator.Next(), DbA, "0xC1", End.AddDays(-4), "SELECT sales, middle", null);
+        /* The same hash in ReportDb: a newer row than SalesDb's winner, and two rows of one instant, the higher id winning. */
+        await RawTextRowAsync(postgres, ct, 5_000_000_000_302L, DbB, "0xC1", End.AddHours(-1), "SELECT report, higher id", null);
+        await RawTextRowAsync(postgres, ct, 5_000_000_000_301L, DbB, "0xC1", End.AddHours(-1), "SELECT report, lower id", null);
+        await RawTextRowAsync(postgres, ct, CollectionIdGenerator.Next(), DbB, "0xC1", End.AddDays(-5), "SELECT report, old chunk", null);
+        /* 0xC2: only the old chunk holds text, in the dimension, and the recent chunk has rows with none. */
+        await RawTextRowAsync(postgres, ct, CollectionIdGenerator.Next(), DbA, "0xC2", End.AddDays(-5), null, "dim-c2");
+        await RawTextRowAsync(postgres, ct, CollectionIdGenerator.Next(), DbA, "0xC2", End.AddHours(-2), null, null);
+        await RawTextRowAsync(postgres, ct, CollectionIdGenerator.Next(), DbA, "0xC2", End.AddHours(-1), null, "digest-without-dim");
+        /* 0xC3: a NULL database and an empty one share the page's key, and the NULL row wins whatever the times. */
+        await RawTextRowAsync(postgres, ct, CollectionIdGenerator.Next(), null, "0xC3", End.AddDays(-5), "SELECT null database, old", null);
+        await RawTextRowAsync(postgres, ct, CollectionIdGenerator.Next(), "", "0xC3", End.AddHours(-1), "SELECT empty database, new", null);
+
+        await using (var connection = await postgres.OpenConnectionAsync(ct))
+        {
+            await using var count = new NpgsqlCommand(
+                "SELECT count(DISTINCT tableoid) FROM collect.query_stats WHERE server_id = $1 AND query_hash IN ('0xC1','0xC2','0xC3')", connection);
+            count.Parameters.Add(new NpgsqlParameter { Value = ServerId });
+            Assert.True((long)(await count.ExecuteScalarAsync(ct))! >= 2, "the seeded rows must sit in two or more chunks");
+        }
+
+        var rows = await ShippedRowsMatchingTheReferenceAsync(postgres, ct, start, End, "0xC1", "0xC2", "0xC3");
+        Assert.Equal(new[]
+        {
+            "|0xC3|SELECT empty database, new",
+            "ReportDb|0xC1|SELECT report, higher id",
+            "SalesDb|0xC1|SELECT sales, newest with text",
+            "SalesDb|0xC2|SELECT from dim, old chunk",
+            "|0xC3|SELECT null database, old",
+        }, rows);
+
+        /* The page asks for one pair per database, and the reader answers those only. The empty-name pair gets the NULL row. */
+        var texts = await DarlingWhoDroveItReader.ReadStatementTextAsync(
+            postgres, ServerId, start, End, new[] { (DbA, "0xC1"), (DbB, "0xC1"), ("", "0xC3"), (DbA, "0xC2") }, ct);
+        Assert.Equal(4, texts.Count);
+        Assert.Equal("SELECT sales, newest with text", texts[(DbA, "0xC1")]);
+        Assert.Equal("SELECT report, higher id", texts[(DbB, "0xC1")]);
+        Assert.Equal("SELECT null database, old", texts[("", "0xC3")]);
+        Assert.Equal("SELECT from dim, old chunk", texts[(DbA, "0xC2")]);
     });
 }

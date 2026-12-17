@@ -77,7 +77,7 @@ internal sealed class RefreshCoordinator
 
     /// <param name="pass">One refresh pass. It must read the selection and window when it starts, and check the token
     /// between its stages (and before painting) so a superseded pass stops.</param>
-    /// <param name="onFault">Told about a pass that threw (anything but its own cancellation). Must not throw.</param>
+    /// <param name="onFault">Told about a pass that threw (not one a newer request superseded: whatever it threw, its replay runs and nothing is reported). Must not throw.</param>
     internal RefreshCoordinator(Func<RefreshScope, CancellationToken, Task> pass, Action<Exception> onFault)
     {
         ArgumentNullException.ThrowIfNull(pass);
@@ -142,9 +142,11 @@ internal sealed class RefreshCoordinator
                 {
                     await _pass(scope, cts.Token);
                 }
-                catch (OperationCanceledException) when (cts.IsCancellationRequested)
+                catch (Exception) when (cts.IsCancellationRequested)
                 {
-                    /* The pass stopped because a newer request superseded it; the replay below does its work. */
+                    /* #11933: only RequestAsync cancels this token, so a replay follows and does the work. A superseded pass
+                       interrupts the read it waits on, and the store can surface that as its own exception type (DuckDB's
+                       "Interrupted!"), not an OperationCanceledException. It is not a fault. */
                 }
                 catch (Exception ex)
                 {
