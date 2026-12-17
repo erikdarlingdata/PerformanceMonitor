@@ -24,10 +24,20 @@ namespace PerformanceMonitor.Darling.Viewer;
 /// </summary>
 internal static class FleetOverviewLoad
 {
-    /// <summary>The reads the Overview waits for. <see cref="Summary"/> reads one server and stamps its registry facts on the card it returns.</summary>
+    /// <summary>The cards one fleet read returned (#11968): a card per server, and the ids whose card is already whole (read per server, with the
+    /// facts <see cref="Reads.Extras"/> would add).</summary>
+    internal sealed record FleetCards(IReadOnlyDictionary<int, ServerSummaryItem> Cards, IReadOnlySet<int> Whole);
+
+    /// <summary>
+    /// The reads the Overview waits for. <see cref="Fleet"/> reads every server's card in one set-based pass (#11968) and stamps the registry facts on
+    /// each. <see cref="Extras"/> adds the facts the pass leaves off, one server at a time, after the cards are showing. <see cref="Summary"/> reads one
+    /// server whole: it is the path a failed fleet read falls back to.
+    /// </summary>
     internal sealed record Reads(
         Func<Task<DeadlockRateThresholds>> DeadlockTiers,
         Func<Task<BlockingBandThresholds>> BlockingTiers,
+        Func<IReadOnlyList<DarlingServer>, DeadlockRateThresholds, BlockingBandThresholds, Task<FleetCards>> Fleet,
+        Func<ServerSummaryItem, Task> Extras,
         Func<DarlingServer, DeadlockRateThresholds, BlockingBandThresholds, Task<ServerSummaryItem>> Summary,
         Func<Task<FleetTotals>> Totals);
 
@@ -42,6 +52,9 @@ internal static class FleetOverviewLoad
 
     /// <summary>The phase name of one server's summary read in the slow-load line.</summary>
     internal static string SummaryPhase(DarlingServer server) => $"server summary {server.DisplayName}";
+
+    /// <summary>The phase name of one server's extra facts in the slow-load line (#11968).</summary>
+    internal static string ExtrasPhase(DarlingServer server) => $"server extras {server.DisplayName}";
 
     /// <summary>
     /// Runs the load. <paramref name="paint"/> gets the cards in fleet order (placeholders and finished cards) when <paramref name="progressive"/>,
@@ -106,21 +119,59 @@ internal static class FleetOverviewLoad
             blockingTiers = BlockingBandThresholds.Default;
         }
 
+        /* #11968: every card from one fleet read, then each card's remaining facts one server at a time. A failed fleet read is the per-server reads
+           this load used to make, so one failure blanks nothing and a server whose read fails is an absent card, as before. */
+        FleetCards? fleet = null;
+        try
+        {
+            fleet = await Tracked(timer, "fleet summaries", reads.Fleet(servers, deadlockTiers, blockingTiers));
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            ViewerLogger.Warn("Overview", $"fleet summary read failed, reading each server instead: {ex.Message}");
+        }
+
+        if (fleet is not null)
+        {
+            foreach (var server in servers)
+            {
+                slots[indexOf[server.ServerId]] = fleet.Cards.TryGetValue(server.ServerId, out var card) ? card : null;
+            }
+
+            if (progressive)
+            {
+                paint?.Invoke(Snapshot(slots));
+            }
+        }
+
         await Task.WhenAll(lanes.Select(async lane =>
         {
             foreach (var server in lane)
             {
+                var slot = indexOf[server.ServerId];
                 ServerSummaryItem? summary = null;
                 try
                 {
-                    summary = await Tracked(timer, SummaryPhase(server), reads.Summary(server, deadlockTiers, blockingTiers));
+                    if (fleet is null)
+                    {
+                        summary = await Tracked(timer, SummaryPhase(server), reads.Summary(server, deadlockTiers, blockingTiers));
+                    }
+                    else if (slots[slot] is { } card)
+                    {
+                        summary = card;
+                        if (!fleet.Whole.Contains(server.ServerId))
+                        {
+                            await Tracked(timer, ExtrasPhase(server), reads.Extras(card));
+                        }
+                    }
                 }
                 catch
                 {
                     /* A per-server read failure shouldn't blank the whole grid (Lite logs + continues). */
+                    summary = null;
                 }
 
-                slots[indexOf[server.ServerId]] = summary;
+                slots[slot] = summary;
                 if (progressive)
                 {
                     paint?.Invoke(Snapshot(slots));
@@ -161,6 +212,8 @@ internal static class FleetOverviewLoad
     private static List<ServerSummaryItem> Snapshot(ServerSummaryItem?[] slots) => slots.Where(s => s is not null).Select(s => s!).ToList();
 
     private static Task<T> Tracked<T>(ViewerLoadTimer? timer, string phase, Task<T> read) => timer is null ? read : timer.Track(phase, read);
+
+    private static Task Tracked(ViewerLoadTimer? timer, string phase, Task read) => timer is null ? read : timer.Track(phase, read);
 
     private static void Run(ViewerLoadTimer? timer, string step, Action work)
     {
