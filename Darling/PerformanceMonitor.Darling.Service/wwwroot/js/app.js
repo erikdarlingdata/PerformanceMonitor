@@ -404,12 +404,15 @@ let lastStoreFleets = null;
 
 async function refreshStoreSidebar() {
   const list = frontDoorStores();
+  /* #11998: the alert badge, the store size and the ping do not need a fleet roll-up, so they start with the page's own reads. They used to
+     start after the slowest store's fleet read had landed (the Promise.all below), 3 to 7 s into a first open on a busy store. */
+  refreshAttention(readTool).then(() => paintSidebar());
+  refreshStatusExtras();
   const groups = await Promise.all(list.map(async (s) => ({ store: s, res: await apiGetFleetShell(s.name) })));
   lastStoreFleets = groups;
   const own = groups.find((g) => g.store.name === currentStore());
   lastSidebarFleet = own && own.res.kind === "data" ? own.res : null;
-  if (lastSidebarFleet) refreshAttention(readTool).then(() => paintSidebar());
-  else updateStatusBar(null);
+  if (!lastSidebarFleet) updateStatusBar(null);
   paintSidebar();
 }
 
@@ -440,7 +443,8 @@ function paintSidebar() {
   if (frontDoor()) {
     if (!lastStoreFleets) return;
     paintStoreServerLists(serverList, lastStoreFleets, currentRoute().name === "server" ? currentRoute().param : null, currentStore());
-    updateStatusBar(lastSidebarFleet ? lastSidebarFleet.data : null);
+    /* The extras (size, ping) were started with the refresh above, so a repaint does not ask for them again. */
+    updateStatusBar(lastSidebarFleet ? lastSidebarFleet.data : null, false);
     return;
   }
   const res = lastSidebarFleet;
@@ -589,7 +593,8 @@ async function refreshStatusExtras() {
   statusSeat = seatLabel(session);
   statusBuild = session && typeof session.build === "string" && session.build !== "" ? session.build : null;
   statusCollection = state;
-  renderStatusBar();
+  /* #11998: they can land before the first fleet roll-up, when there is no bar to draw yet (it would flash "Fleet unavailable"). */
+  if (statusFleet) renderStatusBar();
 }
 
 /* The quiet build item, last on the bar so it sits in the same place on every page. */
@@ -664,10 +669,10 @@ function notePageUpdated(ms) {
   if (statusFleet) renderStatusBar();
 }
 
-function updateStatusBar(d) {
+function updateStatusBar(d, withExtras = true) {
   statusFleet = d || null;
   renderStatusBar();
-  if (d) refreshStatusExtras();
+  if (d && withExtras) refreshStatusExtras();
 }
 
 /* ─────────────────────────── refresh loop ─────────────────────────── */

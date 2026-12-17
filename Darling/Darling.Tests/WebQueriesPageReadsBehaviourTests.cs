@@ -24,7 +24,7 @@ namespace Darling.Tests;
 /// 11.6 s where sending all nine reads through the old cap of two would take 19 s.
 /// #8681: the tab's active-query snapshots and Query Store top list (3.9 and 3.3 s in the field) were not gated and held the two
 /// connections the gate leaves free, so ping, store host and the badge still queued 1.1 to 3.3 s. The harness now makes all seven
-/// reads slow: the page's reads must get a connection within a fraction of the shortest of them, and the seven share the cap of four.
+/// reads slow: the page's reads must get a connection within a fraction of the shortest of them, and the seven share the cap (four, then five from #11999).
 /// Behavior only; the layer's source is not pinned.
 /// </summary>
 public sealed class WebQueriesPageReadsBehaviourTests
@@ -76,8 +76,8 @@ public sealed class WebQueriesPageReadsBehaviourTests
     public void TheSlowReadsHoldFewerConnectionsThanTheBrowserHas_AndTheQueryStoreOnesAreTheFourPanelsOnly()
     {
         var visit = Run().GetProperty("pageReadsAfterTheTab");
-        Assert.True(visit.GetProperty("maxGatedInFlight").GetInt32() <= 4);
-        /* #11970: the four Query Store reads are one per panel and none waits for another, so up to four run side by side inside the gated four. */
+        Assert.True(visit.GetProperty("maxGatedInFlight").GetInt32() <= 5);
+        /* #11970: the four Query Store reads are one per panel and none waits for another, so up to four run side by side inside the gated five (#11999). */
         Assert.True(visit.GetProperty("maxHeavyInFlight").GetInt32() <= 4);
     }
 
