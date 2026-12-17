@@ -726,12 +726,12 @@ public sealed class ComposeHourlyRawEdgesGuardLiveTests
         using var document = System.Text.Json.JsonDocument.Parse(explainJson);
         var lines = new System.Collections.Generic.List<string>();
         Walk(document.RootElement[0].GetProperty("Plan"), 0);
-        return "\n" + string.Join("\n", lines);
+        return string.Join(" | ", lines);
 
         void Walk(System.Text.Json.JsonElement node, int depth)
         {
             string Get(string name) => node.TryGetProperty(name, out var value) ? value.ToString() : "";
-            lines.Add(new string(' ', depth * 2) + Get("Node Type") + " " + Get("Index Name") + " " + Get("Relation Name"));
+            lines.Add(depth + ":" + Get("Node Type") + " " + Get("Index Name") + " " + Get("Relation Name"));
             if (node.TryGetProperty("Plans", out var children))
             {
                 foreach (var child in children.EnumerateArray())
