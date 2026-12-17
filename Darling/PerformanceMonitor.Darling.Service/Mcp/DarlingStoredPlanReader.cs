@@ -920,6 +920,59 @@ internal static class DarlingStoredPlanReader
     }
 
     /// <summary>
+    /// #11919: the query_hash the collector stored on the newest row of one Query Store plan (rows without a hash are skipped), or null when
+    /// no row of the plan inside the bound carries one. A plan_id belongs to one query_id, and a query_id has one query_hash, so every plan of a
+    /// query reads the same value here. Bounded like <see cref="QueryStorePlanCandidatesSql"/>: <c>collection_time</c> is the hypertable's
+    /// partitioning column, so the lower bound keeps the read on the newest chunks, and
+    /// <c>idx_query_store_stats_server_db_query_plan_time</c> answers it there. That index covers the uncompressed chunks only (a compressed chunk
+    /// keeps an empty index shell, see PgTableTuning), so an unbounded read of a plan whose rows all have a NULL query_hash, or one that last ran long
+    /// ago, would decompress every chunk of the server. The read runs with the newest <see cref="UnpinnedNewestSlice"/> as the bound, then with
+    /// <see cref="UnpinnedLookbackDays"/> days when the slice holds no hash, and there is no unbounded pass: a plan with no hash in that range
+    /// answers null. $1 server_id, $2 database_name, $3 query_id, $4 plan_id, $5 the lower bound on collection_time.
+    /// </summary>
+    public const string QueryStoreQueryHashSql = """
+        SELECT query_hash
+        FROM query_store_stats
+        WHERE server_id = $1
+        AND   database_name = $2
+        AND   query_id = $3
+        AND   plan_id = $4
+        AND   collection_time >= $5
+        AND   query_hash IS NOT NULL
+        ORDER BY collection_time DESC
+        LIMIT 1
+        """;
+
+    /// <summary>
+    /// #11919: the collected query_hash of a Query Store plan (<see cref="QueryStoreQueryHashSql"/>), null when no row inside the bound carries
+    /// one. The bound counts back from <paramref name="asOf"/> (default now), first the newest <see cref="UnpinnedNewestSlice"/> and then
+    /// <see cref="UnpinnedLookbackDays"/> days, the same two tiers the unpinned plan read uses.
+    /// </summary>
+    public static async Task<string?> ReadQueryStoreQueryHashAsync(
+        NpgsqlDataSource postgres, int serverId, string databaseName, long queryId, long planId,
+        DateTime? asOf = null, CancellationToken cancellationToken = default)
+    {
+        var now = asOf ?? DateTime.UtcNow;
+        foreach (var floor in new[] { now - UnpinnedNewestSlice, now.AddDays(-UnpinnedLookbackDays) })
+        {
+            await using var command = postgres.CreateCommand(QueryStoreQueryHashSql);
+            command.CommandTimeout = McpCommandDeadlines.ReadSeconds;
+            command.Parameters.Add(new NpgsqlParameter<int> { TypedValue = serverId });
+            command.Parameters.Add(new NpgsqlParameter<string> { TypedValue = databaseName ?? "" });
+            command.Parameters.Add(new NpgsqlParameter<long> { TypedValue = queryId });
+            command.Parameters.Add(new NpgsqlParameter<long> { TypedValue = planId });
+            command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = DateTime.SpecifyKind(floor, DateTimeKind.Unspecified) });
+            var hash = await command.ExecuteScalarAsync(cancellationToken);
+            if (hash is string s && !string.IsNullOrWhiteSpace(s))
+            {
+                return s;
+            }
+        }
+
+        return null;
+    }
+
+    /// <summary>
     /// The stored Query Store execution plan for a query, or null when none was captured for the key. See
     /// <see cref="ResolveQueryStorePlanAsync"/> for how the plan is found; this keeps only the text.
     /// </summary>

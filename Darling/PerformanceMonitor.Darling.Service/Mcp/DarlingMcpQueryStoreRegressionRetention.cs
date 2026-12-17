@@ -93,7 +93,7 @@ internal static class RetentionCause
         NpgsqlDataSource postgres, int serverId, DateTime baselineStart, DateTime baselineEnd, DateTime? floor, bool fromTables,
         bool singleDatabase, CancellationToken cancellationToken)
     {
-        if (!RawWindowFloor.IsTruncated(floor, baselineStart) || floor is not { } kept)
+        if (!RawWindowFloor.IsTruncated(floor, baselineStart, QueryStoreRegressionRules.WindowFloorSlack) || floor is not { } kept)
         {
             return null;
         }
