@@ -9,7 +9,7 @@
 using System;
 using System.IO;
 using System.Threading.Tasks;
-using PerformanceMonitor.Collectors;
+using PerformanceMonitor.Darling.Storage;
 using PerformanceMonitor.Darling.Service;
 using Xunit;
 
