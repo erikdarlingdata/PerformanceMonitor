@@ -525,6 +525,7 @@ GROUP BY 1";
             time.OutsideHolds = outside > TimeSpan.Zero ? outside : TimeSpan.Zero;
             PlanRegressionDayHoldsForTests = holds;
             LastByDaysTimeForTests = time;
+            StepTimingForTests?.Invoke(("in all", Stopwatch.GetElapsedTime(started)));
             outcomeKnown = true;
             AppLogger.Info("DuckDbFactCollector", Line("answered by days"));
             return (result, time);

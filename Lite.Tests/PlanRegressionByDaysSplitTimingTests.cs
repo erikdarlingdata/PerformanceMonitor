@@ -134,8 +134,8 @@ SELECT CAST({d} AS BIGINT) * 1000000000 + (h * 4 + c) * 10000000 + p, ts, {Serve
        CAST(epoch(date_trunc('hour', ts)) // 3600 AS BIGINT),
        'SELECT o.OrderId FROM dbo.Orders AS o WHERE o.Q = ' || (p // 3 + 1) || ' /* ' || repeat('x', 60) || ' */',
        '0xQH' || (p // 3 + 1),
-       CASE WHEN ((p // 3 + 1) % 250 = 0 AND {d} >= {days - 2}) THEN 5000 ELSE 20 + ((p * 7) % 200) * (1 + c % 4) END,
-       1000 + (p * 31) % 900 + CASE WHEN ((p // 3 + 1) % 250 = 0 AND {d} >= {days - 2}) THEN 5000 ELSE 0 END,
+       CASE WHEN ((p // 3 + 1) % 250 = 0 AND p % 3 = 2 AND {d} >= {days - 2}) THEN 5000 ELSE 20 + ((p * 7) % 200) * (1 + c % 4) END,
+       1000 + (p * 31) % 900 + CASE WHEN ((p // 3 + 1) % 250 = 0 AND p % 3 = 2 AND {d} >= {days - 2}) THEN 5000 ELSE 0 END,
        2000 + (p * 37) % 3000, 100 + (p % 40), '0xPLAN' || p, false, 0
 FROM (SELECT p, h, c, TIMESTAMP '{dayText}' + to_hours(h) + to_minutes(c * 15) AS ts
       FROM range(0, {keys}) AS pp(p) CROSS JOIN range(0, 24) AS hh(h) CROSS JOIN range(0, 4) AS cc(c)
