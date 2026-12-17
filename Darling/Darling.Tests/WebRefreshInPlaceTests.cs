@@ -187,9 +187,10 @@ public sealed class WebRefreshInPlaceTests
                 title + ": placeholder body '" + placeholder.GetProperty("body").GetString() + "' but the panel's is '" + realized.GetProperty("body").GetString() + "'");
             Assert.Equal(realized.GetProperty("picker").GetBoolean(), placeholder.GetProperty("picker").GetBoolean());
         }
-        // Active Queries' card draws a picker row under its title; the other four draw none
+        // Active Queries' card and the Top Queries card (#12019: its ranking picker) draw a picker row under their title; the three charts draw none
         Assert.True(panels[0].GetProperty("placeholder").GetProperty("picker").GetBoolean());
-        Assert.All(panels.Skip(1), p => Assert.False(p.GetProperty("placeholder").GetProperty("picker").GetBoolean()));
+        Assert.True(panels[4].GetProperty("placeholder").GetProperty("picker").GetBoolean());
+        Assert.All(panels.Skip(1).Take(3), p => Assert.False(p.GetProperty("placeholder").GetProperty("picker").GetBoolean()));
     }
 
     [Fact]

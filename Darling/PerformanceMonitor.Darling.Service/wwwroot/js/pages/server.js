@@ -423,11 +423,16 @@ export function renderServer(main, server, tabId, opts) {
          into nodes this render no longer owns, so the only correct thing to do with a stale answer is drop it. */
       if (generation !== renderGeneration) return;
 
+      /* #12019: a fleet read that gave no card, or none for this route, ends the wait for the header tiles, so the place held for them goes. Tiles already drawn stay. */
+      if (!card) {
+        const held = whySlot.firstChild;
+        if (held && held.classList && held.classList.contains("pending")) mount(whySlot, []);
+      }
+
       /* #8741: the fleet answered, and no one server answers to the route's name. The read API refuses or guesses on such a name,
          so the page says so and reads nothing, rather than drawing panels under a header it cannot fill. */
       if (found && (found.kind === "none" || found.kind === "ambiguous")) {
         lastCard.delete(server);
-        fillServerHead(title, dot, badgeSlot, engineSlot, whySlot, null, null);
         showUnknownServer(tabsSlot, gridNode, dot, unknownServerText(server, found));
         beforeCard = false;
         return;
@@ -869,12 +874,7 @@ function unknownServerText(name, found) {
  * sentence the fleet page shows, and the engine is the token the store recorded. A server outside the ranking
  * gets the chips and no sentence, because inventing one here is the second derivation this comment refuses. */
 export function fillServerHead(title, dot, badgeSlot, engineSlot, whySlot, card, reason) {
-  if (!card) {
-    /* #12019: a fleet read that gave no card ends the wait for the tiles, so the held place goes. A card already drawn there stays. */
-    const held = whySlot.firstChild;
-    if (held && held.classList && held.classList.contains("pending")) mount(whySlot, []);
-    return;
-  }
+  if (!card) return;
 
   /* The title names the server the way the sidebar, the fleet cards and every other page do: by display name.
      The route, the sidebar link and every /api/read call keep the KEY (for an Azure SQL Database that is
