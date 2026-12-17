@@ -80,7 +80,8 @@ public sealed record StoreSettingChange(
 /// or than the time it was first tracked when it has none: the server reloaded since the setting was last written down. That row is the one for the
 /// reload, and a later flip at the same load time is after the row, so it writes none and leaves the state as it is. A move of the value, or of the
 /// source to or from one the backend does not decide, still writes its row with every field that moved, <c>pending_restart</c> included. The read
-/// hides stored rows of the pending_restart kind that no reload separates from the setting's row before.</para>
+/// lists a flag move alone only when it turns on after a reload for a setting the command line does not fix (#11928): the flag turning off, and
+/// the flag turning on for a command-line setting, are not changes to the setting, and the flag of a real change is a field of its row.</para>
 ///
 /// <para><b>Baseline.</b> The first capture on a store, and the first after the rung, finds the state empty: it stores every setting and writes no
 /// change row. <see cref="StoreSettingCapture.IsBaseline"/> says so.</para>
@@ -266,10 +267,12 @@ FROM collect.store_setting_state";
     /// NULL, <c>$3</c> the fetch size (the page's limit plus one). The name filter is in the WHERE, ahead of the LIMIT, and matches the whole name in
     /// any case. Two kinds of stored row are left out in the same WHERE, so older rows of that kind never crowd the real changes out of a page. A row whose
     /// value and <c>pending_restart</c> did not move and whose source only flipped between two <see cref="ConnectionVaryingSourcesSql"/> (#10087). And a
-    /// row whose value did not move, whose source did not move or only flipped, and whose <c>pending_restart</c> did, when the server had not loaded its
-    /// configuration since the setting's row before it (#11217): that is the per backend flag reading differently, and the recorder no longer writes it.
-    /// A first row of a setting, and one with no load time, is kept. The row before is found with <c>lag</c> over every stored row of the setting,
-    /// not only the window's, so a row at the window's edge is judged against the row that really precedes it.
+    /// row whose value did not move, whose source did not move or only flipped, and whose <c>pending_restart</c> did, unless the flag went from false to true
+    /// after a reload (#11217) on a setting the command line does not fix (#11928). That kept row is a restart-only setting whose file value now awaits a
+    /// restart, since <c>pg_settings</c> keeps the running value. The others are hidden: the flag read differently with no reload (the recorder no longer
+    /// writes it), the flag clearing at a restart or the next reload, and the flag turning on for a setting the command line fixes, where a managed
+    /// store writes two such rows at every service start that pushed real changes off the page. The recorder still writes some of them, so no migration
+    /// rewrites history and rows stored before this read the same way. A row with a real change keeps its flag as a field.
     /// </summary>
     public const string ListSql = @"
 WITH h AS
@@ -290,7 +293,9 @@ WHERE seen_at >= $1
   AND NOT (old_value IS NOT DISTINCT FROM new_value
            AND old_pending_restart IS DISTINCT FROM new_pending_restart
            AND (old_source IS NOT DISTINCT FROM new_source OR " + StoredFlipSql + @")
-           AND NOT coalesce(conf_load_time > previous_seen_at, true))
+           AND (NOT coalesce(conf_load_time > previous_seen_at, true)
+                OR NOT coalesce(new_pending_restart, false)
+                OR new_source IS NOT DISTINCT FROM 'command line'))
 ORDER BY seen_at DESC, change_id DESC
 LIMIT $3";
 
