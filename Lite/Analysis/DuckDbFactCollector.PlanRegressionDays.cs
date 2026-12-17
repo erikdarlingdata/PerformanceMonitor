@@ -88,8 +88,17 @@ public partial class DuckDbFactCollector
     /// <summary>A test seam: the holds the last read by day took when it answered.</summary>
     internal int PlanRegressionDayHoldsForTests { get; private set; }
 
+    /// <summary>A test seam (#11246): true prices and reads the days older than both windows' scans as the read did before they were left out.</summary>
+    internal bool PlanRegressionOldDaysOffForTests { get; set; }
+
+    /// <summary>A test seam (#11246): the interval days the last read by day left out because no row of them passes either window.</summary>
+    internal int PlanRegressionOldDaysLeftOutForTests { get; private set; }
+
     /// <summary>A test seam: the days the last read by day took from day files, and the days it read as intervals.</summary>
     internal (int FromFiles, int AsIntervals) PlanRegressionDaysForTests { get; private set; }
+
+    /// <summary>A test seam (#11246): true reads each day file by itself (its bounds and its rows), as the read did before one read took them all.</summary>
+    internal bool PlanRegressionDayFilesOneReadOffForTests { get; set; }
 
     /// <summary>A test seam: runs after the read listed the day files and before it reads one, so a test can delete a file between the two.</summary>
     internal Action<IReadOnlyList<(DateOnly Day, string Path)>>? AfterDayFilesListedForTests { get; set; }
@@ -159,6 +168,9 @@ public partial class DuckDbFactCollector
             var sourceWindows = scans.Select(w => new QueryStoreReducedSource.Window(w.ScanStart, w.ScanEnd)).ToList();
             var hourRows = new Dictionary<DateTime, long>();
             long noHourRows = 0;
+            /* The newest last_execution_time of each day's rows over the derived files, and the days a file holds rows of whose newest is unknown (#11246). */
+            var newestOfDay = new Dictionary<DateOnly, DateTime>();
+            var newestUnknown = new HashSet<DateOnly>();
             foreach (var path in derivedPaths)
             {
                 /* A file wholly outside both windows holds no row either passes: the source drops it, so its days are not priced. */
@@ -166,7 +178,13 @@ public partial class DuckDbFactCollector
                 var days = QueryStoreDayMap.TryGet(path) ?? throw new DayReadDeclined("a derived file's day map was replaced");
                 foreach (var entry in days.Entries.Where(e => e.ServerId == context.ServerId))
                 {
-                    if (entry.Hour is { } hour) hourRows[hour] = hourRows.GetValueOrDefault(hour) + entry.Rows;
+                    if (entry.Hour is { } hour)
+                    {
+                        hourRows[hour] = hourRows.GetValueOrDefault(hour) + entry.Rows;
+                        var entryDay = DateOnly.FromDateTime(hour);
+                        if (entry.MaxLet is { } latest) newestOfDay[entryDay] = newestOfDay.TryGetValue(entryDay, out var known) && known > latest ? known : latest;
+                        else newestUnknown.Add(entryDay);
+                    }
                     else noHourRows += entry.Rows;
                 }
             }
@@ -218,9 +236,11 @@ public partial class DuckDbFactCollector
             {
                 using var privateConnection = new DuckDBConnection("DataSource=:memory:");
                 await privateConnection.OpenAsync(token);
-                foreach (var (day, path) in listed)
+                /* One read for every file's bounds (#11246), or one read for each file when a file fails it. */
+                var allBounds = await QueryStoreDayFiles.ReadBoundsAsync(privateConnection, listed.Select(l => l.Path).ToList(), context.ServerId, token, !PlanRegressionDayFilesOneReadOffForTests);
+                for (var i = 0; i < listed.Count; i++)
                 {
-                    if (await QueryStoreDayFiles.ReadBoundsAsync(privateConnection, path, context.ServerId, token) is { } bounds) fileBounds.Add((day, path, bounds));
+                    if (allBounds[i] is { } bounds) fileBounds.Add((listed[i].Day, listed[i].Path, bounds));
                 }
             }
 
@@ -228,6 +248,7 @@ public partial class DuckDbFactCollector
                other count. The days with any Regular hot row of the server are listed whatever the windows: a row a window excludes (collected after
                its end) can still belong to the other window, and a row it passes changes the day's newest rows, so such a day is never taken from its file. */
             var hotDays = new HashSet<DateOnly>();
+            var hotPassingDays = new HashSet<DateOnly>();
             await HoldAsync("hot count", 0, async connection =>
             {
                 /* The listing above ran with no lock, and this hold's lock wait is the time an archive pass uses. The pass moves a day's last hot rows
@@ -261,7 +282,11 @@ GROUP BY 1";
 
                     var hour = Convert.ToDateTime(reader.GetValue(0), CultureInfo.InvariantCulture);
                     if (total > 0) hotDays.Add(DateOnly.FromDateTime(hour));
-                    if (count > 0) hourRows[hour] = hourRows.GetValueOrDefault(hour) + count;
+                    if (count > 0)
+                    {
+                        hourRows[hour] = hourRows.GetValueOrDefault(hour) + count;
+                        hotPassingDays.Add(DateOnly.FromDateTime(hour));
+                    }
                 }
 
                 return read;
@@ -281,6 +306,9 @@ GROUP BY 1";
             {
                 using var rowsConnection = new DuckDBConnection("DataSource=:memory:");
                 await rowsConnection.OpenAsync(token);
+
+                /* Which days the files serve, and for which window: the first pass of the days, in order. */
+                var dayPlans = new List<(DateOnly Day, string Path, QueryStoreDayFiles.DayBounds Bounds, bool[] Served, bool[] Skipped)>();
                 foreach (var (day, path, bounds) in fileBounds.OrderBy(f => f.Day))
                 {
                     if (hotDays.Contains(day)) continue;
@@ -293,11 +321,43 @@ GROUP BY 1";
                     }
 
                     if (!served.Any(x => x) && !skipped.All(x => x)) continue;
+                    dayPlans.Add((day, path, bounds, served, skipped));
+                }
+
+                /* One read for the rows of every day a window serves (#11246), summed across days in the engine: it answers for the files that exist now
+                   (a file a pass swept after the listing is read as intervals, as a read of that file by itself does). A read that fails reads each file
+                   by itself below, so a bad file costs its own day only. */
+                var oneRead = new HashSet<string>(StringComparer.Ordinal);
+                var oneReadSums = default(Dictionary<(string, long, string?, long?, string?, string?), BucketPartial>[]);
+                if (!PlanRegressionDayFilesOneReadOffForTests)
+                {
+                    var wanted = dayPlans.Where(d => d.Served.Any(x => x) && d.Bounds.Rows > 0 && File.Exists(d.Path)).Select(d => (d.Path, d.Served)).ToList();
+                    if (wanted.Count > 0)
+                    {
+                        try
+                        {
+                            oneReadSums = await ReadDayFileSumsAsync(rowsConnection, wanted, context, strings, token);
+                            oneRead.UnionWith(wanted.Select(w => w.Path));
+                        }
+                        catch (Exception ex) when (!AnalysisAbandon.IsExpected(ex, token))
+                        {
+                            /* The fault is reported so the fallback is not silent. record: false leaves the family read, as the read's own catch does. */
+                            ReportCollectionFailure(ex, context, record: false);
+                        }
+                    }
+                }
+
+                foreach (var (day, path, bounds, served, skipped) in dayPlans)
+                {
                     List<BucketPartial>? rows = null;
                     if (served.Any(x => x) && bounds.Rows > 0)
                     {
-                        rows = await ReadDayFileRowsAsync(rowsConnection, path, context, strings, token);
-                        if (rows is null) continue;
+                        if (oneReadSums is null)
+                        {
+                            rows = await ReadDayFileRowsAsync(rowsConnection, path, context, strings, token);
+                            if (rows is null) continue;
+                        }
+                        else if (!oneRead.Contains(path)) continue;
                     }
 
                     for (var win = 0; win < 2; win++)
@@ -311,9 +371,27 @@ GROUP BY 1";
                     if (served.Any(x => x)) daysFromFiles++;
                 }
 
+                if (oneReadSums is not null)
+                {
+                    sums[0] = oneReadSums[0];
+                    sums[1] = oneReadSums[1];
+                }
+
                 /* A day the windows leave wholly out has no hour to price. */
                 foreach (var hour in hourRows.Keys.Where(h => leftOutOfBoth.Contains(DateOnly.FromDateTime(h))).ToList()) hourRows.Remove(hour);
             }
+
+            /* A day no row of which passes either window is not read (#11246): every row of it ends before the earlier scan start (the newest
+               last_execution_time of its rows in every derived file is known and earlier), and the hot table holds no passing row of it. Its rows pass
+               nothing, so the read's rows are the same, and its files are not opened for it nor its rows priced. An unknown newest reads the day. */
+            var earliestStart = scans[0].ScanStart < scans[1].ScanStart ? scans[0].ScanStart : scans[1].ScanStart;
+            var oldDays = PlanRegressionOldDaysOffForTests
+                ? []
+                : hourRows.Keys.Select(h => DateOnly.FromDateTime(h)).Distinct()
+                    .Where(d => !hotPassingDays.Contains(d) && !newestUnknown.Contains(d) && newestOfDay.TryGetValue(d, out var newest) && newest < earliestStart).ToList();
+            foreach (var oldDay in oldDays) leftOutOfBoth.Add(oldDay);
+            foreach (var hour in hourRows.Keys.Where(h => oldDays.Contains(DateOnly.FromDateTime(h))).ToList()) hourRows.Remove(hour);
+            PlanRegressionOldDaysLeftOutForTests = oldDays.Count;
 
             daysAsIntervals = hourRows.Keys.Select(h => DateOnly.FromDateTime(h)).Distinct().Count();
             PlanRegressionDaysForTests = (daysFromFiles, daysAsIntervals);
@@ -457,10 +535,74 @@ GROUP BY 1";
     }
 
     /// <summary>
+    /// The plan sums of the day files in <paramref name="files"/> for each window, in one read (#11246): a file's <c>Served</c> says which windows take
+    /// its rows. Each plan key's rows are folded in the engine to what <see cref="MergeInto"/> folds them to: the sums for execs, cpu_num, dur_num,
+    /// rc_count, n and rc_num, the largest for last_exec, fail and text_id, and bool_or for forced, each skipping NULLs and NULL when every row is. The
+    /// key is <see cref="MergeInto"/>'s (a NULL is a key value, as in the dictionary). The engine runs on one thread and adds the files' rows in the order
+    /// of <paramref name="files"/> (the day order the merge in .NET follows), so a DOUBLE sum adds in the order it added before. The files are on <paramref name="connection"/> with the replica scope
+    /// filter the interval read applies. A fault is thrown: the caller reads each file by itself.
+    /// </summary>
+    internal static async Task<Dictionary<(string, long, string?, long?, string?, string?), BucketPartial>[]> ReadDayFileSumsAsync(
+        DuckDBConnection connection, IReadOnlyList<(string Path, bool[] Served)> files, AnalysisContext context, PlanRegressionStoreState strings,
+        System.Threading.CancellationToken token)
+    {
+        var sums = new[]
+        {
+            new Dictionary<(string, long, string?, long?, string?, string?), BucketPartial>(),
+            new Dictionary<(string, long, string?, long?, string?, string?), BucketPartial>(),
+        };
+        var windows = Enumerable.Range(0, 2).Where(w => files.Any(f => f.Served[w])).ToList();
+        if (windows.Count == 0) return sums;
+        string Name(string path) => DuckDbInitializer.EscapeSqlPath(path.Replace("\\", "/"));
+        string Filter(int win) => files.All(f => f.Served[win])
+            ? "true"
+            : $"filename IN ({string.Join(", ", files.Where(f => f.Served[win]).Select(f => $"'{Name(f.Path)}'"))})";
+
+        var blocks = new List<string>();
+        foreach (var win in windows)
+        {
+            var f = $"FILTER (WHERE {Filter(win)})";
+            blocks.Add($@"count(*) {f}, (sum(execs) {f})::BIGINT, sum(cpu_num) {f}, sum(dur_num) {f}, max(last_exec) {f}, bool_or(forced) {f},
+       max(fail) {f}, max(text_id) {f}, (sum(rc_count) {f})::BIGINT, (sum(n) {f})::BIGINT, sum(rc_num) {f}");
+        }
+
+        /* One thread adds the rows in the order the files are listed, which is the day order the merge in .NET follows: a sum of DOUBLE values is
+           the sum the merge gives, to the last bit. Several threads add partial sums and combine them, which changes the last bits (#11246). */
+        using (var single = connection.CreateCommand())
+        {
+            single.CommandText = "SET threads = 1";
+            await single.ExecuteNonQueryAsync(token);
+        }
+
+        using var cmd = connection.CreateCommand();
+        cmd.Parameters.Add(new DuckDBParameter { Value = context.ServerId });
+        var text = $@"SELECT database_name, query_id, replica_role, query_hash, plan_id, query_plan_hash,
+       {string.Join(",\n       ", blocks)}
+FROM read_parquet([{string.Join(", ", files.Select(f => $"'{Name(f.Path)}'"))}], filename = true)
+WHERE server_id = $1
+/*SEC*/
+GROUP BY database_name, query_id, replica_role, query_hash, plan_id, query_plan_hash";
+        cmd.CommandText = SecondaryReplicaScope.Apply(text, cmd, context, "PLAN_REGRESSION", "database_name", 2);
+        using var reader = await cmd.ExecuteReaderAsync(token);
+        while (await reader.ReadAsync(token))
+        {
+            for (var k = 0; k < windows.Count; k++)
+            {
+                var block = 6 + k * 11;
+                if (Convert.ToInt64(reader.GetValue(block), CultureInfo.InvariantCulture) == 0) continue;
+                var partial = ReadPartial(reader, strings, 0, block + 1);
+                sums[windows[k]][(partial.Db, partial.QueryId, partial.QueryHash, partial.PlanId, partial.Role, partial.PlanHash)] = partial;
+            }
+        }
+
+        return sums;
+    }
+
+    /// <summary>
     /// One day file's rows for the read's server on <paramref name="connection"/>, with the replica scope filter the interval read applies, as the
     /// partial sums the interval read gives (#11484). Null when the file is gone (quiet) or cannot be read (reported): the day is then read as intervals.
     /// </summary>
-    private static async Task<List<BucketPartial>?> ReadDayFileRowsAsync(
+    internal static async Task<List<BucketPartial>?> ReadDayFileRowsAsync(
         DuckDBConnection connection, string path, AnalysisContext context, PlanRegressionStoreState strings, System.Threading.CancellationToken token)
     {
         /* The sweep deleted the file after the listing: planned and quiet, the day is read as intervals. */
