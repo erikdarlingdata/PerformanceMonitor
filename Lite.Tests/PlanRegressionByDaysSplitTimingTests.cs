@@ -183,9 +183,15 @@ WHERE ts <= TIMESTAMP '{dataEnd}'";
         for (var run = 0; run < runs; run++)
         {
             var holds = new List<string>();
+            var hold = Environment.GetEnvironmentVariable("PM_HOLD_TARGET_MIN");
+            var extra = Environment.GetEnvironmentVariable("PM_DAY_EXTRA");
+            DuckDbFactCollector.DayFileSumsThreadsForTests = int.TryParse(Environment.GetEnvironmentVariable("PM_SUM_THREADS"), out var threads) ? threads : null;
             var steps = new List<string>();
             var collector = new DuckDbFactCollector(store) { CostKeep = new PlanRegressionCostKeep() };
             collector.HoldTimingForTests = h => holds.Add(string.Create(CultureInfo.InvariantCulture, $"{h.Kind} {(long)h.Held.TotalMilliseconds} ms {h.Rows} rows (priced {h.Priced})"));
+            if (int.TryParse(hold, out var minutes)) collector.PlanRegressionHoldTargetForTests = TimeSpan.FromMinutes(minutes);
+            if (!string.IsNullOrEmpty(extra)) collector.DayRangeExtraForTests = extra;
+            if (Environment.GetEnvironmentVariable("PM_PREPASS") == "1") collector.DayPrePassForTests = (n, t) => steps.Add(string.Create(CultureInfo.InvariantCulture, $"prepass {(long)t.TotalMilliseconds} ({n} multi)"));
             collector.StepTimingForTests = s => steps.Add(string.Create(CultureInfo.InvariantCulture, $"{s.Name} {(long)s.Elapsed.TotalMilliseconds}"));
             var started = System.Diagnostics.Stopwatch.GetTimestamp();
             Assert.True(await collector.ReadPlanRegressionCostForBothAsync(first, second));

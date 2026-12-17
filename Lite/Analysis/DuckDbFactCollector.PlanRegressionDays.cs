@@ -88,6 +88,15 @@ public partial class DuckDbFactCollector
     /// <summary>A test seam (#9994): runs after each hold of the read by day with its kind, its time, the rows it returned and the rows it was priced for.</summary>
     internal Action<(string Kind, TimeSpan Held, long Rows, long Priced)>? HoldTimingForTests { get; set; }
 
+    /// <summary>A test seam (#9994 experiment): an extra predicate on the interval read, to price a read of fewer rows.</summary>
+    internal string? DayRangeExtraForTests { get; set; }
+
+    /// <summary>A test seam (#9994 experiment): runs the narrow pass for queries with two plans or more in each hold and reports its count and time.</summary>
+    internal Action<long, TimeSpan>? DayPrePassForTests { get; set; }
+
+    /// <summary>A test seam (#9994 experiment): the threads of the day files' one read (1 when null).</summary>
+    internal static int? DayFileSumsThreadsForTests { get; set; }
+
     /// <summary>A test seam (#9994): the time of each step of the read by day outside its holds.</summary>
     internal Action<(string Name, TimeSpan Elapsed)>? StepTimingForTests { get; set; }
 
@@ -602,7 +611,7 @@ GROUP BY 1";
            the sum the merge gives, to the last bit. Several threads add partial sums and combine them, which changes the last bits (#11246). */
         using (var single = connection.CreateCommand())
         {
-            single.CommandText = "SET threads = 1";
+            single.CommandText = string.Create(CultureInfo.InvariantCulture, $"SET threads = {DayFileSumsThreadsForTests ?? 1}");
             await single.ExecuteNonQueryAsync(token);
         }
 
@@ -777,7 +786,24 @@ GROUP BY win, database_name, query_id, replica_role, w.query_hash, plan_id, w.qu
 
                 var skip0 = LeftOutOf(leftOut[0]);
                 var skip1 = LeftOutOf(leftOut[1]);
-                var text = DayIvSql(string.Join(" OR ", ranges.Select(r => $"({r})")), start0, end0, start1, end1, low, high, skip0, skip1)
+                var rangeText = string.Join(" OR ", ranges.Select(r => $"({r})"));
+                if (DayRangeExtraForTests is { } extra) rangeText = $"({rangeText}) AND ({extra})";
+                if (DayPrePassForTests is { } prePass)
+                {
+                    /* #9994 experiment: the narrow pass that finds the queries with two plans or more, over this hold's range. */
+                    var timed = Stopwatch.GetTimestamp();
+                    var preText = $"SELECT count(*)::BIGINT FROM (SELECT 1 FROM v_query_store_stats WHERE server_id = $1 AND execution_type_desc = 'Regular' AND ({rangeText}) GROUP BY database_name, query_id, replica_role HAVING count(DISTINCT query_plan_hash) >= 2)"
+                        .Replace("v_query_store_stats", QueryStoreReducedSource.Marker, StringComparison.Ordinal);
+                    using var pre = connection.CreateCommand();
+                    pre.Parameters.Add(new DuckDBParameter { Value = context.ServerId });
+                    foreach (var value in values.Values) pre.Parameters.Add(new DuckDBParameter { Value = value });
+                    preText = source.Apply(pre, preText);
+                    pre.CommandText = plan.Apply(preText, both.ScanStart);
+                    var multi = Convert.ToInt64(await pre.ExecuteScalarAsync(token), CultureInfo.InvariantCulture);
+                    prePass(multi, Stopwatch.GetElapsedTime(timed));
+                }
+
+                var text = DayIvSql(rangeText, start0, end0, start1, end1, low, high, skip0, skip1)
                     .Replace("v_query_store_stats", QueryStoreReducedSource.Marker, StringComparison.Ordinal);
                 using (var cmd = connection.CreateCommand())
                 {
