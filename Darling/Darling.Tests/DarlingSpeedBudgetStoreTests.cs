@@ -113,8 +113,8 @@ public sealed class DarlingSpeedBudgetStoreTests : IClassFixture<DarlingSpeedBud
         var blocking = seeded.Servers.Single(s => s.Kind == DarlingSeededServerKind.Blocking).ServerId;
         var quiet = seeded.Servers.First(s => s.Kind == DarlingSeededServerKind.Quiet).ServerId;
 
-        /* 1,050,000 rows a day at scale 1.0, times 0.01, for 7 days. Each collection rounds its row count, so the bound is a quarter either way. */
-        var expectedBusy = 1_050_000 * DarlingSpeedBudgetSeedFixture.Scale * 7;
+        /* The busy server's daily rows at scale 1.0, times the scale, for 7 days. Each collection rounds its row count, so the bound is a quarter either way. */
+        var expectedBusy = DarlingSpeedBudgetStore.BusyRowsPerDay["query_stats"] * DarlingSpeedBudgetSeedFixture.Scale * 7;
         var busyRows = await CountAsync(seeded, $"SELECT count(*) FROM collect.query_stats WHERE server_id = {busy}");
         Assert.InRange(busyRows, expectedBusy * 0.75, expectedBusy * 1.25);
 

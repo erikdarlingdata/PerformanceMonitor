@@ -90,12 +90,16 @@ internal static partial class DarlingSpeedBudgetStore
         "object_inventory", "object_dependencies", "schema_capture_passes", "column_stats_runs",
     };
 
-    /// <summary>Rows a server writes in one day at scale 1.0, for the high-volume tables (plan section 6).</summary>
-    private static readonly IReadOnlyDictionary<string, long> BusyRowsPerDay = new Dictionary<string, long>(StringComparer.Ordinal)
+    /// <summary>
+    /// Rows a server writes in one day at scale 1.0, for the high-volume tables (plan section 6). #11715: the three busiest tables are a test store's busiest
+    /// server as measured over a day (about 23,000, 30,000 and 28,000 rows an hour), where the plan's figures were 1.9, 1.4 and 1.5 times that, so a raw read of a
+    /// day scanned more blocks than a real store's does.
+    /// </summary>
+    internal static readonly IReadOnlyDictionary<string, long> BusyRowsPerDay = new Dictionary<string, long>(StringComparer.Ordinal)
     {
-        ["query_stats"] = 1_050_000,
-        ["procedure_stats"] = 1_000_000,
-        ["query_store_stats"] = 1_000_000,
+        ["query_stats"] = 552_000,
+        ["procedure_stats"] = 720_000,
+        ["query_store_stats"] = 672_000,
         ["query_store_interval_wide"] = 500_000,
         ["wait_stats"] = 500_000,
         ["query_snapshots"] = 5_000,
@@ -231,6 +235,7 @@ internal static partial class DarlingSpeedBudgetStore
         try
         {
             await ProductStoreObjects.BuildAsync(connectionString, ct);
+            await NarrowRawChunkIntervalsAsync(connectionString, ct);
 
             /* #11715: the day statements write whole-second TIMESTAMP literals, so a day's first collection sits just before a day bound that carries a fraction. It then
                belongs to the previous day's range, which was processed before the row existed, and no day step counts it. Every day bound is the whole second. */
@@ -325,6 +330,28 @@ internal static partial class DarlingSpeedBudgetStore
         {
             await DropDatabaseAsync(adminBuilder.ConnectionString, databaseName);
             throw;
+        }
+    }
+
+    /// <summary>The raw tables a busy store's ingest rate has taken to the narrowest rung of <see cref="RawChunkIntervalPlanner.RungHours"/>.</summary>
+    private static readonly string[] NarrowedRawTables = ["query_stats", "procedure_stats", "query_store_stats"];
+
+    /// <summary>
+    /// #11715: on a real store the chunks of these tables that touch the last day are 6 hour chunks, because the service's daily reconcile
+    /// (<see cref="RawChunkIntervalReconciler"/>) narrows a table one rung a day by its ingest rate, and a fresh seed has no compressed chunk for it to read a rate
+    /// from. So the seed sets the rung the reconcile ends on, with the reconcile's own statement, before the first row is written: the newest day is four chunks
+    /// a table, not one daily chunk that holds every server's rows.
+    /// </summary>
+    private static async Task NarrowRawChunkIntervalsAsync(string connectionString, CancellationToken ct)
+    {
+        await using var connection = new NpgsqlConnection(connectionString);
+        await connection.OpenAsync(ct);
+        foreach (var table in NarrowedRawTables)
+        {
+            await using var command = new NpgsqlCommand(RawChunkIntervalReconciler.SetChunkTimeIntervalSql, connection);
+            command.Parameters.AddWithValue(table);
+            command.Parameters.AddWithValue(RawChunkIntervalPlanner.RungHours[^1]);
+            await command.ExecuteNonQueryAsync(ct);
         }
     }
 
