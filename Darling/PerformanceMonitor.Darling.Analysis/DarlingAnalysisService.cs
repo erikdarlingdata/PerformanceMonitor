@@ -2540,7 +2540,7 @@ ORDER BY event_time_local";
 
     /// <summary>#12014: the prior weeks' findings read and the mute rules read, started with an on-demand pass, and the source that ends both.</summary>
     private sealed record PassEndReads(
-        CancellationTokenSource Cancel, Task<BesideAnswer<PriorOccurrenceRead>> Prior, Task<BesideAnswer<HashSet<string>>> Mute);
+        CancellationTokenSource Cancel, Task<BesideAnswer<PriorOccurrenceRead>> Prior, Task<BesideAnswer<HashSet<string>?>> Mute);
 
     private static void NameReadLeftOut(AnalysisContext context, string name)
     {
