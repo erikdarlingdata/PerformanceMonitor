@@ -494,6 +494,120 @@ public sealed class PlanRegressionFailuresPairTests : IClassFixture<SharedDuckDb
         return (first, second);
     }
 
+    /// <summary>One window as an on-demand pass reads it: the families of the pass run beside each other, and so does the window's failures read with its cost read (#11246).</summary>
+    private static AnalysisContext OnDemandWindow(DateTime end) => new()
+    {
+        ServerId = ServerId,
+        ServerName = ServerName,
+        TimeRangeStart = end.AddHours(-1),
+        TimeRangeEnd = end,
+        FamilyParallelism = DuckDbFactCollector.MaxFamilyParallelism,
+    };
+
+    /// <summary>
+    /// #11246: an on-demand pass starts its window's failures read beside its cost read. The failures read keeps its hold of the store open
+    /// until the pass reaches its cost read, which a pass that reads one statement after the other never does (the read waits out the guard and is
+    /// not released by the cost read), and the fact and the failures the pass hands over are the serial pass's.
+    /// </summary>
+    [Fact]
+    public async Task AnOnDemandPass_ReadsItsFailuresBesideItsCostRead_AndHandsOverWhatTheSerialPassDoes()
+    {
+        await SeedTheCompareAsync();
+        var serialContext = Window(SecondEnd);
+        var serialFacts = new List<Fact>();
+        await new DuckDbFactCollector(_duckDb) { CostKeep = new PlanRegressionCostKeep() }.CollectPlanRegressionFactsAsync(serialContext, serialFacts);
+        var serialFact = Assert.Single(serialFacts);
+        Assert.NotEmpty(serialContext.PlanRegressionFailures!);
+
+        var collector = new DuckDbFactCollector(_duckDb) { CostKeep = new PlanRegressionCostKeep() };
+        using var failuresHoldOpen = new ManualResetEventSlim();
+        using var costReadReached = new ManualResetEventSlim();
+        var failuresHoldEndedByTheCostRead = false;
+        var costReadFoundTheFailuresHoldOpen = false;
+        collector.InPlanRegressionFailuresOwnHoldForTests = () =>
+        {
+            failuresHoldOpen.Set();
+            failuresHoldEndedByTheCostRead = costReadReached.Wait(HangGuard);
+        };
+        collector.BeforePlanRegressionCostReadForTests = _ =>
+        {
+            costReadFoundTheFailuresHoldOpen = failuresHoldOpen.Wait(HangGuard);
+            costReadReached.Set();
+        };
+
+        var context = OnDemandWindow(SecondEnd);
+        var facts = new List<Fact>();
+        using var holds = WatchPlanRegressionHolds();
+        await collector.CollectPlanRegressionFactsAsync(context, facts);
+
+        Assert.True(costReadFoundTheFailuresHoldOpen, "the failures read had no hold open when the pass reached its cost read");
+        Assert.True(failuresHoldEndedByTheCostRead, "the failures read's hold was not open while the pass reached its cost read");
+        Assert.True(holds.Peak <= 2, $"{holds.Peak} holds of the plan regression reads were open at once");
+        Assert.Equal(1, collector.PlanRegressionFailureOwnReadsForTests);
+        var fact = Assert.Single(facts);
+        Assert.Equal(serialFact.Value, fact.Value);
+        Assert.Equal(serialFact.Metadata, fact.Metadata);
+        Assert.Equal(serialContext.PlanRegressionFailures!.Select(f => (f.DatabaseName, f.QueryId)), context.PlanRegressionFailures!.Select(f => (f.DatabaseName, f.QueryId)));
+        Assert.Equal(serialContext.PlanRegressionOffenders, context.PlanRegressionOffenders);
+    }
+
+    /// <summary>
+    /// #11246: a failures read that faults beside the cost read is reported once, by the pass, and the pass goes on with the cost read: the fact is the
+    /// one a serial pass builds when its failures read faults the same way.
+    /// </summary>
+    [Fact]
+    public async Task AnOnDemandPassWhoseFailuresReadFaults_ReportsItOnce_AndRaisesTheFactTheSerialPassDoes()
+    {
+        await SeedTheCompareAsync();
+        var serial = new DuckDbFactCollector(_duckDb) { CostKeep = new PlanRegressionCostKeep() };
+        serial.InPlanRegressionFailuresOwnHoldForTests = () => throw new InvalidOperationException("the failures read failed");
+        var serialContext = Window(SecondEnd);
+        var serialFacts = new List<Fact>();
+        await serial.CollectPlanRegressionFactsAsync(serialContext, serialFacts);
+
+        var collector = new DuckDbFactCollector(_duckDb) { CostKeep = new PlanRegressionCostKeep() };
+        collector.InPlanRegressionFailuresOwnHoldForTests = () => throw new InvalidOperationException("the failures read failed");
+        var context = OnDemandWindow(SecondEnd);
+        var facts = new List<Fact>();
+        await collector.CollectPlanRegressionFactsAsync(context, facts);
+
+        Assert.Single(serialContext.CollectionFailures);
+        Assert.Single(context.CollectionFailures);
+        var serialFact = Assert.Single(serialFacts);
+        var fact = Assert.Single(facts);
+        Assert.Equal(serialFact.Value, fact.Value);
+        Assert.Equal(serialFact.Metadata, fact.Metadata);
+    }
+
+    /// <summary>
+    /// #11246: a pass whose cost read fails while its failures read is still in its hold cancels that read and waits for it, so no hold of the pass is
+    /// open when the call returns, and the one failure the pass reports is the cost read's.
+    /// </summary>
+    [Fact]
+    public async Task AnOnDemandPassWhoseCostReadFails_EndsItsFailuresReadBeforeItReturns()
+    {
+        await SeedTheCompareAsync();
+        var collector = new DuckDbFactCollector(_duckDb) { CostKeep = new PlanRegressionCostKeep() };
+        using var costReadFailed = new ManualResetEventSlim();
+        var failuresHoldReleased = false;
+        collector.InPlanRegressionFailuresOwnHoldForTests = () => failuresHoldReleased = costReadFailed.Wait(HangGuard);
+        collector.BeforePlanRegressionCostReadForTests = _ =>
+        {
+            costReadFailed.Set();
+            throw new InvalidOperationException("the cost read failed");
+        };
+
+        var context = OnDemandWindow(SecondEnd);
+        var facts = new List<Fact>();
+        await collector.CollectPlanRegressionFactsAsync(context, facts);
+
+        Assert.True(failuresHoldReleased, "the failures read's hold was not open when the cost read failed");
+        Assert.Empty(facts);
+        Assert.Contains("the cost read failed", Assert.Single(context.CollectionFailures).ToString(), StringComparison.Ordinal);
+        /* A read of the pass still in its hold would keep this from the lock: the pass ended it before it returned. */
+        using var write = _duckDb.AcquireWriteLock(TimeSpan.FromSeconds(30));
+    }
+
     /// <summary>
     /// A failures read that faults is reported, and no window goes without its failures: the compare's two windows read their own,
     /// the pair read is not counted, and each window's fact is the fact its own read gives.

@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Linq;
+using System.Threading;
 using System.Threading.Tasks;
 using DuckDB.NET.Data;
 using PerformanceMonitor.Analysis;
@@ -222,10 +223,10 @@ SELECT 0 AS win, {IntervalWinnerColumns} FROM winners_0 WHERE rn = 1{(windows ==
     /// </summary>
     internal static async Task<(List<PlanRegressionFailureRule.Failure> Rows, PlanRegressionStatementTime Time)> ReadPlanRegressionFailuresInSlicesAsync(
         DuckDbInitializer duckDb, AnalysisContext context, ArchiveReadPlan plan, TimeSpan? holdTarget, Action? betweenSlices, Action? inFirstHold,
-        Action? inSlice = null)
+        Action? inSlice = null, CancellationToken? token = null)
     {
         var (rows, time) = await ReadPlanRegressionFailuresInTimeSlicesAsync(
-            duckDb, context, plan, [FailureWindowBounds.For(context)], holdTarget, betweenSlices, inFirstHold, inSlice);
+            duckDb, context, plan, [FailureWindowBounds.For(context)], holdTarget, betweenSlices, inFirstHold, inSlice, token);
         return (rows[0], time);
     }
 
@@ -237,7 +238,7 @@ SELECT 0 AS win, {IntervalWinnerColumns} FROM winners_0 WHERE rn = 1{(windows ==
     /// </summary>
     private static async Task<(List<PlanRegressionFailureRule.Failure>[] Rows, PlanRegressionStatementTime Time)> ReadPlanRegressionFailuresInTimeSlicesAsync(
         DuckDbInitializer duckDb, AnalysisContext context, ArchiveReadPlan plan, FailureWindowBounds[] windows, TimeSpan? holdTarget,
-        Action? betweenSlices, Action? inFirstHold, Action? inSlice)
+        Action? betweenSlices, Action? inFirstHold, Action? inSlice, CancellationToken? ownToken = null)
     {
         var unionStart = windows[0].Start;
         var unionEnd = windows[0].End;
@@ -248,7 +249,8 @@ SELECT 0 AS win, {IntervalWinnerColumns} FROM winners_0 WHERE rn = 1{(windows ==
         }
 
         var target = holdTarget ?? PlanRegressionComparePairHoldTarget;
-        var token = context.CancellationToken;
+        /* #11246: a window's own read that runs beside the cost read ends with the pass's token or with the pass's own cancel of it. */
+        var token = ownToken ?? context.CancellationToken;
 
         var time = default(PlanRegressionStatementTime);
         var winners = new Dictionary<FailureInterval, FailureWinner>[windows.Length];
@@ -307,14 +309,14 @@ SELECT 0 AS win, {IntervalWinnerColumns} FROM winners_0 WHERE rn = 1{(windows ==
                         source =>
                         {
                             SetSliceEnd(source);
-                            return ReadFailureSliceAsync(connection, context, plan, unionStart, unionEnd, sliceFrom, sliceTo, windows, source);
+                            return ReadFailureSliceAsync(connection, context, plan, unionStart, unionEnd, sliceFrom, sliceTo, windows, source, token);
                         },
                         token, QueryStoreReducedSource.Kind.Failures);
                 }
                 else
                 {
                     SetSliceEnd(null);
-                    sliceRows = await ReadFailureSliceAsync(connection, context, plan, unionStart, unionEnd, sliceFrom, sliceTo, windows, null);
+                    sliceRows = await ReadFailureSliceAsync(connection, context, plan, unionStart, unionEnd, sliceFrom, sliceTo, windows, null, token);
                 }
                 time.Statement += Stopwatch.GetElapsedTime(statementFrom);
                 held = Stopwatch.GetElapsedTime(heldFrom);
@@ -350,7 +352,7 @@ SELECT 0 AS win, {IntervalWinnerColumns} FROM winners_0 WHERE rn = 1{(windows ==
     /// </summary>
     private static async Task<List<(int Win, FailureWinner Winner)>> ReadFailureSliceAsync(
         DuckDBConnection connection, AnalysisContext context, ArchiveReadPlan plan, DateTime unionStart, DateTime unionEnd,
-        DateTime sliceFrom, DateTime sliceTo, FailureWindowBounds[] windows, QueryStoreReducedSource? source)
+        DateTime sliceFrom, DateTime sliceTo, FailureWindowBounds[] windows, QueryStoreReducedSource? source, CancellationToken token)
     {
         using var cmd = connection.CreateCommand();
         cmd.Parameters.Add(new DuckDBParameter { Value = context.ServerId });
@@ -372,8 +374,8 @@ SELECT 0 AS win, {IntervalWinnerColumns} FROM winners_0 WHERE rn = 1{(windows ==
         cmd.CommandText = plan.Apply(text, unionStart);
 
         var rows = new List<(int Win, FailureWinner Winner)>();
-        using var reader = await cmd.ExecuteProfiledReaderAsync("plan-regression-failures", context.CancellationToken);
-        while (await reader.ReadAsync(context.CancellationToken))
+        using var reader = await cmd.ExecuteProfiledReaderAsync("plan-regression-failures", token);
+        while (await reader.ReadAsync(token))
         {
             var interval = new FailureInterval(
                 reader.GetString(1), ToInt64(reader.GetValue(2)), NullableInt64(reader, 3),
