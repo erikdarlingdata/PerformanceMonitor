@@ -402,6 +402,48 @@ public sealed class ObjectUsageToolTests : IClassFixture<SharedDuckDbFixture>, I
     }
 
     [Fact]
+    public async Task TheStatementRead_FindsAnotherDatabasesMentionsOfTheName_AsALiteralIgnoringCase()
+    {
+        /* #11909: the other-database test is a literal, case-insensitive text match. A name holding _ % . and ( is read as written,
+           so a text that fits only if _ or . were a wildcard is not a mention. */
+        const string name = "Sa_es%.(x)";
+        var interval = Day(3);
+        await InsertStatementAsync(interval.AddMinutes(10), "Reports", 1, 601, 1, interval, "SELECT 1 FROM Sa_es%.(x).dbo.t");
+        await InsertStatementAsync(interval.AddMinutes(11), "Reports", 2, 601, 1, interval, "SELECT 1 FROM sA_ES%.(X).dbo.t");
+        await InsertStatementAsync(interval.AddMinutes(12), "Reports", 3, 601, 1, interval, "SELECT 1 FROM [Sa_es%.(x)].dbo.t");
+        await InsertStatementAsync(interval.AddMinutes(13), "Reports", 4, 601, 1, interval, "SELECT 2 FROM SaXes%.(x).dbo.t");
+        await InsertStatementAsync(interval.AddMinutes(14), "Reports", 5, 601, 1, interval, "SELECT 3 FROM Sa_es%Zx.dbo.t");
+        await InsertStatementAsync(interval.AddMinutes(15), "Reports", 6, 601, 1, interval, "SELECT 4 FROM Sa_es.dbo.t");
+        await InsertStatementAsync(interval.AddMinutes(16), name, 7, 601, 1, interval, "SELECT 5 FROM dbo.own");
+
+        var texts = new List<string>();
+        using (var readLock = _duckDb.AcquireReadLock())
+        {
+            var conn = await SeedConnectionAsync();
+            using var cmd = conn.CreateCommand();
+            cmd.CommandText = LocalDataService.ObjectUsageStatementsSql;
+            cmd.Parameters.Add(new DuckDBParameter { Value = _serverId });
+            cmd.Parameters.Add(new DuckDBParameter { Value = name });
+            cmd.Parameters.Add(new DuckDBParameter { Value = DateTime.SpecifyKind(Day(60), DateTimeKind.Unspecified) });
+            using var reader = await cmd.ExecuteReaderAsync();
+            while (await reader.ReadAsync())
+            {
+                texts.Add(reader.GetString(3));
+            }
+        }
+
+        Assert.Equal(
+            new[]
+            {
+                "SELECT 1 FROM Sa_es%.(x).dbo.t",
+                "SELECT 1 FROM sA_ES%.(X).dbo.t",
+                "SELECT 1 FROM [Sa_es%.(x)].dbo.t",
+                "SELECT 5 FROM dbo.own",
+            }.OrderBy(t => t, StringComparer.Ordinal),
+            texts.OrderBy(t => t, StringComparer.Ordinal));
+    }
+
+    [Fact]
     public async Task NothingStored_IsEmpty_NotAnAllClear()
     {
         await LogRunAsync("index_object_stats", 9_000_101L);
