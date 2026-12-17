@@ -325,6 +325,69 @@ public static class QueryTagRollupSql
         GROUP BY f.server_id, m.tag_id
         """;
 
+    /// <summary>
+    /// #11982: the plan cache over a window with whole built hours in it. The hourly rollup answers the whole hours <c>[$4, $5)</c> and raw
+    /// answers the two edges, each edge its own arm with its own bounds: <c>($2, $4)</c> and <c>[$5, $3]</c>. The three parts split the raw
+    /// window <c>($2, $3]</c> with no overlap (<see cref="QueryTagRollupIoMid.Plan"/> keeps <c>$2 &lt; $4 &lt; $5 &lt;= $3</c>), so the outer SUM
+    /// over the arms is <see cref="PlanCacheRawSql"/>'s total: a bucket stamped at the window start would hold a collection raw leaves out,
+    /// and the bucket before <c>$5</c> leaves out the collection at <c>$5</c>, which the tail arm counts. Parameters: $1 server ids, $2 window
+    /// start, $3 window end, $4 and $5 the whole hours. The tag join sits inside each arm, so an arm sends one row per server and tag.
+    /// </summary>
+    public static readonly string PlanCacheMidSql = MidSql(
+        "collect.query_stats_io_hourly", "collect.query_stats", "hash", alias => $"{alias}.query_hash");
+
+    /// <summary>#11982: <see cref="PlanCacheMidSql"/>'s procedures twin, over <c>collect.procedure_stats_io_hourly</c> and <c>collect.procedure_stats</c>.</summary>
+    public static readonly string ProceduresMidSql = MidSql(
+        "collect.procedure_stats_io_hourly", "collect.procedure_stats", "object",
+        alias => $"COALESCE({alias}.database_name, '') || '.' || COALESCE({alias}.schema_name, '') || '.' || COALESCE({alias}.object_name, '')");
+
+    private static string MidSql(string hourlyTable, string rawTable, string keyKind, System.Func<string, string> key)
+    {
+        string Arm(string alias, string measures, string where) => $"""
+                SELECT {alias}.server_id, m.tag_id,
+                       {measures}
+                FROM {(alias == "f" ? hourlyTable : rawTable)} AS {alias}
+                LEFT JOIN config.query_tag_map AS m
+                       ON m.server_id = {alias}.server_id AND m.key_kind = '{keyKind}'
+                      AND m.key = {key(alias)}
+                WHERE {alias}.server_id = ANY($1)
+                {where}
+                GROUP BY {alias}.server_id, m.tag_id
+            """;
+
+        const string hourlyMeasures = """
+            SUM(f.worker_time_sum) AS cpu_ms,
+                       SUM(f.elapsed_time_sum) AS duration_ms,
+                       SUM(f.logical_reads_sum) AS logical_reads,
+                       SUM(f.logical_writes_sum) AS logical_writes,
+                       SUM(f.execution_count_sum) AS executions
+            """;
+        const string rawMeasures = """
+            SUM(q.delta_worker_time) AS cpu_ms,
+                       SUM(q.delta_elapsed_time) AS duration_ms,
+                       SUM(q.delta_logical_reads) AS logical_reads,
+                       SUM(q.delta_logical_writes) AS logical_writes,
+                       SUM(q.delta_execution_count) AS executions
+            """;
+        var filter = $"AND   q.{TimescaleSupport.IntervalHonestSourceFilter}";
+        return $"""
+            SELECT p.server_id, p.tag_id,
+                   CAST(COALESCE(SUM(p.cpu_ms), 0) AS double precision) AS cpu_ms,
+                   CAST(COALESCE(SUM(p.duration_ms), 0) AS double precision) AS duration_ms,
+                   CAST(COALESCE(SUM(p.logical_reads), 0) AS double precision) AS logical_reads,
+                   CAST(COALESCE(SUM(p.logical_writes), 0) AS double precision) AS logical_writes,
+                   CAST(COALESCE(SUM(p.executions), 0) AS double precision) AS executions
+            FROM (
+            {Arm("f", hourlyMeasures, "AND   f.bucket >= $4\n                AND   f.bucket < $5")}
+                UNION ALL
+            {Arm("q", rawMeasures, "AND   q.collection_time > $2\n                AND   q.collection_time < $4\n                " + filter)}
+                UNION ALL
+            {Arm("q", rawMeasures, "AND   q.collection_time >= $5\n                AND   q.collection_time <= $3\n                " + filter)}
+            ) AS p
+            GROUP BY p.server_id, p.tag_id
+            """;
+    }
+
     private const string BlockedKey =
         "COALESCE(r.blocked_client_app, '') || chr(31) || COALESCE(r.blocked_login_name, '') || chr(31) || COALESCE(r.blocked_host_name, '') || chr(31) || COALESCE(r.database_name, '')";
 

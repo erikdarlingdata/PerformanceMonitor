@@ -53,8 +53,8 @@ public sealed partial class PgFactCollector
 
         /// <summary>The three families whose one statement reads the raw query statistics or Query Store history of the whole
         /// window and runs longest alone: the plan regression, the plan advisory and the parameter sensitivity. They start right
-        /// after the core ones, so the slots the core families free (procedure statistics ends first) go to them and not to the
-        /// cheap families ahead of them. A family that starts at 2.6 s of a 3 s deadline cannot finish whatever it reads.</summary>
+        /// after the core ones, so the slots the core families free (procedure statistics ends first) go to them, apart from the one slot
+        /// kept for the cheap families (#11977), and not to the cheap families ahead of them. A family that starts at 2.6 s of a 3 s deadline cannot finish whatever it reads.</summary>
         Long = 1,
 
         /// <summary>The cheap families that read a configuration or the latest snapshot, one row per setting, database or

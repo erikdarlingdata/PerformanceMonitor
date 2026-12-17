@@ -238,8 +238,8 @@ CREATE TABLE IF NOT EXISTS collect.pg_io_stats_hourly_state (server_id integer P
             AND   collection_time >= $2
             AND   collection_time < $5
             UNION ALL
-            /* #11966: the trailing edge is its own arm. One arm with an OR of the two edges lets the planner read one index range over the
-               server with the times as a filter. $5 < $6 (the guard returns spans of at least 6 hours), so no raw row falls in both arms. */
+            /* #11966: the trailing edge is its own arm. Each edge is its own arm, so each seeks its own time range.
+               $5 < $6 (the guard returns spans of at least 6 hours), so no raw row falls in both arms. */
             SELECT collection_time AS ct, backend_type, object_type, context, false AS rolled,
                    reads, read_time_ms, hits, extends, extend_time_ms, evictions, reuses, writes, write_time_ms,
                    read_bytes, write_bytes, extend_bytes, stats_reset, op_bytes,

@@ -256,6 +256,49 @@ public static class DarlingQueryTagRollupReader
         return await ReadFactsFromAsync(command, section, cancellationToken);
     }
 
+    /// <summary>
+    /// #11982: a plan-cache or procedures section the route left on raw. A server whose io rollup holds every whole hour of the window
+    /// (<see cref="QueryTagRollupIoMid.Plan"/> for the hours, <see cref="TimescaleSupport.RollupServerHoleFreeAsync"/> for the server, the hole
+    /// check the top-procedures mid route makes) reads those hours from the rollup and the two edges from raw (<paramref name="midSql"/>). Every
+    /// other server reads <paramref name="rawSql"/> as before. The rows are per server, so the two reads are added as lists, and the totals are
+    /// <paramref name="rawSql"/>'s for the whole call.
+    /// </summary>
+    public static async Task<List<QueryTagRollupFact>> ReadRawOrMidFactsAsync(
+        NpgsqlDataSource postgres, RollupCoverage coverage, string ioView, string rawSql, string midSql, QueryTagRollupSection section,
+        int[] serverIds, DateTime startUtc, DateTime endUtc, CancellationToken cancellationToken, int readSeconds = DefaultReadSeconds)
+    {
+        var mid = QueryTagRollupIoMid.Plan(coverage, ioView, startUtc, endUtc);
+        if (mid is null)
+        {
+            return await ReadFactsAsync(postgres, rawSql, section, serverIds, startUtc, endUtc, null, cancellationToken, readSeconds);
+        }
+
+        var built = new List<int>();
+        var rest = new List<int>();
+        foreach (var serverId in serverIds)
+        {
+            var holeFree = await TimescaleSupport.RollupServerHoleFreeAsync(
+                postgres, ioView, serverId, mid.MidStart, mid.MidEnd, fromRawFloor: false, cancellationToken);
+            (holeFree ? built : rest).Add(serverId);
+        }
+
+        var facts = new List<QueryTagRollupFact>();
+        if (rest.Count > 0)
+        {
+            facts.AddRange(await ReadFactsAsync(postgres, rawSql, section, [.. rest], startUtc, endUtc, null, cancellationToken, readSeconds));
+        }
+
+        if (built.Count > 0)
+        {
+            await using var command = Command(postgres, midSql, [.. built], startUtc, endUtc, readSeconds);
+            command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = DateTime.SpecifyKind(mid.MidStart, DateTimeKind.Unspecified) });
+            command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = DateTime.SpecifyKind(mid.MidEnd, DateTimeKind.Unspecified) });
+            facts.AddRange(await ReadFactsFromAsync(command, section, cancellationToken));
+        }
+
+        return facts;
+    }
+
     /// <summary>Reads the grouped statement's rows from a prepared command, on whatever connection (and transaction) it carries.</summary>
     private static async Task<List<QueryTagRollupFact>> ReadFactsFromAsync(NpgsqlCommand command, QueryTagRollupSection section, CancellationToken cancellationToken)
     {
