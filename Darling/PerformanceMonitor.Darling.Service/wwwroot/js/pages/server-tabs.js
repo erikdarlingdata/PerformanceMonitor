@@ -604,8 +604,6 @@ export const SERVER_TABS = [
           bucketKey: "bucket_minutes",
           noteKind: "summed",
           emptyText: "No query duration samples in this window.",
-          /* #11930: an empty trend keeps the chart's reserved height, so the panels below do not move up when one of these ends empty. */
-          holdHeight: true,
         },
         {
           title: "Executions per Second",
@@ -618,7 +616,6 @@ export const SERVER_TABS = [
           bucketKey: "bucket_minutes",
           noteKind: "summed",
           emptyText: "No query executions recorded in this window.",
-          holdHeight: true,
         },
       ])),
       lazyPanel({ title: "Procedure Duration Trend", viz: "line" }, () => linePanel(
@@ -636,7 +633,6 @@ export const SERVER_TABS = [
           noteKind: "summed",
           emptyText:
             "No stored-procedure activity in this window. A server that runs no stored procedures shows nothing here.",
-          holdHeight: true,
         }
       )),
       lazyPanel({ title: "Query Store Duration Trend", viz: "line" }, () => linePanel(
@@ -654,7 +650,6 @@ export const SERVER_TABS = [
           seamCaption: queryStoreSeamCaption,
           emptyText:
             "No Query Store activity in this window.",
-          holdHeight: true,
         }
       )),
       /* #2520: the same table this tab always had, now with the drill-down attached. The CPU tab keeps the
@@ -2103,13 +2098,6 @@ withTabReach(POSTGRES_TABS, POSTGRES_TAB_REACH);
  */
 export function serverTabsFor(card) {
   return card && card.is_postgres === true ? POSTGRES_TABS : SERVER_TABS;
-}
-
-/** #11930: whether every tab with this id, in the SQL Server and the PostgreSQL registries, carries a note. The server page reserves the note's line under
- *  the tab bar from this, before the card says which registry applies. An id no registry has, or one that is noteless in either, reserves nothing. */
-export function tabAlwaysHasNote(id) {
-  const found = [SERVER_TABS, POSTGRES_TABS].map((registry) => registry.find((t) => t.id === id)).filter(Boolean);
-  return found.length > 0 && found.every((t) => !!t.note);
 }
 
 /** True only for a POSITIVE PostgreSQL claim on the card, the same test serverTabsFor makes (#5245: the server page's database

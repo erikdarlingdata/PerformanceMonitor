@@ -52,10 +52,7 @@ function topQueriesCard(server, ctx, ranking, picker, w = ctx, onRow = null) {
     2,
     "get_top_queries_by_cpu",
     null,
-    picker,
-    null,
-    /* #11930: the ranked grid holds the height of its scroll area while it loads (app.css `.loading-grid`), so its rows landing do not push the page down. */
-    "grid"
+    picker
   );
   const signal = getPanelSignal();
   /* #7586: the History button on a row selects that row in the Query picker under the grid (set once the picker is drawn). */
@@ -266,9 +263,7 @@ export function activeQueriesPanel(server, ctx) {
       )
     );
     return activeQueriesSnapshotSlot(server, w, wait, withTagPick(activeQueriesMonitor.include ? { include_monitor: true } : {}, "active"), (snapshotTime, snapPicker) =>
-      activeQueriesGrid(server, w, wait, snapshotTime, snapPicker ? el("div", {}, [tagPicker, snapPicker]) : tagPicker),
-      /* #11930: the card the grid becomes (its title, one picker row under it, a loading body of the grid's reserved height) holds the slot while the snapshot list is read. */
-      () => panelShell("Active Queries", w.label, 2, "get_active_queries", null, el("div", { class: "picker-row picker-row-reserve" }), null, "table").panel
+      activeQueriesGrid(server, w, wait, snapshotTime, snapPicker ? el("div", {}, [tagPicker, snapPicker]) : tagPicker)
     );
   });
   /* #6386: the live read ("Run live now") sits above the stored snapshots, in the stored grid's columns. */
@@ -297,14 +292,7 @@ function activeQueriesGrid(server, ctx, wait, snapshotTime, control) {
     null,
     null,
     null,
-    control,
-    null,
-    null,
-    false,
-    null,
-    false,
-    /* #11930: an empty Active Queries keeps the height it reserved while loading, so the panels below do not move up. */
-    { holdHeight: true }
+    control
   );
   if (wait) {
     const strip = el("div", { class: "strip notice wait-filter-strip" }, [

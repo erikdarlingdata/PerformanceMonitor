@@ -7,7 +7,7 @@
  */
 
 import { el, ticksCarryUnit, noteStrip, readTool, readToolWithinKeptHistory, keptWindowStrip, windowFloorStrip, markPartialSubtitle, leftOutStrip, applyDataSubtitle, mount, clear, tagPill, truncate, loadingStrip, errorStrip, readErrorStrip, emptyStrip, disclosure, noticeStrip, captionStrip, chartNote, getPath, localTime, parseUtc, windowFromHours, dbScopeChip, sourceSpan, applySourceSubtitle, setQueryWaitFilter, waitIsLinked, fmtPlain, fmtMs } from "../../util.js";
-import { renderPanel, panelEmptyStrip, emptyHeadline, setPanelSignal, getPanelSignal, loadingBodyClass, holdBodyClass, isEmptyLine, VIZ } from "../../panels.js";
+import { renderPanel, panelEmptyStrip, emptyHeadline, setPanelSignal, getPanelSignal, loadingBodyClass, VIZ } from "../../panels.js";
 import { estimatedPlotPx } from "../../trend-points.js";
 import { SNAPSHOT_LIST_CAP, snapshotTruncatedNote } from "../active-snapshots.js";
 import { skippedCycleCause, skippedCyclesNote } from "./skipped-cycles.js";
@@ -55,10 +55,9 @@ export function listCell(values) {
    "unfiltered" or "process-rows"): together they draw the database-scope chip while the page's database filter is active
    (#5245, dbScopeChip in util.js). A panel with no read of its own passes none and draws no chip. `control` (#5226) is a node
    drawn under the title, before the body: the ranking selector of the Top Queries card. */
-export function panelShell(title, subtitle, span = 2, read = null, dbScope = null, control = null, sourceKey = null, viz = null, noteKind = null) {
-  /* #11848: `viz` ("line", "table", "stat" or "bandlist") holds the height the panel will draw while it loads (panels.js loadingBodyClass).
-     #11930: `noteKind` on a line also holds the line of the note drawn under the chart, and "grid" holds the height of a ranked grid (app.css). */
-  const body = el("div", { class: loadingBodyClass({ viz, noteKind }) }, [loadingStrip()]);
+export function panelShell(title, subtitle, span = 2, read = null, dbScope = null, control = null, sourceKey = null, viz = null) {
+  /* #11848: `viz` ("line", "table", "stat" or "bandlist") holds the height the panel will draw while it loads (panels.js loadingBodyClass). */
+  const body = el("div", { class: loadingBodyClass({ viz }) }, [loadingStrip()]);
   /* #5701: `data-panel` (the read) and `data-title` are the hooks the web UI smoke check finds a panel by. */
   const panel = el("div", { class: "panel card" + (span === 2 ? " span-2" : ""), "data-panel": read || title, "data-title": title }, [
     el("h3", {}, [title, subtitle ? el("span", { class: "panel-sub", text: " " + subtitle }) : null, sourceSpan({ sourceKey }), dbScopeChip(read, dbScope)]),
@@ -136,7 +135,7 @@ export function fanout(read, params, specs, intro = null) {
       throw new Error("fanout(" + spec.title + "): a data panel must explain its own empty state.");
     }
   }
-  const shells = specs.map((s) => panelShell(s.title, s.subtitle, s.span ?? 2, read, s.dbScope, null, s.sourceKey, s.viz, s.noteKind));
+  const shells = specs.map((s) => panelShell(s.title, s.subtitle, s.span ?? 2, read, s.dbScope, null, s.sourceKey, s.viz));
   const keys = specs.map((s) => panelMemoryKey(read, params, s));
   specs.forEach((s, i) => {
     if (s.hideWhenNoRows && !panelHadRows.get(keys[i])) shells[i].panel.style.display = "none";
@@ -162,8 +161,6 @@ export function fanout(read, params, specs, intro = null) {
     specs.forEach((spec, i) => {
       const body = shells[i].body;
       if (hidesPanel(spec, res, shells[i], keys[i])) return;
-      /* #11930: a spec with `holdHeight` keeps its reserved height when it ends empty or failed, so the panels below do not move up. */
-      if (res.kind === "error" || res.kind === "empty") body.className = holdBodyClass(spec);
       if (res.kind === "error") return mount(body, readErrorStrip(res.message));
       if (res.kind === "empty") {
         /* #7724: an offline server's read that holds collection says what was collected through, and each panel prints that sentence
@@ -198,7 +195,6 @@ export function fanout(read, params, specs, intro = null) {
         applySourceSubtitle(shells[i].panel, res.data, spec);
         /* #7660: a note the page composes from the answer and draws under the panel's picture (the Skipped Cycles sentence). */
         const below = typeof spec.noteBelowFrom === "function" ? spec.noteBelowFrom(res.data) : null;
-        if (isEmptyLine(rendered)) body.className = holdBodyClass(spec);
         mount(body, [keptWindowStrip(res), windowFloorStrip(res.data, spec), typeof note === "string" && note.trim() ? noteStrip(spec, note, res.data) : null, leftOutStrip(res.data, spec), rendered, typeof below === "string" && below.trim() ? noteStrip(null, below) : null]);
       } catch (e) {
         mount(body, errorStrip("Could not render this panel: " + (e && e.message ? e.message : String(e))));
@@ -852,8 +848,6 @@ export function linePanel(title, read, params, rowsKey, xKey, series, opts = {})
     captionKey: opts.captionKey,
     /* #8927: the chart kind chartNote takes ("summed", "level"): what a point covers, and the trailing-hours sentence when the answer's `source` is "hourly". */
     noteKind: opts.noteKind,
-    /* #11930: the empty line keeps the chart's reserved height (panels.js holdBodyClass). */
-    holdHeight: opts.holdHeight === true,
     /* #5644 W16: the page's one sentence replaces the read's own empty message. */
     emptyWins: opts.emptyWins === true,
     /* #5244: the answer's field naming the collector that answered (get_blocking_trend's `source`); absent on every other line. */

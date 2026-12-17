@@ -201,15 +201,11 @@ export function applySourceWording(desc, data, panel) {
    above lands (the Queries tab has 18). The class is by the kind of viz: CSS sets the `min-height` (app.css `.loading-line` and the
    others). It is dropped by mountLoaded the moment the panel draws its data, its empty line or its error, so an empty panel shrinks once,
    as it always has. A panel with its own `render` function has no known height and gets no class. */
-const LOADING_CLASS = { line: "loading-line", stat: "loading-stat", table: "loading-table", bandlist: "loading-bandlist", grid: "loading-grid" };
+const LOADING_CLASS = { line: "loading-line", stat: "loading-stat", table: "loading-table", bandlist: "loading-bandlist" };
 
-/** The class a loading panel body carries for the height its viz will take: a viz name from the table above, else "" (nothing reserved).
- *  #11930: a line chart whose answer draws the "what a point covers" note under it (`noteKind`) also holds that note's line, so the
- *  loaded chart is not taller than the box that held its place. */
+/** The class a loading panel body carries for the height its viz will take: a viz name from the table above, else "" (nothing reserved). */
 export function loadingClass(desc) {
-  if (typeof desc.render === "function") return "";
-  const kind = LOADING_CLASS[desc.viz] || "";
-  return kind && desc.viz === "line" && desc.noteKind ? kind + " loading-note" : kind;
+  return typeof desc.render === "function" ? "" : LOADING_CLASS[desc.viz] || "";
 }
 
 /** The `class` of a panel body while it loads: "panel-body", plus the height class for its viz. */
@@ -218,23 +214,9 @@ export function loadingBodyClass(desc) {
   return kind ? "panel-body " + kind : "panel-body";
 }
 
-/** The `class` of a panel body that ended empty or failed and keeps the height it reserved (#11930): "panel-body hold-*" for a descriptor with
- *  `holdHeight`, else plain "panel-body". app.css gives `hold-*` the same min-height as the loading class it replaces, with no loading strip needed. */
-export function holdBodyClass(desc) {
-  const held = desc && desc.holdHeight === true ? loadingClass(desc).replace(/loading-/g, "hold-") : "";
-  return held ? "panel-body " + held : "panel-body";
-}
-
-/** Whether a drawn picture is the panel's own empty line (a line chart with no points answers with one as data). */
-export function isEmptyLine(node) {
-  return !!node && typeof node.className === "string" && node.className.split(" ").includes("empty");
-}
-
-/** mount() for a panel body that has finished loading: the reserved loading height goes first, in the same step as the new content.
- *  #11930: a panel that opts in with `holdHeight` keeps that height when it ends empty or failed (`empty`), so its note sits inside the box
- *  and the panels below do not move up. It still drops the class when it draws data. */
-function mountLoaded(body, content, desc = null, empty = false) {
-  body.className = empty ? holdBodyClass(desc) : "panel-body";
+/** mount() for a panel body that has finished loading: the reserved loading height goes first, in the same step as the new content. */
+function mountLoaded(body, content) {
+  body.className = "panel-body";
   return mount(body, content);
 }
 
@@ -317,7 +299,7 @@ async function loadPanelBody(desc, body, signal, onRetry = null) {
     /* #7257: the "pick a shorter range" notice gets no Retry button, since the same range gives the same notice. */
     /* #8323: the engine's own text, when the answer put a plain sentence in front of it, sits behind "More detail". */
     const detail = res.detail ? disclosure("More detail", res.detail, { title: "What the store said, in full" }) : null;
-    mountLoaded(body, onRetry && !isWindowTooWide(res.message) ? [readErrorStrip(res.message), detail, retryButton(onRetry)] : [readErrorStrip(res.message), detail], desc, true);
+    mountLoaded(body, onRetry && !isWindowTooWide(res.message) ? [readErrorStrip(res.message), detail, retryButton(onRetry)] : [readErrorStrip(res.message), detail]);
     return;
   }
   const kept = keptWindowStrip(res);
@@ -330,7 +312,7 @@ async function loadPanelBody(desc, body, signal, onRetry = null) {
   }
   /* A panel on a PostgreSQL FinOps target that does not apply says one short line (`notCollectedLine`) instead of the server's gate paragraph. */
   if (res.kind === "empty" && res.status === "not_collected" && desc.notCollectedLine) {
-    mountLoaded(body, emptyStrip(desc.notCollectedLine), desc, true);
+    mountLoaded(body, emptyStrip(desc.notCollectedLine));
     return;
   }
   if (res.kind === "empty") {
@@ -346,12 +328,12 @@ async function loadPanelBody(desc, body, signal, onRetry = null) {
         await share.holder.settled;
         const said = share.holder.said;
         if (said && said.message === res.message) {
-          mountLoaded(body, [kept, readPinStrip(desc, res), windowFloorStrip(res.data, desc), leftOutStrip(res.data, desc), emptyStrip("Empty for the same reason as " + said.title + ".")], desc, true);
+          mountLoaded(body, [kept, readPinStrip(desc, res), windowFloorStrip(res.data, desc), leftOutStrip(res.data, desc), emptyStrip("Empty for the same reason as " + said.title + ".")]);
           return;
         }
       }
     }
-    mountLoaded(body, [kept, readPinStrip(desc, res), windowFloorStrip(res.data, desc), leftOutStrip(res.data, desc), panelEmptyStrip(desc, res)], desc, true);
+    mountLoaded(body, [kept, readPinStrip(desc, res), windowFloorStrip(res.data, desc), leftOutStrip(res.data, desc), panelEmptyStrip(desc, res)]);
     return;
   }
 
@@ -401,7 +383,7 @@ async function loadPanelBody(desc, body, signal, onRetry = null) {
       typeof note === "string" && note.trim() ? noteStrip(desc, note, res.data) : null,
       ...moreNotes.map((n) => (typeof n === "string" && n.trim() ? noteStrip(desc.noteQuiet === true ? { noteQuiet: true } : null, n) : null)),
       rendered,
-    ], desc, isEmptyLine(rendered));
+    ]);
   } catch (e) {
     mountLoaded(body, errorStrip("Could not render this panel: " + (e && e.message ? e.message : String(e))));
   }
