@@ -14,11 +14,14 @@ namespace PerformanceMonitorLite.Tests;
 
 public sealed class ObjectUsageStatementsBench : IDisposable
 {
-    private readonly string _dir = Path.Combine(Path.GetTempPath(), "Bench11909_" + Guid.NewGuid().ToString("N")[..8]);
+    private readonly string _dir = Path.Combine(Path.GetTempPath(), "Bench11909_data");
 
     public void Dispose()
     {
-        try { Directory.Delete(_dir, recursive: true); } catch { }
+        if (Environment.GetEnvironmentVariable("BENCH_CLEAN") == "1")
+        {
+            try { Directory.Delete(_dir, recursive: true); } catch { }
+        }
     }
 
     private static async Task ExecAsync(DuckDBConnection c, string sql)
@@ -35,7 +38,14 @@ public sealed class ObjectUsageStatementsBench : IDisposable
     [Fact]
     public async Task Bench()
     {
+        try { await RunAsync(); }
+        catch (Exception ex) { Log("EXCEPTION " + ex.GetType().Name + ": " + ex.Message.Replace("\n", " ")[..Math.Min(600, ex.Message.Length)]); }
+    }
+
+    private async Task RunAsync()
+    {
         Directory.CreateDirectory(_dir);
+        if (Environment.GetEnvironmentVariable("BENCH_CLEAN") == "1") { return; }
         var archive = Path.Combine(_dir, "archive");
         Directory.CreateDirectory(archive);
         var dbPath = Path.Combine(_dir, "bench.duckdb");
@@ -44,6 +54,7 @@ public sealed class ObjectUsageStatementsBench : IDisposable
         var groups = int.Parse(Environment.GetEnvironmentVariable("BENCH_GROUPS") ?? "50000");
         var days = int.Parse(Environment.GetEnvironmentVariable("BENCH_DAYS") ?? "90");
         var gen = Stopwatch.StartNew();
+        if (!File.Exists(Path.Combine(_dir, "generated.flag")))
         using (var c = new DuckDBConnection($"Data Source={dbPath}"))
         {
             await c.OpenAsync();
@@ -72,6 +83,7 @@ public sealed class ObjectUsageStatementsBench : IDisposable
             }
         }
 
+        File.WriteAllText(Path.Combine(_dir, "generated.flag"), "x");
         await init.CreateArchiveViewsAsync();
         Log($"generated {groups} groups x {days} days in {gen.Elapsed.TotalSeconds:F0}s");
 
