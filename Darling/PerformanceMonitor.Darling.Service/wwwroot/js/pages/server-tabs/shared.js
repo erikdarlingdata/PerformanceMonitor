@@ -7,7 +7,7 @@
  */
 
 import { el, ticksCarryUnit, noteStrip, readTool, readToolWithinKeptHistory, keptWindowStrip, windowFloorStrip, markPartialSubtitle, leftOutStrip, applyDataSubtitle, mount, clear, tagPill, truncate, loadingStrip, errorStrip, readErrorStrip, emptyStrip, disclosure, noticeStrip, captionStrip, chartNote, getPath, localTime, parseUtc, windowFromHours, dbScopeChip, sourceSpan, applySourceSubtitle, setQueryWaitFilter, waitIsLinked, fmtPlain, fmtMs } from "../../util.js";
-import { renderPanel, panelEmptyStrip, emptyHeadline, setPanelSignal, getPanelSignal, loadingBodyClass, loadingClass, holdBodyClass, filledBodyClass, isEmptyLine, VIZ } from "../../panels.js";
+import { renderPanel, panelEmptyStrip, emptyHeadline, setPanelSignal, getPanelSignal, loadingBodyClass, holdBodyClass, isEmptyLine, VIZ } from "../../panels.js";
 import { estimatedPlotPx } from "../../trend-points.js";
 import { SNAPSHOT_LIST_CAP, snapshotTruncatedNote } from "../active-snapshots.js";
 import { skippedCycleCause, skippedCyclesNote } from "./skipped-cycles.js";
@@ -199,7 +199,6 @@ export function fanout(read, params, specs, intro = null) {
         /* #7660: a note the page composes from the answer and draws under the panel's picture (the Skipped Cycles sentence). */
         const below = typeof spec.noteBelowFrom === "function" ? spec.noteBelowFrom(res.data) : null;
         if (isEmptyLine(rendered)) body.className = holdBodyClass(spec);
-        else if (loadingClass(spec) === "loading-grid") body.className = filledBodyClass(spec);
         mount(body, [keptWindowStrip(res), windowFloorStrip(res.data, spec), typeof note === "string" && note.trim() ? noteStrip(spec, note, res.data) : null, leftOutStrip(res.data, spec), rendered, typeof below === "string" && below.trim() ? noteStrip(null, below) : null]);
       } catch (e) {
         mount(body, errorStrip("Could not render this panel: " + (e && e.message ? e.message : String(e))));

@@ -669,9 +669,9 @@ export const SERVER_TABS = [
       /* #2520: the same table this tab always had, now with the drill-down attached. The CPU tab keeps the
          plain table — the drill-down belongs where the second question gets asked, and two of these would
          mean two fetches of get_top_queries_by_cpu for one page's worth of the same twenty rows. */
-      lazyPanel({ title: "Top Queries", viz: GRID_LOADING_VIZ, pickerReserve: true }, () => topQueriesPanel(server, ctx)),
+      lazyPanel({ title: "Top Queries", viz: GRID_LOADING_VIZ }, () => topQueriesPanel(server, ctx)),
       /* #4231: same `truncation_note` disclosure as the CPU tab's plain tables. */
-      lazyPanel({ title: "Top Procedures", viz: GRID_LOADING_VIZ, pickerReserve: true }, () => rankedCard("procedures", (ranking, picker, w, onRow) =>
+      lazyPanel({ title: "Top Procedures", viz: "table" }, () => rankedCard("procedures", (ranking, picker, w, onRow) =>
         tablePanel(
           "Top Procedures by " + topRankingLabel(ranking),
           "get_top_procedures_by_cpu",
@@ -688,15 +688,13 @@ export const SERVER_TABS = [
           null,
           null,
           false,
-          onRow,
-          false,
-          { loadingViz: GRID_LOADING_VIZ }
+          onRow
         ),
         { server, ctx }
       )),
       /* #6301: under the time slicer. The grid reads the slicer's window (`w`), the History button on a row reads that same window, and a row pick
          overlays that query's history on the strip. */
-      lazyPanel({ title: "Query Store", viz: GRID_LOADING_VIZ, pickerReserve: true }, () => slicedTagCard(
+      lazyPanel({ title: "Query Store", viz: "table" }, () => slicedTagCard(
         "querystore",
         { server, ctx },
         (picker, w, onRow) =>
@@ -718,9 +716,7 @@ export const SERVER_TABS = [
             null,
             null,
             false,
-            onRow,
-            false,
-            { loadingViz: GRID_LOADING_VIZ }
+            onRow
           ),
         true
       )),
@@ -728,7 +724,7 @@ export const SERVER_TABS = [
          unreachable from a browser rather than merely reduced. Built with tablePanel(), not an object literal:
          mount() stringifies anything it cannot consume, so a literal renders as [object Object] and never
          fetches the read at all. */
-      lazyPanel({ title: "Query Store Regressions", viz: GRID_LOADING_VIZ }, () => tablePanel(
+      lazyPanel({ title: "Query Store Regressions", viz: "table" }, () => tablePanel(
         "Query Store Regressions",
         "get_query_store_regressions",
         { server, hours: ctx.hours, limit: 50 },
@@ -744,7 +740,7 @@ export const SERVER_TABS = [
         QUERY_STORE_REGRESSION_GROUPS,
         null, null, null, false, null, false,
         /* #7729: severity first, then the duration added. */
-        { orderRows: orderRegressionRows, loadingViz: GRID_LOADING_VIZ }
+        { orderRows: orderRegressionRows }
       )),
       /* #3797: the clutter view. ONE fetch, three panels — the per-database rows, the per-server QDS wait
          block and the per-server memory clerk — because the read composes four arms over two raw hypertables

@@ -564,7 +564,7 @@ try {
       const grid = new FakeNode("div");
       built.forEach((n) => grid.appendChild(n));
       const first = (n, cls) => n.byClass(cls)[0] || null;
-      const shellOf = (n) => ({ body: first(n, "panel-body") ? first(n, "panel-body").className : null, picker: !!first(n, "picker-row") });
+      const shellOf = (n) => ({ body: first(n, "panel-body") ? first(n, "panel-body").className : null, picker: !!first(n, "picker-row-reserve") });
       const holes = built.map((n, i) => ({ i, title: n.getAttribute("data-title") })).filter((x) => asked.includes(x.title));
       const before = holes.map((h) => ({ title: h.title, ...shellOf(built[h.i]) }));
       lazy.watchLazyGrid(grid);

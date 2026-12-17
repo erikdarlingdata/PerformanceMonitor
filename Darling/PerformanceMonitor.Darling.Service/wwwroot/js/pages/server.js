@@ -53,7 +53,7 @@ import { getDatabaseFilter, hasDatabaseFilter, isRememberedPostgres, rememberEng
 import { databaseFilterControl, databaseFilterUnavailable, closeDatabaseFilter } from "./database-filter.js";
 import { setPanelSignal } from "../panels.js";
 import { serverTabsFor, isPostgresTarget, findServerTab, tabNote, tabAlwaysHasNote } from "./server-tabs.js";
-import { metricBands, metricBandsPending } from "./fleet.js";
+import { metricBands } from "./fleet.js";
 import { timeRangePicker, DEFAULT_REACH_HOURS } from "../time-range-picker.js";
 import { serverCatalog, collectorIntervalFromCatalog, readsReachHours, offerReach } from "../page-range.js";
 import { browserZone, resolveSpec, relativeSpec, fixedSpec, specName, wholeHours, readWindow, reachText, ROLLING_PRESETS, MINIMUM_SPAN_MS } from "../time-range.js";
@@ -354,9 +354,7 @@ export function renderServer(main, server, tabId, opts) {
   const title = el("h2", { text: server });
   const badgeSlot = el("span", { class: "server-band" });
   const engineSlot = el("span", { class: "server-engine" });
-  /* #12019: the tiles under the title arrive with the fleet card and pushed the tab bar, the notes and every panel down by their height. A server this page has
-     no card for yet holds their place until the card lands (fillServerHead), so the grid's offset is the same before and after it. */
-  const whySlot = el("div", { class: "server-why" }, lastCard.has(server) ? [] : [metricBandsPending()]);
+  const whySlot = el("div", { class: "server-why" });
   /* The database filter's button (#5245): placed once the card is known, because the card says which engine this is and which
      id the choice is stored under. */
   const dbSlot = el("span", { class: "db-filter-slot" });
@@ -422,12 +420,6 @@ export function renderServer(main, server, tabId, opts) {
       /* A newer render has started since this fetch went out — everything below writes module state or mounts
          into nodes this render no longer owns, so the only correct thing to do with a stale answer is drop it. */
       if (generation !== renderGeneration) return;
-
-      /* #12019: a fleet read that gave no card, or none for this route, ends the wait for the header tiles, so the place held for them goes. Tiles already drawn stay. */
-      if (!card) {
-        const held = whySlot.firstChild;
-        if (held && held.classList && held.classList.contains("pending")) mount(whySlot, []);
-      }
 
       /* #8741: the fleet answered, and no one server answers to the route's name. The read API refuses or guesses on such a name,
          so the page says so and reads nothing, rather than drawing panels under a header it cannot fill. */

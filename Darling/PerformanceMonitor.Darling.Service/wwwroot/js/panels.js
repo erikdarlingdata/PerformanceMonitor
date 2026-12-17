@@ -228,13 +228,6 @@ export function holdBodyClass(desc) {
   return held ? "panel-body " + held : "panel-body";
 }
 
-/** The `class` of a panel body that drew its rows (#12019): a ranked grid keeps the height it held while it loaded, `max(18rem, 70vh)`, as a ceiling
- *  (app.css `.filled-grid`), so the notes, the picker and the "Showing N of M" line of a grid that fills its scroll area sit inside that box and the
- *  rows scroll in what is left. A grid with few rows is as tall as it is, and shrinks once. Every other panel is a plain body. */
-export function filledBodyClass(desc) {
-  return desc && loadingClass(desc) === "loading-grid" ? "panel-body filled-grid" : "panel-body";
-}
-
 /** Whether a drawn picture is the panel's own empty line (a line chart with no points answers with one as data). */
 export function isEmptyLine(node) {
   return !!node && typeof node.className === "string" && node.className.split(" ").includes("empty");
@@ -244,7 +237,7 @@ export function isEmptyLine(node) {
  *  #11930: a panel that opts in with `holdHeight` keeps that height when it ends empty or failed (`empty`), so its note sits inside the box
  *  and the panels below do not move up. It still drops the class when it draws data. */
 function mountLoaded(body, content, desc = null, empty = false) {
-  body.className = empty ? holdBodyClass(desc) : filledBodyClass(desc);
+  body.className = empty ? holdBodyClass(desc) : "panel-body";
   return mount(body, content);
 }
 
