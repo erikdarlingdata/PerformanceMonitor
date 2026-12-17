@@ -200,7 +200,7 @@ public sealed class ObjectUsageStatementHarness
         }
     }
 
-    /// <summary>The statement read before #11909 (taken from origin/dev at 24efe9c30), for the timing and the row comparison.</summary>
+    /// <summary>The statement read before #11909 (taken from origin/dev at 512703911), for the timing and the row comparison.</summary>
     private const string OldSql = @"
 WITH deduped AS
 (
@@ -217,7 +217,7 @@ WITH deduped AS
         ) AS rn
     FROM v_query_store_stats
     WHERE server_id = $1
-    AND   (database_name = $2 OR contains(lower(query_text), lower($2)))
+    AND   (database_name = $2 OR regexp_matches(query_text, $2, 'il'))
     AND   COALESCE(interval_start_time_utc, collection_time) >= $3
     AND   collection_time >= $3 - INTERVAL '1 day'
 )

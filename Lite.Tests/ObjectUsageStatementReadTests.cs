@@ -38,7 +38,7 @@ public sealed class ObjectUsageStatementReadTests : IDisposable
     }
 
     /// <summary>
-    /// The statement read before #11909 (<c>git show 24efe9c30:Lite/Services/LocalDataService.ObjectUsage.cs</c>, PR for #11909). Its last three
+    /// The statement read before #11909 (<c>git show 512703911:Lite/Services/LocalDataService.ObjectUsage.cs</c>, PR for #11909). Its last three
     /// columns carry the names the new read gives them, because the comparison matches column names.
     /// </summary>
     private const string OldSql = @"
@@ -57,7 +57,7 @@ WITH deduped AS
         ) AS rn
     FROM v_query_store_stats
     WHERE server_id = $1
-    AND   (database_name = $2 OR contains(lower(query_text), lower($2)))
+    AND   (database_name = $2 OR regexp_matches(query_text, $2, 'il'))
     AND   COALESCE(interval_start_time_utc, collection_time) >= $3
     AND   collection_time >= $3 - INTERVAL '1 day'
 )

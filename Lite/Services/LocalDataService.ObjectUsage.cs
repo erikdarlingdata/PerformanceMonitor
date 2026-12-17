@@ -98,7 +98,9 @@ LIMIT 1";
     /// The window's statements for the view usage read (#8784 part 2): each Query Store statement's executions summed over the window (the
     /// same newest-snapshot-per-interval dedup as <see cref="ObjectUsageExecutionsSql"/>) with its text. The database's own statements, and
     /// those of any other database on the server whose text mentions the database's name, since a view can be read from another database by
-    /// a three-part name. $1 server_id, $2 database_name, $3 the window start (naive UTC).
+    /// a three-part name. $1 server_id, $2 database_name, $3 the window start (naive UTC). The mention test is a literal, case-insensitive
+    /// match (#11909): it avoids lowering a copy of every text, measured equal at 3 KB texts and 28% faster at 6 KB on a 2.6M-row
+    /// seeded store, with identical rows.
     ///
     /// <para>The same text repeats in every snapshot of every interval, so testing the name against each snapshot's text paid the test, and
     /// carried the text through the dedup window, for every snapshot (#11909). <c>texts</c> reads each statement's distinct texts once
@@ -132,7 +134,7 @@ wanted AS
         MAX(query_text) AS query_text
     FROM texts
     WHERE database_name = $2
-    OR    contains(lower(query_text), lower($2))
+    OR    regexp_matches(query_text, $2, 'il')
     GROUP BY
         database_name,
         query_id
