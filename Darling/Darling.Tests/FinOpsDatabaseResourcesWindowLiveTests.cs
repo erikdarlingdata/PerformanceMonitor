@@ -35,7 +35,7 @@ public sealed class FinOpsDatabaseResourcesWindowLiveTests
 
     /// <summary>Seeds statement rows every 20 minutes from <paramref name="statementsFrom"/> to three hours ago and one I/O row per database at <paramref name="ioFrom"/>, then refreshes the hourly rollups.</summary>
     private static async Task<(JsonDocument Finops, JsonDocument CpuByDatabase, DateTime StatementsFrom, DateTime IoFrom)> ReadAsync(
-        double statementsFromHoursBack, double ioFromHoursBack, CancellationToken ct)
+        double statementsFromHoursBack, double ioFromHoursBack, CancellationToken ct, RollupFill fill = RollupFill.Legacy)
     {
         var baseConnectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
         Assert.SkipWhen(string.IsNullOrEmpty(baseConnectionString), "Set DARLING_TEST_PG to a Postgres connection string (with TimescaleDB installed) to run the live database_resources window tests.");
@@ -49,6 +49,12 @@ public sealed class FinOpsDatabaseResourcesWindowLiveTests
         await using (var stop = new NpgsqlCommand("SELECT _timescaledb_functions.stop_background_workers()", connection))
         {
             await stop.ExecuteNonQueryAsync(ct);
+        }
+
+        /* #11944: the successor cases create the rollups first, so the frozen legacy views never see the rows and hold only what a refresh gives them. */
+        if (fill != RollupFill.Legacy)
+        {
+            await TimescaleSupport.EnsureContinuousAggregatesAsync(connection, null, ct);
         }
 
         await DarlingMcpTestData.RegisterServerAsync(connection, ServerId, ServerName, ct);
@@ -75,19 +81,49 @@ public sealed class FinOpsDatabaseResourcesWindowLiveTests
                 100m, 10L, 10L, 1_054_000L * (i + 1), 3_333_333L, 120L, 30L);
         }
 
-        await TimescaleSupport.EnsureContinuousAggregatesAsync(connection, null, ct);
-        foreach (var view in new[] { TimescaleSupport.QueryStatsDbHourlyView, TimescaleSupport.QueryStatsHourlyView, TimescaleSupport.QueryStatsIoHourlyView })
+        if (fill == RollupFill.Legacy)
         {
-            await using var refresh = new NpgsqlCommand($"CALL refresh_continuous_aggregate('collect.{view}'::regclass, $1::timestamp, $2::timestamp)", connection);
-            refresh.Parameters.AddWithValue(statementsFrom.AddHours(-2));
-            refresh.Parameters.AddWithValue(top.AddHours(-2));
-            await refresh.ExecuteNonQueryAsync(ct);
+            await TimescaleSupport.EnsureContinuousAggregatesAsync(connection, null, ct);
+            await RefreshAsync(connection, [TimescaleSupport.QueryStatsDbHourlyView, TimescaleSupport.QueryStatsHourlyView, TimescaleSupport.QueryStatsIoHourlyView],
+                statementsFrom.AddHours(-2), top.AddHours(-2), ct);
+        }
+        else
+        {
+            /* The successors hold the whole history, or only the part above the split hour while the frozen legacy views hold the part below it. */
+            var split = fill == RollupFill.Split ? top.AddHours(-50) : statementsFrom.AddHours(-2);
+            if (fill == RollupFill.Split)
+            {
+                await RefreshAsync(connection, [TimescaleSupport.QueryStatsDbHourlyView, TimescaleSupport.QueryStatsHourlyView], statementsFrom.AddHours(-2), split, ct);
+            }
+
+            await RefreshAsync(connection,
+                [TimescaleSupport.QueryStatsDbIntervalHourlyView, TimescaleSupport.QueryStatsIntervalHourlyView, TimescaleSupport.QueryStatsIoHourlyView],
+                split, top.AddHours(-2), ct);
         }
 
         await using var postgres = NpgsqlDataSource.Create(scratch.ConnectionString);
         var finops = JsonDocument.Parse(await DarlingMcpFinOpsTools.GetFinOps(postgres, "database_resources", ServerName, Hours, 10, cancellationToken: ct));
         var cpu = JsonDocument.Parse(await DarlingMcpWhoDroveItTools.GetCpuByDatabaseCore(postgres, ServerName, Hours, 20, null, ct));
         return (finops, cpu, statementsFrom, ioFrom);
+    }
+
+    /// <summary>Which rollups hold the seeded history: the frozen legacy views (and the io hourly), only their successors, or the legacy views below a split hour and the successors above it.</summary>
+    private enum RollupFill
+    {
+        Legacy,
+        SuccessorOnly,
+        Split,
+    }
+
+    private static async Task RefreshAsync(NpgsqlConnection connection, string[] views, DateTime from, DateTime to, CancellationToken ct)
+    {
+        foreach (var view in views)
+        {
+            await using var refresh = new NpgsqlCommand($"CALL refresh_continuous_aggregate('collect.{view}'::regclass, $1::timestamp, $2::timestamp)", connection);
+            refresh.Parameters.AddWithValue(from);
+            refresh.Parameters.AddWithValue(to);
+            await refresh.ExecuteNonQueryAsync(ct);
+        }
     }
 
     private static DateTime Start(JsonElement root) =>
@@ -151,6 +187,50 @@ public sealed class FinOpsDatabaseResourcesWindowLiveTests
             Assert.Contains("file_io_stats", note, StringComparison.Ordinal);
             Assert.DoesNotContain("rollup of query_stats", note, StringComparison.Ordinal);
             Assert.Contains("hourly rollup", root.GetProperty("cpu_source").GetString(), StringComparison.Ordinal);
+        }
+    }
+
+    /// <summary>
+    /// #11944: a server added after the legacy rollups were frozen has history only in their successors. The reads answer from the successors, so the
+    /// notice probes them (the legacy view holds nothing and would call the window whole) and both source fields name them.
+    /// </summary>
+    [Fact]
+    public async Task AServerHeldOnlyBySuccessorRollups_Truncates_AndNamesTheSuccessors()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var (finops, _, statementsFrom, _) = await ReadAsync(statementsFromHoursBack: 100, ioFromHoursBack: Hours - 1, ct, RollupFill.SuccessorOnly);
+        using (finops)
+        {
+            var root = finops.RootElement;
+            Assert.True(root.GetProperty("window_truncated").GetBoolean());
+            Assert.InRange((statementsFrom - Start(root)).TotalMinutes, -1, 60);
+            var note = root.GetProperty("truncation_note").GetString()!;
+            Assert.Contains("rollup of query_stats", note, StringComparison.Ordinal);
+            Assert.DoesNotContain("cover the whole window", note, StringComparison.Ordinal);
+            var cpuSource = root.GetProperty("cpu_source").GetString()!;
+            Assert.Equal($"collect.{TimescaleSupport.QueryStatsDbIntervalHourlyView} (hourly rollup)", cpuSource);
+            Assert.Contains($"collect.{TimescaleSupport.QueryStatsIoHourlyView}", root.GetProperty("top_cpu_source").GetString(), StringComparison.Ordinal);
+            Assert.DoesNotContain($"collect.{TimescaleSupport.QueryStatsHourlyView}", root.GetProperty("top_cpu_source").GetString(), StringComparison.Ordinal);
+        }
+    }
+
+    /// <summary>
+    /// #11944: the legacy rollups hold the older part and the successors the newer part. The read is a split, so the notice starts where the legacy
+    /// view starts (the oldest relation read) and the source names both relations with the hour each is read from.
+    /// </summary>
+    [Fact]
+    public async Task ASplitRead_NamesBothRelations_AndStartsAtTheOlderOne()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var (finops, _, statementsFrom, _) = await ReadAsync(statementsFromHoursBack: 100, ioFromHoursBack: Hours - 1, ct, RollupFill.Split);
+        using (finops)
+        {
+            var root = finops.RootElement;
+            Assert.True(root.GetProperty("window_truncated").GetBoolean());
+            Assert.InRange((statementsFrom - Start(root)).TotalMinutes, -1, 60);
+            var cpuSource = root.GetProperty("cpu_source").GetString()!;
+            Assert.StartsWith($"collect.{TimescaleSupport.QueryStatsDbHourlyView} (hourly rollup) before ", cpuSource, StringComparison.Ordinal);
+            Assert.Contains($"collect.{TimescaleSupport.QueryStatsDbIntervalHourlyView} from ", cpuSource, StringComparison.Ordinal);
         }
     }
 }
