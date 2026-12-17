@@ -420,7 +420,7 @@ public static partial class TimescaleSupport
     /// batch spans the whole hash range, so the read decompresses every batch of the window. Sorted by hash within each server's rows, a
     /// batch carries a narrow hash range, and the auto-created min/max sparse index on <c>query_hash</c> lets the read skip the batches
     /// outside it; measured in a lab, this order cut the cold read's block reads by 82 percent with the same rows. The sparse
-    /// index is left to TimescaleDB: a bloom filter on an orderby column is refused. The segmentby stays <c>server_id</c>.
+    /// index is left to TimescaleDB: a bloom filter on one orderby column alone is refused. The segmentby stays <c>server_id</c>.
     /// Spelled as <see cref="CompressionEnabledStateSql"/> spells the hypertable's orderby (<see cref="CompressionOrderByFor"/>).
     /// </summary>
     public const string QueryStatsOrderBy = "query_hash, collection_time DESC";
@@ -15692,15 +15692,17 @@ LEFT JOIN LATERAL (
     }
 
     /// <summary>
-    /// #11955: the TimescaleDB release from which <c>timescaledb.sparse_index</c> takes an explicit list of per-batch entries. Before it a
-    /// compressed chunk carries only the entries TimescaleDB derives from the hypertable's indexes, and no setting names one.
+    /// #11955: the TimescaleDB release from which the lists below work. An explicit <c>timescaledb.sparse_index</c> list exists from 2.22, blooms
+    /// over several columns from 2.26, and 2.27 changed how those are stored, so it does not read the ones 2.26 wrote.
     /// </summary>
-    public static readonly Version RestartRowSparseIndexMinVersion = new(2, 22);
+    public static readonly Version RestartRowSparseIndexMinVersion = new(2, 27);
 
     /// <summary>
     /// #11955: the per-batch sparse entries <c>collect.query_stats</c> compresses with. <c>minmax(sample_interval_seconds)</c> lets a read of the
     /// restart rows (the value 0, the least the column holds) skip a batch that has none instead of decompressing it. An explicit list replaces the
     /// entries TimescaleDB derives from the table's indexes, so the bloom from <c>idx_query_stats_server_hash_time</c> is named again here.
+    /// <see cref="ConvergeRestartRowSparseIndexAsync"/> looks only for the minmax entry, so a later change to this list, or to
+    /// <see cref="ProcedureStatsSparseIndex"/>, needs its own step to reach a store that already has it.
     /// </summary>
     public const string QueryStatsSparseIndex = "minmax(sample_interval_seconds), bloom(query_hash, collection_time)";
 

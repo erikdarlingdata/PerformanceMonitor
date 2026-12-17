@@ -19,7 +19,7 @@ namespace Darling.Tests;
    older one has restart rows and is compressed before the setting, the newer one has none and is compressed after it. */
 public sealed class RestartRowSparseIndexLiveTests
 {
-    private const string Skip = "Set DARLING_TEST_PG to a Postgres connection string (with TimescaleDB 2.22 or later) to run the live #11955 tests.";
+    private const string Skip = "Set DARLING_TEST_PG to a Postgres connection string (with TimescaleDB 2.27 or later) to run the live #11955 tests.";
 
     private const string QueryStatsSeed = @"
 INSERT INTO collect.query_stats(collection_id, collection_time, server_id, server_name, database_name, query_hash, query_plan_hash, sql_handle, plan_handle,
@@ -61,7 +61,7 @@ FROM generate_series(1, 2) s, generate_series(0, 287) sl, generate_series(1, 40)
             await connection.OpenAsync(ct);
             await PgMigrations.MigrateAsync(connection, ct);
             var version = await TimescaleSupport.ReadTimescaleVersionAsync(connection, null, ct);
-            Assert.SkipWhen(version is null || version < TimescaleSupport.RestartRowSparseIndexMinVersion, "The sparse_index setting needs TimescaleDB 2.22 or later.");
+            Assert.SkipWhen(version is null || version < TimescaleSupport.RestartRowSparseIndexMinVersion, "The sparse_index setting needs TimescaleDB 2.27 or later.");
             await ExecAsync(connection, "SELECT _timescaledb_functions.stop_background_workers()", ct);
             await TimescaleSupport.ConvertToHypertablesAsync(connection, null, ct);
             await ExecAsync(connection, $"SELECT set_chunk_time_interval('collect.{table}', interval '1 day')", ct);
