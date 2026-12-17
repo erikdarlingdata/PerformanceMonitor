@@ -70,7 +70,8 @@ public sealed class WebServerFirstReadsTests
         var before = r.GetProperty("beforeFleet");
         Assert.Equal(1, before.GetProperty("sql").GetInt32());
         Assert.Equal(["sql-value"], Shown(before));
-        Assert.Equal(0, before.GetProperty("bar").GetInt32());
+        // #11969: the tab bar of the default set is drawn with the panels, so the card's arrival does not grow the strip
+        Assert.Equal(1, before.GetProperty("bar").GetInt32());
 
         var after = r.GetProperty("afterFleet");
         Assert.Equal(1, after.GetProperty("sql").GetInt32());
