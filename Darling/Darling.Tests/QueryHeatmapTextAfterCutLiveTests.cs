@@ -53,7 +53,7 @@ public sealed class QueryHeatmapTextAfterCutLiveTests
         return new DateTime(now.Year, now.Month, now.Day, now.Hour, 0, 0, DateTimeKind.Unspecified).AddHours(-3);
     }
 
-    private static async Task RunAsync(int bins, Func<NpgsqlDataSource, DateTime, CancellationToken, Task> body)
+    private static async Task RunAsync(int bins, bool withNamed, Func<NpgsqlDataSource, DateTime, CancellationToken, Task> body)
     {
         var ct = TestContext.Current.CancellationToken;
         var connectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
@@ -79,7 +79,7 @@ SELECT $1::bigint + row_number() OVER (ORDER BY g.bin, b.b), $2::timestamp - (g.
        CASE WHEN '0xCUT' || lpad(g.bin::text, 3, '0') || b.b::text = ANY($6::text[]) THEN $7::text
             ELSE rpad('SELECT ' || '0xCUT' || lpad(g.bin::text, 3, '0') || b.b::text || ' ', 120, 'x') || ' tail ' || '0xCUT' || lpad(g.bin::text, 3, '0') || b.b::text || ' ' || repeat('y', 60) END
 FROM generate_series(0, $5::int - 1) AS g(bin) CROSS JOIN generate_series(0, 6) AS b(b)",
-            CollectionIdGenerator.Next() + 1_000_000_000L, anchor, ServerId, ServerName, bins, NamedHashes, named);
+            CollectionIdGenerator.Next() + 1_000_000_000L, anchor, ServerId, ServerName, bins, withNamed ? NamedHashes : Array.Empty<string>(), named);
 
         await using var dataSource = NpgsqlDataSource.Create(scratch.ConnectionString);
         await body(dataSource, anchor, ct);
@@ -110,7 +110,7 @@ FROM generate_series(0, $5::int - 1) AS g(bin) CROSS JOIN generate_series(0, 6) 
     /// of that read, over budgets that land the cut on each bin of the grid.
     /// </summary>
     [Fact]
-    public Task TheLookup_CompletesOnlyTheCellsTheCutKeeps_AndTheReplyIsTheOneOfAFullRead() => RunAsync(Bins, async (pg, anchor, ct) =>
+    public Task TheLookup_CompletesOnlyTheCellsTheCutKeeps_AndTheReplyIsTheOneOfAFullRead() => RunAsync(Bins, false, async (pg, anchor, ct) =>
     {
         var full = await ReadAsync(pg, anchor, null, null, ct);
         Assert.Equal(Bins * 7, full.Rows.Count);
@@ -134,9 +134,9 @@ FROM generate_series(0, $5::int - 1) AS g(bin) CROSS JOIN generate_series(0, 6) 
             var fullByKey = full.Rows.ToDictionary(c => (c.TimeBucket, c.BucketIndex));
             Assert.All(kept, cell => Assert.Equal(fullByKey[(cell.TimeBucket, cell.BucketIndex)], cell));
 
-            /* One statement, for the kept cells and no others. */
-            Assert.Equal(new[] { kept.Count }, counts);
-            Assert.Equal(1, read.Lookups);
+            /* Every cell the cut keeps is looked up once and no other is: the grid has 84 cells. */
+            Assert.Equal(kept.Count, counts.Sum());
+            Assert.Equal(counts.Count, read.Lookups);
             anyCut |= kept.Count < full.Rows.Count;
         }
 
@@ -148,7 +148,7 @@ FROM generate_series(0, $5::int - 1) AS g(bin) CROSS JOIN generate_series(0, 6) 
     /// the value is in any cell the cut keeps.
     /// </summary>
     [Fact]
-    public Task AWholeTextThatIsNamed_BehindAnInnocentPreview_IsThePlaceholder_InEveryKeptCell() => RunAsync(Bins, async (pg, anchor, ct) =>
+    public Task AWholeTextThatIsNamed_BehindAnInnocentPreview_IsThePlaceholder_InEveryKeptCell() => RunAsync(Bins, true, async (pg, anchor, ct) =>
     {
         var sawNamed = false;
         for (var budget = 1500; budget <= 16_000; budget += 700)
@@ -175,7 +175,7 @@ FROM generate_series(0, $5::int - 1) AS g(bin) CROSS JOIN generate_series(0, 6) 
     /// whole text is the placeholder.
     /// </summary>
     [Fact]
-    public Task TheTool_CutsToTheBudget_AndEachKeptCellCarriesTheTextOfAFullRead() => RunAsync(60, async (pg, anchor, ct) =>
+    public Task TheTool_CutsToTheBudget_AndEachKeptCellCarriesTheTextOfAFullRead() => RunAsync(60, true, async (pg, anchor, ct) =>
     {
         var full = await ReadAsync(pg, anchor, null, null, ct);
         var fullByKey = full.Rows.ToDictionary(c => (c.TimeBucket, c.BucketIndex));
@@ -199,13 +199,5 @@ FROM generate_series(0, $5::int - 1) AS g(bin) CROSS JOIN generate_series(0, 6) 
 
         Assert.Contains(cells, c => NamedHashes.Contains(c.GetProperty("top_query_hash").GetString()!));
         Assert.DoesNotContain(StatementScrubCanary.UriSecretPartial, json, StringComparison.Ordinal);
-    });
-
-    [Fact]
-    public Task TmpDiag() => RunAsync(0, async (pg, anchor, ct) =>
-    {
-        var json = await DarlingMcpQueryHeatmapTools.GetQueryHeatmap(
-            pg, ServerName, 24, null, DatabaseFilter.One(null), Bin, 100, null, false, null, true, ct, fitBudget: true);
-        Assert.Fail(json.Length > 700 ? json[..700] : json);
     });
 }

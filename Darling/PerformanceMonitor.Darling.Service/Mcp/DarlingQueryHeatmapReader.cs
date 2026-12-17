@@ -965,12 +965,13 @@ internal static class DarlingQueryHeatmapReader
     /// that need it, over the read's own window (<paramref name="readFromUtc"/>, <paramref name="endUtc"/>], the one the cells were counted in. A cell no row
     /// answers has an empty text, never its cut preview, which would be judged as if it were whole. Returns the rows and the lookup statements run.
     /// <para>#11967: with <paramref name="replyCut"/> set, and a preview length under the preview width, the reply prints at most the first <paramref name="previewLength"/>
-    /// characters of a text, so a cell's size in the reply does not wait for its whole text. Each cell that needs a lookup first stands in with the smaller of the
-    /// two texts its whole text can be judged to (its preview judged as it is, or the placeholder a named whole text becomes), a lower bound of the size it will have. The cut
-    /// runs on that, and only the cells it keeps are looked up, in one statement. The stand-in is no larger than the text that comes back, so the second run of the
-    /// cut keeps the same cells or fewer, and the cells it drops keep their stand-in text, which no reply prints. A cell no row answers has an empty text, smaller
-    /// than its stand-in: the cut then keeps a cell whose text is not read yet, and a further statement reads it, until every cell the cut keeps is complete. (A dropped
-    /// cell that no row would have answered is the one case a read of every text fits a bin more than this one.)</para>
+    /// characters of a text, so a cell's size in the reply does not wait for its whole text. Each cell that needs a lookup first stands in with its preview, judged as it
+    /// is, the text it prints when its whole text is not named. The cut runs on that, and only the cells it keeps are looked up, in one statement. The cut runs again on the
+    /// result: a whole text that came back longer in the reply than its preview was can push a bin out, a shorter one (a named statement prints as its placeholder, shorter than
+    /// the preview, or a cell no row answers prints empty) can bring one in, and a cell the cut now keeps whose text is not read yet is looked up in a further statement, until
+    /// every cell the cut keeps is complete. A named whole text is never printed as its preview: a kept cell is always completed, and the cells the cut drops keep their
+    /// stand-in, which no reply prints. A named whole text in the first bin the cut drops is judged by its preview there, so a read of every text can fit that bin when
+    /// the placeholder is shorter than the preview, and this read then keeps one bin fewer.</para>
     /// </summary>
     private static async Task<(List<HeatmapCellRow> Rows, int Lookups)> CompleteTextsAsync(
         NpgsqlConnection connection, NpgsqlTransaction transaction, int serverId, HeatmapMetric metric, DatabaseFilter databases, int bucketMinutes,
@@ -995,6 +996,11 @@ internal static class DarlingQueryHeatmapReader
             List<int> todo;
             if (replyCut is not null && previewLength < QueryHeatmapHourly.PreviewWidth)
             {
+                if (pending.Count == 0)
+                {
+                    break;
+                }
+
                 var keptKeys = replyCut(rows).Select(r => (r.TimeBucket, r.BucketIndex)).ToHashSet();
                 todo = pending.Where(i => keptKeys.Contains((kept[i].TimeBin, kept[i].BucketIndex))).OrderBy(i => i).ToList();
             }
@@ -1033,19 +1039,10 @@ internal static class DarlingQueryHeatmapReader
     }
 
     /// <summary>
-    /// #11967: what a cell whose preview may be a cut stands in with until its whole text is read, for a reply that prints at most <paramref name="previewLength"/>
-    /// characters (under the preview width). Its whole text, judged, is either the placeholder of a named statement or starts with its preview, so it
-    /// prints as the preview judged as it is or as the placeholder: the one that serializes smaller is the stand-in, which keeps the reply's size a lower bound.
+    /// #11967: what a cell whose preview may be a cut stands in with until its whole text is read: its preview judged as it is, cut to <paramref name="previewLength"/>.
     /// </summary>
     private static HeatmapCellRow StandIn(RawCell c, int previewLength)
-    {
-        var asPreview = CellRow(c.TimeBin, c.BucketIndex, c.QueryCount, c.Hash ?? "", c.Preview ?? "", previewLength);
-        var asPlaceholder = CellRow(c.TimeBin, c.BucketIndex, c.QueryCount, c.Hash ?? "", SensitiveStatements.PlaceholderText, previewLength);
-        return PrintedSize(asPlaceholder) < PrintedSize(asPreview) ? asPlaceholder : asPreview;
-    }
-
-    private static int PrintedSize(HeatmapCellRow row)
-        => System.Text.Json.JsonSerializer.Serialize(new { text = row.TopQueryText, truncated = row.TopQueryTextTruncated }, McpHelpers.JsonOptions).Length;
+        => CellRow(c.TimeBin, c.BucketIndex, c.QueryCount, c.Hash ?? "", c.Preview ?? "", previewLength);
 
     /// <summary>One <see cref="BuildWholeTextSql"/> statement for the cells of <paramref name="kept"/> at <paramref name="indexes"/>: their whole texts in the same order, empty when no row answers.</summary>
     private static async Task<string[]> LookupWholeTextsAsync(
