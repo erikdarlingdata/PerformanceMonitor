@@ -589,11 +589,18 @@ public sealed class PlanRegressionFailuresPairTests : IClassFixture<SharedDuckDb
     {
         await SeedTheCompareAsync();
         var collector = new DuckDbFactCollector(_duckDb) { CostKeep = new PlanRegressionCostKeep() };
+        using var failuresHoldOpen = new ManualResetEventSlim();
         using var costReadFailed = new ManualResetEventSlim();
         var failuresHoldReleased = false;
-        collector.InPlanRegressionFailuresOwnHoldForTests = () => failuresHoldReleased = costReadFailed.Wait(HangGuard);
+        collector.InPlanRegressionFailuresOwnHoldForTests = () =>
+        {
+            failuresHoldOpen.Set();
+            failuresHoldReleased = costReadFailed.Wait(HangGuard);
+        };
         collector.BeforePlanRegressionCostReadForTests = _ =>
         {
+            /* The cost read fails only once the failures read is in its hold: a read cancelled before it starts never opens one. */
+            failuresHoldOpen.Wait(HangGuard);
             costReadFailed.Set();
             throw new InvalidOperationException("the cost read failed");
         };
