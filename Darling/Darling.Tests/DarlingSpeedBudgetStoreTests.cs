@@ -124,7 +124,7 @@ public sealed class DarlingSpeedBudgetStoreTests : IClassFixture<DarlingSpeedBud
             Assert.Equal(6L, Convert.ToInt64(Assert.Single(width)[0]));
 
             /* A day holds four 6 hour chunks, so the week holds at least 28 and none is a daily chunk. */
-            var chunks = await CountAsync(seeded, $"SELECT count(*) FROM _timescaledb_catalog.chunk c JOIN _timescaledb_catalog.hypertable h ON h.id = c.hypertable_id WHERE h.schema_name = 'collect' AND h.table_name = '{table}' AND NOT c.dropped");
+            var chunks = await CountAsync(seeded, $"SELECT count(*) FROM timescaledb_information.chunks WHERE hypertable_schema = 'collect' AND hypertable_name = '{table}'");
             Assert.True(chunks >= 28, $"{table} holds {chunks} chunks for a week of 6 hour chunks.");
 
             /* The week only: the Query Store tables also hold the days before it. */
@@ -150,7 +150,13 @@ public sealed class DarlingSpeedBudgetStoreTests : IClassFixture<DarlingSpeedBud
         var blockingRows = await CountAsync(seeded, $"SELECT count(*) FROM collect.query_stats WHERE server_id = {blocking}");
         var quietRows = await CountAsync(seeded, $"SELECT count(*) FROM collect.query_stats WHERE server_id = {quiet}");
         Assert.InRange(blockingRows, expectedBusy * 0.25 * 0.5, expectedBusy * 0.25 * 1.5);
-        Assert.True(quietRows > 0 && quietRows < blockingRows, $"quiet {quietRows} should be under blocking {blockingRows}");
+        /* #11715: query_stats collects every minute, so at the test scale the measured busy rate puts the blocking server (0.25) and the quiet ones (0.05) both under
+           one row a collection, and the seed writes one row a collection at the least. They tie there, so the order of the two scales is read on query_store_stats,
+           which collects every 5 minutes and leaves the blocking server above that floor. */
+        Assert.True(quietRows > 0 && quietRows <= blockingRows, $"quiet {quietRows} should not be over blocking {blockingRows}");
+        var blockingStoreRows = await CountAsync(seeded, $"SELECT count(*) FROM collect.query_store_stats WHERE server_id = {blocking}");
+        var quietStoreRows = await CountAsync(seeded, $"SELECT count(*) FROM collect.query_store_stats WHERE server_id = {quiet}");
+        Assert.True(quietStoreRows > 0 && quietStoreRows < blockingStoreRows, $"quiet {quietStoreRows} should be under blocking {blockingStoreRows}");
 
         /* The cadence is the store's own: a day of wait_stats has one collection time per interval of its schedule row. */
         var cadence = PerformanceMonitor.Collectors.CollectorScheduleDefaults.All["wait_stats"].FrequencyMinutes;
