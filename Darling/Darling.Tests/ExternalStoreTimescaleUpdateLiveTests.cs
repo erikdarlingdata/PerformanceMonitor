@@ -139,6 +139,35 @@ public sealed class ExternalStoreTimescaleUpdateLiveTests
     }
 
     [Fact]
+    public async Task AReadThatFails_IsNotAWarning_AndNeverCallsTheUpdate()
+    {
+        Assert.SkipWhen(string.IsNullOrEmpty(BaseConnectionString), "Set DARLING_TEST_PG to a Postgres connection string to run the live external-store update test.");
+        var ct = TestContext.Current.CancellationToken;
+
+        // A database that does not exist stands in for a session a pooler refuses: either way the installed version
+        // cannot be read, so nothing says an update is due and the start must not warn about one (#12010).
+        var missing = new NpgsqlConnectionStringBuilder(BaseConnectionString!)
+        {
+            Database = "darling_missing_" + Guid.NewGuid().ToString("N"),
+            Pooling = false,
+        }.ConnectionString;
+
+        var logger = new CapturingTestLogger();
+        var updateCalls = 0;
+        await DarlingStoreUpgrade.UpdateExternalStoreTimescaleAsync(
+            missing, logger, ct,
+            (_, _, _) =>
+            {
+                updateCalls++;
+                return Task.CompletedTask;
+            });
+
+        Assert.Equal(0, updateCalls);
+        Assert.Equal(0, logger.CountAtLevel(LogLevel.Warning));
+        Assert.Equal(0, logger.CountAtLevel(LogLevel.Information));
+    }
+
+    [Fact]
     public async Task NoExtension_OrAnExtensionAtTheRuntimesVersion_RunsNothingAndSaysNothing()
     {
         Assert.SkipWhen(string.IsNullOrEmpty(BaseConnectionString), "Set DARLING_TEST_PG to a Postgres connection string to run the live external-store update test.");
