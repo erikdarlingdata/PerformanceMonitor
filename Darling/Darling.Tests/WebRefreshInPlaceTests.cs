@@ -192,6 +192,48 @@ public sealed class WebRefreshInPlaceTests
     }
 
     [Fact]
+    public void QueriesTab_LowerPanels_HoldARankedGridOrHeatmapHeightWhileLoading_AndOnlyTheHeatmapKeepsItWhenEmpty()
+    {
+        // #11981: Query Store Clutter, Query Heatmap, Long Query Completions and Plan Corrections started at the 10 rem table box and grew when their data landed.
+        if (!TryRun("queriesLowerPanelHeights", out var r)) return;
+        var panels = r.GetProperty("panels").EnumerateArray().ToDictionary(p => p.GetProperty("title").GetString()!);
+        Assert.Equal(4, panels.Count);
+        var expected = new Dictionary<string, string>
+        {
+            ["Query Store Clutter"] = "panel-body loading-grid",
+            ["Query Heatmap"] = "panel-body loading-heatmap",
+            ["Long Query Completions"] = "panel-body loading-grid",
+            ["Plan Corrections"] = "panel-body loading-grid",
+        };
+        foreach (var (title, cls) in expected)
+        {
+            Assert.Equal(cls, panels[title].GetProperty("placeholder").GetProperty("body").GetString());
+            Assert.Equal(cls, panels[title].GetProperty("realized").GetProperty("body").GetString());
+        }
+        // the two cards with a picker row under their title reserve it on the placeholder
+        Assert.True(panels["Query Heatmap"].GetProperty("placeholder").GetProperty("reserve").GetBoolean());
+        Assert.True(panels["Long Query Completions"].GetProperty("placeholder").GetProperty("reserve").GetBoolean());
+        Assert.False(panels["Query Store Clutter"].GetProperty("placeholder").GetProperty("reserve").GetBoolean());
+        Assert.False(panels["Plan Corrections"].GetProperty("placeholder").GetProperty("reserve").GetBoolean());
+        // an empty answer: the heatmap keeps its box, the tables drop theirs
+        var after = r.GetProperty("afterEmpty").EnumerateArray().ToDictionary(p => p.GetProperty("title").GetString()!, p => p.GetProperty("body").GetString());
+        Assert.Equal("panel-body hold-heatmap", after["Query Heatmap"]);
+        Assert.Equal("panel-body", after["Query Store Clutter"]);
+        Assert.Equal("panel-body", after["Long Query Completions"]);
+        Assert.Equal("panel-body", after["Plan Corrections"]);
+    }
+
+    [Fact]
+    public void ServerPage_FirstOpen_TheCardArrivingLeavesTheTabNoteNodeWhereItWas()
+    {
+        // #11981: the card's arrival drew the same note again as a new node, and the grid under it moved.
+        if (!TryRun("tabNoteKeptForCard", out var r)) return;
+        Assert.Equal("This tab reads only part of the range.", r.GetProperty("noteBeforeText").GetString());
+        Assert.True(r.GetProperty("sameNode").GetBoolean());
+        Assert.True(r.GetProperty("stillOnPage").GetBoolean());
+    }
+
+    [Fact]
     public void QueriesTab_FirstOpen_AHeldQueryStoreReadDoesNotHoldBackTheHeatmapOrPlanCorrectionsReads()
     {
         // #11970: with clutter and regressions still out, the heatmap's and the plan corrections' panels (both in view) sent no read until one ended.

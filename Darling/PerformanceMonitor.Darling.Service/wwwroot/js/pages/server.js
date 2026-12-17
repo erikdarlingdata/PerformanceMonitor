@@ -569,7 +569,13 @@ function paintTabs(tabsSlot, server, tabId, card) {
   const tab = findServerTab(tabId, tabs);
   current = { server, tab };
   gridKey = server + "|" + (tabId || "");
-  tabNoteSlot = el("div", { class: "tab-note-slot" }, [tabNote(tab, tabReach())]);
+  /* #11981: the card's arrival paints the tab bar again over the one drawn before it. The note slot, and the note in it, stay the same nodes
+     when the note's text is unchanged (showTabNote), so the grid under them does not move. */
+  if (!tabNoteSlot || tabNoteSlot.parentNode !== tabsSlot) {
+    tabNoteSlot = el("div", { class: "tab-note-slot" });
+    tabNoteKey = null;
+  }
+  showTabNote(tabNoteSlot, tab, tabReach());
   mount(tabsSlot, [subtabBar(server, tab, tabs), tabNoteSlot]);
   redrawPanels();
   return tabs;
@@ -577,6 +583,17 @@ function paintTabs(tabsSlot, server, tabId, card) {
 
 /* The two slots the tab's reach decides: its note (which names how far back the page shows) and the carried-over-range notice. */
 let tabNoteSlot = null;
+/* What the note in tabNoteSlot says (its text and the hover text behind its info mark), so the same note is not drawn again. */
+let tabNoteKey = null;
+
+/** Put the tab's note in `slot`, unless the note already there says the same: that node stays where it is (#11981). */
+function showTabNote(slot, tab, reach) {
+  const note = tabNote(tab, reach);
+  const key = note ? note.textContent + "\u0000" + (tab.noteInfo || "") : "";
+  if (key === tabNoteKey) return;
+  tabNoteKey = key;
+  mount(slot, [note]);
+}
 let reachSlot = null;
 
 /** Show the reach the catalog gave the tab on screen: the picker's longest choice, the tab note's number and the carried-over-range
@@ -589,7 +606,7 @@ function applyTabReach() {
     rangePicker.setReach(reach);
     offerReach(rangePicker);
   }
-  if (tabNoteSlot) mount(tabNoteSlot, [tabNote(tab, reach)]);
+  if (tabNoteSlot) showTabNote(tabNoteSlot, tab, reach);
   if (reachSlot) {
     const note = reachNoteText();
     mount(reachSlot, note ? [noticeStrip(note)] : []);

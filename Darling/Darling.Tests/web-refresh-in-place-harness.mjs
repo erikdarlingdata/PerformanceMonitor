@@ -28,6 +28,7 @@ class FakeNode {
     this.style = { _display: "", get display() { return this._display; }, set display(v) { this._display = String(v); notify("attributes", "style"); } };
     this.classList = { add() {}, remove() {}, toggle() {}, contains: () => false };
   }
+  get parentNode() { return this.parent; }
   get hidden() { return this._hidden; }
   set hidden(v) { this._hidden = v; notify("attributes", "hidden"); }
   get firstChild() { return this.children[0] || null; }
@@ -72,7 +73,7 @@ globalThis.scrollTo = (x, y) => { scrolledTo = y; };
 const [jsDir, scenario] = process.argv.slice(-2);
 
 /* ── the scripted fetch: each route has a version the scenario bumps, and a gate that holds the answer until released ── */
-const state = { fleetVersion: 1, readVersion: 1, fleetFail: false, readFail: false, readBody: null, fleetGate: null, readGate: null, fleetCalls: 0, readCalls: 0, online: true, busyOnce: false, reads: [], held: [], heldGate: null };
+const state = { fleetVersion: 1, readVersion: 1, fleetFail: false, readFail: false, readBody: null, toolBody: null, fleetGate: null, readGate: null, fleetCalls: 0, readCalls: 0, online: true, busyOnce: false, reads: [], held: [], heldGate: null };
 const reply = (status, body) => ({ status, ok: status >= 200 && status < 300, text: async () => JSON.stringify(body) });
 /* The service refusing a read as busy: HTTP 429 with a Retry-After header of one second. */
 const busyReply = () => ({ ...reply(429, { error: "busy" }), headers: { get: (k) => (String(k).toLowerCase() === "retry-after" ? "1" : null) } });
@@ -100,7 +101,8 @@ globalThis.fetch = async (url) => {
     state.reads.push(m[1]);
     if (state.held.includes(m[1]) && state.heldGate) await state.heldGate;
   }
-  return reply(200, {});
+  /* #11981: `toolBody` is the answer every other tool read gets, when a scenario sets one. */
+  return reply(200, state.toolBody || {});
 };
 const settle = () => new Promise((r) => setTimeout(r, 30));
 const gate = () => { let release; const p = new Promise((r) => { release = r; }); return { p, release }; };
@@ -120,7 +122,7 @@ try {
       "export function serverTabsFor(card) { return card && card.is_postgres === true ? POSTGRES_TABS : SERVER_TABS; }\n" +
       "export function isPostgresTarget(card) { return !!card && card.is_postgres === true; }\n" +
       "export function findServerTab(id, tabs) { const r = tabs || SERVER_TABS; return r.find((t) => t.id === id) || r[0]; }\n" +
-      "export function tabNote() { return null; }\n" +
+      "export function tabNote(tab) { return tab.note ? el('div', { class: 'strip source', text: tab.note }) : null; }\n" +
       "export function tabAlwaysHasNote(id) { return id === 'cpu'; }\n"
   );
   const load = (rel) => import(pathToFileURL(path.join(scratch, rel)).href);
@@ -603,6 +605,50 @@ try {
       g.release();
       await settle();
       out.after = shape();
+    },
+    /* #11981: the four Queries panels below the fold (Query Store Clutter, Query Heatmap, Long Query Completions, Plan Corrections) hold a loading height
+       near their loaded one, the same on the placeholder and on the panel it becomes, and the heatmap, a chart, keeps it when it ends empty while the
+       tables drop it. */
+    async queriesLowerPanelHeights() {
+      globalThis.IntersectionObserver = class { observe() {} unobserve() {} disconnect() {} };
+      FakeNode.prototype.getBoundingClientRect = () => ({ top: 0, bottom: 100, height: 100 });
+      globalThis.innerHeight = 800;
+      const real = await load("pages/server-tabs-real.js");
+      const lazy = await load("lazy-panels.js");
+      const tab = real.findServerTab("queries", real.SERVER_TABS);
+      const built = tab.build("SRV1", { hours: 24, label: "last 24 hours", offline: false, aurora: false }).flat();
+      const asked = ["Query Store Clutter", "Query Heatmap", "Long Query Completions", "Plan Corrections"];
+      const grid = new FakeNode("div");
+      built.forEach((n) => grid.appendChild(n));
+      const first = (n, cls) => n.byClass(cls)[0] || null;
+      const shellOf = (n) => ({ body: first(n, "panel-body").className, reserve: !!first(n, "picker-row-reserve"), picker: !!first(n, "picker-row") });
+      const holes = built.map((n, i) => ({ i, title: n.getAttribute("data-title") })).filter((x) => asked.includes(x.title));
+      const before = holes.map((h) => ({ title: h.title, ...shellOf(built[h.i]) }));
+      state.toolBody = { status: "empty", message: "Nothing here." };
+      lazy.watchLazyGrid(grid);
+      const loading = holes.map((h, k) => ({ title: h.title, placeholder: before[k], realized: shellOf(grid.children[h.i]) }));
+      await settle();
+      out.panels = loading;
+      out.afterEmpty = holes.map((h) => ({ title: h.title, body: first(grid.children[h.i], "panel-body").className }));
+    },
+    /* #11981: the card's arrival draws the tab bar again over the one drawn before it. A note with the same text stays the node it was. */
+    async tabNoteKeptForCard() {
+      const tabs = await load("pages/server-tabs.js");
+      tabs.SERVER_TABS[0].note = "This tab reads only part of the range.";
+      const server = await load("pages/server.js");
+      const g = gate();
+      state.fleetGate = g.p;
+      const main = root();
+      server.renderServer(main, "SRV1", "cpu", {});
+      await settle();
+      const noteOf = () => main.byClass("tab-note-slot")[0].children[0] || null;
+      const noteBefore = noteOf();
+      out.noteBeforeText = noteBefore ? noteBefore.textContent : null;
+      g.release();
+      await settle();
+      const noteAfter = noteOf();
+      out.sameNode = !!noteBefore && noteBefore === noteAfter;
+      out.stillOnPage = !!noteAfter && noteAfter.isConnected;
     },
     /* #11930: the slot above the panels holds the tab bar's place before the fleet card arrives, with the note's line for a tab that always has one. */
     async subtabSlot() {

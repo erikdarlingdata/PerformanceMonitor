@@ -193,6 +193,9 @@ export function queryHeatmapCard({ server, hours, label, columns, emptyText, emp
       /* #9116: the cut-window strip says where the heat map starts, from effective_start to the window's end. */
       floorSpan: { subject: "The heat map", endKey: "window_end" },
       render: (data, desc) => renderHeatmapBody(data, { server, columns, desc }),
+      /* #11981: while it loads, and when it ends empty or failed, the body holds the height of the grid it draws (app.css `.loading-heatmap`). */
+      loadingViz: "heatmap",
+      holdHeight: true,
       emptyText,
       emptyLine,
       span: 2,
