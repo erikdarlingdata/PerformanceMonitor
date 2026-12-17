@@ -108,7 +108,8 @@ public sealed class AnalysisFactsReadDetectorBesideTests : IClassFixture<SharedD
             detectorStartedWhileCollectorHeld = detectorStarted.Wait(TimeSpan.FromSeconds(60));
         };
 
-        var (facts, coverage, _) = await service.CollectAndScoreFactsAsync(ServerId, ServerName, 4, TestDataSeeder.TestPeriodEnd);
+        var (facts, coverage, _) = await service.CollectAndScoreFactsAsync(
+            ServerId, ServerName, 4, TestDataSeeder.TestPeriodEnd, TestContext.Current.CancellationToken);
 
         Assert.True(Volatile.Read(ref collectorHeld) > 0, "no collector started through the beside-each-other path: the read ran its collectors one after another");
         Assert.True(detectorStartedWhileCollectorHeld, "no detector started while a collector was still running: the read ran the detector after its fact pass");
