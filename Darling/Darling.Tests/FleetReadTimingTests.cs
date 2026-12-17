@@ -23,6 +23,9 @@ using Xunit;
 
 namespace Darling.Tests;
 
+/* #1776 own-store: the one live fact mints its own scratch database through ScratchPostgres and never touches another
+   test's rows, so the class is deliberately NOT [Collection("live-postgres")]. */
+
 /// <summary>#12020: a slow <c>/api/fleet</c> read explains itself. The route sends Server-Timing, and a run that recorded through
 /// <see cref="DarlingWebEndpoints.WebRouteRun"/> offers a slow-read entry under its own route name with the steps it ran.</summary>
 public sealed class FleetReadTimingTests
