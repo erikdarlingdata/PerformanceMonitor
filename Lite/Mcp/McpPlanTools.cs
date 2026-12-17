@@ -100,12 +100,13 @@ public sealed class McpPlanTools
         string? identifier,
         AnalyzerConfig? analyzerConfig,
         ServerMetadata? metadata,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        KnownQueryHash? queryHash = null)
     {
         xml = SensitiveStatements.Xml(xml) ?? SensitiveStatements.PlaceholderText;
         if (xml == SensitiveStatements.PlaceholderText)
             return McpHelpers.Status("unavailable", WithheldPlanMessage);
-        return McpPlanAnalysisFormatter.BuildAnalysisResult(xml, serverName, source, identifier, analyzerConfig, metadata, cancellationToken);
+        return McpPlanAnalysisFormatter.BuildAnalysisResult(xml, serverName, source, identifier, analyzerConfig, metadata, queryHash, cancellationToken);
     }
 
     /// <summary>
@@ -253,7 +254,20 @@ public sealed class McpPlanTools
 
             // #4530: one store read per call so rule 38 can see the server's edition/MAXDOP.
             var metadata = await dataService.GetServerMetadataForPlanAnalysisAsync(resolved.ServerId, cancellationToken: cancellationToken);
-            return AnalyzeFilteredPlan(xml, resolved.DisplayName, "query_store", $"{database_name}:{plan_id}", App.AnalyzerConfig, metadata, cancellationToken);
+            /* #11919: the statement's query_hash is the one Query Store holds for the plan's query, never the hash the plan XML
+               carries, so every plan of one query reports one hash. A query row without a hash reports null. When the read
+               itself fails the plan is still analysed, and its XML hash passes the same plan-hash guard as every other source. */
+            KnownQueryHash? queryHash = null;
+            try
+            {
+                queryHash = new KnownQueryHash(await LocalDataService.FetchQueryStoreQueryHashAsync(connectionString, database_name, plan_id, cancellationToken));
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                queryHash = null;
+            }
+
+            return AnalyzeFilteredPlan(xml, resolved.DisplayName, "query_store", $"{database_name}:{plan_id}", App.AnalyzerConfig, metadata, cancellationToken, queryHash);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {

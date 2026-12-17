@@ -138,12 +138,12 @@ public sealed class McpPlanCorrectionTools
                    from the collector shipping the DMV verbatim; DarlingPlanCorrectionReader's remarks carry
                    the measurement, and the twelve stamps that DO need a per-server offset are listed
                    beside it. */
-                valid_since = r.ValidSince?.ToString("o"),
-                last_refresh = r.LastRefresh?.ToString("o"),
+                valid_since = McpHelpers.FormatUtcInstant(r.ValidSince),
+                last_refresh = McpHelpers.FormatUtcInstant(r.LastRefresh),
                 execute_action_initiated_by = r.ExecuteActionInitiatedBy,
-                execute_action_initiated_time = r.ExecuteActionInitiatedTime?.ToString("o"),
+                execute_action_initiated_time = McpHelpers.FormatUtcInstant(r.ExecuteActionInitiatedTime),
                 revert_action_initiated_by = r.RevertActionInitiatedBy,
-                revert_action_initiated_time = r.RevertActionInitiatedTime?.ToString("o"),
+                revert_action_initiated_time = McpHelpers.FormatUtcInstant(r.RevertActionInitiatedTime),
                 query_text = full_text ? r.QueryText : McpHelpers.TruncateStatement(r.QueryText, QueryTextPreviewLength),
                 query_text_truncated = !full_text && r.QueryText != null && r.QueryText.Length > QueryTextPreviewLength,
             }).ToList();
@@ -191,7 +191,7 @@ public sealed class McpPlanCorrectionTools
                         force_last_good_plan_desired_state = t.DesiredState,
                         force_last_good_plan_actual_state = t.ActualState,
                         force_last_good_plan_reason = t.Reason,
-                        as_of = t.CollectionTime.ToString("o"),
+                        as_of = McpHelpers.FormatUtcInstant(t.CollectionTime),
                     }),
                     /* #10488: null while the snapshot is fresh, the key always present, as on Darling's twin. */
                     automatic_tuning_note = automaticTuningNote,

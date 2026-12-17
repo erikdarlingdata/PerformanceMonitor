@@ -1231,6 +1231,40 @@ OPTION(RECOMPILE);',
     }
 
     /// <summary>
+    /// #11919: the query_hash Query Store holds for the query of one plan_id, as <c>0x</c> text, or null when the plan or the hash is not there.
+    /// One plan_id belongs to one query_id, so every plan of a query reads the same value.
+    /// </summary>
+    public static async Task<string?> FetchQueryStoreQueryHashAsync(
+        string connectionString, string databaseName, long planId, CancellationToken cancellationToken = default)
+    {
+        using var connection = new SqlConnection(connectionString);
+        await connection.OpenAsync(cancellationToken);
+
+        var quotedDbName = await GetValidatedDatabaseNameAsync(connection, databaseName, cancellationToken: cancellationToken);
+        if (quotedDbName == null)
+        {
+            return null;
+        }
+
+        var query = $@"
+EXECUTE {quotedDbName}.sys.sp_executesql
+    N'
+SELECT TOP (1)
+    query_hash = CONVERT(varchar(18), qsq.query_hash, 1)
+FROM sys.query_store_plan AS qsp
+JOIN sys.query_store_query AS qsq
+  ON qsq.query_id = qsp.query_id
+WHERE qsp.plan_id = @plan_id
+OPTION(RECOMPILE);',
+    N'@plan_id bigint',
+    @plan_id;";
+
+        using var command = new SqlCommand(query, connection) { CommandTimeout = 30 };
+        command.Parameters.Add(new SqlParameter("@plan_id", SqlDbType.BigInt) { Value = planId });
+        return await command.ExecuteScalarAsync(cancellationToken) as string;
+    }
+
+    /// <summary>
     /// #10842: the plans of several Query Store plan_ids, for get_query_store_regressions: ONE connection and one query per database
     /// (<c>plan_id IN (...)</c>, the ids as parameters), all inside <paramref name="budget"/>. Each command's timeout is what is left of
     /// the budget, and <paramref name="cancellationToken"/> (the caller's deadline) cancels what is in flight. A database it could not
