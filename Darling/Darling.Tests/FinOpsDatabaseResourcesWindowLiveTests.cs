@@ -202,6 +202,7 @@ public sealed class FinOpsDatabaseResourcesWindowLiveTests
         using (finops)
         {
             var root = finops.RootElement;
+            Assert.True(root.TryGetProperty("window_truncated", out _), root.GetRawText()[..Math.Min(900, root.GetRawText().Length)]);
             Assert.True(root.GetProperty("window_truncated").GetBoolean());
             Assert.InRange((statementsFrom - Start(root)).TotalMinutes, -1, 60);
             var note = root.GetProperty("truncation_note").GetString()!;
