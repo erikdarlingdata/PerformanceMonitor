@@ -22,6 +22,18 @@ public sealed partial class PlanRegressionReducedSourceTests
     [Fact]
     public async Task TheReadByDay_ReturnsTheRowsTheKeyedReadReturns_ForBothWindows()
     {
+        var store = await StoreWithEveryDayCaseAsync();
+        var byDays = new DuckDbFactCollector(store) { CostKeep = new PlanRegressionCostKeep() };
+        var keyed = new DuckDbFactCollector(store) { CostKeep = new PlanRegressionCostKeep(), PlanRegressionByDaysOffForTests = true };
+        var (returned, _) = await AssertTheDaysReadEqualsTheKeyedReadAsync(store, byDays, keyed);
+
+        Assert.True(returned.Count > 0, "no window returned a row, so the equality proves nothing");
+        Assert.All(new long[] { 6, 7, 8, 9, 10, 11, 12 }, q => Assert.Contains(q, returned));
+    }
+
+    /// <summary>The store of <see cref="TheReadByDay_ReturnsTheRowsTheKeyedReadReturns_ForBothWindows"/>: each case a dedupe or a day sum can get wrong, on a query the read returns.</summary>
+    private async Task<DuckDbInitializer> StoreWithEveryDayCaseAsync()
+    {
         var store = await NewStoreAsync();
         var cheapLast = Old.AddHours(3);
         /* The older row of an interval costs 20,000 a run and the newer row more, so a read that takes the older row returns another plan cost. */
@@ -69,13 +81,7 @@ public sealed partial class PlanRegressionReducedSourceTests
         Publish(store, [Cheap(7, Now.AddHours(-5), 80, cheapLast.AddMinutes(30), 70_000), Cheap(9, Now.AddHours(-5), 90, cheapLast.AddMinutes(30), 50_000) with { NullFirst = true }]);
         await RefreshAsync(store);
         await ReconcileAsync(store);
-
-        var byDays = new DuckDbFactCollector(store) { CostKeep = new PlanRegressionCostKeep() };
-        var keyed = new DuckDbFactCollector(store) { CostKeep = new PlanRegressionCostKeep(), PlanRegressionByDaysOffForTests = true };
-        var (returned, _) = await AssertTheDaysReadEqualsTheKeyedReadAsync(store, byDays, keyed);
-
-        Assert.True(returned.Count > 0, "no window returned a row, so the equality proves nothing");
-        Assert.All(new long[] { 6, 7, 8, 9, 10, 11, 12 }, q => Assert.Contains(q, returned));
+        return store;
     }
 
     /// <summary>Reads the pair by day and by key, asserts each window's rows are equal, and returns the queries the windows returned and the derived files the read by day opened (from <paramref name="tally"/>).</summary>

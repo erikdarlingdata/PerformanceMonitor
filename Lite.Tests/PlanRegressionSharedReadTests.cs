@@ -16,7 +16,7 @@ public sealed partial class PlanRegressionReducedSourceTests
     [Fact]
     public async Task TheCompareReadOfTwoWindows_TakesThePassWindowAsAThirdWindow_AndReadsOnce()
     {
-        var store = await StoreWithADayInEachFileAsync();
+        var store = await StoreWithEveryDayCaseAsync();
         var shared = new DuckDbFactCollector(store) { CostKeep = new PlanRegressionCostKeep() };
         var apart = new DuckDbFactCollector(store) { CostKeep = new PlanRegressionCostKeep() };
         var keyed = new DuckDbFactCollector(store) { CostKeep = new PlanRegressionCostKeep(), PlanRegressionByDaysOffForTests = true };
@@ -60,7 +60,7 @@ public sealed partial class PlanRegressionReducedSourceTests
     [Fact]
     public async Task ADeclinedSharedRead_LeavesThePassWindowTheKeyedRead_AndAKeptCompareLeavesItItsOwn()
     {
-        var store = await StoreWithADayInEachFileAsync();
+        var store = await StoreWithEveryDayCaseAsync();
         var token = TestContext.Current.CancellationToken;
         var plan = await store.PlanArchiveReadAsync("query_store_stats", "last_execution_time", Now.AddDays(-16), token);
         var keyed = new DuckDbFactCollector(store) { CostKeep = new PlanRegressionCostKeep(), PlanRegressionByDaysOffForTests = true };
