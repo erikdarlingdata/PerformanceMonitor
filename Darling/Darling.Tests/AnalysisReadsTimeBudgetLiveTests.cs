@@ -360,13 +360,13 @@ public sealed class AnalysisReadsTimeBudgetLiveTests
                 Assert.Equal(2, doc.RootElement.GetProperty("baseline").GetProperty("fact_count").GetInt32());
                 Assert.Equal(2, doc.RootElement.GetProperty("comparison").GetProperty("fact_count").GetInt32());
                 Assert.DoesNotContain(TimeBudgetFamilies.HeldKey, TimeBudgetStore.FactKeys(doc.RootElement));
-                /* #11923: the one family the budget read was left out of both windows, so nothing was compared: the summary says the
-                   comparison is partial and its counts are unknown (null), not 0. */
+                /* #11923: the family left out of both windows makes the comparison partial: coverage_caveat is true and the left-out count says
+                   how many, while the counts stay the real numbers of the rows listed. */
                 var summary = doc.RootElement.GetProperty("summary");
                 Assert.True(summary.GetProperty("coverage_caveat").GetBoolean());
-                Assert.Equal(1, summary.GetProperty("analysis_families_left_out").GetInt32());
-                Assert.Equal(JsonValueKind.Null, summary.GetProperty("new_issues").ValueKind);
-                Assert.Equal(JsonValueKind.Null, summary.GetProperty("resolved_issues").ValueKind);
+                Assert.Equal(1, summary.GetProperty("budgeted_families_left_out").GetInt32());
+                Assert.Equal(0, summary.GetProperty("new_issues").GetInt32());
+                Assert.Equal(0, summary.GetProperty("resolved_issues").GetInt32());
             }
             finally
             {
