@@ -88,6 +88,9 @@ public partial class DuckDbFactCollector
     /// <summary>A test seam (#9994): runs after each hold of the read by day with its kind, its time, the rows it returned and the rows it was priced for.</summary>
     internal Action<(string Kind, TimeSpan Held, long Rows, long Priced)>? HoldTimingForTests { get; set; }
 
+    /// <summary>A test seam (#9994): the time of each step of the read by day outside its holds.</summary>
+    internal Action<(string Name, TimeSpan Elapsed)>? StepTimingForTests { get; set; }
+
     /// <summary>A test seam (#9994): the statement times of the last read by day that answered.</summary>
     internal PlanRegressionStatementTime LastByDaysTimeForTests { get; private set; }
 
@@ -128,6 +131,14 @@ public partial class DuckDbFactCollector
         long longestRows = 0;
         var longestKind = "none";
         var started = Stopwatch.GetTimestamp();
+        var stepFrom = started;
+        void Step(string name)
+        {
+            var at = Stopwatch.GetTimestamp();
+            StepTimingForTests?.Invoke((name, Stopwatch.GetElapsedTime(stepFrom, at)));
+            stepFrom = at;
+        }
+
         var daysFromFiles = 0;
         var daysAsIntervals = 0;
         var windowCount = firstScan == secondScan ? 1 : 2;
@@ -165,6 +176,7 @@ public partial class DuckDbFactCollector
 
             if (unmatched.Count > 0) throw new DayReadDeclined("a source has no derived file");
             await QueryStoreDayMap.EnsureAsync(derivedPaths, token);
+            Step("day map");
             if (derivedPaths.Any(p => !QueryStoreDayMap.IsKept(p))) throw new DayReadDeclined("a derived file has no day map");
 
             var scans = new[] { firstScan, secondScan };
@@ -192,6 +204,7 @@ public partial class DuckDbFactCollector
                 }
             }
 
+            Step("hours of the derived files");
             var strings = PlanRegressionStore.State(duckDb);
             var generation = PlanRegressionStore.GenerationOf(strings);
             var holdNumber = 0;
@@ -255,6 +268,7 @@ public partial class DuckDbFactCollector
             var hotPassingDays = new HashSet<DateOnly>();
             /* #11246: the time to here is the day map, the files' listing and their bounds, none of it under a lock. */
             time.DayFilesPrepare = Stopwatch.GetElapsedTime(started);
+            Step("day file listing and bounds");
             await HoldAsync("hot count", 0, async connection =>
             {
                 /* The listing above ran with no lock, and this hold's lock wait is the time an archive pass uses. The pass moves a day's last hot rows
@@ -385,6 +399,7 @@ GROUP BY 1";
                 }
 
                 time.DayFileSums = Stopwatch.GetElapsedTime(sumsStarted);
+                Step("day file sums and plan");
 
                 /* A day the windows leave wholly out has no hour to price. */
                 foreach (var hour in hourRows.Keys.Where(h => leftOutOfBoth.Contains(DateOnly.FromDateTime(h))).ToList()) hourRows.Remove(hour);
@@ -421,6 +436,7 @@ GROUP BY 1";
             }
 
             if (noHourRows > 0) await RunDayHoldAsync(new PlanRegressionDayHold(null, null, false, true, noHourRows));
+            Step("after the hot count and day plans");
             var sortedHours = hourRows.OrderBy(h => h.Key).ToList();
             var nextHour = 0;
             DateTime? holdFrom = null;

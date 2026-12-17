@@ -185,8 +185,10 @@ WHERE ts <= TIMESTAMP '{dataEnd}'";
         for (var run = 0; run < runs; run++)
         {
             var holds = new List<string>();
+            var steps = new List<string>();
             var collector = new DuckDbFactCollector(store) { CostKeep = new PlanRegressionCostKeep() };
             collector.HoldTimingForTests = h => holds.Add(string.Create(CultureInfo.InvariantCulture, $"{h.Kind} {(long)h.Held.TotalMilliseconds} ms {h.Rows} rows (priced {h.Priced})"));
+            collector.StepTimingForTests = s => steps.Add(string.Create(CultureInfo.InvariantCulture, $"{s.Name} {(long)s.Elapsed.TotalMilliseconds}"));
             var started = System.Diagnostics.Stopwatch.GetTimestamp();
             Assert.True(await collector.ReadPlanRegressionCostForBothAsync(first, second));
             var total = (long)System.Diagnostics.Stopwatch.GetElapsedTime(started).TotalMilliseconds;
@@ -206,7 +208,7 @@ WHERE ts <= TIMESTAMP '{dataEnd}'";
             var hash = Hash(rows);
             firstHash ??= hash;
             Keep(string.Create(CultureInfo.InvariantCulture,
-                $"try {run + 1}: {total} ms in all, days {fromFiles} from files and {asIntervals} as intervals, holds [{string.Join("; ", holds)}], prepare {(long)time.DayFilesPrepare.TotalMilliseconds} ms, day sums {(long)time.DayFileSums.TotalMilliseconds} ms, outside holds {(long)time.OutsideHolds.TotalMilliseconds} ms, wait {(long)time.Wait.TotalMilliseconds} ms, statements {(long)time.Statement.TotalMilliseconds} ms, reply {hash}"));
+                $"try {run + 1}: {total} ms in all, days {fromFiles} from files and {asIntervals} as intervals, holds [{string.Join("; ", holds)}], steps [{string.Join("; ", steps)}], prepare {(long)time.DayFilesPrepare.TotalMilliseconds} ms, day sums {(long)time.DayFileSums.TotalMilliseconds} ms, outside holds {(long)time.OutsideHolds.TotalMilliseconds} ms, wait {(long)time.Wait.TotalMilliseconds} ms, statements {(long)time.Statement.TotalMilliseconds} ms, reply {hash}"));
             Assert.Equal(firstHash, hash);
         }
 
