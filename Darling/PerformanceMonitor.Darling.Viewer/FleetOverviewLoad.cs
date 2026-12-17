@@ -283,8 +283,6 @@ internal static class FleetOverviewLoad
 
     private static Task<T> Tracked<T>(ViewerLoadTimer? timer, string phase, Task<T> read) => timer is null ? read : timer.Track(phase, read);
 
-    private static Task Tracked(ViewerLoadTimer? timer, string phase, Task read) => timer is null ? read : timer.Track(phase, read);
-
     private static void Run(ViewerLoadTimer? timer, string step, Action work)
     {
         if (timer is null)
