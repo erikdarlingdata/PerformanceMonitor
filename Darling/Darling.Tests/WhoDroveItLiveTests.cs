@@ -814,10 +814,10 @@ VALUES ($1,$2,$3,'query_stats',$4,12,'SUCCESS',0)",
         Assert.Equal(new[]
         {
             "|0xC3|SELECT empty database, new",
-            "|0xC3|SELECT null database, old",
             "ReportDb|0xC1|SELECT report, higher id",
             "SalesDb|0xC1|SELECT sales, newest with text",
             "SalesDb|0xC2|SELECT from dim, old chunk",
+            "|0xC3|SELECT null database, old",
         }, rows);
 
         /* The page asks for one pair per database, and the reader answers those only. The empty-name pair gets the NULL row. */

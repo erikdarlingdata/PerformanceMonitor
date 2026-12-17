@@ -77,6 +77,7 @@ public sealed class TmpExplain11915
                         CASE WHEN g % 5 < 2 THEN sha256(('d' || g)::bytea) END, 1, 1000, 2000, 300
                  FROM generate_series(1, 14000) AS g, generate_series(1, 3) AS h");
             await Exec("INSERT INTO collect.query_text_dim (digest, query_text, last_seen) SELECT sha256(('d' || g)::bytea), 'dim text ' || g, now() FROM generate_series(1, 14000) g WHERE g % 5 = 0");
+            await Exec("INSERT INTO collect.query_text_dim (digest, query_text, last_seen) SELECT sha256(('f' || g)::bytea), 'filler ' || g, now() FROM generate_series(1, 300000) g");
             await Exec("ANALYZE collect.query_stats");
             await Exec("ANALYZE collect.query_text_dim");
         }
