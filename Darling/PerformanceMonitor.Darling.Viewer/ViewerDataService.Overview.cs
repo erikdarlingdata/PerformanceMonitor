@@ -335,6 +335,7 @@ LIMIT 1";
         DeadlockRateThresholds? deadlockTiers = null,
         CancellationToken cancellationToken = default)
     {
+        SummaryReadHookForTests?.Invoke(serverId);
         var nowUtc = DateTime.UtcNow;
         /* #3368: the window's LENGTH is named once and the start derived from it, so the card's deadlock
            rate can only ever be normalised over the span its count was actually taken from. Two independent
