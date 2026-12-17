@@ -1424,6 +1424,16 @@ public sealed class ServerSummaryItem
 
     public string StatusDisplay => CardStatus.Word();
 
+    /// <summary>#11954: true on the card painted from the server list before this server's own summary read has returned. It names the
+    /// server and reads Loading; the read's own card replaces it, and the metric rows stay hidden until then.</summary>
+    public bool IsLoading { get; init; }
+
+    /// <summary>The words the card's status line shows: "Loading…" on a card painted before its read returned (#11954), else <see cref="StatusDisplay"/>.</summary>
+    public string StatusLine => IsLoading ? "Loading…" : StatusDisplay;
+
+    /// <summary>The colour of the card's status dot and line: grey while the card is loading, else <see cref="StatusBrush"/>.</summary>
+    public SolidColorBrush StatusLineBrush => IsLoading ? MakeBrush("#888888") : StatusBrush;
+
     /* The palette stays here rather than moving to the rules class: these are the viewer's dark-theme hexes,
        and the sidebar dot paints the same states from the THEME dictionaries instead (a DynamicResource, so
        it follows the light / cool-breeze themes the cards do not). The states agree; only the colour source
@@ -1448,7 +1458,7 @@ public sealed class ServerSummaryItem
     /// <para>Delegated rather than reimplemented on purpose: two independent derivations of "why is this amber"
     /// would eventually disagree, and the one place they would disagree is a card the reader is staring at.</para>
     /// </summary>
-    public string StatusTooltip => FleetRollup.BuildStatusTooltip(this);
+    public string StatusTooltip => IsLoading ? "Reading this server's latest metrics." : FleetRollup.BuildStatusTooltip(this);
 
     public bool IsOffline => IsOnline == false;
 
