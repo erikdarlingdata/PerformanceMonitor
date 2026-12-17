@@ -709,8 +709,6 @@ public static partial class DarlingWebEndpoints
             + ". Narrow the window or the server set, or run the cell again when fewer reads are running.";
     }
 
-    internal static JsonValue? DbValueToJson(object value) => ComposePanelRunner.DbValueToJson(value);
-
     /// <summary>
     /// The <c>updated_by</c> stamp for a web edit made by a seat with NO subject — the shared token and the
     /// tokenless loopback operator. A named OIDC seat stamps its own subject instead

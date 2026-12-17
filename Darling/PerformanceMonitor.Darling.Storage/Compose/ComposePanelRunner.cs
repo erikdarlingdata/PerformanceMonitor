@@ -1494,7 +1494,7 @@ internal static class ComposePanelRunner
         return hourlyEdgesCandidate ? "hourly_edges_guard_not_passed" : hourlyEdgesRefusal;
     }
 
-    /// <summary>#7729: the earliest <c>bucket</c> of a time-series answer (UTC, written as <c>yyyy-MM-ddTHH:mm:ss</c> by <see cref="DbValueToJson"/>), or null when no row
+    /// <summary>#7729: the earliest <c>bucket</c> of a time-series answer (UTC, written with a Z by <see cref="BucketAwareJson"/>), or null when no row
     /// carries one. The row-cap notice names it as where the capped data starts.</summary>
     internal static DateTime? EarliestBucket(JsonArray rows)
     {

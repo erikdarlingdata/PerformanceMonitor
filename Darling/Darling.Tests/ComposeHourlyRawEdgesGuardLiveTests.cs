@@ -29,7 +29,7 @@ namespace Darling.Tests;
 /// taken, so the comparison is not raw against raw), and the payload rows, serialized as JSON, equal byte for byte the rows
 /// of the SAME panel compiled with no verdict (the raw route) and run on its own connection. The raw side is produced by
 /// <see cref="ComposeCompiler.Compile"/> on a <see cref="ComposeRunContext"/> built from the same window, rollups and
-/// coverage, and its rows are serialized with the runner's own value mapping (<see cref="DarlingWebEndpoints.DbValueToJson"/>).
+/// coverage, and its rows are serialized with the runner's own value mapping (<see cref="ComposePanelRunner.BucketAwareJson"/>).
 /// Seeds are placed relative to the whole-hour middle <c>[h1, h2)</c> computed here the way the router does.
 ///
 /// <para>The whole class runs on ONE fixed anchor (<see cref="Anchor"/>), passed to the runner as its <c>nowUtc</c> seam. The
@@ -669,7 +669,7 @@ public sealed class ComposeHourlyRawEdgesGuardLiveTests
             var row = new JsonObject();
             for (var i = 0; i < reader.FieldCount; i++)
             {
-                row[reader.GetName(i)] = reader.IsDBNull(i) ? null : DarlingWebEndpoints.DbValueToJson(reader.GetValue(i));
+                row[reader.GetName(i)] = reader.IsDBNull(i) ? null : ComposePanelRunner.BucketAwareJson(reader.GetName(i), reader.GetValue(i));
             }
 
             rows.Add(row);
@@ -716,7 +716,7 @@ public sealed class ComposeHourlyRawEdgesGuardLiveTests
             var row = new JsonObject();
             for (var i = 0; i < reader.FieldCount; i++)
             {
-                row[reader.GetName(i)] = reader.IsDBNull(i) ? null : DarlingWebEndpoints.DbValueToJson(reader.GetValue(i));
+                row[reader.GetName(i)] = reader.IsDBNull(i) ? null : ComposePanelRunner.BucketAwareJson(reader.GetName(i), reader.GetValue(i));
             }
 
             rows.Add(row);
