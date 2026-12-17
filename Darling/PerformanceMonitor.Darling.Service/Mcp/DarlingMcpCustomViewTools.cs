@@ -368,8 +368,7 @@ public sealed class DarlingMcpCustomViewTools
         "data starts after the window does, or the row cap truncated the result; absent means the window was " +
         "served whole. notice also says when a fleet time series on 'auto' was given hour buckets (no server " +
         "scope, a window of 12 hours or more, source query_stats or procedure_stats), and that timeBucket " +
-        "'minute' gives minute detail; a reply over the response budget keeps the newest rows of a time series, or the first rows of " +
-        "any other panel, and says so with budget_truncated true and budget_note naming how to narrow the panel), " +
+        "'minute' gives minute detail), " +
         "so a generated view can be checked end-to-end without saving it. This is the SAME compile-and-run the " +
         "web composer's live preview uses: the panel is validated, compiled to catalog-only bound SQL, and " +
         "executed against the collected store under a statement_timeout. The spec is a JSON object " +
