@@ -1940,10 +1940,15 @@ async function readFleet(store, shell) {
       if (!request && kept && Date.now() - kept.at <= SHELL_FLEET_SHARE_MS) request = kept.request;
     }
     if (!request) {
-      const send = () => fetchBody("/api/fleet", undefined, frontDoorOn ? key : undefined);
-      request = (shell ? withShellFleetSlot(send) : send()).finally(() => {
-        if (fleetRequests.get(key) === request) fleetRequests.delete(key);
-      });
+      if (shell) {
+        request = withShellFleetSlot(() => fetchBody("/api/fleet", undefined, frontDoorOn ? key : undefined)).finally(() => {
+          if (fleetRequests.get(key) === request) fleetRequests.delete(key);
+        });
+      } else {
+        request = fetchBody("/api/fleet", undefined, frontDoorOn ? key : undefined).finally(() => {
+          if (fleetRequests.get(key) === request) fleetRequests.delete(key);
+        });
+      }
       request.startedAt = Date.now();
       fleetRequests.set(key, request);
     }
