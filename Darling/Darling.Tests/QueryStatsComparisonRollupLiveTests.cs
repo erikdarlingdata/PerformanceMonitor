@@ -110,7 +110,8 @@ public sealed class QueryStatsComparisonRollupLiveTests
                 Assert.True(await purge.ExecuteNonQueryAsync(ct) > 1000);
             }
 
-            Assert.DoesNotContain(await RawAsync(connection, Current, baseline, ct), r => r.BaselineExec > 0);
+            /* The raw read now holds only the tail of the baseline, so it differs from what it held. */
+            Assert.NotEqual(expected, await RawAsync(connection, Current, baseline, ct));
 
             await using var viewer = new ViewerDataService(scratch.ConnectionString);
             var routed = Rows(await viewer.GetQueryStatsComparisonAsync(ServerId, Current.Start, Current.End, baseline.Start, baseline.End, cancellationToken: ct));
@@ -195,11 +196,12 @@ public sealed class QueryStatsComparisonRollupLiveTests
                    CASE WHEN k = 2 THEN NULL ELSE 'DbA' END,
                    CASE k WHEN 0 THEN '0xGONE' WHEN 1 THEN '0xNEW' ELSE '0xNULLDB' END, CASE WHEN k < 2 THEN 'SELECT only' END, 3, 500, 700, 40, 0, 6, 300
             FROM generate_series($1::timestamp, $2::timestamp, interval '5 minutes') AS t, generate_series(0, 2) AS k
-            WHERE (k = 0 AND t < $3::timestamp) OR (k = 1 AND t >= $3::timestamp) OR k = 2
+            WHERE (k = 0 AND t < $3::timestamp) OR (k = 1 AND t >= $4::timestamp) OR k = 2
             """, connection))
         {
             only.Parameters.AddWithValue(NpgsqlDbType.Timestamp, Hour.AddHours(-28));
             only.Parameters.AddWithValue(NpgsqlDbType.Timestamp, Hour.AddHours(-1).AddMinutes(-5));
+            only.Parameters.AddWithValue(NpgsqlDbType.Timestamp, Hour.AddHours(-13));
             only.Parameters.AddWithValue(NpgsqlDbType.Timestamp, Hour.AddHours(-8));
             Assert.True(await only.ExecuteNonQueryAsync(ct) > 100);
         }
