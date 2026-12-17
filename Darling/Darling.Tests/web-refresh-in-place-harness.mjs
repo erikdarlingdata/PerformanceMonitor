@@ -530,9 +530,10 @@ try {
       const placeholder = util.el("div", { class: "panel card", text: "placeholder" });
       const grid = util.el("div", { class: "panel card", text: "grid" });
       const slot = snapshots.activeQueriesSnapshotSlot("SRV1", { hours: 1 }, "", {}, () => grid, () => placeholder);
+      /* a second slot with its own grid node, since a node can sit under one parent only */
       out.firstChildIsPlaceholder = slot.children[0] === placeholder;
       out.loadingLinesBefore = loadingStrips(slot);
-      const plain = snapshots.activeQueriesSnapshotSlot("SRV1", { hours: 1 }, "", {}, () => grid);
+      const plain = snapshots.activeQueriesSnapshotSlot("SRV1", { hours: 1 }, "", {}, () => util.el("div", { class: "panel card", text: "grid" }));
       out.plainHasLoadingLine = loadingStrips(plain);
       await settle();
       out.replacedByGrid = slot.children.length === 1 && slot.children[0] === grid;
