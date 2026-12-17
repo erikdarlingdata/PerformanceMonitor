@@ -172,27 +172,18 @@ public partial class DrillDownCollector
 
             if (allWarnings.Count == 0 && missingIndexes.Count == 0) return null;
 
-            return new
+            /* #11912: the warnings go through the grouping the plan tools use (one entry per type and text with a count, a left-off
+               figure when the list is cut), not one line per copy. warning_count counts groups, total_warning_occurrences copies. */
+            var block = new Dictionary<string, object?> { ["query_hash"] = queryHash };
+            foreach (var (key, value) in McpPlanAnalysisFormatter.DrillDownWarnings(allWarnings, 10, 300))
+                block[key] = value;
+            block["missing_indexes"] = missingIndexes.Take(5).Select(idx => new
             {
-                query_hash = queryHash,
-                warning_count = allWarnings.Count,
-                critical_count = allWarnings.Count(w => w.Severity == PlanWarningSeverity.Critical),
-                warnings = allWarnings
-                    .OrderByDescending(w => w.Severity)
-                    .Take(10)
-                    .Select(w => new
-                    {
-                        severity = w.Severity.ToString(),
-                        type = w.WarningType,
-                        message = McpHelpers.Truncate(w.Message, 300)
-                    }),
-                missing_indexes = missingIndexes.Take(5).Select(idx => new
-                {
-                    table = $"{idx.Schema}.{idx.Table}",
-                    impact = idx.Impact,
-                    create_statement = idx.CreateStatement
-                })
-            };
+                table = $"{idx.Schema}.{idx.Table}",
+                impact = idx.Impact,
+                create_statement = idx.CreateStatement
+            }).ToList();
+            return block;
         }
         catch (Exception ex) when (!AnalysisAbandon.IsExpected(ex, context.CancellationToken))
         {
