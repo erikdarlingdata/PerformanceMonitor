@@ -23,7 +23,7 @@ namespace Darling.Tests;
 /// <summary>
 /// #11918: the window fields of get_finops database_resources describe the tiers that answered. The CPU half reads the hourly rollup past raw
 /// retention and the I/O half is always raw file_io_stats, so a 168 hour read says which half starts late and names the CPU route.
-/// Each test mints a scratch store (the continuous aggregates must never be inherited).
+/// <b>#1776 own-store</b>: each test mints a scratch store (the continuous aggregates must never be inherited), so the class is not in the <c>live-postgres</c> collection.
 /// </summary>
 public sealed class FinOpsDatabaseResourcesWindowLiveTests
 {
