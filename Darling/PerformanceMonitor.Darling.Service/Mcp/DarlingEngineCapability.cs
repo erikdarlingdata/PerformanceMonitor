@@ -532,6 +532,42 @@ ORDER BY server_name";
         return (edition, kind, CollectorEngineCapability.AwsRdsKindOf(isAwsRds, isAwsRdsWebOrExpress), sqlMajorVersion);
     }
 
+    /// <summary>The columns <see cref="ServerEngineSql"/> reads plus the stored PostgreSQL role (V366, #12027), for the per-server collection-health gate. $1 server_id.</summary>
+    public const string ServerEngineGateSql = @"
+SELECT sql_engine_edition, engine_kind, is_aws_rds, is_aws_rds_web_or_express, sql_major_version, postgres_major_version, is_in_recovery
+FROM servers
+WHERE server_id = $1";
+
+    /// <summary>
+    /// #12027: every fact the per-server collection-health gate asks <see cref="FleetEngineGatedCollectors.For"/> with, in ONE read: what
+    /// <see cref="ReadServerEngineAsync"/> answers, plus the stored PostgreSQL major and role. A NULL major (not probed) is 0 and a NULL
+    /// role is null, and neither makes a claim, so an older row answers as it did before.
+    /// </summary>
+    internal static async Task<(int EngineEdition, string? EngineKind, AwsRdsKind AwsRdsKind, int SqlMajorVersion, int PostgresMajorVersion, bool? PostgresIsInRecovery)> ReadServerEngineGateFactsAsync(
+        NpgsqlDataSource postgres,
+        int serverId,
+        CancellationToken cancellationToken)
+    {
+        await using var command = postgres.CreateCommand(ServerEngineGateSql);
+        command.CommandTimeout = McpCommandDeadlines.ReadSeconds;
+        DarlingMcpReadParameters.AddInt(command, serverId);
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+
+        if (!await reader.ReadAsync(cancellationToken))
+        {
+            return (CollectorEngineCapability.UnknownEngineEdition, null, AwsRdsKind.None, 0, 0, null);
+        }
+
+        var edition = reader.IsDBNull(0) ? CollectorEngineCapability.UnknownEngineEdition : reader.GetInt32(0);
+        var kind = reader.IsDBNull(1) ? null : reader.GetString(1);
+        var isAwsRds = !reader.IsDBNull(2) && reader.GetBoolean(2);
+        var isAwsRdsWebOrExpress = !reader.IsDBNull(3) && reader.GetBoolean(3);
+        var sqlMajorVersion = reader.IsDBNull(4) ? 0 : reader.GetInt32(4);
+        var postgresMajorVersion = reader.IsDBNull(5) ? 0 : reader.GetInt32(5);
+        bool? inRecovery = reader.IsDBNull(6) ? null : reader.GetBoolean(6);
+        return (edition, kind, CollectorEngineCapability.AwsRdsKindOf(isAwsRds, isAwsRdsWebOrExpress), sqlMajorVersion, postgresMajorVersion, inRecovery);
+    }
+
     /// <summary>
     /// The collector table an analysis read (get_analysis_findings, get_analysis_facts) asks "was this window collected at all"
     /// of, chosen from the registry's engine kind by <see cref="PerformanceMonitor.Darling.Analysis.DarlingAnalysisService.CoverageTableFor"/>

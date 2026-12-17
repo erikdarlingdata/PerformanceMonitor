@@ -81,25 +81,25 @@ public partial class ViewerServerTab
            and leave both grids, the note and the caveats undrawn. */
         var durationTask = ReadOrEmptyAsync(() => _dataService.GetCollectorDurationTrendAsync(_server.ServerId, startUtc, endUtc), "Collection Health duration chart");
         var caveatsTask = _dataService.GetCollectionCaveatsAsync(_server.ServerId);
-        /* #8913: the extensions this Aurora engine does not offer ride the same width as the other reads, so the gate below never waits on a read of its own. Other engines have nothing to ask. */
-        var notOfferedTask = MonitoredEngineKind.IsAurora(_server.EngineKind)
-            ? _dataService.GetExtensionsNotOfferedAsync(_server.ServerId)
-            : Task.FromResult<System.Collections.Generic.IReadOnlyCollection<string>?>(_extensionsNotOffered);
+        /* #8913, #12027: the extensions this Aurora engine does not offer and a PostgreSQL target's stored role ride the same width as the other reads (one slot, read in turn), so the gate below never waits on a read of its own. A SQL Server target has nothing to ask. */
+        var gateFactsTask = ReadPostgresGateFactsAsync();
         /* #8549: each read is booked by name (Track hands the task back unchanged), so a slow Collection Health says which read it was. */
         _ = timer?.Track("health summary read", healthTask);
         _ = timer?.Track("collection log data start read", dataStartTask);
         _ = timer?.Track("collection log read", logTask);
         _ = timer?.Track("duration trend read", durationTask);
         _ = timer?.Track("caveats read", caveatsTask);
-        await AwaitReadWatchingProbeAsync(Task.WhenAll(healthTask, logTask, durationTask, caveatsTask, notOfferedTask), dataStartTask, "Collection Log");
+        await AwaitReadWatchingProbeAsync(Task.WhenAll(healthTask, logTask, durationTask, caveatsTask, gateFactsTask), dataStartTask, "Collection Log");
 
         /* The reads are done: end the declared width here, before the data-start note below awaits its probe (#4966), so that
            await is not priced against contention that has already finished. */
         readFanOut.Release();
 
-        _extensionsNotOffered = notOfferedTask.Result;
+        (_extensionsNotOffered, _postgresIsInRecovery) = gateFactsTask.Result;
 
-        ApplyEngineGate(healthTask.Result, _server.DisplayName, _server.EngineEdition, _server.EngineKind, _server.AwsRdsKind, _extensionsNotOffered, _server.SqlMajorVersion ?? 0);
+        ApplyEngineGate(
+            healthTask.Result, _server.DisplayName, _server.EngineEdition, _server.EngineKind, _server.AwsRdsKind, _extensionsNotOffered, _server.SqlMajorVersion ?? 0,
+            _server.PostgresMajorVersion ?? 0, _postgresIsInRecovery);
         await ShowCollectionHealthAsync(
             healthTask.Result, logTask.Result, durationTask.Result, caveatsTask.Result, dataStartTask, startUtc, CollectionLogTruncationBanner,
             _collectionHealthFilterMgr!.UpdateData, _collectionLogFilterMgr!.UpdateData, RenderCollectorDurationChart, ShowCollectionCaveats);
@@ -109,6 +109,22 @@ public partial class ViewerServerTab
         /* #8549: the two reads that follow the join are store reads too, so they are named rather than counted as client work. */
         await Timed(timer, "skipped slots read", ShowSkippedCyclesAsync());
         await Timed(timer, "sweep pressure read", ShowSweepPressureAsync());
+    }
+
+    /// <summary>The PostgreSQL role the store holds for this server (<c>servers.is_in_recovery</c>), read with each Collection Health load. Null until read, for a server no connect has reported a role for, and when the read fails, which makes no claim (#12027).</summary>
+    private bool? _postgresIsInRecovery;
+
+    /// <summary>
+    /// #12027: the two facts besides the registry row that the engine gate asks for. The Aurora extensions this server does not offer (#8913) and a PostgreSQL
+    /// target's stored role, which a failover changes. A failed role read is no claim, so the log-driven rows stand.
+    /// </summary>
+    private async Task<(System.Collections.Generic.IReadOnlyCollection<string>? NotOffered, bool? InRecovery)> ReadPostgresGateFactsAsync()
+    {
+        var notOffered = MonitoredEngineKind.IsAurora(_server.EngineKind)
+            ? await _dataService.GetExtensionsNotOfferedAsync(_server.ServerId)
+            : _extensionsNotOffered;
+        var inRecovery = _server.IsPostgres ? await _dataService.GetPostgresIsInRecoveryAsync(_server.ServerId) : null;
+        return (notOffered, inRecovery);
     }
 
     /// <summary>
@@ -184,9 +200,9 @@ public partial class ViewerServerTab
     /// </summary>
     internal static void ApplyEngineGate(
         List<CollectorHealthRow> health, string serverName, int engineEdition, string? engineKind, AwsRdsKind awsRdsKind,
-        System.Collections.Generic.IReadOnlyCollection<string>? extensionsNotOffered = null, int sqlMajorVersion = 0)
+        System.Collections.Generic.IReadOnlyCollection<string>? extensionsNotOffered = null, int sqlMajorVersion = 0, int postgresMajorVersion = 0, bool? postgresIsInRecovery = null)
     {
-        var gated = FleetEngineGatedCollectors.For(engineEdition, engineKind, awsRdsKind, extensionsNotOffered, sqlMajorVersion);
+        var gated = FleetEngineGatedCollectors.For(engineEdition, engineKind, awsRdsKind, extensionsNotOffered, sqlMajorVersion, postgresMajorVersion, postgresIsInRecovery);
         if (gated.Count == 0)
         {
             return;
@@ -197,7 +213,7 @@ public partial class ViewerServerTab
             if (gated.Contains(row.CollectorName))
             {
                 row.EngineGated = true;
-                row.EngineNotCollectedMessage = CollectorEngineCapability.NotCollectedMessage(serverName, engineEdition, engineKind, row.CollectorName, awsRdsKind, extensionsNotOffered, sqlMajorVersion);
+                row.EngineNotCollectedMessage = CollectorEngineCapability.NotCollectedMessage(serverName, engineEdition, engineKind, row.CollectorName, awsRdsKind, extensionsNotOffered, sqlMajorVersion, postgresMajorVersion, postgresIsInRecovery);
             }
         }
     }
@@ -212,7 +228,7 @@ public partial class ViewerServerTab
         try
         {
             /* #6912: the same gate get_collection_health leaves the gated collectors' runs out with, so the panel and the tool name the same peak collector. */
-            var engineGated = FleetEngineGatedCollectors.For(_server.EngineEdition, _server.EngineKind, _server.AwsRdsKind, _extensionsNotOffered, _server.SqlMajorVersion ?? 0);
+            var engineGated = FleetEngineGatedCollectors.For(_server.EngineEdition, _server.EngineKind, _server.AwsRdsKind, _extensionsNotOffered, _server.SqlMajorVersion ?? 0, _server.PostgresMajorVersion ?? 0, _postgresIsInRecovery);
             ShowSweepPressure(await _dataService.GetSweepPressureAsync(_server.ServerId, engineGated: engineGated));
         }
         catch (OperationCanceledException)

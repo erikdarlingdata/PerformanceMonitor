@@ -568,6 +568,24 @@ LIMIT 1";
         return byServer.TryGetValue(serverId, out var names) ? names : null;
     }
 
+    /// <summary>The stored PostgreSQL role (<c>servers.is_in_recovery</c>, V366, #12027) of one server: true on a read replica. Null for a server no connect has reported a role for, a missing row, and a failed read, none of which makes a claim.</summary>
+    public async Task<bool?> GetPostgresIsInRecoveryAsync(int serverId, CancellationToken cancellationToken = default)
+    {
+        try
+        {
+            await using var command = _dataSource.CreateCommand("SELECT is_in_recovery FROM servers WHERE server_id = $1");
+            command.CommandTimeout = ViewerCommandDeadlines.CurrentInteractiveReadSeconds;
+            command.Parameters.Add(new NpgsqlParameter<int> { TypedValue = serverId });
+            await using var reader = await command.ExecuteReaderAsync(ViewerReadScope.Effective(cancellationToken));
+            return await reader.ReadAsync(cancellationToken) && !reader.IsDBNull(0) ? reader.GetBoolean(0) : null;
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            ViewerLogger.Warn("Collection Health", $"PostgreSQL role read failed: {ex.Message}");
+            return null;
+        }
+    }
+
     /// <summary>
     /// The kernel's own CPU and disk per query (#2603). Deltas and reset detection live in the reader.
     /// </summary>
