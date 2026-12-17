@@ -601,6 +601,170 @@ public sealed class ComposeHourlyRawEdgesGuardLiveTests
     }
 
 
+    private const string PanelByDatabaseAndHash =
+        "{\"source\":\"query_stats\",\"measure\":\"query_worker_us\",\"aggregate\":\"sum\",\"topN\":50,\"groupBy\":[\"database_name\",\"query_hash\"],\"viz\":\"table\"}";
+
+    private const string PanelOneHash =
+        "{\"source\":\"query_stats\",\"measure\":\"query_worker_us\",\"aggregate\":\"sum\",\"topN\":50,\"groupBy\":[\"database_name\"],\"viz\":\"table\","
+        + "\"filters\":[{\"dimension\":\"query_hash\",\"op\":\"eq\",\"value\":\"HB7\"}]}";
+
+    /// <summary>
+    /// #11932: a fleet panel grouped by query hash reads its whole-hour middle by time. The io hourly's hash-led covering indexes hold every column the panel
+    /// names, so the planner answered the middle with an Index Only Scan that walks every leaf in hash order, a random read on a cold store. The middle now
+    /// names a column no index holds, so no index-only scan is possible. The planner is made to prefer indexes here (sequential and bitmap scans off) so the
+    /// small store shows the choice a large one makes by cost: the same statement without the added predicate (the control, the text the route emitted before)
+    /// plans an Index Only Scan of a hash covering index, and the statement the route emits plans none. The window holds rollup hours, raw edges and restart
+    /// rows, and the rows the panel returns are the rows raw gives and the rows the control statement gives.
+    /// </summary>
+    [Fact]
+    public async Task AFleetHashPanel_ReadsTheMiddleByTime_NotByTheHashCoveringIndex_AndGivesTheRowsRawGives()
+    {
+        await using var store = await StoreAsync();
+        await SeedMixedAsync(store);
+        await SeedBulkHashesAsync(store);
+
+        var (hybrid, raw) = await RunBothAsync(store, PanelByDatabaseAndHash);
+        AssertHybridTaken(hybrid, TimescaleSupport.QueryStatsIoHourlyView + " AS mid");
+        Assert.Equal(raw.ToJsonString(), hybridRows(hybrid));
+
+        var compiled = await CompileHybridAsync(store, PanelByDatabaseAndHash, scope: null);
+        const string byTime = "AND mid.sample_count IS NOT NULL ";
+        Assert.Contains(byTime, compiled.Sql, StringComparison.Ordinal);
+        var control = compiled.Sql.Replace(byTime, "", StringComparison.Ordinal);
+
+        var controlPlan = await ExplainPreferringIndexesAsync(store, control, compiled);
+        Assert.True(HasHashCoveringIndexOnlyScan(controlPlan), "the control statement (the text before #11932) walks a hash covering index: " + Summary(controlPlan));
+        var plan = await ExplainPreferringIndexesAsync(store, compiled.Sql, compiled);
+        Assert.False(HasHashCoveringIndexOnlyScan(plan), "the middle reads no hash covering index: " + Summary(plan));
+
+        Assert.Equal(await RowsAsync(store, control, compiled), await RowsAsync(store, compiled.Sql, compiled));
+    }
+
+    /// <summary>
+    /// #11932: a panel filtered to one query hash is the read the hash covering index serves, and it keeps it: the statement compiles with no change and its
+    /// plan, with the same preference for indexes, still reads a hash covering index. The same panel scoped to one server keeps it too.
+    /// </summary>
+    [Theory]
+    [InlineData(PanelOneHash, null)]
+    [InlineData(PanelByDatabaseAndHash, ServerA)]
+    public async Task APanelFilteredToOneHash_OrScopedToAServer_KeepsTheHashCoveringIndex(string panel, string? scope)
+    {
+        await using var store = await StoreAsync();
+        await SeedMixedAsync(store);
+        await SeedBulkHashesAsync(store);
+
+        var compiled = await CompileHybridAsync(store, panel, scope);
+        Assert.DoesNotContain("sample_count", compiled.Sql, StringComparison.Ordinal);
+        var plan = await ExplainPreferringIndexesAsync(store, compiled.Sql, compiled);
+        Assert.True(HasHashCoveringIndexOnlyScan(plan), "the narrow read still uses a hash covering index: " + Summary(plan));
+    }
+
+    /// <summary>Forty hashes over six middle hours on four databases, the io hourly and its child refreshed, and every table vacuumed and analyzed.</summary>
+    private static async Task SeedBulkHashesAsync(Store store)
+    {
+        var h1 = store.Layout.H1;
+        for (var g = 0; g < 40; g++)
+        {
+            for (var hour = 0; hour < 6; hour++)
+            {
+                await QsAsync(store, ServerA, "BulkDb" + (g % 4), "HB" + g, "0xB" + g, h1.AddHours(hour).AddMinutes(5 + g % 50), 100 + g, 300);
+            }
+        }
+
+        await store.RefreshAsync(TimescaleSupport.QueryStatsIoHourlyView);
+        await store.RefreshAsync(IoHourlySampleCounts.QueryStatsView);
+
+        /* VACUUM, not only ANALYZE: an index-only scan is costed by the share of heap pages the visibility map marks all-visible, and a freshly
+           refreshed chunk has none, so it would plan a plain Index Scan. A closed, vacuumed day (the case #11932 measured) has them all. */
+        await using var vacuum = new NpgsqlCommand("VACUUM (ANALYZE)", store.Connection);
+        await vacuum.ExecuteNonQueryAsync(store.Ct);
+    }
+
+    /// <summary>The hourly-raw-edges statement for a panel, compiled the way the runner compiles it, over the io hourly's candidate.</summary>
+    private static async Task<ComposeCompiled> CompileHybridAsync(Store store, string panelJson, string? scope)
+    {
+        await store.SeedLedgerAsync();
+        var (rollups, coverage) = await ComposeStoreAvailability.GetRollupsAsync(store.DataSource, store.Ct);
+        var (plan, parseError) = ComposeSpec.TryParsePanel((JsonObject)JsonNode.Parse(panelJson)!, Array.Empty<string>());
+        Assert.True(parseError is null, parseError);
+        var candidate = ComposeSourceRouter.HourlyRawEdgesCandidate(plan!, store.Anchor, store.WindowStart, store.WindowEnd, rollups, coverage);
+        Assert.NotNull(candidate);
+        Assert.Equal(TimescaleSupport.QueryStatsIoHourlyView, candidate!.SuccessorView);
+        var servers = scope is null ? null : new[] { scope };
+        var context = new ComposeRunContext(
+            servers, store.WindowStart, store.WindowEnd, ComposeRunContext.NoVariables, rollups, store.Anchor, coverage, ModuleMapMissing: true,
+            HourlyEdges: new ComposeHourlyEdgesVerdict(candidate.SourceTable, candidate.HourStartUtc, candidate.HourEndUtc, servers, candidate.SuccessorView));
+        var (compiled, compileError) = ComposeCompiler.Compile(plan!, context);
+        Assert.True(compileError is null, compileError);
+        Assert.Equal(ComposeSourceTier.HourlyRawEdges, compiled!.Route.Tier);
+        return compiled;
+    }
+
+    /// <summary>EXPLAINs <paramref name="sql"/> with <paramref name="compiled"/>'s parameters in a transaction that turns sequential and bitmap scans off
+    /// (this session only), so the plan shows which index the planner takes where a store this small would read the heap.</summary>
+    private static async Task<string> ExplainPreferringIndexesAsync(Store store, string sql, ComposeCompiled compiled)
+    {
+        await using var connection = await store.DataSource.OpenConnectionAsync(store.Ct);
+        await using var transaction = await connection.BeginTransactionAsync(store.Ct);
+        foreach (var setting in new[] { "SET LOCAL enable_seqscan = off", "SET LOCAL enable_bitmapscan = off" })
+        {
+            await using var set = new NpgsqlCommand(setting, connection, transaction);
+            await set.ExecuteNonQueryAsync(store.Ct);
+        }
+
+        await using var explain = new NpgsqlCommand("EXPLAIN (FORMAT JSON) " + sql, connection, transaction);
+        foreach (var parameter in compiled.Parameters)
+        {
+            explain.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = parameter.NpgsqlDbType, Value = parameter.Value });
+        }
+
+        var plan = (string)(await explain.ExecuteScalarAsync(store.Ct))!;
+        await transaction.RollbackAsync(store.Ct);
+        return plan;
+    }
+
+    /// <summary>The plan's nodes, one per line, as node type, index and relation: what a failed plan assertion prints.</summary>
+    private static string Summary(string explainJson)
+    {
+        using var document = System.Text.Json.JsonDocument.Parse(explainJson);
+        var lines = new System.Collections.Generic.List<string>();
+        Walk(document.RootElement[0].GetProperty("Plan"), 0);
+        return string.Join(" | ", lines);
+
+        void Walk(System.Text.Json.JsonElement node, int depth)
+        {
+            string Get(string name) => node.TryGetProperty(name, out var value) ? value.ToString() : "";
+            lines.Add(depth + ":" + Get("Node Type") + " " + Get("Index Name") + " " + Get("Relation Name"));
+            if (node.TryGetProperty("Plans", out var children))
+            {
+                foreach (var child in children.EnumerateArray())
+                {
+                    Walk(child, depth + 1);
+                }
+            }
+        }
+    }
+
+    /// <summary>Whether the plan holds an Index Only Scan of one of the io hourly's hash covering indexes (<c>ix_query_stats_io_hourly_hash_cov</c>,
+    /// <c>ix_query_stats_io_hourly_hash_bucket_cov</c>).</summary>
+    private static bool HasHashCoveringIndexOnlyScan(string explainJson)
+    {
+        using var document = System.Text.Json.JsonDocument.Parse(explainJson);
+        return AnyNode(document.RootElement[0].GetProperty("Plan"));
+
+        static bool AnyNode(System.Text.Json.JsonElement node)
+        {
+            if (node.TryGetProperty("Node Type", out var type) && type.GetString() == "Index Only Scan"
+                && node.TryGetProperty("Index Name", out var index) && index.GetString()!.Contains("hash", StringComparison.Ordinal))
+            {
+                return true;
+            }
+
+            return node.TryGetProperty("Plans", out var children) && children.EnumerateArray().Any(AnyNode);
+        }
+    }
+
+
     /* ---- helpers ---- */
 
     private static string hybridRows(JsonObject payload) => payload["rows"]!.ToJsonString();

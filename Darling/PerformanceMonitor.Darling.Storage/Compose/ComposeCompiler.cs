@@ -210,10 +210,18 @@ public static class ComposeCompiler
     /// the mid arm to bigint, also goes parallel but measured slower and adds an overflow path for a sum past the bigint range.
     /// A panel whose pre-join aggregate keys on the module CTE (the object_name group) stays serial, because a CTE scan is
     /// parallel-restricted.</para>
+    ///
+    /// <para><b>The middle can be read by time, not by the hash covering index (#11932).</b> A fleet panel that groups by query hash reads
+    /// every hour of the window from the rollup, and the rollup's <c>(query_hash, bucket DESC)</c> covering indexes hold every column that
+    /// panel references. The planner then answers the arm with an Index Only Scan that walks every leaf in hash order, a random read on a
+    /// cold store, where a read by time (a sequential scan of the chunk, or the bucket index) is sequential. With
+    /// <paramref name="readMiddleByTime"/> the arm also names <c>sample_count</c>, a column of the rollup that no index carries, so an
+    /// index-only scan is not possible and the planner costs the by-time reads against the index walk with a heap fetch per row. The
+    /// predicate keeps every row: <c>sample_count</c> is a <c>count(*)</c> and is never NULL. The raw arms and the restart arm are untouched.</para>
     /// </summary>
     internal static string HourlyRawEdgesRelation(
         string sourceTable, string successorRelation, ComposeAggregate aggregate,
-        string startParam, string endParam, string edgeStartParam, string edgeEndParam)
+        string startParam, string endParam, string edgeStartParam, string edgeEndParam, bool readMiddleByTime = false)
     {
         var groups = ComposeHybridColumns.GroupColumns[sourceTable];
         var mid = ComposeRoute.HybridMidAlias;
@@ -236,7 +244,8 @@ public static class ComposeCompiler
             ? $"UNION ALL SELECT {rawCols} FROM {PgSchemaGenerator.CollectSchema}.{sourceTable} "
                 + $"WHERE collection_time >= {edgeStartParam} AND collection_time < {edgeEndParam} AND sample_interval_seconds = 0 "
             : "";
-        return $"(SELECT {midCols} FROM {PgSchemaGenerator.CollectSchema}.{successorRelation} AS {mid} WHERE {mid}.bucket >= {edgeStartParam} AND {mid}.bucket < {edgeEndParam} "
+        var midByTime = readMiddleByTime ? $"AND {mid}.sample_count IS NOT NULL " : "";
+        return $"(SELECT {midCols} FROM {PgSchemaGenerator.CollectSchema}.{successorRelation} AS {mid} WHERE {mid}.bucket >= {edgeStartParam} AND {mid}.bucket < {edgeEndParam} {midByTime}"
             + restartArm
             + $"UNION ALL SELECT {rawCols} FROM {PgSchemaGenerator.CollectSchema}.{sourceTable} "
             + $"WHERE collection_time >= {startParam} AND collection_time <= {endParam} AND (collection_time < {edgeStartParam} OR collection_time >= {edgeEndParam}))";
@@ -312,11 +321,12 @@ public static class ComposeCompiler
         string sourceTable, ComposeRoute route, string timeColumn, string startParam, string endParam, ComposeRunContext context, string? wideStartParam = null,
         IReadOnlyList<string>? dimensionFilters = null, string? serverScopeSql = null, bool restrictDedupe = false,
         string? edgeStartParam = null, string? edgeEndParam = null, ComposeAggregate aggregate = ComposeAggregate.Sum,
-        StampRelation? stamp = null, string? splitRawParam = null, string? sumPerCaptureColumn = null, string? sharedQueryStoreRelation = null)
+        StampRelation? stamp = null, string? splitRawParam = null, string? sumPerCaptureColumn = null, string? sharedQueryStoreRelation = null,
+        bool readMiddleByTime = false)
     {
         if (route.Tier == ComposeSourceTier.HourlyRawEdges)
         {
-            return HourlyRawEdgesRelation(sourceTable, route.CaggRelation!, aggregate, startParam, endParam, edgeStartParam!, edgeEndParam!);
+            return HourlyRawEdgesRelation(sourceTable, route.CaggRelation!, aggregate, startParam, endParam, edgeStartParam!, edgeEndParam!, readMiddleByTime);
         }
 
         if (route.IsCagg)
@@ -844,6 +854,15 @@ public static class ComposeCompiler
             edgeEndParam = p.AddTimestamp(route.EdgeEndUtc!.Value);
         }
 
+        /* #11932: a fleet read of query_stats reads most of the rollup's chunk for its middle, and a panel that names no hash filter has no use for
+           the rollup's hash-led covering indexes. It reads the middle by time (see HourlyRawEdgesRelation). A panel scoped to servers, or filtered to a
+           query hash, keeps the index it can use. procedure_stats has no hash-led covering index, so its middle needs nothing. */
+        var readMiddleByTime = route.Tier == ComposeSourceTier.HourlyRawEdges
+            && !hasServerScope
+            && ComposeHybridColumns.HasHashCoveringIndex(plan.Measure.SourceTable)
+            && !plan.Filters.Any(f => string.Equals(f.Dimension.Column, "query_hash", StringComparison.Ordinal)
+                || string.Equals(f.Dimension.FallbackColumn, "query_hash", StringComparison.Ordinal));
+
         /* The overlay floor of the #5811 module CTE (ruling C), on every raw route that joins modules (raw and hourly-raw-edges): the later
            of the window start and the map's watermark less the refresh slack. Bound only when that is later than the start, so a compile
            with no watermark (or a stale one, older than the window) binds nothing new and compiles the window ranking (see the module
@@ -1055,7 +1074,7 @@ public static class ComposeCompiler
                     hasServerScope && unregisteredParam is null ? ServerScope("cv.", serverScopeParam, null, authorizedParam, serverIdsParam) : null,
                     catalogFactClauses, catalogKeyClauses)
                 : BuildFactRelation(plan.Measure.SourceTable, route, timeColumn, startParam, endParam, context, wideStartParam, pushableFilterClauses, hasServerScope ? FactScope() : null, restrictDedupe, edgeStartParam, edgeEndParam, plan.Aggregate, stampRelation, splitRawParam, plan.Measure.SumPerCapture ? plan.Measure.Column : null,
-                sharedQsDedupe ? QueryStoreSharedCte : null));
+                sharedQsDedupe ? QueryStoreSharedCte : null, readMiddleByTime));
 
             /* #3653 A6: a CAGG route's FROM-clause item (route.CaggFromClause) is already a complete, aliased
                relation — "collect.<x> AS f" or a stitched "(... UNION ALL ...) AS f" — so it must NOT get a
@@ -1157,7 +1176,7 @@ public static class ComposeCompiler
             sql.Append(indent).Append("FROM (\n");
             sql.Append(inner).Append("SELECT ").Append(string.Join(", ", selects)).Append('\n');
             sql.Append(inner).Append("FROM ").Append(BuildFactRelation(plan.Measure.SourceTable, route, timeColumn, startParam, endParam, context, wideStartParam, pushableFilterClauses, hasServerScope ? FactScope() : null, restrictDedupe, edgeStartParam, edgeEndParam, plan.Aggregate, stampRelation, splitRawParam, plan.Measure.SumPerCapture ? plan.Measure.Column : null,
-                null)).Append(" AS ").Append(FactAlias).Append('\n');
+                null, readMiddleByTime)).Append(" AS ").Append(FactAlias).Append('\n');
             sql.Append(inner).Append("WHERE ").Append(FactAlias).Append('.').Append(timeColumn).Append(" >= ").Append(startParam).Append('\n');
             sql.Append(inner).Append("  AND ").Append(FactAlias).Append('.').Append(timeColumn).Append(" <= ").Append(endParam).Append('\n');
             if (hasServerScope)
