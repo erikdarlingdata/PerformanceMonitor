@@ -503,8 +503,11 @@ VALUES ($1, $2, $2, TRUE, 15, $3, $3)", connection))
                     service.ConfigChangeAttributionStartedForTests = token => locked.Task.WaitAsync(token);
                 }
 
-                var cutRun = service.AnalyzeAsync(cut);
+                var phases = new AnalysisPhaseSplit();
+                var cutRun = service.AnalyzeAsync(cut, false, phases);
                 await WaitForWaitersAsync(connection, atLeast: 1, ct);
+                if (lockBeforeThePass)
+                    await AnalyzeServerEndReadsBesideGateLiveTests.WaitForPhaseAsync(phases, table == "analysis_findings" ? "graph" : "prior occurrences", ct);
                 Assert.False(cutRun.IsCompleted);
                 passEnd.Cancel();
 
