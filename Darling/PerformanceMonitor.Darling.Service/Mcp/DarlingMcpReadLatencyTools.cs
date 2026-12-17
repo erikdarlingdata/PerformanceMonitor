@@ -112,19 +112,32 @@ public sealed class DarlingMcpReadLatencyTools
         + "so a fix can be re-timed after a new build without comparing by hand. Each hourly bucket records the start instant of the service process "
         + "that wrote it, and a bucket counts as after when that process started at or after split_at, so the hour a new build started is divided "
         + "exactly, because a restart inside an hour writes its own bucket. Every answer lists process_starts: the distinct service start instants in the window, newest first, at most 20, each one a build or restart "
-        + "that wrote buckets. Copy one of those values into split_at to judge the build that started then; a start taken from a log line or a clock is seconds off and "
+        + "that wrote buckets, and the running service's own start even before its first hourly flush has written one. Copy one of those values into split_at to judge the build that started then; a start taken from a log line or a clock is seconds off and "
         + "would put that build's own buckets before the split. "
         + "Buckets stored before the start was recorded have no start: they are placed by their hour, as after when the hour begins at or after split_at, "
         + "so the hour that holds split_at counts as before, and ambiguous_count says how many reads that is (they may belong to either side). "
         + "An unparsable split_at, one before the window starts or one in the future is refused, never moved. The split covers the same window, surface and route filters, "
         + "and rows, as the rest of the answer. A row with no read on a side shows count 0 and null median_ms for it.")]
-    public static async Task<string> GetReadLatency(
+    public static Task<string> GetReadLatency(
         NpgsqlDataSource postgres,
         [Description("Hours of history to summarize. Default 24; max 168 (7 days).")] int hours = DefaultHours,
         [Description("Optional: scope to one surface (web, compose, or mcp).")] string? surface = null,
         [Description("Optional: scope to one route (read/panel name).")] string? route = null,
         [Description("Maximum rows to return. Default 25; max 1000.")] int limit = DefaultLimit,
         [Description("Optional: an ISO-8601 UTC instant (a service start) to split each row's count, median and max into before and after. Inside the window, not in the future.")] string? split_at = null,
+        ReadAdmission? admission = null,
+        CancellationToken cancellationToken = default)
+        => GetReadLatencyCore(postgres, ReadLatencyAccumulator.ProcessStartedAtUtc, hours, surface, route, limit, split_at, admission, cancellationToken);
+
+    /// <summary>The read behind <see cref="GetReadLatency"/>, with the running process's start passed in so a test can name it (#11971).</summary>
+    internal static async Task<string> GetReadLatencyCore(
+        NpgsqlDataSource postgres,
+        DateTime runningProcessStartUtc,
+        int hours = DefaultHours,
+        string? surface = null,
+        string? route = null,
+        int limit = DefaultLimit,
+        string? split_at = null,
         ReadAdmission? admission = null,
         CancellationToken cancellationToken = default)
     {
@@ -151,7 +164,7 @@ public sealed class DarlingMcpReadLatencyTools
         try
         {
             var rows = await DarlingReadLatencyReader.GetSummaryAsync(postgres, since, surface, route, splitAtUtc, cancellationToken);
-            var processStarts = (await DarlingReadLatencyReader.GetProcessStartsAsync(postgres, since, cancellationToken)).Select(FormatInstant).ToArray();
+            var processStarts = (await DarlingReadLatencyReader.GetProcessStartsAsync(postgres, since, runningProcessStartUtc, cancellationToken)).Select(FormatInstant).ToArray();
             if (rows.Count == 0)
             {
                 var emptyMessage = $"No read recorded {McpHelpers.InTheLast(CountText.Plural(hours, "hour"))}" +

@@ -1811,37 +1811,57 @@ public partial class MainWindow : Window
             _overviewRegisteredCount = 0;
         }
 
+        /* The registry's facts and the freshness band on a card, however it was read (the fleet read and the per-server one stamp the same way). */
+        void StampCard(ServerSummaryItem summary, DarlingServer server, BlockingBandThresholds blockingTiers)
+        {
+            summary.BlockingBandThresholds = blockingTiers;
+            summary.ServerName = server.ServerName;
+            /* #3029: the engine discriminator comes from the REGISTRY row, which already carries it
+               (servers.engine_kind, via ManagedServersSql / ServersSql) — the per-server summary
+               reads have no engine column and need none. It is what selects which deadlock-source
+               collector's band the fleet deadlock total's coverage reads for this card (#3539):
+               v_deadlocks holds the SQL Server extended-event capture, pg_database_stats the
+               PostgreSQL counter, and the summary read carries both bands because it cannot pick. */
+            summary.IsPostgres = server.IsPostgres;
+            /* #3267: and the Aurora half of the same discriminator, for the CPU row. Both are
+               stamped from the one registry row, so a card cannot end up claiming Aurora-ness the
+               engine token does not support. */
+            summary.IsAurora = server.IsAurora;
+            /* #3967: and the registration, for the same reason — it is a registry fact, and it is what
+               tells a server whose history retention has dropped (Offline) from one that has never
+               collected. The sidebar dot reads the same field off the same row. */
+            summary.RegisteredAt = server.RegisteredAt;
+            /* #8464: and whether any collector has run against it, so a server tried and refused on every attempt bands Offline
+               and not as awaiting its first collection. */
+            summary.Attempted = server.Attempted;
+            /* #7590: the sidebar row already carries the registry's failed-connect state from the status poll. */
+            summary.ConnectDownSince = server.ConnectDownSince;
+            summary.LastConnectError = server.LastConnectError;
+            summary.ApplyFreshness(nowUtc);
+        }
+
         var reads = new FleetOverviewLoad.Reads(
             () => service.GetDeadlockRateThresholdsAsync(),
             () => service.GetBlockingBandThresholdsAsync(),
+            /* #11968: every card from one fleet read, not one summary read per server. The facts that read leaves off come from Extras, per server, after the cards show. */
+            async (fleetServers, deadlockTiers, blockingTiers) =>
+            {
+                var read = await service.GetServerSummariesAsync(fleetServers, nowUtc, deadlockTiers);
+                foreach (var server in fleetServers)
+                {
+                    if (read.Cards.TryGetValue(server.ServerId, out var card))
+                    {
+                        StampCard(card, server, blockingTiers);
+                    }
+                }
+
+                return new FleetOverviewLoad.FleetCards(read.Cards, read.Whole);
+            },
+            card => service.ReadSummaryExtrasAsync(card, nowUtc),
             async (server, deadlockTiers, blockingTiers) =>
             {
                 var summary = await service.GetServerSummaryAsync(server.ServerId, server.DisplayName, deadlockTiers);
-                /* #6927: the store's blocking tiers; the card's blocking band and its re-band read them from the item. */
-                summary.BlockingBandThresholds = blockingTiers;
-                summary.ServerName = server.ServerName;
-                /* #3029: the engine discriminator comes from the REGISTRY row, which already carries it
-                   (servers.engine_kind, via ManagedServersSql / ServersSql) — the per-server summary
-                   reads have no engine column and need none. It is what selects which deadlock-source
-                   collector's band the fleet deadlock total's coverage reads for this card (#3539):
-                   v_deadlocks holds the SQL Server extended-event capture, pg_database_stats the
-                   PostgreSQL counter, and the summary read carries both bands because it cannot pick. */
-                summary.IsPostgres = server.IsPostgres;
-                /* #3267: and the Aurora half of the same discriminator, for the CPU row. Both are
-                   stamped from the one registry row, so a card cannot end up claiming Aurora-ness the
-                   engine token does not support. */
-                summary.IsAurora = server.IsAurora;
-                /* #3967: and the registration, for the same reason — it is a registry fact, and it is what
-                   tells a server whose history retention has dropped (Offline) from one that has never
-                   collected. The sidebar dot reads the same field off the same row. */
-                summary.RegisteredAt = server.RegisteredAt;
-                /* #8464: and whether any collector has run against it, so a server tried and refused on every attempt bands Offline
-                   and not as awaiting its first collection. */
-                summary.Attempted = server.Attempted;
-                /* #7590: the sidebar row already carries the registry's failed-connect state from the status poll. */
-                summary.ConnectDownSince = server.ConnectDownSince;
-                summary.LastConnectError = server.LastConnectError;
-                summary.ApplyFreshness(nowUtc);
+                StampCard(summary, server, blockingTiers);
                 return summary;
             },
             () => service.GetFleetTotalsAsync(nowUtc.AddHours(-1), nowUtc));

@@ -140,7 +140,7 @@ public sealed class DarlingQueryHeatmapBudgetLiveTests
             Assert.Contains("bucket_minutes", raisedRoot.GetProperty("budget_note").GetString(), StringComparison.Ordinal);
             var raisedCells = raisedRoot.GetProperty("cell_count").GetInt32();
             Assert.True(raisedCells % 7 == 0 && raisedCells < 420, $"the budget cut keeps whole bins, got {raisedCells} cells");
-            Assert.Equal(t0.Ticks, DateTime.Parse(raisedRoot.GetProperty("last_time_bin").GetString()!, System.Globalization.CultureInfo.InvariantCulture).Ticks);
+            Assert.Equal(t0.Ticks, DateTime.Parse(raisedRoot.GetProperty("last_time_bin").GetString()!, System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.AdjustToUniversal).Ticks);
 
             /* ── full_text opts back into the whole statement, honestly marked as not truncated ── */
             var fullJson = await DarlingMcpQueryHeatmapTools.GetQueryHeatmap(
