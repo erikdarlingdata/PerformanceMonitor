@@ -85,4 +85,24 @@ public sealed class WebStoreHealthFleetWaitBehaviourTests
         var r = Run();
         Assert.True(r.GetProperty("maxFleetOpen").GetInt32() <= 2, "fleet reads open at once: " + r.GetProperty("maxFleetOpen").GetInt32());
     }
+
+    [Fact]
+    public void AFleetRead_TheSidebarHoldsForASlot_IsSentAtOnceWhenThePageAsksForIt_AsOneRequest()
+    {
+        // Three stores, two sidebar reads out and the third waiting. The page then asks for the third store's roll-up: it must not wait behind
+        // two other stores' reads, it joins the sidebar's request (one fetch for that store), and the next sidebar refresh still holds two.
+        var join = Run().GetProperty("join");
+        Assert.Equal(new[] { "use1", "use2" }, join.GetProperty("sentBeforePage").EnumerateArray().Select(x => x.GetString()).ToArray());
+        Assert.Equal(1, join.GetProperty("waitingStoreRequests").GetInt32());
+        Assert.Equal(0, join.GetProperty("waitingStoreStartedAfterMs").GetInt32());
+        Assert.True(join.GetProperty("nextRefreshMaxFleetOpen").GetInt32() <= 2, "fleet reads open at once: " + join.GetProperty("nextRefreshMaxFleetOpen").GetInt32());
+    }
+
+    [Fact]
+    public void TheCurrentStoresFleetRead_IsAskedFirst_SoItIsNeverTheOneThatWaits()
+    {
+        var current = Run().GetProperty("current");
+        Assert.Equal(0, current.GetProperty("startedAfterMs").GetInt32());
+        Assert.True(current.GetProperty("maxFleetOpen").GetInt32() <= 2);
+    }
 }

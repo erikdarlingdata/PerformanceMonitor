@@ -77,7 +77,7 @@ if (sidebarStart < 0 || sidebarEnd < sidebarStart || statusStart < 0 || statusEn
 const flat = (x) => (Array.isArray(x) ? x.flatMap(flat) : x == null ? [] : [x]);
 const el = (tag, attrs, kids) => ({ tag, cls: (attrs && attrs.class) || "", text: attrs && attrs.text, kids: flat(kids) });
 const context = vm.createContext({
-  console, Date, Set, Number, isFinite, Promise, JSON, Array,
+  console, Date, Set, Map, Number, isFinite, Promise, JSON, Array,
   el,
   mount: () => {},
   localTime: String,
@@ -109,8 +109,8 @@ const calls = [
 const shell = context.refreshStoreSidebar();
 await settle();
 
-let pageSettledAt = null;
-while (active.length > 0) {
+/* Ends the read that ends first, as the stand-in browser would, and lets what it frees run. */
+const endNext = async () => {
   active.sort((a, b) => a.ends - b.ends);
   const r = active.shift();
   now = r.ends;
@@ -123,10 +123,53 @@ while (active.length > 0) {
     text: async () => JSON.stringify(r.key.startsWith("fleet:") ? { cards: [], total_servers: 0, generated_at: "T" } : { status: "ok", server: "s" }),
   });
   await settle();
+};
+
+let pageSettledAt = null;
+while (active.length > 0) {
+  await endNext();
   if (pageSettledAt === null && !util.hasInFlightReads() && log.some((x) => x.key === "get_store_host")) pageSettledAt = now;
 }
 await Promise.all(calls);
 await shell;
+
+/* #11998, two more plays on the drained page. The sidebar asks for the three stores' fleet reads (two are sent, the third waits for a slot),
+   and then the page asks for the third store's roll-up itself: that read must be sent at once, as one request (the page joins the sidebar's),
+   and the sidebar's next refresh must still run at most two fleet reads at once. Then the sidebar's refresh runs with the third store the
+   current one: its read is the first asked, so it is never the one that waits. */
+const fleetOpenAtOnce = (from) => {
+  const reads = log.slice(from).filter((r) => r.key.startsWith("fleet:"));
+  return Math.max(...reads.map((r) => reads.filter((o) => o.started <= r.started && o.started + durationOf(o.key) > r.started).length));
+};
+const waitingStore = STORES[2];
+let mark = log.length;
+const joinAskedAt = now;
+const sidebarReads = STORES.map((st) => util.apiGetFleetShell(st));
+await settle();
+const sentBeforePage = log.slice(mark).filter((r) => r.key.startsWith("fleet:") && r.started >= 0).map((r) => r.key.slice(6));
+const pageRead = util.apiGetFleet(waitingStore);
+await settle();
+const joinReads = log.slice(mark).filter((r) => r.key === "fleet:" + waitingStore);
+const join = { sentBeforePage, waitingStoreRequests: joinReads.length, waitingStoreStartedAfterMs: joinReads.length ? joinReads[0].started - joinAskedAt : null };
+while (active.length > 0) await endNext();
+await Promise.all([pageRead, ...sidebarReads]);
+mark = log.length;
+const refresh = context.refreshStoreSidebar();
+await settle();
+while (active.length > 0) await endNext();
+await refresh;
+join.nextRefreshMaxFleetOpen = fleetOpenAtOnce(mark);
+
+util.setStore(waitingStore);
+mark = log.length;
+const currentAskedAt = now;
+const refreshCurrent = context.refreshStoreSidebar();
+await settle();
+const currentRead = log.slice(mark).find((r) => r.key === "fleet:" + waitingStore);
+const current = { store: waitingStore, startedAfterMs: currentRead ? currentRead.started - currentAskedAt : null };
+while (active.length > 0) await endNext();
+await refreshCurrent;
+current.maxFleetOpen = fleetOpenAtOnce(mark);
 
 const startOf = (key) => { const r = log.find((x) => x.key === key); return r ? r.started : null; };
 const fleetStarts = STORES.map((s) => startOf("fleet:" + s));
@@ -139,6 +182,8 @@ console.log(JSON.stringify({
   fleetStartMs: fleetStarts,
   fleetEndMs: STORES.map((s) => startOf("fleet:" + s) + FLEET[s]),
   pageSettlesMs: pageSettledAt,
+  join,
+  current,
   maxFleetOpen: Math.max(...fleetStarts.map((st, i) => fleetStarts.filter((o, j) => o <= st && o + FLEET[STORES[j]] > st).length)),
   maxOpen: Math.max(...log.map((r) => log.filter((o) => o.started <= r.started && o.started + durationOf(o.key) > r.started).length)),
 }));

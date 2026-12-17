@@ -408,7 +408,11 @@ async function refreshStoreSidebar() {
      start after the slowest store's fleet read had landed (the Promise.all below), 3 to 7 s into a first open on a busy store. */
   refreshAttention(readTool).then(() => paintSidebar());
   refreshStatusExtras();
-  const groups = await Promise.all(list.map(async (s) => ({ store: s, res: await apiGetFleetShell(s.name) })));
+  /* #11998: only two of the fleet reads run at once, the rest wait in the order asked, so the current store's read is asked first and is
+     never the one that waits (the page and the status bar read its roll-up). The stores are still drawn in the list's order. */
+  const current = currentStore();
+  const reads = new Map([...list.filter((s) => s.name === current), ...list.filter((s) => s.name !== current)].map((s) => [s, apiGetFleetShell(s.name)]));
+  const groups = await Promise.all(list.map(async (s) => ({ store: s, res: await reads.get(s) })));
   lastStoreFleets = groups;
   const own = groups.find((g) => g.store.name === currentStore());
   lastSidebarFleet = own && own.res.kind === "data" ? own.res : null;

@@ -1914,16 +1914,31 @@ const SHELL_FLEET_CAP = 2;
 let shellFleetInFlight = 0;
 const shellFleetWaiting = [];
 
-async function withShellFleetSlot(send) {
-  if (shellFleetInFlight >= SHELL_FLEET_CAP) await new Promise((resolve) => shellFleetWaiting.push(resolve));
-  else shellFleetInFlight++;
-  try {
-    return await send();
-  } finally {
-    const next = shellFleetWaiting.shift();
-    if (next) next();
-    else shellFleetInFlight--;
-  }
+/* A request that waits for a slot can be sent at once, past the cap, by sendNow (#11998): a page's own read of that store joins the request,
+   and it must not wait behind two other stores' reads before its own is sent. That request never took a slot, so it frees none. */
+function withShellFleetSlot(send) {
+  const entry = {};
+  const run = (async () => {
+    let tookSlot = true;
+    if (shellFleetInFlight >= SHELL_FLEET_CAP) tookSlot = await new Promise((resolve) => { entry.go = resolve; shellFleetWaiting.push(entry); });
+    else shellFleetInFlight++;
+    try {
+      return await send();
+    } finally {
+      if (tookSlot) {
+        const next = shellFleetWaiting.shift();
+        if (next) next.go(true);
+        else shellFleetInFlight--;
+      }
+    }
+  })();
+  run.sendNow = () => {
+    const at = shellFleetWaiting.indexOf(entry);
+    if (at < 0) return;
+    shellFleetWaiting.splice(at, 1);
+    entry.go(false);
+  };
+  return run;
 }
 
 async function readFleet(store, shell) {
@@ -1941,9 +1956,11 @@ async function readFleet(store, shell) {
     }
     if (!request) {
       if (shell) {
-        request = withShellFleetSlot(() => fetchBody("/api/fleet", undefined, frontDoorOn ? key : undefined)).finally(() => {
+        const slot = withShellFleetSlot(() => fetchBody("/api/fleet", undefined, frontDoorOn ? key : undefined));
+        request = slot.finally(() => {
           if (fleetRequests.get(key) === request) fleetRequests.delete(key);
         });
+        request.sendNow = slot.sendNow;
       } else {
         request = fetchBody("/api/fleet", undefined, frontDoorOn ? key : undefined).finally(() => {
           if (fleetRequests.get(key) === request) fleetRequests.delete(key);
@@ -1953,6 +1970,9 @@ async function readFleet(store, shell) {
       fleetRequests.set(key, request);
     }
     if (shell) shellFleets.set(key, { request, at: request.startedAt ?? Date.now() });
+    /* #11998: the page's read joins the sidebar's request for this store, which may still wait for a slot: send it now, so the page is not
+       behind two other stores' reads. One request per store stays the rule, nothing is fetched twice. */
+    if (!shell && request.sendNow) request.sendNow();
 
     const shared = await request;
     if (shell && !shared.ok && shellFleets.get(key)?.request === request) shellFleets.delete(key);
