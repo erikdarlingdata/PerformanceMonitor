@@ -399,7 +399,6 @@ VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)",
         await PgMigrations.MigrateAsync(connection, ct);
         await DeleteRowsAsync(connection, ct);
         await using var postgres = NpgsqlDataSource.Create(cs!);
-        using var host = await StatementFilterCensus.BuildHostAsync();
 
         var bodySucceeded = false;
         try
@@ -416,13 +415,24 @@ VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)",
             var read = Stopwatch.StartNew();
             string raw = await DarlingMcpBlockingTools.GetDeadlockDetail(postgres, ServerName, full_graph: true, cancellationToken: ct);
             read.Stop();
+            /* #12017: the host's sweep judges a text block with SensitiveStatements.Json under a 1.5 s wall-clock budget it builds
+               itself, and a runner that stalls this thread past the budget (the answer earns about 2 s for its 4 MB) gets the
+               whole answer withheld, so no graph is left to check. The test calls that same entry point under a budget whose clock
+               never moves, so the shape cannot depend on the runner. The cost is read as the characters the judge was handed, which
+               the document's size fixes, and not as time. */
+            var budget = FrozenClockBudget.Create();
             var filter = Stopwatch.StartNew();
-            string filtered = await FilteredAsync(host, raw);
+            string filtered = SensitiveStatements.Json(raw, budget);
             filter.Stop();
             string timings = string.Create(CultureInfo.InvariantCulture,
-                $"graph {graph.Length} chars, answer {raw.Length} chars: tool {read.ElapsedMilliseconds} ms, filter {filter.ElapsedMilliseconds} ms");
+                $"graph {graph.Length} chars, answer {raw.Length} chars: tool {read.ElapsedMilliseconds} ms, filter {filter.ElapsedMilliseconds} ms, handed to the judge {budget.CharsHandedToJudge} chars, passes {budget.DocumentPasses}, named {budget.Named}");
 
+            if (Environment.GetEnvironmentVariable("SSF_L6_TIMINGS") == "1")
+                Assert.Fail(timings);
+
+            /* A backstop on the wall clock, nothing like the budget: only a filter that has gone far past any plausible runner trips it. */
             Assert.True(filter.Elapsed < TimeSpan.FromSeconds(10), timings);
+            Assert.Equal(0, budget.Unjudged);
             AssertFiltered("4 MB graph", raw, filtered);
             var graphs = EmbeddedXml(filtered);
             Assert.Single(graphs);
