@@ -95,7 +95,7 @@ public sealed class ViewerOverviewFleetReadLiveTests
 
             /* The extras seeds reach the read too: a server with a column near its limit, one with a deviating database, one with an alert nobody hears. */
             var perServerIdentity = await viewer.GetIdentityCapacityCardAsync(DmvOnly, now, ct);
-            Assert.True(fleet.Cards[DmvOnly].IdentityCapacity is not null, "per-server: " + perServerIdentity?.ColumnsAtBar);
+            Assert.True(fleet.Cards[DmvOnly].IdentityCapacity is not null, "per-server: " + perServerIdentity?.ColumnsAtBar + " rows " + await ExecScalarAsync(connection, ct, "SELECT count(*) || ' ' || count(percent_used) || ' ' || coalesce(max(percent_used)::text,'-') FROM collect.identity_capacity WHERE server_id = " + DmvOnly) + " bands " + string.Join(",", (await DarlingIdentityCapacityReader.ReadNewestScansAsync(NpgsqlDataSource.Create(scratch.ConnectionString), DmvOnly, DatabaseFilter.All, now.AddHours(-168), now, 30, null, ct)).Columns.Select(c => c.DatabaseName + c.Band + c.PercentUsed)));
             Assert.Equal(1, fleet.Cards[DmvOnly].IdentityCapacity!.ColumnsAtBar);
             Assert.Equal(["Orders"], fleet.Cards[DmvOnly].DatabaseStates!.Deviations.Select(d => d.Database));
             Assert.NotEmpty(fleet.Cards[Busy].AgentAlertGaps);
@@ -135,6 +135,12 @@ public sealed class ViewerOverviewFleetReadLiveTests
         c.DatabaseProtectionOverdueCount, string.Join(",", c.AgentAlertGaps.Select(g => g.Code + ":" + string.Join("+", g.Alerts))), c.AgReplicaReason,
         c.DatabaseStates?.Collected, string.Join(",", c.DatabaseStates?.Deviations.Select(d => d.Database + ":" + d.State + ":" + d.Expected) ?? []),
         c.IdentityCapacity?.ColumnsAtBar, c.IdentityCapacity?.CriticalColumns);
+
+    private static async Task<string> ExecScalarAsync(NpgsqlConnection connection, CancellationToken ct, string sql)
+    {
+        await using var command = new NpgsqlCommand(sql, connection);
+        return Convert.ToString(await command.ExecuteScalarAsync(ct)) ?? "";
+    }
 
     private static Task ExecAsync(NpgsqlConnection connection, CancellationToken ct, string sql, params object?[] args) =>
         DarlingMcpTestData.ExecAsync(connection, ct, sql, args.Select(a => a ?? DBNull.Value).ToArray());
