@@ -292,7 +292,7 @@ public sealed class ObjectUsageStatementHarness
         }
         finally
         {
-            File.WriteAllText(Environment.GetEnvironmentVariable("PM_STMT_OUT") ?? "stmt-parity-out.txt", report.ToString());
+            File.WriteAllText((Environment.GetEnvironmentVariable("PM_STMT_OUT") ?? "stmt-out.txt") + ".parity", report.ToString());
             try { Directory.Delete(root, recursive: true); } catch (IOException) { /* temp */ }
         }
     }
