@@ -814,44 +814,12 @@ public sealed class ConsumedTimestampFrameDisciplineTests
            are relabelled here rather than deleted. The one still unmarked is a Lite-only surface with no
            Darling counterpart, and #3206's own census missed it for exactly that reason: it enumerated
            Darling's emissions and intersected with Lite, which cannot see a Lite-only tool. ── */
-        (SiteLabel.DeSkewedAtRead, "Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpBlockingTools.cs",
-            "blocked_last_tran_started", "blocked_process_reports+dmv_blocking_snapshots", 1,
-            "get_blocking; the same payload's event_time is UTC on both arms; de-skewed at the read by #3206"),
-        (SiteLabel.DeSkewedAtRead, "Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpBlockingTools.cs",
-            "blocking_last_tran_started", "blocked_process_reports+dmv_blocking_snapshots", 1,
-            "get_blocking; on a DMV-fallback row the two frames are mixed within one row; de-skewed at the read by #3206"),
-        (SiteLabel.DeSkewedAtRead, "Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpBlockingTools.cs",
-            "blocked_last_batch_started", "blocked_process_reports", 1, "get_blocking; de-skewed at the read by #3206"),
-        (SiteLabel.DeSkewedAtRead, "Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpBlockingTools.cs",
-            "blocking_last_batch_started", "blocked_process_reports", 1, "get_blocking; de-skewed at the read by #3206"),
-        (SiteLabel.DeSkewedAtRead, "Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpBlockingTools.cs",
-            "blocked_last_batch_completed", "blocked_process_reports", 1, "get_blocking; de-skewed at the read by #3206"),
-        (SiteLabel.DeSkewedAtRead, "Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpBlockingTools.cs",
-            "blocking_last_batch_completed", "blocked_process_reports", 1, "get_blocking; de-skewed at the read by #3206"),
-        (SiteLabel.DeSkewedAtRead, "Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpBlockingTools.cs",
-            "blocking_login_time", "dmv_blocking_snapshots", 1, "get_blocking (#5632); de-skewed at the read"),
-        (SiteLabel.DeSkewedAtRead, "Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpBlockingTools.cs",
-            "blocking_last_request_end_time", "dmv_blocking_snapshots", 1, "get_blocking (#5632); de-skewed at the read"),
-        (SiteLabel.DeSkewedAtRead, "Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpJobTools.cs",
-            "start_time", "running_jobs", 1,
-            "get_running_jobs; captured_at (collection_time before #3653) in the same object is UTC, so a job started seconds ago "
-            + "reads as a four-hour runner — a long-running-job alert's exact signature; de-skewed at the read by #3206"),
-        (SiteLabel.DeSkewedAtRead, "Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpObjectStatsTools.cs",
-            "last_user_access", "index_object_stats", 1,
-            "get_index_usage, and the only offending payload with NO UTC field beside it, so nothing in the "
-            + "object contradicted the wrong reading; de-skewed at the read by #3206"),
         /* #11469: Darling's get_pvs_stats cleaner times print through McpHelpers.FormatUtcInstant off the *Utc
            properties the reader already converted, so no ToString("o") emission is left here to inventory. Lite's
            four stay below: they still reach the payload through UtcOrNull. */
-        (SiteLabel.DeSkewedAtRead, "Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpDataTools.cs",
-            "sqlserver_start_time", "index_object_stats+server_properties", 1,
-            "get_server_properties (#11197); converted through the snapshot's own zone, else offset, in ServerPropertiesPayload, and null when the row has neither"),
         (SiteLabel.DeSkewedAtRead, "Lite/Mcp/McpServerInfoTools.cs",
             "sqlserver_start_time", "index_object_stats+server_properties", 1,
             "Lite get_server_properties (#11197); converted through the snapshot's own zone, else offset, in ServerPropertiesPayload, and null when the row has neither"),
-        (SiteLabel.DeSkewedAtRead, "Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpSessionTools.cs",
-            "tran_start_time", "query_snapshots", 1,
-            "get_active_queries (#10350); converted per row through the server's clock at the read (DarlingSessionReader)"),
         (SiteLabel.DeSkewedAtRead, "Lite/Mcp/McpBlockingTools.cs",
             "blocked_last_tran_started", "blocked_process_reports+dmv_blocking_snapshots", 1, "Lite get_blocking; de-skewed at the read by #3206"),
         (SiteLabel.DeSkewedAtRead, "Lite/Mcp/McpBlockingTools.cs",
@@ -889,11 +857,6 @@ public sealed class ConsumedTimestampFrameDisciplineTests
             "Lite get_active_queries (#10350); de-skewed at the read through the server's clock"),
 
         /* ── MCP payloads that are CORRECT because the read converts first (#3202, #1262) ── */
-        (SiteLabel.DeSkewedAtRead, "Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpDefaultTraceTools.cs",
-            "event_time", "default_trace_events", 1,
-            "#3202: the read projects event_time_local and DarlingDefaultTraceReader converts each row to UTC "
-            + "in C# (#4793); the payload stamps that converted value, so the field name is the column's while "
-            + "the value is not"),
         /* #3960 REMOVED this row (get_cpu_utilization's sample_time, cpu_utilization_stats, DarlingMcpDataTools.cs):
            the SQL still de-skews sample_time exactly as before (CpuUtilizationBucketedSql wraps CpuUtilizationSql
            unchanged), but the JSON emission moved from an inline `sample_time = g.Key.ToString("o")` projection into
@@ -1207,7 +1170,6 @@ public sealed class ConsumedTimestampFrameDisciplineTests
     /// </summary>
     private static readonly (string File, string Column, int Sites)[] DeclinedAmbiguousMcpSites =
     [
-        ("Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpPgCpuUtilizationTools.cs", "sample_time", 1),
         ("Lite/Mcp/McpBlockingTools.cs", "event_time", 2),
         ("Lite/Mcp/McpDefaultTraceTools.cs", "event_time", 1),
         ("Lite/Mcp/McpHealthParserTools.cs", "event_time", 9),
