@@ -102,24 +102,27 @@ function Install-SqlServer {
     Say '1. SQL Server 2022 Express'
     $dl = Join-Path $WorkDir 'sqlsetup'
     New-Item -ItemType Directory -Force -Path $dl | Out-Null
-    $boot = Join-Path $dl 'SQL2022-SSEI-Expr.exe'
-    # Microsoft's own download page link for the SQL Server 2022 Express installer. The file is not pinned by hash because Microsoft
-    # replaces it in place. It is pinned by its Authenticode signature (Microsoft as the signer, status Valid) and by the version of the
-    # engine it installs (16.x), and both are checked below.
-    Invoke-WebRequest -Uri 'https://go.microsoft.com/fwlink/p/?linkid=2216019' -OutFile $boot
-    $sig = Get-AuthenticodeSignature $boot
-    if ($sig.Status -ne 'Valid' -or $sig.SignerCertificate.Subject -notmatch 'O=Microsoft Corporation') { throw "installer signature not trusted: $($sig.Status) $($sig.SignerCertificate.Subject)" }
-    Write-Host "  bootstrapper signed by: $($sig.SignerCertificate.Subject)"
+    # SQL Server 2022 Express RTM, the full offline media on Microsoft's download host (16.0.1000.6, 279293816 bytes). The pin is the
+    # file's SHA256, checked below, and the file must also carry a valid Microsoft Authenticode signature. The web installer's own
+    # link is not used: it moves to the newest release (it served 17.x in #12000), so it pins nothing. To move to another release,
+    # change the URL, the version and the hash together.
+    $url = 'https://download.microsoft.com/download/3/8/d/38de7036-2433-4207-8eae-06e247e17b25/SQLEXPR_x64_ENU.exe'
+    $pinnedSha256 = '2E61C8BBDE6021F9026C54AD9DB4BBB1227E68761D4C00A6A50A2C70FE7AFE05'
+    $pinnedVersion = '16.0.1000.6'
     $sw = [Diagnostics.Stopwatch]::StartNew()
-    $p = Start-Process -FilePath $boot -ArgumentList '/Action=Download', "/MediaPath=$dl", '/MediaType=Core', '/Quiet' -Wait -PassThru
-    Write-Host "  media download exit $($p.ExitCode) after $([int]$sw.Elapsed.TotalSeconds)s"
-    $media = Get-ChildItem $dl -Filter 'SQLEXPR_x64_ENU.exe' -Recurse | Select-Object -First 1
-    if (-not $media) { throw 'the Express media was not downloaded' }
+    $media = Get-Item (Join-Path $dl 'SQLEXPR_x64_ENU.exe') -ErrorAction SilentlyContinue
+    if (-not $media) {
+        Invoke-WebRequest -Uri $url -OutFile (Join-Path $dl 'SQLEXPR_x64_ENU.exe')
+        $media = Get-Item (Join-Path $dl 'SQLEXPR_x64_ENU.exe')
+    }
+    Write-Host "  media download took $([int]$sw.Elapsed.TotalSeconds)s"
+    $hash = (Get-FileHash $media.FullName -Algorithm SHA256).Hash
+    if ($hash -ne $pinnedSha256) { Remove-Item $media.FullName -Force; throw "SQL Server media hash $hash is not the pinned $pinnedSha256" }
     $msig = Get-AuthenticodeSignature $media.FullName
     if ($msig.Status -ne 'Valid' -or $msig.SignerCertificate.Subject -notmatch 'O=Microsoft Corporation') { throw "media signature not trusted: $($msig.Status)" }
     $ver = (Get-Item $media.FullName).VersionInfo.ProductVersion
-    Write-Host "  media $($media.Name) $ver sha256 $((Get-FileHash $media.FullName -Algorithm SHA256).Hash)"
-    if ($ver -notmatch '^16\.') { throw "unexpected engine version $ver" }
+    Write-Host "  media $($media.Name) $ver sha256 $hash signed by $($msig.SignerCertificate.Subject)"
+    if ($ver -ne $pinnedVersion) { throw "unexpected engine version $ver" }
 
     $script:secrets['sa-password'] = (New-Secret 24) + 'aZ1'
     Write-Host "::add-mask::$($script:secrets['sa-password'])"
