@@ -380,7 +380,7 @@ public static class QueryTagRollupSql
             FROM (
             {Arm("f", hourlyMeasures, "AND   f.bucket >= $4\n                AND   f.bucket < $5")}
                 UNION ALL
-            {Arm("q", rawMeasures, "AND   q.collection_time > $2\n                AND   q.collection_time < $4\n                " + filter)}
+            {Arm("q", rawMeasures, "AND   q.collection_time >= $2\n                AND   q.collection_time < $4\n                " + filter)}
                 UNION ALL
             {Arm("q", rawMeasures, "AND   q.collection_time >= $5\n                AND   q.collection_time <= $3\n                " + filter)}
             ) AS p
