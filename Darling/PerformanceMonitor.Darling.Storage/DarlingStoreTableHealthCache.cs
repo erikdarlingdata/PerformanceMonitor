@@ -133,8 +133,10 @@ public sealed class DarlingStoreTableHealthCache
     /// <summary>#11714: the age past which a held part is no longer answered at once to a caller that asked for the cap (four lifetimes).</summary>
     public static readonly TimeSpan StaleCap = TimeSpan.FromTicks(Lifetime.Ticks * 4);
 
-    /// <summary>#11714: how long a call waits in total for the refreshes of the parts past <see cref="StaleCap"/> before it answers with the held parts.</summary>
-    public static readonly TimeSpan DefaultStaleWaitBudget = TimeSpan.FromSeconds(5);
+    /// <summary>#11714: how long a call waits in total for the refreshes of the parts past <see cref="StaleCap"/> before it answers with the held parts.
+    /// #11929: two seconds, the speed budget of a first call. A refresh of a large store takes about as long as the old five, so the call answered held
+    /// after the whole wait; now it pays at most two, the refresh runs on behind it (under no caller's token) and the next call answers from it.</summary>
+    public static readonly TimeSpan DefaultStaleWaitBudget = TimeSpan.FromSeconds(2);
 
     private static readonly ConditionalWeakTable<NpgsqlDataSource, DarlingStoreTableHealthCache> Stores = new();
 
