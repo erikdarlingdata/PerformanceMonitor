@@ -1805,7 +1805,7 @@ SELECT
     /* V364 (#11583) adds collect.procedure_name_catalog and collect.procedure_name_catalog_coverage, plain tables never dropped. Found by catalog (the coverage table, the rung's last statement), so the answer does not depend on the connecting role's privileges, on every store, with or without TimescaleDB. */
     to_regclass('collect.procedure_name_catalog_coverage') IS NOT NULL,
     /* V365 (#11493) adds collect.query_store_comparison_daily and its (day, server_id) index, with its ledger and failure record, plain tables never dropped. Found by the index's name in the catalog, so the answer does not depend on the connecting role's privileges, on every store, with or without TimescaleDB. */
-    to_regclass('collect.ix_query_store_comparison_daily_day_server') IS NOT NULL",
+    to_regclass('collect.ix_query_store_comparison_daily_day_server') IS NOT NULL,
     /* V366 (#12021) adds collect.servers.is_in_recovery, a nullable column never dropped. Found by catalog, so the answer does not depend on the connecting role's privileges. */
     EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = to_regclass('collect.servers') AND attname = 'is_in_recovery' AND NOT attisdropped)";
 
