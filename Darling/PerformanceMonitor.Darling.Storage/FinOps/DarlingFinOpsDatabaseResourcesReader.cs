@@ -446,14 +446,10 @@ ORDER BY lower(c.database_name), c.database_name";
     /// <summary>
     /// The relations the CPU half of one database-resources answer reads (#11918): <paramref name="RowsTier"/> for the per-database rows,
     /// <paramref name="TopTier"/> for the two top lists, and <paramref name="WholeHours"/> the io hourly route either takes when its tier is raw.
-    /// <paramref name="RowsArms"/> and <paramref name="TopArms"/> are the relations the stitched FROM item of each read names on a rollup tier
-    /// (<see cref="RollupCoverage.StitchedArmsOf"/>, #11944): the successor alone, the frozen rollup and its successor, or those two and the io rollup,
-    /// so a caller that reports the source or probes where the read starts names the relations that answered. Empty for a raw tier. The I/O half is
-    /// always raw <c>file_io_stats</c> and is not part of this.
+    /// <paramref name="TopRollup"/> is the query-grain rollup the top lists read on a rollup tier, as the SQL names it. The I/O half is always
+    /// raw <c>file_io_stats</c> and is not part of this.
     /// </summary>
-    public sealed record CpuReadRoute(
-        RetentionTier RowsTier, RetentionTier TopTier, FinOpsIoHourlyRoute.Route? WholeHours,
-        IReadOnlyList<RollupCoverage.StitchedArm> RowsArms, IReadOnlyList<RollupCoverage.StitchedArm> TopArms);
+    public sealed record CpuReadRoute(RetentionTier RowsTier, RetentionTier TopTier, FinOpsIoHourlyRoute.Route? WholeHours, string TopRollup);
 
     /// <summary>
     /// The tiers and route <see cref="GetDatabaseResourceUsageAsync"/> and <see cref="GetTopResourceConsumersAsync"/> take for the same arguments,
@@ -470,22 +466,12 @@ ORDER BY lower(c.database_name), c.database_name";
             now, cutoffUtc, rollups.QueryGrainHourly, rollups.QueryGrainDaily,
             coverage.For(TimescaleSupport.QueryStatsHourlyView, TimescaleSupport.QueryStatsDailyView));
         var route = rowsTier == RetentionTier.Raw || topTier == RetentionTier.Raw ? await sharedRoute.Value : null;
-        /* #11944: the arms come from the same StitchedRelationSql call the reads make (DatabaseResourceUsageSqlFor, TopResourceConsumersSqlFor). */
-        var rowsArms = rowsTier switch
-        {
-            RetentionTier.Hourly => coverage.StitchedArmsOf(TimescaleSupport.QueryStatsDbHourlyView, RollupCoverage.StitchTier.Hourly, cutoffUtc),
-            RetentionTier.Daily => coverage.StitchedArmsOf(TimescaleSupport.QueryStatsDbDailyView, RollupCoverage.StitchTier.Daily, cutoffUtc),
-            _ => [],
-        };
-        var topArms = topTier switch
-        {
-            RetentionTier.Hourly => coverage.StitchedArmsOf(
-                coverage.IoServedHourlyFor(TimescaleSupport.QueryStatsHourlyView, cutoffUtc), RollupCoverage.StitchTier.Hourly, cutoffUtc),
-            RetentionTier.Daily => coverage.StitchedArmsOf(
-                coverage.IoServedDailyFor(TimescaleSupport.QueryStatsDailyView, cutoffUtc), RollupCoverage.StitchTier.Daily, cutoffUtc),
-            _ => [],
-        };
-        return new CpuReadRoute(rowsTier, topTier, route, rowsArms, topArms);
+        var topRollup = topTier == RetentionTier.Hourly
+            ? coverage.IoServedHourlyFor(TimescaleSupport.QueryStatsHourlyView, cutoffUtc)
+            : topTier == RetentionTier.Daily
+                ? coverage.IoServedDailyFor(TimescaleSupport.QueryStatsDailyView, cutoffUtc)
+                : "";
+        return new CpuReadRoute(rowsTier, topTier, route, topRollup);
     }
 
     /// <summary>
