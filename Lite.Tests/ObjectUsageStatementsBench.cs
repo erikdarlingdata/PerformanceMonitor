@@ -14,7 +14,7 @@ namespace PerformanceMonitorLite.Tests;
 
 public sealed class ObjectUsageStatementsBench : IDisposable
 {
-    private readonly string _dir = Path.Combine(Path.GetTempPath(), "Bench11909_data2");
+    private readonly string _dir = Path.Combine(Path.GetTempPath(), "Bench11909_data3");
 
     public void Dispose()
     {
@@ -51,7 +51,7 @@ public sealed class ObjectUsageStatementsBench : IDisposable
         var dbPath = Path.Combine(_dir, "bench.duckdb");
         using var init = new DuckDbInitializer(dbPath);
         await init.InitializeFromTemplateAsync();
-        var groups = int.Parse(Environment.GetEnvironmentVariable("BENCH_GROUPS") ?? "50000");
+        var groups = int.Parse(Environment.GetEnvironmentVariable("BENCH_GROUPS") ?? "30000");
         var days = int.Parse(Environment.GetEnvironmentVariable("BENCH_DAYS") ?? "90");
         var gen = Stopwatch.StartNew();
         if (!File.Exists(Path.Combine(_dir, "generated.flag")))
@@ -59,7 +59,7 @@ public sealed class ObjectUsageStatementsBench : IDisposable
         {
             await c.OpenAsync();
             await ExecAsync(c, $@"CREATE TABLE grp AS SELECT g, CASE WHEN g % 6 = 0 THEN 'Sales' ELSE 'Db' || (g % 40) END AS db,
-                '/* g' || g || ' */ SELECT ' || repeat('col' || (g % 13) || ', ', 5 + (g % 80)) || ' 1 FROM ' ||
+                '/* g' || g || ' */ SELECT ' || repeat('col' || (g % 13) || ', ', CASE WHEN g % 6 = 0 THEN 5 + (g % 80) ELSE 20 + (g % 400) END) || ' 1 FROM ' ||
                 CASE WHEN g % 2000 = 1 THEN 'sAlEs.dbo.v1' ELSE 'dbo.t' || (g % 50) END AS txt FROM range(0, {groups}) t(g)");
             var windowStart = new DateTime(2026, 6, 1);
             for (var d = 0; d < days; d++)
@@ -102,7 +102,7 @@ public sealed class ObjectUsageStatementsBench : IDisposable
         {
             ("OLD", OldSql),
             ("NEW", LocalDataService.ObjectUsageStatementsSql),
-            ("NEWEQ", LocalDataService.ObjectUsageStatementsSql.Replace("k.query_id IS NOT DISTINCT FROM s.query_id", "k.query_id = s.query_id").Replace("k.query_id IS NOT DISTINCT FROM g.query_id", "k.query_id = g.query_id")),
+            ("NEW2", Two),
         };
         var only = Environment.GetEnvironmentVariable("BENCH_ONLY");
         if (only is not null)
@@ -157,6 +157,7 @@ public sealed class ObjectUsageStatementsBench : IDisposable
         {
             try
             {
+            await ExecAsync(conn, "SET memory_limit='8GB'");
             var explain = new StringBuilder();
             using var cmd = conn.CreateCommand();
             cmd.CommandText = "EXPLAIN ANALYZE " + sql.Replace("$1", "7").Replace("$2", "'Sales'").Replace("$3", $"TIMESTAMP '{start:yyyy-MM-dd HH:mm:ss}'");
@@ -174,6 +175,50 @@ public sealed class ObjectUsageStatementsBench : IDisposable
             catch (Exception ex) { Log($"{name} EXPLAIN EXCEPTION {ex.Message[..Math.Min(300, ex.Message.Length)].Replace("\n", " ")}"); }
         }
     }
+
+    private const string Two = @"
+WITH picks AS
+(
+    SELECT database_name, query_id, MAX(collection_id) AS collection_id
+    FROM v_query_store_stats
+    WHERE server_id = $1 AND database_name IS NOT NULL
+    AND   COALESCE(interval_start_time_utc, collection_time) >= $3
+    AND   collection_time >= $3 - INTERVAL '1 day'
+    GROUP BY database_name, query_id
+),
+texts AS
+(
+    SELECT p.database_name, p.query_id, s.query_text
+    FROM picks AS p
+    JOIN v_query_store_stats AS s
+      ON  s.collection_id = p.collection_id AND s.database_name = p.database_name AND s.query_id IS NOT DISTINCT FROM p.query_id
+    WHERE s.server_id = $1
+),
+kept AS
+(
+    SELECT database_name, query_id, query_text FROM texts
+    WHERE database_name = $2 OR contains(lower(query_text), lower($2))
+),
+deduped AS
+(
+    SELECT s.database_name, s.query_id, s.execution_count, s.last_execution_time,
+        ROW_NUMBER() OVER (PARTITION BY s.database_name, s.query_id, s.plan_id, s.runtime_stats_interval_id, s.first_execution_time, s.execution_type_desc, s.replica_role
+                           ORDER BY s.collection_time DESC, s.execution_count DESC) AS rn
+    FROM v_query_store_stats AS s
+    JOIN kept AS k ON k.database_name = s.database_name AND k.query_id IS NOT DISTINCT FROM s.query_id
+    WHERE s.server_id = $1
+    AND   COALESCE(s.interval_start_time_utc, s.collection_time) >= $3
+    AND   s.collection_time >= $3 - INTERVAL '1 day'
+),
+grouped AS
+(
+    SELECT database_name, query_id, CAST(SUM(execution_count) AS BIGINT) AS executions, MAX(last_execution_time) AS last_execution_time
+    FROM deduped WHERE rn = 1
+    GROUP BY database_name, query_id
+)
+SELECT g.database_name, g.executions, g.last_execution_time, k.query_text
+FROM grouped AS g
+JOIN kept AS k ON k.database_name = g.database_name AND k.query_id IS NOT DISTINCT FROM g.query_id";
 
     private const string OldSql = @"
 WITH deduped AS
