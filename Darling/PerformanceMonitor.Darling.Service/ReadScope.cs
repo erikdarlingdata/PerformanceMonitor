@@ -426,7 +426,7 @@ internal sealed class ReadScope
 
         /* #10446: a clock step between the scope's start and the statement's can make the difference negative; an offset is never before the scope. */
         var startMs = Math.Max(0, ((startedUtc ?? DateTime.UtcNow.AddMilliseconds(-durationMs)) - StartedUtc).TotalMilliseconds);
-        var timing = new StatementTiming(ordinal, StatementLabel.Label(sql), StatementLabel.Hash(sql), durationMs, rows, startMs);
+        var timing = new StatementTiming(ordinal, s_stepLabel.Value ?? StatementLabel.Label(sql), StatementLabel.Hash(sql), durationMs, rows, startMs);
         lock (_statementGate)
         {
             _statements.Enqueue(timing, (durationMs, -ordinal));
@@ -506,6 +506,27 @@ internal sealed class ReadScope
 
     /// <summary>The scope the calling async flow runs inside, or null outside any recorder.</summary>
     internal static ReadScope? Current => s_current.Value;
+
+    private static readonly AsyncLocal<string?> s_stepLabel = new();
+
+    /// <summary>
+    /// #12020: names the statements the calling flow runs until the returned value is disposed. A statement noted while a step is
+    /// open carries <paramref name="label"/> in place of the first line of its text, which for a read built from many
+    /// <c>SELECT</c> statements says nothing about which one ran. The label is a fixed name the code gives, never statement text,
+    /// a server name or a parameter. Steps do not nest: the innermost name wins and the outer one returns when it ends.
+    /// </summary>
+    internal static StepScope Step(string label)
+    {
+        var previous = s_stepLabel.Value;
+        s_stepLabel.Value = label;
+        return new StepScope(previous);
+    }
+
+    /// <summary>Ends a <see cref="Step"/>, restoring the name that was open before it.</summary>
+    internal readonly struct StepScope(string? previous) : IDisposable
+    {
+        public void Dispose() => s_stepLabel.Value = previous;
+    }
 
     /// <summary>Takes the calling async flow out of every scope (#9882). For work started with <c>Task.Run</c> that goes on after
     /// the read that started it has answered: called first inside the started task, it keeps that work's statements, connection

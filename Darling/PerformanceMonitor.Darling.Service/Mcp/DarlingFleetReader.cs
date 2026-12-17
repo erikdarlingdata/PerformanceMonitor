@@ -849,12 +849,12 @@ AND   s.server_id <> 0";
     {
         var now = nowUtc ?? DateTime.UtcNow;
 
-        var servers = await ReadServersAsync(postgres, cancellationToken);
+        var servers = await Stepped("fleet:servers", () => ReadServersAsync(postgres, cancellationToken));
         HashSet<int>? visibleTagIds = null;
         if (allowedTagIds is not null)
         {
             var store = new ServerTagStore(postgres, McpCommandDeadlines.ReadSeconds);
-            var snapshot = await store.ReadSnapshotAsync(consistent: true, cancellationToken);
+            var snapshot = await Stepped("fleet:tag_scope", () => store.ReadSnapshotAsync(consistent: true, cancellationToken));
             visibleTagIds = new HashSet<int>();
             var allowedServerIds = new HashSet<int>();
             foreach (var tagId in allowedTagIds)
@@ -872,36 +872,40 @@ AND   s.server_id <> 0";
             servers.RemoveAll(server => !allowedServerIds.Contains(server.ServerId));
         }
 
-        var cpu = await ReadCpuAsync(postgres, now, cancellationToken);
-        var pgCpu = await ReadPgCpuAsync(postgres, now, cancellationToken);
-        var memory = await ReadMemoryAsync(postgres, cancellationToken);
-        var memoryPressure = await ReadMemoryPressureAsync(postgres, cancellationToken);
-        var threads = await ReadThreadsAsync(postgres, cancellationToken);
-        var blocking = await ReadBlockingAsync(postgres, windowStartUtc, windowEndUtc, cancellationToken);
-        var deadlocks = await ReadDeadlocksAsync(postgres, windowStartUtc, windowEndUtc, cancellationToken);
-        var pgDeadlocks = await ReadPgDeadlocksAsync(postgres, windowStartUtc, windowEndUtc, cancellationToken);
+        var cpu = await Stepped("fleet:cpu", () => ReadCpuAsync(postgres, now, cancellationToken));
+        var pgCpu = await Stepped("fleet:pg_cpu", () => ReadPgCpuAsync(postgres, now, cancellationToken));
+        var memory = await Stepped("fleet:memory", () => ReadMemoryAsync(postgres, cancellationToken));
+        var memoryPressure = await Stepped("fleet:memory_pressure", () => ReadMemoryPressureAsync(postgres, cancellationToken));
+        var threads = await Stepped("fleet:threads", () => ReadThreadsAsync(postgres, cancellationToken));
+        var blocking = await Stepped("fleet:blocking", () => ReadBlockingAsync(postgres, windowStartUtc, windowEndUtc, cancellationToken));
+        var deadlocks = await Stepped("fleet:deadlocks", () => ReadDeadlocksAsync(postgres, windowStartUtc, windowEndUtc, cancellationToken));
+        var pgDeadlocks = await Stepped("fleet:pg_deadlocks", () => ReadPgDeadlocksAsync(postgres, windowStartUtc, windowEndUtc, cancellationToken));
         /* #7616: a PostgreSQL target's blocking, from the captures the Blocking tab and its MCP tool count, one read for the fleet. */
-        var pgBlocking = await ReadPgBlockingAsync(postgres, servers, windowStartUtc, windowEndUtc, cancellationToken);
+        var pgBlocking = await Stepped("fleet:pg_blocking", () => ReadPgBlockingAsync(postgres, servers, windowStartUtc, windowEndUtc, cancellationToken));
         if (separatelyMonitored is not null)
         {
-            await ScopeAzureMasterRowsAsync(
-                postgres, servers, blocking, deadlocks, windowStartUtc, windowEndUtc, separatelyMonitored, logger, cancellationToken);
+            await Stepped("fleet:azure_master", async () =>
+            {
+                await ScopeAzureMasterRowsAsync(
+                    postgres, servers, blocking, deadlocks, windowStartUtc, windowEndUtc, separatelyMonitored, logger, cancellationToken);
+                return 0;
+            });
         }
-        var lastCollection = await ReadLastCollectionAsync(postgres, now, logger, cancellationToken);
+        var lastCollection = await Stepped("fleet:last_collection", () => ReadLastCollectionAsync(postgres, now, logger, cancellationToken));
         /* #3735: the ONE read in this fan-out that does not depend on the caller's window — the 7-day
            collection-health aggregate is the same statement whatever hours_back was — and therefore the one
            that is single-flighted and memoized. Every other read above and below stays a per-call read: each
            either carries the window (and, #3895, a partition-column floor for it) or is a per-server
            newest-row probe that costs one index descent per collecting server. See CollectionHealthMemo for
            the production photo this answers. */
-        var (failingCollectors, collectionHealthAgeSeconds) = await CollectionHealthMemoFor(postgres).GetAsync(
+        var (failingCollectors, collectionHealthAgeSeconds) = await Stepped("fleet:collection_health", () => CollectionHealthMemoFor(postgres).GetAsync(
             now,
             (scanNow, scanToken) => ReadFailingCollectorCountsAsync(postgres, scanNow, scanToken),
-            cancellationToken);
-        var tags = await ReadTagsAsync(postgres, cancellationToken);
-        var agentAlertGaps = await ReadAgentAlertGapsAsync(postgres, now, cancellationToken);
-        var databaseProtection = await ReadDatabaseProtectionOverdueAsync(postgres, now, cancellationToken);
-        var tagForest = await ReadTagForestAsync(postgres, cancellationToken);
+            cancellationToken));
+        var tags = await Stepped("fleet:tags", () => ReadTagsAsync(postgres, cancellationToken));
+        var agentAlertGaps = await Stepped("fleet:agent_alerts", () => ReadAgentAlertGapsAsync(postgres, now, cancellationToken));
+        var databaseProtection = await Stepped("fleet:database_protection", () => ReadDatabaseProtectionOverdueAsync(postgres, now, cancellationToken));
+        var tagForest = await Stepped("fleet:tag_forest", () => ReadTagForestAsync(postgres, cancellationToken));
         if (visibleTagIds is not null)
         {
             foreach (var serverTags in tags.Values)
@@ -923,12 +927,12 @@ AND   s.server_id <> 0";
            hot-swap the settings row mid-read, and re-reading per server would let one roll-up band some
            servers on the old pair and the rest on the new one — a mixed reading no configuration ever held,
            and the band counts and the worst-first ranking would be derived from it. */
-        var deadlockTiers = await ReadDeadlockRateThresholdsAsync(postgres, cancellationToken);
+        var deadlockTiers = await Stepped("fleet:deadlock_tiers", () => ReadDeadlockRateThresholdsAsync(postgres, cancellationToken));
         /* #6927 (V228): the blocking band's tiers, read once per roll-up for the same reason. */
-        var blockingTiers = await BlockingBandStore.ReadAsync(postgres, McpCommandDeadlines.ReadSeconds, cancellationToken);
-        var identityCapacity = await ReadIdentityCapacityAsync(postgres, now, cancellationToken, logger);
-        var databaseStates = await ReadDatabaseStatesAsync(postgres, servers, now, cancellationToken);
-        var agReplicaProblems = await ReadAgReplicaProblemsAsync(postgres, now, cancellationToken);
+        var blockingTiers = await Stepped("fleet:blocking_tiers", () => BlockingBandStore.ReadAsync(postgres, McpCommandDeadlines.ReadSeconds, cancellationToken));
+        var identityCapacity = await Stepped("fleet:identity_capacity", () => ReadIdentityCapacityAsync(postgres, now, cancellationToken, logger));
+        var databaseStates = await Stepped("fleet:database_states", () => ReadDatabaseStatesAsync(postgres, servers, now, cancellationToken));
+        var agReplicaProblems = await Stepped("fleet:ag_replica_problems", () => ReadAgReplicaProblemsAsync(postgres, now, cancellationToken));
 
         var cards = new List<FleetServerCard>(servers.Count);
         foreach (var server in servers)
@@ -974,7 +978,17 @@ AND   s.server_id <> 0";
         }
 
         return BuildRollup(cards, now, windowStartUtc, windowEndUtc, worstCount, tagForest, collectionHealthAgeSeconds,
-            allowedTagIds is null ? await ReadCollectionStateAsync(postgres, logger, cancellationToken) : null);
+            allowedTagIds is null ? await Stepped("fleet:collection_state", () => ReadCollectionStateAsync(postgres, logger, cancellationToken)) : null);
+    }
+
+    /// <summary>#12020: runs one step of the fleet roll-up with its statements named in the read's slow-read record
+    /// (<see cref="ReadScope.Step"/>), so a slow roll-up shows which read took the time. The name is a fixed string.</summary>
+    private static async Task<T> Stepped<T>(string label, Func<Task<T>> read)
+    {
+        using (ReadScope.Step(label))
+        {
+            return await read();
+        }
     }
 
     /// <summary>Builds one pre-banded card from a server's raw cross-server reads (pure — the reduction the WPF
