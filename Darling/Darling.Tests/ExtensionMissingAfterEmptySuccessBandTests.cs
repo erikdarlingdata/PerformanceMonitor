@@ -141,7 +141,7 @@ public sealed class ExtensionMissingAfterEmptySuccessBandTests
     }
 
     /// <summary>The fleet liveness read's outcome, mapped onto the band it stands for: needs_setup is EXTENSION_MISSING.</summary>
-    private static string LivenessOutcome(Window w, string collector)
+    private static string LivenessOutcome(Window w, string collector, int? frequencyMinutes = null)
     {
         var now = DateTime.UtcNow;
         var run = new CollectorFleetLiveness.RunFacts(
@@ -149,7 +149,7 @@ public sealed class ExtensionMissingAfterEmptySuccessBandTests
             w.Successes, w.Errors, w.ExtensionMissing, w.LastRun, w.LastNonSkip, w.LastProductive);
         var servers = new List<CollectorFleetLiveness.ServerFacts>
         {
-            new(1, "pg-1", null, 0, MonitoredEngineKind.AuroraPostgres, AwsRdsKind.None),
+            new(1, "pg-1", null, 0, MonitoredEngineKind.AuroraPostgres, AwsRdsKind.None, FrequencyMinutes: frequencyMinutes),
         };
 
         var json = CollectorFleetLiveness.Build(collector, 24, now.AddHours(-24), now, servers, [run]);
@@ -173,6 +173,39 @@ public sealed class ExtensionMissingAfterEmptySuccessBandTests
                 : expected;
             Assert.True(want == band, $"{surface}: expected {want}, got {band}");
         }
+    }
+
+    /// <summary>
+    /// #11926: a schedule override above 160 minutes moves the stale cutoff (240 minutes gives six hours). The fleet liveness form is given
+    /// the same resolved cadence the one-server row reads, so a last success five hours ago, inside that cutoff, is the regression WARNING on both,
+    /// not needs_setup on the fleet form. Without the resolved cadence the shipped one gives a shorter cutoff and the fleet form reads needs_setup.
+    /// </summary>
+    [Fact]
+    public void PgCpuUtilization_WithAScheduleOverride_FleetLivenessAnswersAsTheOneServerBandDoes()
+    {
+        const int overrideMinutes = 240;
+        var runs = EmptySuccessesThenExtensionMissing(DateTime.UtcNow, lastSuccessHoursAgo: 5, successRows: 5);
+        var w = Window.Of(runs);
+
+        var oneServer = new CollectorHealth
+        {
+            CollectorName = PgCpu,
+            TotalRuns = w.Total,
+            SuccessCount = w.Successes,
+            ErrorCount = w.Errors,
+            ExtensionMissingCount = w.ExtensionMissing,
+            LastSuccessTime = w.LastSuccess,
+            LastRunTime = w.LastRun,
+            LastNonSkipTime = w.LastNonSkip,
+            LastProductiveTime = w.LastProductive,
+            EffectiveFrequencyMinutes = overrideMinutes,
+        };
+
+        Assert.Equal(CollectorHealthClassifier.Warning, oneServer.HealthStatus);
+        Assert.Equal("not needs_setup", LivenessOutcome(w, PgCpu, overrideMinutes));
+
+        /* A fleet form that is not given the cadence still reads the shipped one, and the cutoffs split: this is what the override fixes. */
+        Assert.Equal(CollectorHealthClassifier.ExtensionMissing, LivenessOutcome(w, PgCpu));
     }
 
     [Fact]

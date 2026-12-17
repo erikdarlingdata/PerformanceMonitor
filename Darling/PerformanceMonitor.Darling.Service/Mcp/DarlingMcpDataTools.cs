@@ -2227,6 +2227,17 @@ ORDER BY server_name";
             if (servers.Count == 0)
                 return McpHelpers.Status("unavailable", "No enabled server is registered, so there is no fleet to report on.");
 
+            /* #11926: the one collector whose band reads its cadence here is judged at the cadence the per-server rows use, a per-server
+               or fleet schedule override first. One read of every schedule row, resolved per server in memory, only for that collector, so no other
+               fleet answer pays a read. A failed read fails the tool: the shipped cadence would give a band the one-server read does not. */
+            if (string.Equals(collector, CollectorHealthClassifier.PgCpuUtilizationCollectorName, StringComparison.Ordinal))
+            {
+                var overrides = await DarlingDataReader.ReadScheduleOverridesAsync(postgres, serverId: null, cancellationToken, throwOnFailure: true);
+                servers = servers
+                    .Select(s => s with { FrequencyMinutes = DarlingDataReader.ResolveScheduledFrequency(collector, s.ServerId, overrides) })
+                    .ToList();
+            }
+
             var runs = new List<CollectorFleetLiveness.RunFacts>();
             await using (var command = postgres.CreateCommand(CollectorFleetLiveness.LivenessSql("collection_log")))
             {
