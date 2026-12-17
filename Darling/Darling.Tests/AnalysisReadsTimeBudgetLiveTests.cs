@@ -360,8 +360,13 @@ public sealed class AnalysisReadsTimeBudgetLiveTests
                 Assert.Equal(2, doc.RootElement.GetProperty("baseline").GetProperty("fact_count").GetInt32());
                 Assert.Equal(2, doc.RootElement.GetProperty("comparison").GetProperty("fact_count").GetInt32());
                 Assert.DoesNotContain(TimeBudgetFamilies.HeldKey, TimeBudgetStore.FactKeys(doc.RootElement));
-                Assert.Equal(0, doc.RootElement.GetProperty("summary").GetProperty("new_issues").GetInt32());
-                Assert.Equal(0, doc.RootElement.GetProperty("summary").GetProperty("resolved_issues").GetInt32());
+                /* #11923: the family left out of both windows makes the comparison partial: coverage_caveat is true and the left-out count says
+                   how many, while the counts stay the real numbers of the rows listed. */
+                var summary = doc.RootElement.GetProperty("summary");
+                Assert.True(summary.GetProperty("coverage_caveat").GetBoolean());
+                Assert.Equal(1, summary.GetProperty("budgeted_families_left_out").GetInt32());
+                Assert.Equal(0, summary.GetProperty("new_issues").GetInt32());
+                Assert.Equal(0, summary.GetProperty("resolved_issues").GetInt32());
             }
             finally
             {

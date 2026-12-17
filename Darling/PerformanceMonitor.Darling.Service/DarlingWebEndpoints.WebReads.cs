@@ -1136,7 +1136,8 @@ public static partial class DarlingWebEndpoints
     /// the parameter the caller sent. The tools name <c>hours_back</c> (the MCP parameter, kept as it is for MCP callers); the web
     /// accepts both spellings, and a request that sent only <c>hours</c> was told off for a parameter it never used. A request that
     /// sent <c>hours_back</c> (alone or beside <c>hours</c>), a refusal for any other parameter, and a result that is not a refusal
-    /// envelope come back unchanged. Only the standalone word is renamed: <c>baseline_hours_back</c> stays.
+    /// envelope come back unchanged. Only the standalone word is renamed: <c>baseline_hours_back</c> stays. A refusal for
+    /// <c>baseline_hours_back</c> (#11950) keeps its parameter, but its sentence's standalone <c>hours_back</c> reads <c>hours</c>.
     /// </summary>
     internal static string NameWindowParameterTheCallerSent(string result, Func<string, string?> lookup)
     {
@@ -1149,12 +1150,20 @@ public static partial class DarlingWebEndpoints
         {
             if (JsonNode.Parse(result) is not JsonObject envelope
                 || envelope["hints"] is not JsonObject hints
-                || hints["parameter"]?.GetValue<string>() != "hours_back")
+                || hints["parameter"]?.GetValue<string>() is not ("hours_back" or "baseline_hours_back"))
             {
                 return result;
             }
 
-            hints["parameter"] = "hours";
+            var named = hints["parameter"]!.GetValue<string>();
+
+            /* #11950: a baseline_hours_back refusal (compare_analysis) names hours_back in its sentence too ("hours_back can be at most 84"),
+               the parameter this caller never sent. Its own parameter stays, and so does the word inside it. */
+            if (named is not "baseline_hours_back")
+            {
+                hints["parameter"] = "hours";
+            }
+
             if (envelope["message"]?.GetValue<string>() is { } message)
             {
                 envelope["message"] = Regex.Replace(message, @"(?<![A-Za-z0-9_])hours_back(?![A-Za-z0-9_])", "hours");
