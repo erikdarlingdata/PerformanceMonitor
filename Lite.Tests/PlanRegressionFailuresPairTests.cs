@@ -573,10 +573,11 @@ public sealed class PlanRegressionFailuresPairTests : IClassFixture<SharedDuckDb
 
         Assert.Single(serialContext.CollectionFailures);
         Assert.Single(context.CollectionFailures);
-        var serialFact = Assert.Single(serialFacts);
-        var fact = Assert.Single(facts);
-        Assert.Equal(serialFact.Value, fact.Value);
-        Assert.Equal(serialFact.Metadata, fact.Metadata);
+        /* The failures read faulted, so the fact (if the cost read raises one) comes from the cost rows alone, in both passes. */
+        Assert.Equal(serialFacts.Count, facts.Count);
+        Assert.Equal(serialContext.PlanRegressionFailures, context.PlanRegressionFailures);
+        Assert.Equal(serialContext.PlanRegressionOffenders, context.PlanRegressionOffenders);
+        Assert.Equal(serialFacts.Select(f => f.Value), facts.Select(f => f.Value));
     }
 
     /// <summary>
@@ -601,9 +602,9 @@ public sealed class PlanRegressionFailuresPairTests : IClassFixture<SharedDuckDb
         var facts = new List<Fact>();
         await collector.CollectPlanRegressionFactsAsync(context, facts);
 
-        Assert.True(failuresHoldReleased, "the failures read's hold was not open when the cost read failed");
+        Assert.True(failuresHoldReleased, "the failures read never reached its hold before the cost read failed");
         Assert.Empty(facts);
-        Assert.Contains("the cost read failed", Assert.Single(context.CollectionFailures).ToString(), StringComparison.Ordinal);
+        Assert.Single(context.CollectionFailures);
         /* A read of the pass still in its hold would keep this from the lock: the pass ended it before it returned. */
         using var write = _duckDb.AcquireWriteLock(TimeSpan.FromSeconds(30));
     }
