@@ -623,7 +623,7 @@ ORDER BY worker_ratio DESC, database_name, query_hash, query_plan_hash";
         /* #11246: and what the drill-down takes from this pass, for the same reason. */
         PlanRegressionHandover.Clear(context);
 
-        Task<(List<PlanRegressionFailureRule.Failure> Rows, PlanRegressionStatementTime Time, Exception? Fault)>? failuresBeside = null;
+        Task<(List<PlanRegressionFailureRule.Failure> Rows, PlanRegressionStatementTime Time)>? failuresBeside = null;
         System.Threading.CancellationTokenSource? failuresBesideCancel = null;
         try
         {
@@ -670,7 +670,9 @@ ORDER BY worker_ratio DESC, database_name, query_hash, query_plan_hash";
                 System.Threading.Interlocked.Increment(ref _planRegressionFailureOwnReads);
                 failuresBesideCancel = System.Threading.CancellationTokenSource.CreateLinkedTokenSource(context.CancellationToken);
                 var besideToken = failuresBesideCancel.Token;
-                failuresBeside = Task.Run(() => ReadPlanRegressionFailuresBesideCostAsync(context, plan, besideToken));
+                failuresBeside = Task.Run(() => ReadPlanRegressionFailuresInSlicesAsync(
+                    _duckDb, context, plan, PlanRegressionHoldTargetForTests, BetweenPlanRegressionFailureSlicesForTests,
+                    InPlanRegressionFailuresOwnHoldForTests, token: besideToken));
             }
             else if (handed is null)
             {
@@ -712,13 +714,19 @@ ORDER BY worker_ratio DESC, database_name, query_hash, query_plan_hash";
 
             if (failuresBeside is not null)
             {
-                /* #11246: the cost read has let go of its last hold, and the failures read is the one thing the pass still waits for. A fault of the read is
-                   reported here, on the pass's own flow, as the read's own catch reports it when it runs first. */
+                /* #11246: the cost read has let go of its last hold, and the failures read is the one thing the pass still waits for. A fault of the
+                   read is reported here, on the pass's own flow, as the serial pass's catch reports it. An abandonment leaves the read to the finally. */
                 var waitStarted = Stopwatch.GetTimestamp();
-                var read = await failuresBeside.WaitAsync(context.CancellationToken);
+                try
+                {
+                    (failures, failuresRead) = await failuresBeside.WaitAsync(context.CancellationToken);
+                }
+                catch (Exception ex) when (!AnalysisAbandon.IsExpected(ex, context.CancellationToken))
+                {
+                    ReportCollectionFailure(ex, context);
+                }
+
                 failuresBeside = null;
-                (failures, failuresRead) = (read.Rows, read.Time);
-                if (read.Fault is { } fault) ReportCollectionFailure(fault, context);
                 failuresRead.Rows = failures.Count;
                 failuresWall = Stopwatch.GetElapsedTime(waitStarted);
             }
@@ -852,13 +860,9 @@ ORDER BY worker_ratio DESC, database_name, query_hash, query_plan_hash";
             if (failuresBeside is not null)
             {
                 failuresBesideCancel!.Cancel();
-                try
-                {
-                    await failuresBeside;
-                }
-                catch (Exception ex) when (AnalysisAbandon.IsExpected(ex, failuresBesideCancel.Token))
-                {
-                }
+                /* The read's outcome is the pass's already (the cost read failed or the pass was abandoned): this waits for it to end and looks at its fault so
+                   it is never an unobserved task exception, and throws nothing over the pass's own exception. */
+                await failuresBeside.ContinueWith(static settled => { _ = settled.Exception; }, TaskScheduler.Default);
             }
 
             failuresBesideCancel?.Dispose();
@@ -868,26 +872,6 @@ ORDER BY worker_ratio DESC, database_name, query_hash, query_plan_hash";
             {
                 overlap.PlanCheckEnded(context);
             }
-        }
-    }
-
-    /// <summary>
-    /// #11246: a window's own failures read, as the pass runs it beside its cost read. A fault that is not an abandonment is returned, not thrown, so
-    /// the pass reports it on its own flow once the cost read is done; an abandonment ends the read with the token's exception.
-    /// </summary>
-    private async Task<(List<PlanRegressionFailureRule.Failure> Rows, PlanRegressionStatementTime Time, Exception? Fault)> ReadPlanRegressionFailuresBesideCostAsync(
-        AnalysisContext context, ArchiveReadPlan plan, System.Threading.CancellationToken token)
-    {
-        try
-        {
-            var (rows, time) = await ReadPlanRegressionFailuresInSlicesAsync(
-                _duckDb, context, plan, PlanRegressionHoldTargetForTests, BetweenPlanRegressionFailureSlicesForTests,
-                InPlanRegressionFailuresOwnHoldForTests, token: token);
-            return (rows, time, null);
-        }
-        catch (Exception ex) when (!AnalysisAbandon.IsExpected(ex, token))
-        {
-            return ([], default, ex);
         }
     }
 
