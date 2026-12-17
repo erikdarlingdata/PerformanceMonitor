@@ -139,6 +139,16 @@ function Invoke-Setup([string] $Setup, [string] $Label, [string] $LogName) {
     Write-Log "$Label : Setup.exe exit code 0"
 }
 
+# Velopack's Setup.exe with --silent installs and runs the --veloapp-install hook but does not launch the app (the log of the
+# first run of this job shows "Installation completed successfully!" with no process left running). A person who double-clicks
+# Setup.exe gets the app launched, so after a silent Setup this starts the installed exe from current\ as that launch.
+function Start-InstalledIfIdle($App, [string] $Step) {
+    $up = Wait-Until { $p = Get-AppProcs $App.ProcessName; if ($p.Count -gt 0) { $p } } 15
+    if ($up) { Write-Log "$Step : Setup.exe launched the app"; return }
+    Write-Log "$Step : Setup.exe --silent did not launch the app, starting $($App.InstalledExe)"
+    Start-Process -FilePath $App.InstalledExe -WorkingDirectory (Split-Path $App.InstalledExe) | Out-Null
+}
+
 function Test-App($App) {
     $name = $App.Name
     $proc = $App.ProcessName
@@ -150,6 +160,7 @@ function Test-App($App) {
 
     # Step 1: install the latest release.
     Invoke-Setup $App.OldSetup "$name step 1 (old Setup.exe)" "$name-old-setup.log"
+    Start-InstalledIfIdle $App "$name step 1"
     $running = Wait-Until { $p = Get-AppProcs $proc; if ($p.Count -gt 0) { $p } } 90
     if (-not $running) { Fail "$name step 1" "Setup.exe finished but no $proc process started within 90 seconds. Install folder: $(if (Test-Path $App.InstallRoot) { (Get-ChildItem $App.InstallRoot | ForEach-Object Name) -join ', ' } else { 'missing' })" }
     Start-Sleep -Seconds 5
@@ -253,6 +264,7 @@ function Test-App($App) {
     $old3Pid = (Get-AppProcs $proc | Select-Object -First 1).Id
     Write-Log "$name step 5 : old version running again, PID $old3Pid"
     Invoke-Setup $App.NewSetup "$name step 5 (new Setup.exe over the running old version)" "$name-new-setup.log"
+    Start-InstalledIfIdle $App "$name step 5"
     $upgraded = Wait-Until {
         $p = Get-AppProcs $proc | Where-Object { $_.Id -ne $old3Pid }
         if ($p) { $p }
