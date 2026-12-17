@@ -22433,7 +22433,61 @@ public sealed class RollupCoverage
     }
 
     /// <summary>
-    /// #10226: the successor hourly a legacy hourly's stitch reads: <paramref name="successorHourly"/>, or its io hourly (<see cref="TimescaleSupport.IoSuccessorOf"/>)
+    /// #11944: one relation <see cref="StitchedRelationSql"/> reads, and the bucket it is read from: null for the lowest arm (it is read from the
+    /// window's start), the split literal the SQL carries for each arm above it.
+    /// </summary>
+    public readonly record struct StitchedArm(string Relation, DateTime? FromUtc);
+
+    /// <summary>
+    /// #11944: the relations the FROM item <see cref="StitchedRelationSql"/> builds for <paramref name="legacy"/> reads, lowest arm first, each with the
+    /// bucket it is read from. They are read off the text that method returns, so a one, two or three relation answer (the successor alone, the frozen
+    /// rollup below the successor's floor, the io rollup above the interval rollup's) cannot drift from what the read really named. A caller that
+    /// reports which relation answered, or probes where a stitched read starts, asks this instead of probing the legacy name.
+    /// </summary>
+    public IReadOnlyList<StitchedArm> StitchedArmsOf(string legacy, StitchTier tier, DateTime windowStartUtc)
+    {
+        var from = StitchedRelationSql(legacy, "f", windowStartUtc, tier);
+        var relations = new List<string>();
+        var boundaries = new List<DateTime?>();
+        /* One relation reads "collect.R AS f", a split "(SELECT ... FROM collect.A WHERE bucket < T UNION ALL SELECT ... FROM collect.B WHERE bucket >= T) AS f". */
+        const string collect = "collect.";
+        const string stamp = "TIMESTAMP '";
+        for (var at = from.IndexOf(collect, StringComparison.Ordinal); at >= 0; at = from.IndexOf(collect, at + collect.Length, StringComparison.Ordinal))
+        {
+            var nameStart = at + collect.Length;
+            var nameEnd = nameStart;
+            while (nameEnd < from.Length && (char.IsAsciiLetterOrDigit(from[nameEnd]) || from[nameEnd] == '_'))
+            {
+                nameEnd++;
+            }
+
+            relations.Add(from[nameStart..nameEnd]);
+        }
+
+        /* An arm's split literal is the first one after its relation name: "bucket < T1" for the lowest arm, "bucket >= T1" for the next. */
+        for (var at = from.IndexOf(stamp, StringComparison.Ordinal); at >= 0; at = from.IndexOf(stamp, at + stamp.Length, StringComparison.Ordinal))
+        {
+            var literalStart = at + stamp.Length;
+            var literalEnd = from.IndexOf('\'', literalStart);
+            boundaries.Add(literalEnd > literalStart
+                && DateTime.TryParseExact(from[literalStart..literalEnd], "yyyy-MM-dd HH:mm:ss.ffffff", CultureInfo.InvariantCulture, DateTimeStyles.None, out var parsed)
+                    ? DateTime.SpecifyKind(parsed, DateTimeKind.Unspecified)
+                    : null);
+        }
+
+        var arms = new List<StitchedArm>();
+        for (var i = 0; i < relations.Count; i++)
+        {
+            /* Each split literal appears twice (the arm below ends at it, the arm above starts at it), so arm i above the first starts at literal 2i - 1. */
+            var fromUtc = i == 0 || 2 * i - 1 >= boundaries.Count ? null : boundaries[2 * i - 1];
+            arms.Add(new StitchedArm(relations[i], fromUtc));
+        }
+
+        return arms;
+    }
+
+    /// <summary>
+    /// #10226: the successor hourly a legacy hourly's stitch reads:<paramref name="successorHourly"/>, or its io hourly (<see cref="TimescaleSupport.IoSuccessorOf"/>)
     /// when the interval hourly holds no row and the io hourly does. A store that took the interval rollups and their freeze in one upgrade has an interval
     /// hourly that never filled, so its legacy hourly stitches to the io hourly that carries the hours after it, as <see cref="DailyStitchSuccessor"/> does
     /// for the dailies.
