@@ -15711,10 +15711,10 @@ LEFT JOIN LATERAL (
 
     /// <summary>
     /// #11955: <c>collect.procedure_stats</c>'s list, for the reason <see cref="QueryStatsSparseIndex"/> gives, with the entries TimescaleDB
-    /// derives from the table's indexes named again. Its orderby is the time, so a server's restart rows sit in the few batches that span the
+    /// derives from the table's indexes (the database name, alone and with the time, from the procedure name index) named again. Its orderby is the time, so a server's restart rows sit in the few batches that span the
     /// restart and the entry skips nearly every other one.
     /// </summary>
-    public const string ProcedureStatsSparseIndex = "minmax(sample_interval_seconds)";
+    public const string ProcedureStatsSparseIndex = "minmax(sample_interval_seconds), bloom(database_name), bloom(database_name, collection_time)";
 
     /// <summary>The sparse-entry list <paramref name="table"/> wants (#11955), or <c>null</c> for a table with none.</summary>
     public static string? RestartRowSparseIndexFor(string table)
