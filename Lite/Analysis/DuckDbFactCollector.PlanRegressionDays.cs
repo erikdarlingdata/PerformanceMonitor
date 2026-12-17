@@ -88,9 +88,6 @@ public partial class DuckDbFactCollector
     /// <summary>A test seam: the holds the last read by day took when it answered.</summary>
     internal int PlanRegressionDayHoldsForTests { get; private set; }
 
-    /// <summary>A test seam (#11246): true prices and reads the days older than both windows' scans as the read did before they were left out.</summary>
-    internal bool PlanRegressionOldDaysOffForTests { get; set; }
-
     /// <summary>A test seam (#11246): the interval days the last read by day left out because no row of them passes either window.</summary>
     internal int PlanRegressionOldDaysLeftOutForTests { get; private set; }
 
@@ -249,6 +246,8 @@ public partial class DuckDbFactCollector
                its end) can still belong to the other window, and a row it passes changes the day's newest rows, so such a day is never taken from its file. */
             var hotDays = new HashSet<DateOnly>();
             var hotPassingDays = new HashSet<DateOnly>();
+            /* #11246: the time to here is the day map, the files' listing and their bounds, none of it under a lock. */
+            time.DayFilesPrepare = Stopwatch.GetElapsedTime(started);
             await HoldAsync("hot count", 0, async connection =>
             {
                 /* The listing above ran with no lock, and this hold's lock wait is the time an archive pass uses. The pass moves a day's last hot rows
@@ -329,6 +328,7 @@ GROUP BY 1";
                    by itself below, so a bad file costs its own day only. */
                 var oneRead = new HashSet<string>(StringComparer.Ordinal);
                 var oneReadSums = default(Dictionary<(string, long, string?, long?, string?, string?), BucketPartial>[]);
+                var sumsStarted = Stopwatch.GetTimestamp();
                 if (!PlanRegressionDayFilesOneReadOffForTests)
                 {
                     var wanted = dayPlans.Where(d => d.Served.Any(x => x) && d.Bounds.Rows > 0 && File.Exists(d.Path)).Select(d => (d.Path, d.Served)).ToList();
@@ -377,6 +377,8 @@ GROUP BY 1";
                     sums[1] = oneReadSums[1];
                 }
 
+                time.DayFileSums = Stopwatch.GetElapsedTime(sumsStarted);
+
                 /* A day the windows leave wholly out has no hour to price. */
                 foreach (var hour in hourRows.Keys.Where(h => leftOutOfBoth.Contains(DateOnly.FromDateTime(h))).ToList()) hourRows.Remove(hour);
             }
@@ -385,10 +387,8 @@ GROUP BY 1";
                last_execution_time of its rows in every derived file is known and earlier), and the hot table holds no passing row of it. Its rows pass
                nothing, so the read's rows are the same, and its files are not opened for it nor its rows priced. An unknown newest reads the day. */
             var earliestStart = scans[0].ScanStart < scans[1].ScanStart ? scans[0].ScanStart : scans[1].ScanStart;
-            var oldDays = PlanRegressionOldDaysOffForTests
-                ? []
-                : hourRows.Keys.Select(h => DateOnly.FromDateTime(h)).Distinct()
-                    .Where(d => !hotPassingDays.Contains(d) && !newestUnknown.Contains(d) && newestOfDay.TryGetValue(d, out var newest) && newest < earliestStart).ToList();
+            var oldDays = hourRows.Keys.Select(h => DateOnly.FromDateTime(h)).Distinct()
+                .Where(d => !hotPassingDays.Contains(d) && !newestUnknown.Contains(d) && newestOfDay.TryGetValue(d, out var newest) && newest < earliestStart).ToList();
             foreach (var oldDay in oldDays) leftOutOfBoth.Add(oldDay);
             foreach (var hour in hourRows.Keys.Where(h => oldDays.Contains(DateOnly.FromDateTime(h))).ToList()) hourRows.Remove(hour);
             PlanRegressionOldDaysLeftOutForTests = oldDays.Count;
@@ -497,6 +497,9 @@ GROUP BY 1";
 
             time.Held = longest;
             time.Rows = result.Count;
+            /* #11246: what the read spent outside its holds: its time in all less the holds' lock waits and statements. */
+            var outside = Stopwatch.GetElapsedTime(started) - time.Wait - time.Statement;
+            time.OutsideHolds = outside > TimeSpan.Zero ? outside : TimeSpan.Zero;
             PlanRegressionDayHoldsForTests = holds;
             outcomeKnown = true;
             AppLogger.Info("DuckDbFactCollector", Line("answered by days"));
@@ -558,6 +561,10 @@ GROUP BY 1";
             ? "true"
             : $"filename IN ({string.Join(", ", files.Where(f => f.Served[win]).Select(f => $"'{Name(f.Path)}'"))})";
 
+        /* A window that takes some of the files filters on the file name DuckDB returns, and a name that came back in another form than the one passed in
+           would match nothing and leave the window with no rows. Every row of the read is counted beside the rows whose name is one of the names passed
+           in, in the same statement, so a mismatch ends the read and the per-file read takes over (as the day files' bounds read does). */
+        var checkNames = windows.Any(w => !files.All(f => f.Served[w]));
         var blocks = new List<string>();
         foreach (var win in windows)
         {
@@ -574,6 +581,11 @@ GROUP BY 1";
             await single.ExecuteNonQueryAsync(token);
         }
 
+        if (checkNames)
+        {
+            blocks.Add($"count(*), count(*) FILTER (WHERE filename IN ({string.Join(", ", files.Select(f => $"'{Name(f.Path)}'"))}))");
+        }
+
         using var cmd = connection.CreateCommand();
         cmd.Parameters.Add(new DuckDBParameter { Value = context.ServerId });
         var text = $@"SELECT database_name, query_id, replica_role, query_hash, plan_id, query_plan_hash,
@@ -586,6 +598,13 @@ GROUP BY database_name, query_id, replica_role, query_hash, plan_id, query_plan_
         using var reader = await cmd.ExecuteReaderAsync(token);
         while (await reader.ReadAsync(token))
         {
+            if (checkNames)
+            {
+                var counts = 6 + windows.Count * 11;
+                if (Convert.ToInt64(reader.GetValue(counts), CultureInfo.InvariantCulture) != Convert.ToInt64(reader.GetValue(counts + 1), CultureInfo.InvariantCulture))
+                    throw new InvalidOperationException("The day file read named a file that was not asked for.");
+            }
+
             for (var k = 0; k < windows.Count; k++)
             {
                 var block = 6 + k * 11;
