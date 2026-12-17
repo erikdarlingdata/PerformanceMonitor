@@ -87,7 +87,10 @@ public sealed class QueryStatsComparisonRollupLiveTests
             await using var fresh = new ViewerDataService(scratch.ConnectionString);
             var afterBump = Rows(await fresh.GetQueryStatsComparisonAsync(ServerId, Current.Start, Current.End, Baseline.Start, Baseline.End, cancellationToken: ct));
             Assert.Equal(expected, afterBump);
-            Assert.NotEqual(expected, await RawAsync(connection, Current, Baseline, ct));
+            var rawAfter = await RawAsync(connection, Current, Baseline, ct);
+            var h0Before = expected.Single(r => r.Database == "DbA" && r.Hash == "0xH0");
+            var h0After = rawAfter.Single(r => r.Database == "DbA" && r.Hash == "0xH0");
+            Assert.True(!expected.SequenceEqual(rawAfter), $"before {h0Before} after {h0After}");
         });
 
     [Fact]
