@@ -1696,9 +1696,8 @@ const passReads = new WeakMap();
    connections for their whole run and every later request on the page queued behind them: the tab's small reads, and the
    page's own ping, store size and alert badge, which have nothing to do with the tab. At most HEAVY_READ_CAP of these are in
    flight at once per page; the rest wait their turn here, in the order asked, and every other read is sent at once. A heavy
-   read whose caller aborts while it waits is dropped without a request. The four took two rounds, so the slowest of them landed
-   later than it would alone, while nothing else on the page waited on them. (#11970: the two rounds also made a panel in view wait
-   for an earlier panel's read, so the four now go under the combined cap below and not under HEAVY_READ_CAP.) The server's own long-read limit is per store, across
+   read whose caller aborts while it waits is dropped without a request. The four take two rounds, so the slowest of them lands
+   later than it would alone, while nothing else on the page waits on them. The server's own long-read limit is per store, across
    every visitor; this one is the page's share of it.
    The connection hold is an HTTP/1.1 matter: the plain-HTTP listeners (loopback, and the network listener without a certificate)
    and a front door reached over plain HTTP. Over TLS the browser negotiates HTTP/2, one connection carries every request as its
@@ -1712,11 +1711,6 @@ const passReads = new WeakMap();
    first, the baseline and the daily summary last), the strips paint after the first rounds and the slow reads no longer sit on the
    browser's connections beside the page's own. */
 const HEAVY_PAGE_READS = new Set(["get_query_store_clutter", "get_query_store_regressions", "get_query_heatmap", "get_plan_corrections"]);
-/* #11970: the cap of two applies to the reads a caller marks `options.heavy` (the Overview's, #8554), not to the four Query Store reads above.
-   Those four are one read per panel, and each panel sends its read only when it is within a screen of the viewport (lazy-panels.js, #11848),
-   so with the cap of two the heatmap and the plan corrections panels, in view, sat waiting for the clutter and regressions reads to end
-   (the heatmap started 2 ms after clutter ended). The four now share the gate's combined cap (GATED_READ_CAP) with the other long reads
-   of the tab, which is what keeps the browser's connections free (#8681) and the page's share of the store small. */
 const HEAVY_READ_CAP = 2;
 /* #8632: the Queries tab's other long reads. On a server's first visit the three duration trends and the two top lists at
    detail=full took 3 to 6 s each, were sent at once with the rest of the tab, and held five of the browser's six connections
@@ -1736,9 +1730,8 @@ let heavyInFlight = 0;
 let gatedInFlight = 0;
 const gateWaiting = [];
 
-/** True for a read the page sends through the read gate (#8452): the Queries tab's four Query Store reads. The gate keeps
- *  them from holding the browser's connections over HTTP/1.1; over HTTP/2 it only limits how many of them run side by side.
- *  They take the gate's combined cap with the tab's other long reads, not the tighter `options.heavy` cap (#11970). */
+/** True for a read the page sends through the heavy-read gate (#8452): the Queries tab's four Query Store reads. The gate keeps
+ *  them from holding the browser's connections over HTTP/1.1; over HTTP/2 it only limits how many of them run side by side. */
 export function isHeavyPageRead(tool) {
   return HEAVY_PAGE_READS.has(tool);
 }
@@ -2321,7 +2314,7 @@ export function readTool(tool, params, signal, options) {
      a table, a stat or any other caller passes none and its read keeps the old budget, and so does a read of a level (withPlotPoints). */
   const plotPx = options && options.plotPx > 0 ? options.plotPx : 0;
   const sized = withPlotPoints(tool, plan.params, plotPx);
-  return apiGetJoined("/api/read/" + tool + buildQuery(withDatabaseFilter(tool, sized)), signal, options && options.heavy ? "heavy" : isHeavyPageRead(tool) || isLongTabRead(tool, params) ? "long" : null, PASS_SHARED_READS.has(tool))
+  return apiGetJoined("/api/read/" + tool + buildQuery(withDatabaseFilter(tool, sized)), signal, isHeavyPageRead(tool) || !!(options && options.heavy) ? "heavy" : isLongTabRead(tool, params) ? "long" : null, PASS_SHARED_READS.has(tool))
     .then(localizeWindowNote)
     .then((res) => finishCustomRange(res, plan, bucketStarts))
     .then((res) => (selection && res && res.kind === "data" ? { ...res, data: trimToRange(res.data, selection.startMs, selection.endMs, 0, bucketStarts) } : res));
