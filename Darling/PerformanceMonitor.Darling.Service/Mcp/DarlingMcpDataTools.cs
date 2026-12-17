@@ -2136,7 +2136,7 @@ public sealed class DarlingMcpDataTools
                     : connectDownSince.HasValue
                         ? ServerHealthClassifier.UnreachableReason(connectDownSince.Value, s.LastConnectError)
                         : null,
-                connect_down_since = s.IsEnabled ? connectDownSince?.ToString("o") : null,
+                connect_down_since = s.IsEnabled ? McpHelpers.FormatUtcInstant(connectDownSince) : null,
                 last_connect_error = s.IsEnabled && connectDownSince.HasValue ? s.LastConnectError : null,
                 read_only = s.ServerName.EndsWith(":RO", StringComparison.Ordinal),
                 last_collection = McpHelpers.FormatUtcInstant(s.LastCollection),
@@ -4273,7 +4273,7 @@ ORDER BY server_name";
                 */
                 blocking_duration = blocking.Select(b => new
                 {
-                    time = b.Time.ToString("o"),
+                    time = McpHelpers.FormatUtcInstant(b.Time),
                     event_count = b.EventCount,
                     total_duration_ms = b.TotalDurationMs,
                     max_duration_ms = b.MaxDurationMs,
@@ -4281,7 +4281,7 @@ ORDER BY server_name";
                 }),
                 deadlock_severity = deadlocks.Select(d => new
                 {
-                    time = d.Time.ToString("o"),
+                    time = McpHelpers.FormatUtcInstant(d.Time),
                     victim_count = d.VictimCount,
                     /* Every process's wait, not just the victims' -- the Dashboard analyzer's semantics. */
                     total_wait_ms = d.TotalWaitMs,

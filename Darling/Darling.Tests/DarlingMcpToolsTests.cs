@@ -464,6 +464,9 @@ public sealed class DarlingMcpToolsTests
                 Assert.Equal("CPU_SQL_PERCENT", finding.GetProperty("leaf_fact").GetProperty("key").GetString());
                 Assert.Equal(2, finding.GetProperty("fact_count").GetInt32());
                 Assert.False(string.IsNullOrEmpty(finding.GetProperty("time_range").GetProperty("start").GetString()));
+                /* #11943: the analysis time and the time range are UTC instants, and each ends in Z. */
+                Assert.EndsWith("Z", finding.GetProperty("analysis_time").GetString()!, StringComparison.Ordinal);
+                Assert.EndsWith("Z", finding.GetProperty("time_range").GetProperty("start").GetString()!, StringComparison.Ordinal);
 
                 /* A lone finding has no co-fired siblings — present and empty, not omitted. */
                 Assert.Empty(finding.GetProperty("co_fired").EnumerateArray());

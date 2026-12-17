@@ -202,12 +202,12 @@ public sealed class DarlingMcpQueryStoreRegressionTools
                     lookback: it is everything collected before the window, so a longer hours_back makes
                     the recent window bigger AND the baseline shorter.
                 */
-                recent_window_start = start.ToString("o"),
-                recent_window_end = end.ToString("o"),
+                recent_window_start = McpHelpers.FormatUtcInstant(start),
+                recent_window_end = McpHelpers.FormatUtcInstant(end),
                 /* #4195: a fixed lookback ending at recent_window_start, not "every capture ever collected
                    before it" - the baseline no longer grows with retention. */
-                baseline_start = baselineStart.ToString("o"),
-                baseline_end = start.ToString("o"),
+                baseline_start = McpHelpers.FormatUtcInstant(baselineStart),
+                baseline_end = McpHelpers.FormatUtcInstant(start),
                 cost_baseline_start = costBaselineStart,
                 failure_baseline_start = failureBaselineStart,
                 baseline_is = tableSpans is not null
