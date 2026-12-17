@@ -3326,7 +3326,9 @@ function Stop-DarlingLeftoverStore([string]$RuntimeFolder, [string]$DataDirector
     if (-not $GetProcesses) {
         $GetProcesses = { @(Get-CimInstance -ClassName Win32_Process -Filter "Name = 'postgres.exe'" -ErrorAction SilentlyContinue | ForEach-Object { [pscustomobject]@{ ProcessId = $_.ProcessId; Path = $_.ExecutablePath } }) }
     }
-    if (-not $RunPgCtl) { $RunPgCtl = { param($exe, $pgArgs) $null = & $exe $pgArgs 2>&1; $LASTEXITCODE } }
+    # 'Continue' for the call: under 'Stop' Windows PowerShell 5.1 turns a line pg_ctl writes to stderr into a terminating error, and
+    # the wait below would never run for a server that is on its way out.
+    if (-not $RunPgCtl) { $RunPgCtl = { param($exe, $pgArgs) $ErrorActionPreference = 'Continue'; & $exe $pgArgs 2>&1 | ForEach-Object { Write-Host "  $_" }; $LASTEXITCODE } }
     $prefix = [System.IO.Path]::GetFullPath($RuntimeFolder).TrimEnd('\') + '\'
     $own = { @(& $GetProcesses | Where-Object { $_.Path -and ([System.IO.Path]::GetFullPath($_.Path)).StartsWith($prefix, [StringComparison]::OrdinalIgnoreCase) }) }
     $running = @(& $own)

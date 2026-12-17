@@ -381,6 +381,13 @@ public sealed class DarlingPostmasterOwnershipTests
                       $said = Stop-DarlingLeftoverStore $runtime $data 1 $get $stubborn 6>&1
                       'stubborn=' + ($said | Where-Object { $_ -is [string] -and $_ -in @('none', 'stopped', 'remaining') })
                       'stubbornSaysHowToStop=' + (($said | Out-String) -match 'Stop it by hand')
+
+                      # The real call, to a program that writes to stderr and exits nonzero, as pg_ctl does when the server is already on its way out.
+                      $ErrorActionPreference = 'Stop'
+                      Copy-Item "$env:SystemRoot\System32\curl.exe" (Join-Path $runtime 'pgsql\bin\pg_ctl.exe') -Force
+                      $script:looks = 0
+                      $leaving = { $script:looks++; if ($script:looks -lt 3) { [pscustomobject]@{ ProcessId = 1; Path = (Join-Path $runtime 'pgsql\bin\postgres.exe') } } }
+                      'stderrThenGone=' + (Stop-DarlingLeftoverStore $runtime $data 5 $leaving 6>$null)
                       """);
 
                 Assert.Equal(
@@ -389,7 +396,7 @@ public sealed class DarlingPostmasterOwnershipTests
                         "ownStopped=stopped", "ownPgCtlCalls=1",
                         "ownPgCtlArgs=stop -D " + Path.Combine(folder, "store", "pg") + " -m fast -w -t 2",
                         "otherSurvived=2",
-                        "stubborn=remaining", "stubbornSaysHowToStop=True",
+                        "stubborn=remaining", "stubbornSaysHowToStop=True", "stderrThenGone=stopped",
                     ],
                     lines);
             }
