@@ -1491,7 +1491,7 @@ public partial class ServerTab : UserControl
                     RunningJobsNoDataMessage.Visibility = System.Windows.Visibility.Visible;
                 })));
             }
-            catch (Exception ex) when (ex is not OperationCanceledException)
+            catch (Exception ex) when (ex is not OperationCanceledException && !ReadScope.IsCancelled) /* #11933: a superseded pass's interrupted read is not a failed read */
             {
                 AppLogger.Info("ServerTab", $"[{_server.DisplayName}] Running jobs read failed: {ex.Message}");
                 _runningJobsFilterMgr!.UpdateData(new List<RunningJobRow>());
