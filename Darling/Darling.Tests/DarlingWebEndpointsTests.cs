@@ -535,9 +535,15 @@ public sealed class DarlingWebEndpointsTests
         Assert.Equal(refusal, DarlingWebEndpoints.NameWindowParameterTheCallerSent(refusal, _ => null));
         const string Data = "{\"status\":\"ok\",\"hints\":{\"parameter\":\"hours_back\"}}";
         Assert.Equal(Data, DarlingWebEndpoints.NameWindowParameterTheCallerSent(Data, k => k == "hours" ? "1" : null));
-        /* A refusal for a different parameter keeps its wording, even when it mentions hours_back. */
-        var other = McpHelpers.Refusal("baseline_hours_back", "baseline_hours_back must be greater than hours_back.");
+        /* A refusal for a parameter other than the two window ones keeps its wording. */
+        var other = McpHelpers.Refusal("limit", "limit must be greater than hours_back.");
         Assert.Equal(other, DarlingWebEndpoints.NameWindowParameterTheCallerSent(other, k => k == "hours" ? "4" : null));
+        /* #11950: a baseline_hours_back refusal keeps its parameter and its own word, but reads hours where it said hours_back. */
+        var baseline = McpHelpers.Refusal("baseline_hours_back", "baseline_hours_back must be greater than hours_back.");
+        var renamed = JsonNode.Parse(DarlingWebEndpoints.NameWindowParameterTheCallerSent(baseline, k => k == "hours" ? "4" : null))!;
+        Assert.Equal("baseline_hours_back", (string?)renamed["hints"]!["parameter"]);
+        Assert.Equal("baseline_hours_back must be greater than hours.", (string?)renamed["message"]);
+        Assert.Equal(baseline, DarlingWebEndpoints.NameWindowParameterTheCallerSent(baseline, k => k == "hours_back" ? "4" : null));
     }
 
     [Fact]
