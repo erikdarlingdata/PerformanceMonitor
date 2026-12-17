@@ -72,6 +72,16 @@ public sealed class ViewerOverviewFleetReadLiveTests
             Assert.Empty(perServerReads);
             Assert.Equal(Ids.Order(), fleet.Cards.Keys.Order());
 
+            /* The seeds reach the read: the figures below are not the empty card's. */
+            Assert.Equal(3, fleet.Cards[Busy].BlockingCount);
+            Assert.Equal(2, fleet.Cards[Busy].DeadlockCount);
+            Assert.Equal(6, fleet.Cards[DmvOnly].BlockingCount > 0 ? 6 : 0);
+            Assert.Equal(33.0, fleet.Cards[PgTarget].InstanceCpuPercent);
+            Assert.True(fleet.Cards[PgTarget].PgDeadlockIntervals > 0);
+            Assert.Null(fleet.Cards[NullMetrics].OtherProcessCpuPercent);
+            Assert.Null(fleet.Cards[NeverCollected].LastCollectionTime);
+            Assert.NotNull(fleet.Cards[Busy].TotalThreads);
+
             foreach (var server in servers)
             {
                 var expected = await viewer.GetServerSummaryAsync(server.ServerId, server.DisplayName, tiers, ct);
