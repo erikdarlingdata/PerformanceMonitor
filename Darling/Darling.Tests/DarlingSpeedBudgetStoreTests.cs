@@ -105,6 +105,35 @@ public sealed class DarlingSpeedBudgetStoreTests : IClassFixture<DarlingSpeedBud
         }
     }
 
+    /// <summary>
+    /// #11715: a busy real store's three biggest raw tables hold 6 hour chunks, so the newest day is four chunks a table and a raw read of it scans one chunk
+    /// of a quarter of the day, not one daily chunk holding every server's rows. The seed sets that width before it writes, and the busy server's rows an hour
+    /// are a test store's measured ones (about 23,000, 30,000 and 28,000 an hour at scale 1.0), not the plan's figures.
+    /// </summary>
+    [Fact]
+    public async Task TheBusiestRawTables_HoldSixHourChunks_AtARealStoresDensity()
+    {
+        var seeded = Seeded;
+        var busy = seeded.Servers.Single(s => s.Kind == DarlingSeededServerKind.Busy).ServerId;
+        var weekStart = seeded.StartUtc.ToString("yyyy-MM-dd HH:mm:ss", System.Globalization.CultureInfo.InvariantCulture);
+
+        foreach (var (table, perHour) in new[] { ("query_stats", 23_000.0), ("procedure_stats", 30_000.0), ("query_store_stats", 28_000.0) })
+        {
+            var width = await QueryAsync(seeded,
+                $"SELECT EXTRACT(EPOCH FROM time_interval)::bigint / 3600 FROM timescaledb_information.dimensions WHERE hypertable_schema = 'collect' AND hypertable_name = '{table}'");
+            Assert.Equal(6L, Convert.ToInt64(Assert.Single(width)[0]));
+
+            /* A day holds four 6 hour chunks, so the week holds at least 28 and none is a daily chunk. */
+            var chunks = await CountAsync(seeded, $"SELECT count(*) FROM timescaledb_information.chunks WHERE hypertable_schema = 'collect' AND hypertable_name = '{table}'");
+            Assert.True(chunks >= 28, $"{table} holds {chunks} chunks for a week of 6 hour chunks.");
+
+            /* The week only: the Query Store tables also hold the days before it. */
+            var busyRows = await CountAsync(seeded, $"SELECT count(*) FROM collect.{table} WHERE server_id = {busy} AND collection_time >= TIMESTAMP '{weekStart}'");
+            var seededPerHour = busyRows / (7.0 * 24) / DarlingSpeedBudgetSeedFixture.Scale;
+            Assert.InRange(seededPerHour, perHour / 1.5, perHour * 1.5);
+        }
+    }
+
     [Fact]
     public async Task RowsPerServer_FollowTheServerScale_AndTheStoresCadence()
     {
