@@ -114,8 +114,9 @@ public sealed class CliSavedPasswordKeyTests
             using var output = new StringWriter();
             using var error = new StringWriter();
 
+            /* The real probe: it refuses the password before it opens a connection, so no server is needed. */
             var exit = await DarlingCliCommands.ValidateConfigAsync(
-                configPath, output, error, _ => null, TestContext.Current.CancellationToken, ProbeThatNeedsThePassword);
+                configPath, output, error, _ => null, TestContext.Current.CancellationToken);
 
             var text = output.ToString();
             Assert.Contains("[FAIL]", text, StringComparison.Ordinal);
@@ -156,6 +157,29 @@ public sealed class CliSavedPasswordKeyTests
             Assert.NotNull(connectedTo);
             Assert.NotNull(given);
             Assert.Equal(Secret, DarlingSecrets.ResolvePassword(connectedTo, out _, given));
+        }
+        finally
+        {
+            Directory.Delete(dir, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task DropXeSessions_WhenTheKeyCannotBeRead_SaysSoAndNotThatTheServiceIsLoading()
+    {
+        var dir = Directory.CreateTempSubdirectory("cli-saved-password-key-").FullName;
+        try
+        {
+            var configPath = WriteConfig(dir, writeKey: false);
+            using var output = new StringWriter();
+            using var error = new StringWriter();
+
+            /* The public verb with its own connector: the password is refused before a connection is opened. */
+            var exit = await DarlingCliCommands.DropXeSessionsAsync(
+                ["SQL2022", "--dry-run", "--config", configPath], output, error, TestContext.Current.CancellationToken);
+
+            Assert.Contains(DarlingCliSealKey.CommandLineKeyUnreadableReason, error.ToString(), StringComparison.Ordinal);
+            Assert.Equal(DarlingCliCommands.DropXeSessionsExitCode.TargetUnavailable, exit);
         }
         finally
         {
