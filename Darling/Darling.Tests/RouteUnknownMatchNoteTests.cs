@@ -11,6 +11,7 @@ using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 using Npgsql;
+using PerformanceMonitor.Common;
 using PerformanceMonitor.Darling.Service;
 using PerformanceMonitor.Darling.Service.Mcp;
 using PerformanceMonitor.Darling.Storage;
@@ -40,7 +41,7 @@ public sealed class RouteUnknownMatchNoteTests
         foreach (var matches in new[]
         {
             "High CPU", "high cpu", "Server Restored", "performance", "Performance", "*", "Analysis: *", "Analysis: Missing index",
-            "External:billing:disk-full",
+            "External:billing:disk-full", InvestigationTriggerKinds.ChangeWatchMetric, "change watch",
         })
         {
             Assert.Null(NotificationRouteKinds.UnknownMetricNote(matches));
@@ -51,6 +52,13 @@ public sealed class RouteUnknownMatchNoteTests
         Assert.Null(NotificationRouteKinds.UnknownMetricNote("Custom:42", stored));
         Assert.NotNull(NotificationRouteKinds.UnknownMetricNote("Custom:43", stored));
         Assert.NotNull(NotificationRouteKinds.UnknownMetricNote("Disk watch", stored));
+
+        /* Lite has no custom rules and never opens a change watch: its sentence leaves the rule words out, and Change Watch matches nothing there. */
+        var lite = NotificationRouteKinds.UnknownMetricNote("Custom:42", null, lite: true);
+        Assert.NotNull(lite);
+        Assert.DoesNotContain("custom alert rule", lite, StringComparison.OrdinalIgnoreCase);
+        Assert.NotNull(NotificationRouteKinds.UnknownMetricNote(InvestigationTriggerKinds.ChangeWatchMetric, null, lite: true));
+        Assert.Null(NotificationRouteKinds.UnknownMetricNote("High CPU", null, lite: true));
     }
 
     [Fact]
@@ -60,6 +68,7 @@ public sealed class RouteUnknownMatchNoteTests
         var ct = TestContext.Current.CancellationToken;
         var scratch = await ScratchPostgres.CreateAsync(BaseConnectionString!, ct);
         var bodySucceeded = false;
+        long customId;
         try
         {
             await using (var connection = new NpgsqlConnection(scratch.ConnectionString))
@@ -69,6 +78,8 @@ public sealed class RouteUnknownMatchNoteTests
                 /* The route functions are made by the owner, as the managed batch does. */
                 await using var functions = new NpgsqlCommand(DarlingManagedRoles.BuildNotificationRouteFunctionsSql("config"), connection);
                 await functions.ExecuteNonQueryAsync(ct);
+                await using var rule = new NpgsqlCommand("INSERT INTO config.custom_alert_rules (name, definition) VALUES ('Disk watch', '{}'::jsonb) RETURNING id", connection);
+                customId = Convert.ToInt64(await rule.ExecuteScalarAsync(ct), System.Globalization.CultureInfo.InvariantCulture);
             }
 
             await using var source = NpgsqlDataSource.Create(scratch.ConnectionString);
@@ -90,6 +101,26 @@ public sealed class RouteUnknownMatchNoteTests
             var elsewhere = JsonDocument.Parse(await DarlingMcpAlertTools.UpdateNotificationRoute(source, knownId, enabled: false, cancellationToken: ct)).RootElement;
             Assert.Equal("updated", elsewhere.GetProperty("status").GetString());
             Assert.Equal(JsonValueKind.Null, elsewhere.GetProperty("note").ValueKind);
+
+            /* A Custom:<id> match is known when the stored rule has the id, and unknown otherwise. */
+            var storedRule = JsonDocument.Parse(await DarlingMcpAlertTools.CreateNotificationRoute(source, CustomAlertEvaluator.MetricNameFor(customId), cancellationToken: ct)).RootElement;
+            Assert.Equal("created", storedRule.GetProperty("status").GetString());
+            Assert.DoesNotContain("matches nothing", storedRule.GetProperty("note").GetString(), StringComparison.Ordinal);
+            var strayRule = JsonDocument.Parse(await DarlingMcpAlertTools.CreateNotificationRoute(source, CustomAlertEvaluator.MetricNameFor(customId + 1000), cancellationToken: ct)).RootElement;
+            Assert.Equal("created", strayRule.GetProperty("status").GetString());
+            Assert.Contains("matches nothing", strayRule.GetProperty("note").GetString(), StringComparison.Ordinal);
+
+            /* A rules read that fails is no note, never a failed write: the route is created all the same. */
+            await using (var owner = new NpgsqlConnection(scratch.ConnectionString))
+            {
+                await owner.OpenAsync(ct);
+                await using var drop = new NpgsqlCommand("DROP TABLE config.custom_alert_rules CASCADE", owner);
+                await drop.ExecuteNonQueryAsync(ct);
+            }
+
+            var blind = JsonDocument.Parse(await DarlingMcpAlertTools.CreateNotificationRoute(source, "Custom:7", cancellationToken: ct)).RootElement;
+            Assert.Equal("created", blind.GetProperty("status").GetString());
+            Assert.DoesNotContain("matches nothing", blind.GetProperty("note").GetString(), StringComparison.Ordinal);
             bodySucceeded = true;
         }
         finally

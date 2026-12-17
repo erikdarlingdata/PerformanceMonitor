@@ -9,6 +9,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using PerformanceMonitor.Common;
 
 namespace PerformanceMonitor.Notifications;
 
@@ -71,13 +72,17 @@ public static class NotificationRouteKinds
     /// every-metric or analysis match, or a census metric or recovery name, it does not start with a dynamic prefix whose names cannot be
     /// listed (<c>External:</c>, <c>Analysis: </c>), and it is not the <c>Custom:&lt;rule id&gt;</c> name of one of
     /// <paramref name="customMetricNames"/>. A custom rule's alerts carry <c>Custom:&lt;id&gt;</c>, never the rule's own name
-    /// (<c>CustomAlertEvaluator.MetricNameFor</c>), so that is the name a route has to spell. A route is still saved either way: a custom
-    /// rule or an external source can use any name, so this only words a hint for the writer's answer.</summary>
-    /// <param name="customMetricNames">The <c>Custom:&lt;id&gt;</c> names of the stored custom alert rules, or null for a product with none.</param>
-    public static bool IsUnknownExactMetric(string? metricMatch, IEnumerable<string>? customMetricNames = null)
+    /// (<c>CustomAlertEvaluator.MetricNameFor</c>), so that is the name a route has to spell. The name an agent dispatch resolves its route
+    /// under, <see cref="InvestigationTriggerKinds.ChangeWatchMetric"/>, is known too: it is no alert metric, but the route does match it
+    /// (<c>InvestigationDispatchCore.OpenChangeWatchAsync</c>, the only dispatch that is not an alert row). A route is still saved either way:
+    /// a custom rule or an external source can use any name, so this only words a hint for the writer's answer.</summary>
+    /// <param name="customMetricNames">The <c>Custom:&lt;rule id&gt;</c> names of the stored custom alert rules, or null for a product with none.</param>
+    /// <param name="lite">True for Lite, which has no custom alert rules and never opens a change watch, so neither name is known there.</param>
+    public static bool IsUnknownExactMetric(string? metricMatch, IEnumerable<string>? customMetricNames = null, bool lite = false)
     {
         var match = (metricMatch ?? string.Empty).Trim();
-        if (match.Length == 0 || MatchKind(match) != ExactMetric || s_knownMetricNames.Contains(match))
+        if (match.Length == 0 || MatchKind(match) != ExactMetric || s_knownMetricNames.Contains(match)
+            || (!lite && string.Equals(match, InvestigationTriggerKinds.ChangeWatchMetric, StringComparison.OrdinalIgnoreCase)))
         {
             return false;
         }
@@ -97,10 +102,10 @@ public static class NotificationRouteKinds
     }
 
     /// <summary>The sentence a route write adds to its answer for <see cref="IsUnknownExactMetric"/> (#12001), or null for a match that
-    /// can match an alert.</summary>
-    public static string? UnknownMetricNote(string? metricMatch, IEnumerable<string>? customMetricNames = null) =>
-        IsUnknownExactMetric(metricMatch, customMetricNames)
-            ? $"No known alert metric or custom alert rule is named '{(metricMatch ?? string.Empty).Trim()}', so the route is saved but matches nothing until an alert is raised under exactly that name (get_notification_routes lists the metric names, and a custom alert rule's alerts are named Custom:<rule id>)."
+    /// can match an alert. <paramref name="lite"/> leaves the custom alert rule words out, as Lite has none.</summary>
+    public static string? UnknownMetricNote(string? metricMatch, IEnumerable<string>? customMetricNames = null, bool lite = false) =>
+        IsUnknownExactMetric(metricMatch, customMetricNames, lite)
+            ? $"No known alert metric{(lite ? "" : " or custom alert rule")} is named '{(metricMatch ?? string.Empty).Trim()}', so the route is saved but matches nothing until an alert is raised under exactly that name (get_notification_routes lists the metric names{(lite ? "" : ", and a custom alert rule's alerts are named Custom:<rule id>")})."
             : null;
 
     /// <summary>Whether <paramref name="metricMatch"/> is the <c>*</c> match (the same rule as <see cref="NotificationRoute.IsWildcard"/>).</summary>

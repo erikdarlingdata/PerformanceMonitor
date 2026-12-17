@@ -116,7 +116,6 @@ public sealed partial class DarlingMcpAlertTools
             }
 
             var match = NormalizeRouteMatch(metric_match);
-            var matchNote = await UnknownMatchNoteAsync(postgres, match, cancellationToken);
             agent ??= RouteAgentRequest.None;
             if (agent.Any)
             {
@@ -182,6 +181,8 @@ public sealed partial class DarlingMcpAlertTools
                 return Outcome("invalid", ex.Message);
             }
 
+            /* #12001: after the write, so a refusal costs no read and a failed read cannot fail a write that went through. */
+            var matchNote = await UnknownMatchNoteAsync(postgres, match, cancellationToken);
             var fields = "metric_match, enabled, scope, send_resolutions, fallback_route_id, severities, report_notice, slack_bot_channel" + (change is { Fields.Count: > 0 } ? ", " + DestinationFieldNames(change) : "")
                 + (agent.Any ? ", " + string.Join(", ", agent.Columns) : "");
             LogRouteWrite(logger, "create_notification_route", CallerOf(), routeId, fields);
@@ -317,12 +318,10 @@ public sealed partial class DarlingMcpAlertTools
 
             var columns = new List<string>();
             var match = existing.MetricMatch;
-            string? matchNote = null;
             if (!string.IsNullOrWhiteSpace(metric_match) && NormalizeRouteMatch(metric_match) is var wanted && wanted != existing.MetricMatch)
             {
                 match = wanted;
                 columns.Add("metric_match");
-                matchNote = await UnknownMatchNoteAsync(postgres, wanted, cancellationToken);
             }
 
             var enabledNow = existing.Enabled;
@@ -538,6 +537,8 @@ public sealed partial class DarlingMcpAlertTools
 
             var changedFields = columns.Concat(change is { Fields.Count: > 0 } ? change.Fields : Array.Empty<string>()).Concat(agent.Columns).ToList();
             LogRouteWrite(logger, "update_notification_route", CallerOf(), route_id, string.Join(", ", changedFields));
+            /* #12001: only when this call changed the match, and after the write (see the create). */
+            var matchNote = columns.Contains("metric_match") ? await UnknownMatchNoteAsync(postgres, match, cancellationToken) : null;
             var stored = (await store.LoadSummariesAsync(cancellationToken)).FirstOrDefault(r => r.RouteId == route_id);
             return JsonSerializer.Serialize(new
             {
@@ -798,17 +799,25 @@ public sealed partial class DarlingMcpAlertTools
 
     /// <summary>#12001: the sentence a route write adds when its exact-name match is no known metric and no stored custom rule's
     /// <c>Custom:&lt;id&gt;</c> name, or null. The route is saved either way: a custom rule or an external source can use any name. The
-    /// rules are read only for a <c>Custom:</c> match, the one shape the store decides.</summary>
+    /// rules are read only for a <c>Custom:</c> match, the one shape the store decides. Called after the write has committed: a read that
+    /// fails (not a cancellation) gives no note, never a failed write.</summary>
     internal static async Task<string?> UnknownMatchNoteAsync(NpgsqlDataSource postgres, string match, CancellationToken cancellationToken)
     {
-        IEnumerable<string>? customNames = null;
-        if (match.TrimStart().StartsWith("Custom:", StringComparison.OrdinalIgnoreCase))
+        try
         {
-            var rules = await new CustomAlertRuleStore(postgres, McpCommandDeadlines.ReadSeconds).ListAsync(cancellationToken);
-            customNames = rules.Select(r => CustomAlertEvaluator.MetricNameFor(r.Id)).ToList();
-        }
+            IEnumerable<string>? customNames = null;
+            if (match.TrimStart().StartsWith("Custom:", StringComparison.OrdinalIgnoreCase))
+            {
+                var rules = await new CustomAlertRuleStore(postgres, McpCommandDeadlines.ReadSeconds).ListAsync(cancellationToken);
+                customNames = rules.Select(r => CustomAlertEvaluator.MetricNameFor(r.Id)).ToList();
+            }
 
-        return NotificationRouteKinds.UnknownMetricNote(match, customNames);
+            return NotificationRouteKinds.UnknownMetricNote(match, customNames);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            return null;
+        }
     }
 
     private const string SeveritiesHelp = "critical, warning or both; both is the default and takes every alert. An alert that is not Critical counts as Warning, except a recovery delivered as an alert of its own (Server Restored, AG Replica Reconnected), which is routed at the tier of the firing it closes. A route whose filter excludes an alert does not match it, and matching goes on to the next route and ends at the default channels";

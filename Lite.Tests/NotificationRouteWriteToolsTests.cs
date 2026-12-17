@@ -118,6 +118,11 @@ public sealed class NotificationRouteWriteToolsTests : IDisposable
         using var typo = await CreateAsync("zzz-nothing");
         Assert.Equal("created", Status(typo));
         Assert.Contains("'zzz-nothing'", typo.RootElement.GetProperty("note").GetString(), StringComparison.Ordinal);
+        /* Lite has no custom alert rules, so its sentence does not mention them. */
+        Assert.DoesNotContain("custom", typo.RootElement.GetProperty("note").GetString()!, StringComparison.OrdinalIgnoreCase);
+        /* The agent dispatch name is Darling's: Lite never opens a change watch, so there it matches nothing. */
+        using var changeWatch = await CreateAsync("Change Watch");
+        Assert.Contains("'Change Watch'", changeWatch.RootElement.GetProperty("note").GetString(), StringComparison.Ordinal);
         Assert.NotNull(await _store.GetAsync(typo.RootElement.GetProperty("route").GetProperty("route_id").GetInt32()));
 
         using var known = await CreateAsync("high cpu");
