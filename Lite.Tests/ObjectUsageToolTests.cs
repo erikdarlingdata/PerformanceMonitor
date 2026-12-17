@@ -7,6 +7,7 @@
  */
 
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Text.Json;
@@ -267,6 +268,35 @@ public sealed class ObjectUsageToolTests : IClassFixture<SharedDuckDbFixture>, I
         Assert.Contains("before memory-optimized tables were marked", Obj(root, "Orders").GetProperty("caveat").GetString(), StringComparison.Ordinal);
     }
 
+    private static IEnumerable<(string Name, string? Value)> UtcNamedFields(JsonElement node)
+    {
+        if (node.ValueKind == JsonValueKind.Object)
+        {
+            foreach (var property in node.EnumerateObject())
+            {
+                if (property.Name.EndsWith("_utc", StringComparison.Ordinal) && property.Value.ValueKind is JsonValueKind.String or JsonValueKind.Null)
+                {
+                    yield return (property.Name, property.Value.GetString());
+                }
+
+                foreach (var inner in UtcNamedFields(property.Value))
+                {
+                    yield return inner;
+                }
+            }
+        }
+        else if (node.ValueKind == JsonValueKind.Array)
+        {
+            foreach (var item in node.EnumerateArray())
+            {
+                foreach (var inner in UtcNamedFields(item))
+                {
+                    yield return inner;
+                }
+            }
+        }
+    }
+
     [Fact]
     public async Task PagingWithTheCache_ReadsTheStoreOnce_AndKeepsOneWindow()
     {
@@ -278,6 +308,12 @@ public sealed class ObjectUsageToolTests : IClassFixture<SharedDuckDbFixture>, I
         var cache = new ObjectUsageEvidenceCache();
         var first = JsonDocument.Parse(await McpObjectUsageTools.GetObjectUsage(_dataService, _serverManager, ServerName, Database, 60, 1, 0, Now, cache)).RootElement;
         Assert.Equal(1, first.GetProperty("next_offset").GetInt32());
+
+        /* #11913: a field named _utc ends in Z wherever it sits in the reply (coverage bounds, last_read_utc, window_start_utc). */
+        var utcFields = UtcNamedFields(first).ToList();
+        Assert.Contains(utcFields, f => f.Name == "covered_from_utc");
+        Assert.Contains(utcFields, f => f.Name == "covered_to_utc" && f.Value is not null);
+        Assert.All(utcFields.Where(f => f.Value is not null), f => Assert.EndsWith("Z", f.Value, StringComparison.Ordinal));
 
         /* A collection lands between the two pages. The second page is the same reply's next rows, not a different window's. */
         await InsertIndexAsync(DateTime.SpecifyKind(Now.AddHours(-1), DateTimeKind.Unspecified), StartA, "NODE1", 300, "Arrived", 0, 0);

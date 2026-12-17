@@ -201,7 +201,8 @@ public static partial class DarlingWebEndpoints
         }
 
         stopwatch.Restart();
-        var outcome = await ComposePanelRunner.RunComposedPanelCoreAsync(ComposeHost, postgres, body, clientDeadlineHeadroomSeconds, remapClientTimeout, includeDataStartFields, cancellationToken, readLatency?.Logger, onRunException, authorizedServerIds, nowUtc);
+        var outcome = await ComposePanelRunner.RunComposedPanelCoreAsync(ComposeHost, postgres, body, clientDeadlineHeadroomSeconds, remapClientTimeout, includeDataStartFields, cancellationToken, readLatency?.Logger, onRunException, authorizedServerIds, nowUtc,
+            responseByteBudget: cacheHost == ReadSurface.Mcp ? McpResponseBudget.DefaultBytes : null);
         /* Round 1, C1: the text the host answers, taken once here so a cached copy of it is the same bytes. */
         if (cacheHost is { } host && outcome.Payload is { } payload)
         {
