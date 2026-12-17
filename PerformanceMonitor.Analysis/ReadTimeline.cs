@@ -36,6 +36,9 @@ public sealed class ReadTimeline
     /// </summary>
     public const string PrefixStage = "before the families";
 
+    /// <summary>#12014: the stage word of the reads an on-demand pass starts at its start and uses after the families (the mute rules, the prior weeks' findings).</summary>
+    public const string BesideStage = "beside the families";
+
     private readonly long _callStart;
     private readonly object _gate = new();
     private readonly List<Entry> _entries = [];
@@ -144,9 +147,11 @@ public sealed class ReadTimeline
         if (!familiesOver && !detectorsOver)
             return null;
 
-        var parts = new List<string>(3);
+        var parts = new List<string>(4);
         if (timings.Any(t => t.Stage == PrefixStage))
             parts.Add($"before the families: {Join(timings, PrefixStage)}");
+        if (timings.Any(t => t.Stage == BesideStage))
+            parts.Add($"{BesideStage}: {Join(timings, BesideStage)}");
         if (familiesOver)
             parts.Add(string.Create(CultureInfo.InvariantCulture,
                 $"family reads ran past {Ms(familyBudget)} ms ({familyWidth} at a time): {Join(timings, FamilyStage)}"));

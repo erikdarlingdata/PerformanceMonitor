@@ -385,14 +385,49 @@ ORDER BY local_bucket, story_path_hash";
             throw new ArgumentNullException(nameof(context));
         }
 
-        var analysisTime = NaiveUtcNow();
-        var survivors = new List<AnalysisFinding>();
+        return FilterMuted(stories, context, await ReadMutedHashesAsync(context));
+    }
+
+    /// <summary>
+    /// #12014: the mute rules read of <see cref="FilterMutedFindingsAsync"/>, on its own so an on-demand pass can start it beside its
+    /// opening reads. A store that cannot open a connection logs and answers null, which <see cref="FilterMuted"/> turns into no
+    /// findings (the old filter's catch). An unreadable rule table fails open inside <see cref="GetMutedHashesAsync"/>: the hashes read so far.
+    /// An abandonment is not swallowed.
+    /// </summary>
+    public async Task<HashSet<string>?> ReadMutedHashesAsync(AnalysisContext context)
+    {
+        if (context is null)
+        {
+            throw new ArgumentNullException(nameof(context));
+        }
 
         try
         {
             await using var connection = await _postgres.OpenConnectionAsync(StoreSessionNames.AnalysisFindings, context.CancellationToken);
-            var mutedHashes = await GetMutedHashesAsync(connection, context.ServerId, context.CancellationToken);
+            return await GetMutedHashesAsync(connection, context.ServerId, context.CancellationToken);
+        }
+        catch (Exception ex) when (!AnalysisShutdown.IsExpectedAbandon(ex, context.CancellationToken))
+        {
+            _logger?.LogError("[PgFindingStore] FilterMutedFindingsAsync failed: {Message}", ex.Message);
+            return null;
+        }
+    }
 
+    /// <summary>The in-memory half of <see cref="FilterMutedFindingsAsync"/>: drops absolution stories and muted hashes. Null hashes (the read failed) leaves nothing.</summary>
+    public List<AnalysisFinding> FilterMuted(List<AnalysisStory> stories, AnalysisContext context, HashSet<string>? mutedHashes)
+    {
+        ArgumentNullException.ThrowIfNull(stories);
+        ArgumentNullException.ThrowIfNull(context);
+
+        var analysisTime = NaiveUtcNow();
+        var survivors = new List<AnalysisFinding>();
+        if (mutedHashes is null)
+        {
+            return survivors;
+        }
+
+        try
+        {
             foreach (var story in stories)
             {
                 /* Skip absolution stories (severity 0) — they confirm health, not problems. */
@@ -447,7 +482,7 @@ ORDER BY local_bucket, story_path_hash";
                 });
             }
         }
-        catch (Exception ex) when (!AnalysisShutdown.IsExpectedAbandon(ex, context.CancellationToken))
+        catch (Exception ex)
         {
             _logger?.LogError("[PgFindingStore] FilterMutedFindingsAsync failed: {Message}", ex.Message);
         }

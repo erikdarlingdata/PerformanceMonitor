@@ -679,9 +679,15 @@ public sealed class DarlingAnalysisService
         };
         LastPassLeftOutForTime = false;
         (Task<Fact?> Work, CancellationTokenSource Cancel, AnalysisContext Own)? attributionBeside = null;
+        PassEndReads? passEndReads = null;
 
         try
         {
+            /* #12014: an on-demand pass starts the two reads it uses last (the prior weeks' findings, the mute rules) here, beside the
+               engine and history gate, because neither needs the gate's or a family's answer. The scheduled pass keeps them in turn. */
+            if (!persistCollectionCaveats)
+                passEndReads = StartPassEndReads(context);
+
             /* #3542: which engine's components this pass runs on, decided from the registry for THIS server
                and this call. Ahead of the data-span gate because the gate itself is engine-specific: a
                PostgreSQL target has no wait_stats rows and would otherwise sit at "0 hours of history" forever,
@@ -1095,10 +1101,27 @@ public sealed class DarlingAnalysisService
             // #9879: on an on-demand pass the read stops at the pass's last instant. A pass that could not finish it labels
             // nothing and names the labels as left out.
             var priorOccurrences = PriorOccurrenceRead.Empty;
-            if (await StageDeadline.RunUnownedAsync(context, StageTimeBudget.RecurrenceLabels, async () =>
+            bool labelled;
+            if (passEndReads is not null)
+            {
+                /* #12014: the read was started with the pass. An answer that has arrived labels the stories, one the pass's last instant
+                   stopped labels nothing and is named, and neither decides the mute rules' answer. */
+                var prior = await passEndReads.Prior;
+                labelled = prior.Done;
+                if (prior.Done)
+                    priorOccurrences = prior.Answer!;
+                else
+                    NameReadLeftOut(context, StageTimeBudget.RecurrenceLabels);
+            }
+            else
+            {
+                labelled = await StageDeadline.RunUnownedAsync(context, StageTimeBudget.RecurrenceLabels, async () =>
                 {
                     priorOccurrences = await _findingStore.GetPriorOccurrencesAsync(context, context.TimeRangeEnd);
-                }))
+                });
+            }
+
+            if (labelled)
             {
                 RecurrenceLabeler.Label(stories, facts, priorOccurrences);
             }
@@ -1111,7 +1134,17 @@ public sealed class DarlingAnalysisService
             //    could not finish it cannot tell which findings are muted, so it shows none and names the read.
             phases.Mark("prior occurrences");
             List<AnalysisFinding> findings = [];
-            if (!await StageDeadline.RunUnownedAsync(context, StageTimeBudget.MuteFilter, async () =>
+            if (passEndReads is not null)
+            {
+                /* #12014: the rules were read beside the opening reads. An answer that has arrived is used even when the last instant has
+                   passed since, a read that instant stopped leaves no finding and is named. */
+                var mute = await passEndReads.Mute;
+                if (mute.Done)
+                    findings = _findingStore.FilterMuted(stories, context, mute.Answer);
+                else
+                    NameReadLeftOut(context, StageTimeBudget.MuteFilter);
+            }
+            else if (!await StageDeadline.RunUnownedAsync(context, StageTimeBudget.MuteFilter, async () =>
                 {
                     findings = await _findingStore.FilterMutedFindingsAsync(stories, context);
                 }))
@@ -1241,6 +1274,10 @@ public sealed class DarlingAnalysisService
         }
         finally
         {
+            /* #12014: the reads started with the pass end on every way out, ahead of the timeline line below so it shows their real end. */
+            if (passEndReads is not null)
+                await EndPassEndReadsAsync(passEndReads);
+
             /* #5824: stamped here, not after collection, so a pass that ran past its budget or failed, and then finished,
                still reports the read time. The worker reads it only once this pass's task has completed
                (DarlingWorker.PlanRegressionReadOfFinishedPass): a pass the sweep stopped waiting for has not reached this line. */
@@ -2495,6 +2532,91 @@ ORDER BY event_time_local";
                 "[DarlingAnalysisService] Configuration-change attribution failed for {Server}; the pass continues without the CONFIG_CHANGED card: {Message}",
                 context.ServerName, ex.Message);
             return null;
+        }
+    }
+
+    /// <summary>#12014: one read an on-demand pass started with the pass: whether it ran to its end and, when it did, its answer.</summary>
+    private sealed record BesideAnswer<T>(bool Done, T? Answer);
+
+    /// <summary>#12014: the prior weeks' findings read and the mute rules read, started with an on-demand pass, and the source that ends both.</summary>
+    private sealed record PassEndReads(
+        CancellationTokenSource Cancel, Task<BesideAnswer<PriorOccurrenceRead>> Prior, Task<BesideAnswer<HashSet<string>?>> Mute);
+
+    private static void NameReadLeftOut(AnalysisContext context, string name)
+    {
+        if (!context.ReadsLeftOutForTime.Contains(name))
+            context.ReadsLeftOutForTime.Add(name);
+    }
+
+    /// <summary>
+    /// #12014: starts the two reads over a context that carries only the server and a token linked to the pass's token and its last
+    /// instant, so a read the instant stops is told from one the caller cancelled. Each is recorded on the call's read timeline from
+    /// its real start to its real end.
+    /// </summary>
+    private PassEndReads StartPassEndReads(AnalysisContext context)
+    {
+        var cancel = CancellationTokenSource.CreateLinkedTokenSource(context.PassToken, context.PassEndDeadline);
+        var own = new AnalysisContext
+        {
+            ServerId = context.ServerId,
+            ServerName = context.ServerName,
+            TimeRangeStart = context.TimeRangeStart,
+            TimeRangeEnd = context.TimeRangeEnd,
+            CancellationToken = cancel.Token
+        };
+        return new PassEndReads(
+            cancel,
+            RunBesideAsync(context, "prior occurrences", () => _findingStore.GetPriorOccurrencesAsync(own, context.TimeRangeEnd)),
+            RunBesideAsync(context, "mute rules", () => _findingStore.ReadMutedHashesAsync(own)));
+    }
+
+    private static async Task<BesideAnswer<T>> RunBesideAsync<T>(AnalysisContext context, string name, Func<Task<T>> read)
+    {
+        context.ReadTimeline?.Started(ReadTimeline.BesideStage, name);
+        var stopped = false;
+        try
+        {
+            return new BesideAnswer<T>(true, await read());
+        }
+        catch (Exception ex) when (!AnalysisShutdown.IsExpectedAbandon(ex, context.PassToken) && context.PassEndDeadline.IsCancellationRequested
+                                   && AnalysisShutdown.IsShutdownResidue(ex))
+        {
+            /* The pass's last instant stopped the read: it is left out, not failed. */
+            stopped = true;
+            return new BesideAnswer<T>(false, default);
+        }
+        finally
+        {
+            context.ReadTimeline?.Finished(ReadTimeline.BesideStage, name, stopped);
+        }
+    }
+
+    /// <summary>
+    /// #12014: ends the reads <see cref="StartPassEndReads"/> started when the pass leaves: cancels their token, waits for both and
+    /// disposes the source. It never throws, so the pass's own exception or answer is the one that leaves the method.
+    /// </summary>
+    private static async Task EndPassEndReadsAsync(PassEndReads reads)
+    {
+        try
+        {
+            reads.Cancel.Cancel();
+        }
+        catch (Exception)
+        {
+            /* A callback registered on the token threw as it signalled. The token is signalled all the same. */
+        }
+
+        try
+        {
+            await Task.WhenAll(reads.Prior, reads.Mute);
+        }
+        catch (Exception)
+        {
+            /* Nothing an ended read throws reaches the pass. */
+        }
+        finally
+        {
+            reads.Cancel.Dispose();
         }
     }
 
