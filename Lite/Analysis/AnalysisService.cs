@@ -66,6 +66,12 @@ public class AnalysisService
     public DateTime? LastAnalysisTime { get; private set; }
 
     /// <summary>
+    /// True after AnalyzeAsync when the last pass ended on a fault and returned no findings (#11994). False for a pass that ran through
+    /// and for one the token abandoned. A reply must not read that empty list as an all-clear.
+    /// </summary>
+    public bool LastPassFaulted { get; private set; }
+
+    /// <summary>
     /// Set after AnalyzeAsync if insufficient data was found. Null if enough data exists.
     /// </summary>
     public string? InsufficientDataMessage { get; private set; }
@@ -310,6 +316,7 @@ public class AnalysisService
         context.SeparatelyMonitoredDatabases ??= ResolveSeparatelyMonitoredDatabases(context.ServerId);
 
         IsAnalyzing = true;
+        LastPassFaulted = false;
         InsufficientDataMessage = null;
         WindowEmptyMessage = null;
         WindowEmptyRemovedByRetention = false;
@@ -687,6 +694,7 @@ public class AnalysisService
             /* The exception is written on the first failure of a streak only: a store fault that persists lands here
                for every server on every scheduled pass. */
             _passFailures.Failed("AnalysisService", context.ServerId, $"Analysis failed for {context.ServerName}: {ex.Message}", ex);
+            LastPassFaulted = true; /* #11994 */
             return [];
         }
         finally
