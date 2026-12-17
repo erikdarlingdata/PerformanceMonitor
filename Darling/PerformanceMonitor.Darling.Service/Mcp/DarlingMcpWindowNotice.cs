@@ -155,7 +155,7 @@ internal static class DarlingMcpWindowNotice
     internal static async Task<McpWindowNotice> ReadAsync(
         Func<Task<DateTime?>> probe, DateTime requestedStart, DateTime windowEnd, string table, string? tail = null, bool emptyAnswer = false,
         bool listOnly = false, Func<DateTime, string?>? tailFor = null, RetentionBoundary? retentionRemoved = null, ILogger? logger = null,
-        CancellationToken cancellationToken = default, TimeSpan? slack = null)
+        TimeSpan? slack = null, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(probe);
         try
