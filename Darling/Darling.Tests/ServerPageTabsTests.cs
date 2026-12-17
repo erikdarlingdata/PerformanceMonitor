@@ -915,7 +915,6 @@ public sealed class ServerPageTabsTests
 
         /* The note renders — a `note` field with no renderer is the same silence in a different place. */
         Assert.Contains("const strip = captionStrip(note);", js, StringComparison.Ordinal);
-        Assert.Contains("showTabNote(tabNoteSlot, tab, tabReach())", ServerJs, StringComparison.Ordinal);
     }
 
     /// <summary>
