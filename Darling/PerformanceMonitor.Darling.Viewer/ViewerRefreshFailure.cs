@@ -195,6 +195,29 @@ internal static class ViewerRefreshFailure
         return string.IsNullOrEmpty(restNote) ? failed : $"{failed} {restNote}";
     }
 
+    /// <summary>
+    /// #11952: the read ran past its time limit: the driver's command timeout (a <see cref="TimeoutException"/> in the chain) or the store's own
+    /// statement time limit (57014). A cancellation anywhere above it is the caller's, never a timeout, as <see cref="StoreResourceCause"/> reads it.
+    /// </summary>
+    internal static bool IsReadTimeout(Exception failure)
+    {
+        var depth = 0;
+        for (var e = failure; e is not null && depth < 4; e = e.InnerException, depth++)
+        {
+            if (e is OperationCanceledException)
+            {
+                return false;
+            }
+
+            if (e is TimeoutException || e is Npgsql.PostgresException { SqlState: Npgsql.PostgresErrorCodes.QueryCanceled })
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
     /// <summary>The remedy a store resource failure names on a tab with a range picker: the read grows with the window, so a narrower window reads less.</summary>
     internal const string ShorterRange = "Try a shorter range.";
 
