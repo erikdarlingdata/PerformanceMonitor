@@ -251,14 +251,23 @@ internal static class DatabaseStatesOldChunks
     }
 
     /// <summary>
-    /// The names of every relation of a <c>database_states</c> chunk whose range ended at or before <paramref name="start"/>: the chunk itself and the
-    /// internal table its compressed rows live in, which is the relation a plan names for a compressed chunk.
+    /// The names of the <c>database_states</c> chunks whose range ended at or before <paramref name="start"/>. A plan names a compressed chunk by this
+    /// name too (its <c>DecompressChunk</c> node is "on" the chunk, with the internal table of the compressed rows beneath it), so a scan of one that ran
+    /// is a scan of the history behind the window.
     /// </summary>
     internal static async Task<HashSet<string>> RelationsOlderThanAsync(NpgsqlConnection connection, DateTime start, CancellationToken ct)
     {
         var names = new HashSet<string>(StringComparer.Ordinal);
-        await using var probe = new NpgsqlCommand("SELECT to_jsonb(c)::text FROM _timescaledb_catalog.chunk AS c LIMIT 1", connection);
-        if (names.Count == 0) throw new InvalidOperationException("PROBE " + await probe.ExecuteScalarAsync(ct));
+        await using var command = new NpgsqlCommand(
+            "SELECT chunk_name FROM timescaledb_information.chunks "
+            + "WHERE hypertable_schema = 'collect' AND hypertable_name = 'database_states' AND range_end::timestamp <= $1", connection);
+        command.Parameters.AddWithValue(NpgsqlDbType.Timestamp, DateTime.SpecifyKind(start, DateTimeKind.Unspecified));
+        await using var reader = await command.ExecuteReaderAsync(ct);
+        while (await reader.ReadAsync(ct))
+        {
+            names.Add(reader.GetString(0));
+        }
+
         return names;
     }
 }
