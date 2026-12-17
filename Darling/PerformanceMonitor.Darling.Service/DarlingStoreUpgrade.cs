@@ -2405,6 +2405,96 @@ internal sealed class DarlingStoreUpgrade
         return await ReadExtversionAsync(connection, cancellationToken);
     }
 
+    /// <summary>
+    /// The TimescaleDB version the server's own runtime installs by default (<c>default_version</c> in its control
+    /// file, through <c>pg_available_extensions</c>), read on a session that loads no versioned library, like
+    /// <see cref="ReadTimescaleVersionUnloadedAsync"/>. Null when the runtime has no TimescaleDB.
+    /// </summary>
+    internal static async Task<string?> ReadTimescaleDefaultVersionUnloadedAsync(
+        string ownerConnectionString, string database, CancellationToken cancellationToken)
+    {
+        var connectionString = new NpgsqlConnectionStringBuilder(ownerConnectionString)
+        {
+            Database = database,
+            Pooling = false,
+            SearchPath = null,
+            Options = "-c timescaledb.disable_load=on",
+        }.ConnectionString;
+
+        await using var connection = await OpenWithTransportRetryAsync(connectionString, cancellationToken);
+        await using var command = new NpgsqlCommand(
+            "SELECT default_version FROM pg_available_extensions WHERE name = 'timescaledb'", connection) { CommandTimeout = ServiceCommandDeadlines.BootstrapSeconds };
+        return await command.ExecuteScalarAsync(cancellationToken) as string;
+    }
+
+    /// <summary>
+    /// A store the service does not own (a compose store, or any PostgreSQL the operator runs) gets the same
+    /// extension update the managed runtime gives its store (<see cref="UpdateTimescaleQuiescedAsync"/>, #12010).
+    /// A store image bump moves the runtime's TimescaleDB while the database's extension stays at the version it
+    /// was created with, and works only while the new image still ships the old library. Run before the service
+    /// opens any other session on the store, because <see cref="UpdateTimescaleAsFirstStatementAsync"/> needs a
+    /// fresh session whose statement is the first one. Both versions are read on sessions that load nothing.
+    /// No extension, an extension already at or above the runtime's version, or a version this service cannot
+    /// compare, is nothing to do and says nothing. Never throws except on cancellation. A failure to read either
+    /// version (behind a pooler that refuses the startup options, or a store that is not up yet) is one Debug line,
+    /// because nothing says an update is due. A failure of the update itself, or of the read after it (a managed
+    /// cloud PostgreSQL whose role does not own the extension), is one Warning that names both versions and the
+    /// manual command. Either way the start goes on as it did before this step existed.
+    /// <paramref name="update"/> is the update call, replaceable so a test can make it fail.
+    /// </summary>
+    internal static async Task UpdateExternalStoreTimescaleAsync(
+        string storeConnectionString, ILogger logger, CancellationToken cancellationToken,
+        Func<string, string, CancellationToken, Task>? update = null)
+    {
+        string installed;
+        string runtime;
+        string database;
+        try
+        {
+            database = new NpgsqlConnectionStringBuilder(storeConnectionString).Database ?? string.Empty;
+            if (await ReadTimescaleVersionUnloadedAsync(storeConnectionString, database, cancellationToken) is not { } installedRead)
+            {
+                return;
+            }
+
+            installed = installedRead;
+            runtime = await ReadTimescaleDefaultVersionUnloadedAsync(storeConnectionString, database, cancellationToken) ?? string.Empty;
+            if (ParseTimescaleVersion(installed) is not { } installedVersion
+                || ParseTimescaleVersion(runtime) is not { } runtimeVersion
+                || installedVersion >= runtimeVersion)
+            {
+                return;
+            }
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            // A pooler (PgBouncer, RDS Proxy) refuses the startup options the unloaded read sends (08P01), and then
+            // nothing says an update is due, so this is not a Warning on every start (#12010).
+            logger.LogDebug(ex, "Could not read the store's TimescaleDB versions, so no extension update was tried (#12010).");
+            return;
+        }
+
+        try
+        {
+            await (update ?? ((owner, db, token) => UpdateTimescaleAsFirstStatementAsync(owner, db, token)))(
+                storeConnectionString, database, cancellationToken);
+            var after = await ReadTimescaleVersionUnloadedAsync(storeConnectionString, database, cancellationToken);
+            if (!string.Equals(after, runtime, StringComparison.Ordinal))
+            {
+                throw new InvalidOperationException($"the extension reads {after ?? "(absent)"} after the update");
+            }
+
+            logger.LogInformation(
+                "The store's TimescaleDB extension was updated from {From} to {To} on this start (#12010).", installed, after);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            logger.LogWarning(
+                "Could not update the store's TimescaleDB extension from {From} to the runtime's {To} ({Message}). The store keeps working while the runtime still ships the old version's library, and fails with 58P01 once it does not. To update it by hand, run ALTER EXTENSION timescaledb UPDATE as the first statement of a fresh psql -X session, as the extension's owner.",
+                installed, runtime, ex.Message);
+        }
+    }
+
     private static async Task<string?> ReadExtversionAsync(NpgsqlConnection connection, CancellationToken cancellationToken)
     {
         await using var command = new NpgsqlCommand(
