@@ -681,8 +681,14 @@ FROM generate_series($1::timestamp, $2::timestamp, interval '1 hour') AS h, gene
             await insert.ExecuteNonQueryAsync(store.Ct);
         }
 
-        await store.RefreshAsync(TimescaleSupport.QueryStatsIoHourlyView);
-        await store.RefreshAsync(IoHourlySampleCounts.QueryStatsView);
+        foreach (var view in new[] { TimescaleSupport.QueryStatsIoHourlyView, IoHourlySampleCounts.QueryStatsView })
+        {
+            await using var refresh = new NpgsqlCommand($"CALL refresh_continuous_aggregate('collect.{view}'::regclass, $1::timestamp, $2::timestamp)", store.Connection) { CommandTimeout = 900 };
+            refresh.Parameters.AddWithValue(DateTime.SpecifyKind(h1.AddHours(-2), DateTimeKind.Unspecified));
+            refresh.Parameters.AddWithValue(DateTime.SpecifyKind(store.Through, DateTimeKind.Unspecified));
+            await refresh.ExecuteNonQueryAsync(store.Ct);
+        }
+
         await using (var vacuum = new NpgsqlCommand("VACUUM (ANALYZE)", store.Connection) { CommandTimeout = 600 })
         {
             await vacuum.ExecuteNonQueryAsync(store.Ct);
