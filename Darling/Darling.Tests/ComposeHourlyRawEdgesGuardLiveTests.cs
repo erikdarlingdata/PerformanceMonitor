@@ -633,9 +633,9 @@ public sealed class ComposeHourlyRawEdgesGuardLiveTests
         var control = compiled.Sql.Replace(byTime, "", StringComparison.Ordinal);
 
         var controlPlan = await ExplainPreferringIndexesAsync(store, control, compiled);
-        Assert.True(HasHashCoveringIndexOnlyScan(controlPlan), "the control statement (the text before #11932) walks a hash covering index: " + controlPlan);
+        Assert.True(HasHashCoveringIndexOnlyScan(controlPlan), "the control statement (the text before #11932) walks a hash covering index: " + Summary(controlPlan));
         var plan = await ExplainPreferringIndexesAsync(store, compiled.Sql, compiled);
-        Assert.False(HasHashCoveringIndexOnlyScan(plan), "the middle reads no hash covering index: " + plan);
+        Assert.False(HasHashCoveringIndexOnlyScan(plan), "the middle reads no hash covering index: " + Summary(plan));
 
         Assert.Equal(await RowsAsync(store, control, compiled), await RowsAsync(store, compiled.Sql, compiled));
     }
@@ -656,7 +656,7 @@ public sealed class ComposeHourlyRawEdgesGuardLiveTests
         var compiled = await CompileHybridAsync(store, panel, scope);
         Assert.DoesNotContain("sample_count", compiled.Sql, StringComparison.Ordinal);
         var plan = await ExplainPreferringIndexesAsync(store, compiled.Sql, compiled);
-        Assert.True(HasHashCoveringIndexOnlyScan(plan), "the narrow read still uses a hash covering index: " + plan);
+        Assert.True(HasHashCoveringIndexOnlyScan(plan), "the narrow read still uses a hash covering index: " + Summary(plan));
     }
 
     /// <summary>Forty hashes over six middle hours on four databases, the io hourly and its child refreshed, and every table analyzed.</summary>
@@ -718,6 +718,28 @@ public sealed class ComposeHourlyRawEdgesGuardLiveTests
         var plan = (string)(await explain.ExecuteScalarAsync(store.Ct))!;
         await transaction.RollbackAsync(store.Ct);
         return plan;
+    }
+
+    /// <summary>The plan's nodes, one per line, as node type, index and relation: what a failed plan assertion prints.</summary>
+    private static string Summary(string explainJson)
+    {
+        using var document = System.Text.Json.JsonDocument.Parse(explainJson);
+        var lines = new System.Collections.Generic.List<string>();
+        Walk(document.RootElement[0].GetProperty("Plan"), 0);
+        return "\n" + string.Join("\n", lines);
+
+        void Walk(System.Text.Json.JsonElement node, int depth)
+        {
+            string Get(string name) => node.TryGetProperty(name, out var value) ? value.ToString() : "";
+            lines.Add(new string(' ', depth * 2) + Get("Node Type") + " " + Get("Index Name") + " " + Get("Relation Name"));
+            if (node.TryGetProperty("Plans", out var children))
+            {
+                foreach (var child in children.EnumerateArray())
+                {
+                    Walk(child, depth + 1);
+                }
+            }
+        }
     }
 
     /// <summary>Whether the plan holds an Index Only Scan of one of the io hourly's hash covering indexes (<c>ix_query_stats_io_hourly_hash_cov</c>,
