@@ -3361,7 +3361,7 @@ namespace PerformanceMonitor.Common
             string? lastNote,
             long noteCount,
             long totalRuns,
-            string? collectorName,
+            string? collectorName = null,
             bool targetHasUserDatabases = false,
             string? recoveredNote = null,
             string? readSource = null)
@@ -3384,7 +3384,7 @@ namespace PerformanceMonitor.Common
             string? lastNote,
             long noteCount,
             long totalRuns,
-            string? collectorName,
+            string? collectorName = null,
             bool targetHasUserDatabases = false,
             string? recoveredNote = null,
             string? readSource = null)
