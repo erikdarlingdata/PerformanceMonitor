@@ -15,6 +15,7 @@ using System.Text;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
+using Microsoft.Extensions.Logging.Abstractions;
 using Npgsql;
 using NpgsqlTypes;
 using PerformanceMonitor.Collectors;
@@ -775,6 +776,14 @@ VALUES ($1,$2,$3,'query_stats',$4,12,'SUCCESS',0)",
     public Task StatementText_ManyRowsPerPairAcrossChunks_SomeWithoutText_PicksTheNewestTextBearingRowOfEachPair() => RunAsync(async (postgres, ct) =>
     {
         var start = End.AddDays(-6);
+        /* The store as the service runs it: query_stats a hypertable on 6 hour chunks with the tuning pass's (server, hash, time) index. */
+        await using (var tuning = await postgres.OpenConnectionAsync(ct))
+        {
+            await TimescaleSupport.ConvertToHypertablesAsync(tuning, NullLogger.Instance, ct);
+            await DarlingMcpTestData.ExecAsync(tuning, ct, "SELECT set_chunk_time_interval('collect.query_stats', interval '6 hours')");
+            await PgTableTuning.ApplyAsync(tuning, NullLogger.Instance, ct);
+        }
+
         await DimTextAsync(postgres, ct, "dim-c2", "SELECT from dim, old chunk");
         /* 0xC1 in SalesDb: rows in an old and a recent chunk. The newest row has no text anywhere and the one before it has inline text, so that one wins. */
         await RawTextRowAsync(postgres, ct, CollectionIdGenerator.Next(), DbA, "0xC1", End.AddDays(-5), "SELECT sales, oldest", null);
