@@ -872,40 +872,80 @@ AND   s.server_id <> 0";
             servers.RemoveAll(server => !allowedServerIds.Contains(server.ServerId));
         }
 
-        var cpu = await Stepped("fleet:cpu", () => ReadCpuAsync(postgres, now, cancellationToken));
-        var pgCpu = await Stepped("fleet:pg_cpu", () => ReadPgCpuAsync(postgres, now, cancellationToken));
-        var memory = await Stepped("fleet:memory", () => ReadMemoryAsync(postgres, cancellationToken));
-        var memoryPressure = await Stepped("fleet:memory_pressure", () => ReadMemoryPressureAsync(postgres, cancellationToken));
-        var threads = await Stepped("fleet:threads", () => ReadThreadsAsync(postgres, cancellationToken));
-        var blocking = await Stepped("fleet:blocking", () => ReadBlockingAsync(postgres, windowStartUtc, windowEndUtc, cancellationToken));
-        var deadlocks = await Stepped("fleet:deadlocks", () => ReadDeadlocksAsync(postgres, windowStartUtc, windowEndUtc, cancellationToken));
-        var pgDeadlocks = await Stepped("fleet:pg_deadlocks", () => ReadPgDeadlocksAsync(postgres, windowStartUtc, windowEndUtc, cancellationToken));
-        /* #7616: a PostgreSQL target's blocking, from the captures the Blocking tab and its MCP tool count, one read for the fleet. */
-        var pgBlocking = await Stepped("fleet:pg_blocking", () => ReadPgBlockingAsync(postgres, servers, windowStartUtc, windowEndUtc, cancellationToken));
-        if (separatelyMonitored is not null)
-        {
-            await Stepped("fleet:azure_master", async () =>
+        /* #12020: the reads below are independent of one another, and each is cheap warm but pays a cold buffer price after a
+           restart or an idle stretch, so one after another their prices add up. They run as THREE groups side by side. Inside a
+           group the reads stay one after another, so one fleet call holds at most three pooled connections at any moment (the
+           pool is 24), and each read still closes its connection before it opens a second (see ReadLastCollectionAsync). The
+           split is by cold cost, so no group holds two of the big reads: group A is the window-bound metric reads, group B holds
+           the collection-health read (with its always-on flags statement) and the per-server probes, group C the capacity
+           and state reads. azure_master changes the blocking and deadlock maps, so it stays after both in group A. Nothing
+           else depends on another read. The tag filtering by visibleTagIds is in-memory and stays after the groups. */
+        var ((cpu, pgCpu, memory, memoryPressure, threads, blocking, deadlocks, pgDeadlocks, pgBlocking),
+            (lastCollection, collectionHealth, tags, agentAlertGaps, databaseProtection, tagForest, deadlockTiers, blockingTiers),
+            (identityCapacity, databaseStates, agReplicaProblems, collectionState)) = await RunGroupsAsync(
+            async groupToken =>
             {
-                await ScopeAzureMasterRowsAsync(
-                    postgres, servers, blocking, deadlocks, windowStartUtc, windowEndUtc, separatelyMonitored, logger, cancellationToken);
-                return 0;
-            });
-        }
-        var lastCollection = await Stepped("fleet:last_collection", () => ReadLastCollectionAsync(postgres, now, logger, cancellationToken));
-        /* #3735: the ONE read in this fan-out that does not depend on the caller's window — the 7-day
-           collection-health aggregate is the same statement whatever hours_back was — and therefore the one
-           that is single-flighted and memoized. Every other read above and below stays a per-call read: each
-           either carries the window (and, #3895, a partition-column floor for it) or is a per-server
-           newest-row probe that costs one index descent per collecting server. See CollectionHealthMemo for
-           the production photo this answers. */
-        var (failingCollectors, collectionHealthAgeSeconds) = await Stepped("fleet:collection_health", () => CollectionHealthMemoFor(postgres).GetAsync(
-            now,
-            (scanNow, scanToken) => ReadFailingCollectorCountsAsync(postgres, scanNow, scanToken),
-            cancellationToken));
-        var tags = await Stepped("fleet:tags", () => ReadTagsAsync(postgres, cancellationToken));
-        var agentAlertGaps = await Stepped("fleet:agent_alerts", () => ReadAgentAlertGapsAsync(postgres, now, cancellationToken));
-        var databaseProtection = await Stepped("fleet:database_protection", () => ReadDatabaseProtectionOverdueAsync(postgres, now, cancellationToken));
-        var tagForest = await Stepped("fleet:tag_forest", () => ReadTagForestAsync(postgres, cancellationToken));
+                var cpuRead = await Stepped("fleet:cpu", () => ReadCpuAsync(postgres, now, groupToken));
+                var pgCpuRead = await Stepped("fleet:pg_cpu", () => ReadPgCpuAsync(postgres, now, groupToken));
+                var memoryRead = await Stepped("fleet:memory", () => ReadMemoryAsync(postgres, groupToken));
+                var memoryPressureRead = await Stepped("fleet:memory_pressure", () => ReadMemoryPressureAsync(postgres, groupToken));
+                var threadsRead = await Stepped("fleet:threads", () => ReadThreadsAsync(postgres, groupToken));
+                var blockingRead = await Stepped("fleet:blocking", () => ReadBlockingAsync(postgres, windowStartUtc, windowEndUtc, groupToken));
+                var deadlocksRead = await Stepped("fleet:deadlocks", () => ReadDeadlocksAsync(postgres, windowStartUtc, windowEndUtc, groupToken));
+                var pgDeadlocksRead = await Stepped("fleet:pg_deadlocks", () => ReadPgDeadlocksAsync(postgres, windowStartUtc, windowEndUtc, groupToken));
+                /* #7616: a PostgreSQL target's blocking, from the captures the Blocking tab and its MCP tool count, one read for the fleet. */
+                var pgBlockingRead = await Stepped("fleet:pg_blocking", () => ReadPgBlockingAsync(postgres, servers, windowStartUtc, windowEndUtc, groupToken));
+                if (separatelyMonitored is not null)
+                {
+                    await Stepped("fleet:azure_master", async () =>
+                    {
+                        await ScopeAzureMasterRowsAsync(
+                            postgres, servers, blockingRead, deadlocksRead, windowStartUtc, windowEndUtc, separatelyMonitored, logger, groupToken);
+                        return 0;
+                    });
+                }
+
+                return (cpuRead, pgCpuRead, memoryRead, memoryPressureRead, threadsRead, blockingRead, deadlocksRead, pgDeadlocksRead, pgBlockingRead);
+            },
+            async groupToken =>
+            {
+                var lastCollectionRead = await Stepped("fleet:last_collection", () => ReadLastCollectionAsync(postgres, now, logger, groupToken));
+                /* #3735: the ONE read in this fan-out that does not depend on the caller's window — the 7-day
+                   collection-health aggregate is the same statement whatever hours_back was — and therefore the one
+                   that is single-flighted and memoized. Every other read stays a per-call read: each
+                   either carries the window (and, #3895, a partition-column floor for it) or is a per-server
+                   newest-row probe that costs one index descent per collecting server. See CollectionHealthMemo for
+                   the production photo this answers. The memo runs its scan under its own token and lets this group's token
+                   release only this group's wait, so a group cancelled by a failing sibling never fails another caller. */
+                var collectionHealthRead = await Stepped("fleet:collection_health", () => CollectionHealthMemoFor(postgres).GetAsync(
+                    now,
+                    (scanNow, scanToken) => ReadFailingCollectorCountsAsync(postgres, scanNow, scanToken),
+                    groupToken));
+                var tagsRead = await Stepped("fleet:tags", () => ReadTagsAsync(postgres, groupToken));
+                var agentAlertGapsRead = await Stepped("fleet:agent_alerts", () => ReadAgentAlertGapsAsync(postgres, now, groupToken));
+                var databaseProtectionRead = await Stepped("fleet:database_protection", () => ReadDatabaseProtectionOverdueAsync(postgres, now, groupToken));
+                var tagForestRead = await Stepped("fleet:tag_forest", () => ReadTagForestAsync(postgres, groupToken));
+                /* #3368: the deadlock band's tiers, read ONCE per roll-up rather than per card. A store reload can
+                   hot-swap the settings row mid-read, and re-reading per server would let one roll-up band some
+                   servers on the old pair and the rest on the new one — a mixed reading no configuration ever held,
+                   and the band counts and the worst-first ranking would be derived from it. */
+                var deadlockTiersRead = await Stepped("fleet:deadlock_tiers", () => ReadDeadlockRateThresholdsAsync(postgres, groupToken));
+                /* #6927 (V228): the blocking band's tiers, read once per roll-up for the same reason. */
+                var blockingTiersRead = await Stepped("fleet:blocking_tiers", () => BlockingBandStore.ReadAsync(postgres, McpCommandDeadlines.ReadSeconds, groupToken));
+                return (lastCollectionRead, collectionHealthRead, tagsRead, agentAlertGapsRead, databaseProtectionRead, tagForestRead, deadlockTiersRead, blockingTiersRead);
+            },
+            async groupToken =>
+            {
+                var identityCapacityRead = await Stepped("fleet:identity_capacity", () => ReadIdentityCapacityAsync(postgres, now, groupToken, logger));
+                var databaseStatesRead = await Stepped("fleet:database_states", () => ReadDatabaseStatesAsync(postgres, servers, now, groupToken));
+                var agReplicaProblemsRead = await Stepped("fleet:ag_replica_problems", () => ReadAgReplicaProblemsAsync(postgres, now, groupToken));
+                var collectionStateRead = allowedTagIds is null
+                    ? await Stepped("fleet:collection_state", () => ReadCollectionStateAsync(postgres, logger, groupToken))
+                    : null;
+                return (identityCapacityRead, databaseStatesRead, agReplicaProblemsRead, collectionStateRead);
+            },
+            cancellationToken);
+        var (failingCollectors, collectionHealthAgeSeconds) = collectionHealth;
         if (visibleTagIds is not null)
         {
             foreach (var serverTags in tags.Values)
@@ -923,16 +963,6 @@ AND   s.server_id <> 0";
                     Colour = tag.Colour,
                 }).ToList();
         }
-        /* #3368: the deadlock band's tiers, read ONCE per roll-up rather than per card. A store reload can
-           hot-swap the settings row mid-read, and re-reading per server would let one roll-up band some
-           servers on the old pair and the rest on the new one — a mixed reading no configuration ever held,
-           and the band counts and the worst-first ranking would be derived from it. */
-        var deadlockTiers = await Stepped("fleet:deadlock_tiers", () => ReadDeadlockRateThresholdsAsync(postgres, cancellationToken));
-        /* #6927 (V228): the blocking band's tiers, read once per roll-up for the same reason. */
-        var blockingTiers = await Stepped("fleet:blocking_tiers", () => BlockingBandStore.ReadAsync(postgres, McpCommandDeadlines.ReadSeconds, cancellationToken));
-        var identityCapacity = await Stepped("fleet:identity_capacity", () => ReadIdentityCapacityAsync(postgres, now, cancellationToken, logger));
-        var databaseStates = await Stepped("fleet:database_states", () => ReadDatabaseStatesAsync(postgres, servers, now, cancellationToken));
-        var agReplicaProblems = await Stepped("fleet:ag_replica_problems", () => ReadAgReplicaProblemsAsync(postgres, now, cancellationToken));
 
         var cards = new List<FleetServerCard>(servers.Count);
         foreach (var server in servers)
@@ -978,7 +1008,56 @@ AND   s.server_id <> 0";
         }
 
         return BuildRollup(cards, now, windowStartUtc, windowEndUtc, worstCount, tagForest, collectionHealthAgeSeconds,
-            allowedTagIds is null ? await Stepped("fleet:collection_state", () => ReadCollectionStateAsync(postgres, logger, cancellationToken)) : null);
+            collectionState);
+    }
+
+    /// <summary>#12020: runs three groups of reads side by side and returns what each produced. Each group is one flow, so the reads
+    /// inside it stay one after another and the call holds at most three pooled connections. All three are started before any
+    /// is awaited, each on its own pool thread (<see cref="Task.Run(Func{Task})"/>), so a group's synchronous start never holds back another and
+    /// each group's <see cref="ReadScope"/> step label is its own (the label is an <see cref="AsyncLocal{T}"/>, copied into each
+    /// started flow, while the scope's statement list is shared and takes its own lock).
+    ///
+    /// <para>When a group fails, the first failure is kept, the other groups are cancelled through a token linked to the
+    /// caller's, and the method waits for every group to end before it returns: no read is left running. It then rethrows the
+    /// kept exception itself, with its own type and stack, so the caller sees what the series read would have thrown, never the
+    /// <see cref="OperationCanceledException"/> the cancel caused in a sibling and never an <see cref="AggregateException"/>. The
+    /// cancel is signalled only after the failure is kept, so a sibling's cancel can never take its place. A cancel by the caller
+    /// reaches every group through the linked token and surfaces as a cancellation.</para></summary>
+    internal static async Task<(T1, T2, T3)> RunGroupsAsync<T1, T2, T3>(
+        Func<CancellationToken, Task<T1>> groupA,
+        Func<CancellationToken, Task<T2>> groupB,
+        Func<CancellationToken, Task<T3>> groupC,
+        CancellationToken cancellationToken)
+    {
+        using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        var gate = new object();
+        ExceptionDispatchInfo? failure = null;
+
+        async Task<T> RunAsync<T>(Func<CancellationToken, Task<T>> group)
+        {
+            try
+            {
+                return await Task.Run(() => group(linked.Token), CancellationToken.None);
+            }
+            catch (Exception ex)
+            {
+                lock (gate)
+                {
+                    failure ??= ExceptionDispatchInfo.Capture(ex);
+                }
+
+                /* After the failure is kept, so the siblings' own cancel exceptions find the slot taken. */
+                await linked.CancelAsync();
+                return default!;
+            }
+        }
+
+        var a = RunAsync(groupA);
+        var b = RunAsync(groupB);
+        var c = RunAsync(groupC);
+        await Task.WhenAll(a, b, c);
+        failure?.Throw();
+        return (a.Result, b.Result, c.Result);
     }
 
     /// <summary>#12020: runs one step of the fleet roll-up with its statements named in the read's slow-read record
@@ -2413,8 +2492,9 @@ FROM (
     {
         var map = new Dictionary<int, LastCollectionRow>();
         /* The first read is closed (reader, command, and with them its pooled connection) before the older-collection read opens
-           its own, so one fleet call never holds two pooled connections while it waits for the second: concurrent polls that each
-           held one and waited for another could exhaust the pool and answer 503. */
+           its own, so one read never holds two pooled connections while it waits for the second: concurrent polls that each
+           held one and waited for another could exhaust the pool and answer 503. The fleet overview runs three groups of reads
+           side by side (#12020), so a call holds at most one connection per group, three in all, and this rule holds inside each. */
         {
             await using var command = postgres.CreateCommand(FleetLastCollectionSql);
             command.CommandTimeout = McpCommandDeadlines.ReadSeconds;
@@ -2513,7 +2593,7 @@ FROM (
         /* #4999: every collector is banded against the interval it is scheduled at on ITS server, the one the
            per-server get_collection_health read judges it by, so the roll-up and that read cannot disagree about a
            collector an operator moved off its shipped cadence. The schedule table is sparse and read once here, before
-           the health statement's reader opens, so one call never holds two connections; a server's rows are
+           the health statement's reader opens, so one read never holds two connections; a server's rows are
            picked out of it once, the first time that server appears. A read that fails leaves every row on its
            shipped cadence, as the per-server read does. */
         var scheduleOverrides = await DarlingDataReader.ReadScheduleOverridesAsync(postgres, null, cancellationToken);
