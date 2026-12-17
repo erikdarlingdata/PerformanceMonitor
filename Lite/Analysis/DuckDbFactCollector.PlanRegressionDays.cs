@@ -85,6 +85,12 @@ public partial class DuckDbFactCollector
     /// <summary>A test seam: true sends every compare to the keyed read, for the tests that read the keyed read's holds.</summary>
     internal bool PlanRegressionByDaysOffForTests { get; set; }
 
+    /// <summary>A test seam (#9994): runs after each hold of the read by day with its kind, its time, the rows it returned and the rows it was priced for.</summary>
+    internal Action<(string Kind, TimeSpan Held, long Rows, long Priced)>? HoldTimingForTests { get; set; }
+
+    /// <summary>A test seam (#9994): the statement times of the last read by day that answered.</summary>
+    internal PlanRegressionStatementTime LastByDaysTimeForTests { get; private set; }
+
     /// <summary>A test seam: the holds the last read by day took when it answered.</summary>
     internal int PlanRegressionDayHoldsForTests { get; private set; }
 
@@ -217,6 +223,7 @@ public partial class DuckDbFactCollector
                     longestKind = inKind ?? kind;
                 }
 
+                HoldTimingForTests?.Invoke((inKind ?? kind, held, rows, pricedRows));
                 inKind = null;
                 inHeldFrom = 0;
                 holds++;
@@ -501,6 +508,7 @@ GROUP BY 1";
             var outside = Stopwatch.GetElapsedTime(started) - time.Wait - time.Statement;
             time.OutsideHolds = outside > TimeSpan.Zero ? outside : TimeSpan.Zero;
             PlanRegressionDayHoldsForTests = holds;
+            LastByDaysTimeForTests = time;
             outcomeKnown = true;
             AppLogger.Info("DuckDbFactCollector", Line("answered by days"));
             return (result, time);
