@@ -556,6 +556,8 @@ try {
     Install-Package
     Test-Collection
     Write-Settings
+    # An added server is listed once the running service has picked it up. If it never is, the checks below name it.
+    $null = Wait-Until { $list = (Get-Snapshot).Servers; $list -match '127\.0\.0\.1:master' -and $list -match '127\.0\.0\.1:tempdb' } 300 'the two added servers to be listed'
     $baseline = Get-Snapshot
     Write-Host "  baseline runs24h=$($baseline.Runs) newest=$($baseline.Newest)"
     $baseline = Assert-Settings 'before restart' $baseline
