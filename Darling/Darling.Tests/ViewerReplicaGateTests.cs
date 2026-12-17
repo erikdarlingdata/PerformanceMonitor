@@ -57,4 +57,36 @@ public sealed class ViewerReplicaGateTests
             Assert.All(Gate(role), row => Assert.False(row.EngineGated));
         }
     }
+
+    /// <summary>
+    /// #12033: the PostgreSQL Overview grid says a read replica's writer-only collectors are a permanent gap, not "No runs in this window" as a fault.
+    /// A writer and a role no connect has reported keep the fault row.
+    /// </summary>
+    [Fact]
+    public void ThePostgresOverviewGrid_ReadsAReplicasWriterOnlyCollectorsAsAPermanentGap_AndAWriterOrAnUnreportedRoleAsAFault()
+    {
+        var server = new DarlingServer(7, "pg-failover", "pg-failover", true, null, engineKind: MonitoredEngineKind.Postgres, postgresMajorVersion: 17);
+        var collectors = ViewerPostgresTabs.PostgresCollectors().Where(c => WriterOnly.Contains(c.Name)).ToList();
+        Assert.Equal(WriterOnly.Length, collectors.Count);
+
+        var replica = ViewerDataService.BuildPostgresCollectorHealth(server, collectors, Array.Empty<ViewerDataService.PostgresCollectorLogFacts>(), null, true);
+        Assert.All(replica, row =>
+        {
+            Assert.True(row.IsPermanentGap);
+            Assert.False(row.IsFault);
+            Assert.Equal(
+                CollectorEngineCapability.NotCollectedMessage("pg-failover", CollectorEngineCapability.UnknownEngineEdition, MonitoredEngineKind.Postgres, row.Collector, AwsRdsKind.None, null, 0, 0, true),
+                row.Explanation);
+        });
+
+        foreach (var role in new bool?[] { false, null })
+        {
+            var rows = ViewerDataService.BuildPostgresCollectorHealth(server, collectors, Array.Empty<ViewerDataService.PostgresCollectorLogFacts>(), null, role);
+            Assert.All(rows, row =>
+            {
+                Assert.False(row.IsPermanentGap);
+                Assert.True(row.IsFault);
+            });
+        }
+    }
 }

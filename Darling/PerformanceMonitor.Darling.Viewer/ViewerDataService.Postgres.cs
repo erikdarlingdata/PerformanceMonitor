@@ -184,7 +184,8 @@ public sealed partial class ViewerDataService
         DarlingServer server,
         IReadOnlyList<ICollectorSchemaInfo> postgresCollectors,
         IReadOnlyList<PostgresCollectorLogFacts> logFacts,
-        IReadOnlyCollection<string>? extensionsNotOffered = null)
+        IReadOnlyCollection<string>? extensionsNotOffered = null,
+        bool? postgresIsInRecovery = null)
     {
         ArgumentNullException.ThrowIfNull(server);
         ArgumentNullException.ThrowIfNull(postgresCollectors);
@@ -195,8 +196,11 @@ public sealed partial class ViewerDataService
 
         foreach (var definition in postgresCollectors)
         {
+            /* #12033: the stored role gates a read replica's writer-only collectors, which run on no replica and so write no log row. The
+               PostgreSQL major is judged by PostgresVersionGap below, so a version gap keeps its own status. */
             var engineGap = CollectorEngineCapability.NotCollectedMessage(
-                server.DisplayName, server.EngineEdition, server.EngineKind, definition.Name, awsRdsKind: AwsRdsKind.None, extensionsNotOffered);
+                server.DisplayName, server.EngineEdition, server.EngineKind, definition.Name, awsRdsKind: AwsRdsKind.None, extensionsNotOffered,
+                postgresIsInRecovery: postgresIsInRecovery);
             /* #8918: a PostgreSQL 15 target has no pg_stat_io, so pg_io_stats never runs there. That is a gap, not a collector that should have run. */
             var gap = engineGap ?? PostgresVersionGap(server, definition.Name);
 

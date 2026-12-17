@@ -120,8 +120,8 @@ ORDER BY a.server_id";
     /// <summary>The start of the seven-day health window the one-server read bands over, ending at <paramref name="windowEndUtc"/>: the $4 of <see cref="LivenessSql"/>.</summary>
     public static DateTime BandWindowStart(DateTime windowEndUtc) => windowEndUtc.AddMinutes(-CollectorHealthClassifier.HealthWindowMinutes);
 
-    /// <summary>One enabled server and what the registry knows of its engine (the inputs of <see cref="CollectorEngineCapability.NotCollectedMessage"/>; the Amazon RDS kind is required, and is AwsRdsKind.None when the host does not know it, #6894 and #6893). <paramref name="FrequencyMinutes"/> (#11926) is the collector's resolved cadence on this server, a schedule override first, or null for the shipped one.</summary>
-    public sealed record ServerFacts(int ServerId, string ServerName, string? DisplayName, int EngineEdition, string? EngineKind, AwsRdsKind AwsRdsKind, int SqlMajorVersion = 0, int? FrequencyMinutes = null);
+    /// <summary>One enabled server and what the registry knows of its engine (the inputs of <see cref="CollectorEngineCapability.NotCollectedMessage"/>; the Amazon RDS kind is required, and is AwsRdsKind.None when the host does not know it, #6894 and #6893). <paramref name="FrequencyMinutes"/> (#11926) is the collector's resolved cadence on this server, a schedule override first, or null for the shipped one. <paramref name="PostgresMajorVersion"/> (0 when not probed or not PostgreSQL) and <paramref name="IsInRecovery"/> (#12033: the stored role, true on a read replica, null when no connect has reported it) let a PostgreSQL server's role and version gates answer here as they do on the one-server read. Both default to no claim, so Lite, which collects no PostgreSQL, leaves them unset.</summary>
+    public sealed record ServerFacts(int ServerId, string ServerName, string? DisplayName, int EngineEdition, string? EngineKind, AwsRdsKind AwsRdsKind, int SqlMajorVersion = 0, int? FrequencyMinutes = null, int PostgresMajorVersion = 0, bool? IsInRecovery = null);
 
     /// <summary>One row of <see cref="LivenessSql"/>. The last six fields (#9202) are what <see cref="CollectorHealthClassifier"/> bands a collector from,
     /// the same counts and instants the one-server read selects, over its seven-day window, and <paramref name="BandRuns"/> (#9213) is that window's run count.
@@ -168,7 +168,7 @@ ORDER BY a.server_id";
 
         foreach (var server in servers.OrderBy(s => s.ServerName, StringComparer.OrdinalIgnoreCase))
         {
-            var gap = CollectorEngineCapability.NotCollectedMessage(server.ServerName, server.EngineEdition, server.EngineKind, collectorName, server.AwsRdsKind, sqlMajorVersion: server.SqlMajorVersion);
+            var gap = CollectorEngineCapability.NotCollectedMessage(server.ServerName, server.EngineEdition, server.EngineKind, collectorName, server.AwsRdsKind, sqlMajorVersion: server.SqlMajorVersion, postgresMajorVersion: server.PostgresMajorVersion, postgresIsInRecovery: server.IsInRecovery);
             if (gap is not null)
             {
                 notApplicable.Add(new { server_name = server.ServerName, display_name = Name(server.DisplayName, server.ServerName), reason = gap });
@@ -298,7 +298,7 @@ ORDER BY a.server_id";
         + "regressed_from_productive is true when the collector stored rows earlier in the last seven days, whatever hours_back is, and every run since is a named skip such as EXTENSION_MISSING: that is a regression, not rest, and it reads failing_since_last_success, or failing when its last success is older than hours_back. "
         + "servers_needing_setup counts the needs_setup rows apart from servers_failing, which counts failing and failing_since_last_success. "
         + "last_failure_* and failures count every ERROR, PERMISSIONS, EXTENSION_MISSING, SESSION_MISSING or ABANDONED run, so a needs_setup row still shows its EXTENSION_MISSING runs there; SKIPPED, YIELDED and WARNING are not failures. "
-        + "not_applicable lists the servers whose engine never runs this collector.";
+        + "not_applicable lists the servers where this collector does not run: an engine that never runs it, or a PostgreSQL read replica for a collector that runs on the writer only.";
 
     private static readonly JsonSerializerOptions s_json = new() { WriteIndented = false };
 
