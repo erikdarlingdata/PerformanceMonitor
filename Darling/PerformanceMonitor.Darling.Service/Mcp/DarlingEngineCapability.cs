@@ -441,12 +441,13 @@ ORDER BY server_name";
         string? first = null;
         foreach (var (serverId, serverName) in servers)
         {
-            /* The same answer NotCollectedStatusAsync gives one server; a registry read that fails makes no claim. */
+            /* The same answer NotCollectedStatusAsync gives one server; a registry read that fails makes no claim. #12033: the stored PostgreSQL
+               major and role ride the same read, so a fleet of read replicas answers not_collected for a writer-only collector as each does alone. */
             string? envelope;
             try
             {
-                var (engineEdition, engineKind, awsRdsKind, sqlMajorVersion) = await ReadServerEngineAsync(postgres, serverId, cancellationToken);
-                envelope = NotCollectedMessage(serverName, engineEdition, engineKind, collectorName, awsRdsKind, sqlMajorVersion: sqlMajorVersion);
+                var (engineEdition, engineKind, awsRdsKind, sqlMajorVersion, postgresMajorVersion, postgresIsInRecovery) = await ReadServerEngineGateFactsAsync(postgres, serverId, cancellationToken);
+                envelope = NotCollectedMessage(serverName, engineEdition, engineKind, collectorName, awsRdsKind, sqlMajorVersion: sqlMajorVersion, postgresMajorVersion: postgresMajorVersion, postgresIsInRecovery: postgresIsInRecovery);
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {

@@ -24,7 +24,8 @@ namespace Darling.Tests;
 /// <summary>
 /// #12033: the four single-collector reads of the writer-only PostgreSQL collectors (<c>get_pg_autovacuum_health</c>, <c>get_pg_index_bloat</c>,
 /// <c>get_pg_index_usage</c>, <c>get_pg_table_bloat</c>) answer <c>not_collected</c> on a server whose stored role is a read replica, with no rows and
-/// with rows older than the window. A writer and a role no connect has reported (NULL) answer as before: <c>empty</c> or <c>unavailable</c>.
+/// with rows older than the window, for each of the four collectors. A writer and a role no connect has reported (NULL) answer as before: <c>empty</c>
+/// or <c>unavailable</c>. The read that names no server carries the role the same way.
 /// </summary>
 public sealed class ReplicaWriterOnlyReadsLiveTests
 {
@@ -73,7 +74,7 @@ public sealed class ReplicaWriterOnlyReadsLiveTests
             Assert.All(Reads, r => Assert.DoesNotContain(r.Collector, writerGated));
             Assert.All(Reads, r => Assert.DoesNotContain(r.Collector, unreportedGated));
 
-            /* No rows at all, then one row older than the 24 hour window for the two periodic collectors that keep one. */
+            /* No rows at all, then one row older than the 24 hour window for each of the four collectors. */
             for (var phase = 0; phase < 2; phase++)
             {
                 if (phase == 1)
@@ -83,6 +84,8 @@ public sealed class ReplicaWriterOnlyReadsLiveTests
                     {
                         await SeedOldIndexUsageAsync(connection, id, name, old, ct);
                         await SeedOldTableBloatAsync(connection, id, name, old, ct);
+                        await SeedOldAutovacuumAsync(connection, id, name, old, ct);
+                        await SeedOldIndexBloatAsync(connection, id, name, old, ct);
                     }
                 }
 
@@ -101,6 +104,53 @@ public sealed class ReplicaWriterOnlyReadsLiveTests
                         Assert.Contains(status, new[] { "empty", "unavailable" });
                     }
                 }
+            }
+
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(scratch.ConnectionString, bodySucceeded, static (_, _) => Task.CompletedTask);
+        }
+    }
+
+    /// <summary>
+    /// #12033: the read that names no server asks the same gate as the per-server read. A fleet of one read replica answers each writer-only collector's
+    /// not_collected message, and a writer or a server whose role no connect has reported in the fleet leaves the answer null, so the caller keeps its own
+    /// empty answer.
+    /// </summary>
+    [Fact]
+    public async Task TheUnnamedFleetRead_CarriesTheRole_AReplicaOnlyFleetIsNotCollected_AndAnyOtherServerInTheFleetIsNot()
+    {
+        Assert.SkipWhen(string.IsNullOrEmpty(ConnectionString), "Set DARLING_TEST_PG to run the writer-only read replica test.");
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(ConnectionString!, ct);
+        var bodySucceeded = false;
+        try
+        {
+            await using var connection = new NpgsqlConnection(scratch.ConnectionString);
+            await connection.OpenAsync(ct);
+            await PgMigrations.MigrateAsync(connection, ct);
+            await using var postgres = NpgsqlDataSource.Create(scratch.ConnectionString);
+
+            await RegisterAsync(connection, ReplicaId, ReplicaName, true, ct);
+            foreach (var (collector, _) in Reads)
+            {
+                Assert.Equal(
+                    DarlingEngineCapability.NotCollectedMessage(ReplicaName, CollectorEngineCapability.UnknownEngineEdition, MonitoredEngineKind.Postgres, collector, AwsRdsKind.None, null, 0, Major, true),
+                    await DarlingEngineCapability.FleetNotCollectedMessageAsync(postgres, collector, ct));
+            }
+
+            await RegisterAsync(connection, UnreportedId, UnreportedName, null, ct);
+            foreach (var (collector, _) in Reads)
+            {
+                Assert.Null(await DarlingEngineCapability.FleetNotCollectedMessageAsync(postgres, collector, ct));
+            }
+
+            await RegisterAsync(connection, WriterId, WriterName, false, ct);
+            foreach (var (collector, _) in Reads)
+            {
+                Assert.Null(await DarlingEngineCapability.FleetNotCollectedMessageAsync(postgres, collector, ct));
             }
 
             bodySucceeded = true;
@@ -133,6 +183,22 @@ public sealed class ReplicaWriterOnlyReadsLiveTests
      is_replica_identity, is_partial, is_expression, supports_constraint, index_method, column_count, index_definition, stats_reset)
 VALUES ($1,$2,$3,$4,'postgres','public','widget','widget_ix', 0, 0,0,0,5000, 1000000, 20000000, false,false,true,true, false,false,false,false, 'btree', 1,
         'CREATE INDEX x ON public.widget USING btree (grp)', NULL)",
+            CollectionIdGenerator.Next(), DarlingMcpTestData.Naive(at), serverId, serverName);
+
+    private static Task SeedOldAutovacuumAsync(NpgsqlConnection connection, int serverId, string serverName, DateTime at, CancellationToken ct) =>
+        DarlingMcpTestData.ExecAsync(connection, ct,
+            @"INSERT INTO pg_autovacuum_stats
+    (collection_id, collection_time, server_id, server_name, database_name, schema_name, table_name, live_tuples, dead_tuples, vacuum_threshold,
+     mods_since_analyze, analyze_threshold, inserts_since_vacuum, insert_vacuum_threshold, autovacuum_disabled, total_bytes, autovacuum_count)
+VALUES ($1,$2,$3,$4,'postgres','public','widget', 10000, 5000, 1000, 0, 500, 0, 1000, FALSE, 1000000, 1)",
+            CollectionIdGenerator.Next(), DarlingMcpTestData.Naive(at), serverId, serverName);
+
+    private static Task SeedOldIndexBloatAsync(NpgsqlConnection connection, int serverId, string serverName, DateTime at, CancellationToken ct) =>
+        DarlingMcpTestData.ExecAsync(connection, ct,
+            @"INSERT INTO pg_index_bloat
+    (collection_id, collection_time, server_id, server_name, database_name, schema_name, table_name, index_name, index_bytes, skipped_reason,
+     index_pages, table_rows, fillfactor, est_tuple_bytes, est_leaf_pages, est_bloat_pct, est_reclaimable_bytes, pgstattuple_available)
+VALUES ($1,$2,$3,$4,'postgres','public','widget','widget_ix', 8192000, NULL, 1000, 5000000, 90, 40, 900, 10, 819200, TRUE)",
             CollectionIdGenerator.Next(), DarlingMcpTestData.Naive(at), serverId, serverName);
 
     private static Task SeedOldTableBloatAsync(NpgsqlConnection connection, int serverId, string serverName, DateTime at, CancellationToken ct) =>
