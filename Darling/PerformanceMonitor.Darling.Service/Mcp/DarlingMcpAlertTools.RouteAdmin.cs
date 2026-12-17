@@ -116,6 +116,7 @@ public sealed partial class DarlingMcpAlertTools
             }
 
             var match = NormalizeRouteMatch(metric_match);
+            var matchNote = await UnknownMatchNoteAsync(postgres, match, cancellationToken);
             agent ??= RouteAgentRequest.None;
             if (agent.Any)
             {
@@ -195,7 +196,7 @@ public sealed partial class DarlingMcpAlertTools
                     ? "The route sends to the destinations set on it. A channel it sets nothing for goes where it went before: to the next matching route that sets that channel, else to the channels configured in Settings > Notifications."
                     : "The route has no destinations of its own, so each channel goes where it went before: to the next matching route that sets that channel, else to the channels configured in Settings > Notifications. Set the route's own destinations with update_notification_route or in the Viewer.",
                 undo = new { tool = "delete_notification_route", arguments = new { route_id = routeId } },
-                note = "The service picks the route up on its next collection sweep.",
+                note = "The service picks the route up on its next collection sweep." + (matchNote is null ? "" : " " + matchNote),
             }, McpHelpers.JsonOptions);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
@@ -316,10 +317,12 @@ public sealed partial class DarlingMcpAlertTools
 
             var columns = new List<string>();
             var match = existing.MetricMatch;
+            string? matchNote = null;
             if (!string.IsNullOrWhiteSpace(metric_match) && NormalizeRouteMatch(metric_match) is var wanted && wanted != existing.MetricMatch)
             {
                 match = wanted;
                 columns.Add("metric_match");
+                matchNote = await UnknownMatchNoteAsync(postgres, wanted, cancellationToken);
             }
 
             var enabledNow = existing.Enabled;
@@ -543,6 +546,7 @@ public sealed partial class DarlingMcpAlertTools
                 previous = RouteWritePayload(existing),
                 changed = changedFields,
                 destinations = DestinationsPayload(change),
+                note = matchNote,
                 undo = new
                 {
                     tool = "update_notification_route",
@@ -791,6 +795,21 @@ public sealed partial class DarlingMcpAlertTools
     /// <summary>The match as the Viewer's dialog stores it: an exact name that is really a family spelled by hand is the family, and
     /// any spelling of the every-analysis-finding match is <c>Analysis: *</c> (#7999).</summary>
     internal static string NormalizeRouteMatch(string? match) => NotificationRouteKinds.MatchToSave(null, match);
+
+    /// <summary>#12001: the sentence a route write adds when its exact-name match is no known metric and no stored custom rule's
+    /// <c>Custom:&lt;id&gt;</c> name, or null. The route is saved either way: a custom rule or an external source can use any name. The
+    /// rules are read only for a <c>Custom:</c> match, the one shape the store decides.</summary>
+    internal static async Task<string?> UnknownMatchNoteAsync(NpgsqlDataSource postgres, string match, CancellationToken cancellationToken)
+    {
+        IEnumerable<string>? customNames = null;
+        if (match.TrimStart().StartsWith("Custom:", StringComparison.OrdinalIgnoreCase))
+        {
+            var rules = await new CustomAlertRuleStore(postgres, McpCommandDeadlines.ReadSeconds).ListAsync(cancellationToken);
+            customNames = rules.Select(r => CustomAlertEvaluator.MetricNameFor(r.Id)).ToList();
+        }
+
+        return NotificationRouteKinds.UnknownMetricNote(match, customNames);
+    }
 
     private const string SeveritiesHelp = "critical, warning or both; both is the default and takes every alert. An alert that is not Critical counts as Warning, except a recovery delivered as an alert of its own (Server Restored, AG Replica Reconnected), which is routed at the tier of the firing it closes. A route whose filter excludes an alert does not match it, and matching goes on to the next route and ends at the default channels";
 

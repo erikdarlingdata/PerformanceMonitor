@@ -154,6 +154,7 @@ public sealed partial class McpAlertTools
                 route = stored is null ? null : RoutePayload(stored, ServerNames(servers), tags.ToDictionary(t => t.Id, t => t.Name)),
                 previous = (object?)null,
                 destinations = changed.Count == 0 ? null : DestinationsPayload(changed, route, null),
+                note = NotificationRouteKinds.UnknownMetricNote(match),
                 undo = UndoCall("delete_notification_route", new { route_id = routeId }),
             }, McpHelpers.JsonOptions);
         }
@@ -358,6 +359,8 @@ public sealed partial class McpAlertTools
                 route = stored is null ? null : RoutePayload(stored, serverNames, tagNames),
                 previous = RoutePayload(existing, serverNames, tagNames),
                 destinations = changed.Count == 0 ? null : DestinationsPayload(changed, updated, existing),
+                /* #12001: a changed exact name that no alert can carry is saved all the same. */
+                note = match == existing.MetricMatch ? null : NotificationRouteKinds.UnknownMetricNote(match),
                 undo,
             }, McpHelpers.JsonOptions);
         }
