@@ -721,8 +721,7 @@ public sealed class DarlingOperatorGroupScriptTests
                 ExtractFunction(script, "Test-DarlingPurgeConfirmed", scriptName),
                 ExtractFunction(script, "Remove-DarlingOperatorGroup", scriptName),
                 block,
-                "if ($PurgeData) { Invoke-PurgeBlock }",
-                "$script:log"));
+                "try { if ($PurgeData) { Invoke-PurgeBlock } } finally { $script:log }"));
         }
         finally
         {
