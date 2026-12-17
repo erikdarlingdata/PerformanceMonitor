@@ -155,7 +155,7 @@ public sealed class ExtensionMissingAfterEmptySuccessBandTests
         var json = CollectorFleetLiveness.Build(collector, 24, now.AddHours(-24), now, servers, [run]);
 
         using var doc = JsonDocument.Parse(json);
-        var row = Assert.Single(doc.RootElement.GetProperty("applicable").EnumerateArray());
+        var row = Assert.Single(doc.RootElement.GetProperty("servers").EnumerateArray());
         return row.GetProperty("outcome").GetString() == "needs_setup"
             ? CollectorHealthClassifier.ExtensionMissing
             : "not needs_setup";
