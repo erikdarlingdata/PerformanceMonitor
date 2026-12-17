@@ -575,11 +575,21 @@ public sealed partial class ViewerDataService
                 AND   bucket < $9
             {unitFilters}
                 UNION ALL
-                /* The edges of the window, every row of them. */
+                /* The edges of the window, every row of them, one arm each (#11966): (start, $8) and [$9, end]. $8 < $9, so no raw row
+                   falls in both arms, and the winners step sums the units of a key whichever arm they came from. */
                 SELECT database_name, query_hash, host_object_name, SUM(delta_execution_count), SUM(delta_elapsed_time)
                 FROM query_stats
                 WHERE server_id = $1
-                AND   ((collection_time > $2 AND collection_time < $8) OR (collection_time >= $9 AND collection_time <= $3))
+                AND   collection_time > $2
+                AND   collection_time < $8
+            {unitFilters}
+                GROUP BY database_name, query_hash, host_object_name
+                UNION ALL
+                SELECT database_name, query_hash, host_object_name, SUM(delta_execution_count), SUM(delta_elapsed_time)
+                FROM query_stats
+                WHERE server_id = $1
+                AND   collection_time >= $9
+                AND   collection_time <= $3
             {unitFilters}
                 GROUP BY database_name, query_hash, host_object_name
                 UNION ALL
@@ -668,7 +678,17 @@ public sealed partial class ViewerDataService
                         {rawColumns}
                         FROM query_stats
                         WHERE server_id = $1
-                        AND   ((collection_time > $2 AND collection_time < $8) OR (collection_time >= $9 AND collection_time <= $3))
+                        AND   collection_time > $2
+                        AND   collection_time < $8
+                        AND   ($5::text[] IS NULL OR database_name = ANY($5))
+                        GROUP BY database_name, query_hash, host_object_name
+                        UNION ALL
+                        SELECT database_name, query_hash, host_object_name,
+                        {rawColumns}
+                        FROM query_stats
+                        WHERE server_id = $1
+                        AND   collection_time >= $9
+                        AND   collection_time <= $3
                         AND   ($5::text[] IS NULL OR database_name = ANY($5))
                         GROUP BY database_name, query_hash, host_object_name
                         UNION ALL

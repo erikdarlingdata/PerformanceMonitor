@@ -235,7 +235,26 @@ CREATE TABLE IF NOT EXISTS collect.pg_io_stats_hourly_state (server_id integer P
                    NULL::double precision AS b_write_time_ms, NULL::numeric AS b_read_bytes, NULL::numeric AS b_write_bytes, NULL::numeric AS b_extend_bytes
             FROM pg_io_stats
             WHERE server_id = $1
-            AND   ((collection_time >= $2 AND collection_time < $5) OR (collection_time >= $6 AND collection_time <= $3))
+            AND   collection_time >= $2
+            AND   collection_time < $5
+            UNION ALL
+            /* #11966: the trailing edge is its own arm. One arm with an OR of the two edges lets the planner read one index range over the
+               server with the times as a filter. $5 < $6 (the guard returns spans of at least 6 hours), so no raw row falls in both arms. */
+            SELECT collection_time AS ct, backend_type, object_type, context, false AS rolled,
+                   reads, read_time_ms, hits, extends, extend_time_ms, evictions, reuses, writes, write_time_ms,
+                   read_bytes, write_bytes, extend_bytes, stats_reset, op_bytes,
+                   (writes IS NOT NULL) AS writes_tracked, (read_bytes IS NOT NULL) AS byte_counters_tracked,
+                   NULL::timestamp AS prev_ct,
+                   NULL::numeric AS i_reads, NULL::double precision AS i_read_time_ms, NULL::numeric AS i_hits, NULL::numeric AS i_extends,
+                   NULL::double precision AS i_extend_time_ms, NULL::numeric AS i_evictions, NULL::numeric AS i_reuses, NULL::numeric AS i_writes,
+                   NULL::double precision AS i_write_time_ms, NULL::numeric AS i_read_bytes, NULL::numeric AS i_write_bytes, NULL::numeric AS i_extend_bytes,
+                   NULL::numeric AS b_reads, NULL::double precision AS b_read_time_ms, NULL::numeric AS b_hits, NULL::numeric AS b_extends,
+                   NULL::double precision AS b_extend_time_ms, NULL::numeric AS b_evictions, NULL::numeric AS b_reuses, NULL::numeric AS b_writes,
+                   NULL::double precision AS b_write_time_ms, NULL::numeric AS b_read_bytes, NULL::numeric AS b_write_bytes, NULL::numeric AS b_extend_bytes
+            FROM pg_io_stats
+            WHERE server_id = $1
+            AND   collection_time >= $6
+            AND   collection_time <= $3
             UNION ALL
             SELECT last_ct, backend_type, object_type, context, true,
                    l_reads, l_read_time_ms, l_hits, l_extends, l_extend_time_ms, l_evictions, l_reuses, l_writes, l_write_time_ms,
