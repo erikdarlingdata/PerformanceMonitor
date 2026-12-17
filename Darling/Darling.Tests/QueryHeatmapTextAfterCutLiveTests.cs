@@ -90,7 +90,7 @@ FROM generate_series(0, $5::int - 1) AS g(bin) CROSS JOIN generate_series(0, 6) 
     {
         var (_, coverage) = await ComposeStoreAvailability.GetRollupsAsync(pg, ct);
         return await DarlingQueryHeatmapReader.GetQueryHeatmapRoutedAsync(
-            pg, coverage, ServerId, HeatmapMetric.Duration, anchor.AddHours(-6), anchor.AddMinutes(30), DatabaseFilter.One(null), Bin, 1000, PreviewLength, boundTheRead: false, hooks, ct, replyCut: cut);
+            pg, coverage, ServerId, HeatmapMetric.Duration, anchor.AddHours(-6), anchor.AddMinutes(30), DatabaseFilter.One(null), Bin, 1000, PreviewLength, boundTheRead: false, hooks, cut, ct);
     }
 
     /// <summary>A reply cut that depends on the text: the newest whole bins whose serialized cells fit <paramref name="budgetBytes"/>, as the tool's cut does.</summary>

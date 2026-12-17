@@ -745,11 +745,19 @@ internal static class DarlingQueryHeatmapReader
     /// over twice the bins are not going to find more in the next, and each one read is a plan read, its raw ranges and a cell read.</summary>
     internal const int SlicesWithoutGainBeforeTheWhole = 2;
 
-    /// <summary>The bounded or whole read, with the test seams of <paramref name="hooks"/> (see <see cref="HeatmapReadHooks"/>).</summary>
+    /// <summary>The bounded or whole read, with the test seams of <paramref name="hooks"/> (see <see cref="HeatmapReadHooks"/>) and no reply cut: every cell's text is read.</summary>
+    internal static Task<HeatmapRead> GetQueryHeatmapRoutedAsync(
+        NpgsqlDataSource postgres, RollupCoverage coverage, int serverId, HeatmapMetric metric, DateTime startUtc, DateTime endUtc,
+        DatabaseFilter databases, int bucketMinutes, int limit, int previewLength, bool boundTheRead, HeatmapReadHooks? hooks, CancellationToken cancellationToken)
+        => GetQueryHeatmapRoutedAsync(postgres, coverage, serverId, metric, startUtc, endUtc, databases, bucketMinutes, limit, previewLength, boundTheRead, hooks, replyCut: null, cancellationToken);
+
+    /// <summary>
+    /// The bounded or whole read, with the test seams of <paramref name="hooks"/> (see <see cref="HeatmapReadHooks"/>). <paramref name="replyCut"/> set (#11967) is the cut the
+    /// reply makes on the cells: only the cells it keeps have their whole text read (see <see cref="CompleteTextsAsync"/>), and the rows of the cells it drops are not for a reply.
+    /// </summary>
     internal static async Task<HeatmapRead> GetQueryHeatmapRoutedAsync(
         NpgsqlDataSource postgres, RollupCoverage coverage, int serverId, HeatmapMetric metric, DateTime startUtc, DateTime endUtc,
-        DatabaseFilter databases, int bucketMinutes, int limit, int previewLength, bool boundTheRead, HeatmapReadHooks? hooks, CancellationToken cancellationToken,
-        HeatmapReplyCut? replyCut = null)
+        DatabaseFilter databases, int bucketMinutes, int limit, int previewLength, bool boundTheRead, HeatmapReadHooks? hooks, HeatmapReplyCut? replyCut, CancellationToken cancellationToken)
     {
         var plan = PlanRollup(coverage, metric, bucketMinutes, startUtc, endUtc);
         var source = SourceOf(plan);
@@ -767,7 +775,7 @@ internal static class DarlingQueryHeatmapReader
                 cancellationToken.ThrowIfCancellationRequested();
                 var sliceStart = boundary.AddTicks(-MicrosecondTicks);
                 var slicePlan = plan is not null && plan.FromUtc < boundary ? plan with { FromUtc = boundary } : plan;
-                var slice = await RunAsync(postgres, serverId, metric, sliceStart, endUtc, databases, bucketMinutes, limit, previewLength, slicePlan, useBuiltHours: true, fullStepsOnly: true, hooks, cancellationToken, replyCut);
+                var slice = await RunAsync(postgres, serverId, metric, sliceStart, endUtc, databases, bucketMinutes, limit, previewLength, slicePlan, useBuiltHours: true, fullStepsOnly: true, hooks, replyCut, cancellationToken);
                 statements++;
                 rawReads += slice.RawReads;
                 lookups += slice.Lookups;
@@ -791,7 +799,7 @@ internal static class DarlingQueryHeatmapReader
             }
         }
 
-        var whole = await RunAsync(postgres, serverId, metric, startUtc, endUtc, databases, bucketMinutes, limit, previewLength, plan, boundTheRead, fullStepsOnly: false, hooks, cancellationToken, replyCut);
+        var whole = await RunAsync(postgres, serverId, metric, startUtc, endUtc, databases, bucketMinutes, limit, previewLength, plan, boundTheRead, fullStepsOnly: false, hooks, replyCut, cancellationToken);
         return new HeatmapRead(whole.Rows, source, plan, startUtc, statements + 1, whole.BuiltHours, rawReads + whole.RawReads, lookups + whole.Lookups);
     }
 
@@ -807,11 +815,11 @@ internal static class DarlingQueryHeatmapReader
     /// its count of cells is used, the whole-text lookup is skipped and, on the rollup route, the statement reads no text of a short answer and builds no rows.</summary>
     private static async Task<StepRead> RunAsync(
         NpgsqlDataSource postgres, int serverId, HeatmapMetric metric, DateTime readFromUtc, DateTime endUtc,
-        DatabaseFilter databases, int bucketMinutes, int limit, int previewLength, HeatmapRollupPlan? plan, bool useBuiltHours, bool fullStepsOnly, HeatmapReadHooks? hooks, CancellationToken cancellationToken, HeatmapReplyCut? replyCut)
+        DatabaseFilter databases, int bucketMinutes, int limit, int previewLength, HeatmapRollupPlan? plan, bool useBuiltHours, bool fullStepsOnly, HeatmapReadHooks? hooks, HeatmapReplyCut? replyCut, CancellationToken cancellationToken)
     {
         if (plan is null)
         {
-            return await ReadRawStepAsync(postgres, serverId, metric, readFromUtc, endUtc, databases, bucketMinutes, limit, previewLength, useBuiltHours, fullStepsOnly, hooks, cancellationToken, replyCut);
+            return await ReadRawStepAsync(postgres, serverId, metric, readFromUtc, endUtc, databases, bucketMinutes, limit, previewLength, useBuiltHours, fullStepsOnly, hooks, replyCut, cancellationToken);
         }
 
         var cells = new List<RawCell>();
@@ -887,8 +895,7 @@ internal static class DarlingQueryHeatmapReader
     /// </summary>
     private static async Task<StepRead> ReadRawStepAsync(
         NpgsqlDataSource postgres, int serverId, HeatmapMetric metric, DateTime readFromUtc, DateTime endUtc,
-        DatabaseFilter databases, int bucketMinutes, int limit, int previewLength, bool useBuiltHours, bool fullStepsOnly, HeatmapReadHooks? hooks, CancellationToken cancellationToken,
-        HeatmapReplyCut? replyCut = null)
+        DatabaseFilter databases, int bucketMinutes, int limit, int previewLength, bool useBuiltHours, bool fullStepsOnly, HeatmapReadHooks? hooks, HeatmapReplyCut? replyCut, CancellationToken cancellationToken)
     {
         await using var connection = await postgres.OpenConnectionAsync(cancellationToken);
         await using var transaction = await connection.BeginTransactionAsync(System.Data.IsolationLevel.RepeatableRead, cancellationToken);
@@ -1073,7 +1080,7 @@ internal static class DarlingQueryHeatmapReader
     public static async Task<List<HeatmapCellRow>> GetQueryHeatmapAsync(
         NpgsqlDataSource postgres, int serverId, HeatmapMetric metric, DateTime startUtc, DateTime endUtc,
         DatabaseFilter databases, int bucketMinutes, int limit, int previewLength, CancellationToken cancellationToken = default)
-        => (await ReadRawStepAsync(postgres, serverId, metric, startUtc, endUtc, databases, bucketMinutes, limit, previewLength, useBuiltHours: false, fullStepsOnly: false, hooks: null, cancellationToken)).Rows;
+        => (await ReadRawStepAsync(postgres, serverId, metric, startUtc, endUtc, databases, bucketMinutes, limit, previewLength, useBuiltHours: false, fullStepsOnly: false, hooks: null, replyCut: null, cancellationToken)).Rows;
 
     /// <summary>Runs <see cref="HeatmapCoverageSql"/>.</summary>
     public static async Task<(bool HasAny, bool HasInWindow)> GetCoverageAsync(

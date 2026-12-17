@@ -291,8 +291,8 @@ public sealed class DarlingMcpQueryHeatmapTools
             /* #11967: the MCP tool's cut runs on the cells' previews first, and only the cells it keeps have their whole text read. full_text opts out of the cut, and
                the web page keeps every cell, so those two read every text. */
             var read = await DarlingQueryHeatmapReader.GetQueryHeatmapRoutedAsync(
-                postgres, coverage, resolved.ServerId, parsedMetric, start, end, databaseFilter, bucket_minutes, limit + 1, previewLength, boundTheRead, hooks: null, cancellationToken,
-                replyCut: fitBudget && !full_text ? answered => Cut(answered).Shown : null);
+                postgres, coverage, resolved.ServerId, parsedMetric, start, end, databaseFilter, bucket_minutes, limit + 1, previewLength, boundTheRead, hooks: null,
+                replyCut: fitBudget && !full_text ? answered => Cut(answered).Shown : null, cancellationToken);
             var rows = read.Rows;
 
             if (rows.Count == 0)
