@@ -10,6 +10,7 @@ using System;
 using System.Collections.Generic;
 using System.Data;
 using System.Linq;
+using System.Text.Json;
 using PerformanceMonitor.Collectors;
 using PerformanceMonitor.Common;
 using PerformanceMonitor.Darling.Service.Mcp;
@@ -27,6 +28,7 @@ namespace Darling.Tests;
 public sealed class ExtensionMissingAfterEmptySuccessBandTests
 {
     private const string Collector = "pg_plan_capture";
+    private const string PgCpu = "pg_cpu_utilization";
 
     private sealed record Run(DateTime At, string Status, int Rows);
 
@@ -66,13 +68,13 @@ public sealed class ExtensionMissingAfterEmptySuccessBandTests
     }
 
     /// <summary>The band each Darling surface gives the window, keyed by the surface's name.</summary>
-    private static Dictionary<string, string> Bands(IReadOnlyCollection<Run> runs)
+    private static Dictionary<string, string> Bands(IReadOnlyCollection<Run> runs, string collector = Collector)
     {
         var w = Window.Of(runs);
 
         var service = new CollectorHealth
         {
-            CollectorName = Collector,
+            CollectorName = collector,
             TotalRuns = w.Total,
             SuccessCount = w.Successes,
             ErrorCount = w.Errors,
@@ -85,7 +87,7 @@ public sealed class ExtensionMissingAfterEmptySuccessBandTests
 
         var viewer = new CollectorHealthRow
         {
-            CollectorName = Collector,
+            CollectorName = collector,
             TotalRuns = w.Total,
             SuccessCount = w.Successes,
             ErrorCount = w.Errors,
@@ -96,8 +98,8 @@ public sealed class ExtensionMissingAfterEmptySuccessBandTests
             LastProductiveTime = w.LastProductive,
         };
 
-        using var fleetRow = FleetRow(w);
-        using var viewerFleetRow = FleetRow(w);
+        using var fleetRow = FleetRow(w, collector);
+        using var viewerFleetRow = FleetRow(w, collector);
 
         return new Dictionary<string, string>
         {
@@ -105,11 +107,12 @@ public sealed class ExtensionMissingAfterEmptySuccessBandTests
             ["fleet roll-up row"] = DarlingFleetReader.MapFleetHealthRow(fleetRow).HealthStatus,
             ["Viewer collection health row"] = viewer.HealthStatus,
             ["Viewer fleet row"] = ViewerDataService.MapFleetByServerRow(viewerFleetRow).HealthStatus,
+            ["fleet liveness outcome"] = LivenessOutcome(w, collector),
         };
     }
 
     /// <summary>One row in the fourteen-column shape both fleet reads produce (server_id first).</summary>
-    private static DataTableReader FleetRow(Window w)
+    private static DataTableReader FleetRow(Window w, string collector)
     {
         var table = new DataTable();
         table.Columns.Add("server_id", typeof(int));
@@ -130,20 +133,45 @@ public sealed class ExtensionMissingAfterEmptySuccessBandTests
         table.Columns.Add("latest_run_note", typeof(string));
 
         table.Rows.Add(
-            1, Collector, w.Total, w.Successes, w.Errors, Cell(w.LastSuccess), 0L, Cell(w.LastRun), 0L, w.ExtensionMissing,
+            1, collector, w.Total, w.Successes, w.Errors, Cell(w.LastSuccess), 0L, Cell(w.LastRun), 0L, w.ExtensionMissing,
             Cell(w.LastNonSkip), Cell(w.LastProductive), Cell(w.LastStreakBreak), DBNull.Value);
         var reader = table.CreateDataReader();
         Assert.True(reader.Read());
         return reader;
     }
 
+    /// <summary>The fleet liveness read's outcome, mapped onto the band it stands for: needs_setup is EXTENSION_MISSING.</summary>
+    private static string LivenessOutcome(Window w, string collector)
+    {
+        var now = DateTime.UtcNow;
+        var run = new CollectorFleetLiveness.RunFacts(
+            1, w.LastSuccess, null, w.Total, w.Errors, null, null,
+            w.Successes, w.Errors, w.ExtensionMissing, w.LastRun, w.LastNonSkip, w.LastProductive);
+        var servers = new List<CollectorFleetLiveness.ServerFacts>
+        {
+            new(1, "pg-1", null, 0, MonitoredEngineKind.Postgres, AwsRdsKind.None),
+        };
+
+        var json = CollectorFleetLiveness.Build(collector, 24, now.AddHours(-24), now, servers, [run]);
+
+        using var doc = JsonDocument.Parse(json);
+        var row = Assert.Single(doc.RootElement.GetProperty("applicable").EnumerateArray());
+        return row.GetProperty("outcome").GetString() == "needs_setup"
+            ? CollectorHealthClassifier.ExtensionMissing
+            : "not needs_setup";
+    }
+
     private static object Cell(DateTime? value) => value.HasValue ? value.Value : DBNull.Value;
 
-    private static void AssertEverySurface(string expected, IReadOnlyCollection<Run> runs)
+    private static void AssertEverySurface(string expected, IReadOnlyCollection<Run> runs, string collector = Collector)
     {
-        foreach (var (surface, band) in Bands(runs))
+        foreach (var (surface, band) in Bands(runs, collector))
         {
-            Assert.True(expected == band, $"{surface}: expected {expected}, got {band}");
+            /* The liveness read only separates a setup state from everything else. */
+            var want = surface == "fleet liveness outcome" && expected != CollectorHealthClassifier.ExtensionMissing
+                ? "not needs_setup"
+                : expected;
+            Assert.True(want == band, $"{surface}: expected {want}, got {band}");
         }
     }
 
@@ -164,7 +192,7 @@ public sealed class ExtensionMissingAfterEmptySuccessBandTests
     }
 
     [Fact]
-    public void ACollectorThatStoredRows_ThenLostItsExtension_KeepsItsBand()
+    public void ACollectorThatStoredRows_ThenLostItsExtension_KeepsItsBand_ExceptPerformanceInsightsOff()
     {
         var now = DateTime.UtcNow;
 
@@ -174,6 +202,14 @@ public sealed class ExtensionMissingAfterEmptySuccessBandTests
         AssertEverySurface(
             CollectorHealthClassifier.Warning,
             EmptySuccessesThenExtensionMissing(now, lastSuccessHoursAgo: 3, successRows: 5));
+
+        /* #11926: pg_cpu_utilization with Performance Insights switched off is the operator's setting, so once its last
+           success is stale the stored rows no longer keep the band, and a fresh one keeps the regression WARNING. */
+        AssertEverySurface(CollectorHealthClassifier.ExtensionMissing, EmptySuccessesThenExtensionMissing(now, successRows: 5), PgCpu);
+        AssertEverySurface(
+            CollectorHealthClassifier.Warning,
+            EmptySuccessesThenExtensionMissing(now, lastSuccessHoursAgo: 3, successRows: 5),
+            PgCpu);
 
         /* The same two histories with nothing stored are the setup step, not a failure. */
         AssertEverySurface(CollectorHealthClassifier.ExtensionMissing, EmptySuccessesThenExtensionMissing(now));

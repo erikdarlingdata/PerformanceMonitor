@@ -210,10 +210,16 @@ ORDER BY a.server_id";
                The inputs are over that read's seven-day window (LivenessSql), not hours_back. The ladder returns EXTENSION_MISSING before any rung that
                reads a clock, so the time inputs here are only the ones SuccessCountForLadder reads. */
             var bandRuns = run.BandRuns ?? run.Runs;
+            /* #11926: pg_cpu_utilization tells a stale lost extension from a fresh one by the age of its last success and its cadence. LastSuccessUtc is over hours_back, not the seven-day window, so the age comes from the newest run that was not a named skip: in the only window that rule reads (successes then EXTENSION_MISSING alone) that is the newest success, over the same seven days. */
+            var hoursSinceLastSuccess = run.LastNonSkipUtc is { } lastNonSkip ? (windowEndUtc - lastNonSkip).TotalHours : 999;
+            var frequencyMinutes = CollectorScheduleDefaults.All.TryGetValue(collectorName, out var schedule)
+                ? CollectorScheduleDefaults.EffectiveRecurringIntervalMinutes(schedule.FrequencyMinutes)
+                : 0;
             var needsSetup = CollectorHealthClassifier.Classify(
                 bandRuns,
                 CollectorHealthClassifier.SuccessCountForLadder(
-                    bandRuns, run.SuccessRuns, run.ExtensionMissingRuns, run.LastRunUtc, run.LastNonSkipUtc, run.LastProductiveUtc),
+                    bandRuns, run.SuccessRuns, run.ExtensionMissingRuns, run.LastRunUtc, run.LastNonSkipUtc, run.LastProductiveUtc,
+                    collectorName, hoursSinceLastSuccess, frequencyMinutes),
                 run.ErrorRuns, 0, run.ExtensionMissingRuns, 0, 0, 0, 0, null, 0) == CollectorHealthClassifier.ExtensionMissing;
 
             /* The outcome is the newer of the two: a failure after the last success is the collector's current state; a success after the last failure means it recovered.
