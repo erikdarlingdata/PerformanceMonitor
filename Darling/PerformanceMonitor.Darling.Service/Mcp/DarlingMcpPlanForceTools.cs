@@ -899,7 +899,7 @@ public sealed partial class DarlingMcpPlanForceTools
     };
 
     /// <summary>
-    /// The login time as the agent passes it: the ISO 8601 UTC text <c>get_blocking</c> returns (naive, so no zone means UTC). Fractions are kept
+    /// The login time as the agent passes it: the ISO 8601 UTC text <c>get_blocking</c> returns (ending in Z, and text with no zone means UTC too). Fractions are kept
     /// (the engine's <c>datetime</c> has 3.33 ms steps), and nothing is truncated to seconds.
     /// </summary>
     internal static bool TryReadLoginTime(string? text, out DateTime utc)
@@ -908,7 +908,7 @@ public sealed partial class DarlingMcpPlanForceTools
         if (string.IsNullOrWhiteSpace(text))
             return false;
         /* Exact formats, not the general parser: 01/02/2026 must not read as two different days on two hosts. These are the shapes get_blocking writes
-           ("o" on a naive UTC time, so no zone) and the same with Z or an offset. */
+           ("o" ending in Z) and the same with no zone or an offset. */
         if (!DateTime.TryParseExact(text.Trim(), LoginTimeFormats, CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal, out var parsed))
             return false;
         utc = DateTime.SpecifyKind(parsed, DateTimeKind.Unspecified);
@@ -928,7 +928,7 @@ public sealed partial class DarlingMcpPlanForceTools
         return Answer(status, result.Reason, result.Message, new { dry_run = dryRun, session = result.Session is null ? null : KillSessionImage(result.Session, clock) });
     }
 
-    private static string? UtcText(ServerClock clock, DateTime? local) => local is { } value ? clock.ToUtc(value).ToString("o", CultureInfo.InvariantCulture) : null;
+    private static string? UtcText(ServerClock clock, DateTime? local) => local is { } value ? McpHelpers.FormatUtcInstant(clock.ToUtc(value)) : null;
 
     /// <summary>The session's facts as the answer and the journal show them. Times are UTC, as get_blocking returns them, and the last request's end also in the server's own clock.</summary>
     internal static object? KillSessionImage(KillSessionFacts? facts, ServerClock clock) => facts is null ? null : new
