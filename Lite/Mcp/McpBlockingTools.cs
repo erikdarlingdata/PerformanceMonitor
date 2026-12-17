@@ -299,7 +299,7 @@ public sealed class McpBlockingTools
 
             var result = page.Select(r => new
             {
-                event_time = r.EventTime?.ToString("o"),
+                event_time = McpHelpers.FormatUtcInstant(r.EventTime),
                 /* BlockedProcessAlertRow.XeReportSource or .DmvSnapshotSource, the labels Darling's get_blocking
                    publishes: the page mixes reports with DMV snapshots of blocks no report covers (shorter than
                    the report threshold, or on a server that raises no reports). */
@@ -474,7 +474,7 @@ public sealed class McpBlockingTools
 
             var allReports = withXml.Select(r => new
             {
-                event_time = r.EventTime?.ToString("o"),
+                event_time = McpHelpers.FormatUtcInstant(r.EventTime),
                 database_name = r.DatabaseName,
                 blocked_spid = r.BlockedSpid,
                 blocking_spid = r.BlockingSpid,

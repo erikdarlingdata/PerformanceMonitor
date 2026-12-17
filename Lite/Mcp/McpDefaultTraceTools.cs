@@ -106,7 +106,7 @@ public sealed class McpDefaultTraceTools
                 shown = Math.Min(rows.Count, limit),
                 events = rows.Take(limit).Select(r => new
                 {
-                    event_time = r.EventTimeUtc?.ToString("o"),
+                    event_time = McpHelpers.FormatUtcInstant(r.EventTimeUtc),
                     category = r.Category,
                     event_name = r.EventName,
                     database_name = r.DatabaseName,
