@@ -237,7 +237,7 @@ GROUP BY
     /// call's time is split (#11909) into "executions execute" (the module read's ExecuteReaderAsync to its first ReadAsync returning),
     /// "executions fetch" (the rest of that loop) and "executions" (the rest of the call: the open, the span read and the capture mode read).
     /// </summary>
-    public async Task<ObjectExecutionWindow> GetObjectExecutionsAsync(int serverId, string databaseName, DateTime windowStartUtc, ReadPhaseSplit? phases = null)
+    internal async Task<ObjectExecutionWindow> GetObjectExecutionsAsync(int serverId, string databaseName, DateTime windowStartUtc, ReadPhaseSplit? phases = null)
     {
         var callStarted = System.Diagnostics.Stopwatch.GetTimestamp();
         long executeTicks = 0, fetchTicks = 0;
