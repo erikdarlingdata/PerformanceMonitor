@@ -634,6 +634,66 @@ public static class CollectorEngineCapability
               "so it does not run on this server and this server has no rows from it. Moving the server to that version starts it.";
     }
 
+    /// <summary>
+    /// #12021: the not-collected sentence for a PostgreSQL collector this server's stored facts keep out, or <c>null</c> when it makes no claim.
+    /// Two facts decide it: the role (<paramref name="isInRecovery"/>: <c>pg_is_in_recovery()</c>, a read replica) and the major version. Each is
+    /// optional: null or 0 is a server that has not reported it yet, and a fact not known filters nothing, so the collector stays due. The
+    /// collector's own gate is asked over the swept shapes of this engine kind that match the known facts, so the answer follows the gate and no
+    /// list of collectors is kept here. A gate that closes only on the role says so (pg_index_usage_stats does not run on a replica), and one that
+    /// closes on the version says which major opens it (pg_io_stats reads <c>pg_stat_io</c>, which arrived in 16). Neither says "never": a
+    /// failover or an upgrade is what starts the collector, and the next connect reports the new fact.
+    /// </summary>
+    public static string? PostgresGapMessage(string serverName, string? engineKind, ICollectorSchemaInfo definition, int postgresMajorVersion, bool? isInRecovery)
+    {
+        if (!MonitoredEngineKind.IsPostgres(engineKind) || (postgresMajorVersion <= 0 && isInRecovery is null))
+        {
+            return null;
+        }
+
+        var shapes = TargetsWithEngineKind(engineKind).ToList();
+        /* A real major the sweep does not name is asked as its nearest swept one: 10 to 12 (supported targets) as 13, and 18 or later as 99. Unmatched, it would
+           match no shape and close every collector. */
+        var sweptMajor = postgresMajorVersion <= 0 ? 0
+            : postgresMajorVersion > NewestSupportedPostgresMajorVersion ? PostgresMajorVersionSweep[^1]
+            : Math.Max(postgresMajorVersion, PostgresMajorVersionSweep[1]);
+
+        bool Runs(int major, bool? role) => shapes.Any(t =>
+            (major <= 0 || t.PostgresMajorVersion == major) && (role is null || t.IsInRecovery == role) && CollectorCatalog.AppliesTo(definition, t));
+
+        if (Runs(sweptMajor, isInRecovery))
+        {
+            return null;
+        }
+
+        if (isInRecovery == true && Runs(sweptMajor, false))
+        {
+            return $"{serverName} is a read replica (PostgreSQL reports it is in recovery). The {definition.Name} collector does not run on a read replica, " +
+                   "so it does not run on this server and this server has no rows from it. It runs against the writer, and starts here if this server is promoted.";
+        }
+
+        if (postgresMajorVersion <= 0)
+        {
+            return null;
+        }
+
+        var needed = shapes
+            .Where(t => t.PostgresMajorVersion > sweptMajor && t.PostgresMajorVersion <= NewestSupportedPostgresMajorVersion
+                        && (isInRecovery is null || t.IsInRecovery == isInRecovery) && CollectorCatalog.AppliesTo(definition, t))
+            .Select(t => t.PostgresMajorVersion)
+            .DefaultIfEmpty(0)
+            .Min();
+        if (needed == 0)
+        {
+            return null;
+        }
+
+        return $"{serverName} runs PostgreSQL {postgresMajorVersion}. The {definition.Name} collector needs PostgreSQL {needed} or later, " +
+               "so it does not run on this server and this server has no rows from it. Moving the server to that version starts it.";
+    }
+
+    /// <summary>The newest PostgreSQL major the sweep names as a real release (17), the top of the range <see cref="PostgresGapMessage"/> looks through.</summary>
+    private const int NewestSupportedPostgresMajorVersion = 17;
+
     /// <summary>The newest SQL Server major this product supports (17 = SQL Server 2025), the top of the range <see cref="VersionGapMessage"/> looks through.</summary>
     private const int NewestSupportedMajorVersion = 17;
 
@@ -778,7 +838,7 @@ public static class CollectorEngineCapability
     /// pass the surface's real Amazon RDS fact, or an explicit <see cref="AwsRdsKind.None"/> where it has none or cannot apply (a PostgreSQL
     /// panel, a collector with no RDS gate). <see cref="AwsRdsKind.None"/> makes no RDS claim.</para>
     /// </summary>
-    public static string? NotCollectedMessage(string serverName, int engineEdition, string? engineKind, string collectorName, AwsRdsKind awsRdsKind, IReadOnlyCollection<string>? extensionsNotOffered = null, int sqlMajorVersion = 0)
+    public static string? NotCollectedMessage(string serverName, int engineEdition, string? engineKind, string collectorName, AwsRdsKind awsRdsKind, IReadOnlyCollection<string>? extensionsNotOffered = null, int sqlMajorVersion = 0, int postgresMajorVersion = 0, bool? postgresIsInRecovery = null)
     {
         var definition = CollectorCatalog.Find(collectorName);
 
@@ -827,6 +887,12 @@ public static class CollectorEngineCapability
         if (VersionGapMessage(serverName, engineEdition, engineKind, definition, awsRdsKind, sqlMajorVersion) is { } versionGap)
         {
             return versionGap;
+        }
+
+        /* #12021: the PostgreSQL twin of the version axis above, and the read replica role. */
+        if (PostgresGapMessage(serverName, engineKind, definition, postgresMajorVersion, postgresIsInRecovery) is { } postgresGap)
+        {
+            return postgresGap;
         }
 
         if (IsCollectedOnEngineEdition(definition, engineEdition))

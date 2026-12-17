@@ -1213,6 +1213,9 @@ DROP TABLE IF EXISTS collect.procedure_name_catalog;"),
             @"DROP TABLE IF EXISTS collect.query_store_comparison_daily;
 DROP TABLE IF EXISTS collect.query_store_comparison_daily_built;
 DROP TABLE IF EXISTS collect.query_store_comparison_daily_failures;"),
+        // V366 (#12021): the registry's probed PostgreSQL role, the probe's sentinel (the column in the catalog). The rewind drops the column, so a re-run of V366 adds it again, empty.
+        new(366, "hasServersIsInRecovery",
+            @"ALTER TABLE collect.servers DROP COLUMN IF EXISTS is_in_recovery;"),
     ];
 
     /// <summary>

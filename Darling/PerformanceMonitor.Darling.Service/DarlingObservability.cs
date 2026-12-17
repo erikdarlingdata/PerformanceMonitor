@@ -54,10 +54,15 @@ public static class DarlingObservability
 
        is_aws_rds_web_or_express (V226, #6893) is written on BOTH arms in the same way: whether that RDS instance is on the Web or Express edition is a
        probed fact the engine edition cannot carry (SERVERPROPERTY('EngineEdition') is 2 for both Web and Standard), and the four Extended Events
-       captures never run there, so the read side needs the column to say why they have no data. sql_engine_edition keeps the real probed value. */
+       captures never run there, so the read side needs the column to say why they have no data. sql_engine_edition keeps the real probed value.
+
+       is_in_recovery (V366, #12021) is written on BOTH arms: the probed PostgreSQL role (pg_is_in_recovery()), a fact about the target that a failover changes, so each connect
+       states it again. NULL off a SQL Server target and when the probe read no PostgreSQL version (the role is read in the same probe), and then the stored value of
+       the same registration and engine stays, as machine_identity does: a failed probe must not blank a good value. NULL means no connect has reported it, and the
+       readiness read keeps the four writer-only collectors due until one has. */
     internal const string UpsertServerSql = @"
-INSERT INTO servers (server_id, server_name, display_name, is_enabled, sql_engine_edition, sql_major_version, engine_kind, created_date, modified_date, monthly_cost_usd, postgres_major_version, machine_identity, is_aws_rds, is_aws_rds_web_or_express)
-VALUES ($1, $2, $3, TRUE, $4, $5, $6, $7, $7, $8, $9, $10, $11, $12)
+INSERT INTO servers (server_id, server_name, display_name, is_enabled, sql_engine_edition, sql_major_version, engine_kind, created_date, modified_date, monthly_cost_usd, postgres_major_version, machine_identity, is_aws_rds, is_aws_rds_web_or_express, is_in_recovery)
+VALUES ($1, $2, $3, TRUE, $4, $5, $6, $7, $7, $8, $9, $10, $11, $12, $13)
 ON CONFLICT (server_id) DO UPDATE SET
     server_name = EXCLUDED.server_name,
     display_name = EXCLUDED.display_name,
@@ -71,6 +76,8 @@ ON CONFLICT (server_id) DO UPDATE SET
                             THEN servers.machine_identity ELSE EXCLUDED.machine_identity END,
     is_aws_rds = EXCLUDED.is_aws_rds,
     is_aws_rds_web_or_express = EXCLUDED.is_aws_rds_web_or_express,
+    is_in_recovery = CASE WHEN EXCLUDED.is_in_recovery IS NULL AND servers.engine_kind = EXCLUDED.engine_kind
+                          THEN servers.is_in_recovery ELSE EXCLUDED.is_in_recovery END,
     connect_down_since = NULL,
     last_connect_error = NULL,
     next_connect_attempt = NULL;";
@@ -295,6 +302,11 @@ ON CONFLICT (server_id) DO UPDATE SET
             /* V226 (#6893): the same probe's Web or Express fact, under the same SQL Server only guard. */
             command.Parameters.AddWithValue(
                 server.Target.Engine == CollectorTargetEngine.SqlServer ? server.Target.IsAwsRdsWebOrExpress : (object)DBNull.Value);
+            /* V366 (#12021): the probed role, PostgreSQL targets whose probe read a version only, under the same guard as postgres_major_version. */
+            command.Parameters.AddWithValue(
+                server.Target.Engine == CollectorTargetEngine.PostgreSql && server.Target.PostgresMajorVersion > 0
+                    ? server.Target.IsInRecovery
+                    : (object)DBNull.Value);
             await command.ExecuteNonQueryAsync(cancellationToken);
 
             /* #6351: a connect that reads an identity stores exactly that value (the upsert keeps the old one only when none was read),
