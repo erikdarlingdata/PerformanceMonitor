@@ -1051,7 +1051,8 @@ internal static class DarlingQueryHeatmapReader
     {
         var texts = new string[indexes.Count];
         Array.Fill(texts, "");
-        await using var command = new NpgsqlCommand(BuildWholeTextSql(metric), connection, transaction) { CommandTimeout = McpCommandDeadlines.ReadSeconds };
+        var wholeTextSql = BuildWholeTextSql(metric);
+        await using var command = new NpgsqlCommand(wholeTextSql, connection, transaction) { CommandTimeout = McpCommandDeadlines.ReadSeconds };
         command.Parameters.Add(new NpgsqlParameter<int> { TypedValue = serverId });
         command.Parameters.Add(new NpgsqlParameter<int> { TypedValue = bucketMinutes });
         command.Parameters.Add(databases.Parameter());
