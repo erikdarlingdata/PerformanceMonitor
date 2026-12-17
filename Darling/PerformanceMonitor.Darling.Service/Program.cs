@@ -92,7 +92,13 @@ if (args.Length > 0 && DarlingCliCommands.IsEncryptPasswordVerb(args[0]))
    explicit config path (else the usual DARLING_CONFIG / next-to-binary resolution). Exit 0 iff all pass. */
 if (args.Length > 0 && DarlingCliCommands.IsValidateConfigVerb(args[0]))
 {
-    var configPath = args.Length > 1 ? args[1] : null;
+    /* #12001: a bare path or --config <path>. */
+    if (!DarlingCliCommands.TryReadValidateConfigPath(args.Skip(1).ToArray(), out var configPath, out var configPathError))
+    {
+        Console.Error.WriteLine(configPathError);
+        return 1;
+    }
+
     return await DarlingCliCommands.ValidateConfigAsync(configPath, Console.Out, Console.Error, CancellationToken.None);
 }
 
