@@ -74,7 +74,7 @@ FROM generate_series(1, 2) s, generate_series(0, 287) sl, generate_series(1, 40)
                 await ExecAsync(connection, statement, ct);
             }
 
-            var older = DateTime.SpecifyKind(DateTime.UtcNow.Date.AddDays(-5), DateTimeKind.Unspecified);
+            var older = DateTime.SpecifyKind(LiveClock.Now().Date.AddDays(-5), DateTimeKind.Unspecified);
             var newer = older.AddDays(1);
             await ExecAsync(connection, seed, ct, 1L, older, true);
             await ExecAsync(connection, seed, ct, 2L, newer, false);
