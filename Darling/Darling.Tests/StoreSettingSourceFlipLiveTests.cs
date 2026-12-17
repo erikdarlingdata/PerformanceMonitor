@@ -308,8 +308,9 @@ FROM generate_series(1, 1000) AS g", ct);
             Assert.Equal(0, (await StoreSettingChanges.CaptureAsync(capture, Reading("off", "configuration file", "/pg/postgresql.conf", 3, true), ct)).Changes);
             Assert.Equal(2L, await CountRowsAsync(source, ct));
 
-            /* #11928: the second row clears the flag, which is not a change to the setting, so the read lists only the row that turned it on. */
-            Assert.Single((await ReadAsync(source, Setting, ct)).GetProperty("changes").EnumerateArray().ToArray());
+            /* #11928: the second row clears the flag, which is not a change to the setting, and the row that turned it on is 399 days old, outside the
+               default week, so the read has nothing to list. */
+            Assert.Equal("empty", (await ReadAsync(source, Setting, ct)).GetProperty("status").GetString());
             ok = true;
         }
         finally
