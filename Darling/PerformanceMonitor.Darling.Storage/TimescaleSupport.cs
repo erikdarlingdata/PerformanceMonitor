@@ -15698,21 +15698,15 @@ LEFT JOIN LATERAL (
     public static readonly Version RestartRowSparseIndexMinVersion = new(2, 22);
 
     /// <summary>
-    /// #11955: the per-batch sparse entries <c>collect.query_stats</c> compresses with. The restart rows (<c>sample_interval_seconds = 0</c>)
-    /// are a handful among millions, and the partial index that answers them on an uncompressed chunk (<c>PgTableTuning.QueryStatsServerRestartRowIndexName</c>)
-    /// names the column only in its predicate, so TimescaleDB derives no entry from it: a compressed batch with no restart row was decompressed
-    /// whole to prove that, 15 million rows read and dropped to return 1,000 on the largest store measured. <c>minmax(sample_interval_seconds)</c>
-    /// lets the scan skip a batch whose smallest interval is above 0. Min/max rather than a bloom entry: 0 is the least value the column holds, so
-    /// the smallest interval says exactly whether a batch holds one, and the entry is two small values per batch. Naming the list explicitly
-    /// replaces the entries TimescaleDB derives from indexes, so the one it derived here (the pair bloom on the hash and time from
-    /// <c>idx_query_stats_server_hash_time</c>) is named again; the orderby columns keep their implicit min/max.
+    /// #11955: the per-batch sparse entries <c>collect.query_stats</c> compresses with. <c>minmax(sample_interval_seconds)</c> lets a read of the
+    /// restart rows (the value 0, the least the column holds) skip a batch that has none instead of decompressing it. An explicit list replaces the
+    /// entries TimescaleDB derives from the table's indexes, so the bloom from <c>idx_query_stats_server_hash_time</c> is named again here.
     /// </summary>
     public const string QueryStatsSparseIndex = "minmax(sample_interval_seconds), bloom(query_hash, collection_time)";
 
     /// <summary>
-    /// #11955: <c>collect.procedure_stats</c>'s list, for the reason <see cref="QueryStatsSparseIndex"/> gives, with the entries TimescaleDB
-    /// derives from the table's indexes (the database name, alone and with the time, from the procedure name index) named again. Its orderby is the time, so a server's restart rows sit in the few batches that span the
-    /// restart and the entry skips nearly every other one.
+    /// #11955: <c>collect.procedure_stats</c>'s list, for the reason <see cref="QueryStatsSparseIndex"/> gives, with the two blooms TimescaleDB
+    /// derives from the procedure name index named again.
     /// </summary>
     public const string ProcedureStatsSparseIndex = "minmax(sample_interval_seconds), bloom(database_name), bloom(database_name, collection_time)";
 
@@ -22487,7 +22481,7 @@ public sealed class RollupCoverage
     }
 
     /// <summary>
-    /// #10226: the successor hourly a legacy hourly's stitch reads:<paramref name="successorHourly"/>, or its io hourly (<see cref="TimescaleSupport.IoSuccessorOf"/>)
+    /// #10226: the successor hourly a legacy hourly's stitch reads: <paramref name="successorHourly"/>, or its io hourly (<see cref="TimescaleSupport.IoSuccessorOf"/>)
     /// when the interval hourly holds no row and the io hourly does. A store that took the interval rollups and their freeze in one upgrade has an interval
     /// hourly that never filled, so its legacy hourly stitches to the io hourly that carries the hours after it, as <see cref="DailyStitchSuccessor"/> does
     /// for the dailies.
