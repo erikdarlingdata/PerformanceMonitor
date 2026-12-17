@@ -1018,7 +1018,8 @@ AND   s.server_id <> 0";
     /// started flow, while the scope's statement list is shared and takes its own lock).
     ///
     /// <para>When a group fails, the first failure is kept, the other groups are cancelled through a token linked to the
-    /// caller's, and the method waits for every group to end before it returns: no read is left running. It then rethrows the
+    /// caller's, and the method waits for every group to end before it returns. The one read that can outlive it is a
+    /// <see cref="CollectionHealthMemo"/> scan a group started, which other callers share and which ends on its own. It then rethrows the
     /// kept exception itself, with its own type and stack, so the caller sees what the series read would have thrown, never the
     /// <see cref="OperationCanceledException"/> the cancel caused in a sibling and never an <see cref="AggregateException"/>. The
     /// cancel is signalled only after the failure is kept, so a sibling's cancel can never take its place. A cancel by the caller
@@ -2298,7 +2299,7 @@ FROM (
                 /* #7028: the band row comes from its own scoped statement (the per-hour choice and the snapshot arm
                    cannot be rebuilt from the analysis fact's whole-window XE totals, which stay as they are). */
                 var scopedBand = await ReadAzureMasterBandRowAsync(
-                    postgres, server.ServerId, startUtc, endUtc, separate, cancellationToken);
+                    connection, server.ServerId, startUtc, endUtc, separate, cancellationToken);
                 blocking[server.ServerId] = scopedBand;
                 deadlocks.TryGetValue(server.ServerId, out var currentDeadlock);
                 deadlocks[server.ServerId] = currentDeadlock with
@@ -2386,13 +2387,14 @@ FROM (
 
     /// <summary>One Azure master's blocking row for the band, with the blocked-process reports of the databases
     /// monitored as their own targets left out (#7028, <see cref="AzureMasterBlockingBandSql"/>). A server with no
-    /// blocking in the window gets an empty row, not the unscoped one.</summary>
+    /// blocking in the window gets an empty row, not the unscoped one. It runs on the caller's open connection, so the step
+    /// holds one pooled connection (#12020).</summary>
     private static async Task<BlockingRow> ReadAzureMasterBandRowAsync(
-        NpgsqlDataSource postgres, int serverId, DateTime startUtc, DateTime endUtc,
+        NpgsqlConnection connection, int serverId, DateTime startUtc, DateTime endUtc,
         IReadOnlyList<string> separate, CancellationToken cancellationToken)
     {
-        await using var command = postgres.CreateCommand(AzureMasterBlockingBandSql(endUtc - startUtc <= TimeSpan.FromHours(1)));
-        command.CommandTimeout = McpCommandDeadlines.ReadSeconds;
+        await using var command = new NpgsqlCommand(AzureMasterBlockingBandSql(endUtc - startUtc <= TimeSpan.FromHours(1)), connection)
+        { CommandTimeout = McpCommandDeadlines.ReadSeconds };
         AddTimestamp(command, startUtc);
         AddTimestamp(command, endUtc);
         AddTimestamp(command, EventWindowFloor.For(startUtc));
