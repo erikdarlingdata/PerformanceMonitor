@@ -37,32 +37,45 @@ public sealed class ViewerFleetOverviewFirstPaintTests
             () => Task.FromResult(BlockingBandThresholds.Default),
             /* The fleet read fails, so the load takes the per-server reads these tests hold (#11968). */
             (_, _, _) => Task.FromException<FleetOverviewLoad.FleetCards>(new InvalidOperationException("fleet read failed")),
-            _ => Task.CompletedTask,
+            [],
             (server, _, _) => gates[server.ServerId].Task,
             () => Task.FromResult(new FleetTotals()));
         return (reads, gates);
     }
 
-    /// <summary>The reads of a load whose fleet read answers every server at once, counting the per-server reads it makes.</summary>
-    private static (FleetOverviewLoad.Reads Reads, List<int> SummaryCalls, List<int> ExtrasCalls) FleetReads(
-        IReadOnlyList<DarlingServer> servers, ISet<int>? whole = null, Func<ServerSummaryItem, Task>? extras = null)
+    /// <summary>The reads of a load whose fleet read answers every server at once, counting the per-server reads it makes. The one extras part
+    /// (unless <paramref name="parts"/> is given) stamps a chip on each card it is applied to and records the id: <c>Stamped</c> is the servers it reached.
+    /// <paramref name="fleet"/> holds the fleet read when given.</summary>
+    private static (FleetOverviewLoad.Reads Reads, List<int> SummaryCalls, List<int> Stamped) FleetReads(
+        IReadOnlyList<DarlingServer> servers, ISet<int>? whole = null, IReadOnlyList<FleetOverviewLoad.ExtrasPart>? parts = null,
+        Task? fleet = null)
     {
         var summaryCalls = new List<int>();
-        var extrasCalls = new List<int>();
+        var stamped = new List<int>();
         var reads = new FleetOverviewLoad.Reads(
             () => Task.FromResult(DeadlockRateThresholds.Default),
             () => Task.FromResult(BlockingBandThresholds.Default),
-            (_, _, _) => Task.FromResult(new FleetOverviewLoad.FleetCards(
-                servers.ToDictionary(s => s.ServerId, Card), (whole ?? new HashSet<int>()).ToHashSet())),
-            card =>
+            async (_, _, _) =>
             {
-                lock (extrasCalls)
+                if (fleet is not null)
                 {
-                    extrasCalls.Add(card.ServerId);
+                    await fleet;
                 }
 
-                return extras?.Invoke(card) ?? Task.CompletedTask;
+                return new FleetOverviewLoad.FleetCards(servers.ToDictionary(s => s.ServerId, Card), (whole ?? new HashSet<int>()).ToHashSet());
             },
+            parts ??
+            [
+                new FleetOverviewLoad.ExtrasPart("extras test", _ => Task.FromResult<Action<ServerSummaryItem>>(card =>
+                {
+                    lock (stamped)
+                    {
+                        stamped.Add(card.ServerId);
+                    }
+
+                    card.DatabaseProtectionChipValue = "stamped";
+                })),
+            ],
             (server, _, _) =>
             {
                 lock (summaryCalls)
@@ -73,7 +86,7 @@ public sealed class ViewerFleetOverviewFirstPaintTests
                 return Task.FromResult(Card(server));
             },
             () => Task.FromResult(new FleetTotals()));
-        return (reads, summaryCalls, extrasCalls);
+        return (reads, summaryCalls, stamped);
     }
 
     /// <summary>What the load painted, in order. The reads here finish on pool threads, so the list is guarded.</summary>
@@ -249,7 +262,7 @@ public sealed class ViewerFleetOverviewFirstPaintTests
     public async Task WithTheFleetReadAnswering_TheCardsFillFromItAndNoServerIsReadOnItsOwn()
     {
         var servers = Fleet();
-        var (reads, summaryCalls, extrasCalls) = FleetReads(servers);
+        var (reads, summaryCalls, stamped) = FleetReads(servers);
         var painted = new Paints();
         var finished = new List<ServerSummaryItem>();
 
@@ -259,7 +272,7 @@ public sealed class ViewerFleetOverviewFirstPaintTests
         Assert.Empty(summaryCalls);
         Assert.Equal(Names, finished.Select(c => c.DisplayName));
         Assert.All(finished, c => Assert.False(c.IsLoading));
-        Assert.Equal(servers.Select(s => s.ServerId).Order(), extrasCalls.Order());
+        Assert.Equal(servers.Select(s => s.ServerId).Order(), stamped.Order());
         var all = painted.Snapshot();
         Assert.All(all[0], c => Assert.True(c.IsLoading));
         Assert.Contains(all, p => p.Count == 3 && p.All(c => !c.IsLoading));
@@ -269,26 +282,59 @@ public sealed class ViewerFleetOverviewFirstPaintTests
     public async Task ACardTheFleetReadReturnedWhole_IsNotReadAgainForItsExtras()
     {
         var servers = Fleet();
-        var (reads, summaryCalls, extrasCalls) = FleetReads(servers, whole: new HashSet<int> { 2 });
+        var (reads, summaryCalls, stamped) = FleetReads(servers, whole: new HashSet<int> { 2 });
         var finished = new List<ServerSummaryItem>();
 
         await FleetOverviewLoad.RunAsync(servers, reads, false, null, finished.AddRange, _ => { });
 
         Assert.Empty(summaryCalls);
-        Assert.Equal([1, 3], extrasCalls.Order());
+        Assert.Equal([1, 3], stamped.Order());
         Assert.Equal(Names, finished.Select(c => c.DisplayName));
     }
 
     [Fact]
-    public async Task AFailedExtrasRead_LeavesNoCardForThatServer_AsAFailedSummaryReadDid()
+    public async Task TheExtrasStartWhileTheFleetReadIsHeld_AndAFailedPartLeavesOnlyItsOwnFactOff()
     {
         var servers = Fleet();
-        var (reads, _, _) = FleetReads(servers, extras: card => card.ServerId == 2 ? Task.FromException(new InvalidOperationException("read failed")) : Task.CompletedTask);
+        var held = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var started = new List<string>();
+        FleetOverviewLoad.ExtrasPart Part(string phase, bool fails) => new(phase, _ =>
+        {
+            lock (started)
+            {
+                started.Add(phase);
+            }
+
+            return fails
+                ? Task.FromException<Action<ServerSummaryItem>>(new InvalidOperationException("read failed"))
+                : Task.FromResult<Action<ServerSummaryItem>>(card => card.DatabaseProtectionChipValue = phase);
+        });
+        var (reads, _, _) = FleetReads(servers, parts: [Part("one", false), Part("broken", true), Part("two", false)], fleet: held.Task);
+        var painted = new Paints();
         var finished = new List<ServerSummaryItem>();
 
-        await FleetOverviewLoad.RunAsync(servers, reads, true, _ => { }, finished.AddRange, _ => { });
+        var load = FleetOverviewLoad.RunAsync(servers, reads, true, painted.Add, finished.AddRange, _ => { });
 
-        Assert.Equal(["alpha", "charlie"], finished.Select(c => c.DisplayName));
+        /* The fleet read has not answered: the extras were asked for already, and no card has any of them yet. */
+        Assert.Equal(["broken", "one", "two"], started.Order());
+        Assert.False(load.IsCompleted);
+        held.SetResult();
+        await load;
+
+        /* The failed part drops no card and none of the others' facts: every server is still shown, stamped by the parts that read. */
+        Assert.Equal(Names, finished.Select(c => c.DisplayName));
+        Assert.All(finished, c => Assert.Equal("two", c.DatabaseProtectionChipValue));
+        Assert.All(finished, c => Assert.False(c.IsLoading));
+
+        /* And once the fleet read filled the cards, no later paint put one back to Loading or took it away. */
+        var all = painted.Snapshot();
+        var filledAt = all.ToList().FindIndex(p => p.Count == 3 && p.All(c => !c.IsLoading));
+        Assert.True(filledAt >= 0);
+        Assert.All(all.Skip(filledAt), p =>
+        {
+            Assert.Equal(3, p.Count);
+            Assert.All(p, c => Assert.False(c.IsLoading));
+        });
     }
 
     [Fact]

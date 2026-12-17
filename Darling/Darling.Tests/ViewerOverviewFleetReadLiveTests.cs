@@ -63,9 +63,20 @@ public sealed class ViewerOverviewFleetReadLiveTests
             viewer.SummaryReadHookForTests = perServerReads.Add;
             var now = DateTime.UtcNow;
             var fleet = await viewer.GetServerSummariesAsync(servers, now, tiers, ct);
+            /* #11968: the facts the fleet read leaves off come from one read each for the whole fleet, the PostgreSQL target and the servers with no rows among them. */
+            var steps = new[]
+            {
+                await viewer.ReadIdentityCapacityExtraAsync(Ids, now, ct),
+                await viewer.ReadDatabaseStatesExtraAsync(Ids, now, ct),
+                await viewer.ReadAgentAlertGapsExtraAsync(Ids, now, ct),
+                await viewer.ReadDatabaseProtectionExtraAsync(Ids, now, ct),
+            };
             foreach (var card in fleet.Cards.Values)
             {
-                await viewer.ReadSummaryExtrasAsync(card, now, ct);
+                foreach (var step in steps)
+                {
+                    step(card);
+                }
             }
 
             /* The fleet read answers every server and calls the per-server summary read for none. */
@@ -81,6 +92,15 @@ public sealed class ViewerOverviewFleetReadLiveTests
             Assert.Null(fleet.Cards[NullMetrics].OtherProcessCpuPercent);
             Assert.Null(fleet.Cards[NeverCollected].LastCollectionTime);
             Assert.NotNull(fleet.Cards[Busy].TotalThreads);
+
+            /* The extras seeds reach the read too: a server with a column near its limit, one with a deviating database, one with an alert nobody hears. */
+            Assert.NotNull(fleet.Cards[DmvOnly].IdentityCapacity);
+            Assert.Equal(1, fleet.Cards[DmvOnly].IdentityCapacity!.Count);
+            Assert.Equal(["Orders"], fleet.Cards[DmvOnly].DatabaseStates!.Deviations.Select(d => d.Database));
+            Assert.NotEmpty(fleet.Cards[Busy].AgentAlertGaps);
+            Assert.Null(fleet.Cards[NeverCollected].IdentityCapacity);
+            Assert.False(fleet.Cards[PgTarget].DatabaseStates!.Collected);
+            Assert.Empty(fleet.Cards[NeverCollected].AgentAlertGaps);
 
             foreach (var server in servers)
             {
@@ -111,7 +131,9 @@ public sealed class ViewerOverviewFleetReadLiveTests
         c.NotCollectedCollectorCount, c.NoPermissionCollectorCount, c.FailedCollectorCount, c.CollectorCount, c.DeadlockCollectorBand, c.PgDeadlockCollectorBand,
         c.LastCollectionTime?.Ticks, c.CardStatus, c.CpuSeverity, c.MemorySeverity, c.BlockingSeverity, c.DeadlockSeverity, c.ThreadsSeverity,
         c.CollectorSeverity, c.OverallMetricSeverity, c.IdentityCapacityDisplay, c.DatabaseStateDisplay, c.DatabaseProtectionChipValue,
-        c.DatabaseProtectionOverdueCount, c.AgentAlertGaps.Count, c.AgReplicaReason);
+        c.DatabaseProtectionOverdueCount, string.Join(",", c.AgentAlertGaps.Select(g => g.Code + ":" + string.Join("+", g.Alerts))), c.AgReplicaReason,
+        c.DatabaseStates?.Collected, string.Join(",", c.DatabaseStates?.Deviations.Select(d => d.Database + ":" + d.State + ":" + d.Expected) ?? []),
+        c.IdentityCapacity?.Count, c.IdentityCapacity?.CriticalCount);
 
     private static Task ExecAsync(NpgsqlConnection connection, CancellationToken ct, string sql, params object?[] args) =>
         DarlingMcpTestData.ExecAsync(connection, ct, sql, args.Select(a => a ?? DBNull.Value).ToArray());
@@ -179,6 +201,8 @@ public sealed class ViewerOverviewFleetReadLiveTests
                 CollectionIdGenerator.Next(), at, id);
         }
 
+        await SeedExtrasAsync(connection, ct);
+
         /* A PostgreSQL target: instance CPU with no capacity sample, and a deadlock counter that steps up. */
         await ExecAsync(connection, ct,
             "INSERT INTO pg_cpu_utilization (collection_id, collection_time, server_id, server_name, sample_time, cpu_percent, acu_utilization_percent, serverless_capacity_acu, max_configured_acu) VALUES ($1,$2,$3,'s',$2,33.0,NULL,NULL,NULL)",
@@ -189,6 +213,41 @@ public sealed class ViewerOverviewFleetReadLiveTests
                 "INSERT INTO pg_database_stats (collection_id, collection_time, server_id, server_name, database_name, xact_commit, xact_rollback, blks_read, blks_hit, temp_files, temp_bytes, deadlocks, stats_reset) VALUES ($1,$2,$3,'s','appdb',100,0,100,9000,0,0,$4,NULL)",
                 CollectionIdGenerator.Next(), Ago(minutes), PgTarget, deadlocks);
         }
+    }
+
+    private static async Task SeedExtrasAsync(NpgsqlConnection connection, CancellationToken ct)
+    {
+        /* Database states: two snapshots, one database that deviates in both (OFFLINE, no expected state) and one that does not. The PostgreSQL target has none. */
+        foreach (var (minutes, database, state) in new[] { (30.0, "Sales", "ONLINE"), (30.0, "Orders", "OFFLINE"), (15.0, "Sales", "ONLINE"), (15.0, "Orders", "OFFLINE") })
+        {
+            await ExecAsync(connection, ct,
+                "INSERT INTO database_states (collection_id, collection_time, server_id, server_name, database_name, database_id, state_desc, is_in_standby) VALUES ($1,$2,$3,'s',$4,5,$5,FALSE)",
+                CollectionIdGenerator.Next(), Ago(minutes), DmvOnly, database, state);
+        }
+
+        /* Identity capacity, scanned a day ago: a column at the critical band, one in a database the snapshot records OFFLINE and one in a database it no
+           longer names (both left out of the chip), and a clean database. */
+        foreach (var (database, percent) in new[] { ("Sales", 97.0), ("Orders", 98.0), ("Gone", 99.0), ("Clean", 0.0) })
+        {
+            var at = Ago(24 * 60.0);
+            await ExecAsync(connection, ct,
+                "INSERT INTO collect.identity_capacity (collection_id, collection_time, server_id, server_name, database_name, column_name) VALUES ($1,$2,$3,'s',$4,NULL)",
+                CollectionIdGenerator.Next(), at, DmvOnly, database);
+            if (percent > 0)
+            {
+                await ExecAsync(connection, ct,
+                    "INSERT INTO collect.identity_capacity (collection_id, collection_time, server_id, server_name, database_name, schema_name, table_name, column_name, data_type, type_precision, last_value, seed_value, increment_value, percent_used) VALUES ($1,$2,$3,'s',$4,'dbo','T','Id','int',10,$5,1,1,$6)",
+                    CollectionIdGenerator.Next(), at, DmvOnly, database, (long)(percent * 21474836.47), percent);
+            }
+        }
+
+        /* Agent alerts: the busy server's newest capture has one alert that tells no operator. The never-collected server has no capture. */
+        await ExecAsync(connection, ct,
+            "INSERT INTO collect.agent_alerts (collection_id, collection_time, server_id, server_name, alert_id, alert_name, enabled, event_source, message_id, severity, delay_between_responses, occurrence_count, has_notification, operator_count) VALUES ($1,$2,$3,'s',1,'Severity 19',TRUE,'MSSQLSERVER',0,19,300,0,0,0)",
+            CollectionIdGenerator.Next(), Ago(10), Busy);
+        await ExecAsync(connection, ct,
+            "INSERT INTO collect.agent_alerts (collection_id, collection_time, server_id, server_name, alert_id) VALUES ($1,$2,$3,'s',NULL)",
+            CollectionIdGenerator.Next(), Ago(10), NullMetrics);
     }
 
     private static Task CpuAsync(NpgsqlConnection connection, CancellationToken ct, int id, DateTime at, int sql, int? other) =>

@@ -74,6 +74,34 @@ public sealed partial class ViewerDataService
     }
 
     /// <summary>
+    /// #11968: <see cref="GetAgentAlertGapsAsync"/> for every id in <paramref name="serverIds"/> from one capture read and one coverage read over every server,
+    /// each answer the per-server one. A server with no capture inside the window has no gaps and makes no claim.
+    /// </summary>
+    internal async Task<Dictionary<int, IReadOnlyList<AgentAlertGap>>> GetAgentAlertGapsFleetAsync(
+        IReadOnlyList<int> serverIds, DateTime nowUtc, CancellationToken cancellationToken = default)
+    {
+        var reads = await DarlingAgentAlertReader.ReadFleetAsync(
+            _dataSource, serverIds, nowUtc - DarlingAgentAlertReader.FreshCaptureWindow, nowUtc,
+            ViewerCommandDeadlines.CurrentInteractiveReadSeconds, cancellationToken);
+        var gaps = serverIds.Distinct().ToDictionary(id => id, _ => (IReadOnlyList<AgentAlertGap>)Array.Empty<AgentAlertGap>());
+        if (reads.Count == 0)
+        {
+            return gaps;
+        }
+
+        /* #11361: the one resolver every surface uses, asked once for every server. It judges each server by its own registry row and the mute rules, as
+           the per-server ask does, so a server's answer does not depend on the others asked. */
+        var covered = await SevereErrorCoverage.ReadCoveredServerIdsAsync(
+            _dataSource, nowUtc, null, ViewerCommandDeadlines.CurrentInteractiveReadSeconds, cancellationToken);
+        foreach (var (serverId, read) in reads.Where(r => r.Value.HasCapture))
+        {
+            gaps[serverId] = AgentAlertStatus.Evaluate(read.Alerts, covered.Contains(serverId)).Gaps;
+        }
+
+        return gaps;
+    }
+
+    /// <summary>
     /// The overdue full backups, log backups and CHECKDBs of one server for the fleet card's chip (#6873): the value ("3 overdue") and the
     /// facts in words, both null when nothing is overdue. The judgment is <see cref="DatabaseProtectionBands.OverdueFacts"/>, the one the
     /// alerts, the web card and <c>get_database_protection</c> use, over the newest capture inside <see cref="DatabaseProtectionBands.CaptureFreshness"/>.

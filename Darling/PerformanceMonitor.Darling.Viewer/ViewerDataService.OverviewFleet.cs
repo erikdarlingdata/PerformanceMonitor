@@ -26,8 +26,8 @@ namespace PerformanceMonitor.Darling.Viewer;
 /// card carries the value the per-server read gives it for the same servers and window, offline, never-collected and NULL-metric servers
 /// included (a live test holds the two equal).
 ///
-/// <para>What this pass does not read: the identity-capacity, database-state, agent-alert and database-protection facts, each a read of its own
-/// per server (<see cref="ReadSummaryExtrasAsync"/>), and an Azure SQL Database master with separately monitored databases, whose blocking and
+/// <para>What this pass does not read: the identity-capacity, database-state, agent-alert and database-protection facts, which the
+/// <c>Read...ExtraAsync</c> methods below read for the whole fleet (the protection chip per server), and an Azure SQL Database master with separately monitored databases, whose blocking and
 /// deadlock counts are scoped by per-server reads. A master like that is read whole by <see cref="GetServerSummaryAsync"/>.</para>
 /// </summary>
 public sealed partial class ViewerDataService
@@ -224,7 +224,7 @@ CROSS JOIN LATERAL
 
     /// <summary>
     /// The Overview cards of <paramref name="servers"/> in one set-based pass (#11968), each equal to what <see cref="GetServerSummaryAsync"/> reads for
-    /// that server in the same window, less the facts <see cref="ReadSummaryExtrasAsync"/> reads. The caller stamps the registry facts and applies
+    /// that server in the same window, less the facts the <c>Read...ExtraAsync</c> methods read. The caller stamps the registry facts and applies
     /// freshness, as it does on a per-server card. A failed statement throws: the caller falls back to the per-server reads.
     /// </summary>
     public async Task<FleetSummaryRead> GetServerSummariesAsync(
@@ -410,20 +410,75 @@ CROSS JOIN LATERAL
         return new FleetSummaryRead(cards, whole);
     }
 
-    /// <summary>
-    /// The facts <see cref="GetServerSummariesAsync"/> leaves off a card, each read the way <see cref="GetServerSummaryAsync"/> reads it (#11968): identity
-    /// capacity, database states, agent-alert gaps and the database-protection chip. They are stamped on the card in place.
-    /// </summary>
-    public async Task ReadSummaryExtrasAsync(ServerSummaryItem card, DateTime nowUtc, CancellationToken cancellationToken = default)
+    /* #11968: the facts GetServerSummariesAsync leaves off a card, each one read for every listed server at once and handed back as the step that
+       stamps a card. Each equals what the per-server read (GetIdentityCapacityCardAsync, GetDatabaseStatesAsync, GetAgentAlertGapsAsync,
+       GetDatabaseProtectionChipAsync) gives the same server, the servers with no rows and the PostgreSQL targets included (a live test holds them equal).
+       None needs the summaries read's answer, so the Overview starts them beside it. */
+
+    /// <summary>The identity-capacity chip of every server in <paramref name="serverIds"/>, from one scan read, one snapshot read and one exclusions read.</summary>
+    public async Task<Action<ServerSummaryItem>> ReadIdentityCapacityExtraAsync(IReadOnlyList<int> serverIds, DateTime nowUtc, CancellationToken cancellationToken = default)
     {
-        var serverId = card.ServerId;
-        var protectionChip = await GetDatabaseProtectionChipAsync(serverId, nowUtc, cancellationToken);
-        card.IdentityCapacity = await GetIdentityCapacityCardAsync(serverId, nowUtc, cancellationToken);
-        card.DatabaseStates = await GetDatabaseStatesAsync(serverId, nowUtc, cancellationToken);
-        card.AgentAlertGaps = await GetAgentAlertGapsAsync(serverId, nowUtc, cancellationToken);
-        card.DatabaseProtectionChipValue = protectionChip.Value;
-        card.DatabaseProtectionOverdueCount = protectionChip.Count;
-        card.DatabaseProtectionChipDetail = protectionChip.Detail;
+        var reads = await DarlingIdentityCapacityReader.ReadNewestScansFleetAsync(
+            _dataSource, serverIds, nowUtc.AddHours(-168), nowUtc,
+            ViewerCommandDeadlines.CurrentInteractiveReadSeconds, ViewerStoreLogger.Instance, cancellationToken);
+        return card => card.IdentityCapacity = reads.TryGetValue(card.ServerId, out var read) ? IdentityCapacityCardFrom(read) : null;
+    }
+
+    /// <summary>The database states of every server in <paramref name="serverIds"/>, from one statement.</summary>
+    public async Task<Action<ServerSummaryItem>> ReadDatabaseStatesExtraAsync(IReadOnlyList<int> serverIds, DateTime nowUtc, CancellationToken cancellationToken = default)
+    {
+        await using var connection = await _dataSource.OpenConnectionAsync(ViewerReadScope.Effective(cancellationToken));
+        var reads = await DarlingDatabaseStateDeviations.ReadFleetAsync(
+            connection, serverIds, nowUtc, ViewerCommandDeadlines.CurrentInteractiveReadSeconds, cancellationToken);
+        return card => card.DatabaseStates = reads.TryGetValue(card.ServerId, out var read) ? read : new DatabaseStateRead(false, Array.Empty<DatabaseStateDeviation>());
+    }
+
+    /// <summary>The agent-alert gaps of every server in <paramref name="serverIds"/>, from one capture read and one coverage read.</summary>
+    public async Task<Action<ServerSummaryItem>> ReadAgentAlertGapsExtraAsync(IReadOnlyList<int> serverIds, DateTime nowUtc, CancellationToken cancellationToken = default)
+    {
+        var gaps = await GetAgentAlertGapsFleetAsync(serverIds, nowUtc, cancellationToken);
+        return card => card.AgentAlertGaps = gaps.TryGetValue(card.ServerId, out var found) ? found : Array.Empty<AgentAlertGap>();
+    }
+
+    /// <summary>
+    /// The database-protection chip of every server in <paramref name="serverIds"/>. This one stays a read per server, ten at a time
+    /// (<see cref="ViewerReadFanOut.Lanes{T}"/>): each server's overdue judgment needs its own per-database thresholds
+    /// (<see cref="DatabaseProtectionThresholdSettings"/>) and its capture's roll-up across the replicas of its availability groups, a read the
+    /// per-server statement carries and a fleet statement cannot reproduce without a second copy of both. A server whose read fails keeps no chip,
+    /// and the others are unaffected.
+    /// </summary>
+    public async Task<Action<ServerSummaryItem>> ReadDatabaseProtectionExtraAsync(IReadOnlyList<int> serverIds, DateTime nowUtc, CancellationToken cancellationToken = default)
+    {
+        var chips = new Dictionary<int, (string? Value, string? Detail, int Count)>();
+        var lanes = ViewerReadFanOut.Lanes(serverIds.Distinct().ToList());
+        await Task.WhenAll(lanes.Select(async lane =>
+        {
+            foreach (var serverId in lane)
+            {
+                try
+                {
+                    var chip = await GetDatabaseProtectionChipAsync(serverId, nowUtc, cancellationToken);
+                    lock (chips)
+                    {
+                        chips[serverId] = chip;
+                    }
+                }
+                catch (Exception ex) when (ex is not OperationCanceledException)
+                {
+                    ViewerLogger.Warn("Overview", $"database protection read failed for server {serverId}: {ex.Message}");
+                }
+            }
+        }));
+
+        return card =>
+        {
+            if (chips.TryGetValue(card.ServerId, out var chip))
+            {
+                card.DatabaseProtectionChipValue = chip.Value;
+                card.DatabaseProtectionOverdueCount = chip.Count;
+                card.DatabaseProtectionChipDetail = chip.Detail;
+            }
+        };
     }
 
     /// <summary>The ids among <paramref name="ids"/> that are Azure SQL Database masters with databases monitored as their own targets (one read of the master
