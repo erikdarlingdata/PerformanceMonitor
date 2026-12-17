@@ -858,38 +858,172 @@ public sealed partial class ViewerDataService
           ON t.sql_handle = COALESCE(c.sql_handle, b.sql_handle)
         """;
 
-    /// <summary>Top-Procedures current-vs-baseline comparison rows (shared .Ui item; delta % + NEW/GONE badges).</summary>
+    /// <summary>#11963: the route one Top Procedures comparison window takes, over the procedure io hourly rollup (<see cref="PlanComparisonWindow"/>).</summary>
+    internal async Task<ComparisonWindow> PlanProcedureStatsComparisonWindowAsync(
+        DateTime startUtc, DateTime endUtc, CancellationToken cancellationToken)
+    {
+        var (rollups, coverage, tier) = await ResolveProcedureStatsTierAsync(DateTime.UtcNow, startUtc, cancellationToken);
+        return PlanComparisonWindow(rollups, coverage, tier, TimescaleSupport.ProcedureStatsIoHourlyView, startUtc, endUtc);
+    }
+
+    private static readonly string[] ProcedureComparisonKeys = ["database_name", "schema_name", "object_name"];
+
+    /// <summary>
+    /// #11963: <see cref="ProcedureStatsComparisonSql"/>'s twin for windows of which at least one reads the procedure io hourly rollup, built as
+    /// <see cref="BuildQueryStatsComparisonSql"/> builds the Top Queries one, over (database, schema, object). The statement returns no text: the rollup has no
+    /// <c>sql_handle</c>, so the shown procedures take theirs from <see cref="ProcedureComparisonTextSql"/>. $1 server_id, $2/$3 current window, $4/$5
+    /// baseline window, $6 database names, then the whole hours of each window that reads the rollup (current's pair first), as naive UTC.
+    /// </summary>
+    internal static string BuildProcedureStatsComparisonSql(ComparisonWindow current, ComparisonWindow baseline) =>
+        BuildComparisonSql("procedure_stats", ProcedureComparisonKeys, current, baseline);
+
+    /// <summary>
+    /// #11963: the representative statement of each shown procedure when the rollup answered the comparison, in its own read. The rollup keeps no
+    /// <c>sql_handle</c>, so each procedure's newest handle comes from its newest raw row in the one day before $5 (an index seek per procedure through
+    /// <see cref="ProcedureStatsNameIndex"/>, newest first), and the text of those handles comes from one scan of that day of <c>v_query_stats</c>, narrowed
+    /// to the handles by a hash semi-join, the newest row with text winning (the pick of <see cref="ProcedureStatsComparisonSql"/>'s texts, over a day and
+    /// not the two windows: a procedure with no raw row and text in that day shows none). A key with a NULL part matches no row and shows none.
+    /// $1 server_id, $2/$3/$4 parallel database, schema and object names, $5 the end the day is counted back from, answered as (ordinal, query_text).
+    /// </summary>
+    internal const string ProcedureComparisonTextSql = """
+        WITH keys AS (
+            SELECT k.ord, h.sql_handle
+            FROM unnest($2::text[], $3::text[], $4::text[]) WITH ORDINALITY AS k(database_name, schema_name, object_name, ord)
+            CROSS JOIN LATERAL (
+                SELECT ps.sql_handle
+                FROM procedure_stats AS ps
+                WHERE ps.server_id = $1
+                AND   ps.database_name = k.database_name
+                AND   COALESCE(NULLIF(ps.schema_name, '') || '.', '') || ps.object_name = COALESCE(NULLIF(k.schema_name, '') || '.', '') || k.object_name
+                AND   ps.collection_time > $5::timestamp - INTERVAL '1 day' AND ps.collection_time <= $5
+                AND   ps.sql_handle IS NOT NULL
+                ORDER BY ps.collection_time DESC
+                LIMIT 1
+            ) AS h
+        ),
+        texts AS (
+            SELECT DISTINCT ON (v.sql_handle) v.sql_handle, v.query_text
+            FROM v_query_stats AS v
+            WHERE v.server_id = $1
+            AND   v.collection_time > $5::timestamp - INTERVAL '1 day' AND v.collection_time <= $5
+            AND   v.sql_handle IN (SELECT sql_handle FROM keys)
+            AND   v.query_text IS NOT NULL
+            ORDER BY v.sql_handle, v.collection_time DESC, v.collection_id DESC
+        )
+        SELECT keys.ord, texts.query_text
+        FROM keys
+        JOIN texts ON texts.sql_handle = keys.sql_handle
+        """;
+
+    /// <summary>One <see cref="ProcedureComparisonTextSql"/> round trip: the text per shown procedure, in the same order, "" where none.</summary>
+    private async Task<string[]> ReadProcedureComparisonTextsAsync(
+        int serverId, List<string?> databases, List<string?> schemas, List<string?> objects, DateTime anchorUtc, CancellationToken cancellationToken)
+    {
+        var texts = new string[databases.Count];
+        Array.Fill(texts, "");
+        /* Without the name index each procedure's lookup would walk the time index of the whole server, so no text shows (the grid shows none on its rollup route). */
+        if (databases.Count == 0 || !await ProcedureStatsNameIndex.IsPresentAsync(_dataSource, cancellationToken))
+        {
+            return texts;
+        }
+
+        await using var command = _dataSource.CreateCommand(ProcedureComparisonTextSql);
+        command.CommandTimeout = ViewerCommandDeadlines.CurrentInteractiveReadSeconds;
+        command.Parameters.Add(new Npgsql.NpgsqlParameter<int> { TypedValue = serverId });
+        foreach (var column in new[] { databases, schemas, objects })
+        {
+            command.Parameters.Add(new Npgsql.NpgsqlParameter { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Text, Value = column.ToArray() });
+        }
+
+        command.Parameters.Add(new Npgsql.NpgsqlParameter<DateTime> { TypedValue = DateTime.SpecifyKind(anchorUtc, DateTimeKind.Unspecified) });
+        await using var reader = await command.ExecuteReaderAsync(ViewerReadScope.Effective(cancellationToken));
+        while (await reader.ReadAsync(cancellationToken))
+        {
+            if (!reader.IsDBNull(1))
+            {
+                texts[(int)reader.GetInt64(0) - 1] = reader.GetString(1);
+            }
+        }
+
+        return texts;
+    }
+
+    /// <summary>
+    /// Top-Procedures current-vs-baseline comparison rows (shared .Ui item; delta % + NEW/GONE badges).
+    /// <para>#11963: each window reads the procedure io hourly rollup for its whole hours when it can (<see cref="PlanProcedureStatsComparisonWindowAsync"/>),
+    /// as Top Queries does (#11952), so a busy server's read no longer takes every raw row of both windows, more than once, and a window the raw tier no longer holds
+    /// still answers. When neither window can, the raw statement (<see cref="ProcedureStatsComparisonSql"/>) answers as it always did.
+    /// <paramref name="sourceNote"/> receives what served the read, for the slow-load line.</para>
+    /// </summary>
     public async Task<List<ProcedureStatsComparisonItem>> GetProcedureStatsComparisonAsync(
         int serverId,
         DateTime currentStart, DateTime currentEnd,
         DateTime baselineStart, DateTime baselineEnd,
         IReadOnlyList<string>? databaseNames = null,
+        Action<string>? sourceNote = null,
         CancellationToken cancellationToken = default)
     {
-        var items = new List<ProcedureStatsComparisonItem>();
+        var current = await PlanProcedureStatsComparisonWindowAsync(currentStart, currentEnd, cancellationToken);
+        var baseline = await PlanProcedureStatsComparisonWindowAsync(baselineStart, baselineEnd, cancellationToken);
+        var routed = current.UsesRollup || baseline.UsesRollup;
+        sourceNote?.Invoke($"current {current.Describe()}, baseline {baseline.Describe()}");
 
-        await using var command = _dataSource.CreateCommand(ProcedureStatsComparisonSql);
-        command.CommandTimeout = ViewerCommandDeadlines.CurrentInteractiveReadSeconds;
-        AddComparisonParameters(command, serverId, currentStart, currentEnd, baselineStart, baselineEnd);
-        command.Parameters.Add(DatabaseFilterParameter(databaseNames));
-        await using var reader = await command.ExecuteReaderAsync(ViewerReadScope.Effective(cancellationToken));
-        while (await reader.ReadAsync(cancellationToken))
+        var items = new List<ProcedureStatsComparisonItem>();
+        /* The text lookup matches on the stored key, so a NULL stays NULL here and is never read as an empty name. */
+        var databaseKeys = new List<string?>();
+        var schemaKeys = new List<string?>();
+        var objectKeys = new List<string?>();
+        await using (var command = _dataSource.CreateCommand(routed ? BuildProcedureStatsComparisonSql(current, baseline) : ProcedureStatsComparisonSql))
         {
-            items.Add(new ProcedureStatsComparisonItem
+            command.CommandTimeout = ViewerCommandDeadlines.CurrentInteractiveReadSeconds;
+            AddComparisonParameters(command, serverId, currentStart, currentEnd, baselineStart, baselineEnd);
+            command.Parameters.Add(DatabaseFilterParameter(databaseNames));
+            if (routed)
             {
-                DatabaseName = reader.IsDBNull(0) ? "" : reader.GetString(0),
-                SchemaName = reader.IsDBNull(1) ? "" : reader.GetString(1),
-                ObjectName = reader.IsDBNull(2) ? "" : reader.GetString(2),
-                ExecutionCount = reader.IsDBNull(3) ? 0 : Convert.ToInt64(reader.GetValue(3)),
-                AvgDurationMs = reader.IsDBNull(4) ? 0 : Convert.ToDouble(reader.GetValue(4)),
-                AvgCpuMs = reader.IsDBNull(5) ? 0 : Convert.ToDouble(reader.GetValue(5)),
-                AvgReads = reader.IsDBNull(6) ? 0 : Convert.ToDouble(reader.GetValue(6)),
-                BaselineExecutionCount = reader.IsDBNull(7) ? 0 : Convert.ToInt64(reader.GetValue(7)),
-                BaselineAvgDurationMs = reader.IsDBNull(8) ? 0 : Convert.ToDouble(reader.GetValue(8)),
-                BaselineAvgCpuMs = reader.IsDBNull(9) ? 0 : Convert.ToDouble(reader.GetValue(9)),
-                BaselineAvgReads = reader.IsDBNull(10) ? 0 : Convert.ToDouble(reader.GetValue(10)),
-                QueryText = reader.IsDBNull(11) ? "" : reader.GetString(11),
-            });
+                foreach (var window in new[] { current, baseline })
+                {
+                    if (window.Whole is { } whole)
+                    {
+                        command.Parameters.Add(new Npgsql.NpgsqlParameter<DateTime> { TypedValue = DateTime.SpecifyKind(whole.Start, DateTimeKind.Unspecified) });
+                        command.Parameters.Add(new Npgsql.NpgsqlParameter<DateTime> { TypedValue = DateTime.SpecifyKind(whole.End, DateTimeKind.Unspecified) });
+                    }
+                }
+            }
+
+            await using var reader = await command.ExecuteReaderAsync(ViewerReadScope.Effective(cancellationToken));
+            /* The routed statement has no text column, so it has one column fewer after the measures. */
+            while (await reader.ReadAsync(cancellationToken))
+            {
+                databaseKeys.Add(reader.IsDBNull(0) ? null : reader.GetString(0));
+                schemaKeys.Add(reader.IsDBNull(1) ? null : reader.GetString(1));
+                objectKeys.Add(reader.IsDBNull(2) ? null : reader.GetString(2));
+                items.Add(new ProcedureStatsComparisonItem
+                {
+                    DatabaseName = reader.IsDBNull(0) ? "" : reader.GetString(0),
+                    SchemaName = reader.IsDBNull(1) ? "" : reader.GetString(1),
+                    ObjectName = reader.IsDBNull(2) ? "" : reader.GetString(2),
+                    ExecutionCount = reader.IsDBNull(3) ? 0 : Convert.ToInt64(reader.GetValue(3)),
+                    AvgDurationMs = reader.IsDBNull(4) ? 0 : Convert.ToDouble(reader.GetValue(4)),
+                    AvgCpuMs = reader.IsDBNull(5) ? 0 : Convert.ToDouble(reader.GetValue(5)),
+                    AvgReads = reader.IsDBNull(6) ? 0 : Convert.ToDouble(reader.GetValue(6)),
+                    BaselineExecutionCount = reader.IsDBNull(7) ? 0 : Convert.ToInt64(reader.GetValue(7)),
+                    BaselineAvgDurationMs = reader.IsDBNull(8) ? 0 : Convert.ToDouble(reader.GetValue(8)),
+                    BaselineAvgCpuMs = reader.IsDBNull(9) ? 0 : Convert.ToDouble(reader.GetValue(9)),
+                    BaselineAvgReads = reader.IsDBNull(10) ? 0 : Convert.ToDouble(reader.GetValue(10)),
+                    QueryText = !routed && !reader.IsDBNull(11) ? reader.GetString(11) : "",
+                });
+            }
+        }
+
+        if (routed && items.Count > 0)
+        {
+            var anchor = currentEnd > baselineEnd ? currentEnd : baselineEnd;
+            var now = DateTime.UtcNow;
+            var texts = await ReadProcedureComparisonTextsAsync(serverId, databaseKeys, schemaKeys, objectKeys, anchor < now ? anchor : now, cancellationToken);
+            for (var i = 0; i < items.Count; i++)
+            {
+                items[i].QueryText = texts[i];
+            }
         }
 
         return items;

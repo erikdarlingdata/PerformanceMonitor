@@ -1279,10 +1279,10 @@ public sealed partial class ViewerDataService
         """;
 
     /// <summary>
-    /// #11952: how one comparison window is read. <see cref="FromClause"/> and <see cref="Whole"/> are set when the io hourly rollup answers the
-    /// window's whole hours (the rule the slicer and the grid use) and null when the window is read from raw rows alone.
+    /// #11952: how one comparison window is read, for Top Queries and (#11963) Top Procedures. <see cref="FromClause"/> and <see cref="Whole"/> are set when the
+    /// io hourly rollup answers the window's whole hours (the rule the slicer and the grid use) and null when the window is read from raw rows alone.
     /// </summary>
-    internal sealed record QueryStatsComparisonWindow(DateTime Start, DateTime End, string? FromClause, (DateTime Start, DateTime End)? Whole)
+    internal sealed record ComparisonWindow(DateTime Start, DateTime End, string? FromClause, (DateTime Start, DateTime End)? Whole)
     {
         internal bool UsesRollup => Whole is not null;
 
@@ -1290,26 +1290,44 @@ public sealed partial class ViewerDataService
         internal string Describe() => Whole is { } w ? $"hourly rollup {(int)(w.End - w.Start).TotalHours} h + raw edges" : "raw";
     }
 
-    /// <summary>
-    /// #11952: the route one comparison window takes. The whole hours come from the io hourly rollup when it reaches the window's start
-    /// (<see cref="IoHourlyCoversWindow"/>) and holds whole hours the raw read's bounds allow (<see cref="ProcSlicerWholeHours"/>: the raw read
-    /// is <c>&gt; start AND &lt;= end</c>), and, for a window the raw tier still holds, at least <see cref="RankedFromRollupMinWholeHours"/>
-    /// of them, the rule of the slicer (#10434). A window the raw tier no longer holds takes any whole hour from the rollup. Anything else reads raw.
-    /// </summary>
-    internal async Task<QueryStatsComparisonWindow> PlanQueryStatsComparisonWindowAsync(
+    /// <summary>#11952: the route one Top Queries comparison window takes (<see cref="PlanComparisonWindow"/>).</summary>
+    internal async Task<ComparisonWindow> PlanQueryStatsComparisonWindowAsync(
         DateTime startUtc, DateTime endUtc, CancellationToken cancellationToken)
     {
         var (rollups, coverage, tier) = await ResolveQueryStatsTierAsync(DateTime.UtcNow, startUtc, cancellationToken);
-        if (IoHourlyCoversWindow(rollups, coverage, TimescaleSupport.QueryStatsIoHourlyView, startUtc)
-            && ProcSlicerWholeHours(startUtc, endUtc, coverage.HourlyEndCeiling(TimescaleSupport.QueryStatsIoHourlyView, startUtc)) is { } whole
+        return PlanComparisonWindow(rollups, coverage, tier, TimescaleSupport.QueryStatsIoHourlyView, startUtc, endUtc);
+    }
+
+    /// <summary>
+    /// #11952: the route of one comparison window over the io hourly rollup <paramref name="ioView"/>. The whole hours come from the rollup when it reaches
+    /// the window's start (<see cref="IoHourlyCoversWindow"/>) and holds whole hours the raw read's bounds allow (<see cref="ProcSlicerWholeHours"/>: the raw read
+    /// is <c>&gt; start AND &lt;= end</c>), and, for a window the raw tier still holds, at least <see cref="RankedFromRollupMinWholeHours"/>
+    /// of them, the rule of the slicer (#10434). A window the raw tier no longer holds takes any whole hour from the rollup. Anything else reads raw.
+    /// <para>#11963: for that older window the hour the start falls in is taken whole from the rollup too: the raw tier cannot hold its early minutes, so
+    /// the partial hour would drop them. The window then covers up to 59 more minutes at its start than the asked-for start. The tier is the one the
+    /// grid routes on (age past raw retention), so no probe of raw's floor is added.</para>
+    /// </summary>
+    internal static ComparisonWindow PlanComparisonWindow(
+        RollupAvailability rollups, RollupCoverage coverage, RetentionTier tier, string ioView, DateTime startUtc, DateTime endUtc)
+    {
+        if (IoHourlyCoversWindow(rollups, coverage, ioView, startUtc)
+            && ProcSlicerWholeHours(startUtc, endUtc, coverage.HourlyEndCeiling(ioView, startUtc)) is { } whole
             && (tier == RetentionTier.Hourly || (whole.End - whole.Start).TotalHours >= RankedFromRollupMinWholeHours))
         {
-            return new QueryStatsComparisonWindow(startUtc, endUtc,
-                coverage.StitchedRelationSql(TimescaleSupport.QueryStatsIoHourlyView, "f", startUtc, RollupCoverage.StitchTier.Hourly), whole);
+            if (tier == RetentionTier.Hourly)
+            {
+                whole = (SlicerBuckets.Floor(startUtc, SlicerHourlyMinutes), whole.End);
+            }
+
+            return new ComparisonWindow(startUtc, endUtc,
+                coverage.StitchedRelationSql(ioView, "f", startUtc, RollupCoverage.StitchTier.Hourly), whole);
         }
 
-        return new QueryStatsComparisonWindow(startUtc, endUtc, null, null);
+        return new ComparisonWindow(startUtc, endUtc, null, null);
     }
+
+    /// <summary>The key columns of the Top Queries comparison, in the order the statement returns them.</summary>
+    private static readonly string[] QueryComparisonKeys = ["database_name", "query_hash"];
 
     /// <summary>
     /// #11952: the comparison statement for windows of which at least one reads the rollup. Each window is aggregated ONCE per (database, query
@@ -1322,11 +1340,23 @@ public sealed partial class ViewerDataService
     /// theirs from <see cref="HourlyTextBatchSql"/>, the grid's hourly route. $1 server_id, $2/$3 current window, $4/$5 baseline window,
     /// $6 database names, then the whole hours of each window that reads the rollup (current's pair first), as naive UTC.
     /// </summary>
-    internal static string BuildQueryStatsComparisonSql(QueryStatsComparisonWindow current, QueryStatsComparisonWindow baseline)
+    internal static string BuildQueryStatsComparisonSql(ComparisonWindow current, ComparisonWindow baseline) =>
+        BuildComparisonSql("query_stats", QueryComparisonKeys, current, baseline);
+
+    /// <summary>
+    /// The shared body of <see cref="BuildQueryStatsComparisonSql"/> and <see cref="BuildProcedureStatsComparisonSql"/> (#11963): the same aggregate, top-100 union and
+    /// outer join over the key columns <paramref name="keys"/> of <paramref name="table"/>. Every key pairs <c>COALESCE(key,'') = COALESCE(key,'')</c> with an
+    /// <c>IS NULL</c> pair, so a NULL key and an empty one stay apart (#5420).
+    /// </summary>
+    private static string BuildComparisonSql(string table, string[] keys, ComparisonWindow current, ComparisonWindow baseline)
     {
         var next = 7;
-        var currentSql = ComparisonWindowAggregateSql(current, 2, 3, ref next);
-        var baselineSql = ComparisonWindowAggregateSql(baseline, 4, 5, ref next);
+        var currentSql = ComparisonWindowAggregateSql(table, keys, current, 2, 3, ref next);
+        var baselineSql = ComparisonWindowAggregateSql(table, keys, baseline, 4, 5, ref next);
+        var keyList = string.Join(", ", keys);
+        string Match(string l, string r) => string.Join("\n                  AND ", keys.Select(k =>
+            $"COALESCE({l}.{k}, '') = COALESCE({r}.{k}, '')\n                  AND ({l}.{k} IS NULL) = ({r}.{k} IS NULL)"));
+        var selectKeys = string.Join(",\n                   ", keys.Select(k => $"COALESCE(c.{k}, b.{k}) AS {k}"));
         return $"""
             WITH cur AS (
                 {currentSql}
@@ -1334,31 +1364,24 @@ public sealed partial class ViewerDataService
             base AS (
                 {baselineSql}
             ),
-            top_hashes AS (
-                (SELECT database_name, query_hash FROM cur ORDER BY exec_count DESC, database_name, query_hash LIMIT 100)
+            top_keys AS (
+                (SELECT {keyList} FROM cur ORDER BY exec_count DESC, {keyList} LIMIT 100)
                 UNION
-                (SELECT database_name, query_hash FROM base ORDER BY exec_count DESC, database_name, query_hash LIMIT 100)
+                (SELECT {keyList} FROM base ORDER BY exec_count DESC, {keyList} LIMIT 100)
             ),
             current_period AS (
                 SELECT w.*
-                FROM top_hashes th
+                FROM top_keys th
                 INNER JOIN cur w
-                  ON  COALESCE(w.query_hash, '') = COALESCE(th.query_hash, '')
-                  AND (w.query_hash IS NULL) = (th.query_hash IS NULL)
-                  AND COALESCE(w.database_name, '') = COALESCE(th.database_name, '')
-                  AND (w.database_name IS NULL) = (th.database_name IS NULL)
+                  ON  {Match("w", "th")}
             ),
             baseline_period AS (
                 SELECT w.*
-                FROM top_hashes th
+                FROM top_keys th
                 INNER JOIN base w
-                  ON  COALESCE(w.query_hash, '') = COALESCE(th.query_hash, '')
-                  AND (w.query_hash IS NULL) = (th.query_hash IS NULL)
-                  AND COALESCE(w.database_name, '') = COALESCE(th.database_name, '')
-                  AND (w.database_name IS NULL) = (th.database_name IS NULL)
+                  ON  {Match("w", "th")}
             )
-            SELECT COALESCE(c.database_name, b.database_name) AS database_name,
-                   COALESCE(c.query_hash, b.query_hash) AS query_hash,
+            SELECT {selectKeys},
                    c.exec_count, c.avg_duration_ms, c.avg_cpu_ms, c.avg_reads,
                    b.exec_count AS baseline_exec_count,
                    b.avg_duration_ms AS baseline_avg_duration_ms,
@@ -1366,23 +1389,21 @@ public sealed partial class ViewerDataService
                    b.avg_reads AS baseline_avg_reads
             FROM current_period c
             FULL OUTER JOIN baseline_period b
-              ON  COALESCE(c.database_name, '') = COALESCE(b.database_name, '')
-              AND COALESCE(c.query_hash, '') = COALESCE(b.query_hash, '')
-              AND (c.database_name IS NULL) = (b.database_name IS NULL)
-              AND (c.query_hash IS NULL) = (b.query_hash IS NULL)
+              ON  {Match("c", "b")}
             """;
     }
 
-    /// <summary>One window's aggregate for <see cref="BuildQueryStatsComparisonSql"/>: the same averages the raw statement computes, from the parts.</summary>
-    private static string ComparisonWindowAggregateSql(QueryStatsComparisonWindow window, int startParam, int endParam, ref int next)
+    /// <summary>One window's aggregate for <see cref="BuildComparisonSql"/>: the same averages the raw statement computes, from the parts.</summary>
+    private static string ComparisonWindowAggregateSql(string table, string[] keys, ComparisonWindow window, int startParam, int endParam, ref int next)
     {
-        const string RawColumns = "database_name, query_hash, delta_execution_count AS execs, delta_worker_time AS cpu, delta_elapsed_time AS elapsed, delta_physical_reads AS physical";
+        var keyList = string.Join(", ", keys);
+        var rawColumns = $"{keyList}, delta_execution_count AS execs, delta_worker_time AS cpu, delta_elapsed_time AS elapsed, delta_physical_reads AS physical";
         string parts;
         if (window.Whole is null)
         {
             parts = $"""
-                SELECT {RawColumns}
-                FROM query_stats
+                SELECT {rawColumns}
+                FROM {table}
                 WHERE server_id = $1
                 AND   collection_time > ${startParam} AND collection_time <= ${endParam}
                 AND   ($6::text[] IS NULL OR database_name = ANY($6))
@@ -1394,21 +1415,21 @@ public sealed partial class ViewerDataService
             var wholeStart = next++;
             var wholeEnd = next++;
             parts = $"""
-                SELECT {RawColumns}
-                FROM query_stats
+                SELECT {rawColumns}
+                FROM {table}
                 WHERE server_id = $1
                 AND   collection_time > ${startParam} AND collection_time < ${wholeStart}
                 AND   ($6::text[] IS NULL OR database_name = ANY($6))
                 AND   delta_execution_count > 0
                 UNION ALL
-                SELECT database_name, query_hash, execution_count_sum, worker_time_sum, elapsed_time_sum, physical_reads_sum
+                SELECT {keyList}, execution_count_sum, worker_time_sum, elapsed_time_sum, physical_reads_sum
                 FROM {window.FromClause}
                 WHERE server_id = $1
                 AND   bucket >= ${wholeStart} AND bucket < ${wholeEnd}
                 AND   ($6::text[] IS NULL OR database_name = ANY($6))
                 UNION ALL
-                SELECT {RawColumns}
-                FROM query_stats
+                SELECT {rawColumns}
+                FROM {table}
                 WHERE server_id = $1
                 AND   collection_time >= ${wholeEnd} AND collection_time <= ${endParam}
                 AND   ($6::text[] IS NULL OR database_name = ANY($6))
@@ -1417,18 +1438,18 @@ public sealed partial class ViewerDataService
         }
 
         return $"""
-            SELECT database_name, query_hash,
+            SELECT {keyList},
                    exec_count,
                    elapsed_sum::double precision / NULLIF(exec_count, 0) / 1000.0 AS avg_duration_ms,
                    cpu_sum::double precision / NULLIF(exec_count, 0) / 1000.0 AS avg_cpu_ms,
                    physical_sum::double precision / NULLIF(exec_count, 0) AS avg_reads
             FROM (
-                SELECT database_name, query_hash,
+                SELECT {keyList},
                        SUM(execs) AS exec_count, SUM(elapsed) AS elapsed_sum, SUM(cpu) AS cpu_sum, SUM(physical) AS physical_sum
                 FROM (
                     {parts}
                 ) AS p
-                GROUP BY database_name, query_hash
+                GROUP BY {keyList}
                 HAVING SUM(execs) > 0
             ) AS g
             """;

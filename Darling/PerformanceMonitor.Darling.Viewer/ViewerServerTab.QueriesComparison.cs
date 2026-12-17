@@ -220,7 +220,8 @@ public partial class ViewerServerTab
         var databases = SelectedDatabaseFilter;
         return new ComparisonRead<ProcedureStatsComparisonItem>(baseline.From, baseline.To, Timed(timer, "comparison read",
             QueriesReadsOverride?.ProcStatsComparison?.Invoke(currentStart, currentEnd, baseline.From, baseline.To)
-            ?? _dataService.GetProcedureStatsComparisonAsync(_server.ServerId, currentStart, currentEnd, baseline.From, baseline.To, databaseNames: databases)));
+            ?? _dataService.GetProcedureStatsComparisonAsync(_server.ServerId, currentStart, currentEnd, baseline.From, baseline.To, databaseNames: databases,
+                sourceNote: note => timer?.NotePhase("comparison read", note))));
     }
 
     private async Task ApplyProcStatsComparisonAsync(ComparisonRead<ProcedureStatsComparisonItem>? comparison)
