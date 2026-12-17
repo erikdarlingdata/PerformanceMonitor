@@ -864,6 +864,7 @@ public sealed class DarlingManagedPostgres
     /// #12009: the one decision of whether a postmaster found already running is this service's own to stop, from the record and
     /// the processes now running, logged in one line. Never throws: any failure to read a fact is "not provably ours".
     /// </summary>
+    [SupportedOSPlatform("windows")]
     private void ResolveAdoptedOwnership()
     {
         var verdict = DarlingPostmasterOwnership.Verdict.UnreadableRecord;
@@ -907,6 +908,7 @@ public sealed class DarlingManagedPostgres
     /// start can tell that postmaster from an unrelated one and take over its stop if this process dies. A failure is a warning:
     /// the server runs either way, and the next start then treats it as it always has.
     /// </summary>
+    [SupportedOSPlatform("windows")]
     private void RecordOwnedPostmaster()
     {
         try
