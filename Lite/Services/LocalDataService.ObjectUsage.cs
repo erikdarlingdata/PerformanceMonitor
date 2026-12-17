@@ -99,38 +99,82 @@ LIMIT 1";
     /// same newest-snapshot-per-interval dedup as <see cref="ObjectUsageExecutionsSql"/>) with its text. The database's own statements, and
     /// those of any other database on the server whose text mentions the database's name, since a view can be read from another database by
     /// a three-part name. $1 server_id, $2 database_name, $3 the window start (naive UTC).
+    ///
+    /// <para>#11909: a Query Store <c>query_id</c> has one text, so the text is read and tested once per (database, query), not once per
+    /// interval row. <c>texts</c> is the one pass that reads the text column, grouped to one text per (database, query). <c>kept</c> tests
+    /// the database's name and the text mention on those groups only. The dedupe window then carries no text and sees only the kept
+    /// groups' rows, and the text rejoins the grouped result. Before, every interval row of every database on the server (millions over 90 days)
+    /// was lowered and searched, and the rows that passed carried their full text through the dedupe window. The result is the same rows
+    /// where a (database, query) keeps one text across the window, which Query Store guarantees for a live database.</para>
     /// </summary>
     internal const string ObjectUsageStatementsSql = @"
-WITH deduped AS
+WITH texts AS
 (
     SELECT
         database_name,
         query_id,
-        query_text,
-        execution_count,
-        last_execution_time,
-        ROW_NUMBER() OVER
-        (
-            PARTITION BY database_name, query_id, plan_id, runtime_stats_interval_id, first_execution_time, execution_type_desc, replica_role
-            ORDER BY collection_time DESC, execution_count DESC
-        ) AS rn
+        any_value(query_text) AS query_text
     FROM v_query_store_stats
     WHERE server_id = $1
-    AND   (database_name = $2 OR contains(lower(query_text), lower($2)))
+    AND   database_name IS NOT NULL
     AND   COALESCE(interval_start_time_utc, collection_time) >= $3
     AND   collection_time >= $3 - INTERVAL '1 day'
+    GROUP BY
+        database_name,
+        query_id
+),
+kept AS
+(
+    SELECT
+        database_name,
+        query_id,
+        query_text
+    FROM texts
+    WHERE database_name = $2
+    OR    contains(lower(query_text), lower($2))
+),
+deduped AS
+(
+    SELECT
+        s.database_name,
+        s.query_id,
+        s.execution_count,
+        s.last_execution_time,
+        ROW_NUMBER() OVER
+        (
+            PARTITION BY s.database_name, s.query_id, s.plan_id, s.runtime_stats_interval_id, s.first_execution_time, s.execution_type_desc, s.replica_role
+            ORDER BY s.collection_time DESC, s.execution_count DESC
+        ) AS rn
+    FROM v_query_store_stats AS s
+    JOIN kept AS k
+      ON  k.database_name = s.database_name
+      AND k.query_id IS NOT DISTINCT FROM s.query_id
+    WHERE s.server_id = $1
+    AND   COALESCE(s.interval_start_time_utc, s.collection_time) >= $3
+    AND   s.collection_time >= $3 - INTERVAL '1 day'
+),
+grouped AS
+(
+    SELECT
+        database_name,
+        query_id,
+        CAST(SUM(execution_count) AS BIGINT) AS executions,
+        MAX(last_execution_time) AS last_execution_time
+    FROM deduped
+    WHERE rn = 1
+    GROUP BY
+        database_name,
+        query_id
 )
 SELECT
-    database_name,
-    CAST(SUM(execution_count) AS BIGINT),
-    MAX(last_execution_time),
-    MAX(query_text)
-FROM deduped
-WHERE rn = 1
-AND   database_name IS NOT NULL
-GROUP BY
-    database_name,
-    query_id";
+    g.database_name,
+    g.executions,
+    g.last_execution_time,
+    k.query_text
+FROM grouped AS g
+JOIN kept AS k
+  ON  k.database_name = g.database_name
+  AND k.query_id IS NOT DISTINCT FROM g.query_id";
 
     /// <summary>The parsed statements, shared across reads for the life of the app. A statement text is parsed once whichever window asks for it (#9885).</summary>
     internal static readonly QueryTextScanCache ObjectUsageScanCache = new();

@@ -1,0 +1,153 @@
+/* TEMPORARY timing harness for #11909. Deleted before the push. */
+using System;
+using System.Diagnostics;
+using System.IO;
+using System.Linq;
+using System.Text;
+using System.Threading.Tasks;
+using DuckDB.NET.Data;
+using PerformanceMonitorLite.Database;
+using PerformanceMonitorLite.Services;
+using Xunit;
+
+namespace PerformanceMonitorLite.Tests;
+
+public sealed class ObjectUsageStatementsBench : IDisposable
+{
+    private readonly string _dir = Path.Combine(Path.GetTempPath(), "Bench11909_" + Guid.NewGuid().ToString("N")[..8]);
+
+    public void Dispose()
+    {
+        try { Directory.Delete(_dir, recursive: true); } catch { }
+    }
+
+    private static async Task ExecAsync(DuckDBConnection c, string sql)
+    {
+        using var cmd = c.CreateCommand();
+        cmd.CommandText = sql;
+        await cmd.ExecuteNonQueryAsync();
+    }
+
+    private static string Out => Environment.GetEnvironmentVariable("BENCH_OUT") ?? Path.Combine(Path.GetTempPath(), "bench11909.txt");
+
+    private static void Log(string line) => File.AppendAllText(Out, line + "\n");
+
+    [Fact]
+    public async Task Bench()
+    {
+        Directory.CreateDirectory(_dir);
+        var archive = Path.Combine(_dir, "archive");
+        Directory.CreateDirectory(archive);
+        var dbPath = Path.Combine(_dir, "bench.duckdb");
+        using var init = new DuckDbInitializer(dbPath);
+        await init.InitializeFromTemplateAsync();
+        var groups = int.Parse(Environment.GetEnvironmentVariable("BENCH_GROUPS") ?? "50000");
+        var days = int.Parse(Environment.GetEnvironmentVariable("BENCH_DAYS") ?? "90");
+        var gen = Stopwatch.StartNew();
+        using (var c = new DuckDBConnection($"Data Source={dbPath}"))
+        {
+            await c.OpenAsync();
+            await ExecAsync(c, $@"CREATE TABLE grp AS SELECT g, CASE WHEN g % 6 = 0 THEN 'Sales' ELSE 'Db' || (g % 40) END AS db,
+                '/* g' || g || ' */ SELECT ' || repeat('col' || (g % 13) || ', ', 20 + (g % 400)) || ' 1 FROM ' ||
+                CASE WHEN g % 2000 = 1 THEN 'sAlEs.dbo.v1' ELSE 'dbo.t' || (g % 50) END AS txt FROM range(0, {groups}) t(g)");
+            var windowStart = new DateTime(2026, 6, 1);
+            for (var d = 0; d < days; d++)
+            {
+                var hot = d == days - 1;
+                var t0 = windowStart.AddDays(d);
+                await ExecAsync(c, $@"INSERT INTO query_store_stats
+                    (collection_id, collection_time, server_id, server_name, database_name, query_id, plan_id, execution_type_desc, module_name,
+                     execution_count, last_execution_time, runtime_stats_interval_id, interval_start_time_utc, first_execution_time, query_text)
+                    SELECT row_number() OVER () + {d} * 10000000, TIMESTAMP '{t0:yyyy-MM-dd HH:mm:ss}' + to_hours(20 + s), 7, 's', db, g, 1, 'Regular', 'Adhoc',
+                           1 + (g % 97) + s * 5, TIMESTAMP '{t0:yyyy-MM-dd HH:mm:ss}' + to_hours(19 + s), {d},
+                           TIMESTAMP '{t0:yyyy-MM-dd HH:mm:ss}' + to_hours(19), TIMESTAMP '{t0:yyyy-MM-dd HH:mm:ss}' + to_hours(19), txt
+                    FROM grp, range(0, 2) b(s)
+                    WHERE s = 0 OR (g * 7 + {d}) % 5 < 2");
+                if (!hot)
+                {
+                    var file = Path.Combine(archive, $"{t0:yyyyMMdd}_0000_query_store_stats.parquet").Replace("\\", "/");
+                    await ExecAsync(c, $"COPY query_store_stats TO '{file}' (FORMAT PARQUET)");
+                    await ExecAsync(c, "DELETE FROM query_store_stats");
+                }
+            }
+        }
+
+        await init.CreateArchiveViewsAsync();
+        Log($"generated {groups} groups x {days} days in {gen.Elapsed.TotalSeconds:F0}s");
+
+        using var conn = new DuckDBConnection($"Data Source={dbPath}");
+        await conn.OpenAsync();
+        await ExecAsync(conn, "SET threads TO " + (Environment.GetEnvironmentVariable("BENCH_THREADS") ?? "8"));
+        using (var cmd = conn.CreateCommand())
+        {
+            cmd.CommandText = "SELECT (SELECT COUNT(*) FROM v_query_store_stats), (SELECT COUNT(*) FROM query_store_stats)";
+            using var r = await cmd.ExecuteReaderAsync();
+            await r.ReadAsync();
+            Log($"rows {r.GetInt64(0)} hot {r.GetInt64(1)}");
+        }
+
+        var start = new DateTime(2026, 6, 1);
+        var variants = new (string Name, string Sql)[]
+        {
+            ("OLD", OldSql),
+            ("NEW", LocalDataService.ObjectUsageStatementsSql),
+        };
+        foreach (var (name, sql) in variants)
+        {
+            var times = new System.Collections.Generic.List<double>();
+            var rows = 0;
+            for (var i = 0; i < 4; i++)
+            {
+                var sw = Stopwatch.StartNew();
+                using var cmd = conn.CreateCommand();
+                cmd.CommandText = sql;
+                cmd.Parameters.Add(new DuckDBParameter { Value = 7 });
+                cmd.Parameters.Add(new DuckDBParameter { Value = "Sales" });
+                cmd.Parameters.Add(new DuckDBParameter { Value = start });
+                using var reader = await cmd.ExecuteReaderAsync();
+                rows = 0;
+                while (await reader.ReadAsync())
+                {
+                    rows++;
+                }
+
+                times.Add(sw.Elapsed.TotalSeconds);
+            }
+
+            Log($"{name} rows {rows} wall s: {string.Join(" ", times.Select(t => t.ToString("F2")))}");
+        }
+
+        foreach (var (name, sql) in variants)
+        {
+            var explain = new StringBuilder();
+            using var cmd = conn.CreateCommand();
+            cmd.CommandText = "EXPLAIN ANALYZE " + sql.Replace("$1", "7").Replace("$2", "'Sales'").Replace("$3", $"TIMESTAMP '{start:yyyy-MM-dd HH:mm:ss}'");
+            using var reader = await cmd.ExecuteReaderAsync();
+            while (await reader.ReadAsync())
+            {
+                for (var i = 0; i < reader.FieldCount; i++)
+                {
+                    explain.AppendLine(reader.GetValue(i)?.ToString());
+                }
+            }
+
+            File.WriteAllText(Out + "." + name + ".explain", explain.ToString());
+        }
+    }
+
+    private const string OldSql = @"
+WITH deduped AS
+(
+    SELECT database_name, query_id, query_text, execution_count, last_execution_time,
+        ROW_NUMBER() OVER (PARTITION BY database_name, query_id, plan_id, runtime_stats_interval_id, first_execution_time, execution_type_desc, replica_role
+                           ORDER BY collection_time DESC, execution_count DESC) AS rn
+    FROM v_query_store_stats
+    WHERE server_id = $1
+    AND   (database_name = $2 OR contains(lower(query_text), lower($2)))
+    AND   COALESCE(interval_start_time_utc, collection_time) >= $3
+    AND   collection_time >= $3 - INTERVAL '1 day'
+)
+SELECT database_name, CAST(SUM(execution_count) AS BIGINT), MAX(last_execution_time), MAX(query_text)
+FROM deduped WHERE rn = 1 AND database_name IS NOT NULL
+GROUP BY database_name, query_id";
+}
