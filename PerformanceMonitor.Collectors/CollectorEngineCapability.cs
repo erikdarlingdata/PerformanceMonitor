@@ -651,21 +651,21 @@ public static class CollectorEngineCapability
         }
 
         var shapes = TargetsWithEngineKind(engineKind).ToList();
-        /* The sweep names no major past 17 one by one: 99 stands for every newer one, so a replica on 18 still matches a shape. */
-        if (postgresMajorVersion > NewestSupportedPostgresMajorVersion)
-        {
-            postgresMajorVersion = PostgresMajorVersionSweep[^1];
-        }
+        /* A real major the sweep does not name is asked as its nearest swept one: 10 to 12 (supported targets) as 13, and 18 or later as 99. Unmatched, it would
+           match no shape and close every collector. */
+        var sweptMajor = postgresMajorVersion <= 0 ? 0
+            : postgresMajorVersion > NewestSupportedPostgresMajorVersion ? PostgresMajorVersionSweep[^1]
+            : Math.Max(postgresMajorVersion, PostgresMajorVersionSweep[1]);
 
         bool Runs(int major, bool? role) => shapes.Any(t =>
             (major <= 0 || t.PostgresMajorVersion == major) && (role is null || t.IsInRecovery == role) && CollectorCatalog.AppliesTo(definition, t));
 
-        if (Runs(postgresMajorVersion, isInRecovery))
+        if (Runs(sweptMajor, isInRecovery))
         {
             return null;
         }
 
-        if (isInRecovery == true && Runs(postgresMajorVersion, false))
+        if (isInRecovery == true && Runs(sweptMajor, false))
         {
             return $"{serverName} is a read replica (PostgreSQL reports it is in recovery). The {definition.Name} collector does not run on a read replica, " +
                    "so it does not run on this server and this server has no rows from it. It runs against the writer, and starts here if this server is promoted.";
@@ -677,7 +677,7 @@ public static class CollectorEngineCapability
         }
 
         var needed = shapes
-            .Where(t => t.PostgresMajorVersion > postgresMajorVersion && t.PostgresMajorVersion <= NewestSupportedPostgresMajorVersion
+            .Where(t => t.PostgresMajorVersion > sweptMajor && t.PostgresMajorVersion <= NewestSupportedPostgresMajorVersion
                         && (isInRecovery is null || t.IsInRecovery == isInRecovery) && CollectorCatalog.AppliesTo(definition, t))
             .Select(t => t.PostgresMajorVersion)
             .DefaultIfEmpty(0)

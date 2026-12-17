@@ -58,6 +58,15 @@ public sealed class CollectorReadinessPostgresGateLiveTests
         Assert.Contains("pg_io_stats", oldWriter);
         Assert.All(WriterOnly, name => Assert.DoesNotContain(name, oldWriter));
 
+        /* 10 to 12 are supported targets the sweep does not name: they skip what 15 skips, and nothing more. */
+        foreach (var old in new[] { 10, 11, 12 })
+        {
+            Assert.Equal(oldWriter.OrderBy(n => n), Gated(old, false).OrderBy(n => n));
+            Assert.Equal(oldWriter.Union(WriterOnly).OrderBy(n => n), Gated(old, true).OrderBy(n => n));
+        }
+
+        Assert.Contains("runs PostgreSQL 12.", CollectorEngineCapability.PostgresGapMessage("srv", MonitoredEngineKind.Postgres, PgIoStatsCollector.Instance, 12, false), StringComparison.Ordinal);
+
         /* A major the sweep does not name is still a known role: a replica on 18 skips the four, and a writer on 18 skips nothing. */
         Assert.Equal(reader.OrderBy(n => n), Gated(18, true).OrderBy(n => n));
         Assert.All(WriterOnly.Append("pg_io_stats"), name => Assert.DoesNotContain(name, Gated(18, false)));
