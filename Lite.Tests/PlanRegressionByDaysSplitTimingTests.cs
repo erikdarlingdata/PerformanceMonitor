@@ -207,8 +207,10 @@ WHERE ts <= TIMESTAMP '{dataEnd}'";
 
             var hash = Hash(rows);
             firstHash ??= hash;
-            Keep(string.Create(CultureInfo.InvariantCulture,
-                $"try {run + 1}: {total} ms in all, days {fromFiles} from files and {asIntervals} as intervals, holds [{string.Join("; ", holds)}], steps [{string.Join("; ", steps)}], prepare {(long)time.DayFilesPrepare.TotalMilliseconds} ms, day sums {(long)time.DayFileSums.TotalMilliseconds} ms, outside holds {(long)time.OutsideHolds.TotalMilliseconds} ms, wait {(long)time.Wait.TotalMilliseconds} ms, statements {(long)time.Statement.TotalMilliseconds} ms, reply {hash}"));
+            Keep(string.Create(CultureInfo.InvariantCulture, $"try {run + 1}: {total} ms, days {fromFiles} files {asIntervals} intervals, reply {hash}"));
+            Keep("  holds " + string.Join("; ", holds.Select(h => h.Replace(" rows (priced", "r (p").Replace(" ms ", "ms "))));
+            Keep("  steps " + string.Join("; ", steps));
+            Keep(string.Create(CultureInfo.InvariantCulture, $"  prepare {(long)time.DayFilesPrepare.TotalMilliseconds} sums {(long)time.DayFileSums.TotalMilliseconds} outside {(long)time.OutsideHolds.TotalMilliseconds} wait {(long)time.Wait.TotalMilliseconds} stmts {(long)time.Statement.TotalMilliseconds}"));
             Assert.Equal(firstHash, hash);
         }
 
