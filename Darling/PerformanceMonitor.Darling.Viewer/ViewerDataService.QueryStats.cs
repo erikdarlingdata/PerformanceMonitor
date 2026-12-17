@@ -1278,37 +1278,236 @@ public sealed partial class ViewerDataService
           AND (c.query_hash IS NULL) = (b.query_hash IS NULL)
         """;
 
-    /// <summary>Top-Queries current-vs-baseline comparison rows (shared .Ui item; delta % + NEW/GONE badges).</summary>
+    /// <summary>
+    /// #11952: how one comparison window is read. <see cref="FromClause"/> and <see cref="Whole"/> are set when the io hourly rollup answers the
+    /// window's whole hours (the rule the slicer and the grid use) and null when the window is read from raw rows alone.
+    /// </summary>
+    internal sealed record QueryStatsComparisonWindow(DateTime Start, DateTime End, string? FromClause, (DateTime Start, DateTime End)? Whole)
+    {
+        internal bool UsesRollup => Whole is not null;
+
+        /// <summary>The window in the words the slow-load line carries.</summary>
+        internal string Describe() => Whole is { } w ? $"hourly rollup {(int)(w.End - w.Start).TotalHours} h + raw edges" : "raw";
+    }
+
+    /// <summary>
+    /// #11952: the route one comparison window takes. The whole hours come from the io hourly rollup when it reaches the window's start
+    /// (<see cref="IoHourlyCoversWindow"/>) and holds whole hours the raw read's bounds allow (<see cref="ProcSlicerWholeHours"/>: the raw read
+    /// is <c>&gt; start AND &lt;= end</c>), and, for a window the raw tier still holds, at least <see cref="RankedFromRollupMinWholeHours"/>
+    /// of them, the rule of the slicer (#10434). A window the raw tier no longer holds takes any whole hour from the rollup. Anything else reads raw.
+    /// </summary>
+    internal async Task<QueryStatsComparisonWindow> PlanQueryStatsComparisonWindowAsync(
+        DateTime startUtc, DateTime endUtc, CancellationToken cancellationToken)
+    {
+        var (rollups, coverage, tier) = await ResolveQueryStatsTierAsync(DateTime.UtcNow, startUtc, cancellationToken);
+        if (IoHourlyCoversWindow(rollups, coverage, TimescaleSupport.QueryStatsIoHourlyView, startUtc)
+            && ProcSlicerWholeHours(startUtc, endUtc, coverage.HourlyEndCeiling(TimescaleSupport.QueryStatsIoHourlyView, startUtc)) is { } whole
+            && (tier == RetentionTier.Hourly || (whole.End - whole.Start).TotalHours >= RankedFromRollupMinWholeHours))
+        {
+            return new QueryStatsComparisonWindow(startUtc, endUtc,
+                coverage.StitchedRelationSql(TimescaleSupport.QueryStatsIoHourlyView, "f", startUtc, RollupCoverage.StitchTier.Hourly), whole);
+        }
+
+        return new QueryStatsComparisonWindow(startUtc, endUtc, null, null);
+    }
+
+    /// <summary>
+    /// #11952: the comparison statement for windows of which at least one reads the rollup. Each window is aggregated ONCE per (database, query
+    /// hash): its whole hours from the io hourly rollup ([whole start, whole end)), and raw rows only for the partial hour at the start
+    /// (<c>&gt; start AND &lt; whole start</c>) and from the last whole hour to the end (<c>&gt;= whole end AND &lt;= end</c>, which also holds the
+    /// hours past the rollup's ceiling), so every row is in exactly one part and the window's bounds are the raw read's. A window that reads
+    /// raw alone is one part. The top 100 by executions of each aggregate are unioned and joined, as <see cref="QueryStatsComparisonSql"/> does.
+    /// The rollup leaves out restart rows (<c>sample_interval_seconds = 0</c>), which carry zero deltas, so the raw read's
+    /// <c>delta_execution_count &gt; 0</c> leaves them out too and the sums are equal. The statement returns no text: the shown hashes take
+    /// theirs from <see cref="HourlyTextBatchSql"/>, the grid's hourly route. $1 server_id, $2/$3 current window, $4/$5 baseline window,
+    /// $6 database names, then the whole hours of each window that reads the rollup (current's pair first), as naive UTC.
+    /// </summary>
+    internal static string BuildQueryStatsComparisonSql(QueryStatsComparisonWindow current, QueryStatsComparisonWindow baseline)
+    {
+        var next = 7;
+        var currentSql = ComparisonWindowAggregateSql(current, 2, 3, ref next);
+        var baselineSql = ComparisonWindowAggregateSql(baseline, 4, 5, ref next);
+        return $"""
+            WITH cur AS (
+                {currentSql}
+            ),
+            base AS (
+                {baselineSql}
+            ),
+            top_hashes AS (
+                (SELECT database_name, query_hash FROM cur ORDER BY exec_count DESC, database_name, query_hash LIMIT 100)
+                UNION
+                (SELECT database_name, query_hash FROM base ORDER BY exec_count DESC, database_name, query_hash LIMIT 100)
+            ),
+            current_period AS (
+                SELECT w.*
+                FROM top_hashes th
+                INNER JOIN cur w
+                  ON  COALESCE(w.query_hash, '') = COALESCE(th.query_hash, '')
+                  AND (w.query_hash IS NULL) = (th.query_hash IS NULL)
+                  AND COALESCE(w.database_name, '') = COALESCE(th.database_name, '')
+                  AND (w.database_name IS NULL) = (th.database_name IS NULL)
+            ),
+            baseline_period AS (
+                SELECT w.*
+                FROM top_hashes th
+                INNER JOIN base w
+                  ON  COALESCE(w.query_hash, '') = COALESCE(th.query_hash, '')
+                  AND (w.query_hash IS NULL) = (th.query_hash IS NULL)
+                  AND COALESCE(w.database_name, '') = COALESCE(th.database_name, '')
+                  AND (w.database_name IS NULL) = (th.database_name IS NULL)
+            )
+            SELECT COALESCE(c.database_name, b.database_name) AS database_name,
+                   COALESCE(c.query_hash, b.query_hash) AS query_hash,
+                   c.exec_count, c.avg_duration_ms, c.avg_cpu_ms, c.avg_reads,
+                   b.exec_count AS baseline_exec_count,
+                   b.avg_duration_ms AS baseline_avg_duration_ms,
+                   b.avg_cpu_ms AS baseline_avg_cpu_ms,
+                   b.avg_reads AS baseline_avg_reads
+            FROM current_period c
+            FULL OUTER JOIN baseline_period b
+              ON  COALESCE(c.database_name, '') = COALESCE(b.database_name, '')
+              AND COALESCE(c.query_hash, '') = COALESCE(b.query_hash, '')
+              AND (c.database_name IS NULL) = (b.database_name IS NULL)
+              AND (c.query_hash IS NULL) = (b.query_hash IS NULL)
+            """;
+    }
+
+    /// <summary>One window's aggregate for <see cref="BuildQueryStatsComparisonSql"/>: the same averages the raw statement computes, from the parts.</summary>
+    private static string ComparisonWindowAggregateSql(QueryStatsComparisonWindow window, int startParam, int endParam, ref int next)
+    {
+        const string RawColumns = "database_name, query_hash, delta_execution_count AS execs, delta_worker_time AS cpu, delta_elapsed_time AS elapsed, delta_physical_reads AS physical";
+        string parts;
+        if (window.Whole is null)
+        {
+            parts = $"""
+                SELECT {RawColumns}
+                FROM query_stats
+                WHERE server_id = $1
+                AND   collection_time > ${startParam} AND collection_time <= ${endParam}
+                AND   ($6::text[] IS NULL OR database_name = ANY($6))
+                AND   delta_execution_count > 0
+                """;
+        }
+        else
+        {
+            var wholeStart = next++;
+            var wholeEnd = next++;
+            parts = $"""
+                SELECT {RawColumns}
+                FROM query_stats
+                WHERE server_id = $1
+                AND   collection_time > ${startParam} AND collection_time < ${wholeStart}
+                AND   ($6::text[] IS NULL OR database_name = ANY($6))
+                AND   delta_execution_count > 0
+                UNION ALL
+                SELECT database_name, query_hash, execution_count_sum, worker_time_sum, elapsed_time_sum, physical_reads_sum
+                FROM {window.FromClause}
+                WHERE server_id = $1
+                AND   bucket >= ${wholeStart} AND bucket < ${wholeEnd}
+                AND   ($6::text[] IS NULL OR database_name = ANY($6))
+                UNION ALL
+                SELECT {RawColumns}
+                FROM query_stats
+                WHERE server_id = $1
+                AND   collection_time >= ${wholeEnd} AND collection_time <= ${endParam}
+                AND   ($6::text[] IS NULL OR database_name = ANY($6))
+                AND   delta_execution_count > 0
+                """;
+        }
+
+        return $"""
+            SELECT database_name, query_hash,
+                   exec_count,
+                   elapsed_sum::double precision / NULLIF(exec_count, 0) / 1000.0 AS avg_duration_ms,
+                   cpu_sum::double precision / NULLIF(exec_count, 0) / 1000.0 AS avg_cpu_ms,
+                   physical_sum::double precision / NULLIF(exec_count, 0) AS avg_reads
+            FROM (
+                SELECT database_name, query_hash,
+                       SUM(execs) AS exec_count, SUM(elapsed) AS elapsed_sum, SUM(cpu) AS cpu_sum, SUM(physical) AS physical_sum
+                FROM (
+                    {parts}
+                ) AS p
+                GROUP BY database_name, query_hash
+                HAVING SUM(execs) > 0
+            ) AS g
+            """;
+    }
+
+    /// <summary>
+    /// Top-Queries current-vs-baseline comparison rows (shared .Ui item; delta % + NEW/GONE badges).
+    /// <para>#11952: each window reads the io hourly rollup for its whole hours when it can (<see cref="PlanQueryStatsComparisonWindowAsync"/>),
+    /// so a busy server's read no longer takes every raw row of both windows, twice. When neither window can, the raw statement
+    /// (<see cref="QueryStatsComparisonSql"/>) answers as it always did. <paramref name="sourceNote"/> receives what served the read, for the
+    /// slow-load line.</para>
+    /// </summary>
     public async Task<List<QueryStatsComparisonItem>> GetQueryStatsComparisonAsync(
         int serverId,
         DateTime currentStart, DateTime currentEnd,
         DateTime baselineStart, DateTime baselineEnd,
         IReadOnlyList<string>? databaseNames = null,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        Action<string>? sourceNote = null)
     {
-        var items = new List<QueryStatsComparisonItem>();
+        var current = await PlanQueryStatsComparisonWindowAsync(currentStart, currentEnd, cancellationToken);
+        var baseline = await PlanQueryStatsComparisonWindowAsync(baselineStart, baselineEnd, cancellationToken);
+        var routed = current.UsesRollup || baseline.UsesRollup;
+        sourceNote?.Invoke($"current {current.Describe()}, baseline {baseline.Describe()}");
 
-        await using var command = _dataSource.CreateCommand(QueryStatsComparisonSql);
-        command.CommandTimeout = ViewerCommandDeadlines.CurrentInteractiveReadSeconds;
-        AddComparisonParameters(command, serverId, currentStart, currentEnd, baselineStart, baselineEnd);
-        command.Parameters.Add(DatabaseFilterParameter(databaseNames));
-        await using var reader = await command.ExecuteReaderAsync(ViewerReadScope.Effective(cancellationToken));
-        while (await reader.ReadAsync(cancellationToken))
+        var items = new List<QueryStatsComparisonItem>();
+        /* The text lookup matches on the stored key, so a NULL stays NULL here and is never read as an empty name. */
+        var databaseKeys = new List<string?>();
+        var hashKeys = new List<string?>();
+        await using (var command = _dataSource.CreateCommand(routed ? BuildQueryStatsComparisonSql(current, baseline) : QueryStatsComparisonSql))
         {
-            items.Add(new QueryStatsComparisonItem
+            command.CommandTimeout = ViewerCommandDeadlines.CurrentInteractiveReadSeconds;
+            AddComparisonParameters(command, serverId, currentStart, currentEnd, baselineStart, baselineEnd);
+            command.Parameters.Add(DatabaseFilterParameter(databaseNames));
+            if (routed)
             {
-                DatabaseName = reader.IsDBNull(0) ? "" : reader.GetString(0),
-                QueryHash = reader.IsDBNull(1) ? "" : reader.GetString(1),
-                QueryText = reader.IsDBNull(2) ? "" : reader.GetString(2),
-                ExecutionCount = reader.IsDBNull(3) ? 0 : Convert.ToInt64(reader.GetValue(3)),
-                AvgDurationMs = reader.IsDBNull(4) ? 0 : Convert.ToDouble(reader.GetValue(4)),
-                AvgCpuMs = reader.IsDBNull(5) ? 0 : Convert.ToDouble(reader.GetValue(5)),
-                AvgReads = reader.IsDBNull(6) ? 0 : Convert.ToDouble(reader.GetValue(6)),
-                BaselineExecutionCount = reader.IsDBNull(7) ? 0 : Convert.ToInt64(reader.GetValue(7)),
-                BaselineAvgDurationMs = reader.IsDBNull(8) ? 0 : Convert.ToDouble(reader.GetValue(8)),
-                BaselineAvgCpuMs = reader.IsDBNull(9) ? 0 : Convert.ToDouble(reader.GetValue(9)),
-                BaselineAvgReads = reader.IsDBNull(10) ? 0 : Convert.ToDouble(reader.GetValue(10)),
-            });
+                foreach (var window in new[] { current, baseline })
+                {
+                    if (window.Whole is { } whole)
+                    {
+                        command.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = DateTime.SpecifyKind(whole.Start, DateTimeKind.Unspecified) });
+                        command.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = DateTime.SpecifyKind(whole.End, DateTimeKind.Unspecified) });
+                    }
+                }
+            }
+
+            await using var reader = await command.ExecuteReaderAsync(ViewerReadScope.Effective(cancellationToken));
+            /* The routed statement has no text column, so its measures start one column earlier. */
+            var m = routed ? 2 : 3;
+            while (await reader.ReadAsync(cancellationToken))
+            {
+                databaseKeys.Add(reader.IsDBNull(0) ? null : reader.GetString(0));
+                hashKeys.Add(reader.IsDBNull(1) ? null : reader.GetString(1));
+                items.Add(new QueryStatsComparisonItem
+                {
+                    DatabaseName = reader.IsDBNull(0) ? "" : reader.GetString(0),
+                    QueryHash = reader.IsDBNull(1) ? "" : reader.GetString(1),
+                    QueryText = !routed && !reader.IsDBNull(2) ? reader.GetString(2) : "",
+                    ExecutionCount = reader.IsDBNull(m) ? 0 : Convert.ToInt64(reader.GetValue(m)),
+                    AvgDurationMs = reader.IsDBNull(m + 1) ? 0 : Convert.ToDouble(reader.GetValue(m + 1)),
+                    AvgCpuMs = reader.IsDBNull(m + 2) ? 0 : Convert.ToDouble(reader.GetValue(m + 2)),
+                    AvgReads = reader.IsDBNull(m + 3) ? 0 : Convert.ToDouble(reader.GetValue(m + 3)),
+                    BaselineExecutionCount = reader.IsDBNull(m + 4) ? 0 : Convert.ToInt64(reader.GetValue(m + 4)),
+                    BaselineAvgDurationMs = reader.IsDBNull(m + 5) ? 0 : Convert.ToDouble(reader.GetValue(m + 5)),
+                    BaselineAvgCpuMs = reader.IsDBNull(m + 6) ? 0 : Convert.ToDouble(reader.GetValue(m + 6)),
+                    BaselineAvgReads = reader.IsDBNull(m + 7) ? 0 : Convert.ToDouble(reader.GetValue(m + 7)),
+                });
+            }
+        }
+
+        if (routed && items.Count > 0)
+        {
+            /* #11952: the text of the shown hashes only, from where the grid's hourly route takes it (HourlyTextBatchSql). */
+            var texts = await ReadHourlyQueryTextsAsync(serverId,
+                databaseKeys.Select(k => k!).ToArray(), hashKeys.Select(k => k!).ToArray(), cancellationToken);
+            for (var i = 0; i < items.Count; i++)
+            {
+                items[i].QueryText = texts[i];
+            }
         }
 
         return items;

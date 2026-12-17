@@ -1242,7 +1242,8 @@ public sealed class ViewerSlowLoadPhasesTests
 
     /// <summary>#11493: loads a Queries grid sub-tab with Compare on <paramref name="compareIndex"/>, runs <paramref name="whileLoading"/> while the load is
     /// in flight, and returns the status lines the load wrote.</summary>
-    private static List<string> LoadQueriesGridWithCompare(int subTabIndex, int compareIndex, ViewerServerTab.QueriesSubTabReads reads, Func<Task> whileLoading)
+    private static List<string> LoadQueriesGridWithCompare(int subTabIndex, int compareIndex, ViewerServerTab.QueriesSubTabReads reads, Func<Task> whileLoading,
+        Action<ViewerServerTab>? afterLoad = null)
     {
         var statuses = new List<string>();
         RunThemed(async () =>
@@ -1263,6 +1264,7 @@ public sealed class ViewerSlowLoadPhasesTests
                 var load = tab.LoadInnerTabAsync(InnerTabIndexOf(tab, "Queries"), new ViewerLoadTimer(OutOfReachMs));
                 await whileLoading();
                 await load;
+                afterLoad?.Invoke(tab);
             }
             finally
             {
@@ -1298,6 +1300,40 @@ public sealed class ViewerSlowLoadPhasesTests
         });
 
         Assert.True(startedWhileGridHeld);
+    }
+
+    [Theory]
+    [InlineData(3, "QueryStatsGrid", "QueryStatsComparisonGrid")]
+    [InlineData(4, "ProcedureStatsGrid", "ProcStatsComparisonGrid")]
+    [InlineData(5, "QueryStoreGrid", "QueryStoreComparisonGrid")]
+    public void QueriesGridLoad_WhenTheComparisonReadTimesOut_SaysSo_AndTheGridKeepsItsRows(int subTabIndex, string gridName, string comparisonGridName)
+    {
+        /* #11952: a comparison read that ran past its limit ended as "The comparison did not load." with the empty comparison grid in front of the
+           rows the grid read had answered. It now says it timed out and how to ask again, and leaves comparison mode so the rows show. */
+        var reads = ComparisonOverlapReads(subTabIndex, () => Task.CompletedTask, () => Task.CompletedTask);
+        Func<DateTime, DateTime, DateTime, DateTime, Task<List<QueryStatsComparisonItem>>> timedOutItems =
+            (_, _, _, _) => Task.FromException<List<QueryStatsComparisonItem>>(new TimeoutException("the comparison ran long"));
+        Func<DateTime, DateTime, DateTime, DateTime, Task<List<ProcedureStatsComparisonItem>>> timedOutProcs =
+            (_, _, _, _) => Task.FromException<List<ProcedureStatsComparisonItem>>(new TimeoutException("the comparison ran long"));
+        reads = subTabIndex == 4
+            ? new ViewerServerTab.QueriesSubTabReads { TopProceduresGrid = reads.TopProceduresGrid, ProcStatsComparison = timedOutProcs }
+            : subTabIndex == 3
+                ? new ViewerServerTab.QueriesSubTabReads { TopQueriesGrid = reads.TopQueriesGrid, QueryStatsComparison = timedOutItems }
+                : new ViewerServerTab.QueriesSubTabReads { QueryStoreGrid = reads.QueryStoreGrid, QueryStoreComparison = timedOutItems };
+
+        Visibility? gridVisibility = null;
+        Visibility? comparisonVisibility = null;
+        var statuses = LoadQueriesGridWithCompare(subTabIndex, 1, reads, () => Task.CompletedTask, tab =>
+        {
+            gridVisibility = ((DataGrid)tab.FindName(gridName)).Visibility;
+            comparisonVisibility = ((DataGrid)tab.FindName(comparisonGridName)).Visibility;
+        });
+
+        var seconds = ViewerCommandDeadlines.CurrentInteractiveReadSeconds;
+        Assert.Contains(statuses, s => s.Contains($"The comparison timed out after {seconds} s, pick it again to retry.", StringComparison.Ordinal));
+        Assert.DoesNotContain(statuses, s => s.Contains("did not load", StringComparison.Ordinal) && s.Contains("comparison", StringComparison.OrdinalIgnoreCase));
+        Assert.Equal(Visibility.Visible, gridVisibility);
+        Assert.Equal(Visibility.Collapsed, comparisonVisibility);
     }
 
     [Theory]
