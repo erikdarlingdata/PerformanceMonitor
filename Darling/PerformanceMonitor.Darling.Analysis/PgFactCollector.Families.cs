@@ -57,12 +57,17 @@ public sealed partial class PgFactCollector
         /// cheap families ahead of them. A family that starts at 2.6 s of a 3 s deadline cannot finish whatever it reads.</summary>
         Long = 1,
 
-        /// <summary>The cheap families, which finish in a few milliseconds each.</summary>
+        /// <summary>The cheap families that read a configuration or the latest snapshot, one row per setting, database or
+        /// collection: they finish in a few milliseconds and start first among the cheap ones.</summary>
         Cheap = 2,
+
+        /// <summary>The cheap families that read the window's history (the I/O latency, tempdb, memory grant, blocking,
+        /// deadlock and active-query reads and the like). They start after the snapshot ones.</summary>
+        CheapHistory = 3,
 
         /// <summary>The families that read a large history relation after the cheap ones: the performance counters and the
         /// plan cache.</summary>
-        Heavy = 3
+        Heavy = 4
     }
 
     /// <summary>
@@ -81,29 +86,30 @@ public sealed partial class PgFactCollector
         [nameof(CollectQueryStatsFactsAsync)] = FamilyStartTier.Core,
         [nameof(CollectBadActorFactsAsync)] = FamilyStartTier.Core,
 
-        [nameof(CollectBlockingFactsAsync)] = FamilyStartTier.Cheap,
-        [nameof(CollectBlockingChainFactsAsync)] = FamilyStartTier.Cheap,
-        [nameof(CollectDeadlockFactsAsync)] = FamilyStartTier.Cheap,
         [nameof(CollectServerConfigFactsAsync)] = FamilyStartTier.Cheap,
         [nameof(CollectMemoryFactsAsync)] = FamilyStartTier.Cheap,
         [nameof(CollectDatabaseSizeFactAsync)] = FamilyStartTier.Cheap,
         [nameof(CollectServerMetadataFactsAsync)] = FamilyStartTier.Cheap,
-        [nameof(CollectCpuUtilizationFactsAsync)] = FamilyStartTier.Cheap,
-        [nameof(CollectRunnableTaskFactsAsync)] = FamilyStartTier.Cheap,
-        [nameof(CollectIoLatencyFactsAsync)] = FamilyStartTier.Cheap,
-        [nameof(CollectTempDbFactsAsync)] = FamilyStartTier.Cheap,
-        [nameof(CollectMemoryGrantFactsAsync)] = FamilyStartTier.Cheap,
         [nameof(CollectMemoryClerkFactsAsync)] = FamilyStartTier.Cheap,
-        [nameof(CollectMemoryPressureEventFactsAsync)] = FamilyStartTier.Cheap,
         [nameof(CollectDatabaseConfigFactsAsync)] = FamilyStartTier.Cheap,
         [nameof(CollectFileAutogrowthFactsAsync)] = FamilyStartTier.Cheap,
         [nameof(CollectTempDbFileSetupFactsAsync)] = FamilyStartTier.Cheap,
-        [nameof(CollectActiveQueryFactsAsync)] = FamilyStartTier.Cheap,
         [nameof(CollectRunningJobFactsAsync)] = FamilyStartTier.Cheap,
-        [nameof(CollectSessionFactsAsync)] = FamilyStartTier.Cheap,
         [nameof(CollectTraceFlagFactsAsync)] = FamilyStartTier.Cheap,
         [nameof(CollectServerPropertiesFactsAsync)] = FamilyStartTier.Cheap,
         [nameof(CollectDiskSpaceFactsAsync)] = FamilyStartTier.Cheap,
+
+        [nameof(CollectBlockingFactsAsync)] = FamilyStartTier.CheapHistory,
+        [nameof(CollectBlockingChainFactsAsync)] = FamilyStartTier.CheapHistory,
+        [nameof(CollectDeadlockFactsAsync)] = FamilyStartTier.CheapHistory,
+        [nameof(CollectCpuUtilizationFactsAsync)] = FamilyStartTier.CheapHistory,
+        [nameof(CollectRunnableTaskFactsAsync)] = FamilyStartTier.CheapHistory,
+        [nameof(CollectIoLatencyFactsAsync)] = FamilyStartTier.CheapHistory,
+        [nameof(CollectTempDbFactsAsync)] = FamilyStartTier.CheapHistory,
+        [nameof(CollectMemoryGrantFactsAsync)] = FamilyStartTier.CheapHistory,
+        [nameof(CollectMemoryPressureEventFactsAsync)] = FamilyStartTier.CheapHistory,
+        [nameof(CollectActiveQueryFactsAsync)] = FamilyStartTier.CheapHistory,
+        [nameof(CollectSessionFactsAsync)] = FamilyStartTier.CheapHistory,
 
         [nameof(CollectParameterSensitivityFactsAsync)] = FamilyStartTier.Long,
         [nameof(CollectPlanRegressionFactsAsync)] = FamilyStartTier.Long,
@@ -147,6 +153,12 @@ public sealed partial class PgFactCollector
     /// order. The merge below is by index, so the reply's facts, failures and left-out names keep list order. A failure still
     /// rethrows the earliest failed family in list order, and a family the start order had not yet released when one
     /// failed adds nothing, because the pass rethrows and builds no reply from it.</para>
+    ///
+    /// <para>#11977: one of the gate's slots is kept for the cheap families under a deadline. It queues right behind the core
+    /// families (so none of them waits for it, at any width) and runs the cheap families one after another, snapshot reads
+    /// first, until none is left to start. It then goes back to the gate's queue for the long and heavy families. Any other
+    /// slot that frees up still follows the tier order, and a family runs once, on whichever slot takes it first. The kept
+    /// slot is one of the gate's slots, so the connection counts above hold.</para>
     ///
     /// <para>#9879: when the context carries an <see cref="AnalysisContext.AnomalyReadBesideFamilies"/>, the families
     /// overlap and the coverage stamp found observed time in the window, the anomaly read runs beside the families. It
@@ -221,6 +233,8 @@ public sealed partial class PgFactCollector
         var lists = new List<Fact>?[families.Count];
         var failures = new List<CollectionFailure>?[families.Count];
         var tasks = new Task[families.Count];
+        var keptSlotRuns = new Task?[families.Count];
+        var claimed = new int[families.Count];
         var stopStarting = 0;
         using var gate = new SemaphoreSlim(parallelism);
 
@@ -230,13 +244,29 @@ public sealed partial class PgFactCollector
 
         /* #9879: RunOne reaches gate.WaitAsync before its first await, so the order of these calls is the order the gate
            hands out slots. Under a deadline the families are called tier by tier. */
+        Task keptSlot = Task.CompletedTask;
         if (deadline.CanBeCanceled)
         {
             var tiers = families.Select(startTier).ToArray();
+
+            /* #11977: the cheap families, snapshot reads first, in the order the kept slot takes them. */
+            var cheapQueue = Enumerable.Range(0, families.Count)
+                .Where(i => tiers[i] is FamilyStartTier.Cheap or FamilyStartTier.CheapHistory)
+                .OrderBy(i => tiers[i]).ToArray();
+            var keptSlotQueued = cheapQueue.Length == 0;
             foreach (var tier in tiers.Distinct().Order())
+            {
+                /* The kept slot queues right behind the core families, so none of them waits for it. */
+                if (tier != FamilyStartTier.Core && !keptSlotQueued)
+                {
+                    keptSlot = RunCheapQueue(cheapQueue);
+                    keptSlotQueued = true;
+                }
+
                 for (var i = 0; i < families.Count; i++)
                     if (tiers[i] == tier)
                         tasks[i] = RunOne(i);
+            }
         }
         else
         {
@@ -248,10 +278,11 @@ public sealed partial class PgFactCollector
            rethrown below, once the failures of the families before it are kept. The anomaly read's own failure stays in its
            task for the pass. (A continuation, not a catch: every catch in this file family is a classified one, and this is
            not a read.) */
-        Task[] settling = [.. tasks, anomalyRead];
+        Task[] settling = [.. tasks, keptSlot, anomalyRead];
         await Task.WhenAll(settling).ContinueWith(static _ => { }, TaskScheduler.Default);
 
-        var firstFailed = Array.FindIndex(tasks, t => t.IsFaulted || t.IsCanceled);
+        var outcomes = tasks.Select((t, i) => keptSlotRuns[i] ?? t).ToArray();
+        var firstFailed = Array.FindIndex(outcomes, t => t.IsFaulted || t.IsCanceled);
         var merged = firstFailed < 0 ? families.Count : firstFailed;
         for (var i = 0; i < merged; i++)
         {
@@ -274,7 +305,7 @@ public sealed partial class PgFactCollector
         }
 
         if (firstFailed >= 0)
-            await tasks[firstFailed];
+            await outcomes[firstFailed];
 
         async Task RunOne(int index)
         {
@@ -282,18 +313,14 @@ public sealed partial class PgFactCollector
             var finished = false;
             try
             {
-                if (Volatile.Read(ref stopStarting) != 0)
+                /* A family the kept slot has taken runs there, once: this slot has nothing to read for it. */
+                if (Volatile.Read(ref stopStarting) != 0 || Interlocked.Exchange(ref claimed[index], 1) != 0)
                 {
                     finished = true;
                     return;
                 }
 
-                lists[index] = [];
-                failures[index] = context.BufferCollectionFailuresForThisFlow();
-                if (deadline.CanBeCanceled && underDeadline(families[index]))
-                    await RunUnderDeadline(index, lists[index]!);
-                else
-                    await StageDeadline.RunRecordedAsync(context, ReadTimeline.FamilyStage, FamilyName(families[index]), () => families[index](context, lists[index]!));
+                await RunFamily(index);
                 finished = true;
             }
             finally
@@ -302,6 +329,44 @@ public sealed partial class PgFactCollector
                     Volatile.Write(ref stopStarting, 1);
                 gate.Release();
             }
+        }
+
+        /* #11977: one gate slot is held from the start, right behind the core families, and runs the cheap families one after
+           another (snapshot reads first) until none is left to start. The slot then goes back to the gate's queue, and the
+           long and heavy families that wait take it. A family it takes is not run again by the slot that queued for it. A
+           failure is kept on the family's own run, so the earliest failed family in list order is still the one rethrown. */
+        async Task RunCheapQueue(int[] cheapQueue)
+        {
+            await gate.WaitAsync(CancellationToken.None);
+            try
+            {
+                foreach (var index in cheapQueue)
+                {
+                    if (Volatile.Read(ref stopStarting) != 0)
+                        return;
+                    if (Interlocked.Exchange(ref claimed[index], 1) != 0)
+                        continue;
+
+                    var run = keptSlotRuns[index] = RunFamily(index);
+                    await run.ContinueWith(static _ => { }, TaskScheduler.Default);
+                    if (run.IsFaulted || run.IsCanceled)
+                        Volatile.Write(ref stopStarting, 1);
+                }
+            }
+            finally
+            {
+                gate.Release();
+            }
+        }
+
+        async Task RunFamily(int index)
+        {
+            lists[index] = [];
+            failures[index] = context.BufferCollectionFailuresForThisFlow();
+            if (deadline.CanBeCanceled && underDeadline(families[index]))
+                await RunUnderDeadline(index, lists[index]!);
+            else
+                await StageDeadline.RunRecordedAsync(context, ReadTimeline.FamilyStage, FamilyName(families[index]), () => families[index](context, lists[index]!));
         }
 
         /* #9879: runs one family under the family deadline through StageDeadline.RunAsync, the same helper the detector and
