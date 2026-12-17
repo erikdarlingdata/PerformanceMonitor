@@ -299,6 +299,14 @@ public partial class RecommendationsTab : UserControl
                 return;
             }
 
+            /* #11994: a pass that ended on a fault returned no finding, so mapping the empty list below would render the all-clear.
+               The cards on screen stay as they were and the status says the generate failed. */
+            if (analysisService.LastPassFaulted)
+            {
+                StatusText.Text = "Generate failed. See log.";
+                return;
+            }
+
             /* #3524/#3551: zero facts in the window is a dead-collector shape, not a clean bill of
                health — mapping the empty findings list below would render the all-clear. */
             if (analysisService.WindowEmptyMessage is { Length: > 0 } windowEmptyMessage)

@@ -65,8 +65,9 @@ public sealed class AnalyzeServerOpeningReadsBesideScopeLiveTests
                 await scopeAsked.Task.WaitAsync(TimeBudgetStore.Limit, ct);
                 await WaitForTheGateToEndAsync(service, pass, ct);
 
-                /* The gate is done and the scope read is not: the pass waits for it, and no family has started. */
+                /* The gate is done and the scope read is not: the pass waits for it, and the fact pass has not started. */
                 Assert.False(pass.IsCompleted);
+                Assert.False(families.FactPassStarted.Task.IsCompleted);
             }
             finally
             {
@@ -74,6 +75,9 @@ public sealed class AnalyzeServerOpeningReadsBesideScopeLiveTests
                 await pass.WaitAsync(TimeBudgetStore.Limit, ct);
             }
 
+            /* The fact pass started with the scope answer on its context. */
+            Assert.True(families.FactPassStarted.Task.IsCompleted);
+            Assert.Equal(new[] { "SeparateDb" }, families.SeparatelyMonitoredWhenTheFactPassStarted);
             Assert.Null(service.InsufficientDataMessage);
             Assert.False(service.IsAnalyzing);
         });

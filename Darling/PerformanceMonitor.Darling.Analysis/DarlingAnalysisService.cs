@@ -703,7 +703,7 @@ public sealed class DarlingAnalysisService
 
                     /* #11989: a replay's retention read needs the coverage table the engine names and nothing the gate answers, so it starts
                        here beside the gate and its answer is used only once the gate has passed. The gate's own window check reads the same
-                       boundary, so it takes this read's answer and the replay sends one retention read, as before. The scheduled pass keeps
+                       boundary, so it takes this read's answer and this step sends one retention read on a replay. The scheduled pass keeps
                        its reads in turn. */
                     var replayRead = context.AsOfUtc is not null && !persistCollectionCaveats
                         ? ReadRetentionBoundaryAsync(CoverageTableFor(engineKind), context.ServerId, context.CancellationToken)
