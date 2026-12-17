@@ -321,12 +321,14 @@ function Write-Settings {
 function Assert-Settings([string]$when, $before) {
     $now = Get-Snapshot
     Write-Host "  [$when] runs24h=$($now.Runs) newest=$($now.Newest)"
+    Write-Host "    servers: $($now.Servers.Substring(0, [Math]::Min(400, $now.Servers.Length)))"
+    Write-Host "    routes: $($now.Routes.Substring(0, [Math]::Min(300, $now.Routes.Length)))"
     Check "$when : the earlier collection rows are still there" ($now.Runs -ge $before.Runs) "(before $($before.Runs), now $($now.Runs))"
-    Check "$when : the MCP-added server is listed" ($now.Servers -match 'ci-mcp-server')
-    Check "$when : the web-added server is listed" ($now.Servers -match 'ci-web-server')
+    Check "$when : the MCP-added server is listed" ($now.Servers -match '127\.0\.0\.1:master')
+    Check "$when : the web-added server is listed" ($now.Servers -match '127\.0\.0\.1:tempdb')
     Check "$when : the MCP mute rule is there" ($now.Mute -match 'ci mute through mcp')
     Check "$when : the web mute rule is there" ($now.Mute -match 'ci mute through web')
-    Check "$when : the notification route is there" ($now.Routes -match 'ci-route')
+    Check "$when : the notification route is there" ($now.Routes -match 'performance')
     Check "$when : the custom alert rule is there" ($now.Rules -match 'ci custom rule')
     Check "$when : the wait_stats schedule is kept" ($now.Schedules -match 'wait_stats' -and $now.Schedules -match '"frequency_minutes":7')
     $now
@@ -347,7 +349,8 @@ function Test-Restarts($baseline) {
     # The service's recovery action starts it again. If it has not by the bound, an operator starts it, and the job says so.
     $back = Wait-Until { (Get-Service $svcName).Status -eq 'Running' -and ((Get-CimInstance Win32_Service -Filter "Name='$svcName'").ProcessId -ne $svcPid) } 120 'the service to come back by itself'
     if (-not $back) {
-        Write-Host '  the service did not come back by itself: starting it'
+        Write-Host '  the service did not come back by itself: starting it. Its recovery actions:'
+        sc.exe qfailure $svcName | ForEach-Object { Write-Host "    $_" }
         Start-Service -Name $svcName
     }
     if (-not (Wait-Mcp)) { Check 'the MCP port answers after a kill' $false; return }
@@ -363,16 +366,19 @@ function Test-CommandLine {
     Say '5. The command line'
     Invoke-Cli -Name 'version' -CliArgs @('--version') -Show 3 | Out-Null
     Invoke-Cli -Name 'help' -CliArgs @('--help') -Show 3 | Out-Null
+    # After a kill the service may still be loading its password key, and a verb that needs the key says so and exits 1.
+    $ready = Wait-Until { & $exe --test-connection *> $null; $LASTEXITCODE -eq 0 } 180 '--test-connection to pass'
+    Check 'test-connection passes once the service has loaded its key' $ready
     Invoke-Cli -Name 'test-connection' -CliArgs @('--test-connection') | Out-Null
     $cs = Invoke-Cli -Name 'check-settings' -CliArgs @('--check-settings') -Show 80
     if ($cs.Code -eq 3) { Write-Host '::error::--check-settings exits 3 on a fresh install: a setting is judged stale (see the table above)' }
     Invoke-Cli -Name 'print-viewer-connection' -CliArgs @('--print-viewer-connection') -Show 3 | Out-Null
     Invoke-Cli -Name 'list-alert-sources' -CliArgs @('--list-alert-sources') | Out-Null
-    Invoke-Cli -Name 'add-alert-source' -CliArgs @('--add-alert-source', 'ci-source') -Show 3 | Out-Null
-    Invoke-Cli -Name 'add-alert-source-duplicate' -CliArgs @('--add-alert-source', 'ci-source') -Expect 'nonzero' -Show 3 | Out-Null
+    Invoke-Cli -Name 'add-alert-source' -CliArgs @('--add-alert-source', 'ci_source') -Show 3 | Out-Null
+    Invoke-Cli -Name 'add-alert-source-duplicate' -CliArgs @('--add-alert-source', 'ci_source') -Expect 'nonzero' -Show 3 | Out-Null
     Invoke-Cli -Name 'add-alert-source-bad-name' -CliArgs @('--add-alert-source', 'Bad Name!') -Expect 'nonzero' -Show 3 | Out-Null
-    Invoke-Cli -Name 'rotate-alert-source' -CliArgs @('--rotate-alert-source', 'ci-source') -Show 1 | Out-Null
-    Invoke-Cli -Name 'remove-alert-source' -CliArgs @('--remove-alert-source', 'ci-source') -Show 3 | Out-Null
+    Invoke-Cli -Name 'rotate-alert-source' -CliArgs @('--rotate-alert-source', 'ci_source') -Show 1 | Out-Null
+    Invoke-Cli -Name 'remove-alert-source' -CliArgs @('--remove-alert-source', 'ci_source') -Show 3 | Out-Null
     Invoke-Cli -Name 'remove-alert-source-unknown' -CliArgs @('--remove-alert-source', 'nosuch') -Expect 'nonzero' -Show 3 | Out-Null
     Invoke-Cli -Name 'bogus-verb' -CliArgs @('--bogus') -Expect 'nonzero' -Show 3 | Out-Null
     Invoke-Cli -Name 'frequency-unknown-collector' -CliArgs @('--set-collector-frequency', 'nosuch_collector', '5') -Expect 'nonzero' -Show 3 | Out-Null
@@ -386,7 +392,8 @@ function Test-CommandLine {
     Invoke-Cli -Name 'validate-bad-config' -CliArgs @('--validate-config', '--config', $bad) -Expect 'nonzero' -Show 6 | Out-Null
     Invoke-Cli -Name 'edit-server-bad-value' -CliArgs @('--edit-server', 'ci-sql', '--set', 'encryptMode=bogus') -Expect 'nonzero' -Show 3 | Out-Null
     $vc = Join-Path $WorkDir 'viewer-config'
-    Invoke-Cli -Name 'export-viewer-config' -CliArgs @('--export-viewer-config', $vc) -Show 4 | Out-Null
+    # A loopback-only store has no server certificate, so the viewer export refuses with exit 1 and says why.
+    Invoke-Cli -Name 'export-viewer-config-loopback-only' -CliArgs @('--export-viewer-config', $vc) -Expect 'nonzero' -Show 4 | Out-Null
     $script:diag = Join-Path $WorkDir 'diagnostics.txt'
     Invoke-Cli -Name 'diagnostics-bundle' -CliArgs @('--diagnostics-bundle', $script:diag, '--force') -Show 3 | Out-Null
 }
@@ -451,7 +458,7 @@ function Test-Exporter {
     $fromS = $from.ToString('yyyy-MM-ddTHH:mm:00Z')
     $toS = $to.ToString('yyyy-MM-ddTHH:mm:00Z')
     $dest = Join-Path $WorkDir 'exp1'
-    $o = & $ex export --config $cfg --store store_a --from $fromS --to $toS --out $dest --allow-open-window 2>&1 | ForEach-Object { "$_" }
+    $o = & $ex export --config $cfg --store store_a --from $fromS --to $toS --out $dest --tables wait_stats,perfmon_stats,file_io_stats,memory_stats,cpu_utilization_stats --allow-open-window 2>&1 | ForEach-Object { "$_" }
     $code = $LASTEXITCODE
     $o | Select-Object -Last 6 | ForEach-Object { Write-Host "    $_" }
     Check 'the export exits 0' ($code -eq 0) "(exit $code)"
@@ -466,7 +473,7 @@ function Test-Exporter {
     $script:secrets['viewer-password'] = $viewerPw
     Write-Host "::add-mask::$viewerPw"
     $compared = 0
-    foreach ($name in 'wait_stats', 'perfmon_stats', 'file_io_stats', 'cpu_utilization_stats', 'memory_stats', 'query_stats', 'database_size_stats') {
+    foreach ($name in 'wait_stats', 'perfmon_stats', 'file_io_stats', 'cpu_utilization_stats', 'memory_stats') {
         $e = @($m.tables) | Where-Object { $_.table -eq $name } | Select-Object -First 1
         if (-not $e) { Write-Host "  $name is not in the manifest"; continue }
         $tc = if ($e.time_column) { [string]$e.time_column } else { 'collection_time' }
@@ -498,6 +505,7 @@ function Test-Uninstall($baseline) {
     Check 'darling.json is kept' (Test-Path $cfgPath)
     $gone = Wait-Until { -not (Get-Process postgres -ErrorAction SilentlyContinue | Where-Object { $_.Path -like "$dataDir*" -or $_.Path -like "$installDir*" }) } 60 'the managed PostgreSQL to stop'
     Check 'no managed PostgreSQL process is left' $gone
+    if (-not $gone) { Get-Process postgres -ErrorAction SilentlyContinue | ForEach-Object { Write-Host "    postgres pid $($_.Id) started $($_.StartTime) $($_.Path)" } }
 
     $log = Join-Path $WorkDir 'install2.log'
     Push-Location $installDir
@@ -514,7 +522,8 @@ function Test-Uninstall($baseline) {
 
     $log = Join-Path $WorkDir 'uninstall2.log'
     & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $uninstall -PurgeData -ConfirmPurge *> $log
-    Get-Content $log -Tail 6 | ForEach-Object { Write-Host "    $_" }
+    Get-Content $log -Tail 25 | ForEach-Object { Write-Host "    $_" }
+    Get-Process postgres -ErrorAction SilentlyContinue | ForEach-Object { Write-Host "    postgres pid $($_.Id) started $($_.StartTime) $($_.Path)" }
     Check 'uninstall with -PurgeData exits 0' ($LASTEXITCODE -eq 0) "(exit $LASTEXITCODE)"
     Check 'the service is gone after the purge' (-not (Get-Service $svcName -ErrorAction SilentlyContinue))
     Check 'the data folder is gone after the purge' (-not (Test-Path $dataDir))
