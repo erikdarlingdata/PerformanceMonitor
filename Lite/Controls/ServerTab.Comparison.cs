@@ -131,6 +131,9 @@ public partial class ServerTab : UserControl
             baselineRange.Value.From, baselineRange.Value.To, SelectedDatabaseFilter));
         if (_loads.Superseded(nameof(RefreshQueryStatsComparisonAsync), gen)) return;
 
+        /* #11995: the lengths of the window and of the baseline that was really read, so Exec Delta compares executions per hour when they differ. */
+        ComparisonItemBase.StampWindows(items, currentStart, currentEnd, baselineRange.Value.From, baselineRange.Value.To);
+
         // Sort: NEW first, then by duration delta descending, GONE last
         var sorted = items
             .OrderBy(x => x.SortGroup)
@@ -171,6 +174,9 @@ public partial class ServerTab : UserControl
             baselineRange.Value.From, baselineRange.Value.To, SelectedDatabaseFilter));
         if (_loads.Superseded(nameof(RefreshProcStatsComparisonAsync), gen)) return;
 
+        /* #11995: the lengths of the window and of the baseline that was really read, so Exec Delta compares executions per hour when they differ. */
+        ComparisonItemBase.StampWindows(items, currentStart, currentEnd, baselineRange.Value.From, baselineRange.Value.To);
+
         var sorted = items
             .OrderBy(x => x.SortGroup)
             .ThenByDescending(x => x.SortableDurationDelta)
@@ -209,6 +215,9 @@ public partial class ServerTab : UserControl
             _serverId, currentStart, currentEnd,
             baselineRange.Value.From, baselineRange.Value.To, SelectedDatabaseFilter));
         if (_loads.Superseded(nameof(RefreshQueryStoreComparisonAsync), gen)) return;
+
+        /* #11995: the lengths of the window and of the baseline that was really read, so Exec Delta compares executions per hour when they differ. */
+        ComparisonItemBase.StampWindows(items, currentStart, currentEnd, baselineRange.Value.From, baselineRange.Value.To);
 
         var sorted = items
             .OrderBy(x => x.SortGroup)

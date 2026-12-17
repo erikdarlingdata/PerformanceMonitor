@@ -136,6 +136,18 @@ public partial class ViewerServerTab
     }
 
     /// <summary>
+    /// #11995: stamps the lengths of the window and of the baseline that was really read (<see cref="ShiftComparisonRange"/>'s
+    /// answer, not the nominal pick) on every row, so Exec Delta compares executions per hour when they differ.
+    /// </summary>
+    internal static async Task<List<T>> WithWindowLengths<T>(DateTime currentStart, DateTime currentEnd, (DateTime From, DateTime To) baseline, Task<List<T>> read)
+        where T : ComparisonItemBase
+    {
+        var items = await read;
+        ComparisonItemBase.StampWindows(items, currentStart, currentEnd, baseline.From, baseline.To);
+        return items;
+    }
+
+    /// <summary>
     /// #11493: a comparison read already under way, with the baseline it was started for. The Compare choice and the window are read
     /// once, when the read starts, so the rows and the banner that follow name the same baseline even if the combo moves meanwhile.
     /// </summary>
@@ -157,10 +169,10 @@ public partial class ViewerServerTab
         }
 
         var databases = SelectedDatabaseFilter;
-        return new ComparisonRead<QueryStatsComparisonItem>(baseline.From, baseline.To, Timed(timer, "comparison read",
+        return new ComparisonRead<QueryStatsComparisonItem>(baseline.From, baseline.To, WithWindowLengths(currentStart, currentEnd, baseline, Timed(timer, "comparison read",
             QueriesReadsOverride?.QueryStatsComparison?.Invoke(currentStart, currentEnd, baseline.From, baseline.To)
             ?? _dataService.GetQueryStatsComparisonAsync(_server.ServerId, currentStart, currentEnd, baseline.From, baseline.To, databaseNames: databases,
-                sourceNote: note => timer?.NotePhase("comparison read", note))));
+                sourceNote: note => timer?.NotePhase("comparison read", note)))));
     }
 
     private async Task ApplyQueryStatsComparisonAsync(ComparisonRead<QueryStatsComparisonItem>? comparison)
@@ -218,10 +230,10 @@ public partial class ViewerServerTab
         }
 
         var databases = SelectedDatabaseFilter;
-        return new ComparisonRead<ProcedureStatsComparisonItem>(baseline.From, baseline.To, Timed(timer, "comparison read",
+        return new ComparisonRead<ProcedureStatsComparisonItem>(baseline.From, baseline.To, WithWindowLengths(currentStart, currentEnd, baseline, Timed(timer, "comparison read",
             QueriesReadsOverride?.ProcStatsComparison?.Invoke(currentStart, currentEnd, baseline.From, baseline.To)
             ?? _dataService.GetProcedureStatsComparisonAsync(_server.ServerId, currentStart, currentEnd, baseline.From, baseline.To, databaseNames: databases,
-                sourceNote: note => timer?.NotePhase("comparison read", note))));
+                sourceNote: note => timer?.NotePhase("comparison read", note)))));
     }
 
     private async Task ApplyProcStatsComparisonAsync(ComparisonRead<ProcedureStatsComparisonItem>? comparison)
@@ -257,9 +269,9 @@ public partial class ViewerServerTab
         }
 
         var databases = SelectedDatabaseFilter;
-        return new ComparisonRead<QueryStatsComparisonItem>(baseline.From, baseline.To, Timed(timer, "comparison read",
+        return new ComparisonRead<QueryStatsComparisonItem>(baseline.From, baseline.To, WithWindowLengths(currentStart, currentEnd, baseline, Timed(timer, "comparison read",
             QueriesReadsOverride?.QueryStoreComparison?.Invoke(currentStart, currentEnd, baseline.From, baseline.To)
-            ?? _dataService.GetQueryStoreComparisonAsync(_server.ServerId, currentStart, currentEnd, baseline.From, baseline.To, databaseNames: databases)));
+            ?? _dataService.GetQueryStoreComparisonAsync(_server.ServerId, currentStart, currentEnd, baseline.From, baseline.To, databaseNames: databases))));
     }
 
     private async Task ApplyQueryStoreComparisonAsync(ComparisonRead<QueryStatsComparisonItem>? comparison)
