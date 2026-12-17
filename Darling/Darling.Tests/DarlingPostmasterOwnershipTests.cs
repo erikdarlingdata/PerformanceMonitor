@@ -168,7 +168,7 @@ public sealed class DarlingPostmasterOwnershipTests
         }
     }
 
-    private static (string RuntimeRoot, string Root, string DataDirectory, PerformanceMonitor.Darling.Storage.PostgresConfig Config) LiveSetup(string tag)
+    private static (string RuntimeRoot, string Root, string DataDirectory, PostgresConfig Config) LiveSetup(string tag)
     {
         var runtimeRoot = Environment.GetEnvironmentVariable("DARLING_TEST_PGRUNTIME");
         Assert.SkipWhen(string.IsNullOrWhiteSpace(runtimeRoot),
@@ -179,7 +179,7 @@ public sealed class DarlingPostmasterOwnershipTests
 
         var root = Directory.CreateTempSubdirectory(tag).FullName;
         var dataDirectory = Path.Combine(root, "pg");
-        var config = new PerformanceMonitor.Darling.Storage.PostgresConfig
+        var config = new PostgresConfig
         {
             Managed = true,
             Port = DarlingManagedPostgresTests.FindFreeTcpPort(),
