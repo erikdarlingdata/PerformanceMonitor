@@ -312,9 +312,11 @@ public sealed class GatedCollectorRowsLiveTests
                 await LogAsync(connection, id, server, name, 5, ct);
 
             var expectedGated = CollectorCatalog.All
-                .Where(d => d.TargetEngine == CollectorTargetEngine.PostgreSql && !CollectorEngineCapability.IsCollectedOnEngineKind(d, MonitoredEngineKind.Postgres))
+                .Where(d => d.TargetEngine == CollectorTargetEngine.PostgreSql && (!CollectorEngineCapability.IsCollectedOnEngineKind(d, MonitoredEngineKind.Postgres) || d.Name == "pg_io_stats"))
                 .Select(d => d.Name).Where(n => n != "pg_wait_stats").OrderBy(n => n, StringComparer.Ordinal).ToArray();
             Assert.Contains("pg_cpu_utilization", expectedGated);
+            // #12027: the stored major (15) rides the per-server read too, so pg_io_stats (PostgreSQL 16 or later) is listed as the fleet form lists it.
+            Assert.Contains("pg_io_stats", expectedGated);
 
             foreach (var full in new[] { false, true })
             {
@@ -334,7 +336,7 @@ public sealed class GatedCollectorRowsLiveTests
                         Assert.Equal(new[] { "collector", "status", "message" }, row.EnumerateObject().Select(p => p.Name).ToArray());
                         Assert.Equal("not_collected", row.GetProperty("status").GetString());
                         var name = row.GetProperty("collector").GetString()!;
-                        Assert.Equal(CollectorEngineCapability.NotCollectedMessage(server, 0, MonitoredEngineKind.Postgres, name, awsRdsKind: AwsRdsKind.None), row.GetProperty("message").GetString());
+                        Assert.Equal(CollectorEngineCapability.NotCollectedMessage(server, 0, MonitoredEngineKind.Postgres, name, awsRdsKind: AwsRdsKind.None, postgresMajorVersion: 15), row.GetProperty("message").GetString());
                     }
                 }
             }
