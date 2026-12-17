@@ -10,6 +10,7 @@ namespace PerformanceMonitorLite.Analysis;
 internal static class PerfProbe
 {
     internal static readonly string? Path = Environment.GetEnvironmentVariable("PM_PROBE_OUT");
+    internal static readonly string Toggle = Environment.GetEnvironmentVariable("PM_PROBE_TOGGLE") ?? "none";
     internal static bool On => !string.IsNullOrEmpty(Path);
     private static long _t0;
     private static TimeSpan _cpu0;

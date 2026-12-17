@@ -1299,6 +1299,7 @@ ORDER BY event_time";
         try
         {
             ConfigChangeAttributionStartedForTests?.Invoke();
+            if (PerfProbe.Toggle == "noattr") return null;
             var probeStart = PerfProbe.Now();
 
             var snapshots = new List<ConfigChangeDiff.ServerConfigSnapshot>();

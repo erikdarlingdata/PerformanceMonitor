@@ -1,6 +1,6 @@
 import sys, collections, statistics
 path = sys.argv[1]
-mode = sys.argv[2] if len(sys.argv) > 2 else "summary"
+fulltry = sys.argv[2] if len(sys.argv) > 2 else ""
 tries = collections.OrderedDict()
 for line in open(path, encoding="utf-8", errors="replace"):
     p = line.rstrip("\n").split("\t")
@@ -28,14 +28,12 @@ for t, rows in tries.items():
     prs = ["%s %d-%d (%d)" % (s[0].split(":")[0], s[1], s[2], s[3]) for s in sorted(pr, key=lambda s: s[1])]
     a = ["%s %d-%d (%d)" % (s[0][:40], s[1], s[2], s[3]) for s in sorted(attr, key=lambda s: s[1])]
     print("KEEP: %s | %s | whole: %s" % (t, cpu[0] if cpu else "", "; ".join(parts)))
+    if t != fulltry:
+        continue
     print("KEEP:   attr: %s" % "; ".join(a))
     print("KEEP:   planreg: %s" % "; ".join(prs))
-    if mode == "full":
+    if True:
         for n in notes:
             print("KEEP:   note: " + n[:900])
         for s in sorted(sp, key=lambda s: -s[3])[:14]:
             print("KEEP:   top %s %d-%d (%d)" % s)
-    else:
-        for n in notes:
-            if n.startswith("analyze_server"):
-                print("KEEP:   " + n[:400])

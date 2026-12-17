@@ -624,6 +624,7 @@ ORDER BY worker_ratio DESC, database_name, query_hash, query_plan_hash";
     /// </summary>
     internal async Task CollectPlanRegressionFactsAsync(AnalysisContext context, List<Fact> facts)
     {
+        if (PerfProbe.Toggle == "noplan" || (PerfProbe.Toggle == "attrnoplan" && !context.OverlapAttributionWindows) || (PerfProbe.Toggle == "mainnoplan" && context.OverlapAttributionWindows)) return;
         /* #3902: cleared first, so a read that fails below leaves "not known" for the drill-down rather
            than a list some earlier pass stamped on a reused context. */
         context.PlanRegressionOffenders = null;

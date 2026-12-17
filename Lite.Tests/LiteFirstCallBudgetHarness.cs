@@ -159,8 +159,10 @@ public sealed class LiteFirstCallBudgetHarness
                     {
                         for (var i = 0; i < probePlan.Length; i++)
                         {
-                            s_probeCores = probePlan[i];
-                            s_probeTry = $"try{i + 1}-cores{probePlan[i]}";
+                            var item = probePlan[i].Split(':');
+                            s_probeCores = item[0];
+                            s_probeToggle = item.Length > 1 ? item[1] : "none";
+                            s_probeTry = $"try{i + 1}-cores{item[0]}-{s_probeToggle}";
                             var r = await RunChildAsync(tool, root, seeded, end, ct);
                             Console.WriteLine("KEEP: " + s_probeTry + " " + ProgressLine(i + 1, probePlan.Length, r));
                         }
@@ -242,6 +244,7 @@ public sealed class LiteFirstCallBudgetHarness
 
     private static string s_probeTry = "";
     private static string s_probeCores = "0";
+    private static string s_probeToggle = "none";
 
     private static async Task<Row> RunChildAsync(string tool, string root, LiteSpeedBudgetStore.Seeded seeded, DateTime end, CancellationToken ct)
     {
@@ -267,6 +270,7 @@ public sealed class LiteFirstCallBudgetHarness
         psi.Environment[ResultEnv] = resultFile;
         psi.Environment["PM_PROBE_TRY"] = s_probeTry;
         psi.Environment["PM_PROBE_CORES"] = s_probeCores;
+        psi.Environment["PM_PROBE_TOGGLE"] = s_probeToggle;
 
         try
         {

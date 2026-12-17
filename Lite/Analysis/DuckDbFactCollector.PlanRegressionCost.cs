@@ -2593,6 +2593,7 @@ HAVING bool_or(two_plans)";
     /// </summary>
     internal async Task<bool> ReadPlanRegressionCostForBothAsync(AnalysisContext first, AnalysisContext second, CompareOverlap? overlap = null)
     {
+        if (PerfProbe.Toggle is "noplan" or "attrnoplan") { overlap?.NoFailuresRead(); return false; }
         try
         {
             return await ReadPlanRegressionCostForBothCoreAsync(first, second, overlap);
