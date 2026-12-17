@@ -159,7 +159,8 @@ public partial class ViewerServerTab
         var databases = SelectedDatabaseFilter;
         return new ComparisonRead<QueryStatsComparisonItem>(baseline.From, baseline.To, Timed(timer, "comparison read",
             QueriesReadsOverride?.QueryStatsComparison?.Invoke(currentStart, currentEnd, baseline.From, baseline.To)
-            ?? _dataService.GetQueryStatsComparisonAsync(_server.ServerId, currentStart, currentEnd, baseline.From, baseline.To, databaseNames: databases)));
+            ?? _dataService.GetQueryStatsComparisonAsync(_server.ServerId, currentStart, currentEnd, baseline.From, baseline.To, databaseNames: databases,
+                sourceNote: note => timer?.NotePhase("comparison read", note))));
     }
 
     private async Task ApplyQueryStatsComparisonAsync(ComparisonRead<QueryStatsComparisonItem>? comparison)
@@ -172,13 +173,40 @@ public partial class ViewerServerTab
 
         SetComparisonMode(QueryStatsGrid, QueryStatsComparisonGrid, QueryStatsComparisonBanner, active: true, (comparison.BaselineFrom, comparison.BaselineTo));
 
-        var items = await comparison.Read;
+        var items = await AwaitComparisonAsync(comparison, QueryStatsGrid, QueryStatsComparisonGrid, QueryStatsComparisonBanner);
+        if (items is null)
+        {
+            return;
+        }
+
         /* Release walk V12d: a baseline period the store holds nothing for (Yesterday on a store a few hours old) says so. */
         QueryStatsComparisonBanner.Text = ComparisonBaselineNote.Banner(QueryStatsComparisonBanner.Text, items);
         QueryStatsComparisonGrid.ItemsSource = items
             .OrderBy(x => x.SortGroup)
             .ThenByDescending(x => x.SortableDurationDelta)
             .ToList();
+    }
+
+    /// <summary>
+    /// #11952: awaits a comparison read. A read that ran past its time limit leaves comparison mode, so the grid beside it shows the rows it was read
+    /// with, and says on the status line that the comparison timed out and how to ask again. Null then. Any other failure propagates as it did, to the
+    /// loader's own "did not load" line.
+    /// </summary>
+    private async Task<List<T>?> AwaitComparisonAsync<T>(ComparisonRead<T> comparison, DataGrid normalGrid, DataGrid comparisonGrid, TextBlock banner)
+    {
+        try
+        {
+            return await comparison.Read;
+        }
+        catch (Exception ex) when (ViewerRefreshFailure.IsReadTimeout(ex))
+        {
+            var seconds = ViewerCommandDeadlines.CurrentInteractiveReadSeconds;
+            SetComparisonMode(normalGrid, comparisonGrid, banner, active: false, null);
+            _ = ViewerRefreshFailure.Report($"{_server.DisplayName}: Queries", "comparison read", seconds * 1000L, ex, hasRange: true);
+            _partialFailureText = $"The comparison timed out after {seconds} s, pick it again to retry.";
+            StatusChanged?.Invoke(RefreshedStatus(_server.DisplayName, _partialFailureText, ViewerTimeHelper.RefreshedStamp()));
+            return null;
+        }
     }
 
     /// <summary>#11493: <see cref="StartQueryStatsComparison"/> for the Top Procedures grid.</summary>
@@ -205,7 +233,12 @@ public partial class ViewerServerTab
 
         SetComparisonMode(ProcedureStatsGrid, ProcStatsComparisonGrid, ProcStatsComparisonBanner, active: true, (comparison.BaselineFrom, comparison.BaselineTo));
 
-        var items = await comparison.Read;
+        var items = await AwaitComparisonAsync(comparison, ProcedureStatsGrid, ProcStatsComparisonGrid, ProcStatsComparisonBanner);
+        if (items is null)
+        {
+            return;
+        }
+
         /* Release walk V12d: a baseline period the store holds nothing for (Yesterday on a store a few hours old) says so. */
         ProcStatsComparisonBanner.Text = ComparisonBaselineNote.Banner(ProcStatsComparisonBanner.Text, items);
         ProcStatsComparisonGrid.ItemsSource = items
@@ -238,7 +271,12 @@ public partial class ViewerServerTab
 
         SetComparisonMode(QueryStoreGrid, QueryStoreComparisonGrid, QueryStoreComparisonBanner, active: true, (comparison.BaselineFrom, comparison.BaselineTo));
 
-        var items = await comparison.Read;
+        var items = await AwaitComparisonAsync(comparison, QueryStoreGrid, QueryStoreComparisonGrid, QueryStoreComparisonBanner);
+        if (items is null)
+        {
+            return;
+        }
+
         /* Release walk V12d: a baseline period the store holds nothing for (Yesterday on a store a few hours old) says so. */
         QueryStoreComparisonBanner.Text = ComparisonBaselineNote.Banner(QueryStoreComparisonBanner.Text, items);
         QueryStoreComparisonGrid.ItemsSource = items
