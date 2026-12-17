@@ -74,7 +74,8 @@ internal static class FleetOverviewLoad
         Action<string>? slowLoadSink = null,
         Dispatcher? dispatcher = null)
     {
-        /* #11968: the extras start with the load, beside the tiers and the fleet read, and are awaited on every way out of it. */
+        /* #11968: the extras start with the load, beside the tiers and the fleet read. The cards and the totals do not wait for them, and the load
+           does not end before they have: a part that is slow stamps its own fact when it lands. */
         var lanes = ViewerReadFanOut.Lanes(servers);
         using var readFanOut = ViewerReadFanOut.Of(lanes.Count);
         var extras = reads.Extras.Select(part => ReadPartAsync(timer, part, servers)).ToList();
@@ -163,6 +164,47 @@ internal static class FleetOverviewLoad
         /* #11968: every card from one fleet read, then the remaining facts from the extras read beside it. A failed fleet read is the per-server reads
            this load used to make, so one failure blanks nothing and a server whose read fails is an absent card, as before. */
         FleetCards? fleet = null;
+        IReadOnlySet<int> wholeIds = new HashSet<int>();
+        var stamped = new HashSet<Task<Action<ServerSummaryItem>?>>();
+
+        /* Stamps the parts that have finished and were not stamped yet. Returns whether any part stamped something. */
+        bool StampFinishedParts()
+        {
+            var steps = new List<Action<ServerSummaryItem>>();
+            foreach (var part in extras.Where(t => t.IsCompletedSuccessfully && stamped.Add(t)))
+            {
+                if (part.Result is { } step)
+                {
+                    steps.Add(step);
+                }
+            }
+
+            if (steps.Count == 0)
+            {
+                return false;
+            }
+
+            foreach (var server in servers.Where(s => !wholeIds.Contains(s.ServerId)))
+            {
+                if (slots[indexOf[server.ServerId]] is { } shown)
+                {
+                    foreach (var step in steps)
+                    {
+                        try
+                        {
+                            step(shown);
+                        }
+                        catch (Exception ex)
+                        {
+                            ViewerLogger.Warn("Overview", $"stamping extras on {server.DisplayName} failed: {ex.Message}");
+                        }
+                    }
+                }
+            }
+
+            return true;
+        }
+
         try
         {
             fleet = await Tracked(timer, "fleet summaries", reads.Fleet(servers, deadlockTiers, blockingTiers));
@@ -184,27 +226,12 @@ internal static class FleetOverviewLoad
                 paint?.Invoke(Snapshot(slots));
             }
 
-            /* #11968: the extras were started with the load, so they are usually in by now. Each part that read stamps its fact on the cards in place: a
-               card that is showing keeps its values and gains these, and one failed part leaves only its own fact off. A card the fleet read returned
-               whole already carries them. */
-            var steps = (await Task.WhenAll(extras)).Where(step => step is not null).Select(step => step!).ToList();
-            foreach (var server in servers.Where(s => !fleet.Whole.Contains(s.ServerId)))
-            {
-                if (slots[indexOf[server.ServerId]] is { } shown)
-                {
-                    foreach (var step in steps)
-                    {
-                        try
-                        {
-                            step(shown);
-                        }
-                        catch (Exception ex)
-                        {
-                            ViewerLogger.Warn("Overview", $"stamping extras on {server.DisplayName} failed: {ex.Message}");
-                        }
-                    }
-                }
-            }
+            /* #11968: the extras were started with the load, so they are usually in by now. Each part that has read stamps its fact on the cards in place:
+               a card that is showing keeps its values and gains these, and one failed part leaves only its own fact off. A part still reading is NOT
+               waited for: the cards and the fleet totals go on without it, and its fact is stamped when it arrives (see the end of this method). A card the
+               fleet read returned whole already carries them. */
+            wholeIds = fleet.Whole;
+            StampFinishedParts();
 
             if (progressive)
             {
@@ -264,6 +291,24 @@ internal static class FleetOverviewLoad
             }
 
             timer.FinishAndLog("Overview", slowLoadSink);
+        }
+
+        /* #11968: a part that was still reading when the cards and the totals went out stamps its fact when it lands, and the cards and the roll-up are
+           shown again with it. A part that never lands (it ends at its read deadline, failed) leaves only its own fact off. */
+        if (fleet is not null)
+        {
+            var late = extras.Where(t => !stamped.Contains(t)).ToList();
+            while (late.Count > 0)
+            {
+                var landed = await Task.WhenAny(late);
+                late.Remove(landed);
+                if (StampFinishedParts())
+                {
+                    var withFact = Snapshot(slots);
+                    Run(null, "show the cards", () => cardsRead(withFact));
+                    Run(null, "roll-up", () => totalsRead(totals));
+                }
+            }
         }
     }
 

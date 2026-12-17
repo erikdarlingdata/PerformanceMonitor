@@ -9,8 +9,10 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Threading;
 using System.Threading.Tasks;
 using PerformanceMonitor.Common;
+using PerformanceMonitor.Darling.Storage;
 using PerformanceMonitor.Darling.Viewer;
 using Xunit;
 
@@ -352,5 +354,92 @@ public sealed class ViewerFleetOverviewFirstPaintTests
 
         await load;
         Assert.Equal(Names, finished.Select(c => c.DisplayName));
+    }
+
+    [Fact]
+    public async Task AnExtrasPartStillReading_HoldsNeitherTheCardsNorTheFleetTotals_AndStampsItsFactWhenItLands()
+    {
+        var servers = Fleet();
+        var held = new TaskCompletionSource<Action<ServerSummaryItem>>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var parts = new[]
+        {
+            new FleetOverviewLoad.ExtrasPart("quick", _ => Task.FromResult<Action<ServerSummaryItem>>(card => card.DatabaseProtectionChipValue = "quick")),
+            new FleetOverviewLoad.ExtrasPart("slow", _ => held.Task),
+        };
+        var (reads, _, _) = FleetReads(servers, parts: parts);
+        var shown = new List<List<ServerSummaryItem>>();
+        var rolledUp = new List<FleetTotals?>();
+
+        var load = FleetOverviewLoad.RunAsync(servers, reads, true, _ => { }, cards => shown.Add(cards.ToList()), rolledUp.Add);
+
+        /* The slow part has not landed: the cards are shown whole with the part that read, and the totals are in. */
+        Assert.False(load.IsCompleted);
+        Assert.Single(shown);
+        Assert.Equal(Names, shown[0].Select(c => c.DisplayName));
+        Assert.All(shown[0], c => Assert.Equal("quick", c.DatabaseProtectionChipValue));
+        Assert.All(shown[0], c => Assert.Null(c.DatabaseStates));
+        Assert.Single(rolledUp);
+        Assert.NotNull(rolledUp[0]);
+
+        held.SetResult(card => card.DatabaseStates = new DatabaseStateRead(true, Array.Empty<DatabaseStateDeviation>()));
+        await load;
+
+        /* Its fact is stamped on the same cards and they are shown again with the totals. */
+        Assert.Equal(2, shown.Count);
+        Assert.All(shown[1], c => Assert.NotNull(c.DatabaseStates));
+        Assert.Equal(2, rolledUp.Count);
+        Assert.All(shown[1], c => Assert.Equal("quick", c.DatabaseProtectionChipValue));
+    }
+
+    [Fact]
+    public async Task AnExtrasPartThatFailsAfterTheCardsAreShown_LeavesOnlyItsOwnFactOff_AndTheLoadEnds()
+    {
+        var servers = Fleet();
+        var held = new TaskCompletionSource<Action<ServerSummaryItem>>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var parts = new[]
+        {
+            new FleetOverviewLoad.ExtrasPart("quick", _ => Task.FromResult<Action<ServerSummaryItem>>(card => card.DatabaseProtectionChipValue = "quick")),
+            new FleetOverviewLoad.ExtrasPart("hung", _ => held.Task),
+        };
+        var (reads, _, _) = FleetReads(servers, parts: parts);
+        var shown = new List<List<ServerSummaryItem>>();
+        var load = FleetOverviewLoad.RunAsync(servers, reads, false, null, cards => shown.Add(cards.ToList()), _ => { });
+
+        Assert.Single(shown);
+        held.SetException(new TimeoutException("the read ran to its deadline"));
+        await load;
+
+        Assert.Single(shown);
+        Assert.All(shown[0], c => Assert.Equal("quick", c.DatabaseProtectionChipValue));
+        Assert.All(shown[0], c => Assert.Null(c.DatabaseStates));
+    }
+
+    [Fact]
+    public async Task TheExtrasGate_LetsAtMostItsLimitOfReadsHoldAConnection_AndFreesAPermitWhenAReadFails()
+    {
+        var gate = new ViewerExtrasGate(ViewerExtrasGate.MaxAtOnce);
+        var releases = Enumerable.Range(0, 10).Select(_ => new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously)).ToList();
+        var started = 0;
+        var reads = releases.Select(r => gate.RunAsync(() =>
+        {
+            Interlocked.Increment(ref started);
+            return r.Task;
+        })).ToList();
+
+        /* Ten asked, four hold a permit: the rest wait for one, so the pool's other connections stay free for the tiers and the summaries. */
+        Assert.Equal(ViewerExtrasGate.MaxAtOnce, started);
+
+        for (var i = 0; i < releases.Count - 1; i++)
+        {
+            releases[i].SetResult(i);
+        }
+
+        /* A read that fails gives its permit back: the last one still runs. */
+        releases[^1].SetException(new InvalidOperationException("read failed"));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => reads[^1]);
+        await Task.WhenAll(reads.Take(reads.Count - 1));
+
+        Assert.Equal(10, started);
+        Assert.Equal(ViewerExtrasGate.MaxAtOnce, gate.Peak);
     }
 }

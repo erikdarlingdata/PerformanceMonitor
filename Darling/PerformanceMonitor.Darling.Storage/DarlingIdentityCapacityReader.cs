@@ -264,6 +264,9 @@ ORDER BY lower(d.database_name), d.database_name";
     /// <summary>
     /// #11968: the newest <c>database_states</c> snapshot at or before $3 (newer than $2) of every id in $1, every database of it with its state: the one
     /// snapshot <see cref="CurrentDatabaseScope.ReadSnapshotAsync"/> and <see cref="CurrentDatabaseScope.ReadNotOnlineAsync"/> each read for one server.
+    /// The window bound is repeated on the outer read: a column compared with a subquery that correlates on the lateral's server id gives the planner
+    /// nothing to exclude a chunk by, so every compressed chunk of <c>database_states</c> was read and the statement timed out on a store with long history.
+    /// With the plain bound beside it only the chunks inside the window are read, and the rows are the same rows.
     /// </summary>
     public const string FleetSnapshotSql = @"
 SELECT s.server_id, d.database_name, d.collection_time, d.state_desc
@@ -273,6 +276,8 @@ CROSS JOIN LATERAL
     SELECT database_name, collection_time, state_desc
     FROM database_states
     WHERE server_id = s.server_id
+    AND   collection_time > $2
+    AND   collection_time <= $3
     AND   collection_time = (SELECT MAX(collection_time) FROM database_states WHERE server_id = s.server_id AND collection_time > $2 AND collection_time <= $3)
 ) AS d";
 

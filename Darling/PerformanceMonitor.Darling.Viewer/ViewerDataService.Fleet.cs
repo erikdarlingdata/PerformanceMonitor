@@ -122,15 +122,22 @@ public sealed partial class ViewerDataService
             /* #7611: each database against its own ages, as the alerts and the tool judge it. */
             var resolver = await DatabaseProtectionThresholdSettings.ReadAsync(
                 _dataSource, serverId, ViewerCommandDeadlines.CurrentInteractiveReadSeconds, cancellationToken);
-            var overdue = DatabaseProtectionBands.OverdueFacts(read.Databases, DateTime.SpecifyKind(read.NewestCapture.Value, DateTimeKind.Utc), resolver.ForDatabase);
-            return overdue.Count == 0
-                ? (null, null, 0)
-                : (DatabaseProtectionBands.ChipValue(overdue), DatabaseProtectionBands.ChipDetail(overdue), overdue.Count);
+            return ProtectionChipOf(read.Databases, read.NewestCapture.Value, resolver);
         }
         catch (PostgresException ex) when (ex.SqlState == PostgresErrorCodes.UndefinedTable)
         {
             return (null, null, 0);
         }
+    }
+
+    /// <summary>The chip one server's capture gives under its resolver: the one judgment both the per-server read and the fleet read (#11968) end in.</summary>
+    internal static (string? Value, string? Detail, int Count) ProtectionChipOf(
+        IReadOnlyList<DatabaseProtectionFact> databases, DateTime newestCapture, DatabaseProtectionThresholdResolver resolver)
+    {
+        var overdue = DatabaseProtectionBands.OverdueFacts(databases, DateTime.SpecifyKind(newestCapture, DateTimeKind.Utc), resolver.ForDatabase);
+        return overdue.Count == 0
+            ? (null, null, 0)
+            : (DatabaseProtectionBands.ChipValue(overdue), DatabaseProtectionBands.ChipDetail(overdue), overdue.Count);
     }
 
     /// <summary>

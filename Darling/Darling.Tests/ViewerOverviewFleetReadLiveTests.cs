@@ -98,6 +98,8 @@ public sealed class ViewerOverviewFleetReadLiveTests
             Assert.Equal(1, fleet.Cards[DmvOnly].IdentityCapacity!.ColumnsAtBar);
             Assert.Equal(["Broken"], fleet.Cards[DmvOnly].DatabaseStates!.Deviations.Select(d => d.Database));
             Assert.NotEmpty(fleet.Cards[Busy].AgentAlertGaps);
+            Assert.NotNull(fleet.Cards[Busy].DatabaseProtectionChipValue);
+            Assert.Null(fleet.Cards[DmvOnly].DatabaseProtectionChipValue);
             Assert.Null(fleet.Cards[NeverCollected].IdentityCapacity);
             Assert.False(fleet.Cards[PgTarget].DatabaseStates!.Collected);
             Assert.Empty(fleet.Cards[NeverCollected].AgentAlertGaps);
@@ -203,6 +205,9 @@ public sealed class ViewerOverviewFleetReadLiveTests
 
         await SeedExtrasAsync(connection, ct);
 
+        /* #11968: weeks of compressed database_states history older than the snapshot window, behind the servers the identity read judges by that snapshot. */
+        await DatabaseStatesOldChunks.SeedAndCompressAsync(connection, [DmvOnly, Busy], LiveClock.NowNotAfterReal(), ct);
+
         /* A PostgreSQL target: instance CPU with no capacity sample, and a deadlock counter that steps up. */
         await ExecAsync(connection, ct,
             "INSERT INTO pg_cpu_utilization (collection_id, collection_time, server_id, server_name, sample_time, cpu_percent, acu_utilization_percent, serverless_capacity_acu, max_configured_acu) VALUES ($1,$2,$3,'s',$2,33.0,NULL,NULL,NULL)",
@@ -241,6 +246,16 @@ public sealed class ViewerOverviewFleetReadLiveTests
                     "INSERT INTO collect.identity_capacity (collection_id, collection_time, server_id, server_name, database_name, schema_name, table_name, column_name, data_type, type_precision, last_value, seed_value, increment_value, percent_used) VALUES ($1,$2,$3,'s',$4,'dbo','T','Id','int',10,$5,1,1,$6)",
                     CollectionIdGenerator.Next(), at, DmvOnly, database, (long)(percent * 21474836.47), percent);
             }
+        }
+
+        /* Database protection: the busy server's newest capture holds a database whose last full backup is twenty days old (overdue by the shipped ages), the
+           other server's holds one backed up and checked a day ago. */
+        foreach (var (server, database, fullDaysAgo) in new[] { (Busy, "Sales", 20.0), (DmvOnly, "Archive", 1.0) })
+        {
+            await ExecAsync(connection, ct,
+                "INSERT INTO collect.database_protection (collection_id, collection_time, server_id, server_name, database_name, state_desc, recovery_model_desc, create_date, last_good_checkdb_time, checkdb_state, last_full_backup_time, full_backup_state, last_log_backup_time, log_backup_state) "
+                + "VALUES ($1,$2,$3,'s',$4,'ONLINE','SIMPLE',$5,$6,'checked',$7,'recorded',NULL,'not_expected')",
+                CollectionIdGenerator.Next(), Ago(30), server, database, Ago(24 * 60.0 * 400), Ago(24 * 60.0), Ago(24 * 60.0 * fullDaysAgo));
         }
 
         /* Agent alerts: the busy server's newest capture has one alert that tells no operator. The never-collected server has no capture. */

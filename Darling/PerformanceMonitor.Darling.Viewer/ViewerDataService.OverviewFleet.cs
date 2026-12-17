@@ -27,7 +27,7 @@ namespace PerformanceMonitor.Darling.Viewer;
 /// included (a live test holds the two equal).
 ///
 /// <para>What this pass does not read: the identity-capacity, database-state, agent-alert and database-protection facts, which the
-/// <c>Read...ExtraAsync</c> methods below read for the whole fleet (the protection chip per server), and an Azure SQL Database master with separately monitored databases, whose blocking and
+/// <c>Read...ExtraAsync</c> methods below read for the whole fleet (the protection chip reads only each server's capture per server), and an Azure SQL Database master with separately monitored databases, whose blocking and
 /// deadlock counts are scoped by per-server reads. A master like that is read whole by <see cref="GetServerSummaryAsync"/>.</para>
 /// </summary>
 public sealed partial class ViewerDataService
@@ -415,53 +415,71 @@ CROSS JOIN LATERAL
        GetDatabaseProtectionChipAsync) gives the same server, the servers with no rows and the PostgreSQL targets included (a live test holds them equal).
        None needs the summaries read's answer, so the Overview starts them beside it. */
 
+    /// <summary>The gate every extras read takes a permit from (#11968), so at most <see cref="ViewerExtrasGate.MaxAtOnce"/> hold a connection together.
+    /// A test swaps it to watch the reads.</summary>
+    internal ViewerExtrasGate ExtrasGate { get; set; } = ViewerExtrasGate.Shared;
+
     /// <summary>The identity-capacity chip of every server in <paramref name="serverIds"/>, from one scan read, one snapshot read and one exclusions read.</summary>
     public async Task<Action<ServerSummaryItem>> ReadIdentityCapacityExtraAsync(IReadOnlyList<int> serverIds, DateTime nowUtc, CancellationToken cancellationToken = default)
     {
-        var reads = await DarlingIdentityCapacityReader.ReadNewestScansFleetAsync(
+        var reads = await ExtrasGate.RunAsync(() => DarlingIdentityCapacityReader.ReadNewestScansFleetAsync(
             _dataSource, serverIds, nowUtc.AddHours(-168), nowUtc,
-            ViewerCommandDeadlines.CurrentInteractiveReadSeconds, ViewerStoreLogger.Instance, cancellationToken);
+            ViewerCommandDeadlines.CurrentInteractiveReadSeconds, ViewerStoreLogger.Instance, cancellationToken), cancellationToken);
         return card => card.IdentityCapacity = reads.TryGetValue(card.ServerId, out var read) ? IdentityCapacityCardFrom(read) : null;
     }
 
     /// <summary>The database states of every server in <paramref name="serverIds"/>, from one statement.</summary>
     public async Task<Action<ServerSummaryItem>> ReadDatabaseStatesExtraAsync(IReadOnlyList<int> serverIds, DateTime nowUtc, CancellationToken cancellationToken = default)
     {
-        await using var connection = await _dataSource.OpenConnectionAsync(ViewerReadScope.Effective(cancellationToken));
-        var reads = await DarlingDatabaseStateDeviations.ReadFleetAsync(
-            connection, serverIds, nowUtc, ViewerCommandDeadlines.CurrentInteractiveReadSeconds, cancellationToken);
+        var reads = await ExtrasGate.RunAsync(async () =>
+        {
+            await using var connection = await _dataSource.OpenConnectionAsync(ViewerReadScope.Effective(cancellationToken));
+            return await DarlingDatabaseStateDeviations.ReadFleetAsync(
+                connection, serverIds, nowUtc, ViewerCommandDeadlines.CurrentInteractiveReadSeconds, cancellationToken);
+        }, cancellationToken);
         return card => card.DatabaseStates = reads.TryGetValue(card.ServerId, out var read) ? read : new DatabaseStateRead(false, Array.Empty<DatabaseStateDeviation>());
     }
 
     /// <summary>The agent-alert gaps of every server in <paramref name="serverIds"/>, from one capture read and one coverage read.</summary>
     public async Task<Action<ServerSummaryItem>> ReadAgentAlertGapsExtraAsync(IReadOnlyList<int> serverIds, DateTime nowUtc, CancellationToken cancellationToken = default)
     {
-        var gaps = await GetAgentAlertGapsFleetAsync(serverIds, nowUtc, cancellationToken);
+        var gaps = await ExtrasGate.RunAsync(() => GetAgentAlertGapsFleetAsync(serverIds, nowUtc, cancellationToken), cancellationToken);
         return card => card.AgentAlertGaps = gaps.TryGetValue(card.ServerId, out var found) ? found : Array.Empty<AgentAlertGap>();
     }
 
     /// <summary>
-    /// The database-protection chip of every server in <paramref name="serverIds"/>. This one stays a read per server, ten at a time
-    /// (<see cref="ViewerReadFanOut.Lanes{T}"/>): each server's overdue judgment needs its own per-database thresholds
-    /// (<see cref="DatabaseProtectionThresholdSettings"/>) and its capture's roll-up across the replicas of its availability groups, a read the
-    /// per-server statement carries and a fleet statement cannot reproduce without a second copy of both. A server whose read fails keeps no chip,
-    /// and the others are unaffected.
+    /// The database-protection chip of every server in <paramref name="serverIds"/> (#11968). What does not depend on one server is read once for the fleet:
+    /// every server's Excluded Databases list (<see cref="DarlingDatabaseProtectionReader.ReadFleetExcludedAsync"/>) and the global ages with every override
+    /// and tag override (<see cref="DatabaseProtectionThresholdSettings.ReadFleetAsync"/>, read only when a capture came back, as the per-server read does).
+    /// Only the capture is read per server (<see cref="DarlingDatabaseProtectionReader.ReadNewestCaptureRowsAsync"/>, the statement
+    /// <see cref="DarlingDatabaseProtectionReader.ReadAsync"/> runs, with its roll-up across the replicas of an availability group), through
+    /// <see cref="ExtrasGate"/>. Each server is judged by <see cref="ProtectionChipOf"/>, the code <see cref="GetDatabaseProtectionChipAsync"/> ends in. A server whose
+    /// capture read fails keeps no chip and the others are unaffected. A store older than V223 has no table: no chip.
     /// </summary>
     public async Task<Action<ServerSummaryItem>> ReadDatabaseProtectionExtraAsync(IReadOnlyList<int> serverIds, DateTime nowUtc, CancellationToken cancellationToken = default)
     {
-        var chips = new Dictionary<int, (string? Value, string? Detail, int Count)>();
+        var captures = new Dictionary<int, (List<DatabaseProtectionFact> Facts, DateTime Newest)>();
         var lanes = ViewerReadFanOut.Lanes(serverIds.Distinct().ToList());
+        var seconds = ViewerCommandDeadlines.CurrentInteractiveReadSeconds;
         await Task.WhenAll(lanes.Select(async lane =>
         {
             foreach (var serverId in lane)
             {
                 try
                 {
-                    var chip = await GetDatabaseProtectionChipAsync(serverId, nowUtc, cancellationToken);
-                    lock (chips)
+                    var (facts, newest) = await ExtrasGate.RunAsync(() => DarlingDatabaseProtectionReader.ReadNewestCaptureRowsAsync(
+                        _dataSource, serverId, nowUtc - DatabaseProtectionBands.CaptureFreshness, nowUtc, seconds, cancellationToken), cancellationToken);
+                    if (newest is { } at)
                     {
-                        chips[serverId] = chip;
+                        lock (captures)
+                        {
+                            captures[serverId] = (facts, at);
+                        }
                     }
+                }
+                catch (PostgresException ex) when (ex.SqlState == PostgresErrorCodes.UndefinedTable)
+                {
+                    /* A store older than V223: no chip, as the per-server read answers it. */
                 }
                 catch (Exception ex) when (ex is not OperationCanceledException)
                 {
@@ -469,6 +487,22 @@ CROSS JOIN LATERAL
                 }
             }
         }));
+
+        var chips = new Dictionary<int, (string? Value, string? Detail, int Count)>();
+        if (captures.Count > 0)
+        {
+            var excluded = await ExtrasGate.RunAsync(
+                () => DarlingDatabaseProtectionReader.ReadFleetExcludedAsync(_dataSource, seconds, cancellationToken), cancellationToken);
+            var resolverFor = await ExtrasGate.RunAsync(
+                () => DatabaseProtectionThresholdSettings.ReadFleetAsync(_dataSource, seconds, cancellationToken), cancellationToken);
+            foreach (var (serverId, (facts, newest)) in captures)
+            {
+                var kept = excluded.TryGetValue(serverId, out var list) && facts.Count > 0
+                    ? DarlingDatabaseProtectionReader.WithoutExcluded(facts, list)
+                    : facts;
+                chips[serverId] = ProtectionChipOf(kept, newest, resolverFor(serverId));
+            }
+        }
 
         return card =>
         {
