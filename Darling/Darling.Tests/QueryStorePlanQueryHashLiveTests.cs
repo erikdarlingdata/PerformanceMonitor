@@ -55,6 +55,15 @@ public sealed class QueryStorePlanQueryHashLiveTests
     /* Query 2: its rows hold no hash. The XML carries a hash that differs from the plan hash, which must not be reported either. */
     private static readonly string Plan21 = Plan("0x00000000000000C9", "0x00000000000000C1");
 
+    /* Queries 3 and 4: the read of the collected hash is time-bounded (#11919). Query 3's only hash sits beyond the bound, query 4's in the
+       older tier of it. */
+    private static readonly string Plan31 = Plan("0x00000000000000D9", "0x00000000000000D1");
+    private static readonly string Plan41 = Plan("0x00000000000000E9", "0x00000000000000E1");
+
+    /// <summary>The newest row of a plan is always inside the bound, so a test row's age is measured back from now.</summary>
+    private static DateTime Ago(TimeSpan age) =>
+        DateTime.SpecifyKind(DateTime.UtcNow - age, DateTimeKind.Unspecified);
+
     [Fact]
     public async Task EveryPlanOfOneQuery_ReportsTheCollectedQueryHash_AndARowWithNoneReportsNull_AgainstDevPostgres()
     {
@@ -70,7 +79,7 @@ public sealed class QueryStorePlanQueryHashLiveTests
 
         try
         {
-            var t0 = new DateTime(2026, 3, 1, 12, 0, 0, DateTimeKind.Unspecified);
+            var t0 = Ago(TimeSpan.FromHours(1));
             await RegisterServerAsync(connection, ct);
 
             foreach (var (planId, plan) in new[] { (11L, Plan11), (12L, Plan12), (13L, Plan13) })
@@ -109,6 +118,50 @@ public sealed class QueryStorePlanQueryHashLiveTests
         }
     }
 
+    [Fact]
+    public async Task AHashOnlyBeyondTheBoundReadsNull_AHashInTheOlderTierIsFound_AgainstDevPostgres()
+    {
+        var cs = ConnectionString;
+        Assert.SkipWhen(string.IsNullOrEmpty(cs), "Set DARLING_TEST_PG to a Postgres connection string to run the live query-store query-hash test.");
+        var ct = TestContext.Current.CancellationToken;
+
+        using var connection = new NpgsqlConnection(cs);
+        await connection.OpenAsync(ct);
+        await PgMigrations.MigrateAsync(connection, ct);
+        await DeleteAsync(connection, ct);
+        await using var postgres = NpgsqlDataSource.Create(cs!);
+
+        try
+        {
+            await RegisterServerAsync(connection, ct);
+            var lookback = TimeSpan.FromDays(DarlingStoredPlanReader.UnpinnedLookbackDays);
+
+            /* Query 3: a hash on a row older than the bound, and a newer row with none. The unbounded read would find the old hash. */
+            await InsertFactAsync(connection, Ago(lookback + TimeSpan.FromDays(3)), queryId: 3, planId: 31, QueryHash, ct);
+            await InsertFactAsync(connection, Ago(TimeSpan.FromHours(1)), queryId: 3, planId: 31, queryHash: null, ct);
+            await InsertDimAsync(connection, Plan31, ct);
+            await InsertMapAsync(connection, 31, Plan31, ct);
+
+            /* Query 4: the hash is older than the newest slice and inside the lookback, with a newer row that has none. */
+            await InsertFactAsync(connection, Ago(TimeSpan.FromDays(3)), queryId: 4, planId: 41, QueryHash, ct);
+            await InsertFactAsync(connection, Ago(TimeSpan.FromHours(1)), queryId: 4, planId: 41, queryHash: null, ct);
+            await InsertDimAsync(connection, Plan41, ct);
+            await InsertMapAsync(connection, 41, Plan41, ct);
+
+            Assert.Null(await DarlingStoredPlanReader.ReadQueryStoreQueryHashAsync(postgres, ServerId, Db, 3, 31, cancellationToken: ct));
+            Assert.Equal(QueryHash, await DarlingStoredPlanReader.ReadQueryStoreQueryHashAsync(postgres, ServerId, Db, 4, 41, cancellationToken: ct));
+
+            using var beyond = JsonDocument.Parse(await DarlingMcpPlanTools.AnalyzeQueryStorePlan(postgres, Db, 3, ServerName, 31, cancellationToken: ct));
+            var beyondStatement = beyond.RootElement.GetProperty("statements")[0];
+            Assert.Equal(JsonValueKind.Null, beyondStatement.GetProperty("query_hash").ValueKind);
+            Assert.Equal("0x00000000000000D1", beyondStatement.GetProperty("query_plan_hash").GetString());
+        }
+        finally
+        {
+            await DeleteAsync(connection, ct);
+        }
+    }
+
     private static async Task DeleteAsync(NpgsqlConnection connection, CancellationToken ct)
     {
         using (var cleanup = new NpgsqlCommand(
@@ -119,7 +172,7 @@ public sealed class QueryStorePlanQueryHashLiveTests
             await cleanup.ExecuteNonQueryAsync(ct);
         }
 
-        foreach (var plan in new[] { Plan11, Plan12, Plan13, Plan21 })
+        foreach (var plan in new[] { Plan11, Plan12, Plan13, Plan21, Plan31, Plan41 })
         {
             using var dim = new NpgsqlCommand("WITH stamps AS (DELETE FROM query_plan_dim_seen WHERE digest = $1) DELETE FROM query_plan_dim WHERE digest = $1", connection);
             dim.Parameters.AddWithValue(PayloadDimensions.Digest(plan));
