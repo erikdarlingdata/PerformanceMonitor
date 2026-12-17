@@ -86,7 +86,16 @@ public static class ObjectUsageWindowRead
     /// </summary>
     public static readonly string SqlInCollectionIdOrder = WindowSql("s.collection_time,\n    s.collection_id");
 
-    private static string WindowSql(string orderBy) => BaselineCte + $"""
+    /// <summary>
+    /// <see cref="Sql"/> cut off at $4, the last snapshot the stretch holds (#11909): the part of a window that lies before the chain's first
+    /// facts row, which is the only part the full fold still reads. The same baseline, the same order.
+    /// </summary>
+    public static readonly string SqlThrough = WindowSql("s.collection_time", through: true);
+
+    /// <summary><see cref="SqlInCollectionIdOrder"/> cut off at $4, the twin of <see cref="SqlThrough"/>.</summary>
+    public static readonly string SqlInCollectionIdOrderThrough = WindowSql("s.collection_time,\n    s.collection_id", through: true);
+
+    private static string WindowSql(string orderBy, bool through = false) => BaselineCte + $"""
 
 
         SELECT
@@ -94,7 +103,7 @@ public static class ObjectUsageWindowRead
         FROM v_index_object_stats AS s
         WHERE s.server_id = $1
         AND   s.database_name = $2
-        AND   s.collection_time >= COALESCE((SELECT collection_time FROM baseline), $3)
+        AND   s.collection_time >= COALESCE((SELECT collection_time FROM baseline), $3){(through ? "\n        AND   s.collection_time <= $4" : "")}
         ORDER BY
             {orderBy}
         """;

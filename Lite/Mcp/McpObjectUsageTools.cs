@@ -98,7 +98,7 @@ public sealed class McpObjectUsageTools
                 /* The phase is named for the path that read the tables, so the line says it without a second field. */
                 var tablesStarted = Stopwatch.GetTimestamp();
                 var tablesRead = await dataService.GetObjectUsageTablesAsync(resolved.ServerId, database, windowStart);
-                phases.Add(tablesRead.AnsweredFrom == "chain" ? "tables from chain" : "tables from fold", Stopwatch.GetTimestamp() - tablesStarted);
+                phases.Add(tablesRead.AnsweredFrom == "chain" ? "tables from chain" : tablesRead.AnsweredFrom.StartsWith("chain", StringComparison.Ordinal) ? "tables from chain and fold" : "tables from fold", Stopwatch.GetTimestamp() - tablesStarted);
                 answeredFrom = tablesRead.AnsweredFrom;
                 var tables = tablesRead.Result;
                 var executions = await phases.TimeAsync("executions", () => dataService.GetObjectExecutionsAsync(resolved.ServerId, database, windowStart));

@@ -477,7 +477,17 @@ internal static class DarlingObjectUsageReader
             }
         }
 
-        var replay = ObjectUsageWindowReplay.Run(facts, from, to, ObjectUsageChainVersion.Current);
+        /* The chain's facts begin after the baseline (the store's oldest snapshots predate the chain): fold only the snapshots up to the first
+           facts row and replay the chain from there (#11909). Where the stretch cannot join the chain's step the replay falls back and the
+           full fold reads the whole window. */
+        ObjectUsageFoldPrefix? prefix = null;
+        if (facts.Count > 0 && facts[0].CollectionTime > from)
+        {
+            onStep?.Invoke("fold before the chain");
+            prefix = await ReadFoldPrefixAsync(postgres, serverId, databaseName, windowStartUtc, facts[0].CollectionTime, cancellationToken);
+        }
+
+        var replay = ObjectUsageWindowReplay.Run(facts, from, to, ObjectUsageChainVersion.Current, prefix);
         if (replay.FallbackReason is not null)
         {
             return (null, replay.FallbackReason);
@@ -491,7 +501,7 @@ internal static class DarlingObjectUsageReader
             command.CommandTimeout = McpCommandDeadlines.ReadSeconds;
             DarlingMcpReadParameters.AddInt(command, serverId);
             DarlingMcpReadParameters.AddText(command, databaseName);
-            DarlingMcpReadParameters.AddTimestamp(command, from);
+            DarlingMcpReadParameters.AddTimestamp(command, replay.ChainFrom);
             DarlingMcpReadParameters.AddTimestamp(command, to);
             AddTimestampArray(command, boundaryTimes);
             await using var reader = await command.ExecuteReaderAsync(cancellationToken);
@@ -513,7 +523,7 @@ internal static class DarlingObjectUsageReader
             command.CommandTimeout = McpCommandDeadlines.ReadSeconds;
             DarlingMcpReadParameters.AddInt(command, serverId);
             DarlingMcpReadParameters.AddText(command, databaseName);
-            DarlingMcpReadParameters.AddTimestamp(command, from);
+            DarlingMcpReadParameters.AddTimestamp(command, replay.ChainFrom);
             DarlingMcpReadParameters.AddTimestamp(command, to);
             await using var reader = await command.ExecuteReaderAsync(cancellationToken);
             while (await reader.ReadAsync(cancellationToken))
@@ -547,6 +557,27 @@ internal static class DarlingObjectUsageReader
 
         var result = replay.Assemble(deltas, runs, raw, out var reason);
         return (result, reason);
+    }
+
+    /// <summary>The stretch of the window before the chain's first facts row, folded: the snapshots from the baseline through
+    /// <paramref name="through"/> (#11909).</summary>
+    private static async Task<ObjectUsageFoldPrefix> ReadFoldPrefixAsync(
+        NpgsqlDataSource postgres, int serverId, string databaseName, DateTime windowStartUtc, DateTime through, CancellationToken cancellationToken)
+    {
+        var window = new ObjectUsageWindow();
+        await using var command = postgres.CreateCommand(ObjectUsageWindowRead.SqlThrough);
+        command.CommandTimeout = McpCommandDeadlines.ReadSeconds;
+        DarlingMcpReadParameters.AddInt(command, serverId);
+        DarlingMcpReadParameters.AddText(command, databaseName);
+        DarlingMcpReadParameters.AddTimestamp(command, windowStartUtc);
+        DarlingMcpReadParameters.AddTimestamp(command, through);
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        while (await reader.ReadAsync(cancellationToken))
+        {
+            window.Add(ObjectUsageWindowRead.Map(reader));
+        }
+
+        return window.CompletePrefix();
     }
 
     /// <summary>Binds a naive-UTC <c>timestamp[]</c>.</summary>

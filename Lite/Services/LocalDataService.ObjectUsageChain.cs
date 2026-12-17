@@ -13,6 +13,7 @@ using System.Linq;
 using System.Threading.Tasks;
 using DuckDB.NET.Data;
 using PerformanceMonitor.Common;
+using PerformanceMonitorLite.Database;
 
 namespace PerformanceMonitorLite.Services;
 
@@ -164,7 +165,8 @@ public partial class LocalDataService
             var (result, reason) = await TryReadObjectUsageChainAsync(serverId, databaseName, windowStartUtc);
             if (result is not null)
             {
-                return new ObjectUsageTablesRead(result, "chain");
+                /* A reason beside a result is the stretch before the chain's first facts row, which the fold took (#11909). */
+                return new ObjectUsageTablesRead(result, reason is null ? "chain" : "chain and fold: " + reason);
             }
 
             foldReason = reason ?? "the chain could not prove the full fold's answer";
@@ -259,7 +261,18 @@ public partial class LocalDataService
             }
         }
 
-        var replay = ObjectUsageWindowReplay.Run(facts, from, to, ObjectUsageChainVersion.Current);
+        /* The chain's facts begin after the baseline (the store's oldest snapshots predate the chain): fold only the snapshots up to the first
+           facts row and replay the chain from there (#11909). Where the stretch cannot join the chain's step the replay falls back and the
+           full fold reads the whole window. */
+        ObjectUsageFoldPrefix? prefix = null;
+        string? partialReason = null;
+        if (facts.Count > 0 && facts[0].CollectionTime > from)
+        {
+            prefix = await ReadObjectUsageFoldPrefixAsync(connection, serverId, databaseName, start, facts[0].CollectionTime);
+            partialReason = "the chain starts at " + facts[0].CollectionTime.ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture) + ", after the baseline";
+        }
+
+        var replay = ObjectUsageWindowReplay.Run(facts, from, to, ObjectUsageChainVersion.Current, prefix);
         if (replay.FallbackReason is not null)
         {
             return (null, replay.FallbackReason);
@@ -267,7 +280,7 @@ public partial class LocalDataService
 
         /* The replay checks the facts' own links, which a hole in the middle keeps intact: the step after it compares the snapshot before it. Only
            the raw store knows a snapshot is missing from the chain, and the full fold steps it. */
-        if (facts.Count != snapshotCount)
+        if (facts.Count + (prefix is null ? 0 : prefix.Result.SnapshotCount - 1) != snapshotCount)
         {
             return (null, "the chain holds a different number of snapshots than the window");
         }
@@ -278,7 +291,7 @@ public partial class LocalDataService
             command.CommandText = ObjectUsageDeltasSql(boundaryTimes.Count);
             command.Parameters.Add(new DuckDBParameter { Value = serverId });
             command.Parameters.Add(new DuckDBParameter { Value = databaseName });
-            command.Parameters.Add(new DuckDBParameter { Value = from });
+            command.Parameters.Add(new DuckDBParameter { Value = replay.ChainFrom });
             command.Parameters.Add(new DuckDBParameter { Value = to });
             foreach (var time in boundaryTimes)
             {
@@ -302,7 +315,7 @@ public partial class LocalDataService
             command.CommandText = ObjectUsageRunsSql;
             command.Parameters.Add(new DuckDBParameter { Value = serverId });
             command.Parameters.Add(new DuckDBParameter { Value = databaseName });
-            command.Parameters.Add(new DuckDBParameter { Value = from });
+            command.Parameters.Add(new DuckDBParameter { Value = replay.ChainFrom });
             command.Parameters.Add(new DuckDBParameter { Value = to });
             using var reader = await command.ExecuteReaderAsync();
             while (await reader.ReadAsync())
@@ -338,7 +351,28 @@ public partial class LocalDataService
         }
 
         var result = replay.Assemble(deltas, runs, raw, out var reason);
-        return (result, reason);
+        return (result, result is null ? reason : partialReason);
+    }
+
+    /// <summary>The stretch of the window before the chain's first facts row, folded: the snapshots from the baseline through
+    /// <paramref name="through"/>. Read on the caller's connection so it sees the same state as the chain tables (#11909).</summary>
+    private static async Task<ObjectUsageFoldPrefix> ReadObjectUsageFoldPrefixAsync(
+        LockedConnection connection, int serverId, string databaseName, DateTime windowStart, DateTime through)
+    {
+        var window = new ObjectUsageWindow();
+        using var command = connection.CreateCommand();
+        command.CommandText = ObjectUsageWindowRead.SqlInCollectionIdOrderThrough;
+        command.Parameters.Add(new DuckDBParameter { Value = serverId });
+        command.Parameters.Add(new DuckDBParameter { Value = databaseName });
+        command.Parameters.Add(new DuckDBParameter { Value = windowStart });
+        command.Parameters.Add(new DuckDBParameter { Value = through });
+        using var reader = await command.ExecuteReaderAsync();
+        while (await reader.ReadAsync())
+        {
+            window.Add(ObjectUsageWindowRead.Map(reader));
+        }
+
+        return window.CompletePrefix();
     }
 
     /// <summary>The full fold: every index row of every snapshot in the window through <see cref="ObjectUsageWindow"/>. The persisted path's fallback.</summary>

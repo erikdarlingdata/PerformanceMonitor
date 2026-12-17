@@ -248,6 +248,18 @@ public sealed class ObjectUsageWindow
             TimeSpan.FromTicks(_resets.Sum(r => r.BlindTime.Ticks)));
     }
 
+    /// <summary>
+    /// Closes the fold like <see cref="Complete"/> and also hands back what a window replay needs to carry on from its last snapshot (#11909): the
+    /// node tracker as the fold left it and the index ids each object had. The window replay uses it when the chain's facts start after the
+    /// window's baseline, so only the stretch before the first fact is folded.
+    /// </summary>
+    internal ObjectUsageFoldPrefix CompletePrefix()
+    {
+        var result = Complete();
+        return new ObjectUsageFoldPrefix(
+            result, _stepper.Nodes, _objects.ToDictionary(o => o.Key, o => (IReadOnlyCollection<int>)o.Value.IndexIds));
+    }
+
     private void Flush()
     {
         if (_snapshot.Count == 0 || _snapshotTime is not { } time)
@@ -338,3 +350,10 @@ public sealed class ObjectUsageWindow
         public HashSet<int> IndexIds { get; } = new();
     }
 }
+
+/// <summary>A fold over the first stretch of a window, kept so the replay of the rest can carry on from where it ended (#11909).</summary>
+/// <param name="Result">The fold's answer over the stretch, the snapshot where the chain's facts begin included.</param>
+/// <param name="Nodes">The node tracker as the fold left it: every instance seen so far, with its last snapshot and kept start.</param>
+/// <param name="IndexIds">The index ids each object had in the stretch, which a count of them cannot be added to the replay's.</param>
+internal sealed record ObjectUsageFoldPrefix(
+    ObjectUsageWindowResult Result, ObjectUsageNodeTracker Nodes, IReadOnlyDictionary<int, IReadOnlyCollection<int>> IndexIds);
