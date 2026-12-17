@@ -1069,7 +1069,7 @@ ORDER BY " + PerformanceMonitor.Analysis.PlanRegressionRanking.OrderBySql + @", 
            auto-forces a flagged target. */
         parameter_sensitivity_cofired = parameterSensitivityCofired,
         /* #3953 parity with Darling: when the best plan last ran. */
-        best_plan_last_seen = bestPlanLastSeen,
+        best_plan_last_seen = McpHelpers.FormatUtcInstant(bestPlanLastSeen),
         /* #10260, as Darling's drill-down: whether the best plan has a force target, and when it has none why. best_plan_id is 0 when there is
            none. best_plan_id_shared is true when another plan_id of the best hash is also the id of a different plan. */
         best_plan_forceable = bestPlanForceable,
