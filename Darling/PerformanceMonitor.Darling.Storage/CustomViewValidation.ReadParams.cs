@@ -69,7 +69,7 @@ public static partial class CustomViewValidation
             ["get_memory_clerks"] = new ReadPanelParam[] { new("server", false) },
             ["get_memory_stats"] = new ReadPanelParam[] { new("server", false) },
             ["get_perfmon_stats"] = new ReadPanelParam[] { new("server", false), new("counter_name", false), new("instance_name", false) },
-            ["get_query_heatmap"] = new ReadPanelParam[] { new("server", false), new("hours", false), new("metric", false), new("database_name", false), new("bucket_minutes", false), new("limit", false), new("as_of", false) },
+            ["get_query_heatmap"] = new ReadPanelParam[] { new("server", false), new("hours", false), new("metric", false), new("database_name", false), new("bucket_minutes", false), new("limit", false), new("as_of", false), new("texts_on_demand", false) },
             ["get_query_store_regressions"] = new ReadPanelParam[] { new("server", false), new("hours", false), new("database_name", false), new("limit", false), new("full_text", false), new("as_of", false) },
             ["get_query_store_clutter"] = new ReadPanelParam[] { new("server", false), new("hours", false), new("limit", false), new("include_fleet_median", false), new("as_of", false), new("database_name", false) },
             ["get_resource_use_by_tag"] = new ReadPanelParam[] { new("server", false), new("hours", false), new("tag", false), new("limit", false), new("as_of", false) },

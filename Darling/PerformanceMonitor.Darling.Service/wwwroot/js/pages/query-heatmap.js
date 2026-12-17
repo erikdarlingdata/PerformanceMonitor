@@ -143,7 +143,7 @@ export function renderHeatmapBody(data, opts) {
         if (stale() || !texts.has(cellKey(g.cell))) return;
         td.title = textOf(g, r);
         if (hovered && hovered.g === g) detailText.textContent = textOf(g, r);
-        else if (selected && selected.g === g) showSelected();
+        else if (!hovered && selected && selected.g === g) showSelected();
       });
     };
     const showSelected = () => {
