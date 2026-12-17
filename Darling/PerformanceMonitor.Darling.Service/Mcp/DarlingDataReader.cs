@@ -2573,8 +2573,8 @@ internal static partial class DarlingDataReader
             /*TAG:object:database_name,schema_name,object_name*/
             AND   {TimescaleSupport.IntervalHonestSourceFilter}
             UNION ALL
-            /* #11966: the trailing edge is its own arm. One arm with an OR of the two edges let the planner read the server's and database's whole
-               index range with the times as a filter. $7 < $8 (the mid is at least MinHourlyMid), so no raw row falls in both arms. */
+            /* #11966: the trailing edge is its own arm. Each edge is its own arm, so each seeks its own time range.
+               $7 < $8 (the mid is at least MinHourlyMid), so no raw row falls in both arms. */
             SELECT
                 database_name,
                 schema_name,
@@ -3030,7 +3030,7 @@ internal static partial class DarlingDataReader
     internal sealed record HourlyMid(string Relation, string View, DateTime MidStart, DateTime MidEnd);
 
     /// <summary>#9147: the fewest whole hours worth reading from the rollup. A shorter mid saves little.</summary>
-    internal static readonly TimeSpan MinHourlyMid = TimeSpan.FromHours(2);
+    internal static readonly TimeSpan MinHourlyMid = QueryTagRollupIoMid.MinMid;
 
     /// <summary>
     /// #9147: the rollup mid of a raw top-procedures window, or null to read raw alone. The mid is the whole hours that start after

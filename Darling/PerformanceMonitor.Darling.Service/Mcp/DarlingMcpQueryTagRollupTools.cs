@@ -147,13 +147,19 @@ public sealed class DarlingMcpQueryTagRollupTools
                first, each on its own pooled connection, and the call waits on the slowest rather than their sum. The sections are then
                built below in the same order as before, from the finished reads, so the answer's rows and figures do not change. A read
                that finds its relation missing answers null here and is built as "unavailable" in AddAdditive. */
-            async Task<List<QueryTagRollupFact>?> ReadAdditive(QueryTagRollupSection section, string sql, DateTime? ceiling)
+            async Task<List<QueryTagRollupFact>?> ReadAdditive(QueryTagRollupSection section, string sql, DateTime? ceiling, string? ioView = null, string? midSql = null)
             {
                 List<QueryTagRollupFact>? rows = null;
                 try
                 {
-                    rows = await DarlingQueryTagRollupReader.ReadFactsAsync(
-                        postgres, sql, section, serverIds, windowStart, windowEnd, ceiling, cancellationToken, McpCommandDeadlines.ReadSeconds);
+                    /* #11982: a stats section the route left on raw reads the whole hours of the window from the io rollup where the store holds them
+                       for the server, and the two edges from raw. The totals are the raw statement's; the section's raw disclosure stays true. */
+                    rows = ioView is not null && midSql is not null
+                        ? await DarlingQueryTagRollupReader.ReadRawOrMidFactsAsync(
+                            postgres, (await ComposeStoreAvailability.GetRollupsAsync(postgres, TimescaleSupport.QueryTagFloorViews, cancellationToken)).Coverage,
+                            ioView, sql, midSql, section, serverIds, windowStart, windowEnd, cancellationToken, McpCommandDeadlines.ReadSeconds)
+                        : await DarlingQueryTagRollupReader.ReadFactsAsync(
+                            postgres, sql, section, serverIds, windowStart, windowEnd, ceiling, cancellationToken, McpCommandDeadlines.ReadSeconds);
                 }
                 catch (PostgresException ex) when (ex.SqlState == PostgresErrorCodes.UndefinedTable)
                 {
@@ -182,12 +188,16 @@ public sealed class DarlingMcpQueryTagRollupTools
             var planRead = ReadAdditive(
                 QueryTagRollupSection.PlanCache,
                 planRoute.Hourly ? QueryTagRollupSql.PlanCacheHourlySql : QueryTagRollupSql.PlanCacheRawSql,
-                planRoute.Ceiling);
+                planRoute.Ceiling,
+                planRoute.Hourly ? null : TimescaleSupport.QueryStatsIoHourlyView,
+                planRoute.Hourly ? null : QueryTagRollupSql.PlanCacheMidSql);
             var queryStoreRead = DarlingQueryTagRollupReader.ReadQueryStoreAsync(postgres, serverIds, windowStart, windowEnd, logger, cancellationToken, McpCommandDeadlines.ReadSeconds);
             var procRead = ReadAdditive(
                 QueryTagRollupSection.Procedures,
                 procRoute.Hourly ? QueryTagRollupSql.ProceduresHourlySql : QueryTagRollupSql.ProceduresRawSql,
-                procRoute.Ceiling);
+                procRoute.Ceiling,
+                procRoute.Hourly ? null : TimescaleSupport.ProcedureStatsIoHourlyView,
+                procRoute.Hourly ? null : QueryTagRollupSql.ProceduresMidSql);
             var blockingReportsRead = ReadAdditive(QueryTagRollupSection.BlockingReports, QueryTagRollupSql.BlockingReportsSql, null);
             var blockingSnapshotsRead = ReadAdditive(QueryTagRollupSection.BlockingSnapshots, QueryTagRollupSql.BlockingSnapshotsSql, null);
             var deadlockRead = ReadDeadlocksOrNullAsync(postgres, serverIds, windowStart, windowEnd, logger, cancellationToken);

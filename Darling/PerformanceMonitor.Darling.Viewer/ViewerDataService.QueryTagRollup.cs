@@ -57,7 +57,7 @@ public sealed partial class ViewerDataService
         var at = QueryTagUsageNotes.Stamper(ids.Length);
 
         async Task StatsAsync(
-            QueryTagRollupSection section, string hourlySql, string rawSql, string ioView,
+            QueryTagRollupSection section, string hourlySql, string rawSql, string midSql, string ioView,
             bool grainHourly, string hourlyView, string dailyView, RawWindowFloor.Table floorTable)
         {
             var tier = RetentionTierRouter.Resolve(now, startUtc, grainHourly, dailyAvailable: false, coverage.For(hourlyView, dailyView));
@@ -67,8 +67,13 @@ public sealed partial class ViewerDataService
             var ceiling = hourly ? measured : null;
             try
             {
-                sections[section.Name] = await DarlingQueryTagRollupReader.ReadFactsAsync(
-                    _dataSource, hourly ? hourlySql : rawSql, section, ids, startUtc, endUtc, ceiling, cancellationToken, seconds);
+                /* #11982: a section the route left on raw reads the window's whole hours from the io rollup where the store holds them for each
+                   server (the MCP tool's read), and the two edges from raw, so the figures are the raw statement's. */
+                sections[section.Name] = hourly
+                    ? await DarlingQueryTagRollupReader.ReadFactsAsync(
+                        _dataSource, hourlySql, section, ids, startUtc, endUtc, ceiling, cancellationToken, seconds)
+                    : await DarlingQueryTagRollupReader.ReadRawOrMidFactsAsync(
+                        _dataSource, coverage, ioView, rawSql, midSql, section, ids, startUtc, endUtc, cancellationToken, seconds);
                 if (hourly)
                 {
                     notes[section.Name] = QueryTagUsageNotes.Hourly(HourlyWindowEdges.Describe(startUtc, null, endUtc, ceiling), at);
@@ -93,7 +98,7 @@ public sealed partial class ViewerDataService
             }
         }
 
-        await StatsAsync(QueryTagRollupSection.PlanCache, QueryTagRollupSql.PlanCacheHourlySql, QueryTagRollupSql.PlanCacheRawSql,
+        await StatsAsync(QueryTagRollupSection.PlanCache, QueryTagRollupSql.PlanCacheHourlySql, QueryTagRollupSql.PlanCacheRawSql, QueryTagRollupSql.PlanCacheMidSql,
             TimescaleSupport.QueryStatsIoHourlyView, rollups.QueryGrainHourly,
             TimescaleSupport.QueryStatsHourlyView, TimescaleSupport.QueryStatsDailyView, RawWindowFloor.Table.QueryStats);
 
@@ -126,7 +131,7 @@ public sealed partial class ViewerDataService
             }
         }
 
-        await StatsAsync(QueryTagRollupSection.Procedures, QueryTagRollupSql.ProceduresHourlySql, QueryTagRollupSql.ProceduresRawSql,
+        await StatsAsync(QueryTagRollupSection.Procedures, QueryTagRollupSql.ProceduresHourlySql, QueryTagRollupSql.ProceduresRawSql, QueryTagRollupSql.ProceduresMidSql,
             TimescaleSupport.ProcedureStatsIoHourlyView, rollups.ProcedureGrainHourly,
             TimescaleSupport.ProcedureStatsHourlyView, TimescaleSupport.ProcedureStatsDailyView, RawWindowFloor.Table.ProcedureStats);
 
