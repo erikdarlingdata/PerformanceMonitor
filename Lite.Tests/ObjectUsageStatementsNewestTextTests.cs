@@ -52,15 +52,15 @@ public sealed class ObjectUsageStatementsNewestTextTests : IDisposable
     private static DateTime Day(int day, int hour = 0) => Start.AddDays(day).AddHours(hour);
 
     /// <summary>One row, collected in order: the collection_id rises with every call, as it does in the store.</summary>
-    private async Task RowAsync(DuckDBConnection connection, CancellationToken ct, DateTime collected, string database, long queryId, long intervalId, long executions, string text)
+    private async Task RowAsync(DuckDBConnection connection, CancellationToken ct, DateTime collected, string database, long queryId, long intervalId, long executions, string text, DateTime? intervalStart = null)
     {
         using var command = connection.CreateCommand();
         command.CommandText =
             @"INSERT INTO query_store_stats
               (collection_id, collection_time, server_id, server_name, database_name, query_id, plan_id, execution_type_desc, module_name,
                execution_count, last_execution_time, runtime_stats_interval_id, interval_start_time_utc, first_execution_time, query_text)
-              VALUES ($1,$2,$3,'s',$4,$5,1,'Regular','Adhoc',$6,$2,$7,$2,$2,$8)";
-        foreach (var value in new object[] { _nextId++, collected, Server, database, queryId, executions, intervalId, text })
+              VALUES ($1,$2,$3,'s',$4,$5,1,'Regular','Adhoc',$6,$2,$7,$9,$9,$8)";
+        foreach (var value in new object[] { _nextId++, collected, Server, database, queryId, executions, intervalId, text, intervalStart ?? collected })
         {
             command.Parameters.Add(new DuckDBParameter { Value = value });
         }
@@ -105,7 +105,7 @@ public sealed class ObjectUsageStatementsNewestTextTests : IDisposable
         {
             /* Interval 200 is snapshotted twice (the newer snapshot's 5 replaces the 3), interval 201 comes after the reset with the new text. */
             await RowAsync(c, ct, Day(10), "Archive", 20, 200, 3, Plain);
-            await RowAsync(c, ct, Day(10, 6), "Archive", 20, 200, 5, Plain);
+            await RowAsync(c, ct, Day(10, 6), "Archive", 20, 200, 5, Plain, Day(10));
             await RowAsync(c, ct, Day(11), "Archive", 20, 201, 7, Mentions);
         });
 
