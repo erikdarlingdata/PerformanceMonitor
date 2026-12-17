@@ -2566,7 +2566,26 @@ internal static partial class DarlingDataReader
                 delta_execution_count
             FROM procedure_stats
             WHERE server_id = $1
-            AND   ((collection_time > $2 AND collection_time < $7) OR (collection_time >= $8 AND collection_time <= $3))
+            AND   collection_time > $2
+            AND   collection_time < $7
+            AND   ($5::text[] IS NULL OR database_name = ANY($5))
+            AND   ($6::text[] IS NULL OR database_name IS NULL OR database_name <> ALL($6))
+            /*TAG:object:database_name,schema_name,object_name*/
+            AND   {TimescaleSupport.IntervalHonestSourceFilter}
+            UNION ALL
+            /* #11966: the trailing edge is its own arm. One arm with an OR of the two edges let the planner read the server's and database's whole
+               index range with the times as a filter. $7 < $8 (the mid is at least MinHourlyMid), so no raw row falls in both arms. */
+            SELECT
+                database_name,
+                schema_name,
+                object_name,
+                delta_worker_time,
+                delta_elapsed_time,
+                delta_execution_count
+            FROM procedure_stats
+            WHERE server_id = $1
+            AND   collection_time >= $8
+            AND   collection_time <= $3
             AND   ($5::text[] IS NULL OR database_name = ANY($5))
             AND   ($6::text[] IS NULL OR database_name IS NULL OR database_name <> ALL($6))
             /*TAG:object:database_name,schema_name,object_name*/

@@ -102,6 +102,7 @@ internal static partial class DarlingDataReader
         var rankColumns = string.Join(", ", rankNames);
         var rankEdgeSelect = string.Join(",\n                ", values.Where(c => rankNames.Contains(c.Name)).Select(c => $"CAST(({c.Aggregate}) AS {c.Type}) AS {c.Name}"));
 
+        var edgeUnitSelect = string.Join(",\n                ", values.Select(c => $"CAST(({c.Aggregate}) AS {c.Type}) AS {Unit(c.Name)}"));
         var head = $@"WITH units_n AS NOT MATERIALIZED (
             /* The ranking input: the whole hours from the hourly host rollup and the raw edges, with only the columns the ranking reads. */
             SELECT database_name, query_hash, host_object_name, {rankColumns}
@@ -114,7 +115,18 @@ internal static partial class DarlingDataReader
                 {rankEdgeSelect}
             FROM query_stats
             WHERE server_id = $1
-            AND   ((collection_time > $2 AND collection_time < $9) OR (collection_time >= $10 AND collection_time <= $3)){unitFilters}
+            AND   collection_time > $2
+            AND   collection_time < $9{unitFilters}
+            GROUP BY database_name, query_hash, host_object_name
+            UNION ALL
+            /* #11966: the trailing edge is its own arm, so each edge seeks its own time range. $9 < $10 (the mid is whole hours), so no raw row
+               falls in both arms, and the winners step sums the units of a key whichever arm they came from. */
+            SELECT database_name, query_hash, host_object_name,
+                {rankEdgeSelect}
+            FROM query_stats
+            WHERE server_id = $1
+            AND   collection_time >= $10
+            AND   collection_time <= $3{unitFilters}
             GROUP BY database_name, query_hash, host_object_name
         ),
         winners AS MATERIALIZED (
@@ -140,12 +152,22 @@ internal static partial class DarlingDataReader
             AND   bucket < $10{unitFilters}
             AND   ({restartPick})
             UNION ALL
-            /* The edges: (start, MidStart) and [MidEnd, end] of the raw table. */
+            /* The edges of the raw table, one arm each (#11966): (start, MidStart) and [MidEnd, end]. */
             SELECT database_name, query_hash, host_object_name,
-                {string.Join(",\n                ", values.Select(c => $"CAST(({c.Aggregate}) AS {c.Type}) AS {Unit(c.Name)}"))}
+                {edgeUnitSelect}
             FROM query_stats
             WHERE server_id = $1
-            AND   ((collection_time > $2 AND collection_time < $9) OR (collection_time >= $10 AND collection_time <= $3)){unitFilters}
+            AND   collection_time > $2
+            AND   collection_time < $9{unitFilters}
+            AND   ({restartPick})
+            GROUP BY database_name, query_hash, host_object_name
+            UNION ALL
+            SELECT database_name, query_hash, host_object_name,
+                {edgeUnitSelect}
+            FROM query_stats
+            WHERE server_id = $1
+            AND   collection_time >= $10
+            AND   collection_time <= $3{unitFilters}
             AND   ({restartPick})
             GROUP BY database_name, query_hash, host_object_name
         ),
