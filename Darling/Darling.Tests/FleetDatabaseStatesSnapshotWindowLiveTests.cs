@@ -48,7 +48,7 @@ public sealed class FleetDatabaseStatesSnapshotWindowLiveTests
         await using var connection = new NpgsqlConnection(scratch.ConnectionString);
         await connection.OpenAsync(ct);
         await PgMigrations.MigrateAsync(connection, ct);
-        Assert.SkipWhen(!await DatabaseStatesOldChunks.PrepareAsync(connection, ct), "These tests need TimescaleDB.");
+        Assert.SkipWhen(!await DatabaseStatesOldChunks.PrepareAsync(connection, scratch.ConnectionString, ct), "These tests need TimescaleDB.");
         var now = LiveClock.Now();
         var start = now - CurrentDatabaseScope.SnapshotHorizon;
         await DatabaseStatesOldChunks.SeedAndCompressAsync(connection, [WithRecent, OnlyOld, AlsoRecent], now, true, ct);
@@ -75,7 +75,7 @@ public sealed class FleetDatabaseStatesSnapshotWindowLiveTests
         await using var connection = new NpgsqlConnection(scratch.ConnectionString);
         await connection.OpenAsync(ct);
         await PgMigrations.MigrateAsync(connection, ct);
-        Assert.SkipWhen(!await DatabaseStatesOldChunks.PrepareAsync(connection, ct), "These tests need TimescaleDB.");
+        Assert.SkipWhen(!await DatabaseStatesOldChunks.PrepareAsync(connection, scratch.ConnectionString, ct), "These tests need TimescaleDB.");
         var now = LiveClock.Now();
         var start = now - CurrentDatabaseScope.SnapshotHorizon;
         await DatabaseStatesOldChunks.SeedAndCompressAsync(connection, [WithRecent, OnlyOld, AlsoRecent], now, true, ct);
@@ -177,10 +177,10 @@ internal static class DatabaseStatesOldChunks
     /// <summary>The days back, from <c>now</c>, each seeded old snapshot sits: spread over several weeks so the history spans several chunks.</summary>
     private static readonly int[] OldDaysBack = [60, 53, 46, 39, 32, 25, 18, 11, 9];
 
-    /// <summary>TimescaleDB on and the tables as hypertables, before any row is written. False where the cluster has no TimescaleDB.</summary>
-    internal static async Task<bool> PrepareAsync(NpgsqlConnection connection, CancellationToken ct)
+    /// <summary>TimescaleDB on and the tables as hypertables, before any row is written. False where the cluster has no TimescaleDB. The probe runs on a connection of its own, so a failed enable leaves <paramref name="connection"/> usable (#1922).</summary>
+    internal static async Task<bool> PrepareAsync(NpgsqlConnection connection, string connectionString, CancellationToken ct)
     {
-        if (!await TimescaleSupport.TryEnableAsync(connection, null, ct))
+        if (!await LiveTimescaleProbe.TryEnableAsync(connectionString, ct))
         {
             return false;
         }

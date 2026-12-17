@@ -54,7 +54,7 @@ public sealed class ViewerOverviewFleetReadLiveTests
             await connection.OpenAsync(ct);
             await PgMigrations.MigrateAsync(connection, ct);
             /* #11968: the history behind the snapshot window is compressed where the cluster has TimescaleDB, and plain rows where it has not. */
-            var timescale = await DatabaseStatesOldChunks.PrepareAsync(connection, ct);
+            var timescale = await DatabaseStatesOldChunks.PrepareAsync(connection, scratch.ConnectionString, ct);
             await SeedAsync(connection, timescale, ct);
 
             await using var viewer = new ViewerDataService(scratch.ConnectionString);
