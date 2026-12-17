@@ -160,7 +160,7 @@ deduped AS
         ROW_NUMBER() OVER
         (
             PARTITION BY s.database_name, s.query_id, s.plan_id, s.runtime_stats_interval_id, s.first_execution_time, s.execution_type_desc, s.replica_role
-            ORDER BY s.collection_time DESC, s.execution_count DESC
+            ORDER BY collection_time DESC, execution_count DESC
         ) AS rn
     FROM v_query_store_stats AS s
     JOIN kept AS k
