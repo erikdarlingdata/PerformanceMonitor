@@ -203,6 +203,9 @@ public class AnalysisService
     /// </summary>
     internal TimeSpan InteractivePlanFetchTime { get; init; } = InteractivePlanFetchAllowance.DefaultTotalTime;
 
+    /// <summary>A test seam: false makes an on-demand pass read the bad actors where it did before #11246, after the fact pass, so a timing test compares the two. True in production.</summary>
+    internal bool BadActorReadEarly { get; init; } = true;
+
     /// <summary>A test seam: the collector, for the hooks a test holds a step on (#9994).</summary>
     internal DuckDbFactCollector CollectorForTests => _collector;
 
@@ -260,6 +263,10 @@ public class AnalysisService
             /* #11246: the detector's read starts beside the collectors, as Darling's does (#9879). */
             AnomalyReadBesideFamilies = onDemand ? new AnomalyReadBesideFamilies(_anomalyDetector.DetectAnomaliesAsync) : null
         };
+
+        /* #11246: the drill-down's one bad actor read starts as soon as the fact pass has the bad actor facts, instead of after the whole pass. */
+        if (onDemand && BadActorReadEarly)
+            context.BadActorFactsFound = pairs => _drillDown.StartBadActorReadEarly(context, pairs);
 
         return await AnalyzeAsync(context, phases);
     }
@@ -696,8 +703,17 @@ public class AnalysisService
                wait, on every path, whatever the wait throws. */
             try
             {
-                if (attributionBeside is { } unfinished)
-                    await EndAttributionBesideFactsAsync(unfinished);
+                try
+                {
+                    if (attributionBeside is { } unfinished)
+                        await EndAttributionBesideFactsAsync(unfinished);
+                }
+                finally
+                {
+                    /* #11246: the bad actor read started beside the fact pass ends with the pass when the drill-down never took it. */
+                    if (context.BadActorFactsFound is not null)
+                        await _drillDown.EndBadActorReadEarlyAsync(context);
+                }
             }
             finally
             {
