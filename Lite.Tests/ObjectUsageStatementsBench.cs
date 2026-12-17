@@ -14,13 +14,13 @@ namespace PerformanceMonitorLite.Tests;
 
 public sealed class ObjectUsageStatementsBench : IDisposable
 {
-    private readonly string _dir = Path.Combine(Path.GetTempPath(), "Bench11909_data");
+    private readonly string _dir = Path.Combine(Path.GetTempPath(), "Bench11909_data2");
 
     public void Dispose()
     {
         if (Environment.GetEnvironmentVariable("BENCH_CLEAN") == "1")
         {
-            try { Directory.Delete(_dir, recursive: true); } catch { }
+            try { Directory.Delete(_dir, recursive: true); Directory.Delete(Path.Combine(Path.GetTempPath(), "Bench11909_data"), recursive: true); } catch { }
         }
     }
 
@@ -59,7 +59,7 @@ public sealed class ObjectUsageStatementsBench : IDisposable
         {
             await c.OpenAsync();
             await ExecAsync(c, $@"CREATE TABLE grp AS SELECT g, CASE WHEN g % 6 = 0 THEN 'Sales' ELSE 'Db' || (g % 40) END AS db,
-                '/* g' || g || ' */ SELECT ' || repeat('col' || (g % 13) || ', ', 20 + (g % 400)) || ' 1 FROM ' ||
+                '/* g' || g || ' */ SELECT ' || repeat('col' || (g % 13) || ', ', 5 + (g % 80)) || ' 1 FROM ' ||
                 CASE WHEN g % 2000 = 1 THEN 'sAlEs.dbo.v1' ELSE 'dbo.t' || (g % 50) END AS txt FROM range(0, {groups}) t(g)");
             var windowStart = new DateTime(2026, 6, 1);
             for (var d = 0; d < days; d++)
@@ -87,9 +87,8 @@ public sealed class ObjectUsageStatementsBench : IDisposable
         await init.CreateArchiveViewsAsync();
         Log($"generated {groups} groups x {days} days in {gen.Elapsed.TotalSeconds:F0}s");
 
-        using var conn = new DuckDBConnection($"Data Source={dbPath}");
+        using var conn = new DuckDBConnection(init.ConnectionString);
         await conn.OpenAsync();
-        await ExecAsync(conn, "SET threads TO " + (Environment.GetEnvironmentVariable("BENCH_THREADS") ?? "8"));
         using (var cmd = conn.CreateCommand())
         {
             cmd.CommandText = "SELECT (SELECT COUNT(*) FROM v_query_store_stats), (SELECT COUNT(*) FROM query_store_stats)";
