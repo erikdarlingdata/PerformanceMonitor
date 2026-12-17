@@ -87,10 +87,7 @@ public sealed class QueryStatsComparisonRollupLiveTests
             await using var fresh = new ViewerDataService(scratch.ConnectionString);
             var afterBump = Rows(await fresh.GetQueryStatsComparisonAsync(ServerId, Current.Start, Current.End, Baseline.Start, Baseline.End, cancellationToken: ct));
             Assert.Equal(expected, afterBump);
-            var rawAfter = await RawAsync(connection, Current, Baseline, ct);
-            var h0Before = expected.Single(r => r.Database == "DbA" && r.Hash == "0xH0");
-            var h0After = rawAfter.Single(r => r.Database == "DbA" && r.Hash == "0xH0");
-            Assert.True(!expected.SequenceEqual(rawAfter), $"before {h0Before} after {h0After}");
+            Assert.NotEqual(expected, await RawAsync(connection, Current, Baseline, ct));
         });
 
     [Fact]
@@ -167,8 +164,8 @@ public sealed class QueryStatsComparisonRollupLiveTests
 
     /// <summary>
     /// Six statements over two databases (one with no hash, one with an empty-string hash), every five minutes from 30 hours back to the hour
-    /// before the current one; a statement that exists only early (GONE) and one only late (NEW); one in no database; 105 more, one row an hour, so the
-    /// top 100 cuts the list; and restart rows (a zero interval, zero deltas) in an edge, in a whole hour, for a hash seen only as restarts and for a live hash.
+    /// before the current one; a statement that exists only early (GONE) and one only late (NEW); one in no database; 105 more, one row an hour with fewer executions than the rest, so the
+    /// top 100 cuts the list among them and no tie sits on the cut; and restart rows (a zero interval, zero deltas) in an edge, in a whole hour, for a hash seen only as restarts and for a live hash.
     /// </summary>
     private static async Task SeedAsync(NpgsqlConnection connection, CancellationToken ct)
     {
@@ -179,7 +176,7 @@ public sealed class QueryStatsComparisonRollupLiveTests
             SELECT {ServerId}::bigint * 1000000 + row_number() OVER (ORDER BY t, k), t, {ServerId}, '{ServerName}',
                    CASE WHEN k < 3 THEN 'DbA' ELSE 'DbB' END,
                    CASE WHEN k = 5 THEN NULL WHEN k = 4 THEN '' ELSE '0xH' || k END,
-                   CASE WHEN k < 4 THEN 'SELECT ' || k END, 1 + k,
+                   CASE WHEN k < 4 THEN 'SELECT ' || k END, 1000 * (1 + k),
                    100 * (k + 1) + extract(minute FROM t)::int, 90 * (k + 1) + extract(hour FROM t)::int, 1000 + 17 * k + extract(minute FROM t)::int,
                    k % 3 + extract(minute FROM t)::int % 4, CASE WHEN (k + extract(minute FROM t)::int) % 11 = 0 THEN NULL ELSE k + 1 END, 300
             FROM generate_series($1::timestamp, $2::timestamp, interval '5 minutes') AS t, generate_series(0, 5) AS k
@@ -197,7 +194,7 @@ public sealed class QueryStatsComparisonRollupLiveTests
                  delta_elapsed_time, delta_logical_reads, delta_logical_writes, delta_physical_reads, sample_interval_seconds)
             SELECT {ServerId}::bigint * 1000000 + 500000 + row_number() OVER (ORDER BY t, k), t, {ServerId}, '{ServerName}',
                    CASE WHEN k = 2 THEN NULL ELSE 'DbA' END,
-                   CASE k WHEN 0 THEN '0xGONE' WHEN 1 THEN '0xNEW' ELSE '0xNULLDB' END, CASE WHEN k < 2 THEN 'SELECT only' END, 3, 500, 700, 40, 0, 6, 300
+                   CASE k WHEN 0 THEN '0xGONE' WHEN 1 THEN '0xNEW' ELSE '0xNULLDB' END, CASE WHEN k < 2 THEN 'SELECT only' END, 3000, 500, 700, 40, 0, 6, 300
             FROM generate_series($1::timestamp, $2::timestamp, interval '5 minutes') AS t, generate_series(0, 2) AS k
             WHERE (k = 0 AND t < $3::timestamp) OR (k = 1 AND t >= $4::timestamp) OR k = 2
             """, connection))
