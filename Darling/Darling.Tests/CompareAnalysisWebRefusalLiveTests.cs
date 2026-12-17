@@ -1,0 +1,101 @@
+/*
+ * Copyright (c) 2026 Erik Darling, Darling Data LLC
+ *
+ * This file is part of the SQL Server Performance Monitor.
+ *
+ * Licensed under the MIT License. See LICENSE file in the project root for full license information.
+ */
+
+using System;
+using System.IO;
+using System.Text.Json;
+using System.Threading;
+using System.Threading.Tasks;
+using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.TestHost;
+using Microsoft.Extensions.DependencyInjection;
+using Npgsql;
+using PerformanceMonitor.Collectors;
+using PerformanceMonitor.Common;
+using PerformanceMonitor.Darling.Service;
+using PerformanceMonitor.Darling.Storage;
+using Xunit;
+
+namespace Darling.Tests;
+
+/* #1776 own-store: the fact seeds its own scratch database, so nothing here shares rows with another test. */
+
+/// <summary>
+/// #11950 (follow-up of #11942): the <c>baseline_hours_back</c> refusal of <c>compare_analysis</c> names <c>hours_back</c> in its sentence
+/// ("hours_back can be at most 84"). A web caller that sent <c>hours</c> must read the parameter it sent, while <c>baseline_hours_back</c>
+/// stays as it is, and a caller that sent <c>hours_back</c> keeps the tool's own wording. Driven through the real <c>/api/read/compare_analysis</c> route.
+/// </summary>
+public sealed class CompareAnalysisWebRefusalLiveTests
+{
+    private const string ServerName = "darling-compare-refusal-11950";
+    private static readonly int ServerId = ServerIdHelper.GetDeterministicHashCode(ServerName);
+
+    private static async Task<(int Status, string Parameter, string Message)> ReadAsync(NpgsqlDataSource ds, string query, CancellationToken ct)
+    {
+        var builder = WebApplication.CreateBuilder(new WebApplicationOptions
+        {
+            ContentRootPath = Path.Combine(RepoFile.Root, "Darling", "PerformanceMonitor.Darling.Service"),
+            WebRootPath = "wwwroot",
+        });
+        builder.WebHost.UseTestServer();
+        builder.Logging.ClearProviders();
+        builder.Services.AddSingleton(ds);
+        await using var app = builder.Build();
+        FixedJudgeSweep.UseForNextMapAll();
+        DarlingWebEndpoints.MapAll(app, ds, new CollectorRuntimeState(), new CapturingTestLogger());
+        await app.StartAsync(ct);
+        using var server = app.GetTestServer();
+        var context = await server.SendAsync(request =>
+        {
+            request.Request.Method = "GET";
+            request.Request.Path = "/api/read/compare_analysis";
+            request.Request.QueryString = new QueryString("?server=" + ServerName + "&" + query);
+            request.Request.Headers.Host = "localhost";
+        });
+        using var reader = new StreamReader(context.Response.Body);
+        var body = await reader.ReadToEndAsync(ct);
+        using var doc = JsonDocument.Parse(body);
+        Assert.Equal("invalid", doc.RootElement.GetProperty("status").GetString());
+        return (context.Response.StatusCode, doc.RootElement.GetProperty("hints").GetProperty("parameter").GetString()!, doc.RootElement.GetProperty("message").GetString()!);
+    }
+
+    [Fact]
+    public async Task BaselineRefusal_ForACallerWhoSentHours_NamesHours_AndKeepsBaselineHoursBack()
+    {
+        var cs = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(cs), "Set DARLING_TEST_PG to run the live compare_analysis refusal test.");
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(cs!, ct);
+        await using (var c = new NpgsqlConnection(scratch.ConnectionString))
+        {
+            await c.OpenAsync(ct);
+            await PgMigrations.MigrateAsync(c, ct);
+            await DarlingMcpTestData.RegisterServerAsync(c, ServerId, ServerName, ct);
+        }
+
+        await using var ds = NpgsqlDataSource.Create(scratch.ConnectionString);
+
+        /* A caller of the web's hours reads hours, and the parameter it got wrong stays baseline_hours_back. */
+        var web = await ReadAsync(ds, "hours=4&baseline_hours_back=200", ct);
+        Assert.Equal("baseline_hours_back", web.Parameter);
+        Assert.Contains("baseline_hours_back value '200'", web.Message, StringComparison.Ordinal);
+        Assert.Contains("so hours can be at most 84", web.Message, StringComparison.Ordinal);
+        Assert.DoesNotContain("hours_back can", web.Message, StringComparison.Ordinal);
+
+        /* The overlap refusal names both windows: its hours_back reads hours too, its baseline_hours_back does not change. */
+        var overlap = await ReadAsync(ds, "hours=100&baseline_hours_back=150", ct);
+        Assert.Equal("baseline_hours_back", overlap.Parameter);
+        Assert.Contains("baseline_hours_back 150", overlap.Message, StringComparison.Ordinal);
+        Assert.DoesNotContain("2 x hours_back", overlap.Message, StringComparison.Ordinal);
+
+        /* A caller that sent hours_back gets the tool's own wording. */
+        var mcpStyle = await ReadAsync(ds, "hours_back=4&baseline_hours_back=200", ct);
+        Assert.Contains("so hours_back can be at most 84", mcpStyle.Message, StringComparison.Ordinal);
+    }
+}
