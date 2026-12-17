@@ -104,7 +104,9 @@ globalThis.fetch = async (url) => {
   /* #11981: `toolBody` is the answer every other tool read gets, when a scenario sets one. */
   return reply(200, state.toolBody || {});
 };
-const settle = () => new Promise((r) => setTimeout(r, 30));
+/* #11986: ten short waits, not one long one. The page swaps its panels on a timer of its own, and one wait can end ahead of that timer when the
+   machine stalls. */
+const settle = async () => { for (let i = 0; i < 10; i++) await new Promise((r) => setTimeout(r, 3)); };
 const gate = () => { let release; const p = new Promise((r) => { release = r; }); return { p, release }; };
 
 const scratch = fs.mkdtempSync(path.join(os.tmpdir(), "refresh-in-place-"));
