@@ -100,13 +100,17 @@ LIMIT 1";
     /// those of any other database on the server whose text mentions the database's name, since a view can be read from another database by
     /// a three-part name. $1 server_id, $2 database_name, $3 the window start (naive UTC).
     ///
-    /// <para>#11909: a Query Store <c>query_id</c> has one text, so the text is read and tested once per (database, query), not once per
-    /// interval row. <c>picks</c> is a pass over narrow columns only: each (database, query)'s newest collected row in the window.
-    /// <c>texts</c> reads the text of those rows alone, so the archive's text column is skipped for every other row. <c>kept</c> tests the
-    /// database's name and the text mention on those groups. The dedupe window then carries no text and sees only the kept groups' rows, and
-    /// the text rejoins the grouped result. Before, every interval row of every database on the server (millions over 90 days) had its text
-    /// decoded, lowered and searched, and the rows that passed carried their full text through the dedupe window. The result is the same
-    /// rows where a (database, query) keeps one text across the window. A group whose newest row has no text takes no text from an older row.</para>
+    /// <para>#11909: the text is read and tested once per (database, query), not once per interval row. Query Store can reuse a
+    /// <c>query_id</c> after a reset, so one (database, query) can carry two texts in the window. The read takes each (database, query)'s
+    /// newest text in the window and decides on it: the group is kept when its database is the asked one or that newest text names the
+    /// database, and it is reported with that text. The old per-row read counted only the rows whose own text named the database, and
+    /// reported the greatest text. A kept group's executions are the deduped sum over all its window rows, whichever text each row carried.
+    /// <c>picks</c> is a pass over narrow columns only: each (database, query)'s newest collected row in the window. <c>texts</c> reads the
+    /// text of those rows alone, so the archive's text column is skipped for every other row. <c>kept</c> tests the database's name and the
+    /// text mention on those groups. The dedupe window then carries no text and sees only the kept groups' rows, and the text rejoins the
+    /// grouped result. Before, every interval row of every database on the server (millions over 90 days) had its text decoded, lowered and
+    /// searched, and the rows that passed carried their full text through the dedupe window. Where a (database, query) keeps one text across
+    /// the window the result is the same rows. A group whose newest row has no text takes no text from an older row.</para>
     /// </summary>
     internal const string ObjectUsageStatementsSql = @"
 WITH picks AS

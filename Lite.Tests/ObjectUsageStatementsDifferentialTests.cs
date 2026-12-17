@@ -175,6 +175,10 @@ GROUP BY
         await ExecAsync(connection, "DELETE FROM query_store_stats", ct);
 
         /* ---- hot rows ---- */
+        /* The hot table numbers its rows from 1 again, so its collection_ids repeat the archive's: the hot Sales 1 row (id 1) meets the
+           archived Sales 1 row of id 1 (same database and query), the hot Sales 4 (id 3) and Sales 5 (id 4) meet archived Sales 1 rows and
+           the hot Archive 14 (id 5) meets one too (another query, another database). The text read joins on all three keys. */
+        _nextId = 1;
         /* Sales 1, interval 100: the newest snapshot, in the hot table, with the highest count. */
         await RowAsync(connection, ct, Day(20), "Sales", 1, 100, 45, OrdersText, Day(10), lastExecution: Day(20, 0, 4));
         await RowAsync(connection, ct, Day(21), "Sales", 1, 120, 60, OrdersText, Day(21), lastExecution: Day(21, 3));
