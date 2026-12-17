@@ -275,6 +275,17 @@ public sealed class WebQueryHeatmapBehaviourTests
         Assert.Equal(0, r.GetProperty("toggle").GetInt32());
         Assert.True(r.GetProperty("tableShown").GetBoolean());
     }
+
+    /// <summary>#12018: a card that opens on its table prints every text, so its one read asks for them. Only a card that opens on the grid leaves them out.</summary>
+    [Fact]
+    public void TheFirstRead_LeavesTheTextsOut_OnlyWhenTheCardOpensOnTheGrid()
+    {
+        var r = Run("firstRead");
+
+        Assert.True(r.GetProperty("gridAsksOnDemand").GetBoolean());
+        Assert.False(r.GetProperty("tableAsksOnDemand").GetBoolean());
+    }
+
     /// <summary>
     /// #12018: the first read leaves the texts of long cells out. The grid paints from it with no further read, a hover on a pending cell shows the bin, count and hash
     /// at once and fills the text from one read of the hour that holds the cell (a second cell of that hour makes no read, a hover that leaves before the delay makes none),

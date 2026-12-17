@@ -26,6 +26,11 @@ function narrowScreen() {
   return typeof window !== "undefined" && typeof window.matchMedia === "function" && window.matchMedia("(max-width: 600px)").matches;
 }
 
+/** Whether the card opens on its table: the reader's pick, or a phone-width window before any pick. */
+function opensOnTable() {
+  return pick.view === "table" || (pick.view == null && narrowScreen());
+}
+
 function oneLine(text, max) {
   const flat = String(text || "").replace(/\s+/g, " ").trim();
   return flat.length > max ? flat.slice(0, max) + "..." : flat;
@@ -220,7 +225,7 @@ export function renderHeatmapBody(data, opts) {
     gridView = el("div", { class: "qh-grid-view" }, [legend, el("div", { class: "qh-wrap" }, [table]), detail]);
   }
 
-  const showTable = pick.view === "table" || (pick.view == null && narrowScreen()) || grid.empty;
+  const showTable = opensOnTable() || grid.empty;
   if (gridView) gridView.hidden = showTable;
   tableView.hidden = !showTable;
   if (showTable) ensureTable();
@@ -266,7 +271,9 @@ export function queryHeatmapCard({ server, hours, label, columns, emptyText, emp
     if (outer) outer.addEventListener("abort", () => mine.abort(), { once: true });
     const bin = heatmapBinMinutes(hours);
     /* Defaults are left out so the plain request is the one the table always sent: 5 minute bins, the duration metric. */
-    const params = { server, hours, limit: HEATMAP_CELL_LIMIT, texts_on_demand: true };
+    const params = { server, hours, limit: HEATMAP_CELL_LIMIT };
+    /* #12018: a card that opens on its table prints every text, so it asks for the full form at once and a refresh keeps the drawn table until the answer. */
+    if (!opensOnTable()) params.texts_on_demand = true;
     if (bin !== 5) params.bucket_minutes = bin;
     if (pick.metric !== "duration") params.metric = pick.metric;
     const control = el("div", { class: "picker-row" }, [

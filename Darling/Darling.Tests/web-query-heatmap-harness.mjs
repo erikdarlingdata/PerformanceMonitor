@@ -1,7 +1,7 @@
 /* Runs the shipped Query Heatmap grid (wwwroot/js/pages/query-heatmap.js and query-heatmap-model.js, #6293) with the real util.js on a
    small fake DOM and prints one line of JSON. WebQueryHeatmapBehaviourTests starts it as
        node web-query-heatmap-harness.mjs <path to wwwroot/js> <scenario>
-   Stand-ins: the DOM, panels.js (its table is a marker, its renderPanel is unused here) and charts.js (openServerTabAt records its calls). */
+   Stand-ins: the DOM, panels.js (its table is a marker, its renderPanel records the descriptor) and charts.js (openServerTabAt records its calls). */
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -30,7 +30,7 @@ try {
   fs.writeFileSync(path.join(scratch, "package.json"), '{ "type": "module" }');
   fs.writeFileSync(path.join(scratch, "panels.js"),
     'import { el } from "./util.js";\n' +
-    'export const renderPanel = () => null; export const getPanelSignal = () => null; export const setPanelSignal = () => {};\n' +
+    'export const renderPanel = (desc) => { (globalThis.__panels = globalThis.__panels || []).push(desc); return null; }; export const getPanelSignal = () => null; export const setPanelSignal = () => {};\n' +
     'export const gridTable = (rows) => el("div", { class: "stub-table", "data-rows": String(rows.length), "data-texts": rows.map((r) => r.top_query_text).join("|") });\n');
   /* #12018: the follow-up reads go through util.js's readTool, which the pending scenario answers from globalThis.__read. */
   const utilPath = path.join(scratch, "util.js");
@@ -177,6 +177,15 @@ try {
     page.renderHeatmapBody(pdata, { server: "SRV1", columns: [], desc: { emptyText: "none" } });
     await wait(500);
     out.staleLine = detail3.textContent;
+  } else if (scenario === "firstRead") {
+    /* #12018: a card that opens on the grid leaves the texts out of its first read, and one that opens on the table (a phone-width window) asks for them. */
+    const asked = (narrow) => {
+      globalThis.window = { matchMedia: () => ({ matches: narrow }) };
+      page.queryHeatmapCard({ server: "SRV1", hours: 24, label: "24 hours", columns: [], emptyText: "none" });
+      return globalThis.__panels[globalThis.__panels.length - 1].params.texts_on_demand === true;
+    };
+    out.gridAsksOnDemand = asked(false);
+    out.tableAsksOnDemand = asked(true);
   } else if (scenario === "caption") {
     /* #6353: the legend's order sentence, per metric the control offers. */
     out.captions = {};
