@@ -110,6 +110,9 @@ public sealed class McpResponseBudget11920LiveTests
             Assert.Equal(buckets.OrderBy(b => b), buckets);
             Assert.Equal(buckets.Max(), buckets[^1]);
             Assert.Single(buckets.Distinct());
+            /* ...and it is the newest bucket in the store, which an inverted cut (the first rows kept) would not be. */
+            await using var newest = postgres.CreateCommand("SELECT max(date_trunc('hour', collection_time)) FROM collect.wait_stats");
+            Assert.Equal((DateTime)(await newest.ExecuteScalarAsync(ct))!, buckets[0]);
             Assert.Equal(rows.Count, root.GetProperty("rows").GetArrayLength());
         });
     }
