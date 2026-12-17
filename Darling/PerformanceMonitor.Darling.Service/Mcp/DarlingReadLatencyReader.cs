@@ -106,9 +106,12 @@ internal static class DarlingReadLatencyReader
     /// <see cref="MaxProcessStarts"/> (#9434). A caller cannot learn the instant to pass as <c>split_at</c> from a log line, because a
     /// process start is taken a few seconds before or after any instant the caller can see, so the answer lists the exact stored values.
     /// Buckets stored before V315 have no start and are left out. The window is the whole store window, not the surface or route
-    /// filter: a start is a fact about the service, and a build that never read one route is still a build to split on.</summary>
+    /// filter: a start is a fact about the service, and a build that never read one route is still a build to split on. The running process's own start
+    /// (<paramref name="runningProcessStartUtc"/>, the instant it stamps on its buckets) is listed too when it is inside the window,
+    /// because it writes its first bucket only at the next hourly flush and until then the stored list ends at the start before it (#11971).
+    /// A stored row holds the same instant, to the millisecond, so it is listed once.</summary>
     public static async Task<List<DateTime>> GetProcessStartsAsync(
-        NpgsqlDataSource postgres, DateTime sinceUtc, CancellationToken cancellationToken = default)
+        NpgsqlDataSource postgres, DateTime sinceUtc, DateTime runningProcessStartUtc, CancellationToken cancellationToken = default)
     {
         var starts = new List<DateTime>();
         await using var command = postgres.CreateCommand(
@@ -119,6 +122,17 @@ internal static class DarlingReadLatencyReader
         while (await reader.ReadAsync(cancellationToken))
         {
             starts.Add(DateTime.SpecifyKind(reader.GetDateTime(0), DateTimeKind.Utc));
+        }
+
+        var running = DateTime.SpecifyKind(runningProcessStartUtc, DateTimeKind.Utc);
+        if (running >= sinceUtc && !starts.Contains(running))
+        {
+            starts.Add(running);
+            starts.Sort((x, y) => y.CompareTo(x));
+            if (starts.Count > MaxProcessStarts)
+            {
+                starts.RemoveRange(MaxProcessStarts, starts.Count - MaxProcessStarts);
+            }
         }
 
         return starts;
