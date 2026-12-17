@@ -794,11 +794,12 @@ GROUP BY win, database_name, query_id, replica_role, w.query_hash, plan_id, w.qu
                     try
                     {
                     var timed = Stopwatch.GetTimestamp();
-                    var preText = $"SELECT count(*)::BIGINT FROM (SELECT 1 FROM v_query_store_stats WHERE server_id = $1 AND execution_type_desc = 'Regular' AND ({rangeText}) GROUP BY database_name, query_id, replica_role HAVING count(DISTINCT query_plan_hash) >= 2)"
+                    var preText = $"SELECT count(*)::BIGINT FROM (SELECT 1 FROM v_query_store_stats WHERE server_id = $1 AND execution_type_desc = 'Regular' AND ({rangeText}) /*SEC*/ GROUP BY database_name, query_id, replica_role HAVING count(DISTINCT query_plan_hash) >= 2)"
                         .Replace("v_query_store_stats", QueryStoreReducedSource.Marker, StringComparison.Ordinal);
                     using var pre = connection.CreateCommand();
                     pre.Parameters.Add(new DuckDBParameter { Value = context.ServerId });
                     foreach (var value in values.Values) pre.Parameters.Add(new DuckDBParameter { Value = value });
+                    preText = SecondaryReplicaScope.Apply(preText, pre, context, "PLAN_REGRESSION", "database_name", 2 + values.Values.Count);
                     preText = source.Apply(pre, preText);
                     pre.CommandText = plan.Apply(preText, both.ScanStart);
                     var multi = Convert.ToInt64(await pre.ExecuteScalarAsync(token), CultureInfo.InvariantCulture);
