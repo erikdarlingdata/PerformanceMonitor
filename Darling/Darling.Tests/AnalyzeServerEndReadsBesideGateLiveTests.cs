@@ -93,6 +93,24 @@ public sealed class AnalyzeServerEndReadsBesideGateLiveTests
         }
     }
 
+    /// <summary>Returns once the pass has closed the phase, so it has reached the step after it (the reads it waits for are then the only thing left).</summary>
+    internal static async Task WaitForPhaseAsync(AnalysisPhaseSplit phases, string phase, CancellationToken ct)
+    {
+        using var limit = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        limit.CancelAfter(TimeBudgetStore.Limit);
+        while (true)
+        {
+            var phaseList = phases.Phases;
+            for (var at = 0; at < phaseList.Count; at++)
+            {
+                if (phaseList[at].Name == phase)
+                    return;
+            }
+
+            await Task.Delay(TimeSpan.FromMilliseconds(5), limit.Token);
+        }
+    }
+
     private static TimeBudgetFamilies Free() => new(holds: static _ => false, onlyTheHeldFamilyReadsUnderTheDeadline: false);
 
     [Fact]
@@ -144,8 +162,10 @@ public sealed class AnalyzeServerEndReadsBesideGateLiveTests
             List<AnalysisFinding> findings;
             await using (await HeldTable.LockAsync(postgres, "analysis_findings", ct))
             {
-                var pass = service.AnalyzeAsync(context);
+                var phases = new AnalysisPhaseSplit();
+                var pass = service.AnalyzeAsync(context, false, phases);
                 await WaitForWaitersAsync(watcher, atLeast: 1, ct);
+                await WaitForPhaseAsync(phases, "graph", ct);
                 Assert.False(pass.IsCompleted);
                 passEnd.Cancel();
 
@@ -175,8 +195,10 @@ public sealed class AnalyzeServerEndReadsBesideGateLiveTests
             List<AnalysisFinding> findings;
             await using (await HeldTable.LockAsync(postgres, "analysis_muted", ct))
             {
-                var pass = service.AnalyzeAsync(context);
+                var phases = new AnalysisPhaseSplit();
+                var pass = service.AnalyzeAsync(context, false, phases);
                 await WaitForWaitersAsync(watcher, atLeast: 1, ct);
+                await WaitForPhaseAsync(phases, "prior occurrences", ct);
                 Assert.False(pass.IsCompleted);
                 passEnd.Cancel();
 
