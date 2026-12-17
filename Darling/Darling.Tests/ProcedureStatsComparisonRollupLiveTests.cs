@@ -214,7 +214,7 @@ public sealed class ProcedureStatsComparisonRollupLiveTests
             SELECT {ServerId}::bigint * 1000000 + row_number() OVER (ORDER BY t, k), t, {ServerId}, '{ServerName}',
                    CASE WHEN k < 3 THEN 'DbA' ELSE 'DbB' END,
                    CASE WHEN k = 3 THEN '' WHEN k = 4 THEN NULL ELSE 'dbo' END,
-                   CASE WHEN k = 5 THEN NULL ELSE 'usp_' || k END, 'P', '0xS' || k, 1 + k + extract(minute FROM t)::int % 3, 1000 * (1 + k),
+                   CASE WHEN k = 5 THEN NULL ELSE 'usp_' || k END, 'P', '0xS' || k, 1000 * (1 + k),
                    100 * (k + 1) + extract(minute FROM t)::int, 90 * (k + 1) + extract(hour FROM t)::int, 1000 + 17 * k + extract(minute FROM t)::int,
                    k % 3 + extract(minute FROM t)::int % 4, CASE WHEN (k + extract(minute FROM t)::int) % 11 = 0 THEN NULL ELSE k + 1 END, 300
             FROM generate_series($1::timestamp, $2::timestamp, interval '5 minutes') AS t, generate_series(0, 5) AS k
