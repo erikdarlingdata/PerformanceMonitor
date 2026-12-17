@@ -257,22 +257,8 @@ internal static class DatabaseStatesOldChunks
     internal static async Task<HashSet<string>> RelationsOlderThanAsync(NpgsqlConnection connection, DateTime start, CancellationToken ct)
     {
         var names = new HashSet<string>(StringComparer.Ordinal);
-        await using var command = new NpgsqlCommand(
-            "SELECT i.chunk_name, comp.table_name FROM timescaledb_information.chunks AS i "
-            + "JOIN _timescaledb_catalog.chunk AS c ON c.table_name = i.chunk_name "
-            + "LEFT JOIN _timescaledb_catalog.chunk AS comp ON comp.id = c.compressed_chunk_id "
-            + "WHERE i.hypertable_schema = 'collect' AND i.hypertable_name = 'database_states' AND i.range_end::timestamp <= $1", connection);
-        command.Parameters.AddWithValue(NpgsqlDbType.Timestamp, DateTime.SpecifyKind(start, DateTimeKind.Unspecified));
-        await using var reader = await command.ExecuteReaderAsync(ct);
-        while (await reader.ReadAsync(ct))
-        {
-            names.Add(reader.GetString(0));
-            if (!reader.IsDBNull(1))
-            {
-                names.Add(reader.GetString(1));
-            }
-        }
-
+        await using var probe = new NpgsqlCommand("SELECT to_jsonb(c)::text FROM _timescaledb_catalog.chunk AS c LIMIT 1", connection);
+        throw new InvalidOperationException("PROBE " + await probe.ExecuteScalarAsync(ct));
         return names;
     }
 }
