@@ -94,8 +94,7 @@ public sealed class ViewerOverviewFleetReadLiveTests
             Assert.NotNull(fleet.Cards[Busy].TotalThreads);
 
             /* The extras seeds reach the read too: a server with a column near its limit, one with a deviating database, one with an alert nobody hears. */
-            var perServerIdentity = await viewer.GetIdentityCapacityCardAsync(DmvOnly, now, ct);
-            Assert.True(fleet.Cards[DmvOnly].IdentityCapacity is not null, "per-server: " + perServerIdentity?.ColumnsAtBar + " rows " + await ExecScalarAsync(connection, ct, "SELECT count(*) || ' ' || count(percent_used) || ' ' || coalesce(max(percent_used)::text,'-') FROM collect.identity_capacity WHERE server_id = " + DmvOnly) + " read " + System.Text.Json.JsonSerializer.Serialize((await DarlingIdentityCapacityReader.ReadNewestScansAsync(NpgsqlDataSource.Create(scratch.ConnectionString), DmvOnly, DatabaseFilter.All, now.AddHours(-168), now, 30, null, ct)) is var r ? new { cols = r.Columns.Select(c => c.DatabaseName + c.Band), dbs = r.Databases.Select(d => d.DatabaseName), om = r.Omitted } : null));
+            Assert.NotNull(fleet.Cards[DmvOnly].IdentityCapacity);
             Assert.Equal(1, fleet.Cards[DmvOnly].IdentityCapacity!.ColumnsAtBar);
             Assert.Equal(["Orders"], fleet.Cards[DmvOnly].DatabaseStates!.Deviations.Select(d => d.Database));
             Assert.NotEmpty(fleet.Cards[Busy].AgentAlertGaps);
@@ -135,12 +134,6 @@ public sealed class ViewerOverviewFleetReadLiveTests
         c.DatabaseProtectionOverdueCount, string.Join(",", c.AgentAlertGaps.Select(g => g.Code + ":" + string.Join("+", g.Alerts))), c.AgReplicaReason,
         c.DatabaseStates?.Collected, string.Join(",", c.DatabaseStates?.Deviations.Select(d => d.Database + ":" + d.State + ":" + d.Expected) ?? []),
         c.IdentityCapacity?.ColumnsAtBar, c.IdentityCapacity?.CriticalColumns);
-
-    private static async Task<string> ExecScalarAsync(NpgsqlConnection connection, CancellationToken ct, string sql)
-    {
-        await using var command = new NpgsqlCommand(sql, connection);
-        return Convert.ToString(await command.ExecuteScalarAsync(ct)) ?? "";
-    }
 
     private static Task ExecAsync(NpgsqlConnection connection, CancellationToken ct, string sql, params object?[] args) =>
         DarlingMcpTestData.ExecAsync(connection, ct, sql, args.Select(a => a ?? DBNull.Value).ToArray());
@@ -225,11 +218,13 @@ public sealed class ViewerOverviewFleetReadLiveTests
     private static async Task SeedExtrasAsync(NpgsqlConnection connection, CancellationToken ct)
     {
         /* Database states: two snapshots, one database that deviates in both (OFFLINE, no expected state) and one that does not. The PostgreSQL target has none. */
+        /* One snapshot is one instant for every database in it. */
+        var snapshotAt = new Dictionary<double, DateTime> { [30.0] = Ago(30), [15.0] = Ago(15) };
         foreach (var (minutes, database, state) in new[] { (30.0, "Sales", "ONLINE"), (30.0, "Orders", "OFFLINE"), (15.0, "Sales", "ONLINE"), (15.0, "Orders", "OFFLINE") })
         {
             await ExecAsync(connection, ct,
                 "INSERT INTO database_states (collection_id, collection_time, server_id, server_name, database_name, database_id, state_desc, is_in_standby) VALUES ($1,$2,$3,'s',$4,$6,$5,FALSE)",
-                CollectionIdGenerator.Next(), Ago(minutes), DmvOnly, database, state, database == "Sales" ? 5 : 6);
+                CollectionIdGenerator.Next(), snapshotAt[minutes], DmvOnly, database, state, database == "Sales" ? 5 : 6);
         }
 
         /* Identity capacity, scanned a day ago: a column at the critical band, one in a database the snapshot records OFFLINE and one in a database it no
