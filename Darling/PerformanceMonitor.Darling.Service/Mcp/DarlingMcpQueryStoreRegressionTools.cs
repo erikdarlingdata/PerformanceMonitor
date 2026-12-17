@@ -154,7 +154,9 @@ public sealed class DarlingMcpQueryStoreRegressionTools
                    at or after it the baseline is empty, and after baseline_end (the recent window's start) the recent window is cut too. Both paths divide
                    each per-hour rate by the hours from this server's data start (the windows CTE's hours-held start), the instant
                    effective_start reports, so the note says so on either path. The row filters keep the requested start. */
-                tailFor: effectiveStart => QueryStoreRegressionRules.TailFor(effectiveStart, start));
+                tailFor: effectiveStart => QueryStoreRegressionRules.GapSentence(effectiveStart, baselineStart) + " " + QueryStoreRegressionRules.TailFor(effectiveStart, start),
+                /* #11924: one slack for the 24 and 168 hour reads, live and as_of. */
+                slack: QueryStoreRegressionRules.WindowFloorSlack);
 
             /* #11340: an as_of read takes the interval table for intervals collected at or before the end and raw for the rest. An interval
                collected after the end whose as-of snapshot raw no longer holds stands on its table row, so the note counts it. */
@@ -256,9 +258,10 @@ public sealed class DarlingMcpQueryStoreRegressionTools
     internal static McpWindowNotice TableNotice(DarlingQueryStoreRegressionReader.RegressionSpans spans, DateTime baselineStart, DateTime baselineEnd)
     {
         var later = DarlingMcpWindowNotice.Later(spans.CostStart, spans.FailureStart)!.Value;
-        var truncated = RawWindowFloor.IsTruncated(later, baselineStart);
+        var truncated = RawWindowFloor.IsTruncated(later, baselineStart, QueryStoreRegressionRules.WindowFloorSlack);
         var effective = RawWindowFloor.EffectiveStart(later, baselineStart);
-        return new McpWindowNotice(McpHelpers.FormatEffectiveStart(effective), truncated, truncated ? TableNote(spans, baselineEnd) : null);
+        return new McpWindowNotice(McpHelpers.FormatEffectiveStart(effective), truncated,
+            truncated ? TableNote(spans, baselineEnd) + " " + QueryStoreRegressionRules.GapSentence(effective, baselineStart) : null);
     }
 
     /// <summary>The note of <see cref="TableNotice"/>: which table served which arm, and from when.</summary>

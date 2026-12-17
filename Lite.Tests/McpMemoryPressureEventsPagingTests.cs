@@ -109,6 +109,9 @@ FROM generate_series(1, " + Samples + ") AS s(g)",
 
         var times = events.Select(e => ParseUtc(e.GetProperty("sample_time").GetString()!)).ToList();
         Assert.Equal(times.OrderBy(t => t).ToList(), times);
+
+        /* #11913: sample_time is stored from SYSUTCDATETIME, so every event ends in Z beside oldest_returned_at. */
+        Assert.All(events, e => Assert.EndsWith("Z", e.GetProperty("sample_time").GetString(), StringComparison.Ordinal));
         Assert.Equal(Anchor.AddMinutes(-PageLimit), times[0]);
         Assert.Equal(Anchor.AddMinutes(-1), times[^1]);
         Assert.Equal(McpHelpers.FormatEffectiveStart(times[0]), root.GetProperty("oldest_returned_at").GetString());

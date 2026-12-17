@@ -214,5 +214,9 @@ public static class RawWindowFloor
     /// counts as cut short, reused here rather than restated as a new 90-minute literal.
     /// </summary>
     public static bool IsTruncated(DateTime? floor, DateTime requestedStartUtc) =>
-        floor is DateTime f && f > requestedStartUtc.Add(DurationTrendRouting.TruncationSlack);
+        IsTruncated(floor, requestedStartUtc, DurationTrendRouting.TruncationSlack);
+
+    /// <summary>#11924: <see cref="IsTruncated(DateTime?, DateTime)"/> with the slack the caller's read needs (get_query_store_regressions: one hour).</summary>
+    public static bool IsTruncated(DateTime? floor, DateTime requestedStartUtc, TimeSpan slack) =>
+        floor is DateTime f && f > requestedStartUtc.Add(slack);
 }

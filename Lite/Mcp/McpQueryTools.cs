@@ -676,7 +676,7 @@ public sealed class McpQueryTools
                 avg_logical_writes = Math.Round(r.AvgLogicalWrites, 2),
                 avg_physical_reads = Math.Round(r.AvgPhysicalReads, 2),
                 avg_rowcount = Math.Round(r.AvgRowcount, 2),
-                last_execution_time = r.LastExecutionTime?.ToString("o"),
+                last_execution_time = McpHelpers.FormatUtcInstant(r.LastExecutionTime),
                 query_text = full_text ? r.QueryText : McpHelpers.TruncateStatement(r.QueryText, QueryTextPreviewLength),
                 query_text_truncated = !full_text && r.QueryText != null && r.QueryText.Length > QueryTextPreviewLength
             });
@@ -839,8 +839,10 @@ public sealed class McpQueryTools
             var notice = await phases.TimeAsync("window notice", () => WindowNoticeAsync(
                 () => Task.FromResult(floor),
                 baselineStart, windowEnd, "query_store_stats",
-                tailFor: effectiveStart => QueryStoreRegressionRules.TailFor(effectiveStart, windowStart),
-                emptyAnswer: rows.Count == 0));
+                tailFor: effectiveStart => QueryStoreRegressionRules.GapSentence(effectiveStart, baselineStart) + " " + QueryStoreRegressionRules.TailFor(effectiveStart, windowStart),
+                emptyAnswer: rows.Count == 0,
+                /* #11924: one slack for every window length, live and as_of, as Darling's twin reads. */
+                slack: QueryStoreRegressionRules.WindowFloorSlack));
 
             if (rows.Count == 0)
                 return McpHelpers.WithDatabasesLeftOut(
@@ -992,7 +994,7 @@ public sealed class McpQueryTools
         };
         AddGroup(row, "aborted", r.Aborted, r.RegressionReason.Contains("timeouts", StringComparison.Ordinal));
         AddGroup(row, "exception", r.Exception, r.RegressionReason.Contains("errors", StringComparison.Ordinal));
-        row["last_execution_time"] = r.LastExecutionTime?.ToString("o");
+        row["last_execution_time"] = McpHelpers.FormatUtcInstant(r.LastExecutionTime);
         row["query_text"] = full_text ? r.QueryTextSample : McpHelpers.TruncateStatement(r.QueryTextSample, RegressionsQueryTextPreviewLength);
         row["query_text_truncated"] = !full_text && r.QueryTextSample.Length > RegressionsQueryTextPreviewLength;
         /* #10861 item A: a group that HAS a recent plan names it whether or not values came out of it (Lite stores no plan text, and the
@@ -1217,7 +1219,7 @@ public sealed class McpQueryTools
         [Description("Which per-execution metric to bucket by: duration, cpu, logical_reads, logical_writes or execution_count. Default duration.")] string? metric = null,
         [Description("Limit to one database. Omit for all databases.")] string? database_name = null,
         [Description("Width of each time bin, in minutes. Default 5 - the desktop viewer's own bin width, so the two surfaces agree. Raise it to cover a longer window in fewer cells.")] int bucket_minutes = LocalDataService.ViewerHeatmapBucketMinutes,
-        [Description("Maximum CELLS to return, most recent bins first. Default 100, at most 2016 (a day of 5-minute bins by the seven magnitude buckets). A full day of 5-minute bins can reach 2,016 cells on a busy server, and a reply that large runs to hundreds of KB: raise bucket_minutes rather than the cap to see the whole window in a small reply.")] int limit = DefaultHeatmapCellLimit,
+        [Description("Maximum CELLS to return, most recent bins first. Default 100, at most 2016 (a day of 5-minute bins by the seven magnitude buckets). A full day of 5-minute bins can reach 2,016 cells on a busy server, and a reply past the 32 KB response budget keeps the newest whole bins and says so (budget_truncated, budget_note), unless full_text is true: raise bucket_minutes rather than the cap to see the whole window in a small reply.")] int limit = DefaultHeatmapCellLimit,
         [Description(McpHelpers.AsOfDescription)] string? as_of = null,
         [Description("Return each cell's top query at full length instead of an 80-character preview. Default false.")] bool full_text = false)
     {
@@ -1309,7 +1311,7 @@ public sealed class McpQueryTools
 
             var labels = LocalDataService.HeatmapBucketLabelsFor(parsedMetric);
 
-            return JsonSerializer.Serialize(new
+            string Reply(IReadOnlyList<QueryHeatmapCellRow> shown) => JsonSerializer.Serialize(new
             {
                 server = resolved.DisplayName,
                 hours_back,
@@ -1336,17 +1338,17 @@ public sealed class McpQueryTools
                    CPU are milliseconds, the other three are counts. */
                 magnitude_buckets = labels.Select((label, index) => new { bucket_index = index, label }),
                 coverage_note = QueryStatsCoverage.StoredRowsNote,
-                time_bin_count = cells.Select(c => c.TimeBucket).Distinct().Count(),
-                cell_count = cells.Count,
+                time_bin_count = shown.Select(c => c.TimeBucket).Distinct().Count(),
+                cell_count = shown.Count,
                 /* Which slice of [window_start, window_end] actually came back. When truncated is true the
                    read dropped the OLDEST bins, not the least interesting cells, so these two are the only
                    way to see how much of the window is missing. */
-                first_time_bin = cells[0].TimeBucket.ToString("o"),
-                last_time_bin = cells[^1].TimeBucket.ToString("o"),
+                first_time_bin = McpHelpers.FormatUtcInstant(shown[0].TimeBucket),
+                last_time_bin = McpHelpers.FormatUtcInstant(shown[^1].TimeBucket),
                 truncated,
-                cells = cells.Select(c => new
+                cells = shown.Select(c => new
                 {
-                    time_bucket = c.TimeBucket.ToString("o"),
+                    time_bucket = McpHelpers.FormatUtcInstant(c.TimeBucket),
                     bucket_index = c.BucketIndex,
                     bucket_label = labels[Math.Clamp(c.BucketIndex, 0, HeatmapBucketCount - 1)],
                     /* Distinct queries in the cell, NOT executions — a cell of 40 is forty different queries
@@ -1359,6 +1361,14 @@ public sealed class McpQueryTools
                     top_query_text_truncated = c.TopQueryTextTruncated,
                 }),
             }, McpHelpers.JsonOptions);
+
+            /* #11910: a raised limit (up to 2,016 cells) answered about 400 KB with no word of the response budget every other read keeps.
+               The newest whole bins that fit the budget are kept and the reply says so (budget_truncated, budget_note, with the bucket_minutes that
+               fits the window). A reply inside the budget carries neither key. full_text opts out of the budget, as on Darling's twin, because
+               it is the caller's explicit ask for the whole statement and a cut grid would not hold the text it was asked for. */
+            return full_text
+                ? Reply(cells)
+                : McpResponseBudget.CapBinnedGrid(cells, c => c.TimeBucket, Reply, hours_back);
         }
         catch (Exception ex)
         {
@@ -1756,8 +1766,8 @@ public sealed class McpQueryTools
     /// grid that filled its row cap dropped rows for certain, so its banner is not judged here (it shows whenever the
     /// oldest row it shows is later than the window's start).
     /// </summary>
-    internal static bool IsWindowTruncated(DateTime? floor, DateTime requestedStart) =>
-        floor is DateTime f && f > requestedStart + TruncationSlack;
+    internal static bool IsWindowTruncated(DateTime? floor, DateTime requestedStart, TimeSpan? slack = null) =>
+        floor is DateTime f && f > requestedStart + (slack ?? TruncationSlack);
 
     /// <summary>
     /// #4966: whether a window can ever get a coverage note from the probe at all. The probe's answer is null, the
@@ -1804,7 +1814,7 @@ public sealed class McpQueryTools
     /// </summary>
     internal static McpWindowNotice WindowNotice(
         DateTime? floor, DateTime requestedStart, string table, string? tail = null, bool emptyAnswer = false, bool listOnly = false,
-        Func<DateTime, string?>? tailFor = null)
+        Func<DateTime, string?>? tailFor = null, TimeSpan? slack = null)
     {
         if (floor is null && listOnly)
         {
@@ -1825,7 +1835,7 @@ public sealed class McpQueryTools
                     + "The window may reach further back than the store retains, this server may have been monitored for less time than that, or collection may have stopped; get_collection_health shows which.");
         }
 
-        var truncated = IsWindowTruncated(floor, requestedStart);
+        var truncated = IsWindowTruncated(floor, requestedStart, slack);
         var effectiveStart = EffectiveWindowStart(floor, requestedStart);
         tail = tailFor?.Invoke(effectiveStart) ?? tail;
         return new McpWindowNotice(
@@ -1851,10 +1861,10 @@ public sealed class McpQueryTools
     /// </summary>
     internal static async Task<McpWindowNotice> WindowNoticeAsync(
         Func<Task<DateTime?>> probe, DateTime requestedStart, DateTime windowEnd, string table, string? tail = null, bool emptyAnswer = false, bool listOnly = false,
-        Func<DateTime, string?>? tailFor = null) =>
+        Func<DateTime, string?>? tailFor = null, TimeSpan? slack = null) =>
         WindowNotice(
-            emptyAnswer || listOnly || CanWindowBeTruncated(requestedStart, windowEnd) ? await probe() : null,
-            requestedStart, table, tail, emptyAnswer, listOnly, tailFor);
+            emptyAnswer || listOnly || windowEnd - requestedStart > (slack ?? TruncationSlack) ? await probe() : null,
+            requestedStart, table, tail, emptyAnswer, listOnly, tailFor, slack);
 
     /// <summary>
     /// #4966: <see cref="WindowNoticeAsync"/> for an EVENT list (deadlocks, blocked process reports, long query

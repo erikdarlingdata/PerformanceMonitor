@@ -135,7 +135,7 @@ public sealed class DarlingMcpWhoDroveItTools
             var proceduresRead = DarlingWhoDroveItReader.ReadProcedureCpuAsync(
                 postgres, resolved.ServerId, start, windowEnd, page.Select(r => r.DatabaseName).ToArray(), procRoute.Hourly, procRoute.Ceiling, midCoverage, cancellationToken);
             var textsRead = DarlingWhoDroveItReader.ReadStatementTextAsync(
-                postgres, resolved.ServerId, start, windowEnd, page.Where(r => r.TopQueryHash != null).Select(r => r.TopQueryHash!).Distinct().ToArray(), cancellationToken);
+                postgres, resolved.ServerId, start, windowEnd, page.Where(r => r.TopQueryHash != null).Select(r => (r.DatabaseName, r.TopQueryHash!)).Distinct().ToArray(), cancellationToken);
             await Task.WhenAll(noticeRead, proceduresRead, textsRead);
             var notice = await noticeRead;
             var procedures = await proceduresRead;
