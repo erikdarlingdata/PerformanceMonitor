@@ -95,7 +95,7 @@ public sealed class ViewerOverviewFleetReadLiveTests
 
             /* The extras seeds reach the read too: a server with a column near its limit, one with a deviating database, one with an alert nobody hears. */
             Assert.NotNull(fleet.Cards[DmvOnly].IdentityCapacity);
-            Assert.Equal(1, fleet.Cards[DmvOnly].IdentityCapacity!.Count);
+            Assert.Equal(1, fleet.Cards[DmvOnly].IdentityCapacity!.ColumnsAtBar);
             Assert.Equal(["Orders"], fleet.Cards[DmvOnly].DatabaseStates!.Deviations.Select(d => d.Database));
             Assert.NotEmpty(fleet.Cards[Busy].AgentAlertGaps);
             Assert.Null(fleet.Cards[NeverCollected].IdentityCapacity);
@@ -133,7 +133,7 @@ public sealed class ViewerOverviewFleetReadLiveTests
         c.CollectorSeverity, c.OverallMetricSeverity, c.IdentityCapacityDisplay, c.DatabaseStateDisplay, c.DatabaseProtectionChipValue,
         c.DatabaseProtectionOverdueCount, string.Join(",", c.AgentAlertGaps.Select(g => g.Code + ":" + string.Join("+", g.Alerts))), c.AgReplicaReason,
         c.DatabaseStates?.Collected, string.Join(",", c.DatabaseStates?.Deviations.Select(d => d.Database + ":" + d.State + ":" + d.Expected) ?? []),
-        c.IdentityCapacity?.Count, c.IdentityCapacity?.CriticalCount);
+        c.IdentityCapacity?.ColumnsAtBar, c.IdentityCapacity?.CriticalColumns);
 
     private static Task ExecAsync(NpgsqlConnection connection, CancellationToken ct, string sql, params object?[] args) =>
         DarlingMcpTestData.ExecAsync(connection, ct, sql, args.Select(a => a ?? DBNull.Value).ToArray());
