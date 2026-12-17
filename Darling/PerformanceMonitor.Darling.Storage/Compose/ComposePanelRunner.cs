@@ -1494,7 +1494,7 @@ internal static class ComposePanelRunner
         return hourlyEdgesCandidate ? "hourly_edges_guard_not_passed" : hourlyEdgesRefusal;
     }
 
-    /// <summary>#7729: the earliest <c>bucket</c> of a time-series answer (UTC, written as <c>yyyy-MM-ddTHH:mm:ss</c> by <see cref="DbValueToJson"/>), or null when no row
+    /// <summary>#7729: the earliest <c>bucket</c> of a time-series answer (UTC, written with a Z by <see cref="BucketAwareJson"/>), or null when no row
     /// carries one. The row-cap notice names it as where the capped data starts.</summary>
     internal static DateTime? EarliestBucket(JsonArray rows)
     {
@@ -1553,7 +1553,7 @@ internal static class ComposePanelRunner
                 var row = new JsonObject();
                 for (var i = 0; i < reader.FieldCount; i++)
                 {
-                    row[reader.GetName(i)] = reader.IsDBNull(i) ? null : DbValueToJson(reader.GetValue(i));
+                    row[reader.GetName(i)] = reader.IsDBNull(i) ? null : BucketAwareJson(reader.GetName(i), reader.GetValue(i));
                 }
 
                 rows.Add(row);
@@ -1767,6 +1767,13 @@ FROM prior");
             throw new ComposeStatementClientTimeoutException(ex);
         }
     }
+
+    /// <summary>#11922: a row's <c>bucket</c> is the date_bin of a collection time, a UTC instant, so it carries the Z like the window's own
+    /// instants. Any other time column keeps <see cref="DbValueToJson"/>'s bare text: its zone depends on the source.</summary>
+    internal static JsonValue? BucketAwareJson(string column, object value) =>
+        value is DateTime at && string.Equals(column, "bucket", StringComparison.Ordinal)
+            ? JsonValue.Create(McpHelpers.FormatUtcInstant(at))
+            : DbValueToJson(value);
 
     internal static JsonValue? DbValueToJson(object value) => value switch
     {

@@ -91,6 +91,10 @@ internal static class ComposeHybridColumns
     private static readonly HashSet<string> s_restartRowArmSources = new HashSet<string>(StringComparer.Ordinal) { "query_stats" };
 
     public static bool ReadsRestartRows(string source) => s_restartRowArmSources.Contains(source);
+
+    /// <summary>The sources whose rollup carries a hash-led covering index (<c>query_hash, bucket DESC</c>) that an index-only scan can answer the
+    /// whole-hour middle from (#11932). <c>procedure_stats</c> has none: it has no query hash.</summary>
+    public static bool HasHashCoveringIndex(string source) => string.Equals(source, "query_stats", StringComparison.Ordinal);
 }
 
 /// <summary>A window the hourly-raw-edges route could serve: the source, the rollup its whole-hour middle reads (its interval-honest

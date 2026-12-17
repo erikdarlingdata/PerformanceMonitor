@@ -97,7 +97,7 @@ public sealed class DarlingMcpJobTools
                 job_name = r.JobName,
                 job_id = r.JobId,
                 job_enabled = r.JobEnabled,
-                start_time = r.StartTimeUtc.ToString("o"),
+                start_time = McpHelpers.FormatUtcInstant(r.StartTimeUtc),
                 current_duration_seconds = r.CurrentDurationSeconds,
                 current_duration_formatted = DarlingJobReader.FormatDuration(r.CurrentDurationSeconds),
                 avg_duration_seconds = r.AvgDurationSeconds,

@@ -180,7 +180,7 @@ public sealed class DarlingMcpLongQueryTools
 
             var result = page.Select(r => new
             {
-                event_time = r.EventTime?.ToString("o"),
+                event_time = McpHelpers.FormatUtcInstant(r.EventTime),
                 event_type = r.EventType,
                 duration_ms = r.DurationMicroseconds.HasValue ? r.DurationMicroseconds.Value / 1000.0 : (double?)null,
                 cpu_ms = r.CpuTimeMicroseconds.HasValue ? r.CpuTimeMicroseconds.Value / 1000.0 : (double?)null,

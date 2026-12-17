@@ -1724,7 +1724,8 @@ public class CollectorHealthRow
     /// bands EXTENSION_MISSING, and <see cref="SuccessCount"/> otherwise.
     /// </summary>
     internal long LadderSuccessCount => CollectorHealthClassifier.SuccessCountForLadder(
-        TotalRuns, SuccessCount, ExtensionMissingCount, LastRunTime, LastNonSkipTime, LastProductiveTime);
+        TotalRuns, SuccessCount, ExtensionMissingCount, LastRunTime, LastNonSkipTime, LastProductiveTime,
+        CollectorName, HoursSinceLastSuccess, FrequencyMinutes);
 
     /// <summary>
     /// The row's band: the shared ladder's verdict, with #3819's regression FLOOR applied over it —

@@ -267,8 +267,8 @@ public sealed class DarlingMcpPgDatabaseTools
                     + "activity - work done between the reset and the next collection is not counted."
                     : null,
                 sample_count = r.SampleCount,
-                first_sample_at = r.FirstSampleAt?.ToString("o"),
-                last_sample_at = r.LastSampleAt?.ToString("o"),
+                first_sample_at = McpHelpers.FormatUtcInstant(r.FirstSampleAt),
+                last_sample_at = McpHelpers.FormatUtcInstant(r.LastSampleAt),
                 /* The one LEVEL in the row (V133 numbackends, read since the third between-waves batch of
                    #3691). Null travels as null: it means the column was not sampled in this window, which
                    is a different statement from zero connections, and coalescing it would make a pre-V133

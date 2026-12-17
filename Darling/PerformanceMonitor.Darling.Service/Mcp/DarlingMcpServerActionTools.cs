@@ -146,7 +146,7 @@ public sealed class DarlingMcpServerActionTools
                 ["valid"] = a.Valid,
                 ["enabled"] = a.Enabled,
                 ["set_by"] = a.SetBy,
-                ["updated_at_utc"] = a.UpdatedAtUtc?.ToString("o", CultureInfo.InvariantCulture),
+                ["updated_at_utc"] = McpHelpers.FormatUtcInstant(a.UpdatedAtUtc),
             }).ToArray()),
         }).ToArray()),
     };

@@ -255,7 +255,7 @@ public sealed class DarlingMcpBlockingTools
 
             var result = page.Select((r, i) => new
             {
-                event_time = r.EventTime?.ToString("o"),
+                event_time = McpHelpers.FormatUtcInstant(r.EventTime),
                 source = r.Source,
                 database_name = r.DatabaseName,
                 blocked_spid = r.BlockedSpid,
@@ -285,15 +285,15 @@ public sealed class DarlingMcpBlockingTools
                 blocking_sql_text_truncated = !showFullText && r.BlockingSqlText != null && r.BlockingSqlText.Length > sqlTextPreviewLength,
                 blocked_transaction_name = r.BlockedTransactionName,
                 blocking_transaction_name = r.BlockingTransactionName,
-                blocked_last_tran_started = r.BlockedLastTranStartedUtc?.ToString("o"),
-                blocking_last_tran_started = r.BlockingLastTranStartedUtc?.ToString("o"),
-                blocked_last_batch_started = r.BlockedLastBatchStartedUtc?.ToString("o"),
-                blocking_last_batch_started = r.BlockingLastBatchStartedUtc?.ToString("o"),
-                blocked_last_batch_completed = r.BlockedLastBatchCompletedUtc?.ToString("o"),
-                blocking_last_batch_completed = r.BlockingLastBatchCompletedUtc?.ToString("o"),
+                blocked_last_tran_started = McpHelpers.FormatUtcInstant(r.BlockedLastTranStartedUtc),
+                blocking_last_tran_started = McpHelpers.FormatUtcInstant(r.BlockingLastTranStartedUtc),
+                blocked_last_batch_started = McpHelpers.FormatUtcInstant(r.BlockedLastBatchStartedUtc),
+                blocking_last_batch_started = McpHelpers.FormatUtcInstant(r.BlockingLastBatchStartedUtc),
+                blocked_last_batch_completed = McpHelpers.FormatUtcInstant(r.BlockedLastBatchCompletedUtc),
+                blocking_last_batch_completed = McpHelpers.FormatUtcInstant(r.BlockingLastBatchCompletedUtc),
                 /* #5632: the head blocker's evidence, from the DMV snapshot; an XE report row has it only when a same-minute DMV row for the pair was folded into it. */
-                blocking_login_time = r.BlockingLoginTimeUtc?.ToString("o"),
-                blocking_last_request_end_time = r.BlockingLastRequestEndTimeUtc?.ToString("o"),
+                blocking_login_time = McpHelpers.FormatUtcInstant(r.BlockingLoginTimeUtc),
+                blocking_last_request_end_time = McpHelpers.FormatUtcInstant(r.BlockingLastRequestEndTimeUtc),
                 blocking_open_transaction_count = r.BlockingOpenTransactionCount,
                 blocking_tran_log_bytes_used = r.BlockingTranLogBytesUsed,
                 blocked_priority = r.BlockedPriority,
@@ -530,7 +530,7 @@ public sealed class DarlingMcpBlockingTools
             var result = page.Select((r, i) => new
             {
                 collection_time = McpHelpers.FormatUtcInstant(r.CollectionTime),
-                deadlock_time = r.DeadlockTime?.ToString("o"),
+                deadlock_time = McpHelpers.FormatUtcInstant(r.DeadlockTime),
                 database_name = r.DatabaseName,
                 victim_process_id = r.VictimProcessId,
                 victim_sql_text = McpHelpers.TruncateStatement(r.VictimSqlText, 2000),
@@ -741,7 +741,7 @@ public sealed class DarlingMcpBlockingTools
                 return new
             {
                 collection_time = McpHelpers.FormatUtcInstant(r.CollectionTime),
-                deadlock_time = r.DeadlockTime?.ToString("o"),
+                deadlock_time = McpHelpers.FormatUtcInstant(r.DeadlockTime),
                 victim_process_id = r.VictimProcessId,
                 dedup_key = keys[i],
                 processes,
@@ -858,7 +858,7 @@ public sealed class DarlingMcpBlockingTools
 
             var allReports = withXml.Select(r => new
             {
-                event_time = r.EventTime?.ToString("o"),
+                event_time = McpHelpers.FormatUtcInstant(r.EventTime),
                 database_name = r.DatabaseName,
                 blocked_spid = r.BlockedSpid,
                 blocking_spid = r.BlockingSpid,
@@ -1018,7 +1018,7 @@ public sealed class DarlingMcpBlockingTools
                    reports, or the DMV snapshot when those have no rows for the chosen databases. One source per answer. */
                 ["database_name"] = databases.Describe(),
                 ["source"] = points[0].Source,
-                ["trend"] = points.Select(p => new { time = p.Time.ToString("o"), count = p.Count })
+                ["trend"] = points.Select(p => new { time = McpHelpers.FormatUtcInstant(p.Time), count = p.Count })
             };
             /* #7850: a covered read that failed leaves the field out, and the page keeps its whole-window fill. */
             if (covered != null)
@@ -1037,13 +1037,13 @@ public sealed class DarlingMcpBlockingTools
         }
     }
 
-    /// <summary>#7850: the reply's <c>covered</c> list, in the "o" round-trip text every other time in the trend replies uses.</summary>
+    /// <summary>#7850: the reply's <c>covered</c> list, ending in Z like every other time in the trend replies uses.</summary>
     /// <summary>#7850: the width of a bucket of the blocking and deadlock trends, in minutes. <see cref="DarlingBlockingTrendReader"/> groups by
     /// <c>DATE_TRUNC('minute', ...)</c>; the replies state it so the page's zero fill needs no guess.</summary>
     internal const int TrendBucketMinutes = 1;
 
     private static IEnumerable<object> CoveredJson(List<DarlingBlockingTrendReader.CoveredRange> covered) =>
-        covered.Select(c => new { start = c.Start.ToString("o"), end = c.End.ToString("o") });
+        covered.Select(c => new { start = McpHelpers.FormatUtcInstant(c.Start), end = McpHelpers.FormatUtcInstant(c.End) });
 
     [DarlingToolAccess(ToolAccess.Read)]
     [McpServerTool(Name = "get_deadlock_trend"), Description("Gets a time-series of deadlock event counts per minute over time. Useful for identifying patterns or confirming whether deadlock issues are new, worsening, or resolved. The covered list gives the stretches of the window the deadlock collector's successful runs read, as start and end times: a minute outside them has no row because nobody was looking (the service was stopped, the server unreachable, the collector off), not because there was no deadlock, and a minute inside them with no row is a count of 0. The bucket_minutes key is the width of each count's bucket, always 1." + McpHelpers.UtcStampsDescription)]
@@ -1118,7 +1118,7 @@ public sealed class DarlingMcpBlockingTools
                 ["effective_start"] = notice.EffectiveStart,
                 ["window_truncated"] = notice.WindowTruncated,
                 ["truncation_note"] = notice.TruncationNote,
-                ["trend"] = points.Select(p => new { time = p.Time.ToString("o"), count = p.Count })
+                ["trend"] = points.Select(p => new { time = McpHelpers.FormatUtcInstant(p.Time), count = p.Count })
             };
             /* #7850: a covered read that failed leaves the field out, and the page keeps its whole-window fill. */
             if (covered != null)

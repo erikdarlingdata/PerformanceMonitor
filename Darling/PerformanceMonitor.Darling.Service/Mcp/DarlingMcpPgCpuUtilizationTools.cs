@@ -127,7 +127,7 @@ public sealed class DarlingMcpPgCpuUtilizationTools
                      + "is never smoothed away by a wide bucket; the other memory columns are averaged.",
                 samples = points.Select(p => new
                 {
-                    sample_time = p.BucketStartUtc.ToString("o"),
+                    sample_time = McpHelpers.FormatUtcInstant(p.BucketStartUtc),
                     cpu_percent = Math.Round(p.CpuPercent, 1),
                     peak_cpu_percent = p.PeakCpuPercent is { } peakCpu ? Math.Round(peakCpu, 1) : (double?)null,
                     acu_utilization_percent = p.AcuUtilizationPercent is { } acu ? Math.Round(acu, 1) : (double?)null,

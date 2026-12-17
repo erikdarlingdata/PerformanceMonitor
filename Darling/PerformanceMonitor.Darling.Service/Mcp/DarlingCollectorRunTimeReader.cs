@@ -28,7 +28,7 @@ namespace PerformanceMonitor.Darling.Service.Mcp;
 internal sealed record CollectorRunTimeReading(string RunAt, DateTime? NextRunUtc, string? SkippedDayNote = null)
 {
     /// <summary>The next due time as the round-trip text every other stamp on the health payload uses, or null.</summary>
-    public string? NextRunUtcText => NextRunUtc?.ToString("o");
+    public string? NextRunUtcText => McpHelpers.FormatUtcInstant(NextRunUtc);
 }
 
 /// <summary>

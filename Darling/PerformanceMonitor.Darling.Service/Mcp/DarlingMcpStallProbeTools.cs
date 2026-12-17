@@ -149,7 +149,7 @@ public sealed class DarlingMcpStallProbeTools
                     }),
                     probes = probes.Select(p => new
                     {
-                        probe_time = p.ProbeTime.ToString("o", CultureInfo.InvariantCulture),
+                        probe_time = McpHelpers.FormatUtcInstant(p.ProbeTime),
                         server_name = p.ServerName,
                         collector_name = p.CollectorName,
                         outcome = p.Outcome,

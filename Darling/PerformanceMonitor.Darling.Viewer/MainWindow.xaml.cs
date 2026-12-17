@@ -186,6 +186,14 @@ public partial class MainWindow : Window
     /// back is silently answering a different question.
     /// </summary>
     private List<ServerSummaryItem> _overviewCards = new();
+    /* #11954: the first Overview load's clock, the cards its progressive paint last handed over, and whether a repaint of them is waiting. */
+    private readonly ViewerFirstOpen _overviewFirstOpen = new();
+    private IReadOnlyList<ServerSummaryItem> _overviewProgress = Array.Empty<ServerSummaryItem>();
+    private bool _overviewPaintPending;
+    private static readonly TimeSpan OverviewPaintInterval = TimeSpan.FromMilliseconds(300);
+
+    /// <summary>Where the first Overview load's slow-load line goes. Null writes it to the Viewer log (a test takes it).</summary>
+    internal Action<string>? OverviewSlowLoadSink { get; set; }
 
     /// <summary>The fleet totals and registered fleet size of the last Overview refresh, held so the search box can
     /// rebuild the roll-up from the cards it leaves without another store read (null before the first refresh).</summary>
@@ -1793,131 +1801,93 @@ public partial class MainWindow : Window
 
         var service = _dataService;
         var nowUtc = DateTime.UtcNow;
-        /* #3016: pool-many lanes, not fleet-many reads — see the inventory overlay in FinOpsTab.Loaders.
-           A fleet wider than the pool used to render SHORT here rather than slowly: the per-server catch
-           below turned each pool-exhaustion failure into an absent card, so the panel a fleet is watched
-           from silently dropped every server past the permits whenever the store was slow enough for the
-           first ten to hold their slots for ConnectionTimeoutSeconds. Lanes are contiguous, so
-           concatenating them in lane order restores the fleet order this used to read in. */
-        var lanes = ViewerReadFanOut.Lanes(list);
-        using var readFanOut = ViewerReadFanOut.Of(lanes.Count);
 
-        /* #3368: the deadlock band's tiers, read ONCE for the whole refresh rather than inside each
-           per-server read below. Two reasons, and the second is the one that matters: it saves a settings
-           round-trip per card on a fleet-wide fan-out, and it means one refresh cannot band some cards on
-           the old pair and the rest on a reloaded one — a mixed reading no configuration ever held, which
-           is exactly why DarlingFleetReader.GetFleetOverviewAsync hoists its own copy of this read. A
-           failed read falls back to the shipped pair rather than emptying the panel: the Overview is a
-           READ that must still answer, and every card then agrees on the same numbers. */
-        DeadlockRateThresholds deadlockTiers;
-        try
+        /* #11954: the first load of the Overview paints a card for every server at once and fills each as its own read returns (see
+           FleetOverviewLoad). A refresh, with cards already on screen, repaints them in place when its reads are in, as before. Only the
+           first load has a clock: it names every read the Overview waited for in a slow-load line. */
+        var progressive = _overviewCards.Count == 0;
+        if (progressive)
         {
-            deadlockTiers = await service.GetDeadlockRateThresholdsAsync();
-        }
-        catch (Exception ex) when (ex is not OperationCanceledException)
-        {
-            deadlockTiers = DeadlockRateThresholds.Default;
+            _overviewRegisteredCount = 0;
         }
 
-        /* #6927: the blocking band's tiers, hoisted like the deadlock ones above and for the same reasons. */
-        BlockingBandThresholds blockingTiers;
-        try
-        {
-            blockingTiers = await service.GetBlockingBandThresholdsAsync();
-        }
-        catch (Exception ex) when (ex is not OperationCanceledException)
-        {
-            blockingTiers = BlockingBandThresholds.Default;
-        }
-
-        var perLane = await Task.WhenAll(lanes.Select(async lane =>
-        {
-            var found = new List<ServerSummaryItem>(lane.Count);
-
-            foreach (var server in lane)
+        var reads = new FleetOverviewLoad.Reads(
+            () => service.GetDeadlockRateThresholdsAsync(),
+            () => service.GetBlockingBandThresholdsAsync(),
+            async (server, deadlockTiers, blockingTiers) =>
             {
-                try
-                {
-                    var summary = await service.GetServerSummaryAsync(
-                        server.ServerId, server.DisplayName, deadlockTiers);
-                    /* #6927: the store's blocking tiers; the card's blocking band and its re-band read them from the item. */
-                    summary.BlockingBandThresholds = blockingTiers;
-                    summary.ServerName = server.ServerName;
-                    /* #3029: the engine discriminator comes from the REGISTRY row, which already carries it
-                       (servers.engine_kind, via ManagedServersSql / ServersSql) — the per-server summary
-                       reads have no engine column and need none. It is what selects which deadlock-source
-                       collector's band the fleet deadlock total's coverage reads for this card (#3539):
-                       v_deadlocks holds the SQL Server extended-event capture, pg_database_stats the
-                       PostgreSQL counter, and the summary read carries both bands because it cannot pick. */
-                    summary.IsPostgres = server.IsPostgres;
-                    /* #3267: and the Aurora half of the same discriminator, for the CPU row. Both are
-                       stamped from the one registry row, so a card cannot end up claiming Aurora-ness the
-                       engine token does not support. */
-                    summary.IsAurora = server.IsAurora;
-                    /* #3967: and the registration, for the same reason — it is a registry fact, and it is what
-                       tells a server whose history retention has dropped (Offline) from one that has never
-                       collected. The sidebar dot reads the same field off the same row. */
-                    summary.RegisteredAt = server.RegisteredAt;
-                    /* #8464: and whether any collector has run against it, so a server tried and refused on every attempt bands Offline
-                       and not as awaiting its first collection. */
-                    summary.Attempted = server.Attempted;
-                    /* #7590: the sidebar row already carries the registry's failed-connect state from the status poll. */
-                    summary.ConnectDownSince = server.ConnectDownSince;
-                    summary.LastConnectError = server.LastConnectError;
-                    summary.ApplyFreshness(nowUtc);
-                    found.Add(summary);
-                }
-                catch
-                {
-                    /* A per-server read failure shouldn't blank the whole grid (Lite logs + continues). */
-                }
-            }
+                var summary = await service.GetServerSummaryAsync(server.ServerId, server.DisplayName, deadlockTiers);
+                /* #6927: the store's blocking tiers; the card's blocking band and its re-band read them from the item. */
+                summary.BlockingBandThresholds = blockingTiers;
+                summary.ServerName = server.ServerName;
+                /* #3029: the engine discriminator comes from the REGISTRY row, which already carries it
+                   (servers.engine_kind, via ManagedServersSql / ServersSql) — the per-server summary
+                   reads have no engine column and need none. It is what selects which deadlock-source
+                   collector's band the fleet deadlock total's coverage reads for this card (#3539):
+                   v_deadlocks holds the SQL Server extended-event capture, pg_database_stats the
+                   PostgreSQL counter, and the summary read carries both bands because it cannot pick. */
+                summary.IsPostgres = server.IsPostgres;
+                /* #3267: and the Aurora half of the same discriminator, for the CPU row. Both are
+                   stamped from the one registry row, so a card cannot end up claiming Aurora-ness the
+                   engine token does not support. */
+                summary.IsAurora = server.IsAurora;
+                /* #3967: and the registration, for the same reason — it is a registry fact, and it is what
+                   tells a server whose history retention has dropped (Offline) from one that has never
+                   collected. The sidebar dot reads the same field off the same row. */
+                summary.RegisteredAt = server.RegisteredAt;
+                /* #8464: and whether any collector has run against it, so a server tried and refused on every attempt bands Offline
+                   and not as awaiting its first collection. */
+                summary.Attempted = server.Attempted;
+                /* #7590: the sidebar row already carries the registry's failed-connect state from the status poll. */
+                summary.ConnectDownSince = server.ConnectDownSince;
+                summary.LastConnectError = server.LastConnectError;
+                summary.ApplyFreshness(nowUtc);
+                return summary;
+            },
+            () => service.GetFleetTotalsAsync(nowUtc.AddHours(-1), nowUtc));
 
-            return found;
-        }));
+        await FleetOverviewLoad.RunAsync(
+            list,
+            reads,
+            progressive,
+            PaintOverviewProgress,
+            built =>
+            {
+                _overviewPaintPending = false;
+                StampTagPills(built);
 
-        /* The per-server reads are done; the fleet-totals read below does not contend with them. */
-        readFanOut.Release();
+                var cards = ServerOverviewSort.Order(
+                    built,
+                    _overviewSortMode,
+                    s => s.CpuPercentForAlert, s => s.DisplayName, s => s.ServerId);
 
-        var built = perLane.SelectMany(lane => lane).ToList();
-        StampTagPills(built);
+                /* The full set is the authority; the grid shows whatever the needs-attention filter leaves of it. A
+                   refresh must not silently drop the filter, so this re-applies it rather than binding `cards` directly. */
+                _overviewCards = cards;
+                OverviewLoadingText.Visibility = Visibility.Collapsed;
+                ApplyOverviewCardFilter();
+            },
+            totals =>
+            {
+                /* Fleet-wide NOC roll-up above the cards — the cross-server totals SQL aggregate (the read only
+                   Darling's central store can serve) plus the band counts / worst-N ranking reduced from the
+                   cards' own #1426 banding. The totals use the SAME one-hour window the per-server cards use, so
+                   they reconcile with the sum of the card counts. A totals-read failure leaves the totals null, which the
+                   roll-up renders as unavailable rather than as zeros, and it does not blank the Overview — the band counts
+                   and ranking still render from the cards, and a searched panel sums the matched cards' own counts.
 
-        var cards = ServerOverviewSort.Order(
-            built,
-            _overviewSortMode,
-            s => s.CpuPercentForAlert, s => s.DisplayName, s => s.ServerId);
-
-        /* The full set is the authority; the grid shows whatever the needs-attention filter leaves of it. A
-           refresh must not silently drop the filter, so this re-applies it rather than binding `cards` directly. */
-        _overviewCards = cards;
-        OverviewLoadingText.Visibility = Visibility.Collapsed;
-        ApplyOverviewCardFilter();
-
-        /* Fleet-wide NOC roll-up above the cards — the cross-server totals SQL aggregate (the read only
-           Darling's central store can serve) plus the band counts / worst-N ranking reduced from the
-           cards' own #1426 banding. The totals use the SAME one-hour window the per-server cards use, so
-           they reconcile with the sum of the card counts. A totals-read failure leaves the totals null, which the
-           roll-up renders as unavailable rather than as zeros, and it does not blank the Overview — the band counts
-           and ranking still render from the cards, and a searched panel sums the matched cards' own counts. */
-        FleetTotals? totals;
-        try
-        {
-            totals = await service.GetFleetTotalsAsync(nowUtc.AddHours(-1), nowUtc);
-        }
-        catch (Exception ex)
-        {
-            ViewerLogger.Warn("Overview", $"fleet totals read failed: {ex.Message}");
-            totals = null;
-        }
-
-        /* #2753: TotalServers must be the enabled fleet size (list.Count, the servers OverviewServers picked), not
-           cards.Count — cards silently drops any server whose per-server summary read failed this cycle, which made
-           the Overview's total wobble against the stable sidebar count. The two counts differ on purpose: the
-           sidebar's "Servers: N" counts every registered server, disabled ones included, so they can be re-enabled
-           from the list, while this counts the enabled servers the Overview reads, and the roll-up's text says so. */
-        _overviewTotals = totals;
-        _overviewRegisteredCount = list.Count;
-        ApplyFleetRollup(OverviewCardView.BuildRollup(cards, totals, list.Count, OverviewSearchBox?.Text));
+                   #2753: TotalServers must be the enabled fleet size (list.Count, the servers OverviewServers picked), not
+                   cards.Count — cards silently drops any server whose per-server summary read failed this cycle, which made
+                   the Overview's total wobble against the stable sidebar count. The two counts differ on purpose: the
+                   sidebar's "Servers: N" counts every registered server, disabled ones included, so they can be re-enabled
+                   from the list, while this counts the enabled servers the Overview reads, and the roll-up's text says so. */
+                _overviewTotals = totals;
+                _overviewRegisteredCount = list.Count;
+                ApplyFleetRollup(OverviewCardView.BuildRollup(_overviewCards, totals, list.Count, OverviewSearchBox?.Text));
+            },
+            progressive ? _overviewFirstOpen.Take() : null,
+            OverviewSlowLoadSink,
+            Dispatcher);
 
         SetTabStatus(OverviewTab, $"overview: refreshed {ViewerTimeHelper.RefreshedStamp()}");
     }
@@ -1945,11 +1915,50 @@ public partial class MainWindow : Window
         FleetAllHealthyText.Visibility = OverviewCardView.ShowsAllClear(rollup) ? Visibility.Visible : Visibility.Collapsed;
     }
 
+    /// <summary>#11954: shows the cards the first load has so far. The first set (all placeholders) paints at once; each filled card after that
+    /// asks for a repaint no sooner than <see cref="OverviewPaintInterval"/> after the last, so a burst of returning reads rebinds the grid once, not
+    /// once per server.</summary>
+    private void PaintOverviewProgress(IReadOnlyList<ServerSummaryItem> cards)
+    {
+        _overviewProgress = cards;
+        if (_overviewCards.Count == 0)
+        {
+            ShowOverviewProgress();
+            return;
+        }
+
+        if (!_overviewPaintPending)
+        {
+            _overviewPaintPending = true;
+            _ = PaintOverviewProgressSoonAsync();
+        }
+    }
+
+    private async Task PaintOverviewProgressSoonAsync()
+    {
+        await Task.Delay(OverviewPaintInterval);
+        if (_overviewPaintPending)
+        {
+            _overviewPaintPending = false;
+            ShowOverviewProgress();
+        }
+    }
+
+    private void ShowOverviewProgress()
+    {
+        var cards = _overviewProgress.ToList();
+        StampTagPills(cards);
+        _overviewCards = cards;
+        OverviewLoadingText.Visibility = Visibility.Collapsed;
+        ApplyOverviewCardFilter();
+    }
+
     /// <summary>Empties the Overview: no cards, no roll-up, and no stale authority left behind for the filter
     /// or the tag re-stamp to project from.</summary>
     private void ClearOverviewCards()
     {
         _overviewCards = new List<ServerSummaryItem>();
+        _overviewPaintPending = false;
         _overviewTotals = null;
         _overviewRegisteredCount = 0;
         OverviewLoadingText.Visibility = Visibility.Collapsed;

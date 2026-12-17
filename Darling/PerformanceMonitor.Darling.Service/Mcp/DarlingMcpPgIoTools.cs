@@ -255,7 +255,7 @@ public sealed class DarlingMcpPgIoTools
                 bytes_source = r.ByteCountersTracked
                     ? "measured"
                     : (r.OpBytes > 0 ? "estimated_from_block_size" : "unavailable"),
-                stats_reset = r.StatsReset,
+                stats_reset = McpHelpers.FormatUtcInstant(r.StatsReset),
             };
         })
         .ToList();

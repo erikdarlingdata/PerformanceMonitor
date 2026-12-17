@@ -133,11 +133,11 @@ public sealed class DarlingMcpPgXminTools
                 status = "holder_cleared",
                 /* The collector's newest capture, which no longer saw this source holding: the clear happened at or before it,
                    and after last_measured_at. */
-                cleared_at = r.LatestCaptureAt,
+                cleared_at = McpHelpers.FormatUtcInstant(r.LatestCaptureAt),
                 last_holder = r.Holder,
                 last_xmin_age = r.XminAge,
                 last_detail = r.Detail,
-                last_measured_at = r.MeasuredAt,
+                last_measured_at = McpHelpers.FormatUtcInstant(r.MeasuredAt),
                 peak_xmin_age = r.PeakXminAge,
             }).ToList();
             var capturesInWindow = await DarlingPgXminReader.GetXminCapturesInWindowAsync(
@@ -208,7 +208,7 @@ public sealed class DarlingMcpPgXminTools
                 xmin_age = r.XminAge,
                 holder = r.Holder,
                 detail = r.Detail,
-                measured_at = r.MeasuredAt,
+                measured_at = McpHelpers.FormatUtcInstant(r.MeasuredAt),
                 peak_xmin_age = r.PeakXminAge,
                 /* Persistence, not just presence. A source that won nearly every sample is a standing
                    problem someone must own; one that won twice was a query that ran long and finished. */

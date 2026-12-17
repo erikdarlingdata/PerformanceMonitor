@@ -263,12 +263,12 @@ public sealed class DarlingMcpQueryHeatmapTools
                 /* Which slice of [window_start, window_end] actually came back. When truncated is true the
                    read dropped the OLDEST bins, not the least interesting cells, so these two are the only
                    way to see how much of the window is missing. */
-                first_time_bin = shown[0].TimeBucket.ToString("o"),
-                last_time_bin = shown[^1].TimeBucket.ToString("o"),
+                first_time_bin = McpHelpers.FormatUtcInstant(shown[0].TimeBucket),
+                last_time_bin = McpHelpers.FormatUtcInstant(shown[^1].TimeBucket),
                 truncated,
                 cells = shown.Select(c => new
                 {
-                    time_bucket = c.TimeBucket.ToString("o"),
+                    time_bucket = McpHelpers.FormatUtcInstant(c.TimeBucket),
                     bucket_index = c.BucketIndex,
                     bucket_label = labels[Math.Clamp(c.BucketIndex, 0, DarlingQueryHeatmapReader.BucketCount - 1)],
                     /* Distinct queries in the cell, NOT executions — a cell of 40 is forty different queries

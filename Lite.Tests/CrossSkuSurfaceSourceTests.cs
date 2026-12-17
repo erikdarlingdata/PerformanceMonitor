@@ -333,14 +333,15 @@ public sealed class CrossSkuSurfaceSourceTests
         {
             var text = File.ReadAllText(file);
 
-            Assert.Contains(
-                "started_at = alertReads.CountingSinceUtc.ToString(\"o\")",
-                text,
-                StringComparison.Ordinal);
-            Assert.Contains(
-                "counting_since = alertReads.CountingSinceUtc.ToString(\"o\")",
-                text,
-                StringComparison.Ordinal);
+            /* #11922: Darling prints the instant through McpHelpers.FormatUtcInstant, which gives the same text as "o"
+               on a Utc-kind value, so either spelling of the one expression counts. */
+            foreach (var field in new[] { "started_at", "counting_since" })
+            {
+                Assert.True(
+                    text.Contains($"{field} = alertReads.CountingSinceUtc.ToString(\"o\")", StringComparison.Ordinal)
+                    || text.Contains($"{field} = McpHelpers.FormatUtcInstant(alertReads.CountingSinceUtc)", StringComparison.Ordinal),
+                    $"{field} must render the counter's own CountingSinceUtc");
+            }
         }
 
         /* And the rendering that expression produces: ISO-8601, UTC-marked, round-trippable to the

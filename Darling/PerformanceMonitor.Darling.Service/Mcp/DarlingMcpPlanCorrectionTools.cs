@@ -58,8 +58,8 @@ public sealed class DarlingMcpPlanCorrectionTools
         {
             var node = JsonSerializer.SerializeToNode(row, McpHelpers.JsonOptions)!.AsObject();
             var source = page[index++];
-            node["first_seen"] = (source.FirstSeen ?? source.CollectionTime).ToString("o");
-            node["last_seen"] = source.CollectionTime.ToString("o");
+            node["first_seen"] = McpHelpers.FormatUtcInstant(source.FirstSeen ?? source.CollectionTime);
+            node["last_seen"] = McpHelpers.FormatUtcInstant(source.CollectionTime);
             node["capture_count"] = source.CaptureCount ?? 1;
             array.Add(node);
         }
@@ -194,12 +194,12 @@ public sealed class DarlingMcpPlanCorrectionTools
                 regressed_plan_cpu_time_average_ms = McpHelpers.RoundTo(r.RegressedPlanCpuTimeAverageMs, 2),
                 last_good_plan_execution_count = r.LastGoodPlanExecutionCount,
                 last_good_plan_cpu_time_average_ms = McpHelpers.RoundTo(r.LastGoodPlanCpuTimeAverageMs, 2),
-                valid_since = r.ValidSinceUtc?.ToString("o"),
-                last_refresh = r.LastRefreshUtc?.ToString("o"),
+                valid_since = McpHelpers.FormatUtcInstant(r.ValidSinceUtc),
+                last_refresh = McpHelpers.FormatUtcInstant(r.LastRefreshUtc),
                 execute_action_initiated_by = r.ExecuteActionInitiatedBy,
-                execute_action_initiated_time = r.ExecuteActionInitiatedTimeUtc?.ToString("o"),
+                execute_action_initiated_time = McpHelpers.FormatUtcInstant(r.ExecuteActionInitiatedTimeUtc),
                 revert_action_initiated_by = r.RevertActionInitiatedBy,
-                revert_action_initiated_time = r.RevertActionInitiatedTimeUtc?.ToString("o"),
+                revert_action_initiated_time = McpHelpers.FormatUtcInstant(r.RevertActionInitiatedTimeUtc),
                 query_text = full_text ? r.QueryText : McpHelpers.TruncateStatement(r.QueryText, QueryTextPreviewLength),
                 query_text_truncated = !full_text && r.QueryText != null && r.QueryText.Length > QueryTextPreviewLength,
             });
@@ -243,7 +243,7 @@ public sealed class DarlingMcpPlanCorrectionTools
                         force_last_good_plan_desired_state = t.DesiredState,
                         force_last_good_plan_actual_state = t.ActualState,
                         force_last_good_plan_reason = t.Reason,
-                        as_of = t.CollectionTime.ToString("o"),
+                        as_of = McpHelpers.FormatUtcInstant(t.CollectionTime),
                     }),
                     automatic_tuning_note = automaticTuningNote,
                     /* #3541 A3: the page described as a page. Newest-capture-first makes it a contiguous slice of

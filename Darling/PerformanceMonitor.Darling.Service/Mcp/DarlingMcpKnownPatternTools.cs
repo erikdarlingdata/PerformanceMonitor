@@ -109,10 +109,10 @@ public sealed class DarlingMcpKnownPatternTools
             /* #11269: the note is prose, masked as prose so a possessive does not become a quoted string. */
             note = masker.FreeProse(e.Note),
             created_by = e.CreatedBy,
-            created_at_utc = e.CreatedAtUtc.ToString("o", CultureInfo.InvariantCulture),
+            created_at_utc = McpHelpers.FormatUtcInstant(e.CreatedAtUtc),
             updated_by = e.UpdatedBy,
-            updated_at_utc = e.UpdatedAtUtc?.ToString("o", CultureInfo.InvariantCulture),
-            expires_at_utc = e.ExpiresAtUtc?.ToString("o", CultureInfo.InvariantCulture),
+            updated_at_utc = McpHelpers.FormatUtcInstant(e.UpdatedAtUtc),
+            expires_at_utc = McpHelpers.FormatUtcInstant(e.ExpiresAtUtc),
             expired = e.ExpiresAtUtc is { } x && DateTime.SpecifyKind(x, DateTimeKind.Utc) <= now,
         }).ToList();
 
