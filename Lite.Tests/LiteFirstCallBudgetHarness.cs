@@ -154,6 +154,20 @@ public sealed class LiteFirstCallBudgetHarness
             {
                 foreach (var tool in plan)
                 {
+                    var probePlan = Environment.GetEnvironmentVariable("PM_PROBE_PLAN")?.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+                    if (probePlan is { Length: > 0 })
+                    {
+                        for (var i = 0; i < probePlan.Length; i++)
+                        {
+                            s_probeCores = probePlan[i];
+                            s_probeTry = $"try{i + 1}-cores{probePlan[i]}";
+                            var r = await RunChildAsync(tool, root, seeded, end, ct);
+                            Console.WriteLine("KEEP: " + s_probeTry + " " + ProgressLine(i + 1, probePlan.Length, r));
+                        }
+
+                        continue;
+                    }
+
                     var row = await RunChildAsync(tool, root, seeded, end, ct);
                     rows.Add(row);
                     /* #11715: one line per tool as its child returns, so a pass the step timeout cancels shows how far it got and which tool was slow. */
@@ -226,6 +240,9 @@ public sealed class LiteFirstCallBudgetHarness
         return (resultFile, configDir, copyDir);
     }
 
+    private static string s_probeTry = "";
+    private static string s_probeCores = "0";
+
     private static async Task<Row> RunChildAsync(string tool, string root, LiteSpeedBudgetStore.Seeded seeded, DateTime end, CancellationToken ct)
     {
         var (resultFile, configDir, copyDir) = PrepareRunPaths(root, tool);
@@ -248,6 +265,8 @@ public sealed class LiteFirstCallBudgetHarness
         psi.Environment[WindowEndEnv] = end.ToString("o", CultureInfo.InvariantCulture);
         psi.Environment[ConfigEnv] = configDir;
         psi.Environment[ResultEnv] = resultFile;
+        psi.Environment["PM_PROBE_TRY"] = s_probeTry;
+        psi.Environment["PM_PROBE_CORES"] = s_probeCores;
 
         try
         {
@@ -389,11 +408,14 @@ public sealed class LiteFirstCallBudgetHarness
         /* Boot: the process start to this body (the runtime, the test discovery over the whole assembly). Setup: this body to the timed call (the store open, the host, the tool list). Both are outside the timer. */
         var bootMs = (DateTime.Now - Process.GetCurrentProcess().StartTime).TotalMilliseconds;
         SinceBodyStart.Restart();
+        if (int.TryParse(Environment.GetEnvironmentVariable("PM_PROBE_CORES"), out var cores) && cores > 0)
+            Process.GetCurrentProcess().ProcessorAffinity = (IntPtr)((1L << cores) - 1);
 
         Row row;
         try
         {
             row = await TimeOneCallAsync(tool!, ct);
+            PerformanceMonitorLite.Analysis.PerfProbe.Dump(Environment.GetEnvironmentVariable("PM_PROBE_TRY") ?? "");
         }
         catch (Exception ex)
         {

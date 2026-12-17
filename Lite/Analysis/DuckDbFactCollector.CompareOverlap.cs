@@ -86,7 +86,7 @@ public partial class DuckDbFactCollector
         _compareOverlaps.Add(second, overlap);
         try
         {
-            Task pairRead = overlap.PairRead = pairCostReads ? Task.Run(() => ReadPlanRegressionCostForBothAsync(first, second, overlap)) : Task.FromResult(false);
+            Task pairRead = overlap.PairRead = pairCostReads ? Task.Run(async () => { var ps = PerfProbe.Now(); var r = await ReadPlanRegressionCostForBothAsync(first, second, overlap); PerfProbe.Span("ATTR:pair cost read", ps); return r; }) : Task.FromResult(false);
             if (!pairCostReads) overlap.NoFailuresRead();
             var firstPass = Task.Run(() => CollectFactsAsync(first));
             var secondPass = Task.Run(() => CollectFactsAsync(second));

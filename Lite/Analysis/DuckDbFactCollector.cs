@@ -142,12 +142,14 @@ public partial class DuckDbFactCollector : IFactCollector
     {
         /* #9994: set when this pass is one window of a compare whose steps overlap (CollectFactsForBothAsync). */
         _compareOverlaps.TryGetValue(context, out var overlap);
+        var probeStart = PerfProbe.Now();
         try
         {
             return await RunFactPassAsync(context, overlap);
         }
         finally
         {
+            PerfProbe.Span((context.OverlapAttributionWindows ? "MAIN" : "ATTR") + $"{(context.TimeRangeEnd - context.TimeRangeStart).TotalHours:0}h@{context.TimeRangeStart:HHmm}:WHOLE FACT PASS", probeStart);
             /* A first window that ends before its plan check ran (cancelled, or a collector threw) still lets the second go on. */
             overlap?.PlanCheckEnded(context);
         }
@@ -196,6 +198,7 @@ public partial class DuckDbFactCollector : IFactCollector
         /* #9195: each collector's own elapsed time is logged (Debug), and a slow pass names its three slowest (Info), so a field log says
            which collectors a long get_analysis_facts went to. The name is the method group the caller wrote. */
         var timer = new CollectorPassTimer(context.ServerName, context.ServerId, FactPassSlowThreshold);
+        timer.ProbeTag = (context.OverlapAttributionWindows ? "MAIN" : "ATTR") + $"{(context.TimeRangeEnd - context.TimeRangeStart).TotalHours:0}h@{context.TimeRangeStart:HHmm}";
         async Task RunCollectorAsync(Func<AnalysisContext, List<Fact>, Task> collect, [CallerArgumentExpression(nameof(collect))] string collectorName = "")
         {
             context.CancellationToken.ThrowIfCancellationRequested();

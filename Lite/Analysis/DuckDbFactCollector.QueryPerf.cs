@@ -545,7 +545,7 @@ ORDER BY worker_ratio DESC, database_name, query_hash, query_plan_hash";
         AnalysisContext context, TimeSpan total, TimeSpan archivePlan, string archiveFiles, PlanRegressionStatementTime failures,
         PlanRegressionStatementTime cost, TimeSpan verify, int planFetches, DuckDbProfileTrail profiles, PlanRegressionPassParts parts)
     {
-        if (total <= ReadLockWaitTally.SlowReadThreshold) return;
+        if (total <= ReadLockWaitTally.SlowReadThreshold && !PerfProbe.On) return;
 
         static long Ms(TimeSpan t) => (long)t.TotalMilliseconds;
         var longestHold = failures.Held > cost.Held ? failures.Held : cost.Held;
@@ -553,6 +553,15 @@ ORDER BY worker_ratio DESC, database_name, query_hash, query_plan_hash";
            (or the wait for the one beside the cost read), the cost read and the plan check. The rest is the pass's own work between them. */
         var accounted = parts.WindowResolve + archivePlan + parts.Failures + parts.CostWall + verify;
         var unaccounted = total > accounted ? total - accounted : TimeSpan.Zero;
+        var probeText = string.Create(CultureInfo.InvariantCulture,
+                $"Plan regression read ({(context.OverlapAttributionWindows ? "MAIN" : "ATTR")} {context.TimeRangeStart:HHmm}) took {Ms(total)} ms: archive read plan {Ms(archivePlan)} ms" +
+                $"{(archiveFiles.Length == 0 ? "" : $" (archive files kept: {archiveFiles})")}, " +
+                $"{DescribeFailuresRead(failures)}, " +
+                $"cost read {Ms(cost.Statement)} ms for {cost.Rows} candidates{DescribeCostRead(cost)} (read lock wait {Ms(cost.Wait)} ms), " +
+                $"longest single read lock hold {Ms(longestHold)} ms, plan check {Ms(verify)} ms with {planFetches} plan fetches" +
+                $"{DescribePassParts(parts, cost, unaccounted)}");
+        PerfProbe.Note(probeText);
+        if (total <= ReadLockWaitTally.SlowReadThreshold) return;
         AppLogger.Info("DuckDbFactCollector",
             string.Create(CultureInfo.InvariantCulture,
                 $"Plan regression read took {Ms(total)} ms for {context.ServerName} (server {context.ServerId}): archive read plan {Ms(archivePlan)} ms" +

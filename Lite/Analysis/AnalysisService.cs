@@ -249,6 +249,7 @@ public class AnalysisService
         int serverId, string serverName, int hoursBack = 4, CancellationToken cancellationToken = default,
         DateTime? asOfUtc = null, AnalysisPhaseSplit? phases = null, bool onDemand = false, bool scheduledPass = false)
     {
+        PerfProbe.Begin();
         var timeRangeEnd = asOfUtc ?? UtcNow;
         var timeRangeStart = timeRangeEnd.AddHours(-hoursBack);
 
@@ -834,6 +835,7 @@ public class AnalysisService
     /// </summary>
     internal static void ReportAnalyzeServerPhases(string server, TimeSpan total, AnalysisPhaseSplit? pass, AnalysisPhaseSplit tail)
     {
+        PerfProbe.Note(AnalysisPhaseSplit.DescribeCall("analyze_server", total, pass, tail));
         if (total <= ReadLockWaitTally.SlowReadThreshold) return;
 
         AppLogger.Info("AnalysisService", AnalysisPhaseSplit.DescribeCall($"analyze_server for {server}", total, pass, tail));
@@ -1297,6 +1299,7 @@ ORDER BY event_time";
         try
         {
             ConfigChangeAttributionStartedForTests?.Invoke();
+            var probeStart = PerfProbe.Now();
 
             var snapshots = new List<ConfigChangeDiff.ServerConfigSnapshot>();
             using (var readLock = _duckDb.AcquireReadLock(context.CancellationToken))
@@ -1341,6 +1344,7 @@ ORDER BY event_time";
                     .Select(c => (c.ChangeTime, ConfigChangeAttribution.SettingChange.ForTraceFlag(c.TraceFlag, c.ChangeType, c.Scope, c.PreviousStatus, c.NewStatus))),
                 traceFlagSnapshots.Select(s => s.CaptureTime).Concat(emptyTraceFlagRuns));
             var events = ConfigChangeAttribution.MergeSameConnectEvents(serverEvents.Concat(databaseEvents).Concat(traceFlagEvents));
+            PerfProbe.Span($"ATTR:snapshot reads (events {events.Count})", probeStart);
             if (events.Count == 0)
                 return null;
 
@@ -1352,11 +1356,13 @@ ORDER BY event_time";
             var windows = ConfigChangeAttribution.WindowsFor(anchorTime, context.TimeRangeEnd);
 
             context.CancellationToken.ThrowIfCancellationRequested();
+            var probeCompare = PerfProbe.Now();
             var (before, after, beforeCoverage, afterCoverage, dispersion, _, _) = await ComparePeriodsAsync(
                 context.ServerId, context.ServerName,
                 windows.BeforeStart, windows.BeforeEnd,
                 windows.AfterStart, windows.AfterEnd,
                 context.CancellationToken, overlapWindows: context.OverlapAttributionWindows);
+            PerfProbe.Span($"ATTR:ComparePeriods (before {before.Count} after {after.Count} facts)", probeCompare);
 
             /* Both coverages null is ComparePeriodsAsync's own catch (collection threw); an empty compare
                over OBSERVED windows is the "nothing moved" answer and is banded like any other. */
@@ -1378,6 +1384,7 @@ ORDER BY event_time";
                 $"{(anchor is null ? "first observed at" : "changed at")} {anchorTime:u} ({(anchor is null ? "configuration snapshot" : "default trace, msg 15457")}), " +
                 $"compare over ±{ConfigChangeAttribution.CompareWindowHours} h ({windows.AfterHoursObserved:0.#} h after so far), " +
                 $"{worse} worse, {better} better{(notYetComparable > 0 ? $", {notYetComparable} not yet comparable" : string.Empty)}, {compare?.Stable ?? 0} stable{(compare is null ? " (compare unavailable this pass)" : string.Empty)}");
+            PerfProbe.Span($"ATTR:total (worse {worse} better {better} stable {compare?.Stable ?? 0})", probeStart);
             return attributionFact;
         }
         catch (Exception ex) when (!AnalysisAbandon.IsExpected(ex, context.CancellationToken))

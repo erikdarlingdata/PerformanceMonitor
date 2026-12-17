@@ -33,6 +33,7 @@ internal sealed class CollectorPassTimer
     private readonly TimeSpan _slowPassThreshold;
     private readonly long _passStarted = Stopwatch.GetTimestamp();
     private readonly List<(string Name, TimeSpan Elapsed)> _timings = [];
+    internal string ProbeTag { get; set; } = "";
 
     internal CollectorPassTimer(
         string serverName, int serverId, TimeSpan? slowPassThreshold = null,
@@ -54,6 +55,7 @@ internal sealed class CollectorPassTimer
         var started = Stopwatch.GetTimestamp();
         await collect();
         var elapsed = Stopwatch.GetElapsedTime(started);
+        PerfProbe.Span(ProbeTag + ":" + collectorName, started);
 
         if (isPart)
             lock (_timings) _timings.Add((collectorName, elapsed));
