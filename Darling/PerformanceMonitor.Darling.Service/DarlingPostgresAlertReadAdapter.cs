@@ -13,6 +13,8 @@ using System.Threading.Tasks;
 using Npgsql;
 using PerformanceMonitor.Alerting;
 using PerformanceMonitor.Common;
+using PerformanceMonitor.Darling.Analysis;
+using PerformanceMonitor.Darling.Storage;
 
 namespace PerformanceMonitor.Darling.Service;
 
@@ -575,6 +577,46 @@ public sealed class DarlingPostgresAlertReadAdapter : IPostgresAlertReadAdapter
         }
 
         return rows;
+    }
+
+    /// <summary>
+    /// #12052: the newest stored capture per sequence over the last <see cref="PgSequenceHeadroomFinding.WindowHours"/> hours,
+    /// graded by <see cref="GradeSequences"/>. The window is a week, not <see cref="Freshness"/>, because the collector is daily.
+    /// </summary>
+    public async Task<List<PostgresSequenceAlertInfo>> GetSequenceHeadroomAsync(
+        int serverId, CancellationToken cancellationToken = default)
+    {
+        var end = DateTime.UtcNow;
+        var rows = await DarlingPgSequenceCapacityReader.ReadAsync(
+            _postgres, serverId, end.AddHours(-PgSequenceHeadroomFinding.WindowHours), end, null, cancellationToken);
+        return GradeSequences(rows);
+    }
+
+    /// <summary>
+    /// #12052: grades each row with <see cref="PgSequenceHeadroom.Evaluate"/>, the grading <c>get_pg_sequence_capacity</c> and the
+    /// analysis result use, and keeps the sequences at the warning band or worse. Cycling, unreadable and unbounded sequences have
+    /// no figure and drop out here, so the alert can never page on one.
+    /// </summary>
+    internal static List<PostgresSequenceAlertInfo> GradeSequences(IEnumerable<DarlingPgSequenceCapacityReader.PgSequenceRow> rows)
+    {
+        var graded = new List<PostgresSequenceAlertInfo>();
+        foreach (var r in rows)
+        {
+            var result = PgSequenceHeadroom.Evaluate(
+                r.LastValue, r.MinValue, r.MaxValue, r.IncrementBy, r.Cycle, r.Readable, r.ColumnType,
+                r.FirstValue, r.FirstAt, r.CapturedAt);
+            if (result.Status != "ok" || result.PercentUsed is not { } percent || PgSequenceHeadroom.Rank(result.Band) < 1)
+            {
+                continue;
+            }
+
+            graded.Add(new PostgresSequenceAlertInfo(
+                r.DatabaseName ?? "(unknown)", r.SchemaName ?? "(unknown)", r.SequenceName ?? "(unknown)",
+                r.OwnerTable is null ? null : $"{r.OwnerSchema}.{r.OwnerTable}", r.OwnerColumn,
+                result.Band!, percent, result.DaysToExhaustion, result.LimitedBy, r.CapturedAt));
+        }
+
+        return graded;
     }
 
     /// <summary>A store timestamp column read as a UTC instant, or null (#5642). The store keeps naive UTC, so the

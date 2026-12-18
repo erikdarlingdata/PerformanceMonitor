@@ -104,6 +104,8 @@ public static class InvestigationFamily
         ["PostgreSQL Wraparound Risk"] = Availability,
         /* Not in the draft: a slot that holds WAL is a replication health problem before it is a disk one. */
         ["PostgreSQL Replication Slot Retention"] = Availability,
+        /* #12052: a key that runs out stops every insert into its table, an outage on a date. */
+        ["PostgreSQL Sequence Exhaustion"] = Availability,
         /* Not in the draft: the target cannot be reached. */
         ["Server Unreachable"] = Availability,
 

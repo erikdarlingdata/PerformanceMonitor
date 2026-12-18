@@ -271,7 +271,8 @@ public sealed partial class DarlingWorker
         PostgresAlertEvaluator.Finding finding,
         IReadOnlyList<PostgresWraparoundAlertInfo>? wraparound,
         PostgresXminHorizonAlertInfo? xmin,
-        IReadOnlyList<PostgresSlotAlertInfo>? slots) =>
+        IReadOnlyList<PostgresSlotAlertInfo>? slots,
+        IReadOnlyList<PostgresSequenceAlertInfo>? sequences = null) =>
         finding.MetricName switch
         {
             PostgresAlertEvaluator.WraparoundMetric =>
@@ -279,6 +280,9 @@ public sealed partial class DarlingWorker
             PostgresAlertEvaluator.XminHorizonMetric => xmin?.NewestSampleUtc,
             PostgresAlertEvaluator.SlotRetentionMetric =>
                 slots?.FirstOrDefault(sl => string.Equals(sl.SlotName, finding.Subject, StringComparison.Ordinal))?.NewestSampleUtc,
+            PostgresAlertEvaluator.SequenceExhaustionMetric =>
+                sequences?.FirstOrDefault(sq => string.Equals(
+                    $"{sq.DatabaseName}.{sq.SchemaName}.{sq.SequenceName}", finding.Subject, StringComparison.Ordinal))?.NewestSampleUtc,
             _ => null,
         };
 
@@ -413,8 +417,23 @@ public sealed partial class DarlingWorker
             readClock.Restart();
             var slots = await adapter.GetReplicationSlotRiskAsync(runtime.ServerId, cancellationToken);
             readClock.Restart();
+            /* #12052: the sequence read is the one that scans the week-long daily capture table, so a client-side
+               cutoff of it must not cost the wraparound, horizon and slot findings above their sweep. */
+            List<PostgresSequenceAlertInfo>? sequences = null;
+            try
+            {
+                sequences = await adapter.GetSequenceHeadroomAsync(runtime.ServerId, cancellationToken);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                _logger.LogError(ex, "[{Server}] PostgreSQL sequence headroom read failed after {ElapsedMs} ms: {Message}",
+                    runtime.Config.DisplayName, readClock.ElapsedMilliseconds, ex.Message);
+                _readFailures.RecordReadFailure(snapshot.ServerKey, "PostgreSQL sequence headroom read", readClock.ElapsedMilliseconds);
+            }
 
-            var findings = PostgresAlertEvaluator.Evaluate(wraparound, xmin, slots);
+            readClock.Restart();
+
+            var findings = PostgresAlertEvaluator.Evaluate(wraparound, xmin, slots, sequences);
 
             var now = DateTime.UtcNow;
             var cooldown = TimeSpan.FromMinutes(Math.Max(1, _alertCooldownMinutes));
@@ -497,7 +516,7 @@ public sealed partial class DarlingWorker
                                time. Wraparound and slot findings are keyed by their own subject (database, slot);
                                the horizon finding comes from the one winning row. */
                             "collection",
-                            Tier0NewestSample(finding, wraparound, xmin, slots), now),
+                            Tier0NewestSample(finding, wraparound, xmin, slots, sequences), now),
                         DetailText: null,
                         finding.NumericCurrentValue,
                         finding.NumericThresholdValue,
