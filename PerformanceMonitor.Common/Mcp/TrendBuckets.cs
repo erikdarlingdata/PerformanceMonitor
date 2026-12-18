@@ -128,16 +128,18 @@ internal static class TrendBuckets
     /// still auto-sizing to one-minute points on windows an hour or shorter, where that already fits.</summary>
     public const int PgIoMcpAutoPoints = 70;
 
-    /// <summary><c>get_pg_database_trend</c>: about 270 bytes a point.</summary>
-    public const int PgDatabaseMaxPoints = 1000;
+    /// <summary><c>get_pg_database_trend</c>: about 270 bytes a point until #12053 added the eight session fields,
+    /// about 600 since (measured 548 with the session fields null), so the cap fell from 1000 to keep a week under
+    /// the 320 KB ceiling <c>TrendPayloadBudgetLiveTests</c> holds the widest answer to.</summary>
+    public const int PgDatabaseMaxPoints = 540;
 
     /// <summary><c>get_pg_database_trend</c>'s own MCP auto-sizing target (#8568), narrower than the shared
     /// <see cref="McpPointBudget"/> for the same reason as <see cref="PgIoMcpAutoPoints"/>: a point measured about
     /// 280 bytes with its envelope on a production store, so a day at the shared target's 10-minute points (145)
-    /// answered 41 KB, over <see cref="McpResponseBudget.DefaultBytes"/> (32 KB). 90 keeps the answer under about
-    /// 26 KB at any window: a day is 30-minute points, four hours 5-minute ones, and an hour or less still
-    /// auto-sizes to one-minute points.</summary>
-    public const int PgDatabaseMcpAutoPoints = 90;
+    /// answered 41 KB, over <see cref="McpResponseBudget.DefaultBytes"/> (32 KB). The eight session fields of #12053 took a
+    /// point to about 600 bytes (a 168-hour answer at the old 90 target was 46 KB), so the target is 50: a day is
+    /// still 30-minute points, four hours 5-minute ones, and an hour or less one-minute ones.</summary>
+    public const int PgDatabaseMcpAutoPoints = 50;
 
     /* The rest of the trend family (#3960), sized the same way. */
 
