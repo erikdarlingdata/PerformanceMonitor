@@ -129,6 +129,10 @@ LIMIT 1";
     /// <c>arg_max</c> of a struct, so both values come from the same row. The order is the window's: collection_time, then execution_count, with
     /// a NULL count lowest (it was NULLS LAST under DESC), kept by the COALESCE in the key only. The long-lived process paid about twice the
     /// window's CPU a fresh one did, and the aggregate allocates less.</para>
+    ///
+    /// <para>The statement is built per store because <c>texts</c> reads the hot table and the archive files apart, which the
+    /// <c>v_query_store_stats</c> view does not allow (#11909, <see cref="BuildObjectUsageStatementsSql"/>). A store with no archive files reads the
+    /// hot rows alone. Call it with the read lock held, as the read does, so the file listing and the read see the same archive.</para>
     /// </summary>
     internal static string ObjectUsageStatementsSqlFor(DuckDbInitializer store)
     {
