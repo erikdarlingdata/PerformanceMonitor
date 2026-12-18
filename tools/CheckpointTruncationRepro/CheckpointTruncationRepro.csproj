@@ -1,0 +1,18 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <RootNamespace>CheckpointTruncationRepro</RootNamespace>
+    <AssemblyName>CheckpointTruncationRepro</AssemblyName>
+    <IsPackable>false</IsPackable>
+  </PropertyGroup>
+
+  <!-- No VersionOverride, deliberately: this repro must track the DuckDB that Lite ships, because the bug it measures
+       (duckdb#29206, #12041) lives in one DuckDB release and the question on a bump is whether it is still there. -->
+  <ItemGroup>
+    <PackageReference Include="DuckDB.NET.Data" />
+    <PackageReference Include="DuckDB.NET.Bindings.Full" />
+  </ItemGroup>
+</Project>

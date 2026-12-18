@@ -86,7 +86,7 @@ public partial class LocalDataService
     /// <summary>
     /// Creates and opens a DuckDB connection wrapped in a read lock.
     /// The lock prevents archive DELETEs, compaction and file moves from reorganizing the database file
-    /// while this connection is reading from it. The post-collection CHECKPOINT runs beside it (#11264).
+    /// while this connection is reading from it. The post-collection CHECKPOINT takes the write lock, so it waits for this lock and no read starts inside it (#12041).
     /// </summary>
     internal Task<LockedConnection> OpenConnectionAsync(
         [CallerMemberName] string? holderMember = null, [CallerFilePath] string? holderFile = null)
