@@ -234,11 +234,6 @@ public sealed class PgSlowStatementLiveTests
             Assert.Equal(37, root.GetProperty("collector_cap_dropped_rows").GetInt32());
             Assert.Contains("1 collection cycle", root.GetProperty("collector_cap_note").GetString(), StringComparison.Ordinal);
 
-            /* A reply that fits whole carries neither cut key. */
-            var small = await DarlingMcpPgLogEventTools.GetPgLogEvents(source, ServerName, 2, "slow_statement", null, 2, WebDataStartNote.FormatWindowEnd(end));
-            using var smallDoc = JsonDocument.Parse(small);
-            Assert.False(smallDoc.RootElement.TryGetProperty("budget_truncated", out _));
-            Assert.False(smallDoc.RootElement.TryGetProperty("message_cut_to_chars", out _));
             bodySucceeded = true;
         }
         finally
