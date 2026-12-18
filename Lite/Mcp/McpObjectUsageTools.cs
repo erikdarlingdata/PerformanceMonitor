@@ -95,14 +95,37 @@ public sealed class McpObjectUsageTools
                    through this server's clock, as get_index_usage does (#4793). */
                 var serverClock = await phases.TimeAsync("server clock", () => McpServerLocalWindow.ClockForAsync(dataService, resolved.ServerId));
 
+                /* #11909: the tables read needs neither the executions nor the references, so it runs beside them and its time hides inside theirs.
+                   The store's async reads complete on the calling thread, so only a task of its own overlaps them (and the read lock is taken and
+                   released on that task's thread). It times itself and the phase is added after the await: the phase list is not safe to add to
+                   from two threads, and the executions read adds to it as it runs. The tally flows into the task, so its lock wait still counts. */
+                var tablesTask = Task.Run(async () =>
+                {
+                    var started = Stopwatch.GetTimestamp();
+                    var read = await dataService.GetObjectUsageTablesAsync(resolved.ServerId, database, windowStart);
+                    return (Read: read, Ticks: Stopwatch.GetTimestamp() - started);
+                });
+
+                ObjectExecutionWindow executions;
+                ObjectReferenceWindow references;
+                try
+                {
+                    executions = await dataService.GetObjectExecutionsAsync(resolved.ServerId, database, windowStart, phases);
+                    references = await dataService.GetObjectReferencesAsync(resolved.ServerId, database, windowStart, executions, phases, scanCache);
+                }
+                catch
+                {
+                    /* The call fails with this error, as it did when the reads ran in order. Wait for the tables read first, so it is not left running
+                       against the store after the call has answered, and so its own fault is observed and not raised as an unobserved task. */
+                    try { await tablesTask; } catch (Exception) { /* the error being thrown is the one that counts */ }
+                    throw;
+                }
+
                 /* The phase is named for the path that read the tables, so the line says it without a second field. */
-                var tablesStarted = Stopwatch.GetTimestamp();
-                var tablesRead = await dataService.GetObjectUsageTablesAsync(resolved.ServerId, database, windowStart);
-                phases.Add(tablesRead.AnsweredFrom == "chain" ? "tables from chain" : tablesRead.AnsweredFrom.StartsWith("chain", StringComparison.Ordinal) ? "tables from chain and fold" : "tables from fold", Stopwatch.GetTimestamp() - tablesStarted);
+                var (tablesRead, tablesTicks) = await tablesTask;
+                phases.Add(tablesRead.AnsweredFrom == "chain" ? "tables from chain" : tablesRead.AnsweredFrom.StartsWith("chain", StringComparison.Ordinal) ? "tables from chain and fold" : "tables from fold", tablesTicks);
                 answeredFrom = tablesRead.AnsweredFrom;
                 var tables = tablesRead.Result;
-                var executions = await dataService.GetObjectExecutionsAsync(resolved.ServerId, database, windowStart, phases);
-                var references = await dataService.GetObjectReferencesAsync(resolved.ServerId, database, windowStart, executions, phases, scanCache);
 
                 if (tables.SnapshotCount == 0 && executions.Modules.Count == 0 && references.References.Count == 0)
                 {

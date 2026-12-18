@@ -507,6 +507,47 @@ public sealed class ObjectUsageToolTests : IClassFixture<SharedDuckDbFixture>, I
     }
 
     [Fact]
+    public async Task TheTablesRead_StartsBeforeTheExecutionsReadFinishes_AndTheReplyIsTheSame()
+    {
+        /* #11909: the tables read needs neither the executions nor the references, so the call runs it beside them. Each read holds its first
+           connection open here until the test lets go. The old code ran the tables read to the end before the executions read began, so the
+           executions read never opened while the tables read was held. */
+        await LogRunAsync("index_object_stats", 9_000_101L);
+        await InsertIndexAsync(Day(30), StartA, "NODE1", 100, "Orders", 1_000, 10);
+        await InsertIndexAsync(Day(1), StartA, "NODE1", 100, "Orders", 1_100, 12);
+        var expected = await CallAsync();
+
+        using var tablesOpen = new System.Threading.ManualResetEventSlim();
+        using var executionsOpen = new System.Threading.ManualResetEventSlim();
+        using var release = new System.Threading.ManualResetEventSlim();
+        _dataService.ConnectionOpened = _ =>
+        {
+            /* Which read opened this connection: the reads complete on the calling thread, so the stack names it. */
+            var stack = Environment.StackTrace;
+            if (stack.Contains("GetObjectUsageTablesAsync", StringComparison.Ordinal)) tablesOpen.Set();
+            else if (stack.Contains("GetObjectExecutionsAsync", StringComparison.Ordinal)) executionsOpen.Set();
+            else return;
+            release.Wait(TimeSpan.FromSeconds(30));
+        };
+
+        try
+        {
+            var call = Task.Run(() => CallAsync());
+            var bothOpen = tablesOpen.Wait(TimeSpan.FromSeconds(10)) && executionsOpen.Wait(TimeSpan.FromSeconds(10));
+            release.Set();
+            var root = await call;
+
+            Assert.True(bothOpen, "the executions read did not open while the tables read was still held open");
+            Assert.Equal(expected.ToString(), root.ToString());
+        }
+        finally
+        {
+            release.Set();
+            _dataService.ConnectionOpened = null;
+        }
+    }
+
+    [Fact]
     public async Task TheExecutionRead_CarriesTheCaptureMode_ANonAllModeInTheWindowWins_AndOneBeforeTheWindowDoesNot()
     {
         /* Review of #8855, the same rule as Darling's read: AUTO inside the window wins over a later ALL, and a mode before the window is
