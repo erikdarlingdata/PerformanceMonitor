@@ -39,6 +39,8 @@ Only a pre-approved lane adds one. The version bump obligations are in `migratio
 - Payload budget: `McpResponseBudget.DefaultBytes` is 32 KB. A read that adds fields per row or point lowers its cap, as `TrendBuckets.PgDatabaseMaxPoints` did in #12059. `TrendPayloadBudgetLiveTests` holds the widest answer under 320 KB.
 - Tool counts come from `DarlingMcpInstructions.RegisteredToolNames()`, so no number is edited. `DarlingMcpInstructionsBudgetTests` caps the instruction text length.
 - A new tool: a row in `DarlingMcpServedToolsPerPolicyTests` (`name 11111 FanOut server_name`), a row in `docs/darling/mcp-tool-tables.md`, and a `ServerPageTabsTests` entry (tool to collector table) for a server page read. A new guide family adds `McpToolGuideHeads.<Family>.cs`. An extended tool adds its phrase to the existing one (`McpToolGuideHeads.PgA.cs`).
+- `DarlingPgReadSqlParsesLiveTests` is a census over every `DarlingPg*Reader` type. A new reader must declare the SQL statements it runs, or the census fails.
+- C# cannot splice a `const int` into a `const string` with interpolation. Use a `static readonly string`, or write the number into the literal.
 - First run: `McpToolGuideTests`, `McpToolsListBudgetTests`, `DarlingMcpServedToolsPerPolicyTests`, `DarlingMcpInstructionsBudgetTests`, `DarlingMcpToolTablesDocTests`.
 
 ### 6. An analysis fact and finding (#12062)
@@ -47,6 +49,9 @@ Copy the eviction fact: grep `ConfigStatStatementsEviction` and `EvictionFinding
 - `Darling.Analysis`: `PgTarget<Name>Read.cs` and its `Named(Read...)` entry in `PgTargetFactCollector`. A read of a collect table takes a lower bound on `collection_time` (`PgTargetConfigSnapshotBoundTests`).
 - `Darling.Service/Mcp`: `PgConfigAuditText.cs`, `PgTargetToolRecommendations.cs` (tools that exist), the value display in `DarlingMcpTools.cs`.
 - Pins: `PgConfigAuditTextTests` (add a `Case` with a healthy and a fired fact), `AnalysisTextPunctuationTests`, `PgTargetConfigSnapshotBoundTests`. Model your own tests on `PgStatementsEvictionFindingTests`.
+- A key that starts `CONFIG_PG_` also appears as a setting row in `audit_config`. A fact that is not a setting takes a `PG_` key on its source.
+- `ConfigAdvisoryRoots` has a census that allows only convention and posture keys. Score a new advisory above the 0.5 line instead of listing it there.
+- A new fact source moves the pinned source counts. Grep the tests for the source count before the first build.
 - First run: `PgConfigAuditTextTests`, `AnalysisTextPunctuationTests`, your finding class.
 
 ### 7. Web and Viewer panels (#12063)
