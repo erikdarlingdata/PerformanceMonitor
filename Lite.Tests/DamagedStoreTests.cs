@@ -281,15 +281,9 @@ public class DamagedStoreTests : IDisposable
     [Fact]
     public async Task AFileThatADatabaseCheckpointShrankBetweenTheReads_IsNotShort()
     {
-        /* The copy is the store as it was with one table. Then a second table grows the store, so the size DuckDB reports is larger than the copy.
-           While the length check runs, the table is dropped and a checkpoint truncates the store, as DuckDB's own WAL-threshold checkpoint can. */
-        var first = await OpenStoreWithRowsAsync();
-        first.Dispose();
-        var copyPath = Path.Combine(_tempDir, "before.duckdb");
-        File.Copy(_dbPath, copyPath);
-        var duckDb = new DuckDbInitializer(_dbPath);
-        _initializers.Add(duckDb);
-        await duckDb.InitializeAsync();
+        /* A second table grows the store, so the size DuckDB reports is larger than the file the check is pointed at (one block short of it). While
+           the check runs, the table is dropped and a checkpoint truncates the store, as DuckDB's own WAL-threshold checkpoint can. */
+        var duckDb = await OpenStoreWithRowsAsync();
         using (var connection = duckDb.CreateConnection())
         {
             connection.Open();
@@ -297,9 +291,14 @@ public class DamagedStoreTests : IDisposable
             Execute(connection, "CHECKPOINT");
         }
 
-        duckDb.StoreFileForLengthCheckForTests = copyPath;
         var (grownBlocks, blockSize) = Blocks(duckDb);
-        Assert.True(DuckDbInitializer.StoreHeaderBytes + grownBlocks * blockSize > new FileInfo(copyPath).Length, "the size read before the truncate is larger than the file");
+        var copyPath = Path.Combine(_tempDir, "one-block-short.duckdb");
+        using (var stream = new FileStream(copyPath, FileMode.Create, FileAccess.Write, FileShare.None))
+        {
+            stream.SetLength(DuckDbInitializer.StoreHeaderBytes + (grownBlocks - 1) * blockSize);
+        }
+
+        duckDb.StoreFileForLengthCheckForTests = copyPath;
         duckDb.AfterStoreLengthReadForTests = () =>
         {
             using var connection = duckDb.CreateConnection();
