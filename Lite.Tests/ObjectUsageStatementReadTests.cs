@@ -603,4 +603,55 @@ JOIN wanted AS w
             },
             rows.OrderBy(r => r.Executions).Select(r => (r.Database, r.Executions, r.Text)).ToArray());
     }
+
+    [Fact]
+    public async Task WhenTheArchiveViewFellBackToTableOnly_TheStatementReadReturnsTheHotRows_AndDoesNotReadTheFilesTheViewGaveUp()
+    {
+        Directory.CreateDirectory(_root);
+        using var store = new DuckDbInitializer(StorePath);
+        using var connection = await SeedAndArchiveAsync(
+            store,
+            c =>
+            {
+                Snapshot(c, _end.AddDays(-12), "Other", 1, 100, 5, "select 1 from Sales.dbo.vArchived", false);
+                Snapshot(c, _end.AddDays(-2), "Other", 2, 201, 11, "select 1 from [SALES].dbo.vHot", false);
+                Snapshot(c, _end.AddDays(-2), "Sales", 4, 203, 9, null, false);
+            },
+            archiveOlderThanDays: 5);
+
+        /* A file whose execution_count is a struct cannot be unioned with the hot table's bigint, so the view's build fails and falls back. */
+        using (var write = new DuckDBConnection($"Data Source={StorePath}"))
+        {
+            await write.OpenAsync(TestContext.Current.CancellationToken);
+            var path = Path.Combine(store.ArchivePath, "20200101_0000_query_store_stats.parquet").Replace("\\", "/");
+            Run(write, $"COPY (SELECT {ServerId} AS server_id, {{'a': 1}} AS execution_count) TO '{DuckDbInitializer.EscapeSqlPath(path)}' (FORMAT parquet)");
+        }
+
+        await store.CreateArchiveViewsAsync();
+
+        var data = new LocalDataService(store);
+        using var read = await data.OpenConnectionAsync();
+        using var command = read.CreateCommand();
+        command.CommandText = LocalDataService.ObjectUsageStatementsSqlFor(store);
+        command.Parameters.Add(new DuckDBParameter { Value = ServerId });
+        command.Parameters.Add(new DuckDBParameter { Value = "Sales" });
+        command.Parameters.Add(new DuckDBParameter { Value = _end.AddDays(-30) });
+        var rows = new List<(string Database, long Executions, string? Text)>();
+        using (var reader = await command.ExecuteReaderAsync(TestContext.Current.CancellationToken))
+        {
+            while (await reader.ReadAsync(TestContext.Current.CancellationToken))
+            {
+                rows.Add((reader.GetString(0), reader.GetInt64(1), reader.IsDBNull(3) ? null : reader.GetString(3)));
+            }
+        }
+
+        /* The archived snapshot is not read: the view is table-only, and the read follows it. */
+        Assert.Equal(
+            new[]
+            {
+                ("Sales", 9L, (string?)null),
+                ("Other", 11L, "select 1 from [SALES].dbo.vHot"),
+            },
+            rows.OrderBy(r => r.Executions).Select(r => (r.Database, r.Executions, r.Text)).ToArray());
+    }
 }

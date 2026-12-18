@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Data;
 using System.Diagnostics;
@@ -4477,11 +4478,15 @@ QUALIFY ROW_NUMBER() OVER (PARTITION BY {dedupKey} ORDER BY collection_time {(Ar
                 using var cmd = connection.CreateCommand();
                 cmd.CommandText = viewSql;
                 await cmd.ExecuteNonQueryAsync();
+                _tableOnlyArchiveViews.TryRemove(table, out _);
             }
             catch (Exception ex)
             {
                 /* Schema mismatch between hot table and old parquet — fall back to table-only view */
                 _logger?.LogWarning(ex, "Failed to create archive view for {Table}, using table-only view", table);
+                /* #11909: a read that unions the archive's files itself asks ArchiveViewParquetGlobs, so it skips them
+                   exactly when this view does, and keeps returning the hot rows. */
+                _tableOnlyArchiveViews[table] = 0;
                 try
                 {
                     using var fallbackCmd = connection.CreateCommand();
@@ -4761,6 +4766,19 @@ QUALIFY ROW_NUMBER() OVER (PARTITION BY {dedupKey} ORDER BY collection_time {(Ar
         }
 
         return globs;
+    }
+
+    /// <summary>The tables whose <c>v_</c> view was last built table-only because the archive's files could not be unioned with the hot table (#11909).</summary>
+    private readonly ConcurrentDictionary<string, byte> _tableOnlyArchiveViews = new();
+
+    /// <summary>
+    /// The globs a table's archive view actually reads: <see cref="ArchiveParquetGlobs"/>, or none while the view is table-only after its
+    /// build failed (#11909). A read that unions the archive's files itself (the object usage statement read) uses this, so it includes the
+    /// archive exactly when the view does. Reading the files the view gave up on throws, where the view's own reads return the hot rows.
+    /// </summary>
+    internal List<string> ArchiveViewParquetGlobs(string table)
+    {
+        return _tableOnlyArchiveViews.ContainsKey(table) ? new List<string>() : ArchiveParquetGlobs(table);
     }
 
     /* The read_parquet source argument for one or more globs: a quoted string for one, a list for several. */
