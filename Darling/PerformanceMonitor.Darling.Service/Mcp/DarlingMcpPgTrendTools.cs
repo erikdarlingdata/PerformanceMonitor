@@ -640,7 +640,7 @@ public sealed class DarlingMcpPgTrendTools
     }
 
     [DarlingToolAccess(ToolAccess.Read)]
-    [McpServerTool(Name = "get_pg_database_trend"), Description("Gets a time series for ONE PostgreSQL database from pg_stat_database: temp-file spills, cache-hit ratio, deadlocks and rollback share, bucketed to as_of. Differenced per interval - the raw counters are cumulative, and a real cliff averages out otherwise. cache_hit_pct/rollback_pct are null, not 0, on an interval with no accesses or no completed transactions. deadlocks is a COUNT per point, not a rate. A point spanning a stats reset reports everything since, never a quiet interval. Empty: wrong name, only one snapshot so far, or none in the window - the message says which. <<GUIDE>> Gets a time series for ONE PostgreSQL database from pg_stat_database, in time buckets: temp-file spills, the buffer-cache hit ratio (with each bucket's worst interval), deadlocks and the rollback share. hours_back reaches 720 (30 days). This is where the cache hit ratio becomes usable at all - pg_stat_database's counters are cumulative since the last reset, so the ratio computed from them raw is a lifetime average that barely moves, and a database that fell off a cliff an hour ago still reports 99% because of the weeks behind it. Differenced per interval, the cliff is visible. Temp files are the same story: 'this database spilled 40 GB this week' does not say whether it was one bad afternoon or a steady leak, and the two have different fixes. Deadlocks are reported as a COUNT per point rather than a rate, because they are discrete server-recorded events. Omit database to follow the biggest temp-file spiller. PostgreSQL's shared-relations row - the cluster-wide catalog, which has a NULL database name - is followable by passing '(shared relations)' but is never chosen automatically. A point holding an interval that spans a pg_stat_reset or a crash restart is flagged and reports everything since the reset, rather than the quiet interval that clamping the difference at zero would show. Works on every PostgreSQL major and on a standby, where sorts spill exactly the way they do on a writer." + McpHelpers.UtcCollectionTimeDescription)]
+    [McpServerTool(Name = "get_pg_database_trend"), Description("Gets a time series for ONE PostgreSQL database from pg_stat_database: temp-file spills, cache-hit ratio, deadlocks, rollback share, session time and connection drops, bucketed to as_of. Differenced per interval - the raw counters are cumulative. cache_hit_pct/rollback_pct are null, not 0, on an empty interval. deadlocks is a COUNT per point, not a rate. Session fields are null before PostgreSQL 14. A point spanning a stats reset reports everything since, never a quiet interval. Empty: wrong name, only one snapshot so far, or none in the window - the message says which. <<GUIDE>> Gets a time series for ONE PostgreSQL database from pg_stat_database, in time buckets: temp-file spills, the buffer-cache hit ratio (with each bucket's worst interval), deadlocks and the rollback share. hours_back reaches 720 (30 days). This is where the cache hit ratio becomes usable at all - pg_stat_database's counters are cumulative since the last reset, so the ratio computed from them raw is a lifetime average that barely moves, and a database that fell off a cliff an hour ago still reports 99% because of the weeks behind it. Differenced per interval, the cliff is visible. Temp files are the same story: 'this database spilled 40 GB this week' does not say whether it was one bad afternoon or a steady leak, and the two have different fixes. Deadlocks are reported as a COUNT per point rather than a rate, because they are discrete server-recorded events. Each point also carries session_time_ms, active_time_ms and idle_in_transaction_time_ms (milliseconds the point's intervals added), idle_in_transaction_pct (idle-in-transaction time over session time, the share that holds back vacuum) and the sessions started and ended abandoned, by a fatal error or killed. They are null, never 0, where no interval measured them: rows stored before the V367 upgrade and any server below PostgreSQL 14, which has no such columns. A counter that goes down across a reset counts the new value whole, the rule every figure here follows. Omit database to follow the biggest temp-file spiller. PostgreSQL's shared-relations row - the cluster-wide catalog, which has a NULL database name - is followable by passing '(shared relations)' but is never chosen automatically. A point holding an interval that spans a pg_stat_reset or a crash restart is flagged and reports everything since the reset, rather than the quiet interval that clamping the difference at zero would show. Works on every PostgreSQL major and on a standby, where sorts spill exactly the way they do on a writer." + McpHelpers.UtcCollectionTimeDescription)]
     public static Task<string> GetPgDatabaseTrend(
         NpgsqlDataSource postgres,
         [Description("Server name or display name.")] string? server_name = null,
@@ -760,6 +760,12 @@ public sealed class DarlingMcpPgTrendTools
             var rated = points.Where(p => p.WorstCacheHitPct.HasValue).ToList();
             var worst = rated.OrderBy(p => p.WorstCacheHitPct!.Value).FirstOrDefault();
             var resets = points.Sum(p => p.CounterResets);
+            /* #12053: null when no point measured the column (a pre-V367 row or a server below 14), never the zero a
+               plain Sum over nullable values would give. */
+            static long? SumLong(IEnumerable<long?> values) => values.Any(v => v.HasValue) ? values.Sum(v => v ?? 0) : null;
+            static double? SumDouble(IEnumerable<double?> values) => values.Any(v => v.HasValue) ? values.Sum(v => v ?? 0) : null;
+            var sessionTimeMs = SumDouble(points.Select(p => p.SessionTimeMs));
+            var idleTimeMs = SumDouble(points.Select(p => p.IdleInTransactionTimeMs));
 
             double? windowHitPct = totalAccesses > 0
                 ? Math.Round((double)totalHits / totalAccesses * 100, 2)
@@ -794,6 +800,18 @@ public sealed class DarlingMcpPgTrendTools
                 total_temp_files = totalTempFiles,
                 total_temp_bytes = totalTempBytes,
                 total_deadlocks = points.Sum(p => p.Deadlocks),
+                /* #12053: the window's session time and connection drops, summed from the points. Null when nothing in the
+                   window measured them. idle_in_transaction_pct_window is idle over session time for the window. */
+                total_session_time_ms = sessionTimeMs is { } st ? Math.Round(st, 0) : (double?)null,
+                total_active_time_ms = SumDouble(points.Select(p => p.ActiveTimeMs)) is { } at ? Math.Round(at, 0) : (double?)null,
+                total_idle_in_transaction_time_ms = idleTimeMs is { } it ? Math.Round(it, 0) : (double?)null,
+                idle_in_transaction_pct_window = sessionTimeMs is > 0 && idleTimeMs is { } idle
+                    ? Math.Round(idle / sessionTimeMs.Value * 100, 2)
+                    : (double?)null,
+                total_sessions = SumLong(points.Select(p => p.Sessions)),
+                total_sessions_abandoned = SumLong(points.Select(p => p.SessionsAbandoned)),
+                total_sessions_fatal = SumLong(points.Select(p => p.SessionsFatal)),
+                total_sessions_killed = SumLong(points.Select(p => p.SessionsKilled)),
                 /* The RANGE, not just the average. The average over the window is what the single-window
                    read already gives; the reason to difference per interval is that a database can average
                    99% and still have spent twenty minutes at 40%, and only the floor says so. */
@@ -820,7 +838,10 @@ public sealed class DarlingMcpPgTrendTools
                      + "transactions, because a ratio over nothing is absent rather than bad; "
                      + "worst_cache_hit_pct is the point's worst single interval. deadlocks is a "
                      + "COUNT for the point, not a rate: they are discrete events, and per-second would "
-                     + "render every real one as four leading zeros."
+                     + "render every real one as four leading zeros. The session fields (session_time_ms, "
+                     + "active_time_ms, idle_in_transaction_time_ms, idle_in_transaction_pct, sessions, "
+                     + "sessions_abandoned, sessions_fatal, sessions_killed) are NULL where no interval measured "
+                     + "them - stored before the counters were kept, or a server below PostgreSQL 14."
                      + (resets > 0
                          ? $"  {CountText.Plural(resets, "interval")} {(resets == 1 ? "spans" : "span")} a statistics RESET - pg_stat_reset(), or a crash "
                            + "restart discarding the statistics - and report everything since the reset "
@@ -843,6 +864,15 @@ public sealed class DarlingMcpPgTrendTools
                        survives the bucket's pooled ratio. */
                     worst_cache_hit_pct = p.WorstCacheHitPct is { } worstHit ? Math.Round(worstHit, 2) : (double?)null,
                     peak_temp_bytes_per_second = p.PeakTempBytesPerSecond is { } peakSpill ? Math.Round(peakSpill, 1) : (double?)null,
+                    /* #12053: null where no interval of the point measured the column, never zero. */
+                    session_time_ms = p.SessionTimeMs is { } sessionMs ? Math.Round(sessionMs, 0) : (double?)null,
+                    active_time_ms = p.ActiveTimeMs is { } activeMs ? Math.Round(activeMs, 0) : (double?)null,
+                    idle_in_transaction_time_ms = p.IdleInTransactionTimeMs is { } idleMs ? Math.Round(idleMs, 0) : (double?)null,
+                    idle_in_transaction_pct = p.IdleInTransactionPct is { } idlePct ? Math.Round(idlePct, 2) : (double?)null,
+                    sessions = p.Sessions,
+                    sessions_abandoned = p.SessionsAbandoned,
+                    sessions_fatal = p.SessionsFatal,
+                    sessions_killed = p.SessionsKilled,
                 }),
             }, McpHelpers.JsonOptions), notice);
         }
