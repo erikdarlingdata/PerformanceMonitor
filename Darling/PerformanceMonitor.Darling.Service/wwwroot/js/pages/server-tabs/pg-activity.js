@@ -190,6 +190,16 @@ export const PG_LOG_EVENT_COLUMNS = [
   { key: "times_seen", label: "Sightings", format: "int", small: true },
 ];
 
+/* #12056: the control plane's own events (failover, restart, parameter change, maintenance, low storage) of an Aurora or RDS instance. */
+export const PG_INSTANCE_EVENT_COLUMNS = [
+  { key: "event_time", label: "When", format: "time" },
+  { key: "event_kind", label: "Kind", small: true },
+  { key: "source_type", label: "Source", small: true },
+  { key: "source_id", label: "Instance or cluster" },
+  { key: "categories", label: "AWS categories", small: true },
+  { key: "message", label: "Message" },
+];
+
 /* n_distinct and correlation are the two the planner actually turns into a row estimate, so they lead.
    num2 throughout: correlation lives between -1 and 1 and num1 would round most real values to 0.0 or 1.0,
    which is the difference between "clustered" and "not" rendered as the same number. */

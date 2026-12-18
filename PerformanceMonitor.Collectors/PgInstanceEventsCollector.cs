@@ -50,6 +50,12 @@ public sealed class PgInstanceEventsCollector : PostgresCollectorDefinitionBase<
         string Categories,
         string Message);
 
+    /// <summary>The closed vocabulary of <c>event_kind</c>, which the read validates a filter against. The ingestor writes these names.</summary>
+    public static readonly IReadOnlyList<string> Kinds = new[]
+    {
+        "failover", "restart", "parameter_change", "maintenance", "low_storage", "other",
+    };
+
     public override string Name => "pg_instance_events";
 
     public override string TargetTable => "pg_instance_events";
