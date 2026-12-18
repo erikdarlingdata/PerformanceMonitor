@@ -1809,7 +1809,7 @@ SELECT
     /* V366 (#12021) adds collect.servers.is_in_recovery, a nullable column never dropped. Found by catalog, so the answer does not depend on the connecting role's privileges. */
     EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = to_regclass('collect.servers') AND attname = 'is_in_recovery' AND NOT attisdropped),
     /* V367 (#12054) adds the JIT and stddev_exec_time_ms columns to collect.pg_statement_stats, nullable and never dropped. Found by catalog (the rung's last column), so the answer does not depend on the connecting role's privileges, on every store, with or without TimescaleDB. */
-    EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = to_regclass('collect.pg_statement_stats') AND attname = 'jit_deform_time_ms' AND NOT attisdropped)";
+    EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = to_regclass('collect.pg_statement_stats') AND attname = 'stddev_exec_time_ms' AND NOT attisdropped)";
 
     /// <summary>The store schema version this viewer build requires — the highest migration it knows
     /// (<see cref="StorageVersion.SchemaVersion"/>). The connect-time gate blocks a store below this.</summary>

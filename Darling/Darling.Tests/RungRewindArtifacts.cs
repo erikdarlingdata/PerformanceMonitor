@@ -1216,9 +1216,9 @@ DROP TABLE IF EXISTS collect.query_store_comparison_daily_failures;"),
         // V366 (#12021): the registry's probed PostgreSQL role, the probe's sentinel (the column in the catalog). The rewind drops the column, so a re-run of V366 adds it again, empty.
         new(366, "hasServersIsInRecovery",
             @"ALTER TABLE collect.servers DROP COLUMN IF EXISTS is_in_recovery;"),
-        // V367 (#12054): the JIT counters and the stddev on the statement stats, the probe's sentinel (the jit_deform_time_ms column in the catalog). The rewind drops the seven columns, so a re-run of V367 adds them again, empty. Safe on a store that never had them.
+        // V367 (#12054): the JIT counters and the stddev on the statement stats, the probe's sentinel (the stddev_exec_time_ms column in the catalog). The rewind drops the three columns, so a re-run of V367 adds them again, empty. Safe on a store that never had them.
         new(367, "hasStatementStatsJit",
-            @"ALTER TABLE collect.pg_statement_stats DROP COLUMN IF EXISTS jit_functions, DROP COLUMN IF EXISTS jit_generation_time_ms, DROP COLUMN IF EXISTS jit_inlining_time_ms, DROP COLUMN IF EXISTS jit_optimization_time_ms, DROP COLUMN IF EXISTS jit_emission_time_ms, DROP COLUMN IF EXISTS stddev_exec_time_ms, DROP COLUMN IF EXISTS jit_deform_time_ms;"),
+            @"ALTER TABLE collect.pg_statement_stats DROP COLUMN IF EXISTS jit_functions, DROP COLUMN IF EXISTS jit_time_ms, DROP COLUMN IF EXISTS stddev_exec_time_ms;"),
     ];
 
     /// <summary>

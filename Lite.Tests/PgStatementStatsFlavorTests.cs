@@ -116,16 +116,16 @@ public class PgStatementStatsFlavorTests
            stored: the statements epoch stats_reset (#3653 A5), and — since #4428 — stats_since and
            target_now and — since #4677 — the pg_stat_statements eviction counter stats_dealloc, last, so every stored ordinal is where it was. */
         Assert.Equal(PgStatementStatsCollector.Instance.PayloadColumns.Count - 4 + 4, aurora.Count);
-        Assert.Equal("statements_stats_reset", aurora[^12]);
-        Assert.Equal("stats_since", aurora[^11]);
-        Assert.Equal("target_now", aurora[^10]);
-        Assert.Equal("stats_dealloc", aurora[^9]);
+        Assert.Equal("statements_stats_reset", aurora[^8]);
+        Assert.Equal("stats_since", aurora[^7]);
+        Assert.Equal("target_now", aurora[^6]);
+        Assert.Equal("stats_dealloc", aurora[^5]);
         /* #7731: the database name, a STORED column appended after them, so every ordinal before it is where it was. */
-        Assert.Equal("database_name", aurora[^8]);
-        /* #12054: the five JIT columns, the stddev and jit_deform_time, seven more STORED columns appended last. */
-        Assert.Equal("jit_functions", aurora[^7]);
-        Assert.Equal("stddev_exec_time", aurora[^2]);
-        Assert.Equal("jit_deform_time", aurora[^1]);
+        Assert.Equal("database_name", aurora[^4]);
+        /* #12054: the JIT function count, the one JIT time and the stddev, three more STORED columns appended last. */
+        Assert.Equal("jit_functions", aurora[^3]);
+        Assert.Equal("jit_time", aurora[^2]);
+        Assert.Equal("stddev_exec_time", aurora[^1]);
     }
 
     /// <summary>

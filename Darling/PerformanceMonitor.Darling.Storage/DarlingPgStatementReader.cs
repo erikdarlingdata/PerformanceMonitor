@@ -61,16 +61,17 @@ public static class DarlingPgStatementReader
         /* #7731: the database's name, or null when no snapshot in the window carried one (rows stored before V249). The reply and the grids then
            say "database <id>"; the null is kept here so a caller never mistakes the placeholder for a real name. */
         string? DatabaseName = null,
-        /* #12054: the window's JIT compile time (generation, inlining, optimization and emission, plus deform on PostgreSQL 17 and later, milliseconds, summed) and the functions it compiled.
+        /* #12054: the window's JIT compile time (generation, inlining, optimization and emission, milliseconds, summed, never deform: PostgreSQL 17 counts deform inside generation) and the functions it compiled.
            NULL when no sample in the window reported them: pg_stat_statements before 1.10 (PostgreSQL 14 and older) has no JIT columns, and NULL is not
            zero, which would say the statement never compiled. Zero when the source reported them and the window holds no interval. */
         double? JitTimeMs = null,
         long? JitFunctions = null,
-        /* #12054: the extension's own standard deviation of execution time and mean, both over the statement's whole life since its counters began and NOT
-           over the window, from the newest sample in the window. A deviation does not sum or difference, so it is read as a figure, never as a rate. NULL when
-           the newest samples predate V367. */
+        /* #12054: the standard deviation of execution time over the WINDOW's calls, pooled over every entry of the statement (user, toplevel), and the
+           window's mean it is read against (the same calls' total over their count). pg_stat_statements' stddev is the population one, so
+           calls x (stddev^2 + mean^2) adds and subtracts like a sum: the window's sum of squares is differenced like the other counters and the
+           spread rebuilt from it. NULL when no sample in the window carried a deviation (rows from before V367, pg_stat_statements before 1.8 has none). */
         double? StddevExecTimeMs = null,
-        double? LifetimeMeanExecTimeMs = null);
+        double? MeanExecTimeMs = null);
 
     /// <summary>
     /// One page of the top-queries read, plus the denominator its shares are taken over.
@@ -237,9 +238,9 @@ public static class DarlingPgStatementReader
                 wal_bytes,
                 /* #12054: the JIT times as one figure per sample, NULL when the source reports none (the four are NULL together). The deform time (pg_stat_statements 1.11, PostgreSQL 17) joins them where it exists and counts as 0 below, so the total is NULL only when the four are. */
                 jit_functions,
-                jit_generation_time_ms + jit_inlining_time_ms + jit_optimization_time_ms + jit_emission_time_ms + coalesce(jit_deform_time_ms, 0) AS jit_time_ms,
-                stddev_exec_time_ms,
-                mean_exec_time_ms
+                jit_time_ms,
+                /* #12054: the sum of squares of the entry's executions, calls x (stddev^2 + mean^2) over its life. NULL when the entry carries no deviation. */
+                CAST(calls AS double precision) * (power(stddev_exec_time_ms, 2) + power(mean_exec_time_ms, 2)) AS sum_sq_exec_time
             FROM pg_statement_stats AS p
             WHERE server_id = $1
             AND   collection_time > $2
@@ -279,9 +280,8 @@ public static class DarlingPgStatementReader
                 p.temp_blks_written,
                 p.wal_bytes,
                 p.jit_functions,
-                p.jit_generation_time_ms + p.jit_inlining_time_ms + p.jit_optimization_time_ms + p.jit_emission_time_ms + coalesce(p.jit_deform_time_ms, 0) AS jit_time_ms,
-                p.stddev_exec_time_ms,
-                p.mean_exec_time_ms
+                p.jit_time_ms,
+                CAST(p.calls AS double precision) * (power(p.stddev_exec_time_ms, 2) + power(p.mean_exec_time_ms, 2)) AS sum_sq_exec_time
             FROM pg_statement_stats AS p
             WHERE p.server_id = $1
             AND   p.collection_time <= $2
@@ -317,11 +317,10 @@ public static class DarlingPgStatementReader
                 storage_blks_read AS raw_storage_blks_read,
                 orcache_blks_hit  AS raw_orcache_blks_hit,
                 wal_bytes         AS raw_wal_bytes,
-                /* #12054: the JIT counters, undifferenced beside their deltas for the same reason, and the two lifetime figures the deviation reads as they are. */
+                /* #12054: the JIT counters and the sum of squares, undifferenced beside their deltas for the same reason. */
                 jit_functions     AS raw_jit_functions,
                 jit_time_ms       AS raw_jit_time_ms,
-                stddev_exec_time_ms,
-                mean_exec_time_ms,
+                sum_sq_exec_time  AS raw_sum_sq_exec_time,
                 /* #7909: the increment follows how the collector classified the sample's interval. delta_calls equal to
                    calls is a first sighting or a reset the collector could date, credited with the entry's whole accrual,
                    so the block figure is the cumulative value too and there is nothing earlier to difference against.
@@ -337,7 +336,10 @@ public static class DarlingPgStatementReader
                 CASE WHEN delta_calls = calls THEN temp_blks_written WHEN delta_calls = 0 THEN 0 ELSE GREATEST(temp_blks_written - LAG(temp_blks_written) OVER series, 0) END AS d_temp_blks_written,
                 CASE WHEN delta_calls = calls THEN wal_bytes         WHEN delta_calls = 0 THEN 0 ELSE GREATEST(wal_bytes         - LAG(wal_bytes)         OVER series, 0) END AS d_wal_bytes,
                 CASE WHEN delta_calls = calls THEN jit_functions     WHEN delta_calls = 0 THEN 0 ELSE GREATEST(jit_functions     - LAG(jit_functions)     OVER series, 0) END AS d_jit_functions,
-                CASE WHEN delta_calls = calls THEN jit_time_ms       WHEN delta_calls = 0 THEN 0 ELSE GREATEST(jit_time_ms       - LAG(jit_time_ms)       OVER series, 0) END AS d_jit_time_ms
+                CASE WHEN delta_calls = calls THEN jit_time_ms       WHEN delta_calls = 0 THEN 0 ELSE GREATEST(jit_time_ms       - LAG(jit_time_ms)       OVER series, 0) END AS d_jit_time_ms,
+                /* #12054: the sum of squares follows the same rule as every column above (a reset or first sighting credits the whole figure, an unmeasured
+                   interval 0, otherwise the clamped difference), so a reset inside the window drops that interval and never goes negative. */
+                CASE WHEN delta_calls = calls THEN sum_sq_exec_time  WHEN delta_calls = 0 THEN 0 ELSE GREATEST(sum_sq_exec_time  - LAG(sum_sq_exec_time)  OVER series, 0) END AS d_sum_sq_exec_time
             FROM (SELECT * FROM in_window UNION ALL SELECT * FROM seed) AS samples
             WINDOW series AS (
                 PARTITION BY queryid, database_id, user_id, toplevel
@@ -379,13 +381,17 @@ public static class DarlingPgStatementReader
             /* #12054: NULL when the source never reported JIT (pg_stat_statements before 1.10), 0 when it did and the window holds no interval. */
             CASE WHEN COUNT(raw_jit_time_ms) = 0 THEN NULL ELSE coalesce(SUM(d_jit_time_ms), 0) END AS jit_time_ms,
             CASE WHEN COUNT(raw_jit_functions) = 0 THEN NULL ELSE CAST(coalesce(SUM(d_jit_functions), 0) AS bigint) END AS jit_functions,
-            /* #12054: the deviation and the mean it is read against, both from the NEWEST window sample that carried a deviation, so the pair is one
-               sample's figures. Both are lifetime figures that do not sum, so no aggregate but the newest sample is meaningful. A statement that ran as
-               several (user, toplevel) entries reads the newest entry's pair. The seed rows are the baseline and not samples of the window. */
-            (array_agg(differenced.stddev_exec_time_ms ORDER BY differenced.collection_time DESC)
-                FILTER (WHERE differenced.stddev_exec_time_ms IS NOT NULL AND differenced.collection_time > $2))[1] AS stddev_exec_time_ms,
-            (array_agg(differenced.mean_exec_time_ms ORDER BY differenced.collection_time DESC)
-                FILTER (WHERE differenced.stddev_exec_time_ms IS NOT NULL AND differenced.collection_time > $2))[1] AS lifetime_mean_exec_time_ms,
+            /* #12054: the window's spread, pooled over the group's entries. Population variance = sum of squares / calls - mean^2, taken over the samples
+               whose sum of squares could be differenced (a sample with none, a row from before V367 or the first one after it, is left out of the calls and
+               the time too, so the mean matches). NULL when no sample carried a deviation or the window holds no calls; clamped at 0 against rounding. */
+            CASE WHEN COUNT(raw_sum_sq_exec_time) = 0 OR coalesce(SUM(delta_calls) FILTER (WHERE d_sum_sq_exec_time IS NOT NULL), 0) = 0 THEN NULL
+                 ELSE sqrt(GREATEST(
+                          SUM(d_sum_sq_exec_time) / SUM(delta_calls) FILTER (WHERE d_sum_sq_exec_time IS NOT NULL)
+                          - power(CAST(SUM(delta_total_exec_time_ms) FILTER (WHERE d_sum_sq_exec_time IS NOT NULL) AS double precision)
+                                  / SUM(delta_calls) FILTER (WHERE d_sum_sq_exec_time IS NOT NULL), 2), 0)) END AS stddev_exec_time_ms,
+            CASE WHEN COUNT(raw_sum_sq_exec_time) = 0 OR coalesce(SUM(delta_calls) FILTER (WHERE d_sum_sq_exec_time IS NOT NULL), 0) = 0 THEN NULL
+                 ELSE CAST(SUM(delta_total_exec_time_ms) FILTER (WHERE d_sum_sq_exec_time IS NOT NULL) AS double precision)
+                      / SUM(delta_calls) FILTER (WHERE d_sum_sq_exec_time IS NOT NULL) END AS mean_exec_time_ms,
             /* #3541 A7: the WINDOW's total, not the page's - see the remarks. Computed in top (#10418), a window aggregate over
                the grouped rows before its LIMIT, so it is the same on every row. */
             (SELECT MAX(window_total_exec_time_ms) FROM top) AS window_total_exec_time_ms,
@@ -437,7 +443,7 @@ public static class DarlingPgStatementReader
             ranked.jit_time_ms,
             ranked.jit_functions,
             ranked.stddev_exec_time_ms,
-            ranked.lifetime_mean_exec_time_ms
+            ranked.mean_exec_time_ms
         FROM ranked
         LEFT JOIN collect.pg_statement_text AS txt
                ON  txt.server_id = $1

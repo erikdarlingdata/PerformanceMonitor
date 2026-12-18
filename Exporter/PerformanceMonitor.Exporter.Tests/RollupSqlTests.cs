@@ -307,6 +307,11 @@ public class RollupSqlTests
     [InlineData("pg_replication_slot_stats_hourly", "active_pid")]
     [InlineData("pg_replication_slot_stats_hourly", "is_temporary")]
     [InlineData("pg_replication_slot_stats_hourly", "two_phase")]
+    // #12054 (V367): the JIT counters roll up as Counters, the stddev as the hour's newest value. A stddev does not difference, and the window's spread is
+    // rebuilt from a sum of squares that calls, total_exec_time_ms (both Counters here) and this stddev give, so no sum of squares column is stored.
+    [InlineData("pg_statement_stats_hourly", "jit_functions_delta_in_hour")]
+    [InlineData("pg_statement_stats_hourly", "jit_time_ms_delta_in_hour")]
+    [InlineData("pg_statement_stats_hourly", "stddev_exec_time_ms")]
     public void A_late_added_store_column_is_a_column_of_its_rollups_output(string specName, string column)
     {
         using var connection = OpenConnection();

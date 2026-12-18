@@ -37,6 +37,10 @@ public static partial class PgTargetScorer
     /// <c>InferenceEngine</c>'s advisory-root bypass shows it on a quiet server (D5).</summary>
     public const double ConfigAdvisoryBase = 0.4;
 
+    /// <summary>#12054: severity of a statement that spends a large share of its time compiling with JIT. Past the 0.5 ordinary line, because the fact is
+    /// measured evidence and not a convention check, so it is not an advisory root.</summary>
+    public const double JitShareSeverity = 0.6;
+
     /* engine-defined: shared_buffers = 128MB is the line initdb writes into every new cluster's postgresql.conf
        (src/bin/initdb/initdb.c test_config_settings, falling back to the 8 MB boot_val only where the platform
        refuses the shared segment). At or below it means nobody sized the cache for this host. */
@@ -137,9 +141,9 @@ public static partial class PgTargetScorer
             case PgTargetFactKeys.ConfigStatStatementsEviction:
                 return fact.Value > 0 ? ConfigAdvisoryBase : 0.0;
 
-            /* #12054, presence-based: the fact exists only when a statement met both JitShareFinding bars, so the advisory base is flat. */
-            case PgTargetFactKeys.ConfigJitShare:
-                return fact.Value > 0 ? ConfigAdvisoryBase : 0.0;
+            /* #12054, presence-based: the fact exists only when a statement met both JitShareFinding bars. Measured evidence, so it scores past 0.5 and roots a card. */
+            case PgTargetFactKeys.JitShare:
+                return fact.Value > 0 ? JitShareSeverity : 0.0;
 
             /* ── owner: vacuum (lane 4) ── */
 

@@ -1333,10 +1333,6 @@ public sealed class DarlingMcpTools
         PgTargetFactKeys.ConfigStatStatementsEviction
             => fact.Value.ToString("0", CultureInfo.InvariantCulture) + " of " + EvictionFinding.WindowHours + " hours",
 
-        /* #12054: the worst statement's JIT time over its execution time, as a percentage. */
-        PgTargetFactKeys.ConfigJitShare
-            => (fact.Value * 100).ToString("0", CultureInfo.InvariantCulture) + "%",
-
         /* A ratio of the configured worst case to the host's physical memory — stated as what it divides, so
            1.4 cannot be read as 1.4 GB. */
         PgTargetFactKeys.ConfigMemoryOvercommit

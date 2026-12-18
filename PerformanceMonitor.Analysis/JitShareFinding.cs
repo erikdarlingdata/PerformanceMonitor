@@ -11,23 +11,25 @@ using System.Collections.Generic;
 namespace PerformanceMonitor.Analysis;
 
 /// <summary>
-/// The decision behind <see cref="PgTargetFactKeys.ConfigJitShare"/> (#12054): a statement whose JIT compile time is a large share of its own
-/// execution time in the window. JIT is on by default through PostgreSQL 18 and, when its cost threshold sits below a statement's real cost, it
+/// The decision behind <see cref="PgTargetFactKeys.JitShare"/> (#12054): a statement whose JIT compile time is a large share of its
+/// execution plus JIT time in the window. JIT is on by default through PostgreSQL 18 and, when its cost threshold sits below a statement's real cost, it
 /// adds compile time to every execution that nothing else shows. The remedy is a setting: raise <c>jit_above_cost</c>, or turn <c>jit</c> off
 /// for the statement's role or database.
 ///
-/// <para>A statement counts when its JIT time is at least <see cref="MinShare"/> of its execution time AND at least <see cref="MinJitMs"/>
+/// <para>The share is JIT time over execution time plus JIT time, a lower bound that never passes 100 percent: generation is not part of the extension's
+/// <c>total_exec_time</c> while optimization and emission are, so JIT time over execution time alone can pass 100 (#12054). A statement counts when its
+/// share is at least <see cref="MinShare"/> AND at least <see cref="MinJitMs"/>
 /// in the window. The share alone would fire on a statement that ran once and compiled for 30 ms against a 100 ms run, which costs nothing
 /// worth a setting change, so the absolute floor keeps the finding for compile time that adds up. A statement with no JIT figure (a target
 /// below PostgreSQL 15, or a window of rows stored before the columns existed) is not counted: no figure is not a zero share and is not a
 /// high one.</para>
 ///
-/// <para>unmeasured: both bars are chosen, not measured. Calibrate against the fired rate of <c>CONFIG_PG_JIT_SHARE</c> and the JIT share
+/// <para>unmeasured: both bars are chosen, not measured. Calibrate against the fired rate of <c>PG_JIT_SHARE</c> and the JIT share
 /// distribution of the top statements before relying on them.</para>
 /// </summary>
 public static class JitShareFinding
 {
-    /// <summary>JIT time over execution time at or above which a statement counts. unmeasured: chosen, a quarter of the statement's time.</summary>
+    /// <summary>JIT time over execution plus JIT time at or above which a statement counts. unmeasured: chosen, a quarter of the statement's time.</summary>
     public const double MinShare = 0.25;
 
     /// <summary>JIT compile time, in milliseconds over the window, at or above which a statement counts. unmeasured: chosen, five seconds.</summary>
@@ -57,7 +59,7 @@ public static class JitShareFinding
         foreach (var s in statements)
         {
             if (s.JitTimeMs is not { } jit || s.TotalExecMs <= 0) continue;
-            var share = jit / s.TotalExecMs;
+            var share = jit / (s.TotalExecMs + jit);
             if (share < MinShare || jit < MinJitMs) continue;
             count++;
             if (share > worstShare)

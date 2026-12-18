@@ -29,9 +29,9 @@ public sealed class PgStatementStatsJitQueryTests
         var sql = PgStatementStatsCollector.BuildQueryText(major, isAurora: false, extensionVersion);
 
         Assert.DoesNotContain("jit_functions::bigint", sql, StringComparison.Ordinal);
-        Assert.DoesNotContain("jit_generation_time::double precision", sql, StringComparison.Ordinal);
+        Assert.DoesNotContain("jit_generation_time", sql, StringComparison.Ordinal);
         Assert.Contains("AS jit_functions", sql, StringComparison.Ordinal);
-        Assert.Contains("AS jit_emission_time", sql, StringComparison.Ordinal);
+        Assert.Contains("AS jit_time", sql, StringComparison.Ordinal);
         Assert.Contains("stddev_exec_time::double precision", sql, StringComparison.Ordinal);
     }
 
@@ -40,34 +40,26 @@ public sealed class PgStatementStatsJitQueryTests
     {
         var jit = PgStatementStatsCollector.BuildQueryText(15, isAurora: false, "1.10");
         Assert.Contains("jit_functions::bigint", jit, StringComparison.Ordinal);
-        Assert.Contains("jit_generation_time::double precision", jit, StringComparison.Ordinal);
-        Assert.Contains("jit_inlining_time::double precision", jit, StringComparison.Ordinal);
-        Assert.Contains("jit_optimization_time::double precision", jit, StringComparison.Ordinal);
-        Assert.Contains("jit_emission_time::double precision", jit, StringComparison.Ordinal);
+        Assert.Contains("jit_generation_time + jit_inlining_time + jit_optimization_time + jit_emission_time", jit, StringComparison.Ordinal);
 
         var old = PgStatementStatsCollector.BuildQueryText(11, isAurora: false, "1.6");
         Assert.Contains("stddev_time::double precision", old, StringComparison.Ordinal);
         Assert.DoesNotContain("stddev_exec_time::", old, StringComparison.Ordinal);
     }
 
+    /* #12054: from PostgreSQL 17 jit_generation_time already contains the deform time, so the query never selects jit_deform_time and the JIT total
+       is the four phases without it. */
     [Theory]
-    [InlineData(15, "1.10", false)]
-    [InlineData(16, "1.10", false)]
-    [InlineData(17, "1.11", true)]
-    [InlineData(18, "1.12", true)]
-    public void DeformTimeIsReadFromExtension111AndATypedNullBelowIt(int major, string extensionVersion, bool reads)
+    [InlineData(15, "1.10")]
+    [InlineData(17, "1.11")]
+    [InlineData(18, "1.12")]
+    public void TheJitTotalIsTheFourPhasesAndNeverReadsDeformTime(int major, string extensionVersion)
     {
         var sql = PgStatementStatsCollector.BuildQueryText(major, isAurora: false, extensionVersion);
 
-        Assert.Equal(reads, sql.Contains("jit_deform_time::double precision", StringComparison.Ordinal));
-        Assert.Contains("AS jit_deform_time", sql, StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public void AuroraFollowsTheServerMajorForDeformTime()
-    {
-        Assert.DoesNotContain("jit_deform_time::double precision", PgStatementStatsCollector.BuildQueryText(16, isAurora: true), StringComparison.Ordinal);
-        Assert.Contains("jit_deform_time::double precision", PgStatementStatsCollector.BuildQueryText(17, isAurora: true), StringComparison.Ordinal);
+        Assert.DoesNotContain("jit_deform_time", sql, StringComparison.Ordinal);
+        Assert.Contains("(jit_generation_time + jit_inlining_time + jit_optimization_time + jit_emission_time)::double precision", sql, StringComparison.Ordinal);
+        Assert.DoesNotContain("jit_deform_time", PgStatementStatsCollector.BuildQueryText(major, isAurora: true), StringComparison.Ordinal);
     }
 
     [Fact]

@@ -74,7 +74,6 @@ internal static class PgConfigAuditText
     private static string Plain(Fact fact, string setting, string currentValue) => fact.Key switch
     {
         PgTargetFactKeys.ConfigStatStatementsEviction => $"pg_stat_statements evicted entries in {currentValue}.",
-        PgTargetFactKeys.ConfigJitShare => $"A statement spent {currentValue} of its execution time compiling with JIT (jit_above_cost).",
         PgTargetFactKeys.ConfigMemoryOvercommit => $"The configured worst case ({setting}) is {currentValue}.",
         _ => $"{setting} is {currentValue}.",
     };

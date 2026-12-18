@@ -19,7 +19,7 @@ namespace PerformanceMonitor.Darling.Analysis;
 public sealed partial class PgTargetFactCollector
 {
     /// <summary>
-    /// #12054: <c>CONFIG_PG_JIT_SHARE</c>. Reads the window's top statements through <see cref="DarlingPgStatementReader"/>, the read
+    /// #12054: <c>PG_JIT_SHARE</c>. Reads the window's top statements through <see cref="DarlingPgStatementReader"/>, the read
     /// <c>get_pg_top_queries</c> serves, so the JIT time here is the one the tool shows: the stored cumulative JIT counters differenced over the
     /// window, NULL where the target reports none. The service's own statements are left out. <see cref="JitShareFinding.Decide"/> picks the
     /// statements whose JIT time is a large share of their execution time, and when one does the fact carries the worst one's share as its value
@@ -39,7 +39,7 @@ public sealed partial class PgTargetFactCollector
             facts.Add(new Fact
             {
                 Source = PgTargetSources.ConfigSource,
-                Key = PgTargetFactKeys.ConfigJitShare,
+                Key = PgTargetFactKeys.JitShare,
                 Value = verdict.WorstShare,
                 ObjectName = verdict.Worst.QueryId.ToString(CultureInfo.InvariantCulture),
                 ServerId = context.ServerId,

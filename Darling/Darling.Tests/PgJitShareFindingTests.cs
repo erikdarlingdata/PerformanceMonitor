@@ -23,9 +23,10 @@ namespace Darling.Tests;
    test's rows, so it is deliberately NOT [Collection("live-postgres")]. */
 
 /// <summary>
-/// #12054: <c>CONFIG_PG_JIT_SHARE</c>, the finding for a statement whose JIT compile time is a large share of its execution time. The
-/// decision fires at or above both bars and is quiet below either, and quiet when the source reported no JIT figure. The card is an
-/// advisory root whose remedy names <c>jit_above_cost</c> and <c>jit = off</c>, and the collector emits the fact from stored rows.
+/// #12054: <c>PG_JIT_SHARE</c>, the finding for a statement whose JIT compile time is a large share of its execution plus JIT time. The
+/// decision fires at or above both bars and is quiet below either, and quiet when the source reported no JIT figure. The share never passes 100
+/// percent. The key is not a setting, so <c>audit_config</c> lists no row for it, and it scores past 0.5 and roots its own card whose remedy names
+/// <c>jit_above_cost</c> and <c>jit = off</c>. The collector emits the fact from stored rows.
 /// </summary>
 public sealed class PgJitShareFindingTests
 {
@@ -36,43 +37,63 @@ public sealed class PgJitShareFindingTests
     {
         var verdict = JitShareFinding.Decide(
         [
-            Stmt(1, 20_000, 5_000),   /* 25% and 5 s: exactly at both bars */
-            Stmt(2, 10_000, 8_000),   /* 80%: the worst */
+            Stmt(1, 15_000, 5_000),   /* 5 s over 20 s of execution plus JIT: 25%, exactly at both bars */
+            Stmt(2, 10_000, 8_000),   /* 8 s over 18 s: 44%, the worst */
             Stmt(3, 100_000, 6_000),  /* 6%: under the share bar */
         ]);
 
         Assert.NotNull(verdict);
         Assert.Equal(2, verdict!.Count);
         Assert.Equal(2, verdict.Worst.QueryId);
-        Assert.Equal(0.8, verdict.WorstShare, 6);
+        Assert.Equal(8_000d / 18_000d, verdict.WorstShare, 6);
     }
 
     [Theory]
-    [InlineData(100_000L, 24_999.0)]   /* just under the share bar, over the floor */
+    [InlineData(75_000L, 24_999.0)]    /* just under the share bar (24,999 of 99,999), over the floor */
     [InlineData(10_000L, 4_999.0)]     /* a 50% share, just under the five-second floor */
     [InlineData(100L, 90.0)]           /* a large share of almost nothing */
     public void Decide_IsQuietBelowEitherBar(long execMs, double jitMs) =>
         Assert.Null(JitShareFinding.Decide([Stmt(1, execMs, jitMs)]));
+
+    /* #12054: generation is not part of total_exec_time while optimization and emission are, so JIT time can pass execution time. The share is over
+       execution plus JIT time, so it stays under 100 percent: 10 s of JIT against 2 s of execution is 83%, not 500%. */
+    [Fact]
+    public void Decide_ReadsTheShareOverExecutionPlusJitTime_SoItNeverPasses100Percent()
+    {
+        var verdict = JitShareFinding.Decide([Stmt(1, 2_000, 10_000)]);
+
+        Assert.NotNull(verdict);
+        Assert.Equal(10_000d / 12_000d, verdict!.WorstShare, 6);
+        Assert.True(verdict.WorstShare < 1);
+    }
 
     [Fact]
     public void Decide_IsQuietWhenTheSourceReportedNoJitFigure_AndForAnIdleStatement() =>
         Assert.Null(JitShareFinding.Decide([Stmt(1, 50_000, null), Stmt(2, 0, 9_000)]));
 
     [Fact]
-    public void TheCardIsAnAdvisoryRoot_GradedAtTheAdvisoryBase_AndItsRemedyNamesTheSettingAndTheOffSwitch()
+    public void TheKeyIsNotASettingRow_AndTheFactRootsItsOwnCard_WhoseRemedyNamesTheSettingAndTheOffSwitch()
     {
-        var fact = new Fact { Key = PgTargetFactKeys.ConfigJitShare, Value = 0.4, Source = PgTargetSources.ConfigSource, ObjectName = "777" };
+        var fact = new Fact { Key = PgTargetFactKeys.JitShare, Value = 0.4, Source = PgTargetSources.ConfigSource, ObjectName = "777", ServerId = 1 };
         fact.Metadata[JitShareFinding.StatementsKey] = 2;
         fact.Metadata[JitShareFinding.JitTimeMsKey] = 8_000;
         fact.Metadata[JitShareFinding.TotalExecMsKey] = 20_000;
+        fact.BaseSeverity = PgTargetScorer.ScoreBase(fact);
+        fact.Severity = fact.BaseSeverity;
 
-        Assert.Equal(PgTargetScorer.ConfigAdvisoryBase, PgTargetScorer.ScoreBase(fact));
-        Assert.True(PgTargetFactKeys.IsConfigAdvisoryRoot(PgTargetFactKeys.ConfigJitShare));
-        Assert.Equal("jit_above_cost", PgTargetFactKeys.ConfigPgSettingName(PgTargetFactKeys.ConfigJitShare));
+        /* audit_config lists the facts whose key starts with the CONFIG_PG_ prefix as setting rows (DarlingMcpTools), so a measured finding stays out of it. */
+        Assert.False(fact.Key.StartsWith(PgTargetFactKeys.ConfigPrefix, StringComparison.Ordinal));
+        Assert.Null(PgTargetFactKeys.ConfigPgSettingName(PgTargetFactKeys.JitShare));
 
-        var block = PgTargetAdvice.Compose(PgTargetFactKeys.ConfigJitShare, new Dictionary<string, Fact> { [fact.Key] = fact });
+        /* It scores past 0.5 and so roots a card without being an advisory root. */
+        Assert.True(fact.Severity >= 0.5);
+        Assert.False(PgTargetFactKeys.IsConfigAdvisoryRoot(PgTargetFactKeys.JitShare));
+        var stories = new InferenceEngine(new PgTargetRelationshipGraph()).BuildStories([fact]);
+        Assert.Contains(stories, story => story.RootFactKey == PgTargetFactKeys.JitShare);
+
+        var block = PgTargetAdvice.Compose(PgTargetFactKeys.JitShare, new Dictionary<string, Fact> { [fact.Key] = fact });
         Assert.NotNull(block);
-        Assert.Equal("JIT compilation takes 40% of one statement's execution time", block!.Headline);
+        Assert.Equal("JIT compilation takes at least 40% of one statement's time", block!.Headline);
         Assert.Contains("queryid 777", block.Investigation);
         Assert.Contains("8,000 ms compiling with JIT out of 20,000 ms", block.Investigation);
         Assert.Contains("and 1 other statement over the same bars", block.Investigation);
@@ -116,16 +137,16 @@ public sealed class PgJitShareFindingTests
                     ServerId = serverId, ServerName = name, TimeRangeStart = windowStart, TimeRangeEnd = windowEnd, ServerUtcOffset = TimeSpan.Zero,
                 };
 
-                /* Under the share bar (10% of 20 s), under the five-second floor (40% of 10 s is 4 s), and a statement from a target with no JIT columns. */
+                /* Under the share bar (2 s of 22 s), under the five-second floor (4 s of JIT), and a statement from a target with no JIT columns. */
                 await SeedAsync(connection, ct, serverId, name, 11, t0, t1, deltaMs: 20_000, jitBefore: 1_000, jitAfter: 3_000);
                 await SeedAsync(connection, ct, serverId, name, 12, t0, t1, deltaMs: 10_000, jitBefore: 1_000, jitAfter: 5_000);
                 await SeedAsync(connection, ct, serverId, name, 13, t0, t1, deltaMs: 20_000, jitBefore: null, jitAfter: null);
-                Assert.DoesNotContain(await collector.CollectFactsAsync(context), f => f.Key == PgTargetFactKeys.ConfigJitShare);
+                Assert.DoesNotContain(await collector.CollectFactsAsync(context), f => f.Key == PgTargetFactKeys.JitShare);
 
-                /* 8 s of JIT over 20 s of execution in the window: 40%, over both bars. The first sample is the baseline of the difference. */
+                /* 8 s of JIT over 20 s of execution in the window: 8 of 28 s, 29%, over both bars. The first sample is the baseline of the difference. */
                 await SeedAsync(connection, ct, serverId, name, 14, t0, t1, deltaMs: 20_000, jitBefore: 2_000, jitAfter: 10_000);
-                var fact = Assert.Single(await collector.CollectFactsAsync(context), f => f.Key == PgTargetFactKeys.ConfigJitShare);
-                Assert.Equal(0.4, fact.Value, 6);
+                var fact = Assert.Single(await collector.CollectFactsAsync(context), f => f.Key == PgTargetFactKeys.JitShare);
+                Assert.Equal(8_000d / 28_000d, fact.Value, 6);
                 Assert.Equal("14", fact.ObjectName);
                 Assert.Equal(1, fact.Metadata[JitShareFinding.StatementsKey]);
                 Assert.Equal(8_000, fact.Metadata[JitShareFinding.JitTimeMsKey]);
@@ -141,7 +162,7 @@ public sealed class PgJitShareFindingTests
     }
 
     /* Two samples of one statement: the first has no measured interval and carries the cumulative JIT time the window's difference starts
-       from, the second carries the window's execution time. The JIT time is all in generation, and null leaves every JIT column NULL. */
+       from, the second carries the window's execution time. Null leaves both JIT columns NULL. */
     private static async Task SeedAsync(
         NpgsqlConnection connection, System.Threading.CancellationToken ct, int serverId, string name, long queryId,
         DateTime t0, DateTime t1, long deltaMs, double? jitBefore, double? jitAfter)
@@ -152,16 +173,16 @@ public sealed class PgJitShareFindingTests
 
     private static async Task InsertAsync(
         NpgsqlConnection connection, System.Threading.CancellationToken ct, int serverId, string name, long queryId,
-        DateTime at, long deltaCalls, long deltaMs, double? generationMs)
+        DateTime at, long deltaCalls, long deltaMs, double? jitMs)
     {
         await using var command = new NpgsqlCommand(@"
 INSERT INTO pg_statement_stats
     (collection_id, collection_time, server_id, server_name, queryid, database_id, user_id, toplevel,
      calls, total_exec_time_ms, max_exec_time_ms, rows_returned, delta_calls, delta_total_exec_time_ms, delta_rows,
-     jit_functions, jit_generation_time_ms, jit_inlining_time_ms, jit_optimization_time_ms, jit_emission_time_ms)
+     jit_functions, jit_time_ms)
 VALUES ($1, $2, $3, $4, $5, 16384, 10, TRUE, 100, 5000, 91.5, 250, $6, $7, 0,
-        $8, $9, $10, $11, $12)", connection);
-        var jit = generationMs.HasValue;
+        $8, $9)", connection);
+        var jit = jitMs.HasValue;
         command.Parameters.AddWithValue(CollectionIdGenerator.Next());
         command.Parameters.AddWithValue(at);
         command.Parameters.AddWithValue(serverId);
@@ -170,10 +191,7 @@ VALUES ($1, $2, $3, $4, $5, 16384, 10, TRUE, 100, 5000, 91.5, 250, $6, $7, 0,
         command.Parameters.AddWithValue(deltaCalls);
         command.Parameters.AddWithValue(deltaMs);
         command.Parameters.AddWithValue(jit ? (object)10L : DBNull.Value);
-        command.Parameters.AddWithValue(jit ? (object)generationMs!.Value : DBNull.Value);
-        command.Parameters.AddWithValue(jit ? (object)0d : DBNull.Value);
-        command.Parameters.AddWithValue(jit ? (object)0d : DBNull.Value);
-        command.Parameters.AddWithValue(jit ? (object)0d : DBNull.Value);
+        command.Parameters.AddWithValue(jit ? (object)jitMs!.Value : DBNull.Value);
         await command.ExecuteNonQueryAsync(ct);
     }
 }

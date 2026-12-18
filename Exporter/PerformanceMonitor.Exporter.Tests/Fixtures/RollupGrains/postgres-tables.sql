@@ -40,12 +40,8 @@ CREATE TABLE collect.pg_statement_stats (
     sample_interval_seconds integer,
     database_name text,
     jit_functions bigint,
-    jit_generation_time_ms double precision,
-    jit_inlining_time_ms double precision,
-    jit_optimization_time_ms double precision,
-    jit_emission_time_ms double precision,
-    stddev_exec_time_ms double precision,
-    jit_deform_time_ms double precision
+    jit_time_ms double precision,
+    stddev_exec_time_ms double precision
 );
 
 CREATE TABLE collect.pg_database_stats (

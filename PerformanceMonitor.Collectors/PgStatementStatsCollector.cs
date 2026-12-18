@@ -144,16 +144,13 @@ public sealed class PgStatementStatsCollector : PostgresCollectorDefinitionBase<
         /* #7731 (Darling V249): the database's name, from the pg_database join; NULL when the database was dropped between the two reads. */
         string? DatabaseName,
         /* #12054 (Darling V367): appended LAST. NULL when the source does not report it: the JIT columns exist from pg_stat_statements 1.10
-           (PostgreSQL 15), and stddev_exec_time_ms is the extension's own figure (stddev_time before 1.8), never a sum. NULL is not zero:
-           zero JIT time says "this statement never compiled", NULL says "this version cannot tell". */
+           (PostgreSQL 15), and stddev_exec_time_ms is the extension's own figure (stddev_time before 1.8). NULL is not zero: zero JIT time says
+           "this statement never compiled", NULL says "this version cannot tell". JitTimeMs is generation, inlining, optimization and emission
+           summed, never deform: from PostgreSQL 17 the extension's jit_generation_time already contains the deform time (EXPLAIN prints it as
+           "Generation X ms (Deform Y ms)"), so adding it would count it twice. */
         long? JitFunctions = null,
-        double? JitGenerationTimeMs = null,
-        double? JitInliningTimeMs = null,
-        double? JitOptimizationTimeMs = null,
-        double? JitEmissionTimeMs = null,
-        double? StddevExecTimeMs = null,
-        /* #12054: jit_deform_time arrives in pg_stat_statements 1.11 (PostgreSQL 17), NULL below it. */
-        double? JitDeformTimeMs = null);
+        double? JitTimeMs = null,
+        double? StddevExecTimeMs = null);
 
     /* Column names DIFFER between PostgreSQL 16 and 17 and our fleet spans both, so the query is
        built per major rather than SELECT *-ed. Verified against live 16.11 and 17.7:
@@ -219,13 +216,8 @@ public sealed class PgStatementStatsCollector : PostgresCollectorDefinitionBase<
            spread figure, stddev_time before 1.8. It is a cumulative statistic over the entry's life and does not sum. */
         var jitOn = isAurora ? postgresMajorVersion >= 15 : layout.HasJit;
         var jitFunctions = jitOn ? "jit_functions::bigint" : "NULL::bigint";
-        var jitGeneration = jitOn ? "jit_generation_time::double precision" : "NULL::double precision";
-        var jitInlining = jitOn ? "jit_inlining_time::double precision" : "NULL::double precision";
-        var jitOptimization = jitOn ? "jit_optimization_time::double precision" : "NULL::double precision";
-        var jitEmission = jitOn ? "jit_emission_time::double precision" : "NULL::double precision";
-        /* jit_deform_time is 1.11 (PostgreSQL 17) and later, so Aurora follows the server major 17 the way sharedBlkTimes does. */
-        var jitDeformOn = isAurora ? postgresMajorVersion >= 17 : layout.HasJitDeform;
-        var jitDeform = jitDeformOn ? "jit_deform_time::double precision" : "NULL::double precision";
+        /* #12054: one stored figure, the four phases summed. jit_deform_time is not read: it is inside jit_generation_time on PostgreSQL 17 and later. */
+        var jitTime = jitOn ? "(jit_generation_time + jit_inlining_time + jit_optimization_time + jit_emission_time)::double precision" : "NULL::double precision";
         var stddevTime = layout.HasExecTimeNames ? "stddev_exec_time" : "stddev_time";
 
         /* The statements epoch (#3653 A5), ordinal 27 on both flavors: StatementsEpochSql, declared at class level
@@ -289,12 +281,8 @@ SELECT
     {statsDealloc}                     AS stats_dealloc,
     d.datname::text                    AS database_name,
     {jitFunctions}                     AS jit_functions,
-    {jitGeneration}                    AS jit_generation_time,
-    {jitInlining}                      AS jit_inlining_time,
-    {jitOptimization}                  AS jit_optimization_time,
-    {jitEmission}                      AS jit_emission_time,
-    {stddevTime}::double precision     AS stddev_exec_time,
-    {jitDeform}                        AS jit_deform_time
+    {jitTime}                          AS jit_time,
+    {stddevTime}::double precision     AS stddev_exec_time
 " + /* #7783: the function with showtext off, not the view. The view is SELECT * FROM pg_stat_statements(true), and showtext = true
    loads the whole query-text file from disk on every call whether or not query is selected; this read selects no text (the
    hourly statement-text fetch does). The function has taken showtext since pg_stat_statements 1.2, so every layout this
@@ -342,12 +330,8 @@ SELECT
     {statsDealloc}                     AS stats_dealloc,
     d.datname::text                    AS database_name,
     {jitFunctions}                     AS jit_functions,
-    {jitGeneration}                    AS jit_generation_time,
-    {jitInlining}                      AS jit_inlining_time,
-    {jitOptimization}                  AS jit_optimization_time,
-    {jitEmission}                      AS jit_emission_time,
-    stddev_exec_time::double precision AS stddev_exec_time,
-    {jitDeform}                        AS jit_deform_time
+    {jitTime}                          AS jit_time,
+    stddev_exec_time::double precision AS stddev_exec_time
 FROM aurora_stat_statements(false)
 " + /* #7731: the database NAME beside dbid, ordinal 31, the same pg_database join PgKernelStatsCollector uses. LEFT, so a statement row whose database was dropped
    still ships (with a NULL name) instead of vanishing with the database. */ $@"
@@ -603,17 +587,12 @@ WHERE calls > 0";
         new CollectorColumn("sample_interval_seconds", CollectorColumnType.Integer),
         /* Appended LAST (Darling V249, #7731): the database name beside database_id, so a reader can say which database a (queryid, database_id) group is. */
         new CollectorColumn("database_name", CollectorColumnType.Varchar),
-        /* Appended LAST (Darling V367, #12054): the cumulative JIT counters (pg_stat_statements 1.10 and later, NULL below it) and the
-           extension's own stddev of execution time. Stored as the view reports them: the reader differences the JIT ones like wal_bytes,
-           and a stddev does not difference or sum, so it is read as the latest value only. */
+        /* Appended LAST (Darling V367, #12054): the cumulative JIT function count and JIT time (pg_stat_statements 1.10 and later, NULL below it) and the
+           extension's own stddev of execution time. The reader differences the JIT ones like wal_bytes, and rebuilds the window's spread from the
+           stddev with the mean and calls stored beside it (a sum of squares adds where a stddev does not). */
         new CollectorColumn("jit_functions", CollectorColumnType.BigInt),
-        new CollectorColumn("jit_generation_time_ms", CollectorColumnType.Double),
-        new CollectorColumn("jit_inlining_time_ms", CollectorColumnType.Double),
-        new CollectorColumn("jit_optimization_time_ms", CollectorColumnType.Double),
-        new CollectorColumn("jit_emission_time_ms", CollectorColumnType.Double),
+        new CollectorColumn("jit_time_ms", CollectorColumnType.Double),
         new CollectorColumn("stddev_exec_time_ms", CollectorColumnType.Double),
-        /* #12054: appended after the deviation. NULL below pg_stat_statements 1.11 (PostgreSQL 17). */
-        new CollectorColumn("jit_deform_time_ms", CollectorColumnType.Double),
     };
 
     public override async ValueTask<List<Row>> ReadAsync(DbDataReader reader, CollectorContext context, CancellationToken cancellationToken)
@@ -859,12 +838,8 @@ WHERE calls > 0";
                     DatabaseName: reader.IsDBNull(31) ? null : reader.GetString(31),
                     /* #12054: NULL where the extension's catalog version has no such column, never coalesced to zero. */
                     JitFunctions: NullableLong(reader, 32),
-                    JitGenerationTimeMs: NullableDbl(reader, 33),
-                    JitInliningTimeMs: NullableDbl(reader, 34),
-                    JitOptimizationTimeMs: NullableDbl(reader, 35),
-                    JitEmissionTimeMs: NullableDbl(reader, 36),
-                    StddevExecTimeMs: NullableDbl(reader, 37),
-                    JitDeformTimeMs: NullableDbl(reader, 38)));
+                    JitTimeMs: NullableDbl(reader, 33),
+                    StddevExecTimeMs: NullableDbl(reader, 34)));
             }
         }
         catch
@@ -921,11 +896,7 @@ WHERE calls > 0";
             .Value(row.SampleIntervalSeconds)  /* sample_interval_seconds INTEGER — measured, 0 = unknowable */
             .Value(row.DatabaseName)
             .Value(row.JitFunctions)
-            .Value(row.JitGenerationTimeMs)
-            .Value(row.JitInliningTimeMs)
-            .Value(row.JitOptimizationTimeMs)
-            .Value(row.JitEmissionTimeMs)
-            .Value(row.StddevExecTimeMs)
-            .Value(row.JitDeformTimeMs);
+            .Value(row.JitTimeMs)
+            .Value(row.StddevExecTimeMs);
     }
 }

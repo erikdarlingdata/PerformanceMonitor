@@ -41,13 +41,6 @@ public sealed class PgConfigAuditTextTests
         new(PgTargetFactKeys.ConfigStatStatementsMissing, PgTargetSources.ConfigSource, 0, null, false),
         new(PgTargetFactKeys.ConfigStatStatementsEviction, PgTargetSources.ConfigSource, 0, 3, false,
             FiredMeta: new() { [EvictionFinding.MaxEntriesKey] = 5000 }),
-        new(PgTargetFactKeys.ConfigJitShare, PgTargetSources.ConfigSource, 0, 0.4, false,
-            FiredMeta: new()
-            {
-                [JitShareFinding.StatementsKey] = 1,
-                [JitShareFinding.JitTimeMsKey] = 8000,
-                [JitShareFinding.TotalExecMsKey] = 20000,
-            }),
         new(PgTargetFactKeys.ConfigMaxConnections, PgTargetSources.ConfigSource, 100, null, false),
         new(PgTargetFactKeys.ConfigSuperuserReserved, PgTargetSources.ConfigSource, 3, null, false),
         new(PgTargetFactKeys.ConfigReservedConnections, PgTargetSources.ConfigSource, 0, null, false),

@@ -44,14 +44,14 @@ public static partial class PgTargetAdvice
             PgTargetFactKeys.ConfigCheckpointTimeout => ComposeCheckpointTimeoutContext(factsByKey),
             PgTargetFactKeys.ConfigWalCompression => ComposeWalCompressionContext(factsByKey),
             PgTargetFactKeys.ConfigStatStatementsEviction => ComposeStatementsEviction(factsByKey),
-            PgTargetFactKeys.ConfigJitShare => ComposeJitShare(factsByKey),
+            PgTargetFactKeys.JitShare => ComposeJitShare(factsByKey),
             _ => null,
         };
     }
 
     private static AdviceBlock ComposeJitShare(IReadOnlyDictionary<string, Fact> facts)
     {
-        facts.TryGetValue(PgTargetFactKeys.ConfigJitShare, out var fact);
+        facts.TryGetValue(PgTargetFactKeys.JitShare, out var fact);
         var share = fact?.Value ?? 0;
         var statements = fact is not null && fact.Metadata.TryGetValue(JitShareFinding.StatementsKey, out var n) ? (int)n : 1;
         var jitMs = fact is not null && fact.Metadata.TryGetValue(JitShareFinding.JitTimeMsKey, out var j) ? j : 0;
@@ -60,7 +60,7 @@ public static partial class PgTargetAdvice
         var others = statements > 1 ? $" and {(statements - 1).ToString("#,0", CultureInfo.InvariantCulture)} other " + (statements == 2 ? "statement" : "statements") + " over the same bars" : string.Empty;
 
         return new AdviceBlock(
-            Headline: $"JIT compilation takes {(share * 100).ToString("0", CultureInfo.InvariantCulture)}% of one statement's execution time",
+            Headline: $"JIT compilation takes at least {(share * 100).ToString("0", CultureInfo.InvariantCulture)}% of one statement's time",
             Investigation:
                 $"Statement queryid {queryId} spent {jitMs.ToString("#,0", CultureInfo.InvariantCulture)} ms compiling with JIT out of " +
                 $"{totalMs.ToString("#,0", CultureInfo.InvariantCulture)} ms of execution in the window{others}. JIT is on by default through " +

@@ -4332,7 +4332,7 @@ END $$;";
         new Migration(QueryStoreComparisonDaily.Version, "query-store-comparison-daily", QueryStoreComparisonDaily.MigrationSql),
         /* V366 (#12021): collect.servers.is_in_recovery, one nullable column, no default and no backfill. An older build never reads or writes it, so a rollback reads nothing differently. */
         new Migration(ServersIsInRecovery.Version, "servers-is-in-recovery", ServersIsInRecovery.MigrationSql),
-        /* V367 (#12054): the JIT counters and the stddev of execution time on collect.pg_statement_stats, seven nullable columns, a catalog change only. An older build writes its own column list and leaves them NULL. */
+        /* V367 (#12054): the JIT counters and the stddev of execution time on collect.pg_statement_stats, three nullable columns, a catalog change only. An older build writes its own column list and leaves them NULL. */
         new Migration(StatementStatsJit.Version, "pg-statement-stats-jit", StatementStatsJit.MigrationSql),
     };
 
@@ -8770,12 +8770,8 @@ CREATE TABLE IF NOT EXISTS collect.pg_statement_stats (
     sample_interval_seconds integer,
     database_name text,
     jit_functions bigint,
-    jit_generation_time_ms double precision,
-    jit_inlining_time_ms double precision,
-    jit_optimization_time_ms double precision,
-    jit_emission_time_ms double precision,
-    stddev_exec_time_ms double precision,
-    jit_deform_time_ms double precision
+    jit_time_ms double precision,
+    stddev_exec_time_ms double precision
 );
 
 CREATE INDEX IF NOT EXISTS idx_pg_statement_stats_time

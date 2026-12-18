@@ -21,9 +21,10 @@ namespace Darling.Tests;
 
 /// <summary>
 /// #12054: <c>get_pg_top_queries</c> serves the JIT time and the spread of execution time that <c>pg_statement_stats</c> now stores (V367).
-/// The JIT counters are cumulative, so the window's figure is the difference between samples, like <c>wal_bytes</c>. The deviation
-/// is a lifetime figure that cannot be differenced, so the newest sample's value is served beside the mean it was read with. A row
-/// from a target whose extension has no JIT columns (before 1.10) reads null, never zero: zero would say the statement never compiled.
+/// The JIT counters are cumulative, so the window's figure is the difference between samples, like <c>wal_bytes</c>, and the share is taken over
+/// execution plus JIT time so it never passes 100. A standard deviation does not difference, so the window's spread is rebuilt from the
+/// differenced sum of squares (calls x (stddev^2 + mean^2)), pooled over the statement's entries, with the same reset rule as the other
+/// counters. A row from a target whose extension has no JIT columns (before 1.10) reads null, never zero: zero would say the statement never compiled.
 /// </summary>
 [Collection("live-postgres")]
 public sealed class PgTopQueriesJitLiveTests
@@ -32,12 +33,14 @@ public sealed class PgTopQueriesJitLiveTests
     private const string ServerName = "pg-top-queries-jit";
     private const long JitQueryId = 1201;
     private const long NoJitQueryId = 1202;
-    private const long DeformQueryId = 1203;
+    private const long OverQueryId = 1203;
+    private const long PooledQueryId = 1204;
+    private const long ResetQueryId = 1205;
 
     private static string? ConnectionString => Environment.GetEnvironmentVariable("DARLING_TEST_PG");
 
     [Fact]
-    public async Task JitIsDifferencedOverTheWindow_TheSpreadIsTheNewestSample_AndAnOldExtensionReadsNullNotZero()
+    public async Task JitIsDifferencedOverTheWindow_ItsShareNeverPasses100_TheSpreadIsPooledOverTheWindow_AndAnOldExtensionReadsNullNotZero()
     {
         var cs = ConnectionString;
         Assert.SkipWhen(string.IsNullOrEmpty(cs), "Set DARLING_TEST_PG to a Postgres connection string to run the live get_pg_top_queries JIT test.");
@@ -58,42 +61,57 @@ public sealed class PgTopQueriesJitLiveTests
             var t0 = LiveClock.Now().AddMinutes(-30);
             var t1 = t0.AddSeconds(60);
 
-            /* The JIT statement: generation, inlining, optimization and emission sum to 500 ms at the first sample and 1,500 ms at the second, so
-               the window's JIT time is 1,000 ms over 4,000 ms of execution, a 25% share. Functions go from 10 to 30. The first sample's deviation is
-               10 and the second's 80 against a mean of 20: the newest pair is served, a spread of 4. */
-            await SeedJitAsync(connection, ct, t0, JitQueryId, deltaCalls: 0, deltaTimeMs: 0,
-                functions: 10, generation: 100, inlining: 50, optimization: 200, emission: 150, stddev: 10, mean: 25);
-            await SeedJitAsync(connection, ct, t1, JitQueryId, deltaCalls: 40, deltaTimeMs: 4_000,
-                functions: 30, generation: 300, inlining: 150, optimization: 600, emission: 450, stddev: 80, mean: 20);
+            /* The JIT statement: JIT time goes from 500 to 1,500 ms and functions from 10 to 30, so the window's JIT time is 1,000 ms beside 4,000 ms of
+               execution, a 20% share (1,000 of 5,000). */
+            await SeedAsync(connection, ct, t0, JitQueryId, 10, calls: 100, totalMs: 1_000, mean: 10, stddev: 0, deltaCalls: 0, deltaMs: 0, jitFunctions: 10, jitMs: 500);
+            await SeedAsync(connection, ct, t1, JitQueryId, 10, calls: 140, totalMs: 5_000, mean: 35.714, stddev: 10, deltaCalls: 40, deltaMs: 4_000, jitFunctions: 30, jitMs: 1_500);
 
-            /* The same JIT figures on a PostgreSQL 17 target, which also reports deform time (pg_stat_statements 1.11): 100 ms at the first sample and
-               300 ms at the second add 200 ms to the window's JIT time, 1,200 ms over 4,000 ms, a 30% share. */
-            await SeedJitAsync(connection, ct, t0, DeformQueryId, deltaCalls: 0, deltaTimeMs: 0,
-                functions: 10, generation: 100, inlining: 50, optimization: 200, emission: 150, stddev: 10, mean: 25, deform: 100);
-            await SeedJitAsync(connection, ct, t1, DeformQueryId, deltaCalls: 40, deltaTimeMs: 4_000,
-                functions: 30, generation: 300, inlining: 150, optimization: 600, emission: 450, stddev: 80, mean: 20, deform: 300);
+            /* JIT time over execution time: 10 s of JIT beside 2 s of execution. Generation is outside total_exec_time and the plain ratio would read 500%;
+               the share is over execution plus JIT time, 83.3%, and under 100. */
+            await SeedAsync(connection, ct, t0, OverQueryId, 10, calls: 100, totalMs: 1_000, mean: 10, stddev: 0, deltaCalls: 0, deltaMs: 0, jitFunctions: 1, jitMs: 0);
+            await SeedAsync(connection, ct, t1, OverQueryId, 10, calls: 110, totalMs: 3_000, mean: 27.27, stddev: 5, deltaCalls: 10, deltaMs: 2_000, jitFunctions: 11, jitMs: 10_000);
 
-            /* The statement from a target on pg_stat_statements before 1.10: the JIT columns were never reported, and the spread is the extension's own. */
+            /* One statement, two entries (two users) in the same snapshots. The window's executions are 50 at 20 ms and 50 at 40 ms (entry 10) and 50 at
+               10 ms (entry 11): 150 calls, mean 23.33 ms and a population variance of 155.56, a spread of 12.47 ms. Each entry's own deviation at the newest
+               sample (12.25 and 20) would be the wrong answer: the pooled figure comes from the summed squares. */
+            await SeedAsync(connection, ct, t0, PooledQueryId, 10, calls: 100, totalMs: 1_000, mean: 10, stddev: 0, deltaCalls: 0, deltaMs: 0);
+            await SeedAsync(connection, ct, t1, PooledQueryId, 10, calls: 200, totalMs: 4_000, mean: 20, stddev: Math.Sqrt(150), deltaCalls: 100, deltaMs: 3_000);
+            await SeedAsync(connection, ct, t0, PooledQueryId, 11, calls: 50, totalMs: 2_500, mean: 50, stddev: 0, deltaCalls: 0, deltaMs: 0);
+            await SeedAsync(connection, ct, t1, PooledQueryId, 11, calls: 100, totalMs: 3_000, mean: 30, stddev: 20, deltaCalls: 50, deltaMs: 500);
+
+            /* A reset inside the window: the counters restart, the collector dates it (delta_calls equals calls) and credits the entry's whole accrual: 10
+               calls at 10 ms and 10 at 30 ms, mean 20 ms, spread 10 ms. A difference against the pre-reset figures would clamp to nothing and read 0. */
+            await SeedAsync(connection, ct, t0, ResetQueryId, 10, calls: 1_000, totalMs: 10_000, mean: 10, stddev: 0, deltaCalls: 0, deltaMs: 0);
+            await SeedAsync(connection, ct, t1, ResetQueryId, 10, calls: 20, totalMs: 400, mean: 20, stddev: 10, deltaCalls: 20, deltaMs: 400);
+
+            /* The statement from a target on pg_stat_statements before 1.10: the JIT columns were never reported. */
             await SeedNoJitAsync(connection, ct, t0, NoJitQueryId, deltaCalls: 0, deltaTimeMs: 0);
             await SeedNoJitAsync(connection, ct, t1, NoJitQueryId, deltaCalls: 10, deltaTimeMs: 500);
 
             var root = JsonDocument.Parse(await DarlingMcpPgStatementTools.GetPgTopQueries(dataSource, ServerName, 4)).RootElement;
             Assert.False(root.TryGetProperty("status", out var status) && status.GetString() == "error", $"the read threw instead of executing: {root}");
             var rows = root.GetProperty("queries").EnumerateArray().ToArray();
-            var jit = rows.Single(r => r.GetProperty("queryid").GetString() == JitQueryId.ToString());
-            var deform = rows.Single(r => r.GetProperty("queryid").GetString() == DeformQueryId.ToString());
-            var noJit = rows.Single(r => r.GetProperty("queryid").GetString() == NoJitQueryId.ToString());
+            JsonElement Row(long id) => rows.Single(r => r.GetProperty("queryid").GetString() == id.ToString());
 
+            var jit = Row(JitQueryId);
             Assert.Equal(1_000d, jit.GetProperty("jit_time_ms").GetDouble());
             Assert.Equal(20, jit.GetProperty("jit_functions").GetInt64());
-            Assert.Equal(25.0, jit.GetProperty("jit_pct_of_exec_time").GetDouble());
-            Assert.Equal(80d, jit.GetProperty("stddev_exec_time_ms").GetDouble());
-            Assert.Equal(20d, jit.GetProperty("mean_exec_time_ms").GetDouble());
-            Assert.Equal(4.0, jit.GetProperty("exec_time_spread").GetDouble());
+            Assert.Equal(20.0, jit.GetProperty("jit_pct_of_exec_time").GetDouble());
 
-            Assert.Equal(1_200d, deform.GetProperty("jit_time_ms").GetDouble());
-            Assert.Equal(30.0, deform.GetProperty("jit_pct_of_exec_time").GetDouble());
+            var over = Row(OverQueryId);
+            Assert.Equal(10_000d, over.GetProperty("jit_time_ms").GetDouble());
+            Assert.Equal(83.3, over.GetProperty("jit_pct_of_exec_time").GetDouble());
 
+            var pooled = Row(PooledQueryId);
+            Assert.Equal(12.472, pooled.GetProperty("stddev_exec_time_ms").GetDouble(), 2);
+            Assert.Equal(23.333, pooled.GetProperty("mean_exec_time_ms").GetDouble(), 2);
+            Assert.Equal(0.53, pooled.GetProperty("exec_time_spread").GetDouble(), 2);
+
+            var reset = Row(ResetQueryId);
+            Assert.Equal(10d, reset.GetProperty("stddev_exec_time_ms").GetDouble(), 2);
+            Assert.Equal(20d, reset.GetProperty("mean_exec_time_ms").GetDouble(), 2);
+
+            var noJit = Row(NoJitQueryId);
             Assert.Equal(JsonValueKind.Null, noJit.GetProperty("jit_time_ms").ValueKind);
             Assert.Equal(JsonValueKind.Null, noJit.GetProperty("jit_functions").ValueKind);
             Assert.Equal(JsonValueKind.Null, noJit.GetProperty("jit_pct_of_exec_time").ValueKind);
@@ -107,21 +125,21 @@ public sealed class PgTopQueriesJitLiveTests
         }
     }
 
-    private static async Task SeedJitAsync(
-        NpgsqlConnection connection, CancellationToken ct, DateTime collectionTimeUtc, long queryId, long deltaCalls, long deltaTimeMs,
-        long functions, double generation, double inlining, double optimization, double emission, double stddev, double mean, double? deform = null) =>
+    private static async Task SeedAsync(
+        NpgsqlConnection connection, CancellationToken ct, DateTime collectionTimeUtc, long queryId, int userId,
+        long calls, long totalMs, double mean, double stddev, long deltaCalls, long deltaMs, long? jitFunctions = null, double? jitMs = null) =>
         await DarlingMcpTestData.ExecAsync(connection, ct, @"
 INSERT INTO pg_statement_stats
     (collection_id, collection_time, server_id, server_name, queryid, database_id, user_id, toplevel,
      calls, total_exec_time_ms, max_exec_time_ms, mean_exec_time_ms, rows_returned,
      delta_calls, delta_total_exec_time_ms, delta_rows,
-     jit_functions, jit_generation_time_ms, jit_inlining_time_ms, jit_optimization_time_ms, jit_emission_time_ms, stddev_exec_time_ms, jit_deform_time_ms)
-VALUES ($1, $2, $3, $4, $5, 16384, 10, TRUE,
-        100, 5000, 91.5, $14, 250,
-        $6, $7, 0,
-        $8, $9, $10, $11, $12, $13, $15)",
-            CollectionIdGenerator.Next(), DarlingMcpTestData.Naive(collectionTimeUtc), ServerId, ServerName, queryId,
-            deltaCalls, deltaTimeMs, functions, generation, inlining, optimization, emission, stddev, mean, (object?)deform ?? DBNull.Value);
+     jit_functions, jit_time_ms, stddev_exec_time_ms)
+VALUES ($1, $2, $3, $4, $5, 16384, $6, TRUE,
+        $7, $8, 91.5, $9, 250,
+        $10, $11, 0,
+        $12, $13, $14)",
+            CollectionIdGenerator.Next(), DarlingMcpTestData.Naive(collectionTimeUtc), ServerId, ServerName, queryId, userId,
+            calls, totalMs, mean, deltaCalls, deltaMs, (object?)jitFunctions ?? DBNull.Value, (object?)jitMs ?? DBNull.Value, stddev);
 
     private static async Task SeedNoJitAsync(
         NpgsqlConnection connection, CancellationToken ct, DateTime collectionTimeUtc, long queryId, long deltaCalls, long deltaTimeMs) =>
