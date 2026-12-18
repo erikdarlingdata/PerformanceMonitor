@@ -258,7 +258,7 @@ SELECT $1 + n, $2 + n * interval '1 minute', $3, $4, 'StackOverflow2013',
        (n / 97) * 3, (n / 97) * 52428800, n / 1440, NULL::timestamp,
        600000.0 * n + (n % 7) * 1000, 90000.0 * n + (n % 5) * 100, 12000.0 * n + (n % 3) * 10,
        3 * n + n % 4, n + n % 2, n + n % 3, n + n % 5
-FROM generate_series(0, $5) AS n", 5_000_000L, end.AddMinutes(-WeekMinutes), WeekMinutes, ServerId, ServerName);
+FROM generate_series(0::bigint, $5::bigint) AS n", 5_000_000L, end.AddMinutes(-WeekMinutes), WeekMinutes, ServerId, ServerName);
 
             var widest = TrendBuckets.NarrowestFitting(WeekMinutes, 1, TrendBuckets.PgDatabaseSessionsMaxPoints);
             var maxAnswer = await DarlingMcpPgTrendTools.GetPgDatabaseTrend(
