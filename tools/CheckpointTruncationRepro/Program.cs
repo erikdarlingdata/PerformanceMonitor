@@ -283,10 +283,34 @@ internal sealed class Work(Options o)
         return (Convert.ToInt64(reader.GetValue(0)), Convert.ToInt64(reader.GetValue(1)));
     }
 
-    /// <summary>The length from the open handle, not from the directory entry, which NTFS updates late for a file another handle is writing.</summary>
+    /// <summary>
+    /// The length from a handle opened with no access rights, not from the directory entry, which NTFS updates late for a file another
+    /// handle is writing. A handle with a read right is refused while DuckDB has the file open, and one with none is not.
+    /// </summary>
     private static long FileLength(string path)
     {
-        using var handle = File.OpenHandle(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
-        return RandomAccess.GetLength(handle);
+        using var handle = NativeMethods.CreateFileW(path, 0, 7, IntPtr.Zero, 3, 0, IntPtr.Zero);
+        if (handle.IsInvalid)
+        {
+            throw new IOException($"could not open {path} for its length (Win32 error {System.Runtime.InteropServices.Marshal.GetLastWin32Error()})");
+        }
+
+        if (!NativeMethods.GetFileSizeEx(handle, out var length))
+        {
+            throw new IOException($"could not read the length of {path} (Win32 error {System.Runtime.InteropServices.Marshal.GetLastWin32Error()})");
+        }
+
+        return length;
     }
+}
+
+internal static class NativeMethods
+{
+    [System.Runtime.InteropServices.DllImport("kernel32.dll", EntryPoint = "CreateFileW", SetLastError = true, CharSet = System.Runtime.InteropServices.CharSet.Unicode)]
+    public static extern Microsoft.Win32.SafeHandles.SafeFileHandle CreateFileW(
+        string fileName, uint desiredAccess, uint shareMode, IntPtr securityAttributes, uint creationDisposition, uint flags, IntPtr template);
+
+    [System.Runtime.InteropServices.DllImport("kernel32.dll", SetLastError = true)]
+    [return: System.Runtime.InteropServices.MarshalAs(System.Runtime.InteropServices.UnmanagedType.Bool)]
+    public static extern bool GetFileSizeEx(Microsoft.Win32.SafeHandles.SafeFileHandle handle, out long length);
 }
