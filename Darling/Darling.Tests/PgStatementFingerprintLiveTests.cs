@@ -117,7 +117,7 @@ public sealed class PgStatementFingerprintLiveTests
             [101, 102, 103, 104, 105, 106],
             [
                 Shared,
-                Shared + " /*traceparent='00-abc-def-01',app='x * y'*/",
+                Shared + " /*traceparent='trace-x',app='x * y'*/",
                 "SELECT a  FROM t\n\tWHERE id = $1 -- caller one\n",
                 "/* lead */ SELECT a FROM t WHERE id = $1",
                 Literal,
