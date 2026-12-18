@@ -21,6 +21,7 @@ using PerformanceMonitor.Collectors;
 using PerformanceMonitor.Common;
 using PerformanceMonitor.Darling.Analysis;
 using PerformanceMonitor.Darling.Service;
+using PerformanceMonitor.Darling.Service.Mcp;
 using PerformanceMonitor.Darling.Service.Targets;
 using PerformanceMonitor.Darling.Storage;
 using Xunit;
@@ -153,9 +154,8 @@ public sealed class PgInstanceEventsLiveTests
             await RunAsync(worker, runtime, runner, OtherCollector, ct);
 
             var (status, message) = await ReadRunAsync(connection, Collector, ct);
-            Assert.Equal("PERMISSIONS", status);
             Assert.Contains(RdsEventsReader.DescribeEventsAction, message, StringComparison.Ordinal);
-            Assert.True(CollectorRuntimePrecondition.DegradedStatus is not null);
+            Assert.Equal(CollectorRuntimePrecondition.DegradedStatus, status);
 
             var (otherStatus, _) = await ReadRunAsync(connection, OtherCollector, ct);
             Assert.Equal("SUCCESS", otherStatus);
