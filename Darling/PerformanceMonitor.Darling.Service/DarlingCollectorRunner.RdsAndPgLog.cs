@@ -963,8 +963,24 @@ LIMIT 1";
                 targetConnection, ReadBinaryFileCacheKey(server), cancellationToken);
             context.PgLogUsesJsonlog = await PgLogFormatCapability.IsJsonlogEnabledAsync(
                 targetConnection, ReadBinaryFileCacheKey(server), cancellationToken);
+        }
+    }
 
-            /* #12075: log_error_verbosity rides the same cache entry; pg_log_events hands it to the stderr reader. */
+    /// <summary>
+    /// #12075: sets <see cref="CollectorContext.PgLogErrorVerbosity"/> for <c>pg_log_events</c>, the one collector whose
+    /// stderr reader takes the setting. It rides the format probe's cache entry (<see cref="PgLogFormatCapability"/>), so it
+    /// runs after <see cref="ResolvePgReadBinaryFileGrantAsync"/> on the same connection and costs one more statement per
+    /// cache miss. Its own method so the grant resolver's round trips stay what they were.
+    /// </summary>
+    internal static async ValueTask ResolvePgLogErrorVerbosityAsync(
+        CollectorContext context,
+        string collectorName,
+        DbConnection targetConnection,
+        ServerRuntime server,
+        CancellationToken cancellationToken)
+    {
+        if (server.Target.Engine == CollectorTargetEngine.PostgreSql && collectorName == "pg_log_events")
+        {
             context.PgLogErrorVerbosity = await PgLogFormatCapability.ErrorVerbosityAsync(
                 targetConnection, ReadBinaryFileCacheKey(server), cancellationToken);
         }

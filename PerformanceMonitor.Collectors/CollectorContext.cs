@@ -702,8 +702,8 @@ public sealed class CollectorContext
 
     /// <summary>
     /// This target's server-wide <c>log_error_verbosity</c> (#12075), resolved by the host through
-    /// <see cref="PgLogFormatCapability.ErrorVerbosityAsync"/> BEFORE <c>BuildQuery</c> runs, in the same step as
-    /// <see cref="PgLogUsesCsvlog"/>. <c>pg_log_events</c> passes it to the stderr reader, which takes a SQLSTATE front off a
+    /// <see cref="PgLogFormatCapability.ErrorVerbosityAsync"/> BEFORE <c>BuildQuery</c> runs, after
+    /// <see cref="PgLogUsesCsvlog"/> and only for <c>pg_log_events</c>. It passes it to the stderr reader, which takes a SQLSTATE front off a
     /// message only when it is <see cref="PgLogErrorVerbosity.Verbose"/>, or <see cref="PgLogErrorVerbosity.Unknown"/> and the
     /// entry carries a <c>LOCATION:</c> line. Unknown (the default) is what every host that never sets it leaves it at.
     /// </summary>
