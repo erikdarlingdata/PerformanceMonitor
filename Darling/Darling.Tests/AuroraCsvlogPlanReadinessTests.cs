@@ -26,8 +26,8 @@ namespace Darling.Tests;
 /// <c>%Q</c> in <c>log_line_prefix</c> is needed. The collector's statement runs on a real PostgreSQL with the settings it judges swapped for
 /// literals, as <see cref="PgPlanAttributionAuroraEngineLimitTests"/> does, and the Aurora flag on the target.
 ///
-/// <para>The 14-or-later cases run at the live server's own version. The two before-14 cases swap the version literal to a PostgreSQL 13 number, the
-/// way <see cref="PgPlanCaptureReadinessStructuredLogLiveTests"/> does, because no live server of that age is at hand. The plan route itself is
+/// <para>Every case swaps the version literal, the way <see cref="PgPlanCaptureReadinessStructuredLogLiveTests"/> does, so none depends on the test
+/// server's own version: the first PostgreSQL 14 number for the 14-or-later cases and a PostgreSQL 13 number for the before-14 ones. The plan route itself is
 /// covered without a server by <see cref="AuroraCsvlogPlanRouteTests"/>. The class skips without <c>DARLING_TEST_PG</c> and only reads settings
 /// and catalogs.</para>
 /// </summary>
@@ -37,11 +37,12 @@ public sealed class AuroraCsvlogPlanReadinessTests
     private const string AuroraPrefix = "%t:%r:%u@%d:[%p]:";
     private const string UnreadablePrefix = "%u@%d ";
     private const string PgBefore14 = "130012";
+    private const string Pg14 = "140000";
     private static readonly DateTime Now = new(2026, 12, 18, 12, 0, 0, DateTimeKind.Utc);
 
     private static string? ConnectionString => Environment.GetEnvironmentVariable("DARLING_TEST_PG");
 
-    private static string Sql(string logDestination, string linePrefix, string? versionNum)
+    private static string Sql(string logDestination, string linePrefix, string versionNum)
     {
         var context = new CollectorContext
         {
@@ -61,12 +62,8 @@ public sealed class AuroraCsvlogPlanReadinessTests
             ("current_setting('log_line_prefix', true)", "'" + linePrefix + "'::text"),
             ("current_setting('log_destination', true)", "'" + logDestination + "'::text"),
             ("current_setting('lc_messages', true)", "'C'::text"),
+            ("current_setting('server_version_num', true)", "'" + versionNum + "'::text"),
         };
-
-        if (versionNum is not null)
-        {
-            swaps.Add(("current_setting('server_version_num', true)", "'" + versionNum + "'::text"));
-        }
 
         foreach (var (from, to) in swaps)
         {
@@ -78,7 +75,7 @@ public sealed class AuroraCsvlogPlanReadinessTests
     }
 
     private static async Task<List<DarlingPgPlanCaptureReadinessReader.PgPlanCaptureReadinessRow>> RunAsync(
-        string logDestination, string linePrefix, string? versionNum = null)
+        string logDestination, string linePrefix, string versionNum)
     {
         var cs = ConnectionString;
         Assert.SkipWhen(string.IsNullOrEmpty(cs), "Set DARLING_TEST_PG to a throwaway PostgreSQL to run the live readiness test.");
@@ -106,7 +103,7 @@ public sealed class AuroraCsvlogPlanReadinessTests
     [InlineData("%m:%r:%u@%d:[%p]:%l:%e:%s:%v:%x:%c:%q%a:")]
     public async Task AnAuroraTargetOnStderr_FromPostgres14_IsToldToListCsvlog_NotToChangeTheLogLinePrefix(string prefix)
     {
-        var row = PlanAttribution(await RunAsync("stderr", prefix));
+        var row = PlanAttribution(await RunAsync("stderr", prefix, Pg14));
 
         Assert.False(row.IsSatisfied);
         Assert.Equal(prefix, row.Observed);
@@ -124,7 +121,7 @@ public sealed class AuroraCsvlogPlanReadinessTests
     [InlineData("stderr,csvlog")]
     public async Task AnAuroraTargetThatListsCsvlog_FromPostgres14_IsMet_WhateverItsLogLinePrefixSays(string destination)
     {
-        var row = PlanAttribution(await RunAsync(destination, UnreadablePrefix));
+        var row = PlanAttribution(await RunAsync(destination, UnreadablePrefix, Pg14));
 
         Assert.True(row.IsSatisfied);
         Assert.DoesNotContain("Engine limit", row.Detail, StringComparison.Ordinal);
@@ -150,8 +147,9 @@ public sealed class AuroraCsvlogPlanReadinessTests
 
         Assert.False(row.IsSatisfied);
         Assert.Contains("upgrade", row.Detail, StringComparison.Ordinal);
-        Assert.DoesNotContain("Add %Q", row.Detail, StringComparison.Ordinal);
-        Assert.DoesNotContain("Put %Q", row.Detail, StringComparison.Ordinal);
+        Assert.DoesNotContain("%Q", row.Detail, StringComparison.Ordinal);
+        Assert.DoesNotContain("log_line_prefix", row.Detail, StringComparison.Ordinal);
+        Assert.False(row.IsEngineLimit);
     }
 
     /// <summary>The same statement result, read by every surface that shows readiness: the MCP readiness answer and the plan read's precondition
@@ -159,7 +157,7 @@ public sealed class AuroraCsvlogPlanReadinessTests
     [Fact]
     public async Task AnAuroraTargetOnStderr_FromPostgres14_ReadsAsAStepToTake_OnTheMcpAndViewerSurfaces()
     {
-        var rows = await RunAsync("stderr", AuroraPrefix);
+        var rows = await RunAsync("stderr", AuroraPrefix, Pg14);
         var row = PlanAttribution(rows);
 
         using (var doc = JsonDocument.Parse(DarlingMcpPgPlanTools.BuildReadinessJson("srv", 24, rows, 25)))

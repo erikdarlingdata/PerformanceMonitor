@@ -609,7 +609,7 @@ export function shortEmptyLine(res, extensionLine) {
   }
   /* #8912: Aurora's parameter group cannot put %Q in log_line_prefix, and before PostgreSQL 14 its csvlog has no query id, so no plan is stored and none can join to a statement. */
   if (h.reason === "plan_attribution_engine_limit") {
-    return "Plans are not captured on this server, and no setting changes that. Aurora PostgreSQL before version 14 does not let log_line_prefix carry the query id the plan capture needs. Version 14 or later can use csvlog.";
+    return "Plans are not captured on this server, and no setting changes that. Aurora PostgreSQL does not let log_line_prefix carry the query id the plan capture needs, and before version 14 its csvlog has none either. Version 14 or later can use csvlog.";
   }
   return null;
 }

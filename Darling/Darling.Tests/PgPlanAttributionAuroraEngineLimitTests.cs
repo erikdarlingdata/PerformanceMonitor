@@ -50,6 +50,7 @@ public sealed class PgPlanAttributionAuroraEngineLimitTests
 
     /* #12048: the engine limit holds before PostgreSQL 14, so the tests that expect it swap the version literal too, as the sibling structured-log class does. */
     private const string PgBefore14 = "130012";
+    private const string Pg14 = "140000";
 
     private static string Sql(bool aurora, string linePrefix, string logDestination = "stderr", string preload = "pg_stat_statements,auto_explain", string? versionNum = null)
     {
@@ -154,7 +155,7 @@ public sealed class PgPlanAttributionAuroraEngineLimitTests
     [Fact]
     public async Task AnAuroraTargetThatLogsToCsvlog_IsStillMet_AndSaysNothingAboutAnEngineLimit()
     {
-        var (satisfied, _, detail) = await PlanAttributionAsync(aurora: true, AuroraPg15Prefix, logDestination: "csvlog");
+        var (satisfied, _, detail) = await PlanAttributionAsync(aurora: true, AuroraPg15Prefix, logDestination: "csvlog", versionNum: Pg14);
 
         Assert.True(satisfied);
         Assert.DoesNotContain("Engine limit", detail, StringComparison.Ordinal);
