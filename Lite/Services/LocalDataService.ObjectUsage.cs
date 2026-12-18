@@ -213,7 +213,8 @@ JOIN wanted AS w
             /* #11909: execute is ExecuteReaderAsync to the first ReadAsync returning (the engine runs the statement, the dedup and the
                aggregate before it hands over a row), fetch is the rest of the loop: the column reads and ReadAsync for each row, less the parse. */
             var executeStarted = System.Diagnostics.Stopwatch.GetTimestamp();
-            using var reader = await command.ExecuteReaderAsync();
+            /* #11909: the statement read is profiled when the diagnostic switch is on (DuckDbReadProfile), so a slow field read can be split by operator. */
+            using var reader = await command.ExecuteProfiledReaderAsync("object_usage_statements");
             var hasRow = await reader.ReadAsync();
             var fetchStarted = System.Diagnostics.Stopwatch.GetTimestamp();
             executeTicks = fetchStarted - executeStarted;
@@ -325,7 +326,7 @@ JOIN wanted AS w
                 command.Parameters.Add(new DuckDBParameter { Value = databaseName });
                 command.Parameters.Add(new DuckDBParameter { Value = start });
                 var executeStarted = System.Diagnostics.Stopwatch.GetTimestamp();
-                using var reader = await command.ExecuteReaderAsync();
+                using var reader = await command.ExecuteProfiledReaderAsync("object_usage_executions");
                 var hasRow = await reader.ReadAsync();
                 var fetchStarted = System.Diagnostics.Stopwatch.GetTimestamp();
                 executeTicks = fetchStarted - executeStarted;
