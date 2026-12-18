@@ -615,8 +615,9 @@ public static class DarlingPgLoggingAudit
                      + "counter, a cumulative total: neither says who connected when, or that 400 connections "
                      + "arrived in the minute before the incident.",
             Consumer: "SHIPPED - get_pg_log_events with family connection stores one event per connection "
-                      + "line the server wrote, so connection churn and a failed authentication are in it with "
-                      + "the time they happened. pg_stat_database's numbackends and sessions counters stay the "
+                      + "line the server wrote, so connection churn is in it with the time it happened (a failed "
+                      + "authentication is FATAL and lands in family error, whatever this setting says). "
+                      + "pg_stat_database's numbackends and sessions counters stay the "
                       + "gauge and the cumulative total.",
             Recommended: "on (PostgreSQL 18: 'all', or a list such as receipt,authentication).",
             CostNote: verdict == Unknown ? UnknownNote(row)
