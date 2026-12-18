@@ -393,8 +393,8 @@ GROUP BY
             connection, OldExecutionsSql, LocalDataService.ObjectUsageExecutionsSql, new object?[] { ServerId, "Sales", _end.AddDays(-30) },
             new StoreDifferentialOptions { Unordered = true }, ct);
 
-        /* Not vacuous: alpha, beta, gamma, delta, epsilon, zeta, iota and kappa. */
-        Assert.True(rows >= 8, "the seed returned only " + rows + " rows");
+        /* Not vacuous: alpha, gamma, delta, epsilon, zeta, iota and kappa. Beta only ever loses a tie, so a read that returned it would differ. */
+        Assert.True(rows >= 7, "the seed returned only " + rows + " rows");
     }
 
     [Fact]
