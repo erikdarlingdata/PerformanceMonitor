@@ -619,6 +619,11 @@ LIMIT 1";
         int serverId, DateTime startUtc, DateTime endUtc, CancellationToken cancellationToken = default) =>
         DarlingPgInstanceEventsReader.GetSignalsAsync(_dataSource, serverId, startUtc, endUtc, cancellationToken);
 
+    /// <summary>The newest cluster snapshot in the window (#12056), its members and queued maintenance, or null when none was stored in it.</summary>
+    public Task<DarlingPgInstanceEventsReader.PgInstanceClusterSnapshot?> GetPgInstanceClusterAsync(
+        int serverId, DateTime startUtc, DateTime endUtc, CancellationToken cancellationToken = default) =>
+        DarlingPgInstanceEventsReader.GetClusterAsync(_dataSource, serverId, startUtc, endUtc, cancellationToken);
+
     /// <summary>
     /// Which columns are filtered on and how badly the planner estimated them (#2603). Newest per
     /// predicate rather than differenced — see the reader for why a rate is the wrong shape here.

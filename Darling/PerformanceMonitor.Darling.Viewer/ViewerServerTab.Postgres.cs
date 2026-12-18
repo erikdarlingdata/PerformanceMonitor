@@ -777,7 +777,7 @@ public partial class ViewerServerTab
 
     /// <summary>
     /// What the AWS control plane recorded about an Aurora or RDS instance (#12056), and the newest CloudWatch reading of each metric beside it,
-    /// under the log events on the Blocking sub-tab. Two collectors with their own gates, so a role the events can be read with and the
+    /// under the log events on the Blocking sub-tab. Three collectors with their own gates (the cluster members and queued maintenance sit under the signals), so a role the events can be read with and the
     /// signals cannot (no <c>cloudwatch:GetMetricData</c>) leaves one panel filled and the other saying so. The signals are what show low local
     /// storage on an instance that has had no event, so a quiet event list does not hide them. A stock PostgreSQL target has no control plane
     /// and both panels say that in the shared capability sentence.
@@ -808,21 +808,43 @@ public partial class ViewerServerTab
         {
             PgInstanceSignalsGrid.ItemsSource = null;
             ShowNote(PgInstanceSignalsNote, PanelNoteParts("pg_instance_metrics", 0, string.Empty, string.Empty));
+        }
+        else
+        {
+            var signals = await Timed(timer, "PostgreSQL instance signals read", _dataService.GetPgInstanceSignalsAsync(_server.ServerId, startUtc, endUtc));
+            var signalRows = PgDisplay.InstanceSignalRows(signals, endUtc);
+            ClientStep(timer, "PostgreSQL instance signals grid build", () => PgInstanceSignalsGrid.ItemsSource = signalRows);
+
+            ShowNote(PgInstanceSignalsNote, PanelNoteParts("pg_instance_metrics", signalRows.Count,
+                "No CloudWatch signal was stored in this window.",
+                "No CloudWatch signal was stored in this window. The collector reads CloudWatch every 5 minutes and needs cloudwatch:GetMetricData, "
+                + "so a window shorter than that, or a role without the grant, reads the same way. The Overview tab shows the collector's last run."),
+                signalRows.Count == 0
+                    ? string.Empty
+                    : $"  {CountText.Plural(signalRows.Count, "signal")}, the newest reading of each metric in the window. Every row carries its own "
+                      + "time and age: a metric the engine stopped publishing keeps its last reading and is not current because its neighbours are.");
+        }
+
+        if (PgCollectorIsGatedOff("pg_instance_cluster"))
+        {
+            PgInstanceClusterGrid.ItemsSource = null;
+            ShowNote(PgInstanceClusterNote, PanelNoteParts("pg_instance_cluster", 0, string.Empty, string.Empty));
             return;
         }
 
-        var signals = await Timed(timer, "PostgreSQL instance signals read", _dataService.GetPgInstanceSignalsAsync(_server.ServerId, startUtc, endUtc));
-        var signalRows = PgDisplay.InstanceSignalRows(signals, endUtc);
-        ClientStep(timer, "PostgreSQL instance signals grid build", () => PgInstanceSignalsGrid.ItemsSource = signalRows);
+        var cluster = await Timed(timer, "PostgreSQL instance cluster read", _dataService.GetPgInstanceClusterAsync(_server.ServerId, startUtc, endUtc));
+        var clusterRows = cluster is null ? new List<PgDisplay.InstanceClusterRow>() : PgDisplay.InstanceClusterRows(cluster);
+        ClientStep(timer, "PostgreSQL instance cluster grid build", () => PgInstanceClusterGrid.ItemsSource = clusterRows);
 
-        ShowNote(PgInstanceSignalsNote, PanelNoteParts("pg_instance_metrics", signalRows.Count,
-            "No CloudWatch signal was stored in this window.",
-            "No CloudWatch signal was stored in this window. The collector reads CloudWatch every 5 minutes and needs cloudwatch:GetMetricData, "
-            + "so a window shorter than that, or a role without the grant, reads the same way. The Overview tab shows the collector's last run."),
-            signalRows.Count == 0
+        ShowNote(PgInstanceClusterNote, PanelNoteParts("pg_instance_cluster", clusterRows.Count,
+            "No cluster snapshot was stored in this window.",
+            "No cluster snapshot was stored in this window. The collector reads the cluster members and the queued maintenance from AWS and needs "
+            + "rds:DescribeDBClusters and rds:DescribePendingMaintenanceActions, so a window shorter than its schedule, or a role without those "
+            + "grants, reads the same way. The Overview tab shows the collector's last run."),
+            clusterRows.Count == 0
                 ? string.Empty
-                : $"  {CountText.Plural(signalRows.Count, "signal")}, the newest reading of each metric in the window. Every row carries its own "
-                  + "time and age: a metric the engine stopped publishing keeps its last reading and is not current because its neighbours are.");
+                : $"  The newest snapshot, collected at {PgDisplay.Timestamp(cluster!.CollectionTimeUtc)}: "
+                  + $"{CountText.Plural(cluster.Members.Count, "member")} and {CountText.Plural(cluster.Maintenance.Count, "queued maintenance action")}.");
     }
 
     /// <summary>

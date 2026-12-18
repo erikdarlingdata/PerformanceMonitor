@@ -1628,6 +1628,42 @@ internal static class PgDisplay
         public int AgeMinutes { get; init; }
     }
 
+    /// <summary>One row of the Instance Cluster grid (#12056): a member with its role and parameter group status, or one queued maintenance action.</summary>
+    internal sealed class InstanceClusterRow
+    {
+        public string Kind { get; init; } = "";
+        public string Name { get; init; } = "";
+        public string Status { get; init; } = "";
+        public string Detail { get; init; } = "";
+    }
+
+    /// <summary>The members first, then the maintenance actions, each in the reader's order. A time that AWS did not give prints as blank.</summary>
+    internal static List<InstanceClusterRow> InstanceClusterRows(DarlingPgInstanceEventsReader.PgInstanceClusterSnapshot snapshot)
+    {
+        ArgumentNullException.ThrowIfNull(snapshot);
+
+        var rows = snapshot.Members.Select(m => new InstanceClusterRow
+        {
+            Kind = "Member",
+            Name = m.MemberId,
+            Status = m.Role,
+            Detail = (m.ParameterGroupStatus is { Length: > 0 } status ? "Parameter group: " + status + ". " : "")
+                + (m.ObservedUtc is { } observed ? "Asked AWS at " + Timestamp(observed) + "." : ""),
+        }).ToList();
+
+        rows.AddRange(snapshot.Maintenance.Select(a => new InstanceClusterRow
+        {
+            Kind = "Maintenance",
+            Name = a.Action,
+            Status = a.OptInStatus ?? "",
+            Detail = a.Description
+                + (a.CurrentApplyDateUtc is { } apply ? " Applies " + Timestamp(apply) + "." : "")
+                + (a.AutoAppliedAfterDateUtc is { } after ? " Applied automatically after " + Timestamp(after) + "." : ""),
+        }));
+
+        return rows;
+    }
+
     /// <summary>The signals as the grid draws them, one row per source and metric in name order, each with its own age.</summary>
     internal static List<InstanceSignalRow> InstanceSignalRows(
         IReadOnlyList<DarlingPgInstanceEventsReader.PgInstanceSignalRow> rows, DateTime windowEndUtc)

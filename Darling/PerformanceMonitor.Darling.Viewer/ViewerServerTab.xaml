@@ -4874,6 +4874,8 @@
                                 <RowDefinition Height="Auto"/>
                                 <RowDefinition Height="Auto"/>
                                 <RowDefinition Height="Auto"/>
+                                <RowDefinition Height="Auto"/>
+                                <RowDefinition Height="Auto"/>
                             </Grid.RowDefinitions>
                             <StackPanel Grid.Row="0">
                                 <TextBlock x:Name="PgBlockingNote" FontSize="12" Margin="0,0,0,6" TextWrapping="Wrap"
@@ -5040,6 +5042,20 @@
                                     <DataGridTextColumn Header="Unit" Binding="{Binding Unit}" Width="110"/>
                                     <DataGridTextColumn Header="Reading From" Binding="{Binding MetricTime}" SortMemberPath="MetricTimeUtc" Width="150"/>
                                     <DataGridTextColumn Header="Age (min)" Binding="{Binding AgeMinutes}" ElementStyle="{StaticResource NumericCell}" Width="90"/>
+                                </DataGrid.Columns>
+                            </DataGrid>
+                            <!-- #12056 the cluster the instance belongs to: its members with their role and parameter group status, and the
+                                 maintenance AWS has queued. The newest snapshot in the window, with the time AWS was asked on each member. Its
+                                 own collector and gate, like the two grids above. -->
+                            <TextBlock Grid.Row="11" x:Name="PgInstanceClusterNote" FontSize="12" Margin="0,10,0,6" TextWrapping="Wrap"
+                                       Foreground="{DynamicResource ForegroundMutedBrush}"/>
+                            <DataGrid Grid.Row="12" x:Name="PgInstanceClusterGrid" Style="{StaticResource DarkGrid}" MaxHeight="220"
+                                      HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Auto" CanUserSortColumns="True">
+                                <DataGrid.Columns>
+                                    <DataGridTextColumn Header="Kind" Binding="{Binding Kind}" Width="110"/>
+                                    <DataGridTextColumn Header="Instance or Action" Binding="{Binding Name}" Width="220"/>
+                                    <DataGridTextColumn Header="Role or Status" Binding="{Binding Status}" Width="170"/>
+                                    <DataGridTextColumn Header="Detail" Binding="{Binding Detail}" ElementStyle="{StaticResource FreeTextCell}" Width="*"/>
                                 </DataGrid.Columns>
                             </DataGrid>
                         </Grid>
