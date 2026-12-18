@@ -312,6 +312,41 @@ public class DamagedStoreTests : IDisposable
     }
 
     [Fact]
+    public async Task TheLengthCheck_DoesNotRunWhileAnotherThreadHoldsTheStoreReadLock()
+    {
+        /* A writer at the read level (an optimistic write of a large insert, DuckDB's own checkpoint) can have blocks counted that are not yet
+           in the file, so both size reads exceed the length of a healthy file (#12042). The file here is short against what DuckDB reports,
+           which is how that moment looks. While another thread holds the read lock the check must not run, and when the lock is free it does. */
+        var (duckDb, cutPath) = await OpenStoreWithACutCopyAsync();
+        duckDb.StoreFileForLengthCheckForTests = cutPath;
+        duckDb.LengthCheckLockWait = TimeSpan.FromMilliseconds(200);
+
+        using var held = new ManualResetEventSlim();
+        using var release = new ManualResetEventSlim();
+        var reader = Task.Run(() =>
+        {
+            using var readLock = duckDb.AcquireReadLock();
+            held.Set();
+            release.Wait(TimeSpan.FromSeconds(30));
+        });
+
+        try
+        {
+            Assert.True(held.Wait(TimeSpan.FromSeconds(30)));
+            Assert.False(duckDb.CheckStoreLengthAfterCheckpoint());
+            Assert.Equal(LocalDatabaseState.Healthy, duckDb.LocalDatabaseHealth.State);
+        }
+        finally
+        {
+            release.Set();
+            await reader;
+        }
+
+        Assert.True(duckDb.CheckStoreLengthAfterCheckpoint());
+        Assert.Equal(LocalDatabaseState.Damaged, duckDb.LocalDatabaseHealth.State);
+    }
+
+    [Fact]
     public async Task AToolThatFailsWhileTheStoreIsDamaged_AnswersWithTheDamagedStore_NotTheRawIoError()
     {
         var (duckDb, cutPath) = await OpenStoreWithACutCopyAsync();

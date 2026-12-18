@@ -319,28 +319,45 @@ public partial class DuckDbInitializer
         return true;
     }
 
+    /// <summary>How long the length check waits for the store write lock before it skips (#12042). A test shortens it.</summary>
+    internal TimeSpan LengthCheckLockWait { get; set; } = HousekeepingReadLockWait;
+
     /// <summary>
     /// #12042: compares the store file's length with <c>total_blocks * block_size</c> plus <see cref="StoreHeaderBytes"/> from
     /// <c>pragma_database_size()</c>. A shorter file is a damaged store. Runs after a successful CHECKPOINT and after a damaged-store error, under the
-    /// read lock, and skips when the lock is busy: the next round checks. Returns true when the file was found short.
+    /// store write lock, and skips when the lock is busy: the next round checks. Returns true when the file was found short.
     ///
     /// <para>The size is read, then the length, then the size again, and the file is short only when it is shorter than both sizes. Some writers
     /// run at the read level, so DuckDB's own WAL-threshold checkpoint can truncate the file between one size read and the length. The size
-    /// from before the truncate is then larger than the file, and the size from after it is not (#12042). A file that grows between the reads
-    /// cannot look short either.</para>
+    /// from before the truncate is then larger than the file, and the size from after it is not (#12042).</para>
+    ///
+    /// <para>The write lock is what keeps a file that grows from looking short. <c>total_blocks</c> counts a block once DuckDB hands out its id, and
+    /// the file grows only when the block is written. A writer at the read level (an optimistic write of a large insert, or DuckDB's own
+    /// checkpoint) can sit between the two, and then both size reads exceed the file length. No writer is in flight while the write lock is held,
+    /// so every block counted is written. The post-collection path already holds the write lock for its CHECKPOINT and passes
+    /// <paramref name="writeLockHeld"/>, because the lock does not nest.</para>
     /// </summary>
-    internal bool CheckStoreLengthAfterCheckpoint()
+    internal bool CheckStoreLengthAfterCheckpoint(bool writeLockHeld = false)
     {
         if (_disposed || LocalDatabaseHealth.State != LocalDatabaseState.Healthy)
         {
             return false;
         }
 
-        using var readLock = TryAcquireReadLockCancellable(HousekeepingReadLockWait, CancellationToken.None);
-        if (readLock is null)
+        IDisposable? writeLock = null;
+        if (!writeLockHeld)
         {
-            return false;
+            try
+            {
+                writeLock = AcquireWriteLock(LengthCheckLockWait);
+            }
+            catch (TimeoutException)
+            {
+                return false;
+            }
         }
+
+        using var heldWriteLock = writeLock;
 
         long expectedBefore;
         long length;
