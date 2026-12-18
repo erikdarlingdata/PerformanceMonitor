@@ -1265,14 +1265,14 @@ public static class DarlingPgTrendReader
     /// in minutes.</para>
     /// </summary>
     public const string DatabaseTrendSql = $"""
-        /* #12053: the session counters (V367) are filled on one capture in fifteen minutes and NULL on the rest, and a row
+        WITH grouped AS (
+            /* #12053: the session counters (V367) are filled on one capture in fifteen minutes and NULL on the rest, and a row
            stored before V367 has none. They are differenced between FILLED rows only, in this one pass - no second scan joined
            back on collection_time, because with a stale row estimate the planner makes that join a nested loop and re-runs the
            whole windowed pass once per snapshot (#5425, the 30 s read deadline). tup_returned is NULL on exactly the unfilled
            rows and on no filled one. fill_group counts the filled rows seen so far, so each filled row starts a group and the
            unfilled rows after it share it; first_value over a group is therefore the filled row's own value, and the LAG of that
            over the series on a filled row is the previous filled row's value. The step is stamped at the later filled row. */
-        grouped AS (
             SELECT
                 collection_time,
                 xact_commit,
