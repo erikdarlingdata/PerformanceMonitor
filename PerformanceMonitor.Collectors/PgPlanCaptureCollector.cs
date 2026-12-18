@@ -304,8 +304,8 @@ FROM (
          pg_catalog.encode(tail.body, 'escape'),
          '" + PlanBlockPatternSql + @"',
          'gn') WITH ORDINALITY AS mm(m, ord)
-    WHERE (pg_catalog.position(tail.body, '" + PlanMarkerLiteral + @"'::bytea) > 0
-           OR pg_catalog.position(tail.body, '" + PlanMarkerVerboseLiteral + @"'::bytea) > 0)
+    WHERE pg_catalog.position(tail.body, '" + PlanMarkerLiteral + @"'::bytea) > 0
+       OR pg_catalog.position(tail.body, '" + PlanMarkerVerboseLiteral + @"'::bytea) > 0
     ORDER BY tail.part DESC, mm.ord DESC
     LIMIT " + MatchFetchLiteral + @"
 ) AS x

@@ -224,8 +224,8 @@ FROM (
          pg_catalog.encode(tail.body, 'escape'),
          '^(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d(?:\.\d+)? (?:[^ \n]+ (?:(?!:  )(?:[^[\n]|\[local\]))*\[\d+\]|[^ :\n]+:(?:[^[\n]|\[local\])*\[\d+\])(?:(?!:  )[^\n])*" + DeadlockMarkerPatternSql + @"\s*\n(?:(?!:  )[^\n])*DETAIL:  (?:[^\n]*\n)(?:\t[^\n]*\n)*(?:(?![^\n]*" + DeadlockMarkerPatternSql + @")\d{4}-\d\d-\d\d [^\n]*\n)?)',
          'gn') WITH ORDINALITY AS mm(m, ord)
-    WHERE (pg_catalog.position(tail.body, '" + DeadlockMarkerLiteral + @"'::bytea) > 0
-           OR pg_catalog.position(tail.body, '" + DeadlockMarkerVerboseLiteral + @"'::bytea) > 0)
+    WHERE pg_catalog.position(tail.body, '" + DeadlockMarkerLiteral + @"'::bytea) > 0
+       OR pg_catalog.position(tail.body, '" + DeadlockMarkerVerboseLiteral + @"'::bytea) > 0
     ORDER BY tail.part DESC, mm.ord DESC
     LIMIT " + MatchFetchLiteral + @"
 ) AS x
