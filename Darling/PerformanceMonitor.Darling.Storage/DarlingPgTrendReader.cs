@@ -925,13 +925,6 @@ public static class DarlingPgTrendReader
     /// <param name="WorstCacheHitPct">The point's worst single interval's hit ratio (#3897) — the cliff the
     /// bucket's pooled ratio would soften.</param>
     /// <param name="WorstCacheHitAt">When that worst interval was, the earliest on a tie (#3897).</param>
-    /// <param name="SessionTimeMs">Session, active and idle-in-transaction time the point's intervals added, in
-    /// milliseconds (#12053). Null, never zero, when no interval carried it: rows stored before V367 and every row
-    /// of a server below PostgreSQL 14.</param>
-    /// <param name="IdleInTransactionPct">The point's idle-in-transaction time over its session time, a ratio of
-    /// sums. Null when either is unmeasured or the session time is zero.</param>
-    /// <param name="Sessions">Sessions started, and how many ended abandoned, by a fatal error or killed, over the
-    /// point's intervals (#12053), null on the same rule.</param>
     /// <remarks>A <c>sealed record</c> for the same reason as <see cref="PgIoTrendPoint"/>, and so the two
     /// reads this PR adds do not differ in a way that means nothing. Since #3897 a point is a BUCKET of
     /// intervals, as on the I/O trend.</remarks>
@@ -954,15 +947,7 @@ public static class DarlingPgTrendReader
         long IntervalsWithTempFiles = 0,
         double? PeakTempBytesPerSecond = null,
         double? WorstCacheHitPct = null,
-        DateTime? WorstCacheHitAt = null,
-        double? SessionTimeMs = null,
-        double? ActiveTimeMs = null,
-        double? IdleInTransactionTimeMs = null,
-        double? IdleInTransactionPct = null,
-        long? Sessions = null,
-        long? SessionsAbandoned = null,
-        long? SessionsFatal = null,
-        long? SessionsKilled = null);
+        DateTime? WorstCacheHitAt = null);
 
     /// <summary>
     /// One (backend_type, context) pair from <c>pg_io_stats</c> over time, summed across object types.
@@ -1284,20 +1269,6 @@ public static class DarlingPgTrendReader
                 temp_files    - LAG(temp_files)    OVER series AS raw_temp_files,
                 temp_bytes    - LAG(temp_bytes)    OVER series AS raw_temp_bytes,
                 deadlocks     - LAG(deadlocks)     OVER series AS raw_deadlocks,
-                session_time,
-                active_time,
-                idle_in_transaction_time,
-                sessions,
-                sessions_abandoned,
-                sessions_fatal,
-                sessions_killed,
-                session_time       - LAG(session_time)       OVER series AS raw_session_time,
-                active_time        - LAG(active_time)        OVER series AS raw_active_time,
-                idle_in_transaction_time - LAG(idle_in_transaction_time) OVER series AS raw_idle_in_transaction_time,
-                sessions           - LAG(sessions)           OVER series AS raw_sessions,
-                sessions_abandoned - LAG(sessions_abandoned) OVER series AS raw_sessions_abandoned,
-                sessions_fatal     - LAG(sessions_fatal)     OVER series AS raw_sessions_fatal,
-                sessions_killed    - LAG(sessions_killed)    OVER series AS raw_sessions_killed,
                 (ROW_NUMBER() OVER series > 1
                  AND stats_reset IS DISTINCT FROM LAG(stats_reset) OVER series) AS reset_here
             FROM pg_database_stats
@@ -1320,17 +1291,6 @@ public static class DarlingPgTrendReader
                 CASE WHEN raw_temp_files    < 0 THEN temp_files    ELSE raw_temp_files    END AS d_temp_files,
                 CASE WHEN raw_temp_bytes    < 0 THEN temp_bytes    ELSE raw_temp_bytes    END AS d_temp_bytes,
                 CASE WHEN raw_deadlocks     < 0 THEN deadlocks     ELSE raw_deadlocks     END AS d_deadlocks,
-                /* #12053: the session counters (V367) follow the same take-it-whole rule per column, and stay NULL when
-                   an end of the interval carried none: a row stored before V367 and every row of a server below 14 have no
-                   value, and NULL - LAG is NULL, which no CASE arm turns into a measured zero. They are kept OUT of the
-                   LEAST below, so a column that never existed cannot flag a reset. */
-                CASE WHEN raw_session_time       < 0 THEN session_time       ELSE raw_session_time       END AS d_session_time,
-                CASE WHEN raw_active_time        < 0 THEN active_time        ELSE raw_active_time        END AS d_active_time,
-                CASE WHEN raw_idle_in_transaction_time < 0 THEN idle_in_transaction_time ELSE raw_idle_in_transaction_time END AS d_idle_in_transaction_time,
-                CASE WHEN raw_sessions           < 0 THEN sessions           ELSE raw_sessions           END AS d_sessions,
-                CASE WHEN raw_sessions_abandoned < 0 THEN sessions_abandoned ELSE raw_sessions_abandoned END AS d_sessions_abandoned,
-                CASE WHEN raw_sessions_fatal     < 0 THEN sessions_fatal     ELSE raw_sessions_fatal     END AS d_sessions_fatal,
-                CASE WHEN raw_sessions_killed    < 0 THEN sessions_killed    ELSE raw_sessions_killed    END AS d_sessions_killed,
                 (reset_here
                  OR LEAST(raw_xact_commit, raw_xact_rollback, raw_blks_read, raw_blks_hit,
                           raw_temp_files, raw_temp_bytes, raw_deadlocks) < 0) AS counter_reset
@@ -1376,15 +1336,6 @@ public static class DarlingPgTrendReader
             /* A count, not a rate. Deadlocks are discrete server-recorded events at a few per hour on a bad
                day, and per-second would render every real one as four leading zeros. */
             coalesce(d_deadlocks, 0)     AS deadlocks,
-            /* #12053: no coalesce - an interval no sample measured stays NULL, and the bucket's SUM is NULL only when
-               none of its intervals measured the column. */
-            d_session_time,
-            d_active_time,
-            d_idle_in_transaction_time,
-            d_sessions,
-            d_sessions_abandoned,
-            d_sessions_fatal,
-            d_sessions_killed,
             coalesce(counter_reset, false) AS counter_reset
         FROM differenced
         )
@@ -1427,20 +1378,7 @@ public static class DarlingPgTrendReader
             MAX(temp_bytes_per_second)             AS peak_temp_bytes_per_second,
             MIN(cache_hit_pct)                     AS worst_cache_hit_pct,
             (array_agg(collection_time ORDER BY cache_hit_pct, collection_time)
-                FILTER (WHERE cache_hit_pct IS NOT NULL))[1] AS worst_cache_hit_at,
-            /* #12053: session time (milliseconds) and connection drops, summed over the bucket's measured intervals.
-               NULL, never zero, when no interval of the bucket carried the column. The idle-in-transaction share is
-               the bucket's idle time over its session time, a ratio of sums like the others, and NULL when either is. */
-            CAST(SUM(d_session_time) AS double precision)             AS session_time_ms,
-            CAST(SUM(d_active_time) AS double precision)              AS active_time_ms,
-            CAST(SUM(d_idle_in_transaction_time) AS double precision) AS idle_in_transaction_time_ms,
-            CASE WHEN SUM(d_session_time) > 0
-                 THEN SUM(d_idle_in_transaction_time)::double precision / SUM(d_session_time) * 100
-            END                                                       AS idle_in_transaction_pct,
-            CAST(SUM(d_sessions) AS bigint)                           AS sessions,
-            CAST(SUM(d_sessions_abandoned) AS bigint)                 AS sessions_abandoned,
-            CAST(SUM(d_sessions_fatal) AS bigint)                     AS sessions_fatal,
-            CAST(SUM(d_sessions_killed) AS bigint)                    AS sessions_killed
+                FILTER (WHERE cache_hit_pct IS NOT NULL))[1] AS worst_cache_hit_at
         FROM per_interval
         GROUP BY 1
         ORDER BY 1
@@ -1922,16 +1860,7 @@ public static class DarlingPgTrendReader
                 reader.IsDBNull(15) ? 0 : reader.GetInt64(15),
                 reader.IsDBNull(16) ? (double?)null : reader.GetDouble(16),
                 reader.IsDBNull(17) ? (double?)null : reader.GetDouble(17),
-                reader.IsDBNull(18) ? (DateTime?)null : reader.GetDateTime(18),
-                /* #12053: null stays null - an unmeasured column is not a quiet one. */
-                reader.IsDBNull(19) ? (double?)null : reader.GetDouble(19),
-                reader.IsDBNull(20) ? (double?)null : reader.GetDouble(20),
-                reader.IsDBNull(21) ? (double?)null : reader.GetDouble(21),
-                reader.IsDBNull(22) ? (double?)null : reader.GetDouble(22),
-                reader.IsDBNull(23) ? (long?)null : reader.GetInt64(23),
-                reader.IsDBNull(24) ? (long?)null : reader.GetInt64(24),
-                reader.IsDBNull(25) ? (long?)null : reader.GetInt64(25),
-                reader.IsDBNull(26) ? (long?)null : reader.GetInt64(26)));
+                reader.IsDBNull(18) ? (DateTime?)null : reader.GetDateTime(18)));
         }
 
         return points;
