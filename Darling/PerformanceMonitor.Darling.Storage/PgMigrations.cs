@@ -4332,6 +4332,8 @@ END $$;";
         new Migration(QueryStoreComparisonDaily.Version, "query-store-comparison-daily", QueryStoreComparisonDaily.MigrationSql),
         /* V366 (#12021): collect.servers.is_in_recovery, one nullable column, no default and no backfill. An older build never reads or writes it, so a rollback reads nothing differently. */
         new Migration(ServersIsInRecovery.Version, "servers-is-in-recovery", ServersIsInRecovery.MigrationSql),
+        /* V367 (#12051, #12053): nullable counter columns, no default and no backfill, on collect.pg_database_stats (the tuple counters, conflicts, checksum failures and the session time and drop counters) and collect.pg_table_bloat_stats (the table access counters). No new table. An older build never names them and its COPY lists the older columns, so a rollback reads nothing differently. */
+        new Migration(PgStatCounters.Version, "pg-stat-counters", PgStatCounters.MigrationSql),
     };
 
     /// <summary>
@@ -9172,7 +9174,21 @@ CREATE TABLE IF NOT EXISTS collect.pg_database_stats (
     temp_bytes bigint,
     deadlocks bigint,
     stats_reset timestamp,
-    numbackends integer
+    numbackends integer,
+    conflicts bigint,
+    checksum_failures bigint,
+    tup_returned bigint,
+    tup_fetched bigint,
+    tup_inserted bigint,
+    tup_updated bigint,
+    tup_deleted bigint,
+    session_time double precision,
+    active_time double precision,
+    idle_in_transaction_time double precision,
+    sessions bigint,
+    sessions_abandoned bigint,
+    sessions_fatal bigint,
+    sessions_killed bigint
 );
 
 CREATE INDEX IF NOT EXISTS idx_pg_database_stats_time
@@ -9278,7 +9294,15 @@ CREATE TABLE IF NOT EXISTS collect.pg_table_bloat_stats (
     bloat_pct_estimate numeric(5,2),
     estimate_unavailable boolean,
     alignment_bytes integer,
-    pgstattuple_available boolean
+    pgstattuple_available boolean,
+    seq_scan bigint,
+    seq_tup_read bigint,
+    idx_scan bigint,
+    idx_tup_fetch bigint,
+    n_tup_ins bigint,
+    n_tup_upd bigint,
+    n_tup_del bigint,
+    n_tup_hot_upd bigint
 );
 
 CREATE INDEX IF NOT EXISTS idx_pg_table_bloat_stats_time
