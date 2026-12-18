@@ -182,7 +182,9 @@ public sealed class PgSlowStatementLiveTests
         var bodySucceeded = false;
         try
         {
-            var end = LiveClock.AnchoredEnd();
+            /* Now rather than the anchored clock: the collection-log row below must read as a recent run, or the read answers "offline". */
+            var end = DateTime.UtcNow.AddSeconds(-1);
+            end = new DateTime(end.Ticks - (end.Ticks % TimeSpan.TicksPerSecond), DateTimeKind.Utc);
             using var connection = new NpgsqlConnection(cs);
             await connection.OpenAsync(ct);
             await PgMigrations.MigrateAsync(connection, ct);
