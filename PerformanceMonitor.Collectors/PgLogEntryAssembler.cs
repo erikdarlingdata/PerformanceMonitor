@@ -37,6 +37,15 @@ namespace PerformanceMonitor.Collectors;
 /// <c>LABEL:  </c>, never by requiring whitespace before it. The space family also reads fields between the zone
 /// and the pid (#4041), as <c>%m %u@%d [%p] </c> renders them, through a gap that stops at the first bracket.</para>
 ///
+/// <para><b>A verbose server (#12065).</b> <c>log_error_verbosity = verbose</c> writes the SQLSTATE and a colon
+/// after the severity on every primary line (<c>LOG:  00000: connection received</c>) and one <c>LOCATION:</c>
+/// companion per entry. An entry that carried a <c>LOCATION:</c> line gets its text as
+/// <see cref="PgLogEntry.Location"/>, and its message loses a front of five characters of <c>[0-9A-Z]</c>, a colon
+/// and a space, which becomes <see cref="PgLogEntry.SqlState"/> over any prefix value, so the entry equals its
+/// csvlog twin. An entry with no <c>LOCATION:</c> line is read as written: a default server writes none, so a message
+/// that merely starts like a SQLSTATE stays whole. The line counts only as a companion of the same backend, after the
+/// forged-label rule, so text inside a message, a tab continuation, a STATEMENT or a prefix field never sets it.</para>
+///
 /// <para><b>Only <c>stderr</c> format.</b> <c>csvlog</c> and <c>jsonlog</c> are different formats with the
 /// same content, and neither existing log reader handles them; a target whose <c>log_destination</c> is
 /// one of those yields no entries here and reads as quiet. The plan-capture readiness collector already
@@ -670,6 +679,12 @@ public static class PgLogEntryAssembler
         private StringBuilder? _context;
         private StringBuilder? _open;
 
+        /* #12065: the first LOCATION companion line of the entry. log_error_verbosity = verbose writes one per
+           entry, and writes the SQLSTATE and a colon ahead of the primary line's message; only an entry that
+           carried the line is read that way, so a default server's text is never touched. */
+        private bool _locationSeen;
+        private string? _location;
+
         /* Whether the DETAIL is proven whole (#3996's review): another companion followed it, and nothing cut
            into its lines on the way. */
         private bool _detailFollowed;
@@ -747,10 +762,20 @@ public static class PgLogEntryAssembler
                 case "CONTEXT":
                     _context = Open(_context, text);
                     break;
+                case "LOCATION":
+                    /* #12065: the reporting function and source line, as csvlog's location column carries them.
+                       The first one wins. */
+                    if (!_locationSeen)
+                    {
+                        _locationSeen = true;
+                        _location = text.Length > 0 ? text : null;
+                    }
+
+                    _open = null;
+                    break;
                 default:
-                    /* QUERY and LOCATION: kept in RawText for identity, not as a field. QUERY is the
-                       internal query of a PL function (literals and all) and LOCATION is a source-code
-                       reference; neither has a column, and neither is worth one until a family asks. */
+                    /* QUERY and BACKTRACE: kept in RawText for identity, not as fields. QUERY is the internal
+                       query of a PL function (literals and all), and has no column. */
                     _open = null;
                     break;
             }
@@ -773,10 +798,43 @@ public static class PgLogEntryAssembler
             return field;
         }
 
+        /* #12065: a verbose server writes `SSSSS: ` (five characters of [0-9A-Z], a colon, one space) between the
+           severity and the message. The front is removed only from an entry that carried a LOCATION line, which only
+           a verbose server writes, so a default server's message that merely starts like one stays whole. */
+        private static string? StripSqlStateFront(string message, out string stripped)
+        {
+            stripped = message;
+
+            if (message.Length < 7 || message[5] != ':' || message[6] != ' ')
+            {
+                return null;
+            }
+
+            for (var i = 0; i < 5; i++)
+            {
+                if (!char.IsAsciiDigit(message[i]) && !char.IsAsciiLetterUpper(message[i]))
+                {
+                    return null;
+                }
+            }
+
+            stripped = message[7..];
+            return message[..5];
+        }
+
         public PgLogEntry Build()
         {
             var userMatch = s_userAtDatabase.Match(_prefixRest);
             var stateMatch = s_sqlState.Match(_prefixRest);
+            var message = _message.ToString();
+            var sqlState = stateMatch.Success ? stateMatch.Groups["state"].Value : null;
+
+            if (_locationSeen && StripSqlStateFront(message, out var stripped) is { } frontState)
+            {
+                /* The server wrote this one. The prefix value is a shape guess (a five-digit %x reads as one). */
+                message = stripped;
+                sqlState = frontState;
+            }
 
             return new PgLogEntry(
                 TimestampText: _stamp,
@@ -785,16 +843,17 @@ public static class PgLogEntryAssembler
                 Pid: int.TryParse(Pid, NumberStyles.Integer, CultureInfo.InvariantCulture, out var pid) ? pid : 0,
                 PrefixRest: _prefixRest,
                 Severity: _severity,
-                Message: _message.ToString(),
+                Message: message,
                 Detail: _detail?.ToString(),
                 Hint: _hint?.ToString(),
                 Statement: _statement?.ToString(),
                 Context: _context?.ToString(),
                 UserName: userMatch.Success ? userMatch.Groups["user"].Value : FieldValue(s_userField, _prefixRest),
                 DatabaseName: userMatch.Success ? userMatch.Groups["db"].Value : FieldValue(s_databaseField, _prefixRest),
-                SqlState: stateMatch.Success ? stateMatch.Groups["state"].Value : null,
+                SqlState: sqlState,
                 RawText: _raw.ToString(),
-                DetailComplete: _detailFollowed && !_detailInterrupted);
+                DetailComplete: _detailFollowed && !_detailInterrupted,
+                Location: _location);
         }
     }
 }
