@@ -42,6 +42,9 @@ public sealed class DarlingMcpPgSequenceCapacityTools
     /// <summary>The percent below which a sequence is left out of <c>sequences[]</c> by default.</summary>
     internal const double DefaultMinPercentUsed = 10;
 
+    /// <summary>The collector table the window notice probes.</summary>
+    private const string CollectorTable = "pg_sequence_capacity";
+
     private static string? Format(DateTime? t) =>
         t is { } v ? DateTime.SpecifyKind(v, DateTimeKind.Utc).ToString("o", CultureInfo.InvariantCulture) : null;
 
@@ -80,6 +83,14 @@ public sealed class DarlingMcpPgSequenceCapacityTools
             var stored = await DarlingPgSequenceCapacityReader.ReadAsync(postgres, resolved.ServerId, start, windowEnd, database_name, cancellationToken);
             ReadScope.NoteSource(ReadScope.SourceRaw);
 
+            /* #12052: rate_per_day and days_to_exhaustion are measured between a sequence's oldest and newest capture inside the window, so a
+               store that starts after the window's start leaves them blank or short. The notice names where the store's coverage starts. */
+            var notice = await DarlingMcpWindowNotice.ReadAsync(
+                () => DarlingMcpWindowNotice.Probe(postgres, CollectorTable, resolved.ServerName, start, windowEnd, cancellationToken),
+                start, windowEnd, CollectorTable,
+                "rate_per_day and days_to_exhaustion cover only effective_start onward, so a short history leaves them blank or understated.",
+                emptyAnswer: stored.Count == 0, cancellationToken: cancellationToken);
+
             var where = string.IsNullOrEmpty(database_name) ? "" : $" for database '{database_name}'";
             if (stored.Count == 0)
             {
@@ -90,7 +101,8 @@ public sealed class DarlingMcpPgSequenceCapacityTools
                 return await DarlingServerOfflineNote.EmptyAsync(postgres, resolved.ServerId, resolved.DisplayName, windowEnd,
                     McpHelpers.Status("unavailable",
                         $"No sequence capture{where} in the {hours_back}-hour window ending {Format(windowEnd)}. The pg_sequence_capacity collector runs daily per database, " +
-                        "so a window under a day can be empty on a healthy server, and a database the collector has not reached yet has no capture."),
+                        "so a window under a day can be empty on a healthy server, and a database the collector has not reached yet has no capture.",
+                        notice.AsHints()),
                     cancellationToken, start);
             }
 
@@ -148,7 +160,7 @@ public sealed class DarlingMcpPgSequenceCapacityTools
             if (listed.Count == 0 && notReadableNodes.Count == 0)
             {
                 return await DarlingServerOfflineNote.EmptyAsync(postgres, resolved.ServerId, resolved.DisplayName, windowEnd,
-                    JsonSerializer.Serialize(new
+                    DarlingMcpWindowNotice.Finish(JsonSerializer.Serialize(new
                     {
                         server = resolved.DisplayName,
                         status = "empty",
@@ -156,16 +168,22 @@ public sealed class DarlingMcpPgSequenceCapacityTools
                                   (cycling == 0 ? "" : $"{CountText.Plural(cycling, "cycling sequence")} counted but not graded. "),
                         as_of = Format(windowEnd),
                         hours_back,
+                        effective_start = notice.EffectiveStart,
+                        window_truncated = notice.WindowTruncated,
+                        truncation_note = notice.TruncationNote,
                         summary,
-                    }, McpHelpers.JsonOptions),
+                    }, McpHelpers.JsonOptions), notice),
                     cancellationToken, start);
             }
 
-            return JsonSerializer.Serialize(new
+            return DarlingMcpWindowNotice.Finish(JsonSerializer.Serialize(new
             {
                 server = resolved.DisplayName,
                 as_of = Format(windowEnd),
                 hours_back,
+                effective_start = notice.EffectiveStart,
+                window_truncated = notice.WindowTruncated,
+                truncation_note = notice.TruncationNote,
                 min_percent_used,
                 summary,
                 sequences_returned = listed.Count,
@@ -198,7 +216,7 @@ public sealed class DarlingMcpPgSequenceCapacityTools
                 note = "Times are UTC. last_value, max_value, increment_by and values_remaining are text. limited_by column means the owning column's type ends before the sequence does, and both means they end at the same value, so widening only one of them leaves the other as the limit. " +
                        "days_to_exhaustion assumes the rate between the two samples holds. A sequence in not_readable[] has an unknown last value: it is not healthy until the grant is given. " +
                        "Percent is measured from the sequence's minimum (maximum when descending), not from its START value, which the collector does not store.",
-            }, McpHelpers.JsonOptions);
+            }, McpHelpers.JsonOptions), notice);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
