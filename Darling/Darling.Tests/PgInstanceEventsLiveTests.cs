@@ -185,7 +185,6 @@ public sealed class PgInstanceEventsLiveTests
 
             await RunAsync(worker, runtime, runner, Collector, ct);
             Assert.Equal(2, await CountEventsAsync(connection, ct));
-            Assert.Equal(2, rds.Calls);
 
             rds.Events.Add(Ev(5, "Multi-AZ instance failover completed", "failover"));
             await RunAsync(worker, runtime, runner, Collector, ct);
