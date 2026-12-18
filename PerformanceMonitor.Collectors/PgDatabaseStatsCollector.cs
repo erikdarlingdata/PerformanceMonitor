@@ -8,6 +8,7 @@
 
 using System;
 using System.Collections.Generic;
+using System.Collections.Concurrent;
 using System.Data.Common;
 using System.Threading;
 using System.Threading.Tasks;
@@ -292,6 +293,28 @@ ORDER BY d.datname";
         new CollectorColumn("sessions_killed", CollectorColumnType.BigInt),
     };
 
+    /* #12053 (V367): the fourteen counters added to this table are kept on one capture in FillInterval, not on all of
+       them. The table is written every minute, and the columns took about 68 percent more per row, against an agreed
+       limit of about 10 percent. A NULL column costs only its null-bitmap bit, so the other captures write NULL.
+       The collection_time each target last filled them is kept here, in memory, so the first capture after a start
+       fills them too. The counters are cumulative, so a read that differences the filled rows loses nothing but
+       resolution. A host restart or a second service only adds a fill, never loses one. */
+    internal static readonly TimeSpan FillInterval = TimeSpan.FromMinutes(15);
+
+    private readonly ConcurrentDictionary<int, DateTime> _lastFilled = new();
+
+    /// <summary>True when this capture of <paramref name="serverId"/> keeps the V367 counters, and records it when so.</summary>
+    internal bool ClaimCounterFill(int serverId, DateTime collectionTime)
+    {
+        var fill = !_lastFilled.TryGetValue(serverId, out var last) || collectionTime - last >= FillInterval;
+        if (fill)
+        {
+            _lastFilled[serverId] = collectionTime;
+        }
+
+        return fill;
+    }
+
     public override async ValueTask<List<Row>> ReadAsync(DbDataReader reader, CollectorContext context, CancellationToken cancellationToken)
     {
         var rows = new List<Row>();
@@ -323,6 +346,19 @@ ORDER BY d.datname";
                 SessionsAbandoned: Long(reader, 21),
                 SessionsFatal: Long(reader, 22),
                 SessionsKilled: Long(reader, 23)));
+        }
+
+        if (!ClaimCounterFill(context.ServerId, context.CollectionTime))
+        {
+            for (var i = 0; i < rows.Count; i++)
+            {
+                rows[i] = rows[i] with
+                {
+                    Conflicts = null, ChecksumFailures = null, TupReturned = null, TupFetched = null, TupInserted = null,
+                    TupUpdated = null, TupDeleted = null, SessionTimeMs = null, ActiveTimeMs = null, IdleInTransactionTimeMs = null,
+                    Sessions = null, SessionsAbandoned = null, SessionsFatal = null, SessionsKilled = null,
+                };
+            }
         }
 
         return rows;

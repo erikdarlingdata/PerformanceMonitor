@@ -190,15 +190,15 @@ public sealed class PgStatCountersReadLiveTests
             }
 
             /* upgraded: stored before V367 up to 10:30, values from 11:30 on. The 11:30 interval has no start to difference from. */
-            await SeedTrendRowAsync(store, ct, t0, "upgraded", null, null, null, null, null, null, null, null);
-            await SeedTrendRowAsync(store, ct, t0.AddMinutes(30), "upgraded", null, null, null, null, null, null, null, null);
+            await SeedTrendRowAsync(store, ct, t0, "upgraded", null, null, null, null, null, null, null, null, filled: false);
+            await SeedTrendRowAsync(store, ct, t0.AddMinutes(30), "upgraded", null, null, null, null, null, null, null, null, filled: false);
             await SeedTrendRowAsync(store, ct, t0.AddMinutes(90), "upgraded", null, 100, 9_000, 5_000, 900, 4, 3, 2);
             await SeedTrendRowAsync(store, ct, t0.AddMinutes(120), "upgraded", null, 110, 9_500, 5_400, 950, 4, 3, 2);
 
             await using var dataSource = NpgsqlDataSource.Create(scratch.ConnectionString);
             const string asOf = "2026-03-04T13:00:00Z";
 
-            using var appJson = JsonDocument.Parse(await DarlingMcpPgTrendTools.GetPgDatabaseTrend(dataSource, ServerName, "appdb", 3, asOf, bucket_minutes: 60, cancellationToken: ct));
+            using var appJson = JsonDocument.Parse(await DarlingMcpPgTrendTools.GetPgDatabaseTrend(dataSource, ServerName, "appdb", 3, asOf, bucket_minutes: 60, include_sessions: true, cancellationToken: ct));
             var points = appJson.RootElement.GetProperty("points").EnumerateArray().ToArray();
             Assert.Equal(3, points.Length);
 
@@ -228,7 +228,7 @@ public sealed class PgStatCountersReadLiveTests
             Assert.Equal(3L, appJson.RootElement.GetProperty("total_sessions_killed").GetInt64());
             Assert.Equal(10d, appJson.RootElement.GetProperty("idle_in_transaction_pct_window").GetDouble());
 
-            using var pre14Json = JsonDocument.Parse(await DarlingMcpPgTrendTools.GetPgDatabaseTrend(dataSource, ServerName, "pre14", 3, asOf, bucket_minutes: 60, cancellationToken: ct));
+            using var pre14Json = JsonDocument.Parse(await DarlingMcpPgTrendTools.GetPgDatabaseTrend(dataSource, ServerName, "pre14", 3, asOf, bucket_minutes: 60, include_sessions: true, cancellationToken: ct));
             Assert.NotEmpty(pre14Json.RootElement.GetProperty("points").EnumerateArray());
             foreach (var point in pre14Json.RootElement.GetProperty("points").EnumerateArray())
             {
@@ -243,12 +243,132 @@ public sealed class PgStatCountersReadLiveTests
                 Assert.Equal(JsonValueKind.Null, pre14Json.RootElement.GetProperty(key).ValueKind);
             }
 
-            using var upgradedJson = JsonDocument.Parse(await DarlingMcpPgTrendTools.GetPgDatabaseTrend(dataSource, ServerName, "upgraded", 3, asOf, bucket_minutes: 60, cancellationToken: ct));
+            using var upgradedJson = JsonDocument.Parse(await DarlingMcpPgTrendTools.GetPgDatabaseTrend(dataSource, ServerName, "upgraded", 3, asOf, bucket_minutes: 60, include_sessions: true, cancellationToken: ct));
             var upgraded = upgradedJson.RootElement.GetProperty("points").EnumerateArray().ToArray();
             Assert.Equal(JsonValueKind.Null, upgraded[0].GetProperty("sessions").ValueKind);
             Assert.Equal(JsonValueKind.Null, upgraded[1].GetProperty("sessions").ValueKind);   // the interval that crosses the upgrade
             Assert.Equal(10L, upgraded[2].GetProperty("sessions").GetInt64());
             Assert.Equal(10L, upgradedJson.RootElement.GetProperty("total_sessions").GetInt64());
+
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(scratch.ConnectionString, bodySucceeded, static (_, _) => Task.CompletedTask);
+        }
+    }
+
+    /// <summary>
+    /// The collector fills the V367 counters on one capture in fifteen minutes and writes NULL on the rest (#12053). The
+    /// window figures take the newest filled row less the oldest filled row, with the reset clamp per interval, and a window
+    /// holding fewer than two filled rows has no figure at all. A difference taken over every row would be NULL almost
+    /// everywhere.
+    /// </summary>
+    [Fact]
+    public async Task DatabaseCounters_UseOnlyTheFilledRows_AndOneFilledRowIsNotEnough()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        Assert.SkipWhen(string.IsNullOrEmpty(Pg), "Set DARLING_TEST_PG to a Postgres connection string to run the live test.");
+
+        await using var scratch = await ScratchPostgres.CreateAsync(Pg!, ct);
+        var bodySucceeded = false;
+        try
+        {
+            await using var store = new NpgsqlConnection(scratch.ConnectionString);
+            await store.OpenAsync(ct);
+            await DarlingMcpTestData.RegisterServerAsync(store, ServerId, ServerName, ct);
+            await DarlingMcpTestData.ExecAsync(store, ct, "UPDATE servers SET created_date = $2 WHERE server_id = $1", ServerId, DarlingMcpTestData.Naive(DateTime.UtcNow.AddDays(-30)));
+
+            var now = DateTime.UtcNow;
+            var start = now.AddHours(-4);
+
+            /* appdb: filled at 0, 15 and 30 minutes, NULL on the captures between them. */
+            await SeedDatabaseAsync(store, ct, start, "appdb", 100, null, tupReturned: 100, sessions: 10, sessionMs: 1_000, idleMs: 100);
+            await SeedDatabaseAsync(store, ct, start.AddMinutes(5), "appdb", 110, null, tupReturned: null, sessions: null, sessionMs: null, idleMs: null);
+            await SeedDatabaseAsync(store, ct, start.AddMinutes(10), "appdb", 120, null, tupReturned: null, sessions: null, sessionMs: null, idleMs: null);
+            await SeedDatabaseAsync(store, ct, start.AddMinutes(15), "appdb", 130, null, tupReturned: 250, sessions: 14, sessionMs: 3_000, idleMs: 300);
+            await SeedDatabaseAsync(store, ct, start.AddMinutes(20), "appdb", 140, null, tupReturned: null, sessions: null, sessionMs: null, idleMs: null);
+            await SeedDatabaseAsync(store, ct, start.AddMinutes(30), "appdb", 150, null, tupReturned: 400, sessions: 20, sessionMs: 7_000, idleMs: 700);
+
+            /* thin: one filled row in the window. */
+            await SeedDatabaseAsync(store, ct, start, "thin", 10, null, tupReturned: 500, sessions: 5, sessionMs: 100, idleMs: 10);
+            await SeedDatabaseAsync(store, ct, start.AddMinutes(5), "thin", 11, null, tupReturned: null, sessions: null, sessionMs: null, idleMs: null);
+            await SeedDatabaseAsync(store, ct, start.AddMinutes(10), "thin", 12, null, tupReturned: null, sessions: null, sessionMs: null, idleMs: null);
+
+            await using var dataSource = NpgsqlDataSource.Create(scratch.ConnectionString);
+            using var json = JsonDocument.Parse(await DarlingMcpPgDatabaseTools.GetPgDatabaseStats(dataSource, ServerName, 24, 20, null, null, ct));
+            var databases = json.RootElement.GetProperty("databases").EnumerateArray().ToDictionary(d => d.GetProperty("database").GetString()!);
+
+            var app = databases["appdb"];
+            Assert.Equal(300L, app.GetProperty("tup_returned").GetInt64());          // 400 - 100
+            Assert.Equal(10L, app.GetProperty("sessions").GetInt64());               // 20 - 10
+            Assert.Equal(6_000d, app.GetProperty("session_time_ms").GetDouble());    // 7000 - 1000
+            Assert.Equal(10d, app.GetProperty("idle_in_transaction_pct").GetDouble());
+
+            var thin = databases["thin"];
+            Assert.Equal(JsonValueKind.Null, thin.GetProperty("tup_returned").ValueKind);
+            Assert.Equal(JsonValueKind.Null, thin.GetProperty("sessions").ValueKind);
+            Assert.Equal(JsonValueKind.Null, thin.GetProperty("idle_in_transaction_pct").ValueKind);
+
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(scratch.ConnectionString, bodySucceeded, static (_, _) => Task.CompletedTask);
+        }
+    }
+
+    /// <summary>
+    /// get_pg_database_trend keeps its resolution and its points (#12053). Without include_sessions a point is the point it
+    /// was before the session fields existed, and the window totals of the session counters still print, taken between the
+    /// filled rows the collector writes one capture in fifteen minutes. With include_sessions the points carry the fields.
+    /// </summary>
+    [Fact]
+    public async Task DatabaseTrend_DefaultPointsCarryNoSessionFields_WhileTheWindowTotalsStillPrint()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        Assert.SkipWhen(string.IsNullOrEmpty(Pg), "Set DARLING_TEST_PG to a Postgres connection string to run the live test.");
+
+        await using var scratch = await ScratchPostgres.CreateAsync(Pg!, ct);
+        var bodySucceeded = false;
+        try
+        {
+            await using var store = new NpgsqlConnection(scratch.ConnectionString);
+            await store.OpenAsync(ct);
+            await DarlingMcpTestData.RegisterServerAsync(store, ServerId, ServerName, ct);
+
+            var t0 = new DateTime(2026, 3, 4, 10, 0, 0);
+            /* Filled at 0, 15 and 30 minutes, NULL on the captures between. */
+            await SeedTrendRowAsync(store, ct, t0, "sparse", null, 10, 1_000, 800, 100, 1, 0, 0);
+            await SeedTrendRowAsync(store, ct, t0.AddMinutes(5), "sparse", null, null, null, null, null, null, null, null, filled: false);
+            await SeedTrendRowAsync(store, ct, t0.AddMinutes(10), "sparse", null, null, null, null, null, null, null, null, filled: false);
+            await SeedTrendRowAsync(store, ct, t0.AddMinutes(15), "sparse", null, 14, 3_000, 2_000, 300, 2, 1, 0);
+            await SeedTrendRowAsync(store, ct, t0.AddMinutes(20), "sparse", null, null, null, null, null, null, null, null, filled: false);
+            await SeedTrendRowAsync(store, ct, t0.AddMinutes(30), "sparse", null, 20, 5_000, 3_000, 500, 2, 1, 2);
+
+            await using var dataSource = NpgsqlDataSource.Create(scratch.ConnectionString);
+            const string asOf = "2026-03-04T13:00:00Z";
+
+            using var plain = JsonDocument.Parse(await DarlingMcpPgTrendTools.GetPgDatabaseTrend(dataSource, ServerName, "sparse", 3, asOf, bucket_minutes: 60, cancellationToken: ct));
+            var plainPoints = plain.RootElement.GetProperty("points").EnumerateArray().ToArray();
+            Assert.NotEmpty(plainPoints);
+            foreach (var point in plainPoints)
+            {
+                Assert.True(point.TryGetProperty("cache_hit_pct", out _));
+                foreach (var key in SessionKeys)
+                {
+                    Assert.False(point.TryGetProperty(key, out _), key + " is on a default point");
+                }
+            }
+
+            Assert.Equal(10L, plain.RootElement.GetProperty("total_sessions").GetInt64());               // 20 - 10
+            Assert.Equal(4_000d, plain.RootElement.GetProperty("total_session_time_ms").GetDouble());    // 5000 - 1000
+            Assert.Equal(2L, plain.RootElement.GetProperty("total_sessions_killed").GetInt64());
+
+            using var withSessions = JsonDocument.Parse(await DarlingMcpPgTrendTools.GetPgDatabaseTrend(dataSource, ServerName, "sparse", 3, asOf, bucket_minutes: 60, include_sessions: true, cancellationToken: ct));
+            var detailed = withSessions.RootElement.GetProperty("points").EnumerateArray().ToArray();
+            Assert.Equal(10L, detailed.Sum(p => p.GetProperty("sessions").GetInt64()));
+            Assert.Equal(10L, withSessions.RootElement.GetProperty("total_sessions").GetInt64());
 
             bodySucceeded = true;
         }
@@ -266,15 +386,16 @@ public sealed class PgStatCountersReadLiveTests
 
     private static Task SeedTrendRowAsync(
         NpgsqlConnection store, CancellationToken ct, DateTime at, string database, DateTime? statsReset,
-        long? sessions, double? sessionMs, double? activeMs, double? idleMs, long? abandoned, long? fatal, long? killed) =>
+        long? sessions, double? sessionMs, double? activeMs, double? idleMs, long? abandoned, long? fatal, long? killed, bool filled = true) =>
+        /* tup_returned is NULL on exactly the rows the collector did not fill (#12053), and set on every filled row. */
         DarlingMcpTestData.ExecAsync(store, ct, @"
 INSERT INTO pg_database_stats
     (collection_id, collection_time, server_id, server_name, database_name,
      xact_commit, xact_rollback, blks_read, blks_hit, temp_files, temp_bytes, deadlocks, stats_reset,
-     sessions, session_time, active_time, idle_in_transaction_time, sessions_abandoned, sessions_fatal, sessions_killed)
-VALUES ($1, $2, $3, $4, $5, 100, 0, 0, 0, 0, 0, 0, $6, $7, $8, $9, $10, $11, $12, $13)",
+     sessions, session_time, active_time, idle_in_transaction_time, sessions_abandoned, sessions_fatal, sessions_killed, tup_returned)
+VALUES ($1, $2, $3, $4, $5, 100, 0, 0, 0, 0, 0, 0, $6, $7, $8, $9, $10, $11, $12, $13, $14)",
             CollectionIdGenerator.Next(), at, ServerId, ServerName, database,
-            statsReset, sessions, sessionMs, activeMs, idleMs, abandoned, fatal, killed);
+            statsReset, sessions, sessionMs, activeMs, idleMs, abandoned, fatal, killed, filled ? 1L : null);
 
     private static Task SeedDatabaseAsync(
         NpgsqlConnection store, CancellationToken ct, DateTime at, string database, long xactCommit, DateTime? statsReset,

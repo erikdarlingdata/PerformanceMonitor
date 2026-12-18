@@ -27,12 +27,12 @@ public class PgDatabaseStatsCollectorDefinitionTests
 {
     private static readonly RecordingCollectorDeltaCalculator s_deltas = new();
 
-    private static CollectorContext MakeContext(int major = 17, ICollectorDeltaCalculator? deltas = null)
+    private static CollectorContext MakeContext(int major = 17, ICollectorDeltaCalculator? deltas = null, DateTime? at = null, int serverId = 42)
         => new()
         {
-            ServerId = 42,
+            ServerId = serverId,
             ServerName = "pg-target",
-            CollectionTime = new DateTime(2026, 8, 20, 12, 0, 0, DateTimeKind.Utc),
+            CollectionTime = at ?? new DateTime(2026, 8, 20, 12, 0, 0, DateTimeKind.Utc),
             Deltas = deltas ?? s_deltas,
             Target = new CollectorTargetInfo
             {
@@ -242,7 +242,7 @@ public class PgDatabaseStatsCollectorDefinitionTests
                 1_204L, 7L, 3L, 1L,                         // sessions, abandoned, fatal, killed
             });
 
-        var rows = await PgDatabaseStatsCollector.Instance.ReadAsync(reader, MakeContext(), CancellationToken.None);
+        var rows = await new PgDatabaseStatsCollector().ReadAsync(reader, MakeContext(), CancellationToken.None);
 
         var row = Assert.Single(rows);
         Assert.Equal("appdb", row.DatabaseName);
@@ -272,6 +272,58 @@ public class PgDatabaseStatsCollectorDefinitionTests
     }
 
     /// <summary>
+    /// The fourteen V367 counters are kept on one capture in fifteen minutes (#12053): the first capture of a target fills
+    /// them, the ones until fifteen minutes have passed write NULL, and the next fill is on the first capture at or past
+    /// fifteen minutes. A second target has its own clock. The base counters are kept on every capture.
+    /// </summary>
+    [Fact]
+    public async Task KeepsTheV367CountersOnOneCaptureInFifteenMinutes()
+    {
+        var collector = new PgDatabaseStatsCollector();
+        var start = new DateTime(2026, 8, 20, 12, 0, 0, DateTimeKind.Utc);
+
+        async Task<PgDatabaseStatsCollector.Row> CaptureAsync(DateTime at, int serverId)
+        {
+            var reader = new FakeCollectorDataReader(
+                new object[]
+                {
+                    "appdb", 10L, 1L, 2L, 3L, 0L, 0L, 0L, DBNull.Value, 4,
+                    5L, 2L, 900L, 450L, 31L, 22L, 11L,
+                    86_400.5, 3_600.25, 1_500.75,
+                    1_204L, 7L, 3L, 1L,
+                });
+            var rows = await collector.ReadAsync(reader, MakeContext(17, null, at, serverId), CancellationToken.None);
+            return Assert.Single(rows);
+        }
+
+        var first = await CaptureAsync(start, 42);
+        Assert.Equal(900L, first.TupReturned);
+        Assert.Equal(1_204L, first.Sessions);
+
+        foreach (var minutes in new[] { 1, 7, 14 })
+        {
+            var between = await CaptureAsync(start.AddMinutes(minutes), 42);
+            Assert.Equal(10L, between.XactCommit);
+            Assert.Equal(4, between.Numbackends);
+            Assert.Null(between.TupReturned);
+            Assert.Null(between.Conflicts);
+            Assert.Null(between.ChecksumFailures);
+            Assert.Null(between.SessionTimeMs);
+            Assert.Null(between.Sessions);
+            Assert.Null(between.SessionsKilled);
+        }
+
+        /* Fifteen minutes after the FILL, not after the last capture. */
+        var second = await CaptureAsync(start.AddMinutes(15), 42);
+        Assert.Equal(900L, second.TupReturned);
+        Assert.Equal(86_400.5, second.SessionTimeMs);
+        Assert.Null((await CaptureAsync(start.AddMinutes(16), 42)).TupReturned);
+
+        var otherTarget = await CaptureAsync(start.AddMinutes(16), 43);
+        Assert.Equal(900L, otherTarget.TupReturned);
+    }
+
+    /// <summary>
     /// A server below 14 selects the session columns as NULL, and they arrive as null, never zero: no
     /// sessions counted is not the same as a server that does not count them (#12053).
     /// </summary>
@@ -287,7 +339,7 @@ public class PgDatabaseStatsCollectorDefinitionTests
                 DBNull.Value, DBNull.Value, DBNull.Value, DBNull.Value,
             });
 
-        var rows = await PgDatabaseStatsCollector.Instance.ReadAsync(reader, MakeContext(13), CancellationToken.None);
+        var rows = await new PgDatabaseStatsCollector().ReadAsync(reader, MakeContext(13), CancellationToken.None);
 
         var row = Assert.Single(rows);
         Assert.Equal(0L, row.Conflicts);
@@ -325,7 +377,7 @@ public class PgDatabaseStatsCollectorDefinitionTests
                 DBNull.Value, DBNull.Value, DBNull.Value, DBNull.Value,
             });
 
-        var rows = await PgDatabaseStatsCollector.Instance.ReadAsync(reader, MakeContext(), CancellationToken.None);
+        var rows = await new PgDatabaseStatsCollector().ReadAsync(reader, MakeContext(), CancellationToken.None);
 
         var row = Assert.Single(rows);
         Assert.Null(row.DatabaseName);
@@ -346,7 +398,7 @@ public class PgDatabaseStatsCollectorDefinitionTests
     [Fact]
     public async Task ReturnsNoRowsWhenTheViewReturnsNone()
     {
-        var rows = await PgDatabaseStatsCollector.Instance.ReadAsync(
+        var rows = await new PgDatabaseStatsCollector().ReadAsync(
             new FakeCollectorDataReader(), MakeContext(), CancellationToken.None);
 
         Assert.Empty(rows);

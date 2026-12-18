@@ -112,6 +112,38 @@ public sealed class PgStatCountersLiveTests
         }
     }
 
+    /// <summary>
+    /// pg_stat_user_tables.idx_scan and idx_tup_fetch are NULL for a table with no index (#12051). The collector keeps a
+    /// measured zero for them, so a large heap with no index reads as every scan sequential rather than as not recorded.
+    /// </summary>
+    [Fact]
+    public async Task ATableWithNoIndex_ReadsZeroIndexScans_NotNull()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        Assert.SkipWhen(string.IsNullOrEmpty(Pg), "Set DARLING_TEST_PG to a Postgres connection string to run the live counter tests.");
+        await using var scratch = await ScratchPostgres.CreateAsync(Pg!, ct);
+        var bodySucceeded = false;
+        try
+        {
+            await using var connection = new NpgsqlConnection(scratch.ConnectionString);
+            await connection.OpenAsync(ct);
+
+            await ExecAsync(connection, "CREATE TABLE pg_counter_noindex (id int, pad text, filler text)", ct);
+            await ExecAsync(connection, "INSERT INTO pg_counter_noindex SELECT g, 'x', repeat('f', 400) FROM generate_series(1, 6000) AS g", ct);
+            await ExecAsync(connection, "SELECT count(*) FROM pg_counter_noindex WHERE pad = 'x'", ct);
+
+            var row = await ReadTableRowAsync(connection, ct, "pg_counter_noindex");
+            Assert.True(row["seq_scan"] >= 1, "the table scan is not in seq_scan");
+            Assert.Equal(0d, row["idx_scan"]);
+            Assert.Equal(0d, row["idx_tup_fetch"]);
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(scratch.ConnectionString, bodySucceeded, static (_, _) => Task.CompletedTask);
+        }
+    }
+
     [Fact]
     public async Task TheStoreTablesHoldEveryColumnTheCollectorsWrite()
     {
@@ -199,14 +231,14 @@ public sealed class PgStatCountersLiveTests
         throw new Xunit.Sdk.XunitException("the collector statement returned no row for the connected database");
     }
 
-    private static async Task<Dictionary<string, double>> ReadTableRowAsync(NpgsqlConnection connection, CancellationToken ct)
+    private static async Task<Dictionary<string, double>> ReadTableRowAsync(NpgsqlConnection connection, CancellationToken ct, string table = "pg_counter_probe")
     {
         await FlushStatsAsync(connection, ct);
         await using var command = new NpgsqlCommand(PgTableBloatStatsCollector.QueryText, connection);
         await using var reader = await command.ExecuteReaderAsync(ct);
         while (await reader.ReadAsync(ct))
         {
-            if (reader.GetString(reader.GetOrdinal("table_name")) == "pg_counter_probe")
+            if (reader.GetString(reader.GetOrdinal("table_name")) == table)
             {
                 return Row(reader, skip: 0);
             }
