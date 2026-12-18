@@ -24,7 +24,8 @@ namespace Darling.Tests;
 /// <c>verbose</c> the SQLSTATE front comes off every primary line, with or without its LOCATION line. Under
 /// <c>default</c> and <c>terse</c> the message is stored whole and the SQLSTATE comes from the prefix only. An unread
 /// setting keeps the rule of one entry's own LOCATION line. The setting is read once per target and cached with the
-/// format answers. The fixtures are made-up lines.
+/// format answers. A read whose entries are in the other format than the setting names makes the host forget the cached
+/// setting (#12078), and a target that routes to csvlog or jsonlog is not asked for it. The fixtures are made-up lines.
 /// </summary>
 [Collection("pg-log-format-capability-statics")]
 public sealed class PgLogErrorVerbosityTests : IDisposable
@@ -210,6 +211,96 @@ public sealed class PgLogErrorVerbosityTests : IDisposable
 
         Assert.Null(normal.SqlState);
         Assert.Contains("22012", normal.Message);
+    }
+
+    /* ---- The other format (#12078) ---------------------------------------------------------------------------- */
+
+    [Theory]
+    [InlineData(PgLogErrorVerbosity.Default, PrefixStateWithLocation, true)]
+    [InlineData(PgLogErrorVerbosity.Default, PrefixStateWithoutLocation, false)]
+    [InlineData(PgLogErrorVerbosity.Terse, PrefixStateWithLocation, true)]
+    [InlineData(PgLogErrorVerbosity.Terse, PrefixStateWithoutLocation, false)]
+    [InlineData(PgLogErrorVerbosity.Verbose, PrefixStateWithoutLocation, true)]
+    [InlineData(PgLogErrorVerbosity.Verbose, PrefixStateWithLocation, false)]
+    [InlineData(PgLogErrorVerbosity.Verbose, "", false)]
+    [InlineData(PgLogErrorVerbosity.Unknown, PrefixStateWithLocation, false)]
+    [InlineData(PgLogErrorVerbosity.Unknown, PrefixStateWithoutLocation, false)]
+    public void TheOtherFormatIsWhatTheSettingDoesNotNameForTheEntriesOfOneRead(
+        PgLogErrorVerbosity verbosity, string raw, bool expected)
+    {
+        var entries = Read(raw, verbosity);
+
+        Assert.Equal(expected, PgLogEntryAssembler.SawTheOtherFormat(entries, verbosity));
+    }
+
+    [Fact]
+    public void OneEntryWithALocationLineAmongManyIsTheOtherFormatUnderDefaultButNotUnderVerbose()
+    {
+        var mixed = Read(PrefixStateWithLocation + PrefixStateWithoutLocation.Replace("[1176]", "[1177]"), PgLogErrorVerbosity.Default);
+
+        Assert.Equal(2, mixed.Count);
+        Assert.True(PgLogEntryAssembler.SawTheOtherFormat(mixed, PgLogErrorVerbosity.Default));
+        Assert.False(PgLogEntryAssembler.SawTheOtherFormat(mixed, PgLogErrorVerbosity.Verbose));
+    }
+
+    /* ---- Forgetting the cached setting (#12078) --------------------------------------------------------------- */
+
+    [Fact]
+    public async Task ForgettingTheSettingSendsItsStatementAgainAndLeavesTheFormatAnswers()
+    {
+        var current = "verbose:configuration file";
+        using var connection = new ScriptedConnection(statement => statement == Statement.Verbosity ? current : "true:false");
+
+        Assert.Equal(PgLogErrorVerbosity.Verbose, await PgLogFormatCapability.ErrorVerbosityAsync(connection, "target-a", CancellationToken.None));
+
+        current = "default:default";
+        Assert.Equal(PgLogErrorVerbosity.Verbose, await PgLogFormatCapability.ErrorVerbosityAsync(connection, "target-a", CancellationToken.None));
+
+        PgLogFormatCapability.ForgetErrorVerbosity("target-a");
+
+        Assert.Equal(PgLogErrorVerbosity.Default, await PgLogFormatCapability.ErrorVerbosityAsync(connection, "target-a", CancellationToken.None));
+        Assert.True(await PgLogFormatCapability.IsCsvlogEnabledAsync(connection, "target-a", CancellationToken.None));
+        Assert.False(await PgLogFormatCapability.IsJsonlogEnabledAsync(connection, "target-a", CancellationToken.None));
+        Assert.Equal(1, connection.FormatExecutions);
+        Assert.Equal(2, connection.VerbosityExecutions);
+    }
+
+    [Fact]
+    public async Task ForgettingAKeyWithNoEntryOrNoSettingReadSendsNothingAndThrowsNothing()
+    {
+        using var connection = new ScriptedConnection(statement => statement == Statement.Verbosity ? "verbose:configuration file" : "true:false");
+
+        PgLogFormatCapability.ForgetErrorVerbosity("target-a");
+
+        Assert.Equal(0, connection.FormatExecutions);
+        Assert.Equal(0, connection.VerbosityExecutions);
+
+        Assert.True(await PgLogFormatCapability.IsCsvlogEnabledAsync(connection, "target-a", CancellationToken.None));
+
+        PgLogFormatCapability.ForgetErrorVerbosity("target-a");
+
+        Assert.Equal(1, connection.FormatExecutions);
+        Assert.Equal(0, connection.VerbosityExecutions);
+        Assert.Equal(PgLogErrorVerbosity.Verbose, await PgLogFormatCapability.ErrorVerbosityAsync(connection, "target-a", CancellationToken.None));
+        Assert.Equal(1, connection.VerbosityExecutions);
+    }
+
+    [Theory]
+    [InlineData(true, 2)]
+    [InlineData(false, 1)]
+    public async Task TheRunnerForgetsTheSettingOnlyWhenTheReadSawTheOtherFormat(bool reread, int expectedReads)
+    {
+        var server = PgReadBinaryFileCapabilityTests.Runtime("gate-target");
+        var key = DarlingCollectorRunner.ReadBinaryFileCacheKey(server);
+        using var connection = new ScriptedConnection(statement => statement == Statement.Verbosity ? "default:default" : "false:false");
+
+        Assert.Equal(PgLogErrorVerbosity.Default, await PgLogFormatCapability.ErrorVerbosityAsync(connection, key, CancellationToken.None));
+
+        DarlingCollectorRunner.ForgetPgLogErrorVerbosityIfReread(reread, server);
+
+        Assert.Equal(PgLogErrorVerbosity.Default, await PgLogFormatCapability.ErrorVerbosityAsync(connection, key, CancellationToken.None));
+        Assert.Equal(expectedReads, connection.VerbosityExecutions);
+        Assert.Equal(1, connection.FormatExecutions);
     }
 
     /* ---- The probe ------------------------------------------------------------------------------------------ */
@@ -398,6 +489,28 @@ public sealed class PgLogErrorVerbosityTests : IDisposable
 
         Assert.Equal(expected, context.PgLogErrorVerbosity);
         Assert.Equal(expectedReads, connection.VerbosityExecutions);
+    }
+
+    /* #12078: a target that routes to csvlog or jsonlog has no stderr reader to read the setting, so nothing is sent. */
+    [Theory]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    public async Task TheRunnerStepSendsNothingForATargetThatRoutesToCsvlogOrJsonlog(bool usesCsvlog, bool usesJsonlog)
+    {
+        using var connection = new ScriptedConnection(statement => statement == Statement.Verbosity ? "verbose:configuration file" : "true:false");
+        var context = new CollectorContext
+        {
+            ServerId = 1, ServerName = "gate-target", CollectionTime = new DateTime(2026, 12, 18, 0, 0, 0, DateTimeKind.Utc),
+            Deltas = new CollectorDeltaCalculator(),
+            PgLogUsesCsvlog = usesCsvlog, PgLogUsesJsonlog = usesJsonlog,
+        };
+
+        await DarlingCollectorRunner.ResolvePgLogErrorVerbosityAsync(
+            context, "pg_log_events", connection, PgReadBinaryFileCapabilityTests.Runtime("gate-target"), CancellationToken.None);
+
+        Assert.Equal(PgLogErrorVerbosity.Unknown, context.PgLogErrorVerbosity);
+        Assert.Equal(0, connection.VerbosityExecutions);
+        Assert.Equal(0, connection.FormatExecutions);
     }
 
     /* ---- A scripted connection: one scalar per statement, counted per statement ------------------------------ */
