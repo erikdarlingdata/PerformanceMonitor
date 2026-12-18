@@ -56,10 +56,10 @@ internal static class McpDamagedStoreFilter
         {
             new TextContentBlock
             {
-                Text = McpHelpers.Status("error",
-                    $"Error during {tool}: Lite's local database file is damaged: {health.DamagedPath}. Collection is stopped and no data can be read. "
-                    + "Close Lite, then restore the file from a backup or move it aside so Lite can start a new one.",
-                    new { operation = tool }),
+                /* FormatError is the one producer of the error envelope, so the damage goes in as the exception's message. */
+                Text = McpHelpers.FormatError(tool, new InvalidOperationException(
+                    $"Lite's local database file is damaged: {health.DamagedPath}. Collection is stopped and no data can be read. "
+                    + "Close Lite, then restore the file from a backup or move it aside so Lite can start a new one.")),
             },
         },
         IsError = true,
