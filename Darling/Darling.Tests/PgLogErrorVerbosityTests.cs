@@ -341,6 +341,46 @@ public sealed class PgLogErrorVerbosityTests : IDisposable
         Assert.Equal(2, connection.FormatExecutions);
     }
 
+    /* #12078: a lifetime that ends by age is a new entry, so the setting can be forgotten once in it too. */
+    [Fact]
+    public async Task ALifetimeThatEndsByAgeLetsTheSettingBeForgottenAgain()
+    {
+        var current = "verbose:configuration file";
+        using var connection = new ScriptedConnection(statement => statement == Statement.Verbosity ? current : "true:false");
+
+        Assert.Equal(PgLogErrorVerbosity.Verbose, await PgLogFormatCapability.ErrorVerbosityAsync(connection, "target-a", CancellationToken.None));
+        Assert.Equal(1, connection.FormatExecutions);
+        Assert.Equal(1, connection.VerbosityExecutions);
+
+        PgLogFormatCapability.ForgetErrorVerbosity("target-a");
+        current = "default:default";
+
+        Assert.Equal(PgLogErrorVerbosity.Default, await PgLogFormatCapability.ErrorVerbosityAsync(connection, "target-a", CancellationToken.None));
+        Assert.Equal(1, connection.FormatExecutions);
+        Assert.Equal(2, connection.VerbosityExecutions);
+
+        PgLogFormatCapability.ForgetErrorVerbosity("target-a");
+        current = "terse:configuration file";
+
+        Assert.Equal(PgLogErrorVerbosity.Default, await PgLogFormatCapability.ErrorVerbosityAsync(connection, "target-a", CancellationToken.None));
+        Assert.Equal(1, connection.FormatExecutions);
+        Assert.Equal(2, connection.VerbosityExecutions);
+
+        PgLogFormatCapability.CacheTtl = TimeSpan.Zero;
+
+        Assert.Equal(PgLogErrorVerbosity.Terse, await PgLogFormatCapability.ErrorVerbosityAsync(connection, "target-a", CancellationToken.None));
+        Assert.Equal(2, connection.FormatExecutions);
+        Assert.Equal(3, connection.VerbosityExecutions);
+
+        PgLogFormatCapability.CacheTtl = TimeSpan.FromHours(1);
+        PgLogFormatCapability.ForgetErrorVerbosity("target-a");
+        current = "verbose:command line";
+
+        Assert.Equal(PgLogErrorVerbosity.Verbose, await PgLogFormatCapability.ErrorVerbosityAsync(connection, "target-a", CancellationToken.None));
+        Assert.Equal(2, connection.FormatExecutions);
+        Assert.Equal(4, connection.VerbosityExecutions);
+    }
+
     [Fact]
     public async Task TheCachedSettingIsWhatTheEntryHoldsAndSendsNothing()
     {
@@ -382,14 +422,14 @@ public sealed class PgLogErrorVerbosityTests : IDisposable
         Assert.Equal(2, connection.VerbosityExecutions);
     }
 
-    /* #12078: a connection that fails keeps the setting the cache holds, for a stderr read that asked for it only. */
+    /* #12078: pins the helper's rule: a failed probe returns the cached setting to a stderr read that asked for it. */
     [Theory]
     [InlineData(true, false, true, PgLogErrorVerbosity.Verbose)]
     [InlineData(true, true, true, PgLogErrorVerbosity.Unknown)]
     [InlineData(false, false, true, PgLogErrorVerbosity.Unknown)]
     [InlineData(false, true, true, PgLogErrorVerbosity.Unknown)]
     [InlineData(true, false, false, PgLogErrorVerbosity.Unknown)]
-    public async Task AFailedProbeConnectionKeepsTheCachedSettingForAStderrReadOnly(
+    public async Task TheSettingForAFailedProbeIsTheCachedOneForAStderrAnswerThatAskedForIt(
         bool readErrorVerbosity, bool usesCsvlog, bool cached, PgLogErrorVerbosity expected)
     {
         var server = PgReadBinaryFileCapabilityTests.Runtime("gate-target");

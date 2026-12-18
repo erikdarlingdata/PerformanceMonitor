@@ -702,8 +702,8 @@ LIMIT 1";
     /// </summary>
     /// <param name="readErrorVerbosity">#12075: also read the target's <c>log_error_verbosity</c> on this connection, from the
     /// cache entry the csvlog answer lives in, unless that answer is true (#12078). A read that fails, or is not asked for,
-    /// is <see cref="PgLogErrorVerbosity.Unknown"/>, and never changes the csvlog answer. When the connection fails, the cached
-    /// setting is used if there is one.</param>
+    /// is <see cref="PgLogErrorVerbosity.Unknown"/>, and never changes the csvlog answer. When the connection or the format probe
+    /// fails, a stderr answer keeps the cached setting, if the entry holds one.</param>
     private async Task<(bool UsesCsvlog, PgLogErrorVerbosity ErrorVerbosity)> TryReadPgLogUsesCsvlogAsync(
         ServerRuntime server, CancellationToken cancellationToken, bool readErrorVerbosity = false)
     {

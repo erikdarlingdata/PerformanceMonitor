@@ -712,8 +712,8 @@ public sealed class CollectorContext
     /// <summary>
     /// Set by the stderr reader (#12078) when the entries it read are in the other format than
     /// <see cref="PgLogErrorVerbosity"/> names (<see cref="PgLogEntryAssembler.SawTheOtherFormat"/>), so the host asks the
-    /// target for the setting again on its next cycle. The setting still decides how the entries of that read are read. False
-    /// (the default) is what every host and every read in the cached format leaves.
+    /// target for the setting again, at most once in the cache's lifetime, on its next cycle. The setting still decides how
+    /// the entries of that read are read. False (the default) is what every host and every read in the cached format leaves.
     /// </summary>
     public bool PgLogErrorVerbosityReread { get; set; }
 
