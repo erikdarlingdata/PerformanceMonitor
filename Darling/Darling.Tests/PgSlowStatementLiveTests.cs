@@ -221,7 +221,8 @@ public sealed class PgSlowStatementLiveTests
             Assert.True(Encoding.UTF8.GetByteCount(whole) <= McpResponseBudget.DefaultBytes, "reply was " + Encoding.UTF8.GetByteCount(whole) + " bytes");
             using var doc = JsonDocument.Parse(whole);
             var root = doc.RootElement;
-            Assert.Equal(50, root.GetProperty("events_returned").GetInt32());
+            Assert.True(root.TryGetProperty("events_returned", out var returned), whole[..Math.Min(500, whole.Length)]);
+            Assert.Equal(50, returned.GetInt32());
             Assert.True(root.GetProperty("budget_truncated").GetBoolean());
             var cutTo = root.GetProperty("message_cut_to_chars").GetInt32();
             Assert.InRange(cutTo, 1, 999);
