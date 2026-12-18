@@ -117,7 +117,7 @@ export const POSTGRES_TAB_REACH = {
     reachReads: [
       "get_pg_blocking", "get_pg_column_stats", "get_pg_database_stats", "get_pg_database_trend",
       "get_pg_deadlocks", "get_pg_lock_stats", "get_pg_log_events", "get_pg_plan_capture_readiness",
-      "get_pg_plans", "get_pg_predicate_stats", "get_pg_query_duration_trend", "get_pg_top_queries"
+      "get_pg_plans", "get_pg_predicate_stats", "get_pg_query_duration_trend", "get_pg_sequence_capacity", "get_pg_top_queries"
     ]
   },
   vacuum: {
