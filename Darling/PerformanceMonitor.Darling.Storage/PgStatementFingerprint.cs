@@ -11,14 +11,20 @@ using PerformanceMonitor.Collectors;
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// V367 (#12050): <c>collect.pg_statement_text.statement_fingerprint</c>, the md5 of the normalized statement text the store already keeps,
-/// so one statement can be recognised across databases and across servers.
+/// V367 (#12050): <c>collect.pg_statement_text.statement_fingerprint</c>, the sha256 of the statement text the store already keeps (comments
+/// removed, whitespace collapsed, see <see cref="NormalizedTextExpression"/>), so one statement can be recognised across databases and across servers.
 ///
 /// <para><b>Why a hash of the text and not the <c>queryid</c>.</b> Through PostgreSQL 17 the query id is computed from object OIDs, which differ
-/// per database and per server, so the same statement has a different <c>queryid</c> in every database. The normalized text is the same
-/// everywhere, so its md5 is the one key that matches across them. <c>md5</c> is built in (no extension), and the text is
-/// already normalized by <c>pg_stat_statements</c> (constants are <c>$n</c> placeholders). It is computed from text, so it does not depend on
-/// the engine or the version of the target.</para>
+/// per database and per server, so the same statement has a different <c>queryid</c> in every database. The text is the same everywhere, so its
+/// hash is the one key that matches across them. <c>sha256</c> is built in (no extension) and, unlike <c>md5</c>, works on a store in FIPS mode. The
+/// text is already normalized by <c>pg_stat_statements</c> (constants are <c>$n</c> placeholders). It is computed from text, so it does not depend on
+/// the engine of the target.</para>
+///
+/// <para><b>What the fingerprint is not.</b> It is not stable across PostgreSQL major versions: PostgreSQL 16 started normalizing utility statements
+/// and PostgreSQL 18 shortens <c>IN</c> lists, so one statement can carry a different fingerprint on a server of another major version. It is not
+/// stable over a reset or an eviction either: the stored text is the first one seen for a <c>queryid</c>, and a <c>queryid</c> that left
+/// <c>pg_stat_statements</c> and came back can arrive with another first text. A sqlcommenter tag or a trailing <c>--</c> comment would otherwise
+/// give every caller of one statement its own fingerprint, so comments are removed before hashing.</para>
 ///
 /// <para><b>Withheld text has no fingerprint.</b> A statement the sensitive filter withholds is stored as one shared placeholder
 /// (<see cref="PgSensitiveStatementFilter.PlaceholderText"/>). Hashing it would put every withheld statement of the fleet under one
@@ -43,12 +49,38 @@ public static class PgStatementFingerprint
     public const string IndexName = "ix_pg_statement_text_fingerprint";
 
     /// <summary>
-    /// The fingerprint of a text column or parameter expression: md5 of the text, NULL for the withheld-statement placeholder.
-    /// <paramref name="textExpression"/> is spliced as given, so it must be a column or a cast parameter.
+    /// The regex that finds what <see cref="NormalizedTextExpression"/> acts on, as it is written inside a SQL string literal (single quotes doubled).
+    /// At each position scanning left to right it matches a string literal or a quoted identifier (group 1, kept) or a comment (<c>--</c> to the
+    /// end of the line, or a <c>/* */</c> block, dropped), so a comment marker inside a literal is part of the literal. The block comment is written
+    /// without a non-greedy quantifier because an ARE with alternation is always greedy. A nested block comment or an unterminated one is not
+    /// understood: the text from <c>pg_stat_statements</c> is complete and tags do not nest.
+    /// </summary>
+    internal const string CommentOrLiteralPattern = """(''(?:[^'']|'''')*''|"(?:[^"]|"")*")|--[^\n]*|/\*(?:[^*]|\*+[^*/])*\*+/""";
+
+    /// <summary>
+    /// The text as the fingerprint sees it (#12050): comments removed outside string literals and quoted identifiers, runs of whitespace collapsed to
+    /// one space, trimmed. A kept literal gets one space after it and a removed comment leaves one, so the whitespace collapse makes the result
+    /// the same whatever followed. <paramref name="textExpression"/> is spliced as given, so it must be a column or a cast parameter.
+    /// </summary>
+    public static string NormalizedTextExpression(string textExpression) =>
+        "btrim(regexp_replace(regexp_replace(" + textExpression + ", '" + CommentOrLiteralPattern + "', '\\1 ', 'g'), '\\s+', ' ', 'g'))";
+
+    /// <summary>
+    /// The fingerprint of a text column or parameter expression: sha256 of <see cref="NormalizedTextExpression"/>, NULL for the withheld-statement
+    /// placeholder. Every writer takes it from here, so one text has one fingerprint. <paramref name="textExpression"/> is spliced as given.
     /// </summary>
     public static string Expression(string textExpression) =>
         "CASE WHEN " + textExpression + " = '" + PgSensitiveStatementFilter.PlaceholderText.Replace("'", "''", System.StringComparison.Ordinal)
-        + "' THEN NULL ELSE md5(" + textExpression + ") END";
+        + "' THEN NULL ELSE encode(sha256(convert_to(" + NormalizedTextExpression(textExpression) + ", 'UTF8')), 'hex') END";
+
+    /// <summary>
+    /// A boolean test: the normalized text is transaction control or session housekeeping (#12050): COMMIT, BEGIN, ROLLBACK, SAVEPOINT, RELEASE, SET,
+    /// SHOW, DISCARD (and START TRANSACTION, END, ABORT), or <c>SELECT $1</c> alone. These run on every server, so they group across the fleet, but their
+    /// time is the flush or the round trip and not a plan, so a server that is slower at them is not a statistics or index problem. The slower-database
+    /// candidates leave them out and the fleet listing keeps them. <paramref name="normalizedTextExpression"/> is spliced as given.
+    /// </summary>
+    public static string UtilityStatementTest(string normalizedTextExpression) =>
+        normalizedTextExpression + " ~* '^((commit|begin|rollback|savepoint|release|set|show|discard|start transaction|end|abort)\\y|select \\$1;?$)'";
 
     /// <summary>
     /// The rung's script: one nullable column, the index the fleet read looks a fingerprint up through, then the empty hourly rollup keyed by the
@@ -58,7 +90,7 @@ public static class PgStatementFingerprint
     public const string MigrationSql = ColumnSql + "\n" + PgStatementFingerprintHourly.CreateSql;
 
     private const string ColumnSql = """
-/* V367 (#12050): the md5 of the normalized statement text, so one statement matches across databases and servers. NULL until the hourly text fetch fills it. */
+/* V367 (#12050): the sha256 of the statement text with comments removed, so one statement matches across databases and servers. NULL until the hourly text fetch fills it. */
 ALTER TABLE collect.pg_statement_text
     ADD COLUMN IF NOT EXISTS statement_fingerprint text;
 CREATE INDEX IF NOT EXISTS ix_pg_statement_text_fingerprint

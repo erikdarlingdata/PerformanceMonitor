@@ -61,7 +61,7 @@ public static class DarlingPgStatementReader
         /* #7731: the database's name, or null when no snapshot in the window carried one (rows stored before V249). The reply and the grids then
            say "database <id>"; the null is kept here so a caller never mistakes the placeholder for a real name. */
         string? DatabaseName = null,
-        /* #12050: the md5 of the statement's normalized text (PgStatementFingerprint), the key that matches across databases and servers where
+        /* #12050: the sha256 of the statement text (PgStatementFingerprint), the key that matches across databases and servers where
            queryid does not. NULL when the text is not stored yet or the sensitive filter withheld it (a shared placeholder must not group). */
         string? StatementFingerprint = null);
 

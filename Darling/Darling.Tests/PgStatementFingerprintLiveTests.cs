@@ -21,7 +21,7 @@ using static Darling.Tests.QueryStoreIntervalRetentionTestKit;
 namespace Darling.Tests;
 
 /// <summary>
-/// #12050 (V367): the statement fingerprint, the md5 of the normalized text, that makes one statement match across databases and servers
+/// #12050 (V367): the statement fingerprint, the sha256 of the text with comments removed, that makes one statement match across databases and servers
 /// (the <c>queryid</c> differs per database and per server through PostgreSQL 17). Driven through the real batch write
 /// (<see cref="PgStatementText.WriteFetchAsync"/>).
 /// </summary>
@@ -32,7 +32,7 @@ public sealed class PgStatementFingerprintLiveTests
 
     private const string Shared = "SELECT a FROM t WHERE id = $1";
 
-    private static string Md5(string text) => Convert.ToHexString(MD5.HashData(Encoding.UTF8.GetBytes(text))).ToLowerInvariant();
+    private static string Sha256(string text) => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(text))).ToLowerInvariant();
 
     private static Task<int> WriteAsync(NpgsqlDataSource postgres, int serverId, long[] ids, string[] texts, DateTime at, CancellationToken ct) =>
         PgStatementText.WriteFetchAsync(postgres, serverId, ids, texts, new string?[ids.Length], new string?[ids.Length], at, 120, ct);
@@ -60,11 +60,11 @@ public sealed class PgStatementFingerprintLiveTests
         await WriteAsync(postgres, 1, [101, 102, 103, 104], [Shared, Shared, "SELECT b FROM t WHERE id = $1", PgSensitiveStatementFilter.PlaceholderText], T0, ct);
         await WriteAsync(postgres, 2, [201, 202], [Shared, PgSensitiveStatementFilter.PlaceholderText], T0, ct);
 
-        var expected = Md5(Shared);
+        var expected = Sha256(Shared);
         Assert.Equal(expected, await FingerprintAsync(store, 1, 101, ct));
         Assert.Equal(expected, await FingerprintAsync(store, 1, 102, ct));
         Assert.Equal(expected, await FingerprintAsync(store, 2, 201, ct));
-        Assert.Equal(Md5("SELECT b FROM t WHERE id = $1"), await FingerprintAsync(store, 1, 103, ct));
+        Assert.Equal(Sha256("SELECT b FROM t WHERE id = $1"), await FingerprintAsync(store, 1, 103, ct));
         Assert.NotEqual(expected, await FingerprintAsync(store, 1, 103, ct));
         Assert.Null(await FingerprintAsync(store, 1, 104, ct));
         Assert.Null(await FingerprintAsync(store, 2, 202, ct));
@@ -91,12 +91,49 @@ public sealed class PgStatementFingerprintLiveTests
         /* One hour on, inside the refresh guard, with unchanged text: only the missing fingerprint makes the row differ. */
         var second = await WriteAsync(postgres, 1, [101, 102], [Shared, PgSensitiveStatementFilter.PlaceholderText], T0.AddHours(1), ct);
         Assert.Equal(1, second);
-        Assert.Equal(Md5(Shared), await FingerprintAsync(store, 1, 101, ct));
+        Assert.Equal(Sha256(Shared), await FingerprintAsync(store, 1, 101, ct));
         Assert.Null(await FingerprintAsync(store, 1, 102, ct));
 
         /* Filled, and the withheld row's NULL is its right answer, so a further fetch inside the window writes nothing. */
         var third = await WriteAsync(postgres, 1, [101, 102], [Shared, PgSensitiveStatementFilter.PlaceholderText], T0.AddHours(2), ct);
         Assert.Equal(0, third);
+    }
+
+    /// <summary>
+    /// #12050: a sqlcommenter tag, a trailing line comment, a leading block comment and a different run of whitespace are not a different statement, so
+    /// they share one fingerprint. A comment marker INSIDE a string literal is part of the statement and stays in what is hashed.
+    /// </summary>
+    [Fact]
+    public async Task CommentsAndWhitespace_DoNotChangeTheFingerprint_ButAMarkerInsideAStringLiteralDoes()
+    {
+        Assert.SkipWhen(string.IsNullOrEmpty(BaseConnectionString), SkipText);
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(BaseConnectionString!, ct, emptyStore: true);
+        await using var store = await OpenStoreAsync(scratch, ct);
+        await using var postgres = NpgsqlDataSource.Create(scratch.ConnectionString);
+
+        const string Literal = "SELECT '-- not a comment /* nor this */' FROM t WHERE id = $1";
+        await WriteAsync(postgres, 1,
+            [101, 102, 103, 104, 105, 106],
+            [
+                Shared,
+                Shared + " /*traceparent='00-abc-def-01',app='x * y'*/",
+                "SELECT a  FROM t\n\tWHERE id = $1 -- caller one\n",
+                "/* lead */ SELECT a FROM t WHERE id = $1",
+                Literal,
+                "SELECT '-- not a comment /* nor this */' FROM t WHERE id = $1 /* tag */",
+            ], T0, ct);
+
+        var expected = Sha256(Shared);
+        for (var queryId = 101L; queryId <= 104; queryId++)
+        {
+            Assert.Equal(expected, await FingerprintAsync(store, 1, queryId, ct));
+        }
+
+        /* The literal keeps its markers, so what is hashed is the text itself, and a tag after it is still removed. */
+        Assert.Equal(Sha256(Literal), await FingerprintAsync(store, 1, 105, ct));
+        Assert.Equal(Sha256(Literal), await FingerprintAsync(store, 1, 106, ct));
+        Assert.NotEqual(expected, Sha256(Literal));
     }
 
     [Fact]
@@ -111,6 +148,6 @@ public sealed class PgStatementFingerprintLiveTests
         await WriteAsync(postgres, 1, [101], [Shared], T0, ct);
         await WriteAsync(postgres, 1, [101], ["SELECT c FROM t WHERE id = $1"], T0.AddHours(1), ct);
 
-        Assert.Equal(Md5("SELECT c FROM t WHERE id = $1"), await FingerprintAsync(store, 1, 101, ct));
+        Assert.Equal(Sha256("SELECT c FROM t WHERE id = $1"), await FingerprintAsync(store, 1, 101, ct));
     }
 }

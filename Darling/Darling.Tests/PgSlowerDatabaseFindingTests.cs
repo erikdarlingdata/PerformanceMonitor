@@ -37,12 +37,12 @@ public sealed class PgSlowerDatabaseFindingTests
     private static readonly DateTime H = new(2026, 11, 18, 3, 0, 0, DateTimeKind.Unspecified);
     private const string Shared = "SELECT a FROM t WHERE id = $1";
 
-    private static string Md5(string text) => Convert.ToHexString(MD5.HashData(Encoding.UTF8.GetBytes(text))).ToLowerInvariant();
+    private static string Sha256(string text) => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(text))).ToLowerInvariant();
 
     private static long _collectionId;
 
     /// <summary>One server and database entry: the calls and total execution time the statement had there in the hour.</summary>
-    private sealed record Entry(int ServerId, string Database, long Calls, long TotalMs);
+    private sealed record Entry(int ServerId, string Database, long Calls, long TotalMs, string Text = Shared);
 
     [Fact]
     public void TheCardRootsPastTheOrdinaryLine_AsAPgKeyNotASetting_AndItsAdviceNamesWhatToCompare()
@@ -80,13 +80,13 @@ public sealed class PgSlowerDatabaseFindingTests
     [Fact]
     public async Task Collector_FiresAtTwiceTheMedianWith50Calls_AndTheToolFlagsTheSameEntry()
     {
-        var (facts, json) = await RunAsync(
+        var (facts, json, _) = await RunAsync(
             [new(1, "tenant_a", 100, 1_000), new(1, "tenant_b", 100, 1_000), new(1, "tenant_c", 50, 1_000)], fleetTool: true);
 
         var fact = Assert.Single(facts[1]);
         Assert.Equal(2, fact.Value);
         Assert.Equal("tenant_c", fact.DatabaseName);
-        Assert.Equal(Md5(Shared), fact.ObjectName);
+        Assert.Equal(Sha256(Shared), fact.ObjectName);
         Assert.Equal(1, fact.Metadata[SlowerDatabaseFinding.StatementsKey]);
         Assert.Equal(1, fact.Metadata[SlowerDatabaseFinding.DatabasesKey]);
         Assert.Equal(20, fact.Metadata[SlowerDatabaseFinding.MeanExecMsKey]);
@@ -104,7 +104,7 @@ public sealed class PgSlowerDatabaseFindingTests
     [Fact]
     public async Task Collector_IsQuietJustBelowTwiceTheMedian()
     {
-        var (facts, _) = await RunAsync(
+        var (facts, _, _) = await RunAsync(
             [new(1, "tenant_a", 100, 1_000), new(1, "tenant_b", 100, 1_000), new(1, "tenant_c", 100, 1_990)]);
 
         Assert.All(facts.Values, list => Assert.Empty(list));
@@ -114,13 +114,13 @@ public sealed class PgSlowerDatabaseFindingTests
     public async Task Collector_IsQuietWhenTheSlowDatabaseHasUnder50Calls_AndWhenTheFewCallEntriesWouldHaveSetTheMedian()
     {
         /* 49 calls at 1000 ms a call is slow, but too few calls for the slow side. */
-        var (few, _) = await RunAsync(
+        var (few, _, _) = await RunAsync(
             [new(1, "tenant_a", 100, 1_000), new(1, "tenant_b", 100, 1_000), new(1, "tenant_c", 49, 49_000)]);
         Assert.All(few.Values, list => Assert.Empty(list));
 
         /* Two entries with 49 calls (5 ms a call) do not count towards the median, so the two with enough calls (10 and 25 ms) have a median of
            17.5 and neither reaches twice it. Counted, the median would be 7.5 and the 25 ms entry would be flagged. */
-        var (median, _) = await RunAsync(
+        var (median, _, _) = await RunAsync(
             [new(1, "tenant_a", 100, 1_000), new(1, "tenant_b", 100, 2_500), new(1, "tenant_c", 49, 245), new(1, "tenant_d", 49, 245)]);
         Assert.All(median.Values, list => Assert.Empty(list));
     }
@@ -128,11 +128,11 @@ public sealed class PgSlowerDatabaseFindingTests
     [Fact]
     public async Task Collector_IsQuietForAStatementThatRanInOneDatabaseOnly_AndForTwoDatabases()
     {
-        var (one, _) = await RunAsync([new(1, "tenant_a", 100, 900_000)]);
+        var (one, _, _) = await RunAsync([new(1, "tenant_a", 100, 900_000)]);
         Assert.All(one.Values, list => Assert.Empty(list));
 
         /* The median of two entries is their average, which neither reaches twice. */
-        var (two, _) = await RunAsync([new(1, "tenant_a", 100, 1_000), new(1, "tenant_b", 100, 90_000)]);
+        var (two, _, _) = await RunAsync([new(1, "tenant_a", 100, 1_000), new(1, "tenant_b", 100, 90_000)]);
         Assert.All(two.Values, list => Assert.Empty(list));
     }
 
@@ -140,7 +140,7 @@ public sealed class PgSlowerDatabaseFindingTests
     public async Task Collector_FiresOnTheServerOfTheSlowDatabase_AgainstTheMedianOfTheWholeFleet()
     {
         /* The two fast databases are on server 1 and the slow one is on server 2: only server 2 gets the fact. */
-        var (facts, _) = await RunAsync(
+        var (facts, _, _) = await RunAsync(
             [new(1, "tenant_a", 100, 1_000), new(1, "tenant_b", 100, 1_000), new(2, "tenant_c", 100, 3_000)]);
 
         Assert.Empty(facts[1]);
@@ -150,10 +150,48 @@ public sealed class PgSlowerDatabaseFindingTests
     }
 
     /// <summary>
+    /// #12050: transaction control and session housekeeping group across the fleet like any statement, but a server that is slower at COMMIT has slow
+    /// WAL flushes and not a statistics or index problem, so none of them is a slower-database candidate. The fleet listing keeps them.
+    /// </summary>
+    [Theory]
+    [InlineData("COMMIT")]
+    [InlineData("/* app='x' */ ROLLBACK  -- tag")]
+    [InlineData("SELECT $1")]
+    [InlineData("SET search_path = $1")]
+    public async Task Collector_IsQuietForTransactionControl_ThoughTheFleetListingFlagsIt(string text)
+    {
+        var (facts, json, _) = await RunAsync(
+            [new(1, "tenant_a", 100, 1_000, text), new(1, "tenant_b", 100, 1_000, text), new(2, "tenant_c", 100, 3_000, text)], fleetTool: true);
+
+        Assert.All(facts.Values, list => Assert.Empty(list));
+        var flagged = JsonDocument.Parse(json!).RootElement.GetProperty("servers").EnumerateArray()
+            .Where(e => e.GetProperty("slower_than_median_x").ValueKind != JsonValueKind.Null).ToList();
+        Assert.Equal("tenant_c", Assert.Single(flagged).GetProperty("database_name").GetString());
+    }
+
+    [Fact]
+    public async Task Collector_ReadsTheCandidatesAndEveryEntryInOneRollupReadPerServer()
+    {
+        /* Three statements, each with a slow database on server 1. One read per server, two servers. A read per candidate would make it five. */
+        var entries = new List<Entry>();
+        foreach (var text in new[] { "SELECT a FROM t1 WHERE id = $1", "SELECT a FROM t2 WHERE id = $1", "SELECT a FROM t3 WHERE id = $1" })
+        {
+            entries.Add(new(1, "tenant_a", 100, 1_000, text));
+            entries.Add(new(1, "tenant_b", 100, 1_000, text));
+            entries.Add(new(1, "tenant_c", 100, 3_000, text));
+        }
+
+        var (facts, _, reads) = await RunAsync(entries.ToArray());
+
+        Assert.Equal(3, Assert.Single(facts[1]).Metadata[SlowerDatabaseFinding.StatementsKey]);
+        Assert.Equal(2, reads);
+    }
+
+    /// <summary>
     /// Seeds the statement's entries on the two servers (one queryid per entry, one hour of samples, the hourly rollup built) and returns the facts
     /// the collector emits for each server, and the fleet tool's answer for the statement when asked.
     /// </summary>
-    private static async Task<(Dictionary<int, List<Fact>> Facts, string? Json)> RunAsync(Entry[] entries, bool fleetTool = false)
+    private static async Task<(Dictionary<int, List<Fact>> Facts, string? Json, long RollupReads)> RunAsync(Entry[] entries, bool fleetTool = false)
     {
         Assert.SkipWhen(string.IsNullOrEmpty(BaseConnectionString), "Set DARLING_TEST_PG to run the live slower-database fact pins.");
         var ct = TestContext.Current.CancellationToken;
@@ -170,7 +208,7 @@ public sealed class PgSlowerDatabaseFindingTests
         foreach (var entry in entries)
         {
             var queryId = entry.ServerId * 1000 + next++;
-            await PgStatementText.WriteFetchAsync(postgres, entry.ServerId, [queryId], [Shared], new string?[1], new string?[1], H, 120, ct);
+            await PgStatementText.WriteFetchAsync(postgres, entry.ServerId, [queryId], [entry.Text], new string?[1], new string?[1], H, 120, ct);
             await ExecAsync(store, FormattableString.Invariant($@"INSERT INTO collect.pg_statement_stats
     (collection_id, collection_time, server_id, server_name, queryid, database_id, user_id, toplevel, calls, total_exec_time_ms, rows_returned,
      delta_calls, delta_total_exec_time_ms, delta_rows, database_name)
@@ -187,6 +225,8 @@ VALUES ({Interlocked.Increment(ref _collectionId)}, '{H.AddMinutes(10 + next):yy
         var windowEnd = windowStart.AddMinutes(90);
         var collector = new PgTargetFactCollector(postgres);
         var facts = new Dictionary<int, List<Fact>>();
+        /* The reads of the rollup the collector makes (#12050): the read behind the fact is one statement per server, whatever number of candidate statements there are. */
+        using var rollupReads = new NpgsqlCommandCounter(scratch.DatabaseName, "collect.pg_statement_fingerprint_hourly AS r");
         foreach (var serverId in new[] { 1, 2 })
         {
             var context = new AnalysisContext
@@ -197,8 +237,8 @@ VALUES ({Interlocked.Increment(ref _collectionId)}, '{H.AddMinutes(10 + next):yy
         }
 
         var json = fleetTool
-            ? await DarlingMcpQueryFleetSummaryTools.GetQueryFleetSummary(postgres, Md5(Shared), 24, "2026-11-18T04:30:00Z", 50, null, ct)
+            ? await DarlingMcpQueryFleetSummaryTools.GetQueryFleetSummary(postgres, Sha256(entries[0].Text), 24, "2026-11-18T04:30:00Z", 50, null, ct)
             : null;
-        return (facts, json);
+        return (facts, json, rollupReads.Count);
     }
 }

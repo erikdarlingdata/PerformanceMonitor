@@ -88,16 +88,30 @@ CREATE TABLE IF NOT EXISTS collect.pg_statement_fingerprint_hourly_state
 """;
 
     /// <summary>
+    /// The first CTE every fleet read starts with: per server, the instant where the rollup stops and the raw rows take over ($1 window start rounded
+    /// down to the hour, $2 window end). A server with a state row is read from the rollup up to its watermark. A server with NO state row has no built
+    /// hour, so it is read from the raw rows for the whole window (#12050): the first fill builds one server at a time, oldest hour first, and a
+    /// statement that runs only on a server not built yet must still come back.
+    /// </summary>
+    internal const string CutCteSql = """
+cut AS (
+            SELECT sv.server_id,
+                   CASE WHEN st.server_id IS NULL THEN $1::timestamp
+                        ELSE greatest(least(st.built_through, date_trunc('hour', $2::timestamp)), $1::timestamp) END AS cut_at
+            FROM collect.servers AS sv
+            LEFT JOIN collect.pg_statement_fingerprint_hourly_state AS st ON st.server_id = sv.server_id
+        )
+""";
+
+    /// <summary>
     /// One fingerprint across the fleet: $1 window start (rounded down to the hour by the caller), $2 window end, $3 the fingerprint. Per
     /// server, whole built hours come from the rollup and the rest (the hours the tick has not built, and the hour that holds the window's end)
-    /// from the raw rows, so no hour is counted twice and none is left out. A server with no state row has no built hour and is not read.
+    /// from the raw rows, so no hour is counted twice and none is left out. A server with no state row has no built hour, and its whole window is read
+    /// from the raw rows (#12050, a first fill builds one server at a time, so a server not built yet must not read as empty).
     /// Rows: server_name, display_name, database_id, database_name, calls, total_exec_time_ms, first_hour, last_hour.
     /// </summary>
     public const string FingerprintRowsSql = $"""
-        WITH cut AS (
-            SELECT server_id, greatest(least(built_through, date_trunc('hour', $2::timestamp)), $1::timestamp) AS cut_at
-            FROM collect.pg_statement_fingerprint_hourly_state
-        ),
+        WITH {CutCteSql},
         seg AS (
             SELECT r.server_id, r.database_id, r.database_name, r.hour_start AS hr, r.calls, r.total_exec_time_ms
             FROM cut
@@ -120,39 +134,68 @@ CREATE TABLE IF NOT EXISTS collect.pg_statement_fingerprint_hourly_state
 """;
 
     /// <summary>
-    /// The fingerprints one server could be the slow side of (#12050): the ones where at least one of its databases ran the statement $4 times
-    /// or more in the window, heaviest first, at most $5. Same window and same rollup-plus-raw-tail split as <see cref="FingerprintRowsSql"/>
-    /// ($1 window start rounded down to the hour, $2 window end), $3 the server_id. Rows: statement_fingerprint, server_name.
+    /// The fleet rows of every fingerprint one server could be the slow side of, in ONE statement (#12050): $1 window start (rounded down to the hour
+    /// by the caller), $2 window end, $3 the server_id, $4 the calls a database must have in the window to count, $5 the most fingerprints. The
+    /// candidates are the fingerprints where at least one database of the server ran the statement $4 times or more, heaviest first, at most $5,
+    /// leaving out transaction control and session housekeeping (<see cref="PgStatementFingerprint.UtilityStatementTest"/>: COMMIT is slower on a server
+    /// with slow WAL flushes, and that is not a statistics or index problem). Then, for those fingerprints, the same entries
+    /// <see cref="FingerprintRowsSql"/> returns, across every server, with the same rollup-plus-raw-tail split. One read replaces a candidates read
+    /// followed by up to $5 fleet reads. Rows: statement_fingerprint, is_target_server, server_name, display_name, database_id, database_name, calls,
+    /// total_exec_time_ms, first_hour, last_hour; grouped by fingerprint, heaviest entry first.
     /// </summary>
-    public const string SlowerDatabaseCandidatesSql = $"""
-        WITH cut AS (
-            SELECT server_id, greatest(least(built_through, date_trunc('hour', $2::timestamp)), $1::timestamp) AS cut_at
-            FROM collect.pg_statement_fingerprint_hourly_state
-            WHERE server_id = $3::integer
-        ),
-        seg AS (
+    public static readonly string SlowerDatabaseFleetRowsSql = $"""
+        WITH {CutCteSql},
+        own AS (
             SELECT r.statement_fingerprint, r.database_id, r.calls, r.total_exec_time_ms
             FROM cut
             JOIN collect.pg_statement_fingerprint_hourly AS r ON r.server_id = cut.server_id
-            WHERE r.statement_fingerprint IS NOT NULL AND r.hour_start >= $1::timestamp AND r.hour_start < cut.cut_at
+            WHERE cut.server_id = $3::integer AND r.statement_fingerprint IS NOT NULL AND r.hour_start >= $1::timestamp AND r.hour_start < cut.cut_at
             UNION ALL
             SELECT t.statement_fingerprint, s.database_id, s.delta_calls, coalesce(s.delta_total_exec_time_ms, 0)
             FROM cut
             JOIN collect.pg_statement_stats AS s ON s.server_id = cut.server_id AND s.collection_time >= cut.cut_at AND s.collection_time <= $2::timestamp
             JOIN collect.pg_statement_text AS t ON t.server_id = s.server_id AND t.queryid = s.queryid AND t.statement_fingerprint IS NOT NULL
-            WHERE s.delta_calls > 0 AND {NotServiceStatementSql}
+            WHERE cut.server_id = $3::integer AND s.delta_calls > 0 AND {NotServiceStatementSql}
         ),
         per_database AS (
             SELECT statement_fingerprint, database_id, sum(calls) AS calls, sum(total_exec_time_ms) AS total_exec_time_ms
-            FROM seg
+            FROM own
             GROUP BY statement_fingerprint, database_id
             HAVING sum(calls) >= $4::bigint
+        ),
+        ranked AS (
+            SELECT p.statement_fingerprint, sum(p.total_exec_time_ms) AS total_exec_time_ms
+            FROM per_database AS p
+            GROUP BY p.statement_fingerprint
+        ),
+        candidates AS (
+            SELECT k.statement_fingerprint
+            FROM ranked AS k
+            LEFT JOIN LATERAL (SELECT u.query_text FROM collect.pg_statement_text AS u WHERE u.statement_fingerprint = k.statement_fingerprint LIMIT 1) AS x ON TRUE
+            WHERE x.query_text IS NULL OR NOT ({PgStatementFingerprint.UtilityStatementTest(PgStatementFingerprint.NormalizedTextExpression("x.query_text"))})
+            ORDER BY k.total_exec_time_ms DESC, k.statement_fingerprint
+            LIMIT $5::integer
+        ),
+        seg AS (
+            SELECT r.statement_fingerprint, r.server_id, r.database_id, r.database_name, r.hour_start AS hr, r.calls, r.total_exec_time_ms
+            FROM cut
+            JOIN collect.pg_statement_fingerprint_hourly AS r ON r.server_id = cut.server_id
+            WHERE r.statement_fingerprint IN (SELECT statement_fingerprint FROM candidates) AND r.hour_start >= $1::timestamp AND r.hour_start < cut.cut_at
+            UNION ALL
+            SELECT t.statement_fingerprint, s.server_id, s.database_id, s.database_name, date_trunc('hour', s.collection_time), s.delta_calls, coalesce(s.delta_total_exec_time_ms, 0)
+            FROM cut
+            JOIN collect.pg_statement_stats AS s ON s.server_id = cut.server_id AND s.collection_time >= cut.cut_at AND s.collection_time <= $2::timestamp
+            JOIN collect.pg_statement_text AS t ON t.server_id = s.server_id AND t.queryid = s.queryid
+                 AND t.statement_fingerprint IN (SELECT statement_fingerprint FROM candidates)
+            WHERE s.delta_calls > 0 AND {NotServiceStatementSql}
         )
-        SELECT p.statement_fingerprint, (SELECT sv.server_name FROM collect.servers AS sv WHERE sv.server_id = $3::integer) AS server_name
-        FROM per_database AS p
-        GROUP BY p.statement_fingerprint
-        ORDER BY sum(p.total_exec_time_ms) DESC, p.statement_fingerprint
-        LIMIT $5::integer
+        SELECT seg.statement_fingerprint, (seg.server_id = $3::integer) AS is_target_server, sv.server_name, sv.display_name, seg.database_id,
+               max(seg.database_name) AS database_name, sum(seg.calls)::bigint AS calls, sum(seg.total_exec_time_ms)::bigint AS total_exec_time_ms,
+               min(seg.hr) AS first_hour, max(seg.hr) AS last_hour
+        FROM seg
+        JOIN collect.servers AS sv ON sv.server_id = seg.server_id
+        GROUP BY seg.statement_fingerprint, seg.server_id, sv.server_name, sv.display_name, seg.database_id
+        ORDER BY seg.statement_fingerprint, sum(seg.total_exec_time_ms) DESC, sv.server_name, max(seg.database_name)
 """;
 
     /// <summary>
@@ -160,10 +203,7 @@ CREATE TABLE IF NOT EXISTS collect.pg_statement_fingerprint_hourly_state
     /// without $3. One row: calls, total_exec_time_ms.
     /// </summary>
     public const string WithheldSql = $"""
-        WITH cut AS (
-            SELECT server_id, greatest(least(built_through, date_trunc('hour', $2::timestamp)), $1::timestamp) AS cut_at
-            FROM collect.pg_statement_fingerprint_hourly_state
-        ),
+        WITH {CutCteSql},
         seg AS (
             SELECT r.calls, r.total_exec_time_ms
             FROM cut
@@ -181,4 +221,16 @@ CREATE TABLE IF NOT EXISTS collect.pg_statement_fingerprint_hourly_state
 
     /// <summary>The oldest hour any server's rollup starts at (NULL with no state), so the read can say a window reaches below it.</summary>
     public const string FirstHourSql = "SELECT min(first_hour) FROM collect.pg_statement_fingerprint_hourly_state";
+
+    /// <summary>
+    /// The servers the first fill has not reached (#12050): enabled, with raw statement rows and no state row. Their window is read from the raw
+    /// rows, which is complete but slower, so the fleet answer says how many there are. One row: the count.
+    /// </summary>
+    public const string UnbuiltServersSql = """
+SELECT count(*)::bigint
+FROM collect.servers AS sv
+WHERE sv.is_enabled
+AND   NOT EXISTS (SELECT 1 FROM collect.pg_statement_fingerprint_hourly_state AS st WHERE st.server_id = sv.server_id)
+AND   EXISTS (SELECT 1 FROM collect.pg_statement_stats AS s WHERE s.server_id = sv.server_id)
+""";
 }

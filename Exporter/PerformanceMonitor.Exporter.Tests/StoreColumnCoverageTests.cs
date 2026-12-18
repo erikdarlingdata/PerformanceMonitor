@@ -83,6 +83,10 @@ public sealed class StoreColumnCoverageTests : IClassFixture<StoreColumnCoverage
             {
                 ["mean_exec_time_ms"] = "derivable: total_exec_time_ms_last / calls_last, from the counters the rollup exports",
             },
+            ["pg_statement_text"] = new Dictionary<string, string>
+            {
+                ["statement_fingerprint"] = "derived from query_text (#12050): a hash of the text the export already carries",
+            },
             ["ag_database_replica_states"] = new Dictionary<string, string>
             {
                 ["group_id"] = "an identifier that is 1:1 with ag_name, which is part of the rollup's key",

@@ -35,7 +35,7 @@ public sealed class PgStatementFingerprintHourlyLiveTests
 
     private const string Shared = "SELECT a FROM t WHERE id = $1";
 
-    private static string Md5(string text) => Convert.ToHexString(MD5.HashData(Encoding.UTF8.GetBytes(text))).ToLowerInvariant();
+    private static string Sha256(string text) => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(text))).ToLowerInvariant();
 
     private static long _collectionId;
 
@@ -90,7 +90,7 @@ VALUES ({System.Threading.Interlocked.Increment(ref _collectionId)}, '{at:yyyy-M
         /* An hour the tick has not built: its rows are read from the raw table. */
         await StatAsync(store, 2, 201, 5, "tenant_a", H.AddHours(1).AddMinutes(20), 9, 5, 50, ct);
 
-        var answer = await FleetAsync(postgres, Md5(Shared), "2026-11-18T04:30:00Z", ct);
+        var answer = await FleetAsync(postgres, Sha256(Shared), "2026-11-18T04:30:00Z", ct);
 
         Assert.Equal(2, answer.GetProperty("server_count").GetInt32());
         Assert.Equal(3, answer.GetProperty("database_count").GetInt32());
@@ -122,7 +122,7 @@ VALUES ({System.Threading.Interlocked.Increment(ref _collectionId)}, '{at:yyyy-M
         await StatAsync(store, 1, 302, 6, "tenant_b", H.AddMinutes(12), 3, 3, 30, ct);
         await BuildAsync(store, 1, H, ct);
 
-        var answer = await FleetAsync(postgres, Md5(Shared), "2026-11-18T04:30:00Z", ct);
+        var answer = await FleetAsync(postgres, Sha256(Shared), "2026-11-18T04:30:00Z", ct);
 
         var entries = answer.GetProperty("servers").EnumerateArray().ToList();
         Assert.Single(entries);
@@ -131,9 +131,65 @@ VALUES ({System.Threading.Interlocked.Increment(ref _collectionId)}, '{at:yyyy-M
         Assert.Equal(90, answer.GetProperty("withheld").GetProperty("total_exec_time_ms").GetInt64());
 
         /* A fingerprint nothing ran under is empty, and still says what the window holds without one. */
-        var none = JsonDocument.Parse(await DarlingMcpQueryFleetSummaryTools.GetQueryFleetSummary(postgres, Md5("SELECT 1"), 24, "2026-11-18T04:30:00Z", 50, null, ct)).RootElement;
+        var none = JsonDocument.Parse(await DarlingMcpQueryFleetSummaryTools.GetQueryFleetSummary(postgres, Sha256("SELECT 1"), 24, "2026-11-18T04:30:00Z", 50, null, ct)).RootElement;
         Assert.Equal("empty", none.GetProperty("status").GetString());
         Assert.Contains("9 execution(s)", none.GetProperty("message").GetString(), StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// #12050: the first fill builds one server at a time, oldest hour first. A server with no state row is read from its raw rows for the whole
+    /// window, so a statement that runs on it is not missing from the answer, and the answer counts the servers not built yet.
+    /// </summary>
+    [Fact]
+    public async Task AServerTheFirstFillHasNotReached_IsReadFromItsRawRows_AndCounted()
+    {
+        Assert.SkipWhen(string.IsNullOrEmpty(BaseConnectionString), SkipText);
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(BaseConnectionString!, ct, emptyStore: true);
+        await using var store = await OpenStoreAsync(scratch, ct);
+        await using var postgres = NpgsqlDataSource.Create(scratch.ConnectionString);
+        await SeedServersAsync(store, ct);
+
+        await WriteTextAsync(postgres, 1, [101], [Shared], H, ct);
+        await WriteTextAsync(postgres, 2, [201], [Shared], H, ct);
+        await StatAsync(store, 1, 101, 5, "tenant_a", H.AddMinutes(10), 10, 10, 100, ct);
+        await StatAsync(store, 2, 201, 5, "tenant_b", H.AddMinutes(20), 6, 6, 60, ct);
+        await StatAsync(store, 2, 201, 5, "tenant_b", H.AddHours(1).AddMinutes(20), 9, 3, 30, ct);
+        /* Server 1 is built. Server 2 has no state row yet. */
+        await BuildAsync(store, 1, H, ct);
+
+        var answer = await FleetAsync(postgres, Sha256(Shared), "2026-11-18T04:30:00Z", ct);
+
+        Assert.Equal(2, answer.GetProperty("server_count").GetInt32());
+        var entries = answer.GetProperty("servers").EnumerateArray().ToList();
+        Assert.Equal(10, entries.Single(e => e.GetProperty("server_name").GetString() == "pg-a").GetProperty("execution_count").GetInt64());
+        Assert.Equal(9, entries.Single(e => e.GetProperty("server_name").GetString() == "pg-b").GetProperty("execution_count").GetInt64());
+        Assert.Equal(1, answer.GetProperty("servers_rollup_not_built").GetInt32());
+
+        /* Once its first hour is built the count is 0 and the entry is the same. */
+        await BuildAsync(store, 2, H, ct);
+        var built = await FleetAsync(postgres, Sha256(Shared), "2026-11-18T04:30:00Z", ct);
+        Assert.Equal(0, built.GetProperty("servers_rollup_not_built").GetInt32());
+        Assert.Equal(9, built.GetProperty("servers").EnumerateArray().Single(e => e.GetProperty("server_name").GetString() == "pg-b").GetProperty("execution_count").GetInt64());
+    }
+
+    /// <summary>#12050: with no hour built anywhere nothing was read from the rollup, so an unknown fingerprint is not a true negative: unavailable, not empty.</summary>
+    [Fact]
+    public async Task AnUnknownFingerprint_WithNoHourBuiltYet_IsUnavailable_NotEmpty()
+    {
+        Assert.SkipWhen(string.IsNullOrEmpty(BaseConnectionString), SkipText);
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(BaseConnectionString!, ct, emptyStore: true);
+        await using var store = await OpenStoreAsync(scratch, ct);
+        await using var postgres = NpgsqlDataSource.Create(scratch.ConnectionString);
+        await SeedServersAsync(store, ct);
+
+        await WriteTextAsync(postgres, 1, [101], [Shared], H, ct);
+        await StatAsync(store, 1, 101, 5, "tenant_a", H.AddMinutes(10), 10, 10, 100, ct);
+
+        var answer = await FleetAsync(postgres, Sha256("SELECT 1"), "2026-11-18T04:30:00Z", ct);
+
+        Assert.Equal("unavailable", answer.GetProperty("status").GetString());
     }
 
     [Fact]
@@ -154,7 +210,7 @@ VALUES ({System.Threading.Interlocked.Increment(ref _collectionId)}, '{at:yyyy-M
         await StatAsync(store, 1, 101, 5, "tenant_a", H.AddMinutes(30), 900, 0, 0, ct);
         await BuildAsync(store, 1, H, ct);
 
-        var answer = await FleetAsync(postgres, Md5(Shared), "2026-11-18T04:30:00Z", ct);
+        var answer = await FleetAsync(postgres, Sha256(Shared), "2026-11-18T04:30:00Z", ct);
 
         var entry = answer.GetProperty("servers").EnumerateArray().Single();
         Assert.Equal(32, entry.GetProperty("execution_count").GetInt64());
@@ -182,6 +238,6 @@ VALUES ({System.Threading.Interlocked.Increment(ref _collectionId)}, '{at:yyyy-M
         await PgStatementFingerprintHourlyBuilder.RunTickAsync(postgres, tickOne.AddHours(1), NullLogger.Instance, ct);
 
         Assert.Equal(0, await CountAsync(store, "SELECT count(*) FROM collect.pg_statement_fingerprint_hourly WHERE statement_fingerprint IS NULL", ct));
-        Assert.Equal(1, await CountAsync(store, "SELECT count(*) FROM collect.pg_statement_fingerprint_hourly WHERE statement_fingerprint = '" + Md5(Shared) + "'", ct));
+        Assert.Equal(1, await CountAsync(store, "SELECT count(*) FROM collect.pg_statement_fingerprint_hourly WHERE statement_fingerprint = '" + Sha256(Shared) + "'", ct));
     }
 }

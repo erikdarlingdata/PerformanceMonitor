@@ -34,7 +34,7 @@ public sealed class PgFingerprintTopQueriesLiveTests
     private const string Shared = "SELECT a FROM t WHERE id = $1";
     private const string Other = "SELECT b FROM t WHERE id = $1";
 
-    private static string Md5(string text) => Convert.ToHexString(MD5.HashData(Encoding.UTF8.GetBytes(text))).ToLowerInvariant();
+    private static string Sha256(string text) => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(text))).ToLowerInvariant();
 
     private static long _collectionId;
 
@@ -73,9 +73,26 @@ VALUES ({System.Threading.Interlocked.Increment(ref _collectionId)}, '{H.AddMinu
         var root = JsonDocument.Parse(await DarlingMcpPgStatementTools.GetPgTopQueries(postgres, "pg-a", 24, as_of: AsOf)).RootElement;
 
         var rows = root.GetProperty("queries").EnumerateArray().ToDictionary(r => r.GetProperty("queryid").GetString()!);
-        Assert.Equal(Md5(Shared), rows["101"].GetProperty("statement_fingerprint").GetString());
+        Assert.Equal(Sha256(Shared), rows["101"].GetProperty("statement_fingerprint").GetString());
         Assert.Equal(JsonValueKind.Null, rows["301"].GetProperty("statement_fingerprint").ValueKind);
         Assert.Equal(JsonValueKind.Null, rows["302"].GetProperty("statement_fingerprint").ValueKind);
+    }
+
+    /// <summary>#12050: statements ran but none has a stored text yet, so the answer is not a true negative: unavailable, not empty.</summary>
+    [Fact]
+    public async Task GroupByFingerprint_WhenStatementsRanButNoneHasAStoredText_IsUnavailable_NotEmpty()
+    {
+        Assert.SkipWhen(string.IsNullOrEmpty(BaseConnectionString), SkipText);
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(BaseConnectionString!, ct, emptyStore: true);
+        await using var store = await OpenStoreAsync(scratch, ct);
+        await using var postgres = NpgsqlDataSource.Create(scratch.ConnectionString);
+        await SeedServersAsync(store, ct);
+        await StatAsync(store, 1, 302, 6, "tenant_b", 12, 10, 200, ct);
+
+        var root = JsonDocument.Parse(await DarlingMcpPgStatementTools.GetPgTopQueries(postgres, "pg-a", 24, as_of: AsOf, group_by: "fingerprint")).RootElement;
+
+        Assert.Equal("unavailable", root.GetProperty("status").GetString());
     }
 
     [Fact]
@@ -106,7 +123,7 @@ VALUES ({System.Threading.Interlocked.Increment(ref _collectionId)}, '{H.AddMinu
         var rows = root.GetProperty("queries").EnumerateArray().ToList();
         Assert.Equal(2, rows.Count);
         var shared = rows[0];
-        Assert.Equal(Md5(Shared), shared.GetProperty("statement_fingerprint").GetString());
+        Assert.Equal(Sha256(Shared), shared.GetProperty("statement_fingerprint").GetString());
         Assert.Equal(4, shared.GetProperty("database_count").GetInt32());
         Assert.Equal(270, shared.GetProperty("calls").GetInt64());
         Assert.Equal(15_600, shared.GetProperty("total_exec_time_ms").GetInt64());
@@ -114,7 +131,7 @@ VALUES ({System.Threading.Interlocked.Increment(ref _collectionId)}, '{H.AddMinu
         Assert.Equal(10, shared.GetProperty("fastest_database_mean_exec_time_ms").GetDouble());
         Assert.Equal(60, shared.GetProperty("slowest_database_mean_exec_time_ms").GetDouble());
         Assert.Equal(6, shared.GetProperty("slowest_to_fastest_x").GetDouble());
-        Assert.Equal(Md5(Other), rows[1].GetProperty("statement_fingerprint").GetString());
+        Assert.Equal(Sha256(Other), rows[1].GetProperty("statement_fingerprint").GetString());
         Assert.Equal(JsonValueKind.Null, rows[1].GetProperty("slowest_database_mean_exec_time_ms").ValueKind);
         /* The window's total includes the statement with no fingerprint, and that part is named. */
         Assert.Equal(30, root.GetProperty("without_fingerprint_exec_time_ms").GetInt64());
@@ -161,7 +178,7 @@ VALUES ({System.Threading.Interlocked.Increment(ref _collectionId)}, '{H.AddMinu
         var grouped = await WebTopQueriesAsync(postgres, ("group_by", "fingerprint"));
         Assert.Equal("fingerprint", grouped.GetProperty("group_by").GetString());
         var groupedRow = Assert.Single(grouped.GetProperty("queries").EnumerateArray());
-        Assert.Equal(Md5(Shared), groupedRow.GetProperty("statement_fingerprint").GetString());
+        Assert.Equal(Sha256(Shared), groupedRow.GetProperty("statement_fingerprint").GetString());
         Assert.Equal(2, groupedRow.GetProperty("database_count").GetInt32());
         Assert.Equal(4_000, groupedRow.GetProperty("total_exec_time_ms").GetInt64());
 
@@ -174,7 +191,7 @@ VALUES ({System.Threading.Interlocked.Increment(ref _collectionId)}, '{H.AddMinu
             Assert.False(perQuery.TryGetProperty("group_by", out _), "the default read has no group_by field");
             var rows = perQuery.GetProperty("queries").EnumerateArray().ToList();
             Assert.Equal(2, rows.Count);
-            Assert.All(rows, r => Assert.Equal(Md5(Shared), r.GetProperty("statement_fingerprint").GetString()));
+            Assert.All(rows, r => Assert.Equal(Sha256(Shared), r.GetProperty("statement_fingerprint").GetString()));
             Assert.Equal(new[] { "101", "102" }, rows.Select(r => r.GetProperty("queryid").GetString()!).OrderBy(q => q, StringComparer.Ordinal).ToArray());
         }
 
@@ -204,7 +221,7 @@ VALUES ({System.Threading.Interlocked.Increment(ref _collectionId)}, '{H.AddMinu
         await PgStatementFingerprintHourlyBuilder.BuildHoursAsync(store, 1, [H], H, H.AddHours(1), ct);
         await PgStatementFingerprintHourlyBuilder.BuildHoursAsync(store, 2, [H], H, H.AddHours(1), ct);
 
-        var json = await DarlingMcpQueryFleetSummaryTools.GetQueryFleetSummary(postgres, Md5(Shared), 24, AsOf, 50, null, ct);
+        var json = await DarlingMcpQueryFleetSummaryTools.GetQueryFleetSummary(postgres, Sha256(Shared), 24, AsOf, 50, null, ct);
         var answer = JsonDocument.Parse(json).RootElement;
 
         var entries = answer.GetProperty("servers").EnumerateArray().ToList();

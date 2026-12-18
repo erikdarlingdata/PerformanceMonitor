@@ -1086,7 +1086,7 @@ public sealed class DarlingMcpQueryFleetSummaryTools
 
     /// <summary>#8942: said beside the engine status, and beside <c>empty</c> on a mixed store: PostgreSQL statements are not in this read, and get_pg_top_queries is where they are.</summary>
     internal const string FleetSqlServerOnlySentence =
-        "A query_hash is a SQL Server statement, so a PostgreSQL statement is not in this answer. A PostgreSQL statement is read by its statement_fingerprint, 32 lowercase hex characters, which get_pg_top_queries shows on each row.";
+        "A query_hash is a SQL Server statement, so a PostgreSQL statement is not in this answer. A PostgreSQL statement is read by its statement_fingerprint, 64 lowercase hex characters, which get_pg_top_queries shows on each row.";
 
     /// <summary>The source word of a PostgreSQL arm entry: the table the rollup sums.</summary>
     internal const string PgStatementSource = "pg_statement_stats";
@@ -1106,18 +1106,31 @@ public sealed class DarlingMcpQueryFleetSummaryTools
         {
             execution_count = read.WithheldCalls,
             total_exec_time_ms = read.WithheldTotalExecTimeMs,
-            note = "Statements with no fingerprint: the sensitive filter withholds their text, or the hourly text fetch has not stored it yet. They are in no entry.",
+            note = "Statements with no fingerprint. The sensitive filter withholds the text of some, and the hourly text fetch has not stored the text of others yet, so a later read can have them. "
+                 + "Some stay without a fingerprint for good: rows from before the fingerprint existed whose statement left pg_stat_statements before its first text fetch, "
+                 + $"hours the rollup built more than {PgStatementFingerprintHourlyBuilder.RebuildHours} hours before their text arrived, and statements past the text fetch limit. They are in no entry.",
         };
 
         if (all.Count == 0)
         {
+            var window = $"in the {hoursBack} hours ending {windowEnd:yyyy-MM-ddTHH:mm:ssZ}";
+            var unbuiltSentence = read.UnbuiltServers > 0
+                ? $" {read.UnbuiltServers} server(s) are not in the hourly rollup yet and were read from their raw rows."
+                : string.Empty;
+            if (read.RollupFirstHour is null)
+            {
+                /* #12050: no hour is built on any server, so nothing was read from the rollup and the history it holds is missing: not a true negative. */
+                return McpHelpers.Status(
+                    "unavailable",
+                    $"statement_fingerprint '{fingerprint}' was not found {window}, but the hourly rollup has built no hour yet, so the answer rests on the raw rows alone, and a statement older than their retention is not covered. Ask again once the rollup has built its first hour." + unbuiltSentence
+                    + $" {read.WithheldCalls} execution(s) in the window have no fingerprint. Confirm the fingerprint with get_pg_top_queries.");
+            }
+
             return McpHelpers.Status(
                 "empty",
-                $"statement_fingerprint '{fingerprint}' has no PostgreSQL history on any monitored server in the {hoursBack} hours ending {windowEnd:yyyy-MM-ddTHH:mm:ssZ}. "
-                + (read.RollupFirstHour is null
-                    ? "The hourly rollup has built no hour yet, so a statement of the last hours may not be in it. "
-                    : $"The hourly rollup starts at {read.RollupFirstHour:yyyy-MM-ddTHH:mm:ssZ}. ")
-                + $"{read.WithheldCalls} execution(s) in the window have no fingerprint. Confirm the fingerprint with get_pg_top_queries.");
+                $"statement_fingerprint '{fingerprint}' has no PostgreSQL history on any monitored server {window}. "
+                + $"The hourly rollup starts at {read.RollupFirstHour:yyyy-MM-ddTHH:mm:ssZ}." + unbuiltSentence
+                + $" {read.WithheldCalls} execution(s) in the window have no fingerprint. Confirm the fingerprint with get_pg_top_queries.");
         }
 
         var rows = all.Take(limit).ToList();
@@ -1134,6 +1147,8 @@ public sealed class DarlingMcpQueryFleetSummaryTools
             /* The rollup keeps whole hours, so the first partial hour is read whole. */
             window_start = McpHelpers.FormatUtcInstant(new DateTime(start.Year, start.Month, start.Day, start.Hour, 0, 0, DateTimeKind.Utc)),
             rollup_first_hour = McpHelpers.FormatUtcInstant(read.RollupFirstHour),
+            /* #12050: servers the first fill has not built. Their window is read from the raw rows, so they are in the entries, and the read is slower. */
+            servers_rollup_not_built = read.UnbuiltServers,
             source = "hourly",
             sources = new[] { PgStatementSource },
             server_count = all.Select(r => r.ServerName).Distinct(StringComparer.Ordinal).Count(),
@@ -1196,7 +1211,7 @@ public sealed class DarlingMcpQueryFleetSummaryTools
 
     [FrontDoorClass(FrontDoorToolClass.FanOut)]
     [DarlingToolAccess(ToolAccess.Read)]
-    [McpServerTool(Name = "get_query_fleet_summary"), Description("Where one statement runs and what it costs on every monitored server, in one read: one entry per server, database and source (plan_cache or query_store) for a query_hash, ranked by CPU. Use it instead of calling get_query_trend or get_top_queries_by_cpu once per server. There is no server_name: it reads the whole fleet. A 32-character PostgreSQL statement_fingerprint reads PostgreSQL instead. <<GUIDE>> Where one statement runs and what it costs on every monitored server, in one read: one entry per server, database and source (plan_cache or query_store) for a query_hash, ranked by CPU. Use it instead of calling get_query_trend or get_top_queries_by_cpu once per server. There is no server_name: it reads the whole fleet. A 32-character PostgreSQL statement_fingerprint reads PostgreSQL instead. Give a query_hash (from get_top_queries_by_cpu, get_query_store_top or a plan). Each entry has source, execution_count, cpu_ms, elapsed_ms, avg_cpu_ms, avg_elapsed_ms and the first and last hour the statement was seen. hours_back reaches 2160 (90 days), default 168; a 42-target store answered in 4.3 s (7 days), 5.8 s (28 days) and 9.0 s (90 days) with a cold cache. Reads the plan cache's hourly rollup at every window age, with raw rows only where the rollup cannot answer: the newest hours it has not built yet and, on a window that starts inside the raw tier, the part of a first hour after a start that is not on the hour, so no hour is counted twice and none is left out. Inside the rollup's hours a server and database pair seen only as restart rows (a first sighting or a counter reset, which carry no executions) is not listed, and rows reach the rollup on its hourly refresh, so a late row can trail by up to the refresh interval. A store with no hourly rollup reads the raw rows. It also reads Query Store (the corrected hourly rollup plus the raw tail) for up to 7 days: each row has a source of plan_cache or query_store, and a longer window answers the plan cache in full and says the Query Store part was cut to 7 days. limit defaults to 50 and reaches 200: server_database_pairs counts every server, database and source entry in the window (a server and database present in both sources counts once per source), and truncated is true when limit cut entries. The answer is held to the 32,768-byte response budget: when entries were left off the end (the lightest by CPU), budget_truncated is true, budget_note says how many fit, and rows_returned and servers_returned count what is listed. A statement that ran nowhere in the window answers status empty. PostgreSQL arm: pass a statement_fingerprint (32 lowercase hex characters, the md5 of the normalized statement text) in query_hash and the entries are one per server and database, keyed by the fingerprint, so the same statement in every database and on every server groups into one answer even though its queryid differs. It reads the hourly rollup of pg_statement_stats by fingerprint and the raw rows of the hours it has not built, in whole hours from the hour that holds the start. Entries carry source pg_statement_stats, execution_count, cpu_ms and elapsed_ms (both the total execution time, PostgreSQL has no CPU time), the averages, mean_exec_time_ms, slower_than_median_x and the first and last hour, and the answer adds server_count and database_count. slower_than_median_x is set on an entry whose mean execution time is at least 2 times the median mean of the fingerprint's entries, when it and every entry in that median ran the statement at least 50 times in the window, so a database that runs the same statement many times slower than its siblings (stale statistics, a missing index, bloat) stands out: null means not flagged, and slower_database_signal holds the bars, the median and how many entries it covers. Statements with no fingerprint (the sensitive filter withholds their text, or the hourly text fetch has not stored it yet) are not entries: withheld totals their execution_count and execution time in the window.")]
+    [McpServerTool(Name = "get_query_fleet_summary"), Description("Where one statement runs and what it costs on every monitored server, in one read: one entry per server, database and source (plan_cache or query_store) for a query_hash, ranked by CPU. Use it instead of calling get_query_trend or get_top_queries_by_cpu once per server. There is no server_name: it reads the whole fleet. A 64-character PostgreSQL statement_fingerprint reads PostgreSQL instead. <<GUIDE>> Where one statement runs and what it costs on every monitored server, in one read: one entry per server, database and source (plan_cache or query_store) for a query_hash, ranked by CPU. Use it instead of calling get_query_trend or get_top_queries_by_cpu once per server. There is no server_name: it reads the whole fleet. A 64-character PostgreSQL statement_fingerprint reads PostgreSQL instead. Give a query_hash (from get_top_queries_by_cpu, get_query_store_top or a plan). Each entry has source, execution_count, cpu_ms, elapsed_ms, avg_cpu_ms, avg_elapsed_ms and the first and last hour the statement was seen. hours_back reaches 2160 (90 days), default 168; a 42-target store answered in 4.3 s (7 days), 5.8 s (28 days) and 9.0 s (90 days) with a cold cache. Reads the plan cache's hourly rollup at every window age, with raw rows only where the rollup cannot answer: the newest hours it has not built yet and, on a window that starts inside the raw tier, the part of a first hour after a start that is not on the hour, so no hour is counted twice and none is left out. Inside the rollup's hours a server and database pair seen only as restart rows (a first sighting or a counter reset, which carry no executions) is not listed, and rows reach the rollup on its hourly refresh, so a late row can trail by up to the refresh interval. A store with no hourly rollup reads the raw rows. It also reads Query Store (the corrected hourly rollup plus the raw tail) for up to 7 days: each row has a source of plan_cache or query_store, and a longer window answers the plan cache in full and says the Query Store part was cut to 7 days. limit defaults to 50 and reaches 200: server_database_pairs counts every server, database and source entry in the window (a server and database present in both sources counts once per source), and truncated is true when limit cut entries. The answer is held to the 32,768-byte response budget: when entries were left off the end (the lightest by CPU), budget_truncated is true, budget_note says how many fit, and rows_returned and servers_returned count what is listed. A statement that ran nowhere in the window answers status empty. PostgreSQL arm: pass a statement_fingerprint (64 lowercase hex characters, the sha256 of the statement text with comments removed and whitespace collapsed, not stable across PostgreSQL major versions) in query_hash and the entries are one per server and database, keyed by the fingerprint, so the same statement in every database and on every server groups into one answer even though its queryid differs. It reads the hourly rollup of pg_statement_stats by fingerprint and the raw rows of the hours it has not built, in whole hours from the hour that holds the start. Entries carry source pg_statement_stats, execution_count, cpu_ms and elapsed_ms (both the total execution time, PostgreSQL has no CPU time), the averages, mean_exec_time_ms, slower_than_median_x and the first and last hour, and the answer adds server_count and database_count. slower_than_median_x is set on an entry whose mean execution time is at least 2 times the median mean of the fingerprint's entries, when it and every entry in that median ran the statement at least 50 times in the window, so a database that runs the same statement many times slower than its siblings (stale statistics, a missing index, bloat) stands out: null means not flagged, and slower_database_signal holds the bars, the median and how many entries it covers. Statements with no fingerprint (the sensitive filter withholds their text, or the hourly text fetch has not stored it yet) are not entries: withheld totals their execution_count and execution time in the window.")]
     public static Task<string> GetQueryFleetSummary(
         NpgsqlDataSource postgres,
         [Description("The query_hash value from get_top_queries_by_cpu, get_query_store_top or a plan.")] string query_hash,
@@ -1236,8 +1251,8 @@ public sealed class DarlingMcpQueryFleetSummaryTools
         {
             var start = windowEnd.AddHours(-hours_back);
 
-            /* #12050: a 32 character hex fingerprint is a PostgreSQL statement (a SQL Server query_hash is 0x and 16 digits), so it takes the
-               PostgreSQL arm. md5 output is lowercase, so an upper-case paste is the same fingerprint. */
+            /* #12050: a 64 character hex fingerprint is a PostgreSQL statement (a SQL Server query_hash is 0x and 16 digits), so it takes the
+               PostgreSQL arm. sha256 hex output is lowercase, so an upper-case paste is the same fingerprint. */
             var fingerprint = hash.ToLowerInvariant();
             if (DarlingPgFingerprintFleetReader.IsFingerprint(fingerprint))
             {

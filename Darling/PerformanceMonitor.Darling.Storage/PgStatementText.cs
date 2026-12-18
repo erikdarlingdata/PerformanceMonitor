@@ -484,7 +484,7 @@ DO UPDATE SET state_value = EXCLUDED.state_value, updated_at = EXCLUDED.updated_
 SELECT x.server_id, x.queryid, x.query_text, x.stamped, x.stamped, x.own_entries, x.statement_fingerprint
 FROM (
     SELECT batch.server_id, batch.queryid, batch.query_text, batch.stamped,
-           /* #12050 (V367): the md5 of the normalized text, NULL for the withheld placeholder. A stored NULL on a real text is filled here by the next fetch. */
+           /* #12050 (V367): the sha256 of the text with comments removed, NULL for the withheld placeholder. A stored NULL on a real text is filled here by the next fetch. */
            " + PgStatementFingerprint.Expression("batch.query_text") + @" AS statement_fingerprint,
            (SELECT jsonb_agg(DISTINCT e.entry)
             FROM (SELECT jsonb_array_elements(batch.own_entries::jsonb) AS entry
