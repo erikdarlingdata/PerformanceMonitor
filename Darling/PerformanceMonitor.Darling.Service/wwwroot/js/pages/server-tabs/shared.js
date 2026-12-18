@@ -136,7 +136,7 @@ export function fanout(read, params, specs, intro = null) {
       throw new Error("fanout(" + spec.title + "): a data panel must explain its own empty state.");
     }
   }
-  const shells = specs.map((s) => panelShell(s.title, s.subtitle, s.span ?? 2, read, s.dbScope, null, s.sourceKey, s.loadingViz || s.viz, s.noteKind));
+  const shells = specs.map((s) => panelShell(s.title, s.subtitle, s.span ?? 2, read, s.dbScope, s.control || null, s.sourceKey, s.loadingViz || s.viz, s.noteKind));
   const keys = specs.map((s) => panelMemoryKey(read, params, s));
   specs.forEach((s, i) => {
     if (s.hideWhenNoRows && !panelHadRows.get(keys[i])) shells[i].panel.style.display = "none";

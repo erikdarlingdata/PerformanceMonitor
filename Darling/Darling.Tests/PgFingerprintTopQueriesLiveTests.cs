@@ -124,6 +124,64 @@ VALUES ({System.Threading.Interlocked.Increment(ref _collectionId)}, '{H.AddMinu
         Assert.Equal("invalid", refused.GetProperty("status").GetString());
     }
 
+    /// <summary>The web page's read of <c>get_pg_top_queries</c>, through the dispatch the page calls, with the query string it sends.</summary>
+    private static async Task<JsonElement> WebTopQueriesAsync(NpgsqlDataSource postgres, params (string Key, string Value)[] extra)
+    {
+        var query = new System.Collections.Generic.List<System.Collections.Generic.KeyValuePair<string, string?>>
+        {
+            new("server_name", "pg-a"), new("hours_back", "24"), new("as_of", AsOf),
+        };
+        query.AddRange(extra.Select(e => new System.Collections.Generic.KeyValuePair<string, string?>(e.Key, e.Value)));
+        var context = new Microsoft.AspNetCore.Http.DefaultHttpContext();
+        context.Request.QueryString = Microsoft.AspNetCore.Http.QueryString.Create(query);
+        var json = await PerformanceMonitor.Darling.Service.DarlingWebEndpoints.BuildReadDispatch()["get_pg_top_queries"](context, postgres, null!);
+        return JsonDocument.Parse(json).RootElement;
+    }
+
+    /// <summary>
+    /// #12050: the web Queries tab's "By statement" switch sends <c>group_by=fingerprint</c> and gets the grouped shape (one row per fingerprint, summed over
+    /// the databases, with the spread). Without the key, and with <c>group_by=query_id</c>, the read is the per-query rows it always was, now with each row's
+    /// fingerprint. A value the tool does not know is refused, not read as the default.
+    /// </summary>
+    [Fact]
+    public async Task TheWebRead_GroupsByFingerprintOnlyWhenAsked_AndTheDefaultStaysPerQuery()
+    {
+        Assert.SkipWhen(string.IsNullOrEmpty(BaseConnectionString), SkipText);
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(BaseConnectionString!, ct, emptyStore: true);
+        await using var store = await OpenStoreAsync(scratch, ct);
+        await using var postgres = NpgsqlDataSource.Create(scratch.ConnectionString);
+        await SeedServersAsync(store, ct);
+
+        /* One statement under two query ids, one per database. */
+        await WriteTextAsync(postgres, 1, [101, 102], [Shared, Shared], ct);
+        await StatAsync(store, 1, 101, 5, "tenant_a", 10, 100, 1_000, ct);
+        await StatAsync(store, 1, 102, 6, "tenant_b", 11, 100, 3_000, ct);
+
+        var grouped = await WebTopQueriesAsync(postgres, ("group_by", "fingerprint"));
+        Assert.Equal("fingerprint", grouped.GetProperty("group_by").GetString());
+        var groupedRow = Assert.Single(grouped.GetProperty("queries").EnumerateArray());
+        Assert.Equal(Md5(Shared), groupedRow.GetProperty("statement_fingerprint").GetString());
+        Assert.Equal(2, groupedRow.GetProperty("database_count").GetInt32());
+        Assert.Equal(4_000, groupedRow.GetProperty("total_exec_time_ms").GetInt64());
+
+        foreach (var perQuery in new[]
+                 {
+                     await WebTopQueriesAsync(postgres),
+                     await WebTopQueriesAsync(postgres, ("group_by", "query_id")),
+                 })
+        {
+            Assert.False(perQuery.TryGetProperty("group_by", out _), "the default read has no group_by field");
+            var rows = perQuery.GetProperty("queries").EnumerateArray().ToList();
+            Assert.Equal(2, rows.Count);
+            Assert.All(rows, r => Assert.Equal(Md5(Shared), r.GetProperty("statement_fingerprint").GetString()));
+            Assert.Equal(new[] { "101", "102" }, rows.Select(r => r.GetProperty("queryid").GetString()!).OrderBy(q => q, StringComparer.Ordinal).ToArray());
+        }
+
+        var refused = await WebTopQueriesAsync(postgres, ("group_by", "database"));
+        Assert.Equal("invalid", refused.GetProperty("status").GetString());
+    }
+
     [Fact]
     public async Task TheFleetArm_FlagsTheDatabaseTwiceAsSlowAsTheMedian_AndOnlyWhenEnoughCallsBackIt()
     {

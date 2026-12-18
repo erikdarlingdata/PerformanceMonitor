@@ -6,10 +6,11 @@
  * Licensed under the MIT License. See LICENSE file in the project root for full license information.
  */
 
-import { fmtMs, el, disclosure, trendSubject } from "../../util.js";
-import { detailColumn, firstSentence, spillWord, cacheWord, rollbackWord } from "../../pg-grid-text.js";
+import { fmtMs, el, mount, disclosure, trendSubject } from "../../util.js";
+import { detailColumn, firstSentence, spillWord, cacheWord, rollbackWord, evictionNoteShort } from "../../pg-grid-text.js";
 import { plainText } from "../../plain-text.js";
-import { codeDisclosure, listCell, pgQueryIdText } from "./shared.js";
+import { setPanelSignal, getPanelSignal } from "../../panels.js";
+import { codeDisclosure, listCell, pgQueryIdText, fanout, pickerControl } from "./shared.js";
 
 /**
  * A duration cell that honours the PostgreSQL collectors' −1 "not applicable" sentinel.
@@ -340,6 +341,8 @@ export const PG_LOGGING_AUDIT_COLUMNS = [
 export const PG_TOP_QUERY_COLUMNS = [
   { key: "database_name", label: "Database" },
   { key: "queryid", label: "Query ID", mono: true },
+  /* #12050: the md5 of the normalized text, the same in every database and on every server. Null where the text is withheld or not stored yet. */
+  { key: "statement_fingerprint", label: "Fingerprint", mono: true },
   { key: "query_text", label: "Query", wrap: true, valueList: false, cellClass: () => "query-cell", render: (row) => codeDisclosure(row.service_statement && row.query_text ? "[Performance Monitor's own statement] " + row.query_text : row.query_text) },
   { key: "calls", label: "Calls", format: "int" },
   { key: "total_exec_time_ms", label: "Total", format: "ms" },
@@ -353,6 +356,82 @@ export const PG_TOP_QUERY_COLUMNS = [
   { key: "wal_bytes", label: "WAL", format: "bytes", hideWhenZero: true },
   { key: "max_exec_peakmem_bytes", label: "Peak Mem", format: "bytes", hideWhenZero: true },
 ];
+
+/* #12050: the "By statement" grid (get_pg_top_queries with group_by=fingerprint): one row per statement fingerprint, summed over the server's
+   databases. The three spread columns are blank unless two databases ran the statement at least 50 times each. No block or WAL columns: the grouping has none. */
+export const PG_TOP_FINGERPRINT_COLUMNS = [
+  { key: "statement_fingerprint", label: "Fingerprint", mono: true },
+  { key: "database_count", label: "Databases", format: "int" },
+  { key: "query_text", label: "Query", wrap: true, valueList: false, cellClass: () => "query-cell", render: (row) => codeDisclosure(row.service_statement && row.query_text ? "[Performance Monitor's own statement] " + row.query_text : row.query_text) },
+  { key: "calls", label: "Calls", format: "int" },
+  { key: "total_exec_time_ms", label: "Total", format: "ms" },
+  { key: "avg_exec_time_ms", label: "Avg", format: "ms" },
+  { key: "max_exec_time_ms", label: "Max (all time)", format: "ms" },
+  { key: "pct_of_total_time", label: "% of Time", format: "num1" },
+  { key: "rows_returned", label: "Rows", format: "int" },
+  { key: "fastest_database_mean_exec_time_ms", label: "Fastest Database Avg", format: "ms" },
+  { key: "slowest_database_mean_exec_time_ms", label: "Slowest Database Avg", format: "ms" },
+  { key: "slowest_to_fastest_x", label: "Slowest / Fastest", format: "num1" },
+];
+
+/* #12050: the pick, at MODULE scope so the 60 s rebuild of the tab (a new panel every time) keeps it. Off by default, so the grid is the per-query one. */
+let pgTopByStatement = false;
+
+/**
+ * The Statement Evictions tile and the Top Query Shapes grid over one get_pg_top_queries read, with a "By statement" switch on the grid. Off
+ * reads the default per-query rows. On sends group_by=fingerprint and draws the grouped columns. Both answers carry `queries` and `evictions`, so the
+ * tile and the note read the same keys either way. The panels sit in a display:contents slot that a pick draws again, and each draw
+ * aborts the read before it (the same shape as tagFilteredCard).
+ */
+export function pgTopQueryPanels(server, ctx) {
+  const slot = el("div", {}, []);
+  slot.style.display = "contents";
+  let drawing = null;
+  const draw = () => {
+    if (drawing) drawing.abort();
+    const mine = new AbortController();
+    drawing = mine;
+    const outer = getPanelSignal();
+    if (outer) outer.addEventListener("abort", () => mine.abort(), { once: true });
+    setPanelSignal(mine.signal);
+    const byStatement = pgTopByStatement;
+    const control = pickerControl(
+      "Group by",
+      [{ value: "query", label: "Query" }, { value: "statement", label: "By statement" }],
+      (value) => {
+        pgTopByStatement = value === "statement";
+        draw();
+      },
+      byStatement ? "statement" : "query"
+    );
+    const panels = fanout("get_pg_top_queries", { server, hours: ctx.hours, limit: 20, ...(byStatement ? { group_by: "fingerprint" } : {}) }, [
+      {
+        title: "Statement Evictions",
+        emptyLine: "No query statistics were stored for this server in this window.",
+        subtitle: ctx.label + ", pg_stat_statements passes",
+        viz: "stat",
+        stats: PG_EVICTION_STATS,
+        span: 1,
+        emptyText: "No eviction figures: the extension's eviction counter was not read in this window.",
+      },
+      {
+        title: "Top Query Shapes",
+        subtitle: ctx.label + (byStatement ? ", by total execution time, one row per statement across databases" : ", by total execution time"),
+        viz: "table",
+        rowsKey: "queries",
+        columns: byStatement ? PG_TOP_FINGERPRINT_COLUMNS : PG_TOP_QUERY_COLUMNS,
+        emptyText: "No query statistics in this window.",
+        noteKey: "evictions.note",
+        noteShort: evictionNoteShort,
+        control,
+      },
+    ]);
+    setPanelSignal(outer);
+    mount(slot, panels);
+  };
+  draw();
+  return slot;
+}
 
 export const PG_BLOCKING_CHAIN_COLUMNS = [
   { key: "captured_at", label: "When", format: "time" },
