@@ -580,7 +580,7 @@ public sealed class DarlingPostgresAlertReadAdapter : IPostgresAlertReadAdapter
     }
 
     /// <summary>
-    /// #12052: the newest stored capture per sequence over the last <see cref="PgSequenceHeadroomFinding.WindowHours"/> hours,
+    /// #12052: the newest stored capture per sequence, from each database's newest capture, over the last <see cref="PgSequenceHeadroomFinding.WindowHours"/> hours,
     /// graded by <see cref="GradeSequences"/>. The window is a week, not <see cref="Freshness"/>, because the collector is daily.
     /// </summary>
     public async Task<List<PostgresSequenceAlertInfo>> GetSequenceHeadroomAsync(
@@ -590,6 +590,20 @@ public sealed class DarlingPostgresAlertReadAdapter : IPostgresAlertReadAdapter
         var rows = await DarlingPgSequenceCapacityReader.ReadAsync(
             _postgres, serverId, end.AddHours(-PgSequenceHeadroomFinding.WindowHours), end, null, cancellationToken);
         return GradeSequences(rows);
+    }
+
+    /// <summary>
+    /// #12052: the newest <c>collection_time</c> the server has in the sequence headroom window, or null when it has none. One index
+    /// seek, so the 30 second alert sweep can tell whether the daily collector stored anything new before it reads the week again.
+    /// </summary>
+    public async Task<DateTime?> GetSequenceNewestCaptureAsync(int serverId, CancellationToken cancellationToken = default)
+    {
+        await using var command = _postgres.CreateCommand(
+            "SELECT max(collection_time) FROM pg_sequence_capacity WHERE server_id = $1 AND collection_time > $2");
+        command.CommandTimeout = DarlingAlertReadAdapter.AlertPassCommandTimeoutSeconds;
+        command.Parameters.AddWithValue(serverId);
+        command.Parameters.AddWithValue(DateTime.SpecifyKind(DateTime.UtcNow.AddHours(-PgSequenceHeadroomFinding.WindowHours), DateTimeKind.Unspecified));
+        return await command.ExecuteScalarAsync(cancellationToken) is DateTime newest ? DateTime.SpecifyKind(newest, DateTimeKind.Utc) : null;
     }
 
     /// <summary>

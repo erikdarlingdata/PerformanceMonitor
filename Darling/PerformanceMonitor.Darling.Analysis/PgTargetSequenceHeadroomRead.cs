@@ -78,7 +78,7 @@ public static class PgSequenceHeadroomFinding
         if (decision.Result.DaysToExhaustion is { } days)
             fact.Metadata[PgTargetAdvice.SequenceDaysToExhaustionKey] = Math.Round(days, 1);
         fact.Metadata[PgTargetAdvice.SequencesAtRiskKey] = decision.AtRisk;
-        fact.Metadata[PgTargetAdvice.SequenceLimitedByColumnKey] = decision.Result.LimitedBy == "column" ? 1 : 0;
+        fact.Metadata[PgTargetAdvice.SequenceLimitedByColumnKey] = decision.Result.LimitedBy switch { "column" => 1, "both" => 2, _ => 0 };
         return fact;
     }
 }

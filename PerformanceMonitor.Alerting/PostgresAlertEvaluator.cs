@@ -298,9 +298,13 @@ public static class PostgresAlertEvaluator
         var days = sequence.DaysToExhaustion is { } d
             ? string.Create(CultureInfo.InvariantCulture, $"about {d:N1} days to exhaustion at the recent rate")
             : "no recent rate to project from";
-        var limit = sequence.LimitedBy == "column"
-            ? "The key column's type ends before the sequence does: widen the column to bigint."
-            : "The sequence itself is the limit: ALTER SEQUENCE ... AS bigint moves it.";
+        /* #12052: a tie between an int sequence and its int column is both limits, and widening one alone leaves the other as the end. */
+        var limit = sequence.LimitedBy switch
+        {
+            "column" => "The key column's type ends before the sequence does: widen the column to bigint.",
+            "both" => "The sequence and the key column end at the same value: widen the column to bigint and move the sequence with ALTER SEQUENCE ... AS bigint.",
+            _ => "The sequence itself is the limit: ALTER SEQUENCE ... AS bigint moves it.",
+        };
 
         return new Finding(
             SequenceExhaustionMetric,

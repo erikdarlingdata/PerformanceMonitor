@@ -97,6 +97,39 @@ public sealed class PgSequenceHeadroomTests
         Assert.InRange(result.PercentUsed!.Value, 89.8, 90.2);
         Assert.Equal(10m, result.ValuesRemaining);
     }
+
+    [Fact]
+    public void AKeyPastItsEnd_HasNoHeadroom_AscendingAndDescending()
+    {
+        /* #12052: a bigint sequence owned by an int column keeps drawing while the inserts fail. The overshoot is not headroom. */
+        var ascending = PgSequenceHeadroom.Evaluate(
+            lastValue: 2_200_000_000, minValue: 1, maxValue: long.MaxValue, incrementBy: 1, cycle: false, readable: true,
+            columnType: "integer", firstValue: 2_100_000_000, firstAt: s_now.AddDays(-10), capturedAt: s_now);
+        Assert.Equal(0m, ascending.ValuesRemaining);
+        Assert.Equal(0d, ascending.DaysToExhaustion);
+        Assert.Equal(100d, ascending.PercentUsed);
+        Assert.Equal(PgSequenceHeadroom.BandCritical, ascending.Band);
+
+        var descending = PgSequenceHeadroom.Evaluate(
+            lastValue: -2_200_000_000, minValue: long.MinValue, maxValue: -1, incrementBy: -1, cycle: false, readable: true,
+            columnType: "integer", firstValue: null, firstAt: null, capturedAt: s_now);
+        Assert.Equal(0m, descending.ValuesRemaining);
+        Assert.Equal(0d, descending.DaysToExhaustion);
+        Assert.Equal(PgSequenceHeadroom.BandCritical, descending.Band);
+    }
+
+    [Fact]
+    public void AnIntSerialOnAnIntSequence_IsLimitedByBoth_AndABigintOnABigintIsTheSequences()
+    {
+        var tie = PgSequenceHeadroom.Evaluate(
+            2_000_000_000, 1, int.MaxValue, 1, cycle: false, readable: true, "integer", null, null, s_now);
+        Assert.Equal("both", tie.LimitedBy);
+        Assert.Equal(147_483_647m, tie.ValuesRemaining);
+
+        var bigint = PgSequenceHeadroom.Evaluate(
+            1_000, 1, long.MaxValue, 1, cycle: false, readable: true, "bigint", null, null, s_now);
+        Assert.Equal("sequence", bigint.LimitedBy);
+    }
 }
 
 /// <summary>#12052 on a live PostgreSQL: what the collector's own query reads from the catalogs, and what the read answers from stored rows.</summary>
@@ -162,6 +195,32 @@ SELECT nextval('public.orders_id_seq'), nextval('public.loose_seq');");
         }
     }
 
+    [Fact]
+    public async Task TheCollectorQuery_FindsAnIntColumnThatDrawsFromTheSequenceByDefaultAlone_AndTheNarrowestOfSeveral()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(RequireLivePostgres(), ct, plainPostgres: true);
+        await using var connection = new NpgsqlConnection(scratch.ConnectionString);
+        await connection.OpenAsync(ct);
+
+        /* #12052: no OWNED BY, only DEFAULT nextval. The int column ends at 2,147,483,647 whatever the bigint sequence allows. */
+        await DarlingMcpTestData.ExecAsync(connection, ct, @"
+CREATE SEQUENCE public.shared_seq AS bigint;
+CREATE TABLE public.legacy_orders (id integer NOT NULL DEFAULT nextval('public.shared_seq'), note text);
+CREATE TABLE public.legacy_wide (id bigint NOT NULL DEFAULT nextval('public.shared_seq'));
+CREATE SEQUENCE public.wide_only_seq AS bigint;
+CREATE TABLE public.wide_only (id bigint NOT NULL DEFAULT nextval('public.wide_only_seq'));");
+
+        var rows = await ReadAsync(connection, ct);
+        var shared = rows.Single(r => r.SequenceName == "shared_seq");
+        Assert.Equal(("legacy_orders", "id", "default", "integer", "bigint"), (shared.OwnerTable, shared.OwnerColumn, shared.OwnerKind, shared.ColumnType, shared.DataType));
+        Assert.Equal("bigint", rows.Single(r => r.SequenceName == "wide_only_seq").ColumnType);
+
+        var graded = PgSequenceHeadroom.Evaluate(
+            2_000_000_000, shared.MinValue, shared.MaxValue, shared.IncrementBy, false, true, shared.ColumnType, null, null, DateTime.UtcNow);
+        Assert.Equal("column", graded.LimitedBy);
+    }
+
     private static async Task<List<PgSequenceCapacityCollector.Row>> ReadAsync(NpgsqlConnection connection, CancellationToken ct)
     {
         await using var command = new NpgsqlCommand(PgSequenceCapacityCollector.QueryText, connection);
@@ -218,5 +277,72 @@ VALUES ($1, $2, 912052, 'seqcap-srv', 'appdb', 'public', $3, 'public', 't', 'id'
         /* The threshold filter: at 0 the cold sequence is listed too. */
         using var all = JsonDocument.Parse(await DarlingMcpPgSequenceCapacityTools.GetPgSequenceCapacity(dataSource, "seqcap-srv", min_percent_used: 0, cancellationToken: ct));
         Assert.Equal(2, all.RootElement.GetProperty("sequences").GetArrayLength());
+    }
+
+    private static async Task InsertCaptureAsync(
+        NpgsqlConnection connection, CancellationToken ct, string database, string sequence, string? columnType, long? last, long max,
+        long increment, DateTime at, long min = 1) =>
+        await DarlingMcpTestData.ExecAsync(connection, ct, @"
+INSERT INTO pg_sequence_capacity
+    (collection_id, collection_time, server_id, server_name, database_name, schema_name, sequence_name, owner_schema, owner_table, owner_column,
+     owner_kind, column_type, data_type, last_value, min_value, max_value, increment_by, cycle, readable)
+VALUES ($1, $2, 912053, 'seqcap-srv2', $3, 'public', $4, 'public', 't', 'id', 'serial', $5, 'bigint', $6, $9, $7, $8, false, true)",
+            CollectionIdGenerator.Next(), DarlingMcpTestData.Naive(at), database, sequence, columnType, last, max, increment, min);
+
+    [Fact]
+    public async Task TheRead_GradesOnlyEachDatabasesNewestCapture_AndKeepsTheWeekForTheRate()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(RequireLivePostgres(), ct);
+        await using var connection = new NpgsqlConnection(scratch.ConnectionString);
+        await connection.OpenAsync(ct);
+        await PgMigrations.MigrateAsync(connection, ct);
+        await DarlingMcpTestData.RegisterServerAsync(connection, 912053, "seqcap-srv2", ct);
+
+        var now = DarlingMcpTestData.TruncateToSeconds(DateTime.UtcNow);
+        /* The old capture lists a sequence the newest one no longer has (dropped or replaced), and carries the first sample of the one that stays. */
+        await InsertCaptureAsync(connection, ct, "appdb", "dropped_seq", "integer", 2_140_000_000, long.MaxValue, 1, now.AddDays(-3));
+        await InsertCaptureAsync(connection, ct, "appdb", "kept_seq", "integer", 1_900_000_000, long.MaxValue, 1, now.AddDays(-3));
+        await InsertCaptureAsync(connection, ct, "appdb", "kept_seq", "integer", 2_000_000_000, long.MaxValue, 1, now.AddMinutes(-5));
+
+        await using var dataSource = NpgsqlDataSource.Create(scratch.ConnectionString);
+        var rows = await DarlingPgSequenceCapacityReader.ReadAsync(dataSource, 912053, now.AddHours(-168), now, null, ct);
+
+        var kept = Assert.Single(rows);
+        Assert.Equal("kept_seq", kept.SequenceName);
+        Assert.Equal(1_900_000_000L, kept.FirstValue);
+
+        using var doc = JsonDocument.Parse(await DarlingMcpPgSequenceCapacityTools.GetPgSequenceCapacity(
+            dataSource, "seqcap-srv2", min_percent_used: 0, cancellationToken: ct));
+        var listed = Assert.Single(doc.RootElement.GetProperty("sequences").EnumerateArray());
+        Assert.Equal("kept_seq", listed.GetProperty("sequence").GetString());
+    }
+
+    [Fact]
+    public async Task TheRead_ListsASequenceInTheCriticalBand_WhateverMinPercentUsedSays()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(RequireLivePostgres(), ct);
+        await using var connection = new NpgsqlConnection(scratch.ConnectionString);
+        await connection.OpenAsync(ct);
+        await PgMigrations.MigrateAsync(connection, ct);
+        await DarlingMcpTestData.RegisterServerAsync(connection, 912053, "seqcap-srv2", ct);
+
+        var now = DarlingMcpTestData.TruncateToSeconds(DateTime.UtcNow);
+        /* A young smallint sequence: 30 percent of 32,767 used, but 8,000 values drawn in a day leaves under 3 days, which is critical by days. */
+        await InsertCaptureAsync(connection, ct, "appdb", "young_seq", "smallint", 2_000, short.MaxValue, 1, now.AddDays(-1).AddMinutes(-5));
+        await InsertCaptureAsync(connection, ct, "appdb", "young_seq", "smallint", 10_000, short.MaxValue, 1, now.AddMinutes(-5));
+        await InsertCaptureAsync(connection, ct, "appdb", "quiet_seq", "bigint", 5, long.MaxValue, 1, now.AddMinutes(-5));
+
+        await using var dataSource = NpgsqlDataSource.Create(scratch.ConnectionString);
+        using var doc = JsonDocument.Parse(await DarlingMcpPgSequenceCapacityTools.GetPgSequenceCapacity(
+            dataSource, "seqcap-srv2", min_percent_used: 50, cancellationToken: ct));
+        var root = doc.RootElement;
+
+        Assert.Equal(1, root.GetProperty("summary").GetProperty("critical").GetInt32());
+        Assert.NotEqual("empty", root.TryGetProperty("status", out var status) ? status.GetString() : null);
+        var listed = Assert.Single(root.GetProperty("sequences").EnumerateArray());
+        Assert.Equal("young_seq", listed.GetProperty("sequence").GetString());
+        Assert.Equal("critical", listed.GetProperty("band").GetString());
     }
 }

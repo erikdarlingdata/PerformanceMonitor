@@ -359,6 +359,9 @@ public sealed partial class DarlingWorker
         }
     }
 
+    /// <summary>#12052: per server, the newest capture time the sequence headroom was last graded at and the graded list it produced.</summary>
+    private readonly ConcurrentDictionary<int, (DateTime Newest, List<PostgresSequenceAlertInfo> Graded)> _pgSequenceHeadroomCache = new();
+
     /// <summary>
     /// #12052: the sequence headroom read of the PostgreSQL predictor group, failure-isolated like the checks that follow the
     /// group: a failed or cut-off read records its own elapsed time and returns null, so the three findings read before it still
@@ -370,7 +373,23 @@ public sealed partial class DarlingWorker
         var readClock = Stopwatch.StartNew();
         try
         {
-            return await adapter.GetSequenceHeadroomAsync(runtime.ServerId, cancellationToken);
+            /* The collector is daily and this sweep runs every 30 seconds, so the week is read again only when the server's newest capture
+               moved: otherwise the graded list from the last read is still the answer. A server with no capture in the window has none to grade. */
+            var newest = await adapter.GetSequenceNewestCaptureAsync(runtime.ServerId, cancellationToken);
+            if (newest is not { } captured)
+            {
+                _pgSequenceHeadroomCache.TryRemove(runtime.ServerId, out _);
+                return new List<PostgresSequenceAlertInfo>();
+            }
+
+            if (_pgSequenceHeadroomCache.TryGetValue(runtime.ServerId, out var cached) && cached.Newest == captured)
+            {
+                return cached.Graded;
+            }
+
+            var graded = await adapter.GetSequenceHeadroomAsync(runtime.ServerId, cancellationToken);
+            _pgSequenceHeadroomCache[runtime.ServerId] = (captured, graded);
+            return graded;
         }
         catch (OperationCanceledException)
         {

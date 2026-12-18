@@ -57,7 +57,7 @@ public sealed class DarlingMcpPgSequenceCapacityTools
         NpgsqlDataSource postgres,
         [Description("Server name or display name.")] string? server_name = null,
         [Description("Hours of captures ending at as_of (default 168). The rate compares each sequence's newest value with its oldest in this window.")] int hours_back = DefaultHoursBack,
-        [Description("Hide sequences below this percent used from sequences[] (default 10, 0 lists every sequence).")] double min_percent_used = DefaultMinPercentUsed,
+        [Description("Hide sequences below this percent used from sequences[] (default 10, 0 lists every sequence). A sequence in the warning or critical band is always listed.")] double min_percent_used = DefaultMinPercentUsed,
         [Description("Limit to one database. Omit for all databases.")] string? database_name = null,
         [Description("Maximum sequences to list, fullest first. Default and most 200.")] int limit = MaxListed,
         [Description(McpHelpers.AsOfDescription)] string? as_of = null,
@@ -114,7 +114,9 @@ public sealed class DarlingMcpPgSequenceCapacityTools
                 .ThenBy(g => g.Row.SchemaName, StringComparer.Ordinal)
                 .ThenBy(g => g.Row.SequenceName, StringComparer.Ordinal)
                 .ToList();
-            var shown = ranked.Where(g => g.Result.PercentUsed >= min_percent_used).ToList();
+            /* #12052: a sequence in the warning or critical band is always listed. A young smallint sequence can be critical by its days to
+               exhaustion at a percent under the threshold, and the summary counts it, so hiding the row would leave a count with nothing behind it. */
+            var shown = ranked.Where(g => PgSequenceHeadroom.Rank(g.Result.Band) >= 1 || g.Result.PercentUsed >= min_percent_used).ToList();
             var listed = shown.Take(limit).ToList();
 
             var soonest = ok.Select(g => g.Result.DaysToExhaustion).Min();
@@ -193,7 +195,7 @@ public sealed class DarlingMcpPgSequenceCapacityTools
                     captured_at = Format(g.Row.CapturedAt),
                 }),
                 not_readable = notReadableNodes,
-                note = "Times are UTC. last_value, max_value, increment_by and values_remaining are text. limited_by column means the owning column's type ends before the sequence does. " +
+                note = "Times are UTC. last_value, max_value, increment_by and values_remaining are text. limited_by column means the owning column's type ends before the sequence does, and both means they end at the same value, so widening only one of them leaves the other as the limit. " +
                        "days_to_exhaustion assumes the rate between the two samples holds. A sequence in not_readable[] has an unknown last value: it is not healthy until the grant is given. " +
                        "Percent is measured from the sequence's minimum (maximum when descending), not from its START value, which the collector does not store.",
             }, McpHelpers.JsonOptions);

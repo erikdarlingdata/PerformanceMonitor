@@ -13,7 +13,7 @@ namespace PerformanceMonitor.Darling.Storage;
 /// <summary>What one sequence's headroom reads as: <see cref="PgSequenceHeadroom.Evaluate"/> over one stored row.</summary>
 /// <param name="Status"><c>ok</c> (a figure follows), <c>not_readable</c> (the monitoring role cannot read the last value),
 /// <c>cycling</c> (the sequence wraps, so it never runs out) or <c>unbounded</c> (a zero increment).</param>
-/// <param name="LimitedBy"><c>sequence</c> or <c>column</c>: whose end the values run out at, the sequence's own maximum or the owning column's type.</param>
+/// <param name="LimitedBy"><c>sequence</c>, <c>column</c> or <c>both</c>: whose end the values run out at, the sequence's own maximum, the owning column's type, or the same value for both.</param>
 public sealed record PgSequenceHeadroomResult(
     string Status,
     double? PercentUsed,
@@ -73,8 +73,12 @@ public static class PgSequenceHeadroom
         decimal end = ascending ? max : min;
         if (ColumnTypeRange(columnType) is { } range)
         {
-            if (ascending && range.Max < max) { end = range.Max; limitedBy = "column"; }
-            else if (!ascending && range.Min > min) { end = range.Min; limitedBy = "column"; }
+            var columnEnd = ascending ? range.Max : range.Min;
+            var sequenceEnd = ascending ? max : min;
+            if (ascending ? columnEnd < sequenceEnd : columnEnd > sequenceEnd) { end = columnEnd; limitedBy = "column"; }
+            /* #12052: a tie below bigint (an int serial on an int sequence) is both limits at once, so the fix has to widen both. A bigint column on a
+               bigint sequence is not a tie worth naming: nothing is wider to move to. */
+            else if (columnEnd == sequenceEnd && columnType != "bigint") limitedBy = "both";
         }
 
         var span = Math.Abs(end - start);
@@ -83,7 +87,9 @@ public static class PgSequenceHeadroom
         /* A sequence nobody has drawn from has used nothing: its next value is the start. */
         decimal at0 = lastValue is { } last ? last : start;
         var used = Math.Abs(at0 - start);
-        var distance = Math.Max(0, Math.Abs(end - at0));
+        /* #12052: signed toward the end. A bigint sequence owned by an int column keeps drawing past the column's end while the inserts fail, and the
+           absolute distance read that overshoot as headroom. */
+        var distance = Math.Max(0, ascending ? end - at0 : at0 - end);
         var percent = Math.Min(100d, Math.Max(0d, (double)(used / span * 100m)));
         var remaining = Math.Floor(distance / Math.Abs((decimal)inc));
 
@@ -98,6 +104,9 @@ public static class PgSequenceHeadroom
                 days = (double)distance / rate;
             }
         }
+
+        /* A key already at or past its end has no days left, with or without a rate to say so. */
+        if (distance == 0) days = 0;
 
         string? band = BandOk;
         string? reason = null;

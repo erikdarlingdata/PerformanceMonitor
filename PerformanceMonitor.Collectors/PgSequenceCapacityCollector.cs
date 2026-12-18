@@ -28,7 +28,9 @@ namespace PerformanceMonitor.Collectors;
 ///
 /// <para><b>The owning column comes from <c>pg_depend</c>.</b> A <c>serial</c> sequence is owned by its column with
 /// an automatic dependency and an identity sequence with an internal one. <c>pg_attribute.attidentity</c> names which
-/// of the two it is. A sequence nothing owns has NULL owner columns and is judged by its own type alone.</para>
+/// of the two it is. A column whose <c>DEFAULT nextval('s')</c> names the sequence with no <c>OWNED BY</c> feeds it too
+/// (<c>owner_kind</c> <c>default</c>, #12052), and when several columns do, the narrowest type is reported. A sequence nothing feeds has NULL owner
+/// columns and is judged by its own type alone.</para>
 ///
 /// <para>Cycling sequences are collected with their <c>cycle</c> flag and left out of the headroom by the read.
 /// Another session's temporary sequences are skipped. Per-database, because the catalogs describe the connected
@@ -69,20 +71,24 @@ public sealed class PgSequenceCapacityCollector : PostgresCollectorDefinitionBas
 
     /* pg_sequence rather than the pg_sequences view: the view hides last_value behind the same privilege test but
        carries no sequence oid, which the dependency join needs. pg_sequence_last_value is what the view calls.
-       The depend join takes the one owner row of a sequence: a sequence has at most one owning column. */
+       #12052: the columns a sequence feeds are the one it is OWNED BY (serial, identity) and any column whose DEFAULT calls
+       nextval on it with no OWNED BY, which pg_depend records as an attrdef row that references the sequence. A sequence can feed
+       several columns, so the lateral takes the narrowest column type (smallint, integer, bigint, then anything else), the OWNED BY
+       column first on a tie: the narrowest column is the one that runs out first. The type oids are int8 20, int2 21 and int4 23. */
     internal static readonly string QueryText = @"
 SELECT
     current_database()::text                                                AS database_name,
     n.nspname::text                                                         AS schema_name,
     c.relname::text                                                         AS sequence_name,
     tn.nspname::text                                                        AS owner_schema,
-    t.relname::text                                                         AS owner_table,
-    a.attname::text                                                         AS owner_column,
-    CASE WHEN a.attname IS NULL THEN NULL
-         WHEN a.attidentity IN ('a', 'd') THEN 'identity'
+    o.relname::text                                                         AS owner_table,
+    o.attname::text                                                         AS owner_column,
+    CASE WHEN o.attname IS NULL THEN NULL
+         WHEN o.attidentity IN ('a', 'd') THEN 'identity'
+         WHEN o.via_default THEN 'default'
          ELSE 'serial' END                                                  AS owner_kind,
-    CASE WHEN a.attname IS NULL THEN NULL
-         ELSE pg_catalog.format_type(a.atttypid, a.atttypmod) END           AS column_type,
+    CASE WHEN o.attname IS NULL THEN NULL
+         ELSE pg_catalog.format_type(o.atttypid, o.atttypmod) END           AS column_type,
     pg_catalog.format_type(s.seqtypid, NULL)                                AS data_type,
     CASE WHEN pg_catalog.has_sequence_privilege(c.oid, 'SELECT,USAGE')
          THEN pg_catalog.pg_sequence_last_value(c.oid) END                  AS last_value,
@@ -96,20 +102,41 @@ JOIN pg_catalog.pg_class AS c
   ON c.oid = s.seqrelid
 JOIN pg_catalog.pg_namespace AS n
   ON n.oid = c.relnamespace
-LEFT JOIN pg_catalog.pg_depend AS d
-  ON  d.classid = 'pg_catalog.pg_class'::regclass
-  AND d.objid = c.oid
-  AND d.refclassid = 'pg_catalog.pg_class'::regclass
-  AND d.refobjsubid > 0
-  AND d.deptype IN ('a', 'i')
-LEFT JOIN pg_catalog.pg_class AS t
-  ON t.oid = d.refobjid
+LEFT JOIN LATERAL
+(
+    SELECT t.relnamespace, t.relname, a.attname, a.attidentity, a.atttypid, a.atttypmod, cand.via_default
+    FROM
+    (
+        SELECT d.refobjid AS relid, d.refobjsubid::smallint AS attnum, false AS via_default
+        FROM pg_catalog.pg_depend AS d
+        WHERE d.classid = 'pg_catalog.pg_class'::regclass
+        AND   d.objid = c.oid
+        AND   d.refclassid = 'pg_catalog.pg_class'::regclass
+        AND   d.refobjsubid > 0
+        AND   d.deptype IN ('a', 'i')
+        UNION ALL
+        SELECT ad.adrelid, ad.adnum, true
+        FROM pg_catalog.pg_depend AS d
+        JOIN pg_catalog.pg_attrdef AS ad
+          ON ad.oid = d.objid
+        WHERE d.classid = 'pg_catalog.pg_attrdef'::regclass
+        AND   d.refclassid = 'pg_catalog.pg_class'::regclass
+        AND   d.refobjid = c.oid
+    ) AS cand
+    JOIN pg_catalog.pg_class AS t
+      ON t.oid = cand.relid
+    JOIN pg_catalog.pg_attribute AS a
+      ON  a.attrelid = cand.relid
+      AND a.attnum = cand.attnum
+      AND NOT a.attisdropped
+    ORDER BY CASE a.atttypid WHEN 21 THEN 1 WHEN 23 THEN 2 WHEN 20 THEN 3 ELSE 4 END,
+             cand.via_default,
+             t.relname,
+             a.attname
+    LIMIT 1
+) AS o ON true
 LEFT JOIN pg_catalog.pg_namespace AS tn
-  ON tn.oid = t.relnamespace
-LEFT JOIN pg_catalog.pg_attribute AS a
-  ON  a.attrelid = d.refobjid
-  AND a.attnum = d.refobjsubid
-  AND NOT a.attisdropped
+  ON tn.oid = o.relnamespace
 WHERE n.nspname NOT IN ('pg_catalog', 'information_schema')
 AND   n.nspname NOT LIKE 'pg\_toast%'
 AND   c.relpersistence <> 't'

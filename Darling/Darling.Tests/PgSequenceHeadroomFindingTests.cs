@@ -95,6 +95,17 @@ public sealed class PgSequenceHeadroomFindingTests
     }
 
     [Fact]
+    public void AnIntColumnOnAnIntSequence_AdvisesWideningBoth()
+    {
+        var tie = PgSequenceHeadroomFinding.ToFact(PgSequenceHeadroomFinding.Decide([Row(2_100_000_000, max: int.MaxValue)])!, 7);
+
+        var advice = PgTargetAdvice.Compose(tie.Key, Lookup(tie));
+        Assert.NotNull(advice);
+        Assert.Contains("ALTER SEQUENCE", advice!.Remediation);
+        Assert.Contains("ALTER COLUMN", advice.Remediation);
+    }
+
+    [Fact]
     public void ScoreAndAdvice_FollowTheBand_AndNameTheFixTheReadDescribes()
     {
         var warning = PgSequenceHeadroomFinding.ToFact(PgSequenceHeadroomFinding.Decide([Row(1_900_000_000)])!, 7);

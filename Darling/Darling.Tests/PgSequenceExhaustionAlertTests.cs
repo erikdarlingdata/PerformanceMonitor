@@ -51,6 +51,19 @@ public sealed class PgSequenceExhaustionAlertTests
     }
 
     [Fact]
+    public void AnIntSerialOnAnIntSequence_SaysToWidenTheColumnAndTheSequence()
+    {
+        /* #12052: both end at 2,147,483,647, so ALTER SEQUENCE alone leaves the int column as the limit. */
+        var row = new DarlingPgSequenceCapacityReader.PgSequenceRow(
+            "shop", "public", "orders_id_seq", "public", "orders", "id", "serial", "integer", "integer",
+            2_100_000_000, 1, int.MaxValue, 1, false, true, Captured, null, null);
+        var finding = Assert.Single(Fire(row));
+
+        Assert.Contains("widen the column to bigint", finding.ShortMessage, StringComparison.Ordinal);
+        Assert.Contains("ALTER SEQUENCE", finding.ShortMessage, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void ASequenceCriticalOnlyByDays_FiresEvenThoughItsPercentIsBelowTheBar()
     {
         /* 70 percent used but moving 150 million a day: 4.3 days left, the critical days band. */
