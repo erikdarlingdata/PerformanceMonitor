@@ -1,0 +1,108 @@
+/*
+ * Copyright (c) 2026 Erik Darling, Darling Data LLC
+ *
+ * This file is part of the SQL Server Performance Monitor.
+ *
+ * Licensed under the MIT License. See LICENSE file in the project root for full license information.
+ */
+
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Threading;
+using System.Threading.Tasks;
+using Npgsql;
+using PerformanceMonitor.Collectors;
+using PerformanceMonitor.Common;
+using PerformanceMonitor.Darling.Storage;
+using Xunit;
+
+namespace Darling.Tests;
+
+/// <summary>
+/// #12049 against a live store: the slow_statement family's classified events land in <c>pg_log_events</c> through the columns the
+/// collector writes, and the slow-statement and cancel reads return them. Skips without <c>DARLING_TEST_PG</c>, like its siblings.
+/// </summary>
+[Collection("live-postgres")]
+public sealed class PgSlowStatementLiveTests
+{
+    private const string ServerName = "darling-pg-slow-statement-e2e";
+    private static readonly int ServerId = ServerIdHelper.GetDeterministicHashCode(ServerName);
+    private const string Skip = "Set DARLING_TEST_PG to a Postgres connection string to run the live PostgreSQL slow-statement test.";
+    private static string? ConnectionString => Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+
+    private static async Task InsertAsync(NpgsqlConnection connection, PgLogEvent e, CancellationToken ct)
+    {
+        await DarlingMcpTestData.ExecAsync(connection, ct,
+            @"INSERT INTO pg_log_events (collection_id, collection_time, server_id, server_name, occurred_at, family, severity, database_name, user_name, pid,
+                                         message, statement_fingerprint, raw_line_hash, duration_ms)
+              VALUES ($1::bigint, $2::timestamp, $3::int, $4::text, $5::timestamp, $6::text, $7::text, $8::text, $9::text, $10::int, $11::text, $12::text, $13::text, $14::bigint)",
+            CollectionIdGenerator.Next(), DarlingMcpTestData.Naive(e.OccurredAtUtc.AddSeconds(5)), ServerId, ServerName,
+            DarlingMcpTestData.Naive(e.OccurredAtUtc), e.Family, e.Severity, (object?)e.DatabaseName ?? DBNull.Value, (object?)e.UserName ?? DBNull.Value,
+            e.Pid, e.Message, (object?)e.StatementFingerprint ?? DBNull.Value, e.RawLineHash, (object?)e.Metrics.DurationMs ?? DBNull.Value);
+    }
+
+    [Fact]
+    public async Task ClassifiedSlowStatementsAndCancels_LandInTheStore_AndTheReadsReturnThem()
+    {
+        var cs = ConnectionString;
+        Assert.SkipWhen(string.IsNullOrEmpty(cs), Skip);
+        var ct = TestContext.Current.CancellationToken;
+        var bodySucceeded = false;
+        try
+        {
+            var end = LiveClock.AnchoredEnd();
+            var at = (int minutesAgo) => end.AddMinutes(-minutesAgo).ToString("yyyy-MM-dd HH:mm:ss.fff", System.Globalization.CultureInfo.InvariantCulture) + " UTC";
+            var prefix = (string stamp, int pid, string who) => stamp + ":192.0.2.10(5000):" + who + "@app_db:[" + pid + "]:";
+            var log =
+                prefix(at(50), 4101, "app_rw") + "LOG:  duration: 1500.000 ms  statement: SELECT * FROM orders WHERE id = 1\n"
+                + prefix(at(40), 4102, "app_rw") + "LOG:  duration: 90000.000 ms  statement: SELECT * FROM orders WHERE id = 2\n"
+                + prefix(at(30), 4103, "report") + "LOG:  duration: 7000.000 ms  statement: SELECT count(*) FROM big_table\n"
+                + prefix(at(20), 4104, "app_rw") + "ERROR:  canceling statement due to statement timeout\n"
+                + prefix(at(10), 4105, "app_rw") + "ERROR:  canceling statement due to lock timeout\n"
+                + prefix(at(5), 4106, "app_rw") + "FATAL:  terminating connection due to idle-in-transaction timeout\n";
+            var events = new PgLogEventClassifier(TestLogHashKeys.Fixed).Classify(log);
+            Assert.Equal(3, events.Count(e => e.Family == PgLogFamilies.SlowStatement));
+
+            using var connection = new NpgsqlConnection(cs);
+            await connection.OpenAsync(ct);
+            await PgMigrations.MigrateAsync(connection, ct);
+            await DeleteRowsAsync(connection, ct);
+            await DarlingMcpTestData.RegisterServerAsync(connection, ServerId, ServerName, ct);
+            foreach (var e in events)
+            {
+                await InsertAsync(connection, e, ct);
+            }
+
+            await using var source = NpgsqlDataSource.Create(cs!);
+            var start = end.AddHours(-2);
+
+            var page = await DarlingPgLogEventReader.GetEventsAsync(source, ServerId, start, end, PgLogFamilies.SlowStatement, 0, 50, ct);
+            Assert.Equal(3, page.WindowTotal);
+            Assert.Contains(page.Rows, r => r.Metrics.DurationMs == 90000);
+
+            var summary = await DarlingPgSlowStatementReader.GetSlowStatementsAsync(source, ServerId, start, end, 10, ct);
+            Assert.Equal(new long?[] { 90000, 7000, 1500 }, summary.Slowest.Select(s => s.DurationMs).ToArray());
+            /* Two shapes by the same user differ in their text, so the roll-up has three groups ranked by total time. */
+            Assert.Equal(3, summary.ByStatement.Count);
+            Assert.Equal(90000, summary.ByStatement[0].TotalMs);
+            Assert.Equal(3, summary.HourlyTrend.Sum(t => t.Executions));
+
+            var cancels = await DarlingPgSlowStatementReader.GetCancelReasonsAsync(source, ServerId, start, end, 20, ct);
+            Assert.Equal(new[] { "idle_in_transaction_timeout", "lock_timeout", "statement_timeout" }, cancels.Select(c => c.Reason).OrderBy(x => x, StringComparer.Ordinal).ToArray());
+            Assert.All(cancels, c => Assert.Equal(1, c.Events));
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(cs!, bodySucceeded, async (cleanup, cleanupCt) => await DeleteRowsAsync(cleanup, cleanupCt));
+        }
+    }
+
+    private static async Task DeleteRowsAsync(NpgsqlConnection connection, CancellationToken ct)
+    {
+        using var cleanup = new NpgsqlCommand(
+            $"DELETE FROM pg_log_events WHERE server_id = {ServerId}; DELETE FROM servers WHERE server_id = {ServerId};", connection);
+        await cleanup.ExecuteNonQueryAsync(ct);
+    }
+}

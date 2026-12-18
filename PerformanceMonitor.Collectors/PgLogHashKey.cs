@@ -136,7 +136,11 @@ public sealed class PgLogHashKey
     /// </summary>
     public PgLogEvent Stamp(PgLogEvent logEvent, in PgLogEntry entry) => logEvent with
     {
-        StatementFingerprint = Fingerprint(PgLogTextRedactor.RedactStatement(entry.Statement)),
+        /* #12049: a slow_statement line carries its SQL in the primary message, not in a STATEMENT companion. */
+        StatementFingerprint = Fingerprint(PgLogTextRedactor.RedactStatement(
+            entry.Statement ?? (string.Equals(logEvent.Family, PgLogFamilies.SlowStatement, StringComparison.Ordinal)
+                ? PgSlowStatementEventParser.StatementOf(entry)
+                : null))),
         RawLineHash = RawLineHash(entry.RawText),
     };
 

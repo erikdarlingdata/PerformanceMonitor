@@ -409,3 +409,85 @@ public sealed class PgRecognisedFamilyParser : IPgLogFamilyParser
         return true;
     }
 }
+
+/// <summary>
+/// The <c>slow_statement</c> family (#12049): what <c>log_min_duration_statement</c> writes for a statement that
+/// ran past the threshold, the PostgreSQL twin of <c>get_long_query_completions</c>. <c>pg_stat_statements</c> can
+/// say a shape averages 200 ms and never that ONE execution took 40 s at 03:07, for whom.
+///
+/// <para><b>Four shapes, all at LOG</b> (<c>postgres.c</c>, <c>exec_simple_query</c> and the extended-protocol
+/// handlers): <c>duration: N ms  statement: SQL</c> (simple protocol), and <c>duration: N ms  parse NAME: SQL</c>,
+/// <c>bind NAME: SQL</c>, <c>execute NAME: SQL</c> (extended protocol, NAME is <c>&lt;unnamed&gt;</c> or the
+/// prepared statement's name). Two spaces follow <c>ms</c>. A bare <c>duration: N ms</c> (<c>log_duration</c>) and
+/// auto_explain's <c>duration: N ms  plan:</c> carry no such head and are not claimed here.</para>
+///
+/// <para><b>The statement text is the user's data.</b> It rides the primary message here, not a <c>STATEMENT:</c>
+/// companion, so the message PostgreSQL wrote is NOT stored as written: the SQL is rewritten through
+/// <see cref="PgLogTextRedactor.RedactStoredStatement"/> (every literal masked, comments dropped, withheld when it
+/// cannot be read to its end) and capped at <see cref="MaxStoredStatementLength"/> characters AFTER masking, since
+/// a cut before masking could end inside a literal. The <c>DETAIL: parameters: $1 = '...'</c> companion that follows an
+/// extended-protocol line holds the bound VALUES, which no masking pass reads, so it is dropped whole: the event
+/// keeps the statement shape and never a value. <c>duration_ms</c> is the line's own figure, rounded to whole
+/// milliseconds.</para>
+/// </summary>
+public sealed class PgSlowStatementEventParser : IPgLogFamilyParser
+{
+    /// <summary>The longest masked statement kept in the message. Masked text has no literals left, so cutting it
+    /// is safe.</summary>
+    public const int MaxStoredStatementLength = 4000;
+
+    private static readonly Regex s_shape = new(
+        @"^duration: (?<ms>\d+(?:\.\d+)?) ms  (?<head>statement|parse|bind|execute) ?(?<name>[^:\r\n]*): (?<sql>.*)$",
+        RegexOptions.Compiled | RegexOptions.CultureInvariant | RegexOptions.Singleline);
+
+    public string Family => PgLogFamilies.SlowStatement;
+
+    /// <summary>The statement text of a slow-statement entry exactly as PostgreSQL wrote it, or null for any other entry.
+    /// Used only to fingerprint (the keyed hash of the masked form); never stored.</summary>
+    public static string? StatementOf(in PgLogEntry entry)
+    {
+        var m = s_shape.Match(entry.Message);
+        return m.Success ? m.Groups["sql"].Value : null;
+    }
+
+    public bool TryParse(in PgLogEntry entry, out PgLogEvent logEvent)
+    {
+        if (!string.Equals(entry.Severity, "LOG", StringComparison.Ordinal))
+        {
+            logEvent = default;
+            return false;
+        }
+
+        var m = s_shape.Match(entry.Message);
+
+        if (!m.Success)
+        {
+            logEvent = default;
+            return false;
+        }
+
+        var masked = PgLogTextRedactor.RedactStoredStatement(m.Groups["sql"].Value) ?? PgLogTextRedactor.WithheldStatement;
+
+        if (masked.Length > MaxStoredStatementLength)
+        {
+            masked = masked[..MaxStoredStatementLength];
+        }
+
+        var head = m.Groups["head"].Value;
+        var name = m.Groups["name"].Value;
+        var label = head == "statement" || name.Length == 0 ? head : head + " " + name;
+        var message = "duration: " + m.Groups["ms"].Value + " ms  " + label + ": " + masked;
+
+        logEvent = PgLogEvent.From(
+            entry with { Message = message, Detail = null, DetailComplete = false },
+            Family,
+            metrics: new PgLogEventMetrics(DurationMs: MillisecondsOf(m.Groups["ms"].Value)));
+        return true;
+    }
+
+    /// <summary><c>5012.345</c> → 5012, whole milliseconds, invariant parse.</summary>
+    private static long? MillisecondsOf(string ms)
+        => double.TryParse(ms, NumberStyles.AllowDecimalPoint, CultureInfo.InvariantCulture, out var v)
+            ? (long)Math.Round(v, MidpointRounding.AwayFromZero)
+            : null;
+}
