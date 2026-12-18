@@ -1476,7 +1476,7 @@ export const POSTGRES_TABS = [
       /* One fetch, two panels: the eviction pass count and the statement cap in a tile (the figures the desktop
          viewer's note names), then the grid. #4677: the caveat the read builds (null when the counter was read and
          no pass happened, the unknown sentence when it was never observed) renders above the rows. */
-      pgTopQueryPanels(server, ctx),
+      pgTopQueryPanels("get_pg_top_queries", server, ctx),
       /* Directly under the query shapes, joined on queryid: a plan only means something beside the
          statement it belongs to. The plan JSON is REDACTED at collection - query text dropped, literals
          replaced - so nothing customer-specific reaches this grid, and the empty text names the usual

@@ -378,12 +378,12 @@ export const PG_TOP_FINGERPRINT_COLUMNS = [
 let pgTopByStatement = false;
 
 /**
- * The Statement Evictions tile and the Top Query Shapes grid over one get_pg_top_queries read, with a "By statement" switch on the grid. Off
+ * The Statement Evictions tile and the Top Query Shapes grid over one `read` (get_pg_top_queries, named by the tab so its registry lists it), with a "By statement" switch on the grid. Off
  * reads the default per-query rows. On sends group_by=fingerprint and draws the grouped columns. Both answers carry `queries` and `evictions`, so the
  * tile and the note read the same keys either way. The panels sit in a display:contents slot that a pick draws again, and each draw
  * aborts the read before it (the same shape as tagFilteredCard).
  */
-export function pgTopQueryPanels(server, ctx) {
+export function pgTopQueryPanels(read, server, ctx) {
   const slot = el("div", {}, []);
   slot.style.display = "contents";
   let drawing = null;
@@ -404,7 +404,7 @@ export function pgTopQueryPanels(server, ctx) {
       },
       byStatement ? "statement" : "query"
     );
-    const panels = fanout("get_pg_top_queries", { server, hours: ctx.hours, limit: 20, ...(byStatement ? { group_by: "fingerprint" } : {}) }, [
+    const panels = fanout(read, { server, hours: ctx.hours, limit: 20, ...(byStatement ? { group_by: "fingerprint" } : {}) }, [
       {
         title: "Statement Evictions",
         emptyLine: "No query statistics were stored for this server in this window.",
