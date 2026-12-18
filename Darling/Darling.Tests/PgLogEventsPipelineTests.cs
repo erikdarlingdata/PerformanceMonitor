@@ -782,7 +782,8 @@ public sealed class PgLogEventsPipelineTests
         /* Each shipped parser names the family it emits, and the recognised arm names the reserved word. */
         Assert.Equal(PgLogFamilies.TempFile, PgLogEventClassifier.DefaultParsers[3].Family);
         Assert.Equal(PgLogFamilies.Autovacuum, PgLogEventClassifier.DefaultParsers[4].Family);
-        Assert.Equal(PgLogFamilies.Other, PgLogEventClassifier.DefaultParsers[5].Family);
+        Assert.Equal(PgLogFamilies.SlowStatement, PgLogEventClassifier.DefaultParsers[5].Family);
+        Assert.Equal(PgLogFamilies.Other, PgLogEventClassifier.DefaultParsers[6].Family);
     }
 
     /// <summary>
