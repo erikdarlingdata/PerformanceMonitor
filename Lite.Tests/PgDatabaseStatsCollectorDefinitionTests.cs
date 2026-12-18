@@ -286,7 +286,7 @@ public class PgDatabaseStatsCollectorDefinitionTests
         var deltas = new RecordingCollectorDeltaCalculator();
 
         PgDatabaseStatsCollector.Instance.WritePayload(
-            new PgDatabaseStatsCollector.Row("appdb", 1, 0, 2, 3, 0, 0, 0, null, 12),
+            new PgDatabaseStatsCollector.Row("appdb", 1, 0, 2, 3, 0, 0, 0, null, 12, null, null, null, null, null, null, null, null, null, null, null, null, null, null),
             new RecordingCollectorRowWriter(),
             MakeContext(deltas: deltas));
 
@@ -304,7 +304,7 @@ public class PgDatabaseStatsCollectorDefinitionTests
         var reset = new DateTime(2026, 5, 18, 7, 4, 22);
 
         PgDatabaseStatsCollector.Instance.WritePayload(
-            new PgDatabaseStatsCollector.Row(null, 10, 1, 20, 30, 4, 5_000, 2, reset, 41),
+            new PgDatabaseStatsCollector.Row(null, 10, 1, 20, 30, 4, 5_000, 2, reset, 41, null, null, null, null, null, null, null, null, null, null, null, null, null, null),
             writer,
             MakeContext());
 
@@ -328,7 +328,7 @@ public class PgDatabaseStatsCollectorDefinitionTests
         var writer = new RecordingCollectorRowWriter();
 
         PgDatabaseStatsCollector.Instance.WritePayload(
-            new PgDatabaseStatsCollector.Row("appdb", 1, 0, 2, 3, 0, 0, 0, null, null),
+            new PgDatabaseStatsCollector.Row("appdb", 1, 0, 2, 3, 0, 0, 0, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null),
             writer,
             MakeContext());
 

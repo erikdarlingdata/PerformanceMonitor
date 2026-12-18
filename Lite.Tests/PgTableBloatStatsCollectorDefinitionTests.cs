@@ -544,7 +544,8 @@ public class PgTableBloatStatsCollectorDefinitionTests
         BloatPctEstimate: 75.14m,
         EstimateUnavailable: false,
         AlignmentBytes: 8,
-        PgstattupleAvailable: true);
+        PgstattupleAvailable: true,
+        SeqScan: 12, SeqTupRead: 1_200_000, IdxScan: 340, IdxTupFetch: 5_000, TupIns: 700, TupUpd: 90, TupDel: 8, TupHotUpd: 60);
 
     /// <summary>
     /// HOURLY, matching pg_autovacuum_stats deliberately rather than by copying: this collector measures the
