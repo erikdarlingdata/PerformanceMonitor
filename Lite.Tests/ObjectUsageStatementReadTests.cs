@@ -106,6 +106,21 @@ GROUP BY
             _nextId--, at, ServerId, database, queryId, executions, intervalId, intervalStart, text, viaDimension);
     }
 
+    /// <summary>One snapshot with every column the dedup partitions or orders on given, and its own last_execution_time.</summary>
+    private void Detailed(
+        DuckDBConnection connection, DateTime at, string database, long? queryId, long planId, long intervalId, string? replicaRole,
+        string executionType, DateTime firstExecution, long? executions, DateTime last, string? text = null)
+    {
+        var intervalStart = new DateTime(at.Year, at.Month, at.Day, at.Hour, 0, 0, DateTimeKind.Unspecified);
+        Run(
+            connection,
+            @"INSERT INTO query_store_stats
+                (collection_id, collection_time, server_id, server_name, database_name, query_id, plan_id, execution_type_desc, module_name,
+                 execution_count, last_execution_time, runtime_stats_interval_id, interval_start_time_utc, first_execution_time, query_text, replica_role)
+              SELECT $1, $2, $3, 'S', $4, CAST($5 AS BIGINT), $6, $7, 'Adhoc', CAST($8 AS BIGINT), $9, $10, $11, $12, $13, $14",
+            _nextId--, at, ServerId, database, queryId, planId, executionType, executions, last, intervalId, intervalStart, firstExecution, text, replicaRole);
+    }
+
     private string StorePath => Path.Combine(_root, "monitor.duckdb");
 
     /// <summary>Seeds the store, archives what is older than <paramref name="archiveOlderThanDays"/> days into a parquet file, and opens a plain connection to read it.</summary>
@@ -178,6 +193,85 @@ GROUP BY
         }
 
         Assert.True(found > 10, "the seed must return rows for the names, or the comparison is vacuous");
+    }
+
+    /// <summary>
+    /// #11909: the newest snapshot of each interval is a hash aggregate (arg_max) where it was a window function. This seeds what the pick has
+    /// to get right and compares the rows with the window's: ties on collection_time broken by execution_count (the greater count inserted
+    /// first and last), a NULL count, a newest snapshot whose last_execution_time is the older one, NULL query_ids, and the other partition columns
+    /// (replica role including NULL, plan, execution type, first execution time) each splitting one interval into groups that add up.
+    /// </summary>
+    [Fact]
+    public async Task TheAggregatePick_ReturnsTheRowsTheWindowDid_ForTiesNullCountsNullQueryIdsAndEveryPartitionColumn()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var hour = new DateTime(_end.Year, _end.Month, _end.Day, _end.Hour, 0, 0, DateTimeKind.Unspecified);
+        var first = hour.AddDays(-2);
+        const string Regular = "Regular";
+
+        Directory.CreateDirectory(_root);
+        using var store = new DuckDbInitializer(StorePath);
+        using var connection = await SeedAndArchiveAsync(
+            store,
+            c =>
+            {
+                /* Ties on collection_time: the greater count wins, and its last_execution_time (the older one) is the one reported. The
+                   greater count is inserted second for query 1 and first for query 2, so neither insert order passes by accident. */
+                Detailed(c, first.AddMinutes(5), "Sales", 1, 1, 10, "Primary", Regular, first, 5, first.AddMinutes(5));
+                Detailed(c, first.AddMinutes(20), "Sales", 1, 1, 10, "Primary", Regular, first, 9, first.AddMinutes(20));
+                Detailed(c, first.AddMinutes(20), "Sales", 1, 1, 10, "Primary", Regular, first, 12, first.AddMinutes(1));
+                Detailed(c, first.AddMinutes(20), "Sales", 2, 1, 10, "Primary", Regular, first, 40, first.AddMinutes(2));
+                Detailed(c, first.AddMinutes(20), "Sales", 2, 1, 10, "Primary", Regular, first, 7, first.AddMinutes(3));
+
+                /* A newest snapshot with a NULL count is the interval's row: it adds nothing, and the older count does not stand in for it. */
+                Detailed(c, first.AddMinutes(10), "Sales", 3, 1, 10, "Primary", Regular, first, 4, first.AddMinutes(10));
+                Detailed(c, first.AddMinutes(30), "Sales", 3, 1, 10, "Primary", Regular, first, null, first.AddMinutes(30));
+                Detailed(c, first.AddMinutes(10), "Sales", 3, 1, 11, "Primary", Regular, first, 3, first.AddMinutes(10));
+
+                /* A NULL count tied on collection_time with a real one: the real one wins, whichever was inserted first. */
+                Detailed(c, first.AddMinutes(15), "Sales", 4, 1, 12, "Primary", Regular, first, null, first.AddMinutes(15));
+                Detailed(c, first.AddMinutes(15), "Sales", 4, 1, 12, "Primary", Regular, first, 3, first.AddMinutes(16));
+                Detailed(c, first.AddMinutes(15), "Sales", 4, 1, 13, "Primary", Regular, first, 6, first.AddMinutes(16));
+                Detailed(c, first.AddMinutes(15), "Sales", 4, 1, 13, "Primary", Regular, first, null, first.AddMinutes(15));
+
+                /* One interval of one query, split by replica role (with a NULL one), plan, execution type and first execution time: each is
+                   its own group with its own newest snapshot, and they add up. */
+                foreach (var (replica, older, newer) in new (string?, long, long)[] { ("Primary", 2, 6), ("Secondary", 1, 8), (null, 3, 4) })
+                {
+                    Detailed(c, first.AddMinutes(5), "Sales", 5, 1, 14, replica, Regular, first, older, first.AddMinutes(5));
+                    Detailed(c, first.AddMinutes(25), "Sales", 5, 1, 14, replica, Regular, first, newer, first.AddMinutes(25));
+                }
+
+                Detailed(c, first.AddMinutes(5), "Sales", 5, 2, 14, "Primary", Regular, first, 20, first.AddMinutes(5));
+                Detailed(c, first.AddMinutes(25), "Sales", 5, 2, 14, "Primary", Regular, first, 30, first.AddMinutes(25));
+                Detailed(c, first.AddMinutes(25), "Sales", 5, 1, 14, "Primary", "Aborted", first, 10, first.AddMinutes(25));
+                Detailed(c, first.AddMinutes(5), "Sales", 5, 1, 14, "Primary", Regular, first.AddMinutes(-30), 100, first.AddMinutes(5));
+                Detailed(c, first.AddMinutes(25), "Sales", 5, 1, 14, "Primary", Regular, first.AddMinutes(-30), 110, first.AddMinutes(25));
+
+                /* NULL query_ids: one group per interval and role, in the database and in another that names it. */
+                Detailed(c, first.AddMinutes(5), "Sales", null, 1, 15, "Primary", Regular, first, 2, first.AddMinutes(5));
+                Detailed(c, first.AddMinutes(25), "Sales", null, 1, 15, "Primary", Regular, first, 13, first.AddMinutes(25));
+                Detailed(c, first.AddMinutes(25), "Sales", null, 1, 16, "Primary", Regular, first, 1, first.AddMinutes(25));
+                Detailed(c, first.AddMinutes(5), "Other", null, 1, 17, "Primary", Regular, first, 3, first.AddMinutes(5), "select 1 from Sales.dbo.nullid");
+                Detailed(c, first.AddMinutes(25), "Other", null, 1, 17, "Primary", Regular, first, 9, first.AddMinutes(25), "select 1 from Sales.dbo.nullid");
+
+                /* Another database that names Sales, on two replicas. */
+                Detailed(c, first.AddMinutes(5), "Other", 7, 1, 18, "Primary", Regular, first, 4, first.AddMinutes(5), "select 1 from SALES.dbo.v");
+                Detailed(c, first.AddMinutes(25), "Other", 7, 1, 18, "Primary", Regular, first, 8, first.AddMinutes(25), "select 1 from SALES.dbo.v");
+                Detailed(c, first.AddMinutes(25), "Other", 7, 1, 18, "Secondary", Regular, first, 5, first.AddMinutes(25), "select 1 from SALES.dbo.v");
+
+                /* An old interval of query 1, so the archive file holds some of the snapshots. */
+                Detailed(c, first.AddDays(-10).AddMinutes(5), "Sales", 1, 1, 19, "Primary", Regular, first.AddDays(-10), 1, first.AddDays(-10).AddMinutes(5));
+                Detailed(c, first.AddDays(-10).AddMinutes(25), "Sales", 1, 1, 19, "Primary", Regular, first.AddDays(-10), 2, first.AddDays(-10).AddMinutes(25));
+            },
+            archiveOlderThanDays: 5);
+
+        var rows = await StoreQueryDifferential.AssertSameRowsAsync(
+            connection, OldSql, LocalDataService.ObjectUsageStatementsSql, new object?[] { ServerId, "Sales", _end.AddDays(-30) },
+            new StoreDifferentialOptions { Unordered = true }, ct);
+
+        /* Not vacuous: Sales queries 1 to 5 and the NULL query_id, and the two statements of Other that name it. */
+        Assert.True(rows >= 8, "the seed returned only " + rows + " rows");
     }
 
     [Fact]
