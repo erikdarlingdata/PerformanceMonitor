@@ -50,8 +50,14 @@ public static class PgStatementFingerprint
         "CASE WHEN " + textExpression + " = '" + PgSensitiveStatementFilter.PlaceholderText.Replace("'", "''", System.StringComparison.Ordinal)
         + "' THEN NULL ELSE md5(" + textExpression + ") END";
 
-    /// <summary>The rung's script: one nullable column, then the index the fleet read looks a fingerprint up through. Both are idempotent.</summary>
-    public const string MigrationSql = """
+    /// <summary>
+    /// The rung's script: one nullable column, the index the fleet read looks a fingerprint up through, then the empty hourly rollup keyed by the
+    /// fingerprint with its state table (<see cref="PgStatementFingerprintHourly.CreateSql"/>, new empty tables and an index on an empty table,
+    /// so nothing is scanned). All idempotent.
+    /// </summary>
+    public const string MigrationSql = ColumnSql + "\n" + PgStatementFingerprintHourly.CreateSql;
+
+    private const string ColumnSql = """
 /* V367 (#12050): the md5 of the normalized statement text, so one statement matches across databases and servers. NULL until the hourly text fetch fills it. */
 ALTER TABLE collect.pg_statement_text
     ADD COLUMN IF NOT EXISTS statement_fingerprint text;

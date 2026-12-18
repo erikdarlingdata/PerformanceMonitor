@@ -1218,7 +1218,8 @@ DROP TABLE IF EXISTS collect.query_store_comparison_daily_failures;"),
             @"ALTER TABLE collect.servers DROP COLUMN IF EXISTS is_in_recovery;"),
         // V367 (#12050): the statement text table's fingerprint column, the probe's sentinel (the column in the catalog). The rewind drops the column and its partial index, so a re-run of V367 adds them again, empty.
         new(367, "hasPgStatementFingerprint",
-            @"DROP INDEX IF EXISTS collect.ix_pg_statement_text_fingerprint;
+            @"DROP TABLE IF EXISTS collect.pg_statement_fingerprint_hourly_state, collect.pg_statement_fingerprint_hourly;
+DROP INDEX IF EXISTS collect.ix_pg_statement_text_fingerprint;
 ALTER TABLE collect.pg_statement_text DROP COLUMN IF EXISTS statement_fingerprint;"),
     ];
 

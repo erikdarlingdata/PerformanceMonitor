@@ -4332,7 +4332,7 @@ END $$;";
         new Migration(QueryStoreComparisonDaily.Version, "query-store-comparison-daily", QueryStoreComparisonDaily.MigrationSql),
         /* V366 (#12021): collect.servers.is_in_recovery, one nullable column, no default and no backfill. An older build never reads or writes it, so a rollback reads nothing differently. */
         new Migration(ServersIsInRecovery.Version, "servers-is-in-recovery", ServersIsInRecovery.MigrationSql),
-        /* V367 (#12050): collect.pg_statement_text.statement_fingerprint, one nullable column with no default and no backfill (the hourly text fetch fills it), and a partial index on an empty column. An older build never reads or writes it, so a rollback reads nothing differently. */
+        /* V367 (#12050): collect.pg_statement_text.statement_fingerprint, one nullable column with no default and no backfill (the hourly text fetch fills it), and a partial index on an empty column, then collect.pg_statement_fingerprint_hourly (the hourly rollup keyed by the fingerprint) and its state table, two new empty tables with an index on each. Nothing is scanned. An older build never reads or writes any of them, so a rollback reads nothing differently. */
         new Migration(PgStatementFingerprint.Version, "pg-statement-fingerprint", PgStatementFingerprint.MigrationSql),
     };
 

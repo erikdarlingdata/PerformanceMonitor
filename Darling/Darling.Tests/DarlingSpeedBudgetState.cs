@@ -838,6 +838,11 @@ internal sealed class DarlingSpeedBudgetState : IDarlingSeedPhases
             var tick = await PgIoStatsHourlyBuilder.RunTickAsync(source, endUtc, _logger, ct);
             return tick.Deferred > 0 && tick.Built > 0;
         });
+        await LoopAsync("pg_statement_fingerprint_hourly", async () =>
+        {
+            var tick = await PgStatementFingerprintHourlyBuilder.RunTickAsync(source, endUtc, _logger, ct);
+            return tick.Deferred > 0 && tick.Built > 0;
+        });
         await LoopAsync("plan_regression_daily", async () =>
         {
             /* #11715: Deferred is the plan's count less the started builds, and the plan is cut at MaxBuildsPerTick, so a tick that stops at its cap reports 0.

@@ -1353,6 +1353,10 @@ public sealed partial class DarlingWorker
            and a fault in it skips nothing. */
         await BuildPgIoStatsHourlyAsync(stoppingToken);
 
+        /* #12050: the PostgreSQL statement fingerprint rollup, same contract as the I/O one above: its own method, its own catch-all, one awaited
+           statement, outside the TimescaleDB gate (plain tables), budget-bounded to 2 minutes, ahead of the PLAN_REGRESSION builder. */
+        await BuildPgStatementFingerprintHourlyAsync(stoppingToken);
+
         /* #10435: the ninth tenant, same contract: its own method, its own catch-all, one awaited statement. The Overview baseline writer
            needs no TimescaleDB, so it sits outside the gate, ahead of the PLAN_REGRESSION builder, and its 60 s budget bounds what it holds. */
         await WriteOverviewBaselinesAsync(stoppingToken);
@@ -1485,6 +1489,27 @@ public sealed partial class DarlingWorker
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
             _logger.LogWarning("PostgreSQL I/O hourly rollup could not run; the next hourly tick retries: {Message}", ex.Message);
+        }
+    }
+
+    /// <summary>
+    /// A tenant of the hourly store-maintenance tick (#12050): builds the hourly rollup of PostgreSQL statement activity by statement fingerprint that
+    /// the PostgreSQL arm of <c>get_query_fleet_summary</c> reads, one failure-isolated pass (see
+    /// <see cref="PgStatementFingerprintHourlyBuilder.RunTickAsync(NpgsqlDataSource, DateTime, ILogger, CancellationToken)"/>). Its own catch-all: nothing here can fail the tick.
+    /// </summary>
+    private async Task BuildPgStatementFingerprintHourlyAsync(CancellationToken stoppingToken)
+    {
+        try
+        {
+            await PassSteps.StepAsync(StorePassSteps.StoreMaintenancePass, "pg_statement_fingerprint_hourly", async () =>
+            {
+                var tick = await PgStatementFingerprintHourlyBuilder.RunTickAsync(_postgres!, DateTime.UtcNow, _logger, stoppingToken);
+                return new StorePassSteps.StepCounts(Built: tick.Built, Failed: tick.Failed, Detail: DeferredText(tick.Deferred));
+            });
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            _logger.LogWarning("PostgreSQL statement fingerprint hourly rollup could not run; the next hourly tick retries: {Message}", ex.Message);
         }
     }
 
