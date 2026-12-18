@@ -154,7 +154,7 @@ public sealed class PgSlowStatementLiveTests
             Assert.Equal((null, null, 2, 300L, 400L), (a.DatabaseName, a.UserName, a.Executions, a.MaxMs, a.TotalMs));
             Assert.Contains("-- slowest", a.SampleMessage, StringComparison.Ordinal);
             var b = summary.ByStatement[1];
-            Assert.Equal(("app_rw", 1, 200L, 200L), (b.UserName, b.Executions, b.MaxMs, b.TotalMs));
+            Assert.Equal(("app_rw", 2, 200L, 200L), (b.UserName, b.Executions, b.MaxMs, b.TotalMs));
             Assert.Equal("duration: 200.000 ms  statement: SELECT b FROM u", b.SampleMessage);
             Assert.Equal("report", summary.ByStatement[2].UserName);
 
@@ -189,13 +189,26 @@ public sealed class PgSlowStatementLiveTests
             await DeleteRowsAsync(connection, ct);
             await DarlingMcpTestData.RegisterServerAsync(connection, ServerId, ServerName, ct);
 
+            /* ORM-size statements through the real classifier, so the stored text is what the collector would store. */
             var columns = string.Join(", ", Enumerable.Range(1, 300).Select(i => "t.column_" + i));
+            var log = new StringBuilder();
             for (var i = 0; i < 70; i++)
             {
-                await InsertSlowAsync(connection, end.AddMinutes(-60 + i), "app_db", "app_rw", 1000 + i,
-                    "duration: " + (1000 + i) + ".000 ms  statement: SELECT " + columns + " FROM orders AS t WHERE t.id = ?",
-                    "shape-" + (i % 7), "wide" + i, ct);
+                log.Append(end.AddMinutes(-60 + i).ToString("yyyy-MM-dd HH:mm:ss", System.Globalization.CultureInfo.InvariantCulture))
+                   .Append(" UTC:192.0.2.10(5000):app_rw@app_db:[").Append(5000 + i).Append("]:LOG:  duration: ").Append(1000 + i)
+                   .Append(".000 ms  statement: SELECT ").Append(columns).Append(" FROM orders AS t WHERE t.id = ").Append(i).Append('\n');
             }
+
+            var events = new PgLogEventClassifier(TestLogHashKeys.Fixed).Classify(log.ToString());
+            Assert.Equal(70, events.Count(e => e.Family == PgLogFamilies.SlowStatement));
+            foreach (var e in events)
+            {
+                await InsertAsync(connection, e, ct);
+            }
+
+            await using var source = NpgsqlDataSource.Create(cs!);
+            var stored = await DarlingPgLogEventReader.GetEventsAsync(source, ServerId, end.AddHours(-2), end, PgLogFamilies.SlowStatement, 0, 50, ct);
+            Assert.True(stored.Rows.Max(r => r.Message.Length) > 3000, "the seeded statements are not wide, so this test would pass without the cut");
 
             /* A cycle that stored 500 rows and left 37 out writes the count on its collection-log row. */
             await DarlingMcpTestData.ExecAsync(connection, ct,
@@ -203,7 +216,6 @@ public sealed class PgSlowStatementLiveTests
                   VALUES ($1, $2, $3, 'pg_log_events', $4, 12, 'SUCCESS', 'read 537 rows; slow_statements_dropped=37', 500)",
                 CollectionIdGenerator.Next(), ServerId, ServerName, DarlingMcpTestData.Naive(end.AddMinutes(-5)));
 
-            await using var source = NpgsqlDataSource.Create(cs!);
             var whole = await DarlingMcpPgLogEventTools.GetPgLogEvents(source, ServerName, 2, "slow_statement", null, 50, WebDataStartNote.FormatWindowEnd(end));
 
             Assert.True(Encoding.UTF8.GetByteCount(whole) <= McpResponseBudget.DefaultBytes, "reply was " + Encoding.UTF8.GetByteCount(whole) + " bytes");

@@ -403,7 +403,7 @@ WHERE " + PgServerLogTail.NoStderrLogFileMarkerSql;
         var slowDropped = PgSlowStatementCap.Apply(rows);
         if (slowDropped > 0)
         {
-            context.Measure(PgSlowStatementCap.DroppedMeasurement, slowDropped);
+            context.Measure(PgLogEventsCollector.SlowStatementsDroppedMeasurement, slowDropped);
         }
 
         return rows;
@@ -422,6 +422,12 @@ WHERE " + PgServerLogTail.NoStderrLogFileMarkerSql;
     /// when &gt; 0, following <see cref="CsvRecordsDiscardedMeasurement"/>'s exact pattern.
     /// </summary>
     public const string JsonRecordsDiscardedMeasurement = "json_records_discarded";
+
+    /// <summary>
+    /// The count a run records on its collection-log row when <see cref="PgSlowStatementCap"/> left slow-statement rows out of the cycle
+    /// (#12049), reported only when &gt; 0. <c>get_pg_log_events</c> sums it back over the window (<c>DarlingPgSlowStatementReader.CappedCyclesSql</c>).
+    /// </summary>
+    public const string SlowStatementsDroppedMeasurement = "slow_statements_dropped";
 
     /// <summary>
     /// Filters <paramref name="entries"/> the same way <see cref="PgLogEntryAssembler.Assemble(string?, bool, out int)"/>

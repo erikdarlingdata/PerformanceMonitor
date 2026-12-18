@@ -17,16 +17,13 @@ namespace PerformanceMonitor.Collectors;
 /// statement is a log line and so a stored row, and one 5-minute read can hold more of them than any reader can page. A
 /// read that finds more than <see cref="MaxRowsPerCycle"/> keeps the slowest <see cref="MaxRowsPerCycle"/> (the ones an
 /// operator turned the threshold on to see), drops the rest, and records how many on its collection-log row under
-/// <see cref="DroppedMeasurement"/>, which <c>get_pg_log_events</c> reads back so a quiet-looking window says it was cut.
+/// <see cref="PgLogEventsCollector.SlowStatementsDroppedMeasurement"/>, which <c>get_pg_log_events</c> reads back so a quiet-looking window says it was cut.
 /// Other families are never touched: their volume is bounded by their own settings.
 /// </summary>
 public static class PgSlowStatementCap
 {
     /// <summary>The most slow-statement rows one collection cycle stores for one target.</summary>
     public const int MaxRowsPerCycle = 500;
-
-    /// <summary>The collection-log measurement label: slow-statement rows a cycle read and did not store (#12049). Recorded only above zero.</summary>
-    public const string DroppedMeasurement = "slow_statements_dropped";
 
     /// <summary>
     /// Cuts the slow-statement rows in <paramref name="events"/> to <see cref="MaxRowsPerCycle"/>, keeping the slowest (a row with no

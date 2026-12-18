@@ -351,7 +351,7 @@ public sealed class RdsLogEventIngestor
         }
 
         /* #12049: the slowest PgSlowStatementCap.MaxRowsPerCycle slow-statement rows of this read are stored; the count left out reaches
-           the run's collection-log row under PgSlowStatementCap.DroppedMeasurement, as on the self-hosted route. */
+           the run's collection-log row under PgLogEventsCollector.SlowStatementsDroppedMeasurement, as on the self-hosted route. */
         var slowDropped = PgSlowStatementCap.Apply(events);
 
         if (events.Count == 0)

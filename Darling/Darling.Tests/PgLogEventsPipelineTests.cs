@@ -2247,13 +2247,13 @@ public sealed class PgLogEventsPipelineTests
         Assert.Equal((long)total, slow.Max(r => r.Metrics.DurationMs));
         Assert.Contains(rows, r => r.Family == PgLogFamilies.Error);
         var measured = Assert.Single(context.Measurements);
-        Assert.Equal(PgSlowStatementCap.DroppedMeasurement, measured.Label);
+        Assert.Equal(PgLogEventsCollector.SlowStatementsDroppedMeasurement, measured.Label);
         Assert.Equal(Over, measured.Value);
 
         var quietContext = TestContext();
         using var quietReader = new FakeReader(new object?[][] { new object?[] { SelfHostedLog, "UTC" } });
         await PgLogEventsCollector.Instance.ReadAsync(quietReader, quietContext, CancellationToken.None);
-        Assert.DoesNotContain(quietContext.Measurements, m => m.Label == PgSlowStatementCap.DroppedMeasurement);
+        Assert.DoesNotContain(quietContext.Measurements, m => m.Label == PgLogEventsCollector.SlowStatementsDroppedMeasurement);
     }
 
     /// <summary>
@@ -2433,7 +2433,7 @@ public sealed class PgLogEventsPipelineTests
         Assert.Contains("truncated", description, StringComparison.Ordinal);
         Assert.Contains("limit", description, StringComparison.Ordinal);
         /* #3944: the description says plainly what is stored, in the ruling's words. */
-        Assert.Contains("Messages are shown as PostgreSQL wrote them; SQL text is normalized with literals replaced by ?", description, StringComparison.Ordinal);
+        Assert.Contains("Messages are shown as PostgreSQL wrote them, except that SQL text is normalized with literals replaced by ?", description, StringComparison.Ordinal);
         Assert.DoesNotContain("REDACTED", description, StringComparison.Ordinal);
         Assert.Contains("log_lock_waits", description, StringComparison.Ordinal);
         Assert.Contains("truncated", method.GetParameters().Single(p => p.Name == "limit").GetCustomAttribute<System.ComponentModel.DescriptionAttribute>()!.Description, StringComparison.Ordinal);

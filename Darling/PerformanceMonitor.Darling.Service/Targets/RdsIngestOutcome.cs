@@ -71,7 +71,7 @@ namespace PerformanceMonitor.Darling.Service.Targets;
 /// <c>sql_duration_ms</c>.</param>
 /// <param name="SlowStatementsDropped">#12049: slow-statement rows the log-event ingestor read and left out under
 /// <see cref="PerformanceMonitor.Collectors.PgSlowStatementCap"/> (the cap applies to each read pass), the managed-route twin of
-/// <see cref="PerformanceMonitor.Collectors.PgSlowStatementCap.DroppedMeasurement"/>. Always 0 for every other ingestor.</param>
+/// <see cref="PerformanceMonitor.Collectors.PgLogEventsCollector.SlowStatementsDroppedMeasurement"/>. Always 0 for every other ingestor.</param>
 public readonly record struct RdsIngestOutcome(
     int Rows, bool SourceReached, int ForeignZoneLines = 0, int CsvRecordsDiscarded = 0, int ForgedCaptures = 0,
     int RaiseShapedSkipped = 0, int FilesSkipped = 0, bool ResumeFileMissing = false, long StoreMs = 0, int SlowStatementsDropped = 0)

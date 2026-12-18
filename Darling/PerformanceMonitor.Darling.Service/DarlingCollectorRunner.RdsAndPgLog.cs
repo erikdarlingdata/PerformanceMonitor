@@ -617,7 +617,7 @@ LIMIT 1";
            PgLogEventsCollector.ReadAsync records, reported only when > 0. */
         if (slowStatementsDropped > 0)
         {
-            context.Measure(PgSlowStatementCap.DroppedMeasurement, slowStatementsDropped);
+            context.Measure(PgLogEventsCollector.SlowStatementsDroppedMeasurement, slowStatementsDropped);
         }
 
         return context.Measurements;
