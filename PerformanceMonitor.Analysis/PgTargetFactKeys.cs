@@ -180,6 +180,11 @@ public static class PgTargetFactKeys
     /// is never emitted when the eviction count is unknown. <c>Metadata["max_entries"]</c> carries
     /// <c>pg_stat_statements.max</c> when recorded.</summary>
     public const string ConfigStatStatementsEviction = "CONFIG_PG_STAT_STATEMENTS_EVICTION";
+    /// <summary>#12054: at least one statement spent <see cref="JitShareFinding.MinShare"/> or more of its execution time in the window, and
+    /// <see cref="JitShareFinding.MinJitMs"/> or more, compiling with JIT. Presence-based like the eviction fact: it exists only when that evidence
+    /// does and scores the 0.4 advisory base. Value = the worst statement's JIT share of its execution time (a fraction), <c>ObjectName</c> = its
+    /// queryid, <c>Metadata["statements"]</c> = how many statements met the bars. Never emitted from a window with no JIT figure.</summary>
+    public const string ConfigJitShare = "CONFIG_PG_JIT_SHARE";
     /// <summary>Context facts (value-bearing, base 0) lane 3's saturation fact reads at SCORE time.</summary>
     public const string ConfigMaxConnections = "CONFIG_PG_MAX_CONNECTIONS";
     public const string ConfigSuperuserReserved = "CONFIG_PG_SUPERUSER_RESERVED";
@@ -535,6 +540,7 @@ public static class PgTargetFactKeys
         ConfigReservedConnections => "reserved_connections",
         ConfigStatStatementsMissing => "shared_preload_libraries (pg_stat_statements)",
         ConfigStatStatementsEviction => "pg_stat_statements.max",
+        ConfigJitShare => "jit_above_cost",
         ConfigMemoryOvercommit => "shared_buffers + work_mem × max_connections (composite)",
         ConfigAutovacuumDisabled => "autovacuum_enabled (table reloption)",
         _ => null,
@@ -591,6 +597,7 @@ public static class PgTargetFactKeys
         ConfigWalCompression,
         ConfigStatStatementsMissing,
         ConfigStatStatementsEviction,
+        ConfigJitShare,
         ConfigAutovacuumOff,
         PostureFsync,
         PostureFullPageWrites,

@@ -50,6 +50,26 @@ public sealed class PgStatementStatsJitQueryTests
         Assert.DoesNotContain("stddev_exec_time::", old, StringComparison.Ordinal);
     }
 
+    [Theory]
+    [InlineData(15, "1.10", false)]
+    [InlineData(16, "1.10", false)]
+    [InlineData(17, "1.11", true)]
+    [InlineData(18, "1.12", true)]
+    public void DeformTimeIsReadFromExtension111AndATypedNullBelowIt(int major, string extensionVersion, bool reads)
+    {
+        var sql = PgStatementStatsCollector.BuildQueryText(major, isAurora: false, extensionVersion);
+
+        Assert.Equal(reads, sql.Contains("jit_deform_time::double precision", StringComparison.Ordinal));
+        Assert.Contains("AS jit_deform_time", sql, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void AuroraFollowsTheServerMajorForDeformTime()
+    {
+        Assert.DoesNotContain("jit_deform_time::double precision", PgStatementStatsCollector.BuildQueryText(16, isAurora: true), StringComparison.Ordinal);
+        Assert.Contains("jit_deform_time::double precision", PgStatementStatsCollector.BuildQueryText(17, isAurora: true), StringComparison.Ordinal);
+    }
+
     [Fact]
     public void AuroraFollowsTheServerMajorForTheJitColumns()
     {

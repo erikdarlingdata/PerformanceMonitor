@@ -86,7 +86,8 @@ public static class PgVersionSql
         bool HasToplevel,
         bool HasSharedBlkTimeNames,
         bool HasStatsSince,
-        bool HasJit)
+        bool HasJit,
+        bool HasJitDeform)
     {
         /// <summary>
         /// The layout for <paramref name="extensionVersion"/> (<c>extversion</c>) when the host read it, otherwise
@@ -102,7 +103,8 @@ public static class PgVersionSql
                 HasSharedBlkTimeNames: version >= new Version(1, 11),
                 HasStatsSince: version >= new Version(1, 11),
                 // #12054: jit_functions and the four jit_*_time columns arrived in 1.10 (PostgreSQL 15), jit_deform_* in 1.11.
-                HasJit: version >= new Version(1, 10));
+                HasJit: version >= new Version(1, 10),
+                HasJitDeform: version >= new Version(1, 11));
         }
     }
 }

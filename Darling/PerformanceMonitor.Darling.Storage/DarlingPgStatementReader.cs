@@ -61,7 +61,7 @@ public static class DarlingPgStatementReader
         /* #7731: the database's name, or null when no snapshot in the window carried one (rows stored before V249). The reply and the grids then
            say "database <id>"; the null is kept here so a caller never mistakes the placeholder for a real name. */
         string? DatabaseName = null,
-        /* #12054: the window's JIT compile time (generation, inlining, optimization and emission, milliseconds, summed) and the functions it compiled.
+        /* #12054: the window's JIT compile time (generation, inlining, optimization and emission, plus deform on PostgreSQL 17 and later, milliseconds, summed) and the functions it compiled.
            NULL when no sample in the window reported them: pg_stat_statements before 1.10 (PostgreSQL 14 and older) has no JIT columns, and NULL is not
            zero, which would say the statement never compiled. Zero when the source reported them and the window holds no interval. */
         double? JitTimeMs = null,
@@ -235,9 +235,9 @@ public static class DarlingPgStatementReader
                 temp_blks_read,
                 temp_blks_written,
                 wal_bytes,
-                /* #12054: the four JIT times as one figure per sample, NULL when the source reports none (all four are NULL together). */
+                /* #12054: the JIT times as one figure per sample, NULL when the source reports none (the four are NULL together). The deform time (pg_stat_statements 1.11, PostgreSQL 17) joins them where it exists and counts as 0 below, so the total is NULL only when the four are. */
                 jit_functions,
-                jit_generation_time_ms + jit_inlining_time_ms + jit_optimization_time_ms + jit_emission_time_ms AS jit_time_ms,
+                jit_generation_time_ms + jit_inlining_time_ms + jit_optimization_time_ms + jit_emission_time_ms + coalesce(jit_deform_time_ms, 0) AS jit_time_ms,
                 stddev_exec_time_ms,
                 mean_exec_time_ms
             FROM pg_statement_stats AS p
@@ -279,7 +279,7 @@ public static class DarlingPgStatementReader
                 p.temp_blks_written,
                 p.wal_bytes,
                 p.jit_functions,
-                p.jit_generation_time_ms + p.jit_inlining_time_ms + p.jit_optimization_time_ms + p.jit_emission_time_ms AS jit_time_ms,
+                p.jit_generation_time_ms + p.jit_inlining_time_ms + p.jit_optimization_time_ms + p.jit_emission_time_ms + coalesce(p.jit_deform_time_ms, 0) AS jit_time_ms,
                 p.stddev_exec_time_ms,
                 p.mean_exec_time_ms
             FROM pg_statement_stats AS p

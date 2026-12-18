@@ -151,7 +151,9 @@ public sealed class PgStatementStatsCollector : PostgresCollectorDefinitionBase<
         double? JitInliningTimeMs = null,
         double? JitOptimizationTimeMs = null,
         double? JitEmissionTimeMs = null,
-        double? StddevExecTimeMs = null);
+        double? StddevExecTimeMs = null,
+        /* #12054: jit_deform_time arrives in pg_stat_statements 1.11 (PostgreSQL 17), NULL below it. */
+        double? JitDeformTimeMs = null);
 
     /* Column names DIFFER between PostgreSQL 16 and 17 and our fleet spans both, so the query is
        built per major rather than SELECT *-ed. Verified against live 16.11 and 17.7:
@@ -221,6 +223,9 @@ public sealed class PgStatementStatsCollector : PostgresCollectorDefinitionBase<
         var jitInlining = jitOn ? "jit_inlining_time::double precision" : "NULL::double precision";
         var jitOptimization = jitOn ? "jit_optimization_time::double precision" : "NULL::double precision";
         var jitEmission = jitOn ? "jit_emission_time::double precision" : "NULL::double precision";
+        /* jit_deform_time is 1.11 (PostgreSQL 17) and later, so Aurora follows the server major 17 the way sharedBlkTimes does. */
+        var jitDeformOn = isAurora ? postgresMajorVersion >= 17 : layout.HasJitDeform;
+        var jitDeform = jitDeformOn ? "jit_deform_time::double precision" : "NULL::double precision";
         var stddevTime = layout.HasExecTimeNames ? "stddev_exec_time" : "stddev_time";
 
         /* The statements epoch (#3653 A5), ordinal 27 on both flavors: StatementsEpochSql, declared at class level
@@ -288,7 +293,8 @@ SELECT
     {jitInlining}                      AS jit_inlining_time,
     {jitOptimization}                  AS jit_optimization_time,
     {jitEmission}                      AS jit_emission_time,
-    {stddevTime}::double precision     AS stddev_exec_time
+    {stddevTime}::double precision     AS stddev_exec_time,
+    {jitDeform}                        AS jit_deform_time
 " + /* #7783: the function with showtext off, not the view. The view is SELECT * FROM pg_stat_statements(true), and showtext = true
    loads the whole query-text file from disk on every call whether or not query is selected; this read selects no text (the
    hourly statement-text fetch does). The function has taken showtext since pg_stat_statements 1.2, so every layout this
@@ -340,7 +346,8 @@ SELECT
     {jitInlining}                      AS jit_inlining_time,
     {jitOptimization}                  AS jit_optimization_time,
     {jitEmission}                      AS jit_emission_time,
-    stddev_exec_time::double precision AS stddev_exec_time
+    stddev_exec_time::double precision AS stddev_exec_time,
+    {jitDeform}                        AS jit_deform_time
 FROM aurora_stat_statements(false)
 " + /* #7731: the database NAME beside dbid, ordinal 31, the same pg_database join PgKernelStatsCollector uses. LEFT, so a statement row whose database was dropped
    still ships (with a NULL name) instead of vanishing with the database. */ $@"
@@ -605,6 +612,8 @@ WHERE calls > 0";
         new CollectorColumn("jit_optimization_time_ms", CollectorColumnType.Double),
         new CollectorColumn("jit_emission_time_ms", CollectorColumnType.Double),
         new CollectorColumn("stddev_exec_time_ms", CollectorColumnType.Double),
+        /* #12054: appended after the deviation. NULL below pg_stat_statements 1.11 (PostgreSQL 17). */
+        new CollectorColumn("jit_deform_time_ms", CollectorColumnType.Double),
     };
 
     public override async ValueTask<List<Row>> ReadAsync(DbDataReader reader, CollectorContext context, CancellationToken cancellationToken)
@@ -854,7 +863,8 @@ WHERE calls > 0";
                     JitInliningTimeMs: NullableDbl(reader, 34),
                     JitOptimizationTimeMs: NullableDbl(reader, 35),
                     JitEmissionTimeMs: NullableDbl(reader, 36),
-                    StddevExecTimeMs: NullableDbl(reader, 37)));
+                    StddevExecTimeMs: NullableDbl(reader, 37),
+                    JitDeformTimeMs: NullableDbl(reader, 38)));
             }
         }
         catch
@@ -915,6 +925,7 @@ WHERE calls > 0";
             .Value(row.JitInliningTimeMs)
             .Value(row.JitOptimizationTimeMs)
             .Value(row.JitEmissionTimeMs)
-            .Value(row.StddevExecTimeMs);
+            .Value(row.StddevExecTimeMs)
+            .Value(row.JitDeformTimeMs);
     }
 }

@@ -1,0 +1,59 @@
+/*
+ * Copyright (c) 2026 Erik Darling, Darling Data LLC
+ *
+ * This file is part of the SQL Server Performance Monitor.
+ *
+ * Licensed under the MIT License. See LICENSE file in the project root for full license information.
+ */
+
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.Linq;
+using System.Threading.Tasks;
+using PerformanceMonitor.Analysis;
+using PerformanceMonitor.Darling.Storage;
+
+namespace PerformanceMonitor.Darling.Analysis;
+
+public sealed partial class PgTargetFactCollector
+{
+    /// <summary>
+    /// #12054: <c>CONFIG_PG_JIT_SHARE</c>. Reads the window's top statements through <see cref="DarlingPgStatementReader"/>, the read
+    /// <c>get_pg_top_queries</c> serves, so the JIT time here is the one the tool shows: the stored cumulative JIT counters differenced over the
+    /// window, NULL where the target reports none. The service's own statements are left out. <see cref="JitShareFinding.Decide"/> picks the
+    /// statements whose JIT time is a large share of their execution time, and when one does the fact carries the worst one's share as its value
+    /// and its queryid as its object. A window with no JIT figure (a target below PostgreSQL 15, or rows stored before V367) emits nothing.
+    /// </summary>
+    private async Task ReadJitShareFactAsync(AnalysisContext context, List<Fact> facts)
+    {
+        try
+        {
+            var page = await DarlingPgStatementReader.GetPgTopQueriesPageAsync(
+                _postgres, context.ServerId, context.TimeRangeStart, context.TimeRangeEnd, DarlingPgStatementReader.PgTopQueriesGridRowCap,
+                includeServiceStatements: false, context.CancellationToken);
+
+            var verdict = JitShareFinding.Decide(page.Rows.Select(r => new JitShareFinding.Statement(r.QueryId, r.TotalExecTimeMs, r.JitTimeMs)));
+            if (verdict is null) return;
+
+            facts.Add(new Fact
+            {
+                Source = PgTargetSources.ConfigSource,
+                Key = PgTargetFactKeys.ConfigJitShare,
+                Value = verdict.WorstShare,
+                ObjectName = verdict.Worst.QueryId.ToString(CultureInfo.InvariantCulture),
+                ServerId = context.ServerId,
+                Metadata =
+                {
+                    [JitShareFinding.StatementsKey] = verdict.Count,
+                    [JitShareFinding.JitTimeMsKey] = verdict.Worst.JitTimeMs ?? 0,
+                    [JitShareFinding.TotalExecMsKey] = verdict.Worst.TotalExecMs,
+                },
+            });
+        }
+        catch (Exception ex) when (!AnalysisShutdown.IsExpectedAbandon(ex, context.CancellationToken))
+        {
+            ReportCollectionFailure(ex, context);
+        }
+    }
+}
