@@ -43,7 +43,7 @@ public sealed class PgPlanCaptureReadinessStandDownLiveTests
 
     private static string? ConnectionString => Environment.GetEnvironmentVariable("DARLING_TEST_PG");
 
-    private sealed record Seed(int MinutesAgo, bool? Satisfied);
+    private sealed record Seed(int MinutesAgo, bool? Satisfied, string Facet = "library_loaded");
 
     public static TheoryData<string> RunsAsBeforeCases => new()
     {
@@ -51,6 +51,7 @@ public sealed class PgPlanCaptureReadinessStandDownLiveTests
         "newest true",
         "newest null",
         "false past the lookback",
+        "plan_attribution unmet",
     };
 
     private static Seed[] SeedsFor(string name) => name switch
@@ -60,6 +61,9 @@ public sealed class PgPlanCaptureReadinessStandDownLiveTests
         /* NULL-safe: the newest row is unknown, so the older FALSE behind it must not decide the run. */
         "newest null" => [new(120, false), new(30, null)],
         "false past the lookback" => [new((int)TimeSpan.FromDays(3).TotalMinutes, false)],
+        /* #12048: an unmet plan_attribution (an Aurora target whose csvlog step is not taken yet) is not read by the stand-down, so the run
+           still downloads the log and takes the csvlog route once log_destination lists it. */
+        "plan_attribution unmet" => [new(30, false, "plan_attribution")],
         _ => throw new ArgumentOutOfRangeException(nameof(name)),
     };
 
@@ -275,7 +279,7 @@ VALUES ($1, $2, $3, 'pg_stat_statements', $4, 'SUCCESS')",
             var now = DarlingMcpTestData.TruncateToSeconds(DateTime.UtcNow);
             foreach (var seed in seeds)
             {
-                await SeedReadinessAsync(connection, now.AddMinutes(-seed.MinutesAgo), seed.Satisfied, ct);
+                await SeedReadinessAsync(connection, now.AddMinutes(-seed.MinutesAgo), seed.Satisfied, ct, seed.Facet);
             }
 
             await body(postgres, connection, ct);
@@ -287,12 +291,13 @@ VALUES ($1, $2, $3, 'pg_stat_statements', $4, 'SUCCESS')",
         }
     }
 
-    private static Task SeedReadinessAsync(NpgsqlConnection connection, DateTime collectionTimeUtc, bool? satisfied, CancellationToken ct)
+    private static Task SeedReadinessAsync(
+        NpgsqlConnection connection, DateTime collectionTimeUtc, bool? satisfied, CancellationToken ct, string facet = "library_loaded")
         => DarlingMcpTestData.ExecAsync(connection, ct, @"
 INSERT INTO pg_plan_capture_readiness (collection_id, collection_time, server_id, server_name, facet, is_satisfied, observed, detail)
-VALUES ($1, $2, $3, $4, 'library_loaded', $5::boolean, $6, $7)",
+VALUES ($1, $2, $3, $4, $5, $6::boolean, $7, $8)",
             CollectionIdGenerator.Next(), DarlingMcpTestData.Naive(collectionTimeUtc), ServerId, ServerName,
-            satisfied, SeededObserved, SeededDetail);
+            facet, satisfied, SeededObserved, SeededDetail);
 
     private static async Task<(string Status, string Message)> ReadRunAsync(NpgsqlConnection connection, CancellationToken ct)
     {

@@ -268,11 +268,15 @@ probe AS (
         'csvlog' = ANY (d.dest)                                                  AS csv_listed,
         'jsonlog' = ANY (d.dest) AND NOT 'csvlog' = ANY (d.dest)
             AND NOT 'stderr' = ANY (d.dest)                                      AS jsonlog_only,
-        'csvlog' = ANY (d.dest)
-            AND coalesce(nullif(s.version_num, '')::int, 0) >= 140000           AS csv_has_query_id
+        'csvlog' = ANY (d.dest) AND d.pg14_or_later                              AS csv_has_query_id,
+        " + /* #12048: the version rule, derived once beside the destination list. A csvlog record has a query_id column from
+           PostgreSQL 14, and an unreadable version reads as older, the direction that never presents a precondition this cannot
+           prove as met. csv_has_query_id and the Aurora arms of plan_attribution both read it. */ @"
+        d.pg14_or_later
     FROM settings AS s
     CROSS JOIN LATERAL (
-        SELECT string_to_array(lower(replace(coalesce(s.log_dest, ''), ' ', '')), ',') AS dest
+        SELECT string_to_array(lower(replace(coalesce(s.log_dest, ''), ' ', '')), ',') AS dest,
+               coalesce(nullif(s.version_num, '')::int, 0) >= 140000 AS pg14_or_later
     ) AS d
 )
 SELECT
@@ -397,6 +401,11 @@ SELECT
             THEN 'log_destination lists csvlog, so the plan reader reads the csvlog and takes the query '
                  || 'id from the record''s own query_id column; log_line_prefix plays no part. Nothing to change in '
                  || 'log_line_prefix for this.'
+        " + /* #12048: Aurora cannot put %Q in log_line_prefix, so before PostgreSQL 14 no setting meets this and the only step is an upgrade. */ @"
+        WHEN p.csv_listed AND p.is_aurora
+            THEN 'log_destination lists csvlog, but this PostgreSQL is older than 14 and its csvlog '
+                 || 'record has no query_id column, so a captured plan cannot be joined to its statement. '
+                 || 'No parameter group setting adds one on Aurora, so the step is an upgrade to PostgreSQL 14 or later.'
         WHEN p.csv_listed
             THEN 'log_destination lists csvlog, but this PostgreSQL is older than 14 and its csvlog '
                  || 'record has no query_id column, so a captured plan cannot be joined to its statement. '
@@ -412,13 +421,22 @@ SELECT
         WHEN p.prefix_qid_after_pid
             THEN 'log_line_prefix carries %Q directly after [%p], as the last thing in the prefix and followed by one space, so each captured plan is stamped with the '
                  || 'query id that joins it to pg_stat_statements.'
-        " + /* #8912: on Aurora the prefix cannot be fixed, so the arms below that tell the operator to change log_line_prefix
-           describe a change the parameter group refuses. The row stays unmet (no plan is stored), and the detail says it is an engine limit. */ @"
+        " + /* #8912, #12048: on Aurora the prefix cannot be fixed, so the arms below that tell the operator to change log_line_prefix
+           describe a change the parameter group refuses. The row stays unmet (no plan is stored). From PostgreSQL 14, log_destination
+           is a dynamic parameter that can list csvlog, so the remedy is that setting and the row is not an engine limit. Before 14 (or with an
+           unreadable version) no setting meets it and the detail opens with the engine-limit prefix. */ @"
+        WHEN p.is_aurora AND p.pg14_or_later
+            THEN 'Set log_destination to csvlog in the DB cluster parameter group. Aurora does not let %Q into log_line_prefix, '
+                 || 'so the stderr plan reader stores no plan from this target. log_destination is a dynamic parameter and needs no restart. '
+                 || 'The plan reader then reads the csvlog and takes the query id from its query_id column. '
+                 || 'Aurora keeps writing the stderr log as well, so the log files take about twice the space on the instance. '
+                 || 'Nothing to change in log_line_prefix.'
         WHEN p.is_aurora
             THEN '" + AuroraPlanAttributionLimitPrefix + @"The parameter group does not let you put %Q in log_line_prefix: '
                  || 'the parameter is either not modifiable or accepts only fixed values, and none of them carries %Q. '
                  || 'Without it a plan in the log has no query id to join on, and the stderr plan reader stores no plan at all from a prefix like this one. '
                  || 'The plan rows it does store keep no process id and no log time, so there is no other way to join a plan to its statement. '
+                 || 'PostgreSQL 14 or later can list csvlog in log_destination, whose records carry the query id. '
                  || 'Nothing to change in log_line_prefix.'
         WHEN strpos(coalesce(p.line_prefix, ''), '%Q') > 0
             THEN 'log_line_prefix carries %Q, but not directly after [%p] as the last thing in the prefix, '
@@ -531,9 +549,10 @@ FROM probe AS p";
     public override bool AppliesTo(CollectorTargetInfo target) => true;
 
     /// <summary>
-    /// #8912: how the <c>plan_attribution</c> detail opens on an Aurora target, where <c>log_line_prefix</c> cannot carry <c>%Q</c>. It is the
-    /// one spelling the SQL above and every reader of the stored row share, so a reader can tell an engine limit from a setting the operator can
-    /// change without parsing the sentence after it.
+    /// #8912: how the <c>plan_attribution</c> detail opens on an Aurora target before PostgreSQL 14 (or with an unreadable version), where
+    /// <c>log_line_prefix</c> cannot carry <c>%Q</c> and no csvlog query id exists. From PostgreSQL 14 the detail names the <c>log_destination</c>
+    /// setting instead (#12048). It is the one spelling the SQL above and every reader of the stored row share, so a reader can tell an engine limit
+    /// from a setting the operator can change without parsing the sentence after it.
     /// </summary>
     public const string AuroraPlanAttributionLimitPrefix = "Engine limit on Aurora PostgreSQL, not a setting you can change. ";
 

@@ -1255,7 +1255,7 @@ public partial class ViewerServerTab
     /// unmet, built from the facet rows. The long explanation that used to be the whole note is kept as the hover text.
     /// </summary>
     /// <param name="facets">Every facet row, with whether it is met.</param>
-    /// <param name="engineLimited">#8912: the facets that are an Aurora engine limit (unmet, and no setting meets them). They are counted out of
+    /// <param name="engineLimited">#8912: the facets that are an Aurora engine limit (unmet, and no setting meets them, which holds before PostgreSQL 14). They are counted out of
     /// the unmet list and named on their own, because the operator has nothing left to change for them.</param>
     internal static PanelNoteText PlanCaptureReadinessNote(IReadOnlyList<(string Facet, bool IsSatisfied)> facets, IReadOnlySet<string>? engineLimited = null)
     {
@@ -1269,8 +1269,8 @@ public partial class ViewerServerTab
 
         var unmet = facets.Where(f => !f.IsSatisfied && engineLimited?.Contains(f.Facet) != true).Select(f => PlanCaptureFacetLabel(f.Facet)).ToList();
         var limitText = engineLimited is { Count: > 0 }
-            ? "Query ids in the log are an Aurora engine limit, not a setting you can change. Its parameter group does not let log_line_prefix carry %Q, "
-              + "so the stderr plan reader stores no plan and no other join to a statement exists."
+            ? "Query ids in the log are an Aurora engine limit before PostgreSQL 14, not a setting you can change. Its parameter group does not let log_line_prefix carry %Q, "
+              + "and its csvlog has no query id, so no plan can be joined to a statement. PostgreSQL 14 or later can use csvlog."
             : null;
         if (unmet.Count == 0 && limitText is not null)
         {
@@ -1298,8 +1298,9 @@ public partial class ViewerServerTab
                 + "than a SET. plan_attribution is the one that is easy to miss: auto_explain puts no query id in the "
                 + "plan itself, so on a server that logs to stderr, without %Q directly after [%p] in log_line_prefix "
                 + "no plan is stored at all. A target that logs to csvlog takes the id from the log's own query_id "
-                + "column on PostgreSQL 14 or later, and has none before it. A target that logs only to jsonlog stores "
-                + "no plan. message_locale is the one that reaches further than this panel: it reports whether the "
+                + "column on PostgreSQL 14 or later, and has none before it. On Aurora, which does not let log_line_prefix "
+                + "carry %Q, the step is log_destination = csvlog on PostgreSQL 14 or later, and the row's detail says so. "
+                + "A target that logs only to jsonlog stores no plan. message_locale is the one that reaches further than this panel: it reports whether the "
                 + "target writes its log messages in English, which every log read here matches, so an unmet one also "
                 + "means the Blocking sub-tab's deadlock grid cannot be trusted to be empty for the healthy reason.");
     }

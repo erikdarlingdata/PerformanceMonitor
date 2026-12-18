@@ -278,7 +278,7 @@ export const PG_PLAN_CAPTURE_READINESS_COLUMNS = [
   {
     key: "is_satisfied",
     label: "Ready",
-    /* #8912: an engine limit (plan_attribution on Aurora) is not a "no" to act on, so it says what it is. */
+    /* #8912: an engine limit (plan_attribution on Aurora before PostgreSQL 14) is not a "no" to act on, so it says what it is. From 14 the row reads "no" and its fix names log_destination (#12048). */
     display: (row) => (row.is_satisfied === true ? "yes" : row.engine_limit === true ? "engine limit" : row.is_satisfied === false ? (planFacetUnconfirmed(row) ? "can't tell" : "no") : "—"),
     sortValue: (row) => (row.is_satisfied === true ? 2 : planFacetUnconfirmed(row) || row.engine_limit === true ? 1 : 0),
   },
