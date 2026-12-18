@@ -70,7 +70,7 @@ public sealed class PgDatabaseStatsCollector : PostgresCollectorDefinitionBase<P
 {
     public static PgDatabaseStatsCollector Instance { get; } = new();
 
-    private PgDatabaseStatsCollector()
+    internal PgDatabaseStatsCollector()
     {
     }
 
