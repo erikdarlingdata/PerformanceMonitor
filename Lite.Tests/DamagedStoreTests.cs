@@ -170,20 +170,25 @@ public class DamagedStoreTests : IDisposable
     [Fact]
     public async Task AFileShorterThanDuckDbReports_IsADamagedStore_ThatStopsCollectionAndSaysWhere()
     {
-        var duckDb = await OpenStoreWithRowsAsync();
-        var (totalBlocks, blockSize) = Blocks(duckDb);
+        var first = await OpenStoreWithRowsAsync();
+        var (totalBlocks, blockSize) = Blocks(first);
+        first.Dispose();
+
+        /* DuckDB holds an open store's file, so the cut is made on a copy while nothing has the store open, then the store is opened again and
+           the check is pointed at the copy. Its length is compared with the size DuckDB reports for the live store. */
+        var cutPath = Path.Combine(_tempDir, "cut.duckdb");
+        File.Copy(_dbPath, cutPath);
+        CutToHalfTheBlocks(cutPath, totalBlocks, blockSize);
+        var duckDb = new DuckDbInitializer(_dbPath);
+        _initializers.Add(duckDb);
+        await duckDb.InitializeAsync();
+        Assert.False(duckDb.CheckStoreLengthAfterCheckpoint());
+
         var raised = new List<LocalDatabaseHealth>();
         duckDb.StoreDamaged += raised.Add;
         var service = new RemoteCollectorService(duckDb, new ServerManager(_configDir), new ScheduleManager(_configDir));
         Assert.False(service.LocalDatabaseIsDown());
-
-        /* DuckDB holds the open store's file, so the check is pointed at a copy cut to whole blocks, like the field file. Its length is compared
-           with the size DuckDB reports for the live store. */
-        var cutPath = Path.Combine(_tempDir, "cut.duckdb");
-        File.Copy(_dbPath, cutPath);
         duckDb.StoreFileForLengthCheckForTests = cutPath;
-        Assert.False(duckDb.CheckStoreLengthAfterCheckpoint());
-        CutToHalfTheBlocks(cutPath, totalBlocks, blockSize);
 
         Assert.True(duckDb.CheckStoreLengthAfterCheckpoint());
 
