@@ -42,7 +42,8 @@ public static class DarlingPgSlowStatementReader
     public readonly record struct CancelReasonRow(
         string Reason, string? DatabaseName, int Events, int DistinctStatementShapes, DateTime LastAtUtc);
 
-    /* One CTE feeds all three slow-statement selects through three commands that share its text, so the dedupe is spelled once. */
+    /* The dedupe CTE is spelled once and the three lists read it inside ONE statement, so the window is scanned and deduped once
+       (#12049 review): a CTE named more than once is materialized, where three commands sharing its text ran it three times. */
     private const string SlowRowsCte = """
         WITH slow AS (
             SELECT DISTINCT ON (e.raw_line_hash)
@@ -58,31 +59,56 @@ public static class DarlingPgSlowStatementReader
         )
         """;
 
-    public const string SlowestSql = SlowRowsCte + """
+    /// <summary>
+    /// The slowest executions (<c>kind</c> slowest), the per-statement roll-up (statement) and the hourly trend (trend) in one
+    /// statement, each list in its own <c>ord</c> order. The statement sample is the SLOWEST execution of its group, picked with
+    /// DISTINCT ON over the group's key and carrying the group's counts as window aggregates, so no message is collected per group
+    /// (the old ARRAY_AGG(message ORDER BY ...)[1] built every group's whole message array to keep one). A NULL database or user
+    /// groups together, as GROUP BY does. $4 bounds the first two lists.
+    /// </summary>
+    public const string SlowStatementsSql = SlowRowsCte + """
 
-        SELECT s.occurred_at, s.database_name, s.user_name, s.pid, s.duration_ms, s.message
-        FROM slow AS s
-        ORDER BY s.duration_ms DESC NULLS LAST, s.occurred_at DESC
-        LIMIT $4
-        """;
-
-    public const string ByStatementSql = SlowRowsCte + """
-
-        SELECT s.database_name, s.user_name, COUNT(*)::int AS executions, MAX(s.duration_ms) AS max_ms,
-               SUM(s.duration_ms)::bigint AS total_ms,
-               (ARRAY_AGG(s.message ORDER BY s.duration_ms DESC NULLS LAST))[1] AS sample_message
-        FROM slow AS s
-        GROUP BY s.statement_fingerprint, s.database_name, s.user_name
-        ORDER BY SUM(s.duration_ms) DESC NULLS LAST, COUNT(*) DESC
-        LIMIT $4
-        """;
-
-    public const string TrendSql = SlowRowsCte + """
-
-        SELECT date_trunc('hour', s.occurred_at) AS bucket, COUNT(*)::int AS executions, MAX(s.duration_ms) AS max_ms
-        FROM slow AS s
-        GROUP BY 1
-        ORDER BY 1
+        ,
+        slowest AS (
+            SELECT s.occurred_at, s.database_name, s.user_name, s.pid, s.duration_ms, s.message,
+                   ROW_NUMBER() OVER (ORDER BY s.duration_ms DESC NULLS LAST, s.occurred_at DESC) AS ord
+            FROM slow AS s
+            ORDER BY s.duration_ms DESC NULLS LAST, s.occurred_at DESC
+            LIMIT $4
+        ),
+        groups AS (
+            SELECT g.database_name, g.user_name, g.executions, g.max_ms, g.total_ms, g.message,
+                   ROW_NUMBER() OVER (ORDER BY g.total_ms DESC NULLS LAST, g.executions DESC) AS ord
+            FROM (
+                SELECT DISTINCT ON (s.statement_fingerprint, s.database_name, s.user_name)
+                       s.database_name, s.user_name,
+                       (COUNT(*) OVER w)::int AS executions, MAX(s.duration_ms) OVER w AS max_ms,
+                       (SUM(s.duration_ms) OVER w)::bigint AS total_ms, s.message
+                FROM slow AS s
+                WINDOW w AS (PARTITION BY s.statement_fingerprint, s.database_name, s.user_name)
+                ORDER BY s.statement_fingerprint, s.database_name, s.user_name, s.duration_ms DESC NULLS LAST
+            ) AS g
+            ORDER BY g.total_ms DESC NULLS LAST, g.executions DESC
+            LIMIT $4
+        ),
+        trend AS (
+            SELECT date_trunc('hour', s.occurred_at) AS bucket, COUNT(*)::int AS executions, MAX(s.duration_ms) AS max_ms,
+                   ROW_NUMBER() OVER (ORDER BY date_trunc('hour', s.occurred_at)) AS ord
+            FROM slow AS s
+            GROUP BY 1
+        )
+        SELECT 'slowest'::text AS kind, x.ord, x.occurred_at, x.database_name, x.user_name, x.pid, x.duration_ms, x.message,
+               NULL::int AS executions, NULL::bigint AS max_ms, NULL::bigint AS total_ms, NULL::timestamp AS bucket
+        FROM slowest AS x
+        UNION ALL
+        SELECT 'statement', x.ord, NULL::timestamp, x.database_name, x.user_name, NULL::int, NULL::bigint, x.message,
+               x.executions, x.max_ms, x.total_ms, NULL::timestamp
+        FROM groups AS x
+        UNION ALL
+        SELECT 'trend', x.ord, NULL::timestamp, NULL::text, NULL::text, NULL::int, NULL::bigint, NULL::text,
+               x.executions, x.max_ms, NULL::bigint, x.bucket
+        FROM trend AS x
+        ORDER BY 1, 2
         """;
 
     /// <summary>The reason a stored error-family message is a cancel or timeout, as SQL; MUST agree with <see cref="ReasonOf"/>.</summary>
@@ -116,6 +142,22 @@ public static class DarlingPgSlowStatementReader
         GROUP BY c.reason, c.database_name
         ORDER BY COUNT(*) DESC, c.reason, c.database_name
         LIMIT $4
+        """;
+
+    /// <summary>
+    /// The slow-statement rows the collector read in the window and left out under its per-cycle cap, summed from the
+    /// <c>slow_statements_dropped=N</c> measurement each cut cycle writes on its <c>pg_log_events</c> collection-log row (#12049).
+    /// $1 server_id, $2 start, $3 end. One row: rows dropped, cycles that dropped.
+    /// </summary>
+    public const string CappedCyclesSql = """
+        SELECT COALESCE(SUM(((regexp_match(l.error_message, 'slow_statements_dropped=([0-9]+)'))[1])::bigint), 0)::bigint AS dropped,
+               COUNT(*)::int AS cycles
+        FROM collection_log AS l
+        WHERE l.server_id = $1
+        AND   l.collector_name = 'pg_log_events'
+        AND   l.collection_time > $2
+        AND   l.collection_time <= $3
+        AND   l.error_message LIKE '%slow_statements_dropped=%'
         """;
 
     /// <summary>The reason for a stored cancel or timeout message, or null when it is neither. Mirrors <see cref="CancelReasonSql"/>.</summary>
@@ -155,34 +197,35 @@ public static class DarlingPgSlowStatementReader
         var groups = new List<SlowStatementGroupRow>();
         var trend = new List<SlowTrendRow>();
 
-        await using (var command = Command(dataSource, SlowestSql, serverId, startUtc, endUtc, top))
-        await using (var r = await command.ExecuteReaderAsync(cancellationToken))
-        {
-            while (await r.ReadAsync(cancellationToken))
-            {
-                slowest.Add(new SlowExecutionRow(Utc(r, 0), Str(r, 1), Str(r, 2), r.IsDBNull(3) ? null : r.GetInt32(3), Long(r, 4), r.GetString(5)));
-            }
-        }
+        await using var command = Command(dataSource, SlowStatementsSql, serverId, startUtc, endUtc, top);
+        await using var r = await command.ExecuteReaderAsync(cancellationToken);
 
-        await using (var command = Command(dataSource, ByStatementSql, serverId, startUtc, endUtc, top))
-        await using (var r = await command.ExecuteReaderAsync(cancellationToken))
+        while (await r.ReadAsync(cancellationToken))
         {
-            while (await r.ReadAsync(cancellationToken))
+            switch (r.GetString(0))
             {
-                groups.Add(new SlowStatementGroupRow(Str(r, 0), Str(r, 1), r.GetInt32(2), Long(r, 3), Long(r, 4), r.GetString(5)));
-            }
-        }
-
-        await using (var command = Command(dataSource, TrendSql, serverId, startUtc, endUtc, null))
-        await using (var r = await command.ExecuteReaderAsync(cancellationToken))
-        {
-            while (await r.ReadAsync(cancellationToken))
-            {
-                trend.Add(new SlowTrendRow(Utc(r, 0), r.GetInt32(1), Long(r, 2)));
+                case "slowest":
+                    slowest.Add(new SlowExecutionRow(Utc(r, 2), Str(r, 3), Str(r, 4), r.IsDBNull(5) ? null : r.GetInt32(5), Long(r, 6), r.GetString(7)));
+                    break;
+                case "statement":
+                    groups.Add(new SlowStatementGroupRow(Str(r, 3), Str(r, 4), r.GetInt32(8), Long(r, 9), Long(r, 10), r.GetString(7)));
+                    break;
+                default:
+                    trend.Add(new SlowTrendRow(Utc(r, 11), r.GetInt32(8), Long(r, 9)));
+                    break;
             }
         }
 
         return new SlowStatementSummary(slowest, groups, trend);
+    }
+
+    /// <summary>Slow-statement rows the collector dropped under <c>PgSlowStatementCap</c> in the window, and the cycles that did (#12049).</summary>
+    public static async Task<(long Rows, int Cycles)> GetCappedAsync(
+        NpgsqlDataSource dataSource, int serverId, DateTime startUtc, DateTime endUtc, CancellationToken cancellationToken = default)
+    {
+        await using var command = Command(dataSource, CappedCyclesSql, serverId, startUtc, endUtc, null);
+        await using var r = await command.ExecuteReaderAsync(cancellationToken);
+        return await r.ReadAsync(cancellationToken) ? (r.GetInt64(0), r.GetInt32(1)) : (0, 0);
     }
 
     /// <summary>Stored cancel and timeout lines in the window, counted by reason and database, busiest first.</summary>

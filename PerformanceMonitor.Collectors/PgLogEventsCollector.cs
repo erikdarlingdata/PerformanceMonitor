@@ -398,6 +398,14 @@ WHERE " + PgServerLogTail.NoStderrLogFileMarkerSql;
             PgServerLogTail.MeasureForeignZoneLines(context, stderrForeignZoneLines);
         }
 
+        /* #12049: one cycle stores at most PgSlowStatementCap.MaxRowsPerCycle slow-statement rows, the slowest, and says how many it left
+           out on this run's collection-log row, where get_pg_log_events reads it back. */
+        var slowDropped = PgSlowStatementCap.Apply(rows);
+        if (slowDropped > 0)
+        {
+            context.Measure(PgSlowStatementCap.DroppedMeasurement, slowDropped);
+        }
+
         return rows;
     }
 

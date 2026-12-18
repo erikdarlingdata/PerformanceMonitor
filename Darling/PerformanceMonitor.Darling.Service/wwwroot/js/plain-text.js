@@ -80,7 +80,7 @@ export const MEASUREMENT_LABELS = [
   "plans_over_cap", "plans_reused", "plans_shared", "pool_buffers", "postmaster_epoch_changes", "raise_shaped_deadlocks_skipped", "relation_scan_skipped", "report_xml_empty", "report_xml_unparsed",
   "ring_buffer_events_hidden", "ring_buffer_events_limit", "ring_buffer_evicted", "ring_buffer_limit_below_setting",
   "ring_buffer_loss_at_least", "ring_buffer_loss_unknown", "ring_buffer_loss_window_s", "ring_buffer_memory_capped",
-  "ring_buffer_truncated", "shred_gated", "statement_scrub_ms",
+  "ring_buffer_truncated", "shred_gated", "slow_statements_dropped", "statement_scrub_ms",
   "statement_scrub_named", "statement_scrub_timeouts", "statement_scrub_unjudged", "statements_dealloc",
   "statements_epoch_changes", "summary_missing", "tempdb_autogrows_dropped", "xe_session_dropped",
 ];

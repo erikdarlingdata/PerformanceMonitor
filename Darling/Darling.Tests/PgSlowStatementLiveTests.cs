@@ -9,6 +9,8 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Text;
+using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 using Npgsql;
@@ -101,10 +103,137 @@ public sealed class PgSlowStatementLiveTests
         }
     }
 
+    /// <summary>One slow_statement row with the columns a read looks at, for the tests that need a shape the classifier would not give.</summary>
+    private static Task InsertSlowAsync(
+        NpgsqlConnection connection, DateTime occurredAtUtc, string? database, string? user, long? durationMs, string message,
+        string? fingerprint, string rawHash, CancellationToken ct)
+        => DarlingMcpTestData.ExecAsync(connection, ct,
+            @"INSERT INTO pg_log_events (collection_id, collection_time, server_id, server_name, occurred_at, family, severity, database_name, user_name, pid,
+                                         message, statement_fingerprint, raw_line_hash, duration_ms)
+              VALUES ($1::bigint, $2::timestamp, $3::int, $4::text, $5::timestamp, 'slow_statement', 'LOG', $6::text, $7::text, 4200, $8::text, $9::text, $10::text, $11::bigint)",
+            CollectionIdGenerator.Next(), DarlingMcpTestData.Naive(occurredAtUtc.AddSeconds(5)), ServerId, ServerName,
+            DarlingMcpTestData.Naive(occurredAtUtc), (object?)database ?? DBNull.Value, (object?)user ?? DBNull.Value,
+            message, (object?)fingerprint ?? DBNull.Value, rawHash, (object?)durationMs ?? DBNull.Value);
+
+    /// <summary>
+    /// #12049 review: the roll-up's sample is the SLOWEST execution of each group, a group with a NULL database and user is one group, and
+    /// the slowest list and hourly trend come from the same single statement, so the three lists agree on the same rows.
+    /// </summary>
+    [Fact]
+    public async Task TheRollUp_PicksTheSlowestSample_GroupsNullsTogether_AndTheThreeListsAgree()
+    {
+        var cs = ConnectionString;
+        Assert.SkipWhen(string.IsNullOrEmpty(cs), Skip);
+        var ct = TestContext.Current.CancellationToken;
+        var bodySucceeded = false;
+        try
+        {
+            var end = LiveClock.AnchoredEnd();
+            using var connection = new NpgsqlConnection(cs);
+            await connection.OpenAsync(ct);
+            await PgMigrations.MigrateAsync(connection, ct);
+            await DeleteRowsAsync(connection, ct);
+            await DarlingMcpTestData.RegisterServerAsync(connection, ServerId, ServerName, ct);
+
+            await InsertSlowAsync(connection, end.AddMinutes(-50), null, null, 100, "duration: 100.000 ms  statement: SELECT a FROM t WHERE k = ?", "shape-a", "h1", ct);
+            await InsertSlowAsync(connection, end.AddMinutes(-40), null, null, 300, "duration: 300.000 ms  statement: SELECT a FROM t WHERE k = ? -- slowest", "shape-a", "h2", ct);
+            await InsertSlowAsync(connection, end.AddMinutes(-30), "app_db", "app_rw", 200, "duration: 200.000 ms  statement: SELECT b FROM u", "shape-b", "h3", ct);
+            await InsertSlowAsync(connection, end.AddMinutes(-20), "app_db", "app_rw", null, "duration: ? statement: SELECT b FROM u", "shape-b", "h4", ct);
+            /* The same shape under another user is a separate group. */
+            await InsertSlowAsync(connection, end.AddMinutes(-10), "app_db", "report", 50, "duration: 50.000 ms  statement: SELECT b FROM u", "shape-b", "h5", ct);
+
+            await using var source = NpgsqlDataSource.Create(cs!);
+            var summary = await DarlingPgSlowStatementReader.GetSlowStatementsAsync(source, ServerId, end.AddHours(-2), end, 10, ct);
+
+            Assert.Equal(new long?[] { 300, 200, 100, 50, null }, summary.Slowest.Select(x => x.DurationMs).ToArray());
+
+            Assert.Equal(3, summary.ByStatement.Count);
+            var a = summary.ByStatement[0];
+            Assert.Equal((null, null, 2, 300L, 400L), (a.DatabaseName, a.UserName, a.Executions, a.MaxMs, a.TotalMs));
+            Assert.Contains("-- slowest", a.SampleMessage, StringComparison.Ordinal);
+            var b = summary.ByStatement[1];
+            Assert.Equal(("app_rw", 1, 200L, 200L), (b.UserName, b.Executions, b.MaxMs, b.TotalMs));
+            Assert.Equal("duration: 200.000 ms  statement: SELECT b FROM u", b.SampleMessage);
+            Assert.Equal("report", summary.ByStatement[2].UserName);
+
+            Assert.Equal(5, summary.HourlyTrend.Sum(t => t.Executions));
+            Assert.Equal(300L, summary.HourlyTrend.Max(t => t.MaxMs));
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(cs!, bodySucceeded, async (cleanup, cleanupCt) => await DeleteRowsAsync(cleanup, cleanupCt));
+        }
+    }
+
+    /// <summary>
+    /// #12049 review: ORM-size statements at the default limit used to put the slow_statement reply near 100 KB against the 32 KB budget.
+    /// The reply now cuts the message width until it fits and says so, and it also reports the rows the collector dropped under its
+    /// per-cycle cap (read back from the collection-log row that carries the count).
+    /// </summary>
+    [Fact]
+    public async Task WideStatementsAtTheDefaultLimit_FitTheReplyBudget_AndTheReplySaysItCut()
+    {
+        var cs = ConnectionString;
+        Assert.SkipWhen(string.IsNullOrEmpty(cs), Skip);
+        var ct = TestContext.Current.CancellationToken;
+        var bodySucceeded = false;
+        try
+        {
+            var end = LiveClock.AnchoredEnd();
+            using var connection = new NpgsqlConnection(cs);
+            await connection.OpenAsync(ct);
+            await PgMigrations.MigrateAsync(connection, ct);
+            await DeleteRowsAsync(connection, ct);
+            await DarlingMcpTestData.RegisterServerAsync(connection, ServerId, ServerName, ct);
+
+            var columns = string.Join(", ", Enumerable.Range(1, 300).Select(i => "t.column_" + i));
+            for (var i = 0; i < 70; i++)
+            {
+                await InsertSlowAsync(connection, end.AddMinutes(-60 + i), "app_db", "app_rw", 1000 + i,
+                    "duration: " + (1000 + i) + ".000 ms  statement: SELECT " + columns + " FROM orders AS t WHERE t.id = ?",
+                    "shape-" + (i % 7), "wide" + i, ct);
+            }
+
+            /* A cycle that stored 500 rows and left 37 out writes the count on its collection-log row. */
+            await DarlingMcpTestData.ExecAsync(connection, ct,
+                @"INSERT INTO collection_log (log_id, server_id, server_name, collector_name, collection_time, duration_ms, status, error_message, rows_collected)
+                  VALUES ($1, $2, $3, 'pg_log_events', $4, 12, 'SUCCESS', 'read 537 rows; slow_statements_dropped=37', 500)",
+                CollectionIdGenerator.Next(), ServerId, ServerName, DarlingMcpTestData.Naive(end.AddMinutes(-5)));
+
+            await using var source = NpgsqlDataSource.Create(cs!);
+            var whole = await DarlingMcpPgLogEventTools.GetPgLogEvents(source, ServerName, 2, "slow_statement", null, 50, WebDataStartNote.FormatWindowEnd(end));
+
+            Assert.True(Encoding.UTF8.GetByteCount(whole) <= McpResponseBudget.DefaultBytes, "reply was " + Encoding.UTF8.GetByteCount(whole) + " bytes");
+            using var doc = JsonDocument.Parse(whole);
+            var root = doc.RootElement;
+            Assert.Equal(50, root.GetProperty("events_returned").GetInt32());
+            Assert.True(root.GetProperty("budget_truncated").GetBoolean());
+            var cutTo = root.GetProperty("message_cut_to_chars").GetInt32();
+            Assert.InRange(cutTo, 1, 999);
+            Assert.All(root.GetProperty("events").EnumerateArray(), e => Assert.True(e.GetProperty("message").GetString()!.Length <= cutTo));
+            Assert.All(root.GetProperty("slowest").EnumerateArray(), e => Assert.True(e.GetProperty("message").GetString()!.Length <= cutTo));
+            Assert.Contains("response budget", root.GetProperty("budget_note").GetString(), StringComparison.Ordinal);
+            Assert.Equal(37, root.GetProperty("collector_cap_dropped_rows").GetInt32());
+            Assert.Contains("1 collection cycle", root.GetProperty("collector_cap_note").GetString(), StringComparison.Ordinal);
+
+            /* A reply that fits whole carries neither cut key. */
+            var small = await DarlingMcpPgLogEventTools.GetPgLogEvents(source, ServerName, 2, "slow_statement", null, 2, WebDataStartNote.FormatWindowEnd(end));
+            using var smallDoc = JsonDocument.Parse(small);
+            Assert.False(smallDoc.RootElement.TryGetProperty("budget_truncated", out _));
+            Assert.False(smallDoc.RootElement.TryGetProperty("message_cut_to_chars", out _));
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(cs!, bodySucceeded, async (cleanup, cleanupCt) => await DeleteRowsAsync(cleanup, cleanupCt));
+        }
+    }
+
     private static async Task DeleteRowsAsync(NpgsqlConnection connection, CancellationToken ct)
     {
         using var cleanup = new NpgsqlCommand(
-            $"DELETE FROM pg_log_events WHERE server_id = {ServerId}; DELETE FROM servers WHERE server_id = {ServerId};", connection);
+            $"DELETE FROM pg_log_events WHERE server_id = {ServerId}; DELETE FROM collection_log WHERE server_id = {ServerId}; DELETE FROM servers WHERE server_id = {ServerId};", connection);
         await cleanup.ExecuteNonQueryAsync(ct);
     }
 }

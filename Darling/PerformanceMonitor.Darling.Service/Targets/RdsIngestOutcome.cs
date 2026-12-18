@@ -69,9 +69,12 @@ namespace PerformanceMonitor.Darling.Service.Targets;
 /// watermark read, the COPY and the position save), timed by <see cref="RdsStorePhase"/>. The runner books this as
 /// <c>storage_duration_ms</c> and the rest of the run, which is the AWS calls and the parse, as
 /// <c>sql_duration_ms</c>.</param>
+/// <param name="SlowStatementsDropped">#12049: slow-statement rows the log-event ingestor read and left out under
+/// <see cref="PerformanceMonitor.Collectors.PgSlowStatementCap"/> (the cap applies to each read pass), the managed-route twin of
+/// <see cref="PerformanceMonitor.Collectors.PgSlowStatementCap.DroppedMeasurement"/>. Always 0 for every other ingestor.</param>
 public readonly record struct RdsIngestOutcome(
     int Rows, bool SourceReached, int ForeignZoneLines = 0, int CsvRecordsDiscarded = 0, int ForgedCaptures = 0,
-    int RaiseShapedSkipped = 0, int FilesSkipped = 0, bool ResumeFileMissing = false, long StoreMs = 0)
+    int RaiseShapedSkipped = 0, int FilesSkipped = 0, bool ResumeFileMissing = false, long StoreMs = 0, int SlowStatementsDropped = 0)
 {
     /// <summary>
     /// The source was never asked — this target's host is not an RDS or Aurora endpoint, so this transport
@@ -85,9 +88,9 @@ public readonly record struct RdsIngestOutcome(
     /// </summary>
     public static RdsIngestOutcome Read(
         int rows, int foreignZoneLines = 0, int csvRecordsDiscarded = 0, int forgedCaptures = 0,
-        int raiseShapedSkipped = 0, int filesSkipped = 0, bool resumeFileMissing = false)
+        int raiseShapedSkipped = 0, int filesSkipped = 0, bool resumeFileMissing = false, int slowStatementsDropped = 0)
         => new(rows, true, foreignZoneLines, csvRecordsDiscarded, forgedCaptures, raiseShapedSkipped,
-            filesSkipped, resumeFileMissing);
+            filesSkipped, resumeFileMissing, SlowStatementsDropped: slowStatementsDropped);
 
     /// <summary>
     /// This cycle's outcome after another read pass (#4708): a cycle that finishes a rotated file and then reads
@@ -104,5 +107,6 @@ public readonly record struct RdsIngestOutcome(
             RaiseShapedSkipped + next.RaiseShapedSkipped,
             FilesSkipped + next.FilesSkipped,
             ResumeFileMissing || next.ResumeFileMissing,
-            StoreMs + next.StoreMs);
+            StoreMs + next.StoreMs,
+            SlowStatementsDropped + next.SlowStatementsDropped);
 }

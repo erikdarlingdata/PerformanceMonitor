@@ -2220,6 +2220,43 @@ public sealed class PgLogEventsPipelineTests
     }
 
     /// <summary>
+    /// #12049: a cycle that reads more slow-statement lines than <see cref="PgSlowStatementCap.MaxRowsPerCycle"/> (a target logging
+    /// every statement) stores that many, the SLOWEST ones, keeps every other family's rows, and records how many it left out on the
+    /// run, so the read can say the window is incomplete. A cycle under the cap records nothing.
+    /// </summary>
+    [Fact]
+    public async Task ACycleOverTheSlowStatementCap_StoresTheSlowestRows_AndReportsTheCut()
+    {
+        const int Over = 120;
+        var total = PgSlowStatementCap.MaxRowsPerCycle + Over;
+        var body = new System.Text.StringBuilder();
+        for (var i = 1; i <= total; i++)
+        {
+            body.Append(P).Append("[4102] LOG:  duration: ").Append(i).Append(".000 ms  statement: SELECT ").Append(i).Append(" FROM orders\n");
+        }
+
+        body.Append(P).Append("[4103] ERROR:  canceling statement due to statement timeout\n");
+
+        var context = TestContext();
+        using var reader = new FakeReader(new object?[][] { new object?[] { body.ToString(), "UTC" } });
+        var rows = await PgLogEventsCollector.Instance.ReadAsync(reader, context, CancellationToken.None);
+
+        var slow = rows.Where(r => r.Family == PgLogFamilies.SlowStatement).ToList();
+        Assert.Equal(PgSlowStatementCap.MaxRowsPerCycle, slow.Count);
+        Assert.Equal(Over + 1L, slow.Min(r => r.Metrics.DurationMs));
+        Assert.Equal((long)total, slow.Max(r => r.Metrics.DurationMs));
+        Assert.Contains(rows, r => r.Family == PgLogFamilies.Error);
+        var measured = Assert.Single(context.Measurements);
+        Assert.Equal(PgSlowStatementCap.DroppedMeasurement, measured.Label);
+        Assert.Equal(Over, measured.Value);
+
+        var quietContext = TestContext();
+        using var quietReader = new FakeReader(new object?[][] { new object?[] { SelfHostedLog, "UTC" } });
+        await PgLogEventsCollector.Instance.ReadAsync(quietReader, quietContext, CancellationToken.None);
+        Assert.DoesNotContain(quietContext.Measurements, m => m.Label == PgSlowStatementCap.DroppedMeasurement);
+    }
+
+    /// <summary>
     /// #4046: with the target's log_timezone at UTC, one line stamped in another zone among the UTC lines no
     /// longer refuses the read. The fixture's fifteen events are classified, the other zone's line is skipped and
     /// counted on the run, and the runner's note names the setting and the issue beside the count.
