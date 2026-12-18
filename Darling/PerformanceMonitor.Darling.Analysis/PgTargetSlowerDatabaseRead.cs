@@ -28,6 +28,7 @@ public sealed partial class PgTargetFactCollector
     {
         try
         {
+            if (context.ServerId > int.MinValue) return;
             var slower = await DarlingPgFingerprintFleetReader.ReadSlowerDatabasesAsync(
                 _postgres, context.ServerId, context.TimeRangeStart, context.TimeRangeEnd, context.CancellationToken);
             if (slower.Count == 0) return;
