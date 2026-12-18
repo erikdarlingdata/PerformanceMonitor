@@ -1284,6 +1284,20 @@ public static class DarlingPgTrendReader
                 temp_files    - LAG(temp_files)    OVER series AS raw_temp_files,
                 temp_bytes    - LAG(temp_bytes)    OVER series AS raw_temp_bytes,
                 deadlocks     - LAG(deadlocks)     OVER series AS raw_deadlocks,
+                session_time,
+                active_time,
+                idle_in_transaction_time,
+                sessions,
+                sessions_abandoned,
+                sessions_fatal,
+                sessions_killed,
+                session_time       - LAG(session_time)       OVER series AS raw_session_time,
+                active_time        - LAG(active_time)        OVER series AS raw_active_time,
+                idle_in_transaction_time - LAG(idle_in_transaction_time) OVER series AS raw_idle_in_transaction_time,
+                sessions           - LAG(sessions)           OVER series AS raw_sessions,
+                sessions_abandoned - LAG(sessions_abandoned) OVER series AS raw_sessions_abandoned,
+                sessions_fatal     - LAG(sessions_fatal)     OVER series AS raw_sessions_fatal,
+                sessions_killed    - LAG(sessions_killed)    OVER series AS raw_sessions_killed,
                 (ROW_NUMBER() OVER series > 1
                  AND stats_reset IS DISTINCT FROM LAG(stats_reset) OVER series) AS reset_here
             FROM pg_database_stats
@@ -1306,58 +1320,22 @@ public static class DarlingPgTrendReader
                 CASE WHEN raw_temp_files    < 0 THEN temp_files    ELSE raw_temp_files    END AS d_temp_files,
                 CASE WHEN raw_temp_bytes    < 0 THEN temp_bytes    ELSE raw_temp_bytes    END AS d_temp_bytes,
                 CASE WHEN raw_deadlocks     < 0 THEN deadlocks     ELSE raw_deadlocks     END AS d_deadlocks,
-                (reset_here
-                 OR LEAST(raw_xact_commit, raw_xact_rollback, raw_blks_read, raw_blks_hit,
-                          raw_temp_files, raw_temp_bytes, raw_deadlocks) < 0) AS counter_reset
-            FROM sampled
-            WHERE interval_seconds IS NOT NULL
-        ),
-        /* #12053: the session counters (V367), differenced over the FILLED rows only. The collector fills them on one
-           capture in fifteen minutes and writes NULL on the rest, and a row stored before V367 has none, so a LAG over
-           every row would be NULL on all but nothing. tup_returned is NULL on exactly the unfilled rows and on no filled
-           one. The interval is therefore the gap between two filled rows, and it is stamped at the later one, which
-           is the collection_time per_interval joins on. */
-        session_sampled AS (
-            SELECT
-                collection_time,
-                session_time,
-                active_time,
-                idle_in_transaction_time,
-                sessions,
-                sessions_abandoned,
-                sessions_fatal,
-                sessions_killed,
-                session_time       - LAG(session_time)       OVER series AS raw_session_time,
-                active_time        - LAG(active_time)        OVER series AS raw_active_time,
-                idle_in_transaction_time - LAG(idle_in_transaction_time) OVER series AS raw_idle_in_transaction_time,
-                sessions           - LAG(sessions)           OVER series AS raw_sessions,
-                sessions_abandoned - LAG(sessions_abandoned) OVER series AS raw_sessions_abandoned,
-                sessions_fatal     - LAG(sessions_fatal)     OVER series AS raw_sessions_fatal,
-                sessions_killed    - LAG(sessions_killed)    OVER series AS raw_sessions_killed
-            FROM pg_database_stats
-            WHERE server_id = $1
-            AND   database_name IS NOT DISTINCT FROM $2
-            AND   collection_time >= $3
-            AND   collection_time <= $4
-            AND   tup_returned IS NOT NULL
-            WINDOW series AS (
-                ORDER BY collection_time
-            )
-        ),
-        session_differenced AS (
-            SELECT
-                collection_time,
-                /* The same take-it-whole rule per column as the base counters. NULL - LAG is NULL, which no CASE arm
-                   turns into a measured zero, so a server below 14 and a series' first filled row stay NULL. They are
-                   kept OUT of the LEAST above, so a column that never existed cannot flag a reset. */
+                /* #12053: the session counters (V367) follow the same take-it-whole rule per column, and stay NULL when
+                   an end of the interval carried none: a row stored before V367 and every row of a server below 14 have no
+                   value, and NULL - LAG is NULL, which no CASE arm turns into a measured zero. They are kept OUT of the
+                   LEAST below, so a column that never existed cannot flag a reset. */
                 CASE WHEN raw_session_time       < 0 THEN session_time       ELSE raw_session_time       END AS d_session_time,
                 CASE WHEN raw_active_time        < 0 THEN active_time        ELSE raw_active_time        END AS d_active_time,
                 CASE WHEN raw_idle_in_transaction_time < 0 THEN idle_in_transaction_time ELSE raw_idle_in_transaction_time END AS d_idle_in_transaction_time,
                 CASE WHEN raw_sessions           < 0 THEN sessions           ELSE raw_sessions           END AS d_sessions,
                 CASE WHEN raw_sessions_abandoned < 0 THEN sessions_abandoned ELSE raw_sessions_abandoned END AS d_sessions_abandoned,
                 CASE WHEN raw_sessions_fatal     < 0 THEN sessions_fatal     ELSE raw_sessions_fatal     END AS d_sessions_fatal,
-                CASE WHEN raw_sessions_killed    < 0 THEN sessions_killed    ELSE raw_sessions_killed    END AS d_sessions_killed
-            FROM session_sampled
+                CASE WHEN raw_sessions_killed    < 0 THEN sessions_killed    ELSE raw_sessions_killed    END AS d_sessions_killed,
+                (reset_here
+                 OR LEAST(raw_xact_commit, raw_xact_rollback, raw_blks_read, raw_blks_hit,
+                          raw_temp_files, raw_temp_bytes, raw_deadlocks) < 0) AS counter_reset
+            FROM sampled
+            WHERE interval_seconds IS NOT NULL
         ),
         per_interval AS (
         SELECT
@@ -1409,7 +1387,6 @@ public static class DarlingPgTrendReader
             d_sessions_killed,
             coalesce(counter_reset, false) AS counter_reset
         FROM differenced
-        LEFT JOIN session_differenced USING (collection_time)
         )
         /* #3897: the intervals above, gathered into buckets of $5 minutes. Counts (commits, rollbacks, block
            accesses, temp files and bytes, deadlocks) are summed; the rates are the bucket's summed counts over the

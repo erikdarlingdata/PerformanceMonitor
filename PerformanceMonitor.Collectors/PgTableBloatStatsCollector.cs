@@ -209,13 +209,11 @@ SELECT
     " + /* #12051 (V367): the table access counters of the same pg_stat_user_tables row, appended last. They join
        on the outside so the estimate arithmetic below is untouched. A table with no statistics row yields NULLs,
        which a read treats as not sampled. All eight are cumulative since the database's stats_reset and exist on
-       every major this repo monitors (13 and later). idx_scan and idx_tup_fetch are NULL in pg_stat_user_tables for a table
-       with no index, which is a measured zero here (#12051): a large heap with no index reads as all sequential scans, not as
-       "not recorded". NULL stays for a table with no statistics row at all. */ @"
+       every major this repo monitors (13 and later). */ @"
     u.seq_scan::bigint                                                   AS seq_scan,
     u.seq_tup_read::bigint                                               AS seq_tup_read,
-    CASE WHEN u.relid IS NULL THEN NULL ELSE coalesce(u.idx_scan, 0)::bigint END         AS idx_scan,
-    CASE WHEN u.relid IS NULL THEN NULL ELSE coalesce(u.idx_tup_fetch, 0)::bigint END    AS idx_tup_fetch,
+    u.idx_scan::bigint                                                   AS idx_scan,
+    u.idx_tup_fetch::bigint                                              AS idx_tup_fetch,
     u.n_tup_ins::bigint                                                  AS n_tup_ins,
     u.n_tup_upd::bigint                                                  AS n_tup_upd,
     u.n_tup_del::bigint                                                  AS n_tup_del,
