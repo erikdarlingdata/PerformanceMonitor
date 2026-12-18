@@ -52,7 +52,7 @@ Copy the eviction fact: grep `ConfigStatStatementsEviction` and `EvictionFinding
 - A key that starts `CONFIG_PG_` also appears as a setting row in `audit_config`. A fact that is not a setting takes a `PG_` key on its source.
 - `ConfigAdvisoryRoots` has a census that allows only convention and posture keys. Score a new advisory above the 0.5 line instead of listing it there.
 - A new fact source moves the pinned source counts. Grep the tests for the source count before the first build.
-- `PgTargetMcpSurfaceTests` allows only `get_pg_*` tools in a PostgreSQL recommendation.
+- `PgTargetMcpSurfaceTests` allows only `get_pg_*` or `get_analysis_*` tools in a PostgreSQL recommendation.
 - First run: `PgConfigAuditTextTests`, `AnalysisTextPunctuationTests`, your finding class.
 
 ### 7. Web and Viewer panels (#12063)
