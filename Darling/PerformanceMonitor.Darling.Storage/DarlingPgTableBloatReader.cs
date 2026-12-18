@@ -310,7 +310,7 @@ public static class DarlingPgTableBloatReader
     /// database counters use: the positive difference per interval, summed, so an interval whose counter went DOWN (a
     /// statistics reset or a crash restart) contributes zero and the figure is a lower bound for that window. A
     /// <c>DROP</c> and re-create under the same name restarts the counters the same way and reads the same. SUM ignores
-    /// the NULL of a series' first sample and of rows stored before V367, and is NULL when nothing carried the column.
+    /// the NULL of a series' first sample and of rows stored before V367, and is NULL when nothing carried the column. The clamp is a CASE, not GREATEST, because GREATEST ignores a NULL and would turn an unsampled column into a zero.
     /// Only a table of at least 1 MB is collected, so a smaller table has no counters.
     /// <para>$1 server_id, $2/$3 window (naive UTC), $4/$5/$6 the page's database, schema and table names, position by position.</para>
     /// </summary>
@@ -345,14 +345,14 @@ public static class DarlingPgTableBloatReader
         )
         SELECT
             database_name, schema_name, table_name,
-            CAST(SUM(GREATEST(c_seq_scan, 0)) AS bigint)      AS seq_scan,
-            CAST(SUM(GREATEST(c_seq_tup_read, 0)) AS bigint)  AS seq_tup_read,
-            CAST(SUM(GREATEST(c_idx_scan, 0)) AS bigint)      AS idx_scan,
-            CAST(SUM(GREATEST(c_idx_tup_fetch, 0)) AS bigint) AS idx_tup_fetch,
-            CAST(SUM(GREATEST(c_n_tup_ins, 0)) AS bigint)     AS n_tup_ins,
-            CAST(SUM(GREATEST(c_n_tup_upd, 0)) AS bigint)     AS n_tup_upd,
-            CAST(SUM(GREATEST(c_n_tup_del, 0)) AS bigint)     AS n_tup_del,
-            CAST(SUM(GREATEST(c_n_tup_hot_upd, 0)) AS bigint) AS n_tup_hot_upd
+            CAST(SUM((CASE WHEN c_seq_scan < 0 THEN 0 ELSE c_seq_scan END)) AS bigint)      AS seq_scan,
+            CAST(SUM((CASE WHEN c_seq_tup_read < 0 THEN 0 ELSE c_seq_tup_read END)) AS bigint)  AS seq_tup_read,
+            CAST(SUM((CASE WHEN c_idx_scan < 0 THEN 0 ELSE c_idx_scan END)) AS bigint)      AS idx_scan,
+            CAST(SUM((CASE WHEN c_idx_tup_fetch < 0 THEN 0 ELSE c_idx_tup_fetch END)) AS bigint) AS idx_tup_fetch,
+            CAST(SUM((CASE WHEN c_n_tup_ins < 0 THEN 0 ELSE c_n_tup_ins END)) AS bigint)     AS n_tup_ins,
+            CAST(SUM((CASE WHEN c_n_tup_upd < 0 THEN 0 ELSE c_n_tup_upd END)) AS bigint)     AS n_tup_upd,
+            CAST(SUM((CASE WHEN c_n_tup_del < 0 THEN 0 ELSE c_n_tup_del END)) AS bigint)     AS n_tup_del,
+            CAST(SUM((CASE WHEN c_n_tup_hot_upd < 0 THEN 0 ELSE c_n_tup_hot_upd END)) AS bigint) AS n_tup_hot_upd
         FROM sampled
         GROUP BY database_name, schema_name, table_name
         """;
