@@ -41,7 +41,7 @@ namespace PerformanceMonitor.Collectors;
 /// after the severity on every primary line (<c>LOG:  00000: connection received</c>) and one <c>LOCATION:</c>
 /// companion per entry. An entry that carried a <c>LOCATION:</c> line gets its text as
 /// <see cref="PgLogEntry.Location"/>, and its message loses a front of five characters of <c>[0-9A-Z]</c>, a colon
-/// and a space, which becomes <see cref="PgLogEntry.SqlState"/> when the prefix gave none, so the entry equals its
+/// and a space, which becomes <see cref="PgLogEntry.SqlState"/> over any prefix value, so the entry equals its
 /// csvlog twin. An entry with no <c>LOCATION:</c> line is read as written: a default server writes none, so a message
 /// that merely starts like a SQLSTATE stays whole. The line counts only as a companion of the same backend, after the
 /// forged-label rule, so text inside a message, a tab continuation, a STATEMENT or a prefix field never sets it.</para>
@@ -774,8 +774,8 @@ public static class PgLogEntryAssembler
                     _open = null;
                     break;
                 default:
-                    /* QUERY: kept in RawText for identity, not as a field. It is the internal query of a PL
-                       function (literals and all), and has no column. */
+                    /* QUERY and BACKTRACE: kept in RawText for identity, not as fields. QUERY is the internal
+                       query of a PL function (literals and all), and has no column. */
                     _open = null;
                     break;
             }
@@ -831,8 +831,9 @@ public static class PgLogEntryAssembler
 
             if (_locationSeen && StripSqlStateFront(message, out var stripped) is { } frontState)
             {
+                /* The server wrote this one. The prefix value is a shape guess (a five-digit %x reads as one). */
                 message = stripped;
-                sqlState ??= frontState;
+                sqlState = frontState;
             }
 
             return new PgLogEntry(

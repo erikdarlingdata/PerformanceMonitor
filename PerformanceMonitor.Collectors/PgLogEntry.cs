@@ -54,8 +54,8 @@ namespace PerformanceMonitor.Collectors;
 /// <param name="UserName">From the prefix where it carried <c>%u@%d</c>; null otherwise. A family parser
 /// may override from the message (connection lines name the user themselves).</param>
 /// <param name="DatabaseName">From the prefix where it carried <c>%u@%d</c>; null otherwise.</param>
-/// <param name="SqlState">From the prefix where it carried <c>%e</c>, else from the front of a verbose stderr
-/// entry's message (#12065); null otherwise. The default stderr prefix does not carry it, so this is null on most
+/// <param name="SqlState">From the front of a verbose stderr entry's message (#12065), else from the prefix where
+/// it carried <c>%e</c>; null otherwise. The default stderr prefix does not carry it, so this is null on most
 /// self-hosted targets that are not verbose.</param>
 /// <param name="RawText">The whole entry as it appeared in the log — every line, verbatim. Hashed for
 /// identity across overlapping tail reads; never stored.</param>

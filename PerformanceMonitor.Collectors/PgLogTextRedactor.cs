@@ -594,7 +594,8 @@ public static class PgLogTextRedactor
         return (null, -1);
     }
 
-    /* auto_explain's report (auto_explain.c): "duration: N ms  plan:", and the plan on the lines under it. */
+    /* auto_explain's report (auto_explain.c): "duration: N ms  plan:", and the plan on the lines under it. Read
+       after a verbose log's SQLSTATE front, which an entry cut before its LOCATION line keeps (#12065). */
     private static readonly TimeBoundPattern s_planHead = new(
         @"^duration: [0-9]+(?:\.[0-9]+)? ms  plan:$",
         RegexOptions.Compiled | RegexOptions.CultureInvariant,
@@ -606,7 +607,8 @@ public static class PgLogTextRedactor
     {
         try
         {
-            return firstLineMessage is not null && s_planHead.IsMatch(firstLineMessage);
+            return firstLineMessage is not null
+                && s_planHead.IsMatch(firstLineMessage[StatePrefixLength(firstLineMessage)..]);
         }
         catch (RegexMatchTimeoutException)
         {
@@ -634,7 +636,8 @@ public static class PgLogTextRedactor
 
         try
         {
-            if (!s_planHead.IsMatch(message![..newline]))
+            var head = message![..newline];
+            if (!s_planHead.IsMatch(head[StatePrefixLength(head)..]))
             {
                 return message;
             }

@@ -567,15 +567,16 @@ public sealed class PgVerboseStderrEntryTests
     }
 
     [Fact]
-    public void TheFirstLocationLineWinsAndAPrefixSqlStateWinsOverTheFront()
+    public void TheFirstLocationLineWinsAndTheFrontSqlStateWinsOverAFiveDigitPrefixField()
     {
+        /* The prefix field is a transaction id (%x) that happens to be five digits long. */
         var entry = Only(
-            "2026-12-18 16:09:14.049 UTC [1176] 42P01 ERROR:  22012: division by zero\n"
-            + "2026-12-18 16:09:14.049 UTC [1176] 42P01 LOCATION:  int4div, int.c:870\n"
-            + "2026-12-18 16:09:14.049 UTC [1176] 42P01 LOCATION:  other, other.c:1");
+            "2026-12-18 16:09:14.049 UTC [1176] 48213 ERROR:  22012: division by zero\n"
+            + "2026-12-18 16:09:14.049 UTC [1176] 48213 LOCATION:  int4div, int.c:870\n"
+            + "2026-12-18 16:09:14.049 UTC [1176] 48213 LOCATION:  other, other.c:1");
 
         Assert.Equal("division by zero", entry.Message);
-        Assert.Equal("42P01", entry.SqlState);
+        Assert.Equal("22012", entry.SqlState);
         Assert.Equal("int4div, int.c:870", entry.Location);
     }
 
@@ -636,5 +637,27 @@ public sealed class PgVerboseStderrEntryTests
         Assert.Equal(csv.Context, stderr.Context);
         Assert.Equal(csv.SqlState, stderr.SqlState);
         Assert.DoesNotContain("4111111111111111", stderr.Message);
+    }
+
+    [Fact]
+    public void AVerbosePlanReportCutBeforeItsLocationLineIsStoredWithItsPlanWithheld()
+    {
+        /* auto_explain.log_level = warning sends the report to the error family. The read ended before the
+           LOCATION line, so the entry keeps its SQLSTATE front. */
+        var entry = Only(
+            "2026-12-18 16:09:14.049 UTC [1176] 0 WARNING:  01000: duration: 12.345 ms  plan:\n"
+            + "\t{\n"
+            + "\t  \"Query Text\": \"SELECT 1 FROM app.orders WHERE card = '4111111111111111'\",\n"
+            + "\t  \"Plan\": { \"Node Type\": \"Seq Scan\" }\n"
+            + "\t}");
+
+        Assert.Null(entry.Location);
+        Assert.StartsWith("01000: duration: 12.345 ms  plan:", entry.Message);
+
+        var stored = PgLogEvent.From(entry, PgLogFamilies.Error);
+
+        Assert.DoesNotContain("4111111111111111", stored.Message);
+        Assert.DoesNotContain("Query Text", stored.Message);
+        Assert.Contains(PgLogTextRedactor.WithheldPlan, stored.Message);
     }
 }

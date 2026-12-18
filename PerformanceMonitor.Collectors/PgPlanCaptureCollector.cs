@@ -130,7 +130,7 @@ public sealed class PgPlanCaptureCollector : PostgresCollectorDefinitionBase<PgP
        PgNoStderrLogFileException, and the two arms are mutually exclusive by construction (one needs the
        setting off, the other needs it on). */
     /* The marker text the regexp anchors on, spliced as its own literal so the binary-route amplification
-       guard below (item 1, #4058) and the pattern's own literal stay ONE spelling. */
+       guard below (item 1, #4058) and the pattern are built from the same constants. */
     private const string PlanSeverityLiteral = "LOG:  ";
     private const string PlanDurationLiteral = "duration: ";
     private const string PlanMarkerLiteral = PlanSeverityLiteral + PlanDurationLiteral;

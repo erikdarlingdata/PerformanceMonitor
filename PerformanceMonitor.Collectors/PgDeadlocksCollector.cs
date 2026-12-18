@@ -164,7 +164,7 @@ SELECT '" + PgNoStderrLogFileException.Marker + @"', NULL
 WHERE " + PgServerLogTail.NoStderrLogFileMarkerSql;
 
     /* The marker text the regexp anchors on — 'ERROR:  deadlock detected' — spliced as its own literal
-       so the amplification guard below (item 1, #4058) and the pattern's own literal stay ONE spelling. */
+       so the amplification guard below (item 1, #4058) and the pattern are built from the same constants. */
     private const string DeadlockSeverityLiteral = "ERROR:  ";
     private const string DeadlockMessageLiteral = "deadlock detected";
     private const string DeadlockMarkerLiteral = DeadlockSeverityLiteral + DeadlockMessageLiteral;
