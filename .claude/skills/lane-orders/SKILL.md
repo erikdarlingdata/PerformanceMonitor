@@ -76,7 +76,7 @@ While you work:
 
 ## Store migrations
 
-Before you add a store migration, read `migrations.md` in this folder.
+Before you add a store migration, read `migrations.md` in this folder. For a new Darling PostgreSQL collector, store column, rollup, MCP read, analysis fact or panel, read `darling-touch-points.md` in this folder first: it lists the files to edit and the test classes that pin them.
 
 ## Finish
 
