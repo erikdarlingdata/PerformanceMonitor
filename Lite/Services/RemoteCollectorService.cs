@@ -814,6 +814,11 @@ public partial class RemoteCollectorService
                 cmd.CommandText = "CHECKPOINT";
                 await cmd.ExecuteNonQueryAsync(cancellationToken);
                 hold = clock.GetElapsedTime(acquired, clock.GetTimestamp());
+
+                /* #12042: a CHECKPOINT that cut the file short (#12041) returns as if it worked. The file's length is checked against what DuckDB
+                   reports, inside this hold: no writer is in flight, so no block is counted that is not yet written. The hold above is measured
+                   before the check, so the logged hold is the CHECKPOINT's. A short file stops collection (DuckDbInitializer.CheckStoreLengthAfterCheckpoint). */
+                _duckDb.CheckStoreLengthAfterCheckpoint(writeLockHeld: true);
             }
 
             if (hold >= CheckpointHoldLogThreshold)

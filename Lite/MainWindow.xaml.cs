@@ -251,6 +251,10 @@ public partial class MainWindow : Window
 
         // Initialize services (with loggers wired to AppLogger)
         _databaseInitializer = new DuckDbInitializer(App.DatabasePath, new AppLoggerAdapter<DuckDbInitializer>());
+        /* #12042: a store found damaged stops collection. The status bar says so and so does a tray balloon. Reads fail in many places and none
+           shares a catch, so the one process hook sees the DuckDB error where it is thrown. */
+        _databaseInitializer.StoreDamaged += OnStoreDamaged;
+        AppDomain.CurrentDomain.FirstChanceException += _databaseInitializer.OnFirstChanceException;
         /* Webhook service is constructed first and injected into the email service
            (Plan E E3c): the shared send core fans out to it. The history store is shared
            by both so the webhook service can seed its cooldown across restart (#1145). */
@@ -872,6 +876,24 @@ public partial class MainWindow : Window
     /// find it falls back to re-running Setup.exe — the exact outcome this balloon was written to
     /// prevent. A label survives the button being moved; a path does not.</para>
     /// </summary>
+    /// <summary>#12042: the store is damaged. Raised on the thread that found it, so the paint and the balloon go to the UI thread.</summary>
+    private void OnStoreDamaged(LocalDatabaseHealth health)
+    {
+        Dispatcher.BeginInvoke(() =>
+        {
+            UpdateStatusBar();
+            if (HeadlessUi.Skips("the damaged store balloon"))
+            {
+                return;
+            }
+
+            _trayService?.ShowNotification(
+                "Local database damaged",
+                $"Lite's local database file is damaged: {health.DamagedPath}. Collection is stopped. Close Lite, then restore the file from a backup or move it aside.",
+                Hardcodet.Wpf.TaskbarNotification.BalloonIcon.Error);
+        });
+    }
+
     private void AnnounceUpdate(string? version)
     {
         /* #9142: a headless instance cannot show the balloon, and nobody could click About. The update check has already logged the news (#9745). */
@@ -925,6 +947,7 @@ public partial class MainWindow : Window
         // Dispose system tray
         _resumeGuard?.Dispose();
         _trayService?.Dispose();
+        AppDomain.CurrentDomain.FirstChanceException -= _databaseInitializer.OnFirstChanceException;
 
         // Stop background collection with timeout
         _backgroundCts?.Cancel();
@@ -1200,7 +1223,9 @@ public partial class MainWindow : Window
         _collectionStoppedShown = localDatabase.CollectionStopped;
         if (localDatabase.CollectionStopped)
         {
-            CollectionStatusText.Text = "Collection: Stopped (local database failed)";
+            CollectionStatusText.Text = localDatabase.State == LocalDatabaseState.Damaged
+                ? "Collection: Stopped (local database damaged)"
+                : "Collection: Stopped (local database failed)";
         }
         else if (_backgroundService != null)
         {
