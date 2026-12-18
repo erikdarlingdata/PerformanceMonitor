@@ -275,9 +275,20 @@ public partial class DuckDbInitializer
         }
     }
 
+    /* Test seam (#12042): runs in the length check between the length read and the second size read, where a checkpoint of DuckDB's own can truncate the file. */
+    internal Action? AfterStoreLengthReadForTests { get; set; }
+
+    private int _lengthCheckQueued;
+
+    /// <summary>Test seam (#12042): the length check the last damaged-store error queued, so a test can await it.</summary>
+    internal Task? QueuedLengthCheckForTests { get; private set; }
+
     /// <summary>
-    /// #12042: marks the store damaged when <paramref name="exception"/> is <see cref="IsDamagedStore"/>. Returns true for that error whether or
-    /// not this call changed the state.
+    /// #12042: true when <paramref name="exception"/> is <see cref="IsDamagedStore"/>, and then queues one length check on a pool thread. The
+    /// error text alone never marks the store damaged: another file named like the store (an import folder's, or the old-path store the
+    /// legacy migration reads) fails the same way in this process, and the hook can run on a thread that holds the store lock, where
+    /// taking the read lock would throw. Only a file shorter than DuckDB reports marks it. At most one check is in flight, so a run of
+    /// errors queues one.
     /// </summary>
     internal bool ReportDamagedStore(Exception exception)
     {
@@ -286,15 +297,37 @@ public partial class DuckDbInitializer
             return false;
         }
 
-        MarkDamaged(exception.Message, expectedLength: null);
+        if (Interlocked.CompareExchange(ref _lengthCheckQueued, 1, 0) == 0)
+        {
+            QueuedLengthCheckForTests = Task.Run(() =>
+            {
+                try
+                {
+                    CheckStoreLengthAfterCheckpoint();
+                }
+                catch (Exception ex)
+                {
+                    _logger?.LogDebug(ex, "The store length check queued by a damaged-store error failed");
+                }
+                finally
+                {
+                    Interlocked.Exchange(ref _lengthCheckQueued, 0);
+                }
+            });
+        }
+
         return true;
     }
 
     /// <summary>
-    /// #12042: after a successful CHECKPOINT, compares the store file's length with <c>total_blocks * block_size</c> plus
-    /// <see cref="StoreHeaderBytes"/> from <c>pragma_database_size()</c>. A shorter file is a damaged store. Runs under the read lock, so no
-    /// store writer extends the file between the two reads, and skips when the lock is busy: the next round checks. The size is read before
-    /// the length, so a file that grows between them cannot look short. Returns true when the file was found short.
+    /// #12042: compares the store file's length with <c>total_blocks * block_size</c> plus <see cref="StoreHeaderBytes"/> from
+    /// <c>pragma_database_size()</c>. A shorter file is a damaged store. Runs after a successful CHECKPOINT and after a damaged-store error, under the
+    /// read lock, and skips when the lock is busy: the next round checks. Returns true when the file was found short.
+    ///
+    /// <para>The size is read, then the length, then the size again, and the file is short only when it is shorter than both sizes. Some writers
+    /// run at the read level, so DuckDB's own WAL-threshold checkpoint can truncate the file between one size read and the length. The size
+    /// from before the truncate is then larger than the file, and the size from after it is not (#12042). A file that grows between the reads
+    /// cannot look short either.</para>
     /// </summary>
     internal bool CheckStoreLengthAfterCheckpoint()
     {
@@ -309,25 +342,31 @@ public partial class DuckDbInitializer
             return false;
         }
 
-        long expected;
+        long expectedBefore;
+        long length;
+        long expectedAfter;
         using (var connection = CreateConnection())
         {
             connection.Open();
             using var cmd = connection.CreateCommand();
             cmd.CommandText = "SELECT (total_blocks * block_size)::BIGINT FROM pragma_database_size()";
-            expected = StoreHeaderBytes + Convert.ToInt64(cmd.ExecuteScalar(), CultureInfo.InvariantCulture);
+            expectedBefore = StoreHeaderBytes + Convert.ToInt64(cmd.ExecuteScalar(), CultureInfo.InvariantCulture);
+            length = new FileInfo(StoreFileForLengthCheckForTests ?? _databasePath).Length;
+            AfterStoreLengthReadForTests?.Invoke();
+            expectedAfter = StoreHeaderBytes + Convert.ToInt64(cmd.ExecuteScalar(), CultureInfo.InvariantCulture);
         }
 
-        if (new FileInfo(StoreFileForLengthCheckForTests ?? _databasePath).Length >= expected)
+        var expected = Math.Min(expectedBefore, expectedAfter);
+        if (length >= expected)
         {
             return false;
         }
 
-        MarkDamaged(reason: null, expected);
+        MarkDamaged(expected);
         return true;
     }
 
-    private void MarkDamaged(string? reason, long? expectedLength)
+    private void MarkDamaged(long expectedLength)
     {
         LocalDatabaseHealth health;
 
@@ -353,16 +392,15 @@ public partial class DuckDbInitializer
         }
 
         _logger?.LogError(
-            "Lite's local database file {Path} is damaged. The file is {Length} bytes and {Expected}. Collection and alerting are stopped and Lite does "
+            "Lite's local database file {Path} is damaged. The file is {Length} bytes and DuckDB reports {Expected} bytes. Collection and alerting are stopped and Lite does "
             + "not reopen the file, because a reopen fails on the damage. Close Lite, then restore the file from a backup or move it aside",
-            _databasePath, length,
-            expectedLength is { } expected ? $"DuckDB reports {expected} bytes" : $"a read failed with: {reason}");
+            _databasePath, length, expectedLength);
 
         StoreDamaged?.Invoke(health);
     }
 
     /// <summary>
-    /// Called where a database operation failed. An error that shows a damaged store (<see cref="IsDamagedStore"/>) marks it damaged. Any other error than DuckDB's FATAL error is ignored. A fatal error
+    /// Called where a database operation failed. An error that shows a damaged store (<see cref="IsDamagedStore"/>) queues a length check (<see cref="ReportDamagedStore"/>). Any other error than DuckDB's FATAL error is ignored. A fatal error
     /// marks the database as reopening and starts one reopen in the background, unless a reopen is already running
     /// or the database has already failed. After <see cref="MaxReopenCycles"/> reopens in this run of Lite, a fatal
     /// error marks it failed instead.

@@ -167,21 +167,30 @@ public class DamagedStoreTests : IDisposable
         Assert.False(DuckDbInitializer.IsDamagedStore(new InvalidOperationException(error.Message), cutPath));
     }
 
-    [Fact]
-    public async Task AFileShorterThanDuckDbReports_IsADamagedStore_ThatStopsCollectionAndSaysWhere()
+    /* DuckDB holds an open store's file, so the cut is made on a copy while nothing has the store open. The store is then opened again, and a
+       test points the length check at the copy: its length is compared with the size DuckDB reports for the live store. */
+    private async Task<(DuckDbInitializer Store, string CutPath)> OpenStoreWithACutCopyAsync()
     {
         var first = await OpenStoreWithRowsAsync();
         var (totalBlocks, blockSize) = Blocks(first);
         first.Dispose();
 
-        /* DuckDB holds an open store's file, so the cut is made on a copy while nothing has the store open, then the store is opened again and
-           the check is pointed at the copy. Its length is compared with the size DuckDB reports for the live store. */
         var cutPath = Path.Combine(_tempDir, "cut.duckdb");
         File.Copy(_dbPath, cutPath);
         CutToHalfTheBlocks(cutPath, totalBlocks, blockSize);
         var duckDb = new DuckDbInitializer(_dbPath);
         _initializers.Add(duckDb);
         await duckDb.InitializeAsync();
+        return (duckDb, cutPath);
+    }
+
+    private string DamagedMessage() =>
+        $"IO Error: Could not read file \"{Path.GetFileName(_dbPath)}\" (error in ReadFile(location: 129249280, nr_bytes: 262144)): Reached the end of the file";
+
+    [Fact]
+    public async Task AFileShorterThanDuckDbReports_IsADamagedStore_ThatStopsCollectionAndSaysWhere()
+    {
+        var (duckDb, cutPath) = await OpenStoreWithACutCopyAsync();
         Assert.False(duckDb.CheckStoreLengthAfterCheckpoint());
 
         var raised = new List<LocalDatabaseHealth>();
@@ -209,16 +218,33 @@ public class DamagedStoreTests : IDisposable
     }
 
     [Fact]
-    public async Task ADamagedReadReportedThroughReportFailure_StopsCollectionOnce_AndNeverReopens()
+    public async Task ADamagedStoreErrorOnAHealthyStore_DoesNotMarkItDamaged()
     {
+        /* Another file named monitor.duckdb (an import folder's, the old-path store the legacy migration reads) fails with the same text. */
         var duckDb = await OpenStoreWithRowsAsync();
         var raised = 0;
         duckDb.StoreDamaged += _ => raised++;
-        var damaged = DamagedRead(
-            $"IO Error: Could not read file \"{Path.GetFileName(_dbPath)}\" (error in ReadFile(location: 129249280, nr_bytes: 262144)): Reached the end of the file");
+
+        duckDb.ReportFailure(DamagedRead(DamagedMessage()));
+        await duckDb.QueuedLengthCheckForTests!;
+
+        Assert.Equal(LocalDatabaseState.Healthy, duckDb.LocalDatabaseHealth.State);
+        Assert.Equal(0, raised);
+    }
+
+    [Fact]
+    public async Task ADamagedStoreErrorOnAShortFile_StopsCollectionOnce_AndNeverReopens()
+    {
+        var (duckDb, cutPath) = await OpenStoreWithACutCopyAsync();
+        duckDb.StoreFileForLengthCheckForTests = cutPath;
+        var raised = 0;
+        duckDb.StoreDamaged += _ => raised++;
+        var damaged = DamagedRead(DamagedMessage());
 
         duckDb.ReportFailure(damaged);
+        await duckDb.QueuedLengthCheckForTests!;
         duckDb.ReportFailure(damaged);
+        await duckDb.QueuedLengthCheckForTests!;
 
         Assert.Equal(LocalDatabaseState.Damaged, duckDb.LocalDatabaseHealth.State);
         Assert.Equal(1, raised);
@@ -228,14 +254,15 @@ public class DamagedStoreTests : IDisposable
     [Fact]
     public async Task TheFirstChanceHook_SeesAReadFailureNoCatchReports()
     {
-        var duckDb = await OpenStoreWithRowsAsync();
+        var (duckDb, cutPath) = await OpenStoreWithACutCopyAsync();
+        duckDb.StoreFileForLengthCheckForTests = cutPath;
         AppDomain.CurrentDomain.FirstChanceException += duckDb.OnFirstChanceException;
         try
         {
             /* A read that fails and is swallowed by its own caller never reaches ReportFailure. */
             try
             {
-                throw DamagedRead($"IO Error: Could not read file \"{Path.GetFileName(_dbPath)}\": Reached the end of the file");
+                throw DamagedRead(DamagedMessage());
             }
             catch (DuckDBException)
             {
@@ -247,23 +274,60 @@ public class DamagedStoreTests : IDisposable
             AppDomain.CurrentDomain.FirstChanceException -= duckDb.OnFirstChanceException;
         }
 
+        await duckDb.QueuedLengthCheckForTests!;
         Assert.Equal(LocalDatabaseState.Damaged, duckDb.LocalDatabaseHealth.State);
+    }
+
+    [Fact]
+    public async Task AFileThatADatabaseCheckpointShrankBetweenTheReads_IsNotShort()
+    {
+        /* The copy is the store as it was with one table. Then a second table grows the store, so the size DuckDB reports is larger than the copy.
+           While the length check runs, the table is dropped and a checkpoint truncates the store, as DuckDB's own WAL-threshold checkpoint can. */
+        var first = await OpenStoreWithRowsAsync();
+        first.Dispose();
+        var copyPath = Path.Combine(_tempDir, "before.duckdb");
+        File.Copy(_dbPath, copyPath);
+        var duckDb = new DuckDbInitializer(_dbPath);
+        _initializers.Add(duckDb);
+        await duckDb.InitializeAsync();
+        using (var connection = duckDb.CreateConnection())
+        {
+            connection.Open();
+            Execute(connection, "CREATE TABLE grown AS SELECT i, CAST(random() AS VARCHAR) AS s FROM range(400000) r(i)");
+            Execute(connection, "CHECKPOINT");
+        }
+
+        duckDb.StoreFileForLengthCheckForTests = copyPath;
+        var (grownBlocks, blockSize) = Blocks(duckDb);
+        Assert.True(DuckDbInitializer.StoreHeaderBytes + grownBlocks * blockSize > new FileInfo(copyPath).Length, "the size read before the truncate is larger than the file");
+        duckDb.AfterStoreLengthReadForTests = () =>
+        {
+            using var connection = duckDb.CreateConnection();
+            connection.Open();
+            Execute(connection, "DROP TABLE grown");
+            Execute(connection, "CHECKPOINT");
+        };
+
+        Assert.False(duckDb.CheckStoreLengthAfterCheckpoint());
+        Assert.Equal(LocalDatabaseState.Healthy, duckDb.LocalDatabaseHealth.State);
     }
 
     [Fact]
     public async Task AToolThatFailsWhileTheStoreIsDamaged_AnswersWithTheDamagedStore_NotTheRawIoError()
     {
-        var duckDb = await OpenStoreWithRowsAsync();
+        var (duckDb, cutPath) = await OpenStoreWithACutCopyAsync();
         var data = new LocalDataService(duckDb);
         await using var host = await ToolHost.StartAsync(data, new ServerManager(_configDir));
 
-        var raw = DamagedRead($"IO Error: Could not read file \"{Path.GetFileName(_dbPath)}\": Reached the end of the file");
+        var raw = DamagedRead(DamagedMessage());
         ProbeTools.Failure = raw;
 
         var beforeDamage = await host.CallAsync();
         Assert.Contains("Reached the end of the file", beforeDamage, StringComparison.Ordinal);
 
+        duckDb.StoreFileForLengthCheckForTests = cutPath;
         duckDb.ReportFailure(raw);
+        await duckDb.QueuedLengthCheckForTests!;
         var afterDamage = await host.CallAsync();
 
         Assert.DoesNotContain("Reached the end of the file", afterDamage, StringComparison.Ordinal);
