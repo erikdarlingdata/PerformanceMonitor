@@ -497,7 +497,7 @@ public static class DarlingPgStatementReader
     public sealed record PgFingerprintGroupPage(List<PgFingerprintGroupRow> Rows, long WindowTotalExecTimeMs, long NoFingerprintExecTimeMs);
 
     /// <summary>
-    /// #12050: the top-queries read grouped by fingerprint. $1 server_id, $2/$3 window (naive UTC), $4 row cap. Sums the stored deltas only (calls, time,
+    /// #12050: the top-queries read grouped by fingerprint. $1 server_id, $2/$3 window (naive UTC), $4 row cap, $5 the calls a database needs to count in the spread (<see cref="PgFingerprintSignal.MinCalls"/>). Sums the stored deltas only (calls, time,
     /// rows), the same columns the default read sums, so a figure matches the default read's sum over the same queryids. No block or WAL figures:
     /// those need the per-series differencing the default read does. Statements with no fingerprint rank in no row. <c>window_total_exec_time_ms</c> is
     /// the whole window and <c>no_fingerprint_exec_time_ms</c> the part of it with no fingerprint. The statement text is one primary key lookup per
@@ -540,9 +540,9 @@ public static class DarlingPgStatementReader
                 CAST(SUM(rows_returned) AS bigint) AS rows_returned,
                 MAX(max_ms) AS max_exec_time_ms,
                 bool_and(is_service) AS is_service_statement,
-                MIN(CAST(total_ms AS double precision) / calls) FILTER (WHERE calls >= {PgFingerprintSignal.MinCalls}) AS fastest_mean_ms,
-                MAX(CAST(total_ms AS double precision) / calls) FILTER (WHERE calls >= {PgFingerprintSignal.MinCalls}) AS slowest_mean_ms,
-                COUNT(*) FILTER (WHERE calls >= {PgFingerprintSignal.MinCalls}) AS compared,
+                MIN(CAST(total_ms AS double precision) / calls) FILTER (WHERE calls >= $5) AS fastest_mean_ms,
+                MAX(CAST(total_ms AS double precision) / calls) FILTER (WHERE calls >= $5) AS slowest_mean_ms,
+                COUNT(*) FILTER (WHERE calls >= $5) AS compared,
                 MIN(any_queryid) AS any_queryid
             FROM per_db
             WHERE statement_fingerprint IS NOT NULL
@@ -584,6 +584,7 @@ public static class DarlingPgStatementReader
         command.Parameters.AddWithValue(DateTime.SpecifyKind(startUtc, DateTimeKind.Unspecified));
         command.Parameters.AddWithValue(DateTime.SpecifyKind(endUtc, DateTimeKind.Unspecified));
         command.Parameters.AddWithValue(limit);
+        command.Parameters.AddWithValue(PgFingerprintSignal.MinCalls);
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
         while (await reader.ReadAsync(cancellationToken))
         {
