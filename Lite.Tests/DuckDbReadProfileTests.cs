@@ -199,7 +199,7 @@ VALUES ({_nextId++}, {Ts(collected)}, {ServerId}, 'TestSrv', 'Db', {queryId}, {p
         AssertProfiled("anomaly-baseline-gate");
         AssertProfiled("anomaly-cpu-window");
         AssertProfiled("anomaly-io-window");
-        Assert.All(Directory.GetFiles(_profiles, "*.json"), f => Assert.True(HasOperatorTiming(f), Path.GetFileName(f)));
+        Assert.All(Directory.GetFiles(_profiles, "anomaly-*.json"), f => Assert.True(HasOperatorTiming(f), Path.GetFileName(f)));
     }
 
     [Fact]
@@ -366,7 +366,9 @@ VALUES ({_nextId++}, {Ts(collected)}, {ServerId}, 'TestSrv', 'Db', {queryId}, {p
             Assert.True(await reader.ReadAsync(TestContext.Current.CancellationToken));
         }
 
-        Assert.Equal(new[] { file }, Directory.GetFiles(_profiles));
+        /* The settings file (#11909) is the one other file the first profiled read leaves. */
+        Assert.Equal(new[] { file }, Directory.GetFiles(_profiles, "probe-*.json"));
+        Assert.Equal(2, Directory.GetFiles(_profiles).Length);
         Assert.Equal(before, File.ReadAllText(file));
         Assert.True(HasOperatorTiming(file));
     }
