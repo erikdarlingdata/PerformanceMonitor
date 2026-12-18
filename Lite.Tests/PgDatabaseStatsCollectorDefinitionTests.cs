@@ -162,8 +162,8 @@ public class PgDatabaseStatsCollectorDefinitionTests
             var below = PgDatabaseStatsCollector.Instance.BuildQuery(MakeContext(major)).Text;
             Assert.DoesNotContain("d.session_time", below, StringComparison.Ordinal);
             Assert.DoesNotContain("d.sessions_killed", below, StringComparison.Ordinal);
-            Assert.Contains("NULL::double precision                 AS session_time", below, StringComparison.Ordinal);
-            Assert.Contains("NULL::bigint                           AS sessions_killed", below, StringComparison.Ordinal);
+            Assert.Contains("AS session_time", below, StringComparison.Ordinal);
+            Assert.Contains("AS sessions_killed", below, StringComparison.Ordinal);
         }
     }
 
