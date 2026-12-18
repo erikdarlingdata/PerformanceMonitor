@@ -91,8 +91,17 @@ public static class RollupSql
     /// </summary>
     private static string ArgMax(string target, string order) => $"(arg_max(struct_pack(v := {Q(target)}), {Q(order)})).v";
 
-    /// <summary>As <see cref="ArgMax"/>, for the row with the smallest <paramref name="order"/>.</summary>
-    private static string ArgMin(string target, string order) => $"(arg_min(struct_pack(v := {Q(target)}), {Q(order)})).v";
+    /// <summary>
+    /// As <see cref="ArgMax"/>, over the rows where <paramref name="target"/> is not NULL: the value at the latest row that
+    /// has one. A counter a collector fills on one capture in several (#12053) is NULL on most rows, so the hour's last row
+    /// would give a NULL `_last` most hours. For a column that is never NULL the filter drops nothing and the row is the same.
+    /// </summary>
+    private static string ArgMaxNonNull(string target, string order) =>
+        $"(arg_max(struct_pack(v := {Q(target)}), {Q(order)}) FILTER (WHERE {Q(target)} IS NOT NULL)).v";
+
+    /// <summary>As <see cref="ArgMaxNonNull"/>, for the earliest row that has a value.</summary>
+    private static string ArgMinNonNull(string target, string order) =>
+        $"(arg_min(struct_pack(v := {Q(target)}), {Q(order)}) FILTER (WHERE {Q(target)} IS NOT NULL)).v";
 
     /// <summary>Splits a `"column=alias"` entry. If there is no `=`, the column is its own alias.</summary>
     private static (string Column, string Alias) SplitAlias(string entry)
@@ -213,8 +222,8 @@ public static class RollupSql
 
         RollupRuleKind.Counter => rule.Columns.SelectMany(c => new[]
         {
-            $"{ArgMin(c, timeColumn)} AS {Q(c + "_first")}",
-            $"{ArgMax(c, timeColumn)} AS {Q(c + "_last")}",
+            $"{ArgMinNonNull(c, timeColumn)} AS {Q(c + "_first")}",
+            $"{ArgMaxNonNull(c, timeColumn)} AS {Q(c + "_last")}",
             // a drop (_d_c < 0) is a reset: count the post-reset value (c) instead of the negative step.
             $"sum(CASE WHEN {Q("_d_" + c)} >= 0 THEN {Q("_d_" + c)} WHEN {Q("_d_" + c)} < 0 THEN {Q(c)} END) AS {Q(c + "_delta_in_hour")}",
             // the same sum with the step from the previous hour's last sample into this hour counted too.

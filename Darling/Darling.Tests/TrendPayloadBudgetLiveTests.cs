@@ -221,6 +221,84 @@ public sealed class TrendPayloadBudgetLiveTests
         }
     }
 
+    /// <summary>
+    /// #12053: <c>get_pg_database_trend</c> with <c>include_sessions</c> true is the widest point the read has (eight more
+    /// fields), so its cap is 540 points rather than the default read's. Every raw row here carries all seven session
+    /// counters and every one steps on each row, so every bucket prints all eight session fields: the heaviest answer the
+    /// read can give. The widest week it admits stays under <see cref="CapCeilingBytes"/>, and the one it sizes itself stays
+    /// under the response budget.
+    /// </summary>
+    [Fact]
+    public async Task PgDatabaseTrend_WithSessions_AtItsMaximumPoints_StaysUnderTheCapCeiling()
+    {
+        var cs = ConnectionString;
+        Assert.SkipWhen(string.IsNullOrEmpty(cs), "Set DARLING_TEST_PG to a Postgres connection string to run the live trend payload census.");
+
+        var ct = TestContext.Current.CancellationToken;
+        using var connection = new NpgsqlConnection(cs);
+        await connection.OpenAsync(ct);
+        await PgMigrations.MigrateAsync(connection, ct);
+        await DeleteRowsAsync(connection, ct);
+        await using var postgres = NpgsqlDataSource.Create(cs!);
+
+        var bodySucceeded = false;
+        try
+        {
+            await DarlingMcpTestData.RegisterServerAsync(connection, ServerId, ServerName, ct);
+
+            var now = DateTime.UtcNow;
+            var end = new DateTime(now.Year, now.Month, now.Day, now.Hour, now.Minute, 0).AddMinutes(-1);
+            await PlantAsync(connection, ct, @"
+INSERT INTO pg_database_stats
+    (collection_id, collection_time, server_id, server_name, database_name,
+     xact_commit, xact_rollback, blks_read, blks_hit, temp_files, temp_bytes, deadlocks, stats_reset,
+     session_time, active_time, idle_in_transaction_time, sessions, sessions_abandoned, sessions_fatal, sessions_killed)
+SELECT $1 + n, $2 + n * interval '1 minute', $3, $4, 'StackOverflow2013',
+       6000 * n + (n % 11) * 217, (n % 5) * 3 * n, 1000 * n + (n % 7) * 331, 90000 * n + (n % 13) * 1009,
+       (n / 97) * 3, (n / 97) * 52428800, n / 1440, NULL::timestamp,
+       600000.0 * n + (n % 7) * 1000, 90000.0 * n + (n % 5) * 100, 12000.0 * n + (n % 3) * 10,
+       3 * n + n % 4, n + n % 2, n + n % 3, n + n % 5
+FROM generate_series(0, $5) AS n", 5_000_000L, end.AddMinutes(-WeekMinutes), WeekMinutes);
+
+            var widest = TrendBuckets.NarrowestFitting(WeekMinutes, 1, TrendBuckets.PgDatabaseSessionsMaxPoints);
+            var maxAnswer = await DarlingMcpPgTrendTools.GetPgDatabaseTrend(
+                postgres, ServerName, hours_back: 168, bucket_minutes: widest, include_sessions: true);
+            var measured = new List<string>();
+            Measure(measured, "get_pg_database_trend+sessions@" + widest, 168, maxAnswer, "points", CapCeilingBytes, TrendBuckets.PgDatabaseSessionsMaxPoints);
+
+            var points = JsonDocument.Parse(maxAnswer).RootElement.GetProperty("points");
+            Assert.True(points.GetArrayLength() > TrendBuckets.PgDatabaseSessionsMaxPoints - 50,
+                $"the maximum read answered only {points.GetArrayLength()} points, so it is not measuring the cap");
+            foreach (var field in new[]
+            {
+                "session_time_ms", "active_time_ms", "idle_in_transaction_time_ms", "idle_in_transaction_pct",
+                "sessions", "sessions_abandoned", "sessions_fatal", "sessions_killed",
+            })
+            {
+                foreach (var point in points.EnumerateArray().Skip(1))
+                {
+                    Assert.True(point.TryGetProperty(field, out var value) && value.ValueKind != JsonValueKind.Null,
+                        $"{field} is not filled on the point at {point.GetProperty("collection_time")}, so the answer is lighter than the heaviest one");
+                }
+            }
+
+            foreach (var hours in new[] { 24, 168 })
+            {
+                var auto = await DarlingMcpPgTrendTools.GetPgDatabaseTrend(postgres, ServerName, hours_back: hours, include_sessions: true);
+                MeasureAgainstBudget(measured, new List<string>(), "get_pg_database_trend+sessions", hours, auto, "points");
+                Assert.True(Encoding.UTF8.GetByteCount(auto) <= ResponseBudgetCeilingBytes,
+                    $"get_pg_database_trend with sessions over {hours}h is {Encoding.UTF8.GetByteCount(auto):N0} bytes, over the {ResponseBudgetCeilingBytes:N0}-byte response budget");
+            }
+
+            TestContext.Current.TestOutputHelper?.WriteLine(string.Join(Environment.NewLine, measured));
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(cs!, bodySucceeded, DeleteRowsAsync);
+        }
+    }
+
     /// <summary>#8568: <see cref="Measure"/> for a read held to the response budget itself. The answer names the
     /// width it chose and that <c>bucket_minutes</c> asks for another, and an answer over
     /// <see cref="ResponseBudgetCeilingBytes"/> is added to <paramref name="overBudget"/>, so one run names every
