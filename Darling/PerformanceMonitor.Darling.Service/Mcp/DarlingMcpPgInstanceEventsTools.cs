@@ -139,8 +139,8 @@ public sealed class DarlingMcpPgInstanceEventsTools
                 total_events = page.WindowTotal,
                 truncated,
                 order = "newest first",
-                oldest_returned_at = rows.Count == 0 ? null : McpHelpers.FormatUtcInstant(rows[^1].EventTimeUtc),
-                newest_returned_at = rows.Count == 0 ? null : McpHelpers.FormatUtcInstant(rows[0].EventTimeUtc),
+                oldest_returned_at = rows.Count == 0 ? null : McpHelpers.FormatEffectiveStart(rows[^1].EventTimeUtc),
+                newest_returned_at = rows.Count == 0 ? null : McpHelpers.FormatEffectiveStart(rows[0].EventTimeUtc),
                 note = "event_time is when AWS stamped the event, not when the collector found it. event_kind comes from AWS's own "
                      + "category names, with the message deciding only restart. total_events is the window's count under the kind "
                      + "filter and events_returned is this page. A short list is not proof of a quiet instance unless the collector's "

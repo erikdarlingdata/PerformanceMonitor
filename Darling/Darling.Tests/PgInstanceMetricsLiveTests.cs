@@ -69,6 +69,9 @@ public sealed class PgInstanceMetricsLiveTests
         ServerId = ServerId,
     };
 
+    /// <summary>An RDS client the run never calls (the ownership check is off). The default factory builds a client from the process credentials and throws on a host with none (#12056).</summary>
+    internal static Amazon.RDS.IAmazonRDS UncalledRds() => new Amazon.RDS.AmazonRDSClient(new BasicAWSCredentials("a", "b"), Amazon.RegionEndpoint.USEast1);
+
     private static DarlingCollectorRunner NewRunner(NpgsqlDataSource postgres, RdsCloudWatchReaderTests.FakeCloudWatch cloudWatch)
     {
         var runner = new DarlingCollectorRunner(
@@ -79,7 +82,7 @@ public sealed class PgInstanceMetricsLiveTests
             installId: () => "0a1b2c3d");
 
         runner.UseRdsMetricsIngestorForTests(new RdsInstanceMetricsIngestor(
-            postgres, cloudWatchClientFactory: _ => cloudWatch, verifier: RdsEndpointVerifier.ForTests(enforce: false)));
+            postgres, cloudWatchClientFactory: _ => cloudWatch, rdsClientFactory: _ => UncalledRds(), verifier: RdsEndpointVerifier.ForTests(enforce: false)));
         return runner;
     }
 
@@ -208,7 +211,7 @@ public sealed class PgInstanceMetricsLiveTests
         var cloudWatch = new RdsCloudWatchReaderTests.FakeCloudWatch();
         var ingestor = new RdsInstanceMetricsIngestor(
             NpgsqlDataSource.Create("Host=localhost;Port=1;Username=none;Password=none;Database=none"),
-            cloudWatchClientFactory: _ => cloudWatch, verifier: RdsEndpointVerifier.ForTests(enforce: false));
+            cloudWatchClientFactory: _ => cloudWatch, rdsClientFactory: _ => UncalledRds(), verifier: RdsEndpointVerifier.ForTests(enforce: false));
 
         var outcome = await ingestor.IngestAsync(ServerId, ServerName, "pg.internal.example", cancellationToken: TestContext.Current.CancellationToken);
 

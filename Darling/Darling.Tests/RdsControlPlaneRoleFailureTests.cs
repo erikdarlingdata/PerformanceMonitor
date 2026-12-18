@@ -44,7 +44,7 @@ public class RdsControlPlaneRoleFailureTests
         var cloudWatch = new RdsCloudWatchReaderTests.FakeCloudWatch { Throw = RefreshFailure() };
         await using var postgres = Unused();
         var ingestor = new RdsInstanceMetricsIngestor(
-            postgres, cloudWatchClientFactory: _ => cloudWatch, verifier: RdsEndpointVerifier.ForTests(enforce: false));
+            postgres, cloudWatchClientFactory: _ => cloudWatch, rdsClientFactory: _ => PgInstanceMetricsLiveTests.UncalledRds(), verifier: RdsEndpointVerifier.ForTests(enforce: false));
 
         var thrown = await Record.ExceptionAsync(() => ingestor.IngestAsync(1, "s", InstanceHost, ConnectionString, null, CancellationToken.None));
 
