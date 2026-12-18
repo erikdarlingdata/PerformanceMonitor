@@ -106,6 +106,88 @@ AND   module_name NOT IN ('Adhoc', 'Unknown')
 GROUP BY
     module_name";
 
+    /// <summary>
+    /// The statement read as it was on dev before the texts were found by digest (#11909, <c>git show c236b42ed:Lite/Services/LocalDataService.ObjectUsage.cs</c>,
+    /// <c>ObjectUsageStatementsSql</c>): the distinct texts come from <c>v_query_store_stats</c>, which joins every hot row to the text dimension. Kept
+    /// whole so the differential test runs the old and the new read on one store.
+    /// </summary>
+    internal const string DevSql = @"
+WITH texts AS
+(
+    SELECT
+        database_name,
+        query_id,
+        any_value(query_text) AS query_text
+    FROM v_query_store_stats
+    WHERE server_id = $1
+    AND   COALESCE(interval_start_time_utc, collection_time) >= $3
+    AND   collection_time >= $3 - INTERVAL '1 day'
+    GROUP BY
+        database_name,
+        query_id,
+        hash(query_text)
+),
+wanted AS
+(
+    SELECT
+        database_name,
+        query_id,
+        MAX(query_text) AS query_text
+    FROM texts
+    WHERE database_name = $2
+    OR    regexp_matches(query_text, $2, 'il')
+    GROUP BY
+        database_name,
+        query_id
+),
+deduped AS
+(
+    SELECT
+        s.database_name,
+        s.query_id,
+        arg_max
+        (
+            struct_pack(execution_count := s.execution_count, last_execution_time := s.last_execution_time),
+            (s.collection_time, COALESCE(s.execution_count, -1))
+        ) AS newest
+    FROM v_query_store_stats AS s
+    JOIN wanted AS w
+      ON  w.database_name = s.database_name
+      AND w.query_id IS NOT DISTINCT FROM s.query_id
+    WHERE s.server_id = $1
+    AND   COALESCE(s.interval_start_time_utc, s.collection_time) >= $3
+    AND   s.collection_time >= $3 - INTERVAL '1 day'
+    GROUP BY
+        s.database_name,
+        s.query_id,
+        s.plan_id,
+        s.runtime_stats_interval_id,
+        s.first_execution_time,
+        s.execution_type_desc,
+        s.replica_role
+),
+grouped AS
+(
+    SELECT
+        database_name,
+        query_id,
+        CAST(SUM(struct_extract(newest, 'execution_count')) AS BIGINT) AS executions,
+        MAX(struct_extract(newest, 'last_execution_time')) AS last_execution_time
+    FROM deduped
+    GROUP BY
+        database_name,
+        query_id
+)
+SELECT
+    g.database_name,
+    g.executions,
+    g.last_execution_time,
+    w.query_text
+FROM grouped AS g
+JOIN wanted AS w
+  ON  w.database_name = g.database_name
+  AND w.query_id IS NOT DISTINCT FROM g.query_id";
+
     private static void Run(DuckDBConnection connection, string sql, params object?[] values)
     {
         using var command = connection.CreateCommand();
@@ -221,7 +303,7 @@ GROUP BY
         foreach (var name in new[] { "Sales", "sa_es", "Sa%", "SA.es", "sa(ES", @"sa\ES", "[sa_es]", "Caf\u00e9", "a.b", "nomatch" })
         {
             found += await StoreQueryDifferential.AssertSameRowsAsync(
-                connection, OldSql, LocalDataService.ObjectUsageStatementsSql, new object?[] { ServerId, name, windowStart },
+                connection, OldSql, LocalDataService.ObjectUsageStatementsSqlFor(store), new object?[] { ServerId, name, windowStart },
                 new StoreDifferentialOptions { Unordered = true }, ct);
         }
 
@@ -300,7 +382,7 @@ GROUP BY
             archiveOlderThanDays: 5);
 
         var rows = await StoreQueryDifferential.AssertSameRowsAsync(
-            connection, OldSql, LocalDataService.ObjectUsageStatementsSql, new object?[] { ServerId, "Sales", _end.AddDays(-30) },
+            connection, OldSql, LocalDataService.ObjectUsageStatementsSqlFor(store), new object?[] { ServerId, "Sales", _end.AddDays(-30) },
             new StoreDifferentialOptions { Unordered = true }, ct);
 
         /* Not vacuous: Sales queries 1 to 5 and the NULL query_id, and the two statements of Other that name it. */
@@ -401,6 +483,77 @@ GROUP BY
         Assert.True(rows >= 7, "the seed returned only " + rows + " rows");
     }
 
+    /// <summary>
+    /// #11909: the distinct texts are found by digest for the hot rows (through the dimension once per digest) and by text hash for the archive
+    /// and for hot rows that keep their text inline. This runs dev's read and the new one on one store and compares the rows. The seed holds hot
+    /// rows with a digest, hot rows with inline text and no digest, archived rows, a hot row whose digest the dimension does not hold, one
+    /// query_id with two different texts (the matching one first and last, so a dedupe that kept the first digest of a statement fails), the
+    /// same text under two query_ids and in two databases, a text that matches only by the case-insensitive regex, and a database that
+    /// matches by name with and without text.
+    /// </summary>
+    [Fact]
+    public async Task TheDigestDedupe_ReturnsTheRowsTheViewReadDid_ForTwoTextsOfOneQueryIdSharedTextsAndEveryPlaceTheTextCanBe()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        const string Miss = "select 1 from dbo.nothing";
+        Directory.CreateDirectory(_root);
+        using var store = new DuckDbInitializer(StorePath);
+        using var connection = await SeedAndArchiveAsync(
+            store,
+            c =>
+            {
+                /* One query_id with two texts in the hot table, through the dimension: the non-matching text first for query 1, the matching one first for query 2. */
+                Snapshot(c, _end.AddDays(-3).AddMinutes(1), "Other", 1, 100, 3, Miss + " a", true);
+                Snapshot(c, _end.AddDays(-2).AddMinutes(1), "Other", 1, 101, 4, "select 1 from Sales.dbo.twoTexts", true);
+                Snapshot(c, _end.AddDays(-3).AddMinutes(2), "Other", 2, 102, 5, "select 1 from Sales.dbo.twoTextsFirst", true);
+                Snapshot(c, _end.AddDays(-2).AddMinutes(2), "Other", 2, 103, 6, Miss + " b", true);
+
+                /* The same two-text shape with the texts inline (no digest), and across the dimension and inline for one query_id. */
+                Snapshot(c, _end.AddDays(-3).AddMinutes(3), "Other", 3, 104, 7, Miss + " c", false);
+                Snapshot(c, _end.AddDays(-2).AddMinutes(3), "Other", 3, 105, 8, "select 1 from SALES.dbo.inlineSecond", false);
+                Snapshot(c, _end.AddDays(-3).AddMinutes(4), "Other", 4, 106, 9, Miss + " d", true);
+                Snapshot(c, _end.AddDays(-2).AddMinutes(4), "Other", 4, 107, 10, "select 1 from sales.dbo.mixed", false);
+
+                /* One text under two query_ids and in two databases, in the dimension: each statement is returned with its own counts. */
+                Snapshot(c, _end.AddDays(-2).AddMinutes(5), "Other", 5, 108, 11, "select 1 from Sales.dbo.shared", true);
+                Snapshot(c, _end.AddDays(-2).AddMinutes(6), "Other", 6, 109, 12, "select 1 from Sales.dbo.shared", true);
+                Snapshot(c, _end.AddDays(-2).AddMinutes(7), "Third", 5, 110, 13, "select 1 from Sales.dbo.shared", true);
+
+                /* A text that matches only by the regex: the case and the bracketed name. */
+                Snapshot(c, _end.AddDays(-2).AddMinutes(8), "Other", 7, 111, 14, "select 1 from [sAlEs].dbo.regexOnly", true);
+
+                /* The database's own statements: through the dimension, inline, with no text, and one whose digest the dimension does not hold. */
+                Snapshot(c, _end.AddDays(-2).AddMinutes(9), "Sales", 20, 112, 15, "select 1 from dbo.ownDigest", true);
+                Snapshot(c, _end.AddDays(-2).AddMinutes(10), "Sales", 21, 113, 16, "select 1 from dbo.ownInline", false);
+                Snapshot(c, _end.AddDays(-2).AddMinutes(11), "Sales", 22, 114, 17, null, false);
+                Run(
+                    c,
+                    @"INSERT INTO query_store_stats
+                        (collection_id, collection_time, server_id, server_name, database_name, query_id, plan_id, execution_type_desc, module_name,
+                         execution_count, last_execution_time, runtime_stats_interval_id, interval_start_time_utc, first_execution_time, query_text_digest)
+                      SELECT $1, $2, $3, 'S', 'Sales', 23, 1, 'Regular', 'Adhoc', 18, $2, 115, date_trunc('hour', $2), date_trunc('hour', $2), unhex(sha256('not in the dimension'))",
+                    _nextId--, _end.AddDays(-2).AddMinutes(12), ServerId);
+
+                /* The archive: statements whose only snapshots are old, one whose text is archived and whose hot snapshot carries another text, and one
+                   whose archived text is the matching one of the two texts a hot digest also holds. */
+                Snapshot(c, _end.AddDays(-12).AddMinutes(1), "Other", 30, 200, 21, "select 1 from Sales.dbo.archivedOnly", true);
+                Snapshot(c, _end.AddDays(-12).AddMinutes(2), "Other", 31, 201, 22, "select 1 from Sales.dbo.archivedThenHotOther", false);
+                Snapshot(c, _end.AddDays(-2).AddMinutes(13), "Other", 31, 202, 23, Miss + " e", true);
+                Snapshot(c, _end.AddDays(-12).AddMinutes(3), "Other", 32, 203, 24, Miss + " f", false);
+                Snapshot(c, _end.AddDays(-2).AddMinutes(14), "Other", 32, 204, 25, "select 1 from Sales.dbo.archivedThenHotMatch", true);
+                Snapshot(c, _end.AddDays(-12).AddMinutes(4), "Sales", 33, 205, 26, "select 1 from dbo.ownArchived", true);
+                Snapshot(c, _end.AddDays(-12).AddMinutes(5), "Other", 34, 206, 27, "select 1 from Sales.dbo.shared", true);
+            },
+            archiveOlderThanDays: 5);
+
+        var rows = await StoreQueryDifferential.AssertSameRowsAsync(
+            connection, DevSql, LocalDataService.ObjectUsageStatementsSqlFor(store), new object?[] { ServerId, "Sales", _end.AddDays(-30) },
+            new StoreDifferentialOptions { Unordered = true }, ct);
+
+        /* Not vacuous: the 17 statements wanted (queries 1 to 7, three of the shared text, the database's own four, and five that have archived snapshots). */
+        Assert.True(rows >= 17, "the seed returned only " + rows + " rows");
+    }
+
     [Fact]
     public async Task AStatementThatMentionsTheNameInOnlySomeSnapshots_IsFoundWhicheverBranchHoldsTheText_AndCountsEverySnapshot()
     {
@@ -428,7 +581,7 @@ GROUP BY
         var data = new LocalDataService(store);
         using var read = await data.OpenConnectionAsync();
         using var command = read.CreateCommand();
-        command.CommandText = LocalDataService.ObjectUsageStatementsSql;
+        command.CommandText = LocalDataService.ObjectUsageStatementsSqlFor(store);
         command.Parameters.Add(new DuckDBParameter { Value = ServerId });
         command.Parameters.Add(new DuckDBParameter { Value = "Sales" });
         command.Parameters.Add(new DuckDBParameter { Value = _end.AddDays(-30) });

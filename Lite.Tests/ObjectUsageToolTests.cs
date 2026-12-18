@@ -421,7 +421,7 @@ public sealed class ObjectUsageToolTests : IClassFixture<SharedDuckDbFixture>, I
         {
             var conn = await SeedConnectionAsync();
             using var cmd = conn.CreateCommand();
-            cmd.CommandText = LocalDataService.ObjectUsageStatementsSql;
+            cmd.CommandText = LocalDataService.ObjectUsageStatementsSqlFor(_duckDb);
             cmd.Parameters.Add(new DuckDBParameter { Value = _serverId });
             cmd.Parameters.Add(new DuckDBParameter { Value = name });
             cmd.Parameters.Add(new DuckDBParameter { Value = DateTime.SpecifyKind(Day(60), DateTimeKind.Unspecified) });

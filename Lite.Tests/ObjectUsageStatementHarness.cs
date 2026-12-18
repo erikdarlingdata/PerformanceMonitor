@@ -108,7 +108,8 @@ public sealed class ObjectUsageStatementHarness
             var variants = new (string Name, string Sql)[]
             {
                 ("OLD", OldSql),
-                ("NEW", LocalDataService.ObjectUsageStatementsSql),
+                ("DEV", ObjectUsageStatementReadTests.DevSql),
+                ("NEW", LocalDataService.ObjectUsageStatementsSqlFor(duckDb)),
             }.Where(v => only is null || v.Name == "OLD" || only.Split(',').Contains(v.Name)).ToArray();
             var threads = Env("PM_STMT_THREADS", 0);
             var answers = new Dictionary<string, List<string>>();

@@ -8,6 +8,7 @@
 
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Threading.Tasks;
 using DuckDB.NET.Data;
 using PerformanceMonitor.Analysis.ObjectReferences;
@@ -32,7 +33,7 @@ public partial class LocalDataService
     /// archive-pruning bound the other Query Store reads use. $1 server_id, $2 database_name, $3 the window start (naive UTC).
     ///
     /// <para>The newest snapshot of each interval is a hash aggregate, not a window function (#11909), the same shape as
-    /// <see cref="ObjectUsageStatementsSql"/>. <c>deduped</c> groups on the seven columns the window partitioned on (a GROUP BY puts NULLs
+    /// <see cref="BuildObjectUsageStatementsSql"/>. <c>deduped</c> groups on the seven columns the window partitioned on (a GROUP BY puts NULLs
     /// in one group, as PARTITION BY does) and takes the newest row's values with one <c>arg_max</c> of a struct, so the count, the last
     /// execution time and the module name all come from the same row. The order is the window's: collection_time, then execution_count, with
     /// a NULL count lowest (it was NULLS LAST under DESC), kept by the COALESCE in the key only. The window took module_name from the newest
@@ -129,21 +130,77 @@ LIMIT 1";
     /// a NULL count lowest (it was NULLS LAST under DESC), kept by the COALESCE in the key only. The long-lived process paid about twice the
     /// window's CPU a fresh one did, and the aggregate allocates less.</para>
     /// </summary>
-    internal const string ObjectUsageStatementsSql = @"
-WITH texts AS
-(
+    internal static string ObjectUsageStatementsSqlFor(DuckDbInitializer store)
+    {
+        ArgumentNullException.ThrowIfNull(store);
+        var globs = store.ArchiveParquetGlobs(QueryStoreTable);
+        return BuildObjectUsageStatementsSql(globs.Count == 0 ? null : DuckDbInitializer.ParquetSourceSql(globs));
+    }
+
+    private const string QueryStoreTable = "query_store_stats";
+
+    /// <summary>
+    /// The statement read with the archive's files given as the <c>read_parquet</c> source (null when the store has none). $1 server_id,
+    /// $2 database_name, $3 the window start (naive UTC).
+    ///
+    /// <para><c>texts</c> finds each statement's distinct texts without resolving every hot row's text (#11909). The view
+    /// <c>v_query_store_stats</c> joins every hot row to the text dimension and then hashes the joined text row by row, so the distinct texts
+    /// are found here in two reads that the view cannot split: the hot rows, grouped on the digest column (and the inline text's hash, for
+    /// a row stored before the digest columns, which keeps its text inline) so the dimension is joined once per distinct digest, and the
+    /// archive files, which carry the resolved text inline and no digest (the archive copies the <c>vh_</c> view), grouped on the text's hash
+    /// as before. A hot row's text is the view's: the inline text where there is one, else the dimension's, and NULL where neither. The
+    /// window filters are the view's, applied before the grouping. The archive's rows come through the same
+    /// <c>UNION ALL BY NAME</c> the view uses, against an empty read of the hot source, so a column that no archive file has is NULL there as
+    /// it is in the view. <c>deduped</c> reads the view, as before.</para>
+    /// </summary>
+    internal static string BuildObjectUsageStatementsSql(string? parquetSource)
+    {
+        var dim = LiteTextDimensions.For(QueryStoreTable).Single();
+        var archived = parquetSource is null ? "" : $@"
+    UNION ALL
     SELECT
         database_name,
         query_id,
         any_value(query_text) AS query_text
-    FROM v_query_store_stats
+    FROM
+    (
+        (SELECT * FROM {LiteTextDimensions.HotSource(QueryStoreTable)} LIMIT 0)
+        UNION ALL BY NAME
+        (SELECT * FROM read_parquet({parquetSource}, union_by_name=true))
+    )
     WHERE server_id = $1
     AND   COALESCE(interval_start_time_utc, collection_time) >= $3
     AND   collection_time >= $3 - INTERVAL '1 day'
     GROUP BY
         database_name,
         query_id,
-        hash(query_text)
+        hash(query_text)";
+        return $@"
+WITH texts AS
+(
+    SELECT
+        g.database_name,
+        g.query_id,
+        COALESCE(g.query_text, d.{dim.TextColumn}) AS query_text
+    FROM
+    (
+        SELECT
+            database_name,
+            query_id,
+            {dim.DigestColumn},
+            any_value({dim.TextColumn}) AS query_text
+        FROM {dim.Table}
+        WHERE server_id = $1
+        AND   COALESCE(interval_start_time_utc, collection_time) >= $3
+        AND   collection_time >= $3 - INTERVAL '1 day'
+        GROUP BY
+            database_name,
+            query_id,
+            {dim.DigestColumn},
+            hash({dim.TextColumn})
+    ) AS g
+    LEFT JOIN {dim.DimTable} AS d
+      ON d.digest = g.{dim.DigestColumn}{archived}
 ),
 wanted AS
 (
@@ -205,6 +262,7 @@ FROM grouped AS g
 JOIN wanted AS w
   ON  w.database_name = g.database_name
   AND w.query_id IS NOT DISTINCT FROM g.query_id";
+    }
 
     /// <summary>The parsed statements, shared across reads for the life of the app. A statement text is parsed once whichever window asks for it (#9885).</summary>
     internal static readonly QueryTextScanCache ObjectUsageScanCache = new();
@@ -230,7 +288,7 @@ JOIN wanted AS w
         using (var connection = await OpenConnectionAsync())
         using (var command = connection.CreateCommand())
         {
-            command.CommandText = ObjectUsageStatementsSql;
+            command.CommandText = ObjectUsageStatementsSqlFor(_duckDb);
             command.Parameters.Add(new DuckDBParameter { Value = serverId });
             command.Parameters.Add(new DuckDBParameter { Value = databaseName });
             command.Parameters.Add(new DuckDBParameter { Value = DateTime.SpecifyKind(windowStartUtc, DateTimeKind.Unspecified) });

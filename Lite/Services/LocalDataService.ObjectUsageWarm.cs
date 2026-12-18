@@ -27,7 +27,7 @@ public partial class LocalDataService
 
     /// <summary>
     /// The statement texts of one server over the window, one per (database, query), newest first (#9885). The text is the one
-    /// <see cref="ObjectUsageStatementsSql"/> reads for the same query, whichever database the reader asks about.
+    /// <see cref="ObjectUsageStatementsSqlFor"/> reads for the same query, whichever database the reader asks about.
     /// $1 server_id, $2 the window start (naive UTC).
     /// </summary>
     internal const string ObjectUsageWarmTextsSql = @"
