@@ -35,7 +35,7 @@ namespace PerformanceMonitor.Darling.Service.Mcp;
 public sealed class DarlingMcpPgInstanceEventsTools
 {
     [DarlingToolAccess(ToolAccess.Read)]
-    [McpServerTool(Name = "get_pg_instance_events"), Description("Gets control-plane events of an Aurora or RDS PostgreSQL instance from AWS, newest first, in the window ending at as_of: failover, restart, parameter_change, maintenance, low_storage, other. Filter with event_kind. instance_signals carries the newest CloudWatch value per metric (free storage, replica lag, serverless capacity, billed I/O). cluster_members lists each instance, its role and pending_reboot. Stock PostgreSQL is not_collected, it has no control plane. An empty list is not a quiet instance when the role lacks rds:DescribeEvents: that shows as a precondition, not as empty. <<GUIDE>> Gets what the AWS control plane recorded about the instance or cluster, the events no database connection can see: a failover, a restart or reboot, a parameter group change, maintenance, low storage. Each row is one event with event_time (UTC, when AWS stamped it), source_type (db-instance or db-cluster), source_id, event_kind, categories (AWS's own category names) and message (AWS's text). event_kind is a closed vocabulary: failover, restart, parameter_change, maintenance, low_storage, other. An unknown kind is refused, not read as no events. Kinds come from AWS's categories, with the message deciding only restart, since availability also covers a start and a shutdown. total_events is the window's count under the kind filter, events_returned the limit-bounded page, truncated is observed. The collector reads AWS every 15 minutes and keeps a year. Only an Aurora or RDS target is read: a self-hosted or other stock PostgreSQL target is not_collected for good, with the engine as the reason, and nothing there can be started to change it. When the role has no rds:DescribeEvents the read answers precondition with the missing action, because nothing was read and a quiet list would be taken for a quiet instance. instance_signals is a sibling of events for the same window, read from CloudWatch by its own collector every 5 minutes: one entry per metric and source with value, unit, metric_time (UTC, when CloudWatch stamped the datapoint) and age_minutes against the window end. The metrics are FreeLocalStorage (Aurora) and FreeStorageSpace (RDS) in bytes, ServerlessDatabaseCapacity in ACUs, AuroraReplicaLag in milliseconds and ReplicaLag in seconds, and the Aurora cluster volume VolumeReadIOPs and VolumeWriteIOPs as billed I/O counts per period. A metric the engine does not publish has no entry, which is not zero. Low free storage fails sorts and temp files, the twin of tempdb full. A stale age_minutes means the metric stopped publishing. signals_note says why the list is empty, and a role without cloudwatch:GetMetricData is named there as a precondition while the events still read. cluster_members is the newest cluster snapshot in the window from its own collector every 15 minutes: one entry per instance with member_id, role (writer or reader for an Aurora cluster, instance or replica for an instance), parameter_group_status (AWS's text), pending_reboot (true when a parameter change waits for a reboot), observed_time (when AWS was asked, up to an hour before the snapshot) and observed_age_minutes. cluster_note says why the list is empty.")]
+    [McpServerTool(Name = "get_pg_instance_events"), Description("Gets control-plane events of an Aurora or RDS PostgreSQL instance from AWS, newest first, in the window ending at as_of: failover, restart, parameter_change, maintenance, low_storage, other. Filter with event_kind. instance_signals carries the newest CloudWatch value per metric (free storage, replica lag, serverless capacity, billed I/O). cluster_members lists each instance, its role and pending_reboot. Stock PostgreSQL is not_collected, it has no control plane. An empty list is not a quiet instance when the role lacks rds:DescribeEvents: that shows as a precondition, not as empty. <<GUIDE>> Gets what the AWS control plane recorded about the instance or cluster, the events no database connection can see: a failover, a restart or reboot, a parameter group change, maintenance, low storage. Each row is one event with event_time (UTC, when AWS stamped it), source_type (db-instance or db-cluster), source_id, event_kind, categories (AWS's own category names) and message (AWS's text). event_kind is a closed vocabulary: failover, restart, parameter_change, maintenance, low_storage, other. An unknown kind is refused, not read as no events. Kinds come from AWS's categories, with the message deciding only restart, since availability also covers a start and a shutdown. total_events is the window's count under the kind filter, events_returned the limit-bounded page, truncated is observed. The collector reads AWS every 15 minutes and keeps a year. Only an Aurora or RDS target is read: a self-hosted or other stock PostgreSQL target is not_collected for good, with the engine as the reason, and nothing there can be started to change it. When the role has no rds:DescribeEvents the read answers precondition with the missing action, because nothing was read and a quiet list would be taken for a quiet instance. instance_signals is a sibling of events for the same window, read from CloudWatch by its own collector every 5 minutes: one entry per metric and source with value, unit, metric_time (UTC, when CloudWatch stamped the datapoint) and age_minutes against the window end. The metrics are FreeLocalStorage (Aurora) and FreeStorageSpace (RDS) in bytes, ServerlessDatabaseCapacity in ACUs, AuroraReplicaLag in milliseconds and ReplicaLag in seconds, and the Aurora cluster volume VolumeReadIOPs and VolumeWriteIOPs as billed I/O counts per period. A metric the engine does not publish has no entry, which is not zero. Low free storage fails sorts and temp files, the twin of tempdb full. A stale age_minutes means the metric stopped publishing. signals_note says why the list is empty, and a role without cloudwatch:GetMetricData is named there as a precondition while the events still read. cluster_members is the newest cluster snapshot in the window from its own collector every 15 minutes: one entry per instance with member_id, role (writer or reader for an Aurora cluster, instance or replica for an instance), parameter_group_status (AWS's text), pending_reboot (true when a parameter change waits for a reboot), observed_time (when AWS was asked, up to an hour before the snapshot) and observed_age_minutes. cluster_note says why the list is empty. pending_maintenance is the maintenance AWS has queued, read in the same snapshot: source_id, action, description, current_apply_date, auto_applied_after_date (UTC) and opt_in_status. A role without rds:DescribePendingMaintenanceActions is named in pending_note as a precondition, and an empty list there is then not 'nothing queued'.")]
     public static async Task<string> GetPgInstanceEvents(
         NpgsqlDataSource postgres,
         [Description("Server name or display name.")] string? server_name = null,
@@ -161,6 +161,16 @@ public sealed class DarlingMcpPgInstanceEventsTools
                     observed_age_minutes = m.ObservedUtc is { } seen ? (int?)Math.Max(0, (windowEnd - seen).TotalMinutes) : null,
                 }),
                 cluster_note = await ClusterNoteAsync(postgres, resolved.ServerId, resolved.DisplayName, cluster, cancellationToken),
+                pending_maintenance = (cluster?.Maintenance ?? []).Select(a => new
+                {
+                    source_id = a.ItemId,
+                    action = a.Action,
+                    description = Truncate(a.Description, MaxMaintenanceDescriptionChars),
+                    current_apply_date = a.CurrentApplyDateUtc is { } apply ? McpHelpers.FormatUtcInstant(apply) : null,
+                    auto_applied_after_date = a.AutoAppliedAfterDateUtc is { } after ? McpHelpers.FormatUtcInstant(after) : null,
+                    opt_in_status = a.OptInStatus,
+                }),
+                pending_note = await PendingNoteAsync(postgres, resolved.ServerId, resolved.DisplayName, cluster, cancellationToken),
             }, McpHelpers.JsonOptions);
 
             /* A failed probe costs the notice, never the rows (see DarlingMcpWindowNotice.ReadAsync). */
@@ -198,6 +208,37 @@ public sealed class DarlingMcpPgInstanceEventsTools
 
         return await ClusterPreconditionAsync(postgres, serverId, serverName, cancellationToken)
             ?? "No cluster snapshot was stored in the window. The collector reads it every 15 minutes (get_collection_health shows its last run).";
+    }
+
+    /// <summary>A maintenance description is AWS's own sentence and short in practice. The cap keeps one odd row from outgrowing the payload.</summary>
+    private const int MaxMaintenanceDescriptionChars = 500;
+
+    private static string Truncate(string text, int max) => text.Length <= max ? text : text[..max] + "...";
+
+    /// <summary>
+    /// Says what <c>pending_maintenance</c> holds, or why it cannot be trusted (#12056). It is stored under the cluster collector's own name,
+    /// so a role without <c>rds:DescribePendingMaintenanceActions</c> shows here as that collector's precondition while the members still read.
+    /// An empty list under a refusal is NOT 'nothing is queued'.
+    /// </summary>
+    private static async Task<string> PendingNoteAsync(
+        NpgsqlDataSource postgres, int serverId, string serverName, DarlingPgInstanceEventsReader.PgInstanceClusterSnapshot? cluster,
+        CancellationToken cancellationToken)
+    {
+        var refused = await ClusterPreconditionAsync(postgres, serverId, serverName, cancellationToken);
+
+        if (refused is not null)
+        {
+            return "pending_maintenance is NOT read: " + refused;
+        }
+
+        if (cluster is null)
+        {
+            return "No cluster snapshot was stored in the window, so no maintenance list was read. The collector reads it every 15 minutes (get_collection_health shows its last run).";
+        }
+
+        return cluster.Maintenance.Count > 0
+            ? "pending_maintenance holds the actions AWS has queued in the newest snapshot: current_apply_date is when one applies now, auto_applied_after_date is the date after which AWS applies it unasked, opt_in_status is AWS's text. An action AWS has finished is absent."
+            : "AWS reported no pending maintenance action in the newest snapshot, which is the quiet answer.";
     }
 
     private static async Task<string?> ClusterPreconditionAsync(

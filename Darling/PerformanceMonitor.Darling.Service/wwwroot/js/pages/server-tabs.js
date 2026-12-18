@@ -55,7 +55,7 @@ import { queryStoreHistoryColumn } from "./query-store-history.js";
 import { queryHeatmapCard } from "./query-heatmap.js";
 import { systemEventsChartSpecs, COUNTERS_INTRO, counterChartsDrawn } from "./system-events-charts.js";
 import { SQL_TAB_REACH, POSTGRES_TAB_REACH, withTabReach } from "./server-tab-reach.js";
-import { PG_EVICTION_STATS, PG_BLOCKING_STATS, PG_DATABASE_STATS, pgQueryDurationTrendSpecs, pgDatabaseTrendSpecs, PG_DEADLOCK_GRAPH_COLUMNS, PG_DEADLOCK_COLUMNS, PG_LOG_EVENT_COLUMNS, PG_INSTANCE_EVENT_COLUMNS, PG_INSTANCE_SIGNAL_COLUMNS, pgInstanceSignalsNoteShort, PG_COLUMN_STATS_COLUMNS, PG_PREDICATE_COLUMNS, PG_LOCK_STATS_COLUMNS, PG_PLAN_COLUMNS, PG_PLAN_CAPTURE_READINESS_COLUMNS, PG_LOGGING_AUDIT_COLUMNS, PG_TOP_QUERY_COLUMNS, PG_BLOCKING_CHAIN_COLUMNS, PG_BLOCKING_CYCLE_COLUMNS, PG_DATABASE_COLUMNS } from "./server-tabs/pg-activity.js";
+import { PG_EVICTION_STATS, PG_BLOCKING_STATS, PG_DATABASE_STATS, pgQueryDurationTrendSpecs, pgDatabaseTrendSpecs, PG_DEADLOCK_GRAPH_COLUMNS, PG_DEADLOCK_COLUMNS, PG_LOG_EVENT_COLUMNS, PG_INSTANCE_EVENT_COLUMNS, PG_INSTANCE_SIGNAL_COLUMNS, PG_INSTANCE_MEMBER_COLUMNS, PG_INSTANCE_MAINTENANCE_COLUMNS, pgInstanceSignalsNoteShort, PG_COLUMN_STATS_COLUMNS, PG_PREDICATE_COLUMNS, PG_LOCK_STATS_COLUMNS, PG_PLAN_COLUMNS, PG_PLAN_CAPTURE_READINESS_COLUMNS, PG_LOGGING_AUDIT_COLUMNS, PG_TOP_QUERY_COLUMNS, PG_BLOCKING_CHAIN_COLUMNS, PG_BLOCKING_CYCLE_COLUMNS, PG_DATABASE_COLUMNS } from "./server-tabs/pg-activity.js";
 import { PG_SERVER_CONFIG_COLUMNS, PG_CONFIG_CHANGE_COLUMNS, PG_AUDIT_COLUMNS } from "./server-tabs/pg-config.js";
 import { PG_IO_SUMMARY_STATS, pgIoTrendSpecs, PG_WRITE_STATS, pgWriteStatsBlankNote, PG_BUFFER_USAGE_COLUMNS, PG_IO_COLUMNS } from "./server-tabs/pg-io.js";
 import { momentStat, PG_CPU_SERIES, PG_EXTENSION_CENSUS_COLUMNS, PG_EXTENSION_COLUMNS } from "./server-tabs/pg-overview.js";
@@ -1663,6 +1663,28 @@ export const POSTGRES_TABS = [
           emptyText: "No CloudWatch signal was stored in this window.",
           noteKey: "signals_note",
           noteShort: pgInstanceSignalsNoteShort,
+          hideWhenNotCollected: true,
+        },
+        /* The cluster shape and the queued maintenance (their own collector, so a refusal of rds:DescribePendingMaintenanceActions reads in
+           pending_note while the members still show). Not drawn on a target with no control plane, as the signals panel is not. */
+        {
+          title: "Cluster Members",
+          subtitle: ctx.label + ", the newest snapshot: each instance with its role and whether a parameter change waits for a reboot",
+          viz: "table",
+          rowsKey: "cluster_members",
+          columns: PG_INSTANCE_MEMBER_COLUMNS,
+          emptyText: "No cluster snapshot was stored in this window.",
+          noteKey: "cluster_note",
+          hideWhenNotCollected: true,
+        },
+        {
+          title: "Pending Maintenance",
+          subtitle: ctx.label + ", the maintenance AWS has queued, in the newest snapshot",
+          viz: "table",
+          rowsKey: "pending_maintenance",
+          columns: PG_INSTANCE_MAINTENANCE_COLUMNS,
+          emptyText: "AWS reports no pending maintenance.",
+          noteKey: "pending_note",
           hideWhenNotCollected: true,
         },
       ]),

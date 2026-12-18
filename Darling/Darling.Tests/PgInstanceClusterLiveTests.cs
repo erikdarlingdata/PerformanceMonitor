@@ -86,15 +86,16 @@ public sealed class PgInstanceClusterLiveTests
     }
 
     /// <summary>One run of the collector through the worker's own dispatch.</summary>
-    private static async Task RunAsync(DarlingWorker worker, ServerRuntime runtime, DarlingCollectorRunner runner, CancellationToken ct)
+    private static async Task RunAsync(
+        DarlingWorker worker, ServerRuntime runtime, DarlingCollectorRunner runner, CancellationToken ct, string collector = Collector)
     {
         worker.DispatchOverrideForTests = (name, overrideRuntime, overrideToken) => name == Collector
             ? runner.IngestPgInstanceClusterAsync(overrideRuntime, overrideToken)
             : Task.FromResult(new CollectorRunResult(0, 0, 0, CollectorContext.NoMeasurements));
 
         var server = new DarlingWorker.ServerLoopState { Config = runtime.Config, Runtime = runtime };
-        var effective = StoreConfigProvider.ResolveSchedule(Collector, ServerId, worker.ScheduleOverridesForTest);
-        await worker.RunOnLoadAsync(server, runner, Collector, ServerId, effective, ct);
+        var effective = StoreConfigProvider.ResolveSchedule(collector, ServerId, worker.ScheduleOverridesForTest);
+        await worker.RunOnLoadAsync(server, runner, collector, ServerId, effective, ct);
     }
 
     [Fact]
@@ -150,6 +151,117 @@ public sealed class PgInstanceClusterLiveTests
 
             var after = JsonDocument.Parse(await DarlingMcpPgInstanceEventsTools.GetPgInstanceEvents(postgres, ServerName, cancellationToken: ct)).RootElement;
             Assert.Equal(["shared-a"], after.GetProperty("cluster_members").EnumerateArray().Select(m => m.GetProperty("member_id").GetString()).ToArray());
+        });
+    }
+
+    [Fact]
+    public async Task AQueuedMaintenanceAction_IsStoredWithItsDates_ServedAsPendingMaintenance_AndGoesWhenAwsFinishesIt()
+    {
+        var cs = ConnectionString;
+        Assert.SkipWhen(string.IsNullOrEmpty(cs), "Set DARLING_TEST_PG to a Postgres connection string to run the live cluster shape test.");
+
+        await WithStoreAsync(cs!, async (postgres, connection, ct) =>
+        {
+            await DarlingMcpTestData.ExecAsync(connection, ct, "UPDATE servers SET engine_kind = 'aurora-postgres' WHERE server_id = $1", ServerId);
+
+            var apply = DateTime.UtcNow.AddDays(3);
+            var auto = DateTime.UtcNow.AddDays(30);
+            var rds = new FakeRds
+            {
+                ClusterEndpoint = WriterHost,
+                Members = [new DBClusterMember { DBInstanceIdentifier = "shared-a", IsClusterWriter = true, DBClusterParameterGroupStatus = "in-sync" }],
+                PendingActions =
+                [
+                    new PendingMaintenanceAction
+                    {
+                        Action = "system-update",
+                        Description = "New Aurora PostgreSQL release available",
+                        CurrentApplyDate = apply,
+                        AutoAppliedAfterDate = auto,
+                        OptInStatus = "next-maintenance",
+                    },
+                ],
+            };
+
+            var runner = NewRunner(postgres, rds);
+            var runtime = Runtime(WriterHost);
+            var worker = NewWorker(postgres);
+
+            await RunAsync(worker, runtime, runner, ct);
+
+            /* The cluster identifier is the filter and the stored id, never the ARN AWS reports the action under. */
+            var request = Assert.Single(rds.PendingRequests);
+            Assert.Equal("db-cluster-id", request.Filters.Single().Name);
+            Assert.Equal(["shared"], request.Filters.Single().Values.ToArray());
+            Assert.Equal(["maintenance:shared::", "member:shared-a:writer:in-sync"], await StoredAsync(connection, ct));
+
+            var answer = JsonDocument.Parse(await DarlingMcpPgInstanceEventsTools.GetPgInstanceEvents(postgres, ServerName, cancellationToken: ct)).RootElement;
+            var action = Assert.Single(answer.GetProperty("pending_maintenance").EnumerateArray());
+            Assert.Equal("shared", action.GetProperty("source_id").GetString());
+            Assert.Equal("system-update", action.GetProperty("action").GetString());
+            Assert.Equal("New Aurora PostgreSQL release available", action.GetProperty("description").GetString());
+            Assert.Equal("next-maintenance", action.GetProperty("opt_in_status").GetString());
+            Assert.True(DateTime.Parse(action.GetProperty("current_apply_date").GetString()!).ToUniversalTime() > DateTime.UtcNow.AddDays(2));
+            Assert.True(DateTime.Parse(action.GetProperty("auto_applied_after_date").GetString()!).ToUniversalTime() > DateTime.UtcNow.AddDays(29));
+
+            /* AWS finishes the action: the next snapshot holds no maintenance row, so the read no longer shows it. */
+            rds.PendingActions = [];
+            await RunAsync(worker, runtime, runner, ct);
+
+            var after = JsonDocument.Parse(await DarlingMcpPgInstanceEventsTools.GetPgInstanceEvents(postgres, ServerName, cancellationToken: ct)).RootElement;
+            Assert.Empty(after.GetProperty("pending_maintenance").EnumerateArray());
+            Assert.Single(after.GetProperty("cluster_members").EnumerateArray());
+        });
+    }
+
+    [Fact]
+    public async Task ARefusedPendingMaintenanceCall_IsStoredAsPermissionsNamingTheAction_TheOtherCollectorsRun_AndTheMembersAreStillStored()
+    {
+        var cs = ConnectionString;
+        Assert.SkipWhen(string.IsNullOrEmpty(cs), "Set DARLING_TEST_PG to a Postgres connection string to run the live cluster shape test.");
+
+        await WithStoreAsync(cs!, async (postgres, connection, ct) =>
+        {
+            await DarlingMcpTestData.ExecAsync(connection, ct, "UPDATE servers SET engine_kind = 'aurora-postgres' WHERE server_id = $1", ServerId);
+
+            var rds = new FakeRds
+            {
+                ClusterEndpoint = WriterHost,
+                Members = [new DBClusterMember { DBInstanceIdentifier = "shared-a", IsClusterWriter = true, DBClusterParameterGroupStatus = "in-sync" }],
+                PendingThrow = new Amazon.Runtime.AmazonServiceException(
+                    "User is not authorized to perform: rds:DescribePendingMaintenanceActions", (Exception?)null, Amazon.Runtime.ErrorType.Sender,
+                    "AccessDenied", "req-1", System.Net.HttpStatusCode.Forbidden),
+            };
+
+            var runner = NewRunner(postgres, rds);
+            var runtime = Runtime(WriterHost);
+            var worker = NewWorker(postgres);
+
+            await RunAsync(worker, runtime, runner, ct);
+            await RunAsync(worker, runtime, runner, ct, collector: "pg_cpu_utilization");
+
+            var (status, message) = await ReadRunAsync(connection, ct);
+            Assert.Equal(CollectorRuntimePrecondition.DegradedStatus, status);
+            Assert.Contains(RdsPendingMaintenanceReader.DescribePendingMaintenanceActionsAction, message, StringComparison.Ordinal);
+
+            using (var other = new NpgsqlCommand(
+                "SELECT status FROM collection_log WHERE server_id = $1 AND collector_name = 'pg_cpu_utilization' ORDER BY collection_time DESC LIMIT 1", connection))
+            {
+                other.Parameters.AddWithValue(ServerId);
+                Assert.Equal("SUCCESS", (string?)await other.ExecuteScalarAsync(ct));
+            }
+
+            /* The shape costs no call and the refusal is a different IAM action, so the member is stored and served. */
+            Assert.Equal(["member:shared-a:writer:in-sync"], await StoredAsync(connection, ct));
+
+            var answer = JsonDocument.Parse(await DarlingMcpPgInstanceEventsTools.GetPgInstanceEvents(postgres, ServerName, cancellationToken: ct)).RootElement;
+            Assert.Single(answer.GetProperty("cluster_members").EnumerateArray());
+            Assert.Empty(answer.GetProperty("pending_maintenance").EnumerateArray());
+
+            /* An empty list under a refusal reads as unread, not as nothing queued. */
+            var note = answer.GetProperty("pending_note").GetString()!;
+            Assert.Contains("NOT read", note, StringComparison.Ordinal);
+            Assert.Contains(RdsPendingMaintenanceReader.DescribePendingMaintenanceActionsAction, note, StringComparison.Ordinal);
         });
     }
 
@@ -257,7 +369,35 @@ public sealed class PgInstanceClusterLiveTests
 
         public List<DBClusterMember> Members { get; set; } = [];
 
+        public List<PendingMaintenanceAction> PendingActions { get; set; } = [];
+
+        public Exception? PendingThrow { get; init; }
+
+        public List<DescribePendingMaintenanceActionsRequest> PendingRequests { get; } = [];
+
         public int ClusterDescribes;
+
+        public override Task<DescribePendingMaintenanceActionsResponse> DescribePendingMaintenanceActionsAsync(
+            DescribePendingMaintenanceActionsRequest request, CancellationToken cancellationToken = default)
+        {
+            PendingRequests.Add(request);
+
+            if (PendingThrow is not null)
+            {
+                throw PendingThrow;
+            }
+
+            return Task.FromResult(new DescribePendingMaintenanceActionsResponse
+            {
+                PendingMaintenanceActions = PendingActions.Count == 0
+                    ? []
+                    : [new ResourcePendingMaintenanceActions
+                    {
+                        ResourceIdentifier = "arn:aws:rds:us-east-1:111111111111:cluster:shared",
+                        PendingMaintenanceActionDetails = PendingActions,
+                    }],
+            });
+        }
 
         public override Task<DescribeDBClustersResponse> DescribeDBClustersAsync(
             DescribeDBClustersRequest request, CancellationToken cancellationToken = default)

@@ -19,14 +19,17 @@ using PerformanceMonitor.Collectors;
 namespace PerformanceMonitor.Darling.Service.Targets;
 
 /// <summary>
-/// Stores the cluster shape of an Aurora or RDS PostgreSQL target (#12056): the instances that belong to it, each one's role and its
-/// parameter group status. The members are what the endpoint ownership check already received from <c>DescribeDBClusters</c> or
+/// Stores the cluster shape and the pending maintenance of an Aurora or RDS PostgreSQL target (#12056): the instances that belong to it,
+/// each one's role and its parameter group status, and the maintenance actions AWS has queued. The members are what the endpoint ownership check already received from <c>DescribeDBClusters</c> or
 /// <c>DescribeDBInstances</c>, read back with <see cref="RdsEndpointVerifier.ShapeOf"/>, so this makes no new AWS call for them.
 ///
 /// <para><b>A whole snapshot per run.</b> Every row of one run shares the run's collection time (<see cref="RdsCopyWriter"/> stamps it once), and
 /// the read takes the newest collection time of the server. A member that left the cluster, or a status that changed, is gone from the
 /// next read, which appending only the new rows could not do. Each member row carries <c>observed_time</c>, the time AWS was asked, because the
 /// shape is as old as the verifier's cached answer (up to an hour).</para>
+///
+/// <para><b>Pending maintenance</b> is the one new call: <see cref="RdsPendingMaintenanceReader"/>, written in the same snapshot as
+/// <c>maintenance</c> rows. A refusal of its IAM action is raised after the members are stored.</para>
 ///
 /// <para><b>The ownership check precedes it</b>, wrapped as the signals ingestor wraps it: a refused describe call is a
 /// <see cref="RdsControlPlaneUnavailableException"/> naming the describe actions, which the worker stores as PERMISSIONS.</para>
@@ -86,6 +89,8 @@ public sealed class RdsInstanceClusterIngestor
 
         var store = new RdsStorePhase(StoreClock);
         var scope = AwsRoleKey.ScopeOf(role);
+        IReadOnlyList<RdsPendingMaintenance> maintenance = [];
+        RdsControlPlaneUnavailableException? maintenanceFailure = null;
 
         try
         {
@@ -102,6 +107,19 @@ public sealed class RdsInstanceClusterIngestor
                 throw new RdsControlPlaneUnavailableException(
                     ex.Message, RdsControlPlaneUnavailableException.IsRefusal(ex), s_endpointCheckActions, ex);
             }
+
+            try
+            {
+                maintenance = await RdsPendingMaintenanceReader.ReadAsync(
+                    rds, parsed.Kind == RdsEndpointKind.ClusterWriter, parsed.Identifier, cancellationToken);
+            }
+            catch (RdsControlPlaneUnavailableException ex)
+            {
+                /* The members are already in hand and cost no call, so a refusal of rds:DescribePendingMaintenanceActions (its own IAM action)
+                   does not cost the shape: the members are stored below and the refusal is raised after them, so the worker records PERMISSIONS
+                   naming the action under this collector's own name. */
+                maintenanceFailure = ex;
+            }
         }
         catch (Exception ex) when (ex is RdsEndpointMismatchException or RdsControlPlaneUnavailableException or OperationCanceledException)
         {
@@ -114,18 +132,36 @@ public sealed class RdsInstanceClusterIngestor
         }
 
         var rows = MemberRows(_verifier.ShapeOf(parsed, host, serverId, scope));
+        rows.AddRange(MaintenanceRows(parsed.Identifier, maintenance));
 
-        if (rows.Count == 0)
+        var written = 0;
+
+        if (rows.Count > 0)
         {
-            return RdsIngestOutcome.Read(0) with { StoreMs = store.ElapsedMs };
+            written = await store.TimeAsync(() => RdsCopyWriter.WriteAsync(
+                PgInstanceClusterCollector.Instance, _postgres, _logger, serverId, storageName, rows,
+                "cluster shape and pending maintenance row(s)", "RDS DescribeDBClusters and DescribePendingMaintenanceActions", cancellationToken));
         }
 
-        var written = await store.TimeAsync(() => RdsCopyWriter.WriteAsync(
-            PgInstanceClusterCollector.Instance, _postgres, _logger, serverId, storageName, rows, "cluster shape row(s)", "RDS DescribeDBClusters",
-            cancellationToken));
+        if (maintenanceFailure is not null)
+        {
+            _logger?.LogWarning(
+                "Pending maintenance unavailable for {Server}: {Message} - the cluster shape was stored, the maintenance list was not read this cycle.",
+                storageName, maintenanceFailure.Message);
+
+            throw maintenanceFailure;
+        }
 
         return RdsIngestOutcome.Read(written) with { StoreMs = store.ElapsedMs };
     }
+
+    /// <summary>One <c>maintenance</c> row per queued action, carrying the identifier the read was asked for rather than the ARN AWS reports.</summary>
+    internal static List<PgInstanceClusterCollector.Row> MaintenanceRows(string requestedId, IEnumerable<RdsPendingMaintenance> actions)
+        => actions
+            .Select(a => new PgInstanceClusterCollector.Row(
+                PgInstanceClusterCollector.MaintenanceKind, requestedId, null, null, null,
+                a.Action, a.Description, a.CurrentApplyDateUtc, a.AutoAppliedAfterDateUtc, a.OptInStatus))
+            .ToList();
 
     /// <summary>One <c>member</c> row per instance the describe call reported. A target with no shape (the check is off) stores none.</summary>
     internal static List<PgInstanceClusterCollector.Row> MemberRows(RdsEndpointShape? shape)

@@ -211,6 +211,28 @@ export const PG_INSTANCE_SIGNAL_COLUMNS = [
   { key: "source_id", label: "Instance or cluster" },
 ];
 
+/* #12056: the instances of the cluster in the newest snapshot the same read carries. observed_time is when AWS was asked, which can be an hour
+   before the snapshot, so the grid shows it and its age rather than passing the shape off as live. */
+export const PG_INSTANCE_MEMBER_COLUMNS = [
+  { key: "member_id", label: "Instance" },
+  { key: "role", label: "Role", small: true },
+  { key: "parameter_group_status", label: "Parameter group", small: true },
+  { key: "pending_reboot", label: "Reboot pending", format: "bool", small: true },
+  { key: "observed_time", label: "AWS asked", format: "time" },
+  { key: "observed_age_minutes", label: "Age (min)", format: "int", small: true },
+];
+
+/* #12056: the maintenance AWS has queued for the instance or cluster. current_apply_date is when it applies now and auto_applied_after_date is
+   the date after which AWS applies it without being asked. */
+export const PG_INSTANCE_MAINTENANCE_COLUMNS = [
+  { key: "action", label: "Action" },
+  { key: "current_apply_date", label: "Applies", format: "time" },
+  { key: "auto_applied_after_date", label: "Auto-applied after", format: "time" },
+  { key: "opt_in_status", label: "Opt in", small: true },
+  { key: "source_id", label: "Instance or cluster" },
+  { key: "description", label: "Description" },
+];
+
 /* The note over a grid that has rows is the explanation of what a row is, so the page says one sentence and keeps the read's text one click
    away. A grid with no rows has a note that says why (a refused grant, the interval), and that is drawn as the read wrote it. */
 export function pgInstanceSignalsNoteShort(data) {
