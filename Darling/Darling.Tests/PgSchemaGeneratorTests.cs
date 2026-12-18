@@ -713,6 +713,7 @@ public sealed class PgSchemaGeneratorTests
             /* V136 (#3691) creates this table AND alters pg_cpu_utilization; only the CREATE half is the
                generator's, so the comparison below takes the rung text up to its first ALTER. */
             (136, PgDatabaseSizeStatsCollector.Instance),
+            (367, PgSequenceCapacityCollector.Instance),
         };
 
         /* Every PostgreSQL collector must appear above. One added without a rung listed here would

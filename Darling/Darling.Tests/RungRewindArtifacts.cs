@@ -1216,6 +1216,9 @@ DROP TABLE IF EXISTS collect.query_store_comparison_daily_failures;"),
         // V366 (#12021): the registry's probed PostgreSQL role, the probe's sentinel (the column in the catalog). The rewind drops the column, so a re-run of V366 adds it again, empty.
         new(366, "hasServersIsInRecovery",
             @"ALTER TABLE collect.servers DROP COLUMN IF EXISTS is_in_recovery;"),
+        // V367 (#12052): the sequence headroom table, the probe's sentinel (the table in the catalog). The rewind drops it, so a re-run of V367 creates it again, empty.
+        new(367, "hasPgSequenceCapacity",
+            @"DROP TABLE IF EXISTS collect.pg_sequence_capacity;"),
     ];
 
     /// <summary>

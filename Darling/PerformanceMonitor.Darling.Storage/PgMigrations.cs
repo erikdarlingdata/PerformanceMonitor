@@ -4332,6 +4332,8 @@ END $$;";
         new Migration(QueryStoreComparisonDaily.Version, "query-store-comparison-daily", QueryStoreComparisonDaily.MigrationSql),
         /* V366 (#12021): collect.servers.is_in_recovery, one nullable column, no default and no backfill. An older build never reads or writes it, so a rollback reads nothing differently. */
         new Migration(ServersIsInRecovery.Version, "servers-is-in-recovery", ServersIsInRecovery.MigrationSql),
+        /* V367 (#12052): collect.pg_sequence_capacity, a new empty table with its (server, time) index. Nothing is scanned and no existing table is altered. An older build never reads or writes it, so a rollback reads nothing differently. */
+        new Migration(PgSequenceCapacityTable.Version, "pg-sequence-capacity", PgSequenceCapacityTable.MigrationSql),
     };
 
     /// <summary>
