@@ -116,7 +116,7 @@ internal sealed class DailyHealthReportBuilder : IDailyHealthReportSource
             var server = AssembleServer(card, alerts, jobs, volumes, lowDiskPercent, lowDiskGb);
             if (instanceEvents.TryGetValue(card.ServerId, out var events))
             {
-                server = server with { InstanceEvents = events.Events, InstanceEventTotal = events.Total };
+                _ = events;
             }
 
             servers.Add(server);
