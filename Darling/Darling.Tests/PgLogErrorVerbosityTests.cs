@@ -303,6 +303,111 @@ public sealed class PgLogErrorVerbosityTests : IDisposable
         Assert.Equal(1, connection.FormatExecutions);
     }
 
+    /* #12078: an entry that was forgotten once keeps its answer until its lifetime ends. */
+    [Fact]
+    public async Task TheSettingIsForgottenOnceInALifetimeAndAskedAgainWhenTheLifetimeEnds()
+    {
+        var current = "verbose:configuration file";
+        using var connection = new ScriptedConnection(statement => statement == Statement.Verbosity ? current : "true:false");
+
+        Assert.Equal(PgLogErrorVerbosity.Verbose, await PgLogFormatCapability.ErrorVerbosityAsync(connection, "target-a", CancellationToken.None));
+        Assert.Equal(1, connection.VerbosityExecutions);
+
+        PgLogFormatCapability.ForgetErrorVerbosity("target-a");
+        current = "default:default";
+
+        Assert.Equal(PgLogErrorVerbosity.Default, await PgLogFormatCapability.ErrorVerbosityAsync(connection, "target-a", CancellationToken.None));
+        Assert.Equal(2, connection.VerbosityExecutions);
+
+        PgLogFormatCapability.ForgetErrorVerbosity("target-a");
+        current = "terse:configuration file";
+
+        Assert.Equal(PgLogErrorVerbosity.Default, await PgLogFormatCapability.ErrorVerbosityAsync(connection, "target-a", CancellationToken.None));
+        Assert.Equal(2, connection.VerbosityExecutions);
+        Assert.True(await PgLogFormatCapability.IsCsvlogEnabledAsync(connection, "target-a", CancellationToken.None));
+        Assert.False(await PgLogFormatCapability.IsJsonlogEnabledAsync(connection, "target-a", CancellationToken.None));
+        Assert.Equal(1, connection.FormatExecutions);
+
+        PgLogFormatCapability.Invalidate("target-a");
+
+        Assert.Equal(PgLogErrorVerbosity.Terse, await PgLogFormatCapability.ErrorVerbosityAsync(connection, "target-a", CancellationToken.None));
+        Assert.Equal(3, connection.VerbosityExecutions);
+
+        PgLogFormatCapability.ForgetErrorVerbosity("target-a");
+        current = "verbose:command line";
+
+        Assert.Equal(PgLogErrorVerbosity.Verbose, await PgLogFormatCapability.ErrorVerbosityAsync(connection, "target-a", CancellationToken.None));
+        Assert.Equal(4, connection.VerbosityExecutions);
+        Assert.Equal(2, connection.FormatExecutions);
+    }
+
+    [Fact]
+    public async Task TheCachedSettingIsWhatTheEntryHoldsAndSendsNothing()
+    {
+        var current = "verbose:configuration file";
+        using var connection = new ScriptedConnection(statement => statement == Statement.Verbosity ? current : "false:false");
+
+        Assert.Equal(PgLogErrorVerbosity.Unknown, PgLogFormatCapability.CachedErrorVerbosity("target-a"));
+        Assert.Equal(0, connection.FormatExecutions);
+        Assert.Equal(0, connection.VerbosityExecutions);
+
+        Assert.False(await PgLogFormatCapability.IsCsvlogEnabledAsync(connection, "target-a", CancellationToken.None));
+
+        Assert.Equal(PgLogErrorVerbosity.Unknown, PgLogFormatCapability.CachedErrorVerbosity("target-a"));
+        Assert.Equal(1, connection.FormatExecutions);
+        Assert.Equal(0, connection.VerbosityExecutions);
+
+        Assert.Equal(PgLogErrorVerbosity.Verbose, await PgLogFormatCapability.ErrorVerbosityAsync(connection, "target-a", CancellationToken.None));
+
+        Assert.Equal(PgLogErrorVerbosity.Verbose, PgLogFormatCapability.CachedErrorVerbosity("target-a"));
+        Assert.Equal(PgLogErrorVerbosity.Unknown, PgLogFormatCapability.CachedErrorVerbosity("target-b"));
+
+        PgLogFormatCapability.CacheTtl = TimeSpan.Zero;
+
+        Assert.Equal(PgLogErrorVerbosity.Verbose, PgLogFormatCapability.CachedErrorVerbosity("target-a"));
+        Assert.Equal(1, connection.FormatExecutions);
+        Assert.Equal(1, connection.VerbosityExecutions);
+
+        PgLogFormatCapability.CacheTtl = TimeSpan.FromHours(1);
+        PgLogFormatCapability.ForgetErrorVerbosity("target-a");
+
+        Assert.Equal(PgLogErrorVerbosity.Unknown, PgLogFormatCapability.CachedErrorVerbosity("target-a"));
+        Assert.Equal(1, connection.VerbosityExecutions);
+
+        current = "default:default";
+
+        Assert.Equal(PgLogErrorVerbosity.Default, await PgLogFormatCapability.ErrorVerbosityAsync(connection, "target-a", CancellationToken.None));
+        Assert.Equal(PgLogErrorVerbosity.Default, PgLogFormatCapability.CachedErrorVerbosity("target-a"));
+        Assert.Equal(1, connection.FormatExecutions);
+        Assert.Equal(2, connection.VerbosityExecutions);
+    }
+
+    /* #12078: a connection that fails keeps the setting the cache holds, for a stderr read that asked for it only. */
+    [Theory]
+    [InlineData(true, false, true, PgLogErrorVerbosity.Verbose)]
+    [InlineData(true, true, true, PgLogErrorVerbosity.Unknown)]
+    [InlineData(false, false, true, PgLogErrorVerbosity.Unknown)]
+    [InlineData(false, true, true, PgLogErrorVerbosity.Unknown)]
+    [InlineData(true, false, false, PgLogErrorVerbosity.Unknown)]
+    public async Task AFailedProbeConnectionKeepsTheCachedSettingForAStderrReadOnly(
+        bool readErrorVerbosity, bool usesCsvlog, bool cached, PgLogErrorVerbosity expected)
+    {
+        var server = PgReadBinaryFileCapabilityTests.Runtime("gate-target");
+        using var connection = new ScriptedConnection(statement => statement == Statement.Verbosity ? "verbose:configuration file" : "false:false");
+
+        if (cached)
+        {
+            Assert.Equal(PgLogErrorVerbosity.Verbose, await PgLogFormatCapability.ErrorVerbosityAsync(
+                connection, DarlingCollectorRunner.ReadBinaryFileCacheKey(server), CancellationToken.None));
+        }
+
+        var verbosity = DarlingCollectorRunner.PgLogErrorVerbosityWhenTheProbeFails(readErrorVerbosity, usesCsvlog, server);
+
+        Assert.Equal(expected, verbosity);
+        Assert.Equal(cached ? 1 : 0, connection.VerbosityExecutions);
+        Assert.Equal(cached ? 1 : 0, connection.FormatExecutions);
+    }
+
     /* ---- The probe ------------------------------------------------------------------------------------------ */
 
     [Theory]
