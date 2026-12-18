@@ -109,6 +109,12 @@ LIMIT 1";
     /// when any of its texts mentions the name, and all its snapshots in the window count, so a statement whose text is missing from some
     /// snapshots (a NULL, or a row whose branch holds no text) is no longer cut to the snapshots that carry it. The text is joined back after
     /// the group, once per statement.</para>
+    ///
+    /// <para>The newest snapshot of each interval is a hash aggregate, not a window function (#11909). <c>deduped</c> groups on the seven
+    /// columns the window partitioned on (a GROUP BY puts NULLs in one group, as PARTITION BY does) and takes the newest row's counts with one
+    /// <c>arg_max</c> of a struct, so both values come from the same row. The order is the window's: collection_time, then execution_count, with
+    /// a NULL count lowest (it was NULLS LAST under DESC), kept by the COALESCE in the key only. The long-lived process paid about twice the
+    /// window's CPU a fresh one did, and the aggregate allocates less.</para>
     /// </summary>
     internal const string ObjectUsageStatementsSql = @"
 WITH texts AS
@@ -144,13 +150,11 @@ deduped AS
     SELECT
         s.database_name,
         s.query_id,
-        s.execution_count,
-        s.last_execution_time,
-        ROW_NUMBER() OVER
+        arg_max
         (
-            PARTITION BY s.database_name, s.query_id, s.plan_id, s.runtime_stats_interval_id, s.first_execution_time, s.execution_type_desc, s.replica_role
-            ORDER BY collection_time DESC, execution_count DESC
-        ) AS rn
+            struct_pack(execution_count := s.execution_count, last_execution_time := s.last_execution_time),
+            (s.collection_time, COALESCE(s.execution_count, -1))
+        ) AS newest
     FROM v_query_store_stats AS s
     JOIN wanted AS w
       ON  w.database_name = s.database_name
@@ -158,16 +162,23 @@ deduped AS
     WHERE s.server_id = $1
     AND   COALESCE(s.interval_start_time_utc, s.collection_time) >= $3
     AND   s.collection_time >= $3 - INTERVAL '1 day'
+    GROUP BY
+        s.database_name,
+        s.query_id,
+        s.plan_id,
+        s.runtime_stats_interval_id,
+        s.first_execution_time,
+        s.execution_type_desc,
+        s.replica_role
 ),
 grouped AS
 (
     SELECT
         database_name,
         query_id,
-        CAST(SUM(execution_count) AS BIGINT) AS executions,
-        MAX(last_execution_time) AS last_execution_time
+        CAST(SUM(struct_extract(newest, 'execution_count')) AS BIGINT) AS executions,
+        MAX(struct_extract(newest, 'last_execution_time')) AS last_execution_time
     FROM deduped
-    WHERE rn = 1
     GROUP BY
         database_name,
         query_id

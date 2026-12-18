@@ -201,38 +201,78 @@ public sealed class ObjectUsageStatementHarness
         }
     }
 
-    /// <summary>The statement read before #11909 (taken from origin/dev at 512703911), for the timing and the row comparison.</summary>
+    /// <summary>The statement read before the aggregate dedup (#11909), from origin/dev at c236b42ed, for the timing and the row comparison.</summary>
     private const string OldSql = @"
-WITH deduped AS
+WITH texts AS
 (
     SELECT
         database_name,
         query_id,
-        query_text,
-        execution_count,
-        last_execution_time,
-        ROW_NUMBER() OVER
-        (
-            PARTITION BY database_name, query_id, plan_id, runtime_stats_interval_id, first_execution_time, execution_type_desc, replica_role
-            ORDER BY collection_time DESC, execution_count DESC
-        ) AS rn
+        any_value(query_text) AS query_text
     FROM v_query_store_stats
     WHERE server_id = $1
-    AND   (database_name = $2 OR regexp_matches(query_text, $2, 'il'))
     AND   COALESCE(interval_start_time_utc, collection_time) >= $3
     AND   collection_time >= $3 - INTERVAL '1 day'
+    GROUP BY
+        database_name,
+        query_id,
+        hash(query_text)
+),
+wanted AS
+(
+    SELECT
+        database_name,
+        query_id,
+        MAX(query_text) AS query_text
+    FROM texts
+    WHERE database_name = $2
+    OR    regexp_matches(query_text, $2, 'il')
+    GROUP BY
+        database_name,
+        query_id
+),
+deduped AS
+(
+    SELECT
+        s.database_name,
+        s.query_id,
+        s.execution_count,
+        s.last_execution_time,
+        ROW_NUMBER() OVER
+        (
+            PARTITION BY s.database_name, s.query_id, s.plan_id, s.runtime_stats_interval_id, s.first_execution_time, s.execution_type_desc, s.replica_role
+            ORDER BY collection_time DESC, execution_count DESC
+        ) AS rn
+    FROM v_query_store_stats AS s
+    JOIN wanted AS w
+      ON  w.database_name = s.database_name
+      AND w.query_id IS NOT DISTINCT FROM s.query_id
+    WHERE s.server_id = $1
+    AND   COALESCE(s.interval_start_time_utc, s.collection_time) >= $3
+    AND   s.collection_time >= $3 - INTERVAL '1 day'
+),
+grouped AS
+(
+    SELECT
+        database_name,
+        query_id,
+        CAST(SUM(execution_count) AS BIGINT) AS executions,
+        MAX(last_execution_time) AS last_execution_time
+    FROM deduped
+    WHERE rn = 1
+    GROUP BY
+        database_name,
+        query_id
 )
 SELECT
-    database_name,
-    CAST(SUM(execution_count) AS BIGINT),
-    MAX(last_execution_time),
-    MAX(query_text)
-FROM deduped
-WHERE rn = 1
-AND   database_name IS NOT NULL
-GROUP BY
-    database_name,
-    query_id";
+    g.database_name,
+    g.executions,
+    g.last_execution_time,
+    w.query_text
+FROM grouped AS g
+JOIN wanted AS w
+  ON  w.database_name = g.database_name
+  AND w.query_id IS NOT DISTINCT FROM g.query_id";
 
     private static void Flatten(JsonElement node, int depth, Action<string> say)
     {
