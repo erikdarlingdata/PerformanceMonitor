@@ -121,7 +121,6 @@ public sealed class PgStatCountersLiveTests
         var bodySucceeded = false;
         try
         {
-            await PgMigrator.MigrateAsync(scratch.ConnectionString, ct);
             await using var connection = new NpgsqlConnection(scratch.ConnectionString);
             await connection.OpenAsync(ct);
             foreach (var collector in new (string Table, IReadOnlyList<CollectorColumn> Columns)[]

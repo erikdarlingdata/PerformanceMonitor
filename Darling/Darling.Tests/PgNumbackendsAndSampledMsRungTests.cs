@@ -235,8 +235,8 @@ public sealed class PgNumbackendsAndSampledMsLivePostgresTests
             /* pg_database_stats through the REAL writer: a populated level and the shared-relations row's NULL. */
             await WriteThroughTheCollectorAsync(connection, PgDatabaseStatsCollector.Instance, t1, new[]
             {
-                new PgDatabaseStatsCollector.Row("appdb", 1_000, 10, 500, 90_000, 4, 8_192, 0, null, 37),
-                new PgDatabaseStatsCollector.Row(null, 0, 0, 12, 300, 0, 0, 0, null, null),
+                new PgDatabaseStatsCollector.Row("appdb", 1_000, 10, 500, 90_000, 4, 8_192, 0, null, 37, null, null, null, null, null, null, null, null, null, null, null, null, null, null),
+                new PgDatabaseStatsCollector.Row(null, 0, 0, 12, 300, 0, 0, 0, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null),
             }, ct);
 
             /* pg_wait_sampling through the REAL writer, two cycles so the existing differencing read has an
