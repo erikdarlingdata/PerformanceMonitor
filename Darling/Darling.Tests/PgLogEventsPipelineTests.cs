@@ -760,7 +760,7 @@ public sealed class PgLogEventsPipelineTests
         /* The recognised-only list is exactly the one, the parsed list exactly the five, and together with
            the reserved word they are the vocabulary. */
         Assert.Equal(new[] { "checkpoint" }, PgLogFamilies.RecognisedOnly);
-        Assert.Equal(new[] { "error", "connection", "lock_wait", "temp_file", "autovacuum" }, PgLogFamilies.Parsed);
+        Assert.Equal(new[] { "error", "connection", "lock_wait", "temp_file", "autovacuum", "slow_statement" }, PgLogFamilies.Parsed);
         Assert.Equal(PgLogFamilies.Parsed.Concat(PgLogFamilies.RecognisedOnly).Append(PgLogFamilies.Other), PgLogFamilies.All);
         /* The reserved word is in the vocabulary and NOT askable: no parser emits it, so a filter on it would
            be the silent zero a typo is refused for (review note on the first head). */

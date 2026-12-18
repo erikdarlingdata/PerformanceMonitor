@@ -714,7 +714,7 @@ public sealed class DarlingMcpPgLoggingAuditToolsTests
     {
         var audit = DarlingPgLoggingAudit.Audit(AllOff());
 
-        var shipped = new[] { "log_temp_files", "log_autovacuum_min_duration" };
+        var shipped = new[] { "log_temp_files", "log_autovacuum_min_duration", "log_min_duration_statement" };
         Assert.All(audit.Facets, f => Assert.StartsWith(
             shipped.Contains(f.Setting, StringComparer.Ordinal) ? "SHIPPED" : "PLANNED", f.Consumer, StringComparison.Ordinal));
         Assert.Contains("get_pg_log_events", FacetOf(audit, "log_temp_files").Consumer, StringComparison.Ordinal);
@@ -722,7 +722,7 @@ public sealed class DarlingMcpPgLoggingAuditToolsTests
         Assert.Contains("recent_runs", FacetOf(audit, "log_autovacuum_min_duration").Consumer, StringComparison.Ordinal);
 
         /* And each names the planned pipeline or the read that exists today (no tracker numbers in served text), so "planned" is a pointer and not a shrug. */
-        Assert.Contains("the planned log pipeline", FacetOf(audit, "log_min_duration_statement").Consumer, StringComparison.Ordinal);
+        Assert.Contains("family slow_statement", FacetOf(audit, "log_min_duration_statement").Consumer, StringComparison.Ordinal);
         Assert.Contains("get_pg_top_queries", FacetOf(audit, "log_min_duration_statement").Consumer, StringComparison.Ordinal);
         Assert.Contains("the log pipeline", FacetOf(audit, "log_lock_waits").Consumer, StringComparison.Ordinal);
         Assert.Contains("get_pg_blocking", FacetOf(audit, "log_lock_waits").Consumer, StringComparison.Ordinal);

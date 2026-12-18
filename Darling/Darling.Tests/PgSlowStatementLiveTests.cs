@@ -52,7 +52,7 @@ public sealed class PgSlowStatementLiveTests
         try
         {
             var end = LiveClock.AnchoredEnd();
-            var at = (int minutesAgo) => end.AddMinutes(-minutesAgo).ToString("yyyy-MM-dd HH:mm:ss.fff", System.Globalization.CultureInfo.InvariantCulture) + " UTC";
+            var at = (int minutesAgo) => end.AddMinutes(-minutesAgo).ToString("yyyy-MM-dd HH:mm:ss", System.Globalization.CultureInfo.InvariantCulture) + " UTC";
             var prefix = (string stamp, int pid, string who) => stamp + ":192.0.2.10(5000):" + who + "@app_db:[" + pid + "]:";
             var log =
                 prefix(at(50), 4101, "app_rw") + "LOG:  duration: 1500.000 ms  statement: SELECT * FROM orders WHERE id = 1\n"
@@ -62,7 +62,7 @@ public sealed class PgSlowStatementLiveTests
                 + prefix(at(10), 4105, "app_rw") + "ERROR:  canceling statement due to lock timeout\n"
                 + prefix(at(5), 4106, "app_rw") + "FATAL:  terminating connection due to idle-in-transaction timeout\n";
             var events = new PgLogEventClassifier(TestLogHashKeys.Fixed).Classify(log);
-            Assert.Equal(3, events.Count(e => e.Family == PgLogFamilies.SlowStatement));
+            Assert.True(events.Count(e => e.Family == PgLogFamilies.SlowStatement) == 3, string.Join(" | ", events.Select(e => e.Family + ":" + e.Message)));
 
             using var connection = new NpgsqlConnection(cs);
             await connection.OpenAsync(ct);
