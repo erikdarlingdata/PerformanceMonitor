@@ -52,6 +52,7 @@ Copy the eviction fact: grep `ConfigStatStatementsEviction` and `EvictionFinding
 - A key that starts `CONFIG_PG_` also appears as a setting row in `audit_config`. A fact that is not a setting takes a `PG_` key on its source.
 - `ConfigAdvisoryRoots` has a census that allows only convention and posture keys. Score a new advisory above the 0.5 line instead of listing it there.
 - A new fact source moves the pinned source counts. Grep the tests for the source count before the first build.
+- `PgTargetMcpSurfaceTests` allows only `get_pg_*` or `get_analysis_*` tools in a PostgreSQL recommendation.
 - First run: `PgConfigAuditTextTests`, `AnalysisTextPunctuationTests`, your finding class.
 
 ### 7. Web and Viewer panels (#12063)
@@ -60,3 +61,11 @@ Copy the eviction fact: grep `ConfigStatStatementsEviction` and `EvictionFinding
 - `wwwroot/js/pages`: the panel in `server-tabs.js`, its columns in `server-tabs/pg-activity.js`, the read name in `server-tab-reach.js`. `ServerPageTabsTests` checks each named read exists.
 - WPF Viewer: `ViewerPostgresTabs.cs`, the XAML panel and load path if drawn (`ViewerPostgresTabsTests`), the reader in `ViewerDataService*.cs`.
 - First run: `ServerPageTabsTests`, `WebReadReachTests`, `DarlingCustomViewsTests`, `PgRegistryPanelPlacementTests`.
+
+### 8. A PostgreSQL alert (#12063)
+- Mirror Replication Slot Retention in `PostgresAlertEvaluator`. Give the new check's read its own helper, so a failed read does not stop the other PostgreSQL alerts.
+- Touch the read adapter interface and its implementation, `Tier0NewestSample`, `AlertFamily`, `InvestigationFamily`, the `DarlingTriageEndpoint` sections, and the docs row in `docs/darling/alerts-and-notifications.md`.
+- Each read that a triage section uses needs an entry in `read-fields.js`. `AlertNotebookTableCatalogTests` is a Guard test that fails without it.
+- `NotificationRoutingTests` holds the delivered-metric list.
+- The read-failure pin wants a clock line directly above each counted `try`.
+- First run: `AlertNotebookTableCatalogTests`, `NotificationRoutingTests`, your alert class.
