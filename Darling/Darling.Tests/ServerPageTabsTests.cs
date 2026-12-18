@@ -67,7 +67,7 @@ public sealed class ServerPageTabsTests
     /// get_pg_instance_events carries the CloudWatch instance signals (pg_instance_metrics) beside the control-plane events.</summary>
     private static readonly Dictionary<string, string[]> AlsoReadBy = new(StringComparer.Ordinal)
     {
-        ["get_pg_instance_events"] = ["pg_instance_metrics"],
+        ["get_pg_instance_events"] = ["pg_instance_metrics", "pg_instance_cluster"],
     };
 
     /// <summary>

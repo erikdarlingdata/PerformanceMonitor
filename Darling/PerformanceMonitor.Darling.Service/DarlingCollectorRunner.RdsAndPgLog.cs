@@ -825,6 +825,44 @@ LIMIT 1";
             RdsIngestNote(outcome, RdsMetricsNotReachedNote, RdsMetricsEmptyNote));
     }
 
+    private RdsInstanceClusterIngestor? _rdsCluster;
+
+    internal RdsInstanceClusterIngestor PublishedRdsClusterIngestor()
+        => LazyInitializer.EnsureInitialized(ref _rdsCluster, () => new RdsInstanceClusterIngestor(_postgres, logger: _logger, verifier: _rdsVerifier, roles: _awsRoles));
+
+    /// <summary>#12056: hands this runner the cluster ingestor <see cref="PublishedRdsClusterIngestor"/> returns, so a test can run the worker's dispatch over a fake RDS client.</summary>
+    internal void UseRdsClusterIngestorForTests(RdsInstanceClusterIngestor ingestor) => Volatile.Write(ref _rdsCluster, ingestor);
+
+    /// <summary>
+    /// The cluster shape and pending maintenance of an Aurora or RDS target (#12056): the members with their roles and parameter group
+    /// status, and the maintenance actions AWS has queued. The only route, and the collector's own gate
+    /// (<see cref="PgInstanceClusterCollector.AppliesTo"/>) keeps a stock server from reaching it.
+    /// </summary>
+    public async Task<CollectorRunResult> IngestPgInstanceClusterAsync(
+        ServerRuntime server, CancellationToken cancellationToken)
+    {
+        var ingestor = PublishedRdsClusterIngestor();
+
+        var host = new NpgsqlConnectionStringBuilder(server.ConnectionString).Host ?? string.Empty;
+
+        var started = Stopwatch.GetTimestamp();
+
+        var outcome = await ingestor.IngestAsync(
+            server.ServerId, server.StorageName, host, server.ConnectionString, server.Config.AwsRoleKey, cancellationToken);
+
+        var (sqlMs, storageMs) = RdsRunPhases((long)Stopwatch.GetElapsedTime(started).TotalMilliseconds, outcome.StoreMs);
+
+        return new CollectorRunResult(outcome.Rows, sqlMs, storageMs, CollectorContext.NoMeasurements,
+            RdsIngestNote(outcome, RdsClusterNotReachedNote, RdsClusterEmptyNote));
+    }
+
+    /// <summary>AWS answered and reported no instance for this target.</summary>
+    internal const string RdsClusterEmptyNote = "AWS reported no cluster member or pending maintenance action this cycle";
+
+    /// <summary>AWS was never asked: this host is not an RDS or Aurora endpoint.</summary>
+    internal const string RdsClusterNotReachedNote =
+        "this target's host is not an RDS or Aurora endpoint, so the RDS cluster shape was not queried - this cycle did not look";
+
     /// <summary>CloudWatch answered and held no datapoint newer than the stored one.</summary>
     internal const string RdsMetricsEmptyNote = "no new CloudWatch signal datapoint this cycle";
 

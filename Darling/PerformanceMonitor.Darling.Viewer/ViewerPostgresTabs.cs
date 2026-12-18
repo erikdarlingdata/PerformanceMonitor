@@ -97,9 +97,10 @@ internal static class ViewerPostgresTabs
             ViewerServerTab.PgActivityInnerTabIndex,
             "activity",
             "Activity",
-            new[] { "pg_blocking", "pg_lock_stats", "pg_statement_stats", "pg_database_stats", "pg_kernel_stats", "pg_plan_capture", "pg_deadlocks", "pg_log_events", "pg_instance_events", "pg_instance_metrics" },
+            new[] { "pg_blocking", "pg_lock_stats", "pg_statement_stats", "pg_database_stats", "pg_kernel_stats", "pg_plan_capture", "pg_deadlocks", "pg_log_events", "pg_instance_events", "pg_instance_metrics", "pg_instance_cluster" },
             /* pg_instance_events and pg_instance_metrics (V367, #12056) are the control plane's own events and the CloudWatch signals of an
-               Aurora or RDS instance, drawn under the log events on the Blocking sub-tab (LoadPgInstanceEventsAsync). They are what no database
+               Aurora or RDS instance, and pg_instance_cluster (#12056) is the cluster shape and pending maintenance the web Activity tab and
+               get_pg_instance_events serve (the desktop viewer does not draw it). The first two are drawn under the log events on the Blocking sub-tab (LoadPgInstanceEventsAsync). They are what no database
                connection can see: a failover, a restart, a parameter group change, low local storage. The web Activity tab and
                get_pg_instance_events serve them too.
 

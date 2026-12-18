@@ -1218,7 +1218,7 @@ DROP TABLE IF EXISTS collect.query_store_comparison_daily_failures;"),
             @"ALTER TABLE collect.servers DROP COLUMN IF EXISTS is_in_recovery;"),
         // V367 (#12056): the control-plane events table, the probe's sentinel (its index in the catalog). The rewind drops the table and its index with it, so a re-run of V367 creates both again, empty.
         new(367, "hasPgInstanceEvents",
-            @"DROP TABLE IF EXISTS collect.pg_instance_events; DROP TABLE IF EXISTS collect.pg_instance_metrics;"),
+            @"DROP TABLE IF EXISTS collect.pg_instance_events; DROP TABLE IF EXISTS collect.pg_instance_metrics; DROP TABLE IF EXISTS collect.pg_instance_cluster;"),
     ];
 
     /// <summary>

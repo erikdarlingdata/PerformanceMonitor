@@ -45,6 +45,28 @@ public static class DarlingPgInstanceEventsReader
         string Unit,
         DateTime MetricTimeUtc);
 
+    /// <summary>One instance of the cluster in the newest snapshot (#12056). <c>ObservedUtc</c> is when AWS was asked, which can be an hour before the snapshot.</summary>
+    public readonly record struct PgInstanceClusterMemberRow(
+        string MemberId,
+        string Role,
+        string? ParameterGroupStatus,
+        DateTime? ObservedUtc);
+
+    /// <summary>One maintenance action AWS has queued, in the newest snapshot (#12056).</summary>
+    public readonly record struct PgInstanceMaintenanceRow(
+        string ItemId,
+        string Action,
+        string Description,
+        DateTime? CurrentApplyDateUtc,
+        DateTime? AutoAppliedAfterDateUtc,
+        string? OptInStatus);
+
+    /// <summary>The newest cluster snapshot of a server in the window: when it was collected, its members and its queued maintenance (#12056).</summary>
+    public sealed record PgInstanceClusterSnapshot(
+        DateTime CollectionTimeUtc,
+        IReadOnlyList<PgInstanceClusterMemberRow> Members,
+        IReadOnlyList<PgInstanceMaintenanceRow> Maintenance);
+
     /// <summary>The rows plus the window's event count under the same kind filter.</summary>
     public readonly record struct PgInstanceEventsPage(IReadOnlyList<PgInstanceEventRow> Rows, int WindowTotal);
 
@@ -87,6 +109,86 @@ public static class DarlingPgInstanceEventsReader
         AND   m.collection_time >= $2
         ORDER BY m.source_id, m.metric_name, m.metric_time DESC
         """;
+
+    /// <summary>
+    /// The rows of the newest snapshot of <c>pg_instance_cluster</c> in the window (#12056). The collector writes the whole cluster shape and the
+    /// whole list of queued maintenance at one <c>collection_time</c> per run, so the newest <c>collection_time</c> is the current picture and an
+    /// action AWS has finished is simply absent from it. The cap is far above a cluster's member count and a handful of queued actions.
+    /// </summary>
+    public const string ClusterSql = """
+        SELECT
+            c.collection_time,
+            c.row_kind,
+            c.item_id,
+            c.role,
+            c.parameter_group_status,
+            c.observed_time,
+            c.action,
+            c.description,
+            c.current_apply_date,
+            c.auto_applied_after_date,
+            c.opt_in_status
+        FROM pg_instance_cluster AS c
+        WHERE c.server_id = $1
+        AND   c.collection_time = (
+                  SELECT MAX(n.collection_time)
+                  FROM pg_instance_cluster AS n
+                  WHERE n.server_id = $1
+                  AND   n.collection_time > $2
+                  AND   n.collection_time <= $3)
+        ORDER BY c.row_kind, c.item_id, c.action
+        LIMIT 500
+        """;
+
+    /// <summary>The newest cluster snapshot in the window, or null when none was stored in it.</summary>
+    public static async Task<PgInstanceClusterSnapshot?> GetClusterAsync(
+        NpgsqlDataSource dataSource,
+        int serverId,
+        DateTime startUtc,
+        DateTime endUtc,
+        CancellationToken cancellationToken = default)
+    {
+        var members = new List<PgInstanceClusterMemberRow>();
+        var maintenance = new List<PgInstanceMaintenanceRow>();
+        DateTime? collectedAt = null;
+
+        await using var command = dataSource.CreateCommand(ClusterSql);
+        command.CommandTimeout = StorageCommandDeadlines.McpReadSeconds;
+        command.Parameters.AddWithValue(serverId);
+        command.Parameters.AddWithValue(DateTime.SpecifyKind(startUtc, DateTimeKind.Unspecified));
+        command.Parameters.AddWithValue(DateTime.SpecifyKind(endUtc, DateTimeKind.Unspecified));
+
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+
+        while (await reader.ReadAsync(cancellationToken))
+        {
+            collectedAt ??= DateTime.SpecifyKind(reader.GetDateTime(0), DateTimeKind.Utc);
+
+            if (string.Equals(reader.GetString(1), "maintenance", StringComparison.Ordinal))
+            {
+                maintenance.Add(new PgInstanceMaintenanceRow(
+                    ItemId: reader.IsDBNull(2) ? string.Empty : reader.GetString(2),
+                    Action: reader.IsDBNull(6) ? string.Empty : reader.GetString(6),
+                    Description: reader.IsDBNull(7) ? string.Empty : reader.GetString(7),
+                    CurrentApplyDateUtc: Utc(reader, 8),
+                    AutoAppliedAfterDateUtc: Utc(reader, 9),
+                    OptInStatus: reader.IsDBNull(10) ? null : reader.GetString(10)));
+            }
+            else
+            {
+                members.Add(new PgInstanceClusterMemberRow(
+                    MemberId: reader.IsDBNull(2) ? string.Empty : reader.GetString(2),
+                    Role: reader.IsDBNull(3) ? string.Empty : reader.GetString(3),
+                    ParameterGroupStatus: reader.IsDBNull(4) ? null : reader.GetString(4),
+                    ObservedUtc: Utc(reader, 5)));
+            }
+        }
+
+        return collectedAt is null ? null : new PgInstanceClusterSnapshot(collectedAt.Value, members, maintenance);
+    }
+
+    private static DateTime? Utc(NpgsqlDataReader reader, int ordinal)
+        => reader.IsDBNull(ordinal) ? null : DateTime.SpecifyKind(reader.GetDateTime(ordinal), DateTimeKind.Utc);
 
     public static async Task<IReadOnlyList<PgInstanceSignalRow>> GetSignalsAsync(
         NpgsqlDataSource dataSource,

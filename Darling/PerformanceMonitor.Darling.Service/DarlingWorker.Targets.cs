@@ -4427,6 +4427,7 @@ LIMIT 1";
         /* #12056: the CloudWatch signals of the same targets, a second transport on the same gate. A refusal of cloudwatch:GetMetricData is
            the same RdsControlPlaneUnavailableException arm as a refused DescribeEvents, stored under this collector's own name. */
         ["pg_instance_metrics"] = (r, s, ct) => r.IngestPgInstanceMetricsAsync(s, ct),
+        ["pg_instance_cluster"] = (r, s, ct) => r.IngestPgInstanceClusterAsync(s, ct),
     };
 
     /// <summary>

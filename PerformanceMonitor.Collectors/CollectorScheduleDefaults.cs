@@ -458,6 +458,10 @@ public static class CollectorScheduleDefaults
            retention: a signal is read as the newest value, and the table holds a handful of rows per cycle, so the history is a short
            trend rather than a record. */
         ["pg_instance_metrics"] = new(5, 30),
+        /* #12056 cluster shape and pending maintenance. FIFTEEN MINUTES: the members come from the answer the endpoint check already holds (up to an hour
+           old, so each row carries the time AWS was asked) and one DescribePendingMaintenanceActions call per server per cycle is the whole new cost. A
+           snapshot is a handful of rows and a reboot or an apply date is a day-scale matter. THIRTY DAYS of retention: the read takes the newest snapshot. */
+        ["pg_instance_cluster"] = new(15, 30),
     };
 
     /// <summary>

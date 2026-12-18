@@ -190,6 +190,7 @@ public static class CollectorEngineCapability
             ["pg_wait_stats"] = "the aurora_stat_system_waits() cumulative wait counters",
             ["pg_cpu_utilization"] = "AWS Performance Insights' os.cpuUtilization.total.avg instance CPU reading",
             ["pg_instance_events"] = "the failover, restart, parameter-change and maintenance events AWS reports for an Aurora or RDS instance",
+            ["pg_instance_cluster"] = "the cluster members, their parameter group status and the pending maintenance actions AWS reports for an Aurora or RDS instance",
             ["pg_instance_metrics"] = "the CloudWatch free-storage, serverless-capacity, replica-lag and billed-I/O signals AWS reports for an Aurora or RDS instance",
             ["pg_statement_stats"] = "the aurora_stat_statements() per-statement history",
             ["pg_wait_sampling"] = "the pg_wait_sampling extension's sampled wait profile",
