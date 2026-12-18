@@ -1170,7 +1170,7 @@ public sealed class DarlingMcpQueryFleetSummaryTools
                 avg_elapsed_ms = Math.Round(r.Calls > 0 ? (double)r.TotalExecTimeMs / r.Calls : 0, 2),
                 /* #12050: the mean the signal compares, at 3 decimals (the 2 decimal averages above round a sub-10-microsecond statement to 0). */
                 mean_exec_time_ms = Math.Round(r.Calls > 0 ? (double)r.TotalExecTimeMs / r.Calls : 0, 3),
-                slower_than_median_x = (double?)null,
+                slower_than_median_x = signal.SlowerThanMedianX[i],
                 first_hour = McpHelpers.FormatUtcInstant(DateTime.SpecifyKind(r.FirstHour, DateTimeKind.Utc)),
                 last_hour = McpHelpers.FormatUtcInstant(DateTime.SpecifyKind(r.LastHour, DateTimeKind.Utc)),
             }),
