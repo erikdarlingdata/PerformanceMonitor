@@ -65,8 +65,8 @@ public sealed class DarlingMcpPgTrendTools
         {
             var start = windowEnd.AddHours(-hours_back);
 
-            /* #8074: the arm this target's wait history is on. Aurora's sampler collector is gated off and its wait history is the
-               engine's cumulative counters in pg_wait_stats, so the sampler rows alone answer nothing there. The empty paths ask
+            /* #8074: the arm this target's wait history is on. Aurora's wait history is the engine's cumulative counters in pg_wait_stats
+               (the server-level source), so the sampler rows (by statement, #12055) are not read for the trend there. The empty paths ask
                about the arm's own collector, so an Aurora target with no rows is an honest empty rather than a permanent gap
                pointing at a window read. */
             var arm = await DarlingPgTrendReader.GetWaitTrendArmAsync(postgres, resolved.ServerId, cancellationToken);
@@ -133,8 +133,8 @@ public sealed class DarlingMcpPgTrendTools
             /* #7876: the instrument the NEWEST cycle recorded, on the data path as well as the empty one. The same recorded token
                get_pg_wait_sampling echoes. It is not derived from the rows: a NULL sampled_ms means either the extension arm or a
                row from before V133, so the rows cannot name the arm, and a window from before a switch can hold the other one's.
-               #8074: on the engine_cumulative arm no sampler cycle records a token (the collector is gated off), and the arm itself
-               is the instrument. */
+               #8074: on the engine_cumulative arm the arm itself is the instrument (the sampler's token on Aurora, #12055, describes the
+               by-statement read and not this trend). */
             var instrument = engineCounters
                 ? PgWaitInstrument.EngineCumulative
                 : DarlingMcpPgWaitSamplingTools.InstrumentToken(

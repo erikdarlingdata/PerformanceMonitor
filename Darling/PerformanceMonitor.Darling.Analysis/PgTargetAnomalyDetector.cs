@@ -445,7 +445,7 @@ LIMIT 6";
         /* wave 3 (#3691, between waves): the blocking detector (PgTargetAnomalyDetector.Blocking.cs), inert until lane 17. */
         DetectBlockingAnomalies,
         /* lane 24 (#3691): stock's SAMPLED wait profile over sampled_ms (PgTargetAnomalyDetector.WaitsSampled.cs); sits
-           out on Aurora and wherever pg_wait_stats also wrote the window. */
+           out wherever pg_wait_stats also wrote the window, which is every Aurora target since #12055. */
         DetectSampledWaitProfileAnomalies,
         /* v3 (#3691 plumbing): the plan-regression and CPU-burn detectors (PgTargetAnomalyDetector.Plans.cs / .Kernel.cs),
            inert until lanes 27 / 28. */

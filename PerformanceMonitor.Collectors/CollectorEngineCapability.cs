@@ -381,7 +381,8 @@ public static class CollectorEngineCapability
                                preload restart), so it varies here rather than being fixed by the kind - the
                                sampler arm's gate reads it, and a sweep that left it false would answer that
                                gate from one shape. Aurora cannot load the module at all, but that is what
-                               IsAurora above already says; the two facts are deliberately not coupled here
+                               IsAurora above already says (the collector's arm choice reads both, #12055); the
+                               two facts are deliberately not coupled here
                                because the sweep's job is to be a SUPERSET of the real shapes, never a model
                                of which ones can co-occur. */
                             foreach (var hasWaitSampling in new[] { false, true })
@@ -485,15 +486,11 @@ public static class CollectorEngineCapability
     internal static readonly IReadOnlyDictionary<string, string> CoveredInsteadBy =
         new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
         {
-            /* Aurora's aurora_stat_system_waits() vs. the pg_wait_sampling extension: different sources,
-               same question - which wait events this server is spending time in. */
+            /* Stock PostgreSQL only: pg_wait_stats is Aurora-only (aurora_stat_system_waits()), and the pg_wait_sampling
+               collector answers the same question there. There is no entry the other way round (#12055): pg_wait_sampling
+               applies on Aurora now, through the sampler arm, so it is never a gap and an Aurora caller of
+               get_pg_wait_sampling is not redirected. */
             ["pg_wait_stats"] = "pg_wait_sampling",
-            /* The mirror (#3604). pg_wait_sampling is gated OFF on Aurora now - the module is not among the
-               libraries Aurora permits preloading, so the hourly EXTENSION_MISSING skip it used to record
-               there was a permanent gap wearing a fixable precondition's clothes - and an Aurora operator who
-               reaches get_pg_wait_sampling must be sent to the instrument that DOES answer on that engine
-               rather than told to install something they cannot. */
-            ["pg_wait_sampling"] = "pg_wait_stats",
         };
 
     /// <summary>

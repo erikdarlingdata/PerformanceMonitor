@@ -220,7 +220,7 @@ FROM d";
         var hadData = false;
 
         /* Wait load: pg_wait_stats where the target is an Aurora one (Performance Insights), pg_wait_sampling where it is stock PostgreSQL with
-           the extension. Whichever source holds rows for this target is the one read; with neither, the reason names both. A window with no
+           the extension. Whichever source holds rows for this target is the one read, pg_wait_stats first, so an Aurora target (which also holds sampler rows since #12055) reads its engine counters and never the sum of both; with neither, the reason names both. A window with no
            rows or too little coverage is not "no waits". */
         var waitAfter = await ReadPgWaitStatsRateAsync(id, afterStart, afterEnd, cancellationToken);
         var waitBefore = await ReadPgWaitStatsRateAsync(id, beforeStart, afterStart, cancellationToken);

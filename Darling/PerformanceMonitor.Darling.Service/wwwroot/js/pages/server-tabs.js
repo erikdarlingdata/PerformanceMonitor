@@ -1784,8 +1784,8 @@ export const POSTGRES_TABS = [
        were. Hiding it would buy a tidier stock-PostgreSQL page at the price of a tab set that changes shape
        between two PostgreSQL servers in one fleet, and of making the one Aurora-specific capability we have
        invisible to the operator best placed to want it. */
-    note: "Wait Events needs Amazon Aurora and is left off other targets. Sampled Waits fills on any other PostgreSQL target, from the pg_wait_sampling extension when it is installed and from the service's own once-a-second sampler (a floor that undercounts short waits) when it is not. Wait Trend fills everywhere: from the engine's cumulative counters on Amazon Aurora, and from the sampler elsewhere.",
-    noteInfo: "Wait Events comes from aurora_stat_system_waits(), which core PostgreSQL does not have. Sampled Waits says which instrument fed it (instrument). On Amazon Aurora the Sampled Waits panel does not apply and is left off; Wait Trend is drawn there from the engine's cumulative counters.",
+    note: "Wait Events needs Amazon Aurora and is left off other targets. Sampled Waits fills on every PostgreSQL target, from the pg_wait_sampling extension when it is installed and from the service's own once-a-second sampler (a floor that undercounts short waits) when it is not. On Amazon Aurora it is the only panel that names a statement, and it always comes from the sampler. Wait Trend fills everywhere: from the engine's cumulative counters on Amazon Aurora, and from the sampler elsewhere.",
+    noteInfo: "Wait Events comes from aurora_stat_system_waits(), which core PostgreSQL does not have. Sampled Waits says which instrument fed it (instrument). On Amazon Aurora Wait Events is server-level only and Sampled Waits adds the by-statement view from the service sampler, a separate source whose counts are not added to Wait Events. Wait Trend is drawn there from the engine's cumulative counters.",
     build: (server, ctx) => [
       tablePanel(
         "Wait Events",
@@ -1800,8 +1800,8 @@ export const POSTGRES_TABS = [
         true
       ),
       /* #2629: the same tab carries the stock-PostgreSQL answer, so the two are read TOGETHER rather than
-         one being a consolation for the other's blank. Exactly one of them fills on any given target — the
-         Aurora grid above on Aurora, this one wherever pg_wait_sampling is loaded — and each explains its
+         one being a consolation for the other's blank. The grid above is server-level and Aurora only; this one answers by
+         statement on every target, Aurora included since #12055 (its sampler arm), and each explains its
          own emptiness in its own words, which is what makes a permanently-empty panel informative rather
          than a defect. */
       tablePanel(
@@ -1813,7 +1813,7 @@ export const POSTGRES_TABS = [
         ctx.label + ", sample counts from a periodic profiler; event type CPU means running, not waiting",
         "No sampled waits in this window.",
         2, null, null, null, null, null, null, false, null,
-        /* #7409: Amazon Aurora has its own instrument and answers "not collected" here, so the panel is not drawn there. */
+        /* #7409: not drawn on a target that answers "not collected" (none today: since #12055 Aurora answers from the sampler). */
         true,
         /* #7428: what Backends Seen counts differs by instrument, and the answer says which instrument fed it. */
         { noteFrom: pgWaitSamplingBackendsNote, noteQuiet: true,

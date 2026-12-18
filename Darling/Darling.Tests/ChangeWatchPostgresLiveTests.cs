@@ -34,13 +34,14 @@ public sealed class ChangeWatchPostgresLiveTests
 
     private static DateTime Naive(DateTime utc) => DateTime.SpecifyKind(utc, DateTimeKind.Unspecified);
 
-    private static async Task AddPgServerAsync(NpgsqlConnection c, CancellationToken ct)
+    private static async Task AddPgServerAsync(NpgsqlConnection c, CancellationToken ct, string engineKind = "postgres")
     {
         await using var command = new NpgsqlCommand(
             "INSERT INTO servers (server_id, server_name, display_name, is_enabled, engine_kind, created_date, modified_date) " +
-            "VALUES ($1, $2, $2, true, 'postgres', now(), now())", c);
+            "VALUES ($1, $2, $2, true, $3, now(), now())", c);
         command.Parameters.AddWithValue(PgServerId);
         command.Parameters.AddWithValue(PgServerName);
+        command.Parameters.AddWithValue(engineKind);
         await command.ExecuteNonQueryAsync(ct);
     }
 
@@ -311,6 +312,39 @@ public sealed class ChangeWatchPostgresLiveTests
                 ["sample_count"] = baseSamples + step * perStep, ["profile_period_ms"] = 10, ["backend_count"] = 1,
             }, ct);
         }
+    }
+
+    /// <summary>
+    /// #12055: an Aurora target now holds sampler rows in pg_wait_sampling beside its engine counters in pg_wait_stats. The wait measure
+    /// reads one source, the engine counters, never the sum: the sampler's steady 5000 ms/s here would read as 5100 before and 6000 after if the
+    /// two were added, or hide the regression if the sampler were read instead.
+    /// </summary>
+    [Fact]
+    public async Task AnAuroraTargetWithBothWaitSources_HasItsWaitsMeasuredFromTheEngineCountersAlone()
+    {
+        await RunAsync(true, async (h, ct) =>
+        {
+            await AddPgServerAsync(h.Connection, ct, "aurora-postgres");
+            var start = h.Now.AddHours(-3);
+            await ConfigAsync(h.Connection, start.AddMinutes(-50), "work_mem", "4096", null, ct);
+            await ConfigAsync(h.Connection, start.AddMinutes(-10), "work_mem", "4096", null, ct);
+            await h.NewPassAt(() => start).DetectAsync(ct);
+            var change = start.AddMinutes(5);
+            await ConfigAsync(h.Connection, change, "work_mem", "65536", null, ct);
+            await h.NewPassAt(() => start.AddMinutes(10)).DetectAsync(ct);
+
+            await WaitsAsync(h.Connection, change.AddMinutes(-60), 100, ct);
+            await WaitsAsync(h.Connection, change, 1000, ct);
+            await SamplingAsync(h.Connection, change.AddMinutes(-60), "IO", "DataFileRead", 5000, 1_000, ct);
+            await SamplingAsync(h.Connection, change, "IO", "DataFileRead", 5000, 1_000 + 12 * 150_000, ct);
+            await h.NewPass().EvaluateDueAsync(ct);
+
+            var json = await ResultAsync(h.Connection, ct);
+            var wait = json["measures"]!.AsArray().Single(m => m!["measure"]!.GetValue<string>() == "total_wait_ms_per_second")!;
+            Assert.InRange(wait["before"]!.GetValue<double>(), 95, 105);
+            Assert.InRange(wait["after"]!.GetValue<double>(), 950, 1050);
+            Assert.True(wait["moved"]!.GetValue<bool>());
+        });
     }
 
     [Fact]

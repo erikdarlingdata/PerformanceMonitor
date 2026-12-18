@@ -52,28 +52,26 @@ public sealed class PgWaitSamplerArmTests
     /* ───────────────────────── tier selection ───────────────────────── */
 
     /// <summary>
-    /// Aurora native &gt; extension &gt; service sampler, and exactly one path per target. Asserted over the
-    /// engine-capability sweep's own shapes rather than three hand-picked targets, so a fourth fact added to
-    /// the gate later is swept too.
+    /// The sampling collector runs on every PostgreSQL shape (#12055), and <c>pg_wait_stats</c> runs beside it on Aurora
+    /// only. Asserted over the engine-capability sweep's own shapes rather than three hand-picked targets, so a fourth
+    /// fact added to the gate later is swept too.
     /// </summary>
     [Fact]
-    public void ExactlyOneWaitCollectorAppliesToEveryPostgresShape()
+    public void SamplingRunsOnEveryPostgresShape_AndWaitStatsOnlyOnAurora()
     {
         foreach (var kind in new[] { "postgres", "aurora-postgres" })
         {
             foreach (var target in CollectorEngineCapability.TargetsWithEngineKind(kind))
             {
-                var aurora = CollectorCatalog.AppliesTo("pg_wait_stats", target);
-                var sampling = CollectorCatalog.AppliesTo("pg_wait_sampling", target);
-                Assert.True(aurora ^ sampling,
-                    $"IsAurora={target.IsAurora} HasExt={target.HasPgWaitSamplingExtension}: pg_wait_stats={aurora}, pg_wait_sampling={sampling} — exactly one must run");
-                Assert.Equal(target.IsAurora, aurora);
+                Assert.True(CollectorCatalog.AppliesTo("pg_wait_sampling", target),
+                    $"IsAurora={target.IsAurora} HasExt={target.HasPgWaitSamplingExtension}: pg_wait_sampling must run on every PostgreSQL target");
+                Assert.Equal(target.IsAurora, CollectorCatalog.AppliesTo("pg_wait_stats", target));
             }
         }
     }
 
     [Fact]
-    public void TheArmFollowsTheExtensionFact_AndTheAuroraTierNeverReachesEither()
+    public void TheArmFollowsTheExtensionFact_AndAuroraAlwaysTakesTheSampler()
     {
         var extension = PgWaitSamplingCollector.Instance.BuildQuery(MakeContext(hasExtension: true)).Text;
         var sampler = PgWaitSamplingCollector.Instance.BuildQuery(MakeContext(hasExtension: false)).Text;
@@ -85,24 +83,48 @@ public sealed class PgWaitSamplerArmTests
         Assert.Contains("pg_stat_activity", sampler, StringComparison.Ordinal);
         Assert.DoesNotContain("pg_wait_sampling_profile", sampler, StringComparison.Ordinal);
 
-        Assert.False(PgWaitSamplingCollector.Instance.AppliesTo(new CollectorTargetInfo
+        /* #12055: pg_wait_stats has no statement on Aurora, so the sampler runs there, and it takes the sampler arm whatever
+           the extension fact says (the module cannot be preloaded on Aurora). */
+        foreach (var hasExtension in new[] { false, true })
         {
-            Engine = CollectorTargetEngine.PostgreSql, IsAurora = true, HasPgWaitSamplingExtension = false,
-        }), "Aurora must take pg_wait_stats alone; the sampler arm beside it would be two answers to one question");
+            var aurora = new CollectorTargetInfo
+            {
+                Engine = CollectorTargetEngine.PostgreSql, IsAurora = true, HasPgWaitSamplingExtension = hasExtension,
+            };
+            Assert.True(PgWaitSamplingCollector.Instance.AppliesTo(aurora), "the sampler must apply on Aurora");
+            var text = PgWaitSamplingCollector.Instance.BuildQuery(new CollectorContext
+            {
+                ServerId = 42,
+                ServerName = "test-server",
+                CollectionTime = new DateTime(2026, 9, 18, 12, 0, 0, DateTimeKind.Utc),
+                Deltas = new RecordingCollectorDeltaCalculator(),
+                Target = aurora,
+                State = new Dictionary<string, string>(),
+            }).Text;
+            Assert.Contains("pg_stat_activity", text, StringComparison.Ordinal);
+            Assert.DoesNotContain("pg_wait_sampling_profile", text, StringComparison.Ordinal);
+            Assert.False(PgWaitSamplingCollector.Instance.ReadsPgExtension(
+                new PgExtensionDependency("pg_wait_sampling", PgExtensionInstallKind.SharedPreloadLibraries),
+                new CollectorContext
+                {
+                    ServerId = 42, ServerName = "test-server", CollectionTime = DateTime.UtcNow,
+                    Deltas = new RecordingCollectorDeltaCalculator(), Target = aurora, State = new Dictionary<string, string>(),
+                }), "the Aurora sampler arm reads no extension");
+        }
     }
 
-    /// <summary>The Aurora gap now points at the instrument that DOES answer there — the mirror of the
-    /// pointer that already ran from pg_wait_stats to pg_wait_sampling.</summary>
+    /// <summary>#12055: Aurora is no longer a gap for the sampling read, so a caller there is not redirected to pg_wait_stats.</summary>
     [Fact]
-    public void OnAurora_TheSamplingReadIsAPermanentGapThatNamesPgWaitStats()
+    public void OnAurora_TheSamplingReadIsCollected_AndIsNotRedirected()
     {
-        Assert.False(CollectorEngineCapability.IsCollectedOnEngineKind("pg_wait_sampling", "aurora-postgres"));
+        Assert.True(CollectorEngineCapability.IsCollectedOnEngineKind("pg_wait_sampling", "aurora-postgres"));
         Assert.True(CollectorEngineCapability.IsCollectedOnEngineKind("pg_wait_sampling", "postgres"));
+        Assert.Null(CollectorEngineCapability.NotCollectedMessage("db-01", 0, "aurora-postgres", "pg_wait_sampling", awsRdsKind: AwsRdsKind.None));
 
-        var message = CollectorEngineCapability.NotCollectedMessage("db-01", 0, "aurora-postgres", "pg_wait_sampling", awsRdsKind: AwsRdsKind.None);
-        Assert.NotNull(message);
-        Assert.Contains("pg_wait_stats", message, StringComparison.Ordinal);
-        Assert.Contains("never will", message, StringComparison.Ordinal);
+        /* Stock PostgreSQL still reaches the other way: pg_wait_stats is Aurora-only and pg_wait_sampling answers there. */
+        var stock = CollectorEngineCapability.NotCollectedMessage("db-01", 0, "postgres", "pg_wait_stats", awsRdsKind: AwsRdsKind.None);
+        Assert.NotNull(stock);
+        Assert.Contains("pg_wait_sampling", stock, StringComparison.Ordinal);
     }
 
     /* ───────────────────────── the batch ───────────────────────── */
