@@ -762,8 +762,8 @@ public sealed class DarlingMcpPgTrendTools
             var resets = points.Sum(p => p.CounterResets);
             /* #12053: null when no point measured the column (a pre-V367 row or a server below 14), never the zero a
                plain Sum over nullable values would give. */
-            static long? SumLong(IEnumerable<long?> values) => values.Any(v => v.HasValue) ? values.Sum(v => v ?? 0) : null;
-            static double? SumDouble(IEnumerable<double?> values) => values.Any(v => v.HasValue) ? values.Sum(v => v ?? 0) : null;
+            static long? SumLong(System.Collections.Generic.IEnumerable<long?> values) => values.Any(v => v.HasValue) ? values.Sum(v => v ?? 0) : null;
+            static double? SumDouble(System.Collections.Generic.IEnumerable<double?> values) => values.Any(v => v.HasValue) ? values.Sum(v => v ?? 0) : null;
             var sessionTimeMs = SumDouble(points.Select(p => p.SessionTimeMs));
             var idleTimeMs = SumDouble(points.Select(p => p.IdleInTransactionTimeMs));
 
