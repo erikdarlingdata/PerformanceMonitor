@@ -100,6 +100,7 @@ public sealed class PgSequenceHeadroomTests
 }
 
 /// <summary>#12052 on a live PostgreSQL: what the collector's own query reads from the catalogs, and what the read answers from stored rows.</summary>
+/* #1776 own-store: each test mints its own scratch database through ScratchPostgres. */
 public sealed class PgSequenceCapacityLiveTests
 {
     private static string RequireLivePostgres()

@@ -119,6 +119,12 @@ ORDER BY n.nspname, c.relname";
 
     public override string TargetTable => "pg_sequence_capacity";
 
+    /// <summary>A plain table on every store: a row per sequence per database per day is small, and a hypertable would move the refresh grid for no gain.</summary>
+    public override bool StaysPlainTable => true;
+
+    /// <summary>Darling only: Lite does not collect it (#12052).</summary>
+    public override bool IsDarlingOnly => true;
+
     /// <summary>Every PostgreSQL target: sequences are core, and a standby reads the primary's last value.</summary>
     public override bool AppliesTo(CollectorTargetInfo target) => true;
 

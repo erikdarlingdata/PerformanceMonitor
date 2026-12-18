@@ -114,6 +114,7 @@ public static partial class CustomViewValidation
         "get_pg_predicate_stats",
         "get_pg_index_bloat",
         "get_pg_column_stats",
+        "get_pg_sequence_capacity",
         "get_pg_buffer_usage",
         "get_pg_extensions",
         "get_pg_lock_stats",
