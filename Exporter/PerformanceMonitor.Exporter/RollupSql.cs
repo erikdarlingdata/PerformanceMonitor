@@ -154,11 +154,13 @@ public static class RollupSql
             foreach (var c in counterColumns)
             {
                 // _db_: the step from the key's previous sample, on whichever side of the window start it lies.
-                extras.Add($"{Q(c)} - lag({Q(c)}) {over} AS {Q("_db_" + c)}");
+                // IGNORE NULLS (#12053): a counter a collector fills on only some captures has NULL between them, and the step is
+                // from the previous sample that carried it. For a counter that is never NULL it is the plain previous row.
+                extras.Add($"{Q(c)} - lag({Q(c)} IGNORE NULLS) {over} AS {Q("_db_" + c)}");
                 // _d_: the step counted inside the hour, only when the previous sample is a window row too.
                 extras.Add(inWindow is null
-                    ? $"{Q(c)} - lag({Q(c)}) {over} AS {Q("_d_" + c)}"
-                    : $"CASE WHEN lag({inWindow}) {over} THEN {Q(c)} - lag({Q(c)}) {over} END AS {Q("_d_" + c)}");
+                    ? $"{Q(c)} - lag({Q(c)} IGNORE NULLS) {over} AS {Q("_d_" + c)}"
+                    : $"CASE WHEN lag(CASE WHEN {Q(c)} IS NOT NULL THEN {inWindow} END IGNORE NULLS) {over} THEN {Q(c)} - lag({Q(c)} IGNORE NULLS) {over} END AS {Q("_d_" + c)}");
             }
 
             source = $"(SELECT *, {string.Join(", ", extras)} FROM raw)";
@@ -324,6 +326,10 @@ public static class RollupSql
                 Rules:
                 [
                     new(RollupRuleKind.Counter, ["xact_commit", "xact_rollback", "blks_read", "blks_hit", "temp_files", "temp_bytes", "deadlocks"]),
+                    // #12053 (V367): the collector fills these on one capture in fifteen minutes and writes NULL on the others, so each step
+                    // is taken between the key's filled samples (Build's lag skips NULLs), and a pre-14 server's session group stays NULL.
+                    new(RollupRuleKind.Counter, ["conflicts", "checksum_failures", "tup_returned", "tup_fetched", "tup_inserted", "tup_updated", "tup_deleted",
+                        "session_time", "active_time", "idle_in_transaction_time", "sessions", "sessions_abandoned", "sessions_fatal", "sessions_killed"]),
                     new(RollupRuleKind.Gauge, ["numbackends"]),
                     new(RollupRuleKind.Last, ["stats_reset"]),
                 ]),

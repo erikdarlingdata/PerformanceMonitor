@@ -236,7 +236,8 @@ public static class DarlingPgDatabaseReader
 
     /// <summary>
     /// The V367 counters of one database over the window (#12053), windowed differences like the rest of the read.
-    /// Every figure is NULL, never zero, when no sample in the window carried it: a row stored before the rung has
+    /// Every figure is NULL, never zero, when fewer than two filled samples are in the window (#12053: the collector fills
+    /// these columns on one capture in fifteen minutes): a row stored before the rung has
     /// no value, and the seven session figures are NULL on a server older than 14. <c>SessionTimeMs</c>,
     /// <c>ActiveTimeMs</c> and <c>IdleInTransactionTimeMs</c> are milliseconds PostgreSQL accumulates.
     /// </summary>
@@ -290,6 +291,12 @@ public static class DarlingPgDatabaseReader
             WHERE server_id = $1
             AND   collection_time >= $2
             AND   collection_time <= $3
+            /* The collector fills these columns on one capture in fifteen minutes and writes NULL on the rest, and a row
+               stored before V367 has none. tup_returned is NULL on exactly those rows and on no filled row (every
+               supported major has it), so the LAG runs across filled rows only: the newest filled row less the oldest in
+               the window, with the reset clamp per interval. A window with fewer than two filled rows has no interval
+               and every figure is NULL. */
+            AND   tup_returned IS NOT NULL
             WINDOW series AS (
                 PARTITION BY database_name
                 ORDER BY collection_time
