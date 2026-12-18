@@ -91,8 +91,9 @@ public static class PgLogFormatCapability
     };
 
     /* ErrorVerbosity is null until a caller asks for it (#12075); the entry keeps the csvlog and jsonlog answers' own
-       CheckedAtUtc, so all three share one lifetime and one invalidation. */
-    private sealed record CacheEntry(bool UsesCsvlog, bool UsesJsonlog, DateTime CheckedAtUtc, PgLogErrorVerbosity? ErrorVerbosity = null);
+       CheckedAtUtc, so all three share one lifetime and one invalidation. ErrorVerbosityForgotten is set when the setting
+       is forgotten (#12078), so an entry forgets it at most once. */
+    private sealed record CacheEntry(bool UsesCsvlog, bool UsesJsonlog, DateTime CheckedAtUtc, PgLogErrorVerbosity? ErrorVerbosity = null, bool ErrorVerbosityForgotten = false);
 
     /* The sources a server-level setting has (pg_settings.source): the compiled default, the configuration file
        (which ALTER SYSTEM writes too), the command line and an environment variable. Role, database and session
@@ -170,6 +171,37 @@ public static class PgLogFormatCapability
         /* Stored only over the entry this read started from, so a probe that replaced it meanwhile is not overwritten. */
         s_cache.TryUpdate(targetKey, entry with { ErrorVerbosity = verbosity }, entry);
         return verbosity;
+    }
+
+    /// <summary>
+    /// Forgets <paramref name="targetKey"/>'s cached <c>log_error_verbosity</c> (#12078), so the next
+    /// <see cref="ErrorVerbosityAsync"/> on it sends <see cref="ErrorVerbositySql"/> again, at most once in the entry's
+    /// lifetime: an entry that was forgotten once is left alone until <see cref="CacheTtl"/> or <see cref="Invalidate"/> ends it.
+    /// Only the verbosity is cleared: the csvlog and jsonlog answers and the entry's age stay. An entry that is not there, or
+    /// whose verbosity was not read, is left alone. Cleared only over the entry this call read, so a probe that replaced it
+    /// meanwhile is not overwritten.
+    /// </summary>
+    public static void ForgetErrorVerbosity(string targetKey)
+    {
+        ArgumentNullException.ThrowIfNull(targetKey);
+
+        if (s_cache.TryGetValue(targetKey, out var entry) && entry.ErrorVerbosity is not null && !entry.ErrorVerbosityForgotten)
+        {
+            s_cache.TryUpdate(targetKey, entry with { ErrorVerbosity = null, ErrorVerbosityForgotten = true }, entry);
+        }
+    }
+
+    /// <summary>
+    /// The <c>log_error_verbosity</c> <paramref name="targetKey"/>'s cache entry holds (#12078), whatever the entry's age, else
+    /// <see cref="PgLogErrorVerbosity.Unknown"/>. No connection and no statement.
+    /// </summary>
+    public static PgLogErrorVerbosity CachedErrorVerbosity(string targetKey)
+    {
+        ArgumentNullException.ThrowIfNull(targetKey);
+
+        return s_cache.TryGetValue(targetKey, out var entry) && entry.ErrorVerbosity is { } known
+            ? known
+            : PgLogErrorVerbosity.Unknown;
     }
 
     private static PgLogErrorVerbosity ParseErrorVerbosity(object? scalar)

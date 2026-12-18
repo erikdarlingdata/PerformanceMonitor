@@ -229,7 +229,7 @@ public sealed class RdsLogEventIngestor
                 storageName, entryFileName);
         }
 
-        var (written, foreignZoneLines, csvRecordsDiscarded, nextCarry, nextEntry) = await StoreAsync(
+        var (written, foreignZoneLines, csvRecordsDiscarded, nextCarry, nextEntry, errorVerbosityReread) = await StoreAsync(
             serverId, storageName, chunk.Value.Text, logTimezoneIsUtc, pgLogUsesCsvlog, logErrorVerbosity,
             carry, chunk.Value.MoreAvailable, heldEntry, abandonedEntry, zoneCheck, store, cancellationToken);
 
@@ -265,10 +265,11 @@ public sealed class RdsLogEventIngestor
         }
 
         return (RdsIngestOutcome.Read(written, foreignZoneLines, csvRecordsDiscarded,
-            filesSkipped: chunk.Value.FilesSkipped, resumeFileMissing: chunk.Value.ResumeFileMissing), chunk.Value.ReadAgain);
+            filesSkipped: chunk.Value.FilesSkipped, resumeFileMissing: chunk.Value.ResumeFileMissing,
+            errorVerbosityReread: errorVerbosityReread), chunk.Value.ReadAgain);
     }
 
-    private async Task<(int Written, int ForeignZoneLines, int CsvRecordsDiscarded, RdsCsvlogCarry.CsvCarry NextCarry, string NextEntry)> StoreAsync(
+    private async Task<(int Written, int ForeignZoneLines, int CsvRecordsDiscarded, RdsCsvlogCarry.CsvCarry NextCarry, string NextEntry, bool ErrorVerbosityReread)> StoreAsync(
         int serverId,
         string storageName,
         string text,
@@ -288,12 +289,13 @@ public sealed class RdsLogEventIngestor
         var csvRecordsDiscarded = 0;
         var nextCarry = RdsCsvlogCarry.CsvCarry.Empty;
         var nextEntry = string.Empty;
+        var errorVerbosityReread = false;
 
         if (pgLogUsesCsvlog)
         {
             if (string.IsNullOrEmpty(text) && string.IsNullOrEmpty(carry.Partial))
             {
-                return (0, 0, 0, carry, nextEntry);
+                return (0, 0, 0, carry, nextEntry, false);
             }
 
             var portion = RdsCsvlogCarry.ParseCsvPortion(carry, text, additionalDataPending);
@@ -315,7 +317,7 @@ public sealed class RdsLogEventIngestor
         {
             if (string.IsNullOrEmpty(text) && heldEntry.Length == 0 && abandonedEntry.Length == 0)
             {
-                return (0, 0, 0, nextCarry, nextEntry);
+                return (0, 0, 0, nextCarry, nextEntry, false);
             }
 
             /* #7186: the last entry of a portion RDS said had more pending may be cut before its DETAIL or STATEMENT
@@ -334,7 +336,7 @@ public sealed class RdsLogEventIngestor
 
             if (text.Length == 0)
             {
-                return (0, 0, 0, nextCarry, nextEntry);
+                return (0, 0, 0, nextCarry, nextEntry, false);
             }
 
             /* Outside IngestAsync's tolerant catch, which covers the AWS FETCH: a zone refusal is a statement
@@ -347,15 +349,20 @@ public sealed class RdsLogEventIngestor
                (`statement: SELECT 'ERROR:  x'`) that the no-separator fallback would otherwise refuse. */
             var zones = await PgLogNamedZone.ResolveBodyAsync(
                 text, logTimezoneIsUtc, zoneCheck?.Setting, zoneCheck?.Resolver, cancellationToken);
-            events = _classifier.Classify(text, logTimezoneIsUtc, DefaultLogLinePrefix, zones, logErrorVerbosity, out foreignZoneLines);
+
+            /* #12078: a read whose entries are in the other format than logErrorVerbosity names is reported, so the
+               runner asks the target for the setting again; the setting still decides how these entries are read. */
+            var entries = PgLogEntryAssembler.Assemble(text, logTimezoneIsUtc, DefaultLogLinePrefix, zones, logErrorVerbosity, out foreignZoneLines);
+            errorVerbosityReread = PgLogEntryAssembler.SawTheOtherFormat(entries, logErrorVerbosity);
+            events = _classifier.Classify(entries);
         }
 
         if (events.Count == 0)
         {
-            return (0, foreignZoneLines, csvRecordsDiscarded, nextCarry, nextEntry);
+            return (0, foreignZoneLines, csvRecordsDiscarded, nextCarry, nextEntry, errorVerbosityReread);
         }
 
-        return (await store.TimeAsync(() => WriteAsync(serverId, storageName, events, cancellationToken)), foreignZoneLines, csvRecordsDiscarded, nextCarry, nextEntry);
+        return (await store.TimeAsync(() => WriteAsync(serverId, storageName, events, cancellationToken)), foreignZoneLines, csvRecordsDiscarded, nextCarry, nextEntry, errorVerbosityReread);
     }
 
     /// <summary>

@@ -710,6 +710,14 @@ public sealed class CollectorContext
     public PgLogErrorVerbosity PgLogErrorVerbosity { get; set; }
 
     /// <summary>
+    /// Set by the stderr reader (#12078) when the entries it read are in the other format than
+    /// <see cref="PgLogErrorVerbosity"/> names (<see cref="PgLogEntryAssembler.SawTheOtherFormat"/>), so the host asks the
+    /// target for the setting again on its next cycle. The setting still decides how the entries of that read are read. False
+    /// (the default) is what every host and every read in the cached format leaves.
+    /// </summary>
+    public bool PgLogErrorVerbosityReread { get; set; }
+
+    /// <summary>
     /// The <see cref="Encoding"/> to decode the binary route's bytes with (#4062) — the connected database's own
     /// <c>server_encoding</c>, mapped by <see cref="PgServerEncoding.TryGet"/>. Set alongside
     /// <see cref="PgReadBinaryFileGranted"/> in <c>DarlingCollectorRunner.ResolvePgReadBinaryFileGrantAsync</c>.

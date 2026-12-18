@@ -521,6 +521,50 @@ public sealed class RdsStderrCarryTests
         Assert.Null(stored.SqlState);
     }
 
+    /* #12078: the same ingest, read back as the stored events and the outcome the runner reads. */
+    private static async Task<(List<PgLogEvent> Stored, RdsIngestOutcome Outcome)> IngestEntryAsync(string entry, PgLogErrorVerbosity verbosity)
+    {
+        var client = new FakeRds((entry, false));
+        var stored = new List<PgLogEvent>();
+
+        await using var store = NpgsqlDataSource.Create(DeadStore);
+        var ingestor = new RdsLogEventIngestor(store, TestLogHashKeys.Fixed, new RdsLogSource(_ => client))
+        {
+            RowWriter = (rows, _) =>
+            {
+                stored.AddRange(rows);
+                return Task.FromResult(rows.Count);
+            },
+        };
+
+        var outcome = await ingestor.IngestAsync(1, "target-a", Host, logTimezoneIsUtc: true, logErrorVerbosity: verbosity);
+
+        return (stored, outcome);
+    }
+
+    [Fact]
+    public async Task AnEntryInTheOtherFormatThanTheSettingNamesIsReportedOnTheOutcomeAndStoredAsTheSettingReadsIt()
+    {
+        var withLocation = FrontedEntry + Pfx + "LOCATION:  exec_stmt_raise, pl_exec.c:3913\n";
+
+        var (storedOther, other) = await IngestEntryAsync(withLocation, PgLogErrorVerbosity.Default);
+
+        Assert.True(other.ErrorVerbosityReread);
+
+        var stored = Assert.Single(storedOther);
+
+        Assert.StartsWith("22012: ", stored.Message, StringComparison.Ordinal);
+        Assert.Null(stored.SqlState);
+
+        var (_, cached) = await IngestEntryAsync(FrontedEntry, PgLogErrorVerbosity.Default);
+
+        Assert.False(cached.ErrorVerbosityReread);
+
+        var (_, verboseCached) = await IngestEntryAsync(withLocation, PgLogErrorVerbosity.Verbose);
+
+        Assert.False(verboseCached.ErrorVerbosityReread);
+    }
+
     [Fact]
     public void AssemblerUnfinishedTailStart_IsTheLastPrimaryLine()
     {
