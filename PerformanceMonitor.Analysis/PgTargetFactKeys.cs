@@ -598,7 +598,6 @@ public static class PgTargetFactKeys
         ConfigWalCompression,
         ConfigStatStatementsMissing,
         ConfigStatStatementsEviction,
-        SequenceHeadroom,
         ConfigAutovacuumOff,
         PostureFsync,
         PostureFullPageWrites,

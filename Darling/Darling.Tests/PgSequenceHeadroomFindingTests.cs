@@ -101,9 +101,9 @@ public sealed class PgSequenceHeadroomFindingTests
         var critical = PgSequenceHeadroomFinding.ToFact(PgSequenceHeadroomFinding.Decide([Row(2_140_000_000)])!, 7);
         var seqLimited = PgSequenceHeadroomFinding.ToFact(PgSequenceHeadroomFinding.Decide([Row(2_100_000_000, columnType: "bigint", max: int.MaxValue)])!, 7);
 
-        Assert.Equal(PgTargetScorer.ConfigAdvisoryBase, PgTargetScorer.ScoreBase(warning));
+        Assert.Equal(PgTargetScorer.SequenceHeadroomWarningSeverity, PgTargetScorer.ScoreBase(warning));
         Assert.Equal(PgTargetScorer.SequenceHeadroomCriticalSeverity, PgTargetScorer.ScoreBase(critical));
-        Assert.True(PgTargetFactKeys.IsConfigAdvisoryRoot(PgTargetFactKeys.SequenceHeadroom));
+        Assert.True(PgTargetScorer.ScoreBase(warning) > 0.5);
         Assert.Null(PgTargetFactKeys.ConfigPgSettingName(PgTargetFactKeys.SequenceHeadroom));
 
         var column = PgTargetAdvice.Compose(warning.Key, Lookup(warning));
