@@ -37,6 +37,10 @@ public static partial class PgTargetScorer
     /// <c>InferenceEngine</c>'s advisory-root bypass shows it on a quiet server (D5).</summary>
     public const double ConfigAdvisoryBase = 0.4;
 
+    /// <summary>#12052: severity of a sequence at the critical band of <c>get_pg_sequence_capacity</c>, where inserts stop
+    /// within days. Above the 0.5 ordinary line so it roots its own card.</summary>
+    public const double SequenceHeadroomCriticalSeverity = 0.8;
+
     /* engine-defined: shared_buffers = 128MB is the line initdb writes into every new cluster's postgresql.conf
        (src/bin/initdb/initdb.c test_config_settings, falling back to the 8 MB boot_val only where the platform
        refuses the shared segment). At or below it means nobody sized the cache for this host. */
@@ -136,6 +140,11 @@ public static partial class PgTargetScorer
             /* Presence-based: the fact exists only when the eviction evidence does, so the advisory base is flat. */
             case PgTargetFactKeys.ConfigStatStatementsEviction:
                 return fact.Value > 0 ? ConfigAdvisoryBase : 0.0;
+
+            /* #12052: Value is the worst band get_pg_sequence_capacity grades, 1 warning and 2 critical. A warning is the
+               advisory base. A critical one (95 percent used, or under 7 days) roots a card past the ordinary line. */
+            case PgTargetFactKeys.SequenceHeadroom:
+                return fact.Value >= 2 ? SequenceHeadroomCriticalSeverity : fact.Value > 0 ? ConfigAdvisoryBase : 0.0;
 
             /* ── owner: vacuum (lane 4) ── */
 

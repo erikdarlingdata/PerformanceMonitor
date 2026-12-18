@@ -58,6 +58,10 @@ internal static class PgTargetToolRecommendations
             new("get_pg_top_queries", "Which statements the totals cover, with the eviction passes the window recorded"),
             new("get_pg_server_config", "pg_stat_statements.max and whether a restart is pending"),
         ],
+        [PgTargetFactKeys.SequenceHeadroom] =
+        [
+            new("get_pg_sequence_capacity", "Every sequence and key column by percent used, with the days left at the recent rate and the grant for one the monitoring role cannot read"),
+        ],
         [PgTargetFactKeys.PostureFsync] = ConfigReads(),
         [PgTargetFactKeys.PostureFullPageWrites] = ConfigReads(),
         [PgTargetFactKeys.PostureSynchronousCommit] = ConfigReads(),
