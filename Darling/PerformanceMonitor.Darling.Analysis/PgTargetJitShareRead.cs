@@ -23,7 +23,7 @@ public sealed partial class PgTargetFactCollector
     /// statement text, the same heavy read as the family's own, so it runs under the family deadline an on-demand pass gives it
     /// (<see cref="RunUnderTheFamilyDeadlineAsync"/>) and a cut pass leaves it out with the family, rather than waiting on the store unbounded.
     /// </summary>
-    private async Task CollectQueryAndJitShareFactsAsync(AnalysisContext context, List<Fact> facts)
+    private async Task ReadQueriesFamilyWithJitShareAsync(AnalysisContext context, List<Fact> facts)
     {
         await CollectQueryFactsAsync(context, facts);
         await ReadJitShareFactAsync(context, facts);
