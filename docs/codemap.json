@@ -659,7 +659,7 @@
       ]
     }
   ],
-  "generated_from": "139b1feeb",
+  "generated_from": "ceb6575c1",
   "mcp_tools": [
     {
       "file": "Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpAlertSourceTools.cs",
@@ -3265,7 +3265,7 @@
     {
       "name": "Darling.Tests",
       "project": "Darling/Darling.Tests/Darling.Tests.csproj",
-      "test_classes": 4108
+      "test_classes": 4110
     },
     {
       "name": "PerformanceMonitor.Exporter.TestChild",

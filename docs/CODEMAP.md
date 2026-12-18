@@ -17,7 +17,7 @@ In numbers:
 - 25 projects (4 app, 10 library, 5 test, 6 tool).
 - 338 Darling MCP tools and 133 Lite MCP tools.
 - 366 store migrations. The newest is version 367.
-- 5562 test classes in 5 test projects.
+- 5564 test classes in 5 test projects.
 - 29 CI workflows.
 
 To build, run these from the repository root:
@@ -724,7 +724,7 @@ A test class is a file whose name ends in `Tests.cs`.
 | Test project | Test classes |
 |---|---|
 | [`Darling/Darling.Tests.Standin/Darling.Tests.Standin.csproj`](../Darling/Darling.Tests.Standin/Darling.Tests.Standin.csproj) | 0 |
-| [`Darling/Darling.Tests/Darling.Tests.csproj`](../Darling/Darling.Tests/Darling.Tests.csproj) | 4108 |
+| [`Darling/Darling.Tests/Darling.Tests.csproj`](../Darling/Darling.Tests/Darling.Tests.csproj) | 4110 |
 | [`Exporter/PerformanceMonitor.Exporter.TestChild/PerformanceMonitor.Exporter.TestChild.csproj`](../Exporter/PerformanceMonitor.Exporter.TestChild/PerformanceMonitor.Exporter.TestChild.csproj) | 0 |
 | [`Exporter/PerformanceMonitor.Exporter.Tests/PerformanceMonitor.Exporter.Tests.csproj`](../Exporter/PerformanceMonitor.Exporter.Tests/PerformanceMonitor.Exporter.Tests.csproj) | 89 |
 | [`Lite.Tests/Lite.Tests.csproj`](../Lite.Tests/Lite.Tests.csproj) | 1365 |
@@ -765,4 +765,4 @@ A test class is a file whose name ends in `Tests.cs`.
 
 ---
 
-Generated from commit `139b1feeb`. To refresh it, run `python tools/codemap/codemap.py`.
+Generated from commit `ceb6575c1`. To refresh it, run `python tools/codemap/codemap.py`.
