@@ -142,33 +142,47 @@ public class PgDatabaseStatsCollectorDefinitionTests
     }
 
     /// <summary>
-    /// The query text is version-invariant, deliberately: every column it names has existed since 9.2, so
-    /// there is nothing to branch on and a branch would be a source of drift rather than of correctness.
+    /// From 14 up the text is one statement: the session columns exist there. Below 14 (and on an unknown
+    /// version) the same seven columns are selected as NULL so the row shape never changes, and the text
+    /// never names a column the server lacks (#12053).
     /// </summary>
     [Fact]
-    public void TheQueryIsIdenticalOnEveryMajor()
+    public void TheQueryIsIdenticalFrom14Up_AndSelectsTheSessionColumnsAsNullBelow()
     {
-        var majors = new[] { 13, 14, 15, 16, 17, 18 }
+        var from14 = new[] { 14, 15, 16, 17, 18 }
             .Select(m => PgDatabaseStatsCollector.Instance.BuildQuery(MakeContext(m)).Text)
             .Distinct(StringComparer.Ordinal)
             .ToArray();
+        Assert.Single(from14);
+        Assert.Contains("d.session_time", from14[0], StringComparison.Ordinal);
+        Assert.Contains("d.sessions_killed", from14[0], StringComparison.Ordinal);
 
-        Assert.Single(majors);
+        foreach (var major in new[] { 13, 0 })
+        {
+            var below = PgDatabaseStatsCollector.Instance.BuildQuery(MakeContext(major)).Text;
+            Assert.DoesNotContain("d.session_time", below, StringComparison.Ordinal);
+            Assert.DoesNotContain("d.sessions_killed", below, StringComparison.Ordinal);
+            Assert.Contains("NULL::double precision                 AS session_time", below, StringComparison.Ordinal);
+            Assert.Contains("NULL::bigint                           AS sessions_killed", below, StringComparison.Ordinal);
+        }
     }
 
     /// <summary>
-    /// The columns PostgreSQL added AFTER 9.2 are absent, and that is what makes the gate-free AppliesTo
-    /// honest: selecting any of them would need a version floor, and a floor written without one would fail
-    /// the whole collection every cycle on an older major with "column does not exist".
+    /// The columns PostgreSQL added after the oldest major this repo monitors (13) and are not gated here
+    /// are absent: selecting one without a floor would fail the whole collection every cycle on an older
+    /// major with "column does not exist". The 12 and 14 columns are kept since V367 (#12053): the 12 one
+    /// exists on every major monitored and the 14 ones are gated by <c>BuildQueryText</c>.
     /// </summary>
     [Theory]
-    [InlineData("checksum_failures")]   // PostgreSQL 12
-    [InlineData("session_time")]        // PostgreSQL 14
-    [InlineData("sessions_killed")]     // PostgreSQL 14
     [InlineData("parallel_workers_launched")]  // PostgreSQL 18
+    [InlineData("parallel_workers_to_launch")] // PostgreSQL 18
+    [InlineData("checksum_last_failure")]      // PostgreSQL 12, kept out on its own merits
     public void SelectsNoColumnThatWouldNeedAVersionFloor(string column)
     {
-        Assert.DoesNotContain(column, PgDatabaseStatsCollector.Instance.BuildQuery(MakeContext()).Text, StringComparison.Ordinal);
+        foreach (var major in new[] { 0, 13, 14, 18 })
+        {
+            Assert.DoesNotContain(column, PgDatabaseStatsCollector.Instance.BuildQuery(MakeContext(major)).Text, StringComparison.Ordinal);
+        }
     }
 
     [Fact]
@@ -176,26 +190,34 @@ public class PgDatabaseStatsCollectorDefinitionTests
     {
         var columns = PgDatabaseStatsCollector.Instance.PayloadColumns;
 
-        Assert.Equal(10, columns.Count);
+        Assert.Equal(24, columns.Count);
         Assert.Equal(
             new[]
             {
                 "database_name", "xact_commit", "xact_rollback", "blks_read", "blks_hit",
                 "temp_files", "temp_bytes", "deadlocks", "stats_reset", "numbackends",
+                "conflicts", "checksum_failures", "tup_returned", "tup_fetched", "tup_inserted",
+                "tup_updated", "tup_deleted", "session_time", "active_time", "idle_in_transaction_time",
+                "sessions", "sessions_abandoned", "sessions_fatal", "sessions_killed",
             },
             columns.Select(c => c.Name).ToArray());
 
         Assert.Equal(CollectorColumnType.Varchar, columns[0].Type);
         Assert.Equal(CollectorColumnType.BigInt, columns[5].Type);      // temp_files
         Assert.Equal(CollectorColumnType.Timestamp, columns[8].Type);   // stats_reset
-        /* V133 (#3691): numbackends is LAST and an Integer — appended because an upgraded store's ALTER can
-           only append and the writer is positional; Integer because it is a per-database connection count,
-           not a 64-bit cumulative counter. The query selects it last too, so the reader ordinal (9) agrees. */
+        /* V133 (#3691): numbackends is an Integer appended after the original nine columns, because an upgraded
+           store's ALTER can only append and the writer is positional. Integer because it is a per-database
+           connection count, not a 64-bit cumulative counter. V367 (#12053) appends fourteen counters after it. */
         Assert.Equal(CollectorColumnType.Integer, columns[9].Type);     // numbackends
-        Assert.Equal("numbackends", columns[^1].Name);
+        Assert.Equal(CollectorColumnType.BigInt, columns[10].Type);     // conflicts
+        Assert.Equal(CollectorColumnType.Double, columns[17].Type);     // session_time, in milliseconds
+        Assert.Equal(CollectorColumnType.BigInt, columns[^1].Type);     // sessions_killed
+        Assert.Equal("sessions_killed", columns[^1].Name);
         var select = PgDatabaseStatsCollector.Instance.BuildQuery(MakeContext()).Text;
         Assert.True(select.IndexOf("AS numbackends", StringComparison.Ordinal) > select.IndexOf("AS stats_reset", StringComparison.Ordinal),
             "numbackends must be selected after stats_reset so the positional reader and the appended column agree");
+        Assert.True(select.IndexOf("AS conflicts", StringComparison.Ordinal) > select.IndexOf("AS numbackends", StringComparison.Ordinal),
+            "the V367 counters must be selected after numbackends so the positional reader and the appended columns agree");
     }
 
     /// <summary>
@@ -214,6 +236,10 @@ public class PgDatabaseStatsCollectorDefinitionTests
                 3L,                                         // deadlocks
                 new DateTime(2026, 5, 18, 7, 4, 22, DateTimeKind.Unspecified),
                 37,                                         // numbackends (V133): an int, a level
+                5L, 2L,                                     // conflicts, checksum_failures (V367)
+                900_001L, 450_002L, 31L, 22L, 11L,          // tup_returned, tup_fetched, tup_inserted, tup_updated, tup_deleted
+                86_400_000.5, 3_600_000.25, 1_500.75,       // session_time, active_time, idle_in_transaction_time (ms)
+                1_204L, 7L, 3L, 1L,                         // sessions, abandoned, fatal, killed
             });
 
         var rows = await PgDatabaseStatsCollector.Instance.ReadAsync(reader, MakeContext(), CancellationToken.None);
@@ -226,6 +252,53 @@ public class PgDatabaseStatsCollectorDefinitionTests
         Assert.Equal(3L, row.Deadlocks);
         Assert.Equal(90_115L, row.XactRollback);
         Assert.Equal(new DateTime(2026, 5, 18, 7, 4, 22), row.StatsReset);
+
+        /* V367 (#12053): each new column is read from its own ordinal, so two columns swapped in the SELECT or
+           the reader fail here on distinct values. */
+        Assert.Equal(5L, row.Conflicts);
+        Assert.Equal(2L, row.ChecksumFailures);
+        Assert.Equal(900_001L, row.TupReturned);
+        Assert.Equal(450_002L, row.TupFetched);
+        Assert.Equal(31L, row.TupInserted);
+        Assert.Equal(22L, row.TupUpdated);
+        Assert.Equal(11L, row.TupDeleted);
+        Assert.Equal(86_400_000.5, row.SessionTimeMs);
+        Assert.Equal(3_600_000.25, row.ActiveTimeMs);
+        Assert.Equal(1_500.75, row.IdleInTransactionTimeMs);
+        Assert.Equal(1_204L, row.Sessions);
+        Assert.Equal(7L, row.SessionsAbandoned);
+        Assert.Equal(3L, row.SessionsFatal);
+        Assert.Equal(1L, row.SessionsKilled);
+    }
+
+    /// <summary>
+    /// A server below 14 selects the session columns as NULL, and they arrive as null, never zero: no
+    /// sessions counted is not the same as a server that does not count them (#12053).
+    /// </summary>
+    [Fact]
+    public async Task ReadsTheSessionColumnsOfAPre14ServerAsNull()
+    {
+        var reader = new FakeCollectorDataReader(
+            new object[]
+            {
+                "appdb", 1L, 0L, 2L, 3L, 0L, 0L, 0L, DBNull.Value, 4,
+                0L, 0L, 10L, 9L, 8L, 7L, 6L,
+                DBNull.Value, DBNull.Value, DBNull.Value,
+                DBNull.Value, DBNull.Value, DBNull.Value, DBNull.Value,
+            });
+
+        var rows = await PgDatabaseStatsCollector.Instance.ReadAsync(reader, MakeContext(13), CancellationToken.None);
+
+        var row = Assert.Single(rows);
+        Assert.Equal(0L, row.Conflicts);
+        Assert.Equal(6L, row.TupDeleted);
+        Assert.Null(row.SessionTimeMs);
+        Assert.Null(row.ActiveTimeMs);
+        Assert.Null(row.IdleInTransactionTimeMs);
+        Assert.Null(row.Sessions);
+        Assert.Null(row.SessionsAbandoned);
+        Assert.Null(row.SessionsFatal);
+        Assert.Null(row.SessionsKilled);
     }
 
     /// <summary>
@@ -246,6 +319,10 @@ public class PgDatabaseStatsCollectorDefinitionTests
                 0L,
                 DBNull.Value,
                 DBNull.Value,
+                DBNull.Value, DBNull.Value,
+                DBNull.Value, DBNull.Value, DBNull.Value, DBNull.Value, DBNull.Value,
+                DBNull.Value, DBNull.Value, DBNull.Value,
+                DBNull.Value, DBNull.Value, DBNull.Value, DBNull.Value,
             });
 
         var rows = await PgDatabaseStatsCollector.Instance.ReadAsync(reader, MakeContext(), CancellationToken.None);
@@ -304,7 +381,7 @@ public class PgDatabaseStatsCollectorDefinitionTests
         var reset = new DateTime(2026, 5, 18, 7, 4, 22);
 
         PgDatabaseStatsCollector.Instance.WritePayload(
-            new PgDatabaseStatsCollector.Row(null, 10, 1, 20, 30, 4, 5_000, 2, reset, 41, null, null, null, null, null, null, null, null, null, null, null, null, null, null),
+            new PgDatabaseStatsCollector.Row(null, 10, 1, 20, 30, 4, 5_000, 2, reset, 41, 5, 6, 70, 71, 72, 73, 74, 8.5, 9.5, 10.5, 110, 12, 13, 14),
             writer,
             MakeContext());
 
@@ -315,7 +392,12 @@ public class PgDatabaseStatsCollectorDefinitionTests
         Assert.Equal(5_000L, writer.Values[6]); // temp_bytes
         Assert.Equal(2L, writer.Values[7]);     // deadlocks
         Assert.Equal(reset, writer.Values[8]);
-        Assert.Equal(41, writer.Values[9]);     // numbackends (V133), LAST
+        Assert.Equal(41, writer.Values[9]);     // numbackends (V133)
+        Assert.Equal(5L, writer.Values[10]);    // conflicts (V367)
+        Assert.Equal(74L, writer.Values[16]);   // tup_deleted
+        Assert.Equal(8.5, writer.Values[17]);   // session_time
+        Assert.Equal(110L, writer.Values[20]);  // sessions
+        Assert.Equal(14L, writer.Values[23]);   // sessions_killed, LAST
     }
 
     /// <summary>
@@ -332,8 +414,9 @@ public class PgDatabaseStatsCollectorDefinitionTests
             writer,
             MakeContext());
 
-        Assert.Equal(10, writer.Values.Count);
+        Assert.Equal(24, writer.Values.Count);
         Assert.Null(writer.Values[9]);
+        Assert.All(writer.Values.Skip(10), Assert.Null);
     }
 
     [Fact]
