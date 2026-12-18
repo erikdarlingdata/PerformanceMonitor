@@ -152,15 +152,22 @@ public static class PgDeadlockLogParser
     private static readonly Regex s_deadlockBlock = new(
         BlockHeaderPattern + @"\n"
         + @"(?:(?!:  )[^\n])*DETAIL:  (?:[^\n]*\n)(?:\t[^\n]*\n)*"
-        + @"(?<" + AfterGroup + @">(?![^\n]*ERROR:  deadlock detected)\d{4}-\d\d-\d\d [^\n]*\n)?",
+        + @"(?<" + AfterGroup + @">(?![^\n]*" + MarkerPattern + @")\d{4}-\d\d-\d\d [^\n]*\n)?",
         RegexOptions.Compiled | RegexOptions.Multiline);
+
+    /* The report's message, and the SQLSTATE DeadLockReport raises. log_error_verbosity = verbose writes the
+       SQLSTATE and ': ' between the severity and the message (#12065), so the marker accepts that one fixed
+       literal and nothing wider, and the assembled entry's message then reads `40P01: deadlock detected`. */
+    private const string ReportMessage = "deadlock detected";
+    private const string VerboseStatePrefix = "40P01: ";
+    private const string MarkerPattern = @"ERROR:  (?:" + VerboseStatePrefix + ")?" + ReportMessage;
 
     /* The candidate's first line, up to where its newline goes (#4735 item 4): the prefix and the ERROR line, spelled
        once for the block pattern above and the header pattern below. */
     private const string BlockHeaderPattern =
         @"^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d(?:\.\d+)? "
         + @"(?:[^ \n]+ (?:(?!:  )(?:[^\[\n]|\[local\]))*\[\d+\]|[^ :\n]+:(?:[^\[\n]|\[local\])*\[\d+\])"
-        + @"(?:(?!:  )[^\n])*ERROR:  deadlock detected\s*";
+        + @"(?:(?!:  )[^\n])*" + MarkerPattern + @"\s*";
 
     /* The line after the DETAIL block, when it carries a prefix and does not open another report: the HINT
        PostgreSQL writes there, or whatever log line follows. Named so a caller can tell a candidate that has it from one
@@ -426,7 +433,7 @@ public static class PgDeadlockLogParser
         foreach (var entry in PgLogEntryAssembler.Assemble(reportText, logTimezoneIsUtc, null, zones, out foreignZoneLines))
         {
             if (entry.Severity == "ERROR"
-                && entry.Message.TrimEnd() == "deadlock detected"
+                && IsReportMessage(entry.Message.TrimEnd())
                 && !string.IsNullOrWhiteSpace(entry.Detail))
             {
                 /* #4058: the same RAISE-shaped check FromEntry applies below, applied here to the stderr
@@ -446,6 +453,11 @@ public static class PgDeadlockLogParser
 
         return null;
     }
+
+    /* The stderr route's entry message: the report text, with the verbose SQLSTATE in front of it when the server
+       writes one (#12065). Exactly those two spellings. */
+    private static bool IsReportMessage(string message) =>
+        message == ReportMessage || message == VerboseStatePrefix + ReportMessage;
 
     /// <summary>
     /// #4058: true when <paramref name="e"/> — already matched as an ERROR "deadlock detected" row with a

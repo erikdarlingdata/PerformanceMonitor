@@ -100,7 +100,12 @@ public static class PgPlanLogParser
 
        PgPlanCaptureCollector.PlanBlockPatternSql is this same pattern spelled for SQL (#7182), for the
        pg_read_file route: both families, the same character classes, so the two routes read the same
-       prefixes and the readiness rule can be one rule for both. */
+       prefixes and the readiness rule can be one rule for both.
+
+       Under log_error_verbosity = verbose the severity is followed by the SQLSTATE and ': ' ('LOG:  00000: ').
+       auto_explain writes at LOG, whose SQLSTATE is always 00000, so the optional token is that fixed literal
+       and nothing wider (#12065): it adds no gap, and the line-start, timestamp and pid-bracket rules above
+       apply to a line that carries it exactly as to one that does not. */
     /* Every pattern in this type runs under this match bound (the same one PgSettingRedactor.TimeBoundPattern
        carries on the fingerprint pair below). A match that runs out of time withholds what it was reading:
        FromBlock skips that one plan, Extract stops with the plans it has already taken. */
@@ -109,7 +114,7 @@ public static class PgPlanLogParser
     private static readonly Regex s_planBlock = new(
         @"^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d(?:\.\d+)? "
         + @"(?:[^ \[\n]+ (?:[^\[\n]|\[local\])*\[\d+\]|[^ :\n]+:(?:[^\[\n]|\[local\])*\[\d+\])"
-        + @"[ :](-?\d+) LOG:  duration: ([0-9.]+) ms  plan:\s*\n((?:\t[^\n]*\n)+)",
+        + @"[ :](-?\d+) LOG:  (?:00000: )?duration: ([0-9.]+) ms  plan:\s*\n((?:\t[^\n]*\n)+)",
         RegexOptions.Compiled | RegexOptions.Multiline,
         s_matchTimeout);
 
@@ -243,7 +248,7 @@ public static class PgPlanLogParser
     private static readonly Regex s_planHeader = new(
         @"^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d(?:\.\d+)? "
         + @"(?:[^ \[\n]+ (?:[^\[\n]|\[local\])*\[\d+\]|[^ :\n]+:(?:[^\[\n]|\[local\])*\[\d+\])"
-        + @"[ :](-?\d+) LOG:  duration: ([0-9.]+) ms  plan:[ \t\r]*$",
+        + @"[ :](-?\d+) LOG:  (?:00000: )?duration: ([0-9.]+) ms  plan:[ \t\r]*$",
         RegexOptions.Compiled | RegexOptions.Multiline,
         s_matchTimeout);
 
