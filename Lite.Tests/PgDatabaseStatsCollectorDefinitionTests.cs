@@ -165,13 +165,22 @@ public class PgDatabaseStatsCollectorDefinitionTests
             Assert.Contains("AS session_time", below, StringComparison.Ordinal);
             Assert.Contains("AS sessions_killed", below, StringComparison.Ordinal);
         }
+
+        // checksum_failures is a PostgreSQL 12 column: selected as NULL below it, so a PostgreSQL 10 or 11 target reads (#12053).
+        Assert.Contains("d.checksum_failures", PgDatabaseStatsCollector.Instance.BuildQuery(MakeContext(12)).Text, StringComparison.Ordinal);
+        foreach (var major in new[] { 11, 10, 0 })
+        {
+            var below = PgDatabaseStatsCollector.Instance.BuildQuery(MakeContext(major)).Text;
+            Assert.DoesNotContain("d.checksum_failures", below, StringComparison.Ordinal);
+            Assert.Contains("AS checksum_failures", below, StringComparison.Ordinal);
+        }
     }
 
     /// <summary>
     /// The columns PostgreSQL added after the oldest major this repo monitors (13) and are not gated here
     /// are absent: selecting one without a floor would fail the whole collection every cycle on an older
-    /// major with "column does not exist". The 12 and 14 columns are kept since V367 (#12053): the 12 one
-    /// exists on every major monitored and the 14 ones are gated by <c>BuildQueryText</c>.
+    /// major with "column does not exist". The 12 and 14 columns are kept since V367 (#12053), each gated
+    /// by <c>BuildQueryText</c>.
     /// </summary>
     [Theory]
     [InlineData("parallel_workers_launched")]  // PostgreSQL 18

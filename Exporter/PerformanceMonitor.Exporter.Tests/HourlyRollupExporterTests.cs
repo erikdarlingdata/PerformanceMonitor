@@ -218,6 +218,9 @@ public class HourlyRollupExporterTests
         "server_name", "collection_time", "database_name",
         "xact_commit", "xact_rollback", "blks_read", "blks_hit", "temp_files", "temp_bytes", "deadlocks",
         "numbackends", "stats_reset",
+        // #12053 (V367): the counters the collector fills on one capture in several. The spec reads them, so the fixture has them, NULL here.
+        "conflicts", "checksum_failures", "tup_returned", "tup_fetched", "tup_inserted", "tup_updated", "tup_deleted",
+        "session_time", "active_time", "idle_in_transaction_time", "sessions", "sessions_abandoned", "sessions_fatal", "sessions_killed",
     ];
 
     private static readonly string[] DatabaseStatsPgTypes =
@@ -225,7 +228,11 @@ public class HourlyRollupExporterTests
         "varchar", "timestamp", "varchar",
         "int8", "int8", "int8", "int8", "int8", "int8", "int8",
         "int4", "timestamp",
+        "int8", "int8", "int8", "int8", "int8", "int8", "int8",
+        "int8", "int8", "int8", "int8", "int8", "int8", "int8",
     ];
+
+    private static readonly object[] UnfilledSessionCounters = Enumerable.Repeat<object>(DBNull.Value, 14).ToArray();
 
     /// <summary>One sample a minute through the hour, the counter up by one each minute, with an optional sample
     /// one minute before the window: the previous hour's last sample.</summary>
@@ -235,12 +242,12 @@ public class HourlyRollupExporterTests
         var reset = new DateTime(2026, 9, 1, 0, 0, 0, DateTimeKind.Unspecified);
         if (withSampleBeforeWindow)
         {
-            rows.Add(["server1", hour.AddMinutes(-1), "db1", 1000L, 0L, 0L, 0L, 0L, 0L, 0L, 1, reset]);
+            rows.Add(["server1", hour.AddMinutes(-1), "db1", 1000L, 0L, 0L, 0L, 0L, 0L, 0L, 1, reset, .. UnfilledSessionCounters]);
         }
 
         for (var minute = 0; minute < 60; minute++)
         {
-            rows.Add(["server1", hour.AddMinutes(minute), "db1", 1001L + minute, 0L, 0L, 0L, 0L, 0L, 0L, 1, reset]);
+            rows.Add(["server1", hour.AddMinutes(minute), "db1", 1001L + minute, 0L, 0L, 0L, 0L, 0L, 0L, 1, reset, .. UnfilledSessionCounters]);
         }
 
         return rows;

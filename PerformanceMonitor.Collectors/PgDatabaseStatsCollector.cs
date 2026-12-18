@@ -115,8 +115,8 @@ public sealed class PgDatabaseStatsCollector : PostgresCollectorDefinitionBase<P
        there is nothing to gate on - which is why AppliesTo below is an unconditional true rather than a
        version floor copied from pg_stat_io. The columns deliberately NOT selected are the ones that would
        have needed a gate, and each was left out on its own merits rather than for the version alone. Since
-       V367 (#12053) the session columns (14+) are kept behind the one gate in BuildQueryText, and
-       checksum_failures (12+) and the tuple counters are selected with no gate. Still left out:
+       V367 (#12053) the session columns (14+) and checksum_failures (12+) are kept behind the
+       gates in BuildQueryText, and the tuple counters are selected with no gate. Still left out:
 
          checksum_last_failure                                 : 12+
          parallel_workers_to_launch, parallel_workers_launched  : 18+
@@ -141,12 +141,15 @@ public sealed class PgDatabaseStatsCollector : PostgresCollectorDefinitionBase<P
        instant of the read, client sessions only (background workers are not counted) - so a reader must
        never difference it; it is the connection-saturation numerator the analysis wanted and
        pg_session_states could not honestly supply. */
-    /* #12053 (V367): the tuple counters, conflicts and checksum_failures need no gate on any major this repo
-       monitors (13 and later, and checksum_failures is a 12 column). The seven session columns are 14 and later,
-       so below 14 they are selected as NULL: NULL means the server has no such column and is never a zero. An
-       unknown version (0) takes the NULL form too, the direction that cannot fail with "column does not exist". */
+    /* #12053 (V367): the tuple counters and conflicts (8.3 and 9.1) need no gate. checksum_failures is a PostgreSQL 12
+       column and the seven session columns are 14 and later, so below those they are selected as NULL: NULL means the
+       server has no such column and is never a zero. An unknown version (0) takes the NULL form too, the direction that
+       cannot fail with "column does not exist". */
     internal static string BuildQueryText(int postgresMajorVersion)
     {
+        var checksumColumn = postgresMajorVersion >= 12
+            ? "d.checksum_failures"
+            : "NULL::bigint";
         var sessionColumns = postgresMajorVersion >= 14
             ? @"d.session_time                         AS session_time,
     d.active_time                          AS active_time,
@@ -176,7 +179,7 @@ SELECT
     (d.stats_reset AT TIME ZONE 'UTC')     AS stats_reset,
     d.numbackends                          AS numbackends,
     d.conflicts                            AS conflicts,
-    d.checksum_failures                    AS checksum_failures,
+    {checksumColumn}                    AS checksum_failures,
     d.tup_returned                         AS tup_returned,
     d.tup_fetched                          AS tup_fetched,
     d.tup_inserted                         AS tup_inserted,
@@ -187,7 +190,7 @@ FROM pg_catalog.pg_stat_database AS d
 ORDER BY d.datname";
     }
 
-    /// <summary>The statement for a server whose version is unknown: the session columns come back NULL.</summary>
+    /// <summary>The statement for a server whose version is unknown: the checksum and session columns come back NULL.</summary>
     internal static readonly string QueryText = BuildQueryText(0);
 
     public override string Name => "pg_database_stats";

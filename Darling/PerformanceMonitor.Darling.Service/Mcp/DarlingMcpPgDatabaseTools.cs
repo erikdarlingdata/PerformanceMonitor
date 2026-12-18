@@ -299,9 +299,9 @@ public sealed class DarlingMcpPgDatabaseTools
                 checksum_finding = k?.ChecksumFailures is > 0
                     ? "CHECKSUM FAILURES: this database read pages whose checksum did not match. That is storage or memory corruption evidence, not a tuning signal."
                     : null,
-                session_time_ms = k?.SessionTimeMs,
-                active_time_ms = k?.ActiveTimeMs,
-                idle_in_transaction_time_ms = k?.IdleInTransactionTimeMs,
+                session_time_ms = k?.SessionTimeMs is { } sessionTimeMs ? Math.Round(sessionTimeMs, 3) : (double?)null,
+                active_time_ms = k?.ActiveTimeMs is { } activeTimeMs ? Math.Round(activeTimeMs, 3) : (double?)null,
+                idle_in_transaction_time_ms = k?.IdleInTransactionTimeMs is { } idleInTransactionTimeMs ? Math.Round(idleInTransactionTimeMs, 3) : (double?)null,
                 idle_in_transaction_pct = idleInTransactionPct,
                 sessions = k?.Sessions,
                 sessions_abandoned = k?.SessionsAbandoned,
