@@ -177,11 +177,14 @@ public sealed class DarlingMcpPgInstanceEventsTools
             ?? "No CloudWatch signal datapoint was stored in the window. The collector reads CloudWatch every 5 minutes (get_collection_health shows its last run).";
     }
 
-    /// <summary>The message of the signals collector's own stored precondition (a refused <c>cloudwatch:GetMetricData</c>), or null when its last run recorded none.</summary>
+    /// <summary>The message of the signals collector's own engine answer or stored precondition (a refused <c>cloudwatch:GetMetricData</c>), or null when neither applies.</summary>
     private static async Task<string?> SignalsPreconditionAsync(
         NpgsqlDataSource postgres, int serverId, string serverName, CancellationToken cancellationToken)
     {
-        var precondition = await DarlingRuntimePrecondition.StatusAsync(postgres, serverId, serverName, "pg_instance_metrics", cancellationToken);
+        /* The same two questions as the events, asked of the signals collector: the engine first (a target the collector's gate shuts out),
+           then what its own last run recorded (a refused cloudwatch:GetMetricData). */
+        var precondition = await DarlingEngineCapability.NotCollectedStatusAsync(postgres, serverId, serverName, "pg_instance_metrics", cancellationToken)
+            ?? await DarlingRuntimePrecondition.StatusAsync(postgres, serverId, serverName, "pg_instance_metrics", cancellationToken);
 
         if (precondition is null)
         {
