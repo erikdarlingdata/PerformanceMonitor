@@ -232,7 +232,7 @@ public sealed class DarlingMcpPgTableBloatTools
         + "statistics, up to 81 when stale - so it is SUPPRESSED (nulled), not shown, when statistics "
         + "are stale, the table was never analyzed, or the login lacks SELECT (pg_monitor alone does "
         + "not grant it; unsuppressed this silently misreports). Sizes, dead-tuple pct and growth are "
-        + "always reported. Rows add windowed scan, tuple and HOT-update counts (null if unsampled). Every row ships the exact pgstattuple command. PAGE BOUNDED BY limit: "
+        + "always reported. Scan/HOT counts. Rows ship the exact pgstattuple command. PAGE BOUNDED BY limit: "
         + "tables_returned/truncated. empty: every table under the 1 MB floor, real all-clear. "
         + "unavailable: no snapshots ever or in window. <<GUIDE>> "
         + "PostgreSQL per-table bloat - the damage autovacuum lag causes, next to the cause chain "
