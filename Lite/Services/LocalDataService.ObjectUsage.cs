@@ -132,12 +132,14 @@ LIMIT 1";
     ///
     /// <para>The statement is built per store because <c>texts</c> reads the hot table and the archive files apart, which the
     /// <c>v_query_store_stats</c> view does not allow (#11909, <see cref="BuildObjectUsageStatementsSql"/>). A store with no archive files reads the
-    /// hot rows alone. Call it with the read lock held, as the read does, so the file listing and the read see the same archive.</para>
+    /// hot rows alone, as does a store whose archive view fell back to table-only because the files could not be unioned with the hot table
+    /// (<see cref="DuckDbInitializer.ArchiveViewParquetGlobs"/>), so the read returns what the view does instead of throwing on those files
+    /// (#11909). Call it with the read lock held, as the read does, so the file listing and the read see the same archive.</para>
     /// </summary>
     internal static string ObjectUsageStatementsSqlFor(DuckDbInitializer store)
     {
         ArgumentNullException.ThrowIfNull(store);
-        var globs = store.ArchiveParquetGlobs(QueryStoreTable);
+        var globs = store.ArchiveViewParquetGlobs(QueryStoreTable);
         return BuildObjectUsageStatementsSql(globs.Count == 0 ? null : DuckDbInitializer.ParquetSourceSql(globs));
     }
 
