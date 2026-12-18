@@ -237,6 +237,10 @@ public partial class DuckDbInitializer
         return false;
     }
 
+    /* Test seam (#12042): the file whose length the check compares with DuckDB's reported size. A store held open by DuckDB cannot be cut, so
+       a test points this at a cut copy. Null in the shipped app. */
+    internal string? StoreFileForLengthCheckForTests { get; set; }
+
     /// <summary>Raised once, from the thread that found the damage, when the store is first marked <see cref="LocalDatabaseState.Damaged"/>.</summary>
     internal event Action<LocalDatabaseHealth>? StoreDamaged;
 
@@ -314,7 +318,7 @@ public partial class DuckDbInitializer
             expected = StoreHeaderBytes + Convert.ToInt64(cmd.ExecuteScalar(), CultureInfo.InvariantCulture);
         }
 
-        if (new FileInfo(_databasePath).Length >= expected)
+        if (new FileInfo(StoreFileForLengthCheckForTests ?? _databasePath).Length >= expected)
         {
             return false;
         }

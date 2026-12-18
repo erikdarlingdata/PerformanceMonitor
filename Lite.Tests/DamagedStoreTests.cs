@@ -177,11 +177,13 @@ public class DamagedStoreTests : IDisposable
         var service = new RemoteCollectorService(duckDb, new ServerManager(_configDir), new ScheduleManager(_configDir));
         Assert.False(service.LocalDatabaseIsDown());
 
-        /* The open store holds its file; the cut comes from a second handle that shares it, as the field's did. */
-        using (var stream = new FileStream(_dbPath, FileMode.Open, FileAccess.Write, FileShare.ReadWrite | FileShare.Delete))
-        {
-            stream.SetLength(DuckDbInitializer.StoreHeaderBytes + (totalBlocks / 2) * blockSize);
-        }
+        /* DuckDB holds the open store's file, so the check is pointed at a copy cut to whole blocks, like the field file. Its length is compared
+           with the size DuckDB reports for the live store. */
+        var cutPath = Path.Combine(_tempDir, "cut.duckdb");
+        File.Copy(_dbPath, cutPath);
+        duckDb.StoreFileForLengthCheckForTests = cutPath;
+        Assert.False(duckDb.CheckStoreLengthAfterCheckpoint());
+        CutToHalfTheBlocks(cutPath, totalBlocks, blockSize);
 
         Assert.True(duckDb.CheckStoreLengthAfterCheckpoint());
 
