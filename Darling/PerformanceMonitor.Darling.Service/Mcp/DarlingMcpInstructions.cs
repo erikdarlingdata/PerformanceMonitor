@@ -333,7 +333,7 @@ internal static class DarlingMcpInstructions
 
         ### PostgreSQL wait instruments
 
-        Waits come from one instrument: Aurora native > the `pg_wait_sampling` extension > the service-side sampler. Aurora gets `engine_cumulative`; others read `get_pg_wait_sampling`'s `instrument`: `extension_sampled` or `service_sampled`, a floor, not parity. On Aurora `get_pg_wait_stats` has no statement, so `get_pg_wait_sampling` adds by-statement rows there from the sampler (`service_sampled`): never add the two.
+        Waits, best first: Aurora native > `pg_wait_sampling` extension > service-side sampler. `get_pg_wait_stats` is Aurora's `engine_cumulative`; `get_pg_wait_sampling`'s `instrument` is `extension_sampled` or `service_sampled` (Aurora too, by statement), a floor, not parity. Never add the two.
 
         ### Asking about a past window
 
