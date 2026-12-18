@@ -60,7 +60,7 @@ internal static class PgTargetToolRecommendations
         ],
         [PgTargetFactKeys.ConfigSlowerDatabase] =
         [
-            new("get_query_fleet_summary", "The flagged fingerprint on every server and database, with mean_exec_time_ms and slower_than_median_x for each"),
+            new("get_pg_top_queries", "group_by=fingerprint: the statement across this server's databases, with the fastest and slowest database mean"),
             new("get_pg_plans", "The plan shapes the statement ran with in the slow database and in one at the median"),
             new("get_pg_table_bloat", "How much dead space the tables the statement reads hold in the slow database"),
             new("get_pg_autovacuum_health", "When those tables were last analyzed, and the analyze backlog"),
