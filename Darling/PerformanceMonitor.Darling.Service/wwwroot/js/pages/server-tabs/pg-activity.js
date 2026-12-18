@@ -6,7 +6,7 @@
  * Licensed under the MIT License. See LICENSE file in the project root for full license information.
  */
 
-import { fmtMs, el, mount, disclosure, trendSubject } from "../../util.js";
+import { fmtMs, el, disclosure, trendSubject } from "../../util.js";
 import { detailColumn, firstSentence, spillWord, cacheWord, rollbackWord, evictionNoteShort } from "../../pg-grid-text.js";
 import { plainText } from "../../plain-text.js";
 import { setPanelSignal, getPanelSignal } from "../../panels.js";
@@ -380,19 +380,20 @@ let pgTopByStatement = false;
 /**
  * The Statement Evictions tile and the Top Query Shapes grid over one `read` (get_pg_top_queries, named by the tab so its registry lists it), with a "By statement" switch on the grid. Off
  * reads the default per-query rows. On sends group_by=fingerprint and draws the grouped columns. Both answers carry `queries` and `evictions`, so the
- * tile and the note read the same keys either way. The panels sit in a display:contents slot that a pick draws again, and each draw
- * aborts the read before it (the same shape as tagFilteredCard).
+ * tile and the note read the same keys either way. Returns the two panels. A pick builds two new ones and puts them where the old ones are, so
+ * the tab holds the same two siblings as before the switch existed. Each draw aborts the read before it (the same shape as tagFilteredCard).
  */
 export function pgTopQueryPanels(read, server, ctx) {
-  const slot = el("div", {}, []);
-  slot.style.display = "contents";
+  let current = [];
   let drawing = null;
-  const draw = () => {
+  /* The tab's signal, taken once: a pick comes long after the build, when the page's signal is no longer the one being set. */
+  const outer = getPanelSignal();
+  const build = () => {
     if (drawing) drawing.abort();
     const mine = new AbortController();
     drawing = mine;
-    const outer = getPanelSignal();
     if (outer) outer.addEventListener("abort", () => mine.abort(), { once: true });
+    const prior = getPanelSignal();
     setPanelSignal(mine.signal);
     const byStatement = pgTopByStatement;
     const control = pickerControl(
@@ -400,7 +401,7 @@ export function pgTopQueryPanels(read, server, ctx) {
       [{ value: "query", label: "Query" }, { value: "statement", label: "By statement" }],
       (value) => {
         pgTopByStatement = value === "statement";
-        draw();
+        redraw();
       },
       byStatement ? "statement" : "query"
     );
@@ -426,11 +427,16 @@ export function pgTopQueryPanels(read, server, ctx) {
         control,
       },
     ]);
-    setPanelSignal(outer);
-    mount(slot, panels);
+    setPanelSignal(prior);
+    return panels;
   };
-  draw();
-  return slot;
+  const redraw = () => {
+    const next = build();
+    current.forEach((old, i) => old.replaceWith(next[i]));
+    current = next;
+  };
+  current = build();
+  return current;
 }
 
 export const PG_BLOCKING_CHAIN_COLUMNS = [
