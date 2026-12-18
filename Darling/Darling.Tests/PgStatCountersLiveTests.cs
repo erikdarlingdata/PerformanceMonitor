@@ -117,7 +117,7 @@ public sealed class PgStatCountersLiveTests
     {
         var ct = TestContext.Current.CancellationToken;
         Assert.SkipWhen(string.IsNullOrEmpty(Pg), "Set DARLING_TEST_PG to a Postgres connection string to run the live counter tests.");
-        await using var scratch = await ScratchPostgres.CreateAsync(Pg!, ct, emptyStore: true);
+        await using var scratch = await ScratchPostgres.CreateAsync(Pg!, ct);
         var bodySucceeded = false;
         try
         {
