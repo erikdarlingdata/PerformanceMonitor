@@ -98,6 +98,21 @@ check("a closed issue no longer covers its miss", code, 1)
 check("a closed issue: the error says closed", any("closed" in x for x in lines(out, "error")), True)
 check("a closed issue: a notice asks for the entry's removal", any("get_a" in x and "Remove" in x for x in lines(out, "notice")), True)
 
+# An accepted entry (#11985: a reason, no issue) covers its misses for good: no GitHub lookup, no "closed" notice, and the job passes.
+accepted = {"job": JOB, "tool": "get_a", "accepted": "owner accepted it", "note": "n"}
+code, out, calls = run([row("get_a", 7000)], [accepted], {})
+check("an accepted entry covers a miss with no issue lookup", (code, lines(out, "error"), lines(out, "warning"), calls), (0, [], [], []))
+check("an accepted entry prints no closed-issue notice", [x for x in lines(out, "notice") if "closed" in x], [])
+# It still says to remove the entry once the row stops missing.
+code, out, _ = run([row("get_a", 500)], [accepted], {})
+check("an accepted entry on a fixed row: a notice says to remove it", (code, any("no longer misses" in x and "Remove" in x for x in lines(out, "notice"))), (0, True))
+# An entry with both or neither of issue and accepted is a list error, whatever the rows are.
+both = dict(accepted, issue=5)
+neither = {"job": JOB, "tool": "get_a", "note": "n"}
+for name, bad_entry in (("both issue and accepted", both), ("neither issue nor accepted", neither)):
+    code, out, _ = run([row("get_a", 500)], [bad_entry], {"5": "open"})
+    check(f"an entry with {name} fails the job", (code, any("exactly one of issue" in x for x in lines(out, "error"))), (1, True))
+
 # An entry whose row no longer misses is a notice, not a failure.
 code, out, _ = run([row("get_a", 500)], [entry("get_a", 5)], {"5": "open"})
 check("a fixed row: passes", code, 0)
