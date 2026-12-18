@@ -19,7 +19,6 @@ using Microsoft.Extensions.DependencyInjection;
 using ModelContextProtocol.Client;
 using ModelContextProtocol.Protocol;
 using ModelContextProtocol.Server;
-using PerformanceMonitor.Collectors;
 using PerformanceMonitor.Common;
 using PerformanceMonitorLite.Database;
 using PerformanceMonitorLite.Mcp;
@@ -175,7 +174,7 @@ public class DamagedStoreTests : IDisposable
         var (totalBlocks, blockSize) = Blocks(duckDb);
         var raised = new List<LocalDatabaseHealth>();
         duckDb.StoreDamaged += raised.Add;
-        var service = new RemoteCollectorService(duckDb, new ServerManager(_configDir), new ScheduleManager(_configDir), new CollectorLog());
+        var service = new RemoteCollectorService(duckDb, new ServerManager(_configDir), new ScheduleManager(_configDir));
         Assert.False(service.LocalDatabaseIsDown());
 
         /* The open store holds its file; the cut comes from a second handle that shares it, as the field's did. */
