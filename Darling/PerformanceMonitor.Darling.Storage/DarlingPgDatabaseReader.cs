@@ -234,6 +234,113 @@ public static class DarlingPgDatabaseReader
         LIMIT $4
         """;
 
+    /// <summary>
+    /// The V367 counters of one database over the window (#12053), windowed differences like the rest of the read.
+    /// Every figure is NULL, never zero, when no sample in the window carried it: a row stored before the rung has
+    /// no value, and the seven session figures are NULL on a server older than 14. <c>SessionTimeMs</c>,
+    /// <c>ActiveTimeMs</c> and <c>IdleInTransactionTimeMs</c> are milliseconds PostgreSQL accumulates.
+    /// </summary>
+    public sealed record PgDatabaseCounterRow(
+        string? DatabaseName,
+        long? Conflicts,
+        long? ChecksumFailures,
+        long? TupReturned,
+        long? TupFetched,
+        long? TupInserted,
+        long? TupUpdated,
+        long? TupDeleted,
+        double? SessionTimeMs,
+        double? ActiveTimeMs,
+        double? IdleInTransactionTimeMs,
+        long? Sessions,
+        long? SessionsAbandoned,
+        long? SessionsFatal,
+        long? SessionsKilled);
+
+    /// <summary>
+    /// The V367 counters differenced per database over the window, on the rule <see cref="PgDatabaseSql"/> uses:
+    /// the positive difference per interval, summed. An interval whose counter went DOWN (a statistics reset, or a
+    /// crash restart discarding them) contributes zero rather than a negative, so a figure is a lower bound when
+    /// <c>statistics_were_reset_in_window</c> is true on the tool's own payload. <c>SUM</c> ignores the NULL the
+    /// first sample of a series, a pre-V367 row and a pre-14 server produce, and is NULL only when nothing in the
+    /// window carried the column. Kept in its own statement so the page's rows, totals and ordering do not move.
+    ///
+    /// <para>$1 server_id, $2/$3 window (naive UTC).</para>
+    /// </summary>
+    public const string PgDatabaseCountersSql = """
+        WITH sampled AS (
+            SELECT
+                database_name,
+                conflicts         - LAG(conflicts)         OVER series AS c_conflicts,
+                checksum_failures - LAG(checksum_failures) OVER series AS c_checksum_failures,
+                tup_returned      - LAG(tup_returned)      OVER series AS c_tup_returned,
+                tup_fetched       - LAG(tup_fetched)       OVER series AS c_tup_fetched,
+                tup_inserted      - LAG(tup_inserted)      OVER series AS c_tup_inserted,
+                tup_updated       - LAG(tup_updated)       OVER series AS c_tup_updated,
+                tup_deleted       - LAG(tup_deleted)       OVER series AS c_tup_deleted,
+                session_time      - LAG(session_time)      OVER series AS c_session_time,
+                active_time       - LAG(active_time)       OVER series AS c_active_time,
+                idle_in_transaction_time - LAG(idle_in_transaction_time) OVER series AS c_idle_in_transaction_time,
+                sessions          - LAG(sessions)          OVER series AS c_sessions,
+                sessions_abandoned - LAG(sessions_abandoned) OVER series AS c_sessions_abandoned,
+                sessions_fatal    - LAG(sessions_fatal)    OVER series AS c_sessions_fatal,
+                sessions_killed   - LAG(sessions_killed)   OVER series AS c_sessions_killed
+            FROM pg_database_stats
+            WHERE server_id = $1
+            AND   collection_time >= $2
+            AND   collection_time <= $3
+            WINDOW series AS (
+                PARTITION BY database_name
+                ORDER BY collection_time
+            )
+        )
+        SELECT
+            database_name,
+            CAST(SUM(GREATEST(c_conflicts, 0)) AS bigint)          AS conflicts,
+            CAST(SUM(GREATEST(c_checksum_failures, 0)) AS bigint)  AS checksum_failures,
+            CAST(SUM(GREATEST(c_tup_returned, 0)) AS bigint)       AS tup_returned,
+            CAST(SUM(GREATEST(c_tup_fetched, 0)) AS bigint)        AS tup_fetched,
+            CAST(SUM(GREATEST(c_tup_inserted, 0)) AS bigint)       AS tup_inserted,
+            CAST(SUM(GREATEST(c_tup_updated, 0)) AS bigint)        AS tup_updated,
+            CAST(SUM(GREATEST(c_tup_deleted, 0)) AS bigint)        AS tup_deleted,
+            CAST(SUM(GREATEST(c_session_time, 0)) AS double precision)  AS session_time,
+            CAST(SUM(GREATEST(c_active_time, 0)) AS double precision)   AS active_time,
+            CAST(SUM(GREATEST(c_idle_in_transaction_time, 0)) AS double precision) AS idle_in_transaction_time,
+            CAST(SUM(GREATEST(c_sessions, 0)) AS bigint)           AS sessions,
+            CAST(SUM(GREATEST(c_sessions_abandoned, 0)) AS bigint) AS sessions_abandoned,
+            CAST(SUM(GREATEST(c_sessions_fatal, 0)) AS bigint)     AS sessions_fatal,
+            CAST(SUM(GREATEST(c_sessions_killed, 0)) AS bigint)    AS sessions_killed
+        FROM sampled
+        GROUP BY database_name
+        """;
+
+    /// <summary>Runs <see cref="PgDatabaseCountersSql"/>: one row per database that has samples in the window.</summary>
+    public static async Task<List<PgDatabaseCounterRow>> GetPgDatabaseCountersAsync(
+        NpgsqlDataSource postgres, int serverId, DateTime startUtc, DateTime endUtc,
+        CancellationToken cancellationToken = default)
+    {
+        var rows = new List<PgDatabaseCounterRow>();
+        await using var command = postgres.CreateCommand(PgDatabaseCountersSql);
+        command.CommandTimeout = StorageCommandDeadlines.McpReadSeconds;
+        command.Parameters.AddWithValue(serverId);
+        command.Parameters.AddWithValue(DateTime.SpecifyKind(startUtc, DateTimeKind.Unspecified));
+        command.Parameters.AddWithValue(DateTime.SpecifyKind(endUtc, DateTimeKind.Unspecified));
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        while (await reader.ReadAsync(cancellationToken))
+        {
+            rows.Add(new PgDatabaseCounterRow(
+                reader.IsDBNull(0) ? null : reader.GetString(0),
+                Long(reader, 1), Long(reader, 2), Long(reader, 3), Long(reader, 4), Long(reader, 5), Long(reader, 6), Long(reader, 7),
+                Dbl(reader, 8), Dbl(reader, 9), Dbl(reader, 10),
+                Long(reader, 11), Long(reader, 12), Long(reader, 13), Long(reader, 14)));
+        }
+
+        return rows;
+
+        static long? Long(Npgsql.NpgsqlDataReader r, int i) => r.IsDBNull(i) ? null : r.GetInt64(i);
+        static double? Dbl(Npgsql.NpgsqlDataReader r, int i) => r.IsDBNull(i) ? null : r.GetDouble(i);
+    }
+
     /// <summary>The rows alone — the Viewer's grid read, which has no total tiles and keeps its signature. The
     /// MCP tool goes through <see cref="GetPgDatabaseStatsPageAsync"/> for the window figures.</summary>
     public static async Task<List<PgDatabaseRow>> GetPgDatabaseStatsAsync(
