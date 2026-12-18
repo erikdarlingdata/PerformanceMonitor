@@ -360,6 +360,32 @@ public sealed partial class DarlingWorker
     }
 
     /// <summary>
+    /// #12052: the sequence headroom read of the PostgreSQL predictor group, failure-isolated like the checks that follow the
+    /// group: a failed or cut-off read records its own elapsed time and returns null, so the three findings read before it still
+    /// evaluate and deliver.
+    /// </summary>
+    private async Task<List<PostgresSequenceAlertInfo>?> ReadPgSequenceHeadroomIsolatedAsync(
+        DarlingPostgresAlertReadAdapter adapter, ServerRuntime runtime, AlertServerSnapshot snapshot, CancellationToken cancellationToken)
+    {
+        var readClock = Stopwatch.StartNew();
+        try
+        {
+            return await adapter.GetSequenceHeadroomAsync(runtime.ServerId, cancellationToken);
+        }
+        catch (OperationCanceledException)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "[{Server}] PostgreSQL sequence headroom read failed after {ElapsedMs} ms: {Message}",
+                runtime.Config.DisplayName, readClock.ElapsedMilliseconds, ex.Message);
+            _readFailures.RecordReadFailure(snapshot.ServerKey, "PostgreSQL sequence headroom read", readClock.ElapsedMilliseconds);
+            return null;
+        }
+    }
+
+    /// <summary>
     /// Evaluates the three PostgreSQL Tier 0 outage predictors and delivers whatever fired.
     /// <para>Failure-isolated from the shared sweep on purpose: these are additive signals, and a broken
     /// PostgreSQL read must not cost a server its CPU or blocking alerts. Recording and mute handling stay
@@ -417,20 +443,9 @@ public sealed partial class DarlingWorker
             readClock.Restart();
             var slots = await adapter.GetReplicationSlotRiskAsync(runtime.ServerId, cancellationToken);
             readClock.Restart();
-            /* #12052: the sequence read is the one that scans the week-long daily capture table, so a client-side
-               cutoff of it must not cost the wraparound, horizon and slot findings above their sweep. */
-            List<PostgresSequenceAlertInfo>? sequences = null;
-            try
-            {
-                sequences = await adapter.GetSequenceHeadroomAsync(runtime.ServerId, cancellationToken);
-            }
-            catch (Exception ex) when (ex is not OperationCanceledException)
-            {
-                _logger.LogError(ex, "[{Server}] PostgreSQL sequence headroom read failed after {ElapsedMs} ms: {Message}",
-                    runtime.Config.DisplayName, readClock.ElapsedMilliseconds, ex.Message);
-                _readFailures.RecordReadFailure(snapshot.ServerKey, "PostgreSQL sequence headroom read", readClock.ElapsedMilliseconds);
-            }
-
+            /* #12052: the sequence read scans a week of daily captures, so a client-side cutoff of it must not cost the
+               wraparound, horizon and slot findings above their sweep: it fails alone, in its own helper. */
+            var sequences = await ReadPgSequenceHeadroomIsolatedAsync(adapter, runtime, snapshot, cancellationToken);
             readClock.Restart();
 
             var findings = PostgresAlertEvaluator.Evaluate(wraparound, xmin, slots, sequences);
