@@ -74,7 +74,8 @@ public sealed class PgInstanceEventsLiveTests
 
     private static Event Ev(int minutesAgo, string message, string category) => new()
     {
-        Date = DateTime.UtcNow.AddMinutes(-minutesAgo),
+        /* AWS stamps events to the millisecond. A date with .NET ticks would be stored rounded to the microsecond and read back as an earlier watermark. */
+        Date = DateTime.SpecifyKind(DarlingMcpTestData.TruncateToSeconds(DateTime.UtcNow.AddMinutes(-minutesAgo)), DateTimeKind.Utc),
         Message = message,
         EventCategories = [category],
         SourceIdentifier = "solo",
