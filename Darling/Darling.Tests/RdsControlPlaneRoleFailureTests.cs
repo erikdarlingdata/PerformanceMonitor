@@ -32,6 +32,8 @@ public class RdsControlPlaneRoleFailureTests
 
     private static readonly AwsRoleKey Key = new("arn:aws:iam::123456789012:role/monitoring-reader", null);
 
+    /* The ingestor is given no role: the fake client raises the role fault itself, as a refresh that fails inside the call does. */
+
     private static AwsRoleAssumeException RefreshFailure() => AwsRoleAssumeException.ForNotAllowed(Key, "us-east-1");
 
     private static NpgsqlDataSource Unused() => NpgsqlDataSource.Create("Host=127.0.0.1;Port=1;Username=none;Password=none;Database=none;Timeout=1");
@@ -44,7 +46,7 @@ public class RdsControlPlaneRoleFailureTests
         var ingestor = new RdsInstanceMetricsIngestor(
             postgres, cloudWatchClientFactory: _ => cloudWatch, verifier: RdsEndpointVerifier.ForTests(enforce: false));
 
-        var thrown = await Record.ExceptionAsync(() => ingestor.IngestAsync(1, "s", InstanceHost, ConnectionString, Key, CancellationToken.None));
+        var thrown = await Record.ExceptionAsync(() => ingestor.IngestAsync(1, "s", InstanceHost, ConnectionString, null, CancellationToken.None));
 
         Assert.IsType<AwsRoleAssumeException>(thrown);
     }
@@ -57,7 +59,7 @@ public class RdsControlPlaneRoleFailureTests
         var ingestor = new RdsInstanceClusterIngestor(
             postgres, rdsClientFactory: _ => rds, verifier: RdsEndpointVerifier.ForTests(enforce: false));
 
-        var thrown = await Record.ExceptionAsync(() => ingestor.IngestAsync(1, "s", InstanceHost, ConnectionString, Key, CancellationToken.None));
+        var thrown = await Record.ExceptionAsync(() => ingestor.IngestAsync(1, "s", InstanceHost, ConnectionString, null, CancellationToken.None));
 
         Assert.IsType<AwsRoleAssumeException>(thrown);
     }

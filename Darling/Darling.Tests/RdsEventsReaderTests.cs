@@ -121,12 +121,12 @@ public class RdsEventsReaderTests
     {
         var fake = new FakeRds
         {
-            Pages =
-            [
-                [EvFrom("cluster-a", SourceType.DbCluster, Now.AddMinutes(-9), "Failover completed", "failover")],
-                [EvFrom("member-1", SourceType.DbInstance, Now.AddMinutes(-8), "DB instance restarted", "availability")],
-                [EvFrom("member-2", SourceType.DbInstance, Now.AddMinutes(-7), "Free storage is low", "low storage")],
-            ],
+            BySource =
+            {
+                ["cluster-a"] = [EvFrom("cluster-a", SourceType.DbCluster, Now.AddMinutes(-9), "Failover completed", "failover")],
+                ["member-1"] = [EvFrom("member-1", SourceType.DbInstance, Now.AddMinutes(-8), "DB instance restarted", "availability")],
+                ["member-2"] = [EvFrom("member-2", SourceType.DbInstance, Now.AddMinutes(-7), "Free storage is low", "low storage")],
+            },
         };
 
         var events = await RdsEventsReader.ReadAsync(fake, true, "cluster-a", null, Now, CancellationToken.None, ["member-1", "member-2"]);
@@ -214,6 +214,9 @@ public class RdsEventsReaderTests
 
         public Exception? Throw { get; init; }
 
+        /// <summary>When filled, each request is answered from its source identifier alone, with no paging.</summary>
+        public Dictionary<string, List<Event>> BySource { get; } = new(StringComparer.Ordinal);
+
         public List<DescribeEventsRequest> Requests { get; } = [];
 
         public override Task<DescribeEventsResponse> DescribeEventsAsync(
@@ -224,6 +227,11 @@ public class RdsEventsReaderTests
             if (Throw is not null)
             {
                 throw Throw;
+            }
+
+            if (BySource.Count > 0)
+            {
+                return Task.FromResult(new DescribeEventsResponse { Events = BySource.GetValueOrDefault(request.SourceIdentifier) ?? [] });
             }
 
             var index = Requests.Count - 1;
