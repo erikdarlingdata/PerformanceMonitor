@@ -395,7 +395,7 @@ public sealed class McpToolGuideHeadsPgTrendCpuTests
         ("get_pg_database_trend", "Differenced per interval - the raw counters are cumulative"),
         ("get_pg_database_trend", "cache_hit_pct/rollback_pct are null, not 0"),
         ("get_pg_database_trend", "deadlocks is a COUNT per point, not a rate"),
-        ("get_pg_database_trend", "include_sessions=true adds session time and connection drops to each point"),
+        ("get_pg_database_trend", "include_sessions=true adds session fields to each point"),
         ("get_pg_database_trend", "A point spanning a stats reset reports everything since, never a quiet interval"),
         ("get_pg_database_trend", "Empty: wrong name, only one snapshot so far, or none in the window - the message says which"),
         ("get_pg_cpu_utilization", "Aurora only; RDS and self-hosted are not_collected"),
