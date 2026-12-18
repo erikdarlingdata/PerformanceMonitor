@@ -147,8 +147,13 @@ public sealed class McpEveryReadWindowPartitionLiveTests : IClassFixture<McpEver
             var reached = false;
             foreach (var engine in McpEveryReadStore.Engines)
             {
+                /* The seeded collection log holds a run of every collector at each instant, and a page of 58 runs holds fewer than two
+                   instants of them once an engine has about 30 collectors (#12056 added three). The page is then cut among runs that tie on
+                   their time, in an order that differs from one server to the next, so a cut page differs between two servers that hold
+                   the same log and the read reads as counting a row it does not. The whole log is asked for, so the answer is the log. */
+                var page = tool.Name == "get_collection_log" ? new Dictionary<string, object?> { ["limit"] = PerformanceMonitor.Common.McpHelpers.MaxTop } : null;
                 async Task<McpEveryReadAnswer> ReadAsync((int Hours, DateTime AsOf) window, string placement) => await _store.CallAsync(
-                    tool.Name, _store.Arguments(tool, McpEveryReadStore.ServerName(engine, placement), window.Hours, window.AsOf));
+                    tool.Name, _store.Arguments(tool, McpEveryReadStore.ServerName(engine, placement), window.Hours, window.AsOf, page));
 
                 var answers = new Dictionary<(int Hours, DateTime AsOf, string Placement), string>();
                 async Task<string> AnswerAsync((int Hours, DateTime AsOf) window, string placement)
