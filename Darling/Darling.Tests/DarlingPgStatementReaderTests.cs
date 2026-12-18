@@ -77,7 +77,8 @@ public class DarlingPgStatementReaderTests
         var clamped = Sql.Split("GREATEST(").Length - 1;
 
         /* One per differenced column — ten of them (the seven block and WAL ones and, since #12054, the JIT functions, the JIT time and the sum of squares), all clamped, none left bare. */
-        Assert.Equal(10, clamped);
+        /* One more GREATEST, the window variance's clamp at 0 against rounding, outside the per-interval ones. */
+        Assert.Equal(11, clamped);
         Assert.Equal(10, Sql.Split("OVER series, 0)").Length - 1);
     }
 
