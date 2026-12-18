@@ -154,7 +154,8 @@ internal static class DailyHealthReportRenderer
 
         if (server.InstanceEvents.Count > 0)
         {
-            var shown = server.InstanceEvents.Take(TextItemCap).ToList();
+            /* The list is oldest first, so the newest events are its tail: the first five would hide a failover behind "and N more" (#12056). */
+            var shown = server.InstanceEvents.TakeLast(TextItemCap).ToList();
             sb.Append("\n  Instance events: ")
               .Append(string.Join(", ", shown.Select(e => KindLabel(e.Kind) + " " + Utc(e.EventTimeUtc))))
               .Append(MoreEvents(server, shown.Count));

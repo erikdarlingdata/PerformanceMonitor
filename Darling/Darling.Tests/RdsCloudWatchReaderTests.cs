@@ -113,6 +113,28 @@ public class RdsCloudWatchReaderTests
     }
 
     [Fact]
+    public async Task AClusterReplicaLag_IsTheClusterMaximum_NotTheWriterRoleSeriesAndAnInstanceKeepsItsOwnLag()
+    {
+        /* AuroraReplicaLag is published by replicas only, so asked with Role=WRITER it never returns a point (#12056). */
+        var cluster = new FakeCloudWatch();
+        cluster.Series["AuroraReplicaLagMaximum"] = [(Now.AddMinutes(-4), 12.0)];
+        var points = await RdsCloudWatchReader.ReadNewestAsync(cluster, isCluster: true, "pg-cluster", Now, CancellationToken.None);
+
+        var queries = cluster.Requests.Single().MetricDataQueries;
+        Assert.DoesNotContain(queries, q => q.MetricStat.Metric.MetricName == "AuroraReplicaLag");
+        Assert.Equal(["DBClusterIdentifier=pg-cluster"], Dimensions(Query(queries, "AuroraReplicaLagMaximum")));
+        Assert.Equal(["AuroraReplicaLagMaximum"], points.Select(p => p.MetricName).ToArray());
+        Assert.Equal("milliseconds", points.Single().Unit);
+
+        var instance = new FakeCloudWatch();
+        await RdsCloudWatchReader.ReadNewestAsync(instance, isCluster: false, "reader-1", Now, CancellationToken.None);
+
+        var instanceQueries = instance.Requests.Single().MetricDataQueries;
+        Assert.Equal(["DBInstanceIdentifier=reader-1"], Dimensions(Query(instanceQueries, "AuroraReplicaLag")));
+        Assert.DoesNotContain(instanceQueries, q => q.MetricStat.Metric.MetricName == "AuroraReplicaLagMaximum");
+    }
+
+    [Fact]
     public async Task ARoleWithoutGetMetricData_IsAnAuthorizationFailureNamingTheAction_AndAThrottleIsNot()
     {
         var denied = new FakeCloudWatch

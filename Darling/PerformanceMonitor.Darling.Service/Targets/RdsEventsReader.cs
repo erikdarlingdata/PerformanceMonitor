@@ -53,13 +53,22 @@ public static class RdsEventsReader
     /// <summary>The action <c>DescribeEvents</c> needs.</summary>
     public const string DescribeEventsAction = "rds:DescribeEvents";
 
-    /// <summary>
-    /// <c>DescribeEvents</c> keeps 14 days of events and refuses a longer window, so a first read asks for no more than a day
-    /// and a later one for what is new since its watermark.
-    /// </summary>
+    /// <summary>A first read (nothing stored yet) asks for no more than a day, so a new target starts with a short timeline.</summary>
     public static readonly TimeSpan MaxLookback = TimeSpan.FromDays(1);
 
-    /// <summary>The pages one read follows. A page holds up to 100 events, so a window of a day never needs more.</summary>
+    /// <summary><c>DescribeEvents</c> keeps 14 days of events and refuses a longer window.</summary>
+    public static readonly TimeSpan Retention = TimeSpan.FromDays(14);
+
+    /// <summary>Kept off the retention edge, so a window never asks for a start AWS has just aged out.</summary>
+    public static readonly TimeSpan RetentionMargin = TimeSpan.FromHours(1);
+
+    /// <summary>
+    /// How far before the newest stored event a later read starts again (#12056). AWS can publish an event after a later one, and two
+    /// events can share a millisecond, so the window is re-read and the ingestor skips what it already stored.
+    /// </summary>
+    public static readonly TimeSpan Overlap = TimeSpan.FromHours(1);
+
+    /// <summary>The pages one read follows per source. A page holds up to 100 events, so a window of a day never needs more.</summary>
     internal const int MaxPages = 10;
 
     private static readonly IReadOnlyList<string> s_requiredActions = RdsControlPlaneUnavailableException.Actions(DescribeEventsAction);
@@ -67,63 +76,95 @@ public static class RdsEventsReader
     /// <summary>The IAM actions this read needs, for the sentence a refusal stores.</summary>
     public static IReadOnlyList<string> RequiredActions => s_requiredActions;
 
+    /// <summary>
+    /// Where a read starts (#12056). Nothing stored: the first read's one day. Otherwise the stored watermark less the overlap, so a service
+    /// that was down for three days asks for those three days (AWS keeps 14), never only the last one. The floor is the retention less a margin.
+    /// </summary>
+    public static DateTime StartFor(DateTime? sinceUtc, DateTime nowUtc)
+    {
+        if (!sinceUtc.HasValue)
+        {
+            return nowUtc - MaxLookback;
+        }
+
+        var floor = nowUtc - (Retention - RetentionMargin);
+        var start = sinceUtc.Value - Overlap;
+
+        return start > floor ? start : floor;
+    }
+
     /// <param name="rds">A client for the target's region and role.</param>
     /// <param name="isCluster">True for an Aurora cluster identifier, false for an instance identifier.</param>
     /// <param name="sourceId">The instance or cluster identifier.</param>
     /// <param name="sinceUtc">The newest event time already stored, or null for the first read.</param>
     /// <param name="nowUtc">The window's end.</param>
+    /// <param name="memberInstanceIds">
+    /// The instances of an Aurora cluster (#12056). A cluster read asks only for cluster events, so a restart, an instance low storage or a
+    /// patch, which AWS reports against the instance, is asked for each member by its own id.
+    /// </param>
+    /// <returns>Every event from <see cref="StartFor"/> to <paramref name="nowUtc"/>, oldest first. The caller skips what is already stored.</returns>
     public static async Task<IReadOnlyList<RdsInstanceEvent>> ReadAsync(
-        IAmazonRDS rds, bool isCluster, string sourceId, DateTime? sinceUtc, DateTime nowUtc, CancellationToken cancellationToken)
+        IAmazonRDS rds, bool isCluster, string sourceId, DateTime? sinceUtc, DateTime nowUtc, CancellationToken cancellationToken,
+        IReadOnlyList<string>? memberInstanceIds = null)
     {
         ArgumentNullException.ThrowIfNull(rds);
         ArgumentException.ThrowIfNullOrEmpty(sourceId);
 
-        var floor = nowUtc - MaxLookback;
-        var start = sinceUtc.HasValue && sinceUtc.Value > floor ? sinceUtc.Value : floor;
+        var start = StartFor(sinceUtc, nowUtc);
         var found = new List<RdsInstanceEvent>();
+
+        var sources = new List<(string Id, bool Cluster)> { (sourceId, isCluster) };
+
+        if (isCluster)
+        {
+            sources.AddRange((memberInstanceIds ?? []).Where(id => !string.IsNullOrEmpty(id)).Distinct(StringComparer.Ordinal).Select(id => (id, false)));
+        }
 
         try
         {
-            string? marker = null;
-
-            for (var page = 0; page < MaxPages; page++)
+            foreach (var (id, cluster) in sources)
             {
-                var response = await rds.DescribeEventsAsync(
-                    new DescribeEventsRequest
-                    {
-                        SourceIdentifier = sourceId,
-                        SourceType = isCluster ? SourceType.DbCluster : SourceType.DbInstance,
-                        StartTime = start,
-                        EndTime = nowUtc,
-                        Marker = marker,
-                    },
-                    cancellationToken);
+                string? marker = null;
 
-                foreach (var ev in response.Events ?? [])
+                for (var page = 0; page < MaxPages; page++)
                 {
-                    var date = ev.Date;
+                    var response = await rds.DescribeEventsAsync(
+                        new DescribeEventsRequest
+                        {
+                            SourceIdentifier = id,
+                            SourceType = cluster ? SourceType.DbCluster : SourceType.DbInstance,
+                            StartTime = start,
+                            EndTime = nowUtc,
+                            Marker = marker,
+                        },
+                        cancellationToken);
 
-                    if (date is not DateTime at)
+                    foreach (var ev in response.Events ?? [])
                     {
-                        continue;
+                        var date = ev.Date;
+
+                        if (date is not DateTime at)
+                        {
+                            continue;
+                        }
+
+                        var categories = ev.EventCategories ?? [];
+
+                        found.Add(new RdsInstanceEvent(
+                            DateTime.SpecifyKind(at, DateTimeKind.Utc),
+                            ev.SourceType?.Value ?? (cluster ? "db-cluster" : "db-instance"),
+                            ev.SourceIdentifier ?? id,
+                            Classify(categories, ev.Message),
+                            string.Join(",", categories),
+                            ev.Message ?? string.Empty));
                     }
 
-                    var categories = ev.EventCategories ?? [];
+                    marker = response.Marker;
 
-                    found.Add(new RdsInstanceEvent(
-                        DateTime.SpecifyKind(at, DateTimeKind.Utc),
-                        ev.SourceType?.Value ?? (isCluster ? "db-cluster" : "db-instance"),
-                        ev.SourceIdentifier ?? sourceId,
-                        Classify(categories, ev.Message),
-                        string.Join(",", categories),
-                        ev.Message ?? string.Empty));
-                }
-
-                marker = response.Marker;
-
-                if (string.IsNullOrEmpty(marker))
-                {
-                    break;
+                    if (string.IsNullOrEmpty(marker))
+                    {
+                        break;
+                    }
                 }
             }
         }
@@ -132,14 +173,13 @@ public static class RdsEventsReader
             var refused = RdsControlPlaneUnavailableException.IsRefusal(ex);
 
             throw new RdsControlPlaneUnavailableException(
-                refused ? ex.Message : $"RDS DescribeEvents failed: {ex.Message}", refused, s_requiredActions, ex);
+                refused ? ex.Message : RdsControlPlaneUnavailableException.FailureMessage("RDS DescribeEvents", ex), refused, s_requiredActions, ex);
         }
 
         /* A call that is repeated or a window that overlaps its watermark reports an event twice: one row per time, source and
            message is the identity. Oldest first, so the newest event time is the last. */
         return found
             .DistinctBy(e => (e.EventTimeUtc, e.SourceId, e.Message))
-            .Where(e => !sinceUtc.HasValue || e.EventTimeUtc > sinceUtc.Value)
             .OrderBy(e => e.EventTimeUtc)
             .ToList();
     }

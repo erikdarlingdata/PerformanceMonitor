@@ -113,14 +113,15 @@ public sealed class RdsInstanceMetricsIngestor
                     ex.Message, RdsControlPlaneUnavailableException.IsRefusal(ex), s_endpointCheckActions, ex);
             }
         }
+        catch (Exception ex) when (AwsRoleAssumeException.Find(ex) is { } assume)
+        {
+            /* The server's AWS role could not be used: the worker's role arm records it. First, because a credential refresh that fails inside
+               an AWS call comes back wrapped as RdsControlPlaneUnavailableException and would read as a missing grant (#12056). */
+            throw assume;
+        }
         catch (Exception ex) when (ex is RdsEndpointMismatchException or RdsControlPlaneUnavailableException or OperationCanceledException)
         {
             throw;
-        }
-        catch (Exception ex) when (AwsRoleAssumeException.Find(ex) is { } assume)
-        {
-            /* The server's AWS role could not be used: the worker's role arm records it. */
-            throw assume;
         }
 
         IReadOnlyList<RdsMetricPoint> points;
@@ -132,13 +133,13 @@ public sealed class RdsInstanceMetricsIngestor
             points = await RdsCloudWatchReader.ReadNewestAsync(
                 cloudWatch, parsed.Kind == RdsEndpointKind.ClusterWriter, parsed.Identifier, (UtcNow ?? (() => DateTime.UtcNow))(), cancellationToken);
         }
-        catch (Exception ex) when (ex is RdsControlPlaneUnavailableException or OperationCanceledException)
-        {
-            throw;
-        }
         catch (Exception ex) when (AwsRoleAssumeException.Find(ex) is { } assume)
         {
             throw assume;
+        }
+        catch (Exception ex) when (ex is RdsControlPlaneUnavailableException or OperationCanceledException)
+        {
+            throw;
         }
         catch (Exception ex)
         {

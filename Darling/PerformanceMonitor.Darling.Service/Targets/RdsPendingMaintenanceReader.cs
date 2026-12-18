@@ -18,6 +18,7 @@ namespace PerformanceMonitor.Darling.Service.Targets;
 
 /// <summary>One maintenance action AWS has queued for an instance or cluster (#12056), as <c>DescribePendingMaintenanceActions</c> reports it.</summary>
 public sealed record RdsPendingMaintenance(
+    string SourceId,
     string Action,
     string Description,
     DateTime? CurrentApplyDateUtc,
@@ -53,46 +54,59 @@ public static class RdsPendingMaintenanceReader
     /// <param name="rds">A client for the target's region and role.</param>
     /// <param name="isCluster">True for an Aurora cluster identifier, false for an instance identifier.</param>
     /// <param name="sourceId">The instance or cluster identifier.</param>
+    /// <param name="memberInstanceIds">The instances of an Aurora cluster (#12056). A <c>db-cluster-id</c> filter returns the cluster's own actions only, so each member is asked by <c>db-instance-id</c>.</param>
     public static async Task<IReadOnlyList<RdsPendingMaintenance>> ReadAsync(
-        IAmazonRDS rds, bool isCluster, string sourceId, CancellationToken cancellationToken)
+        IAmazonRDS rds, bool isCluster, string sourceId, CancellationToken cancellationToken,
+        IReadOnlyList<string>? memberInstanceIds = null)
     {
         ArgumentNullException.ThrowIfNull(rds);
         ArgumentException.ThrowIfNullOrEmpty(sourceId);
 
         var found = new List<RdsPendingMaintenance>();
 
+        var sources = new List<(string Id, bool Cluster)> { (sourceId, isCluster) };
+
+        if (isCluster)
+        {
+            sources.AddRange((memberInstanceIds ?? []).Where(id => !string.IsNullOrEmpty(id)).Distinct(StringComparer.Ordinal).Select(id => (id, false)));
+        }
+
         try
         {
-            string? marker = null;
-
-            for (var page = 0; page < MaxPages; page++)
+            foreach (var (id, cluster) in sources)
             {
-                var response = await rds.DescribePendingMaintenanceActionsAsync(
-                    new DescribePendingMaintenanceActionsRequest
-                    {
-                        Filters = [new Filter { Name = isCluster ? "db-cluster-id" : "db-instance-id", Values = [sourceId] }],
-                        Marker = marker,
-                    },
-                    cancellationToken);
+                string? marker = null;
 
-                foreach (var resource in response.PendingMaintenanceActions ?? [])
+                for (var page = 0; page < MaxPages; page++)
                 {
-                    foreach (var detail in resource.PendingMaintenanceActionDetails ?? [])
+                    var response = await rds.DescribePendingMaintenanceActionsAsync(
+                        new DescribePendingMaintenanceActionsRequest
+                        {
+                            Filters = [new Filter { Name = cluster ? "db-cluster-id" : "db-instance-id", Values = [id] }],
+                            Marker = marker,
+                        },
+                        cancellationToken);
+
+                    foreach (var resource in response.PendingMaintenanceActions ?? [])
                     {
-                        found.Add(new RdsPendingMaintenance(
-                            detail.Action ?? string.Empty,
-                            detail.Description ?? string.Empty,
-                            Utc(detail.CurrentApplyDate),
-                            Utc(detail.AutoAppliedAfterDate),
-                            detail.OptInStatus));
+                        foreach (var detail in resource.PendingMaintenanceActionDetails ?? [])
+                        {
+                            found.Add(new RdsPendingMaintenance(
+                                id,
+                                detail.Action ?? string.Empty,
+                                detail.Description ?? string.Empty,
+                                Utc(detail.CurrentApplyDate),
+                                Utc(detail.AutoAppliedAfterDate),
+                                detail.OptInStatus));
+                        }
                     }
-                }
 
-                marker = response.Marker;
+                    marker = response.Marker;
 
-                if (string.IsNullOrEmpty(marker))
-                {
-                    break;
+                    if (string.IsNullOrEmpty(marker))
+                    {
+                        break;
+                    }
                 }
             }
         }
@@ -104,7 +118,7 @@ public static class RdsPendingMaintenanceReader
                 refused ? ex.Message : $"RDS DescribePendingMaintenanceActions failed: {ex.Message}", refused, s_requiredActions, ex);
         }
 
-        return found.OrderBy(m => m.Action, StringComparer.Ordinal).ToList();
+        return found.OrderBy(m => m.SourceId, StringComparer.Ordinal).ThenBy(m => m.Action, StringComparer.Ordinal).ToList();
     }
 
     private static DateTime? Utc(DateTime? value) => value is { } at ? DateTime.SpecifyKind(at, DateTimeKind.Utc) : null;

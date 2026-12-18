@@ -110,10 +110,17 @@ public sealed class RdsInstanceClusterIngestor
 
             try
             {
-                maintenance = await RdsPendingMaintenanceReader.ReadAsync(
-                    rds, parsed.Kind == RdsEndpointKind.ClusterWriter, parsed.Identifier, cancellationToken);
+                var isCluster = parsed.Kind == RdsEndpointKind.ClusterWriter;
+
+                /* The members are what the ownership check already received (#12056): a cluster writer endpoint also asks for each instance's own
+                   queued maintenance, which a db-cluster-id filter does not return. */
+                IReadOnlyList<string> members = isCluster
+                    ? (_verifier.ShapeOf(parsed, host, serverId, scope)?.Members ?? []).Select(m => m.MemberId).ToList()
+                    : [];
+
+                maintenance = await RdsPendingMaintenanceReader.ReadAsync(rds, isCluster, parsed.Identifier, cancellationToken, members);
             }
-            catch (RdsControlPlaneUnavailableException ex)
+            catch (RdsControlPlaneUnavailableException ex) when (AwsRoleAssumeException.Find(ex) is null)
             {
                 /* The members are already in hand and cost no call, so a refusal of rds:DescribePendingMaintenanceActions (its own IAM action)
                    does not cost the shape: the members are stored below and the refusal is raised after them, so the worker records PERMISSIONS
@@ -121,18 +128,19 @@ public sealed class RdsInstanceClusterIngestor
                 maintenanceFailure = ex;
             }
         }
+        catch (Exception ex) when (AwsRoleAssumeException.Find(ex) is { } assume)
+        {
+            /* The server's AWS role could not be used: the worker's role arm records it. First, because a credential refresh that fails inside
+               an AWS call comes back wrapped as RdsControlPlaneUnavailableException and would read as a missing grant (#12056). */
+            throw assume;
+        }
         catch (Exception ex) when (ex is RdsEndpointMismatchException or RdsControlPlaneUnavailableException or OperationCanceledException)
         {
             throw;
         }
-        catch (Exception ex) when (AwsRoleAssumeException.Find(ex) is { } assume)
-        {
-            /* The server's AWS role could not be used: the worker's role arm records it. */
-            throw assume;
-        }
 
         var rows = MemberRows(_verifier.ShapeOf(parsed, host, serverId, scope));
-        rows.AddRange(MaintenanceRows(parsed.Identifier, maintenance));
+        rows.AddRange(MaintenanceRows(maintenance));
 
         var written = 0;
 
@@ -155,11 +163,11 @@ public sealed class RdsInstanceClusterIngestor
         return RdsIngestOutcome.Read(written) with { StoreMs = store.ElapsedMs };
     }
 
-    /// <summary>One <c>maintenance</c> row per queued action, carrying the identifier the read was asked for rather than the ARN AWS reports.</summary>
-    internal static List<PgInstanceClusterCollector.Row> MaintenanceRows(string requestedId, IEnumerable<RdsPendingMaintenance> actions)
+    /// <summary>One <c>maintenance</c> row per queued action, carrying the identifier the read was asked for (the cluster or the member instance) rather than the ARN AWS reports.</summary>
+    internal static List<PgInstanceClusterCollector.Row> MaintenanceRows(IEnumerable<RdsPendingMaintenance> actions)
         => actions
             .Select(a => new PgInstanceClusterCollector.Row(
-                PgInstanceClusterCollector.MaintenanceKind, requestedId, null, null, null,
+                PgInstanceClusterCollector.MaintenanceKind, a.SourceId, null, null, null,
                 a.Action, a.Description, a.CurrentApplyDateUtc, a.AutoAppliedAfterDateUtc, a.OptInStatus))
             .ToList();
 

@@ -64,6 +64,21 @@ public sealed class DailyHealthReportInstanceEventsTests
         Assert.Contains("and 3 more", rendered.Html, StringComparison.Ordinal);
     }
 
+    [Fact]
+    public void MoreEventsThanTheTextShows_KeepTheNewestOnes_NotTheOldest()
+    {
+        /* The list is oldest first, so the first five would hide the failover of the last hour behind "and N more" (#12056). */
+        var events = Enumerable.Range(0, 8)
+            .Select(i => new DailyHealthInstanceEvent(End.AddHours(-10 + i), i == 7 ? "failover" : "restart", "aurora-1", "event " + i))
+            .ToList();
+        var server = Quiet("aurora-1") with { InstanceEvents = events, InstanceEventTotal = 8 };
+
+        var rendered = DailyHealthReportBuilder.Render(Data(server));
+
+        Assert.Contains("Failover " + End.AddHours(-3).ToString("MM-dd HH:mm", System.Globalization.CultureInfo.InvariantCulture) + " UTC", rendered.Text, StringComparison.Ordinal);
+        Assert.Contains("and 3 more", rendered.Text, StringComparison.Ordinal);
+    }
+
     /* #1776 own-store: every row is keyed by these distinctive fake server ids and removed in the cleanup. */
     private const int PgServerId = -120_563;
     private const int SqlServerId = -120_564;

@@ -80,22 +80,74 @@ public class RdsEventsReaderTests
     }
 
     [Fact]
-    public async Task The_window_starts_at_the_watermark_and_never_before_the_lookback_and_older_events_are_dropped()
+    public async Task A_service_down_for_three_days_asks_for_all_three_not_only_the_last_day()
+    {
+        var watermark = Now.AddDays(-3);
+        var fake = new FakeRds { Pages = [[Ev(Now.AddDays(-2), "restarted two days ago", "availability")]] };
+
+        var events = await RdsEventsReader.ReadAsync(fake, false, "db-a", watermark, Now, CancellationToken.None);
+
+        /* The old start was the later of now - 1 day and the watermark, which dropped the two older days AWS still keeps (#12056). */
+        Assert.Equal(watermark - RdsEventsReader.Overlap, (DateTime)fake.Requests[0].StartTime!);
+        Assert.Equal(["restarted two days ago"], events.Select(e => e.Message).ToArray());
+    }
+
+    [Fact]
+    public void The_first_read_asks_one_day_and_an_old_watermark_is_floored_inside_the_fourteen_day_retention()
+    {
+        Assert.Equal(Now - RdsEventsReader.MaxLookback, RdsEventsReader.StartFor(null, Now));
+
+        var floor = Now - (RdsEventsReader.Retention - RdsEventsReader.RetentionMargin);
+        Assert.Equal(floor, RdsEventsReader.StartFor(Now.AddDays(-20), Now));
+        Assert.True(RdsEventsReader.StartFor(Now.AddDays(-20), Now) > Now - RdsEventsReader.Retention);
+    }
+
+    [Fact]
+    public async Task An_event_at_or_before_the_watermark_is_returned_for_the_caller_to_compare_with_what_is_stored()
     {
         var watermark = Now.AddMinutes(-10);
         var fake = new FakeRds
         {
-            Pages = [[Ev(watermark, "already stored", "failover"), Ev(Now.AddMinutes(-4), "new", "failover")]],
+            Pages = [[Ev(watermark.AddMinutes(-20), "published late", "failover"), Ev(watermark, "same millisecond", "failover"), Ev(watermark, "same millisecond, other message", "failover")]],
         };
 
         var events = await RdsEventsReader.ReadAsync(fake, false, "db-a", watermark, Now, CancellationToken.None);
 
-        Assert.Equal(["new"], events.Select(e => e.Message).ToArray());
-        Assert.Equal(watermark, (DateTime)fake.Requests[0].StartTime!);
+        Assert.Equal(3, events.Count);
+    }
 
-        var first = new FakeRds { Pages = [[]] };
-        await RdsEventsReader.ReadAsync(first, false, "db-a", Now.AddDays(-9), Now, CancellationToken.None);
-        Assert.Equal(Now - RdsEventsReader.MaxLookback, (DateTime)first.Requests[0].StartTime!);
+    [Fact]
+    public async Task A_cluster_read_also_asks_each_member_instance_and_keeps_the_real_source_of_each_event()
+    {
+        var fake = new FakeRds
+        {
+            Pages =
+            [
+                [EvFrom("cluster-a", SourceType.DbCluster, Now.AddMinutes(-9), "Failover completed", "failover")],
+                [EvFrom("member-1", SourceType.DbInstance, Now.AddMinutes(-8), "DB instance restarted", "availability")],
+                [EvFrom("member-2", SourceType.DbInstance, Now.AddMinutes(-7), "Free storage is low", "low storage")],
+            ],
+        };
+
+        var events = await RdsEventsReader.ReadAsync(fake, true, "cluster-a", null, Now, CancellationToken.None, ["member-1", "member-2"]);
+
+        Assert.Equal(
+            ["db-cluster:cluster-a", "db-instance:member-1", "db-instance:member-2"],
+            fake.Requests.Select(r => r.SourceType.Value + ":" + r.SourceIdentifier).ToArray());
+        Assert.Equal(
+            ["db-cluster:cluster-a:Failover", "db-instance:member-1:Restart", "db-instance:member-2:LowStorage"],
+            events.Select(e => e.SourceType + ":" + e.SourceId + ":" + e.Kind).ToArray());
+    }
+
+    [Fact]
+    public void A_failed_call_names_its_error_class_and_the_class_reads_back_without_the_aws_text()
+    {
+        var throttle = new AmazonServiceException("Rate exceeded for account 111111111111", (Exception?)null, ErrorType.Sender, "Throttling", "req", HttpStatusCode.BadRequest);
+
+        var stored = RdsControlPlaneUnavailableException.FailureMessage("RDS DescribeEvents", throttle);
+
+        Assert.Equal("Throttling", RdsControlPlaneUnavailableException.ClassFromMessage(stored));
+        Assert.Null(RdsControlPlaneUnavailableException.ClassFromMessage("Rate exceeded"));
     }
 
     [Fact]
@@ -133,7 +185,17 @@ public class RdsEventsReaderTests
 
         Assert.False(ex.IsAuthorizationFailure);
         Assert.Contains("Rate exceeded", ex.Message);
+        Assert.Equal("Throttling", RdsControlPlaneUnavailableException.ClassFromMessage(ex.Message));
     }
+
+    private static Event EvFrom(string source, SourceType type, DateTime at, string message, string category) => new()
+    {
+        Date = at,
+        Message = message,
+        EventCategories = [category],
+        SourceIdentifier = source,
+        SourceType = type,
+    };
 
     private static Event Ev(DateTime at, string message, params string[] categories) => new()
     {

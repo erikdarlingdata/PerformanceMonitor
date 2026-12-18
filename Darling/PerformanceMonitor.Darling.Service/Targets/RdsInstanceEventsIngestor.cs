@@ -24,8 +24,10 @@ namespace PerformanceMonitor.Darling.Service.Targets;
 /// and the COPY into <c>collect.pg_instance_events</c>, the third "reach the target a different way" ingest beside the log and
 /// Performance Insights ones.
 ///
-/// <para><b>Resumes from the newest stored event.</b> Each run asks only for what is newer than the watermark, and the reader drops
-/// what is at or before it, so two runs over the same events store each one once.</para>
+/// <para><b>Resumes from the newest stored event, with an overlap.</b> A run asks from the watermark less an hour
+/// (<see cref="RdsEventsReader.StartFor"/>) and skips every event already stored, matched by event time, source id and message, because the
+/// table has no unique key and AWS can publish an event late or stamp two in one millisecond (#12056). An Aurora cluster writer also reads the
+/// events of its member instances, where a restart or an instance low storage is reported.</para>
 ///
 /// <para><b>A refused call is not a failure.</b> The reader raises <see cref="RdsControlPlaneUnavailableException"/> with its
 /// authorization flag set, and the worker stores PERMISSIONS naming the IAM action. A failure of the endpoint check that precedes
@@ -99,19 +101,32 @@ public sealed class RdsInstanceEventsIngestor
                 rds, parsed, host, serverId, cancellationToken, loginConnectionString, AwsRoleKey.ScopeOf(role));
 
             var watermark = await store.TimeAsync(() => GetWatermarkAsync(serverId, cancellationToken));
+            var isCluster = parsed.Kind == RdsEndpointKind.ClusterWriter;
 
-            events = await RdsEventsReader.ReadAsync(
-                rds, parsed.Kind == RdsEndpointKind.ClusterWriter, parsed.Identifier, watermark, (UtcNow ?? (() => DateTime.UtcNow))(),
-                cancellationToken);
+            /* The members are what the ownership check already received, so they cost no AWS call (#12056). */
+            IReadOnlyList<string> members = isCluster
+                ? (_verifier.ShapeOf(parsed, host, serverId, AwsRoleKey.ScopeOf(role))?.Members ?? []).Select(m => m.MemberId).ToList()
+                : [];
+
+            var now = (UtcNow ?? (() => DateTime.UtcNow))();
+
+            events = await RdsEventsReader.ReadAsync(rds, isCluster, parsed.Identifier, watermark, now, cancellationToken, members);
+
+            if (events.Count > 0)
+            {
+                var stored = await store.TimeAsync(() => GetStoredKeysAsync(serverId, RdsEventsReader.StartFor(watermark, now), cancellationToken));
+                events = events.Where(e => !stored.Contains((e.EventTimeUtc, e.SourceId, e.Message))).ToList();
+            }
+        }
+        catch (Exception ex) when (AwsRoleAssumeException.Find(ex) is { } assume)
+        {
+            /* The server's AWS role could not be used: the worker's role arm records it. This runs first, because a credential refresh
+               that fails inside an AWS call comes back wrapped as RdsControlPlaneUnavailableException and would read as a missing grant (#12056). */
+            throw assume;
         }
         catch (Exception ex) when (ex is RdsEndpointMismatchException or RdsControlPlaneUnavailableException or OperationCanceledException)
         {
             throw;
-        }
-        catch (Exception ex) when (AwsRoleAssumeException.Find(ex) is { } assume)
-        {
-            /* The server's AWS role could not be used: the worker's role arm records it. */
-            throw assume;
         }
         catch (Exception ex)
         {
@@ -120,7 +135,8 @@ public sealed class RdsInstanceEventsIngestor
                 storageName, ex.Message);
 
             throw new RdsControlPlaneUnavailableException(
-                ex.Message, RdsControlPlaneUnavailableException.IsRefusal(ex), s_endpointCheckActions, ex);
+                RdsControlPlaneUnavailableException.IsRefusal(ex) ? ex.Message : RdsControlPlaneUnavailableException.FailureMessage("RDS DescribeEvents", ex),
+                RdsControlPlaneUnavailableException.IsRefusal(ex), s_endpointCheckActions, ex);
         }
 
         if (events.Count == 0)
@@ -149,6 +165,30 @@ public sealed class RdsInstanceEventsIngestor
         RdsEventKind.LowStorage => "low_storage",
         _ => "other",
     };
+
+    /// <summary>The identity of every stored event of this server from <paramref name="fromUtc"/> on, for the overlap the read repeats.</summary>
+    private async Task<HashSet<(DateTime EventTimeUtc, string SourceId, string Message)>> GetStoredKeysAsync(
+        int serverId, DateTime fromUtc, CancellationToken cancellationToken)
+    {
+        var keys = new HashSet<(DateTime, string, string)>();
+
+        await using var connection = await _postgres.OpenConnectionAsync(StoreSessionNames.RdsIntake, cancellationToken);
+        await using var command = new NpgsqlCommand(
+            "SELECT event_time, source_id, message FROM collect.pg_instance_events WHERE server_id = $1 AND event_time >= $2", connection);
+        command.CommandTimeout = ServiceCommandDeadlines.CollectionSweepSeconds;
+        command.Parameters.AddWithValue(serverId);
+        command.Parameters.Add(new NpgsqlParameter { Value = fromUtc, NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.TimestampTz });
+
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+
+        while (await reader.ReadAsync(cancellationToken))
+        {
+            keys.Add((DateTime.SpecifyKind(reader.GetDateTime(0), DateTimeKind.Utc), reader.IsDBNull(1) ? string.Empty : reader.GetString(1),
+                reader.IsDBNull(2) ? string.Empty : reader.GetString(2)));
+        }
+
+        return keys;
+    }
 
     private async Task<DateTime?> GetWatermarkAsync(int serverId, CancellationToken cancellationToken)
     {

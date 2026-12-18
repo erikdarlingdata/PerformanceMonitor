@@ -208,6 +208,63 @@ public sealed class PgInstanceEventsLiveTests
     }
 
     [Fact]
+    public async Task ALatePublishedEvent_AndASecondEventInTheSameMillisecond_AreStored_AndARepeatIsNot()
+    {
+        var cs = ConnectionString;
+        Assert.SkipWhen(string.IsNullOrEmpty(cs), "Set DARLING_TEST_PG to a Postgres connection string to run the live instance events test.");
+
+        await WithStoreAsync(cs!, async (postgres, connection, ct) =>
+        {
+            var first = Ev(20, "DB instance restarted", "availability");
+            var rds = new FakeRds { Events = [first] };
+
+            var runner = NewRunner(postgres, rds);
+            var runtime = Runtime();
+            var worker = NewWorker(postgres);
+
+            await RunAsync(worker, runtime, runner, Collector, ct);
+            Assert.Equal(1, await CountEventsAsync(connection, ct));
+
+            /* AWS publishes one event after a newer one is stored, and stamps a second event with the same time as the first. Both sat at or
+               before the watermark, which the old read dropped (#12056). */
+            rds.Events.Add(Ev(40, "Backup finished late", "backup"));
+            rds.Events.Add(new Event
+            {
+                Date = first.Date,
+                Message = "Finished applying modified parameter group",
+                EventCategories = ["configuration change"],
+                SourceIdentifier = "solo",
+                SourceType = SourceType.DbInstance,
+            });
+
+            await RunAsync(worker, runtime, runner, Collector, ct);
+            Assert.Equal(3, await CountEventsAsync(connection, ct));
+
+            await RunAsync(worker, runtime, runner, Collector, ct);
+            Assert.Equal(3, await CountEventsAsync(connection, ct));
+        });
+    }
+
+    [Fact]
+    public async Task ARoleThatCannotBeRefreshedDuringTheEventsCall_ReachesTheWorkerAsTheRoleFault_NotAMissingGrant()
+    {
+        var cs = ConnectionString;
+        Assert.SkipWhen(string.IsNullOrEmpty(cs), "Set DARLING_TEST_PG to a Postgres connection string to run the live instance events test.");
+
+        await WithStoreAsync(cs!, async (postgres, connection, ct) =>
+        {
+            var rds = new FakeRds
+            {
+                Fault = AwsRoleAssumeException.ForNotAllowed(new AwsRoleKey("arn:aws:iam::123456789012:role/monitoring-reader", null), "us-east-1"),
+            };
+
+            var thrown = await Record.ExceptionAsync(() => NewRunner(postgres, rds).IngestPgInstanceEventsAsync(Runtime(), ct));
+
+            Assert.IsType<AwsRoleAssumeException>(thrown);
+        });
+    }
+
+    [Fact]
     public async Task AStockPostgresTarget_IsNotServedByTheCollector_AndAnRdsOrAuroraTargetIs()
     {
         var stock = new CollectorTargetInfo { Engine = CollectorTargetEngine.PostgreSql };

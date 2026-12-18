@@ -17,6 +17,7 @@ using ModelContextProtocol.Server;
 using Npgsql;
 using PerformanceMonitor.Collectors;
 using PerformanceMonitor.Common;
+using PerformanceMonitor.Darling.Service.Targets;
 using PerformanceMonitor.Darling.Storage;
 
 namespace PerformanceMonitor.Darling.Service.Mcp;
@@ -76,19 +77,31 @@ public sealed class DarlingMcpPgInstanceEventsTools
             /* #12056: the newest cluster snapshot in the window, another sibling field. */
             var cluster = await DarlingPgInstanceEventsReader.GetClusterAsync(postgres, resolved.ServerId, windowStart, windowEnd, cancellationToken);
 
+            string? eventsNote = null;
+
             if (page.Rows.Count == 0)
             {
                 /* Capability first (a stock PostgreSQL target has no control plane), then what the collector's own last run recorded
-                   (a refused DescribeEvents is stored as PERMISSIONS with the missing action), then the quiet answer. */
+                   (a refused DescribeEvents is stored as PERMISSIONS with the missing action), then a run that failed, then the quiet answer. */
                 var gateStatus = await DarlingEngineCapability.NotCollectedStatusAsync(
                         postgres, resolved.ServerId, resolved.DisplayName, "pg_instance_events", cancellationToken)
                     ?? await DarlingRuntimePrecondition.StatusAsync(
                         postgres, resolved.ServerId, resolved.DisplayName, "pg_instance_events", cancellationToken)
-                    ?? await StockPostgresStatusAsync(postgres, resolved.ServerId, resolved.DisplayName, cancellationToken);
+                    ?? await StockPostgresStatusAsync(postgres, resolved.ServerId, resolved.DisplayName, cancellationToken)
+                    ?? await FailedRunStatusAsync(postgres, resolved.ServerId, resolved.DisplayName, windowStart, windowEnd, cancellationToken);
 
                 /* A quiet event list that holds signals is still an answer with the signals in it: low local storage on an instance that
-                   has had no event is the case the signals exist for. A gate answer (not collected, a refused grant) keeps its own shape. */
-                if (gateStatus is not null || (signals.Count == 0 && cluster is null))
+                   has had no event is the case the signals exist for. So is a role with CloudWatch but not rds:DescribeEvents (#12056):
+                   the gate answer then rides in events_note, and only a read with no signal, no cluster snapshot and no maintenance
+                   answers with the gate alone. A gate answer (not collected, a refused grant, a failed run) keeps its own shape. */
+                var nothingElse = signals.Count == 0 && cluster is null;
+
+                if (gateStatus is not null && !nothingElse)
+                {
+                    eventsNote = PreconditionMessage(gateStatus);
+                }
+
+                if (nothingElse)
                 {
                     return await DarlingServerOfflineNote.EmptyAsync(postgres, resolved.ServerId, resolved.DisplayName, windowEnd, gateStatus
                         ?? McpHelpers.Status(
@@ -132,6 +145,7 @@ public sealed class DarlingMcpPgInstanceEventsTools
                      + "category names, with the message deciding only restart. total_events is the window's count under the kind "
                      + "filter and events_returned is this page. A short list is not proof of a quiet instance unless the collector's "
                      + "last run succeeded: a role without rds:DescribeEvents answers precondition, not an empty list.",
+                events_note = eventsNote,
                 events = rows.Select(r => new
                 {
                     event_time = McpHelpers.FormatUtcInstant(r.EventTimeUtc),
@@ -187,6 +201,61 @@ public sealed class DarlingMcpPgInstanceEventsTools
     /// <c>cloudwatch:GetMetricData</c> shows as that collector's own precondition and never as the events' state: the events can be read
     /// while the signals are refused.
     /// </summary>
+    /// <summary>
+    /// The <c>unavailable</c> answer when the collector ran in the window and never succeeded, or its newest run in the window ended in ERROR
+    /// (#12056), else null. An empty event list after a failed run says nothing about AWS, so it must not read as 'AWS recorded none'. The answer
+    /// names the run's error class (the AWS error code or exception type the run stored) and never AWS's own message text. A window with no run
+    /// at all is not judged here: that is the 'collector has not read the window yet' wording of the empty answer.
+    /// </summary>
+    private static async Task<string?> FailedRunStatusAsync(
+        NpgsqlDataSource postgres, int serverId, string serverName, DateTime windowStart, DateTime windowEnd, CancellationToken cancellationToken)
+    {
+        try
+        {
+            await using var command = postgres.CreateCommand(
+                @"SELECT status, error_message, collection_time, bool_or(status = 'SUCCESS') OVER () AS any_success
+                  FROM collection_log
+                  WHERE server_id = $1 AND collector_name = 'pg_instance_events' AND collection_time >= $2 AND collection_time <= $3
+                  ORDER BY collection_time DESC, log_id DESC
+                  LIMIT 1");
+            command.CommandTimeout = McpCommandDeadlines.ReadSeconds;
+            DarlingMcpReadParameters.AddInt(command, serverId);
+            DarlingMcpReadParameters.AddTimestamp(command, windowStart);
+            DarlingMcpReadParameters.AddTimestamp(command, windowEnd);
+            await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+
+            if (!await reader.ReadAsync(cancellationToken))
+            {
+                return null;
+            }
+
+            var status = reader.IsDBNull(0) ? string.Empty : reader.GetString(0);
+            var errorMessage = reader.IsDBNull(1) ? null : reader.GetString(1);
+            var observed = DateTime.SpecifyKind(reader.GetDateTime(2), DateTimeKind.Utc);
+            var anySuccess = !reader.IsDBNull(3) && reader.GetBoolean(3);
+
+            var newestFailed = string.Equals(status, "ERROR", StringComparison.OrdinalIgnoreCase);
+
+            if (!newestFailed && anySuccess)
+            {
+                return null;
+            }
+
+            var errorClass = RdsControlPlaneUnavailableException.ClassFromMessage(errorMessage) ?? "unclassified";
+
+            return McpHelpers.Status(
+                "unavailable",
+                $"The newest pg_instance_events run for {serverName} in this window ended as {(string.IsNullOrEmpty(status) ? "an unknown status" : status)} "
+                + $"at {McpHelpers.FormatUtcInstant(observed)} (error class {errorClass}), "
+                + $"{(anySuccess ? "after an earlier success" : "and no run in the window succeeded")}, so nothing was read from AWS. "
+                + "An empty list here is NOT 'AWS recorded none'. get_collection_log names the failure.");
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            return null;
+        }
+    }
+
     /// <summary>AWS's parameter group status for a member that waits for a reboot (#12056). Matched on the stored text, so the flag is as fresh as the status.</summary>
     internal static bool IsPendingReboot(string? parameterGroupStatus)
         => parameterGroupStatus is not null && parameterGroupStatus.Contains("pending-reboot", StringComparison.OrdinalIgnoreCase);

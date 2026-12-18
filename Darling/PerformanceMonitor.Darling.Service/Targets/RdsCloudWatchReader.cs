@@ -58,6 +58,12 @@ public static class RdsCloudWatchReader
 
         /// <summary>Published per cluster (the billed volume I/O). Asked only for a cluster writer endpoint.</summary>
         Cluster,
+
+        /// <summary>
+        /// Published per instance and by no writer role (#12056): an Aurora replica reports <c>AuroraReplicaLag</c>, the writer does not, so it
+        /// is asked of an instance identifier only and a cluster is asked <c>AuroraReplicaLagMaximum</c> by its cluster dimension instead.
+        /// </summary>
+        InstanceOnly,
     }
 
     /// <param name="Name">The CloudWatch metric name, also what is stored.</param>
@@ -70,7 +76,8 @@ public static class RdsCloudWatchReader
         new Signal("FreeLocalStorage", "bytes", SignalScope.Instance),
         new Signal("FreeStorageSpace", "bytes", SignalScope.Instance),
         new Signal("ServerlessDatabaseCapacity", "ACU", SignalScope.Instance),
-        new Signal("AuroraReplicaLag", "milliseconds", SignalScope.Instance),
+        new Signal("AuroraReplicaLag", "milliseconds", SignalScope.InstanceOnly),
+        new Signal("AuroraReplicaLagMaximum", "milliseconds", SignalScope.Cluster),
         new Signal("ReplicaLag", "seconds", SignalScope.Instance),
         new Signal("VolumeReadIOPs", "count", SignalScope.Cluster),
         new Signal("VolumeWriteIOPs", "count", SignalScope.Cluster),
@@ -92,7 +99,12 @@ public static class RdsCloudWatchReader
         ArgumentNullException.ThrowIfNull(cloudWatch);
         ArgumentException.ThrowIfNullOrEmpty(identifier);
 
-        var asked = Signals.Where(s => isCluster || s.Scope == SignalScope.Instance).ToList();
+        var asked = Signals.Where(s => s.Scope switch
+        {
+            SignalScope.Cluster => isCluster,
+            SignalScope.InstanceOnly => !isCluster,
+            _ => true,
+        }).ToList();
         var queries = new List<MetricDataQuery>();
 
         for (var i = 0; i < asked.Count; i++)

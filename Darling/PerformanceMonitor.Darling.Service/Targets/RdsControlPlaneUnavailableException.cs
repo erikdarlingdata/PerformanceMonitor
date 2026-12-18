@@ -78,6 +78,41 @@ public sealed class RdsControlPlaneUnavailableException : Exception
         return RdsLogUnavailableException.IsAuthorizationRefusal(ex);
     }
 
+    /// <summary>
+    /// The stored text of a control-plane fault that is not a refusal (#12056): the failing call, a bracketed error class (the AWS error code, or
+    /// the exception type), then AWS's text. <see cref="ClassFromMessage"/> reads the class back, so a read of the run can name the class
+    /// without repeating AWS's message.
+    /// </summary>
+    public static string FailureMessage(string call, Exception ex)
+    {
+        ArgumentNullException.ThrowIfNull(ex);
+
+        var code = ex is AmazonServiceException { ErrorCode: { Length: > 0 } errorCode } ? errorCode : ex.GetType().Name;
+
+        return $"{call} failed [{code}]: {ex.Message}";
+    }
+
+    /// <summary>The class <see cref="FailureMessage"/> wrote into a stored message, or null when the message carries none.</summary>
+    public static string? ClassFromMessage(string? message)
+    {
+        if (string.IsNullOrEmpty(message))
+        {
+            return null;
+        }
+
+        var open = message.IndexOf(" failed [", StringComparison.Ordinal);
+
+        if (open < 0)
+        {
+            return null;
+        }
+
+        var start = open + " failed [".Length;
+        var close = message.IndexOf(']', start);
+
+        return close > start ? message[start..close] : null;
+    }
+
     /// <summary>The actions as one distinct, ordered list, for a read that needs several.</summary>
     internal static IReadOnlyList<string> Actions(params string[] actions) => actions.Distinct(StringComparer.Ordinal).ToArray();
 }

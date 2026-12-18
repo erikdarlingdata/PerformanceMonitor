@@ -123,6 +123,55 @@ public sealed class PgInstanceEventsReadLiveTests
         });
     }
 
+    [Fact]
+    public async Task ARunThatEndedInError_AnswersUnavailableWithItsErrorClass_NotAsAWindowAwsLeftQuiet()
+    {
+        var cs = ConnectionString;
+        Assert.SkipWhen(string.IsNullOrEmpty(cs), "Set DARLING_TEST_PG to a Postgres connection string to run the live instance events read test.");
+
+        await WithStoreAsync(cs!, async (postgres, connection, ct) =>
+        {
+            await DarlingMcpTestData.ExecAsync(connection, ct, "UPDATE servers SET engine_kind = 'aurora-postgres' WHERE server_id = $1", ServerId);
+
+            var throttle = new Amazon.Runtime.AmazonServiceException(
+                "Rate exceeded for account 111111111111", (Exception?)null, Amazon.Runtime.ErrorType.Sender, "Throttling", "req-1", System.Net.HttpStatusCode.BadRequest);
+            await InsertRunAsync(connection, ct, "ERROR", PerformanceMonitor.Darling.Service.Targets.RdsControlPlaneUnavailableException.FailureMessage("RDS DescribeEvents", throttle));
+
+            var answer = Parse(await DarlingMcpPgInstanceEventsTools.GetPgInstanceEvents(postgres, ServerName, cancellationToken: ct));
+
+            Assert.Equal("unavailable", answer.GetProperty("status").GetString());
+            var message = answer.GetProperty("message").GetString()!;
+            Assert.Contains("Throttling", message, StringComparison.Ordinal);
+            Assert.DoesNotContain("111111111111", message, StringComparison.Ordinal);
+            Assert.DoesNotContain("healthy answer", message, StringComparison.Ordinal);
+        });
+    }
+
+    [Fact]
+    public async Task ARoleWithCloudWatchButNotDescribeEvents_ServesTheSignals_AndPutsThePreconditionInAnEventsNote()
+    {
+        var cs = ConnectionString;
+        Assert.SkipWhen(string.IsNullOrEmpty(cs), "Set DARLING_TEST_PG to a Postgres connection string to run the live instance events read test.");
+
+        await WithStoreAsync(cs!, async (postgres, connection, ct) =>
+        {
+            await DarlingMcpTestData.ExecAsync(connection, ct, "UPDATE servers SET engine_kind = 'aurora-postgres' WHERE server_id = $1", ServerId);
+            await InsertRunAsync(connection, ct, CollectorRuntimePrecondition.DegradedStatus, "The role is not authorized to perform rds:DescribeEvents. Nothing was read.");
+            await DarlingMcpTestData.ExecAsync(
+                connection, ct,
+                @"INSERT INTO collect.pg_instance_metrics
+                      (collection_id, collection_time, server_id, server_name, metric_time, source_id, metric_name, metric_value, unit)
+                  VALUES ($1, $2, $3, $4, $5, 'solo', 'FreeLocalStorage', 1000, 'bytes')",
+                CollectionIdGenerator.Next(), DarlingMcpTestData.Naive(DateTime.UtcNow), ServerId, ServerName, DarlingMcpTestData.Naive(DateTime.UtcNow.AddMinutes(-3)));
+
+            var answer = Parse(await DarlingMcpPgInstanceEventsTools.GetPgInstanceEvents(postgres, ServerName, cancellationToken: ct));
+
+            Assert.False(answer.TryGetProperty("status", out _));
+            Assert.Equal("FreeLocalStorage", Assert.Single(answer.GetProperty("instance_signals").EnumerateArray()).GetProperty("metric").GetString());
+            Assert.Contains("rds:DescribeEvents", answer.GetProperty("events_note").GetString(), StringComparison.Ordinal);
+        });
+    }
+
     private static JsonElement Parse(string json) => JsonDocument.Parse(json).RootElement.Clone();
 
     private static string[] Kinds(JsonElement answer) =>
@@ -170,6 +219,7 @@ public sealed class PgInstanceEventsReadLiveTests
     private static async Task DeleteRowsAsync(NpgsqlConnection connection, CancellationToken ct)
     {
         await DarlingMcpTestData.ExecAsync(connection, ct, "DELETE FROM collect.pg_instance_events WHERE server_id = $1", ServerId);
+        await DarlingMcpTestData.ExecAsync(connection, ct, "DELETE FROM collect.pg_instance_metrics WHERE server_id = $1", ServerId);
         await DarlingMcpTestData.ExecAsync(connection, ct, "DELETE FROM collection_log WHERE server_id = $1", ServerId);
         await DarlingMcpTestData.ExecAsync(connection, ct, "DELETE FROM servers WHERE server_id = $1", ServerId);
     }
