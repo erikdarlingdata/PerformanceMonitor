@@ -311,7 +311,7 @@ GROUP BY
     /// #11909: the executions read keeps the newest snapshot of each interval by hash aggregate (arg_max) where it was a window function. This
     /// seeds what the pick has to get right and compares the rows with the window's: ties on collection_time broken by execution_count (the
     /// greater count inserted first and last, and carrying a different module name and last_execution_time than the lesser), a NULL count,
-    /// two snapshots of one interval, replica role (including NULL) splitting an interval, a newest snapshot whose module is Adhoc or NULL, and
+    /// two snapshots of one interval, replica role (including NULL) splitting an interval, a newest snapshot whose module is Adhoc, Unknown or NULL, and
     /// a module that also has rows in another database.
     /// </summary>
     [Fact]
@@ -373,6 +373,8 @@ GROUP BY
                 Detailed(c, first.AddMinutes(5), "Sales", 9, 1, 15, "Primary", Regular, first, 50, first.AddMinutes(5), module: "Unknown");
                 Detailed(c, first.AddMinutes(25), "Sales", 9, 1, 15, "Primary", Regular, first, 60, first.AddMinutes(25), module: "dbo.iota");
                 Detailed(c, first.AddMinutes(25), "Sales", 10, 1, 15, "Primary", Regular, first, 77, first.AddMinutes(25), module: "Adhoc");
+                Detailed(c, first.AddMinutes(5), "Sales", 12, 1, 15, "Primary", Regular, first, 50, first.AddMinutes(5), module: "dbo.lambda");
+                Detailed(c, first.AddMinutes(25), "Sales", 12, 1, 15, "Primary", Regular, first, 60, first.AddMinutes(25), module: "Unknown");
 
                 /* A module with rows in two databases: the read is for Sales and counts only its rows. */
                 Detailed(c, first.AddMinutes(5), "Other", 1, 1, 16, "Primary", Regular, first, 1000, first.AddMinutes(5), module: "dbo.alpha");
@@ -393,7 +395,9 @@ GROUP BY
             connection, OldExecutionsSql, LocalDataService.ObjectUsageExecutionsSql, new object?[] { ServerId, "Sales", _end.AddDays(-30) },
             new StoreDifferentialOptions { Unordered = true }, ct);
 
-        /* Not vacuous: alpha, gamma, delta, epsilon, zeta, iota and kappa. Beta only ever loses a tie, so a read that returned it would differ. */
+        /* Not vacuous: alpha, gamma, delta, epsilon, zeta, iota and kappa. Beta only ever loses a tie, so a read that returned it would differ.
+           Eta, theta and lambda are named only by an older snapshot whose newest one is Adhoc, NULL or Unknown, so they add no row and the
+           floor stays 7. */
         Assert.True(rows >= 7, "the seed returned only " + rows + " rows");
     }
 
