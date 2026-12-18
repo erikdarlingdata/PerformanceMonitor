@@ -60,7 +60,17 @@ public static class DarlingPgStatementReader
         bool IsServiceStatement = false,
         /* #7731: the database's name, or null when no snapshot in the window carried one (rows stored before V249). The reply and the grids then
            say "database <id>"; the null is kept here so a caller never mistakes the placeholder for a real name. */
-        string? DatabaseName = null);
+        string? DatabaseName = null,
+        /* #12054: the window's JIT compile time (generation, inlining, optimization and emission, milliseconds, summed) and the functions it compiled.
+           NULL when no sample in the window reported them: pg_stat_statements before 1.10 (PostgreSQL 14 and older) has no JIT columns, and NULL is not
+           zero, which would say the statement never compiled. Zero when the source reported them and the window holds no interval. */
+        double? JitTimeMs = null,
+        long? JitFunctions = null,
+        /* #12054: the extension's own standard deviation of execution time and mean, both over the statement's whole life since its counters began and NOT
+           over the window, from the newest sample in the window. A deviation does not sum or difference, so it is read as a figure, never as a rate. NULL when
+           the newest samples predate V367. */
+        double? StddevExecTimeMs = null,
+        double? LifetimeMeanExecTimeMs = null);
 
     /// <summary>
     /// One page of the top-queries read, plus the denominator its shares are taken over.
@@ -224,7 +234,12 @@ public static class DarlingPgStatementReader
                 orcache_blks_hit,
                 temp_blks_read,
                 temp_blks_written,
-                wal_bytes
+                wal_bytes,
+                /* #12054: the four JIT times as one figure per sample, NULL when the source reports none (all four are NULL together). */
+                jit_functions,
+                jit_generation_time_ms + jit_inlining_time_ms + jit_optimization_time_ms + jit_emission_time_ms AS jit_time_ms,
+                stddev_exec_time_ms,
+                mean_exec_time_ms
             FROM pg_statement_stats AS p
             WHERE server_id = $1
             AND   collection_time > $2
@@ -262,7 +277,11 @@ public static class DarlingPgStatementReader
                 p.orcache_blks_hit,
                 p.temp_blks_read,
                 p.temp_blks_written,
-                p.wal_bytes
+                p.wal_bytes,
+                p.jit_functions,
+                p.jit_generation_time_ms + p.jit_inlining_time_ms + p.jit_optimization_time_ms + p.jit_emission_time_ms AS jit_time_ms,
+                p.stddev_exec_time_ms,
+                p.mean_exec_time_ms
             FROM pg_statement_stats AS p
             WHERE p.server_id = $1
             AND   p.collection_time <= $2
@@ -298,6 +317,11 @@ public static class DarlingPgStatementReader
                 storage_blks_read AS raw_storage_blks_read,
                 orcache_blks_hit  AS raw_orcache_blks_hit,
                 wal_bytes         AS raw_wal_bytes,
+                /* #12054: the JIT counters, undifferenced beside their deltas for the same reason, and the two lifetime figures the deviation reads as they are. */
+                jit_functions     AS raw_jit_functions,
+                jit_time_ms       AS raw_jit_time_ms,
+                stddev_exec_time_ms,
+                mean_exec_time_ms,
                 /* #7909: the increment follows how the collector classified the sample's interval. delta_calls equal to
                    calls is a first sighting or a reset the collector could date, credited with the entry's whole accrual,
                    so the block figure is the cumulative value too and there is nothing earlier to difference against.
@@ -311,7 +335,9 @@ public static class DarlingPgStatementReader
                 CASE WHEN delta_calls = calls THEN orcache_blks_hit  WHEN delta_calls = 0 THEN 0 ELSE GREATEST(orcache_blks_hit  - LAG(orcache_blks_hit)  OVER series, 0) END AS d_orcache_blks_hit,
                 CASE WHEN delta_calls = calls THEN temp_blks_read    WHEN delta_calls = 0 THEN 0 ELSE GREATEST(temp_blks_read    - LAG(temp_blks_read)    OVER series, 0) END AS d_temp_blks_read,
                 CASE WHEN delta_calls = calls THEN temp_blks_written WHEN delta_calls = 0 THEN 0 ELSE GREATEST(temp_blks_written - LAG(temp_blks_written) OVER series, 0) END AS d_temp_blks_written,
-                CASE WHEN delta_calls = calls THEN wal_bytes         WHEN delta_calls = 0 THEN 0 ELSE GREATEST(wal_bytes         - LAG(wal_bytes)         OVER series, 0) END AS d_wal_bytes
+                CASE WHEN delta_calls = calls THEN wal_bytes         WHEN delta_calls = 0 THEN 0 ELSE GREATEST(wal_bytes         - LAG(wal_bytes)         OVER series, 0) END AS d_wal_bytes,
+                CASE WHEN delta_calls = calls THEN jit_functions     WHEN delta_calls = 0 THEN 0 ELSE GREATEST(jit_functions     - LAG(jit_functions)     OVER series, 0) END AS d_jit_functions,
+                CASE WHEN delta_calls = calls THEN jit_time_ms       WHEN delta_calls = 0 THEN 0 ELSE GREATEST(jit_time_ms       - LAG(jit_time_ms)       OVER series, 0) END AS d_jit_time_ms
             FROM (SELECT * FROM in_window UNION ALL SELECT * FROM seed) AS samples
             WINDOW series AS (
                 PARTITION BY queryid, database_id, user_id, toplevel
@@ -350,6 +376,16 @@ public static class DarlingPgStatementReader
                0 when it did and the window holds no interval. */
             {WalBytesWindowSql} AS wal_bytes,
             CAST(MAX(max_exec_peakmem_bytes) AS bigint) AS max_exec_peakmem_bytes,
+            /* #12054: NULL when the source never reported JIT (pg_stat_statements before 1.10), 0 when it did and the window holds no interval. */
+            CASE WHEN COUNT(raw_jit_time_ms) = 0 THEN NULL ELSE coalesce(SUM(d_jit_time_ms), 0) END AS jit_time_ms,
+            CASE WHEN COUNT(raw_jit_functions) = 0 THEN NULL ELSE CAST(coalesce(SUM(d_jit_functions), 0) AS bigint) END AS jit_functions,
+            /* #12054: the deviation and the mean it is read against, both from the NEWEST window sample that carried a deviation, so the pair is one
+               sample's figures. Both are lifetime figures that do not sum, so no aggregate but the newest sample is meaningful. A statement that ran as
+               several (user, toplevel) entries reads the newest entry's pair. The seed rows are the baseline and not samples of the window. */
+            (array_agg(differenced.stddev_exec_time_ms ORDER BY differenced.collection_time DESC)
+                FILTER (WHERE differenced.stddev_exec_time_ms IS NOT NULL AND differenced.collection_time > $2))[1] AS stddev_exec_time_ms,
+            (array_agg(differenced.mean_exec_time_ms ORDER BY differenced.collection_time DESC)
+                FILTER (WHERE differenced.stddev_exec_time_ms IS NOT NULL AND differenced.collection_time > $2))[1] AS lifetime_mean_exec_time_ms,
             /* #3541 A7: the WINDOW's total, not the page's - see the remarks. Computed in top (#10418), a window aggregate over
                the grouped rows before its LIMIT, so it is the same on every row. */
             (SELECT MAX(window_total_exec_time_ms) FROM top) AS window_total_exec_time_ms,
@@ -397,7 +433,11 @@ public static class DarlingPgStatementReader
             txt.query_text,
             ranked.window_total_exec_time_ms,
             ranked.is_service_statement,
-            ranked.database_name
+            ranked.database_name,
+            ranked.jit_time_ms,
+            ranked.jit_functions,
+            ranked.stddev_exec_time_ms,
+            ranked.lifetime_mean_exec_time_ms
         FROM ranked
         LEFT JOIN collect.pg_statement_text AS txt
                ON  txt.server_id = $1
@@ -472,7 +512,12 @@ public static class DarlingPgStatementReader
                 /* #2219: null stays null — see PgStatementRow.QueryText for why an empty string would be a lie. */
                 reader.IsDBNull(14) ? null : reader.GetString(14),
                 !reader.IsDBNull(16) && reader.GetBoolean(16),
-                reader.IsDBNull(17) ? null : reader.GetString(17)));
+                reader.IsDBNull(17) ? null : reader.GetString(17),
+                /* #12054: null, not 0 - see PgStatementRow. */
+                reader.IsDBNull(18) ? null : reader.GetDouble(18),
+                reader.IsDBNull(19) ? null : reader.GetInt64(19),
+                reader.IsDBNull(20) ? null : reader.GetDouble(20),
+                reader.IsDBNull(21) ? null : reader.GetDouble(21)));
         }
 
         return new PgTopQueriesPage(rows, windowTotalExecTimeMs);

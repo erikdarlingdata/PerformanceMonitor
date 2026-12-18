@@ -4332,6 +4332,8 @@ END $$;";
         new Migration(QueryStoreComparisonDaily.Version, "query-store-comparison-daily", QueryStoreComparisonDaily.MigrationSql),
         /* V366 (#12021): collect.servers.is_in_recovery, one nullable column, no default and no backfill. An older build never reads or writes it, so a rollback reads nothing differently. */
         new Migration(ServersIsInRecovery.Version, "servers-is-in-recovery", ServersIsInRecovery.MigrationSql),
+        /* V367 (#12054): the JIT counters and the stddev of execution time on collect.pg_statement_stats, six nullable columns, a catalog change only. An older build writes its own column list and leaves them NULL. */
+        new Migration(StatementStatsJit.Version, "pg-statement-stats-jit", StatementStatsJit.MigrationSql),
     };
 
     /// <summary>

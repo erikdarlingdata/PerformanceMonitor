@@ -46,6 +46,7 @@ public sealed class PgStatementStatsRowCoherentResetTests
             targetNow,
             DBNull.Value,
             DBNull.Value,  /* #7731: database_name */
+            DBNull.Value, DBNull.Value, DBNull.Value, DBNull.Value, DBNull.Value, DBNull.Value,  /* #12054: jit_functions, the four jit times, stddev_exec_time_ms */
         };
 
     private static async Task<System.Collections.Generic.List<PgStatementStatsCollector.Row>> RunReadAsync(
