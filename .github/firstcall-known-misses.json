@@ -1,5 +1,5 @@
 {
- "about": "Known first-call misses (#11715). Each entry names the nightly job, the tool whose every row it covers, and the open issue that tracks it. An entry leaves this list when its issue closes. firstcall-known-misses.py fails a job on any miss no entry with an open issue covers.",
+ "about": "Known first-call misses (#11715). Each entry names the nightly job and the tool (or exact row label) it covers, with either an `issue` or an `accepted` reason. An entry with an issue covers its misses only while that issue is open, so it leaves this list when the issue closes. An entry with `accepted` (one line, no issue) covers the read for good because the owner accepted it as slow (#11985), and it leaves only when the read stops missing.",
  "entries": [
   {
    "job": "darling-first-call-budget",
@@ -22,7 +22,7 @@
   {
    "job": "lite-first-call-budget",
    "tool": "analyze_server",
-   "issue": 11985,
+   "accepted": "Erik 2026-12-17: not a hot path, can live with it; real stores 3.3 to 4.3 s (#11985 dropped)",
    "note": "Over the 6 s fail line on the seeded store (6.6 s on nightly 920), 3.3 to 4.3 s on a real store. The seed changes config options in every capture, so the config change attribution runs two more fact passes, and on a 4 core runner the call is bound by about 12 to 14 s of CPU work"
   },
   {
