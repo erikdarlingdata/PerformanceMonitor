@@ -45,6 +45,12 @@ internal static class DailyHealthReportRenderer
         "full_backup" => "No recent full backup",
         "log_backup" => "No recent log backup",
         "checkdb" => "No recent CHECKDB",
+        /* #12056: the Aurora and RDS event kinds, in the words the section lists them. */
+        "failover" => "Failover",
+        "restart" => "Restart",
+        "parameter_change" => "Parameter change",
+        "maintenance" => "Maintenance",
+        "low_storage" => "Low storage",
         _ => kind,
     };
 
@@ -146,12 +152,27 @@ internal static class DailyHealthReportRenderer
                 d.Volume + " " + Gb(d.FreeGb) + " GB free (" + d.FreePercent.ToString("0", CultureInfo.InvariantCulture) + "%)")));
         }
 
+        if (server.InstanceEvents.Count > 0)
+        {
+            var shown = server.InstanceEvents.Take(TextItemCap).ToList();
+            sb.Append("\n  Instance events: ")
+              .Append(string.Join(", ", shown.Select(e => KindLabel(e.Kind) + " " + Utc(e.EventTimeUtc))))
+              .Append(MoreEvents(server, shown.Count));
+        }
+
         if (server.CollectionProblems.Count > 0)
         {
             sb.Append("\n  Collection: ").Append(Capped(server.CollectionProblems));
         }
 
         return sb.ToString();
+    }
+
+    /// <summary>" and N more" when the period holds more events than the section shows, counting the ones the read left out too (#12056).</summary>
+    private static string MoreEvents(DailyHealthServerReport server, int shown)
+    {
+        var more = Math.Max(server.InstanceEventTotal, server.InstanceEvents.Count) - shown;
+        return more > 0 ? " and " + more.ToString(CultureInfo.InvariantCulture) + " more" : "";
     }
 
     /// <summary>" (9 held)" after a metric's count when some of its rows were held back from paging (#7086), and nothing when none were.</summary>
@@ -240,6 +261,15 @@ internal static class DailyHealthReportRenderer
             {
                 Row(sb, "Low disk", string.Join("<br/>", server.LowDisk.Select(d =>
                     E(d.Volume) + " - " + Gb(d.FreeGb) + " GB free of " + Gb(d.TotalGb) + " GB (" + d.FreePercent.ToString("0", CultureInfo.InvariantCulture) + "%)")));
+            }
+
+            if (server.InstanceEvents.Count > 0)
+            {
+                Row(sb, "Instance events", string.Join("<br/>", server.InstanceEvents.Select(e =>
+                    E(KindLabel(e.Kind)) + " - " + E(Utc(e.EventTimeUtc))
+                    + (string.IsNullOrWhiteSpace(e.SourceId) ? "" : ", " + E(e.SourceId))
+                    + (string.IsNullOrWhiteSpace(e.Message) ? "" : ": " + E(Clip(e.Message, MessageCap)))))
+                    + E(MoreEvents(server, server.InstanceEvents.Count)));
             }
 
             if (server.CollectionProblems.Count > 0)
