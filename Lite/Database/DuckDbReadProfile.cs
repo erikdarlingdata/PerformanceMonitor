@@ -80,6 +80,7 @@ internal static class DuckDbReadProfile
 
     private static int s_warned;
     private static int s_shapeLogged;
+    private static readonly JsonSerializerOptions s_settingsJson = new() { WriteIndented = true };
     private static readonly ConcurrentDictionary<string, byte> s_settingsWritten = new(StringComparer.Ordinal);
 
     /// <summary>Written once beside the profiles, with every DuckDB setting as the profiled connection sees it (#11909).</summary>
@@ -233,7 +234,7 @@ internal static class DuckDbReadProfile
 
             var json = JsonSerializer.Serialize(
                 new { written_utc = DateTime.UtcNow.ToString("O", CultureInfo.InvariantCulture), settings },
-                new JsonSerializerOptions { WriteIndented = true });
+                s_settingsJson);
             File.WriteAllText(Path.Combine(folder, SettingsFileName), json);
         }
         catch (Exception ex)
