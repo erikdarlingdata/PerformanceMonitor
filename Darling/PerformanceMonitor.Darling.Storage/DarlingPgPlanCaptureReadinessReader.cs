@@ -55,13 +55,15 @@ public static class DarlingPgPlanCaptureReadinessReader
         string? Detail,
         DateTime CaptureTime)
     {
-        /// <summary>#8912: this row is the Aurora engine limit on <c>plan_attribution</c>. It is unmet, and no setting the operator can change meets it,
-        /// so a surface that counts what still needs setup leaves it out and says what it is instead.</summary>
+        /// <summary>#8912: this row is the Aurora engine limit on <c>plan_attribution</c>, which holds before PostgreSQL 14. It is unmet, and no setting the
+        /// operator can change meets it, so a surface that counts what still needs setup leaves it out and says what it is instead. On Aurora with
+        /// PostgreSQL 14 or later the row is an ordinary unmet facet whose detail names <c>log_destination</c> (#12048).</summary>
         public bool IsEngineLimit => IsEngineLimitRow(Facet, IsSatisfied, Detail);
     }
 
     /// <summary>#8912: whether a stored facet row is the Aurora engine limit: the <c>plan_attribution</c> facet, unmet, whose detail opens with
-    /// <see cref="PgPlanCaptureReadinessCollector.AuroraPlanAttributionLimitPrefix"/>. The collector writes that opening only on an Aurora target.</summary>
+    /// <see cref="PgPlanCaptureReadinessCollector.AuroraPlanAttributionLimitPrefix"/>. The collector writes that opening only on an Aurora target
+    /// before PostgreSQL 14 (or one whose version it could not read).</summary>
     public static bool IsEngineLimitRow(string? facet, bool isSatisfied, string? detail) =>
         !isSatisfied
         && string.Equals(facet, "plan_attribution", StringComparison.Ordinal)
