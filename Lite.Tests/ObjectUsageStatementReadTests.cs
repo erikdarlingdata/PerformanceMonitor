@@ -619,13 +619,9 @@ JOIN wanted AS w
             },
             archiveOlderThanDays: 5);
 
-        /* A file whose execution_count is a struct cannot be unioned with the hot table's bigint, so the view's build fails and falls back. */
-        using (var write = new DuckDBConnection($"Data Source={StorePath}"))
-        {
-            await write.OpenAsync(TestContext.Current.CancellationToken);
-            var path = Path.Combine(store.ArchivePath, "20200101_0000_query_store_stats.parquet").Replace("\\", "/");
-            Run(write, $"COPY (SELECT {ServerId} AS server_id, {{'a': 1}} AS execution_count) TO '{DuckDbInitializer.EscapeSqlPath(path)}' (FORMAT parquet)");
-        }
+        /* A parquet file the engine cannot open (its footer is gone) fails the view's build at bind, so the view falls back to table-only
+           and logs a warning. DuckDB binds a union lazily, so a file whose columns differ in type from the hot table's does not fail it. */
+        File.WriteAllText(Path.Combine(store.ArchivePath, "20200101_0000_query_store_stats.parquet"), "not a parquet file");
 
         await store.CreateArchiveViewsAsync();
 
