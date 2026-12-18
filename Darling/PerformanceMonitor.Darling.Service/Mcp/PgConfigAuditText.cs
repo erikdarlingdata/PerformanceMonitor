@@ -74,6 +74,7 @@ internal static class PgConfigAuditText
     private static string Plain(Fact fact, string setting, string currentValue) => fact.Key switch
     {
         PgTargetFactKeys.ConfigStatStatementsEviction => $"pg_stat_statements evicted entries in {currentValue}.",
+        PgTargetFactKeys.ConfigSlowerDatabase => $"A database ran one statement {currentValue} as slow as the median database does.",
         PgTargetFactKeys.ConfigMemoryOvercommit => $"The configured worst case ({setting}) is {currentValue}.",
         _ => $"{setting} is {currentValue}.",
     };
