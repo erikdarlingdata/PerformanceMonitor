@@ -140,8 +140,8 @@ public static class PgLogFormatCapability
     /// stores the answer in the entry. <see cref="PgLogErrorVerbosity.Unknown"/> when the statement fails or returns no
     /// row, when the value is none of <c>terse</c>, <c>default</c> and <c>verbose</c>, and when its source is not a
     /// server-level one: a superuser can set the value for one session, role or database, and this connection's own
-    /// session then sees that override instead of the server's. A failed read changes neither the csvlog nor the jsonlog
-    /// answer.
+    /// session then sees that override instead of the server's. A failed read is not stored, so the next ask on the entry
+    /// sends the statement again, and it changes neither the csvlog nor the jsonlog answer.
     /// </summary>
     public static async ValueTask<PgLogErrorVerbosity> ErrorVerbosityAsync(DbConnection connection, string targetKey, CancellationToken cancellationToken)
     {
@@ -152,7 +152,7 @@ public static class PgLogFormatCapability
             return known;
         }
 
-        var verbosity = PgLogErrorVerbosity.Unknown;
+        PgLogErrorVerbosity verbosity;
 
         try
         {
@@ -162,7 +162,9 @@ public static class PgLogFormatCapability
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
-            /* Unknown: the stderr readers keep their rule for an unread setting, and the answers above stand. */
+            /* #12075: a failed read is not stored, so the next ask on this entry sends the statement again. The stderr
+               readers keep their rule for an unread setting meanwhile, and the answers above stand. */
+            return PgLogErrorVerbosity.Unknown;
         }
 
         /* Stored only over the entry this read started from, so a probe that replaced it meanwhile is not overwritten. */

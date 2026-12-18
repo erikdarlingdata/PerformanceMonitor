@@ -671,7 +671,7 @@ LIMIT 1";
 
         var outcome = await rdsLogEvents.IngestAsync(
             server.ServerId, server.StorageName, host, logTimezoneIsUtc, pgLogUsesCsvlog, server.ConnectionString, server.Config.AwsRoleKey, zoneCheck,
-            cancellationToken, logErrorVerbosity);
+            logErrorVerbosity, cancellationToken);
 
         var (sqlMs, storageMs) = RdsRunPhases((long)Stopwatch.GetElapsedTime(started).TotalMilliseconds, outcome.StoreMs);
 
@@ -970,7 +970,7 @@ LIMIT 1";
     /// #12075: sets <see cref="CollectorContext.PgLogErrorVerbosity"/> for <c>pg_log_events</c>, the one collector whose
     /// stderr reader takes the setting. It rides the format probe's cache entry (<see cref="PgLogFormatCapability"/>), so it
     /// runs after <see cref="ResolvePgReadBinaryFileGrantAsync"/> on the same connection and costs one more statement per
-    /// cache miss. Its own method so the grant resolver's round trips stay what they were.
+    /// cache miss. Its own method, so the grant resolver sends only its own statements.
     /// </summary>
     internal static async ValueTask ResolvePgLogErrorVerbosityAsync(
         CollectorContext context,

@@ -352,8 +352,9 @@ public static class PgLogEntryAssembler
     /// <c>LOCATION:</c> line. <see cref="PgLogEntry.Location"/> is filled from that line under all four.
     ///
     /// <para><b>The limit.</b> The value is the server-wide one. A superuser can set <c>log_error_verbosity</c> for one
-    /// session, role or database, and that session's entries follow the override, so under <c>default</c> a verbose entry
-    /// from such a session keeps its SQLSTATE in the message.</para>
+    /// session, role or database, and an entry from that session is read by the server's value, so under <c>default</c> a
+    /// verbose entry keeps its SQLSTATE in the message, and under <c>verbose</c> a message that begins with five SQLSTATE
+    /// characters and a colon has them taken as the SQLSTATE.</para>
     /// </summary>
     /// <exception cref="PgLogTimezoneUnsupportedException">As <see cref="Assemble(string?, bool, string?, PgLogZoneMap?, out int)"/>.</exception>
     public static List<PgLogEntry> Assemble(

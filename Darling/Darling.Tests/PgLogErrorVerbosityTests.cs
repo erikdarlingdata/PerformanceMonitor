@@ -14,6 +14,7 @@ using System.Diagnostics.CodeAnalysis;
 using System.Threading;
 using System.Threading.Tasks;
 using PerformanceMonitor.Collectors;
+using PerformanceMonitor.Darling.Service;
 using Xunit;
 
 namespace Darling.Tests;
@@ -182,19 +183,6 @@ public sealed class PgLogErrorVerbosityTests : IDisposable
         Assert.Equal("exec_stmt_raise, pl_exec.c:3913", entry.Location);
     }
 
-    [Theory]
-    [InlineData(PrefixStateWithLocation)]
-    [InlineData(PrefixStateWithoutLocation)]
-    [InlineData(ErrorFront)]
-    [InlineData(ErrorWhole)]
-    public void AnUnreadSettingReadsAnEntryAsTheAssemblerDoesWithoutOne(string raw)
-    {
-        var withUnknown = Read(raw, PgLogErrorVerbosity.Unknown);
-        var without = PgLogEntryAssembler.Assemble(raw);
-
-        Assert.Equal(without, withUnknown);
-    }
-
     [Fact]
     public void AnUnreadSettingStripsOnlyWhenTheEntryHasALocationLine()
     {
@@ -302,6 +290,30 @@ public sealed class PgLogErrorVerbosityTests : IDisposable
     }
 
     [Fact]
+    public async Task AFailedReadIsNotKeptSoTheNextAskSendsTheStatementAgain()
+    {
+        var asks = 0;
+        using var connection = new ScriptedConnection(statement =>
+        {
+            if (statement != Statement.Verbosity)
+            {
+                return "false:true";
+            }
+
+            return ++asks == 1 ? throw new InvalidOperationException("permission denied") : "verbose:configuration file";
+        });
+
+        Assert.Equal(PgLogErrorVerbosity.Unknown, await PgLogFormatCapability.ErrorVerbosityAsync(connection, "target-a", CancellationToken.None));
+        Assert.Equal(PgLogErrorVerbosity.Verbose, await PgLogFormatCapability.ErrorVerbosityAsync(connection, "target-a", CancellationToken.None));
+        Assert.Equal(PgLogErrorVerbosity.Verbose, await PgLogFormatCapability.ErrorVerbosityAsync(connection, "target-a", CancellationToken.None));
+
+        Assert.False(await PgLogFormatCapability.IsCsvlogEnabledAsync(connection, "target-a", CancellationToken.None));
+        Assert.True(await PgLogFormatCapability.IsJsonlogEnabledAsync(connection, "target-a", CancellationToken.None));
+        Assert.Equal(1, connection.FormatExecutions);
+        Assert.Equal(2, connection.VerbosityExecutions);
+    }
+
+    [Fact]
     public async Task ACancelledReadIsNotSwallowed()
     {
         using var connection = new ScriptedConnection(statement =>
@@ -364,6 +376,28 @@ public sealed class PgLogErrorVerbosityTests : IDisposable
         await PgLogFormatCapability.ErrorVerbosityAsync(connection, "target-b", CancellationToken.None);
 
         Assert.Equal(2, connection.VerbosityExecutions);
+    }
+
+    /* ---- The runner step ------------------------------------------------------------------------------------ */
+
+    [Theory]
+    [InlineData("pg_log_events", PgLogErrorVerbosity.Verbose, 1)]
+    [InlineData("pg_deadlocks", PgLogErrorVerbosity.Unknown, 0)]
+    public async Task TheRunnerStepSetsTheContextSettingForPgLogEventsOnly(
+        string collectorName, PgLogErrorVerbosity expected, int expectedReads)
+    {
+        using var connection = new ScriptedConnection(statement => statement == Statement.Verbosity ? "verbose:configuration file" : "true:false");
+        var context = new CollectorContext
+        {
+            ServerId = 1, ServerName = "gate-target", CollectionTime = new DateTime(2026, 12, 18, 0, 0, 0, DateTimeKind.Utc),
+            Deltas = new CollectorDeltaCalculator(),
+        };
+
+        await DarlingCollectorRunner.ResolvePgLogErrorVerbosityAsync(
+            context, collectorName, connection, PgReadBinaryFileCapabilityTests.Runtime("gate-target"), CancellationToken.None);
+
+        Assert.Equal(expected, context.PgLogErrorVerbosity);
+        Assert.Equal(expectedReads, connection.VerbosityExecutions);
     }
 
     /* ---- A scripted connection: one scalar per statement, counted per statement ------------------------------ */

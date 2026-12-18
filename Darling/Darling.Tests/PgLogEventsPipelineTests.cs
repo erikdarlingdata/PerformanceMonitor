@@ -516,6 +516,32 @@ public sealed class PgLogEventsPipelineTests
         Assert.Single(toleratingRows);
     }
 
+    /// <summary>
+    /// #12075: ReadAsync passes the context's <c>log_error_verbosity</c> to the stderr classifier. One entry whose message
+    /// begins with a SQLSTATE front and has no LOCATION line is stored without the front, and with its SQLSTATE, under
+    /// <c>verbose</c>, and with the front kept when the setting was not read.
+    /// </summary>
+    [Fact]
+    public async Task ReadAsync_OverTheStderrRoute_ReadsASqlstateFrontByTheContextsVerbosity()
+    {
+        var entry = P + "[4102] ERROR:  22012: division by zero\n";
+
+        var verboseContext = TestContext();
+        verboseContext.PgLogErrorVerbosity = PgLogErrorVerbosity.Verbose;
+        using var verboseReader = new FakeReader(new object?[][] { new object?[] { entry, "UTC", "%m [%p] " } });
+        var verbose = Assert.Single(await PgLogEventsCollector.Instance.ReadAsync(verboseReader, verboseContext, CancellationToken.None));
+
+        Assert.Equal("division by zero", verbose.Message);
+        Assert.Equal("22012", verbose.SqlState);
+
+        var unreadContext = TestContext();
+        using var unreadReader = new FakeReader(new object?[][] { new object?[] { entry, "UTC", "%m [%p] " } });
+        var unread = Assert.Single(await PgLogEventsCollector.Instance.ReadAsync(unreadReader, unreadContext, CancellationToken.None));
+
+        Assert.StartsWith("22012: ", unread.Message, StringComparison.Ordinal);
+        Assert.Null(unread.SqlState);
+    }
+
     private static List<PgLogEvent> Classify(string text) => new PgLogEventClassifier(TestLogHashKeys.Fixed).Classify(text);
 
     /* ---- assembly ------------------------------------------------------------------------------------ */
