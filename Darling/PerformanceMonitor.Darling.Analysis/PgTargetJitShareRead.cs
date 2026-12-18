@@ -19,6 +19,17 @@ namespace PerformanceMonitor.Darling.Analysis;
 public sealed partial class PgTargetFactCollector
 {
     /// <summary>
+    /// The queries family (#12054): its own facts, then the JIT share. The JIT read takes the window's rows from <c>pg_statement_stats</c> and the
+    /// statement text, the same heavy read as the family's own, so it runs under the family deadline an on-demand pass gives it
+    /// (<see cref="RunUnderTheFamilyDeadlineAsync"/>) and a cut pass leaves it out with the family, rather than waiting on the store unbounded.
+    /// </summary>
+    private async Task CollectQueryAndJitShareFactsAsync(AnalysisContext context, List<Fact> facts)
+    {
+        await CollectQueryFactsAsync(context, facts);
+        await ReadJitShareFactAsync(context, facts);
+    }
+
+    /// <summary>
     /// #12054: <c>PG_JIT_SHARE</c>. Reads the window's top statements through <see cref="DarlingPgStatementReader"/>, the read
     /// <c>get_pg_top_queries</c> serves, so the JIT time here is the one the tool shows: the stored cumulative JIT counters differenced over the
     /// window, NULL where the target reports none. The service's own statements are left out. <see cref="JitShareFinding.Decide"/> picks the

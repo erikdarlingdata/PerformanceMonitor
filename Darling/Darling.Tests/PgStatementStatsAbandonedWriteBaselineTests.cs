@@ -71,7 +71,7 @@ public sealed class PgStatementStatsAbandonedWriteBaselineTests
     /// two positions the table's columns stand in. A row whose database had no name writes NULL there, not an empty string.
     /// </summary>
     [Fact]
-    public async Task TheWriter_StoresTheMeasuredIntervalAndTheDatabaseName_InTheLastTwoPayloadColumns()
+    public async Task TheWriter_StoresTheMeasuredIntervalAndTheDatabaseName_AtTheirPayloadOrdinals()
     {
         var collector = CollectorCatalog.All.OfType<PgStatementStatsCollector>().Single();
         var deltas = new CollectorDeltaCalculator();

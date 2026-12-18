@@ -144,7 +144,7 @@ public sealed class PgStatementStatsCollector : PostgresCollectorDefinitionBase<
         /* #7731 (Darling V249): the database's name, from the pg_database join; NULL when the database was dropped between the two reads. */
         string? DatabaseName,
         /* #12054 (Darling V367): appended LAST. NULL when the source does not report it: the JIT columns exist from pg_stat_statements 1.10
-           (PostgreSQL 15), and stddev_exec_time_ms is the extension's own figure (stddev_time before 1.8). NULL is not zero: zero JIT time says
+           (PostgreSQL 15), and stddev_exec_time_ms is the extension's own figure from 1.8 on (NULL before it). NULL is not zero: zero JIT time says
            "this statement never compiled", NULL says "this version cannot tell". JitTimeMs is generation, inlining, optimization and emission
            summed, never deform: from PostgreSQL 17 the extension's jit_generation_time already contains the deform time (EXPLAIN prints it as
            "Generation X ms (Deform Y ms)"), so adding it would count it twice. */
@@ -213,12 +213,14 @@ public sealed class PgStatementStatsCollector : PostgresCollectorDefinitionBase<
         /* #12054: JIT counters from pg_stat_statements 1.10 on, typed NULL below it (never zero: a zero would say the statement
            was measured and never compiled). Aurora's function carries every pg_stat_statements column of its engine major, so
            its flavor follows the server major (15) the way sharedBlkTimes follows 17. stddev_exec_time is the extension's own
-           spread figure, stddev_time before 1.8. It is a cumulative statistic over the entry's life and does not sum. */
+           spread figure from 1.8 on (stddev_exec_time), NULL before it: the 1.6 and 1.7 test shapes carry no stddev column, and a
+           column the extension lacks must never fail the whole statement read. It is a cumulative statistic over the entry's life
+           and does not sum. */
         var jitOn = isAurora ? postgresMajorVersion >= 15 : layout.HasJit;
         var jitFunctions = jitOn ? "jit_functions::bigint" : "NULL::bigint";
         /* #12054: one stored figure, the four phases summed. jit_deform_time is not read: it is inside jit_generation_time on PostgreSQL 17 and later. */
         var jitTime = jitOn ? "(jit_generation_time + jit_inlining_time + jit_optimization_time + jit_emission_time)::double precision" : "NULL::double precision";
-        var stddevTime = layout.HasExecTimeNames ? "stddev_exec_time" : "stddev_time";
+        var stddevTime = layout.HasExecTimeNames ? "stddev_exec_time" : "NULL";
 
         /* The statements epoch (#3653 A5), ordinal 27 on both flavors: StatementsEpochSql, declared at class level
            with the measurement behind its shape (#3818). */

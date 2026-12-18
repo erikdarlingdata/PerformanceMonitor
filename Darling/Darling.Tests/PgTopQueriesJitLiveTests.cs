@@ -58,7 +58,7 @@ public sealed class PgTopQueriesJitLiveTests
             await DarlingMcpTestData.RegisterServerAsync(connection, ServerId, ServerName, ct);
             await DarlingMcpTestData.ExecAsync(connection, ct, "UPDATE servers SET engine_kind = $2 WHERE server_id = $1", ServerId, MonitoredEngineKind.Postgres);
 
-            var t0 = LiveClock.Now().AddMinutes(-30);
+            var t0 = LiveClock.NowNotAfterReal().AddMinutes(-30);
             var t1 = t0.AddSeconds(60);
 
             /* The JIT statement: JIT time goes from 500 to 1,500 ms and functions from 10 to 30, so the window's JIT time is 1,000 ms beside 4,000 ms of

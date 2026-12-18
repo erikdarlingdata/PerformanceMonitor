@@ -193,7 +193,6 @@ public sealed partial class PgTargetFactCollector : IFactCollector
             (Named(CollectServerMetadataFactsAsync), CollectServerMetadataFactsAsync),
             (Named(CollectConfigFactsAsync), CollectConfigFactsAsync),
             (Named(ReadStatementsEvictionFactAsync), ReadStatementsEvictionFactAsync),
-            (Named(ReadJitShareFactAsync), ReadJitShareFactAsync),
             (Named(CollectPostureFactsAsync), CollectPostureFactsAsync),
             (Named(CollectDatabaseFactsAsync), CollectDatabaseFactsAsync),
             (Named(CollectWriteFactsAsync), CollectWriteFactsAsync),
@@ -203,7 +202,7 @@ public sealed partial class PgTargetFactCollector : IFactCollector
             (Named(CollectWaitFactsAsync), CollectWaitFactsAsync),
             /* #9966: the queries family here and the io family below are the two an on-demand pass runs under its family
                deadline (RunUnderTheFamilyDeadlineAsync says why). Every other family always runs. */
-            (QueriesFamily, CollectQueryFactsAsync),
+            (QueriesFamily, CollectQueryAndJitShareFactsAsync),
             (Named(CollectCpuFactsAsync), CollectCpuFactsAsync),
             /* v2 (#3691): the three new families, after every v1 family so a v2 fact composed at collect time can
                read a v1 context fact already in the list (the Config-first rule, extended). Stubs until lanes 11 /
