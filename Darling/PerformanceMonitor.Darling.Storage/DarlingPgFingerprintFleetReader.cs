@@ -32,6 +32,11 @@ public static class DarlingPgFingerprintFleetReader
 {
     private static readonly Regex FingerprintShape = new("^[0-9a-f]{32}$", RegexOptions.CultureInvariant | RegexOptions.Compiled);
 
+    /* The two statements this read runs, named here as well so the reader type holds its own SQL: the census over the DarlingPg*Reader types
+       (DarlingPgReadSqlParsesLiveTests) PREPAREs every query a reader declares against a real store, and a reader with none fails it. */
+    private const string FingerprintRowsSql = PgStatementFingerprintHourly.FingerprintRowsSql;
+    private const string WithheldSql = PgStatementFingerprintHourly.WithheldSql;
+
     /// <summary>True when <paramref name="value"/> has the shape of a statement fingerprint (32 lowercase hex digits).</summary>
     public static bool IsFingerprint(string value) => FingerprintShape.IsMatch(value);
 
@@ -55,7 +60,7 @@ public static class DarlingPgFingerprintFleetReader
         await using var transaction = await connection.BeginTransactionAsync(IsolationLevel.RepeatableRead, cancellationToken);
 
         var rows = new List<PgFingerprintFleetRow>();
-        await using (var command = new NpgsqlCommand(PgStatementFingerprintHourly.FingerprintRowsSql, connection, transaction) { CommandTimeout = StorageCommandDeadlines.McpReadSeconds })
+        await using (var command = new NpgsqlCommand(FingerprintRowsSql, connection, transaction) { CommandTimeout = StorageCommandDeadlines.McpReadSeconds })
         {
             command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = from });
             command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = to });
@@ -76,7 +81,7 @@ public static class DarlingPgFingerprintFleetReader
         }
 
         long withheldCalls = 0, withheldMs = 0;
-        await using (var command = new NpgsqlCommand(PgStatementFingerprintHourly.WithheldSql, connection, transaction) { CommandTimeout = StorageCommandDeadlines.McpReadSeconds })
+        await using (var command = new NpgsqlCommand(WithheldSql, connection, transaction) { CommandTimeout = StorageCommandDeadlines.McpReadSeconds })
         {
             command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = from });
             command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = to });
