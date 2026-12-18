@@ -193,7 +193,6 @@ public sealed partial class PgTargetFactCollector : IFactCollector
             (Named(CollectServerMetadataFactsAsync), CollectServerMetadataFactsAsync),
             (Named(CollectConfigFactsAsync), CollectConfigFactsAsync),
             (Named(ReadStatementsEvictionFactAsync), ReadStatementsEvictionFactAsync),
-            (Named(ReadSlowerDatabaseFactAsync), ReadSlowerDatabaseFactAsync),
             (Named(CollectPostureFactsAsync), CollectPostureFactsAsync),
             (Named(CollectDatabaseFactsAsync), CollectDatabaseFactsAsync),
             (Named(CollectWriteFactsAsync), CollectWriteFactsAsync),
@@ -203,7 +202,14 @@ public sealed partial class PgTargetFactCollector : IFactCollector
             (Named(CollectWaitFactsAsync), CollectWaitFactsAsync),
             /* #9966: the queries family here and the io family below are the two an on-demand pass runs under its family
                deadline (RunUnderTheFamilyDeadlineAsync says why). Every other family always runs. */
-            (QueriesFamily, CollectQueryFactsAsync),
+            /* #12050: the slower-database read (one statement over the rollup and the raw tail of every server) reads the same
+               tables the queries read does, so it runs inside the queries family: under the same deadline, left out with it, and its
+               fact removed with the family's. Outside the deadline it held up every family after it on a long window. */
+            (QueriesFamily, async (c, f) =>
+            {
+                await CollectQueryFactsAsync(c, f);
+                await ReadSlowerDatabaseFactAsync(c, f);
+            }),
             (Named(CollectCpuFactsAsync), CollectCpuFactsAsync),
             /* v2 (#3691): the three new families, after every v1 family so a v2 fact composed at collect time can
                read a v1 context fact already in the list (the Config-first rule, extended). Stubs until lanes 11 /

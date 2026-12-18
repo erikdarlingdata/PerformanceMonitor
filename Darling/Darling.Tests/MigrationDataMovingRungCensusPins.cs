@@ -620,6 +620,16 @@ public sealed class MigrationDataMovingRungCensusPins
             + "one narrow row (four measures and the key) against the hundreds of bytes of a raw query_stats row, so the build is one pass over a table far "
             + "smaller than the raw tables the floor-setting rungs read, and one sort of its key. It does not set the floor and does not move the "
             + "MigrationLockWaitTimeoutSeconds multiple. It runs under the default bound with V348's lock timeout."),
+        new(
+            367,
+            SetsTheFloor: false,
+            "#12050: CREATE INDEX (partial, WHERE statement_fingerprint IS NOT NULL) over collect.pg_statement_text (PgStatementText), "
+            + "on the column the same rung adds. The rung moves no row: the ADD COLUMN is nullable with no default, so it is catalog-only, and there is no backfill "
+            + "(the hourly text fetch fills the column for new and re-seen rows). The build is still one heap pass, because PostgreSQL reads every row to test the "
+            + "predicate, but it writes no index entry (the column is NULL everywhere). The table is one plain heap with one row per distinct statement per server, "
+            + "bounded by each target's pg_stat_statements.max and aged out on last_seen, not one row per collection, so it is far smaller than the raw tables "
+            + "the floor-setting rungs read. The two rollup tables the rung creates are new and empty. It does not set the floor and does not move the "
+            + "MigrationLockWaitTimeoutSeconds multiple."),
     ];
 
     /// <summary>
