@@ -422,7 +422,7 @@ internal static class DarlingTriageEndpoint
             },
             ["PostgreSQL Sequence Exhaustion"] = new[]
             {
-                S("Sequence capacity", "get_pg_sequence_capacity", ("hours_back", "168"), ("limit", "25")),
+                S("Sequence capacity", "get_pg_sequence_capacity", ("hours", "168"), ("limit", "25")),
             },
         };
 

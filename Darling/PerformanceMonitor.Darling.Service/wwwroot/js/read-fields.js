@@ -377,6 +377,22 @@ export const READ_FIELDS = {
       ],
     },
   },
+  /* #12052: the fullest sequences first, the columns the Activity tab panel draws. */
+  get_pg_sequence_capacity: {
+    table: {
+      rowsKey: "sequences",
+      emptyText: "No sequence is at or above the percent used filter.",
+      columns: [
+        { key: "database", label: "Database" },
+        { key: "sequence", label: "Sequence" },
+        { key: "owner_table", label: "Owner Table" },
+        { key: "owner_column", label: "Owner Column" },
+        { key: "percent_used", label: "% Used", format: "num2" },
+        { key: "band", label: "Band" },
+        { key: "days_to_exhaustion", label: "Days Left", format: "num1" },
+      ],
+    },
+  },
   get_pg_replication_stats: {
     table: {
       rowsKey: "replicas",
