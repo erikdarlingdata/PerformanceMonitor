@@ -279,7 +279,9 @@ VALUES ({id}, {Ts(lastExecution)}, {ServerId}, '{ServerName}', 'Db1', {queryId},
         Assert.Equal(1, lookup.Holds);
         var candidates = Assert.Single(Directory.GetFiles(profiles, DuckDbFactCollector.PlanRegressionCostReadName + "-*.json"));
         var texts = Assert.Single(Directory.GetFiles(profiles, DuckDbFactCollector.PlanRegressionTextsReadName + "-*.json"));
-        Assert.Equal(2, Directory.GetFiles(profiles).Length);
+        /* The two profiles and the settings file (#11909) are all that is there. */
+        Assert.Equal(3, Directory.GetFiles(profiles).Length);
+        Assert.True(File.Exists(Path.Combine(profiles, DuckDbReadProfile.SettingsFileName)));
         var named = trail.Describe();
         Assert.Contains(Path.GetFileName(candidates), named);
         Assert.Contains(Path.GetFileName(texts), named);
