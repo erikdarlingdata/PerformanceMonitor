@@ -1,0 +1,306 @@
+/*
+ * Copyright (c) 2026 Erik Darling, Darling Data LLC
+ *
+ * This file is part of the SQL Server Performance Monitor.
+ *
+ * Licensed under the MIT License. See LICENSE file in the project root for full license information.
+ */
+
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.IO.Pipelines;
+using System.Linq;
+using System.Threading;
+using System.Threading.Tasks;
+using DuckDB.NET.Data;
+using Microsoft.Extensions.DependencyInjection;
+using ModelContextProtocol.Client;
+using ModelContextProtocol.Protocol;
+using ModelContextProtocol.Server;
+using PerformanceMonitor.Common;
+using PerformanceMonitorLite.Database;
+using PerformanceMonitorLite.Mcp;
+using PerformanceMonitorLite.Models;
+using PerformanceMonitorLite.Services;
+using Xunit;
+
+namespace PerformanceMonitorLite.Tests;
+
+/// <summary>
+/// #12042: a store cut short (#12041) is found, collection stops, and every surface says so. The files are real DuckDB files: one made short
+/// the way the field one was (whole blocks, too few), so the error text is DuckDB's own.
+/// </summary>
+[Collection("CollectionResetGate")]
+public class DamagedStoreTests : IDisposable
+{
+    private readonly string _tempDir;
+    private readonly string _dbPath;
+    private readonly string _configDir;
+    private readonly List<DuckDbInitializer> _initializers = [];
+
+    public DamagedStoreTests()
+    {
+        CollectionResetGate.ResetForTests();
+        _tempDir = Path.Combine(Path.GetTempPath(), "LiteTests_" + Guid.NewGuid().ToString("N")[..8]);
+        _configDir = Path.Combine(_tempDir, "config");
+        Directory.CreateDirectory(_configDir);
+        _dbPath = Path.Combine(_tempDir, "monitor.duckdb");
+    }
+
+    public void Dispose()
+    {
+        foreach (var initializer in _initializers)
+        {
+            initializer.Dispose();
+        }
+
+        CollectionResetGate.ResetForTests();
+
+        try
+        {
+            if (Directory.Exists(_tempDir))
+            {
+                Directory.Delete(_tempDir, recursive: true);
+            }
+        }
+        catch (IOException)
+        {
+            /* Best-effort cleanup */
+        }
+    }
+
+    private async Task<DuckDbInitializer> OpenStoreWithRowsAsync()
+    {
+        var duckDb = new DuckDbInitializer(_dbPath);
+        _initializers.Add(duckDb);
+        await duckDb.InitializeAsync();
+        using var connection = duckDb.CreateConnection();
+        connection.Open();
+        Execute(connection, "CREATE TABLE damaged_probe AS SELECT i, CAST(random() AS VARCHAR) AS s FROM range(400000) r(i)");
+        Execute(connection, "CHECKPOINT");
+        return duckDb;
+    }
+
+    private static void Execute(DuckDBConnection connection, string sql)
+    {
+        using var command = connection.CreateCommand();
+        command.CommandText = sql;
+        command.ExecuteNonQuery();
+    }
+
+    private static (long TotalBlocks, long BlockSize) Blocks(DuckDbInitializer duckDb)
+    {
+        using var connection = duckDb.CreateConnection();
+        connection.Open();
+        using var command = connection.CreateCommand();
+        command.CommandText = "SELECT total_blocks::BIGINT, block_size::BIGINT FROM pragma_database_size()";
+        using var reader = command.ExecuteReader();
+        Assert.True(reader.Read());
+        return (reader.GetInt64(0), reader.GetInt64(1));
+    }
+
+    /* Cuts a store that nothing holds open to whole blocks, like the field file: the header and the first half of the data blocks. */
+    private static void CutToHalfTheBlocks(string path, long totalBlocks, long blockSize)
+    {
+        using var stream = new FileStream(path, FileMode.Open, FileAccess.Write, FileShare.None);
+        stream.SetLength(DuckDbInitializer.StoreHeaderBytes + (totalBlocks / 2) * blockSize);
+    }
+
+    [Fact]
+    public async Task AFreshCheckpointedStore_IsTheHeaderPlusItsBlocks_SoTheLengthCheckPassesIt()
+    {
+        var duckDb = await OpenStoreWithRowsAsync();
+        var (totalBlocks, blockSize) = Blocks(duckDb);
+
+        Assert.True(totalBlocks > 4, "the probe table must span several blocks");
+        Assert.Equal(DuckDbInitializer.StoreHeaderBytes + totalBlocks * blockSize, new FileInfo(_dbPath).Length);
+        Assert.False(duckDb.CheckStoreLengthAfterCheckpoint());
+        Assert.Equal(LocalDatabaseState.Healthy, duckDb.LocalDatabaseHealth.State);
+    }
+
+    [Fact]
+    public async Task AReadOfACutStore_FailsWithTheErrorTheClassifierRecognises_AndAnotherFileOrAnotherErrorIsNotOne()
+    {
+        var duckDb = await OpenStoreWithRowsAsync();
+        var (totalBlocks, blockSize) = Blocks(duckDb);
+        duckDb.Dispose();
+
+        var cutPath = Path.Combine(_tempDir, "cut", "monitor.duckdb");
+        Directory.CreateDirectory(Path.GetDirectoryName(cutPath)!);
+        File.Copy(_dbPath, cutPath);
+        CutToHalfTheBlocks(cutPath, totalBlocks, blockSize);
+
+        var error = Assert.ThrowsAny<DuckDBException>(() =>
+        {
+            using var connection = new DuckDBConnection($"Data Source={cutPath}");
+            connection.Open();
+            using var command = connection.CreateCommand();
+            command.CommandText = "SELECT count(*), max(s) FROM damaged_probe";
+            command.ExecuteScalar();
+        });
+
+        Assert.Contains("Reached the end of the file", error.Message, StringComparison.Ordinal);
+        Assert.True(DuckDbInitializer.IsDamagedStore(error, cutPath));
+        Assert.True(DuckDbInitializer.IsDamagedStore(new AggregateException(new InvalidOperationException("x", error)), cutPath));
+        Assert.False(DuckDbInitializer.IsDamagedStore(error, Path.Combine(_tempDir, "other.duckdb")));
+        Assert.False(DuckDbInitializer.IsDamagedStore(new InvalidOperationException(error.Message), cutPath));
+    }
+
+    [Fact]
+    public async Task AFileShorterThanDuckDbReports_IsADamagedStore_ThatStopsCollectionAndSaysWhere()
+    {
+        var duckDb = await OpenStoreWithRowsAsync();
+        var (totalBlocks, blockSize) = Blocks(duckDb);
+        var raised = new List<LocalDatabaseHealth>();
+        duckDb.StoreDamaged += raised.Add;
+        var service = new RemoteCollectorService(duckDb, new ServerManager(_configDir), new ScheduleManager(_configDir), new CollectorLog());
+        Assert.False(service.LocalDatabaseIsDown());
+
+        /* The open store holds its file; the cut comes from a second handle that shares it, as the field's did. */
+        using (var stream = new FileStream(_dbPath, FileMode.Open, FileAccess.Write, FileShare.ReadWrite | FileShare.Delete))
+        {
+            stream.SetLength(DuckDbInitializer.StoreHeaderBytes + (totalBlocks / 2) * blockSize);
+        }
+
+        Assert.True(duckDb.CheckStoreLengthAfterCheckpoint());
+
+        var health = duckDb.LocalDatabaseHealth;
+        Assert.Equal(LocalDatabaseState.Damaged, health.State);
+        Assert.True(health.CollectionStopped);
+        Assert.Equal(_dbPath, health.DamagedPath);
+        Assert.Contains(_dbPath, health.StatusLine, StringComparison.Ordinal);
+        Assert.Contains("Close Lite", health.StatusLine, StringComparison.Ordinal);
+        Assert.Single(raised);
+
+        /* The existing gate: runs and the housekeeping skip, and a later failure neither reopens nor raises again. */
+        Assert.True(service.LocalDatabaseIsDown());
+        duckDb.ReportFailure(new InvalidOperationException("later"));
+        Assert.Single(raised);
+        Assert.Equal(0, duckDb.ReopenAttemptsForTests);
+        Assert.False(duckDb.CheckStoreLengthAfterCheckpoint());
+    }
+
+    [Fact]
+    public async Task ADamagedReadReportedThroughReportFailure_StopsCollectionOnce_AndNeverReopens()
+    {
+        var duckDb = await OpenStoreWithRowsAsync();
+        var raised = 0;
+        duckDb.StoreDamaged += _ => raised++;
+        var damaged = new DuckDBException(
+            $"IO Error: Could not read file \"{Path.GetFileName(_dbPath)}\" (error in ReadFile(location: 129249280, nr_bytes: 262144)): Reached the end of the file");
+
+        duckDb.ReportFailure(damaged);
+        duckDb.ReportFailure(damaged);
+
+        Assert.Equal(LocalDatabaseState.Damaged, duckDb.LocalDatabaseHealth.State);
+        Assert.Equal(1, raised);
+        Assert.Equal(0, duckDb.ReopenAttemptsForTests);
+    }
+
+    [Fact]
+    public async Task TheFirstChanceHook_SeesAReadFailureNoCatchReports()
+    {
+        var duckDb = await OpenStoreWithRowsAsync();
+        AppDomain.CurrentDomain.FirstChanceException += duckDb.OnFirstChanceException;
+        try
+        {
+            /* A read that fails and is swallowed by its own caller never reaches ReportFailure. */
+            try
+            {
+                throw new DuckDBException($"IO Error: Could not read file \"{Path.GetFileName(_dbPath)}\": Reached the end of the file");
+            }
+            catch (DuckDBException)
+            {
+                /* the UI's read handler */
+            }
+        }
+        finally
+        {
+            AppDomain.CurrentDomain.FirstChanceException -= duckDb.OnFirstChanceException;
+        }
+
+        Assert.Equal(LocalDatabaseState.Damaged, duckDb.LocalDatabaseHealth.State);
+    }
+
+    [Fact]
+    public async Task AToolThatFailsWhileTheStoreIsDamaged_AnswersWithTheDamagedStore_NotTheRawIoError()
+    {
+        var duckDb = await OpenStoreWithRowsAsync();
+        var data = new LocalDataService(duckDb);
+        await using var host = await ToolHost.StartAsync(data, new ServerManager(_configDir));
+
+        var raw = new DuckDBException($"IO Error: Could not read file \"{Path.GetFileName(_dbPath)}\": Reached the end of the file");
+        ProbeTools.Failure = raw;
+
+        var beforeDamage = await host.CallAsync();
+        Assert.Contains("Reached the end of the file", beforeDamage, StringComparison.Ordinal);
+
+        duckDb.ReportFailure(raw);
+        var afterDamage = await host.CallAsync();
+
+        Assert.DoesNotContain("Reached the end of the file", afterDamage, StringComparison.Ordinal);
+        Assert.Contains("\"status\":\"error\"", afterDamage, StringComparison.Ordinal);
+        Assert.Contains("damaged", afterDamage, StringComparison.Ordinal);
+        Assert.Contains(_dbPath.Replace("\\", "\\\\", StringComparison.Ordinal), afterDamage, StringComparison.Ordinal);
+    }
+
+    [McpServerToolType]
+    private sealed class ProbeTools
+    {
+        internal static Exception Failure { get; set; } = new InvalidOperationException();
+
+        [McpServerTool(Name = "damaged_store_probe"), System.ComponentModel.Description("Test-only: fails the way a tool's catch does.")]
+        public static string Probe() => McpHelpers.FormatError("damaged_store_probe", Failure);
+    }
+
+    private sealed class ToolHost : IAsyncDisposable
+    {
+        private readonly ServiceProvider _provider;
+        private readonly CancellationTokenSource _stop;
+        private readonly Task _run;
+        private readonly McpClient _client;
+
+        private ToolHost(ServiceProvider provider, CancellationTokenSource stop, Task run, McpClient client)
+        {
+            _provider = provider;
+            _stop = stop;
+            _run = run;
+            _client = client;
+        }
+
+        public static async Task<ToolHost> StartAsync(LocalDataService data, ServerManager servers)
+        {
+            var c2s = new Pipe();
+            var s2c = new Pipe();
+            var services = new ServiceCollection();
+            services.AddLogging();
+            services.AddSingleton(data);
+            services.AddSingleton(servers);
+            services.AddMcpServer()
+                .WithStreamServerTransport(c2s.Reader.AsStream(), s2c.Writer.AsStream())
+                .WithTools<ProbeTools>()
+                .WithRequestFilters(McpHostService.AddCallToolFilters);
+
+            var provider = services.BuildServiceProvider();
+            var stop = new CancellationTokenSource();
+            var run = provider.GetRequiredService<McpServer>().RunAsync(stop.Token);
+            var client = await McpClient.CreateAsync(new StreamClientTransport(c2s.Writer.AsStream(), s2c.Reader.AsStream()));
+            return new ToolHost(provider, stop, run, client);
+        }
+
+        public async Task<string> CallAsync()
+        {
+            var result = await _client.CallToolAsync("damaged_store_probe", new Dictionary<string, object?>());
+            return string.Concat(result.Content.OfType<TextContentBlock>().Select(b => b.Text));
+        }
+
+        public async ValueTask DisposeAsync()
+        {
+            await _client.DisposeAsync();
+            _stop.Cancel();
+            await _provider.DisposeAsync();
+            try { await _run; } catch (Exception) { /* shutdown */ }
+        }
+    }
+}

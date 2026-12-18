@@ -626,6 +626,8 @@ public sealed class McpHostService : BackgroundService
     internal static void AddCallToolFiltersWithLookupDeadline(IMcpRequestFilterBuilder filters, TimeSpan lookupDeadline) => filters
         /* #9423: first, so it times the whole call, the other filters included. */
         .AddCallToolFilter(McpCallTimingFilter.Instance)
+        /* #12042: a tool's failure while the store is damaged names the damaged file. Inside the timing filter, so the call is still timed as an error. */
+        .AddCallToolFilter(McpDamagedStoreFilter.Instance)
         .AddCallToolFilter(McpUnknownArgumentGuard.Instance)
         /* #9562: delete_mute_rule and remove_server ask the user first, when the client negotiated the multi round-trip flow. After the
            argument guard (a call it refuses is never asked about), inside the timing filter (which does not count the question). */

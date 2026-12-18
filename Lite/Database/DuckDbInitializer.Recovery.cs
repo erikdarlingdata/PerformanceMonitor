@@ -9,6 +9,7 @@
 using System;
 using System.Diagnostics;
 using System.Globalization;
+using System.IO;
 using System.Threading;
 using System.Threading.Tasks;
 using DuckDB.NET.Data;
@@ -28,13 +29,21 @@ public enum LocalDatabaseState
 
     /// <summary>Lite stopped reopening the database. Nothing can be stored until Lite is restarted.</summary>
     Failed,
+
+    /// <summary>
+    /// The database file is damaged: shorter than DuckDB says it is, or reads fail with "Reached the end of the file" (#12042).
+    /// Nothing is stored and Lite does not reopen it, because a reopen replays the write-ahead log and fails on the damage.
+    /// Lite has to be closed and the file restored or moved aside.
+    /// </summary>
+    Damaged,
 }
 
 /// <summary>
 /// The local database's state and the times that go with it, plus the line the status bar and Collection Health
 /// show for it.
 /// </summary>
-public readonly record struct LocalDatabaseHealth(LocalDatabaseState State, DateTime? FailedAtUtc, DateTime? ReopenedAtUtc)
+public readonly record struct LocalDatabaseHealth(
+    LocalDatabaseState State, DateTime? FailedAtUtc, DateTime? ReopenedAtUtc, string? DamagedPath = null)
 {
     /// <summary>True while collection and alerting cannot store or read anything.</summary>
     public bool CollectionStopped => State != LocalDatabaseState.Healthy;
@@ -46,6 +55,8 @@ public readonly record struct LocalDatabaseHealth(LocalDatabaseState State, Date
             $"Lite's local database failed at {LocalTime(FailedAtUtc)}. Collection and alerts are stopped while Lite reopens it.",
         LocalDatabaseState.Failed =>
             $"Lite's local database failed at {LocalTime(FailedAtUtc)} and Lite stopped reopening it. Collection and alerts are stopped until Lite is restarted.",
+        LocalDatabaseState.Damaged =>
+            $"Lite's local database file is damaged: {DamagedPath}. Collection and alerts are stopped. Close Lite, then restore the file from a backup or move it aside so Lite can start a new one.",
         _ when ReopenedAtUtc is not null =>
             $"Lite reopened its local database at {LocalTime(ReopenedAtUtc)} after a fatal error.",
         _ => null,
@@ -182,8 +193,172 @@ public partial class DuckDbInitializer
         return false;
     }
 
+    /// <summary>The text DuckDB puts in a read error when the file is shorter than the block it was asked for.</summary>
+    internal const string ReachedEndOfFileText = "Reached the end of the file";
+
     /// <summary>
-    /// Called where a database operation failed. Any error other than DuckDB's FATAL error is ignored. A fatal error
+    /// The size of the store file's header: three 4096-byte blocks ahead of the data blocks. A whole store is this plus
+    /// <c>total_blocks * block_size</c> from <c>pragma_database_size()</c> (#12042).
+    /// </summary>
+    internal const long StoreHeaderBytes = 12288;
+
+    /// <summary>
+    /// #12042: true when the exception, or one it wraps, is a DuckDB error that names the store file and says "Reached the end of the file".
+    /// That is how every read and write failed after a CHECKPOINT cut the file short (#12041). DuckDB quotes the file as it was opened, so the
+    /// file name is matched and not the full path. The write-ahead log, whose name starts with the store's, matches too: a damaged log is a
+    /// damaged store.
+    /// </summary>
+    internal static bool IsDamagedStore(Exception? exception, string databasePath)
+    {
+        var fileName = Path.GetFileName(databasePath);
+        for (var current = exception; current is not null; current = current.InnerException)
+        {
+            if (current is DuckDBException
+                && current.Message.Contains(ReachedEndOfFileText, StringComparison.Ordinal)
+                && current.Message.Contains(fileName, StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+
+            if (current is AggregateException aggregate)
+            {
+                foreach (var inner in aggregate.InnerExceptions)
+                {
+                    if (IsDamagedStore(inner, databasePath))
+                    {
+                        return true;
+                    }
+                }
+
+                return false;
+            }
+        }
+
+        return false;
+    }
+
+    /// <summary>Raised once, from the thread that found the damage, when the store is first marked <see cref="LocalDatabaseState.Damaged"/>.</summary>
+    internal event Action<LocalDatabaseHealth>? StoreDamaged;
+
+    [ThreadStatic]
+    private static bool t_inFirstChance;
+
+    /// <summary>
+    /// #12042: the process's first-chance exception hook. Every UI, MCP and collector read of the store goes through a DuckDB connection and
+    /// none shares a catch, so a failed read is seen here, where it is thrown. The cost is one type test per exception, and only a DuckDB
+    /// exception is looked at further.
+    /// </summary>
+    internal void OnFirstChanceException(object? sender, System.Runtime.ExceptionServices.FirstChanceExceptionEventArgs e)
+    {
+        if (e.Exception is not DuckDBException || t_inFirstChance)
+        {
+            return;
+        }
+
+        /* Logging the damage can throw and catch inside the logger, which raises this event again. */
+        t_inFirstChance = true;
+        try
+        {
+            ReportDamagedStore(e.Exception);
+        }
+        catch (Exception)
+        {
+            /* A hook that throws would replace the exception being thrown. */
+        }
+        finally
+        {
+            t_inFirstChance = false;
+        }
+    }
+
+    /// <summary>
+    /// #12042: marks the store damaged when <paramref name="exception"/> is <see cref="IsDamagedStore"/>. Returns true for that error whether or
+    /// not this call changed the state.
+    /// </summary>
+    internal bool ReportDamagedStore(Exception exception)
+    {
+        if (!IsDamagedStore(exception, _databasePath))
+        {
+            return false;
+        }
+
+        MarkDamaged(exception.Message, expectedLength: null);
+        return true;
+    }
+
+    /// <summary>
+    /// #12042: after a successful CHECKPOINT, compares the store file's length with <c>total_blocks * block_size</c> plus
+    /// <see cref="StoreHeaderBytes"/> from <c>pragma_database_size()</c>. A shorter file is a damaged store. Runs under the read lock, so no
+    /// store writer extends the file between the two reads, and skips when the lock is busy: the next round checks. The size is read before
+    /// the length, so a file that grows between them cannot look short. Returns true when the file was found short.
+    /// </summary>
+    internal bool CheckStoreLengthAfterCheckpoint()
+    {
+        if (_disposed || LocalDatabaseHealth.State != LocalDatabaseState.Healthy)
+        {
+            return false;
+        }
+
+        using var readLock = TryAcquireReadLockCancellable(HousekeepingReadLockWait, CancellationToken.None);
+        if (readLock is null)
+        {
+            return false;
+        }
+
+        long expected;
+        using (var connection = CreateConnection())
+        {
+            connection.Open();
+            using var cmd = connection.CreateCommand();
+            cmd.CommandText = "SELECT (total_blocks * block_size)::BIGINT FROM pragma_database_size()";
+            expected = StoreHeaderBytes + Convert.ToInt64(cmd.ExecuteScalar(), CultureInfo.InvariantCulture);
+        }
+
+        if (new FileInfo(_databasePath).Length >= expected)
+        {
+            return false;
+        }
+
+        MarkDamaged(reason: null, expected);
+        return true;
+    }
+
+    private void MarkDamaged(string? reason, long? expectedLength)
+    {
+        LocalDatabaseHealth health;
+
+        lock (_healthGate)
+        {
+            if (_disposed || _health.State != LocalDatabaseState.Healthy)
+            {
+                return;
+            }
+
+            _health = _health with { State = LocalDatabaseState.Damaged, FailedAtUtc = DateTime.UtcNow, DamagedPath = _databasePath };
+            health = _health;
+        }
+
+        long? length = null;
+        try
+        {
+            length = new FileInfo(_databasePath).Length;
+        }
+        catch (IOException)
+        {
+            /* The length is part of the line, not the state. */
+        }
+
+        _logger?.LogError(
+            "Lite's local database file {Path} is damaged. The file is {Length} bytes and {Expected}. Collection and alerting are stopped and Lite does "
+            + "not reopen the file, because a reopen fails on the damage. Close Lite, then restore the file from a backup or move it aside",
+            _databasePath, length,
+            expectedLength is { } expected ? $"DuckDB reports {expected} bytes" : $"a read failed with: {reason}");
+
+        StoreDamaged?.Invoke(health);
+    }
+
+    /// <summary>
+    /// Called where a database operation failed. An error that shows a damaged store (<see cref="IsDamagedStore"/>) marks it damaged. Any other error than DuckDB's FATAL error is ignored. A fatal error
     /// marks the database as reopening and starts one reopen in the background, unless a reopen is already running
     /// or the database has already failed. After <see cref="MaxReopenCycles"/> reopens in this run of Lite, a fatal
     /// error marks it failed instead.
@@ -193,6 +368,12 @@ public partial class DuckDbInitializer
     /// </summary>
     public void ReportFailure(Exception exception)
     {
+        /* #12042: a damaged store is its own state, never a reopen. */
+        if (ReportDamagedStore(exception))
+        {
+            return;
+        }
+
         if (!IsDatabaseInvalidated(exception))
         {
             return;

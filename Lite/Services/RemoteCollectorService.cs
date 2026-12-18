@@ -869,6 +869,10 @@ public partial class RemoteCollectorService
                 AppLogger.Info("Collector", $"Post-collection CHECKPOINT held the database checkpoint lock for {hold.TotalMilliseconds:0} ms after waiting {lockWait.TotalMilliseconds:0} ms for it. Store writers wait for the hold, reads do not");
             }
 
+            /* #12042: a CHECKPOINT that cut the file short (#12041) returns as if it worked. The file's length is checked against what DuckDB reports,
+               outside the lock hold above, and a short file stops collection (DuckDbInitializer.CheckStoreLengthAfterCheckpoint). */
+            _duckDb.CheckStoreLengthAfterCheckpoint();
+
             return true;
         }
         catch (TimeoutException)
