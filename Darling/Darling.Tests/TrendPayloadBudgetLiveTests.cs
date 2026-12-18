@@ -223,7 +223,7 @@ public sealed class TrendPayloadBudgetLiveTests
 
     /// <summary>
     /// #12053: <c>get_pg_database_trend</c> with <c>include_sessions</c> true is the widest point the read has (eight more
-    /// fields), so its cap is 540 points rather than the default read's. Every raw row here carries all seven session
+    /// fields), so its cap is 540 points rather than the default read's. Every raw row here is a filled one (tup_returned marks it) with all seven session
     /// counters and every one steps on each row, so every bucket prints all eight session fields: the heaviest answer the
     /// read can give. The widest week it admits stays under <see cref="CapCeilingBytes"/>, and the one it sizes itself stays
     /// under the response budget.
@@ -252,12 +252,12 @@ public sealed class TrendPayloadBudgetLiveTests
 INSERT INTO pg_database_stats
     (collection_id, collection_time, server_id, server_name, database_name,
      xact_commit, xact_rollback, blks_read, blks_hit, temp_files, temp_bytes, deadlocks, stats_reset,
-     session_time, active_time, idle_in_transaction_time, sessions, sessions_abandoned, sessions_fatal, sessions_killed)
+     session_time, active_time, idle_in_transaction_time, sessions, sessions_abandoned, sessions_fatal, sessions_killed, tup_returned)
 SELECT $1 + n, $2 + n * interval '1 minute', $3, $4, 'StackOverflow2013',
        6000 * n + (n % 11) * 217, (n % 5) * 3 * n, 1000 * n + (n % 7) * 331, 90000 * n + (n % 13) * 1009,
        (n / 97) * 3, (n / 97) * 52428800, n / 1440, NULL::timestamp,
        600000.0 * n + (n % 7) * 1000, 90000.0 * n + (n % 5) * 100, 12000.0 * n + (n % 3) * 10,
-       3 * n + n % 4, n + n % 2, n + n % 3, n + n % 5
+       3 * n + n % 4, n + n % 2, n + n % 3, n + n % 5, 40000 * n + n % 9
 FROM generate_series(0::bigint, $5::bigint) AS n", 5_000_000L, end.AddMinutes(-WeekMinutes), WeekMinutes, ServerId, ServerName);
 
             var widest = TrendBuckets.NarrowestFitting(WeekMinutes, 1, TrendBuckets.PgDatabaseSessionsMaxPoints);
