@@ -197,6 +197,12 @@ public static class PgTargetFactKeys
     public const string HitRatio = "PG_HIT_RATIO";
     public const string DeadlockRate = "PG_DEADLOCK_RATE";
     public const string TempSpill = "PG_TEMP_SPILL";
+    /// <summary>
+    /// The newest CloudWatch <c>FreeLocalStorage</c> reading of an Aurora instance, in bytes (#12056). Source <c>pg_temp</c>,
+    /// because Aurora keeps temp files and sort spill on local storage and the advice is about them. It reads the stored
+    /// signal, not <c>pg_database_stats</c>, so it is a spot value and carries no rate.
+    /// </summary>
+    public const string LocalStorageLow = "PG_LOCAL_STORAGE_LOW";
 
     /* ── Lane 3 — connection saturation. ── */
 
