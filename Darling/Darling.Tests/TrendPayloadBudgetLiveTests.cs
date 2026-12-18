@@ -260,6 +260,13 @@ SELECT $1 + n, $2 + n * interval '1 minute', $3, $4, 'StackOverflow2013',
        3 * n + n % 4, n + n % 2, n + n % 3, n + n % 5, 40000 * n + n % 9
 FROM generate_series(0::bigint, $5::bigint) AS n", 5_000_000L, end.AddMinutes(-WeekMinutes), WeekMinutes, ServerId, ServerName);
 
+            /* A bulk plant leaves the table without statistics until autovacuum runs, and the planner then joins the two
+               differenced series row by row. A store has the statistics (#12053). */
+            using (var analyze = new NpgsqlCommand("ANALYZE pg_database_stats", connection) { CommandTimeout = 300 })
+            {
+                await analyze.ExecuteNonQueryAsync(ct);
+            }
+
             var widest = TrendBuckets.NarrowestFitting(WeekMinutes, 1, TrendBuckets.PgDatabaseSessionsMaxPoints);
             var maxAnswer = await DarlingMcpPgTrendTools.GetPgDatabaseTrend(
                 postgres, ServerName, hours_back: 168, bucket_minutes: widest, include_sessions: true);
