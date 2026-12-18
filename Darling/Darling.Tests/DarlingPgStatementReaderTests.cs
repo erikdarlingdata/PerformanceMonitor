@@ -76,9 +76,9 @@ public class DarlingPgStatementReaderTests
     {
         var clamped = Sql.Split("GREATEST(").Length - 1;
 
-        /* One per differenced column — seven of them, all clamped, none left bare. */
-        Assert.Equal(7, clamped);
-        Assert.Equal(7, Sql.Split("OVER series, 0)").Length - 1);
+        /* One per differenced column — nine of them (the seven block and WAL ones and, since #12054, the JIT functions and JIT time), all clamped, none left bare. */
+        Assert.Equal(9, clamped);
+        Assert.Equal(9, Sql.Split("OVER series, 0)").Length - 1);
     }
 
     /// <summary>
