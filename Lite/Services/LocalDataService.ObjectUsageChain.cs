@@ -225,7 +225,9 @@ public partial class LocalDataService
             command.Parameters.Add(new DuckDBParameter { Value = serverId });
             command.Parameters.Add(new DuckDBParameter { Value = databaseName });
             command.Parameters.Add(new DuckDBParameter { Value = start });
-            using var reader = await command.ExecuteReaderAsync();
+            /* #11909: the chain's bounds, deltas and boundary row reads and the fold reads are profiled under one name when the diagnostic
+               switch is on (DuckDbReadProfile), so a slow tables read can be split by operator. */
+            using var reader = await command.ExecuteProfiledReaderAsync("object_usage_tables");
             if (await reader.ReadAsync())
             {
                 baseline = reader.IsDBNull(0) ? null : reader.GetDateTime(0);
@@ -298,7 +300,7 @@ public partial class LocalDataService
                 command.Parameters.Add(new DuckDBParameter { Value = time });
             }
 
-            using var reader = await command.ExecuteReaderAsync();
+            using var reader = await command.ExecuteProfiledReaderAsync("object_usage_tables");
             while (await reader.ReadAsync())
             {
                 deltas.Add(new ObjectUsageDeltaTotals(
@@ -343,7 +345,7 @@ public partial class LocalDataService
                 command.Parameters.Add(new DuckDBParameter { Value = time });
             }
 
-            using var reader = await command.ExecuteReaderAsync();
+            using var reader = await command.ExecuteProfiledReaderAsync("object_usage_tables");
             while (await reader.ReadAsync())
             {
                 raw.Add(ObjectUsageWindowRead.Map(reader));
@@ -366,7 +368,7 @@ public partial class LocalDataService
         command.Parameters.Add(new DuckDBParameter { Value = databaseName });
         command.Parameters.Add(new DuckDBParameter { Value = windowStart });
         command.Parameters.Add(new DuckDBParameter { Value = through });
-        using var reader = await command.ExecuteReaderAsync();
+        using var reader = await command.ExecuteProfiledReaderAsync("object_usage_tables");
         while (await reader.ReadAsync())
         {
             window.Add(ObjectUsageWindowRead.Map(reader));
@@ -385,7 +387,7 @@ public partial class LocalDataService
         command.Parameters.Add(new DuckDBParameter { Value = serverId });
         command.Parameters.Add(new DuckDBParameter { Value = databaseName });
         command.Parameters.Add(new DuckDBParameter { Value = DateTime.SpecifyKind(windowStartUtc, DateTimeKind.Unspecified) });
-        using var reader = await command.ExecuteReaderAsync();
+        using var reader = await command.ExecuteProfiledReaderAsync("object_usage_tables");
         while (await reader.ReadAsync())
         {
             window.Add(ObjectUsageWindowRead.Map(reader));
