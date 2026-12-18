@@ -392,7 +392,9 @@ WHERE " + PgServerLogTail.NoStderrLogFileMarkerSql;
             var zones = await PgLogNamedZone.ResolveBodyAsync(
                 body, logTimezoneIsUtc, logTimezoneSetting, context.PgLogZoneResolver, cancellationToken);
 
-            rows.AddRange(classifier.Classify(body, logTimezoneIsUtc, logLinePrefix, zones, out var stderrForeignZoneLines));
+            /* #12075: the target's log_error_verbosity, read with the format probe, decides whether a message's
+               SQLSTATE front is the server's. */
+            rows.AddRange(classifier.Classify(body, logTimezoneIsUtc, logLinePrefix, zones, context.PgLogErrorVerbosity, out var stderrForeignZoneLines));
             PgServerLogTail.MeasureForeignZoneLines(context, stderrForeignZoneLines);
         }
 

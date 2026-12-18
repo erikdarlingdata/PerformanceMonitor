@@ -701,6 +701,15 @@ public sealed class CollectorContext
     public bool PgLogUsesJsonlog { get; set; }
 
     /// <summary>
+    /// This target's server-wide <c>log_error_verbosity</c> (#12075), resolved by the host through
+    /// <see cref="PgLogFormatCapability.ErrorVerbosityAsync"/> BEFORE <c>BuildQuery</c> runs, in the same step as
+    /// <see cref="PgLogUsesCsvlog"/>. <c>pg_log_events</c> passes it to the stderr reader, which takes a SQLSTATE front off a
+    /// message only when it is <see cref="PgLogErrorVerbosity.Verbose"/>, or <see cref="PgLogErrorVerbosity.Unknown"/> and the
+    /// entry carries a <c>LOCATION:</c> line. Unknown (the default) is what every host that never sets it leaves it at.
+    /// </summary>
+    public PgLogErrorVerbosity PgLogErrorVerbosity { get; set; }
+
+    /// <summary>
     /// The <see cref="Encoding"/> to decode the binary route's bytes with (#4062) — the connected database's own
     /// <c>server_encoding</c>, mapped by <see cref="PgServerEncoding.TryGet"/>. Set alongside
     /// <see cref="PgReadBinaryFileGranted"/> in <c>DarlingCollectorRunner.ResolvePgReadBinaryFileGrantAsync</c>.
