@@ -2382,6 +2382,9 @@ public sealed partial class DarlingCollectorRunner
                    CollectorTargetInfo that live for the connection's whole life. */
                 await ResolvePgReadBinaryFileGrantAsync(
                     context, definition.Name, targetConnection, server, cancellationToken);
+                /* #12075: pg_log_events also reads the target's log_error_verbosity, after the format probe above. */
+                await ResolvePgLogErrorVerbosityAsync(
+                    context, definition.Name, targetConnection, server, cancellationToken);
                 /* #4251: same shape, same connection, right beside the grant check above — pg_server_config
                    is the other server-scoped PostgreSQL collector that must decide which of two query texts
                    to send before BuildQuery runs. */

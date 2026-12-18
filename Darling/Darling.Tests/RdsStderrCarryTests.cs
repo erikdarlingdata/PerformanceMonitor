@@ -472,6 +472,55 @@ public sealed class RdsStderrCarryTests
         Assert.Contains("already exists", duplicate.Detail, StringComparison.Ordinal);
     }
 
+    /* #12075: an entry whose message begins with a SQLSTATE front and has no LOCATION line. The managed route reads the front
+       by the verbosity the caller passes, so the same text is stored with or without it. */
+    private static readonly string FrontedEntry = Pfx + "ERROR:  22012: division by zero\n";
+
+    private static async Task<PgLogEvent> IngestOneEntryAsync(string entry, PgLogErrorVerbosity? verbosity)
+    {
+        var client = new FakeRds((entry, false));
+        var stored = new List<PgLogEvent>();
+
+        await using var store = NpgsqlDataSource.Create(DeadStore);
+        var ingestor = new RdsLogEventIngestor(store, TestLogHashKeys.Fixed, new RdsLogSource(_ => client))
+        {
+            RowWriter = (rows, _) =>
+            {
+                stored.AddRange(rows);
+                return Task.FromResult(rows.Count);
+            },
+        };
+
+        if (verbosity is { } read)
+        {
+            await ingestor.IngestAsync(1, "target-a", Host, logTimezoneIsUtc: true, logErrorVerbosity: read);
+        }
+        else
+        {
+            await ingestor.IngestAsync(1, "target-a", Host, logTimezoneIsUtc: true);
+        }
+
+        return Assert.Single(stored);
+    }
+
+    [Fact]
+    public async Task AVerboseSettingTakesTheSqlstateFrontOffAnEntryWithNoLocationLine()
+    {
+        var stored = await IngestOneEntryAsync(FrontedEntry, PgLogErrorVerbosity.Verbose);
+
+        Assert.Equal("division by zero", stored.Message);
+        Assert.Equal("22012", stored.SqlState);
+    }
+
+    [Fact]
+    public async Task WithoutTheSettingAnEntryWithNoLocationLineKeepsItsFront()
+    {
+        var stored = await IngestOneEntryAsync(FrontedEntry, null);
+
+        Assert.StartsWith("22012: ", stored.Message, StringComparison.Ordinal);
+        Assert.Null(stored.SqlState);
+    }
+
     [Fact]
     public void AssemblerUnfinishedTailStart_IsTheLastPrimaryLine()
     {
