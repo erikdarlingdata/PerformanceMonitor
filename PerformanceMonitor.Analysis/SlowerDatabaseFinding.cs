@@ -9,7 +9,7 @@
 namespace PerformanceMonitor.Analysis;
 
 /// <summary>
-/// The names behind <see cref="PgTargetFactKeys.ConfigSlowerDatabase"/> (#12050): one database of a server runs a statement much slower than the
+/// The names behind <see cref="PgTargetFactKeys.SlowerDatabase"/> (#12050): one database of a server runs a statement much slower than the
 /// fleet's other databases run the same statement. The decision is not here: the PostgreSQL arm of <c>get_query_fleet_summary</c> already makes it
 /// (<c>PgFingerprintSignal</c> in the store project, which this shared project cannot reference), and the collector reads it through that arm's reader,
 /// so the tool's <c>slower_than_median_x</c> and this fact agree by construction. What is here is the metadata the collector writes and the advice reads.

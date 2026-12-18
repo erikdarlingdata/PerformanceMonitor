@@ -26,7 +26,7 @@ using static Darling.Tests.QueryStoreIntervalRetentionTestKit;
 namespace Darling.Tests;
 
 /// <summary>
-/// #12050: <c>CONFIG_PG_SLOWER_DATABASE</c>, the analysis result for a database that runs one statement much slower than the fleet's other databases do.
+/// #12050: <c>PG_SLOWER_DATABASE</c>, the analysis result for a database that runs one statement much slower than the fleet's other databases do.
 /// The collector reads it through the reader behind <c>get_query_fleet_summary</c>, so it fires exactly where the tool's <c>slower_than_median_x</c> is set:
 /// at 2 times the median mean with 50 calls on each side, and it is quiet below 2 times, under 50 calls, and for a statement that ran in one database only.
 /// The card is an advisory root whose advice names the plans, the bloat and the statistics to compare.
@@ -45,11 +45,11 @@ public sealed class PgSlowerDatabaseFindingTests
     private sealed record Entry(int ServerId, string Database, long Calls, long TotalMs);
 
     [Fact]
-    public void TheCardIsAnAdvisoryRoot_GradedAtTheAdvisoryBase_AndItsAdviceNamesWhatToCompare()
+    public void TheCardRootsPastTheOrdinaryLine_AsAPgKeyNotASetting_AndItsAdviceNamesWhatToCompare()
     {
         var fact = new Fact
         {
-            Key = PgTargetFactKeys.ConfigSlowerDatabase, Value = 3, Source = PgTargetSources.ConfigSource,
+            Key = PgTargetFactKeys.SlowerDatabase, Value = 3, Source = PgTargetSources.ConfigSource,
             ObjectName = "0123456789abcdef0123456789abcdef", DatabaseName = "tenant_c",
         };
         fact.Metadata[SlowerDatabaseFinding.StatementsKey] = 1;
@@ -61,10 +61,12 @@ public sealed class PgSlowerDatabaseFindingTests
         fact.Metadata[SlowerDatabaseFinding.MinCallsKey] = 50;
         fact.Metadata[SlowerDatabaseFinding.MinRatioKey] = 2;
 
-        Assert.Equal(PgTargetScorer.ConfigAdvisoryBase, PgTargetScorer.ScoreBase(fact));
-        Assert.True(PgTargetFactKeys.IsConfigAdvisoryRoot(PgTargetFactKeys.ConfigSlowerDatabase));
+        Assert.Equal(PgTargetScorer.SlowerDatabaseSeverity, PgTargetScorer.ScoreBase(fact));
+        Assert.True(PgTargetScorer.SlowerDatabaseSeverity > 0.5);
+        Assert.False(PgTargetFactKeys.IsConfigAdvisoryRoot(PgTargetFactKeys.SlowerDatabase));
+        Assert.False(PgTargetFactKeys.SlowerDatabase.StartsWith(PgTargetFactKeys.ConfigPrefix, StringComparison.Ordinal));
 
-        var block = PgTargetAdvice.Compose(PgTargetFactKeys.ConfigSlowerDatabase, new Dictionary<string, Fact> { [fact.Key] = fact });
+        var block = PgTargetAdvice.Compose(PgTargetFactKeys.SlowerDatabase, new Dictionary<string, Fact> { [fact.Key] = fact });
         Assert.NotNull(block);
         Assert.Equal("tenant_c runs one statement 3 times slower than the median database", block!.Headline);
         Assert.Contains("fingerprint 0123456789abcdef0123456789abcdef averaged 30 ms a call over 100 calls in tenant_c", block.Investigation);
@@ -191,7 +193,7 @@ VALUES ({Interlocked.Increment(ref _collectionId)}, '{H.AddMinutes(10 + next):yy
             {
                 ServerId = serverId, ServerName = $"pg-{serverId}", TimeRangeStart = windowStart, TimeRangeEnd = windowEnd, ServerUtcOffset = TimeSpan.Zero,
             };
-            facts[serverId] = (await collector.CollectFactsAsync(context)).Where(f => f.Key == PgTargetFactKeys.ConfigSlowerDatabase).ToList();
+            facts[serverId] = (await collector.CollectFactsAsync(context)).Where(f => f.Key == PgTargetFactKeys.SlowerDatabase).ToList();
         }
 
         var json = fleetTool

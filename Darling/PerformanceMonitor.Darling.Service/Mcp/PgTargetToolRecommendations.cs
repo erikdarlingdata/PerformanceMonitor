@@ -58,7 +58,7 @@ internal static class PgTargetToolRecommendations
             new("get_pg_top_queries", "Which statements the totals cover, with the eviction passes the window recorded"),
             new("get_pg_server_config", "pg_stat_statements.max and whether a restart is pending"),
         ],
-        [PgTargetFactKeys.ConfigSlowerDatabase] =
+        [PgTargetFactKeys.SlowerDatabase] =
         [
             new("get_pg_top_queries", "group_by=fingerprint: the statement across this server's databases, with the fastest and slowest database mean"),
             new("get_pg_plans", "The plan shapes the statement ran with in the slow database and in one at the median"),

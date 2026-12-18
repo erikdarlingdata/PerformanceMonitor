@@ -182,9 +182,10 @@ public static class PgTargetFactKeys
     public const string ConfigStatStatementsEviction = "CONFIG_PG_STAT_STATEMENTS_EVICTION";
     /// <summary>#12050: a database of this server runs one statement (one fingerprint, across databases) at least twice as slow, by mean execution
     /// time, as the median database does, with at least 50 calls on each side. Presence-based like the eviction fact: it exists only when the fleet read
-    /// flags such a database and scores the 0.4 advisory base. Value = the worst flagged entry's multiple of the median, <c>ObjectName</c> = the
-    /// statement fingerprint, <c>DatabaseName</c> = the slow database, <c>Metadata</c> = <see cref="SlowerDatabaseFinding"/>'s keys.</summary>
-    public const string ConfigSlowerDatabase = "CONFIG_PG_SLOWER_DATABASE";
+    /// flags such a database and scores past the 0.5 line (<see cref="PgTargetScorer.SlowerDatabaseSeverity"/>). Value = the worst flagged entry's multiple of the
+    /// median, <c>ObjectName</c> = the statement fingerprint, <c>DatabaseName</c> = the slow database, <c>Metadata</c> = <see cref="SlowerDatabaseFinding"/>'s keys.
+    /// Not a <c>CONFIG_PG_</c> key: it is not a setting, so <c>audit_config</c> never projects it, and it is not an advisory root.</summary>
+    public const string SlowerDatabase = "PG_SLOWER_DATABASE";
     /// <summary>Context facts (value-bearing, base 0) lane 3's saturation fact reads at SCORE time.</summary>
     public const string ConfigMaxConnections = "CONFIG_PG_MAX_CONNECTIONS";
     public const string ConfigSuperuserReserved = "CONFIG_PG_SUPERUSER_RESERVED";
@@ -540,7 +541,6 @@ public static class PgTargetFactKeys
         ConfigReservedConnections => "reserved_connections",
         ConfigStatStatementsMissing => "shared_preload_libraries (pg_stat_statements)",
         ConfigStatStatementsEviction => "pg_stat_statements.max",
-        ConfigSlowerDatabase => "statement mean execution time by database",
         ConfigMemoryOvercommit => "shared_buffers + work_mem × max_connections (composite)",
         ConfigAutovacuumDisabled => "autovacuum_enabled (table reloption)",
         _ => null,
@@ -597,7 +597,6 @@ public static class PgTargetFactKeys
         ConfigWalCompression,
         ConfigStatStatementsMissing,
         ConfigStatStatementsEviction,
-        ConfigSlowerDatabase,
         ConfigAutovacuumOff,
         PostureFsync,
         PostureFullPageWrites,

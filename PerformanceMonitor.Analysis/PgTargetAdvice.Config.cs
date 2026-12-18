@@ -44,14 +44,14 @@ public static partial class PgTargetAdvice
             PgTargetFactKeys.ConfigCheckpointTimeout => ComposeCheckpointTimeoutContext(factsByKey),
             PgTargetFactKeys.ConfigWalCompression => ComposeWalCompressionContext(factsByKey),
             PgTargetFactKeys.ConfigStatStatementsEviction => ComposeStatementsEviction(factsByKey),
-            PgTargetFactKeys.ConfigSlowerDatabase => ComposeSlowerDatabase(factsByKey),
+            PgTargetFactKeys.SlowerDatabase => ComposeSlowerDatabase(factsByKey),
             _ => null,
         };
     }
 
     private static AdviceBlock ComposeSlowerDatabase(IReadOnlyDictionary<string, Fact> facts)
     {
-        facts.TryGetValue(PgTargetFactKeys.ConfigSlowerDatabase, out var fact);
+        facts.TryGetValue(PgTargetFactKeys.SlowerDatabase, out var fact);
         double Figure(string key) => fact is not null && fact.Metadata.TryGetValue(key, out var v) ? v : 0;
         var ratio = (fact?.Value ?? 0).ToString("0.#", CultureInfo.InvariantCulture);
         var database = fact?.DatabaseName is { Length: > 0 } named ? named : "one database";

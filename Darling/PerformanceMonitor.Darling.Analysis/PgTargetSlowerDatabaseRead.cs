@@ -18,7 +18,7 @@ namespace PerformanceMonitor.Darling.Analysis;
 public sealed partial class PgTargetFactCollector
 {
     /// <summary>
-    /// #12050: <c>CONFIG_PG_SLOWER_DATABASE</c>. Reads, through <see cref="DarlingPgFingerprintFleetReader.ReadSlowerDatabasesAsync"/>, the databases of
+    /// #12050: <c>PG_SLOWER_DATABASE</c>. Reads, through <see cref="DarlingPgFingerprintFleetReader.ReadSlowerDatabasesAsync"/>, the databases of
     /// this server that <c>get_query_fleet_summary</c>'s PostgreSQL arm flags (<c>slower_than_median_x</c>): the same entries and the same
     /// <see cref="PgFingerprintSignal"/>, so the tool and the analysis agree. When one or more are flagged the fact carries the worst one's multiple of the
     /// median as its value, its fingerprint as its object and its database as its database name. A server with no flagged database, or no built rollup
@@ -36,7 +36,7 @@ public sealed partial class PgTargetFactCollector
             facts.Add(new Fact
             {
                 Source = PgTargetSources.ConfigSource,
-                Key = PgTargetFactKeys.ConfigSlowerDatabase,
+                Key = PgTargetFactKeys.SlowerDatabase,
                 Value = worst.SlowerThanMedianX,
                 ObjectName = worst.Fingerprint,
                 DatabaseName = worst.DatabaseName,

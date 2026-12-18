@@ -41,18 +41,6 @@ public sealed class PgConfigAuditTextTests
         new(PgTargetFactKeys.ConfigStatStatementsMissing, PgTargetSources.ConfigSource, 0, null, false),
         new(PgTargetFactKeys.ConfigStatStatementsEviction, PgTargetSources.ConfigSource, 0, 3, false,
             FiredMeta: new() { [EvictionFinding.MaxEntriesKey] = 5000 }),
-        new(PgTargetFactKeys.ConfigSlowerDatabase, PgTargetSources.ConfigSource, 0, 3, false,
-            FiredMeta: new()
-            {
-                [SlowerDatabaseFinding.StatementsKey] = 1,
-                [SlowerDatabaseFinding.DatabasesKey] = 1,
-                [SlowerDatabaseFinding.MeanExecMsKey] = 30,
-                [SlowerDatabaseFinding.MedianMeanExecMsKey] = 10,
-                [SlowerDatabaseFinding.CallsKey] = 100,
-                [SlowerDatabaseFinding.ComparedEntriesKey] = 5,
-                [SlowerDatabaseFinding.MinCallsKey] = 50,
-                [SlowerDatabaseFinding.MinRatioKey] = 2,
-            }),
         new(PgTargetFactKeys.ConfigMaxConnections, PgTargetSources.ConfigSource, 100, null, false),
         new(PgTargetFactKeys.ConfigSuperuserReserved, PgTargetSources.ConfigSource, 3, null, false),
         new(PgTargetFactKeys.ConfigReservedConnections, PgTargetSources.ConfigSource, 0, null, false),
