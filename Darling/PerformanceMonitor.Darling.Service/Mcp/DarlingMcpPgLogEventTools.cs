@@ -246,9 +246,10 @@ public sealed class DarlingMcpPgLogEventTools
                 if (capped.Rows > 0)
                 {
                     payload["collector_cap_dropped_rows"] = capped.Rows;
-                    payload["collector_cap_note"] = string.Create(System.Globalization.CultureInfo.InvariantCulture,
-                        $"INCOMPLETE: in {CountText.Plural(capped.Cycles, "collection cycle")} of this window the target logged more than {PgSlowStatementCap.MaxRowsPerCycle:#,0} slow statements, "
-                        + $"so the collector stored the slowest {PgSlowStatementCap.MaxRowsPerCycle:#,0} of each and left out {capped.Rows:#,0} in all. "
+                    payload["collector_cap_note"] = FormattableString.Invariant(
+                        $"INCOMPLETE: in {CountText.Plural(capped.Cycles, "collection cycle")} of this window the target logged more than {PgSlowStatementCap.MaxRowsPerCycle:#,0} slow statements, ")
+                        + FormattableString.Invariant(
+                            $"so the collector stored the slowest {PgSlowStatementCap.MaxRowsPerCycle:#,0} of each and left out {capped.Rows:#,0} in all. ")
                         + "A threshold above 0 in log_min_duration_statement logs fewer statements and keeps all of them.");
                 }
 
@@ -257,8 +258,8 @@ public sealed class DarlingMcpPgLogEventTools
                 var cutTo = width!.Value;
                 payload["budget_truncated"] = true;
                 payload["message_cut_to_chars"] = cutTo;
-                payload["budget_note"] = string.Create(System.Globalization.CultureInfo.InvariantCulture,
-                    $"TRUNCATED: {cutCount:#,0} statement messages were longer than {cutTo:#,0} characters and were cut to that width so the reply fits the {McpResponseBudget.DefaultBytes:#,0}-byte response budget. "
+                payload["budget_note"] = FormattableString.Invariant(
+                    $"TRUNCATED: {cutCount:#,0} statement messages were longer than {cutTo:#,0} characters and were cut to that width so the reply fits the {McpResponseBudget.DefaultBytes:#,0}-byte response budget. ")
                     + "The statement is stored whole (up to 4,000 characters, every literal masked), only this reply shortens it. Lower limit to see the full text of fewer events.");
                 return payload.ToJsonString(McpHelpers.JsonOptions);
             }
