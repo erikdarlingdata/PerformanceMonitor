@@ -4424,6 +4424,9 @@ LIMIT 1";
         /* #12056: ONE TRANSPORT, the RDS control plane (DescribeEvents). The collector's AppliesTo (Aurora or an RDS endpoint) keeps a stock
            PostgreSQL server from reaching this, and the worker skips it as not applicable before dispatch. */
         ["pg_instance_events"] = (r, s, ct) => r.IngestPgInstanceEventsAsync(s, ct),
+        /* #12056: the CloudWatch signals of the same targets, a second transport on the same gate. A refusal of cloudwatch:GetMetricData is
+           the same RdsControlPlaneUnavailableException arm as a refused DescribeEvents, stored under this collector's own name. */
+        ["pg_instance_metrics"] = (r, s, ct) => r.IngestPgInstanceMetricsAsync(s, ct),
     };
 
     /// <summary>

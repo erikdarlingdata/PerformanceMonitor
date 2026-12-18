@@ -35,7 +35,7 @@ namespace PerformanceMonitor.Darling.Service.Mcp;
 public sealed class DarlingMcpPgInstanceEventsTools
 {
     [DarlingToolAccess(ToolAccess.Read)]
-    [McpServerTool(Name = "get_pg_instance_events"), Description("Gets control-plane events of an Aurora or RDS PostgreSQL instance from AWS, newest first, in the window ending at as_of: failover, restart, parameter_change, maintenance, low_storage, other. Filter with event_kind. Stock PostgreSQL is not_collected, it has no control plane. An empty list is not a quiet instance when the role lacks rds:DescribeEvents: that shows as a precondition, not as empty. <<GUIDE>> Gets what the AWS control plane recorded about the instance or cluster, the events no database connection can see: a failover, a restart or reboot, a parameter group change, maintenance, low storage. Each row is one event with event_time (UTC, when AWS stamped it), source_type (db-instance or db-cluster), source_id, event_kind, categories (AWS's own category names) and message (AWS's text). event_kind is a closed vocabulary: failover, restart, parameter_change, maintenance, low_storage, other. An unknown kind is refused, not read as no events. Kinds come from AWS's categories, with the message deciding only restart, since availability also covers a start and a shutdown. total_events is the window's count under the kind filter, events_returned the limit-bounded page, truncated is observed. The collector reads AWS every 15 minutes and keeps a year. Only an Aurora or RDS target is read: a self-hosted or other stock PostgreSQL target is not_collected for good, with the engine as the reason, and nothing there can be started to change it. When the role has no rds:DescribeEvents the read answers precondition with the missing action, because nothing was read and a quiet list would be taken for a quiet instance.")]
+    [McpServerTool(Name = "get_pg_instance_events"), Description("Gets control-plane events of an Aurora or RDS PostgreSQL instance from AWS, newest first, in the window ending at as_of: failover, restart, parameter_change, maintenance, low_storage, other. Filter with event_kind. instance_signals carries the newest CloudWatch value per metric (free storage, replica lag, serverless capacity, billed I/O). Stock PostgreSQL is not_collected, it has no control plane. An empty list is not a quiet instance when the role lacks rds:DescribeEvents: that shows as a precondition, not as empty. <<GUIDE>> Gets what the AWS control plane recorded about the instance or cluster, the events no database connection can see: a failover, a restart or reboot, a parameter group change, maintenance, low storage. Each row is one event with event_time (UTC, when AWS stamped it), source_type (db-instance or db-cluster), source_id, event_kind, categories (AWS's own category names) and message (AWS's text). event_kind is a closed vocabulary: failover, restart, parameter_change, maintenance, low_storage, other. An unknown kind is refused, not read as no events. Kinds come from AWS's categories, with the message deciding only restart, since availability also covers a start and a shutdown. total_events is the window's count under the kind filter, events_returned the limit-bounded page, truncated is observed. The collector reads AWS every 15 minutes and keeps a year. Only an Aurora or RDS target is read: a self-hosted or other stock PostgreSQL target is not_collected for good, with the engine as the reason, and nothing there can be started to change it. When the role has no rds:DescribeEvents the read answers precondition with the missing action, because nothing was read and a quiet list would be taken for a quiet instance. instance_signals is a sibling of events for the same window, read from CloudWatch by its own collector every 5 minutes: one entry per metric and source with value, unit, metric_time (UTC, when CloudWatch stamped the datapoint) and age_minutes against the window end. The metrics are FreeLocalStorage (Aurora) and FreeStorageSpace (RDS) in bytes, ServerlessDatabaseCapacity in ACUs, AuroraReplicaLag in milliseconds and ReplicaLag in seconds, and the Aurora cluster volume VolumeReadIOPs and VolumeWriteIOPs as billed I/O counts per period. A metric the engine does not publish has no entry, which is not zero. Low free storage fails sorts and temp files, the twin of tempdb full. A stale age_minutes means the metric stopped publishing. signals_note says why the list is empty, and a role without cloudwatch:GetMetricData is named there as a precondition while the events still read.")]
     public static async Task<string> GetPgInstanceEvents(
         NpgsqlDataSource postgres,
         [Description("Server name or display name.")] string? server_name = null,
@@ -70,24 +70,37 @@ public sealed class DarlingMcpPgInstanceEventsTools
             var page = await DarlingPgInstanceEventsReader.GetEventsAsync(
                 postgres, resolved.ServerId, windowStart, windowEnd, kindFilter, limit + 1, cancellationToken);
 
+            /* #12056: the newest CloudWatch datapoint per signal in the same window, a sibling field of the events. */
+            var signals = await DarlingPgInstanceEventsReader.GetSignalsAsync(postgres, resolved.ServerId, windowStart, windowEnd, cancellationToken);
+
             if (page.Rows.Count == 0)
             {
                 /* Capability first (a stock PostgreSQL target has no control plane), then what the collector's own last run recorded
                    (a refused DescribeEvents is stored as PERMISSIONS with the missing action), then the quiet answer. */
-                return await DarlingServerOfflineNote.EmptyAsync(postgres, resolved.ServerId, resolved.DisplayName, windowEnd, await DarlingEngineCapability.NotCollectedStatusAsync(
-                    postgres, resolved.ServerId, resolved.DisplayName, "pg_instance_events", cancellationToken)
+                var gateStatus = await DarlingEngineCapability.NotCollectedStatusAsync(
+                        postgres, resolved.ServerId, resolved.DisplayName, "pg_instance_events", cancellationToken)
                     ?? await DarlingRuntimePrecondition.StatusAsync(
                         postgres, resolved.ServerId, resolved.DisplayName, "pg_instance_events", cancellationToken)
-                    ?? await StockPostgresStatusAsync(postgres, resolved.ServerId, resolved.DisplayName, cancellationToken)
-                    ?? McpHelpers.Status(
-                        "empty",
-                        $"No control-plane event{(kindFilter is null ? string.Empty : $" of kind '{kindFilter}'")} was stored for "
-                        + $"{resolved.DisplayName} {McpHelpers.InTheLast(CountText.Plural(hours_back, "hour"))}. AWS recorded none, "
-                        + "which is the healthy answer, or the collector has not read the window yet (get_collection_health shows its last run).",
-                        (await DarlingMcpWindowNotice.ReadEventAsync(
-                            () => DarlingMcpWindowNotice.Probe(postgres, "pg_instance_events", resolved.ServerName, windowStart, windowEnd, cancellationToken),
-                            null, windowStart, windowEnd, "pg_instance_events", emptyAnswer: true, logger: logger, cancellationToken: cancellationToken)).AsHints()),
-                    cancellationToken, windowStart);
+                    ?? await StockPostgresStatusAsync(postgres, resolved.ServerId, resolved.DisplayName, cancellationToken);
+
+                /* A quiet event list that holds signals is still an answer with the signals in it: low local storage on an instance that
+                   has had no event is the case the signals exist for. A gate answer (not collected, a refused grant) keeps its own shape. */
+                if (gateStatus is not null || signals.Count == 0)
+                {
+                    return await DarlingServerOfflineNote.EmptyAsync(postgres, resolved.ServerId, resolved.DisplayName, windowEnd, gateStatus
+                        ?? McpHelpers.Status(
+                            "empty",
+                            $"No control-plane event{(kindFilter is null ? string.Empty : $" of kind '{kindFilter}'")} was stored for "
+                            + $"{resolved.DisplayName} {McpHelpers.InTheLast(CountText.Plural(hours_back, "hour"))}. AWS recorded none, "
+                            + "which is the healthy answer, or the collector has not read the window yet (get_collection_health shows its last run)."
+                            + (await SignalsPreconditionAsync(postgres, resolved.ServerId, resolved.DisplayName, cancellationToken) is { } refused
+                                ? " The CloudWatch signals are not being read either: " + refused
+                                : string.Empty),
+                            (await DarlingMcpWindowNotice.ReadEventAsync(
+                                () => DarlingMcpWindowNotice.Probe(postgres, "pg_instance_events", resolved.ServerName, windowStart, windowEnd, cancellationToken),
+                                null, windowStart, windowEnd, "pg_instance_events", emptyAnswer: true, logger: logger, cancellationToken: cancellationToken)).AsHints()),
+                        cancellationToken, windowStart);
+                }
             }
 
             var truncated = page.Rows.Count > limit;
@@ -96,7 +109,7 @@ public sealed class DarlingMcpPgInstanceEventsTools
             /* The floor is the earlier of the coverage probe and the oldest event shown: the first run stores events from before itself. */
             var notice = await DarlingMcpWindowNotice.ReadEventAsync(
                 () => DarlingMcpWindowNotice.Probe(postgres, "pg_instance_events", resolved.ServerName, windowStart, windowEnd, cancellationToken),
-                rows.Min(r => r.EventTimeUtc), windowStart, windowEnd, "pg_instance_events", logger: logger, cancellationToken: cancellationToken);
+                rows.Count == 0 ? null : rows.Min(r => r.EventTimeUtc), windowStart, windowEnd, "pg_instance_events", logger: logger, cancellationToken: cancellationToken);
 
             var json = JsonSerializer.Serialize(new
             {
@@ -110,8 +123,8 @@ public sealed class DarlingMcpPgInstanceEventsTools
                 total_events = page.WindowTotal,
                 truncated,
                 order = "newest first",
-                oldest_returned_at = McpHelpers.FormatUtcInstant(rows[^1].EventTimeUtc),
-                newest_returned_at = McpHelpers.FormatUtcInstant(rows[0].EventTimeUtc),
+                oldest_returned_at = rows.Count == 0 ? null : McpHelpers.FormatUtcInstant(rows[^1].EventTimeUtc),
+                newest_returned_at = rows.Count == 0 ? null : McpHelpers.FormatUtcInstant(rows[0].EventTimeUtc),
                 note = "event_time is when AWS stamped the event, not when the collector found it. event_kind comes from AWS's own "
                      + "category names, with the message deciding only restart. total_events is the window's count under the kind "
                      + "filter and events_returned is this page. A short list is not proof of a quiet instance unless the collector's "
@@ -125,6 +138,16 @@ public sealed class DarlingMcpPgInstanceEventsTools
                     categories = r.Categories,
                     message = r.Message,
                 }),
+                instance_signals = signals.Select(g => new
+                {
+                    source_id = g.SourceId,
+                    metric = g.MetricName,
+                    value = g.Value,
+                    unit = g.Unit,
+                    metric_time = McpHelpers.FormatUtcInstant(g.MetricTimeUtc),
+                    age_minutes = (int)Math.Max(0, (windowEnd - g.MetricTimeUtc).TotalMinutes),
+                }),
+                signals_note = await SignalsNoteAsync(postgres, resolved.ServerId, resolved.DisplayName, signals.Count, cancellationToken),
             }, McpHelpers.JsonOptions);
 
             /* A failed probe costs the notice, never the rows (see DarlingMcpWindowNotice.ReadAsync). */
@@ -134,6 +157,40 @@ public sealed class DarlingMcpPgInstanceEventsTools
         {
             return McpHelpers.FormatError("get_pg_instance_events", ex);
         }
+    }
+
+    /// <summary>
+    /// Says why <c>instance_signals</c> is empty, or that it is not (#12056). The signals have their own collector, so a role without
+    /// <c>cloudwatch:GetMetricData</c> shows as that collector's own precondition and never as the events' state: the events can be read
+    /// while the signals are refused.
+    /// </summary>
+    private static async Task<string> SignalsNoteAsync(
+        NpgsqlDataSource postgres, int serverId, string serverName, int signalCount, CancellationToken cancellationToken)
+    {
+        if (signalCount > 0)
+        {
+            return "instance_signals holds the newest CloudWatch datapoint per metric in the window, with its own metric_time and age_minutes. "
+                + "A metric the engine does not publish has no entry. A value is the average over its period, in the unit shown.";
+        }
+
+        return await SignalsPreconditionAsync(postgres, serverId, serverName, cancellationToken)
+            ?? "No CloudWatch signal datapoint was stored in the window. The collector reads CloudWatch every 5 minutes (get_collection_health shows its last run).";
+    }
+
+    /// <summary>The message of the signals collector's own stored precondition (a refused <c>cloudwatch:GetMetricData</c>), or null when its last run recorded none.</summary>
+    private static async Task<string?> SignalsPreconditionAsync(
+        NpgsqlDataSource postgres, int serverId, string serverName, CancellationToken cancellationToken)
+    {
+        var precondition = await DarlingRuntimePrecondition.StatusAsync(postgres, serverId, serverName, "pg_instance_metrics", cancellationToken);
+
+        if (precondition is null)
+        {
+            return null;
+        }
+
+        using var document = JsonDocument.Parse(precondition);
+
+        return document.RootElement.TryGetProperty("message", out var message) && message.GetString() is { Length: > 0 } text ? text : null;
     }
 
     /// <summary>

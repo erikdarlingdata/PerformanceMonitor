@@ -117,6 +117,8 @@ public static class CollectorCatalog
         PgDatabaseSizeStatsCollector.Instance,
         /* #12056: the control-plane events of an Aurora or RDS PostgreSQL instance, read from RDS DescribeEvents. A plain table with no SQL route. */
         PgInstanceEventsCollector.Instance,
+        /* #12056: the CloudWatch instance signals (free local storage, serverless capacity, replica lag, billed I/O) of the same targets. A plain table with no SQL route. */
+        PgInstanceMetricsCollector.Instance,
     };
 
     /// <summary>Name → definition, for the by-name target-gate lookup. Built once from <see cref="All"/>.</summary>

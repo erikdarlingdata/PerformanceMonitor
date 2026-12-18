@@ -51,9 +51,9 @@ public sealed class RdsControlPlaneUnavailableException : Exception
         ArgumentNullException.ThrowIfNull(requiredActions);
 
         return $"{awsMessage}. The MONITORING HOST's IAM role lacks a grant this source needs, which is not a database grant: "
-            + "instance events (failover, restart, parameter changes, maintenance) come from the AWS control plane, "
+            + "instance events (failover, restart, parameter changes, maintenance) and instance signals (free storage, replica lag) come from the AWS control plane and CloudWatch, "
             + $"so the role needs {string.Join(", ", requiredActions)}. "
-            + "Nothing was read this cycle: this is NOT 'no events happened'.";
+            + "Nothing was read this cycle: this is NOT 'no events happened' and NOT a healthy signal value.";
     }
 
     /// <summary>

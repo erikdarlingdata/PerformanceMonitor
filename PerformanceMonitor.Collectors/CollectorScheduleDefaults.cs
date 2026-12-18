@@ -453,6 +453,11 @@ public static class CollectorScheduleDefaults
            PostgreSQL configuration snapshots: an instance reports a handful of events a day, and "when did it last fail over" is asked
            months later. */
         ["pg_instance_events"] = new(15, 365),
+        /* #12056 CloudWatch instance signals. FIVE MINUTES, because RDS publishes most of these metrics at a one or five minute period and a
+           local disk filling is a minutes-scale event, and one GetMetricData call per server per cycle is the whole cost. THIRTY DAYS of
+           retention: a signal is read as the newest value, and the table holds a handful of rows per cycle, so the history is a short
+           trend rather than a record. */
+        ["pg_instance_metrics"] = new(5, 30),
     };
 
     /// <summary>

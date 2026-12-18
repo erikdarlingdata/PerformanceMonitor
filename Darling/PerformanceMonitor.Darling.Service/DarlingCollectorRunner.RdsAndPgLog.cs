@@ -794,6 +794,44 @@ LIMIT 1";
             RdsIngestNote(outcome, RdsEventsNotReachedNote, RdsEventsEmptyNote));
     }
 
+    private RdsInstanceMetricsIngestor? _rdsMetrics;
+
+    internal RdsInstanceMetricsIngestor PublishedRdsMetricsIngestor()
+        => LazyInitializer.EnsureInitialized(ref _rdsMetrics, () => new RdsInstanceMetricsIngestor(_postgres, logger: _logger, verifier: _rdsVerifier, roles: _awsRoles));
+
+    /// <summary>#12056: hands this runner the signals ingestor <see cref="PublishedRdsMetricsIngestor"/> returns, so a test can run the worker's dispatch over a fake CloudWatch client.</summary>
+    internal void UseRdsMetricsIngestorForTests(RdsInstanceMetricsIngestor ingestor) => Volatile.Write(ref _rdsMetrics, ingestor);
+
+    /// <summary>
+    /// The CloudWatch instance signals of an Aurora or RDS target (#12056): the newest datapoint of free local storage, serverless
+    /// capacity, replica lag and billed volume I/O. The only route, and the collector's own gate
+    /// (<see cref="PgInstanceMetricsCollector.AppliesTo"/>) keeps a stock server from reaching it.
+    /// </summary>
+    public async Task<CollectorRunResult> IngestPgInstanceMetricsAsync(
+        ServerRuntime server, CancellationToken cancellationToken)
+    {
+        var ingestor = PublishedRdsMetricsIngestor();
+
+        var host = new NpgsqlConnectionStringBuilder(server.ConnectionString).Host ?? string.Empty;
+
+        var started = Stopwatch.GetTimestamp();
+
+        var outcome = await ingestor.IngestAsync(
+            server.ServerId, server.StorageName, host, server.ConnectionString, server.Config.AwsRoleKey, cancellationToken);
+
+        var (sqlMs, storageMs) = RdsRunPhases((long)Stopwatch.GetElapsedTime(started).TotalMilliseconds, outcome.StoreMs);
+
+        return new CollectorRunResult(outcome.Rows, sqlMs, storageMs, CollectorContext.NoMeasurements,
+            RdsIngestNote(outcome, RdsMetricsNotReachedNote, RdsMetricsEmptyNote));
+    }
+
+    /// <summary>CloudWatch answered and held no datapoint newer than the stored one.</summary>
+    internal const string RdsMetricsEmptyNote = "no new CloudWatch signal datapoint this cycle";
+
+    /// <summary>CloudWatch was never asked: this host is not an RDS or Aurora endpoint.</summary>
+    internal const string RdsMetricsNotReachedNote =
+        "this target's host is not an RDS or Aurora endpoint, so CloudWatch was not queried - this cycle did not look";
+
     /// <summary>DescribeEvents answered and held no event newer than the stored one.</summary>
     internal const string RdsEventsEmptyNote = "no new RDS events this cycle";
 

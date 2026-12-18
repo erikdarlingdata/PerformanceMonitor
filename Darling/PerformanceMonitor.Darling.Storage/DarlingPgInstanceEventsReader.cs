@@ -37,6 +37,14 @@ public static class DarlingPgInstanceEventsReader
         string Categories,
         string Message);
 
+    /// <summary>The newest datapoint of one CloudWatch signal of one instance or cluster (#12056).</summary>
+    public readonly record struct PgInstanceSignalRow(
+        string SourceId,
+        string MetricName,
+        double Value,
+        string Unit,
+        DateTime MetricTimeUtc);
+
     /// <summary>The rows plus the window's event count under the same kind filter.</summary>
     public readonly record struct PgInstanceEventsPage(IReadOnlyList<PgInstanceEventRow> Rows, int WindowTotal);
 
@@ -59,6 +67,56 @@ public static class DarlingPgInstanceEventsReader
         ORDER BY e.event_time DESC, e.source_id
         LIMIT $5
         """;
+
+    /// <summary>
+    /// The newest datapoint per signal and source in the window (#12056), from <c>pg_instance_metrics</c>. The table holds a handful of
+    /// rows per collection, so <c>DISTINCT ON</c> over the window is a small scan on the <c>(server_id, collection_time)</c> index. A signal
+    /// that stopped publishing keeps its last datapoint here with its own <c>metric_time</c>, which the tool shows.
+    /// </summary>
+    public const string SignalsSql = """
+        SELECT DISTINCT ON (m.source_id, m.metric_name)
+            m.source_id,
+            m.metric_name,
+            m.metric_value,
+            m.unit,
+            m.metric_time
+        FROM pg_instance_metrics AS m
+        WHERE m.server_id = $1
+        AND   m.metric_time > $2
+        AND   m.metric_time <= $3
+        AND   m.collection_time >= $2
+        ORDER BY m.source_id, m.metric_name, m.metric_time DESC
+        """;
+
+    public static async Task<IReadOnlyList<PgInstanceSignalRow>> GetSignalsAsync(
+        NpgsqlDataSource dataSource,
+        int serverId,
+        DateTime startUtc,
+        DateTime endUtc,
+        CancellationToken cancellationToken = default)
+    {
+        var rows = new List<PgInstanceSignalRow>();
+
+        await using var command = dataSource.CreateCommand(SignalsSql);
+        command.CommandTimeout = StorageCommandDeadlines.McpReadSeconds;
+        command.Parameters.AddWithValue(serverId);
+        command.Parameters.AddWithValue(DateTime.SpecifyKind(startUtc, DateTimeKind.Unspecified));
+        command.Parameters.AddWithValue(DateTime.SpecifyKind(endUtc, DateTimeKind.Unspecified));
+
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+
+        while (await reader.ReadAsync(cancellationToken))
+        {
+            rows.Add(new PgInstanceSignalRow(
+                SourceId: reader.IsDBNull(0) ? string.Empty : reader.GetString(0),
+                MetricName: reader.GetString(1),
+                Value: reader.GetDouble(2),
+                Unit: reader.IsDBNull(3) ? string.Empty : reader.GetString(3),
+                MetricTimeUtc: DateTime.SpecifyKind(reader.GetDateTime(4), DateTimeKind.Utc)));
+        }
+
+        return rows;
+    }
 
     public static async Task<PgInstanceEventsPage> GetEventsAsync(
         NpgsqlDataSource dataSource,
