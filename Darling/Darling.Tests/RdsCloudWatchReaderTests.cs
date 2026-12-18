@@ -64,8 +64,8 @@ public class RdsCloudWatchReaderTests
                 {
                     Id = query.Id,
                     Label = query.Label,
-                    Timestamps = points.Select(p => (DateTime?)p.At).ToList(),
-                    Values = points.Select(p => (double?)p.Value).ToList(),
+                    Timestamps = points.Select(p => p.At).ToList(),
+                    Values = points.Select(p => p.Value).ToList(),
                 });
             }
 

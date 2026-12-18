@@ -152,10 +152,8 @@ public static class RdsCloudWatchReader
 
                     for (var p = 0; p < Math.Min(timestamps.Count, values.Count); p++)
                     {
-                        if (timestamps[p] is not DateTime at || values[p] is not double value)
-                        {
-                            continue;
-                        }
+                        var at = timestamps[p];
+                        var value = values[p];
 
                         /* The order a page comes in is not relied on, and a series split over pages keeps its newest point. */
                         if (!newest.TryGetValue(name, out var held) || at > held.At)
