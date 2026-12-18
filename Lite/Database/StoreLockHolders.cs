@@ -26,7 +26,7 @@ public sealed record StoreLockHolder(string Name, bool Write, TimeSpan Held);
 /// </summary>
 internal static class StoreLockHolders
 {
-    private sealed record Entry(string Name, bool Write, long StartedTimestamp, string Label, bool BlocksReaders);
+    private sealed record Entry(string Name, bool Write, long StartedTimestamp, string Label);
 
     private static readonly ConcurrentDictionary<long, Entry> s_holds = new();
     private static long s_nextId;
@@ -51,19 +51,15 @@ internal static class StoreLockHolders
     /// <summary>The mark added to a stale holder's name.</summary>
     internal const string StaleMark = " (stale?)";
 
-    /// <summary>
-    /// The upgradeable read lock is registered as a write hold, since it excludes every writer, but it admits readers, so it is
-    /// not what a waiting reader is behind (#11654). <paramref name="upgradeable"/> keeps it out of the read wait's attribution.
-    /// </summary>
-    internal static long Register(string? member, string? file, bool write, bool upgradeable = false)
-        => Register(member, file, write, Stopwatch.GetTimestamp(), upgradeable);
+    internal static long Register(string? member, string? file, bool write)
+        => Register(member, file, write, Stopwatch.GetTimestamp());
 
     /// <summary>The start time is a parameter so a test can register an entry that is already old.</summary>
-    internal static long Register(string? member, string? file, bool write, long startedTimestamp, bool upgradeable = false)
+    internal static long Register(string? member, string? file, bool write, long startedTimestamp)
     {
         var id = Interlocked.Increment(ref s_nextId);
         var name = Name(member, file);
-        s_holds[id] = new Entry(name, write, startedTimestamp, Label(member, file), write && !upgradeable);
+        s_holds[id] = new Entry(name, write, startedTimestamp, Label(member, file));
         if (!write)
         {
             foreach (var watch in Volatile.Read(ref s_watches)) watch.Opened(id, name);
@@ -144,13 +140,13 @@ internal static class StoreLockHolders
     /// </summary>
     internal static string Label(string? member, string? file) => string.IsNullOrEmpty(member) ? Name(member, file) : member;
 
-    /// <summary>The holds now open that keep a new reader out: the write holds, not the upgradeable one (#11654).</summary>
+    /// <summary>The holds now open that keep a new reader out: the write holds (#11654).</summary>
     internal static List<(long Id, string Label, long Start)> OpenReaderBlockingHolds()
     {
         var open = new List<(long, string, long)>();
         foreach (var (id, e) in s_holds)
         {
-            if (e.BlocksReaders) open.Add((id, e.Label, e.StartedTimestamp));
+            if (e.Write) open.Add((id, e.Label, e.StartedTimestamp));
         }
 
         return open;
@@ -159,7 +155,7 @@ internal static class StoreLockHolders
     internal static void Unregister(long id)
     {
         /* #11654: a write hold leaves its span in the read wait history before the registry drops it, so a reader that asks in between finds it in one place or the other. */
-        if (s_holds.TryGetValue(id, out var ended) && ended.BlocksReaders)
+        if (s_holds.TryGetValue(id, out var ended) && ended.Write)
         {
             StoreLockWaitHistory.RecordHold(id, ended.Label, ended.StartedTimestamp, Stopwatch.GetTimestamp());
         }

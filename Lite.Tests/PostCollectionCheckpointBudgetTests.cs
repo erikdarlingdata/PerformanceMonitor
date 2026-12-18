@@ -22,8 +22,8 @@ namespace PerformanceMonitorLite.Tests;
 /// CHECKPOINT, and the CHECKPOINT parked the UI reads and the next collector behind it. The wait is bounded by
 /// the write-lock budget: on a timeout this round's CHECKPOINT is skipped and the next round retries.
 ///
-/// <para>#11264: the CHECKPOINT holds the checkpoint lock, which keeps writers out and lets readers run beside it,
-/// so a read in flight no longer makes it wait or skip. A writer in flight still does.</para>
+/// <para>#12041: the CHECKPOINT holds the write lock again (DuckDB can cut the file short when a read runs beside its truncate,
+/// duckdb#29206), so a read in flight makes it wait within the same budget, and skip the round when the budget runs out, as a writer does.</para>
 ///
 /// <para>In the reset-gate collection because the write lock is one per process: a test that holds a lock for a
 /// moment should not run beside the tests that take the write lock with a timeout.</para>
@@ -92,7 +92,7 @@ public sealed class PostCollectionCheckpointBudgetTests : IDisposable
     }
 
     [Fact]
-    public async Task AReadInFlight_DoesNotMakeTheCheckpointWaitOrSkip()
+    public async Task AReadInFlight_MakesTheCheckpointGiveUpWithinTheBudget_NotRunBesideTheRead()
     {
         var service = await OpenAsync();
         var (reader, release) = HoldLock(_duckDb!, write: false);
@@ -101,7 +101,7 @@ public sealed class PostCollectionCheckpointBudgetTests : IDisposable
             var ran = await Task.Run(() => service.RunPostCollectionCheckpointAsync(TimeSpan.FromMilliseconds(300), CancellationToken.None))
                 .WaitAsync(TimeSpan.FromSeconds(20), TestContext.Current.CancellationToken);
 
-            Assert.True(ran, "a read in flight made the CHECKPOINT skip this round");
+            Assert.False(ran, "the CHECKPOINT ran beside a read in flight");
         }
         finally
         {
