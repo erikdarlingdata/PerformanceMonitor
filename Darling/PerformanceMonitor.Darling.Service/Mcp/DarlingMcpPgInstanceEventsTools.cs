@@ -241,9 +241,12 @@ public sealed class DarlingMcpPgInstanceEventsTools
             : "AWS reported no pending maintenance action in the newest snapshot, which is the quiet answer.";
     }
 
+    /// <summary>The message of the cluster collector's own engine answer or stored precondition (a refused <c>rds:DescribePendingMaintenanceActions</c>), or null when neither applies.</summary>
     private static async Task<string?> ClusterPreconditionAsync(
         NpgsqlDataSource postgres, int serverId, string serverName, CancellationToken cancellationToken)
-        => await PreconditionMessageAsync(postgres, serverId, serverName, "pg_instance_cluster", cancellationToken);
+        => PreconditionMessage(
+            await DarlingEngineCapability.NotCollectedStatusAsync(postgres, serverId, serverName, "pg_instance_cluster", cancellationToken)
+            ?? await DarlingRuntimePrecondition.StatusAsync(postgres, serverId, serverName, "pg_instance_cluster", cancellationToken));
 
     private static async Task<string> SignalsNoteAsync(
         NpgsqlDataSource postgres, int serverId, string serverName, int signalCount, CancellationToken cancellationToken)
@@ -259,18 +262,17 @@ public sealed class DarlingMcpPgInstanceEventsTools
     }
 
     /// <summary>The message of the signals collector's own engine answer or stored precondition (a refused <c>cloudwatch:GetMetricData</c>), or null when neither applies.</summary>
-    private static Task<string?> SignalsPreconditionAsync(
+    private static async Task<string?> SignalsPreconditionAsync(
         NpgsqlDataSource postgres, int serverId, string serverName, CancellationToken cancellationToken)
-        => PreconditionMessageAsync(postgres, serverId, serverName, "pg_instance_metrics", cancellationToken);
-
-    private static async Task<string?> PreconditionMessageAsync(
-        NpgsqlDataSource postgres, int serverId, string serverName, string collector, CancellationToken cancellationToken)
-    {
         /* The same two questions as the events, asked of the signals collector: the engine first (a target the collector's gate shuts out),
-           then what its own last run recorded (a refused cloudwatch:GetMetricData). */
-        var precondition = await DarlingEngineCapability.NotCollectedStatusAsync(postgres, serverId, serverName, collector, cancellationToken)
-            ?? await DarlingRuntimePrecondition.StatusAsync(postgres, serverId, serverName, collector, cancellationToken);
+           then what its own last run recorded (a refused cloudwatch:GetMetricData). The collector names stay literals: the wiring census
+           reads them from the call. */
+        => PreconditionMessage(
+            await DarlingEngineCapability.NotCollectedStatusAsync(postgres, serverId, serverName, "pg_instance_metrics", cancellationToken)
+            ?? await DarlingRuntimePrecondition.StatusAsync(postgres, serverId, serverName, "pg_instance_metrics", cancellationToken));
 
+    private static string? PreconditionMessage(string? precondition)
+    {
         if (precondition is null)
         {
             return null;
