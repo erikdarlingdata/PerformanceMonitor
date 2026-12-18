@@ -154,14 +154,14 @@ public sealed class PgSlowerDatabaseFindingTests
     /// WAL flushes and not a statistics or index problem, so none of them is a slower-database candidate. The fleet listing keeps them.
     /// </summary>
     [Theory]
-    [InlineData("COMMIT")]
-    [InlineData("/* app='x' */ ROLLBACK  -- tag")]
-    [InlineData("SELECT $1")]
-    [InlineData("SET search_path = $1")]
-    public async Task Collector_IsQuietForTransactionControl_ThoughTheFleetListingFlagsIt(string text)
+    [InlineData("COMMIT", "COMMIT")]
+    [InlineData("/* app='x' */ ROLLBACK  -- tag", "ROLLBACK")]
+    [InlineData("SELECT $1", "SELECT $1")]
+    [InlineData("SET search_path = $1", "SET search_path = $1")]
+    public async Task Collector_IsQuietForTransactionControl_ThoughTheFleetListingFlagsIt(string text, string normalized)
     {
         var (facts, json, _) = await RunAsync(
-            [new(1, "tenant_a", 100, 1_000, text), new(1, "tenant_b", 100, 1_000, text), new(2, "tenant_c", 100, 3_000, text)], fleetTool: true);
+            [new(1, "tenant_a", 100, 1_000, text), new(1, "tenant_b", 100, 1_000, text), new(2, "tenant_c", 100, 3_000, text)], fleetTool: true, fleetText: normalized);
 
         Assert.All(facts.Values, list => Assert.Empty(list));
         var flagged = JsonDocument.Parse(json!).RootElement.GetProperty("servers").EnumerateArray()
@@ -191,7 +191,7 @@ public sealed class PgSlowerDatabaseFindingTests
     /// Seeds the statement's entries on the two servers (one queryid per entry, one hour of samples, the hourly rollup built) and returns the facts
     /// the collector emits for each server, and the fleet tool's answer for the statement when asked.
     /// </summary>
-    private static async Task<(Dictionary<int, List<Fact>> Facts, string? Json, long RollupReads)> RunAsync(Entry[] entries, bool fleetTool = false)
+    private static async Task<(Dictionary<int, List<Fact>> Facts, string? Json, long RollupReads)> RunAsync(Entry[] entries, bool fleetTool = false, string? fleetText = null)
     {
         Assert.SkipWhen(string.IsNullOrEmpty(BaseConnectionString), "Set DARLING_TEST_PG to run the live slower-database fact pins.");
         var ct = TestContext.Current.CancellationToken;
@@ -237,7 +237,7 @@ VALUES ({Interlocked.Increment(ref _collectionId)}, '{H.AddMinutes(10 + next):yy
         }
 
         var json = fleetTool
-            ? await DarlingMcpQueryFleetSummaryTools.GetQueryFleetSummary(postgres, Sha256(entries[0].Text), 24, "2026-11-18T04:30:00Z", 50, null, ct)
+            ? await DarlingMcpQueryFleetSummaryTools.GetQueryFleetSummary(postgres, Sha256(fleetText ?? entries[0].Text), 24, "2026-11-18T04:30:00Z", 50, null, ct)
             : null;
         return (facts, json, rollupReads.Count);
     }
