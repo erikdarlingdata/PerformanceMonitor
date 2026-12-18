@@ -137,6 +137,10 @@ public static partial class PgTargetScorer
             case PgTargetFactKeys.ConfigStatStatementsEviction:
                 return fact.Value > 0 ? ConfigAdvisoryBase : 0.0;
 
+            /* #12050, presence-based: the fact exists only when the fleet read flags a database, so the advisory base is flat. */
+            case PgTargetFactKeys.ConfigSlowerDatabase:
+                return fact.Value > 0 ? ConfigAdvisoryBase : 0.0;
+
             /* ── owner: vacuum (lane 4) ── */
 
             /* engine-defined / posture: AutovacuumOffPostureSeverity when autovacuum = off (Value 1), 0 when on. */

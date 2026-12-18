@@ -1333,6 +1333,10 @@ public sealed class DarlingMcpTools
         PgTargetFactKeys.ConfigStatStatementsEviction
             => fact.Value.ToString("0", CultureInfo.InvariantCulture) + " of " + EvictionFinding.WindowHours + " hours",
 
+        /* #12050: the worst database's multiple of the median mean execution time. */
+        PgTargetFactKeys.ConfigSlowerDatabase
+            => fact.Value.ToString("0.#", CultureInfo.InvariantCulture) + " times",
+
         /* A ratio of the configured worst case to the host's physical memory — stated as what it divides, so
            1.4 cannot be read as 1.4 GB. */
         PgTargetFactKeys.ConfigMemoryOvercommit

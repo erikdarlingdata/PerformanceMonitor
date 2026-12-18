@@ -120,6 +120,42 @@ CREATE TABLE IF NOT EXISTS collect.pg_statement_fingerprint_hourly_state
 """;
 
     /// <summary>
+    /// The fingerprints one server could be the slow side of (#12050): the ones where at least one of its databases ran the statement $4 times
+    /// or more in the window, heaviest first, at most $5. Same window and same rollup-plus-raw-tail split as <see cref="FingerprintRowsSql"/>
+    /// ($1 window start rounded down to the hour, $2 window end), $3 the server_id. Rows: statement_fingerprint, server_name.
+    /// </summary>
+    public const string SlowerDatabaseCandidatesSql = $"""
+        WITH cut AS (
+            SELECT server_id, greatest(least(built_through, date_trunc('hour', $2::timestamp)), $1::timestamp) AS cut_at
+            FROM collect.pg_statement_fingerprint_hourly_state
+            WHERE server_id = $3::integer
+        ),
+        seg AS (
+            SELECT r.statement_fingerprint, r.database_id, r.calls, r.total_exec_time_ms
+            FROM cut
+            JOIN collect.pg_statement_fingerprint_hourly AS r ON r.server_id = cut.server_id
+            WHERE r.statement_fingerprint IS NOT NULL AND r.hour_start >= $1::timestamp AND r.hour_start < cut.cut_at
+            UNION ALL
+            SELECT t.statement_fingerprint, s.database_id, s.delta_calls, coalesce(s.delta_total_exec_time_ms, 0)
+            FROM cut
+            JOIN collect.pg_statement_stats AS s ON s.server_id = cut.server_id AND s.collection_time >= cut.cut_at AND s.collection_time <= $2::timestamp
+            JOIN collect.pg_statement_text AS t ON t.server_id = s.server_id AND t.queryid = s.queryid AND t.statement_fingerprint IS NOT NULL
+            WHERE s.delta_calls > 0 AND {NotServiceStatementSql}
+        ),
+        per_database AS (
+            SELECT statement_fingerprint, database_id, sum(calls) AS calls, sum(total_exec_time_ms) AS total_exec_time_ms
+            FROM seg
+            GROUP BY statement_fingerprint, database_id
+            HAVING sum(calls) >= $4::bigint
+        )
+        SELECT p.statement_fingerprint, (SELECT sv.server_name FROM collect.servers AS sv WHERE sv.server_id = $3::integer) AS server_name
+        FROM per_database AS p
+        GROUP BY p.statement_fingerprint
+        ORDER BY sum(p.total_exec_time_ms) DESC, p.statement_fingerprint
+        LIMIT $5::integer
+""";
+
+    /// <summary>
     /// What the window holds that has no fingerprint (withheld text, or text not stored yet), same parameters as <see cref="FingerprintRowsSql"/>
     /// without $3. One row: calls, total_exec_time_ms.
     /// </summary>
