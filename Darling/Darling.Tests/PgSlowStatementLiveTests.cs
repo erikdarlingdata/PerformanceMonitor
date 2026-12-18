@@ -83,9 +83,11 @@ public sealed class PgSlowStatementLiveTests
 
             var summary = await DarlingPgSlowStatementReader.GetSlowStatementsAsync(source, ServerId, start, end, 10, ct);
             Assert.Equal(new long?[] { 90000, 7000, 1500 }, summary.Slowest.Select(s => s.DurationMs).ToArray());
-            /* Two shapes by the same user differ in their text, so the roll-up has three groups ranked by total time. */
-            Assert.Equal(3, summary.ByStatement.Count);
-            Assert.Equal(90000, summary.ByStatement[0].TotalMs);
+            /* The first two lines are one statement shape with two literals, so the roll-up has two groups, ranked by total time. */
+            Assert.Equal(2, summary.ByStatement.Count);
+            Assert.Equal(2, summary.ByStatement[0].Executions);
+            Assert.Equal(91500, summary.ByStatement[0].TotalMs);
+            Assert.Equal(90000, summary.ByStatement[0].MaxMs);
             Assert.Equal(3, summary.HourlyTrend.Sum(t => t.Executions));
 
             var cancels = await DarlingPgSlowStatementReader.GetCancelReasonsAsync(source, ServerId, start, end, 20, ct);
