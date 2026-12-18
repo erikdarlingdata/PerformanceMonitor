@@ -657,7 +657,7 @@ public sealed class DarlingMcpPgTrendTools
             include_sessions
                 ? TrendBudget.Mcp(TrendBuckets.PgDatabaseSessionsMcpAutoPoints, TrendBuckets.PgDatabaseSessionsMaxPoints)
                 : TrendBudget.Mcp(TrendBuckets.PgDatabaseMcpAutoPoints, TrendBuckets.PgDatabaseMaxPoints),
-            logger, cancellationToken, include_sessions);
+            include_sessions, logger, cancellationToken);
 
     /// <summary>
     /// get_pg_database_trend under an explicit <paramref name="budget"/> (#3897): the MCP tool passes its own, the
@@ -667,8 +667,7 @@ public sealed class DarlingMcpPgTrendTools
     /// </summary>
     internal static async Task<string> GetPgDatabaseTrend(
         NpgsqlDataSource postgres, string? server_name, string? database, int hours_back, string? as_of,
-        int? bucket_minutes, TrendBudget budget, ILogger? logger = null, CancellationToken cancellationToken = default,
-        bool includeSessions = false)
+        int? bucket_minutes, TrendBudget budget, bool includeSessions = false, ILogger? logger = null, CancellationToken cancellationToken = default)
     {
         var (resolved, error) = await DarlingServerResolver.ResolveOrErrorForAnswerAsync(postgres, server_name, cancellationToken);
         if (error != null) return error;
