@@ -27,7 +27,6 @@ Find your change kind, edit every file it names, grep the test names to see what
 - Viewer loaders name the collector through `PgCollectorIsGatedOff` or `PanelNote`, so its panel explains its own empty state (`PgRegistryPanelPlacementTests`, `ViewerPostgresTabsTests`).
 - `DarlingCliCommandsTests` (`FormatProbeLine_*`) lists the collectors each engine applies.
 - A read the collector runs stays inside its family's deadline and stops on cancel (`PgTargetStageBudgetLiveTests`).
-- An AWS-backed collector: `RdsControlPlaneRoleFailureTests` (a role fault reaches the worker as the role fault).
 - First run: `PgSchemaGeneratorTests`, `DailyCollectorDetachTests`, `PgLogEventMetricsTests`, `StoreTableInventoryLiveTests`, `PgRegistryPanelPlacementTests`, `DarlingCliCommandsTests`.
 
 ### 3. A store migration rung
