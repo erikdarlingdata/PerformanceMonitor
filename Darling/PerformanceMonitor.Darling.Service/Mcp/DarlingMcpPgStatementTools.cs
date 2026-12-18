@@ -61,7 +61,7 @@ public sealed class DarlingMcpPgStatementTools
         var (resolved, error) = await DarlingServerResolver.ResolveOrErrorForAnswerAsync(postgres, server_name, cancellationToken);
         if (error != null) return error;
 
-        var groupByFingerprint = string.Equals(group_by, "fingerprint", StringComparison.OrdinalIgnoreCase);
+        var groupByFingerprint = false;
         if (!groupByFingerprint && !string.Equals(group_by, "query_id", StringComparison.OrdinalIgnoreCase))
         {
             return McpHelpers.Refusal("group_by", $"Invalid group_by value '{group_by}'. Must be query_id or fingerprint.");
@@ -277,7 +277,7 @@ public sealed class DarlingMcpPgStatementTools
                 service_statement = r.IsServiceStatement,
                 /* #12050: null until the hourly text fetch stores the statement, and for a statement whose text the sensitive filter withholds. The
                    key that matches this statement in another database or server (get_query_fleet_summary reads it). */
-                statement_fingerprint = r.StatementFingerprint,
+                statement_fingerprint = (string?)null,
             };
         })
         .ToList();
@@ -337,7 +337,7 @@ public sealed class DarlingMcpPgStatementTools
 
         var result = rows.Select(r => new
         {
-            statement_fingerprint = r.StatementFingerprint,
+            statement_fingerprint = (string?)null,
             database_count = r.DatabaseCount,
             calls = r.Calls,
             total_exec_time_ms = r.TotalExecTimeMs,
