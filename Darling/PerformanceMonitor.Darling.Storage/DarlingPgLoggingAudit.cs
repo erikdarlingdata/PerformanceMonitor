@@ -59,10 +59,10 @@ namespace PerformanceMonitor.Darling.Storage;
 /// <para><b>Consumers are named honestly, "planned" and "shipped" alike.</b> The issue's own sequencing note
 /// says this audit earns its keep once the log pipeline (#3601) and its first parser families (#3602 temp
 /// files, #3603 autovacuum) consume the lines. The two parser families have landed and their facets say
-/// <c>SHIPPED</c> with the read that consumes the lines; the rest still say <c>PLANNED</c> where that is the
-/// truth, beside the read that exists today and what it cannot see (the #3601 pipeline's own three families
-/// — lock waits, connections, checkpoints — ship in <c>get_pg_log_events</c> too, and re-wording those facets
-/// is the pipeline's follow-up, pinned by <c>DarlingMcpPgLoggingAuditToolsTests</c> so the edit is deliberate).
+/// <c>SHIPPED</c> with the read that consumes the lines, and so do the facets for the #3601 pipeline's own
+/// three families — lock waits, connections, checkpoints (#12057), which <c>get_pg_log_events</c> serves too,
+/// and <c>log_min_duration_statement</c> (#12049), whose slow_statement family stores the masked statement.
+/// No facet says <c>PLANNED</c> now.
 /// The setting is still worth turning on before a consumer lands: the log it fills is the one somebody
 /// opens at incident time, whichever tool reads it.</para>
 ///
@@ -330,9 +330,10 @@ public static class DarlingPgLoggingAudit
                      + "the ENGINE-recorded record of lock waits. What this product has instead is get_pg_blocking "
                      + "from pg_blocking, which SAMPLES pg_locks and pg_stat_activity on a cadence: a wait that "
                      + "starts and ends between two samples is invisible to it and would be in this line.",
-            Consumer: "PLANNED - the log pipeline names lock-wait reports among the families the log pipeline would "
-                      + "classify. get_pg_blocking is the sampled read that exists today, and its own response "
-                      + "says how many samples its 'no blocking' rests on.",
+            Consumer: "SHIPPED - get_pg_log_events with family lock_wait stores one event per lock-wait line "
+                      + "the server wrote, so a wait that starts and ends between two samples is still in it. "
+                      + "get_pg_blocking is the sampled read, and its own response says how many samples its "
+                      + "'no blocking' rests on.",
             Recommended: "on.",
             CostNote: verdict == Unknown ? UnknownNote(row)
                 : "One line per wait longer than deadlock_timeout - negligible on a workload that is not "
@@ -575,7 +576,9 @@ public static class DarlingPgLoggingAudit
                      + "checkpoint. What this product has instead is get_pg_write_stats over the checkpointer "
                      + "counters: timed versus requested and buffers written across a window, never the "
                      + "duration of one checkpoint.",
-            Consumer: "PLANNED - the log pipeline. get_pg_write_stats reads the checkpoint counters today.",
+            Consumer: "SHIPPED - get_pg_log_events with family checkpoint stores the checkpoint lines the "
+                      + "server wrote, one event per line, as recognised but not parsed into fields. "
+                      + "get_pg_write_stats still reads the checkpoint counters for timed versus requested.",
             Recommended: "on - PostgreSQL 15 made it the default.",
             CostNote: verdict == Unknown ? UnknownNote(row)
                 : "One or two lines per checkpoint, and a checkpoint happens at most every "
@@ -611,7 +614,11 @@ public static class DarlingPgLoggingAudit
                      + "product has instead is pg_stat_database's numbackends, a gauge, and its sessions "
                      + "counter, a cumulative total: neither says who connected when, or that 400 connections "
                      + "arrived in the minute before the incident.",
-            Consumer: "PLANNED - the log pipeline names connection churn among the log pipeline's families.",
+            Consumer: "SHIPPED - get_pg_log_events with family connection stores one event per connection "
+                      + "line the server wrote, so connection churn is in it with the time it happened (a failed "
+                      + "authentication is FATAL and lands in family error, whatever this setting says). "
+                      + "pg_stat_database's numbackends and sessions counters stay the "
+                      + "gauge and the cumulative total.",
             Recommended: "on (PostgreSQL 18: 'all', or a list such as receipt,authentication).",
             CostNote: verdict == Unknown ? UnknownNote(row)
                 : "On a POOLED workload connections are rare and this costs nothing. On an unpooled one - a "
@@ -640,7 +647,9 @@ public static class DarlingPgLoggingAudit
             Unlocks: "A LOG line per session end WITH the session's duration - the half that turns connection "
                      + "lines into session lifetimes, so a churning application shows as thousands of "
                      + "two-second sessions rather than as a connection count that looks stable.",
-            Consumer: "PLANNED - the log pipeline, beside log_connections.",
+            Consumer: "SHIPPED - get_pg_log_events with family connection stores one event per disconnection "
+                      + "line the server wrote, with the session's duration, beside the lines log_connections "
+                      + "writes.",
             Recommended: "on, together with log_connections.",
             CostNote: verdict == Unknown ? UnknownNote(row)
                 : "The same profile as log_connections: one line per session end, nothing on a pooled "

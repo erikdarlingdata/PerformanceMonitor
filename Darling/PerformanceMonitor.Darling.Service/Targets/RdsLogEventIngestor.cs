@@ -105,6 +105,9 @@ public sealed class RdsLogEventIngestor
     /// this ingestor reaches the log through the AWS API, not SQL, so it has no connection of its own to probe
     /// with. True reads the newest <c>.csv</c> file through <see cref="PgServerLogCsvParser"/> instead of the
     /// stderr file; false is today's stderr route, unchanged.</param>
+    /// <param name="logErrorVerbosity">#12075: the target's server-wide <c>log_error_verbosity</c>, read by the caller through
+    /// <see cref="PgLogFormatCapability.ErrorVerbosityAsync"/> beside <paramref name="pgLogUsesCsvlog"/>. The stderr route
+    /// reads a message's SQLSTATE front by it. Unknown (the default) keeps the reader's own rule.</param>
     public async Task<RdsIngestOutcome> IngestAsync(
         int serverId,
         string storageName,
@@ -114,6 +117,7 @@ public sealed class RdsLogEventIngestor
         string? loginConnectionString = null,
         AwsRoleKey? role = null,
         PgLogZoneCheck? zoneCheck = null,
+        PgLogErrorVerbosity logErrorVerbosity = PgLogErrorVerbosity.Unknown,
         CancellationToken cancellationToken = default)
     {
         /* #4708: what the last process saved for this server is loaded once, before its first read, so a
@@ -128,7 +132,7 @@ public sealed class RdsLogEventIngestor
         /* #4708: a rotated file is finished and the newest file opened in the SAME cycle (bounded), rather than
            the old file on one cycle and the new one on the next. */
         var outcome = await RdsLogSource.RunPassesAsync(
-            () => IngestPassAsync(serverId, storageName, host, logTimezoneIsUtc, pgLogUsesCsvlog, loginConnectionString, role, zoneCheck, store, cancellationToken));
+            () => IngestPassAsync(serverId, storageName, host, logTimezoneIsUtc, pgLogUsesCsvlog, logErrorVerbosity, loginConnectionString, role, zoneCheck, store, cancellationToken));
 
         /* #9523: the store time of the whole cycle (the restore above, each pass's COPY and position save) goes out
            with the outcome, so the runner books it as storage time and the AWS calls and the parse as the fetch. */
@@ -146,6 +150,7 @@ public sealed class RdsLogEventIngestor
         string host,
         bool logTimezoneIsUtc,
         bool pgLogUsesCsvlog,
+        PgLogErrorVerbosity logErrorVerbosity,
         string? loginConnectionString,
         AwsRoleKey? role,
         PgLogZoneCheck? zoneCheck,
@@ -225,7 +230,7 @@ public sealed class RdsLogEventIngestor
         }
 
         var (written, foreignZoneLines, csvRecordsDiscarded, nextCarry, nextEntry) = await StoreAsync(
-            serverId, storageName, chunk.Value.Text, logTimezoneIsUtc, pgLogUsesCsvlog,
+            serverId, storageName, chunk.Value.Text, logTimezoneIsUtc, pgLogUsesCsvlog, logErrorVerbosity,
             carry, chunk.Value.MoreAvailable, heldEntry, abandonedEntry, zoneCheck, store, cancellationToken);
 
         /* THE MARKER MOVES HERE AND NOWHERE ELSE (#3008), and the csvlog carry moves alongside it for the
@@ -269,6 +274,7 @@ public sealed class RdsLogEventIngestor
         string text,
         bool logTimezoneIsUtc,
         bool pgLogUsesCsvlog,
+        PgLogErrorVerbosity logErrorVerbosity,
         RdsCsvlogCarry.CsvCarry carry,
         bool additionalDataPending,
         string heldEntry,
@@ -341,7 +347,7 @@ public sealed class RdsLogEventIngestor
                (`statement: SELECT 'ERROR:  x'`) that the no-separator fallback would otherwise refuse. */
             var zones = await PgLogNamedZone.ResolveBodyAsync(
                 text, logTimezoneIsUtc, zoneCheck?.Setting, zoneCheck?.Resolver, cancellationToken);
-            events = _classifier.Classify(text, logTimezoneIsUtc, DefaultLogLinePrefix, zones, out foreignZoneLines);
+            events = _classifier.Classify(text, logTimezoneIsUtc, DefaultLogLinePrefix, zones, logErrorVerbosity, out foreignZoneLines);
         }
 
         if (events.Count == 0)

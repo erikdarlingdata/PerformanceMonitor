@@ -516,6 +516,32 @@ public sealed class PgLogEventsPipelineTests
         Assert.Single(toleratingRows);
     }
 
+    /// <summary>
+    /// #12075: ReadAsync passes the context's <c>log_error_verbosity</c> to the stderr classifier. One entry whose message
+    /// begins with a SQLSTATE front and has no LOCATION line is stored without the front, and with its SQLSTATE, under
+    /// <c>verbose</c>, and with the front kept when the setting was not read.
+    /// </summary>
+    [Fact]
+    public async Task ReadAsync_OverTheStderrRoute_ReadsASqlstateFrontByTheContextsVerbosity()
+    {
+        var entry = P + "[4102] ERROR:  22012: division by zero\n";
+
+        var verboseContext = TestContext();
+        verboseContext.PgLogErrorVerbosity = PgLogErrorVerbosity.Verbose;
+        using var verboseReader = new FakeReader(new object?[][] { new object?[] { entry, "UTC", "%m [%p] " } });
+        var verbose = Assert.Single(await PgLogEventsCollector.Instance.ReadAsync(verboseReader, verboseContext, CancellationToken.None));
+
+        Assert.Equal("division by zero", verbose.Message);
+        Assert.Equal("22012", verbose.SqlState);
+
+        var unreadContext = TestContext();
+        using var unreadReader = new FakeReader(new object?[][] { new object?[] { entry, "UTC", "%m [%p] " } });
+        var unread = Assert.Single(await PgLogEventsCollector.Instance.ReadAsync(unreadReader, unreadContext, CancellationToken.None));
+
+        Assert.StartsWith("22012: ", unread.Message, StringComparison.Ordinal);
+        Assert.Null(unread.SqlState);
+    }
+
     private static List<PgLogEvent> Classify(string text) => new PgLogEventClassifier(TestLogHashKeys.Fixed).Classify(text);
 
     /* ---- assembly ------------------------------------------------------------------------------------ */
@@ -757,7 +783,7 @@ public sealed class PgLogEventsPipelineTests
         Assert.Equal(2, checkpoints.Count);
         Assert.All(checkpoints, c => Assert.Equal(PgLogEventMetrics.None, c.Metrics));
 
-        /* The recognised-only list is exactly the one, the parsed list exactly the five, and together with
+        /* The recognised-only list is exactly the one, the parsed list exactly the six, and together with
            the reserved word they are the vocabulary. */
         Assert.Equal(new[] { "checkpoint" }, PgLogFamilies.RecognisedOnly);
         Assert.Equal(new[] { "error", "connection", "lock_wait", "temp_file", "autovacuum", "slow_statement" }, PgLogFamilies.Parsed);
@@ -1802,8 +1828,9 @@ public sealed class PgLogEventsPipelineTests
            [^ [\n]+ [^[\n]*  before the pid bracket tolerates a prefix token #4016 found real logs carry
            there; this pin follows dev's text rather than restating the old one. #4058 item 3 then replaced the
            two bare casts with the ordered CASE guard, so a forged out-of-range number is nulled instead of
-           failing the whole read; this pin carries that text too. */
-        const string plansBefore = tail + "\nSELECT NULL::bigint AS query_id, NULL::double precision AS duration_ms, 'pm-log-resume|' || r.next_offset || '|' || r.skipped_files || '|' || r.skipped_bytes || '|' || r.fallback || '|' || r.name AS plan_json, NULL AS line_prefix\nFROM resume AS r\nUNION ALL\nSELECT\n    CASE WHEN x.m[1] !~ '^-?[0-9]{1,19}$' THEN NULL\n         WHEN (x.m[1])::numeric BETWEEN -9223372036854775808 AND 9223372036854775807 THEN (x.m[1])::bigint END AS query_id,\n    CASE WHEN x.m[2] !~ '^[0-9]{1,15}(\\.[0-9]{1,9})?$' THEN NULL ELSE (x.m[2])::double precision END AS duration_ms,\n    replace(x.m[3], chr(9), '')                      AS plan_json,\n    pg_catalog.current_setting('log_line_prefix', true)  AS line_prefix\nFROM (\n    SELECT mm.m AS m\n    FROM tail\n    CROSS JOIN LATERAL regexp_matches(\n         tail.body,\n         '^\\d{4}-\\d\\d-\\d\\d \\d\\d:\\d\\d:\\d\\d(?:\\.\\d+)? (?:[^ [\\n]+ (?:[^[\\n]|\\[local\\])*\\[\\d+\\]|[^ :\\n]+:(?:[^[\\n]|\\[local\\])*\\[\\d+\\])[ :](-?\\d+) LOG:  duration: ([0-9.]+) ms  plan:\\s*\\n((?:\\t[^\\n]*\\n)+)',\n         'gn') WITH ORDINALITY AS mm(m, ord)\n    ORDER BY tail.part DESC, mm.ord DESC\n    LIMIT 2001\n) AS x\nUNION ALL\nSELECT NULL::bigint, NULL::double precision, 'logging_collector=off', NULL\nWHERE pg_catalog.current_setting('logging_collector') <> 'on'\nUNION ALL\nSELECT NULL::bigint, NULL::double precision, 'no_stderr_log_file', NULL\nWHERE pg_catalog.current_setting('logging_collector') = 'on' AND NOT EXISTS (SELECT 1 FROM newest)";
+           failing the whole read; this pin carries that text too. Both pins carry the optional SQLSTATE token
+           (00000: here, 40P01: in the deadlock pattern, #12065). */
+        const string plansBefore = tail + "\nSELECT NULL::bigint AS query_id, NULL::double precision AS duration_ms, 'pm-log-resume|' || r.next_offset || '|' || r.skipped_files || '|' || r.skipped_bytes || '|' || r.fallback || '|' || r.name AS plan_json, NULL AS line_prefix\nFROM resume AS r\nUNION ALL\nSELECT\n    CASE WHEN x.m[1] !~ '^-?[0-9]{1,19}$' THEN NULL\n         WHEN (x.m[1])::numeric BETWEEN -9223372036854775808 AND 9223372036854775807 THEN (x.m[1])::bigint END AS query_id,\n    CASE WHEN x.m[2] !~ '^[0-9]{1,15}(\\.[0-9]{1,9})?$' THEN NULL ELSE (x.m[2])::double precision END AS duration_ms,\n    replace(x.m[3], chr(9), '')                      AS plan_json,\n    pg_catalog.current_setting('log_line_prefix', true)  AS line_prefix\nFROM (\n    SELECT mm.m AS m\n    FROM tail\n    CROSS JOIN LATERAL regexp_matches(\n         tail.body,\n         '^\\d{4}-\\d\\d-\\d\\d \\d\\d:\\d\\d:\\d\\d(?:\\.\\d+)? (?:[^ [\\n]+ (?:[^[\\n]|\\[local\\])*\\[\\d+\\]|[^ :\\n]+:(?:[^[\\n]|\\[local\\])*\\[\\d+\\])[ :](-?\\d+) LOG:  (?:00000: )?duration: ([0-9.]+) ms  plan:\\s*\\n((?:\\t[^\\n]*\\n)+)',\n         'gn') WITH ORDINALITY AS mm(m, ord)\n    ORDER BY tail.part DESC, mm.ord DESC\n    LIMIT 2001\n) AS x\nUNION ALL\nSELECT NULL::bigint, NULL::double precision, 'logging_collector=off', NULL\nWHERE pg_catalog.current_setting('logging_collector') <> 'on'\nUNION ALL\nSELECT NULL::bigint, NULL::double precision, 'no_stderr_log_file', NULL\nWHERE pg_catalog.current_setting('logging_collector') = 'on' AND NOT EXISTS (SELECT 1 FROM newest)";
 
         /* The deadlock sibling's own part changed on purpose in #4005, after the extraction: it returns each
            candidate report's text whole, the HINT line after the DETAIL included, for the shared log reader to
@@ -1814,7 +1841,7 @@ public sealed class PgLogEventsPipelineTests
            session. And in #4046: every row carries
            the target's log_timezone as a second column, read in the same statement, and the marker arms carry
            NULL there. */
-        const string deadlocksBefore = tail + "\nSELECT 'pm-log-resume|' || r.next_offset || '|' || r.skipped_files || '|' || r.skipped_bytes || '|' || r.fallback || '|' || r.name AS report_text, NULL AS log_timezone\nFROM resume AS r\nUNION ALL\nSELECT\n    x.m[1]  AS report_text,\n    pg_catalog.current_setting('log_timezone') AS log_timezone\nFROM (\n    SELECT mm.m AS m\n    FROM tail\n    CROSS JOIN LATERAL regexp_matches(\n         tail.body,\n         '^(\\d{4}-\\d\\d-\\d\\d \\d\\d:\\d\\d:\\d\\d(?:\\.\\d+)? (?:[^ \\n]+ (?:(?!:  )(?:[^[\\n]|\\[local\\]))*\\[\\d+\\]|[^ :\\n]+:(?:[^[\\n]|\\[local\\])*\\[\\d+\\])(?:(?!:  )[^\\n])*ERROR:  deadlock detected\\s*\\n(?:(?!:  )[^\\n])*DETAIL:  (?:[^\\n]*\\n)(?:\\t[^\\n]*\\n)*(?:(?![^\\n]*ERROR:  deadlock detected)\\d{4}-\\d\\d-\\d\\d [^\\n]*\\n)?)',\n         'gn') WITH ORDINALITY AS mm(m, ord)\n    ORDER BY tail.part DESC, mm.ord DESC\n    LIMIT 501\n) AS x\nUNION ALL\nSELECT 'logging_collector=off', NULL\nWHERE pg_catalog.current_setting('logging_collector') <> 'on'\nUNION ALL\nSELECT 'no_stderr_log_file', NULL\nWHERE pg_catalog.current_setting('logging_collector') = 'on' AND NOT EXISTS (SELECT 1 FROM newest)";
+        const string deadlocksBefore = tail + "\nSELECT 'pm-log-resume|' || r.next_offset || '|' || r.skipped_files || '|' || r.skipped_bytes || '|' || r.fallback || '|' || r.name AS report_text, NULL AS log_timezone\nFROM resume AS r\nUNION ALL\nSELECT\n    x.m[1]  AS report_text,\n    pg_catalog.current_setting('log_timezone') AS log_timezone\nFROM (\n    SELECT mm.m AS m\n    FROM tail\n    CROSS JOIN LATERAL regexp_matches(\n         tail.body,\n         '^(\\d{4}-\\d\\d-\\d\\d \\d\\d:\\d\\d:\\d\\d(?:\\.\\d+)? (?:[^ \\n]+ (?:(?!:  )(?:[^[\\n]|\\[local\\]))*\\[\\d+\\]|[^ :\\n]+:(?:[^[\\n]|\\[local\\])*\\[\\d+\\])(?:(?!:  )[^\\n])*ERROR:  (?:40P01: )?deadlock detected\\s*\\n(?:(?!:  )[^\\n])*DETAIL:  (?:[^\\n]*\\n)(?:\\t[^\\n]*\\n)*(?:(?![^\\n]*ERROR:  (?:40P01: )?deadlock detected)\\d{4}-\\d\\d-\\d\\d [^\\n]*\\n)?)',\n         'gn') WITH ORDINALITY AS mm(m, ord)\n    ORDER BY tail.part DESC, mm.ord DESC\n    LIMIT 501\n) AS x\nUNION ALL\nSELECT 'logging_collector=off', NULL\nWHERE pg_catalog.current_setting('logging_collector') <> 'on'\nUNION ALL\nSELECT 'no_stderr_log_file', NULL\nWHERE pg_catalog.current_setting('logging_collector') = 'on' AND NOT EXISTS (SELECT 1 FROM newest)";
 
         /* Line endings normalised on both sides: the repo's `text=auto eol=crlf` checks the sources out as
            CRLF on Windows and this pin's literals are LF, and a verbatim string carries whatever its file

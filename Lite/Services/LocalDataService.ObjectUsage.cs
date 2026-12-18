@@ -30,35 +30,48 @@ public partial class LocalDataService
     /// interval every cycle, so only the newest snapshot of each interval is kept before summing (the #1841 dedup, with the #1907
     /// execution_count tie-break every Query Store dedup carries). The window is on the interval start, with the collection_time floor as the
     /// archive-pruning bound the other Query Store reads use. $1 server_id, $2 database_name, $3 the window start (naive UTC).
+    ///
+    /// <para>The newest snapshot of each interval is a hash aggregate, not a window function (#11909), the same shape as
+    /// <see cref="ObjectUsageStatementsSql"/>. <c>deduped</c> groups on the seven columns the window partitioned on (a GROUP BY puts NULLs
+    /// in one group, as PARTITION BY does) and takes the newest row's values with one <c>arg_max</c> of a struct, so the count, the last
+    /// execution time and the module name all come from the same row. The order is the window's: collection_time, then execution_count, with
+    /// a NULL count lowest (it was NULLS LAST under DESC), kept by the COALESCE in the key only. The window took module_name from the newest
+    /// row (rn = 1), so the aggregate takes it from the same row and the rows are equal whether or not the module name varies inside a
+    /// partition. The module filters stay on the outer query, after the pick: a NULL or Adhoc newest row drops its interval, as it did.
+    /// The window sort was 2.35 s of the read's CPU on the 85-day window.</para>
     /// </summary>
     internal const string ObjectUsageExecutionsSql = @"
 WITH deduped AS
 (
     SELECT
-        module_name,
-        execution_count,
-        last_execution_time,
-        ROW_NUMBER() OVER
+        arg_max
         (
-            PARTITION BY database_name, query_id, plan_id, runtime_stats_interval_id, first_execution_time, execution_type_desc, replica_role
-            ORDER BY collection_time DESC, execution_count DESC
-        ) AS rn
+            struct_pack(module_name := module_name, execution_count := execution_count, last_execution_time := last_execution_time),
+            (collection_time, COALESCE(execution_count, -1))
+        ) AS newest
     FROM v_query_store_stats
     WHERE server_id = $1
     AND   database_name = $2
     AND   COALESCE(interval_start_time_utc, collection_time) >= $3
     AND   collection_time >= $3 - INTERVAL '1 day'
+    GROUP BY
+        database_name,
+        query_id,
+        plan_id,
+        runtime_stats_interval_id,
+        first_execution_time,
+        execution_type_desc,
+        replica_role
 )
 SELECT
-    module_name,
-    CAST(SUM(execution_count) AS BIGINT),
-    MAX(last_execution_time)
+    struct_extract(newest, 'module_name') AS module_name,
+    CAST(SUM(struct_extract(newest, 'execution_count')) AS BIGINT) AS executions,
+    MAX(struct_extract(newest, 'last_execution_time')) AS last_execution_time
 FROM deduped
-WHERE rn = 1
-AND   module_name IS NOT NULL
-AND   module_name NOT IN ('Adhoc', 'Unknown')
+WHERE struct_extract(newest, 'module_name') IS NOT NULL
+AND   struct_extract(newest, 'module_name') NOT IN ('Adhoc', 'Unknown')
 GROUP BY
-    module_name";
+    struct_extract(newest, 'module_name')";
 
     /// <summary>
     /// The span of the database's stored Query Store data in the window, whether or not any module ran: a database whose modules never ran has

@@ -294,7 +294,7 @@ public sealed partial class DarlingCollectorRunner
         /* #4053 part c3: the same target-configuration read IngestRdsDeadlocksAsync and IngestRdsLogEventsAsync
            make, for the same reason — this ingestor reaches the log through the AWS API, not SQL, so it
            carries no target connection of its own to probe with. */
-        var pgLogUsesCsvlog = await TryReadPgLogUsesCsvlogAsync(server, cancellationToken);
+        var (pgLogUsesCsvlog, _) = await TryReadPgLogUsesCsvlogAsync(server, cancellationToken);
 
         var outcome = await rdsPlans.IngestAsync(
             server.ServerId, server.StorageName, host, pgLogUsesCsvlog, server.ConnectionString, server.Config.AwsRoleKey, cancellationToken);
@@ -443,7 +443,7 @@ LIMIT 1";
         /* #4053 part c2: the same target-configuration read IngestRdsLogEventsAsync makes, for the same
            reason — this ingestor reaches the log through the AWS API, not SQL, so it carries no target
            connection of its own to probe with. */
-        var pgLogUsesCsvlog = await TryReadPgLogUsesCsvlogAsync(server, cancellationToken);
+        var (pgLogUsesCsvlog, _) = await TryReadPgLogUsesCsvlogAsync(server, cancellationToken);
 
         var outcome = await rdsDeadlocks.IngestAsync(
             server.ServerId, server.StorageName, host, logTimezoneIsUtc, pgLogUsesCsvlog, server.ConnectionString, server.Config.AwsRoleKey, zoneCheck,
@@ -665,11 +665,13 @@ LIMIT 1";
            SQL, so it carries no target connection of its own to probe with. Cached the same hour by
            PgLogFormatCapability itself, keyed the same way as the binary-file grant (ReadBinaryFileCacheKey), so
            this is a cache hit on every cycle but the first and the one after a switch. */
-        var pgLogUsesCsvlog = await TryReadPgLogUsesCsvlogAsync(server, cancellationToken);
+        /* #12075: the same read also answers the target's log_error_verbosity, which the stderr route reads its SQLSTATE
+           fronts by. */
+        var (pgLogUsesCsvlog, logErrorVerbosity) = await TryReadPgLogUsesCsvlogAsync(server, cancellationToken, readErrorVerbosity: true);
 
         var outcome = await rdsLogEvents.IngestAsync(
             server.ServerId, server.StorageName, host, logTimezoneIsUtc, pgLogUsesCsvlog, server.ConnectionString, server.Config.AwsRoleKey, zoneCheck,
-            cancellationToken);
+            logErrorVerbosity, cancellationToken);
 
         var (sqlMs, storageMs) = RdsRunPhases((long)Stopwatch.GetElapsedTime(started).TotalMilliseconds, outcome.StoreMs);
 
@@ -695,7 +697,11 @@ LIMIT 1";
     /// fails every cycle still logs once loudly and then quietly, on its own <see cref="_pgLogUsesCsvlogReadWarnedUtc"/>
     /// throttle.</para>
     /// </summary>
-    private async Task<bool> TryReadPgLogUsesCsvlogAsync(ServerRuntime server, CancellationToken cancellationToken)
+    /// <param name="readErrorVerbosity">#12075: also read the target's <c>log_error_verbosity</c> on this connection, from the
+    /// cache entry the csvlog answer lives in. A read that fails, or is not asked for, is
+    /// <see cref="PgLogErrorVerbosity.Unknown"/>, and never changes the csvlog answer.</param>
+    private async Task<(bool UsesCsvlog, PgLogErrorVerbosity ErrorVerbosity)> TryReadPgLogUsesCsvlogAsync(
+        ServerRuntime server, CancellationToken cancellationToken, bool readErrorVerbosity = false)
     {
         try
         {
@@ -704,6 +710,9 @@ LIMIT 1";
             await connection.OpenAsync(cancellationToken);
             var usesCsvlog = await PgLogFormatCapability.IsCsvlogEnabledAsync(
                 connection, ReadBinaryFileCacheKey(server), cancellationToken);
+            var errorVerbosity = readErrorVerbosity
+                ? await PgLogFormatCapability.ErrorVerbosityAsync(connection, ReadBinaryFileCacheKey(server), cancellationToken)
+                : PgLogErrorVerbosity.Unknown;
 
             /* A read that works again resets the throttle below, so the next failure warns at once. */
             _pgLogUsesCsvlogReadWarnedUtc.TryRemove(server.ServerId, out _);
@@ -712,7 +721,7 @@ LIMIT 1";
                has this cycle's predecessor to fall back to — not just the last time the probe happened to
                fail. */
             _lastPgLogUsesCsvlogVerdict[server.ServerId] = usesCsvlog;
-            return usesCsvlog;
+            return (usesCsvlog, errorVerbosity);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
@@ -730,9 +739,9 @@ LIMIT 1";
                there is nothing yet to remember. */
             if (_lastPgLogUsesCsvlogVerdict.TryGetValue(server.ServerId, out var fallback))
             {
-                return fallback;
+                return (fallback, PgLogErrorVerbosity.Unknown);
             }
-            return false;
+            return (false, PgLogErrorVerbosity.Unknown);
         }
     }
 
@@ -953,6 +962,26 @@ LIMIT 1";
             context.PgLogUsesCsvlog = await PgLogFormatCapability.IsCsvlogEnabledAsync(
                 targetConnection, ReadBinaryFileCacheKey(server), cancellationToken);
             context.PgLogUsesJsonlog = await PgLogFormatCapability.IsJsonlogEnabledAsync(
+                targetConnection, ReadBinaryFileCacheKey(server), cancellationToken);
+        }
+    }
+
+    /// <summary>
+    /// #12075: sets <see cref="CollectorContext.PgLogErrorVerbosity"/> for <c>pg_log_events</c>, the one collector whose
+    /// stderr reader takes the setting. It rides the format probe's cache entry (<see cref="PgLogFormatCapability"/>), so it
+    /// runs after <see cref="ResolvePgReadBinaryFileGrantAsync"/> on the same connection and costs one more statement per
+    /// cache miss. Its own method, so the grant resolver sends only its own statements.
+    /// </summary>
+    internal static async ValueTask ResolvePgLogErrorVerbosityAsync(
+        CollectorContext context,
+        string collectorName,
+        DbConnection targetConnection,
+        ServerRuntime server,
+        CancellationToken cancellationToken)
+    {
+        if (server.Target.Engine == CollectorTargetEngine.PostgreSql && collectorName == "pg_log_events")
+        {
+            context.PgLogErrorVerbosity = await PgLogFormatCapability.ErrorVerbosityAsync(
                 targetConnection, ReadBinaryFileCacheKey(server), cancellationToken);
         }
     }

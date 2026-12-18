@@ -73,6 +73,39 @@ GROUP BY
     database_name,
     query_id";
 
+    /// <summary>
+    /// The executions read before #11909 (<c>ObjectUsageExecutionsSql</c> as of the PR that put the aggregate in its place), with the
+    /// ROW_NUMBER window. Its select list carries the aliases the new read gives its columns, because the comparison matches column names.
+    /// </summary>
+    private const string OldExecutionsSql = @"
+WITH deduped AS
+(
+    SELECT
+        module_name,
+        execution_count,
+        last_execution_time,
+        ROW_NUMBER() OVER
+        (
+            PARTITION BY database_name, query_id, plan_id, runtime_stats_interval_id, first_execution_time, execution_type_desc, replica_role
+            ORDER BY collection_time DESC, execution_count DESC
+        ) AS rn
+    FROM v_query_store_stats
+    WHERE server_id = $1
+    AND   database_name = $2
+    AND   COALESCE(interval_start_time_utc, collection_time) >= $3
+    AND   collection_time >= $3 - INTERVAL '1 day'
+)
+SELECT
+    module_name,
+    CAST(SUM(execution_count) AS BIGINT) AS executions,
+    MAX(last_execution_time) AS last_execution_time
+FROM deduped
+WHERE rn = 1
+AND   module_name IS NOT NULL
+AND   module_name NOT IN ('Adhoc', 'Unknown')
+GROUP BY
+    module_name";
+
     private static void Run(DuckDBConnection connection, string sql, params object?[] values)
     {
         using var command = connection.CreateCommand();
@@ -109,7 +142,7 @@ GROUP BY
     /// <summary>One snapshot with every column the dedup partitions or orders on given, and its own last_execution_time.</summary>
     private void Detailed(
         DuckDBConnection connection, DateTime at, string database, long? queryId, long planId, long intervalId, string? replicaRole,
-        string executionType, DateTime firstExecution, long? executions, DateTime last, string? text = null)
+        string executionType, DateTime firstExecution, long? executions, DateTime last, string? text = null, string? module = "Adhoc")
     {
         var intervalStart = new DateTime(at.Year, at.Month, at.Day, at.Hour, 0, 0, DateTimeKind.Unspecified);
         Run(
@@ -117,8 +150,8 @@ GROUP BY
             @"INSERT INTO query_store_stats
                 (collection_id, collection_time, server_id, server_name, database_name, query_id, plan_id, execution_type_desc, module_name,
                  execution_count, last_execution_time, runtime_stats_interval_id, interval_start_time_utc, first_execution_time, query_text, replica_role)
-              SELECT $1, $2, $3, 'S', $4, CAST($5 AS BIGINT), $6, $7, 'Adhoc', CAST($8 AS BIGINT), $9, $10, $11, $12, $13, $14",
-            _nextId--, at, ServerId, database, queryId, planId, executionType, executions, last, intervalId, intervalStart, firstExecution, text, replicaRole);
+              SELECT $1, $2, $3, 'S', $4, CAST($5 AS BIGINT), $6, $7, $15, CAST($8 AS BIGINT), $9, $10, $11, $12, $13, $14",
+            _nextId--, at, ServerId, database, queryId, planId, executionType, executions, last, intervalId, intervalStart, firstExecution, text, replicaRole, module);
     }
 
     private string StorePath => Path.Combine(_root, "monitor.duckdb");
@@ -272,6 +305,100 @@ GROUP BY
 
         /* Not vacuous: Sales queries 1 to 5 and the NULL query_id, and the two statements of Other that name it. */
         Assert.True(rows >= 8, "the seed returned only " + rows + " rows");
+    }
+
+    /// <summary>
+    /// #11909: the executions read keeps the newest snapshot of each interval by hash aggregate (arg_max) where it was a window function. This
+    /// seeds what the pick has to get right and compares the rows with the window's: ties on collection_time broken by execution_count (the
+    /// greater count inserted first and last, and carrying a different module name and last_execution_time than the lesser), a NULL count,
+    /// two snapshots of one interval, replica role (including NULL) splitting an interval, a newest snapshot whose module is Adhoc, Unknown or NULL, and
+    /// a module that also has rows in another database.
+    /// </summary>
+    [Fact]
+    public async Task TheExecutionsAggregatePick_ReturnsTheRowsTheWindowDid_ForTiesNullCountsNullRolesAndModulesInTwoDatabases()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var hour = new DateTime(_end.Year, _end.Month, _end.Day, _end.Hour, 0, 0, DateTimeKind.Unspecified);
+        var first = hour.AddDays(-2);
+        const string Regular = "Regular";
+
+        Directory.CreateDirectory(_root);
+        using var store = new DuckDbInitializer(StorePath);
+        using var connection = await SeedAndArchiveAsync(
+            store,
+            c =>
+            {
+                /* Two snapshots of one interval: the newer is the interval's row. */
+                Detailed(c, first.AddMinutes(5), "Sales", 1, 1, 10, "Primary", Regular, first, 5, first.AddMinutes(5), module: "dbo.alpha");
+                Detailed(c, first.AddMinutes(25), "Sales", 1, 1, 10, "Primary", Regular, first, 9, first.AddMinutes(25), module: "dbo.alpha");
+
+                /* Ties on collection_time: the greater count wins with its own last_execution_time and its own module name. The greater count is
+                   inserted second for query 2 and first for query 3, so neither insert order passes by accident. */
+                Detailed(c, first.AddMinutes(20), "Sales", 2, 1, 10, "Primary", Regular, first, 12, first.AddMinutes(1), module: "dbo.beta");
+                Detailed(c, first.AddMinutes(20), "Sales", 2, 1, 10, "Primary", Regular, first, 40, first.AddMinutes(2), module: "dbo.gamma");
+                Detailed(c, first.AddMinutes(20), "Sales", 3, 1, 10, "Primary", Regular, first, 70, first.AddMinutes(3), module: "dbo.gamma");
+                Detailed(c, first.AddMinutes(20), "Sales", 3, 1, 10, "Primary", Regular, first, 7, first.AddMinutes(4), module: "dbo.beta");
+
+                /* A newest snapshot with a NULL count is the interval's row: it adds nothing, and the older count does not stand in for it. */
+                Detailed(c, first.AddMinutes(10), "Sales", 4, 1, 10, "Primary", Regular, first, 4, first.AddMinutes(10), module: "dbo.delta");
+                Detailed(c, first.AddMinutes(30), "Sales", 4, 1, 10, "Primary", Regular, first, null, first.AddMinutes(30), module: "dbo.delta");
+                Detailed(c, first.AddMinutes(10), "Sales", 4, 1, 11, "Primary", Regular, first, 3, first.AddMinutes(10), module: "dbo.delta");
+
+                /* A NULL count tied on collection_time with a real one: the real one wins, whichever was inserted first. */
+                Detailed(c, first.AddMinutes(15), "Sales", 5, 1, 12, "Primary", Regular, first, null, first.AddMinutes(15), module: "dbo.epsilon");
+                Detailed(c, first.AddMinutes(15), "Sales", 5, 1, 12, "Primary", Regular, first, 3, first.AddMinutes(16), module: "dbo.epsilon");
+                Detailed(c, first.AddMinutes(15), "Sales", 5, 1, 13, "Primary", Regular, first, 6, first.AddMinutes(16), module: "dbo.epsilon");
+                Detailed(c, first.AddMinutes(15), "Sales", 5, 1, 13, "Primary", Regular, first, null, first.AddMinutes(15), module: "dbo.epsilon");
+
+                /* One interval split by replica role, with a NULL one: each role is its own group with its own newest snapshot, and they add up. */
+                foreach (var (replica, older, newer) in new (string?, long, long)[] { ("Primary", 2, 6), ("Secondary", 1, 8), (null, 3, 4) })
+                {
+                    Detailed(c, first.AddMinutes(5), "Sales", 6, 1, 14, replica, Regular, first, older, first.AddMinutes(5), module: "dbo.zeta");
+                    Detailed(c, first.AddMinutes(25), "Sales", 6, 1, 14, replica, Regular, first, newer, first.AddMinutes(25), module: "dbo.zeta");
+                }
+
+                /* Other partition columns: plan, execution type, first execution time. */
+                Detailed(c, first.AddMinutes(5), "Sales", 6, 2, 14, "Primary", Regular, first, 20, first.AddMinutes(5), module: "dbo.zeta");
+                Detailed(c, first.AddMinutes(25), "Sales", 6, 2, 14, "Primary", Regular, first, 30, first.AddMinutes(25), module: "dbo.zeta");
+                Detailed(c, first.AddMinutes(25), "Sales", 6, 1, 14, "Primary", "Aborted", first, 10, first.AddMinutes(25), module: "dbo.zeta");
+                Detailed(c, first.AddMinutes(5), "Sales", 6, 1, 14, "Primary", Regular, first.AddMinutes(-30), 100, first.AddMinutes(5), module: "dbo.zeta");
+                Detailed(c, first.AddMinutes(25), "Sales", 6, 1, 14, "Primary", Regular, first.AddMinutes(-30), 110, first.AddMinutes(25), module: "dbo.zeta");
+
+                /* The newest snapshot decides the module: an interval whose newest row is Adhoc, Unknown or NULL is dropped, though an older
+                   row of it named a module, and one whose newest row names a module counts although an older row was Adhoc. */
+                Detailed(c, first.AddMinutes(5), "Sales", 7, 1, 15, "Primary", Regular, first, 50, first.AddMinutes(5), module: "dbo.eta");
+                Detailed(c, first.AddMinutes(25), "Sales", 7, 1, 15, "Primary", Regular, first, 60, first.AddMinutes(25), module: "Adhoc");
+                Detailed(c, first.AddMinutes(5), "Sales", 8, 1, 15, "Primary", Regular, first, 50, first.AddMinutes(5), module: "dbo.theta");
+                Detailed(c, first.AddMinutes(25), "Sales", 8, 1, 15, "Primary", Regular, first, 60, first.AddMinutes(25), module: null);
+                Detailed(c, first.AddMinutes(5), "Sales", 9, 1, 15, "Primary", Regular, first, 50, first.AddMinutes(5), module: "Unknown");
+                Detailed(c, first.AddMinutes(25), "Sales", 9, 1, 15, "Primary", Regular, first, 60, first.AddMinutes(25), module: "dbo.iota");
+                Detailed(c, first.AddMinutes(25), "Sales", 10, 1, 15, "Primary", Regular, first, 77, first.AddMinutes(25), module: "Adhoc");
+                Detailed(c, first.AddMinutes(5), "Sales", 12, 1, 15, "Primary", Regular, first, 50, first.AddMinutes(5), module: "dbo.lambda");
+                Detailed(c, first.AddMinutes(25), "Sales", 12, 1, 15, "Primary", Regular, first, 60, first.AddMinutes(25), module: "Unknown");
+
+                /* A module with rows in two databases: the read is for Sales and counts only its rows. */
+                Detailed(c, first.AddMinutes(5), "Other", 1, 1, 16, "Primary", Regular, first, 1000, first.AddMinutes(5), module: "dbo.alpha");
+                Detailed(c, first.AddMinutes(25), "Other", 1, 1, 16, "Primary", Regular, first, 2000, first.AddMinutes(25), module: "dbo.alpha");
+                Detailed(c, first.AddMinutes(25), "Other", 11, 1, 16, "Primary", Regular, first, 5000, first.AddMinutes(25), module: "dbo.other");
+
+                /* NULL query_id: one group per interval and role. */
+                Detailed(c, first.AddMinutes(5), "Sales", null, 1, 17, "Primary", Regular, first, 2, first.AddMinutes(5), module: "dbo.kappa");
+                Detailed(c, first.AddMinutes(25), "Sales", null, 1, 17, "Primary", Regular, first, 13, first.AddMinutes(25), module: "dbo.kappa");
+
+                /* An old interval of alpha, so the archive file holds some of the snapshots. */
+                Detailed(c, first.AddDays(-10).AddMinutes(5), "Sales", 1, 1, 19, "Primary", Regular, first.AddDays(-10), 1, first.AddDays(-10).AddMinutes(5), module: "dbo.alpha");
+                Detailed(c, first.AddDays(-10).AddMinutes(25), "Sales", 1, 1, 19, "Primary", Regular, first.AddDays(-10), 2, first.AddDays(-10).AddMinutes(25), module: "dbo.alpha");
+            },
+            archiveOlderThanDays: 5);
+
+        var rows = await StoreQueryDifferential.AssertSameRowsAsync(
+            connection, OldExecutionsSql, LocalDataService.ObjectUsageExecutionsSql, new object?[] { ServerId, "Sales", _end.AddDays(-30) },
+            new StoreDifferentialOptions { Unordered = true }, ct);
+
+        /* Not vacuous: alpha, gamma, delta, epsilon, zeta, iota and kappa. Beta only ever loses a tie, so a read that returned it would differ.
+           Eta, theta and lambda are named only by an older snapshot whose newest one is Adhoc, NULL or Unknown, so they add no row and the
+           floor stays 7. */
+        Assert.True(rows >= 7, "the seed returned only " + rows + " rows");
     }
 
     [Fact]
