@@ -25,8 +25,9 @@ namespace PerformanceMonitor.Collectors;
 /// function has a different innermost frame (an SPI "SQL statement" or "SQL expression" frame, or a lock-wait
 /// frame), never a RAISE frame: that is the client's control surface stopping one frame short of
 /// PostgreSQL's own report. <see cref="ReportedByOther"/> reads
-/// <c>Location</c> — csvlog's <c>location</c> column or jsonlog's <c>func_name</c>, filled only under
-/// <c>log_error_verbosity = verbose</c> — which names the C function that actually wrote the entry:
+/// <c>Location</c> — csvlog's <c>location</c> column, jsonlog's <c>func_name</c> or a stderr entry's
+/// <c>LOCATION:</c> line, filled only under <c>log_error_verbosity = verbose</c> — which names the C function
+/// that actually wrote the entry:
 /// <c>DeadLockReport</c> for a real deadlock, <c>explain_ExecutorEnd</c> for a real capture, and
 /// <c>exec_stmt_raise</c> for any RAISE, genuine or forged. Verified live against a PostgreSQL 18 target.
 /// </para>
@@ -36,8 +37,8 @@ namespace PerformanceMonitor.Collectors;
 /// <see cref="RaisedByPlpgsql"/> is blind to it — <see cref="ReportedByOther"/>'s <c>Location</c> check is
 /// what still catches that shape, but only under verbose logging. A client cannot set
 /// <c>log_error_verbosity</c> for the server, but a target running at <c>default</c> gets no
-/// <see cref="ReportedByOther"/> coverage: <c>Location</c> is empty on every other verbosity and on the
-/// stderr transport, which carries no such field. At <c>terse</c>, PostgreSQL also drops <c>Context</c>, so
+/// <see cref="ReportedByOther"/> coverage: <c>Location</c> is empty on every other verbosity, and on the
+/// stderr deadlock route, whose candidate text ends before the <c>LOCATION:</c> line. At <c>terse</c>, PostgreSQL also drops <c>Context</c>, so
 /// BOTH signals are gone and a forged record passes. The frame wording is translated under
 /// <c>lc_messages</c>, so on a server with a non-English <c>lc_messages</c> the frame no longer starts
 /// "PL/pgSQL function " and the context check fails open too (a client can't change that setting, and the
@@ -234,8 +235,8 @@ internal static class PgLogEntryProvenance
     /// True when <paramref name="e"/>'s <c>Location</c> is filled (verbose logging only) and does NOT start
     /// with <paramref name="expectedFunction"/> — the C function that actually wrote the entry is not the
     /// one the caller is trusting the entry to have come from. False when <c>Location</c> is empty: under
-    /// any verbosity other than verbose, and on the stderr transport, <c>Location</c> carries nothing at
-    /// all, and an empty result here is not a clearance — it means this signal has nothing to say and the
+    /// any verbosity other than verbose, and on a stderr deadlock candidate (cut before its <c>LOCATION:</c>
+    /// line), <c>Location</c> carries nothing at all, and an empty result here is not a clearance — it means this signal has nothing to say and the
     /// caller falls back to <see cref="RaisedByPlpgsql"/>.
     /// </summary>
     internal static bool ReportedByOther(PgLogEntry e, string expectedFunction)
