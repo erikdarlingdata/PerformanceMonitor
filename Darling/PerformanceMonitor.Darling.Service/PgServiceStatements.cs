@@ -30,6 +30,7 @@ internal static class PgServiceStatements
     {
         PgFileSettingsCapability.ProbeSql,
         PgLogFormatCapability.ProbeSql,
+        PgLogFormatCapability.ErrorVerbositySql,
         PgReadBinaryFileCapability.ProbeSql,
         DarlingCollectorRunner.LogTimezoneReadSql,
         DarlingCollectorRunner.PgExtensionSchemasSql,
