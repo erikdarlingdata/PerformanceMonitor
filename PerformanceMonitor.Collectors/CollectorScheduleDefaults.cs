@@ -447,6 +447,12 @@ public static class CollectorScheduleDefaults
            ~50 clusters × ~5 databases × 24 rows a day is ~6,000 rows a day fleet-wide, a rounding error
            beside any per-minute family. One read of a shared catalog per cycle, no per-database fan-out. */
         ["pg_database_size_stats"] = new(60, 365),
+        /* #12056 control-plane events. FIFTEEN MINUTES, because one outbound DescribeEvents call per server per cycle is the whole cost and a
+           failover or restart needs a timeline entry within the quarter hour, not within the minute. A cycle asks for what is new since the
+           newest stored event, so a missed cycle is backfilled (the reader caps the window at one day). A YEAR of retention beside the
+           PostgreSQL configuration snapshots: an instance reports a handful of events a day, and "when did it last fail over" is asked
+           months later. */
+        ["pg_instance_events"] = new(15, 365),
     };
 
     /// <summary>

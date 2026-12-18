@@ -4332,6 +4332,9 @@ END $$;";
         new Migration(QueryStoreComparisonDaily.Version, "query-store-comparison-daily", QueryStoreComparisonDaily.MigrationSql),
         /* V366 (#12021): collect.servers.is_in_recovery, one nullable column, no default and no backfill. An older build never reads or writes it, so a rollback reads nothing differently. */
         new Migration(ServersIsInRecovery.Version, "servers-is-in-recovery", ServersIsInRecovery.MigrationSql),
+        /* V367 (#12056): collect.pg_instance_events, the control-plane events of an Aurora or RDS PostgreSQL instance, a new plain table with its (server_id, collection_time) index, created empty on every store.
+           An older build never reads or writes either, so a rollback reads nothing differently. */
+        new Migration(PgInstanceEventsTable.Version, "pg-instance-events", PgInstanceEventsTable.MigrationSql),
     };
 
     /// <summary>

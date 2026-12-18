@@ -115,6 +115,8 @@ public static class CollectorCatalog
            generation. (V136's other series, host memory, is six columns on pg_cpu_utilization's row rather
            than a table of its own — see that collector's doc for why.) */
         PgDatabaseSizeStatsCollector.Instance,
+        /* #12056: the control-plane events of an Aurora or RDS PostgreSQL instance, read from RDS DescribeEvents. A plain table with no SQL route. */
+        PgInstanceEventsCollector.Instance,
     };
 
     /// <summary>Name → definition, for the by-name target-gate lookup. Built once from <see cref="All"/>.</summary>
