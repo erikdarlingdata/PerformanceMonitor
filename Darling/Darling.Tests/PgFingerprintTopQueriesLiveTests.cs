@@ -34,7 +34,7 @@ public sealed class PgFingerprintTopQueriesLiveTests
     private const string Shared = "SELECT a FROM t WHERE id = $1";
     private const string Other = "SELECT b FROM t WHERE id = $1";
 
-    private static string Sha256(string text) => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(text))).ToLowerInvariant();
+    private static string Sha256(string text) => Fingerprints.Uuid(text);
 
     private static long _collectionId;
 

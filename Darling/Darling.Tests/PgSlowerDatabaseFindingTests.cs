@@ -37,7 +37,7 @@ public sealed class PgSlowerDatabaseFindingTests
     private static readonly DateTime H = new(2026, 11, 18, 3, 0, 0, DateTimeKind.Unspecified);
     private const string Shared = "SELECT a FROM t WHERE id = $1";
 
-    private static string Sha256(string text) => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(text))).ToLowerInvariant();
+    private static string Sha256(string text) => Fingerprints.Uuid(text);
 
     private static long _collectionId;
 
@@ -50,7 +50,7 @@ public sealed class PgSlowerDatabaseFindingTests
         var fact = new Fact
         {
             Key = PgTargetFactKeys.SlowerDatabase, Value = 3, Source = PgTargetSources.ConfigSource,
-            ObjectName = "0123456789abcdef0123456789abcdef", DatabaseName = "tenant_c",
+            ObjectName = "01234567-89ab-cdef-0123-456789abcdef", DatabaseName = "tenant_c",
         };
         fact.Metadata[SlowerDatabaseFinding.StatementsKey] = 1;
         fact.Metadata[SlowerDatabaseFinding.DatabasesKey] = 1;
@@ -69,7 +69,7 @@ public sealed class PgSlowerDatabaseFindingTests
         var block = PgTargetAdvice.Compose(PgTargetFactKeys.SlowerDatabase, new Dictionary<string, Fact> { [fact.Key] = fact });
         Assert.NotNull(block);
         Assert.Equal("tenant_c runs one statement 3 times slower than the median database", block!.Headline);
-        Assert.Contains("fingerprint 0123456789abcdef0123456789abcdef averaged 30 ms a call over 100 calls in tenant_c", block.Investigation);
+        Assert.Contains("fingerprint 01234567-89ab-cdef-0123-456789abcdef averaged 30 ms a call over 100 calls in tenant_c", block.Investigation);
         Assert.Contains("a median of 10 ms across 5 server and database entries", block.Investigation);
         Assert.Contains("`get_pg_plans`", block.Remediation);
         Assert.Contains("`get_pg_table_bloat`", block.Remediation);

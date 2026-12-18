@@ -16,7 +16,7 @@ namespace Darling.Tests;
 /// <summary>#12050: the Viewer's "By statement" grid rows and its empty-state note, built from the grouped read's rows without a store.</summary>
 public sealed class ViewerPgTopFingerprintGridTests
 {
-    private const string Fingerprint = "0123456789abcdef0123456789abcdef";
+    private const string Fingerprint = "01234567-89ab-cdef-0123-456789abcdef";
 
     private static DarlingPgStatementReader.PgFingerprintGroupRow Row(
         long calls, long totalMs, int databases, double? fastest, double? slowest, string? text = "SELECT 1", bool service = false) =>

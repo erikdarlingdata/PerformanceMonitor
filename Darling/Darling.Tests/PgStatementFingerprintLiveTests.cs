@@ -32,7 +32,7 @@ public sealed class PgStatementFingerprintLiveTests
 
     private const string Shared = "SELECT a FROM t WHERE id = $1";
 
-    private static string Sha256(string text) => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(text))).ToLowerInvariant();
+    private static string Sha256(string text) => Fingerprints.Uuid(text);
 
     private static Task<int> WriteAsync(NpgsqlDataSource postgres, int serverId, long[] ids, string[] texts, DateTime at, CancellationToken ct) =>
         PgStatementText.WriteFetchAsync(postgres, serverId, ids, texts, new string?[ids.Length], new string?[ids.Length], at, 120, ct);
@@ -40,7 +40,7 @@ public sealed class PgStatementFingerprintLiveTests
     private static async Task<string?> FingerprintAsync(NpgsqlConnection c, int serverId, long queryId, CancellationToken ct)
     {
         await using var command = new NpgsqlCommand(
-            "SELECT statement_fingerprint FROM collect.pg_statement_text WHERE server_id = $1 AND queryid = $2", c);
+            "SELECT statement_fingerprint::text FROM collect.pg_statement_text WHERE server_id = $1 AND queryid = $2", c);
         command.Parameters.AddWithValue(serverId);
         command.Parameters.AddWithValue(queryId);
         var value = await command.ExecuteScalarAsync(ct);

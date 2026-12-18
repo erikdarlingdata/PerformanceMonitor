@@ -44,7 +44,7 @@ CREATE TABLE IF NOT EXISTS collect.pg_statement_fingerprint_hourly
 (
     server_id integer NOT NULL,
     hour_start timestamp NOT NULL,
-    statement_fingerprint text,
+    statement_fingerprint uuid,
     database_id bigint,
     database_name text,
     calls bigint NOT NULL,
@@ -116,12 +116,12 @@ cut AS (
             SELECT r.server_id, r.database_id, r.database_name, r.hour_start AS hr, r.calls, r.total_exec_time_ms
             FROM cut
             JOIN collect.pg_statement_fingerprint_hourly AS r ON r.server_id = cut.server_id
-            WHERE r.statement_fingerprint = $3::text AND r.hour_start >= $1::timestamp AND r.hour_start < cut.cut_at
+            WHERE r.statement_fingerprint = $3::uuid AND r.hour_start >= $1::timestamp AND r.hour_start < cut.cut_at
             UNION ALL
             SELECT s.server_id, s.database_id, s.database_name, date_trunc('hour', s.collection_time), s.delta_calls, coalesce(s.delta_total_exec_time_ms, 0)
             FROM cut
             JOIN collect.pg_statement_stats AS s ON s.server_id = cut.server_id AND s.collection_time >= cut.cut_at AND s.collection_time <= $2::timestamp
-            JOIN collect.pg_statement_text AS t ON t.server_id = s.server_id AND t.queryid = s.queryid AND t.statement_fingerprint = $3::text
+            JOIN collect.pg_statement_text AS t ON t.server_id = s.server_id AND t.queryid = s.queryid AND t.statement_fingerprint = $3::uuid
             WHERE s.delta_calls > 0 AND {NotServiceStatementSql}
         )
         SELECT sv.server_name, sv.display_name, seg.database_id, max(seg.database_name) AS database_name,
@@ -189,7 +189,7 @@ cut AS (
                  AND t.statement_fingerprint IN (SELECT statement_fingerprint FROM candidates)
             WHERE s.delta_calls > 0 AND {NotServiceStatementSql}
         )
-        SELECT seg.statement_fingerprint, (seg.server_id = $3::integer) AS is_target_server, sv.server_name, sv.display_name, seg.database_id,
+        SELECT seg.statement_fingerprint::text, (seg.server_id = $3::integer) AS is_target_server, sv.server_name, sv.display_name, seg.database_id,
                max(seg.database_name) AS database_name, sum(seg.calls)::bigint AS calls, sum(seg.total_exec_time_ms)::bigint AS total_exec_time_ms,
                min(seg.hr) AS first_hour, max(seg.hr) AS last_hour
         FROM seg

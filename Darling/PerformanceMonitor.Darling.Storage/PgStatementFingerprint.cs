@@ -11,7 +11,7 @@ using PerformanceMonitor.Collectors;
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// V367 (#12050): <c>collect.pg_statement_text.statement_fingerprint</c>, the sha256 of the statement text the store already keeps (comments
+/// V367 (#12050): <c>collect.pg_statement_text.statement_fingerprint</c>, the first 16 bytes of the sha256 of the statement text the store already keeps, stored as a <c>uuid</c> (comments
 /// removed, whitespace collapsed, see <see cref="NormalizedTextExpression"/>), so one statement can be recognised across databases and across servers.
 ///
 /// <para><b>Why a hash of the text and not the <c>queryid</c>.</b> Through PostgreSQL 17 the query id is computed from object OIDs, which differ
@@ -71,7 +71,7 @@ public static class PgStatementFingerprint
     /// </summary>
     public static string Expression(string textExpression) =>
         "CASE WHEN " + textExpression + " = '" + PgSensitiveStatementFilter.PlaceholderText.Replace("'", "''", System.StringComparison.Ordinal)
-        + "' THEN NULL ELSE encode(sha256(convert_to(" + NormalizedTextExpression(textExpression) + ", 'UTF8')), 'hex') END";
+        + "' THEN NULL ELSE encode(substring(sha256(convert_to(" + NormalizedTextExpression(textExpression) + ", 'UTF8')) from 1 for 16), 'hex')::uuid END";
 
     /// <summary>
     /// A boolean test: the normalized text is transaction control or session housekeeping (#12050): COMMIT, BEGIN, ROLLBACK, SAVEPOINT, RELEASE, SET,
@@ -90,9 +90,9 @@ public static class PgStatementFingerprint
     public const string MigrationSql = ColumnSql + "\n" + PgStatementFingerprintHourly.CreateSql;
 
     private const string ColumnSql = """
-/* V367 (#12050): the sha256 of the statement text with comments removed, so one statement matches across databases and servers. NULL until the hourly text fetch fills it. */
+/* V367 (#12050): the first 16 bytes of the sha256 of the statement text with comments removed, as a uuid, so one statement matches across databases and servers. NULL until the hourly text fetch fills it. */
 ALTER TABLE collect.pg_statement_text
-    ADD COLUMN IF NOT EXISTS statement_fingerprint text;
+    ADD COLUMN IF NOT EXISTS statement_fingerprint uuid;
 CREATE INDEX IF NOT EXISTS ix_pg_statement_text_fingerprint
     ON collect.pg_statement_text (statement_fingerprint, server_id)
     WHERE statement_fingerprint IS NOT NULL;

@@ -35,7 +35,7 @@ public sealed class PgStatementFingerprintHourlyLiveTests
 
     private const string Shared = "SELECT a FROM t WHERE id = $1";
 
-    private static string Sha256(string text) => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(text))).ToLowerInvariant();
+    private static string Sha256(string text) => Fingerprints.Uuid(text);
 
     private static long _collectionId;
 
