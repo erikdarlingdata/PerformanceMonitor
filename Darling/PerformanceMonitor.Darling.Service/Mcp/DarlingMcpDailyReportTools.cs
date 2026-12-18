@@ -44,7 +44,8 @@ public sealed class DarlingMcpDailyReportTools
         "by band and alerts fired, and servers worst first. Each server carries band, reasons, alerts (count per metric), failed_jobs (Agent job " +
         "outcomes, SQL Server only), database_protection (databases past the full backup, log backup or CHECKDB bar, SQL Server only), low_disk " +
         "(volumes under the low-disk alert's bars at the newest snapshot in the period, SQL Server only) and collection_problems (the server " +
-        "offline, or failing collectors). A section with nothing in it is an empty list, and a server with every list empty is healthy with " +
+        "offline, or failing collectors) and, for an Aurora or RDS PostgreSQL target, instance_events (the period's failovers, restarts, " +
+        "parameter changes, maintenance and low-storage events, oldest first, newest 20 with instance_events_total counting all). A section with nothing in it is an empty list, and a server with every list empty is healthy with " +
         "nothing to report. The band, alert, job and disk sections are the chosen day's, but collection_problems and database_protection are " +
         "read as the store holds them now. The servers list is cut to the response budget, worst first, and budget_truncated and " +
         "budget_note say so. Stored read.")]
@@ -164,5 +165,13 @@ public sealed class DarlingMcpDailyReportTools
             ["free_percent"] = Math.Round(d.FreePercent, 1),
         }).ToArray()),
         ["collection_problems"] = new JsonArray(s.CollectionProblems.Select(c => JsonValue.Create(c)).ToArray<JsonNode?>()),
+        ["instance_events"] = new JsonArray(s.InstanceEvents.Select(e => (JsonNode?)new JsonObject
+        {
+            ["event_time"] = e.EventTimeUtc,
+            ["event_kind"] = e.Kind,
+            ["source_id"] = e.SourceId,
+            ["message"] = e.Message,
+        }).ToArray()),
+        ["instance_events_total"] = s.InstanceEventTotal,
     };
 }
