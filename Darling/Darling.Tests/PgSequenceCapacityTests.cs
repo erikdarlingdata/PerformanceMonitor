@@ -71,7 +71,7 @@ public sealed class PgSequenceHeadroomTests
     [Fact]
     public void TwoSamples_GiveARateAndDaysLeft_AndTheDaysGradeCanOutrankThePercent()
     {
-        /* 10 percent used and 50 million values a day from 1 billion left: 20 days, so the days grade is a warning where percent alone is ok. */
+        /* 47 percent used and 50 million values a day with 1.1 billion left: 23 days, so the days grade is a warning where percent alone is ok. */
         var result = PgSequenceHeadroom.Evaluate(
             lastValue: 1_000_000_000, minValue: 1, maxValue: long.MaxValue, incrementBy: 1, cycle: false, readable: true,
             columnType: "integer", firstValue: 500_000_000, firstAt: s_now.AddDays(-10), capturedAt: s_now);
@@ -187,7 +187,7 @@ INSERT INTO pg_sequence_capacity
 VALUES ($1, $2, 912052, 'seqcap-srv', 'appdb', 'public', $3, 'public', 't', 'id', 'serial', $4, 'bigint', $5, 1, $6, 1, $7, $8)",
                 CollectionIdGenerator.Next(), DarlingMcpTestData.Naive(at), sequence, columnType, last, max, cycle, readable);
 
-        await InsertAsync("hot_seq", "integer", 1_900_000_000, long.MaxValue, false, true, now.AddDays(-4).AddMinutes(-5));
+        await InsertAsync("hot_seq", "integer", 1_990_000_000, long.MaxValue, false, true, now.AddDays(-4).AddMinutes(-5));
         await InsertAsync("hot_seq", "integer", 2_000_000_000, long.MaxValue, false, true, now.AddMinutes(-5));
         await InsertAsync("cold_seq", "bigint", 5, long.MaxValue, false, true, now.AddMinutes(-5));
         await InsertAsync("locked_seq", "integer", null, long.MaxValue, false, false, now.AddMinutes(-5));
