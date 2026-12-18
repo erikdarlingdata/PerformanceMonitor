@@ -11,6 +11,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.IO.Pipelines;
 using System.Linq;
+using System.Reflection;
 using System.Threading;
 using System.Threading.Tasks;
 using DuckDB.NET.Data;
@@ -18,6 +19,7 @@ using Microsoft.Extensions.DependencyInjection;
 using ModelContextProtocol.Client;
 using ModelContextProtocol.Protocol;
 using ModelContextProtocol.Server;
+using PerformanceMonitor.Collectors;
 using PerformanceMonitor.Common;
 using PerformanceMonitorLite.Database;
 using PerformanceMonitorLite.Mcp;
@@ -80,6 +82,25 @@ public class DamagedStoreTests : IDisposable
         Execute(connection, "CREATE TABLE damaged_probe AS SELECT i, CAST(random() AS VARCHAR) AS s FROM range(400000) r(i)");
         Execute(connection, "CHECKPOINT");
         return duckDb;
+    }
+
+    /* The same text a cut store gives (the first test reads it from a real file). DuckDBException has no public constructor, and the other
+       tests need one to throw, so the message is the real shape and the object is made through its own constructor. */
+    private static DuckDBException DamagedRead(string message)
+    {
+        foreach (var constructor in typeof(DuckDBException).GetConstructors(BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic))
+        {
+            var parameters = constructor.GetParameters();
+            if (parameters.Length > 0 && parameters[0].ParameterType == typeof(string))
+            {
+                var arguments = parameters.Select((p, i) => i == 0
+                    ? message
+                    : p.HasDefaultValue ? p.DefaultValue : p.ParameterType.IsValueType ? Activator.CreateInstance(p.ParameterType) : null).ToArray();
+                return (DuckDBException)constructor.Invoke(arguments);
+            }
+        }
+
+        throw new InvalidOperationException("DuckDBException has no constructor that takes a message");
     }
 
     private static void Execute(DuckDBConnection connection, string sql)
@@ -187,7 +208,7 @@ public class DamagedStoreTests : IDisposable
         var duckDb = await OpenStoreWithRowsAsync();
         var raised = 0;
         duckDb.StoreDamaged += _ => raised++;
-        var damaged = new DuckDBException(
+        var damaged = DamagedRead(
             $"IO Error: Could not read file \"{Path.GetFileName(_dbPath)}\" (error in ReadFile(location: 129249280, nr_bytes: 262144)): Reached the end of the file");
 
         duckDb.ReportFailure(damaged);
@@ -208,7 +229,7 @@ public class DamagedStoreTests : IDisposable
             /* A read that fails and is swallowed by its own caller never reaches ReportFailure. */
             try
             {
-                throw new DuckDBException($"IO Error: Could not read file \"{Path.GetFileName(_dbPath)}\": Reached the end of the file");
+                throw DamagedRead($"IO Error: Could not read file \"{Path.GetFileName(_dbPath)}\": Reached the end of the file");
             }
             catch (DuckDBException)
             {
@@ -230,7 +251,7 @@ public class DamagedStoreTests : IDisposable
         var data = new LocalDataService(duckDb);
         await using var host = await ToolHost.StartAsync(data, new ServerManager(_configDir));
 
-        var raw = new DuckDBException($"IO Error: Could not read file \"{Path.GetFileName(_dbPath)}\": Reached the end of the file");
+        var raw = DamagedRead($"IO Error: Could not read file \"{Path.GetFileName(_dbPath)}\": Reached the end of the file");
         ProbeTools.Failure = raw;
 
         var beforeDamage = await host.CallAsync();
