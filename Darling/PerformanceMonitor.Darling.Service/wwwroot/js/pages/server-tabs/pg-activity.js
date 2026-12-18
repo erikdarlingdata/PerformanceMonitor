@@ -200,6 +200,24 @@ export const PG_INSTANCE_EVENT_COLUMNS = [
   { key: "message", label: "Message" },
 ];
 
+/* #12056: the newest CloudWatch datapoint of each metric the same read carries beside the events. Every row has its own time, because a
+   metric the exporter had not reached yet is older than its neighbours and the grid must not pass it off as current. */
+export const PG_INSTANCE_SIGNAL_COLUMNS = [
+  { key: "metric", label: "Metric" },
+  { key: "value", label: "Value", format: "num2" },
+  { key: "unit", label: "Unit", small: true },
+  { key: "metric_time", label: "Reading from", format: "time" },
+  { key: "age_minutes", label: "Age (min)", format: "int", small: true },
+  { key: "source_id", label: "Instance or cluster" },
+];
+
+/* The note over a grid that has rows is the explanation of what a row is, so the page says one sentence and keeps the read's text one click
+   away. A grid with no rows has a note that says why (a refused grant, the interval), and that is drawn as the read wrote it. */
+export function pgInstanceSignalsNoteShort(data) {
+  const rows = data && Array.isArray(data.instance_signals) ? data.instance_signals : [];
+  return rows.length > 0 ? "Each row is the newest CloudWatch reading of one metric, with its own time. A metric the engine does not publish has no row." : null;
+}
+
 /* n_distinct and correlation are the two the planner actually turns into a row estimate, so they lead.
    num2 throughout: correlation lives between -1 and 1 and num1 would round most real values to 0.0 or 1.0,
    which is the difference between "clustered" and "not" rendered as the same number. */

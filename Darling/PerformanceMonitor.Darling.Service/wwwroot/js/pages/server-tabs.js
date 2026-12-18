@@ -55,7 +55,7 @@ import { queryStoreHistoryColumn } from "./query-store-history.js";
 import { queryHeatmapCard } from "./query-heatmap.js";
 import { systemEventsChartSpecs, COUNTERS_INTRO, counterChartsDrawn } from "./system-events-charts.js";
 import { SQL_TAB_REACH, POSTGRES_TAB_REACH, withTabReach } from "./server-tab-reach.js";
-import { PG_EVICTION_STATS, PG_BLOCKING_STATS, PG_DATABASE_STATS, pgQueryDurationTrendSpecs, pgDatabaseTrendSpecs, PG_DEADLOCK_GRAPH_COLUMNS, PG_DEADLOCK_COLUMNS, PG_LOG_EVENT_COLUMNS, PG_INSTANCE_EVENT_COLUMNS, PG_COLUMN_STATS_COLUMNS, PG_PREDICATE_COLUMNS, PG_LOCK_STATS_COLUMNS, PG_PLAN_COLUMNS, PG_PLAN_CAPTURE_READINESS_COLUMNS, PG_LOGGING_AUDIT_COLUMNS, PG_TOP_QUERY_COLUMNS, PG_BLOCKING_CHAIN_COLUMNS, PG_BLOCKING_CYCLE_COLUMNS, PG_DATABASE_COLUMNS } from "./server-tabs/pg-activity.js";
+import { PG_EVICTION_STATS, PG_BLOCKING_STATS, PG_DATABASE_STATS, pgQueryDurationTrendSpecs, pgDatabaseTrendSpecs, PG_DEADLOCK_GRAPH_COLUMNS, PG_DEADLOCK_COLUMNS, PG_LOG_EVENT_COLUMNS, PG_INSTANCE_EVENT_COLUMNS, PG_INSTANCE_SIGNAL_COLUMNS, pgInstanceSignalsNoteShort, PG_COLUMN_STATS_COLUMNS, PG_PREDICATE_COLUMNS, PG_LOCK_STATS_COLUMNS, PG_PLAN_COLUMNS, PG_PLAN_CAPTURE_READINESS_COLUMNS, PG_LOGGING_AUDIT_COLUMNS, PG_TOP_QUERY_COLUMNS, PG_BLOCKING_CHAIN_COLUMNS, PG_BLOCKING_CYCLE_COLUMNS, PG_DATABASE_COLUMNS } from "./server-tabs/pg-activity.js";
 import { PG_SERVER_CONFIG_COLUMNS, PG_CONFIG_CHANGE_COLUMNS, PG_AUDIT_COLUMNS } from "./server-tabs/pg-config.js";
 import { PG_IO_SUMMARY_STATS, pgIoTrendSpecs, PG_WRITE_STATS, pgWriteStatsBlankNote, PG_BUFFER_USAGE_COLUMNS, PG_IO_COLUMNS } from "./server-tabs/pg-io.js";
 import { momentStat, PG_CPU_SERIES, PG_EXTENSION_CENSUS_COLUMNS, PG_EXTENSION_COLUMNS } from "./server-tabs/pg-overview.js";
@@ -1640,15 +1640,32 @@ export const POSTGRES_TABS = [
       /* #12056: what the AWS control plane recorded about the instance (a failover, a restart, a parameter group change,
          maintenance, low storage), the events no database connection can see. Aurora and RDS only: a stock PostgreSQL target
          has no control plane and the read says so in its own words, as Instance CPU does on the Overview tab. */
-      tablePanelPlain(
-        "Instance Events",
-        "get_pg_instance_events",
-        { server, hours: ctx.hours, limit: 50 },
-        "events",
-        PG_INSTANCE_EVENT_COLUMNS,
-        ctx.label + ", newest 50 across every kind, from the AWS control plane",
-        "No control-plane event in this window."
-      ),
+      /* One read, two panels: the events, then the CloudWatch signals the same read carries (the newest datapoint of each metric,
+         with its own time and age). The signals are what shows low local storage on an instance that has had no event, so a quiet
+         event list still answers with them. Only the events panel says why a stock PostgreSQL target has no control plane: the
+         signals panel is not drawn there, as Instance CPU is not on the Overview tab. */
+      ...fanout("get_pg_instance_events", { server, hours: ctx.hours, limit: 50 }, [
+        {
+          title: "Instance Events",
+          emptyLine: true,
+          subtitle: ctx.label + ", newest 50 across every kind, from the AWS control plane",
+          viz: "table",
+          rowsKey: "events",
+          columns: PG_INSTANCE_EVENT_COLUMNS,
+          emptyText: "No control-plane event in this window.",
+        },
+        {
+          title: "Instance Signals",
+          subtitle: ctx.label + ", newest CloudWatch reading of each metric",
+          viz: "table",
+          rowsKey: "instance_signals",
+          columns: PG_INSTANCE_SIGNAL_COLUMNS,
+          emptyText: "No CloudWatch signal was stored in this window.",
+          noteKey: "signals_note",
+          noteShort: pgInstanceSignalsNoteShort,
+          hideWhenNotCollected: true,
+        },
+      ]),
       /* #2663 the regression read: what ONE execution of the busiest statement cost, interval by interval.
          The statement grid above ranks by total time across the window, which hides a step change - a query
          that doubled halfway through still ranks where its average puts it. */

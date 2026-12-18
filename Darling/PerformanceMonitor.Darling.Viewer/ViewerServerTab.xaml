@@ -4870,6 +4870,10 @@
                                 <RowDefinition Height="Auto"/>
                                 <RowDefinition Height="Auto"/>
                                 <RowDefinition Height="Auto"/>
+                                <RowDefinition Height="Auto"/>
+                                <RowDefinition Height="Auto"/>
+                                <RowDefinition Height="Auto"/>
+                                <RowDefinition Height="Auto"/>
                             </Grid.RowDefinitions>
                             <StackPanel Grid.Row="0">
                                 <TextBlock x:Name="PgBlockingNote" FontSize="12" Margin="0,0,0,6" TextWrapping="Wrap"
@@ -5000,6 +5004,42 @@
                                     <!-- Re-reads of the SAME line, not repeats - the deadlock grid's Sightings, same
                                          mechanism. -->
                                     <DataGridTextColumn Header="Sightings" Binding="{Binding TimesSeen}" Width="80"/>
+                                </DataGrid.Columns>
+                            </DataGrid>
+                            <!-- #12056 instance events, under the log events: what the AWS control plane recorded about an Aurora
+                                 or RDS instance (a failover, a restart, a parameter change, maintenance, low storage), which no
+                                 database connection can see. Bounded at 220 like its neighbours. Aurora and RDS only: a stock
+                                 PostgreSQL target says so in the shared capability sentence.
+
+                                 LoadPgActivityAsync is the only caller of LoadPgInstanceEventsAsync. -->
+                            <TextBlock Grid.Row="7" x:Name="PgInstanceEventsNote" FontSize="12" Margin="0,10,0,6" TextWrapping="Wrap"
+                                       Foreground="{DynamicResource ForegroundMutedBrush}"/>
+                            <DataGrid Grid.Row="8" x:Name="PgInstanceEventsGrid" Style="{StaticResource DarkGrid}" MaxHeight="220"
+                                      HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Auto" CanUserSortColumns="True">
+                                <DataGrid.Columns>
+                                    <DataGridTextColumn Header="When" Binding="{Binding EventTime}" SortMemberPath="EventTimeUtc" Width="150"/>
+                                    <DataGridTextColumn Header="Kind" Binding="{Binding EventKind}" Width="110"/>
+                                    <DataGridTextColumn Header="Source" Binding="{Binding SourceType}" Width="110"/>
+                                    <DataGridTextColumn Header="Instance or Cluster" Binding="{Binding SourceId}" Width="200"/>
+                                    <DataGridTextColumn Header="AWS Categories" Binding="{Binding Categories}" Width="150"/>
+                                    <DataGridTextColumn Header="Message" Binding="{Binding Message}" ElementStyle="{StaticResource FreeTextCell}" Width="*"/>
+                                </DataGrid.Columns>
+                            </DataGrid>
+                            <!-- #12056 the CloudWatch signals the same instance reports, the newest reading of each metric. Its own
+                                 collector and its own gate, so a role the events can be read with and the signals cannot leaves the
+                                 grid above filled and this one saying why. Every row carries its own time and age, because a metric the
+                                 engine stopped publishing keeps its last reading and must not read as current beside fresh neighbours. -->
+                            <TextBlock Grid.Row="9" x:Name="PgInstanceSignalsNote" FontSize="12" Margin="0,10,0,6" TextWrapping="Wrap"
+                                       Foreground="{DynamicResource ForegroundMutedBrush}"/>
+                            <DataGrid Grid.Row="10" x:Name="PgInstanceSignalsGrid" Style="{StaticResource DarkGrid}" MaxHeight="220"
+                                      HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Auto" CanUserSortColumns="True">
+                                <DataGrid.Columns>
+                                    <DataGridTextColumn Header="Instance or Cluster" Binding="{Binding SourceId}" Width="200"/>
+                                    <DataGridTextColumn Header="Metric" Binding="{Binding MetricName}" Width="*" MinWidth="200"/>
+                                    <DataGridTextColumn Header="Value" Binding="{Binding Value, StringFormat=N2}" ElementStyle="{StaticResource NumericCell}" Width="130"/>
+                                    <DataGridTextColumn Header="Unit" Binding="{Binding Unit}" Width="110"/>
+                                    <DataGridTextColumn Header="Reading From" Binding="{Binding MetricTime}" SortMemberPath="MetricTimeUtc" Width="150"/>
+                                    <DataGridTextColumn Header="Age (min)" Binding="{Binding AgeMinutes}" ElementStyle="{StaticResource NumericCell}" Width="90"/>
                                 </DataGrid.Columns>
                             </DataGrid>
                         </Grid>

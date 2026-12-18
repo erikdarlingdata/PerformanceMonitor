@@ -607,6 +607,19 @@ LIMIT 1";
         DarlingPgCpuUtilizationReader.GetHistoryAsync(_dataSource, serverId, startUtc, endUtc, cancellationToken);
 
     /// <summary>
+    /// The control-plane events of an Aurora or RDS instance in the window, newest first (#12056), the same read <c>get_pg_instance_events</c>
+    /// serves. The page carries the window's count under the same limit so the note can say how many were left out.
+    /// </summary>
+    public Task<DarlingPgInstanceEventsReader.PgInstanceEventsPage> GetPgInstanceEventsAsync(
+        int serverId, DateTime startUtc, DateTime endUtc, int limit, CancellationToken cancellationToken = default) =>
+        DarlingPgInstanceEventsReader.GetEventsAsync(_dataSource, serverId, startUtc, endUtc, null, limit, cancellationToken);
+
+    /// <summary>The newest CloudWatch datapoint of each instance signal in the window (#12056), the <c>instance_signals</c> of <c>get_pg_instance_events</c>.</summary>
+    public Task<IReadOnlyList<DarlingPgInstanceEventsReader.PgInstanceSignalRow>> GetPgInstanceSignalsAsync(
+        int serverId, DateTime startUtc, DateTime endUtc, CancellationToken cancellationToken = default) =>
+        DarlingPgInstanceEventsReader.GetSignalsAsync(_dataSource, serverId, startUtc, endUtc, cancellationToken);
+
+    /// <summary>
     /// Which columns are filtered on and how badly the planner estimated them (#2603). Newest per
     /// predicate rather than differenced — see the reader for why a rate is the wrong shape here.
     /// </summary>
