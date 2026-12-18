@@ -2516,6 +2516,9 @@ public sealed partial class DarlingCollectorRunner
                     {
                         rows = await definition.ReadAsync(counting, context, itemToken);
                         baselineRollback = rows as IBaselineRollback;
+
+                        /* #12078: a stderr read whose entries were in the other format than the setting names makes the next cycle ask again. */
+                        ForgetPgLogErrorVerbosityIfReread(context.PgLogErrorVerbosityReread, server);
                     }
                     finally
                     {

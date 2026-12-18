@@ -673,6 +673,9 @@ LIMIT 1";
             server.ServerId, server.StorageName, host, logTimezoneIsUtc, pgLogUsesCsvlog, server.ConnectionString, server.Config.AwsRoleKey, zoneCheck,
             logErrorVerbosity, cancellationToken);
 
+        /* #12078: entries read in the other format than the setting names make the next cycle ask the target again. */
+        ForgetPgLogErrorVerbosityIfReread(outcome.ErrorVerbosityReread, server);
+
         var (sqlMs, storageMs) = RdsRunPhases((long)Stopwatch.GetElapsedTime(started).TotalMilliseconds, outcome.StoreMs);
 
         var measurements = MeasurementsFor(server, outcome.ForeignZoneLines, outcome.CsvRecordsDiscarded,
@@ -698,8 +701,8 @@ LIMIT 1";
     /// throttle.</para>
     /// </summary>
     /// <param name="readErrorVerbosity">#12075: also read the target's <c>log_error_verbosity</c> on this connection, from the
-    /// cache entry the csvlog answer lives in. A read that fails, or is not asked for, is
-    /// <see cref="PgLogErrorVerbosity.Unknown"/>, and never changes the csvlog answer.</param>
+    /// cache entry the csvlog answer lives in, unless that answer is true (#12078). A read that fails, or is not asked for,
+    /// is <see cref="PgLogErrorVerbosity.Unknown"/>, and never changes the csvlog answer.</param>
     private async Task<(bool UsesCsvlog, PgLogErrorVerbosity ErrorVerbosity)> TryReadPgLogUsesCsvlogAsync(
         ServerRuntime server, CancellationToken cancellationToken, bool readErrorVerbosity = false)
     {
@@ -710,7 +713,9 @@ LIMIT 1";
             await connection.OpenAsync(cancellationToken);
             var usesCsvlog = await PgLogFormatCapability.IsCsvlogEnabledAsync(
                 connection, ReadBinaryFileCacheKey(server), cancellationToken);
-            var errorVerbosity = readErrorVerbosity
+
+            /* #12078: a csvlog route reads no stderr text, so nothing reads the verbosity there. */
+            var errorVerbosity = readErrorVerbosity && !usesCsvlog
                 ? await PgLogFormatCapability.ErrorVerbosityAsync(connection, ReadBinaryFileCacheKey(server), cancellationToken)
                 : PgLogErrorVerbosity.Unknown;
 
@@ -970,7 +975,10 @@ LIMIT 1";
     /// #12075: sets <see cref="CollectorContext.PgLogErrorVerbosity"/> for <c>pg_log_events</c>, the one collector whose
     /// stderr reader takes the setting. It rides the format probe's cache entry (<see cref="PgLogFormatCapability"/>), so it
     /// runs after <see cref="ResolvePgReadBinaryFileGrantAsync"/> on the same connection and costs one more statement per
-    /// cache miss. Its own method, so the grant resolver sends only its own statements.
+    /// cache miss. A read that failed, or a value that was forgotten (<see cref="ForgetPgLogErrorVerbosityIfReread"/>), is
+    /// asked again on the next cycle. A target that routes to csvlog or jsonlog sends nothing and stays
+    /// <see cref="PgLogErrorVerbosity.Unknown"/> (#12078), since only the stderr reader reads it. Its own method, so the grant
+    /// resolver sends only its own statements.
     /// </summary>
     internal static async ValueTask ResolvePgLogErrorVerbosityAsync(
         CollectorContext context,
@@ -979,10 +987,26 @@ LIMIT 1";
         ServerRuntime server,
         CancellationToken cancellationToken)
     {
-        if (server.Target.Engine == CollectorTargetEngine.PostgreSql && collectorName == "pg_log_events")
+        var routesToStderr = !context.PgLogUsesCsvlog && !context.PgLogUsesJsonlog;
+
+        if (server.Target.Engine == CollectorTargetEngine.PostgreSql && collectorName == "pg_log_events" && routesToStderr)
         {
             context.PgLogErrorVerbosity = await PgLogFormatCapability.ErrorVerbosityAsync(
                 targetConnection, ReadBinaryFileCacheKey(server), cancellationToken);
+        }
+    }
+
+    /// <summary>
+    /// #12078: when a stderr read reported that its entries were in the other format than the verbosity it was given names
+    /// (<see cref="CollectorContext.PgLogErrorVerbosityReread"/> on the file route, <see cref="RdsIngestOutcome.ErrorVerbosityReread"/>
+    /// on the managed route), forgets the target's cached <c>log_error_verbosity</c>, so the next cycle asks the server again.
+    /// Nothing else in the cache entry changes. Its own method, so both routes forget the same way and a test can call it.
+    /// </summary>
+    internal static void ForgetPgLogErrorVerbosityIfReread(bool reread, ServerRuntime server)
+    {
+        if (reread)
+        {
+            PgLogFormatCapability.ForgetErrorVerbosity(ReadBinaryFileCacheKey(server));
         }
     }
 

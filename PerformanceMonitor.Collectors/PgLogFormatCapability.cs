@@ -172,6 +172,22 @@ public static class PgLogFormatCapability
         return verbosity;
     }
 
+    /// <summary>
+    /// Forgets <paramref name="targetKey"/>'s cached <c>log_error_verbosity</c> (#12078), so the next
+    /// <see cref="ErrorVerbosityAsync"/> on it sends <see cref="ErrorVerbositySql"/> again. Only the verbosity is cleared:
+    /// the csvlog and jsonlog answers and the entry's age stay. An entry that is not there, or whose verbosity was not read,
+    /// is left alone. Cleared only over the entry this call read, so a probe that replaced it meanwhile is not overwritten.
+    /// </summary>
+    public static void ForgetErrorVerbosity(string targetKey)
+    {
+        ArgumentNullException.ThrowIfNull(targetKey);
+
+        if (s_cache.TryGetValue(targetKey, out var entry) && entry.ErrorVerbosity is not null)
+        {
+            s_cache.TryUpdate(targetKey, entry with { ErrorVerbosity = null }, entry);
+        }
+    }
+
     private static PgLogErrorVerbosity ParseErrorVerbosity(object? scalar)
     {
         if (scalar is not string text)
