@@ -8768,7 +8768,13 @@ CREATE TABLE IF NOT EXISTS collect.pg_statement_stats (
     delta_total_exec_time_ms bigint,
     delta_rows bigint,
     sample_interval_seconds integer,
-    database_name text
+    database_name text,
+    jit_functions bigint,
+    jit_generation_time_ms double precision,
+    jit_inlining_time_ms double precision,
+    jit_optimization_time_ms double precision,
+    jit_emission_time_ms double precision,
+    stddev_exec_time_ms double precision
 );
 
 CREATE INDEX IF NOT EXISTS idx_pg_statement_stats_time

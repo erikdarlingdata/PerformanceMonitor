@@ -47,7 +47,7 @@ public sealed class PgStatementStatsJitQueryTests
 
         var old = PgStatementStatsCollector.BuildQueryText(11, isAurora: false, "1.6");
         Assert.Contains("stddev_time::double precision", old, StringComparison.Ordinal);
-        Assert.DoesNotContain("stddev_exec_time", old, StringComparison.Ordinal);
+        Assert.DoesNotContain("stddev_exec_time::", old, StringComparison.Ordinal);
     }
 
     [Fact]
