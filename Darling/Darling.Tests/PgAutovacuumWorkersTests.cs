@@ -208,6 +208,6 @@ VALUES ($1, $2, $3, 'avw-srv', $4, 'appdb', 16400, $5, false, $6, 1000, $7, 0, $
         var rung = Assert.Single(PgMigrations.Scripts, m => m.Version == PgAutovacuumWorkersTable.Version);
         Assert.Equal("pg-autovacuum-workers", rung.Name);
         Assert.Equal(PgAutovacuumWorkersTable.MigrationSql, rung.Sql);
-        Assert.Equal(PgAutovacuumWorkersCollector.Instance.TargetTable, PgAutovacuumWorkersTable.TableName);
+        Assert.Equal(PgAutovacuumWorkersTable.TableName, PgAutovacuumWorkersCollector.Instance.TargetTable);
     }
 }
