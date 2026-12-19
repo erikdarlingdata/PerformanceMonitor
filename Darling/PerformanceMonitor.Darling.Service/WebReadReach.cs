@@ -210,6 +210,7 @@ internal static class WebReadReach
         ["get_pg_xmin_horizon"] = Snapshot("pg_xmin_horizon"),
         ["get_pg_replication_slots"] = Snapshot("pg_replication_slots"),
         ["get_pg_replication_stats"] = Snapshot("pg_replication_stats"),
+        ["get_pg_standby_stats"] = Snapshot("pg_standby_stats"),
         ["get_pg_autovacuum_health"] = Snapshot("pg_autovacuum_stats"),
         ["get_pg_index_bloat"] = Snapshot("pg_index_bloat"),
         ["get_pg_column_stats"] = Snapshot("pg_column_stats"),

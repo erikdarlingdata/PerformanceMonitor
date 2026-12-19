@@ -139,7 +139,7 @@ export const POSTGRES_TAB_REACH = {
   },
   replication: {
     reachReads: [
-      "get_pg_replication_slots", "get_pg_replication_stats", "get_pg_subscriptions"
+      "get_pg_replication_slots", "get_pg_replication_stats", "get_pg_standby_stats", "get_pg_subscriptions"
     ]
   },
   storage: {

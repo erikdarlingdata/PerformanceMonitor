@@ -193,6 +193,11 @@ public static class PgTargetFactKeys
     /// it is not a setting, so <c>audit_config</c> never projects it. <c>ObjectName</c> names the worst sequence
     /// and <c>DatabaseName</c> its database.</summary>
     public const string SequenceHeadroom = "PG_SEQUENCE_HEADROOM";
+    /// <summary>#12099: a PostgreSQL standby has stopped replaying: its WAL receiver is not streaming, replay is paused, or WAL has been received and not replayed
+    /// for longer than <c>StandbyStalledFinding.ReplayLagSecondsThreshold</c>. Presence-based like the sequence fact: it exists only when the newest
+    /// <c>pg_standby_stats</c> sample shows one of the three, and Value = how many of them hold (1 to 3). Not a <c>CONFIG_PG_</c> key (it is not a setting), and it
+    /// scores <see cref="PgTargetScorer.StandbyStalledSeverity"/>, past the 0.5 line, so it roots a card.</summary>
+    public const string StandbyStalled = "PG_STANDBY_STALLED";
     /// <summary>#12094: settings the newest <c>pg_server_config</c> snapshot marks <c>pending_restart</c>, the configuration file and the
     /// running server disagreeing until the next restart. Presence-based: it exists only when at least one is pending, with Value = how many.
     /// <c>ObjectName</c> lists the settings with the value each is running now (the pending file value is not collected). A

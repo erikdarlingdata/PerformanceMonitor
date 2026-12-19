@@ -107,6 +107,7 @@ pg_replication_stats,collected,yes,
 pg_sequence_capacity,collected,yes,
 pg_server_config,collected,yes,
 pg_session_states,collected,yes,
+pg_standby_stats,collected,yes,
 pg_statement_fingerprint_hourly,derived,derived,hourly rollup of pg_statement_stats by statement fingerprint
 pg_statement_fingerprint_hourly_state,internal,no,rollup progress
 pg_statement_stats,collected,yes,

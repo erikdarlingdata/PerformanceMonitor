@@ -4414,6 +4414,7 @@ LIMIT 1";
                 : r.RunAsync(PgPlanCaptureCollector.Instance, s, ct),
         ["pg_column_stats"] = (r, s, ct) => r.RunAsync(PgColumnStatsCollector.Instance, s, ct),
         ["pg_replication_stats"] = (r, s, ct) => r.RunAsync(PgReplicationStatsCollector.Instance, s, ct),
+        ["pg_standby_stats"] = (r, s, ct) => r.RunAsync(PgStandbyStatsCollector.Instance, s, ct),
         ["pg_buffer_usage"] = (r, s, ct) => r.RunAsync(PgBufferUsageCollector.Instance, s, ct),
         ["pg_index_bloat"] = (r, s, ct) => r.RunAsync(PgIndexBloatCollector.Instance, s, ct),
         ["pg_sequence_capacity"] = (r, s, ct) => r.RunAsync(PgSequenceCapacityCollector.Instance, s, ct),
