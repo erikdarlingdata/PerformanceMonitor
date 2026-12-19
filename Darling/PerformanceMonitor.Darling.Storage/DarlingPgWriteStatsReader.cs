@@ -236,6 +236,75 @@ public static class DarlingPgWriteStatsReader
         LIMIT $4
         """;
 
+    /// <summary>
+    /// #12106: one promotion or role change found from the stored samples, with no log needed. <c>TimeUtc</c> is the first sample taken after it and
+    /// <c>PreviousSampleUtc</c> the one before, so it happened between the two. A timeline id is null when that sample's login could not read
+    /// <c>pg_control_checkpoint()</c> (or the row predates V372), and a null never counts as a change. <c>InRecoveryBefore</c> and <c>InRecoveryAfter</c> are
+    /// <c>pg_is_in_recovery()</c> of the two samples.
+    /// </summary>
+    public sealed record PgStoredPromotionRow(
+        DateTime TimeUtc, DateTime PreviousSampleUtc, int? PreviousTimelineId, int? TimelineId, bool? InRecoveryBefore, bool? InRecoveryAfter);
+
+    /// <summary>
+    /// The promotions in <c>pg_write_stats</c> between <c>$2</c> and <c>$3</c>, newest first (#12106): a sample whose timeline id differs from the sample before it
+    /// (both known), or whose recovery state went from true to false. A NULL on either side is no evidence, so a sample written before V372 or by a login without
+    /// EXECUTE on <c>pg_control_checkpoint()</c> never lists one. This is a read of its own and is not a restart: the Instance Restarted alert reads
+    /// <see cref="PgRestartsSql"/>, so a promotion, which moves no postmaster start time, never fires it. The first row of the window has no predecessor in it,
+    /// the same edge the restart list has. <c>$1</c> server_id, <c>$4</c> row cap.
+    /// </summary>
+    public const string PgStoredPromotionsSql = """
+        SELECT collection_time, previous_sample, previous_timeline, timeline_id, previous_in_recovery, in_recovery
+        FROM (
+            SELECT
+                collection_time,
+                timeline_id,
+                in_recovery,
+                LAG(timeline_id)   OVER series AS previous_timeline,
+                LAG(in_recovery)   OVER series AS previous_in_recovery,
+                LAG(collection_time) OVER series AS previous_sample
+            FROM pg_write_stats
+            WHERE server_id = $1
+            AND   collection_time >= $2
+            AND   collection_time <= $3
+            WINDOW series AS (ORDER BY collection_time)
+        ) AS s
+        WHERE s.previous_sample IS NOT NULL
+        AND   (   (s.timeline_id IS NOT NULL AND s.previous_timeline IS NOT NULL AND s.timeline_id <> s.previous_timeline)
+               OR (s.previous_in_recovery IS TRUE AND s.in_recovery IS FALSE))
+        ORDER BY s.collection_time DESC
+        LIMIT $4
+        """;
+
+    /// <summary>The promotions the stored samples of the window hold, newest first, at most <paramref name="limit"/> (#12106).</summary>
+    public static async Task<List<PgStoredPromotionRow>> GetPgStoredPromotionsAsync(
+        NpgsqlDataSource postgres, int serverId, DateTime startUtc, DateTime endUtc, int limit,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(postgres);
+
+        await using var command = postgres.CreateCommand(PgStoredPromotionsSql);
+        command.CommandTimeout = StorageCommandDeadlines.McpReadSeconds;
+        command.Parameters.AddWithValue(serverId);
+        command.Parameters.AddWithValue(DateTime.SpecifyKind(startUtc, DateTimeKind.Unspecified));
+        command.Parameters.AddWithValue(DateTime.SpecifyKind(endUtc, DateTimeKind.Unspecified));
+        command.Parameters.AddWithValue(limit);
+
+        var rows = new List<PgStoredPromotionRow>();
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        while (await reader.ReadAsync(cancellationToken))
+        {
+            rows.Add(new PgStoredPromotionRow(
+                DateTime.SpecifyKind(reader.GetDateTime(0), DateTimeKind.Utc),
+                DateTime.SpecifyKind(reader.GetDateTime(1), DateTimeKind.Utc),
+                reader.IsDBNull(2) ? null : reader.GetInt32(2),
+                reader.IsDBNull(3) ? null : reader.GetInt32(3),
+                reader.IsDBNull(4) ? null : reader.GetBoolean(4),
+                reader.IsDBNull(5) ? null : reader.GetBoolean(5)));
+        }
+
+        return rows;
+    }
+
     /// <summary>The lifecycle log lines (#12098) between <c>$2</c> and <c>$3</c>, oldest first, which name why a restart happened. <c>$1</c> server_id.</summary>
     public const string PgRestartCauseLinesSql = """
         SELECT DISTINCT ON (e.raw_line_hash) e.occurred_at, e.message
