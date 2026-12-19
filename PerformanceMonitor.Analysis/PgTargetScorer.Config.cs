@@ -47,6 +47,9 @@ public static partial class PgTargetScorer
     /// measured evidence and not a convention check, so it is not an advisory root.</summary>
     public const double JitShareSeverity = 0.6;
 
+    /// <summary>#12101: severity of a logical replication subscription with no apply worker or with errors in the window. Past the 0.5 ordinary line, because the
+    /// fact is measured evidence and not a convention check, so it is not an advisory root.</summary>
+    public const double SubscriptionStalledSeverity = 0.6;
     /// <summary>#12097: severity of a WAL directory that grew past the <c>PG_WAL_DIRECTORY_GROWTH</c> bars. Past the 0.5 ordinary line, because the
     /// fact is measured evidence and not a convention check, so it is not an advisory root.</summary>
     public const double WalDirectoryGrowthSeverity = 0.6;
@@ -162,6 +165,9 @@ public static partial class PgTargetScorer
             /* #12054, presence-based: the fact exists only when a statement met both JitShareFinding bars. Measured evidence, so it scores past 0.5 and roots a card. */
             case PgTargetFactKeys.JitShare:
                 return fact.Value > 0 ? JitShareSeverity : 0.0;
+            /* #12101, presence-based: the fact exists only when a subscription met a trigger, so a positive value is the evidence. */
+            case PgTargetFactKeys.SubscriptionStalled:
+                return fact.Value > 0 ? SubscriptionStalledSeverity : 0.0;
             /* #12097, presence-based: the fact exists only when the WAL directory grew past both bars, so a positive value is the evidence. */
             case PgTargetFactKeys.WalDirectoryGrowth:
                 return fact.Value > 0 ? WalDirectoryGrowthSeverity : 0.0;

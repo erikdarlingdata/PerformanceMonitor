@@ -110,6 +110,7 @@ pg_statement_fingerprint_hourly,derived,derived,hourly rollup of pg_statement_st
 pg_statement_fingerprint_hourly_state,internal,no,rollup progress
 pg_statement_stats,collected,yes,
 pg_statement_text,collected,yes,statement text for pg_statement_stats
+pg_subscription_stats,collected,yes,
 pg_table_bloat_stats,collected,yes,
 pg_wait_sampling,collected,yes,
 pg_wait_stats,collected,yes,

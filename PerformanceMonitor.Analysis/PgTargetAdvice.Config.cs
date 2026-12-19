@@ -47,6 +47,7 @@ public static partial class PgTargetAdvice
             PgTargetFactKeys.SequenceHeadroom => ComposeSequenceHeadroom(factsByKey),
             PgTargetFactKeys.PendingRestart => ComposePendingRestart(factsByKey),
             PgTargetFactKeys.JitShare => ComposeJitShare(factsByKey),
+            PgTargetFactKeys.SubscriptionStalled => ComposeSubscriptionStalled(factsByKey),
             PgTargetFactKeys.WalDirectoryGrowth => ComposeWalDirectoryGrowth(factsByKey),
             _ => null,
         };
@@ -100,6 +101,46 @@ public static partial class PgTargetAdvice
                 $"Raise `pg_stat_statements.max`{example}. It is a postmaster setting, so it needs a restart. " +
                 "On Amazon RDS or Aurora it is a parameter-group change plus a reboot. Counter-objective: the module holds " +
                 "its entries in shared memory, so a larger value costs a little more of it.");
+    }
+
+    /// <summary>The fact metadata keys <see cref="ComposeSubscriptionStalled"/> reads (#12101): how many subscriptions have no apply worker, and the apply and sync errors that rose in the window.</summary>
+    public const string SubscriptionNoWorkerKey = "no_worker";
+    public const string SubscriptionApplyErrorsKey = "apply_errors";
+    public const string SubscriptionSyncErrorsKey = "sync_errors";
+
+    private static AdviceBlock ComposeSubscriptionStalled(IReadOnlyDictionary<string, Fact> facts)
+    {
+        facts.TryGetValue(PgTargetFactKeys.SubscriptionStalled, out var fact);
+        double Meta(string key) => fact is not null && fact.Metadata.TryGetValue(key, out var v) ? v : 0;
+        var stalled = Math.Max(1, (int)(fact?.Value ?? 1));
+        var noWorker = (int)Meta(SubscriptionNoWorkerKey);
+        var applyErrors = (long)Meta(SubscriptionApplyErrorsKey);
+        var syncErrors = (long)Meta(SubscriptionSyncErrorsKey);
+        var name = string.IsNullOrEmpty(fact?.ObjectName) ? "A subscription" : $"Subscription {fact!.ObjectName}";
+        var where = string.IsNullOrEmpty(fact?.DatabaseName) ? string.Empty : $" in database {fact!.DatabaseName}";
+        var others = stalled > 1 ? $", and {stalled - 1} more {(stalled - 1 == 1 ? "is" : "are")} also affected" : string.Empty;
+
+        var reasons = new List<string>();
+        if (noWorker > 0)
+            reasons.Add($"{noWorker.ToString("0", CultureInfo.InvariantCulture)} enabled with no apply worker running");
+        if (applyErrors > 0)
+            reasons.Add($"{applyErrors.ToString("0", CultureInfo.InvariantCulture)} apply error{(applyErrors == 1 ? string.Empty : "s")} in the window");
+        if (syncErrors > 0)
+            reasons.Add($"{syncErrors.ToString("0", CultureInfo.InvariantCulture)} table-sync error{(syncErrors == 1 ? string.Empty : "s")} in the window");
+        var why = reasons.Count > 0 ? " (" + string.Join(", ", reasons) + ")" : string.Empty;
+
+        return new AdviceBlock(
+            Headline: $"{name}{where} is not applying changes{why}{others}",
+            Investigation:
+                "A logical subscription applies the publisher's changes through an apply worker. With no worker the subscriber falls behind and the publisher's replication slot " +
+                "keeps WAL until the subscriber returns. A worker restarts after an error and fails again on the same change, which counts an apply error each time, and a table " +
+                "that cannot finish its initial copy counts a sync error. Typical causes are a row that violates a constraint on the subscriber, a missing table or column, " +
+                "a changed password or pg_hba rule, or a publisher that is down. The error counters exist from PostgreSQL 15, so on an older subscriber only the missing worker shows.",
+            Remediation:
+                "Read get_pg_subscriptions for each subscription's state, lag and error counts, then the subscriber's server log for the failing change. Fix the cause on the subscriber, " +
+                "or skip the transaction with ALTER SUBSCRIPTION ... SKIP only when you accept losing it. A subscription that stays down holds WAL on the publisher, so check " +
+                "get_pg_replication_slots on the publisher and drop the slot of a subscription that is gone for good. Counter-objective: re-enabling a subscription that failed with " +
+                "disable_on_error set without fixing the cause only repeats the error.");
     }
 
     /// <summary>Growth in bytes of the WAL directory, newest <c>pg_disk_usage</c> snapshot minus the oldest in the window, below which <c>PG_WAL_DIRECTORY_GROWTH</c> does not fire. unmeasured: chosen, one GiB, the size of the default <c>max_wal_size</c>.</summary>
