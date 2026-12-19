@@ -382,6 +382,18 @@ public sealed class PgLogEventsLifecycleEmptyMessageTests
         }
     }
 
+    [Fact]
+    public void LifecycleEmpty_AboveLog_SaysTheFilterExcludesEveryLine_AndClaimsNoHealth()
+    {
+        var message = DarlingMcpPgLogEventTools.EmptyMessage(PgLogFamilies.Lifecycle, 3, "WARNING", "pg1", "in the last 24 hours");
+
+        Assert.Contains("all stored at severity LOG", message, StringComparison.Ordinal);
+        Assert.Contains("excludes every one of them", message, StringComparison.Ordinal);
+        Assert.Contains("without min_severity (or with LOG)", message, StringComparison.Ordinal);
+        Assert.DoesNotContain("healthy", message, StringComparison.Ordinal);
+        Assert.DoesNotContain("No postmaster restart was seen", message, StringComparison.Ordinal);
+    }
+
     [Theory]
     [InlineData(null)]
     [InlineData("error")]
