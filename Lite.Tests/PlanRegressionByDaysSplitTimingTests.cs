@@ -127,7 +127,7 @@ public sealed class PlanRegressionByDaysSplitTimingTests : IDisposable
         /* #9994: the rows above went into query_store_stats without the collector's append to the pending table, so the store (ready since it was made
            from the template) holds no newest row for the hot part and the reduced source the cost read takes shows none of it: no day after the archive's
            last file, hence no plan regression. Marking the store not ready makes the refresh rebuild the newest tables from the hot rows. */
-        RawQueryStoreReads.Mark(_store);
+        global::Lite.Tests.RawQueryStoreReads.Mark(_store);
         var refreshed = await QueryStoreIntervalNewest.RefreshAsync(_store, TimeSpan.FromSeconds(120), null, TestContext.Current.CancellationToken);
         Assert.Equal(QueryStoreIntervalNewest.RefreshOutcome.Rebuilt, refreshed);
         var reconcile = await QueryStoreDerivedFiles.ReconcileAsync(_store.ArchivePath, null, TestContext.Current.CancellationToken);
