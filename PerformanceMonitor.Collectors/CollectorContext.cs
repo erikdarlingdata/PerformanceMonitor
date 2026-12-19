@@ -677,6 +677,13 @@ public sealed class CollectorContext
     public bool PgCurrentLogFileGranted { get; set; }
 
     /// <summary>
+    /// Whether the monitoring login can execute <c>pg_control_checkpoint()</c> (#12106), resolved by the host through
+    /// <see cref="PgControlCheckpointCapability.IsGrantedAsync"/> BEFORE <c>BuildQuery</c> runs. False (the default) sends the
+    /// write-stats timeline column as a NULL, because a login without the grant fails the whole statement with 42501 otherwise.
+    /// </summary>
+    public bool PgControlCheckpointGranted { get; set; }
+
+    /// <summary>
     /// How many bytes the text log tails move their read start forward (#4735), 0 for an ordinary read. A read with
     /// no saved position starts <see cref="PgServerLogTail.TailBytes"/> before the end of the file, and PostgreSQL
     /// refuses a <c>pg_read_file</c> slice whose first byte is inside a multi-byte character (22021). The host
