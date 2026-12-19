@@ -216,7 +216,7 @@ WHERE ts <= TIMESTAMP '{dataEnd}'";
     /// #9994: on a seed whose flagged queries have both a cheap and a costly plan inside a 24 or 48 hour window (the compare has candidates), the read
     /// by day with the files built from the hot rows returns the rows of the read of the days as intervals and of the keyed read, row for row, for both windows.
     /// </summary>
-    [Fact]
+    [Fact(Skip = "#9994 handoff: the seed gives no regression candidate yet (the keyed read returns none either), so the equality below would pass on empty answers.")]
     public async Task TheReadByDayWithHotDayFilesBuilt_OnASeedWithCandidates_GivesTheRowsOfTheIntervalReadAndOfTheKeyedRead()
     {
         Assert.SkipWhen(!string.IsNullOrEmpty(_keepDir), "PM_QS_DIR keeps a seeded store of another size: this fact seeds its own.");
