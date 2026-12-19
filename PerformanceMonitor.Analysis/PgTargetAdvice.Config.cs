@@ -65,11 +65,17 @@ public static partial class PgTargetAdvice
         var queryId = fact?.ObjectName is { Length: > 0 } named ? named : "unknown";
         var others = statements > 1 ? $" and {(statements - 1).ToString("#,0", CultureInfo.InvariantCulture)} other " + (statements == 2 ? "statement" : "statements") + " over the same bars" : string.Empty;
 
+        /* #12150: with no fact there is no share, query id or time to state, so the opening names none. */
         return new AdviceBlock(
-            Headline: $"JIT compilation takes at least {(share * 100).ToString("0", CultureInfo.InvariantCulture)}% of one statement's time",
+            Headline: fact is null
+                ? "JIT compilation takes a large share of one statement's time"
+                : $"JIT compilation takes at least {(share * 100).ToString("0", CultureInfo.InvariantCulture)}% of one statement's time",
             Investigation:
-                $"Statement queryid {queryId} spent {jitMs.ToString("#,0", CultureInfo.InvariantCulture)} ms compiling with JIT out of " +
-                $"{totalMs.ToString("#,0", CultureInfo.InvariantCulture)} ms of execution in the window{others}. JIT is on by default through " +
+                (fact is null
+                    ? "A statement spent a large share of its execution time compiling with JIT in the window. "
+                    : $"Statement queryid {queryId} spent {jitMs.ToString("#,0", CultureInfo.InvariantCulture)} ms compiling with JIT out of " +
+                      $"{totalMs.ToString("#,0", CultureInfo.InvariantCulture)} ms of execution in the window{others}. ") +
+                "JIT is on by default through " +
                 "PostgreSQL 18 and compiles a statement whose planner cost passes `jit_above_cost`, so a short statement with a large cost estimate " +
                 "pays the compile time on every execution and nothing else in the statistics shows it. `get_pg_top_queries` gives each statement's " +
                 $"`jit_time_ms` and `jit_pct_of_exec_time`. The bars ({(JitShareFinding.MinShare * 100).ToString("0", CultureInfo.InvariantCulture)}% of execution time and at least " +
@@ -96,7 +102,9 @@ public static partial class PgTargetAdvice
         return new AdviceBlock(
             Headline: $"pg_stat_statements is evicting statements ({stated})",
             Investigation:
-                $"The module dropped its least-used entries in {hours} of the last {EvictionFinding.WindowHours} hours. Each " +
+                (fact is null
+                    ? $"The module dropped its least-used entries in some of the last {EvictionFinding.WindowHours} hours. "
+                    : $"The module dropped its least-used entries in {hours} of the last {EvictionFinding.WindowHours} hours. ") + "Each " +
                 "eviction pass removes about 5% of the entries, so rarely-run statements can be missing from Darling's " +
                 "totals, and a statement that is evicted and re-admitted counts only from when it came back.",
             Remediation:
@@ -170,14 +178,19 @@ public static partial class PgTargetAdvice
         var backlog = fact is not null && fact.Metadata.TryGetValue(WalArchiveReadyFilesKey, out var ready) ? ready : (double?)null;
 
         var span = hours > 0 ? $" over {hours.ToString("0.#", CultureInfo.InvariantCulture)} hours" : string.Empty;
-        var archiveLine = !archiving
+        /* #12150: with no fact there are no sizes and no archiver state to state, so the headline names no figure and the archiver line says where to read it. */
+        var archiveLine = fact is null
+            ? "Whether the archiver is the cause is not stored with this finding: get_pg_disk_usage shows its backlog and last failure."
+            : !archiving
             ? "Archiving is off, so the archiver is not the cause."
             : backlog is { } files && files > 0
                 ? $"The archiver has {files.ToString("0", CultureInfo.InvariantCulture)} segments waiting (.ready files), so it is not keeping up: check get_pg_disk_usage for the last failure."
                 : "The archiver has no .ready backlog, so it is keeping up.";
 
         return new AdviceBlock(
-            Headline: $"The WAL directory grew by {FmtBytes(growth)}{span}, from {FmtBytes(first)} to {FmtBytes(latest)}",
+            Headline: fact is null
+                ? "The WAL directory grew past the line"
+                : $"The WAL directory grew by {FmtBytes(growth)}{span}, from {FmtBytes(first)} to {FmtBytes(latest)}",
             Investigation:
                 "PostgreSQL keeps WAL segments until a checkpoint has passed them and nothing still needs them. A directory that keeps growing means " +
                 "something holds segments back: a failing or slow archive_command, a replication slot whose consumer is behind or gone, a large wal_keep_size, " +
@@ -257,6 +270,25 @@ public static partial class PgTargetAdvice
         var error = walSenders
             ? "number of requested standby connections exceeds max_wal_senders"
             : "all replication slots are in use";
+
+        /* #12150: with no fact there is no used count, limit or restart state to state, so the block names the setting and the reads for the current numbers and
+           carries no ALTER SYSTEM line, whose value would be invented. */
+        if (fact is null)
+        {
+            var reads = walSenders ? "get_pg_replication_stats and get_pg_server_config" : "get_pg_replication_slots and get_pg_server_config";
+            return new AdviceBlock(
+                Headline: $"{setting} is close to its limit",
+                Investigation:
+                    $"The server holds nearly as many {plural} as {setting} allows. When the limit is reached the next {noun} is refused with: \"{error}\". " +
+                    $"{setting} can only change at a restart, so the headroom does not grow on its own. The numbers were not stored with this finding: " +
+                    $"{reads} show the rows in use and the limit now." + (walSenders ? string.Empty : " An inactive slot still counts, and still holds WAL back."),
+                Remediation:
+                    $"Read the current {setting} and the rows in use, then raise {setting} with room for the next standby or consumer rather than by one. " +
+                    $"It is read at server start, so a restart applies it and a reload does not. On a self-managed server that is `ALTER SYSTEM SET {setting}` and a restart. " +
+                    "On a managed service such as RDS or Aurora, change it in the parameter group instead, where ALTER SYSTEM is not available. " +
+                    "Counter-objective: a restart drops every connection and empties shared_buffers, so plan it for a window.");
+        }
+
         var share = limit > 0 ? Math.Round(100.0 * used / limit, 1).ToString("0.#", CultureInfo.InvariantCulture) : "?";
         var raised = limit > 0 ? Math.Max(limit * 2, used + 2) : 20;
         var change = aurora
