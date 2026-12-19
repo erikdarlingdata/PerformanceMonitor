@@ -17,6 +17,7 @@ using System.Threading.Tasks;
 using Microsoft.Extensions.Logging;
 using ModelContextProtocol.Server;
 using Npgsql;
+using PerformanceMonitor.Collectors;
 using PerformanceMonitor.Common;
 using PerformanceMonitor.Darling.Storage;
 
@@ -346,8 +347,11 @@ public sealed class DarlingMcpPgStatementTools
             {
                 status = waitsRead.Status,
                 instrument = waitsRead.Instrument,
+                partial_window = waitsRead.PartialWindow,
+                covered_from_utc = waitsRead.CoveredFromUtc,
                 note = "waits per statement come from the session wait sampler (get_pg_wait_sampling reads the same rows): sampled, so a floor that misses waits shorter than a sample. "
-                     + "Shares are of the statement's own samples; a statement with no sample has waits null and waits_status no_samples.",
+                     + "Shares are of the statement's own samples; a statement with no sample has waits null and waits_status no_samples. "
+                     + "partial_window true means the sampler's first collection in the window came more than one collection interval after its start (covered_from_utc), so the shares cover only the window from there.",
             },
             queries = result,
         }, McpHelpers.JsonOptions), notice);
@@ -361,7 +365,8 @@ public sealed class DarlingMcpPgStatementTools
     /// read and no sampler has ever recorded on this server) or <c>unreadable</c> (the read failed). A statement absent from <see cref="ByQuery"/> was not seen in the window.
     /// </summary>
     internal sealed record StatementWaitsRead(
-        string Status, string? Instrument, IReadOnlyDictionary<long, List<DarlingPgWaitSamplingReader.StatementWait>> ByQuery)
+        string Status, string? Instrument, IReadOnlyDictionary<long, List<DarlingPgWaitSamplingReader.StatementWait>> ByQuery,
+        DateTime? CoveredFromUtc = null, bool PartialWindow = false)
     {
         public static StatementWaitsRead Unreadable { get; } = new("unreadable", null, new Dictionary<long, List<DarlingPgWaitSamplingReader.StatementWait>>());
     }
@@ -378,10 +383,17 @@ public sealed class DarlingMcpPgStatementTools
         {
             var byQuery = await DarlingPgWaitSamplingReader.GetStatementWaitsAsync(postgres, serverId, startUtc, endUtc, queryIds, cancellationToken);
             var instrument = await DarlingPgWaitSamplingReader.GetWaitInstrumentAsync(postgres, serverId, cancellationToken);
-            /* Rows in the window show a sampler ran. With none, a recorded instrument says it ran and saw nothing of these statements, and no instrument
-               at all says no sampler has recorded on this server (the collector is off or has not completed a cycle). */
-            var off = byQuery.Count == 0 && instrument == null;
-            return new StatementWaitsRead(off ? "sampler_off" : "ok", instrument?.Instrument, byQuery);
+            var firstReading = await DarlingPgWaitSamplingReader.GetFirstReadingAsync(postgres, serverId, startUtc, endUtc, cancellationToken);
+            /* The sampler is off for this window when it made no collection in it and either never recorded an instrument or last recorded one before the
+               window began. The instrument row is kept forever, so a sampler that ran once and stopped must not read as one that ran and saw nothing of
+               these statements (#12055). Its stamp is refreshed hourly, so a recorded instrument stamped inside the window with no collection means the sampler
+               ran and saw nothing. */
+            var off = firstReading == null && (instrument == null || instrument.RecordedAtUtc < startUtc);
+            /* Collections that begin after the window's start by more than one cadence mean the shares cover part of the window only: the sampler started, or
+               its retention begins, partway through it. The default cadence is used, not the server's own override. */
+            var partial = firstReading != null
+                && firstReading.Value > startUtc.AddMinutes(CollectorScheduleDefaults.All["pg_wait_sampling"].FrequencyMinutes);
+            return new StatementWaitsRead(off ? "sampler_off" : "ok", instrument?.Instrument, byQuery, firstReading, partial);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {

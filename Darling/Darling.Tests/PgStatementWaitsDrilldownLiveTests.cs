@@ -31,6 +31,10 @@ public sealed class PgStatementWaitsDrilldownLiveTests
     private const string ServerName = "pg-statement-waits";
     private const int OffServerId = -853992;
     private const string OffServerName = "pg-statement-waits-off";
+    private const int PartialServerId = -853993;
+    private const string PartialServerName = "pg-statement-waits-partial";
+    private const int FullServerId = -853994;
+    private const string FullServerName = "pg-statement-waits-full";
     private const long LockedQueryId = 1301;
     private const long ReadingQueryId = 1302;
     private const long UnsampledQueryId = 1303;
@@ -165,6 +169,161 @@ public sealed class PgStatementWaitsDrilldownLiveTests
         }
     }
 
+    /// <summary>
+    /// #12055 review fix 1: the instrument row is kept forever. A sampler that ran once, stopped before the window and left no reading in it is off for the window,
+    /// not a sampler that ran and saw nothing of these statements.
+    /// </summary>
+    [Fact]
+    public async Task ASamplerThatRecordedBeforeTheWindowAndMadeNoReadingInIt_ReadsSamplerOff_NotNoSamples()
+    {
+        var cs = ConnectionString;
+        Assert.SkipWhen(string.IsNullOrEmpty(cs), "Set DARLING_TEST_PG to a Postgres connection string to run the live statement waits test.");
+
+        var ct = TestContext.Current.CancellationToken;
+        using var connection = new NpgsqlConnection(cs);
+        await connection.OpenAsync(ct);
+        await PgMigrations.MigrateAsync(connection, ct);
+        await DeleteRowsAsync(connection, ct);
+
+        await using var dataSource = NpgsqlDataSource.Create(cs!);
+        var bodySucceeded = false;
+        try
+        {
+            await RegisterAsync(connection, OffServerId, OffServerName, ct);
+            var t0 = LiveClock.NowNotAfterReal().AddMinutes(-30);
+            await SeedStatementAsync(connection, ct, OffServerId, OffServerName, t0, LockedQueryId, deltaCalls: 0, deltaMs: 0);
+            await SeedStatementAsync(connection, ct, OffServerId, OffServerName, t0.AddMinutes(10), LockedQueryId, deltaCalls: 10, deltaMs: 1_000);
+            await DarlingMcpTestData.ExecAsync(connection, ct,
+                "INSERT INTO collector_state (server_id, collector_name, state_key, state_value, updated_at) VALUES ($1, 'pg_wait_sampling', 'instrument', $2, $3)",
+                OffServerId, PgWaitInstrument.ServiceSampled, DarlingMcpTestData.Naive(t0.AddDays(-10)));
+
+            var root = JsonDocument.Parse(await DarlingMcpPgStatementTools.GetPgTopQueries(dataSource, OffServerName, 5)).RootElement;
+            Assert.False(root.TryGetProperty("status", out var status) && status.GetString() == "error", $"the read threw instead of executing: {root}");
+            var row = root.GetProperty("queries").EnumerateArray().Single();
+            Assert.Equal("sampler_off", row.GetProperty("waits_status").GetString());
+            Assert.Equal("sampler_off", root.GetProperty("waits_source").GetProperty("status").GetString());
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(cs!, bodySucceeded, async (cleanup, cleanupCt) => await DeleteRowsAsync(cleanup, cleanupCt));
+        }
+    }
+
+    /// <summary>
+    /// #12055 review fixes 2 and 3: a sampler whose readings begin 30 minutes into a 5 hour window says the window is partial and from when. A series first seen
+    /// mid-window keeps its first reading (the profile is cumulative and a key absent from the first collection started from nothing), and a series with one
+    /// reading is its count, not 0. Both tools read the same statement text, so get_pg_wait_sampling is asserted on the same rows.
+    /// </summary>
+    [Fact]
+    public async Task ASamplerStartingMidWindow_FlagsPartialWindow_AndASeriesFirstSeenThereKeepsItsFirstReading()
+    {
+        var cs = ConnectionString;
+        Assert.SkipWhen(string.IsNullOrEmpty(cs), "Set DARLING_TEST_PG to a Postgres connection string to run the live statement waits test.");
+
+        var ct = TestContext.Current.CancellationToken;
+        using var connection = new NpgsqlConnection(cs);
+        await connection.OpenAsync(ct);
+        await PgMigrations.MigrateAsync(connection, ct);
+        await DeleteRowsAsync(connection, ct);
+
+        await using var dataSource = NpgsqlDataSource.Create(cs!);
+        var bodySucceeded = false;
+        try
+        {
+            await RegisterAsync(connection, PartialServerId, PartialServerName, ct);
+            var t0 = LiveClock.NowNotAfterReal().AddMinutes(-30);
+            var t1 = t0.AddMinutes(5);
+            var t2 = t0.AddMinutes(10);
+            foreach (var id in new[] { LockedQueryId, ReadingQueryId, UnsampledQueryId })
+            {
+                await SeedStatementAsync(connection, ct, PartialServerId, PartialServerName, t0, id, deltaCalls: 0, deltaMs: 0);
+                await SeedStatementAsync(connection, ct, PartialServerId, PartialServerName, t2, id, deltaCalls: 10, deltaMs: 1_000);
+            }
+
+            /* The only series in the first collection, 60 samples inside the window. */
+            await SeedWaitAsync(connection, ct, t0, "Lock", "relation", LockedQueryId, 100, PartialServerId, PartialServerName);
+            await SeedWaitAsync(connection, ct, t1, "Lock", "relation", LockedQueryId, 130, PartialServerId, PartialServerName);
+            await SeedWaitAsync(connection, ct, t2, "Lock", "relation", LockedQueryId, 160, PartialServerId, PartialServerName);
+            /* First seen at t1: absent from the first collection, so it started from nothing and all 70 samples were made in the window. */
+            await SeedWaitAsync(connection, ct, t1, "IO", "DataFileRead", ReadingQueryId, 40, PartialServerId, PartialServerName);
+            await SeedWaitAsync(connection, ct, t2, "IO", "DataFileRead", ReadingQueryId, 70, PartialServerId, PartialServerName);
+            /* One reading, at t2: 25 samples, not 0. */
+            await SeedWaitAsync(connection, ct, t2, "LWLock", "WALWrite", UnsampledQueryId, 25, PartialServerId, PartialServerName);
+            await DarlingMcpTestData.ExecAsync(connection, ct,
+                "INSERT INTO collector_state (server_id, collector_name, state_key, state_value, updated_at) VALUES ($1, 'pg_wait_sampling', 'instrument', $2, $3)",
+                PartialServerId, PgWaitInstrument.ServiceSampled, DarlingMcpTestData.Naive(t2));
+
+            var root = JsonDocument.Parse(await DarlingMcpPgStatementTools.GetPgTopQueries(dataSource, PartialServerName, 5)).RootElement;
+            Assert.False(root.TryGetProperty("status", out var status) && status.GetString() == "error", $"the read threw instead of executing: {root}");
+            var rows = root.GetProperty("queries").EnumerateArray().ToArray();
+            JsonElement Row(long id) => rows.Single(r => r.GetProperty("queryid").GetString() == id.ToString());
+
+            var source = root.GetProperty("waits_source");
+            Assert.Equal("ok", source.GetProperty("status").GetString());
+            Assert.True(source.GetProperty("partial_window").GetBoolean());
+            Assert.Equal(t0, source.GetProperty("covered_from_utc").GetDateTime().ToUniversalTime());
+
+            Assert.Equal(60, Row(LockedQueryId).GetProperty("waits_samples").GetInt64());
+            Assert.Equal(70, Row(ReadingQueryId).GetProperty("waits_samples").GetInt64());
+            var lone = Row(UnsampledQueryId);
+            Assert.Equal("ok", lone.GetProperty("waits_status").GetString());
+            Assert.Equal(25, lone.GetProperty("waits_samples").GetInt64());
+
+            var page = await DarlingPgWaitSamplingReader.GetPgWaitSamplingPageAsync(dataSource, PartialServerId, t0.AddHours(-5), t2.AddMinutes(1), 50, ct);
+            Assert.Equal(
+                new[] { ("Lock", 60L), ("IO", 70L), ("LWLock", 25L) }.OrderBy(x => x.Item1).ToArray(),
+                page.Rows.Select(r => (r.EventType!, r.SampleCount)).OrderBy(x => x.Item1).ToArray());
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(cs!, bodySucceeded, async (cleanup, cleanupCt) => await DeleteRowsAsync(cleanup, cleanupCt));
+        }
+    }
+
+    /// <summary>A sampler whose first collection is inside one cadence of the window's start covers the window: no partial flag.</summary>
+    [Fact]
+    public async Task ASamplerThatCoversTheWholeWindow_DoesNotFlagPartialWindow()
+    {
+        var cs = ConnectionString;
+        Assert.SkipWhen(string.IsNullOrEmpty(cs), "Set DARLING_TEST_PG to a Postgres connection string to run the live statement waits test.");
+
+        var ct = TestContext.Current.CancellationToken;
+        using var connection = new NpgsqlConnection(cs);
+        await connection.OpenAsync(ct);
+        await PgMigrations.MigrateAsync(connection, ct);
+        await DeleteRowsAsync(connection, ct);
+
+        await using var dataSource = NpgsqlDataSource.Create(cs!);
+        var bodySucceeded = false;
+        try
+        {
+            await RegisterAsync(connection, FullServerId, FullServerName, ct);
+            var first = LiveClock.NowNotAfterReal().AddHours(-5).AddMinutes(2);
+            var last = first.AddHours(4);
+            await SeedStatementAsync(connection, ct, FullServerId, FullServerName, first, LockedQueryId, deltaCalls: 0, deltaMs: 0);
+            await SeedStatementAsync(connection, ct, FullServerId, FullServerName, last, LockedQueryId, deltaCalls: 10, deltaMs: 1_000);
+            await SeedWaitAsync(connection, ct, first, "Lock", "relation", LockedQueryId, 50, FullServerId, FullServerName);
+            await SeedWaitAsync(connection, ct, last, "Lock", "relation", LockedQueryId, 80, FullServerId, FullServerName);
+            await DarlingMcpTestData.ExecAsync(connection, ct,
+                "INSERT INTO collector_state (server_id, collector_name, state_key, state_value, updated_at) VALUES ($1, 'pg_wait_sampling', 'instrument', $2, $3)",
+                FullServerId, PgWaitInstrument.ServiceSampled, DarlingMcpTestData.Naive(last));
+
+            var root = JsonDocument.Parse(await DarlingMcpPgStatementTools.GetPgTopQueries(dataSource, FullServerName, 5)).RootElement;
+            Assert.False(root.TryGetProperty("status", out var status) && status.GetString() == "error", $"the read threw instead of executing: {root}");
+            var source = root.GetProperty("waits_source");
+            Assert.Equal("ok", source.GetProperty("status").GetString());
+            Assert.False(source.GetProperty("partial_window").GetBoolean());
+            Assert.Equal(30, root.GetProperty("queries").EnumerateArray().Single().GetProperty("waits_samples").GetInt64());
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(cs!, bodySucceeded, async (cleanup, cleanupCt) => await DeleteRowsAsync(cleanup, cleanupCt));
+        }
+    }
+
     private static async Task RegisterAsync(NpgsqlConnection connection, int serverId, string serverName, CancellationToken ct)
     {
         await DarlingMcpTestData.RegisterServerAsync(connection, serverId, serverName, ct);
@@ -181,16 +340,17 @@ VALUES ($1, $2, $3, $4, $5, 16384, 10, TRUE, 100, 5000, 91.5, 250, $6, $7, 0)",
             CollectionIdGenerator.Next(), DarlingMcpTestData.Naive(collectionTimeUtc), serverId, serverName, queryId, deltaCalls, deltaMs);
 
     private static async Task SeedWaitAsync(
-        NpgsqlConnection connection, CancellationToken ct, DateTime collectionTimeUtc, string eventType, string eventName, long queryId, long sampleCount) =>
+        NpgsqlConnection connection, CancellationToken ct, DateTime collectionTimeUtc, string eventType, string eventName, long queryId, long sampleCount,
+        int serverId = ServerId, string serverName = ServerName) =>
         await DarlingMcpTestData.ExecAsync(connection, ct, @"
 INSERT INTO pg_wait_sampling
     (collection_id, collection_time, server_id, server_name, event_type, event, query_id, sample_count, profile_period_ms, backend_count, sampled_ms)
 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 1000, 2, 30000)",
-            CollectionIdGenerator.Next(), DarlingMcpTestData.Naive(collectionTimeUtc), ServerId, ServerName, eventType, eventName, queryId, sampleCount);
+            CollectionIdGenerator.Next(), DarlingMcpTestData.Naive(collectionTimeUtc), serverId, serverName, eventType, eventName, queryId, sampleCount);
 
     private static async Task DeleteRowsAsync(NpgsqlConnection connection, CancellationToken ct)
     {
-        foreach (var id in new[] { ServerId, OffServerId })
+        foreach (var id in new[] { ServerId, OffServerId, PartialServerId, FullServerId })
         {
             await DarlingMcpTestData.ExecAsync(connection, ct, "DELETE FROM pg_wait_sampling WHERE server_id = $1", id);
             await DarlingMcpTestData.ExecAsync(connection, ct, "DELETE FROM collector_state WHERE server_id = $1", id);
