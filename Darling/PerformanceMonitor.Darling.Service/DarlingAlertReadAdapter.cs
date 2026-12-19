@@ -2638,8 +2638,26 @@ AND   qs.collection_time > $2";
                 reader.GetDateTime(3)));
         }
 
-        return InstanceEventInfoMapper.ToInstanceEventInfo(state);
+        var info = InstanceEventInfoMapper.ToInstanceEventInfo(state);
+        if (info.Restart is not null)
+        {
+            return info;
+        }
+
+        /* #12098: a PostgreSQL target keeps no identity pair, so its restart is read from the postmaster start time its write stats rows carry. One source for
+           Aurora, RDS and a stock server alike: nothing else fires Instance Restarted for a PostgreSQL target, so the control-plane events cannot make a second
+           alert for the same restart. A SQL Server target has no pg_write_stats rows, so this finds nothing there. */
+        var now = DateTime.UtcNow;
+        var restarts = await DarlingPgWriteStatsReader.GetPgRestartsAsync(
+            _postgres, serverId, now.AddMinutes(-PgRestartLookbackMinutes), now, 1, cancellationToken);
+        return restarts.Count == 0
+            ? info
+            : info with { Restart = new InstanceRestartInfo(restarts[0].PreviousStartUtc, restarts[0].NewStartUtc, restarts[0].TimeUtc) };
     }
+
+    /// <summary>How far back, in minutes, the PostgreSQL restart read looks for two write stats samples with different postmaster start times (#12098). It is the
+    /// engine's <see cref="AlertEngine.InstanceEventFreshMinutes"/> plus room for the sample before the restart, which a gap in collection can put far back.</summary>
+    private const int PgRestartLookbackMinutes = AlertEngine.InstanceEventFreshMinutes + 45;
 
     /// <summary>
     /// The Severe Error alert's read (#8890): the raw <c>error_reported</c> events the system_health collector FIRST stored for one server at or after

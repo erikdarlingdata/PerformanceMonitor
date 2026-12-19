@@ -203,6 +203,151 @@ public static class DarlingPgWriteStatsReader
         WHERE e.samples >= 2
         """;
 
+    /// <summary>
+    /// #12098: one restart a window holds, found as the row where <c>postmaster_start_time</c> differs from the row before it. Both rows must carry it:
+    /// a row from before V139 holds no start time, and unknown is not different. <c>TimeUtc</c> is the first sample taken after the restart
+    /// and <c>PreviousSampleUtc</c> the last taken before it, so the restart happened between the two, and the server's own clock says it at
+    /// <c>NewStartUtc</c>. The first row of the window has no predecessor in it, so a restart between the sample before the window and the
+    /// first inside it is not listed, the same edge the <c>postmaster_restarted</c> flag has.
+    /// </summary>
+    public sealed record PgRestartRow(DateTime TimeUtc, DateTime NewStartUtc, DateTime PreviousStartUtc, DateTime PreviousSampleUtc);
+
+    /// <summary>The restarts in <c>pg_write_stats</c> between <c>$2</c> and <c>$3</c>, newest first (#12098). <c>$1</c> server_id, <c>$4</c> row cap.</summary>
+    public const string PgRestartsSql = """
+        SELECT collection_time, postmaster_start_time, previous_start, previous_sample
+        FROM (
+            SELECT
+                collection_time,
+                postmaster_start_time,
+                LAG(postmaster_start_time) OVER series AS previous_start,
+                LAG(collection_time)       OVER series AS previous_sample
+            FROM pg_write_stats
+            WHERE server_id = $1
+            AND   collection_time >= $2
+            AND   collection_time <= $3
+            AND   postmaster_start_time IS NOT NULL
+            WINDOW series AS (ORDER BY collection_time)
+        ) AS s
+        WHERE s.previous_start IS NOT NULL
+        AND   s.postmaster_start_time <> s.previous_start
+        ORDER BY s.collection_time DESC
+        LIMIT $4
+        """;
+
+    /// <summary>The lifecycle log lines (#12098) between <c>$2</c> and <c>$3</c>, oldest first, which name why a restart happened. <c>$1</c> server_id.</summary>
+    public const string PgRestartCauseLinesSql = """
+        SELECT DISTINCT ON (e.raw_line_hash) e.occurred_at, e.message
+        FROM pg_log_events AS e
+        WHERE e.server_id = $1
+        AND   e.family = 'lifecycle'
+        AND   e.occurred_at >= $2
+        AND   e.occurred_at <= $3
+        AND   e.collection_time >= $2
+        ORDER BY e.raw_line_hash, e.collection_time
+        """;
+
+    /// <summary>The restarts the window holds, newest first, at most <paramref name="limit"/> (#12098). Empty when none, or when fewer than two samples carry a start time.</summary>
+    public static async Task<List<PgRestartRow>> GetPgRestartsAsync(
+        NpgsqlDataSource postgres, int serverId, DateTime startUtc, DateTime endUtc, int limit,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(postgres);
+
+        await using var command = postgres.CreateCommand(PgRestartsSql);
+        command.CommandTimeout = StorageCommandDeadlines.McpReadSeconds;
+        command.Parameters.AddWithValue(serverId);
+        command.Parameters.AddWithValue(DateTime.SpecifyKind(startUtc, DateTimeKind.Unspecified));
+        command.Parameters.AddWithValue(DateTime.SpecifyKind(endUtc, DateTimeKind.Unspecified));
+        command.Parameters.AddWithValue(limit);
+
+        var rows = new List<PgRestartRow>();
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        while (await reader.ReadAsync(cancellationToken))
+        {
+            rows.Add(new PgRestartRow(
+                DateTime.SpecifyKind(reader.GetDateTime(0), DateTimeKind.Utc),
+                DateTime.SpecifyKind(reader.GetDateTime(1), DateTimeKind.Utc),
+                DateTime.SpecifyKind(reader.GetDateTime(2), DateTimeKind.Utc),
+                DateTime.SpecifyKind(reader.GetDateTime(3), DateTimeKind.Utc)));
+        }
+
+        return rows;
+    }
+
+    /// <summary>The lifecycle log messages a restart's gap holds, as <c>(occurred_at, message)</c> oldest first (#12098).</summary>
+    public static async Task<List<(DateTime OccurredAtUtc, string Message)>> GetPgRestartCauseLinesAsync(
+        NpgsqlDataSource postgres, int serverId, DateTime startUtc, DateTime endUtc,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(postgres);
+
+        await using var command = postgres.CreateCommand(PgRestartCauseLinesSql);
+        command.CommandTimeout = StorageCommandDeadlines.McpReadSeconds;
+        command.Parameters.AddWithValue(serverId);
+        command.Parameters.AddWithValue(DateTime.SpecifyKind(startUtc, DateTimeKind.Unspecified));
+        command.Parameters.AddWithValue(DateTime.SpecifyKind(endUtc, DateTimeKind.Unspecified));
+
+        var lines = new List<(DateTime, string)>();
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        while (await reader.ReadAsync(cancellationToken))
+        {
+            lines.Add((DateTime.SpecifyKind(reader.GetDateTime(0), DateTimeKind.Utc), reader.IsDBNull(1) ? string.Empty : reader.GetString(1)));
+        }
+
+        lines.Sort((a, b) => a.Item1.CompareTo(b.Item1));
+        return lines;
+    }
+
+    /// <summary>
+    /// What the lifecycle log lines in a restart's gap say about why it happened (#12098), or null when there are none. A process killed by a signal comes first
+    /// (signal 9 is the Linux out-of-memory killer's), then crash recovery, then an asked-for stop. Matched on the English text the classifier keeps.
+    /// </summary>
+    public static string? RestartCause(IEnumerable<string> messages)
+    {
+        ArgumentNullException.ThrowIfNull(messages);
+
+        string? signal = null;
+        var crashRecovery = false;
+        string? shutdown = null;
+        foreach (var message in messages)
+        {
+            var at = message.IndexOf("was terminated by signal ", StringComparison.Ordinal);
+            if (at >= 0)
+            {
+                var rest = message.AsSpan(at + "was terminated by signal ".Length);
+                var digits = 0;
+                while (digits < rest.Length && char.IsAsciiDigit(rest[digits]))
+                {
+                    digits++;
+                }
+
+                signal ??= rest[..digits].ToString();
+            }
+            else if (message.StartsWith("database system was not properly shut down", StringComparison.Ordinal))
+            {
+                crashRecovery = true;
+            }
+            else if (message.StartsWith("received ", StringComparison.Ordinal) && message.EndsWith(" shutdown request", StringComparison.Ordinal))
+            {
+                shutdown ??= message["received ".Length..^" shutdown request".Length];
+            }
+        }
+
+        if (signal is not null)
+        {
+            return signal == "9"
+                ? "a server process was killed by signal 9, which is the Linux out-of-memory killer's signal"
+                : "a server process was terminated by signal " + signal;
+        }
+
+        if (crashRecovery)
+        {
+            return "the server was not shut down cleanly and ran crash recovery";
+        }
+
+        return shutdown is null ? null : "a " + shutdown + " shutdown was requested";
+    }
+
     public static async Task<PgWriteStatsRow?> GetPgWriteStatsAsync(
         NpgsqlDataSource postgres, int serverId, DateTime startUtc, DateTime endUtc,
         CancellationToken cancellationToken = default)

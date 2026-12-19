@@ -411,6 +411,44 @@ public sealed class PgRecognisedFamilyParser : IPgLogFamilyParser
 }
 
 /// <summary>
+/// The <c>lifecycle</c> family (#12098): the LOG lines that say a PostgreSQL server went down, why, and that it came back.
+/// <c>get_pg_restarts</c> finds a restart from the postmaster start time the write-stats rows carry, and these lines name the
+/// cause next to it. Seven shapes, all at LOG:
+/// <c>server process (PID n) was terminated by signal 9: Killed</c> (signal 9 is the Linux out-of-memory killer's, 11 a crash in
+/// a backend, 6 an abort), <c>database system was not properly shut down; automatic recovery in progress</c> (crash recovery began),
+/// <c>database system is ready to accept connections</c> (or <c>read-only connections</c> on a standby), and
+/// <c>received fast|immediate|smart shutdown request</c> (an operator or service manager asked for the stop).
+///
+/// <para><b>Locale.</b> The shapes are matched on the English message text, as every other family here is: PostgreSQL gives these
+/// lines SQLSTATE 00000 like every LOG line, so there is no code to match instead. On a server whose <c>lc_messages</c> is not
+/// English the family stores nothing, the restart list still comes from the postmaster start times, and its
+/// <c>cause</c> stays empty.</para>
+/// </summary>
+public sealed class PgLifecycleEventParser : IPgLogFamilyParser
+{
+    private static readonly Regex s_shape = new(
+        @"^(?:.*\(PID \d+\) was terminated by signal \d+"
+        + @"|database system was not properly shut down"
+        + @"|database system is ready to accept (?:read-only )?connections"
+        + @"|received (?:fast|immediate|smart) shutdown request)",
+        RegexOptions.Compiled | RegexOptions.CultureInvariant);
+
+    public string Family => PgLogFamilies.Lifecycle;
+
+    public bool TryParse(in PgLogEntry entry, out PgLogEvent logEvent)
+    {
+        if (!string.Equals(entry.Severity, "LOG", StringComparison.Ordinal) || !s_shape.IsMatch(entry.Message))
+        {
+            logEvent = default;
+            return false;
+        }
+
+        logEvent = PgLogEvent.From(entry, Family);
+        return true;
+    }
+}
+
+/// <summary>
 /// The <c>slow_statement</c> family (#12049): what <c>log_min_duration_statement</c> writes for a statement that
 /// ran past the threshold, the PostgreSQL twin of <c>get_long_query_completions</c>. <c>pg_stat_statements</c> can
 /// say a shape averages 200 ms and never that ONE execution took 40 s at 03:07, for whom.

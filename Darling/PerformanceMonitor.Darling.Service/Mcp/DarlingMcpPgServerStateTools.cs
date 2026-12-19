@@ -7,6 +7,7 @@
  */
 
 using System;
+using System.Collections.Generic;
 using System.ComponentModel;
 using System.Globalization;
 using System.Linq;
@@ -594,8 +595,11 @@ public sealed class DarlingMcpPgServerStateTools
         }
     }
 
+    /// <summary>The most restarts the write stats reply lists (#12098): a window with more has a server that is crash looping, and the newest are the ones that matter.</summary>
+    private const int MaxRestartsListed = 20;
+
     [DarlingToolAccess(ToolAccess.Read)]
-    [McpServerTool(Name = "get_pg_write_stats"), Description("Gets PostgreSQL checkpoint and WAL activity for the window ending at as_of, as ONE row, not a series. checkpoints_requested is the signal: a high share means max_wal_size filled before the interval, forcing checkpoints. buffers_backend/buffers_backend_fsync are NULL on PostgreSQL 17+ (moved to pg_stat_io; see get_pg_io_stats), not unmeasured. wal_* columns are NULL on Aurora (no pg_stat_wal); get_pg_top_queries has per-statement WAL. A restart inside the window nulls checkpoints_requested, its percent, both checkpoint time fields and buffers_written_checkpoint. <<GUIDE>> Gets PostgreSQL checkpoint and WAL write activity across the window: how many checkpoints were timed versus REQUESTED, how long they spent writing and syncing, how many buffers were written by checkpoints, by the background writer and by backends themselves, and the WAL record, full-page-image and byte totals. Requested checkpoints are the signal to look for - a timed checkpoint is the scheduled one, while a requested checkpoint means WAL filled max_wal_size before the interval elapsed, so a high requested share means checkpoints are being forced by write volume. buffers_backend counts writes a query had to do itself because no clean buffer was available, which is backpressure landing on user queries - PostgreSQL 17 removed that column from pg_stat_bgwriter, so it is null on 17 and later and the note says so. wal_fpi counts full-page images, which is why write volume spikes immediately after each checkpoint. A restart inside the window leaves checkpoints_requested, pct_checkpoints_requested, checkpoint_write_time_ms, checkpoint_sync_time_ms and buffers_written_checkpoint null, with postmaster_restarted true: PostgreSQL counts a shutdown checkpoint as requested and keeps the count across the restart, and that checkpoint's own write and sync work lands in the same counters, so across one those figures cannot be told from the workload's (postmaster_start_time says when the server last started, so a window after it can be chosen). Returns one row describing the whole window, not a series.")]
+    [McpServerTool(Name = "get_pg_write_stats"), Description("Gets PostgreSQL checkpoint and WAL activity for the window ending at as_of, as ONE row, not a series. checkpoints_requested is the signal: a high share means max_wal_size filled before the interval, forcing checkpoints. buffers_backend/buffers_backend_fsync are NULL on PostgreSQL 17+ (moved to pg_stat_io; see get_pg_io_stats), not unmeasured. wal_* columns are NULL on Aurora (no pg_stat_wal); get_pg_top_queries has per-statement WAL. restarts lists each restart in the window with its cause. A restart nulls checkpoints_requested, its percent, both checkpoint times and buffers_written_checkpoint. <<GUIDE>> Gets PostgreSQL checkpoint and WAL write activity across the window: how many checkpoints were timed versus REQUESTED, how long they spent writing and syncing, how many buffers were written by checkpoints, by the background writer and by backends themselves, and the WAL record, full-page-image and byte totals. Requested checkpoints are the signal to look for - a timed checkpoint is the scheduled one, while a requested checkpoint means WAL filled max_wal_size before the interval elapsed, so a high requested share means checkpoints are being forced by write volume. buffers_backend counts writes a query had to do itself because no clean buffer was available, which is backpressure landing on user queries - PostgreSQL 17 removed that column from pg_stat_bgwriter, so it is null on 17 and later and the note says so. wal_fpi counts full-page images, which is why write volume spikes immediately after each checkpoint. restarts lists each restart the window holds (found from the postmaster start time every sample carries, so any PostgreSQL target has it): detected_at (the first sample after it), postmaster_start_time, previous_postmaster_start_time and cause, which is read from the server log lifecycle lines in that gap (signal 9 is the Linux out-of-memory killer, not properly shut down is crash recovery, a shutdown request is an asked-for stop) and is null when the log is off or not English, never a claim of a clean restart. A promotion does not move the start time, so it is not listed. A restart inside the window leaves checkpoints_requested, pct_checkpoints_requested, checkpoint_write_time_ms, checkpoint_sync_time_ms and buffers_written_checkpoint null, with postmaster_restarted true: PostgreSQL counts a shutdown checkpoint as requested and keeps the count across the restart, and that checkpoint's own write and sync work lands in the same counters, so across one those figures cannot be told from the workload's (postmaster_start_time says when the server last started, so a window after it can be chosen). Returns one row describing the whole window, not a series.")]
     public static async Task<string> GetPgWriteStats(
         NpgsqlDataSource postgres,
         [Description("Server name or display name.")] string? server_name = null,
@@ -655,6 +659,24 @@ public sealed class DarlingMcpPgServerStateTools
                Two reads would let one axis be answered from this server's row and the other from a
                stale copy, which is the hazard PostgresTargetFactsSql is a single statement for. Same
                discipline on both axes: a registry making no claim produces no claim here. */
+            /* #12098: the restarts the window's consecutive samples hold, each with the cause the lifecycle log lines in its gap give. Read
+               from rows already stored (postmaster_start_time on every sample), so a stock server and Aurora get the same list. */
+            var restartRows = row.PostmasterRestartedDuringWindow
+                ? await DarlingPgWriteStatsReader.GetPgRestartsAsync(postgres, resolved.ServerId, requestedStart, windowEnd, MaxRestartsListed, cancellationToken)
+                : new List<DarlingPgWriteStatsReader.PgRestartRow>();
+            var causeLines = restartRows.Count == 0
+                ? new List<(DateTime OccurredAtUtc, string Message)>()
+                : await DarlingPgWriteStatsReader.GetPgRestartCauseLinesAsync(postgres, resolved.ServerId, restartRows.Min(r => r.PreviousSampleUtc), windowEnd, cancellationToken);
+            var restarts = restartRows.Select(r => new
+            {
+                detected_at = r.TimeUtc,
+                postmaster_start_time = r.NewStartUtc,
+                previous_postmaster_start_time = r.PreviousStartUtc,
+                last_sample_before = r.PreviousSampleUtc,
+                cause = DarlingPgWriteStatsReader.RestartCause(
+                    causeLines.Where(l => l.OccurredAtUtc >= r.PreviousSampleUtc && l.OccurredAtUtc <= r.TimeUtc).Select(l => l.Message)),
+            }).ToList();
+
             var (postgresMajor, engineKind) = await DarlingEngineCapability.PostgresTargetFactsAsync(
                 postgres, resolved.ServerId, cancellationToken);
             var backendCountersRemoved = postgresMajor >= BuffersBackendRemovedInMajor;
@@ -717,6 +739,7 @@ public sealed class DarlingMcpPgServerStateTools
                    null. postmaster_start_time is the window's last sample's. */
                 postmaster_restarted = row.PostmasterRestartedDuringWindow,
                 postmaster_start_time = row.PostmasterStartTimeUtc,
+                restarts,
                 note = "Requested checkpoints mean max_wal_size filled before the scheduled interval, so a "
                      + "high requested share means write volume is forcing them. "
                      + (backendCountersRemoved
