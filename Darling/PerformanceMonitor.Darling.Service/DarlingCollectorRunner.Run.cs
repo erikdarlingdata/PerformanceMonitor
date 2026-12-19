@@ -1493,6 +1493,8 @@ public sealed partial class DarlingCollectorRunner
                     /* #6312: a connection failure outranks the others, so an outage (a firewall rule, a paused database)
                        is not reported as the missing XE session some other database answered first. */
                     firstFailure = AzureSweepScope.PreferConnectionFailure(firstFailure, ex, DarlingXeSessions.ErrorNumbersOf);
+                    /* #12103: and a statement that was sent outranks the "extension not created in this database" answer of a database that was never queried. */
+                    firstFailure = PreferSentStatementFailure(firstFailure, ex);
 
                     /* #2111: the yield-to-live stamp + adaptive-shrink count for the Azure SQL DB
                        arm — query_store reaches THIS per-database loop there, not the enumeration

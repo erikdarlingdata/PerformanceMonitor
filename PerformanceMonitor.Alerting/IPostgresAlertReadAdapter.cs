@@ -59,6 +59,13 @@ public interface IPostgresAlertReadAdapter
         int serverId, CancellationToken cancellationToken = default);
 
     /// <summary>
+    /// #12103: the pg_cron jobs that had a failed run ending in the last <paramref name="lookbackMinutes"/> minutes, from the stored <c>pg_cron_job_runs</c> run rows,
+    /// newest failure first. Empty when the server has no pg_cron, no run failed, or the collector has stored nothing.
+    /// </summary>
+    Task<List<PostgresCronFailureAlertInfo>> GetCronFailuresAsync(
+        int serverId, int lookbackMinutes, CancellationToken cancellationToken = default);
+
+    /// <summary>
     /// Accumulated wait time per poison wait event over the alert's window (#2711) — an ACCUMULATION, the
     /// one departure from this interface's "current state" convention, because the poison condition is
     /// defined by recent accrual rather than a level (see

@@ -1,0 +1,368 @@
+/*
+ * Copyright (c) 2026 Erik Darling, Darling Data LLC
+ *
+ * This file is part of the SQL Server Performance Monitor.
+ *
+ * Licensed under the MIT License. See LICENSE file in the project root for full license information.
+ */
+
+using System;
+using System.Collections.Concurrent;
+using System.Collections.Generic;
+using System.Globalization;
+using System.Reflection;
+using System.Threading;
+using System.Threading.Tasks;
+using Microsoft.Extensions.Logging.Abstractions;
+using Npgsql;
+using PerformanceMonitor.Alerting;
+using PerformanceMonitor.Collectors;
+using PerformanceMonitor.Darling.Service;
+using PerformanceMonitor.Darling.Service.Mcp;
+using PerformanceMonitor.Darling.Storage;
+using PerformanceMonitor.Notifications;
+using Xunit;
+
+namespace Darling.Tests;
+
+/// <summary>#12103: which failure a per-database sweep classifies, without a store.</summary>
+public sealed class PgCronFaultChoiceTests
+{
+    private static PostgresException NotCreatedHere() =>
+        new("extension \"pg_cron\" is not created in this database", "ERROR", "ERROR", PostgresErrorCodes.UndefinedTable);
+
+    private static PostgresException Refused() =>
+        new("permission denied for schema cron", "ERROR", "ERROR", PostgresErrorCodes.InsufficientPrivilege);
+
+    [Fact]
+    public void ARefusedReadInTheCronDatabase_OutranksTheNotCreatedAnswerOfADatabaseEnumeratedBeforeIt()
+    {
+        var notCreated = NotCreatedHere();
+        var refused = Refused();
+
+        Assert.Same(refused, DarlingCollectorRunner.PreferSentStatementFailure(notCreated, refused));
+        Assert.Same(refused, DarlingCollectorRunner.PreferSentStatementFailure(refused, notCreated));
+        Assert.Same(notCreated, DarlingCollectorRunner.PreferSentStatementFailure(notCreated, NotCreatedHere()));
+    }
+
+    [Fact]
+    public void TheRefusedRead_IsRecordedAsPermissions_NotAsAMissingExtension()
+    {
+        var chosen = DarlingCollectorRunner.PreferSentStatementFailure(NotCreatedHere(), Refused());
+        var (status, _) = DarlingWorker.PostgresFaultOutcome((PostgresException)chosen, "pg_cron_job_runs", "postgres");
+        Assert.Equal(CollectorRuntimePrecondition.DegradedStatus, status);
+    }
+
+    [Fact]
+    public void ThePageForAFailedJob_NamesTheJobTheCountAndTheMessage_AtWarning()
+    {
+        var job = new PostgresCronFailureAlertInfo(7, "postgres", "nightly_purge", 2, new DateTime(2026, 12, 1, 3, 0, 0, DateTimeKind.Utc), "ERROR:  relation \"x\" does not exist");
+        var finding = PostgresAlertEvaluator.EvaluateCronFailure(job);
+
+        Assert.Equal(PostgresAlertEvaluator.CronJobFailedMetric, finding.MetricName);
+        Assert.Equal(AlertSeverityLevel.Warning, finding.Severity);
+        Assert.Equal("postgres job 7 (nightly_purge)", finding.Subject);
+        Assert.Contains("2 failed run(s)", finding.ShortMessage, StringComparison.Ordinal);
+        Assert.Contains("does not exist", finding.ShortMessage, StringComparison.Ordinal);
+    }
+}
+
+/// <summary>#12103: the collector's statement on a hand-made cron schema, the read's empty answers and the alert's paging, on a real server.</summary>
+[Collection("live-postgres")]
+public sealed class PgCronJobLiveTests
+{
+    private const int ServerId = 912103;
+    private const string ServerName = "pgcron-live";
+
+    private static string RequireLivePostgres()
+    {
+        var connectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(connectionString), "Set DARLING_TEST_PG to run the pg_cron live tests.");
+        return connectionString!;
+    }
+
+    private static async Task Exec(NpgsqlConnection connection, CancellationToken ct, string sql, params object?[] values) =>
+        await DarlingMcpTestData.ExecAsync(connection, ct, sql, values);
+
+    /// <summary>A cron schema shaped like pg_cron 1.6: the two tables the collector reads, with the columns it names. The command column is there and holds a secret, which the query must not return.</summary>
+    private static async Task MakeCronSchemaAsync(NpgsqlConnection connection, CancellationToken ct, bool named = true)
+    {
+        await Exec(connection, ct, "CREATE SCHEMA cron");
+        await Exec(connection, ct, "CREATE TABLE cron.job (jobid bigint PRIMARY KEY, schedule text, command text, nodename text, nodeport int, database text, username text"
+            + (named ? ", active boolean, jobname text" : "") + ")");
+        await Exec(connection, ct, "CREATE TABLE cron.job_run_details (jobid bigint, runid bigint PRIMARY KEY, job_pid int, database text, username text, command text, status text, return_message text, start_time timestamptz, end_time timestamptz)");
+    }
+
+    private static async Task<List<PgCronJobRunsCollector.Row>> CollectAsync(NpgsqlConnection connection, CancellationToken ct, DateTime since, Version? version = null)
+    {
+        await using var command = new NpgsqlCommand(PgCronJobRunsCollector.BuildQueryText(version), connection);
+        command.Parameters.AddWithValue("since", NpgsqlTypes.NpgsqlDbType.Timestamp, DateTime.SpecifyKind(since, DateTimeKind.Unspecified));
+        await using var reader = await command.ExecuteReaderAsync(ct);
+        return await PgCronJobRunsCollector.Instance.ReadAsync(reader, null!, ct);
+    }
+
+    [Fact]
+    public async Task TheCollectorStatement_KeepsALongRunThatFinishesAfterALaterShortOne_AndNeverReadsTheCommand()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(RequireLivePostgres(), ct, plainPostgres: true);
+        await using var connection = new NpgsqlConnection(scratch.ConnectionString);
+        await connection.OpenAsync(ct);
+        await MakeCronSchemaAsync(connection, ct);
+
+        await Exec(connection, ct, "INSERT INTO cron.job VALUES (1, '* * * * *', 'SELECT secret_literal', 'localhost', 5432, 'appdb', 'app', true, 'nightly'), (2, '0 * * * *', 'SELECT 2', 'localhost', 5432, 'appdb', 'app', true, NULL)");
+        /* Run 10 started first and is still running; run 11 started after it and finished, with a multi-line message whose second line holds a value. */
+        await Exec(connection, ct, "INSERT INTO cron.job_run_details VALUES (1, 10, 1, 'appdb', 'app', 'c', 'running', NULL, now() - interval '60 minutes', NULL)");
+        await Exec(connection, ct, "INSERT INTO cron.job_run_details VALUES (2, 11, 2, 'appdb', 'app', 'c', 'failed', 'ERROR:  bad input\nDETAIL:  value 4242 is wrong', now() - interval '30 minutes', now() - interval '29 minutes')");
+        await Exec(connection, ct, "INSERT INTO cron.job_run_details VALUES (2, 9, 3, 'appdb', 'app', 'c', 'succeeded', 'old', now() - interval '30 hours', now() - interval '30 hours')");
+
+        var first = await CollectAsync(connection, ct, DateTime.UtcNow.AddHours(-24));
+
+        Assert.Equal(2, first.FindAll(r => r.RunId is null).Count);
+        var shortRun = Assert.Single(first, r => r.RunId == 11);
+        Assert.Equal("failed", shortRun.Status);
+        Assert.Equal("ERROR:  bad input", shortRun.ReturnMessage);
+        Assert.DoesNotContain(first, r => r.RunId == 10 || r.RunId == 9);
+        Assert.DoesNotContain(first, r => (r.ReturnMessage ?? "").Contains("4242", StringComparison.Ordinal) || (r.JobName ?? "").Contains("secret", StringComparison.Ordinal));
+        Assert.All(first, r => Assert.NotEqual("SELECT secret_literal", r.Schedule));
+
+        /* The mark is the newest stored end time. The long run now finishes, after the short one: it is still past the mark. */
+        var mark = shortRun.EndTime!.Value;
+        await Exec(connection, ct, "UPDATE cron.job_run_details SET status = 'failed', return_message = 'ERROR:  canceling statement due to statement timeout', end_time = now() - interval '1 minute' WHERE runid = 10");
+        var second = await CollectAsync(connection, ct, mark);
+
+        var longRun = Assert.Single(second, r => r.RunId == 10);
+        Assert.Equal("failed", longRun.Status);
+        Assert.DoesNotContain(second, r => r.RunId == 11);
+    }
+
+    [Fact]
+    public async Task TheCollectorStatement_CutsAMessageToItsFirstLine_AndTwoHundredCharacters_AndRunsOnAnOlderPgCron()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(RequireLivePostgres(), ct, plainPostgres: true);
+        await using var connection = new NpgsqlConnection(scratch.ConnectionString);
+        await connection.OpenAsync(ct);
+        await MakeCronSchemaAsync(connection, ct);
+        await Exec(connection, ct, "INSERT INTO cron.job VALUES (1, '* * * * *', 'c', 'localhost', 5432, 'appdb', 'app', true, 'long_message')");
+        await Exec(connection, ct, "INSERT INTO cron.job_run_details VALUES (1, 1, 1, 'appdb', 'app', 'c', 'failed', repeat('x', 500), now() - interval '2 minutes', now() - interval '1 minute')");
+
+        var rows = await CollectAsync(connection, ct, DateTime.UtcNow.AddHours(-1));
+        Assert.Equal(PgCronJobRunsCollector.ReturnMessageMaxChars, Assert.Single(rows, r => r.RunId == 1).ReturnMessage!.Length);
+
+        /* pg_cron 1.2 has neither jobname nor active, and 1.3 has no job_run_details: the statement for each runs on a table without them. */
+        await Exec(connection, ct, "DROP SCHEMA cron CASCADE");
+        await MakeCronSchemaAsync(connection, ct, named: false);
+        await Exec(connection, ct, "INSERT INTO cron.job VALUES (1, '* * * * *', 'c', 'localhost', 5432, 'appdb', 'app')");
+        await Exec(connection, ct, "DROP TABLE cron.job_run_details");
+        var old = await CollectAsync(connection, ct, DateTime.UtcNow.AddHours(-1), new Version(1, 2));
+        var job = Assert.Single(old);
+        Assert.Null(job.JobName);
+        Assert.Null(job.Active);
+        Assert.Null(job.RunId);
+    }
+
+    [Fact]
+    public async Task ALoginWithoutTheCronGrant_IsRefused_AndTheRefusalIsRecordedAsPermissions()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(RequireLivePostgres(), ct, plainPostgres: true);
+        await using var connection = new NpgsqlConnection(scratch.ConnectionString);
+        await connection.OpenAsync(ct);
+        await MakeCronSchemaAsync(connection, ct);
+        var role = "pgcron_nogrant_" + Guid.NewGuid().ToString("N")[..8];
+        await Exec(connection, ct, $"CREATE ROLE {role} NOLOGIN");
+        try
+        {
+            await Exec(connection, ct, $"GRANT pg_monitor TO {role}");
+            await Exec(connection, ct, $"SET ROLE {role}");
+            var refused = await Assert.ThrowsAsync<PostgresException>(() => CollectAsync(connection, ct, DateTime.UtcNow.AddHours(-1)));
+            Assert.Equal(PostgresErrorCodes.InsufficientPrivilege, refused.SqlState);
+
+            var (status, _) = DarlingWorker.PostgresFaultOutcome(refused, "pg_cron_job_runs", "postgres");
+            Assert.Equal(CollectorRuntimePrecondition.DegradedStatus, status);
+        }
+        finally
+        {
+            await Exec(connection, ct, "RESET ROLE");
+            await Exec(connection, ct, $"DROP ROLE {role}");
+        }
+    }
+
+    private static async Task<string> ReadAsync(NpgsqlConnection connection, string scratchConnectionString, CancellationToken ct, Func<Task>? seed = null)
+    {
+        await PgMigrations.MigrateAsync(connection, ct);
+        await DarlingMcpTestData.RegisterServerAsync(connection, ServerId, ServerName, ct);
+        if (seed is not null)
+        {
+            await seed();
+        }
+
+        await using var source = NpgsqlDataSource.Create(scratchConnectionString);
+        return await DarlingMcpPgCronTools.GetPgCronJobs(source, ServerName, cancellationToken: ct);
+    }
+
+    private static async Task CensusAsync(NpgsqlConnection connection, CancellationToken ct, string state) =>
+        await Exec(connection, ct,
+            "INSERT INTO pg_extension_availability (collection_id, collection_time, server_id, server_name, database_name, extension_name, state, is_monitoring_relevant) VALUES ($1, $2, $3, $4, 'postgres', 'pg_cron', $5, TRUE)",
+            CollectionIdGenerator.Next(), DarlingMcpTestData.Naive(DateTime.UtcNow.AddMinutes(-5)), ServerId, ServerName, state);
+
+    private static async Task LogAsync(NpgsqlConnection connection, CancellationToken ct, string status) =>
+        await Exec(connection, ct,
+            "INSERT INTO collection_log (log_id, server_id, server_name, collector_name, collection_time, status) VALUES ($1, $2, $3, 'pg_cron_job_runs', $4, $5)",
+            CollectionIdGenerator.Next(), ServerId, ServerName, DarlingMcpTestData.Naive(DateTime.UtcNow.AddMinutes(-1)), status);
+
+    [Fact]
+    public async Task TheRead_AnswersNotCollectedWithoutPgCron_PreconditionOnARefusedRead_AndEmptyWithPgCronAndNoRuns()
+    {
+        var ct = TestContext.Current.CancellationToken;
+
+        await using (var scratch = await ScratchPostgres.CreateAsync(RequireLivePostgres(), ct))
+        await using (var connection = new NpgsqlConnection(scratch.ConnectionString))
+        {
+            await connection.OpenAsync(ct);
+            var json = await ReadAsync(connection, scratch.ConnectionString, ct, () => CensusAsync(connection, ct, "available"));
+            Assert.Equal("not_collected", DarlingMcpTestData.StatusOf(json));
+            Assert.Contains("pg_cron is not installed", json, StringComparison.Ordinal);
+        }
+
+        await using (var scratch = await ScratchPostgres.CreateAsync(RequireLivePostgres(), ct))
+        await using (var connection = new NpgsqlConnection(scratch.ConnectionString))
+        {
+            await connection.OpenAsync(ct);
+            var json = await ReadAsync(connection, scratch.ConnectionString, ct, async () =>
+            {
+                await CensusAsync(connection, ct, "installed");
+                await LogAsync(connection, ct, CollectorRuntimePrecondition.DegradedStatus);
+            });
+            Assert.Equal("precondition", DarlingMcpTestData.StatusOf(json));
+            Assert.Contains("GRANT USAGE ON SCHEMA cron", json, StringComparison.Ordinal);
+            Assert.Contains("GRANT SELECT ON cron.job, cron.job_run_details", json, StringComparison.Ordinal);
+        }
+
+        await using (var scratch = await ScratchPostgres.CreateAsync(RequireLivePostgres(), ct))
+        await using (var connection = new NpgsqlConnection(scratch.ConnectionString))
+        {
+            await connection.OpenAsync(ct);
+            var json = await ReadAsync(connection, scratch.ConnectionString, ct, async () =>
+            {
+                await CensusAsync(connection, ct, "installed");
+                await LogAsync(connection, ct, CollectorRuntimePrecondition.CollectorSuccessStatus);
+            });
+            Assert.Equal("empty", DarlingMcpTestData.StatusOf(json));
+        }
+    }
+
+    private sealed class Sweeper
+    {
+        public required DarlingWorker Worker { get; init; }
+        public required Func<Task> Sweep { get; init; }
+    }
+
+    private static Sweeper Start(NpgsqlDataSource source, CapturingWebhookEndpoint endpoint, bool failedJobEnabled, CancellationToken ct)
+    {
+        var config = new DarlingConfig();
+        config.Webhooks.GenericUrl = endpoint.Url;
+        config.Alerts.FailedJobEnabled = failedJobEnabled;
+        var settings = new DarlingAlertSettings(config);
+        var history = new PgAlertHistoryStore(source, DarlingAlertReadAdapter.AlertPassCommandTimeoutSeconds, NullLogger.Instance);
+        var webhooks = new WebhookAlertService(settings, DarlingAlertDeliverer.Branding, NullLogger<WebhookAlertService>.Instance, history);
+        var deliverer = new DarlingAlertDeliverer(settings, history, webhooks, NullLogger.Instance);
+        var worker = new DarlingWorker(
+            NullLogger<DarlingWorker>.Instance, NullLoggerFactory.Instance, new McpRuntimeState(), new WebRuntimeState(),
+            new MonitoredServerRegistryState(), new CollectorRuntimeState(), new WebTlsCertificateState(), new BaselineCache(), new ReadLatencyAccumulator())
+        {
+            StoreForTests = source,
+        };
+        var flags = BindingFlags.NonPublic | BindingFlags.Instance;
+        typeof(DarlingWorker).GetField("_alertDeliverer", flags)!.SetValue(worker, deliverer);
+        var runtime = new ServerRuntime
+        {
+            Config = new MonitoredServer { Name = ServerName, Host = ServerName },
+            ConnectionString = "Host=unused",
+            Target = new CollectorTargetInfo(),
+            StorageName = ServerName,
+            ServerId = ServerId,
+        };
+        var snapshot = new AlertServerSnapshot(ServerId.ToString(CultureInfo.InvariantCulture), ServerName, true, null, null, false, false, null) { ServerId = ServerId };
+        var evaluate = typeof(DarlingWorker).GetMethod("EvaluatePostgresAlertsAsync", flags)!;
+        return new Sweeper { Worker = worker, Sweep = () => (Task)evaluate.Invoke(worker, new object[] { runtime, snapshot, config, ct })! };
+    }
+
+    private static async Task InsertFailureAsync(NpgsqlConnection connection, CancellationToken ct, long jobId, long runId, DateTime endUtc, string status = "failed") =>
+        await Exec(connection, ct,
+            "INSERT INTO pg_cron_job_runs (collection_id, collection_time, server_id, server_name, database_name, job_id, job_name, run_id, status, return_message, start_time, end_time) "
+            + "VALUES ($1, $2, $3, $4, 'postgres', $5, $6, $7, $8, 'ERROR:  boom', $9, $10)",
+            CollectionIdGenerator.Next(), DarlingMcpTestData.Naive(DateTime.UtcNow), ServerId, ServerName, jobId, "job" + jobId, runId, status,
+            DarlingMcpTestData.Naive(endUtc.AddMinutes(-1)), DarlingMcpTestData.Naive(endUtc));
+
+    private static async Task<int> PagesAsync(NpgsqlDataSource source, CancellationToken ct)
+    {
+        await using var command = source.CreateCommand("SELECT count(*) FROM config_alert_log WHERE server_id = $1 AND metric_name = $2");
+        command.Parameters.AddWithValue(ServerId);
+        command.Parameters.AddWithValue(PostgresAlertEvaluator.CronJobFailedMetric);
+        return (int)(long)(await command.ExecuteScalarAsync(ct))!;
+    }
+
+    private static void CooldownsHavePassed(DarlingWorker worker)
+    {
+        var stamps = (ConcurrentDictionary<string, DateTime>)typeof(DarlingWorker)
+            .GetField("_lastPostgresAlert", BindingFlags.NonPublic | BindingFlags.Instance)!.GetValue(worker)!;
+        foreach (var key in stamps.Keys)
+        {
+            stamps[key] = DateTime.UtcNow.AddHours(-2);
+        }
+    }
+
+    [Fact]
+    public async Task AFailedRun_PagesOnce_NotAtEveryCooldownExpiry_AndAgainForALaterFailureOrAnotherJob_ButNotForASuccess()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(RequireLivePostgres(), ct);
+        await using var connection = new NpgsqlConnection(scratch.ConnectionString);
+        await connection.OpenAsync(ct);
+        await PgMigrations.MigrateAsync(connection, ct);
+        await DarlingMcpTestData.RegisterServerAsync(connection, ServerId, ServerName, ct);
+        await using var source = NpgsqlDataSource.Create(scratch.ConnectionString);
+        using var endpoint = new CapturingWebhookEndpoint();
+
+        var now = DateTime.UtcNow;
+        await InsertFailureAsync(connection, ct, 1, 100, now.AddMinutes(-20));
+        await InsertFailureAsync(connection, ct, 3, 300, now.AddMinutes(-15), status: "succeeded");
+        var sweeper = Start(source, endpoint, failedJobEnabled: true, ct);
+
+        await sweeper.Sweep();
+        Assert.Equal(1, await PagesAsync(source, ct));
+
+        /* Two more sweeps past the cooldown, the collector having stored nothing new: the same failed run comes back and is not paged again. */
+        CooldownsHavePassed(sweeper.Worker);
+        await sweeper.Sweep();
+        CooldownsHavePassed(sweeper.Worker);
+        await sweeper.Sweep();
+        Assert.Equal(1, await PagesAsync(source, ct));
+
+        /* A later failed run of the same job pages again, and a failed run of another job pages on its own. */
+        await InsertFailureAsync(connection, ct, 1, 101, now.AddMinutes(-5));
+        await InsertFailureAsync(connection, ct, 2, 200, now.AddMinutes(-4));
+        CooldownsHavePassed(sweeper.Worker);
+        await sweeper.Sweep();
+        Assert.Equal(3, await PagesAsync(source, ct));
+    }
+
+    [Fact]
+    public async Task WithTheFailedJobAlertOff_AFailedRunPagesNothing()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(RequireLivePostgres(), ct);
+        await using var connection = new NpgsqlConnection(scratch.ConnectionString);
+        await connection.OpenAsync(ct);
+        await PgMigrations.MigrateAsync(connection, ct);
+        await DarlingMcpTestData.RegisterServerAsync(connection, ServerId, ServerName, ct);
+        await using var source = NpgsqlDataSource.Create(scratch.ConnectionString);
+        using var endpoint = new CapturingWebhookEndpoint();
+
+        await InsertFailureAsync(connection, ct, 1, 100, DateTime.UtcNow.AddMinutes(-20));
+        await Start(source, endpoint, failedJobEnabled: false, ct).Sweep();
+        Assert.Equal(0, await PagesAsync(source, ct));
+    }
+}

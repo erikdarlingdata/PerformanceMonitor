@@ -424,6 +424,11 @@ internal static class DarlingTriageEndpoint
             {
                 S("Sequence capacity", "get_pg_sequence_capacity", ("hours", "168"), ("limit", "25")),
             },
+            /* #12103: the jobs with a failed run, failing first, and the server's own message for the newest failure. */
+            ["PostgreSQL pg_cron Job Failed"] = new[]
+            {
+                S("pg_cron jobs", "get_pg_cron_jobs", ("hours_back", "24"), ("failed_only", "true"), ("limit", "25")),
+            },
         };
 
         /* Alias AFTER the literals so each resolution title shares its firing metric's exact list. A

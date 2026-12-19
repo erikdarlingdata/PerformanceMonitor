@@ -182,6 +182,9 @@ public static class PostgresAlertEvaluator
     /// <summary>#12052: a sequence, or the integer key column it feeds, in the critical band.</summary>
     public const string SequenceExhaustionMetric = "PostgreSQL Sequence Exhaustion";
 
+    /// <summary>#12103: a pg_cron job had a failed run inside the alert's lookback. One finding per job, keyed on the job's newest failure.</summary>
+    public const string CronJobFailedMetric = "PostgreSQL pg_cron Job Failed";
+
     /// <summary>
     /// #12052: the one band that pages, spelled as <c>PgSequenceHeadroom.BandCritical</c> spells it (95 percent used, or under
     /// 7 days at the recent rate). The warning band is the analysis result and the read, not a page: like the other Tier 0
@@ -227,7 +230,8 @@ public static class PostgresAlertEvaluator
         IReadOnlyList<PostgresWraparoundAlertInfo>? wraparound,
         PostgresXminHorizonAlertInfo? xmin,
         IReadOnlyList<PostgresSlotAlertInfo>? slots,
-        IReadOnlyList<PostgresSequenceAlertInfo>? sequences = null)
+        IReadOnlyList<PostgresSequenceAlertInfo>? sequences = null,
+        IReadOnlyList<PostgresCronFailureAlertInfo>? cronFailures = null)
     {
         var findings = new List<Finding>();
 
@@ -273,8 +277,38 @@ public static class PostgresAlertEvaluator
             }
         }
 
+        if (cronFailures is not null)
+        {
+            foreach (var job in cronFailures)
+            {
+                findings.Add(EvaluateCronFailure(job));
+            }
+        }
+
         findings.Sort((a, b) => b.Severity.CompareTo(a.Severity));
         return findings;
+    }
+
+    /// <summary>
+    /// #12103: a pg_cron job whose run failed. Always a Warning: pg_cron has no retry and a failed run is a missed occurrence, which for a job that keeps something
+    /// maintained (a vacuum, a partition roll, a purge) is the start of a problem and not yet an outage. The message is the first line pg_cron stored, which the collector has already cut to 200 characters.
+    /// </summary>
+    public static Finding EvaluateCronFailure(PostgresCronFailureAlertInfo job)
+    {
+        ArgumentNullException.ThrowIfNull(job);
+
+        var subject = job.Subject;
+        var message = string.IsNullOrWhiteSpace(job.LastMessage) ? "" : $" Last error: {job.LastMessage}";
+        var count = job.Failures.ToString("N0", CultureInfo.InvariantCulture);
+        return new Finding(
+            CronJobFailedMetric,
+            AlertSeverityLevel.Warning,
+            subject,
+            string.Create(CultureInfo.InvariantCulture, $"{count} failed run(s) of [{subject}], the newest ended {job.LastFailureEndUtc:yyyy-MM-dd HH:mm:ss} UTC"),
+            "any failed run",
+            $"pg_cron job [{subject}] had {count} failed run(s) in the lookback.{message} Read cron.job_run_details on the server for the full error, and the job's command for what it was doing.",
+            job.Failures,
+            1);
     }
 
     /// <summary>

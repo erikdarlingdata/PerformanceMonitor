@@ -8,6 +8,7 @@
 
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using Npgsql;
@@ -577,6 +578,22 @@ public sealed class DarlingPostgresAlertReadAdapter : IPostgresAlertReadAdapter
         }
 
         return rows;
+    }
+
+    /// <summary>
+    /// #12103: the pg_cron jobs that had a failed run ending in the last <paramref name="lookbackMinutes"/> minutes, newest failure first, over
+    /// <see cref="DarlingPgCronJobReader.ReadFailuresAsync"/>. Empty for a server with no pg_cron or no stored run rows.
+    /// </summary>
+    public async Task<List<PostgresCronFailureAlertInfo>> GetCronFailuresAsync(
+        int serverId, int lookbackMinutes, CancellationToken cancellationToken = default)
+    {
+        var end = DateTime.UtcNow;
+        var rows = await DarlingPgCronJobReader.ReadFailuresAsync(
+            _postgres, serverId, end.AddMinutes(-Math.Max(1, lookbackMinutes)), end,
+            DarlingAlertReadAdapter.AlertPassCommandTimeoutSeconds, cancellationToken);
+        return rows
+            .Select(r => new PostgresCronFailureAlertInfo(r.JobId, r.DatabaseName, r.JobName, r.Failures, r.LastFailureEnd, r.LastMessage))
+            .ToList();
     }
 
     /// <summary>

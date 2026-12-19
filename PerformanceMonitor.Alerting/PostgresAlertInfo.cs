@@ -289,3 +289,29 @@ public sealed record PostgresSequenceAlertInfo(
     double? DaysToExhaustion,
     string? LimitedBy,
     DateTime? NewestSampleUtc = null);
+
+/// <summary>
+/// #12103: one pg_cron job that had a failed run ending inside the alert's lookback, from the stored <c>pg_cron_job_runs</c> run rows. The cron database is the one
+/// <c>CREATE EXTENSION pg_cron</c> was accepted in, and a job id is unique only inside it.
+/// </summary>
+/// <param name="JobId"><c>cron.job.jobid</c>.</param>
+/// <param name="DatabaseName">The cron database the job is scheduled in.</param>
+/// <param name="JobName">The job's <c>jobname</c>, null for an unnamed job or a pg_cron older than 1.3.</param>
+/// <param name="Failures">Failed runs ending inside the lookback.</param>
+/// <param name="LastFailureEndUtc">When the newest of them ended (UTC). This is what a page is keyed on: a failure newer than the last one paged.</param>
+/// <param name="LastMessage">The first line of the newest failure's return message, as the collector cut it.</param>
+public sealed record PostgresCronFailureAlertInfo(
+    long JobId,
+    string? DatabaseName,
+    string? JobName,
+    long Failures,
+    DateTime LastFailureEndUtc,
+    string? LastMessage)
+{
+    /// <summary>The job as the alert names it: the database and the job id (unique together), with the name when it has one. Also the alert's dedup subject and the key the host finds the sample time by.</summary>
+    public string Subject => string.Create(System.Globalization.CultureInfo.InvariantCulture,
+        $"{DatabaseName ?? "cron"} job {JobId}{(string.IsNullOrEmpty(JobName) ? "" : $" ({JobName})")}");
+
+    /// <summary>The time the host ages the sample from. Same value as <see cref="LastFailureEndUtc"/>, as the nullable the other Tier 0 infos carry.</summary>
+    public DateTime? NewestSampleUtc => LastFailureEndUtc;
+}
