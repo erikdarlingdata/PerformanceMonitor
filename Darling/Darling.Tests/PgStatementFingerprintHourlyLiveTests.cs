@@ -228,6 +228,8 @@ VALUES ({System.Threading.Interlocked.Increment(ref _collectionId)}, '{at:yyyy-M
         await using var postgres = NpgsqlDataSource.Create(scratch.ConnectionString);
         await SeedServersAsync(store, ct);
 
+        /* Another statement's text is stored, so the server has been through a fetch that writes fingerprints and its older hours are built on the first tick (#12172). */
+        await WriteTextAsync(postgres, 1, [999], ["SELECT 1"], H, ct);
         await StatAsync(store, 1, 101, 5, "tenant_a", H.AddMinutes(10), 10, 10, 100, ct);
         var tickOne = H.AddHours(2).AddMinutes(10);
         await PgStatementFingerprintHourlyBuilder.RunTickAsync(postgres, tickOne, NullLogger.Instance, ct);
@@ -389,5 +391,83 @@ FROM generate_series(1, 30) AS g"), ct);
         await PgStatementFingerprintHourlyBuilder.RunTickAsync(postgres, Now, NullLogger.Instance, BudgetOf(1 + 18), ct);
         var covered = await FleetAsync(postgres, Sha256(Shared), AsOf, ct);
         Assert.Equal(0, covered.GetProperty("servers_rollup_not_built").GetInt32());
+    }
+
+    /// <summary>The store right after V371: the text rows are there and the hourly text fetch has not written a fingerprint on them yet.</summary>
+    private static Task ClearFingerprintsAsync(NpgsqlConnection store, CancellationToken ct) =>
+        ExecAsync(store, "UPDATE collect.pg_statement_text SET statement_fingerprint = NULL", ct);
+
+    /// <summary>
+    /// #12172: the first tick after the upgrade runs before the first text fetch, so it builds the newest hour only. The older hours wait for a fetch
+    /// that writes the fingerprints, and are then built under the fingerprint, not under NULL.
+    /// </summary>
+    [Fact]
+    public async Task TheOlderHours_WaitForTheFetchThatWritesFingerprints_AndAreThenBuiltUnderThem()
+    {
+        Assert.SkipWhen(string.IsNullOrEmpty(BaseConnectionString), SkipText);
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(BaseConnectionString!, ct, emptyStore: true);
+        await using var store = await OpenStoreAsync(scratch, ct);
+        await using var postgres = NpgsqlDataSource.Create(scratch.ConnectionString);
+        await SeedThirtyHoursAsync(store, postgres, ct);
+        await ClearFingerprintsAsync(store, ct);
+
+        await PgStatementFingerprintHourlyBuilder.RunTickAsync(postgres, Now, NullLogger.Instance, ct);
+        var (heldFirst, _) = await BlockAsync(store, ct);
+        Assert.Equal(Ceiling.AddHours(-1), heldFirst);
+
+        /* The fetch writes the fingerprint of the stored text, and the next tick fills the older hours. */
+        await WriteTextAsync(postgres, 1, [101], [Shared], Now, ct);
+        await PgStatementFingerprintHourlyBuilder.RunTickAsync(postgres, Now.AddHours(1), NullLogger.Instance, ct);
+
+        var (filledFirst, _) = await BlockAsync(store, ct);
+        Assert.Equal(Ceiling.AddHours(-30), filledFirst);
+        Assert.Equal(0, await CountAsync(store, "SELECT count(*) FROM collect.pg_statement_fingerprint_hourly WHERE statement_fingerprint IS NULL", ct));
+        Assert.Equal(62, await CountAsync(store, "SELECT sum(calls) FROM collect.pg_statement_fingerprint_hourly WHERE statement_fingerprint = '" + Sha256(Shared) + "'", ct));
+    }
+
+    /// <summary>#12172: a server whose texts never get a fingerprint (every one is withheld) still fills, once its built block spans the rebuild hours.</summary>
+    [Fact]
+    public async Task ATextWithNoFingerprint_DoesNotHoldTheFillForGood_OnceTheBlockSpansTheRebuildHours()
+    {
+        Assert.SkipWhen(string.IsNullOrEmpty(BaseConnectionString), SkipText);
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(BaseConnectionString!, ct, emptyStore: true);
+        await using var store = await OpenStoreAsync(scratch, ct);
+        await using var postgres = NpgsqlDataSource.Create(scratch.ConnectionString);
+        await SeedThirtyHoursAsync(store, postgres, ct);
+        await ClearFingerprintsAsync(store, ct);
+
+        /* One tick an hour, and no fingerprint is ever written: each tick adds one hour to the block, and the older hours stay unbuilt. */
+        for (var tick = 0; tick < PgStatementFingerprintHourlyBuilder.RebuildHours; tick++)
+        {
+            await PgStatementFingerprintHourlyBuilder.RunTickAsync(postgres, Now.AddHours(tick), NullLogger.Instance, ct);
+        }
+
+        var (heldFirst, _) = await BlockAsync(store, ct);
+        Assert.Equal(Ceiling.AddHours(-1), heldFirst);
+
+        await PgStatementFingerprintHourlyBuilder.RunTickAsync(postgres, Now.AddHours(PgStatementFingerprintHourlyBuilder.RebuildHours), NullLogger.Instance, ct);
+
+        var (filledFirst, _) = await BlockAsync(store, ct);
+        Assert.Equal(Ceiling.AddHours(-30), filledFirst);
+        Assert.Equal(62, await CountAsync(store, "SELECT sum(calls) FROM collect.pg_statement_fingerprint_hourly WHERE statement_fingerprint IS NULL", ct));
+    }
+
+    private const int NoBlock = -1;
+
+    /// <summary>#12172: a server is ready for its older hours when a text row has a fingerprint, or its built block spans the rebuild hours.</summary>
+    [Theory]
+    [InlineData(false, NoBlock, false)]
+    [InlineData(false, PgStatementFingerprintHourlyBuilder.RebuildHours - 1, false)]
+    [InlineData(false, PgStatementFingerprintHourlyBuilder.RebuildHours, true)]
+    [InlineData(true, NoBlock, true)]
+    [InlineData(true, PgStatementFingerprintHourlyBuilder.RebuildHours, true)]
+    public void AServer_IsReadyForItsOlderHours_WithAFingerprintOrAFullRebuildSpan(bool hasFingerprint, int blockHours, bool expected)
+    {
+        DateTime? first = blockHours == NoBlock ? null : Ceiling.AddHours(-blockHours);
+        DateTime? through = blockHours == NoBlock ? null : Ceiling;
+
+        Assert.Equal(expected, PgStatementFingerprintHourlyBuilder.IsReadyForOlderHours(hasFingerprint, first, through));
     }
 }

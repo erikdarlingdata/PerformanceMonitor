@@ -64,10 +64,15 @@ public static class PgStatementFingerprintHourlyBuilder
 
     private static readonly string StatementTimeoutSql = $"SET LOCAL statement_timeout = '{BuildStatementTimeoutSeconds}s'";
 
-    /// <summary>The enabled servers: server_id, the oldest raw time, first_hour and built_through of the state row (NULL when none).</summary>
+    /// <summary>
+    /// The enabled servers: server_id, the oldest raw time, first_hour and built_through of the state row (NULL when none), and whether the server has a
+    /// text row with a fingerprint (#12172). The probe stops at the first match. Its partial index leads with the fingerprint, so it filters on server_id
+    /// and cannot seek it.
+    /// </summary>
     public const string ServersSql = """
 SELECT sv.server_id, (SELECT min(t.collection_time) FROM collect.pg_statement_stats AS t WHERE t.server_id = sv.server_id),
-       st.first_hour, st.built_through
+       st.first_hour, st.built_through,
+       EXISTS (SELECT 1 FROM collect.pg_statement_text AS x WHERE x.server_id = sv.server_id AND x.statement_fingerprint IS NOT NULL)
 FROM collect.servers AS sv
 LEFT JOIN collect.pg_statement_fingerprint_hourly_state AS st ON st.server_id = sv.server_id
 WHERE sv.is_enabled
@@ -168,13 +173,24 @@ DELETE FROM collect.pg_statement_fingerprint_hourly WHERE server_id IN (SELECT s
         return inserted;
     }
 
-    /// <summary>One server's place in a tick: the oldest hour the fill may reach, and the built block [first_hour, built_through) as the tick has moved it.</summary>
-    private sealed class ServerFill(int serverId, DateTime floor, DateTime? firstHour, DateTime? builtThrough)
+    /// <summary>
+    /// Whether passes 2 and 3 may build a server's older hours (#12172). The hours are grouped by the fingerprint on the server's text rows, which the
+    /// first hourly text fetch after V371 fills, so an older hour built before that is stored under the NULL fingerprint and only the last
+    /// <see cref="RebuildHours"/> built hours are ever rebuilt. A server is ready when it has a text row with a fingerprint, or when its built block
+    /// already spans <see cref="RebuildHours"/> hours (a server whose every text is withheld never gets a fingerprint, and the hours built while
+    /// waiting are still inside the rebuild span).
+    /// </summary>
+    public static bool IsReadyForOlderHours(bool hasFingerprint, DateTime? firstHour, DateTime? builtThrough) =>
+        hasFingerprint || (firstHour is { } first && builtThrough is { } through && through - first >= TimeSpan.FromHours(RebuildHours));
+
+    /// <summary>One server's place in a tick: the oldest hour the fill may reach, the built block [first_hour, built_through) as the tick has moved it, and whether passes 2 and 3 may build it.</summary>
+    private sealed class ServerFill(int serverId, DateTime floor, DateTime? firstHour, DateTime? builtThrough, bool ready)
     {
         public int ServerId { get; } = serverId;
         public DateTime Floor { get; } = floor;
         public DateTime? FirstHour { get; set; } = firstHour;
         public DateTime? BuiltThrough { get; set; } = builtThrough;
+        public bool Ready { get; } = ready;
     }
 
     /// <summary>The counts one tick reports, shared by its phases.</summary>
@@ -223,8 +239,8 @@ DELETE FROM collect.pg_statement_fingerprint_hourly WHERE server_id IN (SELECT s
     /// <summary>
     /// One tick: drop disabled servers' rows, then three passes over the enabled servers (#12050). (1) The newest closed hour of a server with no built
     /// block, or the hours after its block's end (less <see cref="RebuildHours"/>) in order. (2) Older hours, newest first, back to <see cref="RecentHours"/>
-    /// before the newest closed hour. (3) Older hours back to the fill floor. Every batch is one hour (the rebuild span aside) in one transaction with
-    /// its block move, so a tick that ends anywhere, or a service that stops, leaves a block with no unbuilt hour in it, and the next tick resumes at its
+    /// before the newest closed hour. (3) Older hours back to the fill floor. Passes 2 and 3 skip a server until <see cref="IsReadyForOlderHours"/> (#12172).
+    /// Every batch is one hour (the rebuild span aside) in one transaction with its block move, so a tick that ends anywhere, or a service that stops, leaves a block with no unbuilt hour in it, and the next tick resumes at its
     /// edges. The tick's time budget ends every pass; a server that is not reached in one pass is reached in the next tick, and the earlier passes
     /// run first, so a slow server cannot keep another server's recent hours from being built.
     /// </summary>
@@ -271,9 +287,10 @@ DELETE FROM collect.pg_statement_fingerprint_hourly WHERE server_id IN (SELECT s
                     continue;
                 }
 
-                servers.Add(new ServerFill(reader.GetInt32(0), floor,
-                    reader.IsDBNull(2) ? null : reader.GetDateTime(2),
-                    reader.IsDBNull(3) ? null : reader.GetDateTime(3)));
+                DateTime? blockFirst = reader.IsDBNull(2) ? null : reader.GetDateTime(2);
+                DateTime? blockThrough = reader.IsDBNull(3) ? null : reader.GetDateTime(3);
+                servers.Add(new ServerFill(reader.GetInt32(0), floor, blockFirst, blockThrough,
+                    IsReadyForOlderHours(reader.GetBoolean(4), blockFirst, blockThrough)));
             }
         }
 
@@ -330,7 +347,8 @@ DELETE FROM collect.pg_statement_fingerprint_hourly WHERE server_id IN (SELECT s
         {
             foreach (var server in servers)
             {
-                if (server.FirstHour is null)
+                /* #12172: a server whose text rows have no fingerprint yet is not filled backwards, see IsReadyForOlderHours. */
+                if (server.FirstHour is null || !server.Ready)
                 {
                     continue;
                 }
