@@ -71,7 +71,7 @@ public sealed class PgSchemaGeneratorTests
         /* 83 since #1119: ssrs_execution_log (V363), also a plain table, so the hypertable count stays 71. */
         /* 84 since #12052: pg_sequence_capacity (V368), a plain table, so the hypertable count stays 72. */
         /* 87 since #12056: pg_instance_events, pg_instance_metrics and pg_instance_cluster (V370), also plain tables, so the hypertable count is unchanged. */
-        /* 88 since #12099: pg_standby_stats (V371), also a plain table, so the hypertable count is unchanged. */
+        /* 88 since #12099: pg_standby_stats (V372), also a plain table, so the hypertable count is unchanged. */
         Assert.Equal(88, CollectorCatalog.All.Count);
 
         /* Uniqueness is asserted AGAINST THE COUNT rather than against a second literal. The literals here
@@ -720,7 +720,7 @@ public sealed class PgSchemaGeneratorTests
             (370, PgInstanceEventsCollector.Instance),
             (370, PgInstanceMetricsCollector.Instance),
             (370, PgInstanceClusterCollector.Instance),
-            (371, PgStandbyStatsCollector.Instance),
+            (372, PgStandbyStatsCollector.Instance),
         };
 
         /* Every PostgreSQL collector must appear above. One added without a rung listed here would

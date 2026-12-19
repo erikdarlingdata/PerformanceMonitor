@@ -1,0 +1,362 @@
+/*
+ * Copyright (c) 2026 Erik Darling, Darling Data LLC
+ *
+ * This file is part of the SQL Server Performance Monitor.
+ *
+ * Licensed under the MIT License. See LICENSE file in the project root for full license information.
+ */
+
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Threading;
+using System.Threading.Tasks;
+using Microsoft.Extensions.Logging;
+using Npgsql;
+using NpgsqlTypes;
+
+namespace PerformanceMonitor.Darling.Storage;
+
+/// <summary>
+/// The builder of <see cref="PgStatementFingerprintHourly"/> (#12050): a tenant of the hourly store-maintenance tick, built like
+/// <see cref="PgIoStatsHourlyBuilder"/>. One transaction per batch of consecutive hours of one server under a per-server advisory lock, a
+/// <c>statement_timeout</c> on the build, a per-tick time bound (<see cref="TickBudget"/>: no new build starts after it and the next tick
+/// continues from the watermark), and a failed build that is logged and retried by the next tick.
+///
+/// <para><b>Order and the state row.</b> The first fill builds NEWEST hour first (#12050): a read of the last week (the tool's default window) is
+/// then covered after a fraction of a 31 day fill. The state row is the block of consecutive built hours [<c>first_hour</c>, <c>built_through</c>):
+/// the newest hour creates it, each older hour moves <c>first_hour</c> back and each newer hour moves <c>built_through</c> (exclusive) to the end of
+/// the batch, in the same transaction as its rows. So a server's older hours are never read as built before they are, and the fleet read leaves a
+/// window's hours before <c>first_hour</c> out and says so. An hour is closed <see cref="CloseMarginMinutes"/> after its end. A tick works in three
+/// phases over every enabled server, so one slow server cannot starve the others: (1) the hours after the watermark (less the rebuild span), and the
+/// newest closed hour of a server with no state row, (2) older hours back to <see cref="RecentHours"/> before the newest closed hour, (3) older hours
+/// back to the fill floor, the oldest raw row but no earlier than <see cref="FillDays"/> back. The per-tick budget ends all three.</para>
+///
+/// <para><b>Why every tick rebuilds the last hours.</b> The fingerprint of a statement comes from the text table, which the hourly text fetch fills after
+/// the stats of the same hour (and, for rows older than V371, at the first fetch after the upgrade). The last <see cref="RebuildHours"/> built hours are
+/// rebuilt on every tick, in one transaction (commit both or neither), so a text that arrives within that span moves its hour's rows from the NULL
+/// fingerprint to the real one. A text that arrives later leaves the hour's rows under NULL, counted as withheld by the read.</para>
+/// </summary>
+public static class PgStatementFingerprintHourlyBuilder
+{
+    /// <summary>How far back the first fill reaches: the raw collector's 30 day default retention plus a day.</summary>
+    public const int FillDays = 31;
+
+    /// <summary>An hour is closed this long after its end, so the collector's last cycle of the hour has committed.</summary>
+    public const int CloseMarginMinutes = 5;
+
+    /// <summary>
+    /// The built hours before the watermark that every tick rebuilds. Three, because the text fetch is hourly: a statement first seen at the end of an hour
+    /// has its text by the end of the next hour, and the tick after that still has the hour in its span.
+    /// </summary>
+    public const int RebuildHours = 3;
+
+    /// <summary>The first fill builds this many of the newest hours of every server before it builds an older hour: the get_query_fleet_summary default window (7 days).</summary>
+    public const int RecentHours = 168;
+
+    /// <summary>No new build starts once a tick has run this long (the next tick continues from the watermark), so the first fill never holds the tick.</summary>
+    public static readonly TimeSpan TickBudget = TimeSpan.FromMinutes(2);
+
+    /// <summary>The server-side statement_timeout of each build transaction.</summary>
+    public const int BuildStatementTimeoutSeconds = 60;
+
+    private const int CommandTimeoutSeconds = BuildStatementTimeoutSeconds + 30;
+
+    private static readonly string StatementTimeoutSql = $"SET LOCAL statement_timeout = '{BuildStatementTimeoutSeconds}s'";
+
+    /// <summary>The enabled servers: server_id, the oldest raw time, first_hour and built_through of the state row (NULL when none).</summary>
+    public const string ServersSql = """
+SELECT sv.server_id, (SELECT min(t.collection_time) FROM collect.pg_statement_stats AS t WHERE t.server_id = sv.server_id),
+       st.first_hour, st.built_through
+FROM collect.servers AS sv
+LEFT JOIN collect.pg_statement_fingerprint_hourly_state AS st ON st.server_id = sv.server_id
+WHERE sv.is_enabled
+ORDER BY sv.server_id;
+""";
+
+    /// <summary>One builder per server at a time: `$1` server_id. False means another builder holds the lock.</summary>
+    public const string LockSql = "SELECT pg_try_advisory_xact_lock(hashtextextended('pg_statement_fingerprint_hourly:' || $1::integer::text, 0));";
+
+    public const string DeleteHourSql = "DELETE FROM collect.pg_statement_fingerprint_hourly WHERE server_id = $1::integer AND hour_start = $2::timestamp;";
+
+    /// <summary>
+    /// Moves the built block: `$1` server_id, `$2` the oldest hour of the block, `$3` built_through. The block only grows: first_hour moves back
+    /// and built_through moves forward (#12050, the fill builds newest first), and a batch inside the block changes neither.
+    /// </summary>
+    public const string MarkBuiltSql = """
+INSERT INTO collect.pg_statement_fingerprint_hourly_state AS s (server_id, first_hour, built_through)
+VALUES ($1::integer, $2::timestamp, $3::timestamp)
+ON CONFLICT (server_id) DO UPDATE SET first_hour = least(s.first_hour, EXCLUDED.first_hour), built_through = greatest(s.built_through, EXCLUDED.built_through);
+""";
+
+    /// <summary>Removes the rollup and state rows of servers that are not enabled in one statement (see <see cref="PgIoStatsHourlyBuilder.GcSql"/>).</summary>
+    public const string GcSql = """
+WITH gone AS (
+    DELETE FROM collect.pg_statement_fingerprint_hourly_state WHERE server_id NOT IN (SELECT server_id FROM collect.servers WHERE is_enabled) RETURNING server_id
+)
+DELETE FROM collect.pg_statement_fingerprint_hourly WHERE server_id IN (SELECT server_id FROM gone);
+""";
+
+    /// <summary>The retention prune (`$1` the cutoff, naive UTC): rollup rows older than the raw table's retention.</summary>
+    public const string PruneSql = "DELETE FROM collect.pg_statement_fingerprint_hourly WHERE hour_start < date_trunc('hour', $1::timestamp);";
+
+    /// <summary>What one tick did.</summary>
+    public readonly record struct TickResult(int Built, int Failed, int Skipped, int Deferred);
+
+    private static DateTime Unspecified(DateTime value) => DateTime.SpecifyKind(value, DateTimeKind.Unspecified);
+
+    private static DateTime FloorHour(DateTime value) => new(value.Year, value.Month, value.Day, value.Hour, 0, 0, DateTimeKind.Unspecified);
+
+    /// <summary>
+    /// Builds the given consecutive hours of one server, oldest first, in ONE transaction and widens the built block to include them
+    /// (<paramref name="firstHour"/> is the oldest hour of the block and <paramref name="builtThrough"/> its end as the caller knows it, and neither
+    /// moves inward). Returns the rows inserted, or null when the lock was not free.
+    /// </summary>
+    public static async Task<long?> BuildHoursAsync(
+        NpgsqlConnection connection, int serverId, IReadOnlyList<DateTime> hours, DateTime firstHour, DateTime builtThrough, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(connection);
+        ArgumentNullException.ThrowIfNull(hours);
+        if (hours.Count == 0)
+        {
+            return 0;
+        }
+
+        await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
+        await using (var timeout = new NpgsqlCommand(StatementTimeoutSql, connection, transaction) { CommandTimeout = CommandTimeoutSeconds })
+        {
+            await timeout.ExecuteNonQueryAsync(cancellationToken);
+        }
+
+        await using (var @lock = new NpgsqlCommand(LockSql, connection, transaction) { CommandTimeout = CommandTimeoutSeconds })
+        {
+            @lock.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Integer, Value = serverId });
+            if (!(bool)(await @lock.ExecuteScalarAsync(cancellationToken))!)
+            {
+                await transaction.RollbackAsync(cancellationToken);
+                return null;
+            }
+        }
+
+        long inserted = 0;
+        foreach (var hourStart in hours)
+        {
+            await using (var delete = new NpgsqlCommand(DeleteHourSql, connection, transaction) { CommandTimeout = CommandTimeoutSeconds })
+            {
+                delete.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Integer, Value = serverId });
+                delete.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = Unspecified(hourStart) });
+                await delete.ExecuteNonQueryAsync(cancellationToken);
+            }
+
+            await using var build = new NpgsqlCommand(PgStatementFingerprintHourly.BuildHourSql, connection, transaction) { CommandTimeout = CommandTimeoutSeconds };
+            build.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Integer, Value = serverId });
+            build.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = Unspecified(hourStart) });
+            inserted += Convert.ToInt64(await build.ExecuteScalarAsync(cancellationToken));
+        }
+
+        var lastEnd = hours[^1].AddHours(1);
+        var through = lastEnd > builtThrough ? lastEnd : builtThrough;
+        await using (var mark = new NpgsqlCommand(MarkBuiltSql, connection, transaction) { CommandTimeout = CommandTimeoutSeconds })
+        {
+            mark.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Integer, Value = serverId });
+            mark.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = Unspecified(firstHour) });
+            mark.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = Unspecified(through) });
+            await mark.ExecuteNonQueryAsync(cancellationToken);
+        }
+
+        await transaction.CommitAsync(cancellationToken);
+        return inserted;
+    }
+
+    /// <summary>One server's place in a tick: the oldest hour the fill may reach, and the built block [first_hour, built_through) as the tick has moved it.</summary>
+    private sealed class ServerFill(int serverId, DateTime floor, DateTime? firstHour, DateTime? builtThrough)
+    {
+        public int ServerId { get; } = serverId;
+        public DateTime Floor { get; } = floor;
+        public DateTime? FirstHour { get; set; } = firstHour;
+        public DateTime? BuiltThrough { get; set; } = builtThrough;
+    }
+
+    /// <summary>The counts one tick reports, shared by its phases.</summary>
+    private sealed class TickCounts
+    {
+        public int Built;
+        public int Failed;
+        public int Skipped;
+        public int Deferred;
+    }
+
+    /// <summary>
+    /// Builds one batch of consecutive hours that touches the server's built block (it starts at or before the block's end and ends at or after the
+    /// block's start), and moves the in-memory block when the transaction committed. False means stop this server for the tick: the lock was not
+    /// free, or the build failed (logged, and the next tick retries from the same block, since the rows and the block commit together).
+    /// </summary>
+    private static async Task<bool> BuildBatchAsync(
+        NpgsqlConnection connection, ServerFill server, List<DateTime> batch, TickCounts counts, ILogger logger, CancellationToken cancellationToken)
+    {
+        var batchFirst = batch[0];
+        var batchEnd = batch[^1].AddHours(1);
+        var firstHour = server.FirstHour is { } known && known < batchFirst ? known : batchFirst;
+        var through = server.BuiltThrough is { } edge && edge > batchEnd ? edge : batchEnd;
+        try
+        {
+            if (await BuildHoursAsync(connection, server.ServerId, batch, firstHour, through, cancellationToken) is null)
+            {
+                counts.Skipped++;
+                return false;
+            }
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            counts.Failed++;
+            logger.LogWarning(ex, "PostgreSQL statement fingerprint hourly rollup: building server {ServerId} hour {Hour:yyyy-MM-dd HH:mm} failed and is retried next tick: {Message}",
+                server.ServerId, batchFirst, ex.Message);
+            return false;
+        }
+
+        counts.Built += batch.Count;
+        server.FirstHour = firstHour;
+        server.BuiltThrough = through;
+        return true;
+    }
+
+    /// <summary>
+    /// One tick: drop disabled servers' rows, then three passes over the enabled servers (#12050). (1) The newest closed hour of a server with no built
+    /// block, or the hours after its block's end (less <see cref="RebuildHours"/>) in order. (2) Older hours, newest first, back to <see cref="RecentHours"/>
+    /// before the newest closed hour. (3) Older hours back to the fill floor. Every batch is one hour (the rebuild span aside) in one transaction with
+    /// its block move, so a tick that ends anywhere, or a service that stops, leaves a block with no unbuilt hour in it, and the next tick resumes at its
+    /// edges. The tick's time budget ends every pass; a server that is not reached in one pass is reached in the next tick, and the earlier passes
+    /// run first, so a slow server cannot keep another server's recent hours from being built.
+    /// </summary>
+    public static Task<TickResult> RunTickAsync(NpgsqlDataSource dataSource, DateTime nowUtc, ILogger logger, CancellationToken cancellationToken)
+    {
+        var clock = Stopwatch.StartNew();
+        return RunTickAsync(dataSource, nowUtc, logger, () => clock.Elapsed, cancellationToken);
+    }
+
+    /// <summary><see cref="RunTickAsync(NpgsqlDataSource, DateTime, ILogger, CancellationToken)"/> with the elapsed time supplied (a test seam).</summary>
+    public static async Task<TickResult> RunTickAsync(
+        NpgsqlDataSource dataSource, DateTime nowUtc, ILogger logger, Func<TimeSpan> elapsed, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(dataSource);
+        ArgumentNullException.ThrowIfNull(logger);
+        ArgumentNullException.ThrowIfNull(elapsed);
+
+        var counts = new TickCounts();
+        var ceiling = FloorHour(nowUtc.AddMinutes(-CloseMarginMinutes));
+        var fillFloor = FloorHour(nowUtc.AddDays(-FillDays));
+
+        await using var connection = await dataSource.OpenConnectionAsync(StoreSessionNames.PgFingerprintHourly, cancellationToken);
+        await using (var gc = new NpgsqlCommand(GcSql, connection) { CommandTimeout = CommandTimeoutSeconds })
+        {
+            await gc.ExecuteNonQueryAsync(cancellationToken);
+        }
+
+        var servers = new List<ServerFill>();
+        await using (var list = new NpgsqlCommand(ServersSql, connection) { CommandTimeout = CommandTimeoutSeconds })
+        await using (var reader = await list.ExecuteReaderAsync(cancellationToken))
+        {
+            while (await reader.ReadAsync(cancellationToken))
+            {
+                if (reader.IsDBNull(1))
+                {
+                    continue;
+                }
+
+                /* The oldest hour with a raw row, no earlier than FillDays back. Unlike the I/O rollup there is no seed, so that hour is built whole. */
+                var oldest = FloorHour(reader.GetDateTime(1));
+                var floor = oldest > fillFloor ? oldest : fillFloor;
+                if (floor >= ceiling)
+                {
+                    continue;
+                }
+
+                servers.Add(new ServerFill(reader.GetInt32(0), floor,
+                    reader.IsDBNull(2) ? null : reader.GetDateTime(2),
+                    reader.IsDBNull(3) ? null : reader.GetDateTime(3)));
+            }
+        }
+
+        /* Pass 1: the newest closed hour of a server with no block, then the hours after a block's end. Oldest first here: each batch starts at the block's end. */
+        foreach (var server in servers)
+        {
+            if (server.BuiltThrough is not { } builtThrough || server.FirstHour is not { } firstHour)
+            {
+                if (elapsed() >= TickBudget)
+                {
+                    counts.Deferred++;
+                    continue;
+                }
+
+                await BuildBatchAsync(connection, server, [ceiling.AddHours(-1)], counts, logger, cancellationToken);
+                continue;
+            }
+
+            var from = builtThrough.AddHours(-RebuildHours);
+            if (from < firstHour)
+            {
+                from = firstHour;
+            }
+
+            var rebuildEnd = builtThrough < ceiling ? builtThrough : ceiling;
+            for (var hour = from; hour < ceiling;)
+            {
+                var batchEnd = hour < rebuildEnd ? rebuildEnd : hour.AddHours(1);
+                var batch = new List<DateTime>();
+                for (var h = hour; h < batchEnd; h = h.AddHours(1))
+                {
+                    batch.Add(h);
+                }
+
+                if (elapsed() >= TickBudget)
+                {
+                    counts.Deferred += batch.Count;
+                    hour = batchEnd;
+                    continue;
+                }
+
+                if (!await BuildBatchAsync(connection, server, batch, counts, logger, cancellationToken))
+                {
+                    break;
+                }
+
+                hour = batchEnd;
+            }
+        }
+
+        /* Passes 2 and 3: older hours, newest first, so a read of the recent window is covered long before the whole fill is. */
+        var recentFloor = ceiling.AddHours(-RecentHours);
+        foreach (var lastPass in new[] { false, true })
+        {
+            foreach (var server in servers)
+            {
+                if (server.FirstHour is null)
+                {
+                    continue;
+                }
+
+                var target = lastPass || server.Floor > recentFloor ? server.Floor : recentFloor;
+                while (server.FirstHour is { } edge && edge > target)
+                {
+                    if (elapsed() >= TickBudget)
+                    {
+                        if (lastPass)
+                        {
+                            counts.Deferred += (int)(edge - target).TotalHours;
+                        }
+
+                        break;
+                    }
+
+                    if (!await BuildBatchAsync(connection, server, [edge.AddHours(-1)], counts, logger, cancellationToken))
+                    {
+                        break;
+                    }
+                }
+            }
+        }
+
+        logger.LogInformation("PostgreSQL statement fingerprint hourly rollup: built {Built} hour(s), failed {Failed}, skipped {Skipped}, deferred {Deferred}", counts.Built, counts.Failed, counts.Skipped, counts.Deferred);
+        return new TickResult(counts.Built, counts.Failed, counts.Skipped, counts.Deferred);
+    }
+}

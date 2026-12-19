@@ -4343,7 +4343,9 @@ END $$;";
            idx_pg_instance_metrics_time) and collect.pg_instance_cluster (the cluster members and queued maintenance, idx_pg_instance_cluster_time). An older build never reads
            or writes any of them, so a rollback reads nothing differently. */
         new Migration(PgInstanceEventsTable.Version, "pg-instance-events", PgInstanceEventsTable.MigrationSql),
-        /* V371 (#12099): collect.pg_standby_stats, a new empty table with its (server, time) index. Nothing is scanned and no existing table is altered. An older build never reads or writes it, so a rollback reads nothing differently. */
+        /* V371 (#12050): collect.pg_statement_text.statement_fingerprint, one nullable column with no default and no backfill (the hourly text fetch fills it), and a partial index on an empty column, then collect.pg_statement_fingerprint_hourly (the hourly rollup keyed by the fingerprint) and its state table, two new empty tables with an index on each. Nothing is scanned. An older build never reads or writes any of them, so a rollback reads nothing differently. */
+        new Migration(PgStatementFingerprint.Version, "pg-statement-fingerprint", PgStatementFingerprint.MigrationSql),
+        /* V372 (#12099): collect.pg_standby_stats, a new empty table with its (server, time) index. Nothing is scanned and no existing table is altered. An older build never reads or writes it, so a rollback reads nothing differently. */
         new Migration(PgStandbyStatsTable.Version, "pg-standby-stats", PgStandbyStatsTable.MigrationSql),
     };
 

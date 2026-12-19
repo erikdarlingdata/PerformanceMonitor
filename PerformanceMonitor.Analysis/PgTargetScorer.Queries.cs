@@ -152,16 +152,23 @@ public static partial class PgTargetScorer
     /// </summary>
     public const double BadActorOwnNormalBoost = 2.5;
 
+    /// <summary>#12050: severity of a database that runs one statement much slower than the fleet's other databases. Past the 0.5 ordinary line,
+    /// because the fact is measured evidence of statement timing and not a convention check.</summary>
+    public const double SlowerDatabaseSeverity = 0.6;
+
     /// <summary>
     /// Layer-1 base severity for a <c>PG_BAD_ACTOR_*</c> fact since the 2026-09-20 ruling: the busy floor still
     /// gates admission (measured), and an admitted fact lands in the CONTEXT band — half to all of
     /// <see cref="BadActorContextBand"/>, linear in its share — with the share bars stamped as <c>share_band</c> context. Zero for anything under the
-    /// <c>pg_queries</c> source that is not a bad-actor key, for a fact with no share, and for an idle window.
+    /// <c>pg_queries</c> source that is neither a bad-actor key nor <see cref="PgTargetFactKeys.SlowerDatabase"/> (which is graded flat, at <see cref="SlowerDatabaseSeverity"/>), for a fact with no share, and for an idle window.
     /// Stamps <c>threshold_lineage = 1</c> on a fact the measured floor zeroes and <c>0</c> on a fact the chosen
     /// band grades (see the class summary). The deviation grade lives on <c>ANOMALY_PG_BAD_ACTOR_SHARE</c>.
     /// </summary>
     private static partial double ScoreQueriesFact(Fact fact)
     {
+        /* #12050, presence-based: the fact exists only when the fleet read flags a database, so the severity is flat. */
+        if (fact.Key == PgTargetFactKeys.SlowerDatabase)
+            return fact.Value > 0 ? SlowerDatabaseSeverity : 0.0;
         if (!fact.Key.StartsWith(PgTargetFactKeys.BadActorKeyPrefix, StringComparison.Ordinal))
             return 0.0;
         if (!fact.Metadata.TryGetValue("share_of_window_time", out var share) || share <= 0)

@@ -98,6 +98,9 @@ public static partial class PgTargetAdvice
                above into ComposeAnomaly, whose ANOMALY_PG_DATABASE_GROWTH case delegates to ComposeGrowthAnomaly. */
             PgTargetFactKeys.DatabaseGrowth
                 => ComposeGrowth(rootFactKey, factsByKey),
+            /* #12050: a measured symptom of statement timing on the queries source, so it has its own composer and not the config one. */
+            PgTargetFactKeys.SlowerDatabase
+                => ComposeSlowerDatabase(factsByKey),
             /* #12052, #12054: sequence headroom and the JIT share are PG_ keys on the config source (no CONFIG_PG_ prefix, so audit_config lists no setting row for them), composed beside the eviction card. */
             PgTargetFactKeys.SequenceHeadroom or PgTargetFactKeys.JitShare or PgTargetFactKeys.StandbyStalled
                 => ComposeConfig(rootFactKey, factsByKey),

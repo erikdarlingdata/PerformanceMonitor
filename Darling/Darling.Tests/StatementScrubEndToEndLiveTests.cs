@@ -421,12 +421,38 @@ VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)",
 
     private static async Task DeleteRowsAsync(NpgsqlConnection connection, CancellationToken ct)
     {
+        /* #12064: the collect test routes its plan to collect.plan_content, which leaves a stamp in query_plan_dim_seen and no
+           query_plan_dim row. The server rows alone left that stamp on the shared store, and V298's foreign key refuses it when a later
+           class replays the ladder (DarlingPlanCorrectionLiveMigrationTests and every class that migrates after it: 23503 on
+           query_plan_dim_seen_dim_fkey). The digests are read before the fact rows go, and the stamp, the routed content and any
+           dimension row of each go with them. */
+        var planDigests = new List<byte[]>();
+        await using (var read = new NpgsqlCommand(
+            "SELECT DISTINCT query_plan_digest FROM query_stats WHERE server_id = ANY($1) AND query_plan_digest IS NOT NULL", connection))
+        {
+            read.Parameters.AddWithValue(AllIds);
+            await using var reader = await read.ExecuteReaderAsync(ct);
+            while (await reader.ReadAsync(ct))
+            {
+                planDigests.Add(reader.GetFieldValue<byte[]>(0));
+            }
+        }
+
         foreach (int id in AllIds)
         {
             await DarlingMcpTestData.ExecAsync(connection, ct,
                 $"DELETE FROM query_snapshots WHERE server_id = {id}; DELETE FROM query_stats WHERE server_id = {id}; " +
                 $"DELETE FROM deadlocks WHERE server_id = {id}; DELETE FROM collector_state WHERE server_id = {id}; " +
                 $"DELETE FROM servers WHERE server_id = {id}; DELETE FROM config_monitored_servers WHERE server_id = {id};");
+        }
+
+        foreach (var digest in planDigests)
+        {
+            await using var dim = new NpgsqlCommand(
+                "WITH stamps AS (DELETE FROM query_plan_dim_seen WHERE digest = $1), routed AS (DELETE FROM plan_content WHERE digest = $1) " +
+                "DELETE FROM query_plan_dim WHERE digest = $1", connection);
+            dim.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Bytea, Value = digest });
+            await dim.ExecuteNonQueryAsync(ct);
         }
     }
 

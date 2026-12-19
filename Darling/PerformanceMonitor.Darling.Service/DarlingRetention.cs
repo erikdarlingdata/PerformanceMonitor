@@ -1392,6 +1392,31 @@ public static class DarlingRetention
                 tablesFailed++;
             }
 
+            /* collect.pg_statement_fingerprint_hourly (#12050, V371): the hourly rollup of pg_statement_stats by statement fingerprint. NOT in
+               CollectorCatalog.All (the hourly tick's builder writes it), so the loop above skips it. It keeps the retention of the raw
+               pg_statement_stats collector (the same resolved days, so a per-collector override moves both): a rollup hour whose raw rows are gone
+               answers nothing the raw table could. A plain table whose unique index leads with server_id then hour_start; a plain DELETE is one
+               execution. Failure-isolated like every sibling. */
+            var pgFingerprintHourlyDays = EffectivePurgeRetentionDays(
+                "pg_statement_stats",
+                retentionDaysFor?.Invoke("pg_statement_stats")
+                    ?? (CollectorScheduleDefaults.All.TryGetValue("pg_statement_stats", out var pgStatementSchedule) ? pgStatementSchedule.RetentionDays : DataRetentionBaseDays));
+            var pgFingerprintHourlyDeleted = await PurgeOneAsync(
+                postgres, PgStatementFingerprintHourly.Table,
+                PgStatementFingerprintHourlyBuilder.PruneSql,
+                utcNow.AddDays(-pgFingerprintHourlyDays), logger, cancellationToken,
+                batchSize: SingleShotStatement,
+                pacer: walPacer);
+            if (pgFingerprintHourlyDeleted is not null)
+            {
+                tablesPurged++;
+                totalRowsDeleted += pgFingerprintHourlyDeleted.Value;
+            }
+            else
+            {
+                tablesFailed++;
+            }
+
             /* collect.overview_baseline_entries (#10435, V334): the stored Overview baselines. NOT in CollectorCatalog.All (the hourly tick's writer
                writes it), so the loop above skips it. A FIXED two key days (OverviewBaselineEntries.RetentionDays): the Viewer reads only today's key,
                so an older key day is past every window a reader asks for. A plain table of one row per server, lane and day; one execution is the
