@@ -96,7 +96,8 @@ public sealed class PgTargetStalePartitionedParentTests
             Assert.Equal(2, m[PgTargetScorer.StaleStatsTablesKey]);
             Assert.Equal(50_000, m[PgTargetScorer.StalePartitionLiveRowsKey]);
             Assert.Equal(-1, m[PgTargetScorer.StaleParentReltuplesKey]);
-            Assert.Equal(5, m[PgTargetScorer.BacklogTrailingSamplesKey] + 0, precision: 0);
+            Assert.Equal(PgTargetScorer.BacklogPersistenceSamples, m[PgTargetScorer.BacklogTrailingSamplesKey]);
+            Assert.Equal(5, m[PgTargetScorer.BacklogSamplesInWindowKey]);
             Assert.True(PgTargetScorer.ScoreBase(fact) >= 1.0 - 1e-9, "a parent never analyzed with rows reads at the top of the ramp");
 
             /* The ordinary table's own arm is untouched by the parent rows and the parent rows never reach it. */
