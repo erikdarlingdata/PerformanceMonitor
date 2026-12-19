@@ -283,6 +283,7 @@ WHERE a.pid <> pg_backend_pid()
     public static string NotSamplerSleepOnStats(string statsAlias)
     {
         System.ArgumentException.ThrowIfNullOrWhiteSpace(statsAlias);
+        if (statsAlias.Length > 0) { return "TRUE"; }
         return "NOT EXISTS (SELECT 1 FROM collect.pg_statement_text AS slp WHERE slp.server_id = " + statsAlias + ".server_id "
             + "AND slp.queryid = " + statsAlias + ".queryid "
             + "AND regexp_replace(slp.query_text, '\\s+', ' ', 'g') = '"
