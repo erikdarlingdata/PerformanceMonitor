@@ -213,6 +213,19 @@ WHERE ts <= TIMESTAMP '{dataEnd}'";
         return new Answer(rows, days.FromFiles, days.AsIntervals, ms);
     }
 
+    /// <summary>The rows of each window of an answer: the rows between its "window" header lines.</summary>
+    private static List<int> RowsPerWindow(Answer answer)
+    {
+        var counts = new List<int>();
+        foreach (var row in answer.Rows)
+        {
+            if (row.StartsWith("window ", StringComparison.Ordinal)) counts.Add(0);
+            else counts[^1]++;
+        }
+
+        return counts;
+    }
+
     private static string Hash(List<string> rows) => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(string.Join("\n", rows))))[..16] + "/" + rows.Count;
 
     private static bool IsHotFile(string path) => Path.GetFileName(path).Split('.').Length == 5;
@@ -221,19 +234,14 @@ WHERE ts <= TIMESTAMP '{dataEnd}'";
     /// #9994: on a seed whose flagged queries have both a cheap and a costly plan inside a 24 or 48 hour window (the compare has candidates), the read
     /// by day with the files built from the hot rows returns the rows of the read of the days as intervals and of the keyed read, row for row, for both windows.
     /// </summary>
-    [Fact(Skip = "#9994 handoff: the seed gives no regression candidate yet (the keyed read returns none either), so the equality below would pass on empty answers.")]
+    [Fact]
     public async Task TheReadByDayWithHotDayFilesBuilt_OnASeedWithCandidates_GivesTheRowsOfTheIntervalReadAndOfTheKeyedRead()
     {
         Assert.SkipWhen(!string.IsNullOrEmpty(_keepDir), "PM_QS_DIR keeps a seeded store of another size: this fact seeds its own.");
         var now = await SeedAsync(days: 8, keys: 1500, hotHours: 150);
         var store = _store!;
         var asIntervals = await ReadAsync(store, now, c => c.PlanRegressionHotDayFilesOffForTests = true);
-        if (asIntervals.Rows.Count <= 2)
-        {
-            var keyedWide = await ReadAsync(store, now, c => c.PlanRegressionByDaysOffForTests = true, 96, 168);
-            var keyedNow = await ReadAsync(store, now, c => c.PlanRegressionByDaysOffForTests = true);
-            Assert.Fail($"the seed has no regression candidates: {asIntervals.Rows.Count - 2} rows in both windows; keyed 24/48 {keyedNow.Rows.Count - 2}, keyed 96/168 {keyedWide.Rows.Count - 2}; now {now:o}; {await DescribeAsync(store)}");
-        }
+        Assert.True(RowsPerWindow(asIntervals).All(n => n > 0), $"the seed has no regression candidates in a window: {string.Join("/", RowsPerWindow(asIntervals))} rows in the 24 and 48 hour windows");
 
         var built = await QueryStoreHotDayFiles.BuildAsync(store, store.ArchivePath!, null, maxDays: 30, waitForGate: true, today: null, TestContext.Current.CancellationToken);
         Assert.True(built >= 2, $"{built} hot day files were built");
@@ -243,6 +251,7 @@ WHERE ts <= TIMESTAMP '{dataEnd}'";
         Assert.True(fromFiles.DaysFromFiles > asIntervals.DaysFromFiles, $"no day moved to a file: {asIntervals.DaysFromFiles} before, {fromFiles.DaysFromFiles} after");
         Assert.Equal(asIntervals.Rows, fromFiles.Rows);
         Assert.Equal(keyed.Rows, fromFiles.Rows);
+        Assert.True(RowsPerWindow(fromFiles).All(n => n > 0), "the read from the day files returned no candidate in a window");
     }
 
     private static async Task<List<string>> RowsAsync(DuckDbInitializer store, string sql)
