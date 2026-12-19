@@ -73,6 +73,15 @@ public sealed class DarlingMcpFleetTools
         "the same structural reason and no band is claimed for them: those metrics are SQL Server DMV " +
         "readings with no PostgreSQL equivalent collected; get_pg_buffer_usage, get_pg_kernel_stats and " +
         "get_pg_session_states are the reads that answer the nearest PostgreSQL questions. A PostgreSQL " +
+        "card instead carries pg_connections (backends attached to a database at the newest pg_database_stats " +
+        "sample, the count PG_CONNECTION_SATURATION uses, null with no sample in 30 minutes), pg_max_connections " +
+        "(the setting, from the newest config snapshot in 6 hours), pg_connection_percent (the first over the second, " +
+        "one decimal, not the usable ceiling after reserved slots), pg_uptime_seconds (since the postmaster started, " +
+        "from the newest pg_write_stats row in 2 hours), and pg_pending_restart_count with pg_pending_restart_settings " +
+        "(names) and pg_pending_restart_advisory (one line) for settings the newest snapshot marks pending_restart; " +
+        "the count is null with no snapshot and 0 when none are pending, and the pending file value is not collected, " +
+        "so get_pg_server_config shows each setting's running value. These fields are left out of a SQL Server " +
+        "card, they band nothing, and the analysis result PG_PENDING_RESTART carries the same settings. A PostgreSQL " +
         "target's deadlock_count IS measured: it is the server's own pg_stat_database.deadlocks counter, " +
         "differenced per database over the window (a statistics reset clamps to zero, never subtracts) and " +
         "summed, banded through the same deadlock_warn_per_hour / deadlock_critical_per_hour tiers as SQL " +
