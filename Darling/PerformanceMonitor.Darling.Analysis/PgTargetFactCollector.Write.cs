@@ -324,14 +324,18 @@ SELECT
 FROM sampled";
 
     /// <summary>
-    /// #12136: the server-wide <c>wal_buffers</c> and <c>track_wal_io_timing</c> in the newest <c>pg_server_config</c> snapshot
+    /// #12136: the server-wide <c>wal_buffers</c> and <c>track_wal_io_timing</c> (the wal-buffers fact), and
+    /// <c>checkpoint_completion_target</c>, <c>checkpoint_flush_after</c> and <c>bgwriter_flush_after</c> (the backend-fsync
+    /// advice, which gives a line only for a setting that differs), in the newest <c>pg_server_config</c> snapshot
     /// (<c>$1</c> server, <c>$2</c> window end, <c>$3</c> the lower bound <see cref="ConfigSnapshotLowerBounds"/> hands it, #3928).
+    /// <c>collection_time</c> is projected so the fact can say how old the snapshot is.
     /// </summary>
     public const string PgTargetWalSettingsSql = @"
 SELECT
     c.name,
     c.setting,
-    c.unit
+    c.unit,
+    c.collection_time
 FROM pg_server_config AS c
 WHERE c.server_id = $1
 AND   c.collection_time >= $3
@@ -344,7 +348,7 @@ AND   c.collection_time = (
 AND   coalesce(c.source, '') NOT IN ('client', 'session', 'override')
 AND   c.database_name IS NULL
 AND   c.role_name IS NULL
-AND   c.name IN ('wal_buffers', 'track_wal_io_timing')";
+AND   c.name IN ('wal_buffers', 'track_wal_io_timing', 'checkpoint_completion_target', 'checkpoint_flush_after', 'bgwriter_flush_after')";
 
     /// <summary>
     /// #12136: <c>PG_WAL_BUFFERS_FULL</c> and <c>PG_BACKEND_FSYNC</c> from <see cref="PgTargetWalPressureSql"/>. Each is emitted
@@ -397,6 +401,7 @@ AND   c.name IN ('wal_buffers', 'track_wal_io_timing')";
         if (!emitFull && !emitFsync) return;
 
         var observedHours = context.ObservedDurationMs / 1000.0 / 3600.0;
+        var (settings, snapshotAgeMinutes) = await ReadWalSettingsAsync(context, connection);
 
         if (emitFull)
         {
@@ -420,7 +425,7 @@ AND   c.name IN ('wal_buffers', 'track_wal_io_timing')";
             };
             if (records > 0) fact.Metadata["full_per_million_records"] = fullTotal * 1_000_000.0 / records;
 
-            var settings = await ReadWalSettingsAsync(context, connection);
+            if (snapshotAgeMinutes is { } fullSnapshotAge) fact.Metadata["snapshot_age_minutes"] = fullSnapshotAge;
             if (settings.TryGetValue("wal_buffers", out var walBuffers) && PgSettingValue.ToBytes(walBuffers.Setting, walBuffers.Unit) is { } walBuffersBytes && walBuffersBytes > 0)
                 fact.Metadata["wal_buffers_bytes"] = walBuffersBytes;
             bool? timingOn = settings.TryGetValue("track_wal_io_timing", out var track) && track.Setting is { } trackText
@@ -448,7 +453,7 @@ AND   c.name IN ('wal_buffers', 'track_wal_io_timing')";
 
         if (emitFsync)
         {
-            facts.Add(new Fact
+            var fsyncFact = new Fact
             {
                 Source = PgTargetSources.WriteSource,
                 Key = PgTargetFactKeys.BackendFsync,
@@ -464,15 +469,27 @@ AND   c.name IN ('wal_buffers', 'track_wal_io_timing')";
                     ["sample_count"] = sampleCount,
                     ["observed_ms"] = context.ObservedDurationMs,
                 },
-            });
+            };
+
+            /* The three flush-spreading settings as the snapshot holds them, so the advice names a line only for one that differs
+               from the value it suggests. A setting the snapshot lacks is left off the fact: the advice treats it as unknown. */
+            if (snapshotAgeMinutes is { } fsyncSnapshotAge) fsyncFact.Metadata["snapshot_age_minutes"] = fsyncSnapshotAge;
+            if (settings.TryGetValue("checkpoint_completion_target", out var completion) && PgSettingValue.ToNumber(completion.Setting) is { } completionTarget)
+                fsyncFact.Metadata["checkpoint_completion_target"] = completionTarget;
+            if (settings.TryGetValue("checkpoint_flush_after", out var checkpointFlush) && PgSettingValue.ToBytes(checkpointFlush.Setting, checkpointFlush.Unit) is { } checkpointFlushBytes)
+                fsyncFact.Metadata["checkpoint_flush_after_bytes"] = checkpointFlushBytes;
+            if (settings.TryGetValue("bgwriter_flush_after", out var bgwriterFlush) && PgSettingValue.ToBytes(bgwriterFlush.Setting, bgwriterFlush.Unit) is { } bgwriterFlushBytes)
+                fsyncFact.Metadata["bgwriter_flush_after_bytes"] = bgwriterFlushBytes;
+            facts.Add(fsyncFact);
         }
     }
 
-    /// <summary>The two WAL settings of the newest config snapshot, the day first and every retained snapshot only when that found
-    /// nothing (#3928). Empty when the config collector never ran.</summary>
-    private async Task<Dictionary<string, (string? Setting, string? Unit)>> ReadWalSettingsAsync(AnalysisContext context, NpgsqlConnection connection)
+    /// <summary>The WAL and flush-spreading settings of the newest config snapshot and its age in minutes against the window end, the
+    /// day first and every retained snapshot only when that found nothing (#3928). Empty and no age when the config collector never ran.</summary>
+    private async Task<(Dictionary<string, (string? Setting, string? Unit)> Settings, double? AgeMinutes)> ReadWalSettingsAsync(AnalysisContext context, NpgsqlConnection connection)
     {
         var settings = new Dictionary<string, (string? Setting, string? Unit)>(StringComparer.Ordinal);
+        DateTime? snapshotTime = null;
         foreach (var lowerBound in ConfigSnapshotLowerBounds(context.TimeRangeEnd))
         {
             using var cmd = new NpgsqlCommand(PgTargetWalSettingsSql, connection) { CommandTimeout = FactCommandTimeoutSeconds };
@@ -484,10 +501,12 @@ AND   c.name IN ('wal_buffers', 'track_wal_io_timing')";
             {
                 if (reader.IsDBNull(0)) continue;
                 settings[reader.GetString(0)] = (reader.IsDBNull(1) ? null : reader.GetString(1), reader.IsDBNull(2) ? null : reader.GetString(2));
+                snapshotTime ??= reader.IsDBNull(3) ? null : reader.GetDateTime(3);
             }
             if (settings.Count > 0) break;
         }
-        return settings;
+        double? ageMinutes = snapshotTime is { } at ? Math.Max(0, (AsNaive(context.TimeRangeEnd) - AsNaive(at)).TotalMinutes) : null;
+        return (settings, ageMinutes);
     }
 
     /// <summary>The checkpoint read and the <c>PG_CHECKPOINT_PRESSURE</c> fact — the body documented on

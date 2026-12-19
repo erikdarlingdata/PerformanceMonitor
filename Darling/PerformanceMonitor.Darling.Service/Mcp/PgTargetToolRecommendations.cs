@@ -97,7 +97,7 @@ internal static class PgTargetToolRecommendations
         ],
         [PgTargetFactKeys.WalBuffersFull] =
         [
-            new("get_pg_write_stats", "wal_buffers_full, WAL records and the WAL sync counts and times over the window"),
+            new("get_pg_write_stats", "wal_buffers_full, WAL records and the WAL write and sync times over the window"),
             new("get_pg_server_config", "wal_buffers and track_wal_io_timing as configured"),
         ],
         [PgTargetFactKeys.BackendFsync] =

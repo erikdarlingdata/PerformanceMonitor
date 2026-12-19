@@ -47,7 +47,6 @@ public sealed class PgTargetConfigSnapshotBoundTests
         (nameof(PgTargetFactCollector.PgTargetMemoryConfigSql), "PgTargetFactCollector.Memory.cs", "$3"),
         (nameof(PgTargetBaselineProvider.PgTargetClockSql), "PgTargetBaselineProvider.Clock.cs", "$3"),
         (nameof(PgTargetFactCollector.StatementsMaxEntriesSql), "PgTargetStatementsEvictionRead.cs", "$3"),
-        (nameof(PgTargetFactCollector.PgTargetWalSettingsSql), "PgTargetFactCollector.Write.cs", "$3"),
     };
 
     public static TheoryData<string, string> Statements()

@@ -37,6 +37,12 @@ public sealed class PgTargetWalPressureTests
     private static readonly int ModernId = ServerIdHelper.GetDeterministicHashCode(ModernName);
     private const string TimedName = "darling-pg-wal-pressure-timed";
     private static readonly int TimedId = ServerIdHelper.GetDeterministicHashCode(TimedName);
+    private const string RestartName = "darling-pg-wal-pressure-restart";
+    private static readonly int RestartId = ServerIdHelper.GetDeterministicHashCode(RestartName);
+    private const string ConfigName = "darling-pg-wal-pressure-config";
+    private static readonly int ConfigId = ServerIdHelper.GetDeterministicHashCode(ConfigName);
+    private const string FlushName = "darling-pg-wal-pressure-flush";
+    private static readonly int FlushId = ServerIdHelper.GetDeterministicHashCode(FlushName);
 
     [Fact]
     public async Task WalBuffersFull_RisingEveryMinute_IsAFinding_WithTheRateTheRecordsAndTimingOffNamed()
@@ -145,6 +151,96 @@ public sealed class PgTargetWalPressureTests
         Assert.Contains("no restart", fsyncBlock.Remediation, StringComparison.Ordinal);
     }
 
+    [Fact]
+    public async Task Counters_AreLeftOutAcrossARestartAndAGapOverThePolicy()
+    {
+        /* A postmaster restart at minute 30 and a 72 minute collector outage (rows 100 to 170 never written, the gap policy is one hour),
+           each with its own counter movement: the restart interval carries a +1,000 jump, the outage interval carries 72 minutes of
+           real counts (360). Neither is pressure. 241 in-window rows make 240 intervals, 71 rows are missing, so 169 remain, and
+           the outage interval and the restart interval are two of them: 167 count. */
+        var facts = await CollectAsync(RestartId, RestartName, major: 16, fullPerMinute: 5, fsyncPerMinute: 2, syncPerMinute: 0, syncMsPerMinute: 0,
+            eventAtMinute: int.MaxValue, restartAtMinute: 30, gapFromMinute: 100, gapToMinute: 170);
+
+        var full = Assert.Single(facts, f => f.Key == PgTargetFactKeys.WalBuffersFull);
+        Assert.Equal(167 * 5, full.Metadata["wal_buffers_full"]);
+        Assert.Equal(1, full.Metadata["postmaster_restart_count"]);
+        Assert.Equal(0, full.Metadata["wal_reset_count"]);
+        var fsync = Assert.Single(facts, f => f.Key == PgTargetFactKeys.BackendFsync);
+        Assert.Equal(167 * 2, fsync.Value);
+        Assert.Equal(1, fsync.Metadata["postmaster_restart_count"]);
+    }
+
+    [Fact]
+    public async Task ConfigSnapshot_GivesTheWalBuffersSize_AndASnapshotThatSaysTimingIsOffBeatsTheCounts()
+    {
+        /* A snapshot three days old (past the one-day bound, so the read falls back to every retained snapshot) with wal_buffers = 4096 of
+           8kB (32 MB) and track_wal_io_timing = off, beside 50 syncs and 200 ms of sync time a minute. The nonzero times would give a
+           4 ms average if the heuristic decided, so the snapshot has to win. 32 MB doubles to 64 MB, which is not the 32 MB the advice
+           gives when no snapshot is found. */
+        var facts = await CollectAsync(ConfigId, ConfigName, major: 16, fullPerMinute: 2, fsyncPerMinute: 0, syncPerMinute: 50, syncMsPerMinute: 200, eventAtMinute: int.MaxValue,
+            config: [("wal_buffers", "4096", "8kB"), ("track_wal_io_timing", "off", null)], configAge: TimeSpan.FromDays(3));
+
+        var full = Assert.Single(facts, f => f.Key == PgTargetFactKeys.WalBuffersFull);
+        Assert.Equal(32.0 * 1024 * 1024, full.Metadata["wal_buffers_bytes"]);
+        Assert.Equal(1, full.Metadata["wal_io_timing_off"]);
+        Assert.False(full.Metadata.ContainsKey("avg_wal_sync_ms"));
+        Assert.Equal(50 * 240, full.Metadata["wal_sync_count"]);
+        Assert.Equal(3 * 24 * 60, full.Metadata["snapshot_age_minutes"], precision: 6);
+
+        var block = PgTargetAdvice.Compose(PgTargetFactKeys.WalBuffersFull, new Dictionary<string, Fact> { [PgTargetFactKeys.WalBuffersFull] = full })!;
+        Assert.Contains("wal_buffers is 32 MB now", block.Remediation, StringComparison.Ordinal);
+        Assert.Contains("ALTER SYSTEM SET wal_buffers = '64MB'", block.Remediation, StringComparison.Ordinal);
+        Assert.Contains("72.0 hours", block.Remediation, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task BackendFsync_CarriesTheSnapshotSettings_AndTheAdviceGivesALineOnlyForOneThatDiffers()
+    {
+        /* checkpoint_completion_target 0.5 differs from the suggested 0.9. checkpoint_flush_after 32 of 8kB (256kB) and bgwriter_flush_after
+           64 of 8kB (512kB) already match. */
+        var facts = await CollectAsync(FlushId, FlushName, major: 16, fullPerMinute: 0, fsyncPerMinute: 2, syncPerMinute: 0, syncMsPerMinute: 0, eventAtMinute: int.MaxValue,
+            config: [("checkpoint_completion_target", "0.5", null), ("checkpoint_flush_after", "32", "8kB"), ("bgwriter_flush_after", "64", "8kB")], configAge: TimeSpan.FromMinutes(30));
+
+        var fsync = Assert.Single(facts, f => f.Key == PgTargetFactKeys.BackendFsync);
+        Assert.Equal(0.5, fsync.Metadata["checkpoint_completion_target"], precision: 9);
+        Assert.Equal(256.0 * 1024, fsync.Metadata["checkpoint_flush_after_bytes"]);
+        Assert.Equal(512.0 * 1024, fsync.Metadata["bgwriter_flush_after_bytes"]);
+        Assert.Equal(30, fsync.Metadata["snapshot_age_minutes"], precision: 6);
+
+        var block = PgTargetAdvice.Compose(PgTargetFactKeys.BackendFsync, new Dictionary<string, Fact> { [PgTargetFactKeys.BackendFsync] = fsync })!;
+        Assert.Contains("ALTER SYSTEM SET checkpoint_completion_target = 0.9 (now 0.5)", block.Remediation, StringComparison.Ordinal);
+        Assert.DoesNotContain("ALTER SYSTEM SET checkpoint_flush_after", block.Remediation, StringComparison.Ordinal);
+        Assert.DoesNotContain("ALTER SYSTEM SET bgwriter_flush_after", block.Remediation, StringComparison.Ordinal);
+        Assert.Contains("checkpoint_flush_after = 256kB", block.Remediation, StringComparison.Ordinal);
+        Assert.Contains("30 minutes before", block.Remediation, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void BackendFsyncAdvice_NamesNoALTERSYSTEMWhenEverySettingAlreadyMatches_AndAllThreeWhenTheSnapshotIsAbsent()
+    {
+        var matching = new Fact
+        {
+            Source = PgTargetSources.WriteSource, Key = PgTargetFactKeys.BackendFsync, Value = 12,
+            Metadata =
+            {
+                ["backend_fsync"] = 12, ["fsync_per_hour"] = 3, ["fsync_intervals"] = 4, ["snapshot_age_minutes"] = 5,
+                ["checkpoint_completion_target"] = 0.9, ["checkpoint_flush_after_bytes"] = 256.0 * 1024, ["bgwriter_flush_after_bytes"] = 512.0 * 1024,
+            },
+        };
+        var done = PgTargetAdvice.Compose(PgTargetFactKeys.BackendFsync, new Dictionary<string, Fact> { [PgTargetFactKeys.BackendFsync] = matching })!;
+        Assert.DoesNotContain("ALTER SYSTEM", done.Remediation, StringComparison.Ordinal);
+        Assert.Contains("already at the values", done.Remediation, StringComparison.Ordinal);
+        Assert.Contains("shared_buffers", done.Remediation, StringComparison.Ordinal);
+        Assert.Contains("fsync latency", done.Remediation, StringComparison.Ordinal);
+
+        var unknown = new Fact { Source = PgTargetSources.WriteSource, Key = PgTargetFactKeys.BackendFsync, Value = 12, Metadata = { ["backend_fsync"] = 12 } };
+        var all = PgTargetAdvice.Compose(PgTargetFactKeys.BackendFsync, new Dictionary<string, Fact> { [PgTargetFactKeys.BackendFsync] = unknown })!;
+        Assert.Contains("ALTER SYSTEM SET checkpoint_completion_target = 0.9", all.Remediation, StringComparison.Ordinal);
+        Assert.Contains("ALTER SYSTEM SET checkpoint_flush_after = '256kB'", all.Remediation, StringComparison.Ordinal);
+        Assert.Contains("ALTER SYSTEM SET bgwriter_flush_after = '512kB'", all.Remediation, StringComparison.Ordinal);
+        Assert.Contains("check SHOW first", all.Remediation, StringComparison.Ordinal);
+    }
+
     private static Fact Full(double perHour, int intervals) =>
         new()
         {
@@ -153,7 +249,9 @@ public sealed class PgTargetWalPressureTests
         };
 
     private static async Task<List<Fact>> CollectAsync(
-        int serverId, string serverName, int major, long? fullPerMinute, long? fsyncPerMinute, long? syncPerMinute, double? syncMsPerMinute, int eventAtMinute)
+        int serverId, string serverName, int major, long? fullPerMinute, long? fsyncPerMinute, long? syncPerMinute, double? syncMsPerMinute, int eventAtMinute,
+        int restartAtMinute = int.MaxValue, int gapFromMinute = int.MaxValue, int gapToMinute = int.MaxValue,
+        (string Name, string Setting, string? Unit)[]? config = null, TimeSpan configAge = default)
     {
         var cs = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
         Assert.SkipWhen(string.IsNullOrEmpty(cs), "Set DARLING_TEST_PG to a Postgres connection string to run the WAL pressure e2e.");
@@ -176,7 +274,9 @@ public sealed class PgTargetWalPressureTests
 
             for (var minute = 0; minute <= 4 * 60 + 1; minute++)
                 await PgTargetFactCollectorTests.PlantDatabaseStatsAsync(connection, serverId, serverName, windowStart.AddMinutes(minute - 1), ct);
-            await PlantSeriesAsync(connection, serverId, serverName, windowStart.AddMinutes(-1), 4 * 60 + 1, fullPerMinute, fsyncPerMinute, syncPerMinute, syncMsPerMinute, eventAtMinute, ct);
+            await PlantSeriesAsync(connection, serverId, serverName, windowStart.AddMinutes(-1), 4 * 60 + 1, fullPerMinute, fsyncPerMinute, syncPerMinute, syncMsPerMinute, eventAtMinute, restartAtMinute, gapFromMinute, gapToMinute, ct);
+            foreach (var (name, setting, unit) in config ?? [])
+                await PlantConfigAsync(connection, serverId, serverName, windowEnd - configAge, name, setting, unit, ct);
 
             var facts = await new PgTargetFactCollector(postgres).CollectFactsAsync(new AnalysisContext
             {
@@ -198,7 +298,8 @@ public sealed class PgTargetWalPressureTests
     /// At <paramref name="eventAtMinute"/> both reset stamps move and the full and fsync counters jump by 1,000.</summary>
     private static async Task PlantSeriesAsync(
         NpgsqlConnection connection, int serverId, string serverName, DateTime start, int minutes,
-        long? fullPerMinute, long? fsyncPerMinute, long? syncPerMinute, double? syncMsPerMinute, int eventAtMinute, CancellationToken ct)
+        long? fullPerMinute, long? fsyncPerMinute, long? syncPerMinute, double? syncMsPerMinute, int eventAtMinute,
+        int restartAtMinute, int gapFromMinute, int gapToMinute, CancellationToken ct)
     {
         using var command = new NpgsqlCommand(@"
 INSERT INTO pg_write_stats
@@ -210,17 +311,18 @@ INSERT INTO pg_write_stats
 SELECT $1 + n, $2 + (n * interval '1 minute'), $3, $4,
        500 + n, 1000, 1500 + n, 0, 0, 0, NULL,
        0, 0, 0, NULL,
-       CASE WHEN $7::bigint IS NULL THEN NULL ELSE n * $7::bigint + CASE WHEN n >= $10 THEN 1000 ELSE 0 END END,
+       CASE WHEN $7::bigint IS NULL THEN NULL ELSE n * $7::bigint + CASE WHEN (n >= $10 OR n >= $11) THEN 1000 ELSE 0 END END,
        CASE WHEN n >= $10 THEN timestamp '2020-01-02' ELSE timestamp '2020-01-01' END,
        n * 1000, 0, 1000000000000 + n * 8192000,
-       CASE WHEN $6::bigint IS NULL THEN NULL ELSE n * $6::bigint + CASE WHEN n >= $10 THEN 1000 ELSE 0 END END,
+       CASE WHEN $6::bigint IS NULL THEN NULL ELSE n * $6::bigint + CASE WHEN (n >= $10 OR n >= $11) THEN 1000 ELSE 0 END END,
        CASE WHEN $8::bigint IS NULL THEN NULL ELSE n * $8::bigint END,
        CASE WHEN $8::bigint IS NULL THEN NULL ELSE n * $8::bigint END,
        CASE WHEN $9::double precision IS NULL THEN NULL ELSE 0 END,
        CASE WHEN $9::double precision IS NULL THEN NULL ELSE n * $9::double precision END,
        CASE WHEN n >= $10 THEN timestamp '2020-01-02' ELSE timestamp '2020-01-01' END,
-       timestamp '2020-01-01'
-FROM generate_series(0, $5) AS n", connection) { CommandTimeout = 120 };
+       CASE WHEN n >= $11 THEN timestamp '2020-01-02' ELSE timestamp '2020-01-01' END
+FROM generate_series(0, $5) AS n
+WHERE n NOT BETWEEN $12 AND $13", connection) { CommandTimeout = 120 };
         command.Parameters.AddWithValue(CollectionIdGenerator.Next() + 4_000_000L);
         command.Parameters.AddWithValue(start);
         command.Parameters.AddWithValue(serverId);
@@ -231,15 +333,37 @@ FROM generate_series(0, $5) AS n", connection) { CommandTimeout = 120 };
         command.Parameters.Add(new NpgsqlParameter { Value = syncPerMinute.HasValue ? syncPerMinute.Value : DBNull.Value, NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Bigint });
         command.Parameters.Add(new NpgsqlParameter { Value = syncMsPerMinute.HasValue ? syncMsPerMinute.Value : DBNull.Value, NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Double });
         command.Parameters.AddWithValue(eventAtMinute);
+        command.Parameters.AddWithValue(restartAtMinute);
+        command.Parameters.AddWithValue(gapFromMinute);
+        command.Parameters.AddWithValue(gapToMinute);
+        await command.ExecuteNonQueryAsync(ct);
+    }
+
+    private static async Task PlantConfigAsync(
+        NpgsqlConnection connection, int serverId, string serverName, DateTime collectionTime, string name, string setting, string? unit, CancellationToken ct)
+    {
+        using var command = new NpgsqlCommand(@"
+INSERT INTO pg_server_config
+    (collection_id, collection_time, server_id, server_name, name, setting, unit, category, context, vartype,
+     source, boot_val, reset_val, sourcefile, sourceline, pending_restart, short_desc)
+VALUES ($1, $2, $3, $4, $5, $6, $7, 'Write Ahead Log', 'sighup', 'integer', 'configuration file', NULL, $6, NULL, 0, false, NULL)", connection);
+        command.Parameters.AddWithValue(CollectionIdGenerator.Next());
+        command.Parameters.AddWithValue(collectionTime);
+        command.Parameters.AddWithValue(serverId);
+        command.Parameters.AddWithValue(serverName);
+        command.Parameters.AddWithValue(name);
+        command.Parameters.AddWithValue(setting);
+        command.Parameters.Add(new NpgsqlParameter { Value = unit is null ? DBNull.Value : unit, NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Text });
         await command.ExecuteNonQueryAsync(ct);
     }
 
     private static async Task DeleteRowsAsync(NpgsqlConnection connection, CancellationToken ct)
     {
-        var ids = $"{BusyId}, {ResetId}, {ModernId}, {TimedId}";
+        var ids = $"{BusyId}, {ResetId}, {ModernId}, {TimedId}, {RestartId}, {ConfigId}, {FlushId}";
         using var cleanup = new NpgsqlCommand(
             $"DELETE FROM pg_database_stats WHERE server_id IN ({ids}); " +
             $"DELETE FROM pg_write_stats WHERE server_id IN ({ids}); " +
+            $"DELETE FROM pg_server_config WHERE server_id IN ({ids}); " +
             $"DELETE FROM servers WHERE server_id IN ({ids});", connection);
         await cleanup.ExecuteNonQueryAsync(ct);
     }

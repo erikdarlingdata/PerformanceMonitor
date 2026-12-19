@@ -126,7 +126,7 @@ public static partial class PgTargetAdvice
         if (current is not null)
         {
             var doubled = Math.Max(current.Value * 2, 32.0 * 1024 * 1024);
-            sb.Append("wal_buffers is ").Append(KnobBytes(current.Value)).Append(" now. Raising it to ").Append(KnobBytes(doubled))
+            sb.Append("wal_buffers is ").Append(KnobBytes(current.Value)).Append(" now").Append(full is null ? string.Empty : SnapshotClause(full).Replace(" taken", ", per the configuration snapshot taken")).Append(". Raising it to ").Append(KnobBytes(doubled))
               .Append(" is a judgment, a first step and not a computed size: ALTER SYSTEM SET wal_buffers = '")
               .Append(((long)(doubled / (1024 * 1024))).ToString(CultureInfo.InvariantCulture)).Append("MB'; ");
         }
@@ -176,12 +176,57 @@ public static partial class PgTargetAdvice
                 ? "Backends ran their own fsync: the checkpointer's request queue overflowed"
                 : $"Backends ran their own fsync {KnobNum(count)} times: the checkpointer's request queue overflowed",
             Investigation: sb.ToString(),
-            Remediation:
-                "Look at the storage first: get_pg_io_stats and the checkpoint_sync_ms in get_pg_write_stats show whether fsync itself is slow, and a slow " +
-                "disk is the usual cause. Then spread the flushes so the queue does not fill: ALTER SYSTEM SET checkpoint_completion_target = 0.9, " +
-                "ALTER SYSTEM SET checkpoint_flush_after = '256kB' and ALTER SYSTEM SET bgwriter_flush_after = '512kB', then SELECT pg_reload_conf(). " +
-                "All three apply on a reload with no restart. If PG_CHECKPOINT_PRESSURE also fired, raise max_wal_size as that finding says. " +
-                "Raising shared_buffers enlarges the request queue and needs a restart. Confirm buffers_backend_fsync stays flat on the next pass.");
+            Remediation: BackendFsyncRemediation(fsync));
+    }
+
+    /// <summary>
+    /// The three flush-spreading settings the backend-fsync advice suggests, with the value it suggests. They are mostly the PostgreSQL
+    /// 14 to 16 defaults on Linux (0.9, 256kB, 512kB), so a line for a setting that already holds the value would change nothing and
+    /// tell the operator the problem was handled. The fact carries what the config snapshot shows; a line is given only for a setting
+    /// that differs, or that the snapshot did not show.
+    /// </summary>
+    private static string BackendFsyncRemediation(Fact? fsync)
+    {
+        var storage = "Look at the storage first: get_pg_io_stats and the checkpoint_sync_time_ms in get_pg_write_stats show whether fsync itself is slow, " +
+                      "and a slow disk is the usual cause. ";
+
+        var completion = KnobMeta(fsync, "checkpoint_completion_target");
+        var checkpointFlush = KnobMeta(fsync, "checkpoint_flush_after_bytes");
+        var bgwriterFlush = KnobMeta(fsync, "bgwriter_flush_after_bytes");
+        var snapshot = fsync is null ? string.Empty : SnapshotClause(fsync);
+
+        var lines = new List<string>(3);
+        var matching = new List<string>(3);
+        if (completion is { } c && Math.Abs(c - 0.9) < 1e-9) matching.Add("checkpoint_completion_target = 0.9");
+        else lines.Add("ALTER SYSTEM SET checkpoint_completion_target = 0.9" + (completion is { } cc ? $" (now {KnobNum(cc)})" : string.Empty));
+        if (checkpointFlush is { } cf && Math.Abs(cf - 256 * 1024) < 0.5) matching.Add("checkpoint_flush_after = 256kB");
+        else lines.Add("ALTER SYSTEM SET checkpoint_flush_after = '256kB'" + (checkpointFlush is { } cfb ? $" (now {KnobBytes(cfb)})" : string.Empty));
+        if (bgwriterFlush is { } bf && Math.Abs(bf - 512 * 1024) < 0.5) matching.Add("bgwriter_flush_after = 512kB");
+        else lines.Add("ALTER SYSTEM SET bgwriter_flush_after = '512kB'" + (bgwriterFlush is { } bfb ? $" (now {KnobBytes(bfb)})" : string.Empty));
+
+        var known = completion is not null && checkpointFlush is not null && bgwriterFlush is not null;
+        var lever = "The queue is the checkpointer's own, so the levers are the ones that shrink or drain it: shared_buffers (the request queue is sized from it, so " +
+                    "raising it enlarges the queue, and it needs a restart), checkpoint frequency (checkpoint_timeout and max_wal_size: if PG_CHECKPOINT_PRESSURE " +
+                    "also fired, raise max_wal_size as that finding says), and the storage's fsync latency. ";
+
+        if (matching.Count == 3)
+        {
+            return storage + $"The configuration snapshot{snapshot} shows the flush-spreading settings already at the values usually suggested " +
+                   "(checkpoint_completion_target 0.9, checkpoint_flush_after 256kB, bgwriter_flush_after 512kB, the PostgreSQL 14 to 16 defaults on Linux), " +
+                   "so changing them again would do nothing. " + lever +
+                   "Confirm buffers_backend_fsync stays flat on the next pass.";
+        }
+
+        var sb = new StringBuilder(640);
+        sb.Append(storage);
+        if (known)
+            sb.Append("The configuration snapshot").Append(snapshot).Append(" shows ").Append(matching.Count == 0 ? "none of the flush-spreading settings at the suggested values. " : string.Join(", ", matching) + " already, so only the others change. ");
+        else
+            sb.Append("The configuration snapshot did not show every one of these settings. On PostgreSQL 14 to 16 on Linux they are usually the defaults already, so check SHOW first and apply only a line that differs. ");
+        sb.Append("Then spread the flushes so the queue does not fill: ").Append(string.Join(", ", lines))
+          .Append(", then SELECT pg_reload_conf(). All three apply on a reload with no restart. ")
+          .Append(lever).Append("Confirm buffers_backend_fsync stays flat on the next pass.");
+        return sb.ToString();
     }
 
     /// <summary>The one Aurora sentence, shared by both <c>not_applicable</c> facts; the pressure fact's shape
