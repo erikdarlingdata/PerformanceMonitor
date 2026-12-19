@@ -9,14 +9,14 @@
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// V371 (#12103): <c>collect.pg_cron_job_runs</c>, the pg_cron job list and the finished runs of each job, with the (server, time) index. A new empty table, nothing
+/// V372 (#12103): <c>collect.pg_cron_job_runs</c>, the pg_cron job list and the finished runs of each job, with the (server, time) index. A new empty table, nothing
 /// scanned and no existing table altered. An older build never reads or writes it, so a rollback reads nothing differently. The text of the CREATE is what
 /// <c>PgSchemaGenerator</c> emits from the collector's payload columns, which <c>PgSchemaGeneratorTests.EveryPostgresRung_IsIdenticalToTheGeneratedSchema</c> asserts.
 /// </summary>
 public static class PgCronJobRunsTable
 {
     /// <summary>The store schema version that has <see cref="TableName"/>.</summary>
-    public const int Version = 371;
+    public const int Version = 372;
 
     public const string TableName = "pg_cron_job_runs";
 

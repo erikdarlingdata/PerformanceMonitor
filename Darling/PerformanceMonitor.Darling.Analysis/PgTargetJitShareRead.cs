@@ -19,14 +19,17 @@ namespace PerformanceMonitor.Darling.Analysis;
 public sealed partial class PgTargetFactCollector
 {
     /// <summary>
-    /// The queries family (#12054): its own facts, then the JIT share. The JIT read takes the window's rows from <c>pg_statement_stats</c> and the
-    /// statement text, the same heavy read as the family's own, so it runs under the family deadline an on-demand pass gives it
-    /// (<see cref="RunUnderTheFamilyDeadlineAsync"/>) and a cut pass leaves it out with the family, rather than waiting on the store unbounded.
+    /// The queries family (#12054, #12050): its own facts, then the JIT share, then the slower-database read. The JIT read takes the window's rows from
+    /// <c>pg_statement_stats</c> and the statement text, the same heavy read as the family's own, and the slower-database read (one statement over the
+    /// fingerprint rollup and the raw tail of every server) reads the same tables, so both run under the family deadline an on-demand pass gives them
+    /// (<see cref="RunUnderTheFamilyDeadlineAsync"/>): a cut pass leaves them out with the family and removes their facts with it, rather than waiting on
+    /// the store unbounded or holding up every family after it on a long window.
     /// </summary>
     private async Task ReadQueriesFamilyWithJitShareAsync(AnalysisContext context, List<Fact> facts)
     {
         await CollectQueryFactsAsync(context, facts);
         await ReadJitShareFactAsync(context, facts);
+        await ReadSlowerDatabaseFactAsync(context, facts);
     }
 
     /// <summary>

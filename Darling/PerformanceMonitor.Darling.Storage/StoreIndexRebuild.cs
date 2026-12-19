@@ -87,6 +87,8 @@ public static class StoreIndexRebuild
         new("query_heatmap_hourly", "idx_query_heatmap_hourly_hour"),
         new("pg_io_stats_hourly", "ux_pg_io_stats_hourly"),
         new("pg_io_stats_hourly", "ix_pg_io_stats_hourly_combo"),
+        new("pg_statement_fingerprint_hourly", "ux_pg_statement_fingerprint_hourly"),
+        new("pg_statement_fingerprint_hourly", "ix_pg_statement_fingerprint_hourly_fp"),
         new("query_store_clutter_plan_hourly", "ux_query_store_clutter_plan_hourly"),
         new("query_store_slicer_hourly", "ux_query_store_slicer_hourly"),
         new("query_store_plan_map", "query_store_plan_map_pkey"),
