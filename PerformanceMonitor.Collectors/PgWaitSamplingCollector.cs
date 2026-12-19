@@ -264,6 +264,13 @@ WHERE a.pid <> pg_backend_pid()
     public static string SamplerSleepStoredText { get; } = SamplerSleepPrefix + "$1) " + PgOwnStatement.Marker;
 
     /// <summary>
+    /// The sleep statement as an entry created before the own-statement marker stored it (#12088, #7681): <c>pg_stat_statements</c> keeps the
+    /// text of the call that made the entry, and the sampler calls the sleep 29 times a minute, so that entry is never evicted and its
+    /// unmarked text stays on a server monitored before #7567 until the statistics are reset.
+    /// </summary>
+    public static string SamplerSleepUnmarkedStoredText { get; } = SamplerSleepPrefix + "$1)";
+
+    /// <summary>
     /// The sleep statement as the target's log writes it (#12086): <see cref="SamplerSleepSql"/> carrying the own-statement marker,
     /// built by the method <see cref="SamplerBatchSql"/> marks each statement with. A line of <c>log_min_duration_statement</c> whose
     /// statement text is exactly this is the service's own sleep, not a slow statement of the target.
@@ -273,11 +280,14 @@ WHERE a.pid <> pg_backend_pid()
     /// <summary>
     /// A SQL predicate (#12088), true when the <c>pg_statement_stats</c> row, referenced as <paramref name="statsAlias"/>, is NOT the sampler's
     /// own sleep: its <c>(user_id, database_id)</c> is not an own entry (<see cref="PgOwnStatement.NotOwnOnStats"/>'s test) of a queryid whose stored
-    /// text is <see cref="SamplerSleepStoredText"/>, compared whole after collapsing whitespace. The sleep is idle time that
+    /// text is <see cref="SamplerSleepStoredText"/> or, for an entry created before the own-statement marker (#7567, #7681), the unmarked
+    /// <see cref="SamplerSleepUnmarkedStoredText"/>, compared whole after collapsing whitespace. The sleep is idle time that
     /// <c>pg_stat_statements</c> books as execution time, and on an Aurora target it outweighs the application. Every other service statement
-    /// stays, and so does an application's own <c>pg_sleep($1)</c> (a different entry, with unmarked text). A row with no stored text or
-    /// no own entries is kept. The text comparison is the only restriction on the text store, so the planner anti-joins a handful of
-    /// text rows against the stats rows (one hash probe a row) instead of looking up the text per row. The <c>$</c> of the stored text is
+    /// stays, and so does an application's own <c>pg_sleep($1)</c> (its entry is not in <c>own_entries</c>, which the containment test needs). A row
+    /// with no stored text or no own entries is kept. The text comparison is the only restriction on the text store, so the planner anti-joins
+    /// a handful of text rows against the stats rows (one hash probe a row) instead of looking up the text per row. Two cheap quals come before
+    /// the regexp: <c>own_entries IS NOT NULL</c> and the sleep's 16-character prefix, so the whitespace collapse (a pass over the whole text, and
+    /// a text is several KB) runs only for a row that can be the sleep. The <c>$</c> of the stored texts is
     /// spelled <c>chr(36)</c> so no positional-parameter scanner reads it as a bind.
     /// </summary>
     public static string NotSamplerSleepOnStats(string statsAlias)
@@ -285,11 +295,16 @@ WHERE a.pid <> pg_backend_pid()
         System.ArgumentException.ThrowIfNullOrWhiteSpace(statsAlias);
         return "NOT EXISTS (SELECT 1 FROM collect.pg_statement_text AS slp WHERE slp.server_id = " + statsAlias + ".server_id "
             + "AND slp.queryid = " + statsAlias + ".queryid "
-            + "AND regexp_replace(slp.query_text, '\\s+', ' ', 'g') = '"
-            + SamplerSleepStoredText.Replace("$", "' || chr(36) || '", System.StringComparison.Ordinal) + "' "
+            + "AND slp.own_entries IS NOT NULL "
+            + "AND left(slp.query_text, " + SamplerSleepPrefix.Length.ToString(System.Globalization.CultureInfo.InvariantCulture) + ") = '" + SamplerSleepPrefix + "' "
+            + "AND regexp_replace(slp.query_text, '\\s+', ' ', 'g') IN ("
+            + StoredTextLiteral(SamplerSleepStoredText) + ", " + StoredTextLiteral(SamplerSleepUnmarkedStoredText) + ") "
             + "AND jsonb_contains(slp.own_entries, "
             + "jsonb_build_array(jsonb_build_object('u', " + statsAlias + ".user_id, 'd', " + statsAlias + ".database_id))))";
     }
+
+    private static string StoredTextLiteral(string text) =>
+        "'" + text.Replace("$", "' || chr(36) || '", System.StringComparison.Ordinal) + "'";
 
     /// <summary>
     /// The sampler arm's whole cycle as ONE command: snapshot, then (sleep one period, clear the backend

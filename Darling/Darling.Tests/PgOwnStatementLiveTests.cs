@@ -521,9 +521,9 @@ VALUES ($1, $2, $3, $4, $4, $5::jsonb)",
                 Assert.False(await reader.ReadAsync(ct));
             }
 
-            /* The top-queries read groups the two logins into one row, so it is NOT flagged as the service's (not every entry is). */
+            /* The top-queries read leaves the sampler's sleep entry out (#12088), so the groups hold the application's entries alone and neither is flagged as the service's. */
             var page = await DarlingPgStatementReader.GetPgTopQueriesPageAsync(dataSource, ServerId, from, to, 10, ct);
-            /* One row per (queryid, database): the main database's group holds the service's entry and the application's, and the reversed pair is a group of its own. */
+            /* One row per (queryid, database): the main database's group holds the application's entry (the service's sleep entry is filtered out of it), and the reversed pair is a group of its own. */
             var sharedRows = page.Rows.Where(r => r.QueryId == SharedQueryId).ToArray();
             Assert.Equal(2, sharedRows.Length);
             Assert.All(sharedRows, r => Assert.False(r.IsServiceStatement));

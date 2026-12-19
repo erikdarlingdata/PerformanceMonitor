@@ -47,9 +47,10 @@ public sealed class PgSamplerSleepStatementReadsLiveTests
     /// <summary>
     /// A store holding the sampler's sleep (30 000 ms a sample, stored text carrying the marker on its own line, the way the service
     /// sends it), an application statement, another service statement and an application statement whose text only LOOKS like the
-    /// sleep (unmarked, not an own entry).
+    /// sleep (unmarked, not an own entry). <paramref name="sleepText"/> replaces the sleep's stored text, the unmarked one an entry created
+    /// before the own-statement marker (#7681) keeps.
     /// </summary>
-    private static async Task SeedAsync(NpgsqlConnection connection, CancellationToken ct)
+    private static async Task SeedAsync(NpgsqlConnection connection, CancellationToken ct, string? sleepText = null)
     {
         await DarlingMcpTestData.RegisterServerAsync(connection, ServerId, ServerName, ct);
         var ownEntries = string.Create(CultureInfo.InvariantCulture, $"[{{\"u\":{ServiceUserId},\"d\":{DatabaseId}}}]");
@@ -59,7 +60,7 @@ VALUES ($1, $2, $3, $7, $7, $8::jsonb),
        ($1, $4, $10, $7, $7, NULL),
        ($1, $5, $6, $7, $7, $8::jsonb),
        ($1, $9, $11, $7, $7, NULL)",
-            ServerId, SleepQueryId, PgOwnStatement.Mark("SELECT pg_sleep($1)"), AppQueryId, OtherServiceQueryId,
+            ServerId, SleepQueryId, sleepText ?? PgOwnStatement.Mark("SELECT pg_sleep($1)"), AppQueryId, OtherServiceQueryId,
             PgOwnStatement.Mark("SELECT pg_stat_clear_snapshot()"), DarlingMcpTestData.Naive(WindowStart), ownEntries, LookalikeQueryId,
             "SELECT id FROM orders WHERE customer_id = $1", "SELECT pg_sleep($1)");
 
@@ -117,6 +118,64 @@ VALUES ($1, $2, $3, $4, $5, $9, $8, TRUE,
         var grid = await DarlingPgStatementReader.GetPgTopQueriesAsync(dataSource, ServerId, WindowStart, WindowEnd, ct);
         Assert.DoesNotContain(grid, r => r.QueryId == SleepQueryId);
         Assert.Equal(3, grid.Count);
+    }
+
+    /// <summary>
+    /// An entry created before the own-statement marker (#7567, #7681) keeps its unmarked text, <c>SELECT pg_sleep($1)</c>, and the hourly fetch
+    /// still lists it in <c>own_entries</c> by shape. It is the sampler's sleep all the same and is left out like the marked one.
+    /// </summary>
+    [Fact]
+    public async Task TopQueries_LeaveOutASamplerSleepEntryThatPredatesTheMarker()
+    {
+        var baseCs = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(baseCs), "Set DARLING_TEST_PG to a Postgres connection string to run the #12088 tests.");
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(baseCs!, ct);
+        await using var connection = new NpgsqlConnection(scratch.ConnectionString);
+        await connection.OpenAsync(ct);
+        await PgMigrations.MigrateAsync(connection, ct);
+        await SeedAsync(connection, ct, sleepText: PgWaitSamplingCollector.SamplerSleepUnmarkedStoredText);
+        await using var dataSource = NpgsqlDataSource.Create(scratch.ConnectionString);
+
+        var page = await DarlingPgStatementReader.GetPgTopQueriesPageAsync(dataSource, ServerId, WindowStart, WindowEnd, 10, ct);
+
+        Assert.DoesNotContain(page.Rows, r => r.QueryId == SleepQueryId);
+        Assert.Equal(1950, page.WindowTotalExecTimeMs);
+        /* The application's look-alike (same unmarked text, not an own entry) is still a row. */
+        Assert.Contains(page.Rows, r => r.QueryId == LookalikeQueryId);
+    }
+
+    /// <summary>
+    /// An application's own <c>pg_sleep($1)</c> can share the sleep's queryid and database (the queryid is the shape's hash) under another user.
+    /// The sleep's entry is left out, the application's is not, so that row's figures are the application's alone: the filters in the group, in
+    /// the window's samples and in the seed rows decide it, and the look-alike with a queryid of its own never reaches them.
+    /// </summary>
+    [Fact]
+    public async Task TopQueries_KeepAnApplicationSleepThatSharesTheSamplersQueryId_WithoutTheSamplersTime()
+    {
+        var baseCs = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(baseCs), "Set DARLING_TEST_PG to a Postgres connection string to run the #12088 tests.");
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(baseCs!, ct);
+        await using var connection = new NpgsqlConnection(scratch.ConnectionString);
+        await connection.OpenAsync(ct);
+        await PgMigrations.MigrateAsync(connection, ct);
+        await SeedAsync(connection, ct);
+        foreach (var minutes in new[] { 10, 20, 30 })
+        {
+            await InsertStatsAsync(connection, ct, WindowStart.AddMinutes(minutes), SleepQueryId, AppUserId, deltaCalls: 5, deltaTimeMs: 25, deltaRows: 1);
+        }
+
+        await using var dataSource = NpgsqlDataSource.Create(scratch.ConnectionString);
+
+        var page = await DarlingPgStatementReader.GetPgTopQueriesPageAsync(dataSource, ServerId, WindowStart, WindowEnd, 10, ct);
+
+        /* One row for the key: the application's 3 x 25 ms and 3 x 5 calls, not the sleep's 3 x 30 000 ms and 3 x 30 calls. */
+        var row = Assert.Single(page.Rows, r => r.QueryId == SleepQueryId);
+        Assert.Equal(75, row.TotalExecTimeMs);
+        Assert.Equal(15, row.Calls);
+        Assert.False(row.IsServiceStatement);
+        Assert.Equal(1950 + 75, page.WindowTotalExecTimeMs);
     }
 
     [Theory]
