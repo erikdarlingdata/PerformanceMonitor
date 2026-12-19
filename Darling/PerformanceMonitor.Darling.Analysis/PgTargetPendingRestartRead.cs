@@ -57,7 +57,7 @@ public static class PgPendingRestartFinding
 public sealed partial class PgTargetFactCollector
 {
     /// <summary>
-    /// #12094: <c>PG_PENDING_RESTART</c>. Reads the settings the newest <c>pg_server_config</c> snapshot at or before the window's end marks
+    /// #12094: <c>CONFIG_PG_PENDING_RESTART</c>. Reads the settings the newest <c>pg_server_config</c> snapshot at or before the window's end marks
     /// <c>pending_restart</c>, through the same lower bounds and server-wide filter the config facts use. No snapshot, or none pending, emits nothing.
     /// </summary>
     private async Task ReadPendingRestartFactAsync(AnalysisContext context, List<Fact> facts)

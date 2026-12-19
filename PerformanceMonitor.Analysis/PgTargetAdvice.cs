@@ -98,8 +98,8 @@ public static partial class PgTargetAdvice
                above into ComposeAnomaly, whose ANOMALY_PG_DATABASE_GROWTH case delegates to ComposeGrowthAnomaly. */
             PgTargetFactKeys.DatabaseGrowth
                 => ComposeGrowth(rootFactKey, factsByKey),
-            /* #12052, #12054: sequence headroom and the JIT share are PG_ keys on the config source (no CONFIG_PG_ prefix, so audit_config lists no setting row for them), composed beside the eviction card. */
-            PgTargetFactKeys.SequenceHeadroom or PgTargetFactKeys.JitShare or PgTargetFactKeys.PendingRestart
+            /* #12052, #12054: sequence headroom and the JIT share are PG_ keys on the config source (no CONFIG_PG_ prefix, so audit_config lists no setting row for them), composed beside the eviction card. The pending-restart key is CONFIG_PG_ and reaches ComposeConfig through the prefix arm below (#12094). */
+            PgTargetFactKeys.SequenceHeadroom or PgTargetFactKeys.JitShare
                 => ComposeConfig(rootFactKey, factsByKey),
             _ when rootFactKey.StartsWith(PgTargetFactKeys.ConfigPrefix, StringComparison.Ordinal)
                 => ComposeConfig(rootFactKey, factsByKey),
