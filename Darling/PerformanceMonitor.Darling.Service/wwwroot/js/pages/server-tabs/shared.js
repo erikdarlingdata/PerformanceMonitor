@@ -1533,6 +1533,19 @@ export const PG_SLOT_STATS = [
   PG_SEVERITY_TILE,
 ];
 
+/* #12099: the standby's own view of itself, from get_pg_standby_stats. The read answers with ONE object, so the tiles reach into its nested standby, window and conflict_cancels objects with dotted keys. */
+export const PG_STANDBY_STATS = [
+  { key: "standby.receiver_status", label: "WAL receiver", format: "text", small: true },
+  { key: "standby.replay_pause_state", label: "Replay", format: "text", small: true },
+  { key: "standby.replay_lag_bytes", label: "Replay lag", format: "bytes" },
+  { key: "standby.replay_lag_seconds", label: "Last replay age (s)", format: "num1" },
+  { key: "standby.worst_replay_lag_bytes", label: "Worst lag in window", format: "bytes" },
+  { key: "conflict_cancels.total", label: "Queries cancelled", format: "int" },
+  { key: "window.samples_receiver_not_streaming", label: "Samples not streaming", format: "int" },
+  { key: "window.samples_replay_paused", label: "Samples replay paused", format: "int" },
+  { key: "standby.captured_at", label: "Sampled", format: "time", small: true },
+];
+
 export const PG_AUTOVACUUM_STATS = [
   { key: "past_threshold_count", label: "Past threshold", format: "int" },
   { key: "growing_count", label: "Still growing", format: "int" },
