@@ -231,6 +231,13 @@ public static class PgTargetFactKeys
     /// base-0 fact is never in the fired set, so an edge from it can never open (the #3691 between-waves lesson,
     /// pinned in <c>PgTargetWriteTests</c> and <c>PgTargetReplicationTests</c>).</summary>
     public const string WalVolumeShift = "PG_WAL_VOLUME_SHIFT";
+    /// <summary>#12136: backends wrote WAL themselves because <c>wal_buffers</c> filled (<c>pg_stat_wal.wal_buffers_full</c>, PostgreSQL 14+). Value = the rate
+    /// per hour over the window, <c>Metadata</c> carries the count, the WAL records written beside it, the intervals it rose in and the sync-time evidence. A
+    /// measured finding, graded by <c>PgTargetScorer.ScoreWriteFact</c>. Never emitted below 14, on a window where the counter did not rise, or with fewer than two samples.</summary>
+    public const string WalBuffersFull = "PG_WAL_BUFFERS_FULL";
+    /// <summary>#12136: a backend ran its own <c>fsync</c> because the checkpointer's request queue overflowed (<c>pg_stat_bgwriter.buffers_backend_fsync</c>, PostgreSQL
+    /// before 17). Value = the fsyncs counted over the window. Any rise grades at 1.0. Never emitted on 17+ (the column is gone) or when the counter did not rise.</summary>
+    public const string BackendFsync = "PG_BACKEND_FSYNC";
     /// <summary>The one <c>pg_database_stats</c> read (lane 2's <c>Database.cs</c>) emits these four.</summary>
     public const string Tps = "PG_TPS";
     public const string HitRatio = "PG_HIT_RATIO";
