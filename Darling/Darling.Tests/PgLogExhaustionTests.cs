@@ -82,7 +82,7 @@ public sealed class PgLogExhaustionScoringTests
     {
         var seen = new[] { ("first_seen_unix", 1_790_000_000.0), ("last_seen_unix", 1_790_003_600.0) };
 
-        var disk = Advise(Make(PgTargetFactKeys.PgLogDiskFull, 3, seen));
+        var disk = Advise(Make(PgTargetFactKeys.PgLogDiskFull, 3, seen.Append((PgTargetScorer.LogSettingTempFileLimitKbKey, -1)).ToArray()));
         Assert.Contains("get_pg_host_stats", disk.Remediation, StringComparison.Ordinal);
         Assert.Contains("ALTER SYSTEM SET temp_file_limit", disk.Remediation, StringComparison.Ordinal);
         Assert.Contains("first at 2026-09-21", disk.Headline, StringComparison.Ordinal);
