@@ -54,8 +54,10 @@ public static partial class PgTargetAdvice
         return rootFactKey switch
         {
             PgTargetFactKeys.PostureFsync or PgTargetFactKeys.PostureFullPageWrites or PgTargetFactKeys.PostureSynchronousCommit
+                or PgTargetFactKeys.PostureDataChecksums
                 => ComposePosture(rootFactKey, factsByKey),
             PgTargetFactKeys.CheckpointPressure or PgTargetFactKeys.WalVolumeShift or PgTargetFactKeys.ConfigMaxWalSize
+                or PgTargetFactKeys.WalBuffersFull or PgTargetFactKeys.BackendFsync
                 => ComposeWrite(rootFactKey, factsByKey),
             PgTargetFactKeys.BufferCachePressure or PgTargetFactKeys.ConfigSharedBuffers
                 => ComposeBuffer(rootFactKey, factsByKey),
@@ -67,7 +69,7 @@ public static partial class PgTargetAdvice
                 => ComposeVacuum(rootFactKey, factsByKey),
             PgTargetFactKeys.TempSpill or PgTargetFactKeys.ConfigWorkMem or PgTargetFactKeys.LocalStorageLow
                 => ComposeTemp(rootFactKey, factsByKey),
-            PgTargetFactKeys.DeadlockRate or PgTargetFactKeys.Tps or PgTargetFactKeys.HitRatio
+            PgTargetFactKeys.DeadlockRate or PgTargetFactKeys.Tps or PgTargetFactKeys.HitRatio or PgTargetFactKeys.ChecksumFailures
                 => ComposeDatabase(rootFactKey, factsByKey),
             PgTargetFactKeys.CpuPercent
                 => ComposeCpu(rootFactKey, factsByKey),
@@ -103,6 +105,7 @@ public static partial class PgTargetAdvice
                 => ComposeSlowerDatabase(factsByKey),
             /* #12052, #12054, #12101, #12097: sequence headroom, the JIT share, a stalled subscription and the WAL directory growth are PG_ keys on the config source (no CONFIG_PG_ prefix, so audit_config lists no setting row for them), composed beside the eviction card. The pending-restart key is CONFIG_PG_ and reaches ComposeConfig through the prefix arm below (#12094). */
             PgTargetFactKeys.SequenceHeadroom or PgTargetFactKeys.JitShare or PgTargetFactKeys.SubscriptionStalled or PgTargetFactKeys.WalDirectoryGrowth
+                or PgTargetFactKeys.WalSenderHeadroom or PgTargetFactKeys.ReplicationSlotHeadroom
                 => ComposeConfig(rootFactKey, factsByKey),
             _ when rootFactKey.StartsWith(PgTargetFactKeys.ConfigPrefix, StringComparison.Ordinal)
                 => ComposeConfig(rootFactKey, factsByKey),
