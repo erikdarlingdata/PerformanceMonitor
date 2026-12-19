@@ -500,11 +500,11 @@ public class PgDatabaseStatsCollectorDefinitionTests
         var writer = new RecordingCollectorRowWriter();
 
         PgDatabaseStatsCollector.Instance.WritePayload(
-            new PgDatabaseStatsCollector.Row("appdb", 1, 0, 2, 3, 0, 0, 0, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null),
+            new PgDatabaseStatsCollector.Row("appdb", 1, 0, 2, 3, 0, 0, 0, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null),
             writer,
             MakeContext());
 
-        Assert.Equal(24, writer.Values.Count);
+        Assert.Equal(26, writer.Values.Count);
         Assert.Null(writer.Values[9]);
         Assert.All(writer.Values.Skip(10), Assert.Null);
     }
