@@ -186,10 +186,10 @@ WHERE ts <= TIMESTAMP '{dataEnd}'";
         var hide = EnvInt("PM_QS_HIDE_DAY_FILES", 0);
         var hiddenDir = Path.Combine(_tempDir, "hidden_day_files");
         Directory.CreateDirectory(hiddenDir);
-        foreach (var (hideDay, hidePath) in QueryStoreDayFiles.CurrentDays(store.ArchivePath!).OrderByDescending(x => x.Day).Take(hide).ToList())
+        foreach (var hidePath in Directory.GetFiles(QueryStoreDayFiles.FolderFor(store.ArchivePath!), "*.parquet").OrderByDescending(f => Path.GetFileName(f), StringComparer.Ordinal).Take(hide).ToList())
         {
             File.Move(hidePath, Path.Combine(hiddenDir, Path.GetFileName(hidePath)), true);
-            Keep($"hidden the day file of {hideDay}");
+            Keep($"hidden the day file {Path.GetFileName(hidePath)}");
         }
 
         var first = Context(now, 24);
