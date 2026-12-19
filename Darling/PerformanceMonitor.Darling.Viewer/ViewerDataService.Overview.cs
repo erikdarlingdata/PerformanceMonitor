@@ -651,7 +651,7 @@ LIMIT 1";
             CpuPercent = cpuPercent,
             OtherProcessCpuPercent = otherProcessCpuPercent,
             InstanceCpuPercent = instanceCpuPercent,
-            HostCpuPercent = hostCpuPercent,
+            HostCpuPercent = null,
             AcuUtilizationPercent = acuUtilizationPercent,
             MaxConfiguredAcu = maxConfiguredAcu,
             MemoryMb = memoryMb ?? hostMemoryMb,
