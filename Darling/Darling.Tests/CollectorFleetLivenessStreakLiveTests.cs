@@ -60,7 +60,7 @@ public sealed class CollectorFleetLivenessStreakLiveTests
     }
 
     [Fact]
-    public async Task AServerWhoseNewestRunsAreEmptySuccesses_ReturnsItsStreakFromTheSevenDays_AndKeepsItsWindowValues()
+    public async Task AServerWhoseNewestRunsAreEmptySuccesses_ReturnsItsStreak_AndKeepsItsWindowValues()
     {
         var baseConnectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
         Assert.SkipWhen(string.IsNullOrEmpty(baseConnectionString), Skip);

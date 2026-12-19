@@ -44,9 +44,9 @@ public static class CollectorFleetLiveness
     /// EXTENSION_MISSING counts, so it has to come from the window they do, while the row's <c>runs</c> stays the <c>hours_back</c> count.
     /// The last four values (#12147) are what the one-server read's stopped-producing check reads: the runs after the newest run that was
     /// not an empty SUCCESS, the sum of the gaps between them of <see cref="ObservedQuietGaps.GapFloorMinutes"/> minutes or less, each longer
-    /// gap, comma separated, and the newest run that stored rows. They are read for a server whose newest run is an empty SUCCESS: from the
-    /// window when it holds the run that broke the streak and a run that stored rows, and from the seven days otherwise, leaving that server's
-    /// other values on the window. No streak is read when <paramref name="countEmptySuccessStreak"/> is false: the caller passes
+    /// gap, comma separated, and the newest run that stored rows. The runs and gaps come from the window when it holds the run that broke the
+    /// streak, else from the seven days, and the newest run that stored rows comes from the seven days when the window holds none, leaving
+    /// that server's other values on the window. The window ($2) starts no earlier than the seven days ($4). No streak is read when <paramref name="countEmptySuccessStreak"/> is false: the caller passes
     /// <see cref="CollectorHealthClassifier.CanProduceThenStop"/>, so an event capture at rest on every server does not read the longer window.
     /// </summary>
     public static string LivenessSql(string logRelation, bool countEmptySuccessStreak = true) => $@"
@@ -167,7 +167,7 @@ ORDER BY a.server_id";
         "((error_runs = 0 AND extension_missing_runs > 0) OR (error_runs = 0 AND success_runs = 0) OR last_non_skip IS NULL OR last_non_skip < last_run)";
 
     /// <summary>The candidate arm of the longer read for a server whose newest run is an empty SUCCESS and whose window does not hold what the streak needs:
-    /// the run that broke it, or a run that stored rows. Only its streak values come from the seven days.</summary>
+    /// the run that broke it, or a run that stored rows. Only its newest productive run and, when the window holds no break, its streak come from the seven days.</summary>
     private const string StreakCandidateSql = @"
     OR    last_streak_break IS NULL
     OR    (last_streak_break < last_run AND last_productive IS NULL)";
