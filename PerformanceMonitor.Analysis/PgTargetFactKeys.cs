@@ -193,6 +193,13 @@ public static class PgTargetFactKeys
     /// so it roots a card like any other measured finding. Value = the worst statement's JIT share (a fraction, never above 1), <c>ObjectName</c> = its
     /// queryid, <c>Metadata["statements"]</c> = how many statements met the bars. Never emitted from a window with no JIT figure.</summary>
     public const string JitShare = "PG_JIT_SHARE";
+    /// <summary>#12097: the WAL directory (<c>pg_wal</c>) is at least <see cref="PgTargetAdvice.WalGrowthMinBytes"/> bigger at the newest
+    /// <c>pg_disk_usage</c> snapshot of the last day than at the oldest one, and at least half again its starting size. A measured trend and not a
+    /// setting check, so the key has no CONFIG_PG_ prefix (that prefix makes <c>audit_config</c> list the key as a setting row) and it scores
+    /// <see cref="PgTargetScorer.WalDirectoryGrowthSeverity"/>, past the 0.5 line, so it roots a card like any other measured finding. Value =
+    /// the growth in bytes (newest minus oldest), <c>Metadata</c> carries both sizes and the span. Never emitted from a snapshot the role could not
+    /// read (<c>pg_ls_waldir()</c> needs <c>pg_monitor</c>) or from a window with fewer than two snapshots.</summary>
+    public const string WalDirectoryGrowth = "PG_WAL_DIRECTORY_GROWTH";
     /// <summary>Context facts (value-bearing, base 0) lane 3's saturation fact reads at SCORE time.</summary>
     public const string ConfigMaxConnections = "CONFIG_PG_MAX_CONNECTIONS";
     public const string ConfigSuperuserReserved = "CONFIG_PG_SUPERUSER_RESERVED";

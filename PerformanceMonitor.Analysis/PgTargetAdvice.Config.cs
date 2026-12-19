@@ -46,6 +46,7 @@ public static partial class PgTargetAdvice
             PgTargetFactKeys.ConfigStatStatementsEviction => ComposeStatementsEviction(factsByKey),
             PgTargetFactKeys.SequenceHeadroom => ComposeSequenceHeadroom(factsByKey),
             PgTargetFactKeys.JitShare => ComposeJitShare(factsByKey),
+            PgTargetFactKeys.WalDirectoryGrowth => ComposeWalDirectoryGrowth(factsByKey),
             _ => null,
         };
     }
@@ -98,6 +99,50 @@ public static partial class PgTargetAdvice
                 $"Raise `pg_stat_statements.max`{example}. It is a postmaster setting, so it needs a restart. " +
                 "On Amazon RDS or Aurora it is a parameter-group change plus a reboot. Counter-objective: the module holds " +
                 "its entries in shared memory, so a larger value costs a little more of it.");
+    }
+
+    /// <summary>Growth in bytes of the WAL directory, newest <c>pg_disk_usage</c> snapshot minus the oldest in the window, below which <c>PG_WAL_DIRECTORY_GROWTH</c> does not fire. unmeasured: chosen, one GiB, the size of the default <c>max_wal_size</c>.</summary>
+    public const long WalGrowthMinBytes = 1024L * 1024 * 1024;
+
+    /// <summary>Growth as a fraction of the oldest size below which <c>PG_WAL_DIRECTORY_GROWTH</c> does not fire. unmeasured: chosen, half again, so a large directory that swings with its checkpoint cycle stays quiet.</summary>
+    public const double WalGrowthMinFraction = 0.5;
+
+    /// <summary>The fact metadata keys <see cref="ComposeWalDirectoryGrowth"/> reads (#12097): the oldest and newest directory size in bytes, the hours between them, the archiver's <c>.ready</c> backlog (absent when unread) and 1 when the server archives.</summary>
+    public const string WalFirstBytesKey = "first_bytes";
+    public const string WalLatestBytesKey = "latest_bytes";
+    public const string WalSpanHoursKey = "span_hours";
+    public const string WalArchiveReadyFilesKey = "archive_ready_files";
+    public const string WalArchivingKey = "archiving";
+
+    private static AdviceBlock ComposeWalDirectoryGrowth(IReadOnlyDictionary<string, Fact> facts)
+    {
+        facts.TryGetValue(PgTargetFactKeys.WalDirectoryGrowth, out var fact);
+        double Meta(string key) => fact is not null && fact.Metadata.TryGetValue(key, out var v) ? v : 0;
+        var growth = fact?.Value ?? 0;
+        var first = Meta(WalFirstBytesKey);
+        var latest = Meta(WalLatestBytesKey);
+        var hours = Meta(WalSpanHoursKey);
+        var archiving = Meta(WalArchivingKey) > 0;
+        var backlog = fact is not null && fact.Metadata.TryGetValue(WalArchiveReadyFilesKey, out var ready) ? ready : (double?)null;
+
+        var span = hours > 0 ? $" over {hours.ToString("0.#", CultureInfo.InvariantCulture)} hours" : string.Empty;
+        var archiveLine = !archiving
+            ? "Archiving is off, so the archiver is not the cause."
+            : backlog is { } files && files > 0
+                ? $"The archiver has {files.ToString("0", CultureInfo.InvariantCulture)} segments waiting (.ready files), so it is not keeping up: check get_pg_disk_usage for the last failure."
+                : "The archiver has no .ready backlog, so it is keeping up.";
+
+        return new AdviceBlock(
+            Headline: $"The WAL directory grew by {FmtBytes(growth)}{span}, from {FmtBytes(first)} to {FmtBytes(latest)}",
+            Investigation:
+                "PostgreSQL keeps WAL segments until a checkpoint has passed them and nothing still needs them. A directory that keeps growing means " +
+                "something holds segments back: a failing or slow archive_command, a replication slot whose consumer is behind or gone, a large wal_keep_size, " +
+                "checkpoints that cannot finish, or a burst of writes under a big max_wal_size. " + archiveLine + " The two figures are single snapshots, and the " +
+                "directory also swings with the checkpoint cycle, so read the other signals before acting on one pair.",
+            Remediation:
+                "Check get_pg_disk_usage for the archiver's failures and backlog, get_pg_replication_slots for a slot that retains WAL, and get_pg_server_config " +
+                "for max_wal_size and wal_keep_size. Fix the archive_command or drop an abandoned slot rather than deleting files from pg_wal, which corrupts " +
+                "recovery. Counter-objective: lowering max_wal_size or wal_keep_size to cap the directory makes checkpoints more frequent and leaves a standby less room to catch up.");
     }
 
     /// <summary>The fact metadata keys <see cref="ComposeSequenceHeadroom"/> reads (#12052).</summary>
