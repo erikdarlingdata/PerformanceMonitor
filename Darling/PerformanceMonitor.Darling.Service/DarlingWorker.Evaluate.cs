@@ -779,11 +779,12 @@ public sealed partial class DarlingWorker
                extension), read into the same sample shape: the host's busy percent is a share of every processor it has, so it stands in
                the capacity column and the gate thresholds it as it does an ACU percent. Aurora keeps pg_cpu_utilization. */
             var hostCpu = !runtime.Target.IsAurora;
-            var samples = hostCpu
-                ? await DarlingPgHostStatsReader.GetCpuSamplesSinceAsync(
+            var samplesRead = hostCpu
+                ? DarlingPgHostStatsReader.GetCpuSamplesSinceAsync(
                     _postgres, runtime.ServerId, priorRecord.LastObservedSampleUtc, now, cancellationToken)
-                : await DarlingPgCpuUtilizationReader.GetSamplesSinceAsync(
+                : DarlingPgCpuUtilizationReader.GetSamplesSinceAsync(
                     _postgres, runtime.ServerId, priorRecord.LastObservedSampleUtc, now, cancellationToken);
+            var samples = await samplesRead;
             readClock.Restart();
 
             var record = priorRecord;
