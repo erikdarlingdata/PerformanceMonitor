@@ -78,7 +78,7 @@ LEFT JOIN pg_catalog.pg_class AS o
 LEFT JOIN pg_catalog.pg_namespace AS tn
   ON tn.oid = o.relnamespace
 WHERE c.relkind IN ('r', 't', 'm')
-ORDER BY pg_catalog.age(c.relfrozenxid) DESC,
+ORDER BY greatest(pg_catalog.age(c.relfrozenxid), pg_catalog.mxid_age(c.relminmxid)) DESC,
          n.nspname,
          c.relname
 LIMIT 20";
