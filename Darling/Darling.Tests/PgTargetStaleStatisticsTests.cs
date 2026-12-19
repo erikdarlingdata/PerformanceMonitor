@@ -115,7 +115,7 @@ public sealed class PgTargetStaleStatisticsTests
                (no excess) after them. Three tables, and only these three. */
             Assert.Equal(
                 ["public.big_stale", "public.small_stale", "public.never_analyzed"],
-                fact.Ranked.Select(r => r.Name).ToArray());
+                fact.Ranked.Select(r => r.ObjectName).ToArray());
 
             /* Scored on the shared ramp: 8.57 times the line, 0.5 at 1.0 rising to 1.0 at 10. */
             var severity = PgTargetScorer.ScoreBase(fact);
