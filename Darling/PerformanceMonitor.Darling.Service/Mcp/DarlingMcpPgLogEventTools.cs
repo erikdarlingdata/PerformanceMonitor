@@ -103,24 +103,7 @@ public sealed class DarlingMcpPgLogEventTools
                     /* #4966: not_collected and the precondition stay bare; a quiet answer carries the window keys under hints. */
                     ?? McpHelpers.Status(
                         "empty",
-                        $"No log event{(familyFilter is null ? string.Empty : $" in family '{familyFilter}'")}"
-                        + $"{(minRank > 1 ? $" at {severityLabel} or worse" : string.Empty)} was stored for "
-                        + $"{resolved.DisplayName} {McpHelpers.InTheLast(CountText.Plural(hours_back, "hour"))}. Four things produce that: "
-                        + "the server wrote none, which is the healthy answer for the error and lock_wait "
-                        + "families; the setting that family depends on is off on the target "
-                        + "(log_connections / log_disconnections for connection, log_lock_waits for "
-                        + "lock_wait, log_temp_files for temp_file, log_autovacuum_min_duration for "
-                        + "autovacuum (plus log_autoanalyze_min_duration for its analyze runs on PostgreSQL 19 and later), "
-                        + "log_min_duration_statement for slow_statement, "
-                        + "log_checkpoints for checkpoint - get_pg_server_config carries them, "
-                        + "and a family whose setting is off is empty here by construction); the log could "
-                        + "not be read (get_pg_plan_capture_readiness judges readability, because plan "
-                        + "capture reads the same file the same way); or the log was read and PostgreSQL "
-                        + "did not write it in English (lc_messages translates the severity label, so a "
-                        + "FEHLER: line matches nothing - the readiness read's message_locale facet). "
-                        + "pg_stat_database's counters in get_pg_database_stats are the independent check "
-                        + "for the error and temp_file families: if they moved and nothing is here, the log "
-                        + "is the problem rather than the server.",
+                        EmptyMessage(familyFilter, minRank, severityLabel, resolved.DisplayName, McpHelpers.InTheLast(CountText.Plural(hours_back, "hour"))),
                         (await DarlingMcpWindowNotice.ReadEventAsync(
                             () => DarlingMcpWindowNotice.Probe(postgres, "pg_log_events", resolved.ServerName, windowStart, windowEnd, cancellationToken),
                             null, windowStart, windowEnd, "pg_log_events", emptyAnswer: true, logger: logger, cancellationToken: cancellationToken)).AsHints()), cancellationToken, windowStart);
@@ -281,6 +264,46 @@ public sealed class DarlingMcpPgLogEventTools
         {
             return McpHelpers.FormatError("get_pg_log_events", ex);
         }
+    }
+
+    /// <summary>
+    /// The empty answer's message (#12146). Every family but one is empty for the same four reasons, so they share one text, which names the
+    /// setting each depends on. The lifecycle family (#12098) depends on no setting: the server writes its start, stop and promote lines whatever it
+    /// is set to log, so a quiet window means no postmaster restart was seen, and the only other causes are an unreadable log or a non-English one.
+    /// Naming the other families' settings there sent a caller to switch on log_checkpoints for a question about restarts.
+    /// </summary>
+    internal static string EmptyMessage(string? familyFilter, int minRank, string severityLabel, string displayName, string inTheLast)
+    {
+        if (familyFilter == PgLogFamilies.Lifecycle)
+        {
+            return $"No postmaster restart was seen in the lifecycle log lines stored for {displayName} {inTheLast}"
+                + $"{(minRank > 1 ? $" at {severityLabel} or worse" : string.Empty)}. That is the healthy answer: the server wrote no start, "
+                + "stop, crash-recovery or promote line. No setting gates this family, because PostgreSQL writes those lines whatever it is set "
+                + "to log. Otherwise the log could not be read (get_pg_plan_capture_readiness judges readability, because plan capture reads the "
+                + "same file the same way), or it was read and PostgreSQL did not write it in English (lc_messages translates these lines, so "
+                + "they match nothing - the readiness read's message_locale facet). get_pg_write_stats lists restarts from the postmaster start "
+                + "time every sample carries, which does not depend on the log, so it is the independent check.";
+        }
+
+        return
+                $"No log event{(familyFilter is null ? string.Empty : $" in family '{familyFilter}'")}"
+                + $"{(minRank > 1 ? $" at {severityLabel} or worse" : string.Empty)} was stored for "
+                + $"{displayName} {inTheLast}. Four things produce that: "
+                + "the server wrote none, which is the healthy answer for the error and lock_wait "
+                + "families; the setting that family depends on is off on the target "
+                + "(log_connections / log_disconnections for connection, log_lock_waits for "
+                + "lock_wait, log_temp_files for temp_file, log_autovacuum_min_duration for "
+                + "autovacuum (plus log_autoanalyze_min_duration for its analyze runs on PostgreSQL 19 and later), "
+                + "log_min_duration_statement for slow_statement, "
+                + "log_checkpoints for checkpoint - get_pg_server_config carries them, "
+                + "and a family whose setting is off is empty here by construction); the log could "
+                + "not be read (get_pg_plan_capture_readiness judges readability, because plan "
+                + "capture reads the same file the same way); or the log was read and PostgreSQL "
+                + "did not write it in English (lc_messages translates the severity label, so a "
+                + "FEHLER: line matches nothing - the readiness read's message_locale facet). "
+                + "pg_stat_database's counters in get_pg_database_stats are the independent check "
+                + "for the error and temp_file families: if they moved and nothing is here, the log "
+                + "is the problem rather than the server.";
     }
 
     /// <summary>
