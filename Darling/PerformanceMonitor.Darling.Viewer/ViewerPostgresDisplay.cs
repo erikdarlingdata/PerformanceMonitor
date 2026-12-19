@@ -2344,6 +2344,51 @@ internal static class PgDisplay
             .ThenBy(r => r.Sequence, StringComparer.Ordinal)
             .ToList();
 
+    /// <summary>One line of the Logical Subscriptions grid (#12101): a subscription's state, lag and the errors that accrued in the window.</summary>
+    internal sealed class SubscriptionRow
+    {
+        public string? DatabaseName { get; init; }
+        public string? SubscriptionName { get; init; }
+        /// <summary>streaming, no_worker or disabled, the same words <c>get_pg_subscriptions</c> returns.</summary>
+        public string State { get; init; } = "";
+        public string SyncWorkers { get; init; } = "";
+        /// <summary>Seconds since the publisher last reported an end position. Blank when the subscription has reported none, never drawn as zero.</summary>
+        public string Lag { get; init; } = "";
+        public double LagSort { get; init; }
+        /// <summary>Blank below PostgreSQL 15, which has no error counters. It is unknown there, not zero.</summary>
+        public string ApplyErrors { get; init; } = "";
+        public long ApplyErrorsSort { get; init; }
+        public string SyncErrors { get; init; } = "";
+        public long SyncErrorsSort { get; init; }
+        public string CaptureTime { get; init; } = "";
+        public DateTime CaptureTimeUtc { get; init; }
+        /// <summary>True for a subscription the analysis flags: enabled with no apply worker, or with errors in the window. The row is tinted.</summary>
+        public bool IsStalled { get; init; }
+    }
+
+    /// <summary>The Logical Subscriptions grid's rows, stalled ones first and then by name, from the reader <c>get_pg_subscriptions</c> shares.</summary>
+    internal static List<SubscriptionRow> Subscriptions(IEnumerable<DarlingPgSubscriptionReader.PgSubscriptionRow> rows) =>
+        rows.Select(r => new SubscriptionRow
+        {
+            DatabaseName = r.DatabaseName,
+            SubscriptionName = r.SubscriptionName,
+            State = r.State,
+            SyncWorkers = r.SyncWorkerCount is int w ? w.ToString("N0", CultureInfo.CurrentCulture) : "",
+            Lag = r.LagSeconds is double lag ? lag.ToString("N1", CultureInfo.CurrentCulture) + " s" : "",
+            LagSort = r.LagSeconds ?? -1,
+            ApplyErrors = r.ApplyErrorsInWindow is long a ? a.ToString("N0", CultureInfo.CurrentCulture) : "",
+            ApplyErrorsSort = r.ApplyErrorsInWindow ?? -1,
+            SyncErrors = r.SyncErrorsInWindow is long s ? s.ToString("N0", CultureInfo.CurrentCulture) : "",
+            SyncErrorsSort = r.SyncErrorsInWindow ?? -1,
+            CaptureTime = SnapshotTime(r.CapturedAt),
+            CaptureTimeUtc = r.CapturedAt,
+            IsStalled = PerformanceMonitor.Darling.Analysis.PgTargetSubscriptionStalledFinding.Decide([r]) is not null,
+        })
+        .OrderByDescending(r => r.IsStalled)
+        .ThenBy(r => r.DatabaseName, StringComparer.Ordinal)
+        .ThenBy(r => r.SubscriptionName, StringComparer.Ordinal)
+        .ToList();
+
     /// <summary>One facet of the Plan-capture readiness grid: the check's answer as words, with the time it was last observed.</summary>
     internal sealed class PlanCaptureRow
     {

@@ -167,7 +167,8 @@ internal static class ViewerPostgresTabs
             ViewerServerTab.PgReplicationInnerTabIndex,
             "replication",
             "Replication",
-            new[] { "pg_replication_slots", "pg_replication_stats" },
+            /* pg_subscription_stats (V372, #12101) is drawn below the standbys as the Logical subscriptions grid (LoadPgSubscriptionsAsync). get_pg_subscriptions and the web Replication tab serve it too. */
+            new[] { "pg_replication_slots", "pg_replication_stats", "pg_subscription_stats" },
             /* Slots and connections are different facts and the tab carries both because either alone
                misleads: a slot with no standby attached is the classic way to fill a disk, and a standby
                streaming without a slot can be cut off the moment the primary recycles WAL it still needed. */
