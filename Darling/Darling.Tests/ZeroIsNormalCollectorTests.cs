@@ -82,7 +82,7 @@ public sealed class ZeroIsNormalCollectorTests
             Assert.False(CollectorHealthClassifier.IsEventCollector(name), name);
         }
 
-        foreach (var described in new[] { "trace_flags", "running_jobs" })
+        foreach (var described in new[] { "trace_flags", "running_jobs", "pg_subscription_stats" })
         {
             Assert.True(CollectorHealthClassifier.IsZeroNormalCollector(described), described);
         }

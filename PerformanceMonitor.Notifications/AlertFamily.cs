@@ -138,6 +138,11 @@ public static class AlertFamily
         ["PostgreSQL Vacuum Horizon Blocked"] = Performance,
         ["PostgreSQL Replication Slot Retention"] = Performance,
         ["PostgreSQL Sequence Exhaustion"] = Performance,
+        ["PostgreSQL WAL Archiving Failing"] = Performance,
+
+        /* ---- agent-jobs: the PostgreSQL scheduler's twin of "Failed Agent Job" ---- */
+        /* #12103: a pg_cron job that failed is for whoever owns the job, as a failed Agent job is. */
+        ["PostgreSQL pg_cron Job Failed"] = AgentJobs,
 
         /* ---- performance: the Availability Group family (#991) ---- */
         ["AG Failover"] = Performance,

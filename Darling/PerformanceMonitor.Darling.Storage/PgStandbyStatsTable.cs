@@ -9,7 +9,7 @@
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// V372 (#12099): <c>collect.pg_standby_stats</c>, one row per minute per PostgreSQL standby with the standby's own view of replication (WAL receiver status,
+/// V375 (#12099): <c>collect.pg_standby_stats</c>, one row per minute per PostgreSQL standby with the standby's own view of replication (WAL receiver status,
 /// the written, flushed and replayed positions, the replay pause state, replay lag in bytes and seconds, and the recovery-conflict cancel counters, cumulative).
 /// A new empty table and its (server, time) index, nothing scanned and no existing table altered. An older build never reads or writes it, so a rollback
 /// reads nothing differently. The text of the CREATE is what <c>PgSchemaGenerator</c> emits from the collector's payload columns, which
@@ -18,7 +18,7 @@ namespace PerformanceMonitor.Darling.Storage;
 public static class PgStandbyStatsTable
 {
     /// <summary>The store schema version that has <see cref="TableName"/>.</summary>
-    public const int Version = 372;
+    public const int Version = 375;
 
     public const string TableName = "pg_standby_stats";
 

@@ -517,8 +517,9 @@ public sealed class PgLogEventMetricsRungTests
         /* No table, no collector, no tool: THIS rung moved no census. Restated as the current figures (72 / 29
            since V136's pg_database_size_stats, #3691) rather than as "unchanged", which is the claim made. */
         Assert.Equal(72, TimescaleSupport.HypertableCount);
-        /* 34 since #12099: pg_standby_stats (V372), on top of the rest. 33 since #12056: pg_instance_events, pg_instance_metrics and pg_instance_cluster (V370), on top of #12052's pg_sequence_capacity. */
-        Assert.Equal(34, CollectorCatalog.All.Count(c => c.TargetEngine == CollectorTargetEngine.PostgreSql));
+        /* 33 since #12056: pg_instance_events, pg_instance_metrics and pg_instance_cluster (V370), on top of #12052's pg_sequence_capacity. */
+/* 34 since #12101: pg_subscription_stats (V372), 35 since #12096 and #12097: pg_disk_usage (V373), 36 since #12103: pg_cron_job_runs (V374), 37 since #12099: pg_standby_stats (V375). */
+        Assert.Equal(37, CollectorCatalog.All.Count(c => c.TargetEngine == CollectorTargetEngine.PostgreSql));
         Assert.Equal(30, CollectorScheduleDefaults.All["pg_log_events"].RetentionDays);
         Assert.Contains(
             $"{DarlingMcpInstructions.RegisteredToolNames().Count(n => n.StartsWith("get_pg_", StringComparison.Ordinal))} are the PostgreSQL reads",

@@ -51,6 +51,23 @@ public static partial class PgTargetScorer
     /// measured evidence and not a convention check, so it is not an advisory root.</summary>
     public const double JitShareSeverity = 0.6;
 
+    /// <summary>#12101: severity of a logical replication subscription with no apply worker or with errors in the window. Past the 0.5 ordinary line, because the
+    /// fact is measured evidence and not a convention check, so it is not an advisory root.</summary>
+    public const double SubscriptionStalledSeverity = 0.6;
+    /// <summary>#12097: severity of a WAL directory that grew past the <c>PG_WAL_DIRECTORY_GROWTH</c> bars. Past the 0.5 ordinary line, because the
+    /// fact is measured evidence and not a convention check, so it is not an advisory root.</summary>
+    public const double WalDirectoryGrowthSeverity = 0.6;
+
+    /// <summary>#12131: severity of an invalid index seen in two samples at least half a collection interval apart. 0.8 is the Critical band <c>get_pg_index_usage</c> ranks an invalid index in: the
+    /// planner never uses it while every write still maintains it.</summary>
+    public const double InvalidIndexSeverity = 0.8;
+
+    /// <summary>#12134: the share of a fixed-capacity limit (<c>max_wal_senders</c>, <c>max_replication_slots</c>) in use at which the headroom fact warns and at which
+    /// it is critical. The same 0.8 and 0.9 bands as <see cref="ConnectionSaturationWarning"/> and <see cref="ConnectionSaturationCritical"/> and the same ramp: a limit
+    /// that needs a restart to raise leaves one burst of headroom at 0.8 and none at 0.9. Chosen to match the connection ceiling, not measured on these two limits.</summary>
+    public const double CapacityHeadroomWarning = ConnectionSaturationWarning;
+    public const double CapacityHeadroomCritical = ConnectionSaturationCritical;
+
     /* engine-defined: shared_buffers = 128MB is the line initdb writes into every new cluster's postgresql.conf
        (src/bin/initdb/initdb.c test_config_settings, falling back to the 8 MB boot_val only where the platform
        refuses the shared segment). At or below it means nobody sized the cache for this host. */
@@ -155,12 +172,30 @@ public static partial class PgTargetScorer
                ordinary 0.5 line, so the key is not an advisory root (those are convention checks only). */
             case PgTargetFactKeys.SequenceHeadroom:
                 return fact.Value >= 2 ? SequenceHeadroomCriticalSeverity : fact.Value > 0 ? SequenceHeadroomWarningSeverity : 0.0;
+
+            /* #12094: Value is how many settings wait for a restart. Any is the advisory base, a convention-style finding on a quiet server. */
+            case PgTargetFactKeys.PendingRestart:
+                return fact.Value > 0 ? ConfigAdvisoryBase : 0.0;
             /* #12054, presence-based: the fact exists only when a statement met both JitShareFinding bars. Measured evidence, so it scores past 0.5 and roots a card. */
             case PgTargetFactKeys.JitShare:
                 return fact.Value > 0 ? JitShareSeverity : 0.0;
             /* #12099, presence-based: the fact exists only when the standby's newest sample shows a stop in replay. */
             case PgTargetFactKeys.StandbyStalled:
                 return fact.Value > 0 ? StandbyStalledSeverity : 0.0;
+            /* #12101, presence-based: the fact exists only when a subscription met a trigger, so a positive value is the evidence. */
+            case PgTargetFactKeys.SubscriptionStalled:
+                return fact.Value > 0 ? SubscriptionStalledSeverity : 0.0;
+            /* #12131, presence-based: the fact exists only when an index was invalid in two samples at least half a collection interval apart. */
+            case PgTargetFactKeys.InvalidIndex:
+                return fact.Value > 0 ? InvalidIndexSeverity : 0.0;
+            /* #12097, presence-based: the fact exists only when the WAL directory grew past both bars, so a positive value is the evidence. */
+            case PgTargetFactKeys.WalDirectoryGrowth:
+                return fact.Value > 0 ? WalDirectoryGrowthSeverity : 0.0;
+
+            /* #12134: Value is used / limit. The connection saturation ramp: 0 below the warning share, 0.5 at it, 1.0 at the critical share. */
+            case PgTargetFactKeys.WalSenderHeadroom:
+            case PgTargetFactKeys.ReplicationSlotHeadroom:
+                return fact.Value < CapacityHeadroomWarning ? 0.0 : FactScorer.ApplyThresholdFormula(fact.Value, CapacityHeadroomWarning, CapacityHeadroomCritical);
 
             /* ── owner: vacuum (lane 4) ── */
 

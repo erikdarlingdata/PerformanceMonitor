@@ -60,7 +60,7 @@ public interface IPgLogFamilyParser
 /// parser accepts without naming a family; no parser does, so it is a vocabulary word rather than a row.</para>
 ///
 /// <para><b>What is NOT a family, deliberately.</b> An unrecognised LOG / INFO / NOTICE line — "database
-/// system is ready", a checkpoint's siblings, the thousand shapes a server writes at default settings —
+/// system is ready" outside the lifecycle family (#12098), a checkpoint's siblings, the thousand shapes a server writes at default settings —
 /// is DROPPED, not stored as <c>other</c>. Storing it would make this table a copy of the log, at a volume
 /// the retention below was not sized for, and the whole point of classifying is to keep what a reader can
 /// ask a question about. A line that matters and is not here is a family to add, not a firehose to open.</para>
@@ -85,6 +85,9 @@ public static class PgLogFamilies
     /// <summary><c>log_min_duration_statement</c>: one event per statement that ran past the threshold, <c>duration_ms</c> lifted, the statement masked in the message and fingerprinted (#12049).</summary>
     public const string SlowStatement = "slow_statement";
 
+    /// <summary>The server's own start, stop and crash lines: terminated by a signal, not properly shut down, ready to accept connections, a shutdown request (#12098).</summary>
+    public const string Lifecycle = "lifecycle";
+
     /// <summary><c>log_checkpoints</c>: recognised, stored generic.</summary>
     public const string Checkpoint = "checkpoint";
 
@@ -94,11 +97,11 @@ public static class PgLogFamilies
     /// <summary>The closed set, in the order the read's description lists them.</summary>
     public static IReadOnlyList<string> All { get; } = new[]
     {
-        Error, Connection, LockWait, TempFile, Autovacuum, SlowStatement, Checkpoint, Other,
+        Error, Connection, LockWait, TempFile, Autovacuum, SlowStatement, Lifecycle, Checkpoint, Other,
     };
 
     /// <summary>The families with a structured parser — #3601's three, then #3602's and #3603's.</summary>
-    public static IReadOnlyList<string> Parsed { get; } = new[] { Error, Connection, LockWait, TempFile, Autovacuum, SlowStatement };
+    public static IReadOnlyList<string> Parsed { get; } = new[] { Error, Connection, LockWait, TempFile, Autovacuum, SlowStatement, Lifecycle };
 
     /// <summary>The families recognised by message shape and stored generic, awaiting an issue of their own.</summary>
     public static IReadOnlyList<string> RecognisedOnly { get; } = new[] { Checkpoint };

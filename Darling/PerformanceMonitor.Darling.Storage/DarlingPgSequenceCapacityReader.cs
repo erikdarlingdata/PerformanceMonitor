@@ -31,8 +31,10 @@ public static class DarlingPgSequenceCapacityReader
 
     /* The window functions run over the window's rows of one sequence: row_number picks the newest row, and first_value over an order that puts
        NULL last values after the others picks the oldest row that holds a value (a sequence unused at the first capture and used at the second still
-       has a rate). The last predicate keeps only rows from each database's newest capture, so a sequence that was dropped or replaced, which the newest capture
-       no longer lists, is not graded from an older row for the rest of the window (#12052). The week stays for the rate. $1 server_id, $2 window start, $3 window end, $4 database name or NULL for all. */
+       has a rate). The last predicate keeps only rows from the SERVER's newest capture in the window, one collection time for every database of a run, so a
+       sequence that was dropped or replaced, and a database that was dropped or left out of collection, which the newest capture no longer lists, is not graded
+       from an older row for the rest of the window (#12052, #12118). The newest capture is one indexed max over the server and the window, taken without the database
+       filter so a named database is judged against the same run. The week stays for the rate. $1 server_id, $2 window start, $3 window end, $4 database name or NULL for all. */
     public const string SequenceSql = """
         SELECT database_name, schema_name, sequence_name, owner_schema, owner_table, owner_column, owner_kind,
                column_type, data_type, last_value, min_value, max_value, increment_by, cycle, readable,
@@ -42,8 +44,7 @@ public static class DarlingPgSequenceCapacityReader
                    column_type, data_type, last_value, min_value, max_value, increment_by, cycle, readable, collection_time,
                    row_number() OVER (PARTITION BY database_name, schema_name, sequence_name ORDER BY collection_time DESC) AS rn,
                    first_value(last_value) OVER oldest AS first_last_value,
-                   first_value(collection_time) OVER oldest AS first_time,
-                   max(collection_time) OVER (PARTITION BY database_name) AS newest_in_database
+                   first_value(collection_time) OVER oldest AS first_time
             FROM pg_sequence_capacity
             WHERE server_id = $1
             AND   collection_time > $2
@@ -54,7 +55,8 @@ public static class DarlingPgSequenceCapacityReader
                               ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING)
         ) AS ranked
         WHERE rn = 1
-        AND   collection_time = newest_in_database
+        AND   collection_time = (SELECT max(collection_time) FROM pg_sequence_capacity
+                                 WHERE server_id = $1 AND collection_time > $2 AND collection_time <= $3)
         ORDER BY database_name, schema_name, sequence_name
         """;
 

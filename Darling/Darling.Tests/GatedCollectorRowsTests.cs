@@ -868,10 +868,14 @@ public sealed class GatedCollectorRowsLiveTests
                 sizes.Add($"full_detail={full}: {beforeBytes} -> {afterBytes} bytes (+{afterBytes - beforeBytes})");
                 Console.WriteLine($"get_collection_health PG response, full_detail={full}: {beforeBytes} -> {afterBytes} bytes (+{afterBytes - beforeBytes})");
                 if (!full) Assert.True(afterBytes <= McpResponseBudget.DefaultBytes * 4 / 5, $"{afterBytes} bytes is over the ceiling");
+                /* #12096: full_detail serves every field of every collector, and FitPrefix cuts whole rows from the end to fit DefaultBytes, the gated rows first. With
+                   one more PostgreSQL collector the full reply has less headroom than one gated row, so the engine-aware reply can be the smaller of the two (CI: 32623 ->
+                   32488). The rule that holds for the full reply is the cap itself. The rows the PostgreSQL arm adds are counted on the compact reply. */
+                else Assert.True(afterBytes <= McpResponseBudget.DefaultBytes, $"{afterBytes} bytes is over the cap");
             }
 
             Console.WriteLine("get_collection_health PG response: " + string.Join("; ", sizes));
-            Assert.All(sizes, s => Assert.Matches(@"\d+ -> \d+ bytes \(\+[1-9]\d*\)", s));
+            Assert.Matches(@"\d+ -> \d+ bytes \(\+[1-9]\d*\)", sizes[0]);
         });
     }
 }

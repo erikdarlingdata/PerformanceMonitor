@@ -436,6 +436,10 @@ public static class CollectorScheduleDefaults
         ["pg_index_bloat"] = new(1440, 90),
         /* #12052 sequence headroom. DAILY and 90 days: a sequence moves slowly, and the days-to-exhaustion estimate compares two daily values, so a quarter of days is the history it reads. */
         ["pg_sequence_capacity"] = new(1440, 90),
+        /* #12103 pg_cron job outcomes. Every 5 minutes, 30 days: a failed nightly job is read the next morning, and a run row is small. */
+        ["pg_cron_job_runs"] = new(5, 30),
+        /* #12101 logical replication subscribers. FIVE MINUTES and 90 days, the cadence of pg_replication_stats: a dead apply worker or a run of apply errors is worth minutes, not a day, and a few rows a run is nothing to store. */
+        ["pg_subscription_stats"] = new(5, 90),
         /* #2719 instance CPU. FIVE MINUTES, deliberately looser than the 1-minute cadence the SQL Server
            ring-buffer route uses for cpu_utilization. That route reads a local DMV for free; this one is an
            outbound AWS Performance Insights API call per server per cycle, and a fleet of ~50 Aurora
@@ -467,6 +471,10 @@ public static class CollectorScheduleDefaults
            old, so each row carries the time AWS was asked) and one DescribePendingMaintenanceActions call per server per cycle is the whole new cost. A
            snapshot is a handful of rows and a reboot or an apply date is a day-scale matter. THIRTY DAYS of retention: the read takes the newest snapshot. */
         ["pg_instance_cluster"] = new(15, 30),
+        /* #12096, #12097 WAL archiving and the disk PostgreSQL itself uses (pg_wal, temp files, the log directory, tablespaces). FIVE MINUTES: a failing archive_command
+           or a stuck slot fills pg_wal in minutes to hours, and the alert compares the archiver's failed count between two snapshots. One row per server per cycle. THIRTY
+           DAYS of retention: the growth fact reads a day and the read shows a short trend. */
+        ["pg_disk_usage"] = new(5, 30),
     };
 
     /// <summary>

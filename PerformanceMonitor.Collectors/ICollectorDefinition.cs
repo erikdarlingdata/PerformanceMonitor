@@ -64,6 +64,14 @@ public interface ICollectorDefinition<TRow> : ICollectorSchemaInfo
     bool SkipsMasterDatabase { get; }
 
     /// <summary>
+    /// The PostgreSQL setting that names the one database this collector reads (#12103), or null when it reads every database the sweep lists.
+    /// pg_cron is created in <c>cron.database_name</c> only, so a per-database sweep over the others connects to each of them to be told "not created here"
+    /// and counts it as a failed database on every run. When the setting is set the host reads it on the server connection and sweeps that one database.
+    /// When the server has no value for it (the library is not preloaded) the host reads the first listed database, which answers as a missing extension.
+    /// </summary>
+    string? SingleDatabaseSetting { get; }
+
+    /// <summary>
     /// Time column the host should read its latest already-collected value of (from the host's
     /// own store) before building the query — exposed to the definition as
     /// <see cref="CollectorContext.Watermark"/> for server-side filters and client-side dedup.

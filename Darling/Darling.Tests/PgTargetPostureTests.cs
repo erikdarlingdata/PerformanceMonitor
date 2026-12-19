@@ -63,6 +63,7 @@ public sealed class PgTargetPostureTests
     [InlineData(PgTargetFactKeys.PostureFsync, 1.5)]
     [InlineData(PgTargetFactKeys.PostureFullPageWrites, 1.5)]
     [InlineData(PgTargetFactKeys.PostureSynchronousCommit, 0.4)]
+    [InlineData(PgTargetFactKeys.PostureDataChecksums, 0.4)]
     public void ASettingThatIsOff_GradesItsBand_AndOneThatIsOn_GradesZero(string key, double expected)
     {
         Assert.Equal(expected, PgTargetScorer.ScoreBase(Posture(key, off: true)));
@@ -235,7 +236,7 @@ public sealed class PgTargetPostureTests
     /* ---------------- the collector, by construction ---------------- */
 
     [Fact]
-    public void TheSql_ReadsTheNewestSnapshot_ExcludesSessionScopedRows_AndSelectsExactlyTheThreeSettings()
+    public void TheSql_ReadsTheNewestSnapshot_ExcludesSessionScopedRows_AndSelectsExactlyTheFourSettings()
     {
         var sql = PgTargetFactCollector.PgTargetPostureSql;
         Assert.Contains(sql, PgTargetFactCollector.AllSql);
@@ -247,7 +248,7 @@ public sealed class PgTargetPostureTests
         Assert.Equal(2, sql.Split("collection_time >= $2").Length - 1);
         /* The reader's exclusion list, verbatim (DarlingPgServerConfigReader.SessionScopedSources). */
         Assert.Contains("NOT IN (" + DarlingPgServerConfigReader.SessionScopedSources + ")", sql, StringComparison.Ordinal);
-        Assert.Contains("c.name IN ('fsync', 'full_page_writes', 'synchronous_commit')", sql, StringComparison.Ordinal);
+        Assert.Contains("c.name IN ('fsync', 'full_page_writes', 'synchronous_commit', 'data_checksums')", sql, StringComparison.Ordinal);
         /* The engine kind comes from the registry join, not from the metadata fact emitted a step earlier. */
         Assert.Contains("JOIN servers AS s", sql, StringComparison.Ordinal);
         Assert.Contains("s.engine_kind", sql, StringComparison.Ordinal);
@@ -396,7 +397,7 @@ public sealed class PgTargetPostureTests
     /* ---------------- helpers ---------------- */
 
     internal static IEnumerable<string> PostureKeys() =>
-        [PgTargetFactKeys.PostureFsync, PgTargetFactKeys.PostureFullPageWrites, PgTargetFactKeys.PostureSynchronousCommit];
+        [PgTargetFactKeys.PostureFsync, PgTargetFactKeys.PostureFullPageWrites, PgTargetFactKeys.PostureSynchronousCommit, PgTargetFactKeys.PostureDataChecksums];
 
     /// <summary>A posture fact as the collector emits it (see <c>PgTargetFactCollector.Posture.cs</c> for the
     /// metadata contract), with <c>pg_settings.context</c> per setting: <c>sighup</c> for the two

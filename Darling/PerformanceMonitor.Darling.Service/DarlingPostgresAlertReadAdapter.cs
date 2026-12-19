@@ -8,6 +8,7 @@
 
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using Npgsql;
@@ -577,6 +578,62 @@ public sealed class DarlingPostgresAlertReadAdapter : IPostgresAlertReadAdapter
         }
 
         return rows;
+    }
+
+    /// <summary>The window the archiver is judged in: three five-minute snapshots, so a collector that has stopped leaves no stale finding.</summary>
+    internal const int ArchiverWindowMinutes = 15;
+
+    /// <summary>
+    /// #12096: the WAL archiver of a server that archives, judged on its newest two <c>pg_disk_usage</c> snapshots in the last
+    /// <see cref="ArchiverWindowMinutes"/> minutes. Null for a server with archiving off, no fresh snapshot, or no archiver counter.
+    /// </summary>
+    public async Task<PostgresArchiverAlertInfo?> GetWalArchiverAsync(
+        int serverId, CancellationToken cancellationToken = default)
+    {
+        var end = DateTime.UtcNow;
+        var rows = await DarlingPgDiskUsageReader.ReadAsync(_postgres, serverId, end.AddMinutes(-ArchiverWindowMinutes), end, cancellationToken);
+        return GradeArchiver(rows);
+    }
+
+    /// <summary>#12096: the newest snapshot is the one judged, the one before it the baseline the failures are counted from. Pure, so it is tested without a store.</summary>
+    internal static PostgresArchiverAlertInfo? GradeArchiver(IReadOnlyList<DarlingPgDiskUsageReader.PgDiskUsageRow> rows)
+    {
+        if (rows.Count == 0)
+        {
+            return null;
+        }
+
+        var newest = rows[^1];
+        if (!DarlingPgDiskUsageReader.ArchivingOn(newest.ArchiveMode) || newest.FailedCount is null)
+        {
+            return null;
+        }
+
+        var earlier = rows.Count >= 2 ? rows[^2] : null;
+        return new PostgresArchiverAlertInfo(
+            DarlingPgDiskUsageReader.FailuresBetween(earlier, newest) ?? 0,
+            newest.ArchiveReadyFiles,
+            newest.LastFailedWal,
+            newest.LastFailedTime,
+            newest.LastArchivedTime,
+            newest.CapturedAt,
+            earlier?.ArchiveReadyFiles);
+    }
+
+    /// <summary>
+    /// #12103: the pg_cron jobs that had a failed run ending in the last <paramref name="lookbackMinutes"/> minutes, newest failure first, over
+    /// <see cref="DarlingPgCronJobReader.ReadFailuresAsync"/>. Empty for a server with no pg_cron or no stored run rows.
+    /// </summary>
+    public async Task<List<PostgresCronFailureAlertInfo>> GetCronFailuresAsync(
+        int serverId, int lookbackMinutes, CancellationToken cancellationToken = default)
+    {
+        var end = DateTime.UtcNow;
+        var rows = await DarlingPgCronJobReader.ReadFailuresAsync(
+            _postgres, serverId, end.AddMinutes(-Math.Max(1, lookbackMinutes)), end,
+            DarlingAlertReadAdapter.AlertPassCommandTimeoutSeconds, cancellationToken);
+        return rows
+            .Select(r => new PostgresCronFailureAlertInfo(r.JobId, r.DatabaseName, r.JobName, r.Failures, r.LastFailureEnd, r.LastMessage))
+            .ToList();
     }
 
     /// <summary>

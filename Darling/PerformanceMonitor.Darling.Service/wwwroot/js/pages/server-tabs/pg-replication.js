@@ -10,6 +10,17 @@ import { pgSeverityWord } from "./shared.js";
 
 /* worst_* beside latest on every lag measure. Lag is spiky, a sample catches one instant, and a grid showing
    only the latest value reports a replica that fell an hour behind and caught up as perfectly healthy. */
+/* #12101: the logical replication subscribers, stalled ones first as the read returns them. */
+export const PG_SUBSCRIPTION_COLUMNS = [
+  { key: "database", label: "Database" },
+  { key: "subscription", label: "Subscription" },
+  { key: "state", label: "State" },
+  { key: "lag_seconds", label: "Lag (s)", format: "num1" },
+  { key: "sync_workers", label: "Sync Workers" },
+  { key: "apply_errors_in_window", label: "Apply Errors" },
+  { key: "sync_errors_in_window", label: "Sync Errors" },
+];
+
 export const PG_REPLICATION_STATS_COLUMNS = [
   { key: "application_name", label: "Replica" },
   { key: "state", label: "State" },

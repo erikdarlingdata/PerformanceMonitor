@@ -54,11 +54,11 @@ import { queryStoreHistoryColumn } from "./query-store-history.js";
 import { queryHeatmapCard } from "./query-heatmap.js";
 import { systemEventsChartSpecs, COUNTERS_INTRO, counterChartsDrawn } from "./system-events-charts.js";
 import { SQL_TAB_REACH, POSTGRES_TAB_REACH, withTabReach } from "./server-tab-reach.js";
-import { pgTopQueryPanels, PG_BLOCKING_STATS, PG_DATABASE_STATS, pgQueryDurationTrendSpecs, pgDatabaseTrendSpecs, PG_DEADLOCK_GRAPH_COLUMNS, PG_DEADLOCK_COLUMNS, PG_LOG_EVENT_COLUMNS, PG_INSTANCE_EVENT_COLUMNS, PG_INSTANCE_SIGNAL_COLUMNS, PG_INSTANCE_MEMBER_COLUMNS, PG_INSTANCE_MAINTENANCE_COLUMNS, pgInstanceSignalsNoteShort, PG_COLUMN_STATS_COLUMNS, PG_SEQUENCE_CAPACITY_COLUMNS, PG_PREDICATE_COLUMNS, PG_LOCK_STATS_COLUMNS, PG_PLAN_COLUMNS, PG_PLAN_CAPTURE_READINESS_COLUMNS, PG_LOGGING_AUDIT_COLUMNS, PG_BLOCKING_CHAIN_COLUMNS, PG_BLOCKING_CYCLE_COLUMNS, PG_DATABASE_COLUMNS } from "./server-tabs/pg-activity.js";
+import { pgTopQueryPanels, PG_BLOCKING_STATS, PG_DATABASE_STATS, pgQueryDurationTrendSpecs, pgDatabaseTrendSpecs, PG_DEADLOCK_GRAPH_COLUMNS, PG_DEADLOCK_COLUMNS, PG_LOG_EVENT_COLUMNS, PG_INSTANCE_EVENT_COLUMNS, PG_INSTANCE_SIGNAL_COLUMNS, PG_INSTANCE_MEMBER_COLUMNS, PG_INSTANCE_MAINTENANCE_COLUMNS, pgInstanceSignalsNoteShort, PG_COLUMN_STATS_COLUMNS, PG_SEQUENCE_CAPACITY_COLUMNS, PG_DISK_USAGE_COLUMNS, PG_CRON_JOB_COLUMNS, PG_PREDICATE_COLUMNS, PG_LOCK_STATS_COLUMNS, PG_PLAN_COLUMNS, PG_PLAN_CAPTURE_READINESS_COLUMNS, PG_LOGGING_AUDIT_COLUMNS, PG_BLOCKING_CHAIN_COLUMNS, PG_BLOCKING_CYCLE_COLUMNS, PG_DATABASE_COLUMNS } from "./server-tabs/pg-activity.js";
 import { PG_SERVER_CONFIG_COLUMNS, PG_CONFIG_CHANGE_COLUMNS, PG_AUDIT_COLUMNS } from "./server-tabs/pg-config.js";
 import { PG_IO_SUMMARY_STATS, pgIoTrendSpecs, PG_WRITE_STATS, pgWriteStatsBlankNote, PG_BUFFER_USAGE_COLUMNS, PG_IO_COLUMNS } from "./server-tabs/pg-io.js";
 import { momentStat, PG_CPU_SERIES, PG_EXTENSION_CENSUS_COLUMNS, PG_EXTENSION_COLUMNS } from "./server-tabs/pg-overview.js";
-import { PG_REPLICATION_STATS_COLUMNS, PG_SLOT_COLUMNS } from "./server-tabs/pg-replication.js";
+import { PG_REPLICATION_STATS_COLUMNS, PG_SLOT_COLUMNS, PG_SUBSCRIPTION_COLUMNS } from "./server-tabs/pg-replication.js";
 import { PG_BLOAT_STATS, PG_INDEX_USAGE_STATS, PG_INDEX_BLOAT_COLUMNS, PG_BLOAT_COLUMNS, PG_BLOAT_ROWS, PG_INDEX_USAGE_COLUMNS, PG_INDEX_USAGE_ROWS } from "./server-tabs/pg-storage.js";
 import { PG_WRAPAROUND_THRESHOLD_STATS, PG_SESSION_STATE_STATS, PG_AUTOVACUUM_COLUMNS, PG_WRAPAROUND_COLUMNS, PG_XMIN_COLUMNS, PG_SESSION_STATE_COLUMNS } from "./server-tabs/pg-vacuum.js";
 import { pgWaitTrendSpecs, pgWaitSamplingBackendsNote, PG_WAIT_SAMPLING_COLUMNS, PG_KERNEL_COLUMNS, PG_WAIT_COLUMNS } from "./server-tabs/pg-waits.js";
@@ -1587,6 +1587,15 @@ export const POSTGRES_TABS = [
         "No column statistics in this window. They are collected once a day, for tables above a size floor and only where the monitoring login can read the table."
       ),
       tablePanel(
+        "Disk Usage and WAL Archiving",
+        "get_pg_disk_usage",
+        { server, hours: ctx.hours },
+        "snapshots",
+        PG_DISK_USAGE_COLUMNS, PG_CRON_JOB_COLUMNS,
+        ctx.label + ", what PostgreSQL itself uses on disk and the WAL archiver's counters (every 5 minutes). Free space on the volume is not available from core PostgreSQL",
+        "No disk usage snapshot in this window. The collector runs every 5 minutes and does not run on Aurora. The MCP read explains each part, including the grant a missing figure needs."
+      ),
+      tablePanel(
         "Sequence Capacity",
         "get_pg_sequence_capacity",
         { server, hours: ctx.hours, limit: 50 },
@@ -1594,6 +1603,15 @@ export const POSTGRES_TABS = [
         PG_SEQUENCE_CAPACITY_COLUMNS,
         ctx.label + ", the fullest sequences and the key columns they feed (daily capture)",
         "No sequence is at or above 10 percent used in this window. Captures are daily, so a window under a day can be empty. A sequence the monitoring login cannot read is listed under not_readable in the MCP read."
+      ),
+      tablePanel(
+        "pg_cron Jobs",
+        "get_pg_cron_jobs",
+        { server, hours: ctx.hours, limit: 50 },
+        "jobs",
+        PG_CRON_JOB_COLUMNS,
+        ctx.label + ", failing jobs first, with the outcome of the runs that finished in the window (every 5 minutes)",
+        "No pg_cron job or finished run in this window. pg_cron not being installed, or the monitoring login lacking GRANT USAGE ON SCHEMA cron and SELECT on cron.job and cron.job_run_details, is explained by the MCP read."
       ),
       /* #2661 deadlocks, on Activity beside blocking because they are the same subject at its limit: a
          blocking chain that resolved, and one the server had to break by cancelling somebody. Below
@@ -1969,6 +1987,16 @@ export const POSTGRES_TABS = [
       /* #2629: the connected replicas, beside the slots. Two different questions and the DANGEROUS case is
          the disagreement — a slot that persists after its replica stops connecting retains WAL forever,
          and neither panel alone shows that. Slots first because that is the one that fills a disk. */
+      /* #12101: the other end of logical replication. A subscription with no apply worker is the one that makes its publisher's slot retain WAL. */
+      tablePanel(
+        "Logical Subscriptions",
+        "get_pg_subscriptions",
+        { server, hours: ctx.hours, limit: 25 },
+        "subscriptions",
+        PG_SUBSCRIPTION_COLUMNS,
+        ctx.label + ", stalled first; no_worker is an enabled subscription with nothing applying",
+        "No logical replication subscription on this server. That is expected unless this server subscribes to a publisher."
+      ),
       tablePanel(
         "Connected Replicas",
         "get_pg_replication_stats",

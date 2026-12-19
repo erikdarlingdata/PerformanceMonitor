@@ -327,7 +327,7 @@ public sealed class DarlingCliCommandsTests
     /// that one collector as skipped. #12055 turned the collector's service-side sampler arm on there, so it
     /// applies on Aurora and Aurora is back to a superset of what the PostgreSQL collectors read. Counted from
     /// the catalog and the collectors' own gates rather than hard-coded, so a new Aurora gap shows up here as
-    /// a skipped name rather than a silently passing pin.
+    /// a skipped name rather than a silently passing pin. Since #12096 pg_disk_usage is skipped, which has no local WAL volume to read on Aurora, and since #12099 so is pg_standby_stats.
     /// </summary>
     [Fact]
     public void FormatProbeLine_AuroraWriter_ReportsEveryPostgresCollectorApplies()
@@ -335,13 +335,14 @@ public sealed class DarlingCliCommandsTests
         var target = PostgresProbe().ToTargetInfo();
         var postgres = CollectorCatalog.All.Where(d => d.TargetEngine == CollectorTargetEngine.PostgreSql).ToList();
         var skipped = postgres.Where(d => !CollectorCatalog.AppliesTo(d, target)).Select(d => d.Name).ToList();
-        /* #12099: pg_standby_stats reads a standby's own state and runs only in recovery off Aurora, so a writer skips it and that is the one skip. */
-        Assert.Equal(new[] { "pg_standby_stats" }, skipped);
+        /* #12099, #12096: pg_standby_stats reads a standby's own state and runs only in recovery off Aurora, and pg_disk_usage reads the local pg_wal and the WAL archiver, which an Aurora cluster does not have, so an Aurora writer skips those two. Every other PostgreSQL collector still applies. */
+        Assert.Equal(new[] { "pg_standby_stats", "pg_disk_usage" }, skipped);
 
         var line = DarlingCliCommands.FormatProbeLine("aurora-writer", PostgresProbe());
 
-        Assert.Contains($"{postgres.Count - 1} of {postgres.Count} PostgreSQL collectors apply", line, StringComparison.Ordinal);
+        Assert.Contains($"{postgres.Count - 2} of {postgres.Count} PostgreSQL collectors apply", line, StringComparison.Ordinal);
         Assert.Contains("pg_standby_stats", line, StringComparison.Ordinal);
+        Assert.Contains("pg_disk_usage", line, StringComparison.Ordinal);
     }
 
     /// <summary>A STOCK writer with the extension present also gets the every-collector-applies shape
@@ -353,7 +354,7 @@ public sealed class DarlingCliCommandsTests
         var probe = PostgresProbe() with { IsAurora = false, HasPgWaitSamplingExtension = true };
 
         /* pg_wait_stats and pg_cpu_utilization are Aurora-only, and pg_instance_events, pg_instance_metrics and pg_instance_cluster
-           (#12056) are Aurora or RDS only, so a stock target skips those five instead, and a writer skips pg_standby_stats (#12099), a sixth. */
+           (#12056) are Aurora or RDS only, so a stock target skips those five instead, and a writer skips pg_standby_stats (#12099), a sixth (pg_disk_usage, #12096, applies to a stock target). */
         var line = DarlingCliCommands.FormatProbeLine("stock-writer", probe);
         Assert.Contains($"{expected - 6} of {expected} PostgreSQL collectors apply", line, StringComparison.Ordinal);
         Assert.DoesNotContain("pg_wait_sampling", line, StringComparison.Ordinal);

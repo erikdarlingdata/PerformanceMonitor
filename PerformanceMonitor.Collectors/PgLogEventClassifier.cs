@@ -57,6 +57,7 @@ public sealed class PgLogEventClassifier
         new PgTempFileEventParser(),
         new PgAutovacuumEventParser(),
         new PgSlowStatementEventParser(),
+        new PgLifecycleEventParser(),
         new PgRecognisedFamilyParser(),
     };
 

@@ -122,6 +122,8 @@ public abstract class CollectorDefinitionBase<TRow> : ICollectorDefinition<TRow>
 
     public virtual bool SkipsMasterDatabase => false;
 
+    public virtual string? SingleDatabaseSetting => null;
+
     public abstract CollectorQuery BuildQuery(CollectorContext context);
 
     public virtual CollectorQuery? BuildSupplementalQuery(CollectorContext context) => null;
