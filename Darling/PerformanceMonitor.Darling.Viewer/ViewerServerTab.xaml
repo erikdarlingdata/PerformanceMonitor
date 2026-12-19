@@ -5094,6 +5094,9 @@
                                     <DataGridTextColumn Header="Temp Written" Binding="{Binding TempWritten}" SortMemberPath="TempWrittenSort" Width="120"/>
                                     <DataGridTextColumn Header="Peak Memory" Binding="{Binding PeakMemory}" SortMemberPath="PeakMemorySort" Width="120"/>
                                     <DataGridTextColumn Header="WAL" Binding="{Binding WalWritten}" SortMemberPath="WalWrittenSort" Width="110"/>
+                                    <DataGridTextColumn Header="JIT (ms)" Binding="{Binding JitTimeMs}" SortMemberPath="JitTimeMsSort" ElementStyle="{StaticResource NumericCell}" Width="100"/>
+                                    <DataGridTextColumn Header="JIT Functions" Binding="{Binding JitFunctions}" SortMemberPath="JitFunctionsSort" ElementStyle="{StaticResource NumericCell}" Width="110"/>
+                                    <DataGridTextColumn Header="Std Dev (ms)" Binding="{Binding StddevExecTimeMs}" SortMemberPath="StddevExecTimeMsSort" ElementStyle="{StaticResource NumericCell}" Width="110"/>
                                     <DataGridTemplateColumn Header="Statement" Width="*">
                                         <DataGridTemplateColumn.CellTemplate>
                                             <DataTemplate>

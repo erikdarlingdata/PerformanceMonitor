@@ -43,6 +43,9 @@ public static partial class PgTargetScorer
 
     /// <summary>#12052: severity of a sequence at the critical band, where inserts stop within days.</summary>
     public const double SequenceHeadroomCriticalSeverity = 0.8;
+    /// <summary>#12054: severity of a statement that spends a large share of its time compiling with JIT. Past the 0.5 ordinary line, because the fact is
+    /// measured evidence and not a convention check, so it is not an advisory root.</summary>
+    public const double JitShareSeverity = 0.6;
 
     /* engine-defined: shared_buffers = 128MB is the line initdb writes into every new cluster's postgresql.conf
        (src/bin/initdb/initdb.c test_config_settings, falling back to the 8 MB boot_val only where the platform
@@ -148,6 +151,9 @@ public static partial class PgTargetScorer
                ordinary 0.5 line, so the key is not an advisory root (those are convention checks only). */
             case PgTargetFactKeys.SequenceHeadroom:
                 return fact.Value >= 2 ? SequenceHeadroomCriticalSeverity : fact.Value > 0 ? SequenceHeadroomWarningSeverity : 0.0;
+            /* #12054, presence-based: the fact exists only when a statement met both JitShareFinding bars. Measured evidence, so it scores past 0.5 and roots a card. */
+            case PgTargetFactKeys.JitShare:
+                return fact.Value > 0 ? JitShareSeverity : 0.0;
 
             /* ── owner: vacuum (lane 4) ── */
 

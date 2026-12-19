@@ -38,7 +38,10 @@ CREATE TABLE collect.pg_statement_stats (
     delta_total_exec_time_ms bigint,
     delta_rows bigint,
     sample_interval_seconds integer,
-    database_name text
+    database_name text,
+    jit_functions bigint,
+    jit_time_ms double precision,
+    stddev_exec_time_ms double precision
 );
 
 CREATE TABLE collect.pg_database_stats (

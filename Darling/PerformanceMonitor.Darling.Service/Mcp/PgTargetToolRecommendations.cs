@@ -62,6 +62,11 @@ internal static class PgTargetToolRecommendations
         [
             new("get_pg_sequence_capacity", "Every sequence and key column by percent used, with the days left at the recent rate and the grant for one the monitoring role cannot read"),
         ],
+        [PgTargetFactKeys.JitShare] =
+        [
+            new("get_pg_top_queries", "jit_time_ms and jit_pct_of_exec_time for each statement in the window, to see which ones compile"),
+            new("get_pg_server_config", "jit and jit_above_cost, including any role or database override"),
+        ],
         [PgTargetFactKeys.PostureFsync] = ConfigReads(),
         [PgTargetFactKeys.PostureFullPageWrites] = ConfigReads(),
         [PgTargetFactKeys.PostureSynchronousCommit] = ConfigReads(),

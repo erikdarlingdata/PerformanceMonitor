@@ -4336,6 +4336,8 @@ END $$;";
         new Migration(PgStatCounters.Version, "pg-stat-counters", PgStatCounters.MigrationSql),
         /* V368 (#12052): collect.pg_sequence_capacity, a new empty table with its (server, time) index. Nothing is scanned and no existing table is altered. An older build never reads or writes it, so a rollback reads nothing differently. */
         new Migration(PgSequenceCapacityTable.Version, "pg-sequence-capacity", PgSequenceCapacityTable.MigrationSql),
+        /* V369 (#12054): the JIT counters and the stddev of execution time on collect.pg_statement_stats, three nullable columns, a catalog change only. An older build writes its own column list and leaves them NULL. */
+        new Migration(StatementStatsJit.Version, "pg-statement-stats-jit", StatementStatsJit.MigrationSql),
     };
 
     /// <summary>
@@ -8769,6 +8771,9 @@ CREATE TABLE IF NOT EXISTS collect.pg_statement_stats (
     delta_calls bigint,
     delta_total_exec_time_ms bigint,
     delta_rows bigint,
+    jit_functions bigint,
+    jit_time_ms double precision,
+    stddev_exec_time_ms double precision,
     sample_interval_seconds integer,
     database_name text
 );

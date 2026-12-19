@@ -141,6 +141,19 @@ public sealed class PgStatementStatsNoTextReadLiveTests
             Assert.Equal(target.DatabaseName, r.DatabaseName);
         });
         Assert.All(ofTarget, r => Assert.Contains((r.QueryId, r.DatabaseId, r.UserId, r.TopLevel), viewKeys));
+
+        /* #12054: the shipped text names jit_functions and the four jit_*_time columns of the real extension, so a wrong name fails the whole
+           statement read (42703) and a version-gated name that never reaches the server shows only as a NULL here. From extension 1.10 every entry
+           carries them, zero for a statement that never compiled. */
+        var installed = await ScalarAsync<string>(connection, "SELECT extversion FROM pg_catalog.pg_extension WHERE extname = 'pg_stat_statements'", ct);
+        Assert.SkipUnless(Version.TryParse(installed, out var extensionVersion) && extensionVersion >= new Version(1, 10),
+            $"pg_stat_statements {installed} has no JIT columns (they arrived in 1.10).");
+        Assert.All(ofTarget, r =>
+        {
+            Assert.NotNull(r.JitFunctions);
+            Assert.NotNull(r.JitTimeMs);
+            Assert.True(r.JitTimeMs >= 0, $"queryid {r.QueryId}: jit_time_ms {r.JitTimeMs}");
+        });
     }
 
     /// <summary>

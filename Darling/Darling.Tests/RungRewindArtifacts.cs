@@ -1229,6 +1229,9 @@ ALTER TABLE collect.pg_database_stats
         // V368 (#12052): the sequence headroom table, the probe's sentinel (the table in the catalog). The rewind drops it, so a re-run of V368 creates it again, empty.
         new(368, "hasPgSequenceCapacity",
             @"DROP TABLE IF EXISTS collect.pg_sequence_capacity;"),
+        // V369 (#12054): the JIT counters and the stddev on the statement stats, the probe's sentinel (the stddev_exec_time_ms column in the catalog). The rewind drops the three columns, so a re-run of V369 adds them again, empty. Safe on a store that never had them.
+        new(369, "hasStatementStatsJit",
+            @"ALTER TABLE collect.pg_statement_stats DROP COLUMN IF EXISTS jit_functions, DROP COLUMN IF EXISTS jit_time_ms, DROP COLUMN IF EXISTS stddev_exec_time_ms;"),
     ];
 
     /// <summary>

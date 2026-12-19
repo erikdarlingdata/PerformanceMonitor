@@ -324,11 +324,14 @@ public static class RollupSql
                 Rules:
                 [
                     new(RollupRuleKind.DeltaSum, ["delta_calls", "delta_total_exec_time_ms", "delta_rows"]),
-                    new(RollupRuleKind.Counter, ["calls", "total_exec_time_ms", "rows_returned", "shared_blks_hit", "shared_blks_read", "shared_blks_dirtied", "shared_blks_written", "temp_blks_read", "temp_blks_written", "blk_read_time_ms", "blk_write_time_ms", "storage_blks_read", "orcache_blks_hit", "storage_blk_read_time_ms", "orcache_blk_read_time_ms", "wal_records", "wal_fpi", "wal_bytes", "total_exec_peakmem_bytes"]),
+                    new(RollupRuleKind.Counter, ["calls", "total_exec_time_ms", "rows_returned", "shared_blks_hit", "shared_blks_read", "shared_blks_dirtied", "shared_blks_written", "temp_blks_read", "temp_blks_written", "blk_read_time_ms", "blk_write_time_ms", "storage_blks_read", "orcache_blks_hit", "storage_blk_read_time_ms", "orcache_blk_read_time_ms", "wal_records", "wal_fpi", "wal_bytes", "total_exec_peakmem_bytes", "jit_functions", "jit_time_ms"]),
                     new(RollupRuleKind.Max, ["max_exec_time_ms", "max_exec_peakmem_bytes"]),
                     new(RollupRuleKind.Min, ["min_exec_time_ms"]),
                     // database_id -> database_name is 1:1, so this is an attribute of the key, not a key part.
                     new(RollupRuleKind.Last, ["database_name"]),
+                    // #12054: a standard deviation does not sum or difference, so it is not a Counter. It is the extension's own figure since the entry's counters
+                    // began, and the hour carries the newest value of it (the same value a reader of the store takes), never a sum or a mean of hourly ones.
+                    new(RollupRuleKind.Last, ["stddev_exec_time_ms"]),
                     // mean_exec_time_ms is dropped: it's derivable from the counter columns (listed in StoreColumnCoverageTests.DroppedStoreColumns).
                 ],
                 HasSampleInterval: true),
