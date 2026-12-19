@@ -208,6 +208,7 @@ public static class RdsEventsReader
             && (text.Contains("restart", StringComparison.OrdinalIgnoreCase)
                 || text.Contains("reboot", StringComparison.OrdinalIgnoreCase)
                 || text.Contains("shut down", StringComparison.OrdinalIgnoreCase)
+                || text.Contains("shutdown", StringComparison.OrdinalIgnoreCase)
                 || text.Contains("started", StringComparison.OrdinalIgnoreCase)))
         {
             return RdsEventKind.Restart;
@@ -239,7 +240,8 @@ public static class RdsEventsReader
 
             if (text.Contains("restart", StringComparison.OrdinalIgnoreCase)
                 || text.Contains("reboot", StringComparison.OrdinalIgnoreCase)
-                || text.Contains("shut down", StringComparison.OrdinalIgnoreCase))
+                || text.Contains("shut down", StringComparison.OrdinalIgnoreCase)
+                || text.Contains("shutdown", StringComparison.OrdinalIgnoreCase))
             {
                 return RdsEventKind.Restart;
             }

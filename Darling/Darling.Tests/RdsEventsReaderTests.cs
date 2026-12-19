@@ -58,7 +58,8 @@ public class RdsEventsReaderTests
         Assert.Equal("db-instance", fake.Requests[0].SourceType?.Value);
     }
 
-    /* #12090: AWS sends some events with no category, and the message then gives the kind. A category that names no kind keeps other. */
+    /* #12090: AWS sends some events with no category, and the message then gives the kind. A category that names no kind keeps other.
+       AWS writes shutdown as one word, with and without the availability category. */
     [Theory]
     [InlineData("The parameter max_wal_senders was set to a value incompatible with replication. It has been adjusted from 5 to 10.", "", RdsEventKind.ParameterChange)]
     [InlineData("Finished applying modified parameter group", "", RdsEventKind.ParameterChange)]
@@ -66,6 +67,8 @@ public class RdsEventsReaderTests
     [InlineData("Completed failover to DB instance", "", RdsEventKind.Failover)]
     [InlineData("DB instance restarted", "", RdsEventKind.Restart)]
     [InlineData("DB instance shut down", "", RdsEventKind.Restart)]
+    [InlineData("DB instance shutdown", "", RdsEventKind.Restart)]
+    [InlineData("DB instance shutdown", "availability", RdsEventKind.Restart)]
     [InlineData("DB instance started", "", RdsEventKind.Other)]
     [InlineData("Backup finished", "", RdsEventKind.Other)]
     [InlineData("The parameter max_wal_senders was adjusted", "notification", RdsEventKind.Other)]
