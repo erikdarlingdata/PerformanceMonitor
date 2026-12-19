@@ -221,8 +221,11 @@ public class PgDatabaseStatsCollectorDefinitionTests
         Assert.Equal(CollectorColumnType.Integer, columns[9].Type);     // numbackends
         Assert.Equal(CollectorColumnType.BigInt, columns[10].Type);     // conflicts
         Assert.Equal(CollectorColumnType.Double, columns[17].Type);     // session_time, in milliseconds
-        Assert.Equal(CollectorColumnType.BigInt, columns[^1].Type);     // sessions_killed
-        Assert.Equal("sessions_killed", columns[^1].Name);
+        Assert.Equal(CollectorColumnType.BigInt, columns[23].Type);     // sessions_killed
+        Assert.Equal("sessions_killed", columns[23].Name);
+        Assert.Equal(CollectorColumnType.Integer, columns[24].Type);    // lock_table_entries (V382, #12134)
+        Assert.Equal(CollectorColumnType.BigInt, columns[^1].Type);     // oldest_prepared_xact_seconds, LAST
+        Assert.Equal("oldest_prepared_xact_seconds", columns[^1].Name);
         var select = PgDatabaseStatsCollector.Instance.BuildQuery(MakeContext()).Text;
         Assert.True(select.IndexOf("AS numbackends", StringComparison.Ordinal) > select.IndexOf("AS stats_reset", StringComparison.Ordinal),
             "numbackends must be selected after stats_reset so the positional reader and the appended column agree");
@@ -463,7 +466,7 @@ public class PgDatabaseStatsCollectorDefinitionTests
         Assert.Equal(74L, writer.Values[16]);   // tup_deleted
         Assert.Equal(8.5, writer.Values[17]);   // session_time
         Assert.Equal(110L, writer.Values[20]);  // sessions
-        Assert.Equal(14L, writer.Values[23]);   // sessions_killed, LAST
+        Assert.Equal(14L, writer.Values[23]);   // sessions_killed
     }
 
     /// <summary>
