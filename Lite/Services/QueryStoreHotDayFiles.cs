@@ -68,7 +68,7 @@ GROUP BY 1";
             var day = DateOnly.FromDateTime(Convert.ToDateTime(reader.GetValue(0), CultureInfo.InvariantCulture));
             var text = string.Create(CultureInfo.InvariantCulture,
                 $"{reader.GetValue(1)}|{(reader.IsDBNull(2) ? "" : reader.GetValue(2))}|{(reader.IsDBNull(3) ? "" : Convert.ToDateTime(reader.GetValue(3), CultureInfo.InvariantCulture).Ticks)}|{reader.GetValue(4)}");
-            fingerprints[day] = Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes("revert proof: the name no longer follows the hot rows")))[..FingerprintChars];
+            fingerprints[day] = Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(text[..0] + "const")))[..FingerprintChars];
         }
 
         return fingerprints;
