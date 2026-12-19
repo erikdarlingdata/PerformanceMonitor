@@ -203,6 +203,11 @@ internal static class PgTargetToolRecommendations
         [
             new("get_pg_autovacuum_health", "Modifications since the last analyze per table, against each table's own analyze line, and when it last ran"),
         ],
+        [PgTargetFactKeys.StalePartitionedStatistics] =
+        [
+            new("get_pg_autovacuum_health", "How the partitions themselves are kept analyzed: modifications since each one's last analyze and when it ran"),
+            new("get_pg_extensions", "Whether pg_cron is installed to schedule the ANALYZE of the parent"),
+        ],
         [PgTargetFactKeys.WraparoundTrend] =
         [
             new("get_pg_wraparound_risk", "XID and MultiXact age per database against autovacuum_freeze_max_age"),

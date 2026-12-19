@@ -303,6 +303,13 @@ public static class PgTargetFactKeys
     /// analyzed. Source <c>pg_vacuum</c> (the same <c>pg_autovacuum_stats</c> read), no co-fire edges.
     /// </summary>
     public const string StaleStatistics = "PG_STALE_STATISTICS";
+    /// <summary>
+    /// A partitioned parent table whose own planner statistics are stale (#12135): autovacuum never analyzes a
+    /// partitioned parent, so its statistics stay at the last manual ANALYZE. Either the parent has never been analyzed
+    /// while its partitions hold rows, or its partitions' live rows have moved more than the analyze line away from the
+    /// estimate its last ANALYZE left, in consecutive hourly samples. Source <c>pg_vacuum</c>, no co-fire edges.
+    /// </summary>
+    public const string StalePartitionedStatistics = "PG_STALE_PARTITIONED_STATISTICS";
     public const string ConfigAutovacuumOff = "CONFIG_PG_AUTOVACUUM_OFF";
     /// <summary>Evidence-gated on <see cref="AutovacuumBacklog"/> (D5); NOT an advisory root.</summary>
     public const string ConfigMaintWorkMem = "CONFIG_PG_MAINT_WORK_MEM";

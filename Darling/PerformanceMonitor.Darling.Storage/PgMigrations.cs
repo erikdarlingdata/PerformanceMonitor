@@ -4353,6 +4353,8 @@ END $$;";
         new Migration(PgCronJobRunsTable.Version, "pg-cron-job-runs", PgCronJobRunsTable.MigrationSql),
         /* V375 (#12099): collect.pg_standby_stats, a new empty table with its (server, time) index. Nothing is scanned and no existing table is altered. An older build never reads or writes it, so a rollback reads nothing differently. */
         new Migration(PgStandbyStatsTable.Version, "pg-standby-stats", PgStandbyStatsTable.MigrationSql),
+        /* V381 (#12135): three nullable columns on collect.pg_autovacuum_stats for partitioned parent rows (is_partitioned_parent, parent_reltuples, partition_live_tuples), no default and no backfill, a catalog change only. An older build never names them and reads a parent row as an ordinary table with no pending work. */
+        new Migration(PgAutovacuumPartitionedParent.Version, "pg-autovacuum-partitioned-parent", PgAutovacuumPartitionedParent.MigrationSql),
     };
 
     /// <summary>

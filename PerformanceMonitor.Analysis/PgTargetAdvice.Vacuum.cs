@@ -74,6 +74,7 @@ public static partial class PgTargetAdvice
         PgTargetFactKeys.ConfigMaintWorkMem => ComposeConfigMaintWorkMem(factsByKey),
         PgTargetFactKeys.ConfigAutovacuumDisabled => ComposeConfigAutovacuumDisabled(factsByKey),
         PgTargetFactKeys.StaleStatistics => ComposeStaleStatistics(factsByKey),
+        PgTargetFactKeys.StalePartitionedStatistics => ComposeStalePartitionedStatistics(factsByKey),
         _ => null,
     };
 
@@ -781,6 +782,64 @@ public static partial class PgTargetAdvice
         }
 
         return new AdviceBlock(headline, inv.ToString().TrimEnd(), rem.ToString().TrimEnd());
+    }
+
+    private static readonly AdviceBlock s_stalePartitionedStatic = new(
+        Headline: "A partitioned table's own planner statistics are stale",
+        Investigation:
+            "Autovacuum never analyzes a partitioned parent table (pg_class.relkind = 'p'): it analyzes the partitions, " +
+            "and the parent's own statistics, which the planner reads for queries on the parent, stay at whatever the last " +
+            "manual ANALYZE left. The collector stores each parent hourly with the sum of its partitions' live rows and the " +
+            "row estimate its last ANALYZE left, so this finding is a parent never analyzed while its partitions hold rows, " +
+            "or one whose partitions' rows sit past the analyze line away from that estimate, in at least three consecutive samples.",
+        Remediation:
+            "Run ANALYZE <schema>.<parent>; on the parent. It samples rows from the partitions rather than reading them all " +
+            "and takes SHARE UPDATE EXCLUSIVE on the parent and each partition, so reads and writes continue and DDL and " +
+            "vacuums on them wait. Autovacuum will not repeat it, so schedule it: with pg_cron, " +
+            "SELECT cron.schedule('analyze-<parent>', '0 3 * * *', 'ANALYZE <schema>.<parent>'); (the extension must be " +
+            "installed in the database that holds the table), or from the job runner you already use.");
+
+    /// <summary>
+    /// <c>PG_STALE_PARTITIONED_STATISTICS</c> (#12135): the arm for a partitioned parent, which autovacuum never analyzes,
+    /// so no per-table scale-factor advice applies and the fix is a scheduled manual ANALYZE of the parent.
+    /// </summary>
+    private static AdviceBlock ComposeStalePartitionedStatistics(IReadOnlyDictionary<string, Fact> facts)
+    {
+        if (!facts.TryGetValue(PgTargetFactKeys.StalePartitionedStatistics, out var f))
+            return s_stalePartitionedStatic;
+
+        var m = f.Metadata;
+        var parent = string.IsNullOrEmpty(f.ObjectName) ? "A partitioned table" : f.ObjectName;
+        var db = string.IsNullOrEmpty(f.DatabaseName) ? string.Empty : $" in {f.DatabaseName}";
+        var live = m.GetValueOrDefault(PgTargetScorer.StalePartitionLiveRowsKey);
+        var planner = m.GetValueOrDefault(PgTargetScorer.StaleParentReltuplesKey, -1);
+        var threshold = m.GetValueOrDefault(PgTargetScorer.StaleStatsThresholdKey);
+        var never = m.GetValueOrDefault(PgTargetScorer.StaleStatsNeverAnalyzedKey) >= 1;
+        var trailing = m.GetValueOrDefault(PgTargetScorer.BacklogTrailingSamplesKey);
+        var hasLast = m.TryGetValue(PgTargetScorer.StaleStatsHoursSinceAnalyzeKey, out var sinceLast);
+        var others = Math.Max(0, m.GetValueOrDefault(PgTargetScorer.StaleStatsTablesKey) - 1);
+
+        var headline = never
+            ? $"{parent}{db} is a partitioned table whose partitions hold {Fmt(live)} rows and it has never been analyzed"
+            : $"{parent}{db} is a partitioned table whose partitions hold {Fmt(live)} rows against the {Fmt(planner)} its last ANALYZE saw";
+
+        var rest = FactAdvice.NameTheRest(f, o => $"{(o.Figures?.GetValueOrDefault(PgTargetScorer.StaleStatsRatioKey) ?? 0):0.#} times its line");
+
+        var inv = new StringBuilder();
+        inv.Append(never
+            ? $"{parent} has no last_analyze and no last_autoanalyze while its partitions hold {Fmt(live)} live rows, for {trailing:0} consecutive samples{rest}. "
+            : $"The partitions of {parent} hold {Fmt(live)} live rows now and its last ANALYZE left an estimate of {Fmt(planner)}, {Fmt(Math.Abs(live - planner))} apart against an analyze line of {Fmt(threshold)}, for {trailing:0} consecutive samples{rest}. ");
+        inv.Append("Autovacuum never analyzes a partitioned parent, so its own statistics stay at the last manual ANALYZE and the planner uses them for queries on the parent. ");
+        if (!never && hasLast)
+            inv.Append($"The parent was last analyzed {FmtHours(sinceLast)} before the window end. ");
+        if (others > 0)
+            inv.Append($"{others:0} more partitioned table{(others == 1 ? " has" : "s have")} met the same gate. ");
+
+        var rem = $"Run: ANALYZE {parent}; It samples rows from the partitions rather than reading them all and takes SHARE UPDATE EXCLUSIVE on the parent and each partition, so reads and writes continue and DDL and vacuums on them wait. " +
+            "Autovacuum will not repeat it, so schedule it: if pg_cron is installed in this database, " +
+            $"SELECT cron.schedule('analyze-{(f.ObjectName ?? "parent").Replace('.', '-')}', '0 3 * * *', 'ANALYZE {parent}'); runs it daily (cron.schedule needs the pg_cron extension, which get_pg_extensions shows), otherwise run it from the job runner you already use.";
+
+        return new AdviceBlock(headline, inv.ToString().TrimEnd(), rem);
     }
 
     /* ── formatting ── */

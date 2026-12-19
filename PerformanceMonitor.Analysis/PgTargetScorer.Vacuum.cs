@@ -147,6 +147,11 @@ public static partial class PgTargetScorer
     /// <summary>Metadata key: hours from the table's latest ANALYZE (manual or auto) to the window end. Absent
     /// when it was never analyzed.</summary>
     public const string StaleStatsHoursSinceAnalyzeKey = "hours_since_last_analyze";
+    /// <summary>Metadata key (#12135, partitioned parents): the sum of the leaf partitions' live tuples in the newest sample.</summary>
+    public const string StalePartitionLiveRowsKey = "partition_live_rows";
+    /// <summary>Metadata key (#12135, partitioned parents): the parent's <c>reltuples</c>, the estimate its last ANALYZE left
+    /// (-1 when it was never analyzed).</summary>
+    public const string StaleParentReltuplesKey = "parent_reltuples";
 
     /* ── CONFIG_PG_AUTOVACUUM_DISABLED (#3691 step 22, design §3.1) ── */
 
@@ -310,7 +315,7 @@ public static partial class PgTargetScorer
            this arm (not lane 2's ScoreConfigFact) grades it; the per-table reloption is read from
            pg_autovacuum_stats, not pg_settings. */
         PgTargetFactKeys.ConfigAutovacuumDisabled => ScoreAutovacuumDisabled(fact),
-        PgTargetFactKeys.StaleStatistics => ScoreStaleStatistics(fact),
+        PgTargetFactKeys.StaleStatistics or PgTargetFactKeys.StalePartitionedStatistics => ScoreStaleStatistics(fact),
         _ => 0.0,
     };
 
