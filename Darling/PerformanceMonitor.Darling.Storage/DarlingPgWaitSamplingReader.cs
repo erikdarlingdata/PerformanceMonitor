@@ -92,7 +92,7 @@ public static class DarlingPgWaitSamplingReader
        Not applied when the first collection already holds 500 keys: both arms cut a collection at 500 keys, so a series missing from it may have been
        below the cut and arrive later with a count that is not its own first, and counting that whole would overstate it. The old reading (first reading
        as the base) stands there. A profile reset keeps its own rule: a newest reading below the base is the whole newest reading. */
-    private const string FirstSnapshotCte = """
+    public const string FirstSnapshotCte = """
         first_snapshot AS (
             SELECT s.first_at,
                    (SELECT count(*) FROM pg_wait_sampling AS k WHERE k.server_id = $1 AND k.collection_time = s.first_at) AS key_count

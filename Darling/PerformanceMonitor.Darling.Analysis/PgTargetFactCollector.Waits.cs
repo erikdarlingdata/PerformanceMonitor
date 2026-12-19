@@ -148,9 +148,14 @@ ORDER BY b.wait_time_us DESC NULLS LAST";
     /// count is below the oldest, takes the newest whole — everything since the reset — rather than
     /// <c>GREATEST(…, 0)</c>'s silent zero. Per-collection <c>LAG</c> applies the same rule at every step so a
     /// reset mid-window costs one interval's counts, not the window's, and <c>reset_count</c> says how often.
-    /// A series' FIRST in-window sighting contributes nothing: its count may have accrued before the window
-    /// (the first collection), or the key may have fallen out of the collector's top-500 and returned with a
-    /// history the window did not see — the reader precedent counts only what it saw twice.</para>
+    /// A series' FIRST in-window sighting is its whole count (#12055) when the window's first collection exists, does
+    /// not hold the series and holds fewer than 500 keys: the series was not in the profile then, so it started from
+    /// nothing and the sighting is a count made inside the window, exactly the starting-from-0 rule of the reader's
+    /// <c>FirstSnapshotCte</c> (shared below), so <c>analyze_server</c> and <c>get_pg_wait_sampling</c> agree on a
+    /// series first seen mid-window. A series in the window's first collection contributes nothing at that sighting
+    /// (its count accrued before the window), and neither does any first sighting when that collection already holds
+    /// 500 keys: both arms cut a collection at 500, so a series missing from it may have been below the cut and
+    /// returned with a history the window did not see.</para>
     ///
     /// <para><b>The estimate is made here, once, beside the count.</b> <c>estimated_wait_ms = Σ Δsamples ×
     /// profile_period_ms</c> per row, so a period that changed mid-window is honoured per interval. It is an
@@ -180,8 +185,9 @@ ORDER BY b.wait_time_us DESC NULLS LAST";
     /// and this series is five-minute, so a gap in one is not a gap in the other, and both are stated on the fact.
     /// Same always-one-row header shape as <see cref="PgWaitStatsSql"/>.</para>
     /// </summary>
-    public const string PgWaitSamplingSql = @"
-WITH series AS (
+    public const string PgWaitSamplingSql = $@"
+WITH {DarlingPgWaitSamplingReader.FirstSnapshotCte},
+series AS (
     SELECT
         collection_time,
         event_type,
@@ -221,17 +227,20 @@ observed AS (
 ),
 deltas AS (
     SELECT
-        event_type,
-        event,
-        profile_period_ms,
-        backend_count,
-        sampled_ms,
-        CASE WHEN prev_count IS NULL THEN NULL
-             WHEN sample_count < prev_count THEN sample_count
-             ELSE sample_count - prev_count
+        s.event_type,
+        s.event,
+        s.profile_period_ms,
+        s.backend_count,
+        s.sampled_ms,
+        CASE WHEN s.prev_count IS NULL
+                  AND s.collection_time > f.first_at AND f.key_count < 500 THEN s.sample_count
+             WHEN s.prev_count IS NULL THEN NULL
+             WHEN s.sample_count < s.prev_count THEN s.sample_count
+             ELSE s.sample_count - s.prev_count
         END AS delta_samples,
-        (prev_count IS NOT NULL AND sample_count < prev_count) AS reset_here
-    FROM series
+        (s.prev_count IS NOT NULL AND s.sample_count < s.prev_count) AS reset_here
+    FROM series AS s
+    CROSS JOIN first_snapshot AS f
 ),
 by_event AS (
     SELECT
