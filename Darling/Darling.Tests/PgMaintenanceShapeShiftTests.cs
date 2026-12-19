@@ -12,6 +12,7 @@ using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using Npgsql;
+using Microsoft.Extensions.Logging;
 using PerformanceMonitor.Analysis;
 using PerformanceMonitor.Analysis.Baselines;
 using PerformanceMonitor.Collectors;
@@ -78,7 +79,8 @@ public sealed class PgMaintenanceShapeShiftTests
             await PlantAsync(connection, young, windowStart, windowEnd.AddMinutes(1), "3", true, ct);
 
             var baselines = new PgTargetBaselineProvider(postgres);
-            var detector = new PgTargetAnomalyDetector(postgres, baselines);
+            var log = new CaptureLogger();
+            var detector = new PgTargetAnomalyDetector(postgres, baselines, log);
 
             var bucket = await baselines.GetBaselineAsync(jump, MetricNames.PgAutovacuumWorkers, windowStart, ct);
             Assert.True(bucket.SampleCount > 0, $"no baseline samples (arm sql null? {PgTargetBaselineProvider.GetPgTargetBaselineQuery(MetricNames.PgAutovacuumWorkers) is null})");
@@ -98,6 +100,7 @@ public sealed class PgMaintenanceShapeShiftTests
             }
 
             var fired = (await detector.DetectAnomaliesAsync(Context(jump, windowStart, windowEnd))).Where(a => a.Key == PgTargetFactKeys.MaintenanceShapeShift).ToList();
+            Assert.True(fired.Count == 1, "no fire; log: " + string.Join(" | ", log.Lines));
             var shift = Assert.Single(fired);
             Assert.Equal(1.0, shift.Value, precision: 9);
             Assert.Equal(1.0, shift.Metadata["peak_busy_share"], precision: 9);
@@ -149,5 +152,14 @@ CROSS JOIN LATERAL (SELECT ({runningExpr})::int AS running) AS r";
         command.Parameters.AddWithValue(Ns);
         command.Parameters.AddWithValue(readable);
         await command.ExecuteNonQueryAsync(ct);
+    }
+
+    private sealed class CaptureLogger : ILogger
+    {
+        public List<string> Lines { get; } = [];
+        public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+        public bool IsEnabled(LogLevel logLevel) => true;
+        public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter) =>
+            Lines.Add(logLevel + ": " + formatter(state, exception));
     }
 }
